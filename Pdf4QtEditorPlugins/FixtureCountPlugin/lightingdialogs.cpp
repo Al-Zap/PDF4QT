@@ -295,7 +295,8 @@ LightingCodeCheckDialog::LightingCodeCheckDialog(const LightingCalcAreas& areas,
     m_areasTable->verticalHeader()->setVisible(false);
     m_areasTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_areasTable->horizontalHeader()->setStretchLastSection(true);
-    m_areasTable->setMinimumSize(pdf::PDFWidgetUtils::scaleDPI(this, QSize(640, 160)));
+    m_areasTable->setWordWrap(false);
+    m_areasTable->setMinimumSize(pdf::PDFWidgetUtils::scaleDPI(this, QSize(780, 220)));
     areasLayout->addWidget(m_areasTable);
 
     QHBoxLayout* areaButtonsLayout = new QHBoxLayout();
