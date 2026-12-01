@@ -214,6 +214,51 @@ bool ScaleDialog::isAppliedToThisSheetOnly() const
     return m_applyToComboBox && m_applyToComboBox->currentData().toBool();
 }
 
+void ScaleDialog::setRegionName(const QString& regionName)
+{
+    if (!m_regionNameEdit)
+    {
+        m_regionNameEdit = new QLineEdit(this);
+        m_regionNameEdit->setObjectName("regionNameEdit");
+
+        QGridLayout* layout = qobject_cast<QGridLayout*>(ui->scaleGroupBox->layout());
+        Q_ASSERT(layout);
+        const int row = layout->rowCount();
+        layout->addWidget(new QLabel(tr("Region"), this), row, 0);
+        layout->addWidget(m_regionNameEdit, row, 1, 1, 2);
+
+        if (m_mode == Mode::Calibration)
+        {
+            setWindowTitle(tr("Calibrate Scale Region"));
+            ui->infoLabel->setText(tr("Enter the real distance between the two points you have picked in the scale region. "
+                                      "Only the scale of this region is changed, the rest of the sheet keeps its scale."));
+        }
+        else
+        {
+            setWindowTitle(tr("Scale Region"));
+            ui->infoLabel->setText(tr("Measurements inside of this region of the sheet (a detail, an enlarged plan) use the scale entered here, "
+                                      "the rest of the sheet keeps its scale. Enter the distance measured on the paper and the real distance, "
+                                      "which it represents, for example 1 in = 10 ft. The region is saved in the document."));
+            m_regionNameEdit->setFocus();
+        }
+
+        // A row was added
+        setMinimumSize(QSize(0, 0));
+        updateDialogSize();
+    }
+
+    m_regionNameEdit->setText(regionName);
+    if (m_mode != Mode::Calibration)
+    {
+        m_regionNameEdit->selectAll();
+    }
+}
+
+QString ScaleDialog::getRegionName() const
+{
+    return m_regionNameEdit ? m_regionNameEdit->text().trimmed() : QString();
+}
+
 DimensionScale ScaleDialog::getScale() const
 {
     return DimensionScale(ui->paperValueSpinBox->value(),

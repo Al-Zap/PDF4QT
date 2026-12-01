@@ -14,6 +14,8 @@
         <file>rectangle-perimeter.svg</file>
         <file>calibrate.svg</file>
         <file>scale.svg</file>
+        <file>scale-region.svg</file>
+        <file>show-scale-regions.svg</file>
         <file>export-measurements.svg</file>
         <file>convert-to-annotations.svg</file>
     </qresource>

@@ -22,6 +22,8 @@
 
 #include "pdfmeasure.h"
 #include "pdfdocument.h"
+#include "pdfdocumentbuilder.h"
+#include "pdfobjectutils.h"
 
 #include <QtMath>
 
@@ -417,6 +419,8 @@ std::vector<PDFViewport> PDFViewport::parseViewports(const PDFObjectStorage* sto
 
             viewport.m_name = loader.readTextStringFromDictionary(dictionary, "Name", QString());
             viewport.m_measure = PDFMeasure::parse(storage, dictionary->get("Measure"));
+            viewport.m_isUserRegion = loader.readBooleanFromDictionary(dictionary, USER_REGION_KEY, false);
+            viewport.m_index = i;
             result.push_back(qMove(viewport));
         }
     }
@@ -436,6 +440,134 @@ const PDFViewport* PDFViewport::findViewportForPoint(const std::vector<PDFViewpo
     }
 
     return nullptr;
+}
+
+PDFObject PDFViewport::createViewport(const QRectF& boundingBox, const QString& name, PDFObject measure, bool isUserRegion)
+{
+    const QRectF rectangle = boundingBox.normalized();
+
+    PDFObjectFactory factory;
+    factory.beginDictionary();
+    factory.beginDictionaryItem("Type");
+    factory << WrapName("Viewport");
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("BBox");
+    factory << rectangle;
+    factory.endDictionaryItem();
+
+    if (!name.isEmpty())
+    {
+        factory.beginDictionaryItem("Name");
+        factory << name;
+        factory.endDictionaryItem();
+    }
+
+    if (!measure.isNull())
+    {
+        factory.beginDictionaryItem("Measure");
+        factory << measure;
+        factory.endDictionaryItem();
+    }
+
+    if (isUserRegion)
+    {
+        factory.beginDictionaryItem(USER_REGION_KEY);
+        factory << true;
+        factory.endDictionaryItem();
+    }
+
+    factory.endDictionary();
+    return factory.takeObject();
+}
+
+std::vector<PDFObject> PDFViewport::getViewportItems(const PDFDocumentBuilder* builder, PDFObjectReference page, bool* isPageValid)
+{
+    std::vector<PDFObject> items;
+
+    const PDFDictionary* pageDictionary = page.isValid() ? builder->getDictionaryFromObject(builder->getObjectByReference(page)) : nullptr;
+    *isPageValid = pageDictionary != nullptr;
+
+    if (pageDictionary)
+    {
+        const PDFObject& viewports = builder->getObject(pageDictionary->get("VP"));
+        if (viewports.isArray())
+        {
+            const PDFArray* array = viewports.getArray();
+            items.reserve(array->getCount() + 1);
+            for (size_t i = 0; i < array->getCount(); ++i)
+            {
+                items.push_back(array->getItem(i));
+            }
+        }
+        else if (viewports.isDictionary())
+        {
+            // Single viewport instead of an array is tolerated
+            items.push_back(pageDictionary->get("VP"));
+        }
+    }
+
+    return items;
+}
+
+void PDFViewport::setViewportItems(PDFDocumentBuilder* builder, PDFObjectReference page, std::vector<PDFObject> items)
+{
+    PDFDictionaryBuilder pageDictionary = PDFObjectUtils::copyDictionary(builder->getStorage(), builder->getObjectByReference(page));
+
+    if (items.empty())
+    {
+        pageDictionary.removeEntry("VP");
+    }
+    else
+    {
+        pageDictionary.setEntry(PDFInplaceOrMemoryString("VP"), PDFObject::createArray(PDFArrayBuilder(std::move(items))));
+    }
+
+    builder->setObject(page, PDFObject::createDictionary(std::move(pageDictionary)));
+}
+
+bool PDFViewport::addViewport(PDFDocumentBuilder* builder, PDFObjectReference page, PDFObject viewport)
+{
+    bool isPageValid = false;
+    std::vector<PDFObject> items = getViewportItems(builder, page, &isPageValid);
+
+    if (!isPageValid)
+    {
+        return false;
+    }
+
+    items.push_back(std::move(viewport));
+    setViewportItems(builder, page, std::move(items));
+    return true;
+}
+
+bool PDFViewport::replaceViewport(PDFDocumentBuilder* builder, PDFObjectReference page, size_t index, PDFObject viewport)
+{
+    bool isPageValid = false;
+    std::vector<PDFObject> items = getViewportItems(builder, page, &isPageValid);
+
+    if (!isPageValid || index >= items.size())
+    {
+        return false;
+    }
+
+    items[index] = std::move(viewport);
+    setViewportItems(builder, page, std::move(items));
+    return true;
+}
+
+bool PDFViewport::removeViewport(PDFDocumentBuilder* builder, PDFObjectReference page, size_t index)
+{
+    bool isPageValid = false;
+    std::vector<PDFObject> items = getViewportItems(builder, page, &isPageValid);
+
+    if (!isPageValid || index >= items.size())
+    {
+        return false;
+    }
+
+    items.erase(std::next(items.begin(), index));
+    setViewportItems(builder, page, std::move(items));
+    return true;
 }
 
 }   // namespace pdf

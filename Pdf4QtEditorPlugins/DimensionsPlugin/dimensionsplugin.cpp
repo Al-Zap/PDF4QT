@@ -44,6 +44,8 @@
 #include <QDir>
 #include <QFileDialog>
 #include <QFontMetricsF>
+#include <QInputDialog>
+#include <QLineEdit>
 #include <QLocale>
 #include <QMenu>
 #include <QMessageBox>
@@ -87,8 +89,14 @@ QString escapeCsvField(const QString& fieldText)
 /// "L = 12'-6 1/2\"") to its numeric value and its unit, so the exported
 /// values can be summed in a spreadsheet. Feet and inches are converted
 /// to decimal feet. Returns false, if no number was recognized.
-bool splitMeasurementText(const QString& text, const QLocale& locale, double& value, QString& unit)
+bool splitMeasurementText(const QString& measurementText, const QLocale& locale, double& value, QString& unit)
 {
+    // An area is displayed together with its perimeter ("A = 120.00 sq ft, P = 44'-0\""),
+    // the first quantity is the value of the measurement
+    static const QRegularExpression nextQuantityExpression(QStringLiteral(",\\s+\\S+\\s*="));
+    const QRegularExpressionMatch nextQuantityMatch = nextQuantityExpression.match(measurementText);
+    const QString text = nextQuantityMatch.hasMatch() ? measurementText.left(nextQuantityMatch.capturedStart()) : measurementText;
+
     // Feet and inches with an optional fraction of an inch
     static const QRegularExpression feetAndInchesExpression(QStringLiteral("(-?)(\\d+)'-(\\d+)(?: (\\d+)/(\\d+))?\""));
     const QRegularExpressionMatch feetAndInchesMatch = feetAndInchesExpression.match(text);
@@ -158,6 +166,7 @@ DimensionsPlugin::DimensionsPlugin() :
     m_scaleMenu(nullptr),
     m_scalePerSheetAction(nullptr),
     m_snapToDrawingAction(nullptr),
+    m_showScaleRegionsAction(nullptr),
     m_statusBarScaleButton(nullptr),
     m_statusBarPageIndex(-1)
 {
@@ -180,6 +189,7 @@ void DimensionsPlugin::setWidget(pdf::PDFWidget* widget)
     QAction* rectangleAreaDimensionAction = new QAction(QIcon(":/pdfplugins/dimensiontool/rectangle-area.svg"), tr("R&ectangle Area"), this);
     QAction* angleAction = new QAction(QIcon(":/pdfplugins/dimensiontool/angle.svg"), tr("An&gle"), this);
     QAction* calibrateAction = new QAction(QIcon(":/pdfplugins/dimensiontool/calibrate.svg"), tr("Cali&brate Scale"), this);
+    QAction* scaleRegionAction = new QAction(QIcon(":/pdfplugins/dimensiontool/scale-region.svg"), tr("Scale &Region"), this);
 
     horizontalDimensionAction->setObjectName("dimensiontool_LinearHorizontalAction");
     verticalDimensionAction->setObjectName("dimensiontool_LinearVerticalAction");
@@ -191,6 +201,7 @@ void DimensionsPlugin::setWidget(pdf::PDFWidget* widget)
     rectangleAreaDimensionAction->setObjectName("dimensiontool_RectangleAreaAction");
     angleAction->setObjectName("dimensiontool_AngleAction");
     calibrateAction->setObjectName("dimensiontool_CalibrateAction");
+    scaleRegionAction->setObjectName("dimensiontool_ScaleRegionAction");
 
     horizontalDimensionAction->setCheckable(true);
     verticalDimensionAction->setCheckable(true);
@@ -202,9 +213,13 @@ void DimensionsPlugin::setWidget(pdf::PDFWidget* widget)
     rectangleAreaDimensionAction->setCheckable(true);
     angleAction->setCheckable(true);
     calibrateAction->setCheckable(true);
+    scaleRegionAction->setCheckable(true);
 
     calibrateAction->setToolTip(tr("Pick two points of a known distance in the document to calculate the scale of the drawing (S)"));
     calibrateAction->setShortcut(QKeySequence(Qt::Key_S));
+    scaleRegionAction->setToolTip(tr("Drag a rectangle around a part of the sheet drawn in its own scale (a detail, an enlarged plan) and enter its scale. "
+                                     "Measurements inside of the region use this scale, calibrating inside of it changes only the region. "
+                                     "The region is saved in the document."));
     polylineDimensionAction->setToolTip(tr("Measure the length of an open polyline. Double click or press Enter to finish it."));
     perimeterDimensionAction->setToolTip(tr("Measure the perimeter of a polygon. Click the first point, double click or press Enter to finish it."));
     areaDimensionAction->setToolTip(tr("Measure the area of a polygon. Click the first point, double click or press Enter to finish it."));
@@ -219,6 +234,7 @@ void DimensionsPlugin::setWidget(pdf::PDFWidget* widget)
     m_dimensionTools[DimensionTool::RectangleArea] = new DimensionTool(DimensionTool::RectangleArea, widget->getDrawWidgetProxy(), rectangleAreaDimensionAction, this);
     m_dimensionTools[DimensionTool::Angle] = new DimensionTool(DimensionTool::Angle, widget->getDrawWidgetProxy(), angleAction, this);
     m_dimensionTools[DimensionTool::Calibrate] = new DimensionTool(DimensionTool::Calibrate, widget->getDrawWidgetProxy(), calibrateAction, this);
+    m_dimensionTools[DimensionTool::ScaleRegion] = new DimensionTool(DimensionTool::ScaleRegion, widget->getDrawWidgetProxy(), scaleRegionAction, this);
 
     pdf::PDFToolManager* toolManager = widget->getToolManager();
     for (DimensionTool* tool : m_dimensionTools)
@@ -226,6 +242,7 @@ void DimensionsPlugin::setWidget(pdf::PDFWidget* widget)
         toolManager->addTool(tool);
         connect(tool, &DimensionTool::dimensionCreated, this, &DimensionsPlugin::onDimensionCreated);
         connect(tool, &DimensionTool::calibrationLinePicked, this, &DimensionsPlugin::onCalibrationLinePicked);
+        connect(tool, &DimensionTool::scaleRegionPicked, this, &DimensionsPlugin::onScaleRegionPicked);
         tool->setValueFormatter([this](const Dimension& dimension)
         {
             // The preview must use the same scale as the created measurement
@@ -294,6 +311,17 @@ void DimensionsPlugin::setWidget(pdf::PDFWidget* widget)
         }
     });
 
+    m_showScaleRegionsAction = new QAction(QIcon(":/pdfplugins/dimensiontool/show-scale-regions.svg"), tr("Show Scale &Regions"), this);
+    m_showScaleRegionsAction->setObjectName("dimensiontool_ShowScaleRegionsAction");
+    m_showScaleRegionsAction->setCheckable(true);
+    m_showScaleRegionsAction->setToolTip(tr("Outline the parts of the sheets, which have their own scale (scale regions and viewports of the drawing), with their scales"));
+    connect(m_showScaleRegionsAction, &QAction::toggled, this, [this](bool checked)
+    {
+        m_settingsStorage.getSettings().isScaleRegionsShown = checked;
+        m_settingsStorage.save();
+        updateGraphics();
+    });
+
     connect(m_showDimensionsAction, &QAction::triggered, this, &DimensionsPlugin::onShowDimensionsTriggered);
     connect(m_clearDimensionsAction, &QAction::triggered, this, &DimensionsPlugin::onClearDimensionsTriggered);
     connect(m_convertToAnnotationsAction, &QAction::triggered, this, &DimensionsPlugin::onConvertToAnnotationsTriggered);
@@ -307,6 +335,8 @@ void DimensionsPlugin::setWidget(pdf::PDFWidget* widget)
         // The settings were just loaded, they need not be stored again
         const QSignalBlocker blocker(m_snapToDrawingAction);
         m_snapToDrawingAction->setChecked(getSettings().isSnapToDrawing);
+        const QSignalBlocker regionsBlocker(m_showScaleRegionsAction);
+        m_showScaleRegionsAction->setChecked(getSettings().isScaleRegionsShown);
     }
 
     for (DimensionTool* tool : m_dimensionTools)
@@ -485,10 +515,9 @@ DimensionScale DimensionsPlugin::getRawViewportScale(const pdf::PDFViewport& vie
 
     // CAD applications plot also viewports, which are just a sliver - nothing
     // can be measured in them, but they would be reported as a scale of the sheet
-    const pdf::PDFReal minimalViewportSize = 4.0;
     const QRectF boundingBox = viewport.getBoundingBox();
 
-    if (boundingBox.width() < minimalViewportSize || boundingBox.height() < minimalViewportSize)
+    if (boundingBox.width() < MINIMAL_SCALE_REGION_SIZE || boundingBox.height() < MINIMAL_SCALE_REGION_SIZE)
     {
         return DimensionScale();
     }
@@ -509,6 +538,12 @@ DimensionScale DimensionsPlugin::getSingleRawViewportScale(pdf::PDFInteger pageI
     DimensionScale result;
     for (const pdf::PDFViewport& viewport : pdf::PDFViewport::parseViewports(&storage, page->getViewports(&storage)))
     {
+        if (viewport.isUserRegion())
+        {
+            // Scale regions of the user are not a part of the drawing
+            continue;
+        }
+
         DimensionScale scale = getRawViewportScale(viewport, page->getUserUnit());
 
         if (!scale.isValid())
@@ -646,10 +681,10 @@ std::vector<QAction*> DimensionsPlugin::getActions() const
 
     for (size_t i = 0; i < m_dimensionTools.size(); ++i)
     {
-        if (i == size_t(DimensionTool::Calibrate))
+        if (i == size_t(DimensionTool::Calibrate) || i == size_t(DimensionTool::ScaleRegion))
         {
-            // Calibration is not a measurement, it is displayed together
-            // with the scale action
+            // Calibration and scale regions are not measurements, they are
+            // displayed together with the scale action
             continue;
         }
 
@@ -669,7 +704,13 @@ std::vector<QAction*> DimensionsPlugin::getActions() const
             result.push_back(calibrateTool->getAction());
         }
 
+        if (DimensionTool* scaleRegionTool = m_dimensionTools[DimensionTool::ScaleRegion])
+        {
+            result.push_back(scaleRegionTool->getAction());
+        }
+
         result.push_back(m_snapToDrawingAction);
+        result.push_back(m_showScaleRegionsAction);
 
         result.push_back(nullptr);
         result.push_back(m_showDimensionsAction);
@@ -701,7 +742,7 @@ std::vector<QAction*> DimensionsPlugin::getToolbarActions() const
 
     for (size_t i = 0; i < m_dimensionTools.size(); ++i)
     {
-        if (i != size_t(DimensionTool::Calibrate) && m_dimensionTools[i])
+        if (i != size_t(DimensionTool::Calibrate) && i != size_t(DimensionTool::ScaleRegion) && m_dimensionTools[i])
         {
             result.push_back(m_dimensionTools[i]->getAction());
         }
@@ -710,6 +751,11 @@ std::vector<QAction*> DimensionsPlugin::getToolbarActions() const
     if (DimensionTool* calibrateTool = m_dimensionTools[DimensionTool::Calibrate])
     {
         result.push_back(calibrateTool->getAction());
+    }
+
+    if (DimensionTool* scaleRegionTool = m_dimensionTools[DimensionTool::ScaleRegion])
+    {
+        result.push_back(scaleRegionTool->getAction());
     }
 
     return result;
@@ -727,13 +773,18 @@ void DimensionsPlugin::drawPage(QPainter* painter,
     Q_UNUSED(layoutGetter);
     Q_UNUSED(errors);
 
+    const DimensionsPluginSettings& settings = getSettings();
+
+    if (settings.isScaleRegionsShown || (m_dimensionTools[DimensionTool::ScaleRegion] && m_dimensionTools[DimensionTool::ScaleRegion]->isActive()))
+    {
+        drawScaleRegions(painter, pageIndex, pagePointToDevicePointMatrix, convertor);
+    }
+
     if (!m_showDimensionsAction || !m_showDimensionsAction->isChecked() || m_dimensions.empty())
     {
         // Nothing to draw
         return;
     }
-
-    const DimensionsPluginSettings& settings = getSettings();
 
     painter->setFont(settings.font);
     painter->setRenderHint(QPainter::Antialiasing, true);
@@ -951,7 +1002,7 @@ void DimensionsPlugin::drawPage(QPainter* painter,
     }
 }
 
-QString DimensionsPlugin::getDimensionText(const Dimension& dimension) const
+QString DimensionsPlugin::getDimensionText(const Dimension& dimension, bool isPerimeterOfAreaShown) const
 {
     QLocale locale;
     const DimensionsPluginSettings& settings = getSettings();
@@ -970,7 +1021,17 @@ QString DimensionsPlugin::getDimensionText(const Dimension& dimension) const
             return tr("p = %1").arg(settings.lengthUnit.formatLength(length));
 
         case Dimension::Area:
-            return tr("A = %1 %2").arg(locale.toString(dimension.getMeasuredValue() * scaleFactor * scaleFactor * settings.areaUnit.scale, 'f', 2), settings.areaUnit.symbol);
+        {
+            const QString areaText = locale.toString(dimension.getMeasuredValue() * scaleFactor * scaleFactor * settings.areaUnit.scale, 'f', 2);
+            if (!isPerimeterOfAreaShown || dimension.getPolygon().size() < 3)
+            {
+                return tr("A = %1 %2").arg(areaText, settings.areaUnit.symbol);
+            }
+
+            // Takeoff of an area needs also its perimeter (curbs, edges, trenches around it)
+            const pdf::PDFReal perimeter = Dimension::computeMeasuredValue(Dimension::Perimeter, getClosedPolygon(dimension.getPolygon()), getUserUnit(dimension.getPageIndex()));
+            return tr("A = %1 %2, P = %3").arg(areaText, settings.areaUnit.symbol, settings.lengthUnit.formatLength(perimeter * scaleFactor * settings.lengthUnit.scale));
+        }
 
         case Dimension::Angular:
             return QString("%1 %2").arg(locale.toString(dimension.getMeasuredValue() * settings.angleUnit.scale, 'f', 2), settings.angleUnit.symbol);
@@ -1161,6 +1222,30 @@ void DimensionsPlugin::onCalibrationLinePicked(pdf::PDFInteger pageIndex, std::v
     // then the calibration corrects that scale (for example a sheet printed at
     // the half size), otherwise it sets the scale of the sheet
     const QPointF lineCenter = points.empty() ? QPointF() : (points.front() + points.back()) * 0.5;
+
+    // A line in a scale region of the user calibrates only that region
+    if (const std::optional<ScaleRegion> region = points.empty() ? std::nullopt : getScaleRegionAt(pageIndex, lineCenter))
+    {
+        ScaleDialog dialog(m_widget, measuredLength, region->scale);
+        dialog.setRegionName(region->name);
+        if (dialog.exec() == QDialog::Accepted && dialog.getScale().isValid())
+        {
+            DimensionScale scale = dialog.getScale();
+            if (!scale.getName().isEmpty())
+            {
+                m_settingsStorage.addPreset(scale);
+                m_settingsStorage.save();
+            }
+            else
+            {
+                // The calibrated scale is displayed as people read it (1 in = 15 ft)
+                scale = scale.getReadable();
+            }
+
+            writeScaleRegion(pageIndex, region->index, region->rectangle, dialog.getRegionName(), scale);
+        }
+        return;
+    }
     const DimensionScale drawingScale = points.empty() ? DimensionScale() : getRawScaleFromViewport(pageIndex, lineCenter);
 
     DimensionScale currentScale = drawingScale.isValid() ? applyDrawingCorrection(drawingScale, getDrawingCorrection(pageIndex)).getReadable() : getScaleForPage(pageIndex);
@@ -1209,6 +1294,50 @@ void DimensionsPlugin::onScaleMenuAboutToShow()
         m_scaleMenu->addAction(calibrateTool->getAction());
     }
 
+    if (DimensionTool* scaleRegionTool = m_dimensionTools[DimensionTool::ScaleRegion])
+    {
+        m_scaleMenu->addAction(scaleRegionTool->getAction());
+    }
+
+    // Scale regions of the sheet can be changed or removed here
+    for (const ScaleRegion& region : getScaleRegions(pageIndex))
+    {
+        QMenu* regionMenu = m_scaleMenu->addMenu(tr("Region %1: %2").arg(region.name.isEmpty() ? tr("(unnamed)") : region.name,
+                                                                         region.scale.isValid() ? region.scale.getDisplayName() : tr("no scale")));
+        regionMenu->setObjectName("dimensiontool_ScaleRegionMenu");
+
+        QAction* changeScaleAction = regionMenu->addAction(tr("Change Scale..."));
+        connect(changeScaleAction, &QAction::triggered, this, [this, pageIndex, region]()
+        {
+            ScaleDialog dialog(m_widget, region.scale.isValid() ? region.scale : getScaleForPage(pageIndex), ScaleDialog::Mode::Edit);
+            dialog.setRegionName(region.name);
+            if (dialog.exec() == QDialog::Accepted && dialog.getScale().isValid())
+            {
+                const DimensionScale scale = dialog.getScale();
+                if (!scale.getName().isEmpty())
+                {
+                    m_settingsStorage.addPreset(scale);
+                    m_settingsStorage.save();
+                }
+                writeScaleRegion(pageIndex, region.index, region.rectangle, dialog.getRegionName(), scale);
+            }
+        });
+
+        QAction* renameAction = regionMenu->addAction(tr("Rename..."));
+        connect(renameAction, &QAction::triggered, this, [this, pageIndex, region]()
+        {
+            bool ok = false;
+            const QString name = QInputDialog::getText(m_widget, tr("Rename Scale Region"), tr("Name"), QLineEdit::Normal, region.name, &ok).trimmed();
+            if (ok && name != region.name)
+            {
+                writeScaleRegion(pageIndex, region.index, region.rectangle, name, region.scale);
+            }
+        });
+
+        QAction* removeAction = regionMenu->addAction(tr("Remove"));
+        connect(removeAction, &QAction::triggered, this, [this, pageIndex, region]() { removeScaleRegion(pageIndex, region.index); });
+    }
+
     QAction* customScaleAction = m_scaleMenu->addAction(tr("&Custom Scale..."));
     connect(customScaleAction, &QAction::triggered, this, &DimensionsPlugin::onCustomScaleTriggered);
 
@@ -1218,6 +1347,7 @@ void DimensionsPlugin::onScaleMenuAboutToShow()
     m_scaleMenu->addSeparator();
     m_scaleMenu->addAction(m_scalePerSheetAction);
     m_scaleMenu->addAction(m_snapToDrawingAction);
+    m_scaleMenu->addAction(m_showScaleRegionsAction);
 
     const QString pageKey = getPageKey(pageIndex);
     if (findPageScale(pageIndex))
@@ -1645,12 +1775,32 @@ bool DimensionsPlugin::createDimensionAnnotation(pdf::PDFDocumentBuilder* builde
 
 pdf::PDFObject DimensionsPlugin::createMeasureDictionary(const Dimension& dimension) const
 {
+    return createMeasureDictionary(getEffectiveScale(dimension), getUserUnit(dimension.getPageIndex()));
+}
+
+pdf::PDFReal DimensionsPlugin::getUserUnit(pdf::PDFInteger pageIndex) const
+{
+    if (!m_document || pageIndex < 0 || size_t(pageIndex) >= m_document->getCatalog()->getPageCount())
+    {
+        return 1.0;
+    }
+
+    return m_document->getCatalog()->getPage(size_t(pageIndex))->getUserUnit();
+}
+
+std::vector<QPointF> DimensionsPlugin::getClosedPolygon(std::vector<QPointF> polygon)
+{
+    if (polygon.size() > 1 && polygon.front() != polygon.back())
+    {
+        polygon.push_back(polygon.front());
+    }
+
+    return polygon;
+}
+
+pdf::PDFObject DimensionsPlugin::createMeasureDictionary(const DimensionScale& scale, pdf::PDFReal userUnit) const
+{
     const DimensionsPluginSettings& settings = getSettings();
-    const DimensionScale scale = getEffectiveScale(dimension);
-    const pdf::PDFCatalog* catalog = m_document->getCatalog();
-    const pdf::PDFInteger pageIndex = dimension.getPageIndex();
-    const bool isPageValid = pageIndex >= 0 && size_t(pageIndex) < catalog->getPageCount();
-    const pdf::PDFReal userUnit = isPageValid ? catalog->getPage(size_t(pageIndex))->getUserUnit() : 1.0;
     const pdf::PDFReal scaleFactor = scale.getScaleFactor();
 
     // Count of the length units, which correspond to a single unit
@@ -1921,7 +2071,8 @@ std::vector<DimensionsPlugin::MeasurementAnnotation> DimensionsPlugin::getMeasur
 
                 // Only the annotations displaying exactly the value computed by this
                 // plugin are recognized, a text edited by the user is never replaced
-                if (getDimensionText(dimension) == annotation->getContents())
+                if (getDimensionText(dimension) == annotation->getContents() ||
+                    (type == Dimension::Area && getDimensionText(dimension, false) == annotation->getContents()))
                 {
                     result.push_back(MeasurementAnnotation{ annotationReference, qMove(dimension), annotation->getContents() });
                     break;
@@ -2132,7 +2283,7 @@ DimensionScale DimensionsPlugin::getScaleForPoint(pdf::PDFInteger pageIndex, con
     return getScaleForPage(pageIndex, source);
 }
 
-std::vector<DimensionScale> DimensionsPlugin::getViewportScales(pdf::PDFInteger pageIndex, bool* isUnitAssumed) const
+std::vector<DimensionScale> DimensionsPlugin::getViewportScales(pdf::PDFInteger pageIndex, bool* isUnitAssumed, bool includeUserRegions) const
 {
     std::vector<DimensionScale> scales;
 
@@ -2153,8 +2304,18 @@ std::vector<DimensionScale> DimensionsPlugin::getViewportScales(pdf::PDFInteger 
 
     for (const pdf::PDFViewport& viewport : pdf::PDFViewport::parseViewports(&storage, page->getViewports(&storage)))
     {
+        if (viewport.isUserRegion() && !includeUserRegions)
+        {
+            continue;
+        }
+
         bool isViewportUnitAssumed = false;
-        DimensionScale scale = applyDrawingCorrection(getRawViewportScale(viewport, page->getUserUnit(), &isViewportUnitAssumed), correction);
+        DimensionScale scale = getRawViewportScale(viewport, page->getUserUnit(), &isViewportUnitAssumed);
+        if (!viewport.isUserRegion())
+        {
+            // The scale of a region was entered by the user exactly, it is never corrected
+            scale = applyDrawingCorrection(scale, correction);
+        }
 
         if (isUnitAssumed && scale.isValid() && isViewportUnitAssumed)
         {
@@ -2173,6 +2334,19 @@ std::vector<DimensionScale> DimensionsPlugin::getViewportScales(pdf::PDFInteger 
 QString DimensionsPlugin::getCurrentScaleText() const
 {
     const pdf::PDFInteger pageIndex = getCurrentPageIndex();
+    const QString text = getSheetScaleText(pageIndex);
+    const int regionCount = int(getScaleRegions(pageIndex).size());
+
+    if (regionCount > 0)
+    {
+        return tr("%1 + %n scale region(s)", nullptr, regionCount).arg(text);
+    }
+
+    return text;
+}
+
+QString DimensionsPlugin::getSheetScaleText(pdf::PDFInteger pageIndex) const
+{
     bool isUnitAssumed = false;
     const std::vector<DimensionScale> viewportScales = getViewportScales(pageIndex, &isUnitAssumed);
 
@@ -2256,6 +2430,12 @@ DimensionScale DimensionsPlugin::getScaleFromDocument() const
 
         for (const pdf::PDFViewport& viewport : viewports)
         {
+            if (viewport.isUserRegion())
+            {
+                // A scale region applies only to its part of the sheet
+                continue;
+            }
+
             DimensionScale scale = getRawViewportScale(viewport, page->getUserUnit());
 
             if (!scale.isValid())
@@ -2285,11 +2465,20 @@ DimensionScale DimensionsPlugin::getScaleFromDocument() const
 
 DimensionScale DimensionsPlugin::getScaleFromViewport(pdf::PDFInteger pageIndex, const QPointF& point) const
 {
-    return applyDrawingCorrection(getRawScaleFromViewport(pageIndex, point), getDrawingCorrection(pageIndex));
+    bool isUserRegion = false;
+    DimensionScale scale = getRawScaleFromViewport(pageIndex, point, &isUserRegion);
+
+    // The scale of a region was entered by the user exactly, it is never corrected
+    return isUserRegion ? scale : applyDrawingCorrection(scale, getDrawingCorrection(pageIndex));
 }
 
-DimensionScale DimensionsPlugin::getRawScaleFromViewport(pdf::PDFInteger pageIndex, const QPointF& point) const
+DimensionScale DimensionsPlugin::getRawScaleFromViewport(pdf::PDFInteger pageIndex, const QPointF& point, bool* isUserRegion) const
 {
+    if (isUserRegion)
+    {
+        *isUserRegion = false;
+    }
+
     if (!m_document)
     {
         return DimensionScale();
@@ -2321,6 +2510,11 @@ DimensionScale DimensionsPlugin::getRawScaleFromViewport(pdf::PDFInteger pageInd
         DimensionScale scale = getRawViewportScale(*it, page->getUserUnit());
         if (scale.isValid())
         {
+            if (isUserRegion)
+            {
+                *isUserRegion = it->isUserRegion();
+            }
+
             return scale;
         }
     }
@@ -2400,6 +2594,263 @@ void DimensionsPlugin::updateGraphics()
     {
         m_widget->getDrawWidget()->getWidget()->update();
     }
+}
+
+void DimensionsPlugin::onScaleRegionPicked(pdf::PDFInteger pageIndex, QRectF rectangle)
+{
+    if (DimensionTool* scaleRegionTool = m_dimensionTools[DimensionTool::ScaleRegion])
+    {
+        // A region is a single operation, the tool is not needed anymore
+        scaleRegionTool->setActive(false);
+    }
+
+    if (!m_document || pageIndex < 0 || size_t(pageIndex) >= m_document->getCatalog()->getPageCount())
+    {
+        return;
+    }
+
+    if (!canCreateAnnotations())
+    {
+        QMessageBox::warning(m_widget, tr("Scale Region"), tr("The document does not permit changes, the scale region cannot be saved in it."));
+        return;
+    }
+
+    rectangle = rectangle.normalized();
+    if (rectangle.width() < MINIMAL_SCALE_REGION_SIZE || rectangle.height() < MINIMAL_SCALE_REGION_SIZE)
+    {
+        QMessageBox::warning(m_widget, tr("Scale Region"), tr("The region is too small. Drag a rectangle around the part of the sheet, which has its own scale."));
+        return;
+    }
+
+    // The scale, which applies in the middle of the region now, is offered
+    const DimensionScale currentScale = getScaleForDisplay(getScaleForPoint(pageIndex, rectangle.center())).getReadable();
+    ScaleDialog dialog(m_widget, currentScale, ScaleDialog::Mode::Edit);
+    dialog.setRegionName(tr("Region %1").arg(getScaleRegions(pageIndex).size() + 1));
+
+    if (dialog.exec() != QDialog::Accepted || !dialog.getScale().isValid())
+    {
+        return;
+    }
+
+    const DimensionScale scale = dialog.getScale();
+    if (!scale.getName().isEmpty())
+    {
+        m_settingsStorage.addPreset(scale);
+        m_settingsStorage.save();
+    }
+
+    writeScaleRegion(pageIndex, std::nullopt, rectangle, dialog.getRegionName(), scale);
+}
+
+std::vector<DimensionsPlugin::ScaleRegion> DimensionsPlugin::getScaleRegions(pdf::PDFInteger pageIndex) const
+{
+    std::vector<ScaleRegion> regions;
+
+    if (!m_document || pageIndex < 0 || size_t(pageIndex) >= m_document->getCatalog()->getPageCount())
+    {
+        return regions;
+    }
+
+    const pdf::PDFObjectStorage& storage = m_document->getStorage();
+    const pdf::PDFPage* page = m_document->getCatalog()->getPage(size_t(pageIndex));
+
+    for (const pdf::PDFViewport& viewport : pdf::PDFViewport::parseViewports(&storage, page->getViewports(&storage)))
+    {
+        if (viewport.isUserRegion())
+        {
+            regions.push_back(ScaleRegion{ viewport.getIndex(), viewport.getBoundingBox(), viewport.getName(), getRawViewportScale(viewport, page->getUserUnit()) });
+        }
+    }
+
+    return regions;
+}
+
+std::optional<DimensionsPlugin::ScaleRegion> DimensionsPlugin::getScaleRegionAt(pdf::PDFInteger pageIndex, const QPointF& point) const
+{
+    if (!m_document || pageIndex < 0 || size_t(pageIndex) >= m_document->getCatalog()->getPageCount())
+    {
+        return std::nullopt;
+    }
+
+    const pdf::PDFObjectStorage& storage = m_document->getStorage();
+    const pdf::PDFPage* page = m_document->getCatalog()->getPage(size_t(pageIndex));
+    const std::vector<pdf::PDFViewport> viewports = pdf::PDFViewport::parseViewports(&storage, page->getViewports(&storage));
+
+    // The same rule as in getRawScaleFromViewport - the last viewport with a usable
+    // scale wins, so the region is returned only, if its scale applies at the point
+    for (auto it = viewports.crbegin(); it != viewports.crend(); ++it)
+    {
+        if (!it->getBoundingBox().contains(point))
+        {
+            continue;
+        }
+
+        DimensionScale scale = getRawViewportScale(*it, page->getUserUnit());
+        if (!scale.isValid())
+        {
+            continue;
+        }
+
+        if (!it->isUserRegion())
+        {
+            break;
+        }
+
+        return ScaleRegion{ it->getIndex(), it->getBoundingBox(), it->getName(), qMove(scale) };
+    }
+
+    return std::nullopt;
+}
+
+bool DimensionsPlugin::writeScaleRegion(pdf::PDFInteger pageIndex, std::optional<size_t> index, const QRectF& rectangle, const QString& name, const DimensionScale& scale)
+{
+    if (!scale.isValid())
+    {
+        return false;
+    }
+
+    const pdf::PDFObject viewport = pdf::PDFViewport::createViewport(rectangle, name, createMeasureDictionary(scale, getUserUnit(pageIndex)), true);
+    return modifyScaleRegions(pageIndex, [index, &viewport](pdf::PDFDocumentBuilder* builder, pdf::PDFObjectReference page)
+    {
+        return index.has_value() ? pdf::PDFViewport::replaceViewport(builder, page, *index, viewport)
+                                 : pdf::PDFViewport::addViewport(builder, page, viewport);
+    });
+}
+
+bool DimensionsPlugin::removeScaleRegion(pdf::PDFInteger pageIndex, size_t index)
+{
+    return modifyScaleRegions(pageIndex, [index](pdf::PDFDocumentBuilder* builder, pdf::PDFObjectReference page)
+    {
+        return pdf::PDFViewport::removeViewport(builder, page, index);
+    });
+}
+
+bool DimensionsPlugin::modifyScaleRegions(pdf::PDFInteger pageIndex, const std::function<bool(pdf::PDFDocumentBuilder*, pdf::PDFObjectReference)>& modification)
+{
+    if (!m_document || !m_widget || pageIndex < 0 || size_t(pageIndex) >= m_document->getCatalog()->getPageCount() || !canCreateAnnotations())
+    {
+        return false;
+    }
+
+    // Saved measurements, which display the value computed with the scale now in effect
+    const std::vector<MeasurementAnnotation> annotations = getMeasurementAnnotations();
+
+    // The region is a part of the document, so it is saved with it and the change
+    // is a single step in the undo history
+    pdf::PDFDocumentModifier modifier(m_document);
+    const pdf::PDFObjectReference page = m_document->getCatalog()->getPage(size_t(pageIndex))->getPageReference();
+
+    if (!modification(modifier.getBuilder(), page) || !modifier.finalize())
+    {
+        return false;
+    }
+
+    Q_EMIT m_widget->getToolManager()->documentModified(pdf::PDFModifiedDocument(modifier.getDocument(), nullptr, modifier.getFlags()));
+
+    updateDimensionScales();
+    updateScaleAction();
+    updateGraphics();
+    offerMeasurementAnnotationsUpdate(annotations);
+    return true;
+}
+
+void DimensionsPlugin::updateDimensionScales()
+{
+    // Temporary measurements follow the scale regions, which they lie in
+    for (Dimension& dimension : m_dimensions)
+    {
+        if (!dimension.getPolygon().empty())
+        {
+            dimension.setScale(getScaleFromViewport(dimension.getPageIndex(), dimension.getPolygon().front()));
+        }
+    }
+}
+
+void DimensionsPlugin::drawScaleRegions(QPainter* painter,
+                                        pdf::PDFInteger pageIndex,
+                                        const QTransform& pagePointToDevicePointMatrix,
+                                        const pdf::PDFColorConvertor& convertor) const
+{
+    if (!m_document || pageIndex < 0 || size_t(pageIndex) >= m_document->getCatalog()->getPageCount())
+    {
+        return;
+    }
+
+    const pdf::PDFObjectStorage& storage = m_document->getStorage();
+    const pdf::PDFPage* page = m_document->getCatalog()->getPage(size_t(pageIndex));
+    const std::vector<pdf::PDFViewport> viewports = pdf::PDFViewport::parseViewports(&storage, page->getViewports(&storage));
+
+    if (viewports.empty())
+    {
+        return;
+    }
+
+    const pdf::PDFReal correction = getDrawingCorrection(pageIndex);
+
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing, true);
+    QFont font = getSettings().font;
+    font.setPointSizeF(qMax(font.pointSizeF() * 0.9, 6.0));
+    painter->setFont(font);
+    const QFontMetricsF fontMetrics(painter->font());
+    const qreal margin = pdf::PDFWidgetUtils::scaleDPI_x(painter->device(), 3);
+
+    for (const pdf::PDFViewport& viewport : viewports)
+    {
+        DimensionScale scale = getRawViewportScale(viewport, page->getUserUnit());
+        if (!scale.isValid())
+        {
+            // Only the parts of the sheet with a usable scale are interesting
+            continue;
+        }
+
+        if (!viewport.isUserRegion())
+        {
+            scale = applyDrawingCorrection(scale, correction);
+        }
+
+        // Scale regions of the user are blue, viewports of the drawing gray
+        const QColor color = viewport.isUserRegion() ? QColor(0, 102, 204) : QColor(128, 128, 128);
+        QPen pen(convertor.convert(color, false, true));
+        pen.setCosmetic(true);
+        pen.setWidthF(pdf::PDFWidgetUtils::scaleDPI_x(painter->device(), viewport.isUserRegion() ? 1.5 : 1.0));
+        pen.setStyle(Qt::DashLine);
+
+        const QPolygonF devicePolygon = pagePointToDevicePointMatrix.map(QPolygonF(viewport.getBoundingBox()));
+        painter->setPen(pen);
+        painter->setBrush(Qt::NoBrush);
+        painter->drawPolygon(devicePolygon);
+
+        QString text = scale.getDisplayName();
+        if (!viewport.getName().isEmpty())
+        {
+            text = QString("%1: %2").arg(viewport.getName(), text);
+        }
+        if (!viewport.isUserRegion())
+        {
+            text = tr("%1 (drawing)").arg(text);
+        }
+
+        // Label is in the top left corner of the region, as it is displayed
+        const QRectF deviceRect = devicePolygon.boundingRect();
+        QRectF textRect = fontMetrics.boundingRect(text);
+        textRect.moveTopLeft(deviceRect.topLeft() + QPointF(margin, margin));
+        const QRectF backgroundRect = textRect.adjusted(-margin * 0.5, 0, margin * 0.5, 0);
+
+        if (backgroundRect.width() > deviceRect.width() || backgroundRect.height() > deviceRect.height())
+        {
+            // The region is too small at this zoom for a label
+            continue;
+        }
+
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(convertor.convert(QColor(255, 255, 255, 220), true, false));
+        painter->drawRect(backgroundRect);
+        painter->setPen(convertor.convert(color, false, true));
+        painter->drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, text);
+    }
+
+    painter->restore();
 }
 
 }   // namespace pdfplugin

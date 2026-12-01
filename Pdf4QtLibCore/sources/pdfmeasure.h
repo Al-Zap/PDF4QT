@@ -34,6 +34,7 @@
 namespace pdf
 {
 class PDFObjectStorage;
+class PDFDocumentBuilder;
 
 /// Number format dictionary. It describes, how a numerical value is converted
 /// to a text string presented to the user, including the unit label, the number
@@ -239,10 +240,63 @@ public:
     const QString& getName() const { return m_name; }
     const PDFMeasure& getMeasure() const { return m_measure; }
 
+    /// Returns true, if the viewport is a scale region drawn by the user in this
+    /// application (and not a viewport plotted by a CAD application). The scale
+    /// of such a region is set exactly by the user, so it is never corrected
+    /// together with the scales of the drawing.
+    bool isUserRegion() const { return m_isUserRegion; }
+
+    /// Returns index of the viewport in the VP array of the page. Viewports
+    /// skipped by the parser are counted too, so the index can be passed
+    /// to \p replaceViewport and \p removeViewport.
+    size_t getIndex() const { return m_index; }
+
+    /// Creates a viewport dictionary
+    /// \param boundingBox Region of the page, in which the measure is valid
+    /// \param name Name of the viewport (can be empty)
+    /// \param measure Measure dictionary
+    /// \param isUserRegion Viewport is a scale region drawn by the user
+    static PDFObject createViewport(const QRectF& boundingBox, const QString& name, PDFObject measure, bool isUserRegion);
+
+    /// Appends the viewport at the end of the VP array of the page, so it takes
+    /// precedence over the viewports overlapping it. Returns false, if the page
+    /// is not valid.
+    /// \param builder Document builder
+    /// \param page Reference to the page dictionary
+    /// \param viewport Viewport dictionary, see \p createViewport
+    static bool addViewport(PDFDocumentBuilder* builder, PDFObjectReference page, PDFObject viewport);
+
+    /// Replaces the viewport at the given index of the VP array of the page.
+    /// Returns false, if the page or the index is not valid.
+    /// \param builder Document builder
+    /// \param page Reference to the page dictionary
+    /// \param index Index of the viewport in the VP array, see \p getIndex
+    /// \param viewport New viewport dictionary
+    static bool replaceViewport(PDFDocumentBuilder* builder, PDFObjectReference page, size_t index, PDFObject viewport);
+
+    /// Removes the viewport at the given index of the VP array of the page. The VP
+    /// entry is removed from the page, when the last viewport is removed. Returns
+    /// false, if the page or the index is not valid.
+    /// \param builder Document builder
+    /// \param page Reference to the page dictionary
+    /// \param index Index of the viewport in the VP array, see \p getIndex
+    static bool removeViewport(PDFDocumentBuilder* builder, PDFObjectReference page, size_t index);
+
+    /// Key of the viewport dictionary, which marks the scale regions drawn by the user
+    static constexpr const char* USER_REGION_KEY = "PDF4QT_ScaleRegion";
+
 private:
+    /// Returns the items of the VP array of the page (not dereferenced)
+    static std::vector<PDFObject> getViewportItems(const PDFDocumentBuilder* builder, PDFObjectReference page, bool* isPageValid);
+
+    /// Writes the VP array of the page, an empty array removes the entry
+    static void setViewportItems(PDFDocumentBuilder* builder, PDFObjectReference page, std::vector<PDFObject> items);
+
     QRectF m_boundingBox;
     QString m_name;
     PDFMeasure m_measure;
+    bool m_isUserRegion = false;
+    size_t m_index = 0;
 };
 
 }   // namespace pdf
