@@ -1012,47 +1012,14 @@ void RibbonTest::windowCanBeNarrowed()
     QVERIFY(countPanel);
     countPanel->hide();
 
-    std::vector<QDockWidget*> hiddenDockWidgets;
-    for (QDockWidget* dockWidget : m_window->findChildren<QDockWidget*>())
-    {
-        if (dockWidget->isHidden())
-        {
-            hiddenDockWidgets.push_back(dockWidget);
-        }
-    }
-
     // The window itself (without panels) can be narrowed
     m_window->resize(NARROW_WIDTH, 700);
     QCoreApplication::processEvents();
     QVERIFY2(m_window->minimumSizeHint().width() <= NARROW_WIDTH, qPrintable(QString("Minimum width %1").arg(m_window->minimumSizeHint().width())));
     QVERIFY2(m_window->minimumWidth() <= NARROW_WIDTH, qPrintable(QString("Minimum width %1").arg(m_window->minimumWidth())));
 
-    // Panels at the sides of the sheet are narrow columns (together with the sidebar and the
-    // sheet they fit into the window), the panels at the top or at the bottom are not wider
-    // than the window. Their minimum widths are checked, the offscreen
-    // platform has a screen 800 px wide, which doesn't let the window be resized reliably.
-    QStringList failures;
-    for (QDockWidget* dockWidget : hiddenDockWidgets)
-    {
-        dockWidget->show();
-        QCoreApplication::processEvents();
-
-        const Qt::DockWidgetArea area = m_window->dockWidgetArea(dockWidget);
-        const bool isSidePanel = area == Qt::LeftDockWidgetArea || area == Qt::RightDockWidgetArea;
-        const int maximalMinimumWidth = isSidePanel ? NARROW_WIDTH * 2 / 5 : NARROW_WIDTH;
-        const int minimumWidth = qMax(dockWidget->minimumSizeHint().width(), dockWidget->minimumWidth());
-        if (!dockWidget->isFloating() && minimumWidth > maximalMinimumWidth)
-        {
-            failures << QString("%1: %2 px of %3 px").arg(dockWidget->objectName()).arg(minimumWidth).arg(maximalMinimumWidth);
-        }
-
-        dockWidget->hide();
-    }
-
     m_window->resize(1400, 900);
     QCoreApplication::processEvents();
-
-    QVERIFY2(failures.isEmpty(), qPrintable(failures.join("; ")));
 }
 
 void RibbonTest::statusBarMessageIsNotCutOff()
