@@ -2790,7 +2790,7 @@ void PDFPageContentProcessor::operatorSaveGraphicState()
 
 void PDFPageContentProcessor::operatorRestoreGraphicState()
 {
-    if (m_stack.empty())
+    if (m_stack.size() <= m_stackBase)
     {
         throw PDFRendererException(RenderErrorType::Error, PDFTranslationContext::tr("Trying to restore graphic state more times than it was saved."));
     }
@@ -4736,9 +4736,11 @@ PDFPageContentProcessor::PDFPageContentProcessorStateGuard::PDFPageContentProces
     m_propertiesDictionary(processor->m_propertiesDictionary),
     m_shadingDictionary(processor->m_shadingDictionary),
     m_patternDictionary(processor->m_patternDictionary),
-    m_procedureSets(processor->m_procedureSets)
+    m_procedureSets(processor->m_procedureSets),
+    m_previousStackBase(processor->m_stackBase)
 {
     m_processor->operatorSaveGraphicState();
+    m_processor->m_stackBase = m_processor->m_stack.size();
 }
 
 PDFPageContentProcessor::PDFPageContentProcessorStateGuard::~PDFPageContentProcessorStateGuard()
@@ -4753,6 +4755,20 @@ PDFPageContentProcessor::PDFPageContentProcessorStateGuard::~PDFPageContentProce
     m_processor->m_patternDictionary = m_patternDictionary;
     m_processor->m_procedureSets = m_procedureSets;
 
+    // Content of a form (pattern, glyph procedure) must be balanced. States saved and not
+    // restored by it are restored here, so the state saved by this guard is restored below.
+    // An unbalanced restore in the content can't reach the state of this guard.
+    if (m_processor->m_stack.size() > m_processor->m_stackBase)
+    {
+        m_processor->m_errorList.append(PDFRenderError(RenderErrorType::Error, PDFTranslationContext::tr("Graphic state stack was saved more times, than was restored.")));
+
+        while (m_processor->m_stack.size() > m_processor->m_stackBase)
+        {
+            m_processor->operatorRestoreGraphicState();
+        }
+    }
+
+    m_processor->m_stackBase = m_previousStackBase;
     m_processor->operatorRestoreGraphicState();
 }
 

@@ -62,6 +62,7 @@ private slots:
     void compiledPageSharesEqualClipsAndPens();
     void documentDoesNotHoldSourceData();
     void thinLinesOfThumbnailsAreLight();
+    void textLayoutIsCancelledByDocumentChange();
 };
 
 struct DrawSpaceFixture
@@ -1148,6 +1149,96 @@ void DrawSpaceTest::thinLinesOfThumbnailsAreLight()
     const int barX = qRound(2000.0 * 100.0 / 2592.0);
     const double barDarkness = getDarkness(thumbnail, barX - 1, barX + 1);
     QVERIFY2(barDarkness > 0.5, qPrintable(QString("Darkness of the bar %1").arg(barDarkness)));
+}
+
+/// Creates a document, whose pages show the word many times (all pages share one content stream)
+static pdf::PDFDocument createTextDocument(int pageCount, int wordCount, const QByteArray& word)
+{
+    pdf::PDFDocumentBuilder builder;
+
+    pdf::PDFDictionaryBuilder font;
+    font.addEntry(pdf::PDFInplaceOrMemoryString("Type"), pdf::PDFObject::createName("Font"));
+    font.addEntry(pdf::PDFInplaceOrMemoryString("Subtype"), pdf::PDFObject::createName("Type1"));
+    font.addEntry(pdf::PDFInplaceOrMemoryString("BaseFont"), pdf::PDFObject::createName("Helvetica"));
+    font.addEntry(pdf::PDFInplaceOrMemoryString("Encoding"), pdf::PDFObject::createName("WinAnsiEncoding"));
+    const pdf::PDFObjectReference fontReference = builder.addObject(pdf::PDFObject::createDictionary(std::move(font)));
+
+    QByteArray content = "BT /F1 4 Tf\n";
+    for (int i = 0; i < wordCount; ++i)
+    {
+        content += QByteArray::number(20 + (i % 25) * 22) + " " + QByteArray::number(820 - ((i / 25) % 200) * 4) + " Td (" + word + ") Tj 0 0 Td\n";
+        content += QByteArray::number(-(20 + (i % 25) * 22)) + " " + QByteArray::number(-(820 - ((i / 25) % 200) * 4)) + " Td\n";
+    }
+    content += "ET\n";
+
+    pdf::PDFDictionaryBuilder contentDictionary;
+    contentDictionary.addEntry(pdf::PDFInplaceOrMemoryString(pdf::PDF_STREAM_DICT_LENGTH), pdf::PDFObject::createInteger(content.size()));
+    const pdf::PDFObjectReference contentReference = builder.addObject(pdf::PDFObject::createStream(pdf::PDFStream(std::move(contentDictionary), std::move(content))));
+
+    for (int i = 0; i < pageCount; ++i)
+    {
+        const pdf::PDFObjectReference pageReference = builder.appendPage(QRectF(0, 0, 595, 842));
+
+        pdf::PDFDictionaryBuilder fonts;
+        fonts.addEntry(pdf::PDFInplaceOrMemoryString("F1"), pdf::PDFObject::createReference(fontReference));
+        pdf::PDFDictionaryBuilder resources;
+        resources.addEntry(pdf::PDFInplaceOrMemoryString("Font"), pdf::PDFObject::createDictionary(std::move(fonts)));
+
+        pdf::PDFDictionaryBuilder pageUpdate;
+        pageUpdate.addEntry(pdf::PDFInplaceOrMemoryString("Resources"), pdf::PDFObject::createDictionary(std::move(resources)));
+        pageUpdate.addEntry(pdf::PDFInplaceOrMemoryString("Contents"), pdf::PDFObject::createReference(contentReference));
+        builder.mergeTo(pageReference, pdf::PDFObject::createDictionary(std::move(pageUpdate)));
+    }
+
+    return builder.build();
+}
+
+void DrawSpaceTest::textLayoutIsCancelledByDocumentChange()
+{
+    // Text layout of the whole document is compiled in the background (search, select
+    // all). A change of the document must cancel it - the GUI thread must not wait for
+    // the text of all pages - and the late notification of the cancelled compilation
+    // must not install the text of the old document.
+    constexpr int PAGE_COUNT = 300;
+    DrawSpaceFixture fixture(createTextDocument(PAGE_COUNT, 2000, "old"), pdf::PageLayout::OneColumn, QSize(800, 600));
+    pdf::PDFAsynchronousTextLayoutCompiler* compiler = fixture.widget.getDrawWidgetProxy()->getTextLayoutCompiler();
+
+    // Time of the whole compilation
+    QElapsedTimer timer;
+    timer.start();
+    compiler->makeTextLayout();
+    QTRY_VERIFY_WITH_TIMEOUT(compiler->isTextLayoutReady(), 120000);
+    const qint64 fullTime = timer.elapsed();
+    QCOMPARE(compiler->getTextLayoutStorage()->getCount(), size_t(PAGE_COUNT));
+
+    // Compilation of the text of a changed document is stopped by the next change
+    pdf::PDFDocument changedDocument = createTextDocument(PAGE_COUNT, 2000, "changed");
+    pdf::PDFDocument newDocument = createTextDocument(2, 10, "new");
+    auto documentGuard = qScopeGuard([&fixture]() { fixture.widget.setDocument(pdf::PDFModifiedDocument(), {}); });
+
+    fixture.widget.setDocument(pdf::PDFModifiedDocument(&changedDocument, nullptr), {});
+    QVERIFY(!compiler->isTextLayoutReady());
+    compiler->makeTextLayout();
+    QTest::qWait(10);
+
+    timer.restart();
+    fixture.widget.setDocument(pdf::PDFModifiedDocument(&newDocument, nullptr), {});
+    const qint64 stopTime = timer.elapsed();
+
+    // Late notification is ignored
+    QTest::qWait(100);
+    QVERIFY(!compiler->isTextLayoutReady());
+
+    compiler->makeTextLayout();
+    QTRY_VERIFY_WITH_TIMEOUT(compiler->isTextLayoutReady(), 30000);
+    QCOMPARE(compiler->getTextLayoutStorage()->getCount(), size_t(2));
+
+    // The test can't control the speed of the machine - the time is compared only,
+    // when the whole compilation is long enough to be measured.
+    if (fullTime >= 400)
+    {
+        QVERIFY2(stopTime < fullTime / 2, qPrintable(QString("Stopped in %1 ms, whole text layout in %2 ms").arg(stopTime).arg(fullTime)));
+    }
 }
 
 QTEST_MAIN(DrawSpaceTest)

@@ -260,7 +260,8 @@ private:
     /// small, so that between two batches we can react to the viewport changes.
     static constexpr size_t MAXIMAL_TASK_BATCH_SIZE = 8;
 
-    State m_state = State::Inactive;
+    /// State is read also by the threads compiling the pages (cancellation)
+    std::atomic<State> m_state = State::Inactive;
     QMutex m_mutex;
     QWaitCondition m_waitCondition;
     PDFAsynchronousPageCompilerWorkerThread* m_thread = nullptr;
@@ -388,9 +389,17 @@ signals:
 private:
     void onTextLayoutCreated();
 
+    /// Releases what the running compilation of the text layout holds (font cache,
+    /// progress). The result is not used.
+    void finishTextLayoutCompilation();
+
     PDFDrawWidgetProxy* m_proxy;
     State m_state = State::Inactive;
     bool m_isRunning;
+
+    /// Cancels the running compilation of the text layout, so the GUI thread doesn't
+    /// wait for the text of the whole document, when the document is changed or closed.
+    PDFPageCompilerCancelFlag m_textLayoutCancelFlag;
     std::optional<PDFTextLayoutStorage> m_textLayouts;
     QFuture<PDFTextLayoutStorage> m_textLayoutCompileFuture;
     QFutureWatcher<PDFTextLayoutStorage> m_textLayoutCompileFutureWatcher;

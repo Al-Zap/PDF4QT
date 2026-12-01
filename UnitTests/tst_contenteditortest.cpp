@@ -185,6 +185,10 @@ private slots:
     void test_fonts_removed_from_cache_are_released();
     void test_minus_sign_in_the_middle_of_number_is_ignored();
     void test_large_content_read_by_another_thread();
+    void test_execution_policy_never_waits_for_busy_pool();
+    void test_large_content_with_image_while_pool_is_busy();
+    void test_unbalanced_form_does_not_change_the_page_state();
+    void test_damaged_jpeg2000_image_is_skipped();
     void test_invalid_token_keeps_previous_operands();
     void test_invalid_token_invalidates_operator();
     void test_form_xobject_fonts_are_preserved();
@@ -312,6 +316,10 @@ private:
     /// renderer, which composes transparency groups before they are blended with
     /// the backdrop (the renderer used by renderPage only approximates it).
     static QImage renderPageWithTransparency(const pdf::PDFDocument* document);
+
+    /// Runs the function in another thread and aborts the test, if it doesn't finish in a minute
+    /// (a deadlock would otherwise block the test forever)
+    static void runWithDeadlockWatchdog(std::function<void()> function);
 
     /// Returns the number of pixels, whose color components differ by more than \p tolerance
     static int getDifferentPixelCount(const QImage& image1, const QImage& image2, int tolerance);
@@ -1904,6 +1912,243 @@ void ContentEditorTest::test_minus_sign_in_the_middle_of_number_is_ignored()
     pdf::PDFDocumentPointer modifiedDocument = rewritePageContent(&document, content, false, nullptr);
     QVERIFY(modifiedDocument);
     QCOMPARE(renderPage(modifiedDocument.data()), originalImage);
+}
+
+void ContentEditorTest::runWithDeadlockWatchdog(std::function<void()> function)
+{
+    std::unique_ptr<QThread> thread(QThread::create(std::move(function)));
+    thread->start();
+
+    if (!thread->wait(QDeadlineTimer(60000)))
+    {
+        qFatal("Deadlock: the function has not finished in a minute");
+    }
+}
+
+void ContentEditorTest::test_execution_policy_never_waits_for_busy_pool()
+{
+    // PDFExecutionPolicy::execute must never wait for a free thread of the pool: the
+    // threads can be occupied by tasks, which wait for the caller, or by the caller
+    // itself (nested call from a thread of the pool). The caller processes the items
+    // itself, the tasks, which have not been started, are taken back from the queue.
+    using Policy = pdf::PDFExecutionPolicy;
+
+    const int contentThreadCount = Policy::getMaxThreadCount(Policy::Scope::Content);
+    const int pageThreadCount = Policy::getMaxThreadCount(Policy::Scope::Page);
+    auto guard = qScopeGuard([contentThreadCount, pageThreadCount]()
+    {
+        Policy::setStrategy(Policy::Strategy::PageMultithreaded);
+        Policy::setMaxThreadCount(Policy::Scope::Content, contentThreadCount);
+        Policy::setMaxThreadCount(Policy::Scope::Page, pageThreadCount);
+    });
+
+    Policy::setStrategy(Policy::Strategy::AlwaysMultithreaded);
+    Policy::setMaxThreadCount(Policy::Scope::Content, 1);
+    Policy::setMaxThreadCount(Policy::Scope::Page, 1);
+
+    // The only thread of the pool is occupied by a task, which waits for the caller
+    std::atomic_bool isReleased = false;
+    QSemaphore started;
+    QVERIFY(Policy::tryStart(Policy::Scope::Content, QRunnable::create([&]()
+    {
+        started.release();
+        while (!isReleased.load())
+        {
+            QThread::msleep(1);
+        }
+    })));
+    started.acquire();
+
+    std::vector<int> values(1000, 0);
+    runWithDeadlockWatchdog([&]()
+    {
+        pdf::PDFIntegerRange<int> range(0, int(values.size()));
+        Policy::execute(Policy::Scope::Content, range.begin(), range.end(), [&](int i) { values[i] = 2 * i + 1; });
+    });
+    isReleased = true;
+
+    for (int i = 0; i < int(values.size()); ++i)
+    {
+        QCOMPARE(values[i], 2 * i + 1);
+    }
+
+    // Nested calls - the outer items occupy the only thread of the pool
+    std::atomic_int innerCount = 0;
+    runWithDeadlockWatchdog([&]()
+    {
+        pdf::PDFIntegerRange<int> outerRange(0, 8);
+        Policy::execute(Policy::Scope::Page, outerRange.begin(), outerRange.end(), [&](int)
+        {
+            pdf::PDFIntegerRange<int> innerRange(0, 100);
+            Policy::execute(Policy::Scope::Unknown, innerRange.begin(), innerRange.end(), [&](int) { ++innerCount; });
+        });
+    });
+    QCOMPARE(innerCount.load(), 800);
+
+    // Exception is rethrown, when all items are processed
+    for (const int threadCount : { 1, 4 })
+    {
+        Policy::setMaxThreadCount(Policy::Scope::Content, threadCount);
+
+        std::atomic_int processedCount = 0;
+        bool isThrown = false;
+        runWithDeadlockWatchdog([&]()
+        {
+            try
+            {
+                pdf::PDFIntegerRange<int> range(0, 500);
+                Policy::execute(Policy::Scope::Content, range.begin(), range.end(), [&](int i)
+                {
+                    ++processedCount;
+                    if (i == 250)
+                    {
+                        throw std::runtime_error("Item failed");
+                    }
+                });
+            }
+            catch (const std::runtime_error&)
+            {
+                isThrown = true;
+            }
+        });
+
+        QVERIFY(isThrown);
+        QCOMPARE(processedCount.load(), 500);
+    }
+}
+
+void ContentEditorTest::test_large_content_with_image_while_pool_is_busy()
+{
+    // Tokens of a large content are read by a task in the content thread pool. When the
+    // processor converts the colors of an image in the same pool, it must not wait for
+    // a free thread - the reading task waits for the processor, when its queue is full.
+    using Policy = pdf::PDFExecutionPolicy;
+
+    QByteArray pageContent = "q 120 0 0 120 40 40 cm /Im1 Do Q\n";
+    for (int i = 0; i < 40000; ++i)
+    {
+        pageContent += QByteArray::number(i % 190) + " " + QByteArray::number((i / 190) % 190) + " 0.5 0.5 re f\n";
+    }
+    QVERIFY(pageContent.size() > 512 * 1024);
+
+    QByteArray imageData;
+    for (int y = 0; y < 64; ++y)
+    {
+        for (int x = 0; x < 64; ++x)
+        {
+            imageData.append(char(x * 4));
+            imageData.append(char(y * 4));
+            imageData.append(char(128));
+        }
+    }
+
+    pdf::PDFDocument document = createDocument(pageContent, [&imageData](pdf::PDFDocumentBuilder* builder)
+    {
+        pdf::PDFObject imageObject = addStreamObject(builder, { { "Type", pdf::PDFObject::createName("XObject") },
+                                                                { "Subtype", pdf::PDFObject::createName("Image") },
+                                                                { "Width", pdf::PDFObject::createInteger(64) },
+                                                                { "Height", pdf::PDFObject::createInteger(64) },
+                                                                { "BitsPerComponent", pdf::PDFObject::createInteger(8) },
+                                                                { "ColorSpace", pdf::PDFObject::createName("DeviceRGB") } }, imageData);
+
+        pdf::PDFDictionaryBuilder resources;
+        resources.addEntry(pdf::PDFInplaceOrMemoryString("XObject"), createDictionaryObject({ { "Im1", imageObject } }));
+        return resources;
+    });
+
+    const int contentThreadCount = Policy::getMaxThreadCount(Policy::Scope::Content);
+    auto guard = qScopeGuard([contentThreadCount]()
+    {
+        Policy::setStrategy(Policy::Strategy::PageMultithreaded);
+        Policy::setMaxThreadCount(Policy::Scope::Content, contentThreadCount);
+    });
+
+    Policy::setStrategy(Policy::Strategy::SingleThreaded);
+    const QImage reference = renderPage(&document);
+
+    // The only thread of the content pool reads the tokens
+    Policy::setStrategy(Policy::Strategy::AlwaysMultithreaded);
+    Policy::setMaxThreadCount(Policy::Scope::Content, 1);
+
+    QImage image;
+    runWithDeadlockWatchdog([&]() { image = renderPage(&document); });
+    QVERIFY(image == reference);
+}
+
+void ContentEditorTest::test_unbalanced_form_does_not_change_the_page_state()
+{
+    // The form starts with an extra 'Q' and ends with two extra 'q'. The extra 'Q' must
+    // not restore the graphic state saved by the page (the translation would be lost and
+    // the state saved for the form itself was restored twice - an exception thrown from
+    // a destructor terminated the application) and the extra 'q' must not leave the
+    // scale of the form in the page.
+    QByteArray pageContent = "q 1 0 0 1 100 0 cm /Fm1 Do 0 0 1 rg 0 100 50 50 re f Q";
+    QByteArray formContent = "Q q 0.5 0 0 0.5 0 0 cm 1 0 0 rg 0 0 50 50 re f q";
+
+    pdf::PDFDocument document = createDocument(pageContent, [&formContent](pdf::PDFDocumentBuilder* builder)
+    {
+        pdf::PDFObject formObject = addStreamObject(builder, { { "Type", pdf::PDFObject::createName("XObject") },
+                                                               { "Subtype", pdf::PDFObject::createName("Form") },
+                                                               { "BBox", createNumberArrayObject({ 0, 0, 200, 200 }) } }, formContent);
+
+        pdf::PDFDictionaryBuilder resources;
+        resources.addEntry(pdf::PDFInplaceOrMemoryString("XObject"), createDictionaryObject({ { "Fm1", formObject } }));
+        return resources;
+    });
+
+    pdf::PDFEditedPageContent content;
+    QList<pdf::PDFRenderError> errors = processPageContent(&document, &content);
+    QCOMPARE(errors.size(), 2);
+
+    QImage image = renderPage(&document);
+    QCOMPARE(getPageColor(image, QPointF(110, 10)), QColor(Qt::red));
+    QCOMPARE(getPageColor(image, QPointF(110, 40)), QColor(Qt::white));
+    QCOMPARE(getPageColor(image, QPointF(140, 140)), QColor(Qt::blue));
+    QCOMPARE(getPageColor(image, QPointF(10, 110)), QColor(Qt::white));
+}
+
+void ContentEditorTest::test_damaged_jpeg2000_image_is_skipped()
+{
+    // The header of the truncated JPEG 2000 image can be read, but the image can't be
+    // decoded - its components have no data. The image is skipped with an error and
+    // the rest of the page is painted.
+    QImage sourceImage(64, 64, QImage::Format_RGB888);
+    for (int y = 0; y < sourceImage.height(); ++y)
+    {
+        for (int x = 0; x < sourceImage.width(); ++x)
+        {
+            sourceImage.setPixelColor(x, y, QColor(x * 4, y * 4, 128));
+        }
+    }
+
+    pdf::PDFImage::ImageEncodeOptions options;
+    options.compression = pdf::PDFImage::ImageCompression::JPEG2000;
+    options.colorMode = pdf::PDFImage::ImageColorMode::Preserve;
+    pdf::PDFStream encodedStream = pdf::PDFImage::createStreamFromImage(sourceImage, options);
+    QVERIFY(encodedStream.getContent());
+
+    const QByteArray encodedData = *encodedStream.getContent();
+    QVERIFY(encodedData.size() > 400);
+
+    for (const qsizetype size : { qsizetype(200), encodedData.size() / 2, encodedData.size() - 10 })
+    {
+        const QByteArray truncatedData = encodedData.left(size);
+        pdf::PDFDocument document = createDocument("q 100 0 0 100 0 0 cm /Im1 Do Q 0 0 1 rg 150 150 40 40 re f", [&truncatedData](pdf::PDFDocumentBuilder* builder)
+        {
+            pdf::PDFObject imageObject = addStreamObject(builder, { { "Type", pdf::PDFObject::createName("XObject") },
+                                                                    { "Subtype", pdf::PDFObject::createName("Image") },
+                                                                    { "Width", pdf::PDFObject::createInteger(64) },
+                                                                    { "Height", pdf::PDFObject::createInteger(64) },
+                                                                    { "Filter", pdf::PDFObject::createName("JPXDecode") } }, truncatedData);
+
+            pdf::PDFDictionaryBuilder resources;
+            resources.addEntry(pdf::PDFInplaceOrMemoryString("XObject"), createDictionaryObject({ { "Im1", imageObject } }));
+            return resources;
+        });
+
+        QImage image = renderPage(&document);
+        QCOMPARE(getPageColor(image, QPointF(170, 170)), QColor(Qt::blue));
+    }
 }
 
 void ContentEditorTest::test_invalid_token_keeps_previous_operands()

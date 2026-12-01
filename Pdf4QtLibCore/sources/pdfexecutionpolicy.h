@@ -34,8 +34,10 @@
 #include <execution>
 #include <exception>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 namespace pdf
 {
@@ -70,114 +72,127 @@ public:
     /// \param scope Scope for which we want to determine execution policy
     static bool isParallelizing(Scope scope);
 
-    template<typename ForwardIt, typename UnaryFunction>
-    class Runnable : public QRunnable
-    {
-    public:
-        explicit inline Runnable(ForwardIt it, ForwardIt itEnd, UnaryFunction* function, QSemaphore* semaphore) :
-            m_forwardIt(qMove(it)),
-            m_forwardItEnd(qMove(itEnd)),
-            m_function(function),
-            m_semaphore(semaphore),
-            m_packSize(static_cast<int>(std::distance(m_forwardIt, m_forwardItEnd)))
-        {
-            setAutoDelete(true);
-        }
-
-        virtual void run() override
-        {
-            QSemaphoreReleaser semaphoreReleaser(m_semaphore, m_packSize);
-            for (auto it = m_forwardIt; it != m_forwardItEnd; ++it)
-            {
-                (*m_function)(*it);
-            }
-        }
-
-    private:
-        ForwardIt m_forwardIt;
-        ForwardIt m_forwardItEnd;
-        UnaryFunction* m_function;
-        QSemaphore* m_semaphore;
-        int m_packSize;
-    };
-
+    /// Calls the function for each item of the range, in the threads of the thread pool
+    /// of the scope, if the scope is parallelized. The calling thread processes the items
+    /// too, and it never waits for a task, which has not been started by the thread pool:
+    /// such a task is taken back from the queue. So the function never waits for a free
+    /// thread of the pool, even if all the threads are occupied - by the caller itself
+    /// (nested call of this function from a thread of the pool) or by tasks, which wait
+    /// for the caller (the reader of the tokens of a large content stream waits for the
+    /// processor of the content, which converts the colors of an image by this function).
+    /// Exceptions of the function are rethrown, when all items are processed.
     template<typename ForwardIt, typename UnaryFunction>
     static void execute(Scope scope, ForwardIt first, ForwardIt last, UnaryFunction f)
     {
-        if (isParallelizing(scope))
-        {
-            QSemaphore semaphore(0);
-            const auto distance = std::distance(first, last);
-            if (distance < 0 || distance > std::numeric_limits<int>::max())
-            {
-                throw std::length_error("Too many tasks for the execution policy.");
-            }
-            const int count = static_cast<int>(distance);
-            int remainder = count;
-
-            // Exceptions must reach the calling thread only after every worker has
-            // stopped using the callable and the semaphore on this stack.
-            QMutex exceptionMutex;
-            std::exception_ptr exception;
-            auto guardedFunction = [&](auto&& value)
-            {
-                try
-                {
-                    f(std::forward<decltype(value)>(value));
-                }
-                catch (...)
-                {
-                    QMutexLocker lock(&exceptionMutex);
-                    if (!exception)
-                    {
-                        exception = std::current_exception();
-                    }
-                }
-            };
-            int scheduledCount = 0;
-            auto waitGuard = qScopeGuard([&]() { semaphore.acquire(scheduledCount); });
-
-            int bucketSize = 1;
-
-            // For page scope, we do not divide the tasks into buckets, i.e.
-            // each bucket will have size 1. But if we are in a content scope,
-            // then we are processing smaller task, so we divide the work
-            // into buckets of appropriate size.
-            if (scope != Scope::Page)
-            {
-                const int buckets = 8 * qBound(1, QThread::idealThreadCount(), std::numeric_limits<int>::max() / 8);
-                bucketSize = qMax(1, count / buckets);
-            }
-
-            QThreadPool* pool = getThreadPool(scope);
-
-            // Divide tasks into buckets with given bucket size
-            auto it = first;
-            while (remainder > 0)
-            {
-                const int currentSize = qMin(remainder, bucketSize);
-
-                auto itStart = it;
-                auto itEnd = std::next(it, currentSize);
-                pool->start(new Runnable(itStart, itEnd, &guardedFunction, &semaphore));
-                scheduledCount += currentSize;
-
-                remainder -= currentSize;
-                std::advance(it, currentSize);
-            }
-
-            Q_ASSERT(it == last);
-
-            semaphore.acquire(scheduledCount);
-            waitGuard.dismiss();
-            if (exception)
-            {
-                std::rethrow_exception(exception);
-            }
-        }
-        else
+        if (!isParallelizing(scope))
         {
             std::for_each(first, last, f);
+            return;
+        }
+
+        const auto distance = std::distance(first, last);
+        if (distance < 0 || distance > std::numeric_limits<int>::max())
+        {
+            throw std::length_error("Too many tasks for the execution policy.");
+        }
+        const int count = static_cast<int>(distance);
+        if (count == 0)
+        {
+            return;
+        }
+
+        int bucketSize = 1;
+
+        // For page scope, we do not divide the tasks into buckets, i.e.
+        // each bucket will have size 1. But if we are in a content scope,
+        // then we are processing smaller task, so we divide the work
+        // into buckets of appropriate size.
+        if (scope != Scope::Page)
+        {
+            const int buckets = 8 * qBound(1, QThread::idealThreadCount(), std::numeric_limits<int>::max() / 8);
+            bucketSize = qMax(1, count / buckets);
+        }
+
+        const int bucketCount = (count - 1) / bucketSize + 1;
+        std::vector<ForwardIt> bucketStarts;
+        bucketStarts.reserve(size_t(bucketCount) + 1);
+        for (int i = 0; i < bucketCount; ++i)
+        {
+            bucketStarts.push_back(first);
+            std::advance(first, qMin(bucketSize, count - i * bucketSize));
+        }
+        Q_ASSERT(first == last);
+        bucketStarts.push_back(first);
+
+        // Exceptions must reach the calling thread only after every worker has
+        // stopped using the callable and the other data on this stack.
+        QMutex exceptionMutex;
+        std::exception_ptr exception;
+        std::atomic<int> nextBucket(0);
+
+        auto processBuckets = [&]()
+        {
+            for (int bucket = nextBucket.fetch_add(1, std::memory_order_relaxed); bucket < bucketCount;
+                 bucket = nextBucket.fetch_add(1, std::memory_order_relaxed))
+            {
+                for (auto it = bucketStarts[bucket]; it != bucketStarts[bucket + 1]; ++it)
+                {
+                    try
+                    {
+                        f(*it);
+                    }
+                    catch (...)
+                    {
+                        QMutexLocker lock(&exceptionMutex);
+                        if (!exception)
+                        {
+                            exception = std::current_exception();
+                        }
+                    }
+                }
+            }
+        };
+
+        {
+            QThreadPool* pool = getThreadPool(scope);
+            QSemaphore semaphore(0);
+            std::vector<std::unique_ptr<QRunnable>> helpers;
+
+            // Helpers, which have not been started yet, are taken back from the queue,
+            // the started ones are waited for (they use the data on this stack).
+            auto waitGuard = qScopeGuard([&]()
+            {
+                int startedCount = 0;
+                for (const std::unique_ptr<QRunnable>& helper : helpers)
+                {
+                    if (!pool->tryTake(helper.get()))
+                    {
+                        ++startedCount;
+                    }
+                }
+                semaphore.acquire(startedCount);
+            });
+
+            const int helperCount = qMin(bucketCount - 1, qMax(1, pool->maxThreadCount()));
+            helpers.reserve(helperCount);
+            for (int i = 0; i < helperCount; ++i)
+            {
+                std::unique_ptr<QRunnable> helper(QRunnable::create([&semaphore, &processBuckets]()
+                {
+                    QSemaphoreReleaser semaphoreReleaser(&semaphore, 1);
+                    processBuckets();
+                }));
+                helper->setAutoDelete(false);
+                pool->start(helper.get());
+                helpers.push_back(std::move(helper));
+            }
+
+            processBuckets();
+        }
+
+        if (exception)
+        {
+            std::rethrow_exception(exception);
         }
     }
 

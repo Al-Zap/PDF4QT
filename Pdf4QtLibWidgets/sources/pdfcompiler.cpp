@@ -644,9 +644,21 @@ void PDFAsynchronousTextLayoutCompiler::stop(bool clearCache)
 
         case State::Active:
         {
-            // Stop the engine
+            // Stop the engine. Compilation of the text layout is cancelled, its result
+            // is incomplete and it is thrown away (it would be also a text layout of the
+            // old document). Notification about its end can still be delivered later,
+            // it is then ignored.
             m_state = State::Stopping;
+            if (m_textLayoutCancelFlag)
+            {
+                m_textLayoutCancelFlag->store(true, std::memory_order_relaxed);
+            }
             m_textLayoutCompileFutureWatcher.waitForFinished();
+
+            if (m_isRunning)
+            {
+                finishTextLayoutCompilation();
+            }
 
             if (clearCache)
             {
@@ -823,13 +835,15 @@ void PDFAsynchronousTextLayoutCompiler::makeTextLayout()
     m_proxy->getProgress()->start(catalog->getPageCount(), qMove(info));
 
     PDFCMSPointer cms = m_proxy->getCMSManager()->getCurrentCMS();
+    m_textLayoutCancelFlag = std::make_shared<std::atomic_bool>(false);
+    PDFPageCompilerCancelFlag cancelFlag = m_textLayoutCancelFlag;
 
-    auto createTextLayout = [this, cms, catalog]() -> PDFTextLayoutStorage
+    auto createTextLayout = [this, cms, catalog, cancelFlag]() -> PDFTextLayoutStorage
     {
         PDFTextLayoutStorage result(catalog->getPageCount());
-        auto generateTextLayout = [this, &result, cms, catalog](PDFInteger pageIndex)
+        auto generateTextLayout = [this, &result, cms, catalog, &cancelFlag](PDFInteger pageIndex)
         {
-            if (!catalog->getPage(pageIndex))
+            if (cancelFlag->load(std::memory_order_relaxed) || !catalog->getPage(pageIndex))
             {
                 // Invalid page index
                 result.setTextLayout(pageIndex, PDFTextLayout());
@@ -839,7 +853,9 @@ void PDFAsynchronousTextLayoutCompiler::makeTextLayout()
             const PDFPage* page = catalog->getPage(pageIndex);
             Q_ASSERT(page);
 
+            PDFPageCompilerOperationControl operationControl(nullptr, cancelFlag);
             PDFTextLayoutGenerator generator(m_proxy->getFeatures(), page, m_proxy->getDocument(), m_proxy->getFontCache(), m_proxy->getIccProfileCache(), cms.data(), m_proxy->getOptionalContentActivity(), QTransform(), m_proxy->getMeshQualitySettings());
+            generator.setOperationControl(&operationControl);
             generator.processContents();
             result.setTextLayout(pageIndex, generator.createTextLayout());
             m_proxy->getProgress()->step();
@@ -857,13 +873,25 @@ void PDFAsynchronousTextLayoutCompiler::makeTextLayout()
 
 void PDFAsynchronousTextLayoutCompiler::onTextLayoutCreated()
 {
-    m_proxy->getFontCache()->setCacheShrinkEnabled(this, true);
-    m_proxy->getProgress()->finish();
+    if (!m_isRunning || !m_textLayoutCompileFuture.isFinished())
+    {
+        // Late notification of a compilation, which has been stopped
+        return;
+    }
+
+    finishTextLayoutCompilation();
     m_cache.clear();
 
     m_textLayouts = m_textLayoutCompileFuture.result();
-    m_isRunning = false;
     Q_EMIT textLayoutChanged();
+}
+
+void PDFAsynchronousTextLayoutCompiler::finishTextLayoutCompilation()
+{
+    m_proxy->getFontCache()->setCacheShrinkEnabled(this, true);
+    m_proxy->getProgress()->finish();
+    m_textLayoutCancelFlag.reset();
+    m_isRunning = false;
 }
 
 }   // namespace pdf
