@@ -36,6 +36,7 @@
 #include "pdfdbgheap.h"
 
 #include <limits>
+#include <numeric>
 #include <cstring>
 #include <execution>
 #include <unordered_map>
@@ -1017,7 +1018,16 @@ void PDFTextLayout::performDoLayout(PDFReal angle, const std::set<PDFReal>& angl
         const bool isAoverB = aBB.bottom() > bBB.top();
         return isOverlappedOnHorizontalAxis && isAoverB;
     };
-    auto isBeforeByRule2 = [&blockBoundingRects](const size_t aIndex, const size_t bIndex)
+    // Block 'c' of the rule 2 overlaps both a and b in x-axis, while a is entirely on the
+    // left side of b, so it spans the gap between them: its width is at least the gap.
+    // The blocks are tried from the widest one, the narrower blocks can't be 'c'. Plan
+    // sheets have thousands of small blocks (labels, values of the calculation grids), and
+    // checking all of them for each pair of blocks took minutes for a single sheet.
+    std::vector<size_t> blocksByWidth(blockBoundingRects.size());
+    std::iota(blocksByWidth.begin(), blocksByWidth.end(), size_t(0));
+    std::sort(blocksByWidth.begin(), blocksByWidth.end(), [&blockBoundingRects](const size_t l, const size_t r) { return blockBoundingRects[l].width() > blockBoundingRects[r].width(); });
+
+    auto isBeforeByRule2 = [&blockBoundingRects, &blocksByWidth](const size_t aIndex, const size_t bIndex)
     {
         const QRectF& aBB = blockBoundingRects[aIndex];
         const QRectF& bBB = blockBoundingRects[bIndex];
@@ -1025,10 +1035,16 @@ void PDFTextLayout::performDoLayout(PDFReal angle, const std::set<PDFReal>& angl
         if (aBB.right() < bBB.left())
         {
             QRectF abBB = aBB.united(bBB);
+            const PDFReal gap = bBB.left() - aBB.right();
 
             // Check, if 'c' block doesn't exist
-            for (size_t i = 0, count = blockBoundingRects.size(); i < count; ++i)
+            for (const size_t i : blocksByWidth)
             {
+                if (blockBoundingRects[i].width() < gap)
+                {
+                    break;
+                }
+
                 if (i == aIndex || i == bIndex)
                 {
                     continue;
@@ -1054,36 +1070,47 @@ void PDFTextLayout::performDoLayout(PDFReal angle, const std::set<PDFReal>& angl
 
     // Order blocks using topological sort (https://en.wikipedia.org/wiki/Topological_sorting,
     // Kahn's algorithm is used)
-    std::set<size_t> workBlocks;
-    std::vector<size_t> ordering;
-    std::vector<std::set<size_t>> orderingEdges(blocks.size(), std::set<size_t>());
-    ordering.reserve(blocks.size());
-    for (size_t i = 0; i < blocks.size(); ++i)
+    // The block with the least preceding blocks, which were not taken yet, is taken
+    // next (the first one of them by the index). Only the counts of the preceding
+    // blocks are kept, and the following blocks of each block, whose counts decrease,
+    // when the block is taken (sets of the edges took most of the time on large sheets).
+    const size_t blockCount = blocks.size();
+    std::vector<size_t> precedingCounts(blockCount, 0);
+    std::vector<std::vector<size_t>> followingBlocks(blockCount);
+    for (size_t i = 0; i < blockCount; ++i)
     {
-        workBlocks.insert(workBlocks.end(), i);
-        for (size_t j = 0; j < blocks.size(); ++j)
+        for (size_t j = 0; j < blockCount; ++j)
         {
             if (i != j && (isBeforeByRule1(j, i) || isBeforeByRule2(j, i)))
             {
-                orderingEdges[i].insert(j);
+                ++precedingCounts[i];
+                followingBlocks[j].push_back(i);
             }
         }
     }
 
     // Topological sort
     QTransform invertedAngleMatrix = angleMatrix.inverted();
-    while (!workBlocks.empty())
+    std::vector<bool> isTaken(blockCount, false);
+    for (size_t step = 0; step < blockCount; ++step)
     {
-        auto it = std::min_element(workBlocks.begin(), workBlocks.end(), [&orderingEdges](const size_t l, const size_t r) { return orderingEdges[l].size() < orderingEdges[r].size(); });
-        ordering.push_back(*it);
-        for (std::set<size_t>& edges : orderingEdges)
+        size_t bestIndex = blockCount;
+        for (size_t i = 0; i < blockCount; ++i)
         {
-            edges.erase(*it);
+            if (!isTaken[i] && (bestIndex == blockCount || precedingCounts[i] < precedingCounts[bestIndex]))
+            {
+                bestIndex = i;
+            }
         }
 
-        blocks[*it].applyTransform(invertedAngleMatrix);
-        m_blocks.emplace_back(qMove(blocks[*it]));
-        workBlocks.erase(it);
+        isTaken[bestIndex] = true;
+        for (const size_t following : followingBlocks[bestIndex])
+        {
+            --precedingCounts[following];
+        }
+
+        blocks[bestIndex].applyTransform(invertedAngleMatrix);
+        m_blocks.emplace_back(qMove(blocks[bestIndex]));
     }
 }
 

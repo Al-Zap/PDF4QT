@@ -531,9 +531,9 @@ std::vector<QPointF> FixtureCountPlugin::findSimilarSymbols(pdf::PDFInteger page
     const bool hasConvertedColors = (proxy->getFeatures() & pdf::PDFRenderer::getColorFeatures()) != 0;
     if (!compiledPage || !compiledPage->isValid() || hasConvertedColors)
     {
-        pdf::PDFOptionalContentActivity optionalContentActivity(m_document, pdf::OCUsage::View, nullptr);
+        // Layers switched off by the user stay hidden (symbols on them are not found)
         pdf::PDFCMSPointer cms = proxy->getCMSManager()->getCurrentCMS();
-        pdf::PDFRenderer renderer(m_document, proxy->getFontCache(), proxy->getIccProfileCache(), cms.data(), &optionalContentActivity, features, proxy->getMeshQualitySettings());
+        pdf::PDFRenderer renderer(m_document, proxy->getFontCache(), proxy->getIccProfileCache(), cms.data(), proxy->getOptionalContentActivity(), features, proxy->getMeshQualitySettings());
         renderer.compile(&ownCompiledPage, size_t(pageIndex));
         compiledPage = &ownCompiledPage;
     }

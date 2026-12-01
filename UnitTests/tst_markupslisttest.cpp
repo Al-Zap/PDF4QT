@@ -517,6 +517,13 @@ void MarkupsListTest::csvExport()
     QCOMPARE(PDFMarkupsList::escapeCsvField("say \"hi\""), QString("\"say \"\"hi\"\"\""));
     QCOMPARE(PDFMarkupsList::escapeCsvField("+1"), QString("'+1"));
     QCOMPARE(PDFMarkupsList::escapeCsvField("plain"), QString("plain"));
+    QCOMPARE(PDFMarkupsList::escapeCsvField("-45"), QString("-45"));
+    QCOMPARE(PDFMarkupsList::escapeCsvField("-1+cmd"), QString("'-1+cmd"));
+
+    // Locales with the decimal comma: semicolon separator and decimal commas in the numbers
+    const QString semicolonCsv = PDFMarkupsList::createCsv({ { "LT-1.2", "1.75", "12", "1.5 ft" } }, QChar(';'));
+    QCOMPARE(semicolonCsv, QString("LT-1.2;\"1,75\";12;1.5 ft\r\n"));
+    QVERIFY(PDFMarkupsList::createCsv({ { "1.75" } }).startsWith("1.75"));
     QCOMPARE(PDFMarkupsList::formatValue(2.0), QString("2"));
     QCOMPARE(PDFMarkupsList::formatValue(2.125), QString("2.13"));
     QCOMPARE(PDFMarkupsList::formatValue(2.5), QString("2.5"));

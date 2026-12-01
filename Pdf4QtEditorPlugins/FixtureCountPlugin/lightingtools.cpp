@@ -347,10 +347,12 @@ void LightingTools::onWireTakeoffTriggered()
 
     const int result = dialog.exec();
     const WireTakeoffSettings settings = dialog.getSettings();
-    saveTakeoffSettings(settings);
 
     if (result == WireTakeoffDialog::PlaceResult)
     {
+        // The takeoff tables on the sheets are updated with the saved settings, so the
+        // settings only tried in the dialog (closed without placing) must not change them
+        saveTakeoffSettings(settings);
         m_pendingTable = WireTakeoff::createTable(WireTakeoff::createTotals(runs, settings), settings);
         startPlacement(Placement::Takeoff);
     }

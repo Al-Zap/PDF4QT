@@ -103,8 +103,13 @@ void RedactPlugin::setDocument(const pdf::PDFModifiedDocument& document)
 {
     BaseClass::setDocument(document);
 
-    // Text layouts belong to a single version of the document
-    m_textLayouts.reset();
+    // Text layouts belong to the content of the pages. Marks for redaction and other
+    // annotations do not change it, so the text of a large plan set is not extracted
+    // again for each search after a mark was added.
+    if (document.hasReset() || document.hasPageContentsChanged())
+    {
+        m_textLayouts.reset();
+    }
 
     if (document.hasReset())
     {
@@ -230,6 +235,13 @@ void RedactPlugin::onCreateRedactedDocumentTriggered()
         {
             QMessageBox::critical(m_widget, tr("Error"), result.getErrorMessage());
         }
+        else if (!redactProcessor.getErrors().isEmpty())
+        {
+            QStringList errors = redactProcessor.getErrors();
+            const qsizetype errorCount = errors.size();
+            errors = errors.mid(0, 5);
+            QMessageBox::warning(m_widget, tr("Create Redacted Document"), tr("The redacted document was written, but problems occurred while processing the page content (%1):").arg(errorCount) + QString("<br>") + errors.join("<br>"));
+        }
     }
 }
 
@@ -290,7 +302,10 @@ void RedactPlugin::onApplyRedactionsTriggered()
     QGuiApplication::restoreOverrideCursor();
 
     pdf::PDFDocumentPointer pointer(new pdf::PDFDocument(std::move(redactedDocument)));
-    Q_EMIT m_widget->getToolManager()->documentModified(pdf::PDFModifiedDocument(pointer, nullptr, pdf::PDFModifiedDocument::Reset));
+    // The redaction can be undone until the document is saved (the confirmation says so),
+    // and the view stays on the sheet being redacted
+    const pdf::PDFModifiedDocument::ModificationFlags flags(pdf::PDFModifiedDocument::Reset | pdf::PDFModifiedDocument::PreserveUndoRedo | pdf::PDFModifiedDocument::PreserveView);
+    Q_EMIT m_widget->getToolManager()->documentModified(pdf::PDFModifiedDocument(pointer, nullptr, flags));
 
     const pdf::PDFRedact::Statistics& statistics = redactProcessor.getStatistics();
     QString message = tr("Applied %1 redaction mark(s) on %2 page(s). Removed %3 character(s), %4 image(s), %5 drawing(s) and %6 annotation(s); cut %7 image(s) and %8 drawing(s).")
@@ -339,8 +354,13 @@ const pdf::PDFTextLayoutStorage* RedactPlugin::getTextLayouts()
 QString RedactPlugin::getRedactedFileName() const
 {
     QFileInfo fileInfo(m_dataExchangeInterface->getOriginalFileName());
+    if (fileInfo.fileName().isEmpty())
+    {
+        return QString();
+    }
 
-    return fileInfo.path() + "/" + fileInfo.baseName() + "_REDACTED.pdf";
+    // "A.rev2.pdf" is "A.rev2_REDACTED.pdf", not "A_REDACTED.pdf"
+    return fileInfo.absolutePath() + "/" + fileInfo.completeBaseName() + "_REDACTED.pdf";
 }
 
 }

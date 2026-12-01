@@ -186,6 +186,16 @@ PDFMarkupsListWidget::PDFMarkupsListWidget(pdf::PDFDrawWidgetProxy* proxy, QWidg
 
     m_countLabel->setObjectName("markupsCountLabel");
 
+    // Long sheet names must not make the panel (and with it the whole window) wide:
+    // the filters are shrunk to a few characters and show the full text in their popups
+    for (QComboBox* comboBox : { m_sheetComboBox, m_kindComboBox, m_statusComboBox })
+    {
+        comboBox->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        comboBox->setMinimumContentsLength(6);
+    }
+    m_searchEdit->setMinimumWidth(pdf::PDFWidgetUtils::scaleDPI_x(this, 80));
+    m_countLabel->setMinimumWidth(1);
+
     QHBoxLayout* toolbarLayout = new QHBoxLayout();
     toolbarLayout->setContentsMargins(0, 0, 0, 0);
     toolbarLayout->addWidget(m_searchEdit, 2);
@@ -288,7 +298,17 @@ void PDFMarkupsListWidget::setDocument(const pdf::PDFModifiedDocument& document)
 
     if (isChanged || document.hasReset() || document.hasFlag(pdf::PDFModifiedDocument::Annotation))
     {
-        rebuild();
+        if (parentWidget() && !isVisible())
+        {
+            // The panel is hidden (it is closed by default): collecting the markups of all
+            // pages on every edit of a large plan set would slow down the editing, so the list
+            // is rebuilt when it is shown again.
+            m_rebuildPending = true;
+        }
+        else
+        {
+            rebuild();
+        }
     }
 
     // The annotation manager is created later, than this widget, so the connection is made here
@@ -298,8 +318,19 @@ void PDFMarkupsListWidget::setDocument(const pdf::PDFModifiedDocument& document)
     }
 }
 
+void PDFMarkupsListWidget::showEvent(QShowEvent* event)
+{
+    BaseClass::showEvent(event);
+
+    if (m_rebuildPending)
+    {
+        rebuild();
+    }
+}
+
 void PDFMarkupsListWidget::rebuild()
 {
+    m_rebuildPending = false;
     pdf::PDFTemporaryValueChange<bool> guard(&m_selectionChangeInProgress, true);
 
     // Selection is kept over the rebuild (the status of a markup was changed etc.)

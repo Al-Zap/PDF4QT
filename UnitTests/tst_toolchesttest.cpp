@@ -697,6 +697,27 @@ void ToolChestTest::widgetEditsItems()
     QCOMPARE(toolChest->importItems(exportFileName), 0);
     QCOMPARE(toolChest->importItems(QDir(directory.path()).filePath("missing.json")), -1);
     QCOMPARE(PDFToolChest::load(QDir(directory.path()).filePath("toolchest.json")).size(), size_t(2));
+
+    // Second panel (another tab of the editor) shares the files: its changes start from
+    // the current files, so neither panel overwrites the items added by the other one
+    pdfviewer::PDFToolChestWidget secondToolChest(fixture.widget.getDrawWidgetProxy(), nullptr, nullptr,
+                                                  QDir(directory.path()).filePath("toolchest.json"),
+                                                  QDir(directory.path()).filePath("stamps.json"));
+    QCOMPARE(secondToolChest.getItems().size(), size_t(2));
+    QVERIFY(toolChest->addMarkups({ cloud }, "Added in the first tab"));
+    secondToolChest.renameItem(0, "Renamed in the second tab");
+    const PDFToolChestItems savedItems = PDFToolChest::load(QDir(directory.path()).filePath("toolchest.json"));
+    QCOMPARE(savedItems.size(), size_t(3));
+    QCOMPARE(savedItems[0].name, QString("Renamed in the second tab"));
+    QCOMPARE(savedItems[2].name, QString("Added in the first tab"));
+    QCOMPARE(secondToolChest.getItems().size(), size_t(3));
+
+    // The first panel shows the change of the second one (file watcher), and its next
+    // change keeps it
+    QTRY_COMPARE(toolChest->getItems()[0].name, QString("Renamed in the second tab"));
+    QVERIFY(toolChest->addMarkups({ note }, "Added again in the first tab"));
+    QCOMPARE(PDFToolChest::load(QDir(directory.path()).filePath("toolchest.json")).size(), size_t(4));
+    QCOMPARE(PDFToolChest::load(QDir(directory.path()).filePath("toolchest.json"))[0].name, QString("Renamed in the second tab"));
 }
 
 void ToolChestTest::stampDialog()

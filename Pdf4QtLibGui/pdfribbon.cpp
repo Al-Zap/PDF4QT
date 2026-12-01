@@ -415,7 +415,14 @@ void PDFRibbonButton::onClicked()
         return;
     }
 
+    // The action can close the window (Factory Settings, Quit), and the window of the tabs
+    // deletes the editor with its ribbon at once, so this button may not exist after it
+    QPointer<PDFRibbonButton> guard(this);
     m_action->trigger();
+    if (!guard)
+    {
+        return;
+    }
 
     // The action can refuse the change of its state (for example an active tool),
     // and no signal is emitted in this case.

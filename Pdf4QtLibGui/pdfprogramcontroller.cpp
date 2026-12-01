@@ -932,8 +932,14 @@ void PDFProgramController::performPrint()
     info.showDialog = true;
     info.text = tr("Printing document");
     m_progress->start(sheets.size(), qMove(info));
-    PDFPrintRenderer::print(printDialog.getPrinter(), sheets, m_pdfDocument.data(), proxy, printDialog.getPrintSettings().tileMarks, [this]() { m_progress->step(); return true; });
+    const bool isPrinted = PDFPrintRenderer::print(printDialog.getPrinter(), sheets, m_pdfDocument.data(), proxy, printDialog.getPrintSettings().tileMarks, [this]() { m_progress->step(); return true; });
     m_progress->finish();
+
+    if (!isPrinted)
+    {
+        // For example, the printer is offline or the output file can't be written
+        QMessageBox::critical(m_mainWindow, tr("Print"), tr("The document could not be printed. Check the printer, or the output file and its folder, if printing to a file."));
+    }
 }
 
 void PDFProgramController::drawPageForPrinting(QPainter* painter,
@@ -2925,6 +2931,14 @@ void PDFProgramController::onFileChanged(const QString& fileName)
     if (m_undoRedoManager && !m_undoRedoManager->isCurrentSaved())
     {
         // If document is modified, we do not reload it
+        return;
+    }
+
+    if (QApplication::activeModalWidget())
+    {
+        // Dialogs (print, compare, ...) work with the current document, it must not
+        // be replaced (and destroyed) under them. The file is checked again later.
+        QTimer::singleShot(1000, this, [this, fileName]() { onFileChanged(fileName); });
         return;
     }
 

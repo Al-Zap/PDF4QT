@@ -353,7 +353,9 @@ QPointF DimensionTool::adjustPagePoint(QPointF pagePoint) const
             if (!pickedPoints.empty())
             {
                 const pdf::PDFPage* page = getDocument()->getCatalog()->getPage(m_pickTool->getPageIndex());
-                const bool rotated = page->getPageRotation() == pdf::PageRotation::Rotate90 || page->getPageRotation() == pdf::PageRotation::Rotate270;
+                // Horizontal / vertical on the screen: the rotation of the view counts too
+                const pdf::PageRotation rotation = pdf::getPageRotationCombined(page->getPageRotation(), getProxy()->getPageRotation());
+                const bool rotated = rotation == pdf::PageRotation::Rotate90 || rotation == pdf::PageRotation::Rotate270;
 
                 if (rotated)
                 {
@@ -373,7 +375,9 @@ QPointF DimensionTool::adjustPagePoint(QPointF pagePoint) const
             if (!pickedPoints.empty())
             {
                 const pdf::PDFPage* page = getDocument()->getCatalog()->getPage(m_pickTool->getPageIndex());
-                const bool rotated = page->getPageRotation() == pdf::PageRotation::Rotate90 || page->getPageRotation() == pdf::PageRotation::Rotate270;
+                // Horizontal / vertical on the screen: the rotation of the view counts too
+                const pdf::PageRotation rotation = pdf::getPageRotationCombined(page->getPageRotation(), getProxy()->getPageRotation());
+                const bool rotated = rotation == pdf::PageRotation::Rotate90 || rotation == pdf::PageRotation::Rotate270;
 
                 if (!rotated)
                 {

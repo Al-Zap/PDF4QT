@@ -35,6 +35,7 @@ class QLabel;
 class QListWidget;
 class QToolButton;
 class QListWidgetItem;
+class QFileSystemWatcher;
 
 namespace pdf
 {
@@ -128,6 +129,11 @@ signals:
     void stampsChanged();
 
 private:
+    QString getToolChestFileName() const;
+    QString getStampsFileName() const;
+    void reloadFromFiles();
+    void reloadItems();
+    int reloadAndFindItem(int index);
     void updateStampsList();
     void updateItemsList();
     void updateButtons();
@@ -158,6 +164,7 @@ private:
     QToolButton* m_moreButton = nullptr;
     QToolButton* m_stampsButton = nullptr;
     QLabel* m_hintLabel = nullptr;
+    QFileSystemWatcher* m_fileSystemWatcher = nullptr;
 };
 
 }   // namespace pdfviewer
