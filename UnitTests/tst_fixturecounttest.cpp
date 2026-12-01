@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "fixturecount.h"
+#include "fixturesimilarsearch.h"
 #include "fixturesymbolfinder.h"
 
 #include "pdfaction.h"
@@ -43,6 +44,9 @@
 #include <QJsonObject>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPdfWriter>
+#include <QRandomGenerator>
+#include <QSignalSpy>
 
 using namespace pdf;
 using namespace pdfplugin;
@@ -85,6 +89,11 @@ private slots:
     void findOnPageWithoutMirrors();
     void findOnPageSampleCrossedByLine();
     void findLargeSample();
+    void preparedSampleSameAsSinglePage();
+    void similarSearchAllSheets();
+    void similarSearchCancelled();
+    void similarSearchInWorkerThread();
+    void tinySampleOnDenseSheet();
     void realDocumentBenchmark();
 
 private:
@@ -99,6 +108,21 @@ private:
     static void addLine(pdf::PDFPrecompiledPage& page, const std::vector<QPointF>& points, QColor color, qreal width, bool asSegments);
     static std::vector<FixtureSymbolFinder::Match> findOnPage(const pdf::PDFPrecompiledPage& compiledPage, QRectF sampleRect, const FixtureSymbolFinder::Settings& settings = FixtureSymbolFinder::Settings());
     static PDFDocument modify(const PDFDocument& document, const std::function<void(PDFDocumentBuilder*)>& function);
+
+    /// Plan set of three sheets 1224 x 792 pt drawn by QPdfWriter: the first two sheets
+    /// have the same fixtures (\ref getSetFixturePositions), the third sheet only
+    /// other symbols (downlights are on all sheets)
+    static std::shared_ptr<const PDFDocument> createPlanSet();
+    static std::vector<QPointF> getSetFixturePositions(int pageIndex);
+    static FixtureSimilarSearch::Job createSetJob(const std::shared_ptr<const PDFDocument>& document);
+};
+
+/// Cancellation of a test
+class FixtureCountTestOperationControl : public pdf::PDFOperationControl
+{
+public:
+    virtual bool isOperationCancelled() const override { return cancelled; }
+    bool cancelled = false;
 };
 
 FixtureType FixtureCountTest::type(const QString& name, FixtureMarkerShape shape, QColor color, const QString& description)
@@ -1359,6 +1383,282 @@ void FixtureCountTest::findLargeSample()
     QCOMPARE(matches.size(), points.size());
 }
 
+std::vector<QPointF> FixtureCountTest::getSetFixturePositions(int pageIndex)
+{
+    // Positions in the page coordinates (y axis up) of the sheet 1224 x 792 pt
+    if (pageIndex < 2)
+    {
+        return { QPointF(150, 600), QPointF(400, 600), QPointF(650, 400), QPointF(900, 200) };
+    }
+    return { };
+}
+
+std::shared_ptr<const PDFDocument> FixtureCountTest::createPlanSet()
+{
+    QBuffer buffer;
+    buffer.open(QIODevice::WriteOnly);
+    {
+        QPdfWriter writer(&buffer);
+        writer.setResolution(72);
+        writer.setPageSize(QPageSize(QSizeF(1224, 792), QPageSize::Point));
+        writer.setPageMargins(QMarginsF(0, 0, 0, 0));
+
+        QPainter painter(&writer);
+        painter.setRenderHint(QPainter::Antialiasing);
+        const qreal angles[] = { 0.0, 90.0, 33.0, 180.0 };
+        for (int pageIndex = 0; pageIndex < 3; ++pageIndex)
+        {
+            if (pageIndex > 0)
+            {
+                writer.newPage();
+            }
+
+            const std::vector<QPointF> positions = getSetFixturePositions(pageIndex);
+            for (size_t i = 0; i < positions.size(); ++i)
+            {
+                // Symbols of 36 x 27 pt, the painter has the y axis down
+                painter.save();
+                painter.translate(positions[i].x(), 792 - positions[i].y());
+                painter.scale(0.75, 0.75);
+                drawFixtureSymbol(painter, QPointF(0, 0), angles[i % std::size(angles)]);
+                painter.restore();
+            }
+
+            for (int i = 0; i < 3; ++i)
+            {
+                painter.save();
+                painter.translate(300 + 250 * i + 40 * pageIndex, 792 - 100);
+                painter.scale(0.5, 0.5);
+                drawOtherSymbol(painter, QPointF(0, 0));
+                painter.restore();
+            }
+        }
+    }
+    buffer.close();
+
+    PDFDocumentReader reader(nullptr, [](bool* ok) { *ok = false; return QString(); }, true, false);
+    PDFDocument document = reader.readFromBuffer(buffer.data());
+    if (reader.getReadingResult() != PDFDocumentReader::Result::OK)
+    {
+        return nullptr;
+    }
+    return std::make_shared<const PDFDocument>(std::move(document));
+}
+
+FixtureSimilarSearch::Job FixtureCountTest::createSetJob(const std::shared_ptr<const PDFDocument>& document)
+{
+    FixtureSimilarSearch::Job job;
+    job.document = document;
+    job.samplePageIndex = 0;
+    const QPointF sampleCenter = getSetFixturePositions(0).front();
+    job.sampleRect = QRectF(sampleCenter - QPointF(24, 18), QSizeF(48, 36));
+    job.pageIndices = { 0, 1, 2 };
+    job.features = pdf::PDFRenderer::getDefaultFeatures();
+    job.features.setFlag(pdf::PDFRenderer::DisplayAnnotations, false);
+    return job;
+}
+
+void FixtureCountTest::preparedSampleSameAsSinglePage()
+{
+    const std::shared_ptr<const PDFDocument> document = createPlanSet();
+    QVERIFY(document);
+    const FixtureSimilarSearch::Job job = createSetJob(document);
+
+    pdf::PDFFontCache fontCache(pdf::DEFAULT_FONT_CACHE_LIMIT, pdf::DEFAULT_REALIZED_FONT_CACHE_LIMIT);
+    pdf::PDFICCProfileCache iccProfileCache;
+    pdf::PDFOptionalContentActivity optionalContentActivity(document.get(), pdf::OCUsage::View, nullptr);
+    pdf::PDFModifiedDocument modifiedDocument(const_cast<PDFDocument*>(document.get()), &optionalContentActivity);
+    fontCache.setDocument(modifiedDocument);
+    iccProfileCache.setDocument(modifiedDocument);
+    pdf::PDFCMSGeneric cms;
+    pdf::PDFRenderer renderer(document.get(), &fontCache, &iccProfileCache, &cms, &optionalContentActivity, job.features, pdf::PDFMeshQualitySettings());
+    pdf::PDFPrecompiledPage compiledPage;
+    renderer.compile(&compiledPage, 0);
+    const PDFPage* page = document->getCatalog()->getPage(0);
+
+    // The search of the prepared sample on its own sheet is the search of the sheet
+    const std::vector<FixtureSymbolFinder::Match> single = FixtureSymbolFinder::findOnPage(compiledPage, page, job.sampleRect, job.features, job.settings);
+    const FixtureSymbolFinder::Sample sample = FixtureSymbolFinder::prepareSample(compiledPage, page, job.sampleRect, job.features, job.settings);
+    QVERIFY(sample.isValid());
+    const std::vector<FixtureSymbolFinder::Match> prepared = FixtureSymbolFinder::findOnPage(sample, compiledPage, page, job.features, job.settings, nullptr);
+    QCOMPARE(prepared.size(), single.size());
+    for (size_t i = 0; i < single.size(); ++i)
+    {
+        QCOMPARE(prepared[i].center, single[i].center);
+        QCOMPARE(prepared[i].score, single[i].score);
+    }
+    QVERIFY(countMatchesNear(single, getSetFixturePositions(0), 8.0) >= 3);
+    QCOMPARE(countMatchesNear(single, getSetFixturePositions(0), 8.0), int(single.size()));
+
+    // Empty rectangle has no sample
+    QVERIFY(!FixtureSymbolFinder::prepareSample(compiledPage, page, QRectF(1000, 700, 10, 10), job.features, job.settings).isValid());
+    QVERIFY(FixtureSymbolFinder::findOnPage(FixtureSymbolFinder::Sample(), compiledPage, page, job.features, job.settings, nullptr).empty());
+}
+
+void FixtureCountTest::similarSearchAllSheets()
+{
+    const std::shared_ptr<const PDFDocument> document = createPlanSet();
+    QVERIFY(document);
+
+    std::vector<std::pair<int, int>> progress;
+    const FixtureSimilarSearch::Result result = FixtureSimilarSearch::run(createSetJob(document), nullptr, [&](int searched, int count) { progress.emplace_back(searched, count); });
+    QVERIFY(result.isSampleValid);
+    QVERIFY(!result.isCancelled);
+    QCOMPARE(result.pageCount, 3);
+    QCOMPARE(result.pages.size(), size_t(3));
+
+    // The same drawing on the second sheet gives the same symbols as on the sheet
+    // of the sample, the downlights are not found
+    for (int i = 0; i < 3; ++i)
+    {
+        QCOMPARE(result.pages[i].pageIndex, PDFInteger(i));
+    }
+    const std::vector<QPointF>& sampleSheetCenters = result.pages[0].centers;
+    QVERIFY(sampleSheetCenters.size() >= 3);
+    QCOMPARE(result.pages[1].centers, sampleSheetCenters);
+    QVERIFY(result.pages[2].centers.empty());
+    for (const QPointF& center : sampleSheetCenters)
+    {
+        const std::vector<QPointF> truth = getSetFixturePositions(0);
+        QVERIFY(std::any_of(truth.cbegin(), truth.cend(), [&](const QPointF& point) { return QLineF(center, point).length() < 8.0; }));
+    }
+
+    // Progress before each sheet and at the end
+    QCOMPARE(progress.front(), std::make_pair(0, 3));
+    QCOMPARE(progress.back(), std::make_pair(3, 3));
+
+    // The sheet of the sample first, then the other sheets in the given order
+    FixtureSimilarSearch::Job job = createSetJob(document);
+    job.samplePageIndex = 1;
+    job.sampleRect = QRectF(getSetFixturePositions(1).front() - QPointF(24, 18), QSizeF(48, 36));
+    job.pageIndices = { 1, 0, 2, 7 };
+    const FixtureSimilarSearch::Result otherResult = FixtureSimilarSearch::run(job, nullptr, FixtureSimilarSearch::ProgressCallback());
+    QVERIFY(otherResult.isSampleValid);
+    QCOMPARE(otherResult.pages.size(), size_t(3)); // invalid page 7 skipped
+    QCOMPARE(otherResult.pages[0].pageIndex, PDFInteger(1));
+    QCOMPARE(otherResult.pages[1].pageIndex, PDFInteger(0));
+    QCOMPARE(otherResult.pages[0].centers, otherResult.pages[1].centers);
+    QCOMPARE(otherResult.pages[0].centers, sampleSheetCenters);
+    QVERIFY(otherResult.pages[2].centers.empty());
+
+    // No symbol in the rectangle
+    job.sampleRect = QRectF(1000, 700, 10, 10);
+    QVERIFY(!FixtureSimilarSearch::run(job, nullptr, FixtureSimilarSearch::ProgressCallback()).isSampleValid);
+}
+
+void FixtureCountTest::similarSearchCancelled()
+{
+    const std::shared_ptr<const PDFDocument> document = createPlanSet();
+    QVERIFY(document);
+
+    // Cancelled before the start - nothing is found
+    FixtureCountTestOperationControl control;
+    control.cancelled = true;
+    FixtureSimilarSearch::Result result = FixtureSimilarSearch::run(createSetJob(document), &control, FixtureSimilarSearch::ProgressCallback());
+    QVERIFY(result.isCancelled);
+    QVERIFY(result.pages.empty());
+
+    // Cancelled after the first sheet - only the complete sheet is reported
+    control.cancelled = false;
+    result = FixtureSimilarSearch::run(createSetJob(document), &control, [&](int searched, int) { control.cancelled = searched >= 1; });
+    QVERIFY(result.isSampleValid);
+    QVERIFY(result.isCancelled);
+    QCOMPARE(result.pages.size(), size_t(1));
+    QVERIFY(result.pages[0].centers.size() >= 3);
+
+    // Cancelled search of a sheet returns nothing
+    pdf::PDFFontCache fontCache(pdf::DEFAULT_FONT_CACHE_LIMIT, pdf::DEFAULT_REALIZED_FONT_CACHE_LIMIT);
+    pdf::PDFICCProfileCache iccProfileCache;
+    pdf::PDFOptionalContentActivity optionalContentActivity(document.get(), pdf::OCUsage::View, nullptr);
+    pdf::PDFModifiedDocument modifiedDocument(const_cast<PDFDocument*>(document.get()), &optionalContentActivity);
+    fontCache.setDocument(modifiedDocument);
+    pdf::PDFCMSGeneric cms;
+    const FixtureSimilarSearch::Job job = createSetJob(document);
+    pdf::PDFRenderer renderer(document.get(), &fontCache, &iccProfileCache, &cms, &optionalContentActivity, job.features, pdf::PDFMeshQualitySettings());
+    pdf::PDFPrecompiledPage compiledPage;
+    renderer.compile(&compiledPage, 0);
+    const PDFPage* page = document->getCatalog()->getPage(0);
+    const FixtureSymbolFinder::Sample sample = FixtureSymbolFinder::prepareSample(compiledPage, page, job.sampleRect, job.features, job.settings);
+    control.cancelled = true;
+    QVERIFY(FixtureSymbolFinder::findOnPage(sample, compiledPage, page, job.features, job.settings, &control).empty());
+}
+
+void FixtureCountTest::similarSearchInWorkerThread()
+{
+    const std::shared_ptr<const PDFDocument> document = createPlanSet();
+    QVERIFY(document);
+
+    FixtureSimilarSearch search(nullptr);
+    QSignalSpy finishedSpy(&search, &FixtureSimilarSearch::finished);
+    QSignalSpy progressSpy(&search, &FixtureSimilarSearch::progressChanged);
+
+    QVERIFY(search.start(createSetJob(document)));
+    QVERIFY(search.isRunning());
+    QVERIFY(!search.start(createSetJob(document))); // one search at a time
+    QVERIFY(finishedSpy.wait(60000));
+    QVERIFY(!search.isRunning());
+    QCOMPARE(search.getResult().pages.size(), size_t(3));
+    QCOMPARE(search.getResult().pages[1].centers, search.getResult().pages[0].centers);
+    QVERIFY(!search.getResult().pages[1].centers.empty());
+    QVERIFY(!progressSpy.isEmpty());
+    QCOMPARE(progressSpy.last().at(0).toInt(), 3);
+
+    // Cancelled search finishes too
+    finishedSpy.clear();
+    QVERIFY(search.start(createSetJob(document)));
+    search.cancel();
+    QVERIFY(finishedSpy.wait(60000));
+    QVERIFY(search.getResult().isCancelled);
+    QVERIFY(search.getResult().pages.size() < 3);
+
+    // Destroyed while searching - waits for the worker
+    {
+        FixtureSimilarSearch runningSearch(nullptr);
+        QVERIFY(runningSearch.start(createSetJob(document)));
+    }
+}
+
+void FixtureCountTest::tinySampleOnDenseSheet()
+{
+    // A dense sheet (hatching of short strokes over the whole ARCH D sheet) and a
+    // sample of 6 pt: the coarse search runs over an image of millions of pixels,
+    // it must stay fast and it must be cancellable
+    pdf::PDFPrecompiledPage compiledPage;
+    QRandomGenerator random(7);
+    QPainterPath hatch;
+    for (int i = 0; i < 600000; ++i)
+    {
+        const QPointF point(36 + random.bounded(2520.0), 36 + random.bounded(1656.0));
+        const qreal angle = random.bounded(M_PI);
+        const qreal length = 2.0 + random.bounded(4.0);
+        hatch.moveTo(point);
+        hatch.lineTo(point + QPointF(std::cos(angle), std::sin(angle)) * length);
+    }
+    compiledPage.addPath(QPen(Qt::black, 0.4), Qt::NoBrush, hatch, false);
+
+    PDFDocumentBuilder builder;
+    builder.appendPage(QRectF(0, 0, 2592, 1728));
+    const PDFDocument document = builder.build();
+    const PDFPage* page = document.getCatalog()->getPage(0);
+
+    const QRectF sampleRect(1000, 900, 6, 6);
+    pdf::PDFRenderer::Features features = pdf::PDFRenderer::getDefaultFeatures();
+
+    QElapsedTimer timer;
+    timer.start();
+    const std::vector<FixtureSymbolFinder::Match> matches = FixtureSymbolFinder::findOnPage(compiledPage, page, sampleRect, features, FixtureSymbolFinder::Settings());
+    const qint64 time = timer.elapsed();
+    qInfo().noquote() << QString("Tiny sample on a dense sheet: %1 matches in %2 ms").arg(matches.size()).arg(time);
+
+    // Cancelled search stops quickly
+    FixtureCountTestOperationControl control;
+    const FixtureSymbolFinder::Sample sample = FixtureSymbolFinder::prepareSample(compiledPage, page, sampleRect, features, FixtureSymbolFinder::Settings());
+    control.cancelled = true;
+    timer.restart();
+    QVERIFY(FixtureSymbolFinder::findOnPage(sample, compiledPage, page, features, FixtureSymbolFinder::Settings(), &control).empty());
+    QVERIFY(timer.elapsed() < 2000);
+}
+
 void FixtureCountTest::realDocumentBenchmark()
 {
     // Precision and recall of the search on real sheets. The cases are described
@@ -1490,6 +1790,32 @@ void FixtureCountTest::realDocumentBenchmark()
         totalTime += time;
 
         qInfo().noquote() << QString("%1: %2 symbols, found %3, wrong %4, missed %5, %6 ms").arg(caseObject.value("name").toString()).arg(truth.size()).arg(truePositives).arg(falsePositives).arg(falseNegatives).arg(time);
+
+        // The search of all sheets of the set by the same sample, as Find on All Sheets
+        if (qEnvironmentVariableIsSet("PDF4QT_FIXTURE_FINDER_BENCHMARK_ALL_SHEETS"))
+        {
+            FixtureSimilarSearch::Job job;
+            job.document = std::make_shared<const pdf::PDFDocument>(document);
+            job.samplePageIndex = pageIndex;
+            job.sampleRect = sampleRect;
+            job.features = features;
+            job.pageIndices.push_back(pageIndex);
+            for (PDFInteger i = 0; i < PDFInteger(document.getCatalog()->getPageCount()); ++i)
+            {
+                if (i != pageIndex)
+                {
+                    job.pageIndices.push_back(i);
+                }
+            }
+
+            const FixtureSimilarSearch::Result setResult = FixtureSimilarSearch::run(job, nullptr, FixtureSimilarSearch::ProgressCallback());
+            QStringList counts;
+            for (const FixtureSimilarSearch::PageResult& pageResult : setResult.pages)
+            {
+                counts << QString("page %1: %2").arg(pageResult.pageIndex + 1).arg(pageResult.centers.size());
+            }
+            qInfo().noquote() << QString("    all %1 sheets in %2 ms: %3").arg(setResult.pageCount).arg(setResult.time).arg(counts.join(", "));
+        }
         dump.append(QJsonObject{ { "name", caseObject.value("name") }, { "matches", dumpMatches }, { "missed", dumpMissed }, { "time", time } });
     }
 

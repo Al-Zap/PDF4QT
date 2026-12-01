@@ -29,16 +29,20 @@
 #include <QPointF>
 #include <QRect>
 
+#include <memory>
 #include <vector>
 
 namespace pdf
 {
+class PDFOperationControl;
 class PDFPage;
 class PDFPrecompiledPage;
 }
 
 namespace pdfplugin
 {
+
+struct FixtureSymbolFinderSampleData;
 
 /// Finds the symbols similar to the sample symbol in a raster image of the sheet.
 /// It uses the normalized cross correlation of the sample rotated by any angle
@@ -125,6 +129,50 @@ public:
                                          const QRectF& sampleRect,
                                          pdf::PDFRenderer::Features features,
                                          const Settings& settings);
+
+    /// Sample symbol prepared on its sheet for the search on the sheets of the set
+    /// (\ref prepareSample). It is immutable, so it can be used by more threads.
+    class Sample
+    {
+    public:
+        bool isValid() const { return m_data != nullptr; }
+
+    private:
+        friend class FixtureSymbolFinder;
+        std::shared_ptr<const FixtureSymbolFinderSampleData> m_data;
+    };
+
+    /// Prepares the sample symbol for the search on more sheets: decides, what is
+    /// not drawn for the search (photos, text, large paths, paths of other colors),
+    /// creates the reduced sample of the coarse search and the sample of the
+    /// confirmation. Returns an invalid sample, if there is no symbol in the rectangle.
+    /// \param compiledPage Compiled page of the sample in its real colors
+    /// \param page Page of the sample
+    /// \param sampleRect Rectangle around the sample symbol in the page coordinates
+    /// \param features Renderer features used to draw the page
+    /// \param settings Settings
+    static Sample prepareSample(const pdf::PDFPrecompiledPage& compiledPage,
+                                const pdf::PDFPage* page,
+                                const QRectF& sampleRect,
+                                pdf::PDFRenderer::Features features,
+                                const Settings& settings);
+
+    /// Finds the symbols similar to the prepared sample on a page (the page of the
+    /// sample or any other sheet of the set). The page is drawn at the scale of the
+    /// page of the sample, symbols of the same size in points are found. Returned
+    /// centers are in the page coordinates. A cancelled search returns nothing.
+    /// \param sample Prepared sample
+    /// \param compiledPage Compiled page in its real colors
+    /// \param page Page
+    /// \param features Renderer features used to draw the page
+    /// \param settings Settings (the same as for \ref prepareSample)
+    /// \param control Cancellation of the search (can be nullptr)
+    static std::vector<Match> findOnPage(const Sample& sample,
+                                         const pdf::PDFPrecompiledPage& compiledPage,
+                                         const pdf::PDFPage* page,
+                                         pdf::PDFRenderer::Features features,
+                                         const Settings& settings,
+                                         const pdf::PDFOperationControl* control);
 
     /// Returns the bounding rectangle of the ink (non-white pixels) of the image
     /// inside the rectangle. Empty rectangle is returned, if there is no ink.

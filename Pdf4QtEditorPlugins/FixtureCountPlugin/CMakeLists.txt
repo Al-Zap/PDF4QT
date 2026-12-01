@@ -26,6 +26,7 @@ add_library(FixtureCountPlugin SHARED
     fixturecountpanel.cpp
     fixturecountplugin.cpp
     fixturecounttool.cpp
+    fixturesimilarsearch.cpp
     fixtureschedule.cpp
     fixturesymbolfinder.cpp
     footcandlestats.cpp
