@@ -39,6 +39,7 @@ namespace pdfplugin
 
 class FixtureCountPanel;
 class FixtureCountTool;
+class FixtureSimilarSearch;
 class LightingTools;
 
 /// Tools of the Lighting tab. Counts the fixtures on lighting plans: fixtures
@@ -59,6 +60,7 @@ private:
 
 public:
     Q_INVOKABLE FixtureCountPlugin();
+    virtual ~FixtureCountPlugin() override;
 
     virtual void setWidget(pdf::PDFWidget* widget) override;
     virtual void setDocument(const pdf::PDFModifiedDocument& document) override;
@@ -83,13 +85,19 @@ private:
     void onDrawSpaceChanged();
     void onSampleSelected(pdf::PDFInteger pageIndex, QRectF sampleRect);
     void onFindSimilarTriggered();
+    void onFindAllSheetsToggled(bool checked);
     void onTypesImported(const FixtureTypes& types);
+    void onSearchProgress(int searchedPages, int pageCount);
+    void onSearchFinished();
+    void onSearchCancelRequested();
+    void onSheetRequested(pdf::PDFInteger pageIndex);
 
-    /// Renders the page and finds the symbols similar to the sample symbol.
-    /// Returns the centers of the found symbols in the page coordinate system.
-    /// \param pageIndex Page index
+    /// Starts the search of the symbols similar to the sample symbol in the worker
+    /// thread, on the sheet of the sample or on all sheets of the set (the sheet of
+    /// the sample first). Markers are added, when the search finishes.
+    /// \param pageIndex Page index of the sample
     /// \param sampleRect Rectangle around the sample in the page coordinate system
-    std::vector<QPointF> findSimilarSymbols(pdf::PDFInteger pageIndex, const QRectF& sampleRect) const;
+    void startSimilarSearch(pdf::PDFInteger pageIndex, const QRectF& sampleRect);
 
     /// Edits the type with the given index, if the user confirms the dialog,
     /// then the markers of the type are changed too
@@ -131,6 +139,18 @@ private:
     QAction* m_exportAction;
     QAction* m_showPanelAction;
     QAction* m_findSimilarAction;
+    QAction* m_findAllSheetsAction;
+
+    /// Search of the similar symbols running in the worker thread
+    FixtureSimilarSearch* m_search;
+
+    /// Parameters of the running search
+    QString m_searchTypeName;
+    QRectF m_searchSampleRect;
+    size_t m_searchDocumentPageCount;
+
+    /// Results of the running search are not used (the pages of the document changed)
+    bool m_searchDiscarded;
 
     FixtureTypes m_types;
     int m_currentTypeIndex;

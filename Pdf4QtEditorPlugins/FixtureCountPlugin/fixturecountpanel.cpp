@@ -36,6 +36,7 @@
 #include <QMessageBox>
 #include <QPainter>
 #include <QPixmap>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QTableWidget>
 #include <QToolBar>
@@ -48,6 +49,11 @@ FixtureCountPanel::FixtureCountPanel(const std::vector<QAction*>& actions, QWidg
     BaseClass(tr("Fixture Count"), parent),
     m_sheetLabel(nullptr),
     m_table(nullptr),
+    m_sheetsLabel(nullptr),
+    m_sheetTable(nullptr),
+    m_searchWidget(nullptr),
+    m_searchProgressBar(nullptr),
+    m_searchCancelButton(nullptr),
     m_markerSizeSpinBox(nullptr),
     m_typeCount(0),
     m_updating(false)
@@ -95,7 +101,42 @@ FixtureCountPanel::FixtureCountPanel(const std::vector<QAction*>& actions, QWidg
     m_table->horizontalHeader()->setSectionResizeMode(SheetColumn, QHeaderView::ResizeToContents);
     m_table->horizontalHeader()->setSectionResizeMode(TotalColumn, QHeaderView::ResizeToContents);
     m_table->setToolTip(tr("Select the type to count. Double click edits the type."));
-    layout->addWidget(m_table, 1);
+    layout->addWidget(m_table, 2);
+
+    // Progress of Find Similar (on all sheets it takes a while)
+    m_searchWidget = new QWidget(widget);
+    m_searchWidget->setObjectName("fixturecount_SearchProgress");
+    QHBoxLayout* searchLayout = new QHBoxLayout(m_searchWidget);
+    searchLayout->setContentsMargins(0, 0, 0, 0);
+    m_searchProgressBar = new QProgressBar(m_searchWidget);
+    m_searchProgressBar->setObjectName("fixturecount_SearchProgressBar");
+    m_searchProgressBar->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    m_searchCancelButton = new QPushButton(tr("Cancel"), m_searchWidget);
+    m_searchCancelButton->setObjectName("fixturecount_SearchCancelButton");
+    m_searchCancelButton->setToolTip(tr("Stop Find Similar. Markers of the sheets searched completely are added."));
+    searchLayout->addWidget(m_searchProgressBar, 1);
+    searchLayout->addWidget(m_searchCancelButton);
+    m_searchWidget->setVisible(false);
+    layout->addWidget(m_searchWidget);
+
+    // Count of each sheet of the set
+    m_sheetsLabel = new QLabel(tr("Sheets"), widget);
+    layout->addWidget(m_sheetsLabel);
+    m_sheetTable = new QTableWidget(widget);
+    m_sheetTable->setObjectName("fixturecount_SheetTable");
+    m_sheetTable->setColumnCount(SheetLastColumn);
+    m_sheetTable->setHorizontalHeaderLabels({ tr("Sheet"), tr("Type"), tr("All Types") });
+    m_sheetTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_sheetTable->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_sheetTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_sheetTable->setWordWrap(false);
+    m_sheetTable->setTextElideMode(Qt::ElideRight);
+    m_sheetTable->verticalHeader()->setVisible(false);
+    m_sheetTable->horizontalHeader()->setSectionResizeMode(SheetNameColumn, QHeaderView::Stretch);
+    m_sheetTable->horizontalHeader()->setSectionResizeMode(SheetTypeColumn, QHeaderView::ResizeToContents);
+    m_sheetTable->horizontalHeader()->setSectionResizeMode(SheetTotalColumn, QHeaderView::ResizeToContents);
+    m_sheetTable->setToolTip(tr("Fixtures counted on each sheet: the selected type and all types. Double click shows the sheet."));
+    layout->addWidget(m_sheetTable, 1);
 
     QHBoxLayout* sizeLayout = new QHBoxLayout();
     QLabel* sizeLabel = new QLabel(tr("Marker size"), widget);
@@ -115,6 +156,8 @@ FixtureCountPanel::FixtureCountPanel(const std::vector<QAction*>& actions, QWidg
 
     connect(m_table, &QTableWidget::itemSelectionChanged, this, &FixtureCountPanel::onSelectionChanged);
     connect(m_table, &QTableWidget::cellDoubleClicked, this, &FixtureCountPanel::onCellDoubleClicked);
+    connect(m_sheetTable, &QTableWidget::cellDoubleClicked, this, &FixtureCountPanel::onSheetCellDoubleClicked);
+    connect(m_searchCancelButton, &QPushButton::clicked, this, &FixtureCountPanel::searchCancelRequested);
     connect(m_markerSizeSpinBox, &QDoubleSpinBox::valueChanged, this, [this](double value)
     {
         if (!m_updating)
@@ -128,7 +171,8 @@ void FixtureCountPanel::setData(const FixtureTypes& types,
                                 const FixtureCountData& countData,
                                 pdf::PDFInteger currentPageIndex,
                                 const QString& currentSheetName,
-                                int currentTypeIndex)
+                                int currentTypeIndex,
+                                const QStringList& sheetNames)
 {
     m_updating = true;
 
@@ -199,7 +243,69 @@ void FixtureCountPanel::setData(const FixtureTypes& types,
         m_table->clearSelection();
     }
 
+    // Sheets with markers, in the order of the set
+    const QString currentTypeName = currentTypeIndex >= 0 && currentTypeIndex < m_typeCount ? types[currentTypeIndex].name : QString();
+    const std::vector<pdf::PDFInteger> pages = countData.getPagesWithMarkers();
+    m_sheetTable->horizontalHeaderItem(SheetTypeColumn)->setText(currentTypeName.isEmpty() ? tr("Type") : currentTypeName);
+    m_sheetTable->setRowCount(int(pages.size()));
+    for (int row = 0; row < int(pages.size()); ++row)
+    {
+        const pdf::PDFInteger pageIndex = pages[row];
+        const QString sheetName = pageIndex < sheetNames.size() && !sheetNames[pageIndex].isEmpty() ? sheetNames[pageIndex] : tr("Page %1").arg(pageIndex + 1);
+        const QStringList texts = { sheetName,
+                                    currentTypeName.isEmpty() ? QString() : QString::number(countData.getCount(currentTypeName, pageIndex)),
+                                    QString::number(countData.getTotalCount(pageIndex)) };
+        for (int column = 0; column < SheetLastColumn; ++column)
+        {
+            QTableWidgetItem* item = m_sheetTable->item(row, column);
+            if (!item)
+            {
+                item = new QTableWidgetItem();
+                m_sheetTable->setItem(row, column, item);
+            }
+            item->setText(texts[column]);
+            item->setData(Qt::UserRole, qlonglong(pageIndex));
+            item->setToolTip(column == SheetNameColumn ? sheetName : QString());
+            item->setTextAlignment(column == SheetNameColumn ? Qt::AlignLeft | Qt::AlignVCenter : Qt::AlignRight | Qt::AlignVCenter);
+            QFont font = m_sheetTable->font();
+            font.setBold(pageIndex == currentPageIndex);
+            item->setFont(font);
+        }
+    }
+    m_sheetsLabel->setText(pages.empty() ? tr("Sheets: nothing counted yet") : tr("Sheets with fixtures: %1").arg(pages.size()));
+
     m_updating = false;
+}
+
+void FixtureCountPanel::setSearchProgress(int searchedPages, int pageCount)
+{
+    if (searchedPages < 0)
+    {
+        m_searchWidget->setVisible(false);
+        return;
+    }
+
+    if (pageCount > 1)
+    {
+        m_searchProgressBar->setRange(0, pageCount);
+        m_searchProgressBar->setValue(searchedPages);
+        m_searchProgressBar->setFormat(tr("Sheet %1 of %2").arg(qMin(searchedPages + 1, pageCount)).arg(pageCount));
+    }
+    else
+    {
+        // A single sheet has no steps, the bar is busy
+        m_searchProgressBar->setRange(0, 0);
+        m_searchProgressBar->setFormat(QString());
+    }
+    m_searchWidget->setVisible(true);
+}
+
+void FixtureCountPanel::onSheetCellDoubleClicked(int row, int column)
+{
+    if (QTableWidgetItem* item = m_sheetTable->item(row, column))
+    {
+        Q_EMIT sheetRequested(item->data(Qt::UserRole).toLongLong());
+    }
 }
 
 void FixtureCountPanel::setMarkerSize(pdf::PDFReal markerSize)

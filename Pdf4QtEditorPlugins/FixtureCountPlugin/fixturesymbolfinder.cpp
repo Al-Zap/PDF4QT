@@ -23,10 +23,12 @@
 #include "fixturesymbolfinder.h"
 
 #include "pdfexecutionpolicy.h"
+#include "pdfoperationcontrol.h"
 #include "pdfpage.h"
 #include "pdfpainter.h"
 
 #include <QPainter>
+#include <QThread>
 #include <QtMath>
 
 #include <algorithm>
@@ -135,6 +137,35 @@ public:
         std::vector<double> ambiguousMirrorAngles;
     };
 
+    /// Reduced sample of the coarse search with its templates. It is created once
+    /// from the sheet of the sample and used on all searched sheets.
+    struct CoarseSample
+    {
+        /// Scale of the reduced image (relative to the searched image)
+        double scale = 1.0;
+
+        /// Templates of the reduced sample (distinct angles, mirrored templates after them)
+        std::vector<RotatedTemplate> templates;
+
+        /// Minimal ink of a window of a candidate in the reduced image
+        double minimalInk = 0.0;
+
+        /// Threshold of the correlation in the reduced image
+        double threshold = 0.0;
+
+        /// Distance of the suppression of the candidates, which are not maximal
+        double suppressDistance = 1.0;
+
+        /// Parameters of the result (see \ref CoarseResult)
+        double angleStep = 360.0;
+        double symmetryAngle = 360.0;
+        bool isMirrorSearched = false;
+        std::vector<double> ambiguousAngles;
+        std::vector<double> ambiguousMirrorAngles;
+
+        bool isValid() const { return !templates.empty(); }
+    };
+
     /// Creates the image, the integral images are computed only when requested
     static Image createImage(const QImage& image, bool integralImages);
     static RotatedTemplate createTemplate(const QImage& sample, double angle, double scale, bool mirrored);
@@ -166,6 +197,24 @@ public:
     /// \param contrastTolerance Maximal ratio of the contrasts of the window and of the sample
     static double correlate(const Image& image, const RotatedTemplate& tmpl, int x, int y, double contrastTolerance);
 
+    /// Returns the normalized cross correlation from the sums of the window under
+    /// the template (\ref correlate), the sums are accumulated in the order of the
+    /// pixels of the template
+    static double getCorrelation(const RotatedTemplate& tmpl, float sum, float sumOfSquares, float numerator, double contrastTolerance);
+
+    /// Correlates the template with the windows of a whole row of pixels at once
+    /// (the loops over the row are vectorized by the compiler). The correlations
+    /// are the same as computed by \ref correlate for each pixel.
+    /// \param image Image
+    /// \param tmpl Template
+    /// \param y Row
+    /// \param left First pixel of the row
+    /// \param count Number of the pixels
+    /// \param sums Buffer of the sums (3 * count values)
+    /// \param contrastTolerance Maximal ratio of the contrasts of the window and of the sample
+    /// \param scores Correlations of the pixels
+    static void correlateRow(const Image& image, const RotatedTemplate& tmpl, int y, int left, int count, std::vector<float>& sums, double contrastTolerance, float* scores);
+
     /// Correlation of a symbol partially covered by other drawing
     struct OcclusionResult
     {
@@ -196,7 +245,7 @@ public:
     /// \param templates Templates (sample rotated by all angles)
     /// \param minimalInk Windows with less ink are skipped
     /// \param threshold Threshold
-    static std::vector<Candidate> findCandidates(const Image& image, const std::vector<RotatedTemplate>& templates, double minimalInk, double threshold);
+    static std::vector<Candidate> findCandidates(const Image& image, const std::vector<RotatedTemplate>& templates, double minimalInk, double threshold, const pdf::PDFOperationControl* control);
 
     /// Keeps only the best candidate from the candidates closer than the distance
     static std::vector<Candidate> suppressNonMaxima(std::vector<Candidate> candidates, double distance);
@@ -270,11 +319,35 @@ public:
     /// Creates the grayscale image, in which only the ink of the color is dark
     static QImage applyInkColor(const QImage& image, const InkColor& inkColor);
 
-    /// Finds the candidates in the reduced image
+    /// Returns the reduced (and blurred) image of the coarse search
     /// \param grayImage Grayscale image of the sheet
-    /// \param inkRect Rectangle of the ink of the sample in the image
+    /// \param scale Scale of the reduced image
+    static QImage createCoarseImage(const QImage& grayImage, double scale);
+
+    /// Creates the reduced sample and its templates
+    /// \param coarseImage Reduced image of the sheet of the sample (\ref createCoarseImage)
+    /// \param inkRect Rectangle of the ink of the sample in the searched (not reduced) image
+    /// \param scale Scale of the reduced image
     /// \param settings Settings
-    static CoarseResult searchCoarse(const QImage& grayImage, const QRect& inkRect, const FixtureSymbolFinder::Settings& settings);
+    static CoarseSample createCoarseSample(const QImage& coarseImage, const QRect& inkRect, double scale, const FixtureSymbolFinder::Settings& settings);
+
+    /// Returns the scale of the reduced image for the sample of the given size (pixels)
+    /// \param sampleSize Size of the sample in the searched image
+    /// \param coarseSampleSize Size of the reduced sample
+    static double getCoarseScale(int sampleSize, int coarseSampleSize);
+
+    /// Returns the estimated work of the coarse search of the image: the number of
+    /// the multiplications of the first pass over the angles (the windows of blank
+    /// paper are skipped, so the work depends on the density of the drawing)
+    /// \param image Reduced image with its integral images
+    /// \param sample Reduced sample
+    static double getCoarseWork(const Image& image, const CoarseSample& sample);
+
+    /// Finds the candidates in the reduced image
+    /// \param coarseImage Reduced image of the sheet with its integral images (\ref createCoarseImage)
+    /// \param sample Reduced sample
+    /// \param control Cancellation of the search (can be nullptr)
+    static CoarseResult searchCoarse(const Image& coarseImage, const CoarseSample& sample, const pdf::PDFOperationControl* control);
 
     /// Confirms the candidates in the image of the higher resolution and refines
     /// their position, angle, size and mirroring. Areas of the image around the
@@ -289,7 +362,8 @@ public:
                                           double fineScale,
                                           const CoarseResult& coarse,
                                           const AreaRenderer& renderer,
-                                          const FixtureSymbolFinder::Settings& settings);
+                                          const FixtureSymbolFinder::Settings& settings,
+                                          const pdf::PDFOperationControl* control);
 
     /// Minimal standard deviation of the window, windows with lower deviation
     /// (blank paper) are skipped
@@ -298,6 +372,19 @@ public:
     /// Step of the angles tried first in the coarse search, and how much lower
     /// than the threshold their correlation can be to try the remaining angles
     static constexpr size_t ANGLE_PREVIEW_STEP = 3;
+
+    /// A row of the coarse search is correlated at once (vectorized), if at least
+    /// one pixel of this number of pixels has to be correlated, otherwise pixel by pixel
+    static constexpr size_t DENSE_ROW_FRACTION = 4;
+
+    /// Sizes of the reduced sample: the first one is used, unless the coarse search
+    /// would be too long (a tiny sample on a dense sheet), then a smaller one
+    static constexpr int SMALLER_COARSE_SAMPLE_SIZES[] = { 9, 7, 6 };
+
+    /// Work of the coarse search (\ref getCoarseWork), above which a smaller reduced
+    /// sample is used. Its work grows with the fifth power of the size of the reduced
+    /// sample (pixels of the image, angles and pixels of the templates).
+    static constexpr double COARSE_WORK_LIMIT = 2.0e9;
     static constexpr double ANGLE_PREVIEW_TOLERANCE = 0.2;
 
     /// Maximal ratio of the contrast (standard deviation) of the window and of the sample
@@ -333,6 +420,71 @@ public:
     /// Size of the cells, by which the candidates are grouped into the areas drawn
     /// for the confirmation, in pixels of the image of the confirmation
     static constexpr int CONFIRMATION_CELL_SIZE = 1024;
+
+    /// Many candidates are spread over the whole sheet (a small sample on a dense
+    /// sheet), then they are grouped into larger cells, so the sheet is drawn less
+    /// times (each drawing goes through all paths of the page)
+    static constexpr size_t MANY_CANDIDATES = 2000;
+    static constexpr int LARGE_CONFIRMATION_CELL_SIZE = 2048;
+};
+
+/// Sample prepared on its sheet: the way, in which the sheets are drawn for the
+/// search (what is removed from them), the scale of the images, the reduced sample
+/// with its templates and the sample of the confirmation
+struct FixtureSymbolFinderSampleData
+{
+    /// Pixels of the image of the sheet of the sample (the scale is reduced for large sheets)
+    static constexpr double MAXIMAL_PIXELS = 24.0e6;
+
+    /// Pixels of the image of another sheet at the scale of the sheet of the sample
+    /// (larger sheets are skipped)
+    static constexpr double MAXIMAL_PIXELS_OF_OTHER_SHEETS = 4.0 * MAXIMAL_PIXELS;
+
+    /// Pixels of the image of the search per point of the page
+    double scale = 1.0;
+
+    bool removeImages = false;
+    bool removeText = false;
+
+    /// Paths larger than this size are removed (zero means that no path is removed)
+    double largePathSize = 0.0;
+
+    bool removeOtherColors = false;
+    FixtureSymbolFinderHelper::InkColor inkColor;
+    int inkColorTolerance = 0;
+
+    /// Size of the ink of the sample in the image of the search
+    QSize inkSize;
+
+    /// Reduced samples of the coarse search, from the largest one (the default size
+    /// of the reduced sample) to the smallest one, used on dense sheets
+    std::vector<FixtureSymbolFinderHelper::CoarseSample> coarseSamples;
+
+    /// Grayscale ink image of the sheet of the sample
+    QImage sampleGrayImage;
+
+    /// Scale of the images of the confirmation relative to the image of the search
+    double fineScale = 1.0;
+
+    /// Sample of the confirmation
+    QImage fineSample;
+
+    const pdf::PDFPage* samplePage = nullptr;
+    pdf::PDFObjectReference samplePageReference;
+
+    /// Returns the transformation of the page into the image of the search
+    QTransform getPagePointToImagePoint(const pdf::PDFPage* page, QSize* imageSize) const;
+
+    /// Returns the page without the content, which is not drawn for the search
+    pdf::PDFPrecompiledPage createPageToSearch(const pdf::PDFPrecompiledPage& compiledPage) const;
+
+    /// Draws the area of the page in the image enlarged by the scale
+    static QImage drawPage(const pdf::PDFPrecompiledPage& pageToDraw,
+                           const pdf::PDFPage* page,
+                           const QTransform& pagePointToImagePoint,
+                           const QRect& area,
+                           double areaScale,
+                           pdf::PDFRenderer::Features features);
 };
 
 FixtureSymbolFinderHelper::Image FixtureSymbolFinderHelper::createImage(const QImage& image, bool integralImages)
@@ -494,6 +646,26 @@ std::vector<double> FixtureSymbolFinderHelper::getScales(const QSize& sampleSize
     return scales;
 }
 
+double FixtureSymbolFinderHelper::getCorrelation(const RotatedTemplate& tmpl, float sum, float sumOfSquares, float numerator, double contrastTolerance)
+{
+    const double n = double(tmpl.values.size());
+    const double variance = std::max(double(sumOfSquares) - double(sum) * sum / n, 0.0);
+    if (variance < MIN_DEVIATION * MIN_DEVIATION * n)
+    {
+        return 0.0;
+    }
+
+    // Sum of squared deviations of the template is the square of its norm
+    const double templateVariance = tmpl.norm * tmpl.norm;
+    const double toleranceSquared = contrastTolerance * contrastTolerance;
+    if (variance * toleranceSquared < templateVariance || variance > templateVariance * toleranceSquared)
+    {
+        return 0.0;
+    }
+
+    return numerator / (tmpl.norm * std::sqrt(variance));
+}
+
 double FixtureSymbolFinderHelper::correlate(const Image& image, const RotatedTemplate& tmpl, int x, int y, double contrastTolerance)
 {
     if (x < tmpl.radius || y < tmpl.radius || x + tmpl.radius >= image.width || y + tmpl.radius >= image.height)
@@ -515,22 +687,36 @@ double FixtureSymbolFinderHelper::correlate(const Image& image, const RotatedTem
         numerator += value * tmpl.values[i];
     }
 
-    const double n = double(count);
-    const double variance = std::max(double(sumOfSquares) - double(sum) * sum / n, 0.0);
-    if (variance < MIN_DEVIATION * MIN_DEVIATION * n)
+    return getCorrelation(tmpl, sum, sumOfSquares, numerator, contrastTolerance);
+}
+
+void FixtureSymbolFinderHelper::correlateRow(const Image& image, const RotatedTemplate& tmpl, int y, int left, int count, std::vector<float>& sums, double contrastTolerance, float* scores)
+{
+    sums.assign(size_t(count) * 3, 0.0f);
+    float* __restrict sum = sums.data();
+    float* __restrict sumOfSquares = sum + count;
+    float* __restrict numerator = sumOfSquares + count;
+
+    // Each pixel accumulates the pixels of the template in the same order
+    // as in correlate, so the correlations are exactly the same
+    const size_t templateCount = tmpl.values.size();
+    for (size_t i = 0; i < templateCount; ++i)
     {
-        return 0.0;
+        const float* __restrict values = image.values.data() + size_t(y + tmpl.offsetsY[i]) * image.width + (left + tmpl.offsetsX[i]);
+        const float templateValue = tmpl.values[i];
+        for (int x = 0; x < count; ++x)
+        {
+            const float value = values[x];
+            sum[x] += value;
+            sumOfSquares[x] += value * value;
+            numerator[x] += value * templateValue;
+        }
     }
 
-    // Sum of squared deviations of the template is the square of its norm
-    const double templateVariance = tmpl.norm * tmpl.norm;
-    const double toleranceSquared = contrastTolerance * contrastTolerance;
-    if (variance * toleranceSquared < templateVariance || variance > templateVariance * toleranceSquared)
+    for (int x = 0; x < count; ++x)
     {
-        return 0.0;
+        scores[x] = float(getCorrelation(tmpl, sum[x], sumOfSquares[x], numerator[x], contrastTolerance));
     }
-
-    return numerator / (tmpl.norm * std::sqrt(variance));
 }
 
 FixtureSymbolFinderHelper::OcclusionResult FixtureSymbolFinderHelper::correlateOccluded(const Image& image,
@@ -704,7 +890,8 @@ FixtureSymbolFinderHelper::OcclusionResult FixtureSymbolFinderHelper::correlateO
 std::vector<FixtureSymbolFinderHelper::Candidate> FixtureSymbolFinderHelper::findCandidates(const Image& image,
                                                                                              const std::vector<RotatedTemplate>& templates,
                                                                                              double minimalInk,
-                                                                                             double threshold)
+                                                                                             double threshold,
+                                                                                             const pdf::PDFOperationControl* control)
 {
     std::vector<Candidate> candidates;
     if (templates.empty())
@@ -737,53 +924,103 @@ std::vector<FixtureSymbolFinderHelper::Candidate> FixtureSymbolFinderHelper::fin
     const double minimalVariance = MIN_DEVIATION * MIN_DEVIATION * double(minimalCount);
     const float previewThreshold = templates.size() > ANGLE_PREVIEW_STEP ? float(threshold - ANGLE_PREVIEW_TOLERANCE) : -1.0f;
 
+    const int rowLength = width - 2 * radius;
     pdf::PDFExecutionPolicy::execute(pdf::PDFExecutionPolicy::Scope::Unknown, rows.cbegin(), rows.cend(), [&](int y)
     {
+        if (pdf::PDFOperationControl::isOperationCancelled(control))
+        {
+            return;
+        }
+
+        // The square around the pixel contains the rotated symbol for any angle,
+        // so its ink and its variance are bounds independent of the angle (the sum
+        // of squared deviations of a window is not lower than of its part).
+        std::vector<int> activePixels;
+        activePixels.reserve(rowLength);
         for (int x = radius; x < width - radius; ++x)
         {
-            // The square around the pixel contains the rotated symbol for any angle,
-            // so its ink and its variance are bounds independent of the angle (the sum
-            // of squared deviations of a window is not lower than of its part).
             const double sum = image.getSum(image.sum, x - radius, y - radius, side, side);
             const double sumOfSquares = image.getSum(image.sumOfSquares, x - radius, y - radius, side, side);
             const double ink = 255.0 * windowArea - sum;
-            if (ink < minimalInk || sumOfSquares - sum * sum / windowArea < minimalVariance)
+            if (ink >= minimalInk && sumOfSquares - sum * sum / windowArea >= minimalVariance)
             {
-                continue;
+                activePixels.push_back(x);
+            }
+        }
+
+        if (activePixels.empty())
+        {
+            return;
+        }
+
+        std::vector<float> bestScores(rowLength, -1.0f);
+        std::vector<int> bestTemplateIndices(rowLength, 0);
+        std::vector<float> rowScores;
+        std::vector<float> sums;
+
+        // A sparse row (blank paper, a few lines) is correlated pixel by pixel,
+        // a dense row (hatching, text) at once, both give the same correlations
+        auto correlateTemplate = [&](size_t templateIndex, const std::vector<int>& pixels)
+        {
+            const RotatedTemplate& tmpl = templates[templateIndex];
+            const bool isDense = pixels.size() * DENSE_ROW_FRACTION >= size_t(rowLength);
+            if (isDense)
+            {
+                rowScores.resize(rowLength);
+                correlateRow(image, tmpl, y, radius, rowLength, sums, COARSE_CONTRAST_TOLERANCE, rowScores.data());
             }
 
-            // The correlation changes slowly with the angle (the image is blurred),
-            // so every third angle is tried first and the remaining angles only
-            // when the symbol is likely there
-            float bestScore = -1.0f;
-            int bestTemplate = 0;
-            for (size_t pass = 0; pass < 2; ++pass)
+            for (int x : pixels)
             {
-                for (size_t i = 0; i < templates.size(); ++i)
+                const int index = x - radius;
+                const float score = isDense ? rowScores[index] : float(correlate(image, tmpl, x, y, COARSE_CONTRAST_TOLERANCE));
+                if (score > bestScores[index])
                 {
-                    if ((i % ANGLE_PREVIEW_STEP == 0) != (pass == 0))
-                    {
-                        continue;
-                    }
-
-                    const float score = float(correlate(image, templates[i], x, y, COARSE_CONTRAST_TOLERANCE));
-                    if (score > bestScore)
-                    {
-                        bestScore = score;
-                        bestTemplate = int(i);
-                    }
-                }
-
-                if (bestScore < previewThreshold)
-                {
-                    break;
+                    bestScores[index] = score;
+                    bestTemplateIndices[index] = int(templateIndex);
                 }
             }
+        };
 
-            scores[size_t(y) * width + x] = bestScore;
-            bestTemplates[size_t(y) * width + x] = bestTemplate;
+        // The correlation changes slowly with the angle (the image is blurred),
+        // so every third angle is tried first and the remaining angles only
+        // when the symbol is likely there
+        for (size_t i = 0; i < templates.size(); i += ANGLE_PREVIEW_STEP)
+        {
+            correlateTemplate(i, activePixels);
+        }
+
+        std::vector<int> likelyPixels;
+        for (int x : activePixels)
+        {
+            if (bestScores[x - radius] >= previewThreshold)
+            {
+                likelyPixels.push_back(x);
+            }
+        }
+
+        if (!likelyPixels.empty())
+        {
+            for (size_t i = 0; i < templates.size(); ++i)
+            {
+                if (i % ANGLE_PREVIEW_STEP != 0)
+                {
+                    correlateTemplate(i, likelyPixels);
+                }
+            }
+        }
+
+        for (int x : activePixels)
+        {
+            scores[size_t(y) * width + x] = bestScores[x - radius];
+            bestTemplates[size_t(y) * width + x] = bestTemplateIndices[x - radius];
         }
     });
+
+    if (pdf::PDFOperationControl::isOperationCancelled(control))
+    {
+        return candidates;
+    }
 
     for (int y = radius; y < height - radius; ++y)
     {
@@ -1207,18 +1444,75 @@ QImage FixtureSymbolFinderHelper::applyInkColor(const QImage& image, const InkCo
     return result;
 }
 
-FixtureSymbolFinderHelper::CoarseResult FixtureSymbolFinderHelper::searchCoarse(const QImage& grayImage, const QRect& inkRect, const FixtureSymbolFinder::Settings& settings)
+double FixtureSymbolFinderHelper::getCoarseScale(int sampleSize, int coarseSampleSize)
 {
-    CoarseResult result;
+    return std::min(1.0, double(std::max(coarseSampleSize, 6)) / std::max(sampleSize, 1));
+}
 
-    const int sampleSize = std::max(inkRect.width(), inkRect.height());
-    const double scale = std::min(1.0, double(std::max(settings.coarseSampleSize, 6)) / sampleSize);
-    result.scale = scale;
+double FixtureSymbolFinderHelper::getCoarseWork(const Image& image, const CoarseSample& sample)
+{
+    if (!sample.isValid())
+    {
+        return 0.0;
+    }
 
+    int radius = 0;
+    size_t minimalCount = std::numeric_limits<size_t>::max();
+    size_t previewCount = 0;
+    for (size_t i = 0; i < sample.templates.size(); ++i)
+    {
+        const RotatedTemplate& tmpl = sample.templates[i];
+        radius = std::max(radius, tmpl.radius);
+        minimalCount = std::min(minimalCount, tmpl.values.size());
+        if (i % ANGLE_PREVIEW_STEP == 0)
+        {
+            previewCount += tmpl.values.size();
+        }
+    }
+
+    const int width = image.width;
+    const int height = image.height;
+    if (width <= 2 * radius || height <= 2 * radius)
+    {
+        return 0.0;
+    }
+
+    // Windows are tested on every fourth row, the same way as in findCandidates
+    const int side = 2 * radius + 1;
+    const double windowArea = double(side) * side;
+    const double minimalVariance = MIN_DEVIATION * MIN_DEVIATION * double(minimalCount);
+    constexpr int rowStep = 4;
+    size_t activePixels = 0;
+    for (int y = radius; y < height - radius; y += rowStep)
+    {
+        for (int x = radius; x < width - radius; ++x)
+        {
+            const double sum = image.getSum(image.sum, x - radius, y - radius, side, side);
+            const double sumOfSquares = image.getSum(image.sumOfSquares, x - radius, y - radius, side, side);
+            const double ink = 255.0 * windowArea - sum;
+            if (ink >= sample.minimalInk && sumOfSquares - sum * sum / windowArea >= minimalVariance)
+            {
+                ++activePixels;
+            }
+        }
+    }
+
+    return double(activePixels) * rowStep * double(previewCount);
+}
+
+QImage FixtureSymbolFinderHelper::createCoarseImage(const QImage& grayImage, double scale)
+{
     // Coarse search on the reduced and blurred image, the blur makes the
     // correlation tolerant to the step of the angle and to the size
-    const QImage coarseImage = blur(scale < 1.0 ? grayImage.scaled(qMax(1, qRound(grayImage.width() * scale)), qMax(1, qRound(grayImage.height() * scale)), Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
-                                                : grayImage);
+    return blur(scale < 1.0 ? grayImage.scaled(qMax(1, qRound(grayImage.width() * scale)), qMax(1, qRound(grayImage.height() * scale)), Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                            : grayImage);
+}
+
+FixtureSymbolFinderHelper::CoarseSample FixtureSymbolFinderHelper::createCoarseSample(const QImage& coarseImage, const QRect& inkRect, double scale, const FixtureSymbolFinder::Settings& settings)
+{
+    CoarseSample result;
+    result.scale = scale;
+
     const QRect coarseInkRect = QRect(qFloor(inkRect.left() * scale), qFloor(inkRect.top() * scale),
                                       qMax(3, qCeil(inkRect.width() * scale)), qMax(3, qCeil(inkRect.height() * scale))).intersected(coarseImage.rect());
     const QImage coarseSample = addMargin(coarseImage.copy(coarseInkRect), 1);
@@ -1259,17 +1553,34 @@ FixtureSymbolFinderHelper::CoarseResult FixtureSymbolFinderHelper::searchCoarse(
     // Reduced image is blurred, so the threshold of the coarse search is lower,
     // the candidates are confirmed in the image of the higher resolution. Parts
     // of the symbol can be covered by other lines, so the ink is only roughly bounded.
-    const double coarseThreshold = std::max(0.3, std::min(settings.threshold, COARSE_THRESHOLD_LIMIT) - 0.25);
-    const double minimalInk = 0.5 * getInk(coarseImage, coarseInkRect);
-    const Image coarseIntegralImage = createImage(coarseImage, true);
-    std::vector<Candidate> candidates = findCandidates(coarseIntegralImage, templates, minimalInk, coarseThreshold);
+    result.threshold = std::max(0.3, std::min(settings.threshold, COARSE_THRESHOLD_LIMIT) - 0.25);
+    result.minimalInk = 0.5 * getInk(coarseImage, coarseInkRect);
+    result.suppressDistance = std::max(0.5 * std::min(coarseInkRect.width(), coarseInkRect.height()), 1.0);
+    result.templates = std::move(templates);
+    return result;
+}
 
-    const double suppressDistance = 0.5 * std::min(coarseInkRect.width(), coarseInkRect.height());
-    candidates = suppressNonMaxima(std::move(candidates), std::max(suppressDistance, 1.0));
+FixtureSymbolFinderHelper::CoarseResult FixtureSymbolFinderHelper::searchCoarse(const Image& coarseImage, const CoarseSample& sample, const pdf::PDFOperationControl* control)
+{
+    CoarseResult result;
+    result.scale = sample.scale;
+    result.angleStep = sample.angleStep;
+    result.symmetryAngle = sample.symmetryAngle;
+    result.isMirrorSearched = sample.isMirrorSearched;
+    result.ambiguousAngles = sample.ambiguousAngles;
+    result.ambiguousMirrorAngles = sample.ambiguousMirrorAngles;
+
+    if (!sample.isValid())
+    {
+        return result;
+    }
+
+    std::vector<Candidate> candidates = findCandidates(coarseImage, sample.templates, sample.minimalInk, sample.threshold, control);
+    candidates = suppressNonMaxima(std::move(candidates), sample.suppressDistance);
 
     for (Candidate& candidate : candidates)
     {
-        candidate.center /= scale;
+        candidate.center /= sample.scale;
     }
 
     result.candidates = std::move(candidates);
@@ -1280,7 +1591,8 @@ std::vector<FixtureSymbolFinderHelper::Candidate> FixtureSymbolFinderHelper::con
                                                                                       double fineScale,
                                                                                       const CoarseResult& coarse,
                                                                                       const AreaRenderer& renderer,
-                                                                                      const FixtureSymbolFinder::Settings& settings)
+                                                                                      const FixtureSymbolFinder::Settings& settings,
+                                                                                      const pdf::PDFOperationControl* control)
 {
     const std::vector<Candidate>& candidates = coarse.candidates;
     const double coarseAngleStep = coarse.angleStep;
@@ -1370,16 +1682,22 @@ std::vector<FixtureSymbolFinderHelper::Candidate> FixtureSymbolFinderHelper::con
     // is drawn at once (areas are drawn one after another, the page is not drawn
     // by more threads at once)
     std::map<std::pair<int, int>, std::vector<size_t>> cells;
+    const int cellSize = candidates.size() >= MANY_CANDIDATES ? LARGE_CONFIRMATION_CELL_SIZE : CONFIRMATION_CELL_SIZE;
     std::vector<QPoint> fineCenters(candidates.size());
     for (size_t i = 0; i < candidates.size(); ++i)
     {
         fineCenters[i] = QPoint(qFloor(candidates[i].center.x() * fineScale), qFloor(candidates[i].center.y() * fineScale));
-        cells[std::make_pair(qFloor(double(fineCenters[i].y()) / CONFIRMATION_CELL_SIZE), qFloor(double(fineCenters[i].x()) / CONFIRMATION_CELL_SIZE))].push_back(i);
+        cells[std::make_pair(qFloor(double(fineCenters[i].y()) / cellSize), qFloor(double(fineCenters[i].x()) / cellSize))].push_back(i);
     }
 
     std::vector<Candidate> refined(candidates.size());
     for (const auto& cell : cells)
     {
+        if (pdf::PDFOperationControl::isOperationCancelled(control))
+        {
+            return confirmed;
+        }
+
         const std::vector<size_t>& indices = cell.second;
         QRect area;
         for (size_t index : indices)
@@ -1656,7 +1974,10 @@ std::vector<FixtureSymbolFinder::Match> FixtureSymbolFinder::find(const QImage& 
     }
     inkRect = inkRect.adjusted(-1, -1, 1, 1).intersected(grayImage.rect());
 
-    const FixtureSymbolFinderHelper::CoarseResult coarse = FixtureSymbolFinderHelper::searchCoarse(grayImage, inkRect, settings);
+    const double coarseScale = FixtureSymbolFinderHelper::getCoarseScale(std::max(inkRect.width(), inkRect.height()), settings.coarseSampleSize);
+    const QImage coarseImage = FixtureSymbolFinderHelper::createCoarseImage(grayImage, coarseScale);
+    const FixtureSymbolFinderHelper::CoarseSample coarseSample = FixtureSymbolFinderHelper::createCoarseSample(coarseImage, inkRect, coarseScale, settings);
+    const FixtureSymbolFinderHelper::CoarseResult coarse = FixtureSymbolFinderHelper::searchCoarse(FixtureSymbolFinderHelper::createImage(coarseImage, true), coarseSample, nullptr);
 
     // Candidates are confirmed in the same image, a large sample in a reduced
     // image (the number of the angles and the size of the templates grow with
@@ -1669,7 +1990,7 @@ std::vector<FixtureSymbolFinder::Match> FixtureSymbolFinder::find(const QImage& 
     const QRect fineInkRect = fineScale < 1.0 ? QRectF(QPointF(inkRect.topLeft()) * fineScale, QSizeF(inkRect.size()) * fineScale).toAlignedRect().intersected(fineImage.rect()) : inkRect;
     const QImage sample = FixtureSymbolFinderHelper::blur(FixtureSymbolFinderHelper::copyArea(fineImage, fineInkRect.adjusted(-1, -1, 1, 1))).copy(1, 1, fineInkRect.width(), fineInkRect.height());
     auto renderer = [&fineImage](const QRect& area) { return FixtureSymbolFinderHelper::copyArea(fineImage, area); };
-    std::vector<FixtureSymbolFinderHelper::Candidate> confirmed = FixtureSymbolFinderHelper::confirm(sample, fineScale, coarse, renderer, settings);
+    std::vector<FixtureSymbolFinderHelper::Candidate> confirmed = FixtureSymbolFinderHelper::confirm(sample, fineScale, coarse, renderer, settings, nullptr);
 
     const double suppressDistance = 0.5 * std::min(inkRect.width(), inkRect.height());
     confirmed = FixtureSymbolFinderHelper::suppressOverlapping(std::move(confirmed), inkRect.size(), std::max(suppressDistance, 1.0));
@@ -1688,7 +2009,69 @@ std::vector<FixtureSymbolFinder::Match> FixtureSymbolFinder::findOnPage(const pd
                                                                        pdf::PDFRenderer::Features features,
                                                                        const Settings& settings)
 {
-    std::vector<Match> result;
+    const Sample sample = prepareSample(compiledPage, page, sampleRect, features, settings);
+    return findOnPage(sample, compiledPage, page, features, settings, nullptr);
+}
+
+QTransform FixtureSymbolFinderSampleData::getPagePointToImagePoint(const pdf::PDFPage* page, QSize* imageSize) const
+{
+    const QSizeF pageSize = page->getRotatedMediaBox().size();
+    const QSize size(qMax(1, qCeil(pageSize.width() * scale)), qMax(1, qCeil(pageSize.height() * scale)));
+    if (imageSize)
+    {
+        *imageSize = size;
+    }
+    return pdf::PDFRenderer::createPagePointToDevicePointMatrix(page, QRectF(QPointF(0, 0), size));
+}
+
+QImage FixtureSymbolFinderSampleData::drawPage(const pdf::PDFPrecompiledPage& pageToDraw,
+                                               const pdf::PDFPage* page,
+                                               const QTransform& pagePointToImagePoint,
+                                               const QRect& area,
+                                               double areaScale,
+                                               pdf::PDFRenderer::Features features)
+{
+    QImage image(area.size(), QImage::Format_RGB32);
+    image.fill(Qt::white);
+    const QTransform matrix = pagePointToImagePoint * QTransform::fromScale(areaScale, areaScale) * QTransform::fromTranslate(-area.left(), -area.top());
+
+    // The page can be drawn by the main thread at the same time (the search runs
+    // in a worker thread), the bands draw their own copies of the paths. Bands
+    // skip the paths outside of them, which makes the drawing of a small area of
+    // a dense sheet fast.
+    pageToDraw.drawParallel(&image, page->getCropBox(), matrix, features, 1.0, qMax(1, QThread::idealThreadCount()));
+    return image;
+}
+
+pdf::PDFPrecompiledPage FixtureSymbolFinderSampleData::createPageToSearch(const pdf::PDFPrecompiledPage& compiledPage) const
+{
+    pdf::PDFPrecompiledPage result = compiledPage;
+    if (removeImages)
+    {
+        result.removeImages();
+    }
+    if (removeText)
+    {
+        result.removeText();
+    }
+    if (largePathSize > 0.0)
+    {
+        result.removeLargePaths(largePathSize);
+    }
+    if (removeOtherColors)
+    {
+        result.removePathsOfOtherColors(QColor(inkColor.red, inkColor.green, inkColor.blue), inkColorTolerance);
+    }
+    return result;
+}
+
+FixtureSymbolFinder::Sample FixtureSymbolFinder::prepareSample(const pdf::PDFPrecompiledPage& compiledPage,
+                                                               const pdf::PDFPage* page,
+                                                               const QRectF& sampleRect,
+                                                               pdf::PDFRenderer::Features features,
+                                                               const Settings& settings)
+{
+    Sample result;
 
     const QSizeF pageSize = page ? page->getRotatedMediaBox().size() : QSizeF();
     const pdf::PDFReal sampleSize = qMax(sampleRect.width(), sampleRect.height());
@@ -1697,30 +2080,26 @@ std::vector<FixtureSymbolFinder::Match> FixtureSymbolFinder::findOnPage(const pd
         return result;
     }
 
+    auto data = std::make_shared<FixtureSymbolFinderSampleData>();
+
     // Resolution of the search is chosen so the sample has about 40 pixels,
     // but the image of the whole sheet must not be too large
     constexpr pdf::PDFReal targetSamplePixels = 40.0;
-    constexpr pdf::PDFReal maximalPixels = 24.0e6;
     pdf::PDFReal scale = qBound(0.5, targetSamplePixels / sampleSize, 6.0);
     const pdf::PDFReal pixels = pageSize.width() * pageSize.height() * scale * scale;
-    if (pixels > maximalPixels)
+    if (pixels > FixtureSymbolFinderSampleData::MAXIMAL_PIXELS)
     {
-        scale *= std::sqrt(maximalPixels / pixels);
+        scale *= std::sqrt(FixtureSymbolFinderSampleData::MAXIMAL_PIXELS / pixels);
     }
+    data->scale = scale;
 
-    const QSize imageSize(qMax(1, qCeil(pageSize.width() * scale)), qMax(1, qCeil(pageSize.height() * scale)));
-    const QTransform pagePointToImagePoint = pdf::PDFRenderer::createPagePointToDevicePointMatrix(page, QRectF(QPointF(0, 0), imageSize));
+    QSize imageSize;
+    const QTransform pagePointToImagePoint = data->getPagePointToImagePoint(page, &imageSize);
     const QRect sampleImageRect = pagePointToImagePoint.mapRect(sampleRect).toAlignedRect();
 
-    // Draws the area of the page in the image enlarged by the scale
     auto drawPage = [&](const pdf::PDFPrecompiledPage& pageToDraw, const QRect& area, double areaScale)
     {
-        QImage image(area.size(), QImage::Format_RGB32);
-        image.fill(Qt::white);
-        QPainter painter(&image);
-        const QTransform matrix = pagePointToImagePoint * QTransform::fromScale(areaScale, areaScale) * QTransform::fromTranslate(-area.left(), -area.top());
-        pageToDraw.draw(&painter, page->getCropBox(), matrix, features, 1.0);
-        return image;
+        return FixtureSymbolFinderSampleData::drawPage(pageToDraw, page, pagePointToImagePoint, area, areaScale, features);
     };
 
     // Amount of the ink (darkness) of the sample drawn from the page
@@ -1747,7 +2126,9 @@ std::vector<FixtureSymbolFinder::Match> FixtureSymbolFinder::findOnPage(const pd
     const pdf::PDFPrecompiledPage* pageToSearch = &compiledPage;
     if (vectorInk >= minimalInk)
     {
-        pageToSearch = getSampleInk(reducedPage) >= minimalInkWithoutText * vectorInk ? &reducedPage : &vectorPage;
+        data->removeImages = true;
+        data->removeText = getSampleInk(reducedPage) >= minimalInkWithoutText * vectorInk;
+        pageToSearch = data->removeText ? &reducedPage : &vectorPage;
     }
 
     // Lines and curves of the drawing larger than the symbol (isolines, curbs,
@@ -1763,6 +2144,7 @@ std::vector<FixtureSymbolFinder::Match> FixtureSymbolFinder::findOnPage(const pd
         smallPathsPage.removeLargePaths(LARGE_PATH_FACTOR * sampleSize);
         if (getSampleInk(smallPathsPage) >= MINIMAL_INK_OF_SMALL_PATHS * getSampleInk(*pageToSearch))
         {
+            data->largePathSize = LARGE_PATH_FACTOR * sampleSize;
             pageToSearch = &smallPathsPage;
         }
     }
@@ -1771,20 +2153,22 @@ std::vector<FixtureSymbolFinder::Match> FixtureSymbolFinder::findOnPage(const pd
     // plans, gray background layers) is not drawn. Antialiased edges of black
     // ink are gray, so a gray drawing can't be separated from the black ink
     // in the image, only by the colors of the paths.
-    FixtureSymbolFinderHelper::InkColor inkColor = FixtureSymbolFinderHelper::getInkColor(drawPage(*pageToSearch, sampleImageRect, 1.0), sampleImageRect.translated(-sampleImageRect.topLeft()));
+    data->inkColor = FixtureSymbolFinderHelper::getInkColor(drawPage(*pageToSearch, sampleImageRect, 1.0), sampleImageRect.translated(-sampleImageRect.topLeft()));
+    data->inkColorTolerance = INK_COLOR_TOLERANCE;
     pdf::PDFPrecompiledPage inkColorPage;
-    if (inkColor.isValid && vectorInk >= minimalInk)
+    if (data->inkColor.isValid && vectorInk >= minimalInk)
     {
         inkColorPage = *pageToSearch;
-        inkColorPage.removePathsOfOtherColors(QColor(inkColor.red, inkColor.green, inkColor.blue), INK_COLOR_TOLERANCE);
+        inkColorPage.removePathsOfOtherColors(QColor(data->inkColor.red, data->inkColor.green, data->inkColor.blue), INK_COLOR_TOLERANCE);
         if (getSampleInk(inkColorPage) >= MINIMAL_INK_OF_INK_COLOR * getSampleInk(*pageToSearch))
         {
+            data->removeOtherColors = true;
             pageToSearch = &inkColorPage;
         }
     }
 
     const QImage image = drawPage(*pageToSearch, QRect(QPoint(0, 0), imageSize), 1.0);
-    const QImage grayImage = FixtureSymbolFinderHelper::applyInkColor(image, inkColor);
+    const QImage grayImage = FixtureSymbolFinderHelper::applyInkColor(image, data->inkColor);
 
     QRect inkRect = getInkBoundingRect(grayImage, sampleImageRect);
     if (inkRect.isEmpty() || inkRect.width() < 3 || inkRect.height() < 3)
@@ -1792,28 +2176,150 @@ std::vector<FixtureSymbolFinder::Match> FixtureSymbolFinder::findOnPage(const pd
         return result;
     }
     inkRect = inkRect.adjusted(-1, -1, 1, 1).intersected(grayImage.rect());
+    data->inkSize = inkRect.size();
 
-    const FixtureSymbolFinderHelper::CoarseResult coarse = FixtureSymbolFinderHelper::searchCoarse(grayImage, inkRect, settings);
+    // Reduced samples of all sizes, the smaller ones only if the image is reduced more
+    std::vector<int> coarseSampleSizes = { settings.coarseSampleSize };
+    for (int size : FixtureSymbolFinderHelper::SMALLER_COARSE_SAMPLE_SIZES)
+    {
+        if (size < coarseSampleSizes.back())
+        {
+            coarseSampleSizes.push_back(size);
+        }
+    }
+
+    const int inkSize = std::max(inkRect.width(), inkRect.height());
+    for (int coarseSampleSize : coarseSampleSizes)
+    {
+        const double coarseScale = FixtureSymbolFinderHelper::getCoarseScale(inkSize, coarseSampleSize);
+        if (!data->coarseSamples.empty() && coarseScale >= data->coarseSamples.back().scale)
+        {
+            break;
+        }
+
+        // The default reduced sample is cut from the reduced image of the whole sheet,
+        // the smaller ones (used rarely) from a reduced area around the sample
+        FixtureSymbolFinderHelper::CoarseSample coarseSample;
+        if (data->coarseSamples.empty())
+        {
+            coarseSample = FixtureSymbolFinderHelper::createCoarseSample(FixtureSymbolFinderHelper::createCoarseImage(grayImage, coarseScale), inkRect, coarseScale, settings);
+        }
+        else
+        {
+            const int margin = 4 * inkSize;
+            const QRect area = inkRect.adjusted(-margin, -margin, margin, margin).intersected(grayImage.rect());
+            coarseSample = FixtureSymbolFinderHelper::createCoarseSample(FixtureSymbolFinderHelper::createCoarseImage(grayImage.copy(area), coarseScale), inkRect.translated(-area.topLeft()), coarseScale, settings);
+        }
+        if (!coarseSample.isValid())
+        {
+            break;
+        }
+        data->coarseSamples.push_back(std::move(coarseSample));
+    }
+
+    if (data->coarseSamples.empty())
+    {
+        return result;
+    }
+    data->sampleGrayImage = grayImage;
 
     // Candidates are confirmed in the areas of the page drawn at the resolution,
     // at which the sample has the requested size
-    const double fineScale = qBound(0.125, double(qMax(settings.fineSampleSize, 8)) / qMax(inkRect.width(), inkRect.height()), 16.0);
-    auto renderer = [&](const QRect& area) { return FixtureSymbolFinderHelper::applyInkColor(drawPage(*pageToSearch, area, fineScale), inkColor); };
-
-    const QRect fineSampleArea = QRectF(QPointF(sampleImageRect.topLeft()) * fineScale, QPointF(sampleImageRect.bottomRight() + QPoint(1, 1)) * fineScale).toAlignedRect();
-    const QImage fineSampleImage = renderer(fineSampleArea);
+    data->fineScale = qBound(0.125, double(qMax(settings.fineSampleSize, 8)) / qMax(inkRect.width(), inkRect.height()), 16.0);
+    const QRect fineSampleArea = QRectF(QPointF(sampleImageRect.topLeft()) * data->fineScale, QPointF(sampleImageRect.bottomRight() + QPoint(1, 1)) * data->fineScale).toAlignedRect();
+    const QImage fineSampleImage = FixtureSymbolFinderHelper::applyInkColor(drawPage(*pageToSearch, fineSampleArea, data->fineScale), data->inkColor);
     QRect fineInkRect = getInkBoundingRect(fineSampleImage, fineSampleImage.rect());
     if (fineInkRect.isEmpty() || fineInkRect.width() < 3 || fineInkRect.height() < 3)
     {
         return result;
     }
     fineInkRect = fineInkRect.adjusted(-1, -1, 1, 1);
-    const QImage fineSample = FixtureSymbolFinderHelper::blur(FixtureSymbolFinderHelper::copyArea(fineSampleImage, fineInkRect.adjusted(-1, -1, 1, 1))).copy(1, 1, fineInkRect.width(), fineInkRect.height());
+    data->fineSample = FixtureSymbolFinderHelper::blur(FixtureSymbolFinderHelper::copyArea(fineSampleImage, fineInkRect.adjusted(-1, -1, 1, 1))).copy(1, 1, fineInkRect.width(), fineInkRect.height());
 
-    std::vector<FixtureSymbolFinderHelper::Candidate> confirmed = FixtureSymbolFinderHelper::confirm(fineSample, fineScale, coarse, renderer, settings);
+    data->samplePage = page;
+    data->samplePageReference = page->getPageReference();
+    result.m_data = std::move(data);
+    return result;
+}
 
-    const double suppressDistance = 0.5 * std::min(inkRect.width(), inkRect.height());
-    confirmed = FixtureSymbolFinderHelper::suppressOverlapping(std::move(confirmed), inkRect.size(), std::max(suppressDistance, 1.0));
+std::vector<FixtureSymbolFinder::Match> FixtureSymbolFinder::findOnPage(const Sample& sample,
+                                                                       const pdf::PDFPrecompiledPage& compiledPage,
+                                                                       const pdf::PDFPage* page,
+                                                                       pdf::PDFRenderer::Features features,
+                                                                       const Settings& settings,
+                                                                       const pdf::PDFOperationControl* control)
+{
+    std::vector<Match> result;
+
+    const FixtureSymbolFinderSampleData* data = sample.m_data.get();
+    if (!data || !page || page->getRotatedMediaBox().isEmpty())
+    {
+        return result;
+    }
+
+    // The symbols have the same size in the points of all sheets, so all sheets
+    // are drawn at the scale of the sheet of the sample
+    QSize imageSize;
+    const QTransform pagePointToImagePoint = data->getPagePointToImagePoint(page, &imageSize);
+    if (double(imageSize.width()) * imageSize.height() > FixtureSymbolFinderSampleData::MAXIMAL_PIXELS_OF_OTHER_SHEETS)
+    {
+        return result;
+    }
+
+    // The sheet of the sample was already drawn, when the sample was prepared
+    const bool isSamplePage = page == data->samplePage && page->getPageReference() == data->samplePageReference;
+    const pdf::PDFPrecompiledPage pageToSearch = data->createPageToSearch(compiledPage);
+    if (pdf::PDFOperationControl::isOperationCancelled(control))
+    {
+        return result;
+    }
+
+    QImage grayImage = data->sampleGrayImage;
+    if (!isSamplePage)
+    {
+        const QImage image = FixtureSymbolFinderSampleData::drawPage(pageToSearch, page, pagePointToImagePoint, QRect(QPoint(0, 0), imageSize), 1.0, features);
+        if (pdf::PDFOperationControl::isOperationCancelled(control))
+        {
+            return result;
+        }
+        grayImage = FixtureSymbolFinderHelper::applyInkColor(image, data->inkColor);
+    }
+
+    // A small sample on a dense sheet (every window of the reduced image has ink)
+    // would take minutes, then a smaller reduced sample is used: there are more
+    // candidates, which are confirmed in the sharp image as all candidates
+    size_t level = 0;
+    FixtureSymbolFinderHelper::Image coarseImage;
+    for (; level < data->coarseSamples.size(); ++level)
+    {
+        coarseImage = FixtureSymbolFinderHelper::createImage(FixtureSymbolFinderHelper::createCoarseImage(grayImage, data->coarseSamples[level].scale), true);
+        if (level + 1 == data->coarseSamples.size() ||
+            FixtureSymbolFinderHelper::getCoarseWork(coarseImage, data->coarseSamples[level]) <= FixtureSymbolFinderHelper::COARSE_WORK_LIMIT ||
+            pdf::PDFOperationControl::isOperationCancelled(control))
+        {
+            break;
+        }
+    }
+    grayImage = QImage();
+
+    const FixtureSymbolFinderHelper::CoarseResult coarse = FixtureSymbolFinderHelper::searchCoarse(coarseImage, data->coarseSamples[level], control);
+    if (pdf::PDFOperationControl::isOperationCancelled(control))
+    {
+        return result;
+    }
+
+    auto renderer = [&](const QRect& area)
+    {
+        return FixtureSymbolFinderHelper::applyInkColor(FixtureSymbolFinderSampleData::drawPage(pageToSearch, page, pagePointToImagePoint, area, data->fineScale, features), data->inkColor);
+    };
+    std::vector<FixtureSymbolFinderHelper::Candidate> confirmed = FixtureSymbolFinderHelper::confirm(data->fineSample, data->fineScale, coarse, renderer, settings, control);
+    if (pdf::PDFOperationControl::isOperationCancelled(control))
+    {
+        return result;
+    }
+
+    const double suppressDistance = 0.5 * std::min(data->inkSize.width(), data->inkSize.height());
+    confirmed = FixtureSymbolFinderHelper::suppressOverlapping(std::move(confirmed), data->inkSize, std::max(suppressDistance, 1.0));
 
     const QTransform imagePointToPagePoint = pagePointToImagePoint.inverted();
     for (const FixtureSymbolFinderHelper::Candidate& candidate : confirmed)

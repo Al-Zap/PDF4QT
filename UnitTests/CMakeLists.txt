@@ -259,6 +259,7 @@ add_executable(UnitTestsFixtureCount
 	tst_fixturecounttest.cpp
 	../Pdf4QtEditorPlugins/FixtureCountPlugin/fixturecount.cpp
 	../Pdf4QtEditorPlugins/FixtureCountPlugin/fixturesymbolfinder.cpp
+	../Pdf4QtEditorPlugins/FixtureCountPlugin/fixturesimilarsearch.cpp
 )
 
 target_include_directories(UnitTestsFixtureCount PRIVATE ${CMAKE_SOURCE_DIR}/Pdf4QtEditorPlugins/FixtureCountPlugin)

@@ -32,6 +32,7 @@ class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
 class QLineEdit;
+class QProgressBar;
 class QPushButton;
 class QTableWidget;
 
@@ -39,7 +40,8 @@ namespace pdfplugin
 {
 
 /// Panel with the fixture types and their counts on the current sheet
-/// and in the whole set
+/// and in the whole set, the counts of each sheet and the progress of
+/// Find Similar
 class FixtureCountPanel : public QDockWidget
 {
     Q_OBJECT
@@ -66,11 +68,27 @@ public:
     /// \param currentPageIndex Current page (sheet), or -1
     /// \param currentSheetName Name of the current sheet
     /// \param currentTypeIndex Index of the selected type, or -1
+    /// \param sheetNames Names of the sheets (pages) of the set
     void setData(const FixtureTypes& types,
                  const FixtureCountData& countData,
                  pdf::PDFInteger currentPageIndex,
                  const QString& currentSheetName,
-                 int currentTypeIndex);
+                 int currentTypeIndex,
+                 const QStringList& sheetNames);
+
+    /// Column of the table of the sheets
+    enum SheetTableColumn
+    {
+        SheetNameColumn,
+        SheetTypeColumn,
+        SheetTotalColumn,
+        SheetLastColumn
+    };
+
+    /// Shows the progress of the search of the similar symbols
+    /// \param searchedPages Number of the searched sheets, -1 hides the progress
+    /// \param pageCount Number of all searched sheets
+    void setSearchProgress(int searchedPages, int pageCount);
 
     /// Sets the marker size displayed in the panel
     void setMarkerSize(pdf::PDFReal markerSize);
@@ -82,13 +100,21 @@ signals:
     void currentTypeChanged(int index);
     void typeEditRequested(int index);
     void markerSizeChanged(pdf::PDFReal markerSize);
+    void searchCancelRequested();
+    void sheetRequested(pdf::PDFInteger pageIndex);
 
 private:
     void onSelectionChanged();
     void onCellDoubleClicked(int row, int column);
+    void onSheetCellDoubleClicked(int row, int column);
 
     QLabel* m_sheetLabel;
     QTableWidget* m_table;
+    QLabel* m_sheetsLabel;
+    QTableWidget* m_sheetTable;
+    QWidget* m_searchWidget;
+    QProgressBar* m_searchProgressBar;
+    QPushButton* m_searchCancelButton;
     QDoubleSpinBox* m_markerSizeSpinBox;
     int m_typeCount;
     bool m_updating;
