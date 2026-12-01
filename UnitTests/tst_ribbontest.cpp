@@ -33,6 +33,8 @@
 #include "pdfdrawspacecontroller.h"
 
 #include <QtTest>
+#include <QDockWidget>
+#include <QLabel>
 #include <QAction>
 #include <QListView>
 #include <QSlider>
@@ -95,6 +97,7 @@ private slots:
     void collapsedGroupOpensDropDown();
     void groupWidthFollowsButtonText();
     void editorRibbonFitsNarrowWindow();
+    void windowCanBeNarrowed();
     void statusBarMessageIsNotCutOff();
     void bookmarkListOutlivesBookmarkManager();
     void tabsAreOrganized();
@@ -973,6 +976,50 @@ void RibbonTest::editorRibbonFitsNarrowWindow()
     }
 
     ribbon->setCurrentPage(currentPageId);
+}
+
+void RibbonTest::windowCanBeNarrowed()
+{
+    // The reductions of the ribbon for 800 px wide windows are of no use, if the widgets
+    // of the window (status bar, sidebar, panels of the plugins) don't let it be so narrow.
+    // The fixture count panel showed the sheet name in one line, which kept the window wide.
+    constexpr int NARROW_WIDTH = 800;
+
+    // The fixture count panel is created, when it is shown for the first time
+    QAction* showCountPanelAction = nullptr;
+    for (pdfviewer::PDFRibbonButton* button : m_window->getRibbon()->findChildren<pdfviewer::PDFRibbonButton*>())
+    {
+        if (button->getAction() && button->getAction()->objectName() == "fixturecount_ShowPanelAction")
+        {
+            showCountPanelAction = button->getAction();
+        }
+    }
+    QVERIFY(showCountPanelAction);
+    if (!m_window->findChild<QDockWidget*>("fixturecount_Panel"))
+    {
+        showCountPanelAction->trigger();
+    }
+    QCoreApplication::processEvents();
+
+    // Sheet names of the plan sets are long
+    QLabel* sheetLabel = m_window->findChild<QLabel*>("fixturecount_SheetLabel");
+    QVERIFY(sheetLabel);
+    sheetLabel->setText(QString("This sheet: Rohers Quarry Lighting Plan 2025-7-21-Layout1 Site Lighting Photometric Plan - Revision 7 (Issued for Permit)"));
+    QCoreApplication::processEvents();
+    QVERIFY2(sheetLabel->minimumSizeHint().width() <= NARROW_WIDTH / 4, qPrintable(QString("Sheet name needs %1 px").arg(sheetLabel->minimumSizeHint().width())));
+    QVERIFY(sheetLabel->sizePolicy().horizontalPolicy() == QSizePolicy::Ignored);
+    QDockWidget* countPanel = m_window->findChild<QDockWidget*>("fixturecount_Panel");
+    QVERIFY(countPanel);
+    countPanel->hide();
+
+    // The window itself (without panels) can be narrowed
+    m_window->resize(NARROW_WIDTH, 700);
+    QCoreApplication::processEvents();
+    QVERIFY2(m_window->minimumSizeHint().width() <= NARROW_WIDTH, qPrintable(QString("Minimum width %1").arg(m_window->minimumSizeHint().width())));
+    QVERIFY2(m_window->minimumWidth() <= NARROW_WIDTH, qPrintable(QString("Minimum width %1").arg(m_window->minimumWidth())));
+
+    m_window->resize(1400, 900);
+    QCoreApplication::processEvents();
 }
 
 void RibbonTest::statusBarMessageIsNotCutOff()
