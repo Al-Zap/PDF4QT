@@ -26,6 +26,7 @@
 
 #include "fixtureschedule.h"
 #include "footcandlestats.h"
+#include "lightingcodecheck.h"
 #include "wiretakeoff.h"
 
 #include <QDialog>
@@ -61,6 +62,9 @@ public:
     /// Result code of the button, which places the table on the sheet
     static constexpr int PlaceResult = 2;
 
+    /// Result code of the button, which checks the area against a lighting code
+    static constexpr int CodeCheckResult = 3;
+
     FootcandleSettings getSettings() const;
     FootcandleStatistics getStatistics() const;
 
@@ -81,6 +85,77 @@ private:
     QLabel* m_averageToMinimumLabel;
     QLabel* m_maximumToMinimumLabel;
     QPushButton* m_placeButton;
+    QPushButton* m_codeCheckButton;
+};
+
+/// Checks the calculation areas (read from the statistics table of the sheet,
+/// computed from the calculation points or typed by the user) against the
+/// targets of a lighting code and shows pass or fail of each area
+class LightingCodeCheckDialog : public QDialog
+{
+    Q_OBJECT
+
+public:
+    /// Creates the dialog
+    /// \param areas Calculation areas
+    /// \param criteria Targets used last time
+    /// \param userPresets Presets saved by the user
+    /// \param parent Parent widget
+    explicit LightingCodeCheckDialog(const LightingCalcAreas& areas, const LightingCriteria& criteria, const LightingCriteriaList& userPresets, QWidget* parent);
+
+    /// Result code of the button, which places the table on the sheet
+    static constexpr int PlaceResult = 2;
+
+    /// Sets the text describing, where the values come from
+    void setSourceText(const QString& text);
+
+    /// Returns the areas (in the unit of the criteria)
+    LightingCalcAreas getAreas() const { return m_areas; }
+
+    /// Returns the targets (the name is empty for custom targets)
+    LightingCriteria getCriteria() const;
+
+    LightingCriteriaList getUserPresets() const { return m_userPresets; }
+
+    /// Saves the current targets as a preset of the user (a preset of the same name is replaced)
+    void savePreset(const QString& name);
+
+    /// Removes the selected preset of the user
+    void deletePreset();
+
+    /// Returns the text of the check (copied to the clipboard)
+    QString getText() const;
+
+private:
+    void fillPresets(int selectData);
+    void setCriteria(const LightingCriteria& criteria);
+    void fillAreas();
+    void updateResults();
+    void onPresetChanged();
+    void onLimitChanged();
+    void onUnitChanged();
+    void onCellChanged(int row, int column);
+    void onAddArea();
+    void onRemoveArea();
+    void onSavePresetClicked();
+
+    LightingCalcAreas m_areas;
+    LightingCriteriaList m_userPresets;
+    QString m_unit;
+    bool m_updating;
+
+    QLabel* m_sourceLabel;
+    QComboBox* m_presetComboBox;
+    QPushButton* m_savePresetButton;
+    QPushButton* m_deletePresetButton;
+    QComboBox* m_unitComboBox;
+    std::array<QDoubleSpinBox*, size_t(LightingCriterion::Count)> m_limitSpinBoxes;
+    QTableWidget* m_areasTable;
+    QLabel* m_summaryLabel;
+    QPushButton* m_placeButton;
+
+    /// Offset of the data of the presets of the user in the combo box
+    static constexpr int USER_PRESET_OFFSET = 1000;
 };
 
 /// Displays the fixture schedule read from the sheet. The columns of the types

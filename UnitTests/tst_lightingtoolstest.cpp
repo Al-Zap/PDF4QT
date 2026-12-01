@@ -24,6 +24,7 @@
 #include "countlegend.h"
 #include "fixtureschedule.h"
 #include "footcandlestats.h"
+#include "lightingcodecheck.h"
 #include "lightingdialogs.h"
 #include "lightingshapetool.h"
 #include "lightingtable.h"
@@ -62,6 +63,8 @@
 #include <QTimer>
 
 #include <array>
+#include <cmath>
+#include <limits>
 #include <functional>
 
 using namespace pdf;
@@ -91,6 +94,11 @@ private slots:
     void footcandleValuesOfRotatedText();
     void footcandleTable();
 
+    void codeCheckCriteria();
+    void codeCheckSummaryTable();
+    void codeCheckSummaryTableFromText();
+    void codeCheckTable();
+
     void scheduleTable();
     void scheduleTypes();
     void scheduleWithoutHeader();
@@ -109,10 +117,14 @@ private slots:
 
     void placeLegendByClick();
     void footcandleToolPlacesTable();
+    void codeCheckToolReadsTable();
+    void codeCheckToolOfCalculationPoints();
     void scheduleToolCreatesTypes();
     void wireRunToolCreatesRun();
 
     void footcandleDialog();
+    void codeCheckDialog();
+    void codeCheckRealDocument();
     void scheduleDialog();
     void wireRunDialog();
     void wireTakeoffDialog();
@@ -1063,6 +1075,347 @@ void LightingToolsTest::footcandleTable()
     QCOMPARE(table.rows[1].cells, (QStringList{ "Selected Area", "2.3", "6.1", "0.0", "N/A", "N/A", "48" }));
 }
 
+void LightingToolsTest::codeCheckCriteria()
+{
+    LightingCriteria criteria;
+    criteria.name = "Township";
+    QVERIFY(!criteria.hasLimits());
+    criteria.setLimit(LightingCriterion::MinimumAverage, 1.0);
+    criteria.setLimit(LightingCriterion::MinimumMinimum, 0.2);
+    criteria.setLimit(LightingCriterion::MaximumAverageToMinimum, 4.0);
+    criteria.setLimit(LightingCriterion::MaximumMaximumToMinimum, 20.0);
+    QVERIFY(criteria.hasLimits());
+
+    // Passing area: a ratio equal to the limit passes
+    LightingCalcArea area;
+    area.label = "Parking";
+    area.average = 2.0;
+    area.maximum = 9.0;
+    area.minimum = 0.5;
+    LightingAreaCheck check = LightingCodeCheck::check(area, criteria);
+    QCOMPARE(check.items.size(), size_t(4));
+    QCOMPARE(check.getStatus(), LightingCheckStatus::Pass);
+    QCOMPARE(LightingCodeCheck::formatResult(check, "fc"), QString("PASS"));
+
+    // Ratio of the table wins over the computed ratio
+    area.averageToMinimum = 5.0;
+    check = LightingCodeCheck::check(area, criteria);
+    QCOMPARE(check.getStatus(), LightingCheckStatus::Fail);
+    QCOMPARE(LightingCodeCheck::formatResult(check, "fc"), QString("FAIL: Avg:Min 5.0:1 > 4.0:1"));
+    area.averageToMinimum = std::numeric_limits<PDFReal>::quiet_NaN();
+
+    // Low average and low minimum
+    area.average = 0.8;
+    area.minimum = 0.1;
+    check = LightingCodeCheck::check(area, criteria);
+    QCOMPARE(check.getStatus(), LightingCheckStatus::Fail);
+    QCOMPARE(LightingCodeCheck::formatResult(check, "fc"), QString("FAIL: Avg 0.80 < 1.0 fc, Min 0.10 < 0.2 fc, Avg:Min 8.0:1 > 4.0:1, Max:Min 90.0:1 > 20.0:1"));
+
+    // Zero minimum: the ratios are infinite, they fail
+    area.minimum = 0.0;
+    QCOMPARE(area.getAverageToMinimum(), std::numeric_limits<PDFReal>::infinity());
+    check = LightingCodeCheck::check(area, criteria);
+    QCOMPARE(check.items[2].status, LightingCheckStatus::Fail);
+    QCOMPARE(LightingCodeCheck::formatRatio(area.getMaximumToMinimum()), QString("Min 0"));
+
+    // Missing values can't be checked
+    LightingCalcArea onlyAverage;
+    onlyAverage.average = 1.5;
+    check = LightingCodeCheck::check(onlyAverage, criteria);
+    QCOMPARE(check.getStatus(), LightingCheckStatus::Missing);
+    QCOMPARE(check.items[0].status, LightingCheckStatus::Pass);
+    QCOMPARE(LightingCodeCheck::formatResult(check, "fc"), QString("CHECK: Min missing, Avg:Min missing, Max:Min missing"));
+
+    // No limits
+    QCOMPARE(LightingCodeCheck::check(onlyAverage, LightingCriteria()).getStatus(), LightingCheckStatus::Missing);
+    QCOMPARE(LightingCodeCheck::formatResult(LightingCodeCheck::check(onlyAverage, LightingCriteria()), "fc"), QString("No targets"));
+
+    // Area in lux against the limits in footcandles: 21.5 lx is 2.0 fc
+    LightingCalcArea luxArea;
+    luxArea.unit = "lx";
+    luxArea.average = 21.5;
+    luxArea.maximum = 100.0;
+    luxArea.minimum = 10.0;
+    LightingCriteria lux;
+    lux.setLimit(LightingCriterion::MinimumAverage, 2.0);
+    check = LightingCodeCheck::check(luxArea, lux);
+    QCOMPARE(check.getStatus(), LightingCheckStatus::Fail);
+    QVERIFY(qAbs(check.items[0].actual - 21.5 / LightingCodeCheck::LUX_PER_FOOTCANDLE) < 1e-9);
+    luxArea.average = 21.6;
+    QCOMPARE(LightingCodeCheck::check(luxArea, lux).getStatus(), LightingCheckStatus::Pass);
+    lux.unit = "lx";
+    lux.setLimit(LightingCriterion::MinimumAverage, 22.0);
+    QCOMPARE(LightingCodeCheck::check(luxArea, lux).getStatus(), LightingCheckStatus::Fail);
+    QCOMPARE(LightingCodeCheck::convertIlluminance(1.0, "fc", "lx"), LightingCodeCheck::LUX_PER_FOOTCANDLE);
+
+    // Maximum (light trespass) and maximum average
+    LightingCriteria trespass;
+    trespass.setLimit(LightingCriterion::MaximumMaximum, 0.5);
+    trespass.setLimit(LightingCriterion::MaximumAverage, 0.3);
+    LightingCalcArea propertyLine;
+    propertyLine.average = 0.1;
+    propertyLine.maximum = 0.6;
+    propertyLine.minimum = 0.0;
+    check = LightingCodeCheck::check(propertyLine, trespass);
+    QCOMPARE(check.items.size(), size_t(2));
+    QCOMPARE(check.items[0].criterion, LightingCriterion::MaximumAverage);
+    QCOMPARE(check.items[0].status, LightingCheckStatus::Pass);
+    QCOMPARE(check.items[1].status, LightingCheckStatus::Fail);
+
+    // Presets and JSON
+    const LightingCriteriaList presets = LightingCodeCheck::getPresets();
+    QVERIFY(presets.size() >= 4);
+    for (const LightingCriteria& preset : presets)
+    {
+        QVERIFY(!preset.name.isEmpty());
+        QVERIFY(preset.hasLimits());
+        QCOMPARE(preset.unit, QString("fc"));
+    }
+    QCOMPARE(presets.front().getLimit(LightingCriterion::MinimumMinimum), 0.2);
+    QCOMPARE(presets.front().getLimit(LightingCriterion::MaximumMaximumToMinimum), 20.0);
+
+    const LightingCriteriaList list = { criteria, lux };
+    QCOMPARE(LightingCodeCheck::fromJson(LightingCodeCheck::toJson(list)).size(), size_t(1)); // lux has no name
+    QCOMPARE(LightingCodeCheck::fromJson(LightingCodeCheck::toJson(list)).front(), criteria);
+    lux.name = "Lux";
+    QCOMPARE(LightingCriteria::fromJson(lux.toJson()), lux);
+
+    QJsonObject invalid;
+    invalid["name"] = "Invalid";
+    invalid["unit"] = "cd";
+    invalid["minAverage"] = -1.0;
+    invalid["maxMaxToMin"] = "x";
+    const LightingCriteria invalidCriteria = LightingCriteria::fromJson(invalid);
+    QCOMPARE(invalidCriteria.unit, QString("fc"));
+    QVERIFY(!invalidCriteria.hasLimits());
+
+    QCOMPARE(LightingCodeCheck::formatRequirement(LightingCriterion::MinimumAverage, 1.0, "fc"), QString("Avg at least 1.0 fc"));
+    QCOMPARE(LightingCodeCheck::formatRequirement(LightingCriterion::MaximumMaximumToMinimum, 20.0, "fc"), QString("Max:Min at most 20.0:1"));
+}
+
+void LightingToolsTest::codeCheckSummaryTable()
+{
+    // Values of the cells
+    PDFReal value = 0.0;
+    int decimals = 0;
+    QString unit;
+    QVERIFY(LightingCodeCheck::parseValue("2.7 fc", &value, &decimals, &unit));
+    QCOMPARE(value, 2.7);
+    QCOMPARE(decimals, 1);
+    QCOMPARE(unit, QString("fc"));
+    QVERIFY(LightingCodeCheck::parseValue("12.8:1", &value, &decimals, &unit));
+    QCOMPARE(value, 12.8);
+    QVERIFY(unit.isEmpty());
+    QVERIFY(LightingCodeCheck::parseValue("4", &value, &decimals, &unit));
+    QCOMPARE(value, 4.0);
+    QCOMPARE(decimals, 0);
+    QVERIFY(LightingCodeCheck::parseValue(".25", &value, &decimals, &unit));
+    QCOMPARE(value, 0.25);
+    QCOMPARE(decimals, 2);
+    QVERIFY(LightingCodeCheck::parseValue("54 Lux", &value, &decimals, &unit));
+    QCOMPARE(unit, QString("lx"));
+    QVERIFY(!LightingCodeCheck::parseValue("N.A.", &value, &decimals, &unit));
+    QVERIFY(!LightingCodeCheck::parseValue("", &value, &decimals, &unit));
+    QVERIFY(!LightingCodeCheck::parseValue(".", &value, &decimals, &unit));
+    QVERIFY(!LightingCodeCheck::parseValue("Parking", &value, &decimals, &unit));
+
+    // AGi32 summary with the ratios and the units (Yeatman), title above the header
+    const FixtureScheduleTable agi = {
+        { "Calculation Summary" },
+        { "Label", "CalcType", "Units", "Avg", "Max", "Min", "Avg/Min", "Max/Min", "LVRatio", "Grid Z" },
+        { "Loop A and Road F", "Illuminance", "Fc", "1.18", "3.4", "0.3", "4", "11", "N.A.", "0" },
+        { "Moxley Entrance", "Illuminance", "Fc", "2.00", "9.7", "0.4", "5", "24", "N.A.", "0" },
+    };
+    LightingCalcAreas areas = LightingCodeCheck::readSummaryTable(agi);
+    QCOMPARE(areas.size(), size_t(2));
+    QCOMPARE(areas[0].label, QString("Loop A and Road F"));
+    QCOMPARE(areas[0].average, 1.18);
+    QCOMPARE(areas[0].maximum, 3.4);
+    QCOMPARE(areas[0].minimum, 0.3);
+    QCOMPARE(areas[0].averageToMinimum, 4.0);
+    QCOMPARE(areas[0].maximumToMinimum, 11.0);
+    QCOMPARE(areas[0].unit, QString("fc"));
+    QCOMPARE(areas[0].decimals, 2);
+    QCOMPARE(areas[1].getMaximumToMinimum(), 24.0);
+
+    // Visual statistics: values with units, ratios in another order (Millersville)
+    const FixtureScheduleTable visual = {
+        { "STATISTICS" },
+        { "Description", "Symbol", "Avg", "Max", "Min", "Max/Min", "Avg/Min" },
+        { "Parking Area", "", "2.7 fc", "6.4 fc", "0.5 fc", "12.8:1", "5.4:1" },
+    };
+    areas = LightingCodeCheck::readSummaryTable(visual);
+    QCOMPARE(areas.size(), size_t(1));
+    QCOMPARE(areas[0].label, QString("Parking Area"));
+    QCOMPARE(areas[0].average, 2.7);
+    QCOMPARE(areas[0].maximumToMinimum, 12.8);
+    QCOMPARE(areas[0].averageToMinimum, 5.4);
+    QCOMPARE(areas[0].decimals, 1);
+
+    // Summary without the ratios, row of the total points without values (Rohers Quarry);
+    // header "Illuminance" is not the minimum
+    const FixtureScheduleTable noRatios = {
+        { "Label", "Illuminance (lux)", "Avg", "Max", "Min" },
+        { "Total Points", "", "N.A.", "N.A.", "N.A." },
+        { "Walkway", "", "2.17", "4.8", "0.3" },
+        { "Parking", "", "2.16", "5.9", "0.3" },
+        { "", "", "", "", "" },
+    };
+    areas = LightingCodeCheck::readSummaryTable(noRatios);
+    QCOMPARE(areas.size(), size_t(2));
+    QCOMPARE(areas[0].label, QString("Walkway"));
+    QCOMPARE(areas[0].unit, QString("lx"));
+    QVERIFY(std::isnan(areas[0].averageToMinimum));
+    QVERIFY(qAbs(areas[0].getAverageToMinimum() - 2.17 / 0.3) < 1e-9);
+    QVERIFY(qAbs(areas[1].getMaximumToMinimum() - 5.9 / 0.3) < 1e-9);
+
+    // Label taken from the first other column, missing label
+    const FixtureScheduleTable unlabeled = {
+        { "Zone Name", "Average", "Maximum", "Minimum" },
+        { "", "1.0", "2.0", "0.5" },
+    };
+    areas = LightingCodeCheck::readSummaryTable(unlabeled);
+    QCOMPARE(areas.size(), size_t(1));
+    QCOMPARE(areas[0].label, QString("Area 1"));
+    QCOMPARE(areas[0].getAverageToMinimum(), 2.0);
+
+    // Not a summary table (fixture schedule, footcandle grid)
+    QVERIFY(LightingCodeCheck::readSummaryTable({ { "TYPE", "DESCRIPTION", "VOLTS" }, { "SA", "LED", "277" } }).empty());
+    QVERIFY(LightingCodeCheck::readSummaryTable({ { "0.1", "0.2", "0.3" }, { "1.0", "2.0", "3.0" } }).empty());
+    QVERIFY(LightingCodeCheck::readSummaryTable({ }).empty());
+}
+
+void LightingToolsTest::codeCheckSummaryTableFromText()
+{
+    // Statistics table of a plan written by the lighting software, read by the box
+    QByteArray content;
+    content += "BT /F1 10 Tf 600 400 Td (Calculation Summary) Tj ET\n";
+    content += "BT /F1 8 Tf 600 385 Td (Label) Tj ET\n";
+    content += "BT /F1 8 Tf 720 385 Td (Avg) Tj ET\n";
+    content += "BT /F1 8 Tf 760 385 Td (Max) Tj ET\n";
+    content += "BT /F1 8 Tf 800 385 Td (Min) Tj ET\n";
+    content += "BT /F1 8 Tf 840 385 Td (Avg/Min) Tj ET\n";
+    content += "BT /F1 8 Tf 890 385 Td (Max/Min) Tj ET\n";
+    content += "BT /F1 8 Tf 600 372 Td (Parking Lot) Tj ET\n";
+    content += "BT /F1 8 Tf 720 372 Td (2.16) Tj ET\n";
+    content += "BT /F1 8 Tf 760 372 Td (5.9) Tj ET\n";
+    content += "BT /F1 8 Tf 800 372 Td (0.3) Tj ET\n";
+    content += "BT /F1 8 Tf 840 372 Td (7.20) Tj ET\n";
+    content += "BT /F1 8 Tf 890 372 Td (19.67) Tj ET\n";
+    content += "BT /F1 8 Tf 600 359 Td (Walkway) Tj ET\n";
+    content += "BT /F1 8 Tf 720 359 Td (1.03) Tj ET\n";
+    content += "BT /F1 8 Tf 760 359 Td (2.6) Tj ET\n";
+    content += "BT /F1 8 Tf 800 359 Td (0.3) Tj ET\n";
+    content += "BT /F1 8 Tf 840 359 Td (3.43) Tj ET\n";
+    content += "BT /F1 8 Tf 890 359 Td (8.67) Tj ET\n";
+    content += "BT /F1 8 Tf 100 500 Td (1.0   2.0   3.0) Tj ET\n";
+    const PDFDocument document = readPdf(createPdf(content));
+    const PDFTextLayout layout = createTextLayout(document, 0);
+
+    const LightingCalcAreas areas = LightingCodeCheck::readSummaryTable(FixtureSchedule::readTable(layout, rect(590, 350, 360, 65)));
+    QCOMPARE(areas.size(), size_t(2));
+    QCOMPARE(areas[0].label, QString("Parking Lot"));
+    QCOMPARE(areas[0].average, 2.16);
+    QCOMPARE(areas[0].maximum, 5.9);
+    QCOMPARE(areas[0].minimum, 0.3);
+    QCOMPARE(areas[0].averageToMinimum, 7.2);
+    QCOMPARE(areas[0].maximumToMinimum, 19.67);
+    QCOMPARE(areas[1].label, QString("Walkway"));
+    QCOMPARE(areas[1].averageToMinimum, 3.43);
+
+    // The grid of the calculation points is not a summary table
+    QVERIFY(LightingCodeCheck::readSummaryTable(FixtureSchedule::readTable(layout, rect(90, 490, 200, 30))).empty());
+}
+
+void LightingToolsTest::codeCheckTable()
+{
+    LightingCriteria criteria;
+    criteria.name = "Township";
+    criteria.setLimit(LightingCriterion::MinimumAverage, 1.0);
+    criteria.setLimit(LightingCriterion::MaximumAverage, 5.0);
+    criteria.setLimit(LightingCriterion::MaximumAverageToMinimum, 4.0);
+    criteria.setLimit(LightingCriterion::MaximumMaximumToMinimum, 20.0);
+
+    LightingCalcArea parking;
+    parking.label = "Parking";
+    parking.average = 2.0;
+    parking.maximum = 6.0;
+    parking.minimum = 0.5;
+    LightingCalcArea drive;
+    drive.label = "Drive";
+    drive.average = 1.2;
+    drive.maximum = 9.6;
+    drive.minimum = 0.2;
+    LightingCalcArea typed;
+    typed.label = "Typed";
+    typed.average = 1.5;
+    LightingCalcArea lux;
+    lux.label = "Lux";
+    lux.unit = "lx";
+    lux.decimals = 1;
+    lux.average = 21.5;
+    lux.maximum = 43.0;
+    lux.minimum = 10.8;
+
+    const LightingTable table = LightingCodeCheck::createTable({ parking, drive, typed, lux }, criteria);
+    QCOMPARE(LightingTableWriter::getText(table),
+             QString("LIGHTING CODE CHECK - Township\n"
+                     "Area\tAvg (fc)\tMax (fc)\tMin (fc)\tAvg:Min\tMax:Min\tResult\n"
+                     "Required\tmin 1.0, max 5.0\t\t\tmax 4.0:1\tmax 20.0:1\t\n"
+                     "Parking\t2.0\t6.0\t0.5\t4.0:1\t12.0:1\tPASS\n"
+                     "Drive\t1.2\t9.6\t0.2\t6.0:1\t48.0:1\tFAIL (Avg:Min, Max:Min)\n"
+                     "Typed\t1.5\t-\t-\t-\t-\tCHECK (Avg:Min, Max:Min)\n"
+                     "Lux\t2.0\t4.0\t1.0\t2.0:1\t4.0:1\tPASS"));
+    QCOMPARE(table.rows[2].cellColors.back(), LightingCodeCheck::getPassColor());
+    QCOMPARE(table.rows[3].cellColors.back(), LightingCodeCheck::getFailColor());
+    QCOMPARE(table.rows[4].cellColors.back(), LightingCodeCheck::getMissingColor());
+    QVERIFY(!table.rows[2].cellColors.front().isValid());
+    QVERIFY(table.rows[0].cellColors.empty());
+
+    // Results are drawn in their colors, the rest in black
+    const QByteArray stream = LightingTableWriter::createContentStream(table, 10.0);
+    QVERIFY(stream.contains("0 0.502 0 rg"));
+    QVERIFY(stream.contains("0.784 0 0 rg"));
+    QVERIFY(stream.indexOf("0 g", stream.indexOf("0 0.502 0 rg")) > 0);
+
+    // Table without a name of the targets, without targets
+    const LightingTable custom = LightingCodeCheck::createTable({ parking }, LightingCriteria());
+    QCOMPARE(custom.title, QString("LIGHTING CODE CHECK"));
+    QCOMPARE(custom.rows.back().cells.back(), QString("No targets"));
+
+    // The table is recorded as a code check table and the drawing shows the colors
+    const PDFDocument document = readPdf(createPdf(QByteArray(), QSizeF(800, 600)));
+    const PDFPage* page = document.getCatalog()->getPage(0);
+    const PDFDocument withTable = modify(document, [&](PDFDocumentBuilder* builder)
+    {
+        LightingTableWriter::createTable(builder, page->getPageReference(), page->getPageRotation(), QPointF(50, 550), table,
+                                         LightingTableKind::CodeCheck, LightingLegendScope::Sheet, 12.0);
+    });
+    const LightingTableAnnotations tables = LightingTableWriter::scan(&withTable, LightingTableKind::CodeCheck);
+    QCOMPARE(tables.size(), size_t(1));
+    QCOMPARE(LightingTableWriter::getKindFromKey("CodeCheck"), LightingTableKind::CodeCheck);
+    QVERIFY(LightingTableWriter::scan(&withTable, LightingTableKind::FootcandleStats).empty());
+
+    const QImage image = renderPage(withTable, 0);
+    int green = 0;
+    int red = 0;
+    for (int y = 0; y < image.height(); ++y)
+    {
+        for (int x = 0; x < image.width(); ++x)
+        {
+            const QColor color = image.pixelColor(x, y);
+            green += (color.green() > 80 && color.red() < 60 && color.blue() < 60) ? 1 : 0;
+            red += (color.red() > 120 && color.green() < 60 && color.blue() < 60) ? 1 : 0;
+        }
+    }
+    QVERIFY(green > 10);
+    QVERIFY(red > 10);
+
+    // Tables of the code check are not rewritten with the count
+    PDFDocumentModifier modifier(&withTable);
+    QCOMPARE(LightingTools::updateTables(modifier.getBuilder(), FixtureTypes(), WireTakeoffSettings()), 0);
+}
+
 void LightingToolsTest::scheduleTable()
 {
     // Luminaire schedule: title spanning the columns, header, rows, a description
@@ -1647,7 +2000,7 @@ void LightingToolsTest::placeLegendByClick()
     // Actions are disabled without a document
     fixture.lighting.setDocument(nullptr);
     QVERIFY(!fixture.action("lighting_PlaceSheetLegendAction")->isEnabled());
-    QCOMPARE(fixture.lighting.getActions().size(), size_t(7));
+    QCOMPARE(fixture.lighting.getActions().size(), size_t(8));
 }
 
 void LightingToolsTest::footcandleToolPlacesTable()
@@ -1687,6 +2040,181 @@ void LightingToolsTest::footcandleToolPlacesTable()
     QCOMPARE(fixture.activeTool(), tool);
     fixture.drag(tool, QPointF(500, 500), QPointF(600, 400));
     QCOMPARE(fixture.modificationCount, 1);
+}
+
+void LightingToolsTest::codeCheckToolReadsTable()
+{
+    QByteArray content;
+    content += "BT /F1 10 Tf 500 400 Td (Calculation Summary) Tj ET\n";
+    content += "BT /F1 8 Tf 500 385 Td (Label) Tj ET\n";
+    content += "BT /F1 8 Tf 600 385 Td (Avg) Tj ET\n";
+    content += "BT /F1 8 Tf 640 385 Td (Max) Tj ET\n";
+    content += "BT /F1 8 Tf 680 385 Td (Min) Tj ET\n";
+    content += "BT /F1 8 Tf 500 372 Td (Parking) Tj ET\n";
+    content += "BT /F1 8 Tf 600 372 Td (2.0) Tj ET\n";
+    content += "BT /F1 8 Tf 640 372 Td (6.0) Tj ET\n";
+    content += "BT /F1 8 Tf 680 372 Td (0.5) Tj ET\n";
+    content += "BT /F1 8 Tf 500 359 Td (Drive) Tj ET\n";
+    content += "BT /F1 8 Tf 600 359 Td (1.2) Tj ET\n";
+    content += "BT /F1 8 Tf 640 359 Td (9.6) Tj ET\n";
+    content += "BT /F1 8 Tf 680 359 Td (0.2) Tj ET\n";
+    LightingFixture fixture(readPdf(createPdf(content, QSizeF(1224, 792))));
+
+    QAction* action = fixture.action("lighting_CodeCheckAction");
+    QVERIFY(action);
+    QVERIFY(action->isCheckable());
+    QVERIFY(action->isEnabled());
+    action->trigger();
+    LightingShapeTool* tool = fixture.activeTool();
+    QVERIFY(tool);
+    QCOMPARE(tool->getMode(), LightingShapeTool::Mode::Area);
+
+    // The dialog shows the areas of the table checked against the chosen preset
+    QString source;
+    QString parkingResult;
+    QString driveResult;
+    QString summary;
+    handleNextDialog([&](QDialog* dialog)
+    {
+        source = dialog->findChild<QLabel*>("sourceLabel")->text();
+        QComboBox* presets = dialog->findChild<QComboBox*>("presetComboBox");
+        presets->setCurrentIndex(presets->findData(2)); // uniformity Avg:Min 4:1, Max:Min 20:1
+        QTableWidget* areas = dialog->findChild<QTableWidget*>("areasTable");
+        parkingResult = areas->item(0, 6)->text();
+        driveResult = areas->item(1, 6)->text();
+        summary = dialog->findChild<QLabel*>("summaryLabel")->text();
+        dialog->findChild<QPushButton*>("placeButton")->click();
+    });
+    fixture.drag(tool, QPointF(490, 415), QPointF(720, 350));
+
+    QVERIFY(source.contains("statistics table"));
+    QVERIFY(source.contains("sheet: 2."));
+    QCOMPARE(parkingResult, QString("PASS"));
+    QCOMPARE(driveResult, QString("FAIL: Avg:Min 6.0:1 > 4.0:1, Max:Min 48.0:1 > 20.0:1"));
+    QCOMPARE(summary, QString("Pass: 1, Fail: 1"));
+
+    QCOMPARE(fixture.modificationCount, 1);
+    const LightingTableAnnotations tables = LightingTableWriter::scan(fixture.document.data(), LightingTableKind::CodeCheck);
+    QCOMPARE(tables.size(), size_t(1));
+    const QString text = contents(*fixture.document, tables.front().annotation);
+    QVERIFY(text.startsWith("LIGHTING CODE CHECK - Ordinance uniformity (Avg:Min 4:1, Max:Min 20:1)\n"));
+    QVERIFY(text.contains("Parking\t2.0\t6.0\t0.5\t4.0:1\t12.0:1\tPASS"));
+    QVERIFY(text.contains("Drive\t1.2\t9.6\t0.2\t6.0:1\t48.0:1\tFAIL (Avg:Min, Max:Min)"));
+    QVERIFY(!tables.front().rect.intersects(QRectF(490, 350, 230, 65)));
+
+    // The chosen preset is remembered for the next check; a box without values
+    // opens the dialog for typed values
+    QCOMPARE(fixture.activeTool(), tool);
+    QString emptySource;
+    bool placeEnabled = true;
+    QString typedResult;
+    handleNextDialog([&](QDialog* dialog)
+    {
+        emptySource = dialog->findChild<QLabel*>("sourceLabel")->text();
+        QComboBox* presets = dialog->findChild<QComboBox*>("presetComboBox");
+        QCOMPARE(presets->currentData().toInt(), 2);
+        placeEnabled = dialog->findChild<QPushButton*>("placeButton")->isEnabled();
+
+        dialog->findChild<QPushButton*>("addAreaButton")->click();
+        QTableWidget* areas = dialog->findChild<QTableWidget*>("areasTable");
+        QCOMPARE(areas->rowCount(), 1);
+        areas->item(0, 0)->setText("North Lot");
+        areas->item(0, 1)->setText("1.5");
+        areas->item(0, 2)->setText("4.5");
+        areas->item(0, 3)->setText("0,5");
+        typedResult = areas->item(0, 6)->text();
+        dialog->findChild<QPushButton*>("placeButton")->click();
+    });
+    fixture.drag(tool, QPointF(100, 700), QPointF(200, 600));
+
+    QVERIFY(emptySource.startsWith("No statistics table or calculation points"));
+    QVERIFY(!placeEnabled);
+    QCOMPARE(typedResult, QString("PASS"));
+    QCOMPARE(fixture.modificationCount, 2);
+    const LightingTableAnnotations allTables = LightingTableWriter::scan(fixture.document.data(), LightingTableKind::CodeCheck);
+    QCOMPARE(allTables.size(), size_t(2));
+    bool hasTyped = false;
+    for (const LightingTableAnnotation& table : allTables)
+    {
+        hasTyped = hasTyped || contents(*fixture.document, table.annotation).contains("North Lot\t1.5\t4.5\t0.5\t3.0:1\t9.0:1\tPASS");
+    }
+    QVERIFY(hasTyped);
+}
+
+void LightingToolsTest::codeCheckToolOfCalculationPoints()
+{
+    // Plan without a statistics table (Devon Park): values of the calculation points
+    QByteArray content;
+    content += "BT /F1 8 Tf 100 500 Td (1.0   2.0   3.0) Tj ET\n";
+    content += "BT /F1 8 Tf 100 480 Td (4.0   0.0   6.0) Tj ET\n";
+    {
+        // Zeros included (the setting is shared with the footcandle grid stats)
+        QSettings settings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName());
+        settings.setValue("LightingTools/ignoreZeros", false);
+    }
+    LightingFixture fixture(readPdf(createPdf(content, QSizeF(800, 800))));
+
+    fixture.action("lighting_CodeCheckAction")->trigger();
+    LightingShapeTool* tool = fixture.activeTool();
+    QVERIFY(tool);
+
+    QString source;
+    QStringList row;
+    handleNextDialog([&](QDialog* dialog)
+    {
+        source = dialog->findChild<QLabel*>("sourceLabel")->text();
+        QTableWidget* areas = dialog->findChild<QTableWidget*>("areasTable");
+        QCOMPARE(areas->rowCount(), 1);
+        for (int i = 0; i < 6; ++i)
+        {
+            row << areas->item(0, i)->text();
+        }
+        dialog->reject();
+    });
+    fixture.drag(tool, QPointF(90, 520), QPointF(200, 470));
+
+    QVERIFY(source.contains("(6 points"));
+    QVERIFY(source.contains("0.0 included"));
+    QCOMPARE(row, (QStringList{ "Selected Area", "2.7", "6.0", "0.0", "Min 0", "Min 0" }));
+    QCOMPARE(fixture.modificationCount, 0);
+
+    // Footcandle grid stats: the statistics of the area (zeros left out) go to the code check
+    fixture.action("lighting_FootcandleStatsAction")->trigger();
+    LightingShapeTool* footcandleTool = fixture.activeTool();
+    QVERIFY(footcandleTool && footcandleTool != tool);
+
+    QStringList checkedRow;
+    QString checkedSource;
+    std::function<void(QDialog*)> handleCodeCheck = [&](QDialog* dialog)
+    {
+        if (!qobject_cast<LightingCodeCheckDialog*>(dialog))
+        {
+            handleNextDialog(handleCodeCheck);
+            return;
+        }
+        checkedSource = dialog->findChild<QLabel*>("sourceLabel")->text();
+        QTableWidget* areas = dialog->findChild<QTableWidget*>("areasTable");
+        for (int i = 0; i < 6; ++i)
+        {
+            checkedRow << areas->item(0, i)->text();
+        }
+        dialog->findChild<QPushButton*>("placeButton")->click();
+    };
+    handleNextDialog([&](QDialog* dialog)
+    {
+        QVERIFY(qobject_cast<FootcandleStatsDialog*>(dialog));
+        dialog->findChild<QCheckBox*>("ignoreZerosCheckBox")->setChecked(true);
+        dialog->findChild<QLineEdit*>("labelEdit")->setText("Lot A");
+        handleNextDialog(handleCodeCheck);
+        dialog->findChild<QPushButton*>("codeCheckButton")->click();
+    });
+    fixture.drag(footcandleTool, QPointF(90, 520), QPointF(200, 470));
+
+    QCOMPARE(checkedSource, QString("Computed from the calculation points in the area (5 points)."));
+    QCOMPARE(checkedRow, (QStringList{ "Lot A", "3.2", "6.0", "1.0", "3.2:1", "6.0:1" }));
+    QCOMPARE(fixture.modificationCount, 1);
+    QCOMPARE(LightingTableWriter::scan(fixture.document.data(), LightingTableKind::CodeCheck).size(), size_t(1));
+    QVERIFY(LightingTableWriter::scan(fixture.document.data(), LightingTableKind::FootcandleStats).empty());
 }
 
 void LightingToolsTest::scheduleToolCreatesTypes()
@@ -1825,6 +2353,176 @@ void LightingToolsTest::footcandleDialog()
     FootcandleStatsDialog zeros({ FootcandleValue{ 0.0, QPointF(), 1 } }, result, nullptr);
     QVERIFY(!zeros.findChild<QPushButton*>("placeButton")->isEnabled());
     QCOMPARE(zeros.findChild<QLabel*>("averageLabel")->text(), QString("-"));
+}
+
+void LightingToolsTest::codeCheckDialog()
+{
+    LightingCalcArea parking;
+    parking.label = "Parking";
+    parking.average = 2.0;
+    parking.maximum = 6.0;
+    parking.minimum = 0.5;
+    parking.averageToMinimum = 4.0;
+    LightingCalcArea walkway;
+    walkway.label = "Walkway";
+    walkway.average = 1.0;
+    walkway.maximum = 2.6;
+    walkway.minimum = 0.1;
+
+    LightingCriteria criteria = LightingCodeCheck::getPresets().front();
+    LightingCriteria saved;
+    saved.name = "My Township";
+    saved.setLimit(LightingCriterion::MinimumAverage, 1.5);
+    LightingCodeCheckDialog dialog({ parking, walkway }, criteria, { saved }, nullptr);
+
+    QComboBox* presets = dialog.findChild<QComboBox*>("presetComboBox");
+    QTableWidget* areas = dialog.findChild<QTableWidget*>("areasTable");
+    QLabel* summary = dialog.findChild<QLabel*>("summaryLabel");
+    QDoubleSpinBox* minMinimum = dialog.findChild<QDoubleSpinBox*>("minMinimumSpinBox");
+    QDoubleSpinBox* maxAverageToMinimum = dialog.findChild<QDoubleSpinBox*>("maxAverageToMinimumSpinBox");
+    QPushButton* deleteButton = dialog.findChild<QPushButton*>("deletePresetButton");
+    QVERIFY(!dialog.findChild<QLabel*>("sourceLabel")->isVisibleTo(&dialog));
+
+    // Preset of the targets used last time: IES basic (Min 0.2 fc, Max:Min 20:1)
+    QCOMPARE(presets->currentData().toInt(), 0);
+    QCOMPARE(presets->count(), int(LightingCodeCheck::getPresets().size()) + 2);
+    QCOMPARE(presets->itemText(presets->count() - 1), QString("My Township"));
+    QVERIFY(!deleteButton->isEnabled());
+    QCOMPARE(minMinimum->value(), 0.2);
+    QCOMPARE(maxAverageToMinimum->value(), 0.0);
+    QCOMPARE(maxAverageToMinimum->text(), QString("Not checked"));
+    QCOMPARE(areas->rowCount(), 2);
+    QCOMPARE(areas->item(0, 4)->text(), QString("4.0:1"));
+    QCOMPARE(areas->item(0, 6)->text(), QString("PASS"));
+    QCOMPARE(areas->item(1, 6)->text(), QString("FAIL: Min 0.10 < 0.2 fc, Max:Min 26.0:1 > 20.0:1"));
+    QCOMPARE(areas->item(1, 6)->foreground().color(), LightingCodeCheck::getFailColor());
+    QCOMPARE(summary->text(), QString("Pass: 1, Fail: 1"));
+
+    // A changed target makes the targets custom
+    maxAverageToMinimum->setValue(3.0);
+    QCOMPARE(presets->currentData().toInt(), -1);
+    QCOMPARE(areas->item(0, 6)->text(), QString("FAIL: Avg:Min 4.0:1 > 3.0:1"));
+    QVERIFY(dialog.getCriteria().name.isEmpty());
+    QCOMPARE(dialog.getCriteria().getLimit(LightingCriterion::MaximumAverageToMinimum), 3.0);
+    QCOMPARE(summary->text(), QString("Fail: 2"));
+
+    // Saved as a preset of the user, replaced, deleted
+    dialog.savePreset("  Lancaster  ");
+    QCOMPARE(presets->currentText(), QString("Lancaster"));
+    QVERIFY(deleteButton->isEnabled());
+    QCOMPARE(dialog.getUserPresets().size(), size_t(2));
+    QCOMPARE(dialog.getCriteria().name, QString("Lancaster"));
+    QCOMPARE(dialog.getUserPresets().back().getLimit(LightingCriterion::MaximumAverageToMinimum), 3.0);
+    maxAverageToMinimum->setValue(5.0);
+    dialog.savePreset("Lancaster");
+    QCOMPARE(dialog.getUserPresets().size(), size_t(2));
+    QCOMPARE(dialog.getUserPresets().back().getLimit(LightingCriterion::MaximumAverageToMinimum), 5.0);
+    dialog.savePreset("   ");
+    QCOMPARE(dialog.getUserPresets().size(), size_t(2));
+
+    presets->setCurrentIndex(presets->findText("My Township"));
+    QCOMPARE(dialog.findChild<QDoubleSpinBox*>("minAverageSpinBox")->value(), 1.5);
+    QCOMPARE(maxAverageToMinimum->value(), 0.0);
+    QCOMPARE(areas->item(1, 6)->text(), QString("FAIL: Avg 1.00 < 1.5 fc"));
+    dialog.deletePreset();
+    QCOMPARE(dialog.getUserPresets().size(), size_t(1));
+    QCOMPARE(dialog.getUserPresets().front().name, QString("Lancaster"));
+    QCOMPARE(presets->currentData().toInt(), -1);
+    QVERIFY(!deleteButton->isEnabled());
+
+    // Lux: the targets and the values are converted
+    presets->setCurrentIndex(presets->findData(0));
+    dialog.findChild<QComboBox*>("unitComboBox")->setCurrentIndex(1);
+    QVERIFY(qAbs(minMinimum->value() - 2.15) < 0.006);
+    QCOMPARE(areas->horizontalHeaderItem(1)->text(), QString("Avg (lx)"));
+    QCOMPARE(areas->item(0, 1)->text(), QString("22"));
+    QCOMPARE(areas->item(0, 6)->text(), QString("PASS"));
+    QCOMPARE(dialog.getCriteria().unit, QString("lx"));
+    dialog.findChild<QComboBox*>("unitComboBox")->setCurrentIndex(0);
+    QCOMPARE(areas->item(0, 1)->text(), QString("2.0"));
+    QVERIFY(qAbs(minMinimum->value() - 0.2) < 0.006);
+
+    // Edited values: the ratio of the table is replaced by the computed one
+    areas->item(0, 3)->setText("0.4");
+    QCOMPARE(areas->item(0, 4)->text(), QString("5.0:1"));
+    QCOMPARE(dialog.getAreas()[0].minimum, 0.4);
+    areas->item(0, 0)->setText("Lot B");
+    QCOMPARE(dialog.getAreas()[0].label, QString("Lot B"));
+    areas->item(1, 5)->setText("15:1");
+    QCOMPARE(dialog.getAreas()[1].maximumToMinimum, 15.0);
+    areas->item(1, 3)->setText("x");
+    QVERIFY(std::isnan(dialog.getAreas()[1].minimum));
+    QCOMPARE(areas->item(1, 3)->text(), QString("-"));
+    QCOMPARE(areas->item(1, 6)->text(), QString("CHECK: Min missing, Max:Min missing"));
+    QCOMPARE(summary->text(), QString("Pass: 1, Missing values: 1"));
+
+    // Areas added and removed
+    dialog.findChild<QPushButton*>("addAreaButton")->click();
+    QCOMPARE(areas->rowCount(), 3);
+    QCOMPARE(areas->item(2, 0)->text(), QString("Area 3"));
+    areas->setCurrentCell(1, 0);
+    dialog.findChild<QPushButton*>("removeAreaButton")->click();
+    QCOMPARE(dialog.getAreas().size(), size_t(2));
+    QCOMPARE(dialog.getAreas()[1].label, QString("Area 3"));
+
+    QVERIFY(dialog.getText().startsWith("LIGHTING CODE CHECK - IES RP-20 parking, basic (Min 0.2 fc, Max:Min 20:1)\n"));
+    QVERIFY(dialog.getText().contains("Lot B\t2.0\t6.0\t0.4\t5.0:1\t15.0:1\tPASS"));
+
+    // No targets: nothing to place
+    presets->setCurrentIndex(0);
+    minMinimum->setValue(0.0);
+    dialog.findChild<QDoubleSpinBox*>("maxMaximumToMinimumSpinBox")->setValue(0.0);
+    QVERIFY(!dialog.findChild<QPushButton*>("placeButton")->isEnabled());
+    QCOMPARE(summary->text(), QString("Set at least one target or choose a preset."));
+
+    // Areas in lux shown in footcandles of the targets
+    LightingCalcArea luxArea;
+    luxArea.label = "Lux";
+    luxArea.unit = "lx";
+    luxArea.average = 21.5;
+    luxArea.maximum = 43.1;
+    luxArea.minimum = 10.8;
+    LightingCodeCheckDialog luxDialog({ luxArea }, criteria, { }, nullptr);
+    luxDialog.setSourceText("From the plan");
+    QVERIFY(luxDialog.findChild<QLabel*>("sourceLabel")->isVisibleTo(&luxDialog));
+    QCOMPARE(luxDialog.findChild<QTableWidget*>("areasTable")->item(0, 1)->text(), QString("2.0"));
+    QCOMPARE(luxDialog.getAreas()[0].unit, QString("fc"));
+}
+
+void LightingToolsTest::codeCheckRealDocument()
+{
+    // PDF4QT_CODE_CHECK_TEST_FILE=<file>, PDF4QT_CODE_CHECK_TEST_BOX=<page>,<left>,<bottom>,<right>,<top>
+    // (page from 1, box in the page coordinate system) prints the table read from the box
+    const QString fileName = qEnvironmentVariable("PDF4QT_CODE_CHECK_TEST_FILE");
+    const QStringList box = qEnvironmentVariable("PDF4QT_CODE_CHECK_TEST_BOX").split(QChar(','));
+    if (fileName.isEmpty() || box.size() != 5)
+    {
+        QSKIP("PDF4QT_CODE_CHECK_TEST_FILE and PDF4QT_CODE_CHECK_TEST_BOX are not set");
+    }
+
+    QFile file(fileName);
+    QVERIFY(file.open(QFile::ReadOnly));
+    const PDFDocument document = readPdf(file.readAll());
+    const PDFInteger pageIndex = box[0].toInt() - 1;
+    QVERIFY(pageIndex >= 0 && pageIndex < PDFInteger(document.getCatalog()->getPageCount()));
+
+    QElapsedTimer timer;
+    timer.start();
+    const PDFTextLayout layout = createTextLayout(document, pageIndex);
+    const qint64 layoutTime = timer.restart();
+    const QRectF rectangle = QRectF(QPointF(box[1].toDouble(), box[2].toDouble()), QPointF(box[3].toDouble(), box[4].toDouble())).normalized();
+    const FixtureScheduleTable table = FixtureSchedule::readTable(layout, QPolygonF(rectangle).mid(0, 4));
+    const LightingCalcAreas areas = LightingCodeCheck::readSummaryTable(table);
+    const FootcandleStatistics statistics = FootcandleStatistics::compute(FootcandleGrid::collectValues(layout, QPolygonF(rectangle).mid(0, 4)), false);
+    const qint64 readTime = timer.elapsed();
+
+    qInfo().noquote() << "Text layout" << layoutTime << "ms, table and values" << readTime << "ms";
+    for (const QStringList& row : table)
+    {
+        qInfo().noquote() << "  row:" << row.join(QLatin1String(" | "));
+    }
+    qInfo().noquote() << LightingTableWriter::getText(LightingCodeCheck::createTable(areas, LightingCodeCheck::getPresets()[2]));
+    qInfo().noquote() << "Calculation points in the box:" << statistics.count << "avg" << statistics.average << "max" << statistics.maximum << "min" << statistics.minimum;
 }
 
 void LightingToolsTest::scheduleDialog()

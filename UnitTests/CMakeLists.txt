@@ -281,6 +281,7 @@ if(NOT PDF4QT_BUILD_ONLY_CORE_LIBRARY)
         ../Pdf4QtEditorPlugins/FixtureCountPlugin/fixturecount.cpp
         ../Pdf4QtEditorPlugins/FixtureCountPlugin/fixtureschedule.cpp
         ../Pdf4QtEditorPlugins/FixtureCountPlugin/footcandlestats.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/lightingcodecheck.cpp
         ../Pdf4QtEditorPlugins/FixtureCountPlugin/lightingdialogs.cpp
         ../Pdf4QtEditorPlugins/FixtureCountPlugin/lightingshapetool.cpp
         ../Pdf4QtEditorPlugins/FixtureCountPlugin/lightingtable.cpp
