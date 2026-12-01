@@ -286,7 +286,9 @@ void PDFSidebarWidget::setDocument(const pdf::PDFModifiedDocument& document, con
                 break;
 
             case pdf::PageMode::UseOptionalContent:
-                preferred = OptionalContent;
+                // AutoCAD asks for the layers in every plan set, which has any. People open
+                // the sheets, not the layers, so the sidebar shows the default page and the
+                // layers are a click away.
                 break;
 
             case pdf::PageMode::UseAttachments:
@@ -307,7 +309,7 @@ void PDFSidebarWidget::setDocument(const pdf::PDFModifiedDocument& document, con
                         break;
 
                     case pdf::PDFViewerPreferences::NonFullScreenPageMode::UseOptionalContent:
-                        preferred = OptionalContent;
+                        // Same as the page mode UseOptionalContent above
                         break;
 
                     default:

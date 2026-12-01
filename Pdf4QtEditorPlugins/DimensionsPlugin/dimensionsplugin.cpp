@@ -1021,7 +1021,7 @@ void DimensionsPlugin::onCustomScaleTriggered()
     // A sheet, which defines a single scale by itself, displays it, and the
     // entered scale overrides it
     const DimensionScale drawingScale = getSingleRawViewportScale(pageIndex);
-    const DimensionScale currentScale = drawingScale.isValid() ? applyDrawingCorrection(drawingScale, getDrawingCorrection(pageIndex)).getReadable() : getScaleForPage(pageIndex);
+    const DimensionScale currentScale = drawingScale.isValid() ? applyDrawingCorrection(drawingScale, getDrawingCorrection(pageIndex)).getReadable() : getScaleForDisplay(getScaleForPage(pageIndex));
 
     ScaleDialog dialog(m_widget, currentScale, ScaleDialog::Mode::Edit);
     execScaleDialog(dialog, pageIndex, drawingScale, false);
@@ -2126,7 +2126,7 @@ QString DimensionsPlugin::getCurrentScaleText() const
     }
 
     ScaleSource source = ScaleSource::Default;
-    const DimensionScale scale = getScaleForPage(pageIndex, &source);
+    const DimensionScale scale = getScaleForDisplay(getScaleForPage(pageIndex, &source));
 
     switch (source)
     {
@@ -2144,6 +2144,24 @@ QString DimensionsPlugin::getCurrentScaleText() const
     }
 
     return scale.getDisplayName();
+}
+
+DimensionScale DimensionsPlugin::getScaleForDisplay(const DimensionScale& scale) const
+{
+    if (!scale.isValid() || !scale.getName().isEmpty() || scale.getPaperUnitId() != scale.getRealUnitId())
+    {
+        return scale;
+    }
+
+    const QByteArray measurementUnitId = getSettings().lengthUnit.isFeetAndInches() ? QByteArray("ft") : getSettings().lengthUnit.id;
+    const bool isMeasurementImperial = DimensionScale(1.0, "in", 1.0, measurementUnitId).isImperial();
+    if (isMeasurementImperial == scale.isImperial())
+    {
+        return scale;
+    }
+
+    const QByteArray unitId = isMeasurementImperial ? QByteArray("in") : QByteArray("mm");
+    return DimensionScale(scale.getPaperValue(), unitId, scale.getRealValue(), unitId, QString(), scale.getDescription());
 }
 
 DimensionScale DimensionsPlugin::getScaleFromDocument() const

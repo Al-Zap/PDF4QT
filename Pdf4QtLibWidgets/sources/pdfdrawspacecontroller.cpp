@@ -490,6 +490,9 @@ PDFDrawWidgetProxy::PDFDrawWidgetProxy(QObject* parent) :
     m_backgroundWorkResumeTimer(new QTimer(this)),
     m_rendererEngine(RendererEngine::Blend2D_MultiThread)
 {
+    // Thumbnails are drawn by QPainter, see updateRenderer
+    m_rasterizer->reset(RendererEngine::QPainter);
+
     m_controller = new PDFDrawSpaceController(this);
     connect(m_controller, &PDFDrawSpaceController::drawSpaceChanged, this, &PDFDrawWidgetProxy::update);
     connect(m_controller, &PDFDrawSpaceController::repaintNeeded, this, &PDFDrawWidgetProxy::repaintNeeded);
@@ -1201,7 +1204,9 @@ QImage PDFDrawWidgetProxy::drawThumbnailImage(PDFInteger pageIndex, int pixelSiz
             {
                 // Rasterize the image.
                 PDFCMSPointer cms = getCMSManager()->getCurrentCMS();
-                image = m_rasterizer->render(pageIndex, page, compiledPage, imageSize, m_features, m_widget->getAnnotationManager(), cms.data(), PageRotation::None);
+                // Zero width lines of dense drawings would make a dark blob of the small image
+                const PDFRenderer::Features features = m_features | PDFRenderer::ThinLineCoverage;
+                image = m_rasterizer->render(pageIndex, page, compiledPage, imageSize, features, m_widget->getAnnotationManager(), cms.data(), PageRotation::None);
             }
 
             if (image.isNull())
@@ -2123,7 +2128,12 @@ bool PDFDrawWidgetProxy::isBlockMode() const
 void PDFDrawWidgetProxy::updateRenderer(RendererEngine rendererEngine)
 {
     m_rendererEngine = rendererEngine;
-    m_rasterizer->reset(m_rendererEngine);
+
+    // The rasterizer draws only the thumbnails. Blend2D draws the lines thinner than a tenth
+    // of a pixel one pixel wide (the thinnest lines of the main view), which turns dense
+    // drawings into dark blobs in the thumbnails. The thumbnails are small, so QPainter,
+    // which leaves the thin lines to the antialiasing, is fast enough.
+    m_rasterizer->reset(RendererEngine::QPainter);
 }
 
 void PDFDrawWidgetProxy::prefetchPages(PDFInteger pageIndex)

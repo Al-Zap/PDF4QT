@@ -31,6 +31,7 @@
 #include <QCryptographicHash>
 #include <QtMath>
 
+#include <cmath>
 #include <map>
 #include <numeric>
 #include <tuple>
@@ -608,7 +609,47 @@ public:
 
     /// Creates a copy of the path, which does not share any data with the original path
     static QPainterPath createIsolatedCopy(const QPainterPath& path);
+
+    /// Creates a pen for a line of zero width (the thinnest line of the device), whose color
+    /// is lighter, if the device is small. Such line is drawn one pixel wide, so a dense
+    /// drawing (AutoCAD plots all lines in zero width) becomes a dark blob in a thumbnail.
+    /// The line is taken as one pixel wide at 100 % zoom and its color is lighter by the
+    /// part of the device pixel covered by it. Lines of other widths are left to the
+    /// antialiasing. Returns false, if the pen is drawn as it is.
+    /// \param pen Pen of the path
+    /// \param matrix Matrix from the page space to the device space
+    /// \param thinPen Pen with the lighter color
+    static bool createThinLinePen(const QPen& pen, const QTransform& matrix, QPen& thinPen);
 };
+
+bool PDFPrecompiledPageHelper::createThinLinePen(const QPen& pen, const QTransform& matrix, QPen& thinPen)
+{
+    // A pen of zero width is cosmetic in Qt
+    if (pen.style() == Qt::NoPen || pen.widthF() > 0.0 || pen.brush().style() != Qt::SolidPattern)
+    {
+        return false;
+    }
+
+    // Width of the zero width line - one pixel at 96 dpi (100 % zoom) in points
+    constexpr PDFReal ZERO_WIDTH_LINE = 72.0 / 96.0;
+
+    // Lines are never lighter than this, so the sparse drawings stay visible
+    constexpr PDFReal MINIMAL_COVERAGE = 0.15;
+
+    const PDFReal scale = std::sqrt(std::abs(matrix.determinant()));
+    const PDFReal deviceWidth = ZERO_WIDTH_LINE * scale;
+
+    if (!(deviceWidth < 1.0))
+    {
+        return false;
+    }
+
+    QColor color = pen.color();
+    color.setAlphaF(color.alphaF() * qMax(deviceWidth, MINIMAL_COVERAGE));
+    thinPen = pen;
+    thinPen.setColor(color);
+    return true;
+}
 
 QRectF PDFPrecompiledPageHelper::getCullRectangle(QPainter* painter, const QRectF& region)
 {
@@ -983,6 +1024,9 @@ void PDFPrecompiledPage::drawImpl(QPainter* painter,
     QPen isolatedPen;
     QBrush isolatedBrush;
 
+    const bool isThinLineCoverage = features.testFlag(PDFRenderer::ThinLineCoverage);
+    QPen thinPen;
+
     // Process all instructions
     size_t instructionIndex = 0;
     for (const Instruction& instruction : m_instructions)
@@ -1022,7 +1066,16 @@ void PDFPrecompiledPage::drawImpl(QPainter* painter,
                 updatePainterMatrix();
                 painter->setRenderHint(QPainter::Antialiasing, antialiasing);
 
-                if (context.isolatePaths)
+                if (isThinLineCoverage && antialiasing && !data.isText && PDFPrecompiledPageHelper::createThinLinePen(data.pen, currentMatrix, thinPen))
+                {
+                    // Pen of the thin line is a copy of its own
+                    painter->setPen(PDFPrecompiledPageHelper::createIsolatedCopy(thinPen));
+                    painter->setBrush(context.isolatePaths ? PDFPrecompiledPageHelper::createIsolatedCopy(data.brush) : data.brush);
+                    painter->drawPath(context.isolatePaths ? PDFPrecompiledPageHelper::createIsolatedCopy(data.path) : data.path);
+                    lastPen = nullptr;
+                    lastBrush = nullptr;
+                }
+                else if (context.isolatePaths)
                 {
                     if (!lastPen || !(*lastPen == data.pen))
                     {

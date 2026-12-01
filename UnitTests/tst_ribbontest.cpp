@@ -33,6 +33,8 @@
 #include "pdfdrawspacecontroller.h"
 
 #include <QtTest>
+#include <QDockWidget>
+#include <QLabel>
 #include <QAction>
 #include <QListView>
 #include <QSlider>
@@ -95,6 +97,7 @@ private slots:
     void collapsedGroupOpensDropDown();
     void groupWidthFollowsButtonText();
     void editorRibbonFitsNarrowWindow();
+    void windowCanBeNarrowed();
     void statusBarMessageIsNotCutOff();
     void bookmarkListOutlivesBookmarkManager();
     void tabsAreOrganized();
@@ -973,6 +976,78 @@ void RibbonTest::editorRibbonFitsNarrowWindow()
     }
 
     ribbon->setCurrentPage(currentPageId);
+}
+
+void RibbonTest::windowCanBeNarrowed()
+{
+    // The reductions of the ribbon for 800 px wide windows are of no use, if the widgets
+    // of the window (status bar, sidebar, panels of the plugins) don't let it be so narrow.
+    // The fixture count panel showed the sheet name in one line, which kept the window wide.
+    constexpr int NARROW_WIDTH = 800;
+
+    // The fixture count panel is created, when it is shown for the first time
+    QAction* showCountPanelAction = nullptr;
+    for (pdfviewer::PDFRibbonButton* button : m_window->getRibbon()->findChildren<pdfviewer::PDFRibbonButton*>())
+    {
+        if (button->getAction() && button->getAction()->objectName() == "fixturecount_ShowPanelAction")
+        {
+            showCountPanelAction = button->getAction();
+        }
+    }
+    QVERIFY(showCountPanelAction);
+    showCountPanelAction->trigger();
+    QCoreApplication::processEvents();
+
+    // Sheet names of the plan sets are long
+    QLabel* sheetLabel = m_window->findChild<QLabel*>("fixturecount_SheetLabel");
+    QVERIFY(sheetLabel);
+    sheetLabel->setText(QString("This sheet: Rohers Quarry Lighting Plan 2025-7-21-Layout1 Site Lighting Photometric Plan - Revision 7 (Issued for Permit)"));
+    QCoreApplication::processEvents();
+    QVERIFY2(sheetLabel->minimumSizeHint().width() <= NARROW_WIDTH / 4, qPrintable(QString("Sheet name needs %1 px").arg(sheetLabel->minimumSizeHint().width())));
+    QVERIFY(sheetLabel->sizePolicy().horizontalPolicy() == QSizePolicy::Ignored);
+    m_window->findChild<QDockWidget*>("fixturecount_Panel")->hide();
+
+    std::vector<QDockWidget*> hiddenDockWidgets;
+    for (QDockWidget* dockWidget : m_window->findChildren<QDockWidget*>())
+    {
+        if (dockWidget->isHidden())
+        {
+            hiddenDockWidgets.push_back(dockWidget);
+        }
+    }
+
+    // The window itself (without panels) can be narrowed
+    m_window->resize(NARROW_WIDTH, 700);
+    QCoreApplication::processEvents();
+    QVERIFY2(m_window->minimumSizeHint().width() <= NARROW_WIDTH, qPrintable(QString("Minimum width %1").arg(m_window->minimumSizeHint().width())));
+    QVERIFY2(m_window->minimumWidth() <= NARROW_WIDTH, qPrintable(QString("Minimum width %1").arg(m_window->minimumWidth())));
+
+    // Panels at the sides of the sheet are narrow columns (together with the sidebar and the
+    // sheet they fit into the window), the panels at the top or at the bottom are not wider
+    // than the window. Their minimum widths are checked, the offscreen
+    // platform has a screen 800 px wide, which doesn't let the window be resized reliably.
+    QStringList failures;
+    for (QDockWidget* dockWidget : hiddenDockWidgets)
+    {
+        dockWidget->show();
+        QCoreApplication::processEvents();
+
+        const Qt::DockWidgetArea area = m_window->dockWidgetArea(dockWidget);
+        const bool isSidePanel = area == Qt::LeftDockWidgetArea || area == Qt::RightDockWidgetArea;
+        const int maximalMinimumWidth = isSidePanel ? NARROW_WIDTH * 2 / 5 : NARROW_WIDTH;
+        const int minimumWidth = qMax(dockWidget->minimumSizeHint().width(), dockWidget->minimumWidth());
+        if (!dockWidget->isFloating() && minimumWidth > maximalMinimumWidth)
+        {
+            failures << QString("%1: %2 px of %3 px").arg(dockWidget->objectName()).arg(minimumWidth).arg(maximalMinimumWidth);
+        }
+
+        dockWidget->hide();
+    }
+
+    m_window->resize(1400, 900);
+    QCoreApplication::processEvents();
+
+    QVERIFY2(failures.isEmpty(), qPrintable(failures.join("; ")));
 }
 
 void RibbonTest::statusBarMessageIsNotCutOff()

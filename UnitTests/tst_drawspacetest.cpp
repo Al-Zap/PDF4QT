@@ -52,6 +52,7 @@ private slots:
     void rasterCacheKeepsSharpTaskWhileScrolling();
     void heavyPageBecomesSharpAfterZoomAndScroll();
     void displayedPageDoesNotWaitForPausedPreviews();
+    void thinLinesOfThumbnailsAreLight();
 };
 
 struct DrawSpaceFixture
@@ -891,6 +892,106 @@ void DrawSpaceTest::displayedPageDoesNotWaitForPausedPreviews()
 
     QVERIFY(isDisplayed);
     QVERIFY2(elapsed < 7000, qPrintable(QString("The displayed page was painted after %1 ms.").arg(elapsed)));
+}
+
+void DrawSpaceTest::thinLinesOfThumbnailsAreLight()
+{
+    // Architect D sheet with dense hairlines 13 pt apart: 0.2 pt wide lines in the first
+    // quarter, zero width lines (AutoCAD plots) in the second quarter, and a thick bar
+    // (40 pt) in the right part. A thumbnail 100 px wide gets two lines in each pixel -
+    // drawn one pixel wide (Blend2D draws the lines thinner than a tenth of a pixel so),
+    // the left half of the thumbnail would be black.
+    QByteArray content = "0 g 0 G 0.2 w\n";
+    for (int i = 0; i < 50; ++i)
+    {
+        const QByteArray x = QByteArray::number(20 + i * 13);
+        content += x + " 20 m " + x + " 1708 l S\n";
+    }
+    content += "0 w\n";
+    for (int i = 0; i < 50; ++i)
+    {
+        const QByteArray x = QByteArray::number(700 + i * 13);
+        content += x + " 20 m " + x + " 1708 l S\n";
+    }
+    content += "40 w 2000 20 m 2000 1708 l S\n";
+
+    const std::vector<QByteArray> objects =
+    {
+        "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+        "<< /Type /Catalog /Pages 1 0 R >>",
+        "<< /Type /Page /Parent 1 0 R /MediaBox [0 0 2592 1728] /Contents 4 0 R >>",
+        "<< /Length " + QByteArray::number(content.size()) + " >>\nstream\n" + content + "\nendstream",
+    };
+
+    QByteArray file = "%PDF-1.7\n";
+    std::vector<qint64> offsets;
+    for (size_t i = 0; i < objects.size(); ++i)
+    {
+        offsets.push_back(file.size());
+        file += QByteArray::number(qint64(i + 1)) + " 0 obj\n" + objects[i] + "\nendobj\n";
+    }
+
+    const qint64 xrefOffset = file.size();
+    file += "xref\n0 " + QByteArray::number(qint64(offsets.size() + 1)) + "\n0000000000 65535 f \n";
+    for (qint64 offset : offsets)
+    {
+        file += QByteArray::number(offset).rightJustified(10, '0') + " 00000 n \n";
+    }
+    file += "trailer\n<< /Size " + QByteArray::number(qint64(offsets.size() + 1)) + " /Root 2 0 R >>\nstartxref\n" + QByteArray::number(xrefOffset) + "\n%%EOF\n";
+
+    pdf::PDFDocumentReader reader(nullptr, [](bool* ok) { *ok = false; return QString(); }, true, false);
+    pdf::PDFDocument document = reader.readFromBuffer(file);
+    QCOMPARE(reader.getReadingResult(), pdf::PDFDocumentReader::Result::OK);
+
+    DrawSpaceFixture fixture(std::move(document), pdf::PageLayout::OneColumn, QSize(800, 600));
+    pdf::PDFDrawWidgetProxy* proxy = fixture.widget.getDrawWidgetProxy();
+
+    // Default engine of the applications
+    fixture.widget.updateRenderer(pdf::RendererEngine::Blend2D_MultiThread);
+
+    // Darkness (0 white, 1 black) of a band of columns of the image
+    auto getDarkness = [](const QImage& image, int x0, int x1)
+    {
+        double darkness = 0.0;
+        int count = 0;
+        for (int y = 5; y < image.height() - 5; ++y)
+        {
+            for (int x = x0; x < x1; ++x)
+            {
+                darkness += 1.0 - qGray(image.pixel(x, y)) / 255.0;
+                ++count;
+            }
+        }
+        return count > 0 ? darkness / count : 0.0;
+    };
+
+    // The page is compiled asynchronously, a white image is returned until then
+    QImage thumbnail;
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < 30000)
+    {
+        thumbnail = proxy->drawThumbnailImage(0, 100);
+        if (!thumbnail.isNull() && getDarkness(thumbnail, 70, 85) > 0.1)
+        {
+            break;
+        }
+        QTest::qWait(20);
+    }
+
+    QVERIFY(!thumbnail.isNull());
+    QCOMPARE(thumbnail.width(), 100);
+
+    // Hairlines of both kinds are visible, but light gray
+    const double thinDarkness = getDarkness(thumbnail, 2, 24);
+    const double zeroWidthDarkness = getDarkness(thumbnail, 29, 50);
+    QVERIFY2(thinDarkness > 0.005 && thinDarkness < 0.4, qPrintable(QString("Darkness of the thin lines %1").arg(thinDarkness)));
+    QVERIFY2(zeroWidthDarkness > 0.05 && zeroWidthDarkness < 0.4, qPrintable(QString("Darkness of the zero width lines %1").arg(zeroWidthDarkness)));
+
+    // Thick bar (1.5 px wide) is drawn as it is - its columns are dark
+    const int barX = qRound(2000.0 * 100.0 / 2592.0);
+    const double barDarkness = getDarkness(thumbnail, barX - 1, barX + 1);
+    QVERIFY2(barDarkness > 0.5, qPrintable(QString("Darkness of the bar %1").arg(barDarkness)));
 }
 
 QTEST_MAIN(DrawSpaceTest)
