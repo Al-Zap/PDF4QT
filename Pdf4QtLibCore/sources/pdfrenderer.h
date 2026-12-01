@@ -77,6 +77,8 @@ public:
         RealText                    = 0x10000,  ///< Draw text using QPainter::drawText instead of vector paths, where possible
 
         ColorAdjust_Annotations     = 0x20000,  ///< Apply active color adjustment also to annotations, not only to the page content
+
+        ThinLineCoverage            = 0x40000,  ///< Lines of zero width are drawn lighter on small devices (by their coverage of the pixel at 100 % zoom), not one pixel wide. Used for the thumbnails.
     };
 
     Q_DECLARE_FLAGS(Features, Feature)

@@ -38,6 +38,7 @@ private slots:
     void incrementalUpdateOfClassicTable();
     void incrementalUpdateOfCrossReferenceStream();
     void incrementalUpdateRejectsUnreadableOriginal();
+    void streamLengthIsWritten();
 
 private:
     static QByteArray write(const PDFDocument& document);
@@ -240,6 +241,59 @@ void DocumentWriterTest::incrementalUpdateRejectsUnreadableOriginal()
 
     QVERIFY(writeIncrementalUpdate(QByteArray("this is not a document"), document).isEmpty());
     QVERIFY(writeIncrementalUpdate(QByteArray(), document).isEmpty());
+}
+
+void DocumentWriterTest::streamLengthIsWritten()
+{
+    // Streams of the original without /Length, with a wrong /Length and with /Length
+    // referencing another object - each written stream has the right direct /Length
+    const QByteArray contents[] = { "BT ET", "0 0 m 10 10 l S", "q Q" };
+    const QByteArray dictionaries[] = { "<< /Type /Metadata >>", "<< /Length 999 >>", "<< /Length 8 0 R >>" };
+
+    QByteArray data("%PDF-1.7\n");
+    std::vector<qsizetype> offsets;
+    auto addObject = [&](const QByteArray& body)
+    {
+        offsets.push_back(data.size());
+        data += QByteArray::number(qsizetype(offsets.size())) + " 0 obj\n" + body + "\nendobj\n";
+    };
+
+    addObject("<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R >>");
+    addObject("<< /Type /Pages /Count 1 /Kids [3 0 R] >>");
+    addObject("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents [5 0 R 6 0 R] >>");
+    addObject(dictionaries[0] + "\nstream\n" + contents[0] + "\nendstream");
+    addObject(dictionaries[1] + "\nstream\n" + contents[1] + "\nendstream");
+    addObject(dictionaries[2] + "\nstream\n" + contents[2] + "\nendstream");
+    addObject("<< >>");
+    addObject(QByteArray::number(contents[2].size()));
+
+    const qsizetype xrefOffset = data.size();
+    data += "xref\n0 " + QByteArray::number(qsizetype(offsets.size() + 1)) + "\n0000000000 65535 f \n";
+    for (qsizetype offset : offsets)
+    {
+        data += QByteArray::number(offset).rightJustified(10, '0') + " 00000 n \n";
+    }
+    data += "trailer\n<< /Size " + QByteArray::number(qsizetype(offsets.size() + 1)) + " /Root 1 0 R >>\nstartxref\n" + QByteArray::number(xrefOffset) + "\n%%EOF\n";
+
+    const PDFDocument document = read(data);
+    const QByteArray written = write(document);
+
+    for (const QByteArray& content : contents)
+    {
+        const QByteArray expected = "/Length " + QByteArray::number(content.size()) + " >> stream\r\n" + content + "\r\nendstream";
+        QVERIFY2(written.contains(expected), content.constData());
+    }
+    QVERIFY(!written.contains("/Length 999"));
+
+    // Written document is read again with the same streams
+    const PDFDocument reread = read(written);
+    for (int i = 0; i < 3; ++i)
+    {
+        const PDFObject& object = reread.getObjectByReference(PDFObjectReference(4 + i, 0));
+        QVERIFY(object.isStream());
+        QCOMPARE(*object.getStream()->getContent(), contents[i]);
+        QCOMPARE(object.getStream()->getDictionary()->get("Length").getInteger(), PDFInteger(contents[i].size()));
+    }
 }
 
 QTEST_APPLESS_MAIN(DocumentWriterTest)

@@ -165,7 +165,26 @@ void PDFWriteObjectVisitor::visitDictionary(const PDFDictionary* dictionary)
 
 void PDFWriteObjectVisitor::visitStream(const PDFStream* stream)
 {
-    visitDictionary(stream->getDictionary());
+    // The length is always written from the data of the stream - a stream of the original
+    // file may have no /Length, a wrong one, or a reference to an object of the length.
+    const PDFDictionary* dictionary = stream->getDictionary();
+    m_device->write("<< ");
+
+    for (size_t i = 0, count = dictionary->getCount(); i < count; ++i)
+    {
+        const QByteArray& key = dictionary->getKey(i).getString();
+        if (key == "Length")
+        {
+            continue;
+        }
+
+        writeName(key);
+        dictionary->getValue(i).accept(this);
+    }
+
+    writeName("Length");
+    visitInt(stream->getContent()->size());
+    m_device->write(">> ");
 
     m_device->write("stream");
     m_device->write("\x0D\x0A");

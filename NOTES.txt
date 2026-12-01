@@ -20,6 +20,8 @@ Section 7: Issues
  - 7.4.7 JBIG2 decoder ammendments 1 and 2 not implemented
  - 7.6.7 Unencrypted wrapper document not implemented
  - 7.10.2 Only linear interpolation for sampled function is performed
+ - 7.7.2 PageMode UseOC (and NonFullScreenPageMode UseOC) is ignored, the sidebar
+   shows its default page. AutoCAD writes it into every plan set, which has layers.
 
 Section 8: Issues
  - 8.3.2.3 In user space, 1 / 72 inch is used, no UserUnit entry is used

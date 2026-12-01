@@ -165,6 +165,12 @@ private:
     /// is displayed in the status bar, for example "1 in = 20 ft (from drawing)"
     QString getCurrentScaleText() const;
 
+    /// Returns the scale for the display to the user. A scale like 1 mm = 1 mm (a ratio,
+    /// both sides in the same unit, for example the default scale of an unscaled sheet)
+    /// is shown in the inches, if the measurements are in the imperial units.
+    /// The ratio is not changed.
+    DimensionScale getScaleForDisplay(const DimensionScale& scale) const;
+
     /// Returns the distinct scales defined by the viewports of the page
     std::vector<DimensionScale> getViewportScales(pdf::PDFInteger pageIndex, bool* isUnitAssumed = nullptr) const;
 

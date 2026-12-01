@@ -21,12 +21,14 @@
 // SOFTWARE.
 
 #include "fixturecountpanel.h"
+#include "pdfwidgetutils.h"
 
 #include <QColorDialog>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QFormLayout>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
@@ -73,6 +75,11 @@ FixtureCountPanel::FixtureCountPanel(const std::vector<QAction*>& actions, QWidg
 
     m_sheetLabel = new QLabel(widget);
     m_sheetLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    // Long sheet names must not widen the panel, it would not let the window be narrowed.
+    // The name is wrapped, cut off if it can't be wrapped, and shown whole in the tooltip.
+    m_sheetLabel->setObjectName("fixturecount_SheetLabel");
+    m_sheetLabel->setWordWrap(true);
+    m_sheetLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     layout->addWidget(m_sheetLabel);
 
     m_table = new QTableWidget(widget);
@@ -133,6 +140,7 @@ void FixtureCountPanel::setData(const FixtureTypes& types,
     {
         m_sheetLabel->setText(tr("No document is opened."));
     }
+    m_sheetLabel->setToolTip(m_sheetLabel->text());
 
     m_typeCount = int(types.size());
     m_table->setRowCount(m_typeCount + 1);
@@ -302,6 +310,19 @@ FixtureTypeDialog::FixtureTypeDialog(const FixtureType& type, const QStringList&
 
     updateColorButton();
     m_nameEdit->setFocus();
+
+    // The dialog is narrow, so the window manager would cut its title (Qt adds the name
+    // of the application to it, except on macOS). Room is left also for the buttons
+    // of the title bar.
+    QString title = windowTitle();
+#ifndef Q_OS_MACOS
+    if (!QGuiApplication::applicationDisplayName().isEmpty())
+    {
+        title += QStringLiteral(" \u2014 ") + QGuiApplication::applicationDisplayName();
+    }
+#endif
+    const int titleWidth = fontMetrics().horizontalAdvance(title) + pdf::PDFWidgetUtils::scaleDPI_x(this, 160);
+    setMinimumWidth(qMax(minimumSizeHint().width(), titleWidth));
 }
 
 void FixtureTypeDialog::accept()
