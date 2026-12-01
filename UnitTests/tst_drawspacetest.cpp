@@ -897,10 +897,10 @@ void DrawSpaceTest::displayedPageDoesNotWaitForPausedPreviews()
 void DrawSpaceTest::thinLinesOfThumbnailsAreLight()
 {
     // Architect D sheet with dense hairlines 13 pt apart: 0.2 pt wide lines in the first
-    // quarter, zero width lines (AutoCAD plots) in the second quarter, and a thick bar
-    // (40 pt) in the right part. A thumbnail 100 px wide gets two lines in each pixel -
-    // drawn one pixel wide (Blend2D draws the lines thinner than a tenth of a pixel so),
-    // the left half of the thumbnail would be black.
+    // quarter, zero width lines (AutoCAD plots) in the second quarter and in a scaled user
+    // space in the third quarter, and a thick bar (40 pt) in the right part. A thumbnail
+    // 100 px wide gets two lines in each pixel - drawn one pixel wide (Blend2D draws the
+    // lines thinner than a tenth of a pixel so), the left part of the thumbnail would be black.
     QByteArray content = "0 g 0 G 0.2 w\n";
     for (int i = 0; i < 50; ++i)
     {
@@ -913,6 +913,15 @@ void DrawSpaceTest::thinLinesOfThumbnailsAreLight()
         const QByteArray x = QByteArray::number(700 + i * 13);
         content += x + " 20 m " + x + " 1708 l S\n";
     }
+    // Zero width lines drawn in a user space scaled up by the content - the line is
+    // the thinnest line of the device in any user space
+    content += "q 50 0 0 50 0 0 cm\n";
+    for (int i = 0; i < 38; ++i)
+    {
+        const QByteArray x = QByteArray::number((1400 + i * 13) / 50.0);
+        content += x + " 0.4 m " + x + " 34.16 l S\n";
+    }
+    content += "Q\n";
     content += "40 w 2000 20 m 2000 1708 l S\n";
 
     const std::vector<QByteArray> objects =
@@ -987,6 +996,8 @@ void DrawSpaceTest::thinLinesOfThumbnailsAreLight()
     const double zeroWidthDarkness = getDarkness(thumbnail, 29, 50);
     QVERIFY2(thinDarkness > 0.005 && thinDarkness < 0.4, qPrintable(QString("Darkness of the thin lines %1").arg(thinDarkness)));
     QVERIFY2(zeroWidthDarkness > 0.05 && zeroWidthDarkness < 0.4, qPrintable(QString("Darkness of the zero width lines %1").arg(zeroWidthDarkness)));
+    const double scaledZeroWidthDarkness = getDarkness(thumbnail, 56, 71);
+    QVERIFY2(scaledZeroWidthDarkness > 0.05 && scaledZeroWidthDarkness < 0.4, qPrintable(QString("Darkness of the zero width lines in a scaled user space %1").arg(scaledZeroWidthDarkness)));
 
     // Thick bar (1.5 px wide) is drawn as it is - its columns are dark
     const int barX = qRound(2000.0 * 100.0 / 2592.0);

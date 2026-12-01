@@ -617,12 +617,13 @@ public:
     /// part of the device pixel covered by it. Lines of other widths are left to the
     /// antialiasing. Returns false, if the pen is drawn as it is.
     /// \param pen Pen of the path
-    /// \param matrix Matrix from the page space to the device space
+    /// \param pageScale Scale from the page points to the device pixels (the matrix of the
+    ///        content is not used, the line is one pixel wide in any user space)
     /// \param thinPen Pen with the lighter color
-    static bool createThinLinePen(const QPen& pen, const QTransform& matrix, QPen& thinPen);
+    static bool createThinLinePen(const QPen& pen, PDFReal pageScale, QPen& thinPen);
 };
 
-bool PDFPrecompiledPageHelper::createThinLinePen(const QPen& pen, const QTransform& matrix, QPen& thinPen)
+bool PDFPrecompiledPageHelper::createThinLinePen(const QPen& pen, PDFReal pageScale, QPen& thinPen)
 {
     // A pen of zero width is cosmetic in Qt
     if (pen.style() == Qt::NoPen || pen.widthF() > 0.0 || pen.brush().style() != Qt::SolidPattern)
@@ -636,8 +637,7 @@ bool PDFPrecompiledPageHelper::createThinLinePen(const QPen& pen, const QTransfo
     // Lines are never lighter than this, so the sparse drawings stay visible
     constexpr PDFReal MINIMAL_COVERAGE = 0.15;
 
-    const PDFReal scale = std::sqrt(std::abs(matrix.determinant()));
-    const PDFReal deviceWidth = ZERO_WIDTH_LINE * scale;
+    const PDFReal deviceWidth = ZERO_WIDTH_LINE * pageScale;
 
     if (!(deviceWidth < 1.0))
     {
@@ -1025,6 +1025,7 @@ void PDFPrecompiledPage::drawImpl(QPainter* painter,
     QBrush isolatedBrush;
 
     const bool isThinLineCoverage = features.testFlag(PDFRenderer::ThinLineCoverage);
+    const PDFReal pageScale = std::sqrt(std::abs(pagePointToDevicePointMatrix.determinant()));
     QPen thinPen;
 
     // Process all instructions
@@ -1066,7 +1067,7 @@ void PDFPrecompiledPage::drawImpl(QPainter* painter,
                 updatePainterMatrix();
                 painter->setRenderHint(QPainter::Antialiasing, antialiasing);
 
-                if (isThinLineCoverage && antialiasing && !data.isText && PDFPrecompiledPageHelper::createThinLinePen(data.pen, currentMatrix, thinPen))
+                if (isThinLineCoverage && antialiasing && !data.isText && PDFPrecompiledPageHelper::createThinLinePen(data.pen, pageScale, thinPen))
                 {
                     // Pen of the thin line is a copy of its own
                     painter->setPen(PDFPrecompiledPageHelper::createIsolatedCopy(thinPen));

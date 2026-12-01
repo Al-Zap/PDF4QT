@@ -311,13 +311,16 @@ FixtureTypeDialog::FixtureTypeDialog(const FixtureType& type, const QStringList&
     updateColorButton();
     m_nameEdit->setFocus();
 
-    // The dialog is narrow, so the window manager would cut its title (the name of the
-    // application is added to it). Room is left also for the buttons of the title bar.
+    // The dialog is narrow, so the window manager would cut its title (Qt adds the name
+    // of the application to it, except on macOS). Room is left also for the buttons
+    // of the title bar.
     QString title = windowTitle();
+#ifndef Q_OS_MACOS
     if (!QGuiApplication::applicationDisplayName().isEmpty())
     {
         title += QStringLiteral(" \u2014 ") + QGuiApplication::applicationDisplayName();
     }
+#endif
     const int titleWidth = fontMetrics().horizontalAdvance(title) + pdf::PDFWidgetUtils::scaleDPI_x(this, 160);
     setMinimumWidth(qMax(minimumSizeHint().width(), titleWidth));
 }

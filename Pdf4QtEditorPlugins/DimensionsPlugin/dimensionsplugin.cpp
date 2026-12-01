@@ -2290,7 +2290,7 @@ void DimensionsPlugin::updateScaleAction()
     }
 
     const pdf::PDFInteger pageIndex = getCurrentPageIndex();
-    const DimensionScale scale = getScaleForPage(pageIndex);
+    const DimensionScale scale = getScaleForDisplay(getScaleForPage(pageIndex));
     const QString scaleText = getCurrentScaleText();
     m_statusBarPageIndex = pageIndex;
 

@@ -995,7 +995,10 @@ void RibbonTest::windowCanBeNarrowed()
         }
     }
     QVERIFY(showCountPanelAction);
-    showCountPanelAction->trigger();
+    if (!m_window->findChild<QDockWidget*>("fixturecount_Panel"))
+    {
+        showCountPanelAction->trigger();
+    }
     QCoreApplication::processEvents();
 
     // Sheet names of the plan sets are long
@@ -1005,7 +1008,9 @@ void RibbonTest::windowCanBeNarrowed()
     QCoreApplication::processEvents();
     QVERIFY2(sheetLabel->minimumSizeHint().width() <= NARROW_WIDTH / 4, qPrintable(QString("Sheet name needs %1 px").arg(sheetLabel->minimumSizeHint().width())));
     QVERIFY(sheetLabel->sizePolicy().horizontalPolicy() == QSizePolicy::Ignored);
-    m_window->findChild<QDockWidget*>("fixturecount_Panel")->hide();
+    QDockWidget* countPanel = m_window->findChild<QDockWidget*>("fixturecount_Panel");
+    QVERIFY(countPanel);
+    countPanel->hide();
 
     std::vector<QDockWidget*> hiddenDockWidgets;
     for (QDockWidget* dockWidget : m_window->findChildren<QDockWidget*>())
