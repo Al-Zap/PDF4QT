@@ -32,6 +32,8 @@
 #include "pdfexception.h"
 #include "pdfjbig2decoder.h"
 #include "pdfdocumentreader.h"
+#include "pdfdocumentbuilder.h"
+#include "pdfoptimizer.h"
 
 #include <regex>
 
@@ -68,6 +70,7 @@ private slots:
     void test_lzw_filter();
     void test_flate_filter_truncated();
     void test_flate_filter_sizes();
+    void test_optimizer_recompresses_only_flate_streams();
     void test_token_values();
     void test_commands_reference_input();
     void test_sampled_function();
@@ -671,6 +674,69 @@ void LexicalAnalyzerTest::test_flate_filter_truncated()
 
     QByteArray decodedTruncated = filter.apply(truncated, objectFetcher, pdf::PDFObject(), nullptr);
     QCOMPARE(decodedTruncated, valid);
+}
+
+void LexicalAnalyzerTest::test_optimizer_recompresses_only_flate_streams()
+{
+    // Optimizer recompresses streams, whose data are compressed by flate. Damaged data
+    // and data of streams, whose first filter is not flate, are kept as they are (the
+    // optimization terminated the application, because an exception was thrown).
+    QByteArray content;
+    for (int i = 0; i < 2000; ++i)
+    {
+        content += "q " + QByteArray::number(i % 97) + " 0 0 1 0 0 cm 0 0 m 10 10 l S Q\n";
+    }
+
+    // qCompress has a size prefix before the zlib data, the lowest level is used
+    const QByteArray weaklyCompressed = qCompress(content, 1).mid(4);
+    const QByteArray damaged = QByteArray("this is not a zlib stream at all ") + weaklyCompressed.mid(20);
+    const QByteArray hexCompressed = weaklyCompressed.toHex() + ">";
+
+    pdf::PDFDocumentBuilder builder;
+    builder.appendPage(QRectF(0, 0, 200, 200));
+
+    auto addStream = [&builder](const QByteArray& data, pdf::PDFObject filter)
+    {
+        pdf::PDFDictionaryBuilder dictionary;
+        dictionary.addEntry(pdf::PDFInplaceOrMemoryString("Length"), pdf::PDFObject::createInteger(data.size()));
+        dictionary.addEntry(pdf::PDFInplaceOrMemoryString("Filter"), std::move(filter));
+        return builder.addObject(pdf::PDFObject::createStream(pdf::PDFStream(std::move(dictionary), QByteArray(data))));
+    };
+
+    pdf::PDFArrayBuilder hexAndFlate;
+    hexAndFlate.appendItem(pdf::PDFObject::createName("ASCIIHexDecode"));
+    hexAndFlate.appendItem(pdf::PDFObject::createName("FlateDecode"));
+
+    const pdf::PDFObjectReference flateReference = addStream(weaklyCompressed, pdf::PDFObject::createName("FlateDecode"));
+    const pdf::PDFObjectReference damagedReference = addStream(damaged, pdf::PDFObject::createName("FlateDecode"));
+    const pdf::PDFObjectReference hexReference = addStream(hexCompressed, pdf::PDFObject::createArray(std::move(hexAndFlate)));
+    pdf::PDFDocument document = builder.build();
+
+    pdf::PDFOptimizer optimizer(pdf::PDFOptimizer::RecompressFlateStreams, nullptr);
+    optimizer.setDocument(&document);
+    optimizer.optimize();
+    pdf::PDFDocument optimizedDocument = optimizer.takeOptimizedDocument();
+
+    auto getStream = [&optimizedDocument](pdf::PDFObjectReference reference)
+    {
+        const pdf::PDFObject& object = optimizedDocument.getObjectByReference(reference);
+        return object.isStream() ? object.getStream() : nullptr;
+    };
+
+    const pdf::PDFStream* flateStream = getStream(flateReference);
+    QVERIFY(flateStream);
+    QVERIFY(flateStream->getContent()->size() < weaklyCompressed.size());
+    QCOMPARE(optimizedDocument.getDecodedStream(flateStream), content);
+    QCOMPARE(pdf::PDFDocumentDataLoaderDecorator(&optimizedDocument).readIntegerFromDictionary(flateStream->getDictionary(), "Length", 0), flateStream->getContent()->size());
+
+    const pdf::PDFStream* damagedStream = getStream(damagedReference);
+    QVERIFY(damagedStream);
+    QCOMPARE(*damagedStream->getContent(), damaged);
+
+    const pdf::PDFStream* hexStream = getStream(hexReference);
+    QVERIFY(hexStream);
+    QCOMPARE(*hexStream->getContent(), hexCompressed);
+    QCOMPARE(optimizedDocument.getDecodedStream(hexStream), content);
 }
 
 void LexicalAnalyzerTest::test_flate_filter_sizes()

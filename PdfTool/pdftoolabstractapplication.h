@@ -319,6 +319,7 @@ struct PDFToolOptions
 
     // For option 'Optimize'
     pdf::PDFOptimizer::OptimizationFlags optimizeFlags = pdf::PDFOptimizer::None;
+    QString optimizedDocument; ///< Output file, the processed document is overwritten, if it is empty
     pdf::PDFImageOptimizer::Settings imageOptimizationSettings = pdf::PDFImageOptimizer::Settings::createDefault();
 
     // For option 'CertStore'

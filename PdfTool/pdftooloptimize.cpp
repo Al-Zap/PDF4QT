@@ -80,8 +80,11 @@ int PDFToolOptimize::execute(const PDFToolOptions& options)
         document = optimizer.takeOptimizedDocument();
     }
 
+    // The processed document is overwritten only, when no output file is given
+    const QString outputFileName = !options.optimizedDocument.isEmpty() ? options.optimizedDocument : options.document;
+
     pdf::PDFDocumentWriter writer(nullptr);
-    pdf::PDFOperationResult result = writer.write(options.document, &document, true);
+    pdf::PDFOperationResult result = writer.write(outputFileName, &document, true);
     if (!result)
     {
         PDFConsole::writeError(PDFToolTranslationContext::tr("Failed to write optimize document. %1").arg(result.getErrorMessage()), options.outputCodec);

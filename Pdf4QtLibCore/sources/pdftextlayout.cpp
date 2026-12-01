@@ -35,7 +35,10 @@
 
 #include "pdfdbgheap.h"
 
+#include <algorithm>
+#include <cmath>
 #include <limits>
+#include <numeric>
 #include <cstring>
 #include <execution>
 #include <unordered_map>
@@ -839,6 +842,194 @@ QString PDFTextLayout::getTextFromSelection(const PDFTextSelection& selection, P
     return getTextFromSelection(selection.begin(pageIndex), selection.end(pageIndex), pageIndex);
 }
 
+std::vector<size_t> PDFTextBlockOrdering::getOrder(const std::vector<QRectF>& rects, bool isFullSearch)
+{
+    const size_t count = rects.size();
+
+    // Sweep needs finite normalized rectangles, other rectangles are ordered by the full search
+    const bool isSweepUsable = !isFullSearch && std::all_of(rects.cbegin(), rects.cend(), [](const QRectF& rect)
+    {
+        return std::isfinite(rect.left()) && std::isfinite(rect.right()) && std::isfinite(rect.top()) && std::isfinite(rect.bottom()) &&
+               rect.width() >= 0.0 && rect.height() >= 0.0;
+    });
+
+    // Blocks, which are after the block, and the numbers of the blocks before the block
+    std::vector<std::vector<quint32>> successors(count);
+    std::vector<size_t> predecessorCounts(count, 0);
+    for (size_t i = 0; i < count; ++i)
+    {
+        for (size_t j = 0; j < count; ++j)
+        {
+            // Rule 2 requires block j to be entirely on the left side of block i,
+            // then rule 1 never holds (blocks do not overlap in the x-axis).
+            if (i != j && (isBeforeByRule1(rects[j], rects[i]) || (!isSweepUsable && isBeforeByRule2(rects, j, i))))
+            {
+                successors[j].push_back(quint32(i));
+                ++predecessorCounts[i];
+            }
+        }
+    }
+
+    if (isSweepUsable)
+    {
+        addEdgesByRule2(rects, successors, predecessorCounts);
+    }
+
+    // The number of the predecessors, which are not ordered yet, is kept for each
+    // block. The block with the least number goes first (the lower index first).
+    std::vector<size_t> ordering;
+    ordering.reserve(count);
+    std::vector<bool> isOrdered(count, false);
+    for (size_t step = 0; step < count; ++step)
+    {
+        size_t blockIndex = count;
+        for (size_t i = 0; i < count; ++i)
+        {
+            if (!isOrdered[i] && (blockIndex == count || predecessorCounts[i] < predecessorCounts[blockIndex]))
+            {
+                blockIndex = i;
+            }
+        }
+
+        ordering.push_back(blockIndex);
+        isOrdered[blockIndex] = true;
+
+        for (const quint32 successor : successors[blockIndex])
+        {
+            --predecessorCounts[successor];
+        }
+        std::vector<quint32>().swap(successors[blockIndex]);
+    }
+
+    return ordering;
+}
+
+bool PDFTextBlockOrdering::isBeforeByRule1(const QRectF& aBB, const QRectF& bBB)
+{
+    const bool isOverlappedOnHorizontalAxis = isRectangleHorizontallyOverlapped(aBB, bBB);
+    const bool isAoverB = aBB.bottom() > bBB.top();
+    return isOverlappedOnHorizontalAxis && isAoverB;
+}
+
+bool PDFTextBlockOrdering::isBeforeByRule2(const std::vector<QRectF>& rects, size_t aIndex, size_t bIndex)
+{
+    const QRectF& aBB = rects[aIndex];
+    const QRectF& bBB = rects[bIndex];
+
+    if (aBB.right() < bBB.left())
+    {
+        QRectF abBB = aBB.united(bBB);
+
+        // Check, if 'c' block doesn't exist
+        for (size_t i = 0, count = rects.size(); i < count; ++i)
+        {
+            if (i == aIndex || i == bIndex)
+            {
+                continue;
+            }
+
+            const QRectF& cBB = rects[i];
+            if (cBB.top() >= abBB.top() && cBB.bottom() <= abBB.bottom())
+            {
+                const bool isAOverlappedOnHorizontalAxis = isRectangleHorizontallyOverlapped(aBB, cBB);
+                const bool isBOverlappedOnHorizontalAxis = isRectangleHorizontallyOverlapped(bBB, cBB);
+                if (isAOverlappedOnHorizontalAxis && isBOverlappedOnHorizontalAxis)
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    return false;
+}
+
+void PDFTextBlockOrdering::addEdgesByRule2(const std::vector<QRectF>& rects, std::vector<std::vector<quint32>>& successors, std::vector<size_t>& predecessorCounts)
+{
+    // Block c overlaps blocks a and b in the x-axis, where a.right < b.left, if and only if
+    // c.left <= a.right and c.right >= b.left (rectangles are normalized). Such block is
+    // never a or b. It is between them in the y-axis, if c.top >= T and c.bottom <= B,
+    // where T and B are the top and the bottom of the union of a and b.
+    const size_t count = rects.size();
+
+    std::vector<size_t> byLeft(count, 0);
+    std::vector<size_t> byRight(count, 0);
+    std::iota(byLeft.begin(), byLeft.end(), 0);
+    std::iota(byRight.begin(), byRight.end(), 0);
+    std::stable_sort(byLeft.begin(), byLeft.end(), [&rects](size_t l, size_t r) { return rects[l].left() < rects[r].left(); });
+    std::stable_sort(byRight.begin(), byRight.end(), [&rects](size_t l, size_t r) { return rects[l].right() < rects[r].right(); });
+
+    std::vector<PDFReal> tops;
+    tops.reserve(count);
+    for (const QRectF& rect : rects)
+    {
+        tops.push_back(rect.top());
+    }
+    std::sort(tops.begin(), tops.end());
+    tops.erase(std::unique(tops.begin(), tops.end()), tops.end());
+
+    // Fenwick tree of minima of the bottoms, position p of the tree is the top
+    // tops[tops.size() - 1 - p], so a prefix of the tree are the tops not above a value.
+    const size_t rankCount = tops.size();
+    std::vector<size_t> treePositions(count, 0);
+    for (size_t i = 0; i < count; ++i)
+    {
+        const size_t rank = std::lower_bound(tops.cbegin(), tops.cend(), rects[i].top()) - tops.cbegin();
+        treePositions[i] = rankCount - 1 - rank;
+    }
+
+    std::vector<PDFReal> tree(rankCount + 1, std::numeric_limits<PDFReal>::infinity());
+
+    for (size_t b = 0; b < count; ++b)
+    {
+        const QRectF& bBB = rects[b];
+        std::fill(tree.begin(), tree.end(), std::numeric_limits<PDFReal>::infinity());
+
+        auto it = byLeft.cbegin();
+        for (const size_t a : byRight)
+        {
+            const QRectF& aBB = rects[a];
+            if (!(aBB.right() < bBB.left()))
+            {
+                // Remaining blocks are not entirely on the left side of block b
+                break;
+            }
+
+            // Add the candidates, whose left edge is not after the right edge of a
+            for (; it != byLeft.cend() && rects[*it].left() <= aBB.right(); ++it)
+            {
+                const size_t c = *it;
+                if (c != b && rects[c].right() >= bBB.left())
+                {
+                    const PDFReal bottom = rects[c].bottom();
+                    for (size_t position = treePositions[c] + 1; position <= rankCount; position += position & (~position + 1))
+                    {
+                        tree[position] = qMin(tree[position], bottom);
+                    }
+                }
+            }
+
+            const QRectF abBB = aBB.united(bBB);
+            const size_t rank = std::lower_bound(tops.cbegin(), tops.cend(), abBB.top()) - tops.cbegin();
+
+            // Minimal bottom of the candidates with the top >= abBB.top()
+            PDFReal minimalBottom = std::numeric_limits<PDFReal>::infinity();
+            for (size_t position = rankCount - rank; position > 0; position -= position & (~position + 1))
+            {
+                minimalBottom = qMin(minimalBottom, tree[position]);
+            }
+
+            if (!(minimalBottom <= abBB.bottom()))
+            {
+                successors[a].push_back(quint32(b));
+                ++predecessorCounts[b];
+            }
+        }
+    }
+}
+
 void PDFTextLayout::performDoLayout(PDFReal angle, const std::set<PDFReal>& angles)
 {
     // We will implement variation of 'docstrum' algorithm, we have divided characters by angles,
@@ -1008,82 +1199,13 @@ void PDFTextLayout::performDoLayout(PDFReal angle, const std::set<PDFReal>& angl
         blockBoundingRects.push_back(block.getBoundingBox().boundingRect());
     }
 
-    auto isBeforeByRule1 = [&blockBoundingRects](const size_t aIndex, const size_t bIndex)
-    {
-        const QRectF& aBB = blockBoundingRects[aIndex];
-        const QRectF& bBB = blockBoundingRects[bIndex];
-
-        const bool isOverlappedOnHorizontalAxis = isRectangleHorizontallyOverlapped(aBB, bBB);
-        const bool isAoverB = aBB.bottom() > bBB.top();
-        return isOverlappedOnHorizontalAxis && isAoverB;
-    };
-    auto isBeforeByRule2 = [&blockBoundingRects](const size_t aIndex, const size_t bIndex)
-    {
-        const QRectF& aBB = blockBoundingRects[aIndex];
-        const QRectF& bBB = blockBoundingRects[bIndex];
-
-        if (aBB.right() < bBB.left())
-        {
-            QRectF abBB = aBB.united(bBB);
-
-            // Check, if 'c' block doesn't exist
-            for (size_t i = 0, count = blockBoundingRects.size(); i < count; ++i)
-            {
-                if (i == aIndex || i == bIndex)
-                {
-                    continue;
-                }
-
-                const QRectF& cBB = blockBoundingRects[i];
-                if (cBB.top() >= abBB.top() && cBB.bottom() <= abBB.bottom())
-                {
-                    const bool isAOverlappedOnHorizontalAxis = isRectangleHorizontallyOverlapped(aBB, cBB);
-                    const bool isBOverlappedOnHorizontalAxis = isRectangleHorizontallyOverlapped(bBB, cBB);
-                    if (isAOverlappedOnHorizontalAxis && isBOverlappedOnHorizontalAxis)
-                    {
-                        return false;
-                    }
-                }
-            }
-
-            return true;
-        }
-
-        return false;
-    };
-
-    // Order blocks using topological sort (https://en.wikipedia.org/wiki/Topological_sorting,
-    // Kahn's algorithm is used)
-    std::set<size_t> workBlocks;
-    std::vector<size_t> ordering;
-    std::vector<std::set<size_t>> orderingEdges(blocks.size(), std::set<size_t>());
-    ordering.reserve(blocks.size());
-    for (size_t i = 0; i < blocks.size(); ++i)
-    {
-        workBlocks.insert(workBlocks.end(), i);
-        for (size_t j = 0; j < blocks.size(); ++j)
-        {
-            if (i != j && (isBeforeByRule1(j, i) || isBeforeByRule2(j, i)))
-            {
-                orderingEdges[i].insert(j);
-            }
-        }
-    }
-
-    // Topological sort
+    // Blocks are ordered by the topological sort (Kahn's algorithm,
+    // https://en.wikipedia.org/wiki/Topological_sorting)
     QTransform invertedAngleMatrix = angleMatrix.inverted();
-    while (!workBlocks.empty())
+    for (const size_t blockIndex : PDFTextBlockOrdering::getOrder(blockBoundingRects))
     {
-        auto it = std::min_element(workBlocks.begin(), workBlocks.end(), [&orderingEdges](const size_t l, const size_t r) { return orderingEdges[l].size() < orderingEdges[r].size(); });
-        ordering.push_back(*it);
-        for (std::set<size_t>& edges : orderingEdges)
-        {
-            edges.erase(*it);
-        }
-
-        blocks[*it].applyTransform(invertedAngleMatrix);
-        m_blocks.emplace_back(qMove(blocks[*it]));
-        workBlocks.erase(it);
+        blocks[blockIndex].applyTransform(invertedAngleMatrix);
+        m_blocks.emplace_back(qMove(blocks[blockIndex]));
     }
 }
 

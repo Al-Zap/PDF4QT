@@ -443,11 +443,23 @@ bool PDFOptimizer::performRecompressFlateStreams()
                 return;
             }
 
-            const PDFStreamFilter* streamFilter = streamFilters.filterObjects.back();
+            // The first filter decodes the data of the stream (for example, data of a stream
+            // with the filters [/ASCII85Decode /FlateDecode] are not compressed by flate).
+            const PDFStreamFilter* streamFilter = streamFilters.filterObjects.front();
             if (dynamic_cast<const PDFFlateDecodeFilter*>(streamFilter))
             {
-                // Try to recompress. If we end with less data, then we use recompressed stream
-                QByteArray recompressedData = PDFFlateDecodeFilter::recompress(*stream->getContent());
+                // Try to recompress. If we end with less data, then we use recompressed stream.
+                // Damaged stream is kept as it is.
+                QByteArray recompressedData;
+                try
+                {
+                    recompressedData = PDFFlateDecodeFilter::recompress(*stream->getContent());
+                }
+                catch (const PDFException&)
+                {
+                    return;
+                }
+
                 const PDFInteger currentBytesSaved = stream->getContent()->size() - recompressedData.size();
                 if (currentBytesSaved > 0)
                 {
