@@ -826,19 +826,48 @@ std::vector<FixtureSymbolFinderHelper::Candidate> FixtureSymbolFinderHelper::sup
 {
     std::sort(candidates.begin(), candidates.end(), [](const Candidate& l, const Candidate& r) { return l.score > r.score; });
 
+    // A simple symbol (a dot, a small circle) on a dense sheet can give tens of thousands
+    // of candidates. The kept candidates are found through a grid of cells of the size of the
+    // distance (only the neighbouring cells can hold a candidate closer than the distance),
+    // and only the best candidates are confirmed - far more, than can be added as markers.
+    constexpr size_t MAXIMAL_CANDIDATES = 4000;
+
     std::vector<Candidate> result;
     const double distanceSquared = distance * distance;
+    std::map<std::pair<qint64, qint64>, std::vector<size_t>> grid;
+    auto getCell = [distance](const QPointF& point) { return std::make_pair(qint64(std::floor(point.x() / distance)), qint64(std::floor(point.y() / distance))); };
+
     for (const Candidate& candidate : candidates)
     {
-        const bool isSuppressed = std::any_of(result.cbegin(), result.cend(), [&](const Candidate& kept)
+        const auto [cellX, cellY] = getCell(candidate.center);
+        bool isSuppressed = false;
+        for (qint64 y = cellY - 1; y <= cellY + 1 && !isSuppressed; ++y)
         {
-            const QPointF difference = kept.center - candidate.center;
-            return QPointF::dotProduct(difference, difference) < distanceSquared;
-        });
+            for (qint64 x = cellX - 1; x <= cellX + 1 && !isSuppressed; ++x)
+            {
+                auto it = grid.find(std::make_pair(x, y));
+                if (it == grid.end())
+                {
+                    continue;
+                }
+
+                isSuppressed = std::any_of(it->second.cbegin(), it->second.cend(), [&](size_t keptIndex)
+                {
+                    const QPointF difference = result[keptIndex].center - candidate.center;
+                    return QPointF::dotProduct(difference, difference) < distanceSquared;
+                });
+            }
+        }
 
         if (!isSuppressed)
         {
+            grid[std::make_pair(cellX, cellY)].push_back(result.size());
             result.push_back(candidate);
+
+            if (result.size() >= MAXIMAL_CANDIDATES)
+            {
+                break;
+            }
         }
     }
 

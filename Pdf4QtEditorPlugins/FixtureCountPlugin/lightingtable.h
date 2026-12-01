@@ -199,7 +199,8 @@ private:
                            const LightingTable& table,
                            LightingTableKind kind,
                            LightingLegendScope scope,
-                           pdf::PDFReal fontSize);
+                           pdf::PDFReal fontSize,
+                           pdf::PDFObjectReference existingForm = pdf::PDFObjectReference());
 };
 
 }   // namespace pdfplugin

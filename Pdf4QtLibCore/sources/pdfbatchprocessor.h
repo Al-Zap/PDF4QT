@@ -283,8 +283,9 @@ public:
     /// Processes the file, see the description of the class. No exception escapes.
     FileResult processFile(const QString& inputFile, const ProgressCallback& progress, const PDFOperationControl* operationControl);
 
-    /// Restarts the numbering of the Bates numbers (a new batch)
-    void restartNumbering() { m_nextBatesNumbers.clear(); }
+    /// Restarts the numbering of the Bates numbers and forgets the files written
+    /// by the earlier files of the batch (a new batch)
+    void restartNumbering() { m_nextBatesNumbers.clear(); m_runOutputFiles.clear(); }
 
     /// Returns the PDF files of the folder (sorted by the name), optionally of the subfolders too
     static QStringList findPdfFiles(const QString& directory, bool recursive);
@@ -324,6 +325,10 @@ private:
 
     /// Next Bates number of the step (index of the step), continued over the files
     std::map<size_t, PDFInteger> m_nextBatesNumbers;
+
+    /// Files written by the earlier files of the batch. Two originals of the same name
+    /// (subfolders) never write into the same output, the later one is always renamed.
+    QStringList m_runOutputFiles;
 };
 
 }   // namespace pdf

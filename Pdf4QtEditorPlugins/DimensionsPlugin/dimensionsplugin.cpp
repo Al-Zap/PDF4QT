@@ -59,8 +59,20 @@ namespace dimensionsplugin
 {
 
 /// Escapes the field so it can be written to a csv file
-QString escapeCsvField(const QString& text)
+QString escapeCsvField(const QString& fieldText)
 {
+    // Spreadsheets evaluate a field starting with these characters as a formula.
+    // Contents and subjects come from the document, so they are made a plain text.
+    QString text = fieldText;
+    // A negative number (an angle) stays a number
+    bool isNumber = false;
+    text.toDouble(&isNumber);
+    const bool isNegativeNumber = isNumber && text.startsWith(QChar('-'));
+    if (!text.isEmpty() && !isNegativeNumber && QStringLiteral("=+-@\t\r").contains(text.front()))
+    {
+        text.prepend(QChar('\''));
+    }
+
     if (text.contains(QChar(',')) || text.contains(QChar(';')) || text.contains(QChar('\t')) || text.contains(QChar('"')) || text.contains(QChar('\n')) || text.contains(QChar('\r')))
     {
         QString escapedText = text;
@@ -411,12 +423,14 @@ QString DimensionsPlugin::getPageKey(pdf::PDFInteger pageIndex) const
     if (m_pageKeys.size() != m_document->getCatalog()->getPageCount())
     {
         m_pageKeys.assign(m_document->getCatalog()->getPageCount(), QString());
+        m_pageKeyReferences.assign(m_document->getCatalog()->getPageCount(), pdf::PDFObjectReference());
     }
 
     QString& pageKey = m_pageKeys[size_t(pageIndex)];
     if (pageKey.isEmpty())
     {
         pageKey = DocumentIdentity::createPageKey(m_document, pageIndex);
+        m_pageKeyReferences[size_t(pageIndex)] = m_document->getCatalog()->getPage(size_t(pageIndex))->getPageReference();
     }
 
     return pageKey;
@@ -541,9 +555,24 @@ void DimensionsPlugin::setDocument(const pdf::PDFModifiedDocument& document)
 {
     BaseClass::setDocument(document);
 
+    // Keys of the sheets with their own scales, the page content may change now
+    std::map<pdf::PDFObjectReference, QString> previousKeys;
+    if (document.hasReset() || document.hasPageContentsChanged())
+    {
+        for (size_t i = 0; i < m_pageKeys.size() && i < m_pageKeyReferences.size(); ++i)
+        {
+            if (!m_pageKeys[i].isEmpty() && m_pageKeyReferences[i].isValid() && m_pageScales.count(m_pageKeys[i]))
+            {
+                previousKeys[m_pageKeyReferences[i]] = m_pageKeys[i];
+            }
+        }
+    }
+    const DocumentIdentity previousDocumentIdentity = m_documentIdentity;
+
     // Pages may have been moved, inserted or deleted, the keys of the sheets
     // are computed again, so the scales follow their sheets
     m_pageKeys.clear();
+    m_pageKeyReferences.clear();
 
     if (document.hasReset())
     {
@@ -564,6 +593,50 @@ void DimensionsPlugin::setDocument(const pdf::PDFModifiedDocument& document)
         }
 
         updateActions();
+    }
+
+    if (!previousKeys.empty() && m_document && m_documentIdentity == previousDocumentIdentity)
+    {
+        carryOverPageScales(previousKeys);
+    }
+}
+
+void DimensionsPlugin::carryOverPageScales(const std::map<pdf::PDFObjectReference, QString>& previousKeys)
+{
+    bool isChanged = false;
+    const size_t pageCount = m_document->getCatalog()->getPageCount();
+    for (size_t pageIndex = 0; pageIndex < pageCount; ++pageIndex)
+    {
+        auto it = previousKeys.find(m_document->getCatalog()->getPage(pageIndex)->getPageReference());
+        if (it == previousKeys.cend())
+        {
+            continue;
+        }
+
+        const QString pageKey = getPageKey(pdf::PDFInteger(pageIndex));
+        auto scaleIt = m_pageScales.find(it->second);
+        if (pageKey.isEmpty() || pageKey == it->second || scaleIt == m_pageScales.end() || m_pageScales.count(pageKey))
+        {
+            continue;
+        }
+
+        // The scale stays under the previous key too (undo returns the previous content)
+        const SheetScale pageScale = scaleIt->second;
+        m_pageScales[pageKey] = pageScale;
+        if (getSettings().isScaleStoredPerDocument)
+        {
+            m_settingsStorage.setPageScale(m_documentIdentity, pageKey, pageScale);
+        }
+        isChanged = true;
+    }
+
+    if (isChanged)
+    {
+        if (getSettings().isScaleStoredPerDocument)
+        {
+            m_settingsStorage.save();
+        }
+        updateScaleAction();
     }
 }
 

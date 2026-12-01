@@ -44,6 +44,7 @@
 #include "pdfconstants.h"
 
 #include <QDir>
+#include <QRegularExpression>
 #include <QFile>
 #include <QBuffer>
 #include <QFileInfo>
@@ -92,7 +93,35 @@ public:
 
     /// Text written for a page break of the text export
     static QString getPageSeparator() { return QStringLiteral("\n\f"); }
+
+    /// Returns true, if the planned output exists. The images of the pages are planned
+    /// as "name-001.png", but they are written with more digits for documents with
+    /// a thousand or more pages and only for the selected pages, so any image
+    /// "name-<number>.png" counts.
+    static bool isOutputExisting(const QString& file);
 };
+
+bool PDFBatchProcessorHelper::isOutputExisting(const QString& file)
+{
+    if (QFileInfo::exists(file))
+    {
+        return true;
+    }
+
+    static const QRegularExpression imagePattern(QStringLiteral("^(.*)-001\\.([A-Za-z0-9]+)$"));
+    const QFileInfo fileInfo(file);
+    const QRegularExpressionMatch match = imagePattern.match(fileInfo.fileName());
+    if (!match.hasMatch())
+    {
+        return false;
+    }
+
+    const QString name = match.captured(1);
+    const QString extension = match.captured(2);
+    const QRegularExpression pagePattern(QStringLiteral("^%1-\\d{3,}\\.%2$").arg(QRegularExpression::escape(name), QRegularExpression::escape(extension)), QRegularExpression::CaseInsensitiveOption);
+    const QStringList candidates = fileInfo.dir().entryList({ name + QStringLiteral("-*.") + extension }, QDir::Files);
+    return std::any_of(candidates.cbegin(), candidates.cend(), [&pagePattern](const QString& candidate) { return pagePattern.match(candidate).hasMatch(); });
+}
 
 QString PDFBatchProcessorHelper::getFontId(PDFStampFont font)
 {
@@ -1224,6 +1253,9 @@ struct PDFBatchProcessor::Context
     /// Files written for the current original (removed, when the original fails)
     QStringList writtenFiles;
 
+    /// Next Bates numbers of the steps, used by the next file only when this file succeeds
+    std::map<size_t, PDFInteger> nextBatesNumbers;
+
     QStringList details;
 };
 
@@ -1428,7 +1460,7 @@ PDFBatchProcessor::FileResult PDFBatchProcessor::processFile(const QString& inpu
         result.message = PDFTranslationContext::tr("Unknown error.");
     }
 
-    // A file, which was not processed completely, leaves no output
+    // A file, which was not processed completely, leaves no output and uses no Bates numbers
     if (result.status != FileResult::Status::Succeeded)
     {
         for (const QString& file : std::as_const(context.writtenFiles))
@@ -1436,6 +1468,14 @@ PDFBatchProcessor::FileResult PDFBatchProcessor::processFile(const QString& inpu
             QFile::remove(file);
         }
         result.outputFiles.clear();
+    }
+    else
+    {
+        for (const auto& [stepIndex, nextNumber] : context.nextBatesNumbers)
+        {
+            m_nextBatesNumbers[stepIndex] = nextNumber;
+        }
+        m_runOutputFiles << context.writtenFiles;
     }
 
     result.inputFile = inputFile;
@@ -1499,11 +1539,20 @@ PDFBatchProcessor::FileResult PDFBatchProcessor::processFileImpl(const QString& 
         }
     }
 
-    context.baseName = getOutputBaseName(inputFile);
-    const bool anyExists = std::any_of(plannedFiles.cbegin(), plannedFiles.cend(), [](const QString& file) { return QFileInfo::exists(file); });
-    if (anyExists)
+    auto isWrittenInRun = [this](const QString& file)
     {
-        switch (m_settings.existingFilePolicy)
+        return std::any_of(m_runOutputFiles.cbegin(), m_runOutputFiles.cend(), [&file](const QString& writtenFile) { return PDFBatchProcessorHelper::isSameFile(file, writtenFile); });
+    };
+
+    context.baseName = getOutputBaseName(inputFile);
+    const bool anyExists = std::any_of(plannedFiles.cbegin(), plannedFiles.cend(), &PDFBatchProcessorHelper::isOutputExisting);
+    const bool anyWrittenInRun = std::any_of(plannedFiles.cbegin(), plannedFiles.cend(), isWrittenInRun);
+    if (anyExists || anyWrittenInRun)
+    {
+        // An output of another original of this batch (same name in another subfolder)
+        // is neither overwritten nor a reason to skip this original
+        const PDFBatchSettings::ExistingFilePolicy policy = anyWrittenInRun ? PDFBatchSettings::ExistingFilePolicy::Rename : m_settings.existingFilePolicy;
+        switch (policy)
         {
             case PDFBatchSettings::ExistingFilePolicy::Skip:
                 result.status = FileResult::Status::Skipped;
@@ -1520,7 +1569,11 @@ PDFBatchProcessor::FileResult PDFBatchProcessor::processFileImpl(const QString& 
                 {
                     const QString candidate = QStringLiteral("%1 (%2)").arg(getOutputBaseName(inputFile)).arg(i);
                     const QString originalBase = getOutputBaseName(inputFile);
-                    const bool free = std::none_of(plannedFiles.cbegin(), plannedFiles.cend(), [&](const QString& file) { return QFileInfo::exists(candidate + file.mid(originalBase.size())); });
+                    const bool free = std::none_of(plannedFiles.cbegin(), plannedFiles.cend(), [&](const QString& file)
+                    {
+                        const QString candidateFile = candidate + file.mid(originalBase.size());
+                        return PDFBatchProcessorHelper::isOutputExisting(candidateFile) || isWrittenInRun(candidateFile);
+                    });
                     if (free)
                     {
                         context.baseName = candidate;
@@ -1647,6 +1700,7 @@ QString PDFBatchProcessor::applyStep(size_t index, const PDFBatchAction& action,
             }
             settings.variables.dateTime = QDateTime::currentDateTime();
 
+            // The same step can't run twice for one file, so the number continues from the earlier files
             auto it = m_nextBatesNumbers.find(index);
             if (action.continueBatesNumbering && it != m_nextBatesNumbers.end())
             {
@@ -1669,7 +1723,7 @@ QString PDFBatchProcessor::applyStep(size_t index, const PDFBatchAction& action,
                 context.details << PDFTranslationContext::tr("Bates numbers %1 to %2.").arg(stampResult.firstBatesNumber, stampResult.lastBatesNumber);
                 if (action.continueBatesNumbering)
                 {
-                    m_nextBatesNumbers[index] = stampResult.nextBatesNumber;
+                    context.nextBatesNumbers[index] = stampResult.nextBatesNumber;
                 }
             }
             else

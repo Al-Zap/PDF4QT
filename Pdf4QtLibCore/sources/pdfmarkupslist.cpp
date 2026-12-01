@@ -872,7 +872,11 @@ QString PDFMarkupsList::escapeCsvField(const QString& fieldText)
     // The text comes from the document (comments, subjects), so it is prefixed
     // by an apostrophe, which makes it a plain text.
     QString text = fieldText;
-    if (!text.isEmpty() && QStringLiteral("=+-@\t\r").contains(text.front()))
+    // A negative number (an angle) stays a number
+    bool isNumber = false;
+    text.toDouble(&isNumber);
+    const bool isNegativeNumber = isNumber && text.startsWith(QChar('-'));
+    if (!text.isEmpty() && !isNegativeNumber && QStringLiteral("=+-@\t\r").contains(text.front()))
     {
         text.prepend(QChar('\''));
     }
@@ -896,7 +900,19 @@ QString PDFMarkupsList::createCsv(const std::vector<QStringList>& table, QChar s
         QStringList fields;
         for (const QString& field : row)
         {
-            fields << escapeCsvField(field);
+            // The semicolon is used in the locales with the decimal comma,
+            // so the decimal numbers are written with the comma too (otherwise
+            // Excel reads "1.5" as a date and "12.25" as a text)
+            bool isNumber = false;
+            field.toDouble(&isNumber);
+            if (isNumber && separator == QChar(';') && field.contains(QChar('.')))
+            {
+                fields << escapeCsvField(QString(field).replace(QChar('.'), QChar(',')));
+            }
+            else
+            {
+                fields << escapeCsvField(field);
+            }
         }
         csv += fields.join(separator);
         csv += QStringLiteral("\r\n");

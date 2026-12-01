@@ -847,6 +847,28 @@ void LightingToolsTest::legendsFollowTheCount()
     legends = LightingTableWriter::scan(&document, LightingTableKind::Legend);
     QCOMPARE(contents(document, legends[1].annotation), QString("FIXTURE COUNT - PAGE 2\nType\tDescription\tQty\nA1\tArea light\t1\nB2\tWall pack\t1\nTotal\t\t2"));
 
+    // Tables showing the same text are not written again (each count click updates them),
+    // a changed table replaces its appearance stream in the same object (no unused streams)
+    auto getAppearance = [&document](PDFObjectReference annotation)
+    {
+        const PDFDictionary* dictionary = document.getDictionaryFromObject(document.getObjectByReference(annotation));
+        const PDFDictionary* appearance = document.getDictionaryFromObject(dictionary->get("AP"));
+        return appearance->get("N").getReference();
+    };
+    const PDFObjectReference appearanceBefore = getAppearance(legends[1].annotation);
+    document = modify(document, [&](PDFDocumentBuilder* modifyBuilder)
+    {
+        QCOMPARE(LightingTools::updateTables(modifyBuilder, { a1, b2 }, WireTakeoffSettings()), 0);
+    });
+    document = modify(document, [&](PDFDocumentBuilder* modifyBuilder)
+    {
+        FixtureCountEditor::createMarker(modifyBuilder, page2, QPointF(600, 300), 12.0, b2);
+        QCOMPARE(LightingTools::updateTables(modifyBuilder, { a1, b2 }, WireTakeoffSettings()), 2);
+    });
+    legends = LightingTableWriter::scan(&document, LightingTableKind::Legend);
+    QCOMPARE(contents(document, legends[1].annotation), QString("FIXTURE COUNT - PAGE 2\nType\tDescription\tQty\nA1\tArea light\t1\nB2\tWall pack\t2\nTotal\t\t3"));
+    QCOMPARE(getAppearance(legends[1].annotation), appearanceBefore);
+
     // Document without tables is not changed
     PDFDocumentBuilder emptyBuilder;
     emptyBuilder.appendPage(QRectF(0, 0, 100, 100));

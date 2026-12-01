@@ -100,6 +100,9 @@ public:
 signals:
     void documentModified(pdf::PDFModifiedDocument document);
 
+protected:
+    virtual void showEvent(QShowEvent* event) override;
+
 private:
     void rebuild();
     void updateFilterItems();
@@ -138,6 +141,7 @@ private:
     QSortFilterProxyModel* m_proxyModel;
     QStandardItemModel* m_summaryModel;
     bool m_selectionChangeInProgress = false;
+    bool m_rebuildPending = false;
 };
 
 }   // namespace pdfviewer

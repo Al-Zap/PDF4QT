@@ -1947,7 +1947,9 @@ void PDFEditorMainWindow::dropEvent(QDropEvent* event)
 {
     if (event->mimeData()->hasUrls())
     {
+        // Links from a web browser etc. are not files, they would open an empty failed document
         QList<QUrl> urls = event->mimeData()->urls();
+        urls.removeIf([](const QUrl& url) { return !url.isLocalFile(); });
         if (urls.size() == 1)
         {
             m_programController->requestOpenDocument(urls.front().toLocalFile());

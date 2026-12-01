@@ -463,7 +463,35 @@ bool LightingTableWriter::updateTable(pdf::PDFDocumentBuilder* builder,
     const pdf::PageRotation rotation = page->getPageRotation();
     const pdf::PDFReal fontSize = tableAnnotation.fontSize > 0.0 ? tableAnnotation.fontSize : getDefaultFontSize(page->getRotatedMediaBox().size());
     const QPointF topLeft = getTopLeft(tableAnnotation.rect, rotation);
-    writeTable(builder, tableAnnotation.annotation, rotation, topLeft, table, tableAnnotation.kind, tableAnnotation.scope, fontSize);
+
+    // Each count click updates the tables: a table showing the same text at the same place
+    // is not written again, and the appearance stream of a changed table is replaced in its
+    // object (a new object each time would leave thousands of unused streams in the file)
+    pdf::PDFObjectReference existingForm;
+    if (const pdf::PDFDictionary* dictionary = document->getDictionaryFromObject(document->getObjectByReference(tableAnnotation.annotation)))
+    {
+        pdf::PDFDocumentDataLoaderDecorator loader(document);
+        const QString contents = loader.readTextStringFromDictionary(dictionary, "Contents", QString());
+        const QRectF rect = getAnnotationRect(topLeft, getTableSize(table, fontSize), rotation);
+        const QRectF existingRect = loader.readRectangle(dictionary->get("Rect"), QRectF());
+        const bool isSameRect = qAbs(rect.left() - existingRect.left()) < 0.01 && qAbs(rect.top() - existingRect.top()) < 0.01 &&
+                                qAbs(rect.right() - existingRect.right()) < 0.01 && qAbs(rect.bottom() - existingRect.bottom()) < 0.01;
+        if (contents == getText(table) && isSameRect)
+        {
+            return false;
+        }
+
+        if (const pdf::PDFDictionary* appearanceDictionary = document->getDictionaryFromObject(dictionary->get("AP")))
+        {
+            const pdf::PDFObject& normalAppearance = appearanceDictionary->get("N");
+            if (normalAppearance.isReference() && document->getObjectByReference(normalAppearance.getReference()).isStream())
+            {
+                existingForm = normalAppearance.getReference();
+            }
+        }
+    }
+
+    writeTable(builder, tableAnnotation.annotation, rotation, topLeft, table, tableAnnotation.kind, tableAnnotation.scope, fontSize, existingForm);
     return true;
 }
 
@@ -474,7 +502,8 @@ void LightingTableWriter::writeTable(pdf::PDFDocumentBuilder* builder,
                                      const LightingTable& table,
                                      LightingTableKind kind,
                                      LightingLegendScope scope,
-                                     pdf::PDFReal fontSize)
+                                     pdf::PDFReal fontSize,
+                                     pdf::PDFObjectReference existingForm)
 {
     const QSizeF size = getTableSize(table, fontSize);
     const QTransform matrix = getRotationMatrix(rotation);
@@ -537,7 +566,16 @@ void LightingTableWriter::writeTable(pdf::PDFDocumentBuilder* builder,
     pdf::PDFObject formDictionaryObject = factory.takeObject();
     const pdf::PDFDictionary* formDictionary = formDictionaryObject.getDictionary();
     Q_ASSERT(formDictionary);
-    const pdf::PDFObjectReference form = builder->addObject(pdf::PDFObject::createStream(pdf::PDFStream(pdf::PDFDictionaryBuilder(*formDictionary), QByteArray(content))));
+    pdf::PDFObject formObject = pdf::PDFObject::createStream(pdf::PDFStream(pdf::PDFDictionaryBuilder(*formDictionary), QByteArray(content)));
+    pdf::PDFObjectReference form = existingForm;
+    if (form.isValid())
+    {
+        builder->setObject(form, std::move(formObject));
+    }
+    else
+    {
+        form = builder->addObject(std::move(formObject));
+    }
 
     factory.beginDictionary();
     factory.beginDictionaryItem("Rect");

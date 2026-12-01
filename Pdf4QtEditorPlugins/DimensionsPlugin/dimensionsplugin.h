@@ -30,6 +30,8 @@
 
 #include <QObject>
 
+#include <map>
+
 class QMenu;
 class QToolButton;
 class ScaleDialog;
@@ -126,6 +128,12 @@ private:
     /// Returns the key of the sheet, under which its scale is remembered,
     /// see \p DocumentIdentity::createPageKey. The keys are cached.
     QString getPageKey(pdf::PDFInteger pageIndex) const;
+
+    /// The key of a sheet is computed from its content, so a header, footer, Bates number,
+    /// watermark, redaction or OCR layer changes it. Scales of the sheets, whose page objects
+    /// stayed the same, are kept under their new keys. \p previousKeys maps the page objects
+    /// to their keys before the change.
+    void carryOverPageScales(const std::map<pdf::PDFObjectReference, QString>& previousKeys);
 
     /// Returns the scale set by the user for the sheet, or nullptr
     const SheetScale* findPageScale(pdf::PDFInteger pageIndex) const;
@@ -324,6 +332,9 @@ private:
 
     /// Cached keys of the sheets of the current document, by page index
     mutable std::vector<QString> m_pageKeys;
+
+    /// Page objects, whose keys are in m_pageKeys (same indices)
+    mutable std::vector<pdf::PDFObjectReference> m_pageKeyReferences;
 };
 
 }   // namespace pdfplugin

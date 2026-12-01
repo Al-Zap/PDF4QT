@@ -40,6 +40,7 @@ CreateRedactedDocumentDialog::CreateRedactedDocumentDialog(QString fileName, QCo
     ui->fillRedactedAreaColorEdit->setText(fillColor.name(QColor::HexRgb));
 
     connect(ui->copyMetadataCheckBox, &QCheckBox::clicked, this, &CreateRedactedDocumentDialog::updateUi);
+    connect(ui->fillRedactedAreaCheckBox, &QCheckBox::clicked, this, &CreateRedactedDocumentDialog::updateUi);
 
     updateUi();
     setMinimumWidth(pdf::PDFWidgetUtils::scaleDPI_x(this, 300));

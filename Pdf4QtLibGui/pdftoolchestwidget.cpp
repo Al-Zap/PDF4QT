@@ -41,6 +41,9 @@
 #include <QMessageBox>
 #include <QToolButton>
 #include <QInputDialog>
+#include <QFileSystemWatcher>
+#include <QFileInfo>
+#include <QDir>
 
 namespace pdfviewer
 {
@@ -164,6 +167,73 @@ PDFToolChestWidget::PDFToolChestWidget(pdf::PDFDrawWidgetProxy* proxy,
     m_items = pdf::PDFToolChest::load(m_toolChestFileName);
     updateStampsList();
     updateItemsList();
+
+    // Each tab of the editor has its own tool chest panel, all of them share the files.
+    // Changes made in another tab (or another editor window) are shown here, and each
+    // change starts from the current content of the file, so a change of another panel
+    // is never overwritten by an old copy.
+    m_fileSystemWatcher = new QFileSystemWatcher(this);
+    for (const QString& fileName : { getToolChestFileName(), getStampsFileName() })
+    {
+        const QString directory = QFileInfo(fileName).absolutePath();
+        QDir().mkpath(directory);
+        if (!m_fileSystemWatcher->directories().contains(directory))
+        {
+            m_fileSystemWatcher->addPath(directory);
+        }
+    }
+    connect(m_fileSystemWatcher, &QFileSystemWatcher::directoryChanged, this, &PDFToolChestWidget::reloadFromFiles);
+}
+
+QString PDFToolChestWidget::getToolChestFileName() const
+{
+    return m_toolChestFileName.isEmpty() ? pdf::PDFToolChest::getDefaultFileName() : m_toolChestFileName;
+}
+
+QString PDFToolChestWidget::getStampsFileName() const
+{
+    return m_stampsFileName.isEmpty() ? pdf::PDFCustomStampLibrary::getDefaultFileName() : m_stampsFileName;
+}
+
+void PDFToolChestWidget::reloadFromFiles()
+{
+    pdf::PDFCustomStamps stamps = pdf::PDFCustomStampLibrary::load(m_stampsFileName);
+    if (stamps != m_stamps)
+    {
+        m_stamps = std::move(stamps);
+        updateStampsList();
+        Q_EMIT stampsChanged();
+    }
+
+    reloadItems();
+}
+
+void PDFToolChestWidget::reloadItems()
+{
+    pdf::PDFToolChestItems items = pdf::PDFToolChest::load(m_toolChestFileName);
+    if (pdf::PDFToolChest::toJson(items) != pdf::PDFToolChest::toJson(m_items))
+    {
+        const int row = m_itemsListWidget->currentRow();
+        const QString currentId = (row >= 0 && size_t(row) < m_items.size()) ? m_items[row].id : QString();
+        m_items = std::move(items);
+        updateItemsList();
+
+        auto it = std::find_if(m_items.begin(), m_items.end(), [&currentId](const pdf::PDFToolChestItem& item) { return item.id == currentId; });
+        m_itemsListWidget->setCurrentRow(it != m_items.end() ? int(std::distance(m_items.begin(), it)) : -1);
+    }
+}
+
+int PDFToolChestWidget::reloadAndFindItem(int index)
+{
+    if (index < 0 || size_t(index) >= m_items.size())
+    {
+        return -1;
+    }
+
+    const QString id = m_items[index].id;
+    reloadItems();
+    auto it = std::find_if(m_items.begin(), m_items.end(), [&id](const pdf::PDFToolChestItem& item) { return item.id == id; });
+    return it != m_items.end() ? int(std::distance(m_items.begin(), it)) : -1;
 }
 
 PDFToolChestWidget::~PDFToolChestWidget() = default;
@@ -190,6 +260,7 @@ bool PDFToolChestWidget::addMarkups(const std::vector<pdf::PDFObjectReference>& 
         return false;
     }
 
+    reloadItems();
     m_items.push_back(std::move(item));
     saveItems();
     updateItemsList();
@@ -219,7 +290,13 @@ bool PDFToolChestWidget::addSelectedMarkups()
 
 void PDFToolChestWidget::renameItem(int index, const QString& name)
 {
-    if (index < 0 || size_t(index) >= m_items.size() || name.trimmed().isEmpty())
+    if (name.trimmed().isEmpty())
+    {
+        return;
+    }
+
+    index = reloadAndFindItem(index);
+    if (index < 0)
     {
         return;
     }
@@ -232,7 +309,8 @@ void PDFToolChestWidget::renameItem(int index, const QString& name)
 
 void PDFToolChestWidget::removeItem(int index)
 {
-    if (index < 0 || size_t(index) >= m_items.size())
+    index = reloadAndFindItem(index);
+    if (index < 0)
     {
         return;
     }
@@ -245,6 +323,7 @@ void PDFToolChestWidget::removeItem(int index)
 
 void PDFToolChestWidget::moveItem(int index, int direction)
 {
+    index = reloadAndFindItem(index);
     const int newIndex = index + direction;
     if (index < 0 || newIndex < 0 || size_t(index) >= m_items.size() || size_t(newIndex) >= m_items.size())
     {
@@ -272,6 +351,7 @@ int PDFToolChestWidget::importItems(const QString& fileName)
         return -1;
     }
 
+    reloadItems();
     int count = 0;
     for (pdf::PDFToolChestItem& item : items)
     {
@@ -363,6 +443,7 @@ bool PDFToolChestWidget::activateItem(int index)
 
 bool PDFToolChestWidget::editStamps()
 {
+    reloadFromFiles();
     PDFCustomStampDialog dialog(m_stamps, this);
     dialog.setCurrentIndex(m_stampsListWidget->currentRow() >= 0 ? m_stampsListWidget->currentRow() : (m_stamps.empty() ? -1 : 0));
     if (dialog.exec() != QDialog::Accepted || dialog.getStamps() == m_stamps)

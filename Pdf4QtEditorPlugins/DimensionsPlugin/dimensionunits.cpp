@@ -468,7 +468,8 @@ DimensionScale DimensionScale::createFromMeasure(const pdf::PDFMeasure& measure,
     {
         // CAD applications plot the conversion to the drawing units without
         // telling what the drawing unit is. The unit is estimated from the ratio.
-        pdf::PDFReal unitsPerInch = unitsPerPoint * 72.0;
+        // The ratio is estimated for an inch of the paper, so the UserUnit factor is removed first
+        pdf::PDFReal unitsPerInch = unitsPerPoint * 72.0 / userUnit;
         const QByteArray unitId = estimateRealUnit(unitsPerInch);
 
         if (unitId.isEmpty())
@@ -481,7 +482,7 @@ DimensionScale DimensionScale::createFromMeasure(const pdf::PDFMeasure& measure,
             *isUnitAssumed = true;
         }
 
-        return DimensionScale(1.0, "in", unitsPerInch / userUnit, unitId).getReadable();
+        return DimensionScale(1.0, "in", unitsPerInch, unitId).getReadable();
     }
 
     // Measured lengths are multiplied by the UserUnit of the page before the scale

@@ -52,6 +52,9 @@ public:
     /// Formats the length in the units of the report
     static QString formatLength(pdf::PDFReal feet, const WireTakeoffSettings& settings);
 
+    /// Drop length of the title with one decimal (2.5 m), the drop is entered in 0.1 steps
+    static QString formatDropLength(const WireTakeoffSettings& settings);
+
     /// Returns the contents of the run annotation
     static QString getContents(const QString& circuit, int fixtures, pdf::PDFReal feet);
 };
@@ -161,6 +164,17 @@ QString WireTakeoffHelper::formatLength(pdf::PDFReal feet, const WireTakeoffSett
 {
     const pdf::PDFReal value = settings.metric ? feet * WireTakeoff::METERS_PER_FOOT : feet;
     return QString::number(qRound64(value));
+}
+
+QString WireTakeoffHelper::formatDropLength(const WireTakeoffSettings& settings)
+{
+    const pdf::PDFReal value = settings.metric ? settings.dropLength * WireTakeoff::METERS_PER_FOOT : settings.dropLength;
+    QString text = QString::number(value, 'f', 1);
+    if (text.endsWith(QStringLiteral(".0")))
+    {
+        text.chop(2);
+    }
+    return text;
 }
 
 QString WireTakeoffHelper::getContents(const QString& circuit, int fixtures, pdf::PDFReal feet)
@@ -428,7 +442,7 @@ LightingTable WireTakeoff::createTable(const WireCircuitTotals& totals, const Wi
 
     LightingTable table;
     table.title = QCoreApplication::translate("pdfplugin::WireTakeoff", "WIRE TAKEOFF (DROP %1 %2 PER FIXTURE, WASTE %3%)")
-                      .arg(WireTakeoffHelper::formatLength(settings.dropLength, settings), unit)
+                      .arg(WireTakeoffHelper::formatDropLength(settings), unit)
                       .arg(settings.wastePercent, 0, 'g', 4);
 
     LightingTableRow header;

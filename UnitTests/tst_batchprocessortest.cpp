@@ -66,6 +66,7 @@ private slots:
     void outputFileNames();
     void existingFilePolicies();
     void originalNeverOverwritten();
+    void sameNamesInSubfolders();
     void batesContinuesOverFiles();
     void headerFooterAndWatermark();
     void removeStamps();
@@ -811,6 +812,43 @@ void BatchProcessorTest::existingFilePolicies()
     QCOMPARE(result.outputFiles, QStringList({ outputPath("plan.pdf"), outputPath("plan.txt") }));
     QVERIFY(old.open(QIODevice::ReadOnly));
     QVERIFY(old.readAll().contains("Plan 1"));
+}
+
+void BatchProcessorTest::sameNamesInSubfolders()
+{
+    // Add Folder with subfolders: two originals of the same name write into one output folder
+    QVERIFY(m_input.mkpath("Arch"));
+    QVERIFY(m_input.mkpath("Elec"));
+    QVERIFY(writeDocument(inputPath("Arch/Cover.pdf"), createDocument(1, "Arch")).isEmpty());
+    QVERIFY(writeDocument(inputPath("Elec/Cover.pdf"), createDocument(1, "Elec")).isEmpty());
+
+    for (const PDFBatchSettings::ExistingFilePolicy policy : { PDFBatchSettings::ExistingFilePolicy::Overwrite, PDFBatchSettings::ExistingFilePolicy::Skip })
+    {
+        QDir(m_output.path()).removeRecursively();
+        PDFBatchSettings settings = folderSettings(m_output.path(), { PDFBatchAction::create(PDFBatchAction::Type::ExportText) });
+        settings.existingFilePolicy = policy;
+
+        // The second file is neither written over the first one, nor skipped
+        PDFBatchProcessor processor(settings);
+        PDFBatchProcessor::FileResult result = processor.processFile(inputPath("Arch/Cover.pdf"), PDFBatchProcessor::ProgressCallback(), nullptr);
+        QVERIFY2(result.isSuccess(), qPrintable(result.message));
+        QCOMPARE(result.outputFiles, QStringList({ outputPath("Cover.txt") }));
+        result = processor.processFile(inputPath("Elec/Cover.pdf"), PDFBatchProcessor::ProgressCallback(), nullptr);
+        QVERIFY2(result.isSuccess(), qPrintable(result.message));
+        QCOMPARE(result.outputFiles, QStringList({ outputPath("Cover (2).txt") }));
+
+        {
+            // Closed before the next run (Windows can't replace an open file)
+            QFile first(outputPath("Cover.txt"));
+            QVERIFY(first.open(QIODevice::ReadOnly));
+            QVERIFY(first.readAll().contains("Arch"));
+        }
+
+        // A new batch: the policy applies to the files of the earlier batch again
+        processor.restartNumbering();
+        result = processor.processFile(inputPath("Arch/Cover.pdf"), PDFBatchProcessor::ProgressCallback(), nullptr);
+        QCOMPARE(result.status, policy == PDFBatchSettings::ExistingFilePolicy::Skip ? PDFBatchProcessor::FileResult::Status::Skipped : PDFBatchProcessor::FileResult::Status::Succeeded);
+    }
 }
 
 void BatchProcessorTest::originalNeverOverwritten()
