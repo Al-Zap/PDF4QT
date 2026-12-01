@@ -25,13 +25,18 @@
 
 #include "pdfwidgetutils.h"
 
+#include <QApplication>
 #include <QCheckBox>
+#include <QClipboard>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QGroupBox>
+#include <QGridLayout>
+#include <QHBoxLayout>
 #include <QHeaderView>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -39,6 +44,9 @@
 #include <QSpinBox>
 #include <QTableWidget>
 #include <QVBoxLayout>
+
+#include <cmath>
+#include <limits>
 
 namespace pdfplugin
 {
@@ -141,7 +149,11 @@ FootcandleStatsDialog::FootcandleStatsDialog(const FootcandleValues& values, con
     m_placeButton = buttonBox->addButton(tr("Place Table on Sheet"), QDialogButtonBox::AcceptRole);
     m_placeButton->setObjectName("placeButton");
     m_placeButton->setDefault(true);
+    m_codeCheckButton = buttonBox->addButton(tr("Check Against Code..."), QDialogButtonBox::ActionRole);
+    m_codeCheckButton->setObjectName("codeCheckButton");
+    m_codeCheckButton->setToolTip(tr("Compare the statistics with the targets of a lighting code (IES, ordinance) and show pass or fail"));
     connect(m_placeButton, &QPushButton::clicked, this, [this]() { done(PlaceResult); });
+    connect(m_codeCheckButton, &QPushButton::clicked, this, [this]() { done(CodeCheckResult); });
     connect(buttonBox, &QDialogButtonBox::rejected, this, &QDialog::reject);
     layout->addWidget(buttonBox);
 
@@ -180,6 +192,7 @@ void FootcandleStatsDialog::updateStatistics()
 
     m_countLabel->setText(QString::number(statistics.count));
     m_placeButton->setEnabled(statistics.isValid());
+    m_codeCheckButton->setEnabled(statistics.isValid());
 
     if (!statistics.isValid())
     {
@@ -197,6 +210,505 @@ void FootcandleStatsDialog::updateStatistics()
     m_minimumLabel->setText(QString("%1 %2").arg(statistics.minimum, 0, 'f', statistics.decimals).arg(unit));
     m_averageToMinimumLabel->setText(FootcandleGrid::formatRatio(statistics.getAverageToMinimum(), statistics.hasRatios()));
     m_maximumToMinimumLabel->setText(FootcandleGrid::formatRatio(statistics.getMaximumToMinimum(), statistics.hasRatios()));
+}
+
+LightingCodeCheckDialog::LightingCodeCheckDialog(const LightingCalcAreas& areas, const LightingCriteria& criteria, const LightingCriteriaList& userPresets, QWidget* parent) :
+    QDialog(parent),
+    m_areas(areas),
+    m_userPresets(userPresets),
+    m_unit(criteria.unit == QLatin1String("lx") ? QStringLiteral("lx") : QStringLiteral("fc")),
+    m_updating(false),
+    m_limitSpinBoxes()
+{
+    setWindowTitle(tr("Lighting Code Check"));
+
+    // Values of the areas are shown in the unit of the targets
+    for (LightingCalcArea& area : m_areas)
+    {
+        area.average = LightingCodeCheck::convertIlluminance(area.average, area.unit, m_unit);
+        area.maximum = LightingCodeCheck::convertIlluminance(area.maximum, area.unit, m_unit);
+        area.minimum = LightingCodeCheck::convertIlluminance(area.minimum, area.unit, m_unit);
+        area.unit = m_unit;
+    }
+
+    QVBoxLayout* layout = new QVBoxLayout(this);
+
+    m_sourceLabel = new QLabel(this);
+    m_sourceLabel->setObjectName("sourceLabel");
+    m_sourceLabel->setWordWrap(true);
+    m_sourceLabel->setVisible(false);
+    layout->addWidget(m_sourceLabel);
+
+    QGroupBox* targetsGroupBox = new QGroupBox(tr("Targets"), this);
+    QVBoxLayout* targetsLayout = new QVBoxLayout(targetsGroupBox);
+
+    QHBoxLayout* presetLayout = new QHBoxLayout();
+    m_presetComboBox = new QComboBox(this);
+    m_presetComboBox->setObjectName("presetComboBox");
+    m_presetComboBox->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    m_savePresetButton = new QPushButton(tr("Save Preset..."), this);
+    m_savePresetButton->setObjectName("savePresetButton");
+    m_deletePresetButton = new QPushButton(tr("Delete Preset"), this);
+    m_deletePresetButton->setObjectName("deletePresetButton");
+    presetLayout->addWidget(new QLabel(tr("Preset:"), this));
+    presetLayout->addWidget(m_presetComboBox, 1);
+    presetLayout->addWidget(m_savePresetButton);
+    presetLayout->addWidget(m_deletePresetButton);
+    targetsLayout->addLayout(presetLayout);
+
+    QGridLayout* limitsLayout = new QGridLayout();
+    static constexpr const char* spinBoxNames[] = { "minAverageSpinBox", "maxAverageSpinBox", "minMinimumSpinBox", "maxMaximumSpinBox", "maxAverageToMinimumSpinBox", "maxMaximumToMinimumSpinBox" };
+    for (size_t i = 0; i < m_limitSpinBoxes.size(); ++i)
+    {
+        const LightingCriterion criterion = LightingCriterion(i);
+        QDoubleSpinBox* spinBox = new QDoubleSpinBox(this);
+        spinBox->setObjectName(spinBoxNames[i]);
+        spinBox->setRange(0.0, 100000.0);
+        spinBox->setDecimals(2);
+        spinBox->setSingleStep(LightingCodeCheck::isRatio(criterion) ? 1.0 : 0.1);
+        spinBox->setSpecialValueText(tr("Not checked"));
+        spinBox->setSuffix(LightingCodeCheck::isRatio(criterion) ? QStringLiteral(":1") : QString());
+        m_limitSpinBoxes[i] = spinBox;
+
+        const int row = int(i) / 2;
+        const int column = (int(i) % 2) * 2;
+        limitsLayout->addWidget(new QLabel(LightingCodeCheck::getCriterionName(criterion) + QStringLiteral(":"), this), row, column);
+        limitsLayout->addWidget(spinBox, row, column + 1);
+        connect(spinBox, &QDoubleSpinBox::valueChanged, this, &LightingCodeCheckDialog::onLimitChanged);
+    }
+
+    m_unitComboBox = new QComboBox(this);
+    m_unitComboBox->setObjectName("unitComboBox");
+    m_unitComboBox->addItem(tr("Footcandles (fc)"), QStringLiteral("fc"));
+    m_unitComboBox->addItem(tr("Lux (lx)"), QStringLiteral("lx"));
+    m_unitComboBox->setCurrentIndex(qMax(0, m_unitComboBox->findData(m_unit)));
+    limitsLayout->addWidget(new QLabel(tr("Illuminance in:"), this), 3, 0);
+    limitsLayout->addWidget(m_unitComboBox, 3, 1);
+    targetsLayout->addLayout(limitsLayout);
+    layout->addWidget(targetsGroupBox);
+
+    QGroupBox* areasGroupBox = new QGroupBox(tr("Calculation Areas"), this);
+    QVBoxLayout* areasLayout = new QVBoxLayout(areasGroupBox);
+    m_areasTable = new QTableWidget(this);
+    m_areasTable->setObjectName("areasTable");
+    m_areasTable->setColumnCount(7);
+    m_areasTable->verticalHeader()->setVisible(false);
+    m_areasTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_areasTable->horizontalHeader()->setStretchLastSection(true);
+    m_areasTable->setMinimumSize(pdf::PDFWidgetUtils::scaleDPI(this, QSize(640, 160)));
+    areasLayout->addWidget(m_areasTable);
+
+    QHBoxLayout* areaButtonsLayout = new QHBoxLayout();
+    QPushButton* addAreaButton = new QPushButton(tr("Add Area"), this);
+    addAreaButton->setObjectName("addAreaButton");
+    addAreaButton->setToolTip(tr("Add a row and type the values of an area (for example from a calculation summary, which is not text)"));
+    QPushButton* removeAreaButton = new QPushButton(tr("Remove Area"), this);
+    removeAreaButton->setObjectName("removeAreaButton");
+    m_summaryLabel = new QLabel(this);
+    m_summaryLabel->setObjectName("summaryLabel");
+    QFont summaryFont = m_summaryLabel->font();
+    summaryFont.setBold(true);
+    m_summaryLabel->setFont(summaryFont);
+    areaButtonsLayout->addWidget(addAreaButton);
+    areaButtonsLayout->addWidget(removeAreaButton);
+    areaButtonsLayout->addStretch(1);
+    areaButtonsLayout->addWidget(m_summaryLabel);
+    areasLayout->addLayout(areaButtonsLayout);
+    layout->addWidget(areasGroupBox, 1);
+
+    QDialogButtonBox* buttonBox = new QDialogButtonBox(QDialogButtonBox::Close, this);
+    QPushButton* copyButton = buttonBox->addButton(tr("Copy"), QDialogButtonBox::ActionRole);
+    copyButton->setObjectName("copyButton");
+    m_placeButton = buttonBox->addButton(tr("Place Table on Sheet"), QDialogButtonBox::AcceptRole);
+    m_placeButton->setObjectName("placeButton");
+    m_placeButton->setDefault(true);
+    connect(copyButton, &QPushButton::clicked, this, [this]() { QApplication::clipboard()->setText(getText()); });
+    connect(m_placeButton, &QPushButton::clicked, this, [this]() { done(PlaceResult); });
+    connect(buttonBox, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    layout->addWidget(buttonBox);
+
+    connect(m_presetComboBox, &QComboBox::currentIndexChanged, this, &LightingCodeCheckDialog::onPresetChanged);
+    connect(m_unitComboBox, &QComboBox::currentIndexChanged, this, &LightingCodeCheckDialog::onUnitChanged);
+    connect(m_savePresetButton, &QPushButton::clicked, this, &LightingCodeCheckDialog::onSavePresetClicked);
+    connect(m_deletePresetButton, &QPushButton::clicked, this, &LightingCodeCheckDialog::deletePreset);
+    connect(addAreaButton, &QPushButton::clicked, this, &LightingCodeCheckDialog::onAddArea);
+    connect(removeAreaButton, &QPushButton::clicked, this, &LightingCodeCheckDialog::onRemoveArea);
+    connect(m_areasTable, &QTableWidget::cellChanged, this, &LightingCodeCheckDialog::onCellChanged);
+
+    // The preset of the same name is selected, otherwise the targets are custom
+    LightingCriteria initialCriteria = criteria;
+    initialCriteria.unit = m_unit;
+    setCriteria(initialCriteria);
+    fillPresets(-1);
+    const int presetIndex = m_presetComboBox->findText(criteria.name);
+    {
+        QSignalBlocker blocker(m_presetComboBox);
+        m_presetComboBox->setCurrentIndex(criteria.name.isEmpty() || presetIndex == -1 ? 0 : presetIndex);
+    }
+    m_deletePresetButton->setEnabled(m_presetComboBox->currentData().toInt() >= USER_PRESET_OFFSET);
+
+    fillAreas();
+    updateResults();
+    pdf::PDFWidgetUtils::style(this);
+}
+
+void LightingCodeCheckDialog::setSourceText(const QString& text)
+{
+    m_sourceLabel->setText(text);
+    m_sourceLabel->setVisible(!text.isEmpty());
+}
+
+LightingCriteria LightingCodeCheckDialog::getCriteria() const
+{
+    LightingCriteria criteria;
+    criteria.unit = m_unit;
+    for (size_t i = 0; i < m_limitSpinBoxes.size(); ++i)
+    {
+        criteria.limits[i] = m_limitSpinBoxes[i]->value();
+    }
+    if (m_presetComboBox->currentData().toInt() >= 0)
+    {
+        criteria.name = m_presetComboBox->currentText();
+    }
+    return criteria;
+}
+
+void LightingCodeCheckDialog::savePreset(const QString& name)
+{
+    const QString trimmedName = name.trimmed();
+    if (trimmedName.isEmpty())
+    {
+        return;
+    }
+
+    LightingCriteria criteria = getCriteria();
+    criteria.name = trimmedName;
+
+    auto it = std::find_if(m_userPresets.begin(), m_userPresets.end(), [&trimmedName](const LightingCriteria& preset) { return preset.name == trimmedName; });
+    int index = 0;
+    if (it != m_userPresets.end())
+    {
+        *it = criteria;
+        index = int(it - m_userPresets.begin());
+    }
+    else
+    {
+        index = int(m_userPresets.size());
+        m_userPresets.push_back(criteria);
+    }
+
+    fillPresets(USER_PRESET_OFFSET + index);
+}
+
+void LightingCodeCheckDialog::deletePreset()
+{
+    const int index = m_presetComboBox->currentData().toInt() - USER_PRESET_OFFSET;
+    if (index < 0 || index >= int(m_userPresets.size()))
+    {
+        return;
+    }
+
+    m_userPresets.erase(m_userPresets.begin() + index);
+    fillPresets(-1);
+}
+
+QString LightingCodeCheckDialog::getText() const
+{
+    return LightingTableWriter::getText(LightingCodeCheck::createTable(m_areas, getCriteria()));
+}
+
+void LightingCodeCheckDialog::fillPresets(int selectData)
+{
+    QSignalBlocker blocker(m_presetComboBox);
+    m_presetComboBox->clear();
+    m_presetComboBox->addItem(tr("Custom"), -1);
+
+    const LightingCriteriaList presets = LightingCodeCheck::getPresets();
+    for (int i = 0; i < int(presets.size()); ++i)
+    {
+        m_presetComboBox->addItem(presets[i].name, i);
+    }
+    for (int i = 0; i < int(m_userPresets.size()); ++i)
+    {
+        m_presetComboBox->addItem(m_userPresets[i].name, USER_PRESET_OFFSET + i);
+    }
+
+    m_presetComboBox->setCurrentIndex(qMax(0, m_presetComboBox->findData(selectData)));
+    m_deletePresetButton->setEnabled(selectData >= USER_PRESET_OFFSET);
+}
+
+void LightingCodeCheckDialog::setCriteria(const LightingCriteria& criteria)
+{
+    m_updating = true;
+    const QString unit = criteria.unit == QLatin1String("lx") ? QStringLiteral("lx") : QStringLiteral("fc");
+    for (size_t i = 0; i < m_limitSpinBoxes.size(); ++i)
+    {
+        pdf::PDFReal limit = criteria.limits[i];
+        if (!LightingCodeCheck::isRatio(LightingCriterion(i)))
+        {
+            limit = LightingCodeCheck::convertIlluminance(limit, unit, m_unit);
+            m_limitSpinBoxes[i]->setSuffix(QStringLiteral(" ") + m_unit);
+        }
+        m_limitSpinBoxes[i]->setValue(limit);
+    }
+    m_updating = false;
+}
+
+void LightingCodeCheckDialog::fillAreas()
+{
+    m_updating = true;
+
+    m_areasTable->setHorizontalHeaderLabels({ tr("Area"), tr("Avg (%1)").arg(m_unit), tr("Max (%1)").arg(m_unit), tr("Min (%1)").arg(m_unit), tr("Avg:Min"), tr("Max:Min"), tr("Result") });
+    m_areasTable->setRowCount(int(m_areas.size()));
+
+    for (int i = 0; i < int(m_areas.size()); ++i)
+    {
+        const LightingCalcArea& area = m_areas[i];
+        const QStringList cells = { area.label,
+                                    LightingCodeCheck::formatValue(area.average, area.decimals),
+                                    LightingCodeCheck::formatValue(area.maximum, area.decimals),
+                                    LightingCodeCheck::formatValue(area.minimum, area.decimals),
+                                    LightingCodeCheck::formatRatio(area.getAverageToMinimum()),
+                                    LightingCodeCheck::formatRatio(area.getMaximumToMinimum()) };
+        for (int j = 0; j < int(cells.size()); ++j)
+        {
+            QTableWidgetItem* item = new QTableWidgetItem(cells[j]);
+            if (j > 0)
+            {
+                item->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+            }
+            m_areasTable->setItem(i, j, item);
+        }
+
+        QTableWidgetItem* resultItem = new QTableWidgetItem();
+        resultItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+        m_areasTable->setItem(i, 6, resultItem);
+    }
+
+    m_updating = false;
+}
+
+void LightingCodeCheckDialog::updateResults()
+{
+    m_updating = true;
+
+    const LightingCriteria criteria = getCriteria();
+    int passed = 0;
+    int failed = 0;
+    int missing = 0;
+    for (int i = 0; i < int(m_areas.size()); ++i)
+    {
+        const LightingAreaCheck check = LightingCodeCheck::check(m_areas[i], criteria);
+        const LightingCheckStatus status = check.getStatus();
+        switch (status)
+        {
+            case LightingCheckStatus::Pass:
+                ++passed;
+                break;
+            case LightingCheckStatus::Fail:
+                ++failed;
+                break;
+            case LightingCheckStatus::Missing:
+                ++missing;
+                break;
+        }
+
+        QTableWidgetItem* item = m_areasTable->item(i, 6);
+        item->setText(LightingCodeCheck::formatResult(check, m_unit));
+        item->setForeground(LightingCodeCheck::getStatusColor(status));
+        QFont font = item->font();
+        font.setBold(true);
+        item->setFont(font);
+        item->setToolTip(item->text());
+    }
+
+    m_areasTable->resizeColumnsToContents();
+
+    QStringList summary;
+    if (!criteria.hasLimits())
+    {
+        summary << tr("Set at least one target or choose a preset.");
+    }
+    else if (m_areas.empty())
+    {
+        summary << tr("No areas. Add an area and type its values.");
+    }
+    else
+    {
+        if (passed > 0)
+        {
+            summary << tr("Pass: %1").arg(passed);
+        }
+        if (failed > 0)
+        {
+            summary << tr("Fail: %1").arg(failed);
+        }
+        if (missing > 0)
+        {
+            summary << tr("Missing values: %1").arg(missing);
+        }
+    }
+    m_summaryLabel->setText(summary.join(QLatin1String(", ")));
+
+    QPalette palette = m_summaryLabel->palette();
+    if (criteria.hasLimits() && !m_areas.empty())
+    {
+        palette.setColor(QPalette::WindowText, LightingCodeCheck::getStatusColor(failed > 0 ? LightingCheckStatus::Fail : (missing > 0 ? LightingCheckStatus::Missing : LightingCheckStatus::Pass)));
+    }
+    m_summaryLabel->setPalette(palette);
+
+    m_placeButton->setEnabled(!m_areas.empty() && criteria.hasLimits());
+    m_updating = false;
+}
+
+void LightingCodeCheckDialog::onPresetChanged()
+{
+    const int data = m_presetComboBox->currentData().toInt();
+    m_deletePresetButton->setEnabled(data >= USER_PRESET_OFFSET);
+
+    const LightingCriteriaList presets = LightingCodeCheck::getPresets();
+    if (data >= 0 && data < int(presets.size()))
+    {
+        setCriteria(presets[data]);
+    }
+    else if (data >= USER_PRESET_OFFSET && data - USER_PRESET_OFFSET < int(m_userPresets.size()))
+    {
+        setCriteria(m_userPresets[data - USER_PRESET_OFFSET]);
+    }
+
+    updateResults();
+}
+
+void LightingCodeCheckDialog::onLimitChanged()
+{
+    if (m_updating)
+    {
+        return;
+    }
+
+    // Edited targets are no longer the preset
+    if (m_presetComboBox->currentIndex() != 0)
+    {
+        QSignalBlocker blocker(m_presetComboBox);
+        m_presetComboBox->setCurrentIndex(0);
+        m_deletePresetButton->setEnabled(false);
+    }
+    updateResults();
+}
+
+void LightingCodeCheckDialog::onUnitChanged()
+{
+    const QString unit = m_unitComboBox->currentData().toString();
+    if (unit == m_unit)
+    {
+        return;
+    }
+
+    LightingCriteria criteria = getCriteria();
+    for (LightingCalcArea& area : m_areas)
+    {
+        area.average = LightingCodeCheck::convertIlluminance(area.average, m_unit, unit);
+        area.maximum = LightingCodeCheck::convertIlluminance(area.maximum, m_unit, unit);
+        area.minimum = LightingCodeCheck::convertIlluminance(area.minimum, m_unit, unit);
+        area.unit = unit;
+        area.decimals = unit == QLatin1String("lx") ? 0 : qMax(area.decimals, 1);
+    }
+
+    m_unit = unit;
+    setCriteria(criteria);
+    fillAreas();
+    updateResults();
+}
+
+void LightingCodeCheckDialog::onCellChanged(int row, int column)
+{
+    if (m_updating || row < 0 || row >= int(m_areas.size()))
+    {
+        return;
+    }
+
+    LightingCalcArea& area = m_areas[row];
+    const QString text = m_areasTable->item(row, column)->text().trimmed();
+
+    if (column == 0)
+    {
+        area.label = text;
+        updateResults();
+        return;
+    }
+
+    pdf::PDFReal value = std::numeric_limits<pdf::PDFReal>::quiet_NaN();
+    int decimals = 0;
+    if (!text.isEmpty() && text != QLatin1String("-") && !LightingCodeCheck::parseValue(QString(text).replace(QChar(','), QChar('.')), &value, &decimals, nullptr))
+    {
+        value = std::numeric_limits<pdf::PDFReal>::quiet_NaN();
+    }
+
+    switch (column)
+    {
+        case 1:
+            area.average = value;
+            break;
+        case 2:
+            area.maximum = value;
+            break;
+        case 3:
+            area.minimum = value;
+            break;
+        case 4:
+            area.averageToMinimum = value;
+            break;
+        case 5:
+            area.maximumToMinimum = value;
+            break;
+        default:
+            break;
+    }
+
+    if (column >= 1 && column <= 3)
+    {
+        // Ratios of the table no longer belong to the changed values
+        area.averageToMinimum = std::numeric_limits<pdf::PDFReal>::quiet_NaN();
+        area.maximumToMinimum = std::numeric_limits<pdf::PDFReal>::quiet_NaN();
+        area.decimals = qBound(area.decimals, decimals, 2);
+    }
+
+    fillAreas();
+    updateResults();
+}
+
+void LightingCodeCheckDialog::onAddArea()
+{
+    LightingCalcArea area;
+    area.label = tr("Area %1").arg(m_areas.size() + 1);
+    area.unit = m_unit;
+    m_areas.push_back(area);
+    fillAreas();
+    updateResults();
+    m_areasTable->setCurrentCell(int(m_areas.size()) - 1, 1);
+}
+
+void LightingCodeCheckDialog::onRemoveArea()
+{
+    const int row = m_areasTable->currentRow();
+    if (row < 0 || row >= int(m_areas.size()))
+    {
+        return;
+    }
+
+    m_areas.erase(m_areas.begin() + row);
+    fillAreas();
+    updateResults();
+}
+
+void LightingCodeCheckDialog::onSavePresetClicked()
+{
+    bool ok = false;
+    const QString name = QInputDialog::getText(this, tr("Save Preset"), tr("Name of the preset (for example the township and the zone):"), QLineEdit::Normal, QString(), &ok);
+    if (ok)
+    {
+        savePreset(name);
+    }
 }
 
 FixtureScheduleDialog::FixtureScheduleDialog(const FixtureScheduleTable& table, QWidget* parent) :

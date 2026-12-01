@@ -1511,7 +1511,8 @@ QMenu* PDFEditorMainWindow::addPluginUserInterface(pdf::PDFPlugin* plugin,
                              { { "lighting_PlaceSheetLegendAction", tr("Sheet Legend") }, { "lighting_PlaceSetLegendAction", tr("Set Legend") },
                                { "lighting_UpdateTablesAction", tr("Update Tables") } });
         Helper::placeActions(m_ribbon->getGroup("lighting", "footcandles", tr("Footcandles")), remainingActions,
-                             { "lighting_FootcandleStatsAction" }, { }, { { "lighting_FootcandleStatsAction", tr("Grid Stats") } });
+                             { "lighting_FootcandleStatsAction", "lighting_CodeCheckAction" }, { },
+                             { { "lighting_FootcandleStatsAction", tr("Grid Stats") }, { "lighting_CodeCheckAction", tr("Code Check") } });
         Helper::placeActions(m_ribbon->getGroup("lighting", "schedule", tr("Schedule")), remainingActions,
                              { "lighting_ReadScheduleAction" }, { }, { { "lighting_ReadScheduleAction", tr("Read Schedule") } });
         Helper::placeActions(m_ribbon->getGroup("lighting", "wire", tr("Wire Takeoff")), remainingActions,

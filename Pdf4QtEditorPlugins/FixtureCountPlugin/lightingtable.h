@@ -43,6 +43,9 @@ struct LightingTableRow
 
     /// Row is written in the bold font (header and total rows)
     bool bold = false;
+
+    /// Colors of the texts of the cells (missing or invalid colors are black)
+    std::vector<QColor> cellColors;
 };
 
 /// Table placed on the sheet (count legend, footcandle statistics, wire
@@ -67,7 +70,8 @@ enum class LightingTableKind
     Invalid,
     Legend,             ///< Count legend (fixture types and their counts)
     FootcandleStats,    ///< Statistics of the calculation points
-    WireTakeoff         ///< Wire and conduit takeoff by circuit
+    WireTakeoff,        ///< Wire and conduit takeoff by circuit
+    CodeCheck           ///< Lighting code check of the calculation areas
 };
 
 /// Scope of a count legend

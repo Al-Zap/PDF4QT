@@ -204,6 +204,8 @@ QString LightingTableWriterHelper::getSubject(LightingTableKind kind)
             return QCoreApplication::translate("pdfplugin::LightingTableWriter", "Footcandle Statistics");
         case LightingTableKind::WireTakeoff:
             return QCoreApplication::translate("pdfplugin::LightingTableWriter", "Wire Takeoff");
+        case LightingTableKind::CodeCheck:
+            return QCoreApplication::translate("pdfplugin::LightingTableWriter", "Lighting Code Check");
         default:
             break;
     }
@@ -308,6 +310,11 @@ QByteArray LightingTableWriter::createContentStream(const LightingTable& table, 
             if (i < row.cells.size())
             {
                 const QString& text = row.cells[i];
+                const QColor color = i < int(row.cellColors.size()) ? row.cellColors[i] : QColor();
+                if (color.isValid())
+                {
+                    stream += Helper::number(color.redF()) + ' ' + Helper::number(color.greenF()) + ' ' + Helper::number(color.blueF()) + " rg\n";
+                }
                 const pdf::PDFStampFont font = row.bold ? pdf::PDFStampFont::HelveticaBold : pdf::PDFStampFont::Helvetica;
                 pdf::PDFReal textX = x + padding;
                 if (Helper::isNumber(text))
@@ -315,6 +322,10 @@ QByteArray LightingTableWriter::createContentStream(const LightingTable& table, 
                     textX = x + widths[i] - padding - pdf::PDFPageStamper::getTextWidth(font, Helper::getCellText(text), fontSize);
                 }
                 Helper::appendText(stream, text, row.bold, fontSize, QPointF(textX, bottom + baselineOffset));
+                if (color.isValid())
+                {
+                    stream += "0 g\n";
+                }
             }
             x += widths[i];
         }
@@ -667,6 +678,8 @@ QByteArray LightingTableWriter::getKindKey(LightingTableKind kind)
             return QByteArrayLiteral("FootcandleStats");
         case LightingTableKind::WireTakeoff:
             return QByteArrayLiteral("WireTakeoff");
+        case LightingTableKind::CodeCheck:
+            return QByteArrayLiteral("CodeCheck");
         default:
             break;
     }
@@ -676,7 +689,7 @@ QByteArray LightingTableWriter::getKindKey(LightingTableKind kind)
 
 LightingTableKind LightingTableWriter::getKindFromKey(const QByteArray& key)
 {
-    for (LightingTableKind kind : { LightingTableKind::Legend, LightingTableKind::FootcandleStats, LightingTableKind::WireTakeoff })
+    for (LightingTableKind kind : { LightingTableKind::Legend, LightingTableKind::FootcandleStats, LightingTableKind::WireTakeoff, LightingTableKind::CodeCheck })
     {
         if (getKindKey(kind) == key)
         {

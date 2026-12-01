@@ -113,8 +113,16 @@ private:
     void onWireTakeoffTriggered();
     void onPlacePointPicked(pdf::PDFInteger pageIndex, QPolygonF points);
     void onFootcandleAreaPicked(pdf::PDFInteger pageIndex, QPolygonF points);
+    void onCodeCheckAreaPicked(pdf::PDFInteger pageIndex, QPolygonF points);
     void onScheduleAreaPicked(pdf::PDFInteger pageIndex, QPolygonF points);
     void onWireRunPicked(pdf::PDFInteger pageIndex, QPolygonF points);
+
+    /// Shows the code check of the areas and places its table next to the area
+    /// \param pageIndex Index of the page
+    /// \param points Area picked on the page
+    /// \param areas Calculation areas
+    /// \param sourceText Text describing, where the values come from
+    void showCodeCheck(pdf::PDFInteger pageIndex, const QPolygonF& points, const LightingCalcAreas& areas, const QString& sourceText);
 
     /// Starts the placement of a table by a click on the sheet
     void startPlacement(Placement placement);
@@ -152,6 +160,7 @@ private:
     QAction* m_placeSetLegendAction;
     QAction* m_updateTablesAction;
     QAction* m_footcandleAction;
+    QAction* m_codeCheckAction;
     QAction* m_scheduleAction;
     QAction* m_wireRunAction;
     QAction* m_wireTakeoffAction;
@@ -159,6 +168,7 @@ private:
 
     LightingShapeTool* m_placeTool;
     LightingShapeTool* m_footcandleTool;
+    LightingShapeTool* m_codeCheckTool;
     LightingShapeTool* m_scheduleTool;
     LightingShapeTool* m_wireRunTool;
 
@@ -172,6 +182,8 @@ private:
     std::map<pdf::PDFInteger, FootcandleValues> m_pageValues;
 
     FootcandleSettings m_footcandleSettings;
+    LightingCriteria m_codeCriteria;
+    LightingCriteriaList m_codePresets;
     QString m_lastCircuit;
     int m_lastConductors;
     pdf::PDFReal m_manualPaperInches;

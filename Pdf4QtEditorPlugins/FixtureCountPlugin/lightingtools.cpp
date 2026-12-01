@@ -41,6 +41,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QJsonDocument>
 #include <QMessageBox>
 #include <QSettings>
 
@@ -56,12 +57,14 @@ LightingTools::LightingTools(QObject* parent) :
     m_placeSetLegendAction(nullptr),
     m_updateTablesAction(nullptr),
     m_footcandleAction(nullptr),
+    m_codeCheckAction(nullptr),
     m_scheduleAction(nullptr),
     m_wireRunAction(nullptr),
     m_wireTakeoffAction(nullptr),
     m_placeAction(nullptr),
     m_placeTool(nullptr),
     m_footcandleTool(nullptr),
+    m_codeCheckTool(nullptr),
     m_scheduleTool(nullptr),
     m_wireRunTool(nullptr),
     m_placement(Placement::None),
@@ -82,6 +85,7 @@ void LightingTools::initialize(pdf::PDFWidget* widget, pdf::IPluginDataExchange*
     m_placeSetLegendAction = new QAction(QIcon(":/pdfplugins/fixturecount/legend-set.svg"), tr("Place &Set Legend"), this);
     m_updateTablesAction = new QAction(QIcon(":/pdfplugins/fixturecount/update-legend.svg"), tr("&Update Tables"), this);
     m_footcandleAction = new QAction(QIcon(":/pdfplugins/fixturecount/footcandle.svg"), tr("&Footcandle Grid Stats"), this);
+    m_codeCheckAction = new QAction(QIcon(":/pdfplugins/fixturecount/code-check.svg"), tr("Lighting &Code Check"), this);
     m_scheduleAction = new QAction(QIcon(":/pdfplugins/fixturecount/schedule.svg"), tr("Read Fixture &Schedule"), this);
     m_wireRunAction = new QAction(QIcon(":/pdfplugins/fixturecount/wire-run.svg"), tr("&Wire Run"), this);
     m_wireTakeoffAction = new QAction(QIcon(":/pdfplugins/fixturecount/takeoff.svg"), tr("Wire &Takeoff..."), this);
@@ -91,6 +95,7 @@ void LightingTools::initialize(pdf::PDFWidget* widget, pdf::IPluginDataExchange*
     m_placeSetLegendAction->setObjectName("lighting_PlaceSetLegendAction");
     m_updateTablesAction->setObjectName("lighting_UpdateTablesAction");
     m_footcandleAction->setObjectName("lighting_FootcandleStatsAction");
+    m_codeCheckAction->setObjectName("lighting_CodeCheckAction");
     m_scheduleAction->setObjectName("lighting_ReadScheduleAction");
     m_wireRunAction->setObjectName("lighting_WireRunAction");
     m_wireTakeoffAction->setObjectName("lighting_WireTakeoffAction");
@@ -100,11 +105,13 @@ void LightingTools::initialize(pdf::PDFWidget* widget, pdf::IPluginDataExchange*
     m_placeSetLegendAction->setToolTip(tr("Place a legend of the fixture types counted on all sheets: click where its top left corner goes. It updates itself with the count."));
     m_updateTablesAction->setToolTip(tr("Rewrite the legends and wire takeoff tables on the sheets with the current count and runs (needed only after markers were deleted as ordinary comments)"));
     m_footcandleAction->setToolTip(tr("Footcandle grid statistics: drag a box or click the corners of an area over the calculation points to get Avg, Max, Min, Avg:Min and Max:Min"));
+    m_codeCheckAction->setToolTip(tr("Lighting code check: drag a box around the statistics table of the plan (or over the calculation points of an area) to compare Avg, Max, Min, Avg:Min and Max:Min with the targets of a code and show pass or fail"));
     m_scheduleAction->setToolTip(tr("Read a fixture schedule: drag a box around the schedule on the sheet to export it to Excel or to create the fixture types of the count"));
     m_wireRunAction->setToolTip(tr("Wire run: click the points of a conduit run between the fixtures of a circuit, double click or Enter to finish"));
     m_wireTakeoffAction->setToolTip(tr("Wire and conduit takeoff by circuit with the drops per fixture and the waste, export to Excel or place on the sheet"));
 
     m_footcandleAction->setCheckable(true);
+    m_codeCheckAction->setCheckable(true);
     m_scheduleAction->setCheckable(true);
     m_wireRunAction->setCheckable(true);
     m_placeAction->setCheckable(true);
@@ -112,11 +119,14 @@ void LightingTools::initialize(pdf::PDFWidget* widget, pdf::IPluginDataExchange*
     pdf::PDFDrawWidgetProxy* proxy = widget->getDrawWidgetProxy();
     m_placeTool = new LightingShapeTool(proxy, LightingShapeTool::Mode::Point, m_placeAction, this);
     m_footcandleTool = new LightingShapeTool(proxy, LightingShapeTool::Mode::Area, m_footcandleAction, this);
+    m_codeCheckTool = new LightingShapeTool(proxy, LightingShapeTool::Mode::Area, m_codeCheckAction, this);
     m_scheduleTool = new LightingShapeTool(proxy, LightingShapeTool::Mode::Area, m_scheduleAction, this);
     m_wireRunTool = new LightingShapeTool(proxy, LightingShapeTool::Mode::Polyline, m_wireRunAction, this);
 
     m_footcandleTool->setColor(QColor(230, 161, 0));
     m_footcandleTool->setHelpMessage(tr("Drag a box over the calculation points, or click the corners of the area and double click to finish. Backspace removes the last corner, Esc cancels."));
+    m_codeCheckTool->setColor(QColor(0, 128, 0));
+    m_codeCheckTool->setHelpMessage(tr("Drag a box around the statistics table of the plan (calculation summary), or over the calculation points of an area. Esc cancels."));
     m_scheduleTool->setHelpMessage(tr("Drag a box around the fixture schedule (include its header row)."));
     m_wireRunTool->setHelpMessage(tr("Click the points of the run from fixture to fixture, double click, Enter or right click to finish. Backspace removes the last point, Esc cancels."));
 
@@ -159,6 +169,7 @@ void LightingTools::initialize(pdf::PDFWidget* widget, pdf::IPluginDataExchange*
     pdf::PDFToolManager* toolManager = widget->getToolManager();
     toolManager->addTool(m_placeTool);
     toolManager->addTool(m_footcandleTool);
+    toolManager->addTool(m_codeCheckTool);
     toolManager->addTool(m_scheduleTool);
     toolManager->addTool(m_wireRunTool);
 
@@ -168,6 +179,7 @@ void LightingTools::initialize(pdf::PDFWidget* widget, pdf::IPluginDataExchange*
     connect(m_wireTakeoffAction, &QAction::triggered, this, &LightingTools::onWireTakeoffTriggered);
     connect(m_placeTool, &LightingShapeTool::shapePicked, this, &LightingTools::onPlacePointPicked);
     connect(m_footcandleTool, &LightingShapeTool::shapePicked, this, &LightingTools::onFootcandleAreaPicked);
+    connect(m_codeCheckTool, &LightingShapeTool::shapePicked, this, &LightingTools::onCodeCheckAreaPicked);
     connect(m_scheduleTool, &LightingShapeTool::shapePicked, this, &LightingTools::onScheduleAreaPicked);
     connect(m_wireRunTool, &LightingShapeTool::shapePicked, this, &LightingTools::onWireRunPicked);
     connect(m_placeTool, &LightingShapeTool::toolActivityChanged, this, [this](bool active)
@@ -193,7 +205,7 @@ void LightingTools::setDocument(pdf::PDFDocument* document)
 std::vector<QAction*> LightingTools::getActions() const
 {
     return { m_placeSheetLegendAction, m_placeSetLegendAction, m_updateTablesAction,
-             m_footcandleAction,
+             m_footcandleAction, m_codeCheckAction,
              m_scheduleAction,
              m_wireRunAction, m_wireTakeoffAction };
 }
@@ -444,6 +456,15 @@ void LightingTools::onFootcandleAreaPicked(pdf::PDFInteger pageIndex, QPolygonF 
     m_footcandleSettings = dialog.getSettings();
     saveSettings();
 
+    if (result == FootcandleStatsDialog::CodeCheckResult)
+    {
+        const FootcandleStatistics statistics = dialog.getStatistics();
+        const QString label = m_footcandleSettings.label.isEmpty() ? tr("Selected Area") : m_footcandleSettings.label;
+        showCodeCheck(pageIndex, points, { LightingCalcArea::fromStatistics(statistics, label, m_footcandleSettings.unit) },
+                      tr("Computed from the calculation points in the area (%1 points).").arg(statistics.count));
+        return;
+    }
+
     if (result != FootcandleStatsDialog::PlaceResult || !canModifyDocument())
     {
         return;
@@ -457,6 +478,63 @@ void LightingTools::onFootcandleAreaPicked(pdf::PDFInteger pageIndex, QPolygonF 
     pdf::PDFDocumentModifier modifier(m_document);
     LightingTableWriter::createTable(modifier.getBuilder(), page->getPageReference(), page->getPageRotation(), topLeft, table,
                                      LightingTableKind::FootcandleStats, LightingLegendScope::Sheet, fontSize);
+    finishModification(modifier);
+}
+
+void LightingTools::onCodeCheckAreaPicked(pdf::PDFInteger pageIndex, QPolygonF points)
+{
+    if (!m_document)
+    {
+        return;
+    }
+
+    const pdf::PDFTextLayout& layout = getTextLayout(pageIndex);
+
+    // Statistics table printed on the plan by the lighting software
+    const LightingCalcAreas tableAreas = LightingCodeCheck::readSummaryTable(FixtureSchedule::readTable(layout, points));
+    if (!tableAreas.empty())
+    {
+        showCodeCheck(pageIndex, points, tableAreas, tr("Areas read from the statistics table on the sheet: %1. Check the values, they can be corrected in the table.").arg(tableAreas.size()));
+        return;
+    }
+
+    // Calculation points of an area (plans without a statistics table)
+    const FootcandleValues values = FootcandleGrid::collectValues(layout, points);
+    const FootcandleStatistics statistics = FootcandleStatistics::compute(values, m_footcandleSettings.ignoreZeros);
+    if (statistics.isValid())
+    {
+        const QString label = m_footcandleSettings.label.isEmpty() ? tr("Selected Area") : m_footcandleSettings.label;
+        const QString source = m_footcandleSettings.ignoreZeros ? tr("No statistics table in the box. Computed from the calculation points in the area (%1 points, points with 0.0 left out).").arg(statistics.count)
+                                                                : tr("No statistics table in the box. Computed from the calculation points in the area (%1 points, points with 0.0 included: draw the area along the paved surface).").arg(statistics.count);
+        showCodeCheck(pageIndex, points, { LightingCalcArea::fromStatistics(statistics, label, m_footcandleSettings.unit) }, source);
+        return;
+    }
+
+    showCodeCheck(pageIndex, points, { }, tr("No statistics table or calculation points were found in the box (a scanned table is not text). Add an area and type its values."));
+}
+
+void LightingTools::showCodeCheck(pdf::PDFInteger pageIndex, const QPolygonF& points, const LightingCalcAreas& areas, const QString& sourceText)
+{
+    LightingCodeCheckDialog dialog(areas, m_codeCriteria, m_codePresets, m_widget);
+    dialog.setSourceText(sourceText);
+    const int result = dialog.exec();
+    m_codeCriteria = dialog.getCriteria();
+    m_codePresets = dialog.getUserPresets();
+    saveSettings();
+
+    if (result != LightingCodeCheckDialog::PlaceResult || !canModifyDocument())
+    {
+        return;
+    }
+
+    const pdf::PDFPage* page = m_document->getCatalog()->getPage(pageIndex);
+    const pdf::PDFReal fontSize = LightingTableWriter::getDefaultFontSize(page->getRotatedMediaBox().size());
+    const LightingTable table = LightingCodeCheck::createTable(dialog.getAreas(), m_codeCriteria);
+    const QPointF topLeft = getTablePositionNextToArea(points, LightingTableWriter::getTableSize(table, fontSize), page->getCropBox(), page->getPageRotation());
+
+    pdf::PDFDocumentModifier modifier(m_document);
+    LightingTableWriter::createTable(modifier.getBuilder(), page->getPageReference(), page->getPageRotation(), topLeft, table,
+                                     LightingTableKind::CodeCheck, LightingLegendScope::Sheet, fontSize);
     finishModification(modifier);
 }
 
@@ -662,6 +740,11 @@ void LightingTools::loadSettings()
     m_manualPaperInches = qBound(0.001, settings.value("manualPaperInches", 1.0).toDouble(), 1000.0);
     m_manualRealLength = qBound(0.001, settings.value("manualRealLength", 20.0).toDouble(), 1000000.0);
     m_manualRealUnit = settings.value("manualRealUnit", QStringLiteral("ft")).toString();
+
+    const QJsonDocument criteriaDocument = QJsonDocument::fromJson(settings.value("codeCheckCriteria").toByteArray());
+    m_codeCriteria = criteriaDocument.isObject() ? LightingCriteria::fromJson(criteriaDocument.object()) : LightingCodeCheck::getPresets().front();
+    const QJsonDocument presetsDocument = QJsonDocument::fromJson(settings.value("codeCheckPresets").toByteArray());
+    m_codePresets = presetsDocument.isArray() ? LightingCodeCheck::fromJson(presetsDocument.array()) : LightingCriteriaList();
 }
 
 void LightingTools::saveSettings() const
@@ -675,6 +758,8 @@ void LightingTools::saveSettings() const
     settings.setValue("manualPaperInches", m_manualPaperInches);
     settings.setValue("manualRealLength", m_manualRealLength);
     settings.setValue("manualRealUnit", m_manualRealUnit);
+    settings.setValue("codeCheckCriteria", QJsonDocument(m_codeCriteria.toJson()).toJson(QJsonDocument::Compact));
+    settings.setValue("codeCheckPresets", QJsonDocument(LightingCodeCheck::toJson(m_codePresets)).toJson(QJsonDocument::Compact));
 }
 
 }   // namespace pdfplugin
