@@ -93,6 +93,12 @@ private:
     /// Resets the internal state and prepares it for new reading cycle
     void reset();
 
+    /// Reads all remaining data of the device. Data of a device of a known size
+    /// (a file) are read into a buffer of the exact size - the buffer created
+    /// by QIODevice::readAll for a 300 MB file has a capacity of 512 MB.
+    /// \param device Device opened for reading
+    static QByteArray readAllFromDevice(QIODevice* device);
+
     /// Find a last string in the byte array, scan only \p limit bytes. If string
     /// is not found, then FIND_NOT_FOUND_RESULT is returned, if it is found, then
     /// it position from the beginning of byte array is returned.

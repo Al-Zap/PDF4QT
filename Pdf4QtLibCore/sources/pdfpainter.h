@@ -37,6 +37,7 @@
 #include <QElapsedTimer>
 
 #include <atomic>
+#include <unordered_map>
 
 namespace pdf
 {
@@ -497,6 +498,29 @@ private:
     QList<PDFRenderError> m_errors;
     PDFSnapInfo m_snapInfo;
     QElapsedTimer m_expirationTimer;
+
+    /// Approximate size of the private data of a painter path (without its elements),
+    /// including the overhead of the memory allocations of the data and of its elements
+    static constexpr qint64 PAINTER_PATH_DATA_SIZE = 160;
+
+    /// Approximate size of the private data of a pen (including the data of its brush)
+    static constexpr qint64 PEN_DATA_SIZE = 160;
+
+    /// Approximate size of the private data of a brush
+    static constexpr qint64 BRUSH_DATA_SIZE = 64;
+
+    // Plan sheets exported from CAD programs set the graphic state for each drawn
+    // object, so each path would get its own pen and brush, and each object is
+    // clipped by the rectangle of its viewport - a sheet can have a hundred thousand
+    // clips with only a few different clip paths. Equal pens, brushes and clip paths
+    // are found by their hash while the page is being created, and they share
+    // their data. Lookups are released by optimize(). Colors converted by convertColors()
+    // are shared again.
+    std::unordered_map<size_t, size_t> m_clipLookup;  ///< Hash of the clip path -> index of a clip with this hash
+    std::unordered_map<size_t, QPen> m_penLookup;     ///< Hash of the pen -> pen with this hash
+    std::unordered_map<size_t, QBrush> m_brushLookup; ///< Hash of the brush -> brush with this hash
+    qint64 m_penDataCount = 0;                        ///< Number of the pens with own data
+    qint64 m_brushDataCount = 0;                      ///< Number of the brushes with own data
 };
 
 /// Processor, which processes PDF's page commands and writes them to the precompiled page.

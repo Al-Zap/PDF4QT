@@ -691,6 +691,18 @@ public:
     /// of the regional settings of the user (Excel uses it), on other systems
     /// it is derived from the system locale (see \ref getListSeparator).
     static QChar getSystemListSeparator();
+
+    /// Returns the free memory of the heap back to the operating system. The allocator
+    /// of the GNU C library keeps the memory freed by the worker threads in their arenas,
+    /// so after the compilation of large pages (plan sheets of hundreds of megabytes)
+    /// the process would hold gigabytes of free memory. The memory is returned at most
+    /// once in \p MINIMAL_RELEASE_INTERVAL_MS, it takes milliseconds (tens of milliseconds
+    /// for a gigabyte), so call this function from a worker thread, which is idle. On other
+    /// systems, it does nothing (the heap of Windows returns large free blocks itself).
+    /// \returns false, if the memory was not released, because it was released recently
+    static bool releaseFreeMemory();
+
+    static constexpr qint64 MINIMAL_RELEASE_INTERVAL_MS = 1000;
 };
 
 /// Utilities of the strings
