@@ -380,6 +380,8 @@ void PDFToolAbstractApplication::initializeCommandLineParser(QCommandLineParser*
 
     if (optionFlags.testFlag(Optimize))
     {
+        parser->addPositionalArgument("output", "Optimized document filename. The processed document is overwritten, if it is not given.", "[output]");
+
         for (const PDFToolOptions::OptimizeFeatureInfo& info : PDFToolOptions::getOptimizeFlagInfos())
         {
             parser->addOption(QCommandLineOption(info.option, info.description));
@@ -1180,6 +1182,7 @@ PDFToolOptions PDFToolAbstractApplication::getOptions(QCommandLineParser* parser
 
     if (optionFlags.testFlag(Optimize))
     {
+        options.optimizedDocument = positionalArguments.size() >= 2 ? positionalArguments[1] : QString();
         options.optimizeFlags = pdf::PDFOptimizer::None;
         for (const PDFToolOptions::OptimizeFeatureInfo& info : PDFToolOptions::getOptimizeFlagInfos())
         {

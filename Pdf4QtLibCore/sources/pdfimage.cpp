@@ -1261,12 +1261,15 @@ PDFImage PDFImage::createImage(const PDFDocument* document,
                 std::vector<OPJ_UINT32> ordinaryComponents;
                 std::vector<OPJ_UINT32> alphaComponents;
 
-                bool valid = true;
+                // Damaged data can produce an image without components, or components without
+                // the data (decoding failed), or the color space can be unknown.
                 const OPJ_UINT32 componentCount = jpegImage->numcomps;
+                bool valid = componentCount > 0 && jpegImage->comps && image.m_colorSpace;
                 ordinaryComponents.reserve(componentCount);
-                for (OPJ_UINT32 i = 0; i < componentCount; ++i)
+                for (OPJ_UINT32 i = 0; valid && i < componentCount; ++i)
                 {
-                    if (jpegImage->comps[0].w != jpegImage->comps[i].w ||
+                    if (!jpegImage->comps[i].data ||
+                        jpegImage->comps[0].w != jpegImage->comps[i].w ||
                         jpegImage->comps[0].h != jpegImage->comps[i].h ||
                         jpegImage->comps[0].prec != jpegImage->comps[i].prec ||
                         jpegImage->comps[0].sgnd != jpegImage->comps[i].sgnd)

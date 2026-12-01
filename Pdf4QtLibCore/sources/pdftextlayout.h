@@ -405,6 +405,51 @@ private:
     std::vector<QRectF> m_characterBoundingBoxes;
 };
 
+/// Order of the text blocks of the text layout. Block a is before block b, if
+///
+///   Rule 1: blocks a, b overlap in the x-axis and block a is above block b, or
+///   Rule 2: block a is entirely on the left side of block b and there is no block c,
+///           which is between a, b in the y-axis and which overlaps both a and b
+///           in the x-axis.
+///
+/// Blocks are then ordered by the topological sort - the block with the least number
+/// of the blocks before it, which are not ordered yet, goes first (block with
+/// the lower index, if there are more such blocks), so also cycles are broken.
+///
+/// Plan sheets have thousands of blocks (each footcandle value of a photometric grid
+/// is a block). Search of the block c over all blocks for each pair of blocks takes
+/// O(n^3) time - minutes for a single sheet. Block c is searched by a sweep instead:
+/// for a fixed block b, the candidates c (right edge not before the left edge of b)
+/// are added in the order of their left edges, while blocks a are processed in the
+/// order of their right edges, and a Fenwick tree over the tops of the blocks gives
+/// the minimal bottom of the candidates with the top not above a given value. The
+/// result is identical to the search over all blocks, in O(n^2 log n) time.
+class PDF4QTLIBCORESHARED_EXPORT PDFTextBlockOrdering
+{
+public:
+    PDFTextBlockOrdering() = delete;
+
+    /// Returns the indices of the blocks in the reading order
+    /// \param rects Bounding rectangles of the blocks
+    /// \param isFullSearch Search block c over all blocks (slow, for the tests)
+    static std::vector<size_t> getOrder(const std::vector<QRectF>& rects, bool isFullSearch = false);
+
+private:
+
+    /// Returns true, if block a is before block b by the rule 1
+    static bool isBeforeByRule1(const QRectF& aBB, const QRectF& bBB);
+
+    /// Returns true, if block a is before block b by the rule 2, block c
+    /// is searched over all blocks (slow, used for unusual rectangles only)
+    static bool isBeforeByRule2(const std::vector<QRectF>& rects, size_t aIndex, size_t bIndex);
+
+    /// Finds the blocks before each block by the rule 2 using the sweep
+    /// \param rects Bounding rectangles of the blocks
+    /// \param successors Blocks, which are after the block (edges are added)
+    /// \param predecessorCounts Numbers of the blocks before the block (they are increased)
+    static void addEdgesByRule2(const std::vector<QRectF>& rects, std::vector<std::vector<quint32>>& successors, std::vector<size_t>& predecessorCounts);
+};
+
 /// Text layout of single page. Can handle various fonts, various angles of lines
 /// and vertically oriented text. It performs the "docstrum" algorithm.
 class PDF4QTLIBCORESHARED_EXPORT PDFTextLayout

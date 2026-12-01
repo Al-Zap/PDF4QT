@@ -67,6 +67,7 @@ private slots:
     void storageRoundTrip();
     void storageIsFilledFromMultipleThreads();
     void linesAreDetectedByNearestCharacters();
+    void blockOrderIsSameAsFullSearch();
     void documentBenchmark();
 
 private:
@@ -78,6 +79,10 @@ private:
     };
 
     static qint64 getPrivateMemoryUsage();
+
+    /// Returns the order of the text blocks computed by the original O(n^3) algorithm
+    /// of the text layout (each pair of blocks searches all blocks, sets of the edges)
+    static std::vector<size_t> getBlockOrderByOriginalAlgorithm(const std::vector<QRectF>& rects);
 
     /// Adds a character to the layout
     /// \param layout Layout
@@ -790,6 +795,163 @@ QByteArray TextLayoutTest::getStructureDump(const pdf::PDFTextLayout& textLayout
     }
 
     return dump;
+}
+
+std::vector<size_t> TextLayoutTest::getBlockOrderByOriginalAlgorithm(const std::vector<QRectF>& blockBoundingRects)
+{
+    auto isBeforeByRule1 = [&blockBoundingRects](const size_t aIndex, const size_t bIndex)
+    {
+        const QRectF& aBB = blockBoundingRects[aIndex];
+        const QRectF& bBB = blockBoundingRects[bIndex];
+
+        const bool isOverlappedOnHorizontalAxis = pdf::isRectangleHorizontallyOverlapped(aBB, bBB);
+        const bool isAoverB = aBB.bottom() > bBB.top();
+        return isOverlappedOnHorizontalAxis && isAoverB;
+    };
+    auto isBeforeByRule2 = [&blockBoundingRects](const size_t aIndex, const size_t bIndex)
+    {
+        const QRectF& aBB = blockBoundingRects[aIndex];
+        const QRectF& bBB = blockBoundingRects[bIndex];
+
+        if (aBB.right() < bBB.left())
+        {
+            QRectF abBB = aBB.united(bBB);
+            for (size_t i = 0, count = blockBoundingRects.size(); i < count; ++i)
+            {
+                if (i == aIndex || i == bIndex)
+                {
+                    continue;
+                }
+
+                const QRectF& cBB = blockBoundingRects[i];
+                if (cBB.top() >= abBB.top() && cBB.bottom() <= abBB.bottom())
+                {
+                    if (pdf::isRectangleHorizontallyOverlapped(aBB, cBB) && pdf::isRectangleHorizontallyOverlapped(bBB, cBB))
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            return true;
+        }
+
+        return false;
+    };
+
+    const size_t count = blockBoundingRects.size();
+    std::set<size_t> workBlocks;
+    std::vector<size_t> ordering;
+    std::vector<std::set<size_t>> orderingEdges(count, std::set<size_t>());
+    for (size_t i = 0; i < count; ++i)
+    {
+        workBlocks.insert(workBlocks.end(), i);
+        for (size_t j = 0; j < count; ++j)
+        {
+            if (i != j && (isBeforeByRule1(j, i) || isBeforeByRule2(j, i)))
+            {
+                orderingEdges[i].insert(j);
+            }
+        }
+    }
+
+    while (!workBlocks.empty())
+    {
+        auto it = std::min_element(workBlocks.begin(), workBlocks.end(), [&orderingEdges](const size_t l, const size_t r) { return orderingEdges[l].size() < orderingEdges[r].size(); });
+        ordering.push_back(*it);
+        for (std::set<size_t>& edges : orderingEdges)
+        {
+            edges.erase(*it);
+        }
+        workBlocks.erase(it);
+    }
+
+    return ordering;
+}
+
+void TextLayoutTest::blockOrderIsSameAsFullSearch()
+{
+    // Blocks are ordered by a sweep (a plan sheet has thousands of blocks, the original
+    // algorithm took minutes for a single sheet). The order must be the same as the order
+    // of the original algorithm, also for touching, nested, equal, empty and null
+    // rectangles, rectangles with the same edges and rectangles, which are not normalized
+    // or not finite (these are ordered by the full search).
+    std::mt19937 generator(20261201);
+    std::uniform_real_distribution<qreal> unit(0.0, 1.0);
+
+    auto snap = [](qreal value) { return qRound(value * 4.0) / 4.0; };
+
+    for (int round = 0; round < 60; ++round)
+    {
+        const int count = 1 + round * 3;
+        std::vector<QRectF> rects;
+        for (int i = 0; i < count; ++i)
+        {
+            // Coordinates on a coarse grid, so the edges are often equal
+            const qreal x = snap(unit(generator) * 100.0);
+            const qreal y = snap(unit(generator) * 100.0);
+            const qreal kind = unit(generator);
+            qreal width = snap(unit(generator) * 8.0);
+            qreal height = snap(unit(generator) * 3.0);
+
+            if (kind < 0.1)
+            {
+                // Wide block (note, title)
+                width = snap(20.0 + unit(generator) * 60.0);
+                height = snap(unit(generator) * 15.0);
+            }
+            else if (kind < 0.15)
+            {
+                width = 0.0;
+                height = 0.0;
+            }
+            else if (kind < 0.2 && !rects.empty())
+            {
+                rects.push_back(rects[size_t(unit(generator) * rects.size()) % rects.size()]);
+                continue;
+            }
+
+            rects.emplace_back(x, y, width, height);
+        }
+
+        if (round % 10 == 9)
+        {
+            // Unusual rectangles switch to the full search
+            rects.emplace_back(10.0, 10.0, -5.0, 3.0);
+            rects.emplace_back(std::numeric_limits<qreal>::quiet_NaN(), 10.0, 5.0, 3.0);
+        }
+
+        const std::vector<size_t> expected = getBlockOrderByOriginalAlgorithm(rects);
+        QVERIFY(pdf::PDFTextBlockOrdering::getOrder(rects) == expected);
+        QVERIFY(pdf::PDFTextBlockOrdering::getOrder(rects, true) == expected);
+    }
+
+    // Grid of footcandle values of a photometric plan with a few notes is ordered
+    // quickly (the original algorithm took more than a minute for this grid)
+    std::vector<QRectF> grid;
+    for (int row = 0; row < 80; ++row)
+    {
+        for (int column = 0; column < 100; ++column)
+        {
+            grid.emplace_back(column * 30.0 + (row % 3), row * 20.0, 12.0, 6.0);
+        }
+    }
+    grid.emplace_back(500.0, 700.0, 400.0, 30.0);
+    grid.emplace_back(1500.0, 100.0, 700.0, 10.0);
+
+    QElapsedTimer timer;
+    timer.start();
+    const std::vector<size_t> order = pdf::PDFTextBlockOrdering::getOrder(grid);
+    const qint64 elapsed = timer.elapsed();
+    QCOMPARE(order.size(), grid.size());
+    std::vector<size_t> sortedOrder = order;
+    std::sort(sortedOrder.begin(), sortedOrder.end());
+    for (size_t i = 0; i < sortedOrder.size(); ++i)
+    {
+        QCOMPARE(sortedOrder[i], i);
+    }
+    QVERIFY2(elapsed < 30000, qPrintable(QString("Ordering of %1 blocks took %2 ms").arg(grid.size()).arg(elapsed)));
+    qInfo().noquote() << QString("Ordering of %1 blocks: %2 ms").arg(grid.size()).arg(elapsed);
 }
 
 void TextLayoutTest::documentBenchmark()

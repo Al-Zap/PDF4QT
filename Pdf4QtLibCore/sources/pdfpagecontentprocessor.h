@@ -932,6 +932,7 @@ private:
         const PDFDictionary* m_shadingDictionary;
         const PDFDictionary* m_patternDictionary;
         ProcedureSets m_procedureSets;
+        size_t m_previousStackBase;
     };
 
     class PDFPageContentProcessorGraphicStateSaveRestoreGuard
@@ -1193,6 +1194,10 @@ private:
 
     /// Stack with saved graphic states
     std::stack<PDFPageContentProcessorState> m_stack;
+
+    /// Number of graphic states on the stack, which can't be restored by the content being
+    /// processed (states saved outside of the current form, pattern or glyph procedure)
+    size_t m_stackBase = 0;
 
     /// Stack with transparency groups
     std::stack<PDFTransparencyGroup> m_transparencyGroupStack;
