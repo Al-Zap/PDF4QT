@@ -112,6 +112,7 @@ public:
         RectangleArea,
         Angle,
         Calibrate,  ///< Picks a line of a known real length to calibrate the scale
+        ScaleRegion,///< Picks a rectangle of the sheet, which has its own scale (a detail, an enlarged plan)
         LastStyle
     };
 
@@ -155,6 +156,12 @@ signals:
     /// \param points End points of the line in the page coordinates
     /// \param measuredLength Length of the line in points
     void calibrationLinePicked(pdf::PDFInteger pageIndex, std::vector<QPointF> points, pdf::PDFReal measuredLength);
+
+    /// Emitted by the scale region tool, when the user picks the rectangle
+    /// of a region of the sheet, which has its own scale
+    /// \param pageIndex Page, on which the region was picked
+    /// \param rectangle Region in the page coordinates
+    void scaleRegionPicked(pdf::PDFInteger pageIndex, QRectF rectangle);
 
 private:
     void onPointPicked(pdf::PDFInteger pageIndex, QPointF pagePoint);

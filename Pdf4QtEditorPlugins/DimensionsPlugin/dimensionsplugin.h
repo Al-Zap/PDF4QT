@@ -30,9 +30,12 @@
 
 #include <QObject>
 
+#include <functional>
 #include <map>
+#include <optional>
 
 class QMenu;
+class QPainter;
 class QToolButton;
 class ScaleDialog;
 
@@ -109,6 +112,7 @@ private:
     void onScaleMenuAboutToShow();
     void onDrawSpaceChanged();
     void onCalibrationLinePicked(pdf::PDFInteger pageIndex, std::vector<QPointF> points, pdf::PDFReal measuredLength);
+    void onScaleRegionPicked(pdf::PDFInteger pageIndex, QRectF rectangle);
     void onWindowTitleChanged();
     void onDimensionCreated(Dimension dimension);
 
@@ -150,6 +154,56 @@ private:
     /// more different scales
     DimensionScale getSingleRawViewportScale(pdf::PDFInteger pageIndex) const;
 
+    /// Smallest width and height of a viewport (and of a scale region), in which
+    /// a scale is recognized. CAD applications plot also viewports, which are just
+    /// a sliver - nothing can be measured in them.
+    static constexpr pdf::PDFReal MINIMAL_SCALE_REGION_SIZE = 4.0;
+
+    /// Scale region of a sheet drawn by the user - a part of the sheet drawn
+    /// in its own scale (a detail, an enlarged plan). It is stored in the document
+    /// as a viewport with a measure dictionary (VP entry of the page), so other
+    /// applications see its scale too.
+    struct ScaleRegion
+    {
+        size_t index = 0;           ///< Index in the VP array of the page
+        QRectF rectangle;           ///< Region in the page coordinates
+        QString name;
+        DimensionScale scale;       ///< Scale of the region (invalid, if it can't be interpreted)
+    };
+
+    /// Returns the scale regions drawn by the user on the page, in the order of the VP array
+    std::vector<ScaleRegion> getScaleRegions(pdf::PDFInteger pageIndex) const;
+
+    /// Returns the scale region, whose scale applies at the point, i.e. there is
+    /// no viewport of the drawing with its own scale over it at the point
+    std::optional<ScaleRegion> getScaleRegionAt(pdf::PDFInteger pageIndex, const QPointF& point) const;
+
+    /// Adds a new scale region to the page (\p index has no value), or replaces
+    /// the region at the index. The document is modified, the saved measurements
+    /// are offered to be updated.
+    bool writeScaleRegion(pdf::PDFInteger pageIndex, std::optional<size_t> index, const QRectF& rectangle, const QString& name, const DimensionScale& scale);
+
+    /// Removes the scale region at the index of the VP array of the page
+    bool removeScaleRegion(pdf::PDFInteger pageIndex, size_t index);
+
+    /// Modifies the viewports of the page in a single modification of the document
+    bool modifyScaleRegions(pdf::PDFInteger pageIndex, const std::function<bool(pdf::PDFDocumentBuilder*, pdf::PDFObjectReference)>& modification);
+
+    /// Temporary measurements get the scales of the regions, in which they lie
+    void updateDimensionScales();
+
+    /// Outlines the scale regions and the viewports of the drawing with a scale
+    void drawScaleRegions(QPainter* painter, pdf::PDFInteger pageIndex, const QTransform& pagePointToDevicePointMatrix, const pdf::PDFColorConvertor& convertor) const;
+
+    /// Returns the UserUnit of the page (1.0 for an invalid page)
+    pdf::PDFReal getUserUnit(pdf::PDFInteger pageIndex) const;
+
+    /// Returns the polygon closed by its first point
+    static std::vector<QPointF> getClosedPolygon(std::vector<QPointF> polygon);
+
+    /// Returns the text describing the scale of the sheet without the scale regions
+    QString getSheetScaleText(pdf::PDFInteger pageIndex) const;
+
     /// Measurement annotation created by this plugin, which displays a value
     /// computed with the scale in effect
     struct MeasurementAnnotation
@@ -180,7 +234,8 @@ private:
     DimensionScale getScaleForDisplay(const DimensionScale& scale) const;
 
     /// Returns the distinct scales defined by the viewports of the page
-    std::vector<DimensionScale> getViewportScales(pdf::PDFInteger pageIndex, bool* isUnitAssumed = nullptr) const;
+    /// \param includeUserRegions Include the scale regions drawn by the user
+    std::vector<DimensionScale> getViewportScales(pdf::PDFInteger pageIndex, bool* isUnitAssumed = nullptr, bool includeUserRegions = false) const;
 
     /// Shows the scale dialog for the scale either calibrated or entered by the user
     /// and applies the result
@@ -238,7 +293,8 @@ private:
     /// exactly as it is defined by the document (without the correction)
     /// \param pageIndex Page index
     /// \param point Point in the default user space of the page
-    DimensionScale getRawScaleFromViewport(pdf::PDFInteger pageIndex, const QPointF& point) const;
+    /// \param isUserRegion If not nullptr, it is set to true, if the scale is defined by a scale region of the user
+    DimensionScale getRawScaleFromViewport(pdf::PDFInteger pageIndex, const QPointF& point, bool* isUserRegion = nullptr) const;
 
     /// Returns the scale with the real value multiplied by the correction
     static DimensionScale applyDrawingCorrection(const DimensionScale& scale, pdf::PDFReal correction);
@@ -282,9 +338,15 @@ private:
     /// \param dimension Dimension, for which is the measure created
     pdf::PDFObject createMeasureDictionary(const Dimension& dimension) const;
 
+    /// Creates the measure dictionary, which describes the scale in the units of the measurements
+    /// \param scale Scale
+    /// \param userUnit UserUnit of the page
+    pdf::PDFObject createMeasureDictionary(const DimensionScale& scale, pdf::PDFReal userUnit) const;
+
     /// Returns the text displayed for the dimension, for example "12.50 m"
     /// \param dimension Dimension
-    QString getDimensionText(const Dimension& dimension) const;
+    /// \param isPerimeterOfAreaShown The text of an area contains its perimeter too
+    QString getDimensionText(const Dimension& dimension, bool isPerimeterOfAreaShown = true) const;
 
     /// Returns the localized name of the dimension type
     /// \param type Dimension type
@@ -306,6 +368,7 @@ private:
     QMenu* m_scaleMenu;
     QAction* m_scalePerSheetAction;
     QAction* m_snapToDrawingAction;
+    QAction* m_showScaleRegionsAction;
     QToolButton* m_statusBarScaleButton;
     pdf::PDFInteger m_statusBarPageIndex;
 

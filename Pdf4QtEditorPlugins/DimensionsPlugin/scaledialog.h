@@ -28,6 +28,7 @@
 #include <QDialog>
 
 class QComboBox;
+class QLineEdit;
 
 namespace Ui
 {
@@ -77,6 +78,14 @@ public:
     /// Returns true, if the user has chosen to apply the scale to the current sheet only
     bool isAppliedToThisSheetOnly() const;
 
+    /// Shows the name of a scale region of the sheet, which has its own scale
+    /// (a detail, an enlarged plan). The dialog then defines the scale of the region.
+    /// \param regionName Name of the region
+    void setRegionName(const QString& regionName);
+
+    /// Returns the name of the scale region, see \p setRegionName
+    QString getRegionName() const;
+
 private:
     void initialize(const DimensionScale& scale, Mode mode);
     void initializeUnitComboBox(QComboBox* comboBox, const QByteArray& currentUnitId);
@@ -102,6 +111,9 @@ private:
     /// Choice of the sheets, to which the scale applies, it exists only,
     /// when it was requested by setApplyToSheetChoice
     QComboBox* m_applyToComboBox = nullptr;
+
+    /// Name of the scale region, it exists only, when it was requested by setRegionName
+    QLineEdit* m_regionNameEdit = nullptr;
 };
 
 #endif // SCALEDIALOG_H
