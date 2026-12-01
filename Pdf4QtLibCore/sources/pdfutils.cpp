@@ -666,7 +666,7 @@ QString PDFSysUtils::getUserName()
     return userName;
 }
 
-void PDFSysUtils::releaseFreeMemory()
+bool PDFSysUtils::releaseFreeMemory()
 {
 #if defined(__GLIBC__)
     static std::atomic<qint64> s_lastRelease(std::numeric_limits<qint64>::min() / 2);
@@ -678,11 +678,12 @@ void PDFSysUtils::releaseFreeMemory()
         !s_lastRelease.compare_exchange_strong(lastRelease, now, std::memory_order_relaxed))
     {
         // Memory has been released recently, or another thread releases it just now
-        return;
+        return false;
     }
 
     malloc_trim(0);
 #endif
+    return true;
 }
 
 QChar PDFSysUtils::getListSeparator(const QLocale& locale)

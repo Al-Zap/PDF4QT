@@ -696,10 +696,11 @@ public:
     /// of the GNU C library keeps the memory freed by the worker threads in their arenas,
     /// so after the compilation of large pages (plan sheets of hundreds of megabytes)
     /// the process would hold gigabytes of free memory. The memory is returned at most
-    /// once in \p MINIMAL_RELEASE_INTERVAL_MS, it takes milliseconds, so call this function
-    /// from a worker thread. On other systems, it does nothing (the heap of Windows
-    /// returns large free blocks itself).
-    static void releaseFreeMemory();
+    /// once in \p MINIMAL_RELEASE_INTERVAL_MS, it takes milliseconds (tens of milliseconds
+    /// for a gigabyte), so call this function from a worker thread, which is idle. On other
+    /// systems, it does nothing (the heap of Windows returns large free blocks itself).
+    /// \returns false, if the memory was not released, because it was released recently
+    static bool releaseFreeMemory();
 
     static constexpr qint64 MINIMAL_RELEASE_INTERVAL_MS = 1000;
 };

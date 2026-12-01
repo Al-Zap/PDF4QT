@@ -94,9 +94,8 @@ private:
     void reset();
 
     /// Reads all remaining data of the device. Data of a device of a known size
-    /// (a file) are read into a buffer of the exact size - QIODevice::readAll
-    /// enlarges the buffer by steps, so a buffer of a 300 MB file would have
-    /// a capacity of 512 MB and the data would be copied several times.
+    /// (a file) are read into a buffer of the exact size - the buffer created
+    /// by QIODevice::readAll for a 300 MB file has a capacity of 512 MB.
     /// \param device Device opened for reading
     static QByteArray readAllFromDevice(QIODevice* device);
 

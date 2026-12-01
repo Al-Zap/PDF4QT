@@ -843,26 +843,24 @@ QByteArray PDFDocumentReader::readAllFromDevice(QIODevice* device)
         if (remainingSize > 0 && remainingSize < std::numeric_limits<qsizetype>::max())
         {
             QByteArray result(qsizetype(remainingSize), Qt::Uninitialized);
-            const qint64 readSize = device->read(result.data(), remainingSize);
-
-            if (readSize == remainingSize)
+            qint64 readSize = 0;
+            while (readSize < remainingSize)
             {
-                // Data appended to the file in the meantime are read too
-                if (!device->atEnd())
+                const qint64 currentReadSize = device->read(result.data() + readSize, remainingSize - readSize);
+                if (currentReadSize <= 0)
                 {
-                    result.append(device->readAll());
+                    break;
                 }
-
-                return result;
+                readSize += currentReadSize;
             }
 
-            if (readSize >= 0)
+            if (readSize < remainingSize)
             {
+                // Device is shorter than its size (or an error occurred), data read so far are returned
                 result.truncate(qsizetype(readSize));
-                return result;
             }
 
-            return QByteArray();
+            return result;
         }
     }
 

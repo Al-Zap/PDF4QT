@@ -683,7 +683,8 @@ void PDFPrecompiledPageHelper::share(QPen& pen, std::unordered_map<size_t, QPen>
                              int(pen.joinStyle()), pen.miterLimit(), pen.isCosmetic(), pen.dashOffset(), int(brushStyle));
     if (pen.style() == Qt::CustomDashLine)
     {
-        hash = qHashRange(pen.dashPattern().cbegin(), pen.dashPattern().cend(), hash);
+        const QList<qreal> dashPattern = pen.dashPattern();
+        hash = qHashRange(dashPattern.cbegin(), dashPattern.cend(), hash);
     }
 
     auto it = lookup.find(hash);
@@ -1473,7 +1474,6 @@ void PDFPrecompiledPage::redact(QPainterPath redactPath, const QTransform& matri
                 QTransform currentMatrix = worldMatrixStack.top().inverted();
                 QPainterPath mappedRedactPath = currentMatrix.map(redactPath);
                 m_clips[instruction.dataIndex].clipPath = PDFPathBoolean::subtract(m_clips[instruction.dataIndex].clipPath, mappedRedactPath);
-                m_clips[instruction.dataIndex].isSharedPath = false;
                 m_clips[instruction.dataIndex].updateBounds();
                 break;
             }
@@ -1505,6 +1505,10 @@ void PDFPrecompiledPage::redact(QPainterPath redactPath, const QTransform& matri
     {
         addRestoreGraphicState();
         addPath(Qt::NoPen, QBrush(color), matrix.map(redactPath), false);
+
+        // Page is already optimized, lookups filled by addPath are not needed
+        m_penLookup = std::unordered_map<size_t, QPen>();
+        m_brushLookup = std::unordered_map<size_t, QBrush>();
     }
 }
 
@@ -1528,7 +1532,6 @@ void PDFPrecompiledPage::addClip(QPainterPath path)
     {
         // Copy of the clip shares the data of the path, and its bounds are already computed
         ClipData clipData = m_clips[it->second];
-        clipData.isSharedPath = true;
         m_clips.emplace_back(qMove(clipData));
         return;
     }
@@ -1969,6 +1972,13 @@ void PDFPrecompiledPage::convertColors(const PDFColorConvertor& colorConvertor)
         return;
     }
 
+    // A change of the color detaches the pen (and the brush) from the data shared with the
+    // other paths, so the converted pens and brushes are shared again (see addPath).
+    std::unordered_map<size_t, QPen> penLookup;
+    std::unordered_map<size_t, QBrush> brushLookup;
+    m_penDataCount = 0;
+    m_brushDataCount = 0;
+
     for (PathPaintData& pathData : m_paths)
     {
         if (pathData.pen.style() != Qt::NoPen)
@@ -1979,6 +1989,9 @@ void PDFPrecompiledPage::convertColors(const PDFColorConvertor& colorConvertor)
         {
             pathData.brush.setColor(colorConvertor.convert(pathData.brush.color(), false, pathData.isText));
         }
+
+        PDFPrecompiledPageHelper::share(pathData.pen, penLookup, m_penDataCount);
+        PDFPrecompiledPageHelper::share(pathData.brush, brushLookup, m_brushDataCount);
     }
 
     for (ImageData& imageData : m_images)
@@ -2037,11 +2050,17 @@ void PDFPrecompiledPage::finalize(qint64 compilingTimeNS, QList<PDFRenderError> 
     {
         m_memoryConsumptionEstimate += calculateQPathMemoryConsumption(data.path);
     }
-    for (const ClipData& data : m_clips)
+    // Equal clip paths share their data (see addClip), the data is counted once
+    std::unordered_map<size_t, size_t> countedClips;
+    for (size_t i = 0; i < m_clips.size(); ++i)
     {
-        if (!data.isSharedPath)
+        const QPainterPath& clipPath = m_clips[i].clipPath;
+        const size_t hash = PDFPrecompiledPageHelper::getHash(clipPath);
+        auto it = countedClips.find(hash);
+        if (it == countedClips.end() || !PDFPrecompiledPageHelper::isSame(m_clips[it->second].clipPath, clipPath))
         {
-            m_memoryConsumptionEstimate += calculateQPathMemoryConsumption(data.clipPath);
+            countedClips[hash] = i;
+            m_memoryConsumptionEstimate += calculateQPathMemoryConsumption(clipPath);
         }
     }
     m_memoryConsumptionEstimate += m_penDataCount * PEN_DATA_SIZE;

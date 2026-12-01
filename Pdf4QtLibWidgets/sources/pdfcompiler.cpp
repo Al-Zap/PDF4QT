@@ -50,6 +50,7 @@ PDFAsynchronousPageCompilerWorkerThread::PDFAsynchronousPageCompilerWorkerThread
 void PDFAsynchronousPageCompilerWorkerThread::run()
 {
     QMutexLocker locker(m_mutex);
+    bool isMemoryReleaseNeeded = false;
     while (!isInterruptionRequested())
     {
         std::vector<PDFAsynchronousPageCompiler::CompileTask> tasks = m_compiler->pickTasksForCompilation();
@@ -60,7 +61,19 @@ void PDFAsynchronousPageCompilerWorkerThread::run()
             // with the mutex locked, so the check above and the wait form one atomic
             // step - no wake up can be lost (otherwise stop() could wait forever).
             // The timeout is just a safety net, the loop checks everything again.
-            m_waitCondition->wait(locker.mutex(), QDeadlineTimer(500));
+            const bool isWokenUp = m_waitCondition->wait(locker.mutex(), QDeadlineTimer(500));
+
+            if (!isWokenUp && isMemoryReleaseNeeded)
+            {
+                // Compilation of a page allocates (and frees) hundreds of megabytes in the
+                // threads of the pool. The memory is returned to the system, when nothing
+                // has been compiled for a while (so it doesn't slow down the work and the
+                // pages removed from the cache meanwhile are returned too). Tasks are
+                // picked again after the release, so no wake up is lost.
+                locker.unlock();
+                isMemoryReleaseNeeded = !PDFSysUtils::releaseFreeMemory();
+                locker.relock();
+            }
             continue;
         }
 
@@ -123,11 +136,7 @@ void PDFAsynchronousPageCompilerWorkerThread::run()
         PDFExecutionPolicy::execute(PDFExecutionPolicy::Scope::Page, tasks.begin(), tasks.end(), compilePage);
 
         proxy->getFontCache()->setCacheShrinkEnabled(this, true);
-
-        // Compilation of a page allocates (and frees) hundreds of megabytes
-        // in the threads of the pool, memory is returned to the system here,
-        // also the memory of the pages removed from the cache meanwhile.
-        PDFSysUtils::releaseFreeMemory();
+        isMemoryReleaseNeeded = true;
 
         // Compiled pages are already written by the tasks, relock
         // the mutex to pick new tasks.

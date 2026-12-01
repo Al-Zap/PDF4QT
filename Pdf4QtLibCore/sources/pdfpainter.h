@@ -444,7 +444,6 @@ private:
         QPainterPath clipPath;
         QRectF bounds; ///< Control point rectangle of the clip path
         bool isRectangle = false; ///< Clip path is an axis aligned rectangle equal to \p bounds
-        bool isSharedPath = false; ///< Clip path shares its data with a previous clip of the page
     };
 
     struct PDF4QTLIBCORESHARED_EXPORT ImageData
@@ -515,7 +514,8 @@ private:
     // clipped by the rectangle of its viewport - a sheet can have a hundred thousand
     // clips with only a few different clip paths. Equal pens, brushes and clip paths
     // are found by their hash while the page is being created, and they share
-    // their data. Lookups are released by optimize().
+    // their data. Lookups are released by optimize(). Colors converted by convertColors()
+    // are shared again.
     std::unordered_map<size_t, size_t> m_clipLookup;  ///< Hash of the clip path -> index of a clip with this hash
     std::unordered_map<size_t, QPen> m_penLookup;     ///< Hash of the pen -> pen with this hash
     std::unordered_map<size_t, QBrush> m_brushLookup; ///< Hash of the brush -> brush with this hash
