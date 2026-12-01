@@ -362,6 +362,11 @@ PDFMarkupsListItems PDFMarkupsList::collect(const PDFDocument* document)
                 }
             }
 
+            if (isMeasureValid && !values.empty())
+            {
+                item.scale = measure.getScaleRatio().trimmed();
+            }
+
             if (isAngle && !values.empty())
             {
                 item.angle = values.front().value;
@@ -799,6 +804,7 @@ std::vector<QStringList> PDFMarkupsList::createTable(const PDFMarkupsListItems& 
            << PDFTranslationContext::tr("Area")
            << PDFTranslationContext::tr("Area Unit")
            << PDFTranslationContext::tr("Angle")
+           << PDFTranslationContext::tr("Scale")
            << getColumnTitle(ColumnStatus)
            << PDFTranslationContext::tr("Status By")
            << getColumnTitle(ColumnAuthor)
@@ -820,6 +826,7 @@ std::vector<QStringList> PDFMarkupsList::createTable(const PDFMarkupsListItems& 
             << (item.hasArea() ? formatValue(item.area) : QString())
             << (item.hasArea() ? item.areaUnit : QString())
             << (item.hasAngle() ? formatValue(item.angle) : QString())
+            << item.scale
             << getStatusName(item.status)
             << item.statusAuthor
             << item.author

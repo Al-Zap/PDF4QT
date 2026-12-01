@@ -338,6 +338,8 @@ void MarkupsListTest::measurementsAndCounts()
     QVERIFY(qAbs(area->length - 4.0) < 1e-9);
     QCOMPARE(area->areaUnit, QString("sq ft"));
     QCOMPARE(PDFMarkupsList::getMeasurementText(*area), QString("A = 1 sq ft, P = 4 ft"));
+    QCOMPARE(area->scale, QString("1 in = 1 ft"));
+    QCOMPARE(length->scale, QString("1 in = 1 ft"));
 
     // Fixture type replaces the subject of a count marker
     const PDFMarkupsListItem* count = findItem(items, test.countB2);
@@ -346,6 +348,7 @@ void MarkupsListTest::measurementsAndCounts()
     QCOMPARE(count->subject, QString("B2"));
     QVERIFY(!count->hasLength());
     QVERIFY(PDFMarkupsList::getMeasurementText(*count).isEmpty());
+    QVERIFY(count->scale.isEmpty());
 }
 
 void MarkupsListTest::repliesAndStatus()
@@ -498,7 +501,13 @@ void MarkupsListTest::csvExport()
     const std::vector<QStringList> table = PDFMarkupsList::createTable(items);
 
     QCOMPARE(table.size(), items.size() + 1);
-    QCOMPARE(table.front().size(), 16);
+    QCOMPARE(table.front().size(), 17);
+    const int scaleColumn = int(table.front().indexOf(QString("Scale")));
+    QVERIFY(scaleColumn > 0);
+    for (size_t i = 0; i < items.size(); ++i)
+    {
+        QCOMPARE(table[i + 1][scaleColumn], items[i].scale);
+    }
     for (const QStringList& row : table)
     {
         QCOMPARE(row.size(), table.front().size());

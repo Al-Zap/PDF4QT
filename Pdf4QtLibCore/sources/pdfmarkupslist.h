@@ -108,6 +108,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFMarkupsListItem
     PDFReal area = qQNaN();
     QString areaUnit;
     PDFReal angle = qQNaN();
+    QString scale;              ///< Scale of the measurement (R entry of the measure, for example "1 in = 20 ft")
 
     bool hasLength() const { return !std::isnan(length); }
     bool hasArea() const { return !std::isnan(area); }

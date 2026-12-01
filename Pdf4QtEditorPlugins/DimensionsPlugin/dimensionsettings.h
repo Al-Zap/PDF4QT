@@ -125,6 +125,10 @@ struct DimensionsPluginSettings
     /// (end points, intersections, midpoints and points on the lines)
     bool isSnapToDrawing = true;
 
+    /// If true, then the regions of the sheets with their own scale (scale regions
+    /// drawn by the user and viewports of the drawing) are outlined with their scales
+    bool isScaleRegionsShown = true;
+
     /// True, if the units were selected by the user in the settings. Until then,
     /// the units follow the drawing - a drawing with a scale in feet is measured
     /// in feet, even if the locale of the system is metric, and vice versa.

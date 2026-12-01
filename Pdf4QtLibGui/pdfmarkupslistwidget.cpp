@@ -380,6 +380,12 @@ void PDFMarkupsListWidget::rebuild()
 
                 case pdf::PDFMarkupsList::ColumnMeasurement:
                     cell->setData(item.hasArea() ? item.area : (item.hasLength() ? item.length : (item.hasAngle() ? item.angle : -1.0)), PDFMarkupsListWidgetHelper::SortRole);
+                    if (!item.scale.isEmpty())
+                    {
+                        // Sheets with details in other scales are measured in the regions
+                        // of their own scales, the scale tells which one was used
+                        cell->setToolTip(tr("%1\nScale: %2").arg(text, item.scale));
+                    }
                     break;
 
                 case pdf::PDFMarkupsList::ColumnStatus:

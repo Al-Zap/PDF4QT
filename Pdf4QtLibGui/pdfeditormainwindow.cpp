@@ -1458,6 +1458,8 @@ QMenu* PDFEditorMainWindow::addPluginUserInterface(pdf::PDFPlugin* plugin,
 
         std::vector<QAction*> remainingActions = actions;
         const QHash<QString, QString> texts = { { "dimensiontool_CalibrateAction", tr("Calibrate") },
+                                                { "dimensiontool_ScaleRegionAction", tr("Scale Region") },
+                                                { "dimensiontool_ShowScaleRegionsAction", tr("Show Regions") },
                                                 { "dimensiontool_ScaleAction", tr("Drawing Scale") },
                                                 { "dimensiontool_ScalePerSheetAction", tr("This Sheet Only") },
                                                 { "dimensiontool_LinearAction", tr("Length") },
@@ -1472,8 +1474,8 @@ QMenu* PDFEditorMainWindow::addPluginUserInterface(pdf::PDFPlugin* plugin,
                                                 { "dimensiontool_ClearDimensionsAction", tr("Clear") } };
 
         Helper::placeActions(m_ribbon->getGroup("measure", "scale", tr("Scale")), remainingActions,
-                             { "dimensiontool_CalibrateAction", "dimensiontool_ScaleAction" },
-                             { "dimensiontool_ScalePerSheetAction", "dimensiontool_SnapToDrawingAction" }, texts);
+                             { "dimensiontool_CalibrateAction", "dimensiontool_ScaleAction", "dimensiontool_ScaleRegionAction" },
+                             { "dimensiontool_ScalePerSheetAction", "dimensiontool_SnapToDrawingAction", "dimensiontool_ShowScaleRegionsAction" }, texts);
         Helper::placeActions(m_ribbon->getGroup("measure", "measure", tr("Measure")), remainingActions, measureTools.mid(0, 3), measureTools.mid(3), texts);
         Helper::placeActions(m_ribbon->getGroup("measure", "results", tr("Measurements")), remainingActions,
                              { "dimensiontool_ShowDimensionsAction", "dimensiontool_ExportAction" },

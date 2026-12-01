@@ -38,7 +38,7 @@ DimensionTool::DimensionTool(Style style, pdf::PDFDrawWidgetProxy* proxy, QActio
     m_previewPointPixelSize(0),
     m_pickTool(nullptr)
 {
-    const bool isRectanglePicking = style == RectanglePerimeter || style == RectangleArea;
+    const bool isRectanglePicking = style == RectanglePerimeter || style == RectangleArea || style == ScaleRegion;
     const pdf::PDFPickTool::Mode pickingMode = isRectanglePicking ? pdf::PDFPickTool::Mode::Rectangles : pdf::PDFPickTool::Mode::Points;
     m_pickTool = new pdf::PDFPickTool(proxy, pickingMode, this);
     addTool(m_pickTool);
@@ -223,7 +223,7 @@ void DimensionTool::drawPage(QPainter* painter,
         return;
     }
 
-    if (m_style == RectanglePerimeter || m_style == RectangleArea)
+    if (m_style == RectanglePerimeter || m_style == RectangleArea || m_style == ScaleRegion)
     {
         // Nothing to draw, picking tool is already drawing picked rectangle
         return;
@@ -337,6 +337,13 @@ void DimensionTool::onRectanglePicked(pdf::PDFInteger pageIndex, QRectF pageRect
         return;
     }
 
+    if (m_style == ScaleRegion)
+    {
+        // The region does not measure anything, the scale is defined for it
+        Q_EMIT scaleRegionPicked(pageIndex, pageRectangle.normalized());
+        return;
+    }
+
     std::vector<QPointF> points = { pageRectangle.topLeft(), pageRectangle.topRight(), pageRectangle.bottomRight(), pageRectangle.bottomLeft(), pageRectangle.topLeft() };
     Q_ASSERT(Dimension::isComplete(getDimensionType(), points));
     pdf::PDFReal measuredValue = getMeasuredValue(pageIndex, points);
@@ -414,6 +421,7 @@ Dimension::Type DimensionTool::getDimensionType() const
 
         case DimensionTool::Area:
         case DimensionTool::RectangleArea:
+        case DimensionTool::ScaleRegion:
             return Dimension::Type::Area;
 
         case DimensionTool::Angle:

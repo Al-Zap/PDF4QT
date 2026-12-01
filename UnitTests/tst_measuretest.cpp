@@ -24,6 +24,10 @@
 
 #include "pdfdocumentbuilder.h"
 #include "pdfmeasure.h"
+#include "pdfdocumentreader.h"
+#include "pdfdocumentwriter.h"
+
+#include <QBuffer>
 
 class MeasureTest : public QObject
 {
@@ -43,6 +47,7 @@ private slots:
     void test_viewport_parsing();
     void test_viewport_overlapping();
     void test_viewport_missing();
+    void test_viewport_editing();
 
 private:
     /// Creates a number format dictionary. Items are given as pairs of the key
@@ -537,6 +542,92 @@ void MeasureTest::test_viewport_missing()
 
     // A measure, which is not a dictionary, must be invalid, not a crash
     QVERIFY(!pdf::PDFMeasure::parse(&storage, pdf::PDFObject::createInteger(1)).isValid());
+}
+
+void MeasureTest::test_viewport_editing()
+{
+    pdf::PDFDocumentBuilder builder;
+    const pdf::PDFObjectReference page = builder.appendPage(QRectF(0, 0, 1224, 792));
+
+    pdf::PDFObjectFactory measureFactory;
+    measureFactory.beginDictionary();
+    measureFactory.beginDictionaryItem("Type");
+    measureFactory << pdf::WrapName("Measure");
+    measureFactory.endDictionaryItem();
+    measureFactory.beginDictionaryItem("Subtype");
+    measureFactory << pdf::WrapName("RL");
+    measureFactory.endDictionaryItem();
+    measureFactory.beginDictionaryItem("R");
+    measureFactory << QString("1 in = 10 ft");
+    measureFactory.endDictionaryItem();
+    measureFactory.beginDictionaryItem("X");
+    measureFactory << createArray({ createNumberFormat("ft", 10.0 / 72.0) });
+    measureFactory.endDictionaryItem();
+    measureFactory.endDictionary();
+    const pdf::PDFObject measure = measureFactory.takeObject();
+
+    // Viewport of the drawing (plotted by CAD) and a region of the user over it
+    QVERIFY(pdf::PDFViewport::addViewport(&builder, page, pdf::PDFViewport::createViewport(QRectF(0, 0, 1224, 792), "Sheet", measure, false)));
+    QVERIFY(pdf::PDFViewport::addViewport(&builder, page, pdf::PDFViewport::createViewport(QRectF(800, 500, -200, -100), "Detail 3", measure, true)));
+
+    auto getViewports = [&builder, page]()
+    {
+        const pdf::PDFDictionary* dictionary = builder.getDictionaryFromObject(builder.getObjectByReference(page));
+        return pdf::PDFViewport::parseViewports(builder.getStorage(), dictionary->get("VP"));
+    };
+
+    std::vector<pdf::PDFViewport> viewports = getViewports();
+    QCOMPARE(viewports.size(), size_t(2));
+    QVERIFY(!viewports[0].isUserRegion());
+    QVERIFY(viewports[1].isUserRegion());
+    QCOMPARE(viewports[1].getIndex(), size_t(1));
+    QCOMPARE(viewports[1].getName(), QString("Detail 3"));
+    QCOMPARE(viewports[1].getBoundingBox(), QRectF(600, 400, 200, 100));
+    QVERIFY(qFuzzyCompare(viewports[1].getMeasure().getUnitsPerUserSpaceUnit(), 10.0 / 72.0));
+    QCOMPARE(viewports[1].getMeasure().getScaleRatio(), QString("1 in = 10 ft"));
+
+    // The region wins over the viewport of the sheet, it is the last one
+    QCOMPARE(pdf::PDFViewport::findViewportForPoint(viewports, QPointF(700, 450))->getName(), QString("Detail 3"));
+    QCOMPARE(pdf::PDFViewport::findViewportForPoint(viewports, QPointF(100, 100))->getName(), QString("Sheet"));
+
+    // Replace keeps the order, invalid indices and pages are refused
+    QVERIFY(pdf::PDFViewport::replaceViewport(&builder, page, 1, pdf::PDFViewport::createViewport(QRectF(600, 400, 200, 100), "Detail 4", measure, true)));
+    QVERIFY(!pdf::PDFViewport::replaceViewport(&builder, page, 2, pdf::PDFObject()));
+    QVERIFY(!pdf::PDFViewport::removeViewport(&builder, page, 5));
+    QVERIFY(!pdf::PDFViewport::addViewport(&builder, pdf::PDFObjectReference(), pdf::PDFObject()));
+    viewports = getViewports();
+    QCOMPARE(viewports.size(), size_t(2));
+    QCOMPARE(viewports[1].getName(), QString("Detail 4"));
+
+    // Indices count also the viewports skipped by the parser
+    QVERIFY(pdf::PDFViewport::replaceViewport(&builder, page, 0, pdf::PDFObject::createInteger(1)));
+    viewports = getViewports();
+    QCOMPARE(viewports.size(), size_t(1));
+    QCOMPARE(viewports[0].getIndex(), size_t(1));
+
+    // Written, read back - the region is a part of the document
+    pdf::PDFDocument document = builder.build();
+    QBuffer buffer;
+    buffer.open(QBuffer::ReadWrite);
+    pdf::PDFDocumentWriter writer(nullptr);
+    QVERIFY(bool(writer.write(&buffer, &document)));
+
+    pdf::PDFDocumentReader reader(nullptr, [](bool* ok) { *ok = false; return QString(); }, false, false);
+    pdf::PDFDocument readDocument = reader.readFromBuffer(buffer.data());
+    QCOMPARE(reader.getReadingResult(), pdf::PDFDocumentReader::Result::OK);
+    const pdf::PDFPage* readPage = readDocument.getCatalog()->getPage(0);
+    viewports = pdf::PDFViewport::parseViewports(&readDocument.getStorage(), readPage->getViewports(&readDocument.getStorage()));
+    QCOMPARE(viewports.size(), size_t(1));
+    QVERIFY(viewports[0].isUserRegion());
+    QCOMPARE(viewports[0].getName(), QString("Detail 4"));
+
+    // Removal of the last viewports removes the entry
+    pdf::PDFDocumentBuilder readBuilder(&readDocument);
+    QVERIFY(pdf::PDFViewport::removeViewport(&readBuilder, readPage->getPageReference(), 1));
+    QVERIFY(pdf::PDFViewport::removeViewport(&readBuilder, readPage->getPageReference(), 0));
+    const pdf::PDFDictionary* pageDictionary = readBuilder.getDictionaryFromObject(readBuilder.getObjectByReference(readPage->getPageReference()));
+    QVERIFY(!pageDictionary->hasKey("VP"));
+    QVERIFY(pageDictionary->hasKey("MediaBox"));
 }
 
 QTEST_APPLESS_MAIN(MeasureTest)
