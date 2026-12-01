@@ -36,6 +36,7 @@
 #include <regex>
 #include <cctype>
 #include <algorithm>
+#include <limits>
 #include <execution>
 
 namespace pdf
@@ -89,7 +90,7 @@ PDFDocument PDFDocumentReader::readFromDevice(QIODevice* device)
         if (device->isReadable())
         {
             // Do not close the device, it was not opened by us.
-            return readFromBuffer(device->readAll());
+            return readFromBuffer(readAllFromDevice(device));
         }
         else
         {
@@ -99,7 +100,7 @@ PDFDocument PDFDocumentReader::readFromDevice(QIODevice* device)
     }
     else if (device->open(QIODevice::ReadOnly))
     {
-        QByteArray byteArray = device->readAll();
+        QByteArray byteArray = readAllFromDevice(device);
         device->close();
         return readFromBuffer(byteArray);
     }
@@ -623,7 +624,16 @@ PDFDocument PDFDocumentReader::readFromBuffer(const QByteArray& buffer)
         // Hash of a large file takes a long time (more than a second for hundreds
         // of megabytes), it is computed in the background, so the document can
         // be shown immediately. Only few functions need it.
-        std::shared_future<QByteArray> sourceDataHash = std::async(std::launch::async, [buffer]() { return hash(buffer); }).share();
+        // The function object of std::async stays in the shared state as long as the
+        // future exists (it is held by the document), so the buffer is moved out of
+        // the lambda and released, when the hash is computed. Otherwise, the whole
+        // file would be held in the memory together with the document.
+        // (init capture, a simple capture of the buffer would be constant and it can't be moved).
+        std::shared_future<QByteArray> sourceDataHash = std::async(std::launch::async, [sourceData = buffer]() mutable
+        {
+            const QByteArray data = std::move(sourceData);
+            return hash(data);
+        }).share();
         return PDFDocument(std::move(storage), m_version, std::move(sourceDataHash));
     }
     catch (const PDFException &parserException)
@@ -823,6 +833,40 @@ PDFDocument PDFDocumentReader::readDamagedDocumentFromBuffer(const QByteArray& b
     }
 
     return PDFDocument();
+}
+
+QByteArray PDFDocumentReader::readAllFromDevice(QIODevice* device)
+{
+    if (!device->isSequential())
+    {
+        const qint64 remainingSize = device->size() - device->pos();
+        if (remainingSize > 0 && remainingSize < std::numeric_limits<qsizetype>::max())
+        {
+            QByteArray result(qsizetype(remainingSize), Qt::Uninitialized);
+            const qint64 readSize = device->read(result.data(), remainingSize);
+
+            if (readSize == remainingSize)
+            {
+                // Data appended to the file in the meantime are read too
+                if (!device->atEnd())
+                {
+                    result.append(device->readAll());
+                }
+
+                return result;
+            }
+
+            if (readSize >= 0)
+            {
+                result.truncate(qsizetype(readSize));
+                return result;
+            }
+
+            return QByteArray();
+        }
+    }
+
+    return device->readAll();
 }
 
 void PDFDocumentReader::reset()

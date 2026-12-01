@@ -608,7 +608,118 @@ public:
 
     /// Creates a copy of the path, which does not share any data with the original path
     static QPainterPath createIsolatedCopy(const QPainterPath& path);
+
+    /// Returns hash of the elements and of the fill rule of the path
+    static size_t getHash(const QPainterPath& path);
+
+    /// Returns true, if the paths have exactly the same elements and fill rule
+    /// (QPainterPath::operator== compares the coordinates with a tolerance)
+    static bool isSame(const QPainterPath& left, const QPainterPath& right);
+
+    /// Replaces the pen by an equal pen of the lookup, so they share their data.
+    /// Pens painted by a gradient or a texture are not shared.
+    /// \param pen Pen
+    /// \param lookup Lookup of the pens of the page
+    /// \param dataCount Number of the pens with own data, increased for a new pen
+    static void share(QPen& pen, std::unordered_map<size_t, QPen>& lookup, qint64& dataCount);
+
+    /// Replaces the solid brush by an equal brush of the lookup, so they share their data
+    /// \param brush Brush
+    /// \param lookup Lookup of the brushes of the page
+    /// \param dataCount Number of the brushes with own data, increased for a new brush
+    static void share(QBrush& brush, std::unordered_map<size_t, QBrush>& lookup, qint64& dataCount);
 };
+
+size_t PDFPrecompiledPageHelper::getHash(const QPainterPath& path)
+{
+    const int elementCount = path.elementCount();
+    size_t hash = qHashMulti(0, elementCount, int(path.fillRule()));
+    for (int i = 0; i < elementCount; ++i)
+    {
+        const QPainterPath::Element element = path.elementAt(i);
+        hash = qHashMulti(hash, element.x, element.y, int(element.type));
+    }
+    return hash;
+}
+
+bool PDFPrecompiledPageHelper::isSame(const QPainterPath& left, const QPainterPath& right)
+{
+    const int elementCount = left.elementCount();
+    if (elementCount != right.elementCount() || left.fillRule() != right.fillRule())
+    {
+        return false;
+    }
+
+    for (int i = 0; i < elementCount; ++i)
+    {
+        const QPainterPath::Element leftElement = left.elementAt(i);
+        const QPainterPath::Element rightElement = right.elementAt(i);
+        if (leftElement.x != rightElement.x || leftElement.y != rightElement.y || leftElement.type != rightElement.type)
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+void PDFPrecompiledPageHelper::share(QPen& pen, std::unordered_map<size_t, QPen>& lookup, qint64& dataCount)
+{
+    if (pen.style() == Qt::NoPen)
+    {
+        // Pen without the stroke shares the default data
+        return;
+    }
+
+    const Qt::BrushStyle brushStyle = pen.brush().style();
+    if (brushStyle != Qt::SolidPattern && brushStyle != Qt::NoBrush)
+    {
+        // Pen painted by a gradient or a texture is not shared (its brush is not compared)
+        ++dataCount;
+        return;
+    }
+
+    size_t hash = qHashMulti(0, pen.color().rgba64().operator quint64(), int(pen.color().spec()), pen.widthF(), int(pen.style()), int(pen.capStyle()),
+                             int(pen.joinStyle()), pen.miterLimit(), pen.isCosmetic(), pen.dashOffset(), int(brushStyle));
+    if (pen.style() == Qt::CustomDashLine)
+    {
+        hash = qHashRange(pen.dashPattern().cbegin(), pen.dashPattern().cend(), hash);
+    }
+
+    auto it = lookup.find(hash);
+    if (it != lookup.end() && it->second == pen)
+    {
+        pen = it->second;
+        return;
+    }
+
+    lookup[hash] = pen;
+    ++dataCount;
+}
+
+void PDFPrecompiledPageHelper::share(QBrush& brush, std::unordered_map<size_t, QBrush>& lookup, qint64& dataCount)
+{
+    if (brush.style() != Qt::SolidPattern)
+    {
+        // Empty brush shares the default data, gradients and textures are not shared
+        if (brush.style() != Qt::NoBrush)
+        {
+            ++dataCount;
+        }
+        return;
+    }
+
+    const size_t hash = qHashMulti(0, brush.color().rgba64().operator quint64(), int(brush.color().spec()));
+    auto it = lookup.find(hash);
+    if (it != lookup.end() && it->second == brush)
+    {
+        brush = it->second;
+        return;
+    }
+
+    lookup[hash] = brush;
+    ++dataCount;
+}
 
 QRectF PDFPrecompiledPageHelper::getCullRectangle(QPainter* painter, const QRectF& region)
 {
@@ -1362,6 +1473,7 @@ void PDFPrecompiledPage::redact(QPainterPath redactPath, const QTransform& matri
                 QTransform currentMatrix = worldMatrixStack.top().inverted();
                 QPainterPath mappedRedactPath = currentMatrix.map(redactPath);
                 m_clips[instruction.dataIndex].clipPath = PDFPathBoolean::subtract(m_clips[instruction.dataIndex].clipPath, mappedRedactPath);
+                m_clips[instruction.dataIndex].isSharedPath = false;
                 m_clips[instruction.dataIndex].updateBounds();
                 break;
             }
@@ -1398,13 +1510,30 @@ void PDFPrecompiledPage::redact(QPainterPath redactPath, const QTransform& matri
 
 void PDFPrecompiledPage::addPath(QPen pen, QBrush brush, QPainterPath path, bool isText)
 {
+    PDFPrecompiledPageHelper::share(pen, m_penLookup, m_penDataCount);
+    PDFPrecompiledPageHelper::share(brush, m_brushLookup, m_brushDataCount);
+
     m_instructions.emplace_back(InstructionType::DrawPath, m_paths.size());
     m_paths.emplace_back(qMove(pen), qMove(brush), qMove(path), isText);
 }
 
 void PDFPrecompiledPage::addClip(QPainterPath path)
 {
-    m_instructions.emplace_back(InstructionType::Clip, m_clips.size());
+    const size_t clipIndex = m_clips.size();
+    m_instructions.emplace_back(InstructionType::Clip, clipIndex);
+
+    const size_t hash = PDFPrecompiledPageHelper::getHash(path);
+    auto it = m_clipLookup.find(hash);
+    if (it != m_clipLookup.end() && PDFPrecompiledPageHelper::isSame(m_clips[it->second].clipPath, path))
+    {
+        // Copy of the clip shares the data of the path, and its bounds are already computed
+        ClipData clipData = m_clips[it->second];
+        clipData.isSharedPath = true;
+        m_clips.emplace_back(qMove(clipData));
+        return;
+    }
+
+    m_clipLookup[hash] = clipIndex;
     m_clips.emplace_back(qMove(path));
 }
 
@@ -1814,6 +1943,11 @@ void PDFPrecompiledPage::removePathsOfOtherColors(const QColor& color, int toler
 
 void PDFPrecompiledPage::optimize()
 {
+    // Pages are created, lookups of the shared data are no longer needed
+    m_clipLookup = std::unordered_map<size_t, size_t>();
+    m_penLookup = std::unordered_map<size_t, QPen>();
+    m_brushLookup = std::unordered_map<size_t, QBrush>();
+
     m_instructions.shrink_to_fit();
     m_paths.shrink_to_fit();
     m_clips.shrink_to_fit();
@@ -1889,9 +2023,15 @@ void PDFPrecompiledPage::finalize(qint64 compilingTimeNS, QList<PDFRenderError> 
     m_memoryConsumptionEstimate += sizeof(QPainter::CompositionMode) * m_compositionModes.capacity();
     m_memoryConsumptionEstimate += sizeof(PDFRenderError) * m_errors.size();
 
-    auto calculateQPathMemoryConsumption = [](const QPainterPath& path)
+    // Elements of a painter path are only a part of its memory - each path has its private
+    // data and two memory allocations. Plan sheets have hundreds of thousands of small
+    // paths (a single line is a path of two elements), so the estimate would be a third
+    // lower than the real consumption and the cache of the compiled pages would take much
+    // more memory than its limit. Pens and brushes have their private data too.
+    auto calculateQPathMemoryConsumption = [](const QPainterPath& path) -> qint64
     {
-        return sizeof(QPainterPath::Element) * path.capacity();
+        const int capacity = path.capacity();
+        return capacity > 0 ? qint64(sizeof(QPainterPath::Element)) * capacity + PAINTER_PATH_DATA_SIZE : 0;
     };
     for (const PathPaintData& data : m_paths)
     {
@@ -1899,8 +2039,13 @@ void PDFPrecompiledPage::finalize(qint64 compilingTimeNS, QList<PDFRenderError> 
     }
     for (const ClipData& data : m_clips)
     {
-        m_memoryConsumptionEstimate += calculateQPathMemoryConsumption(data.clipPath);
+        if (!data.isSharedPath)
+        {
+            m_memoryConsumptionEstimate += calculateQPathMemoryConsumption(data.clipPath);
+        }
     }
+    m_memoryConsumptionEstimate += m_penDataCount * PEN_DATA_SIZE;
+    m_memoryConsumptionEstimate += m_brushDataCount * BRUSH_DATA_SIZE;
     for (const ImageData& data : m_images)
     {
         m_memoryConsumptionEstimate += data.image.sizeInBytes();

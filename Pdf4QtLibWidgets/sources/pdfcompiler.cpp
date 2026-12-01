@@ -124,6 +124,11 @@ void PDFAsynchronousPageCompilerWorkerThread::run()
 
         proxy->getFontCache()->setCacheShrinkEnabled(this, true);
 
+        // Compilation of a page allocates (and frees) hundreds of megabytes
+        // in the threads of the pool, memory is returned to the system here,
+        // also the memory of the pages removed from the cache meanwhile.
+        PDFSysUtils::releaseFreeMemory();
+
         // Compiled pages are already written by the tasks, relock
         // the mutex to pick new tasks.
         locker.relock();

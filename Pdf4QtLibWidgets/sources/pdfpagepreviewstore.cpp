@@ -457,6 +457,9 @@ void PDFPagePreviewStore::runWorker()
         {
             Q_EMIT previewReady(pageIndex);
         }
+
+        // Preview is created from a compiled page, which has been freed
+        PDFSysUtils::releaseFreeMemory();
     }
 }
 

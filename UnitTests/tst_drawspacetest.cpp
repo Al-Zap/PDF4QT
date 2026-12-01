@@ -30,9 +30,16 @@
 #include "pdfpagepreviewstore.h"
 #include "pdfpagerastercache.h"
 #include "pdfprogress.h"
+#include "pdfrenderer.h"
+#include "pdfpainter.h"
+#include "pdffont.h"
+#include "pdfconstants.h"
+#include "pdfoptionalcontent.h"
 
 #include <QtTest>
+#include <QBuffer>
 #include <QElapsedTimer>
+#include <QPainter>
 #include <QLayout>
 #include <QRandomGenerator>
 #include <QScrollBar>
@@ -52,6 +59,8 @@ private slots:
     void rasterCacheKeepsSharpTaskWhileScrolling();
     void heavyPageBecomesSharpAfterZoomAndScroll();
     void displayedPageDoesNotWaitForPausedPreviews();
+    void compiledPageSharesEqualClipsAndPens();
+    void documentDoesNotHoldSourceData();
 };
 
 struct DrawSpaceFixture
@@ -891,6 +900,142 @@ void DrawSpaceTest::displayedPageDoesNotWaitForPausedPreviews()
 
     QVERIFY(isDisplayed);
     QVERIFY2(elapsed < 7000, qPrintable(QString("The displayed page was painted after %1 ms.").arg(elapsed)));
+}
+
+class CompiledPageMemoryTestHelper
+{
+public:
+    CompiledPageMemoryTestHelper() = delete;
+
+    static constexpr int OBJECT_COUNT = 2000;
+
+    /// Creates a single page document (400 x 400 points), whose content is drawn as
+    /// a plan sheet exported from a CAD program: each object is enclosed in its own
+    /// graphic state, sets its pen and is clipped by the rectangle of the viewport
+    /// (100, 100) - (300, 300). Each line starts inside of the viewport and ends
+    /// outside of it. If \p equalClips is false, the clip rectangles and the widths
+    /// of the lines differ slightly.
+    static QByteArray createFile(bool equalClips)
+    {
+        QByteArray content;
+        for (int i = 0; i < OBJECT_COUNT; ++i)
+        {
+            const double offset = equalClips ? 0.0 : i * 0.0001;
+            const int x = 110 + (i * 7) % 180;
+            const int y = 110 + (i * 13) % 180;
+            content += QString("q %1 %1 200 200 re W n 1 0 0 RG %6 w %2 %3 m %4 %5 l S Q\n").arg(100.0 + offset, 0, 'f', 4).arg(x).arg(y).arg(x + 150).arg(y + 150).arg(2.0 + offset, 0, 'f', 4).toLatin1();
+        }
+
+        QByteArray file = "%PDF-1.7\n";
+        std::vector<qint64> offsets;
+        auto addObject = [&](const QByteArray& object)
+        {
+            offsets.push_back(file.size());
+            file += QByteArray::number(qint64(offsets.size())) + " 0 obj\n" + object + "\nendobj\n";
+        };
+
+        addObject("<< /Type /Catalog /Pages 2 0 R >>");
+        addObject("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        addObject("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Contents 4 0 R /Resources << >> >>");
+        addObject("<< /Length " + QByteArray::number(content.size()) + " >>\nstream\n" + content + "\nendstream");
+
+        const qint64 xrefOffset = file.size();
+        file += "xref\n0 " + QByteArray::number(qint64(offsets.size() + 1)) + "\n0000000000 65535 f \n";
+        for (qint64 offset : offsets)
+        {
+            file += QString("%1 00000 n \n").arg(offset, 10, 10, QChar('0')).toLatin1();
+        }
+        file += "trailer\n<< /Size " + QByteArray::number(qint64(offsets.size() + 1)) + " /Root 1 0 R >>\nstartxref\n" + QByteArray::number(xrefOffset) + "\n%%EOF\n";
+        return file;
+    }
+
+    static pdf::PDFDocument readDocument(const QByteArray& file)
+    {
+        pdf::PDFDocumentReader reader(nullptr, [](bool* ok) { *ok = false; return QString(); }, true, false);
+        pdf::PDFDocument document = reader.readFromBuffer(file);
+        return document;
+    }
+
+    static void compile(const pdf::PDFDocument* document, pdf::PDFPrecompiledPage* page)
+    {
+        pdf::PDFFontCache fontCache(pdf::DEFAULT_FONT_CACHE_LIMIT, pdf::DEFAULT_REALIZED_FONT_CACHE_LIMIT);
+        fontCache.setDocument(pdf::PDFModifiedDocument(const_cast<pdf::PDFDocument*>(document), nullptr));
+        pdf::PDFOptionalContentActivity optionalContentActivity(document, pdf::OCUsage::View, nullptr);
+        pdf::PDFCMSManager cmsManager(nullptr);
+        cmsManager.setDocument(document);
+        pdf::PDFCMSPointer cms = cmsManager.getCurrentCMS();
+        pdf::PDFRenderer renderer(document, &fontCache, nullptr, cms.data(), &optionalContentActivity, pdf::PDFRenderer::getDefaultFeatures(), pdf::PDFMeshQualitySettings());
+        renderer.compile(page, 0);
+    }
+};
+
+void DrawSpaceTest::compiledPageSharesEqualClipsAndPens()
+{
+    const pdf::PDFDocument equalDocument = CompiledPageMemoryTestHelper::readDocument(CompiledPageMemoryTestHelper::createFile(true));
+    const pdf::PDFDocument differentDocument = CompiledPageMemoryTestHelper::readDocument(CompiledPageMemoryTestHelper::createFile(false));
+    QVERIFY(equalDocument.getCatalog()->getPageCount() == 1);
+    QVERIFY(differentDocument.getCatalog()->getPageCount() == 1);
+
+    pdf::PDFPrecompiledPage equalPage;
+    pdf::PDFPrecompiledPage differentPage;
+    CompiledPageMemoryTestHelper::compile(&equalDocument, &equalPage);
+    CompiledPageMemoryTestHelper::compile(&differentDocument, &differentPage);
+    QVERIFY(equalPage.getErrors().isEmpty());
+    QVERIFY(differentPage.getErrors().isEmpty());
+
+    // Clip paths, which differ, have their own data (elements and the private data of
+    // the path, more than 200 bytes each), and so do the pens of different widths (more
+    // than 100 bytes each). Equal clip paths and equal pens share a single one.
+    const qint64 savedMemory = differentPage.getMemoryConsumptionEstimate() - equalPage.getMemoryConsumptionEstimate();
+    QVERIFY2(savedMemory > qint64(CompiledPageMemoryTestHelper::OBJECT_COUNT - 1) * 300,
+             qPrintable(QString("equal %1 B, different %2 B").arg(equalPage.getMemoryConsumptionEstimate()).arg(differentPage.getMemoryConsumptionEstimate())));
+
+    // Shared clips still clip: lines end outside of the viewport, no ink may be outside of it
+    QImage image(400, 400, QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::white);
+    {
+        QPainter painter(&image);
+        const pdf::PDFPage* page = equalDocument.getCatalog()->getPage(0);
+        equalPage.draw(&painter, page->getCropBox(), pdf::PDFRenderer::createPagePointToDevicePointMatrix(page, QRectF(0, 0, 400, 400)), pdf::PDFRenderer::getDefaultFeatures(), 1.0);
+    }
+
+    int inkInside = 0;
+    int inkOutside = 0;
+    for (int y = 0; y < image.height(); ++y)
+    {
+        for (int x = 0; x < image.width(); ++x)
+        {
+            if (qGreen(image.pixel(x, y)) < 128)
+            {
+                // Viewport (100, 100) - (300, 300) in page points, y axis is flipped, 1 pixel of antialiasing
+                const bool isInside = x >= 99 && x <= 301 && y >= 99 && y <= 301;
+                (isInside ? inkInside : inkOutside)++;
+            }
+        }
+    }
+
+    QVERIFY(inkInside > 1000);
+    QCOMPARE(inkOutside, 0);
+}
+
+void DrawSpaceTest::documentDoesNotHoldSourceData()
+{
+    // Hash of the source data is computed in the background, the source data must be released,
+    // when it is computed - otherwise the document holds a copy of the whole file.
+    QByteArray file = CompiledPageMemoryTestHelper::createFile(true);
+    pdf::PDFDocument document = CompiledPageMemoryTestHelper::readDocument(file);
+    QVERIFY(document.getCatalog()->getPageCount() == 1);
+    QVERIFY(!document.getSourceDataHash().isEmpty());
+    QTRY_VERIFY(file.isDetached());
+
+    // Data of a file are read exactly - the same document is read from the device
+    QBuffer buffer(&file);
+    QVERIFY(buffer.open(QIODevice::ReadOnly));
+    pdf::PDFDocumentReader reader(nullptr, [](bool* ok) { *ok = false; return QString(); }, true, false);
+    pdf::PDFDocument deviceDocument = reader.readFromDevice(&buffer);
+    QCOMPARE(reader.getReadingResult(), pdf::PDFDocumentReader::Result::OK);
+    QCOMPARE(reader.getSource().size(), file.size());
+    QCOMPARE(deviceDocument.getSourceDataHash(), document.getSourceDataHash());
 }
 
 QTEST_MAIN(DrawSpaceTest)

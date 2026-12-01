@@ -27,6 +27,7 @@
 #include <QtGlobal>
 #include <QtMath>
 #include <QMutex>
+#include <QElapsedTimer>
 #include "pdfdbgheap.h"
 
 #include <jpeglib.h>
@@ -35,6 +36,13 @@
 #include <openjpeg.h>
 #include <openssl/opensslv.h>
 #include <zlib.h>
+
+#include <atomic>
+#include <limits>
+
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 
 #ifdef Q_OS_WIN
 #define WIN32_LEAN_AND_MEAN
@@ -656,6 +664,25 @@ QString PDFSysUtils::getUserName()
         userName = qgetenv("USERNAME");
     }
     return userName;
+}
+
+void PDFSysUtils::releaseFreeMemory()
+{
+#if defined(__GLIBC__)
+    static std::atomic<qint64> s_lastRelease(std::numeric_limits<qint64>::min() / 2);
+    static const QElapsedTimer s_timer = []() { QElapsedTimer timer; timer.start(); return timer; }();
+
+    const qint64 now = s_timer.elapsed();
+    qint64 lastRelease = s_lastRelease.load(std::memory_order_relaxed);
+    if (now - lastRelease < MINIMAL_RELEASE_INTERVAL_MS ||
+        !s_lastRelease.compare_exchange_strong(lastRelease, now, std::memory_order_relaxed))
+    {
+        // Memory has been released recently, or another thread releases it just now
+        return;
+    }
+
+    malloc_trim(0);
+#endif
 }
 
 QChar PDFSysUtils::getListSeparator(const QLocale& locale)
