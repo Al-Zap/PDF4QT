@@ -482,9 +482,9 @@ void PDFMarkupsListWidget::updateFilterItems()
         m_statusComboBox->addItem(pdf::PDFMarkupsList::getStatusName(pdf::PDFMarkupStatus(i)), i);
     }
 
-    auto restore = [](QComboBox* comboBox, const QVariant& data)
+    auto restore = [](QComboBox* comboBox, const QVariant& itemData)
     {
-        const int index = data.isValid() ? comboBox->findData(data) : 0;
+        const int index = itemData.isValid() ? comboBox->findData(itemData) : 0;
         comboBox->setCurrentIndex(qMax(index, 0));
     };
     restore(m_sheetComboBox, sheet);

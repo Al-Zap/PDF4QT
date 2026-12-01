@@ -837,9 +837,12 @@ void BatchProcessorTest::sameNamesInSubfolders()
         QVERIFY2(result.isSuccess(), qPrintable(result.message));
         QCOMPARE(result.outputFiles, QStringList({ outputPath("Cover (2).txt") }));
 
-        QFile first(outputPath("Cover.txt"));
-        QVERIFY(first.open(QIODevice::ReadOnly));
-        QVERIFY(first.readAll().contains("Arch"));
+        {
+            // Closed before the next run (Windows can't replace an open file)
+            QFile first(outputPath("Cover.txt"));
+            QVERIFY(first.open(QIODevice::ReadOnly));
+            QVERIFY(first.readAll().contains("Arch"));
+        }
 
         // A new batch: the policy applies to the files of the earlier batch again
         processor.restartNumbering();
