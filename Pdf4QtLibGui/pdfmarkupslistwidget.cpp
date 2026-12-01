@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "pdfmarkupslistwidget.h"
+#include "pdfestimatelibrarydialog.h"
 #include "pdfdrawspacecontroller.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfwidgetannotation.h"
@@ -149,7 +150,12 @@ PDFMarkupsListWidget::PDFMarkupsListWidget(pdf::PDFDrawWidgetProxy* proxy, QWidg
     m_summaryView(new QTableView(this)),
     m_model(new QStandardItemModel(this)),
     m_proxyModel(new PDFMarkupsListFilterModel(this)),
-    m_summaryModel(new QStandardItemModel(this))
+    m_summaryModel(new QStandardItemModel(this)),
+    m_estimateButton(new QToolButton(this)),
+    m_estimatePage(new QWidget(this)),
+    m_estimateView(new QTableView(m_estimatePage)),
+    m_estimateModel(new QStandardItemModel(this)),
+    m_estimateTotalLabel(new QLabel(m_estimatePage))
 {
     setObjectName("markupsListWidget");
 
@@ -174,6 +180,11 @@ PDFMarkupsListWidget::PDFMarkupsListWidget(pdf::PDFDrawWidgetProxy* proxy, QWidg
     m_summaryButton->setToolTip(tr("Show the counts, total lengths and areas of the listed markups grouped by subject"));
     m_summaryButton->setCheckable(true);
 
+    m_estimateButton->setObjectName("markupsEstimateButton");
+    m_estimateButton->setText(tr("Estimate"));
+    m_estimateButton->setToolTip(tr("Price the counts and the measured lengths and areas by the assemblies of the price library"));
+    m_estimateButton->setCheckable(true);
+
     m_exportButton->setObjectName("markupsExportButton");
     m_exportButton->setText(tr("Export"));
     m_exportButton->setToolTip(tr("Export the listed markups"));
@@ -182,6 +193,9 @@ PDFMarkupsListWidget::PDFMarkupsListWidget(pdf::PDFDrawWidgetProxy* proxy, QWidg
     exportMenu->addAction(tr("Markups to CSV..."), this, &PDFMarkupsListWidget::onExportCsvTriggered)->setObjectName("actionMarkupsExportCsv");
     exportMenu->addAction(tr("Takeoff Summary to CSV..."), this, &PDFMarkupsListWidget::onExportSummaryCsvTriggered)->setObjectName("actionMarkupsExportSummaryCsv");
     exportMenu->addAction(tr("Summary Report to PDF..."), this, &PDFMarkupsListWidget::onExportPdfTriggered)->setObjectName("actionMarkupsExportPdf");
+    exportMenu->addSeparator();
+    exportMenu->addAction(tr("Estimate to Excel..."), this, [this]() { onExportEstimateTriggered(true); })->setObjectName("actionMarkupsExportEstimateXlsx");
+    exportMenu->addAction(tr("Estimate to CSV..."), this, [this]() { onExportEstimateTriggered(false); })->setObjectName("actionMarkupsExportEstimateCsv");
     m_exportButton->setMenu(exportMenu);
 
     m_countLabel->setObjectName("markupsCountLabel");
@@ -204,6 +218,7 @@ PDFMarkupsListWidget::PDFMarkupsListWidget(pdf::PDFDrawWidgetProxy* proxy, QWidg
     toolbarLayout->addWidget(m_statusComboBox, 1);
     toolbarLayout->addWidget(m_statusButton);
     toolbarLayout->addWidget(m_summaryButton);
+    toolbarLayout->addWidget(m_estimateButton);
     toolbarLayout->addWidget(m_exportButton);
     toolbarLayout->addWidget(m_countLabel);
 
@@ -232,8 +247,36 @@ PDFMarkupsListWidget::PDFMarkupsListWidget(pdf::PDFDrawWidgetProxy* proxy, QWidg
     m_summaryView->setAlternatingRowColors(true);
     m_summaryView->verticalHeader()->hide();
 
+    m_estimateView->setObjectName("markupsEstimateView");
+    m_estimateView->setModel(m_estimateModel);
+    m_estimateView->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_estimateView->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_estimateView->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_estimateView->setWordWrap(false);
+    m_estimateView->verticalHeader()->hide();
+    m_estimateView->verticalHeader()->setDefaultSectionSize(pdf::PDFWidgetUtils::scaleDPI_y(this, 22));
+
+    m_estimateTotalLabel->setObjectName("markupsEstimateTotalLabel");
+    m_estimateTotalLabel->setWordWrap(true);
+    m_estimateTotalLabel->setMinimumWidth(1);
+    QToolButton* priceLibraryButton = new QToolButton(m_estimatePage);
+    priceLibraryButton->setObjectName("markupsPriceLibraryButton");
+    priceLibraryButton->setText(tr("Price Library..."));
+    priceLibraryButton->setToolTip(tr("Edit the cost items and the assemblies (also in the Tool Chest)"));
+
+    QHBoxLayout* estimateBottomLayout = new QHBoxLayout();
+    estimateBottomLayout->setContentsMargins(0, 0, 0, 0);
+    estimateBottomLayout->addWidget(m_estimateTotalLabel, 1);
+    estimateBottomLayout->addWidget(priceLibraryButton);
+
+    QVBoxLayout* estimateLayout = new QVBoxLayout(m_estimatePage);
+    estimateLayout->setContentsMargins(0, 0, 0, 0);
+    estimateLayout->addWidget(m_estimateView, 1);
+    estimateLayout->addLayout(estimateBottomLayout);
+
     m_stackedWidget->addWidget(m_tableView);
     m_stackedWidget->addWidget(m_summaryView);
+    m_stackedWidget->addWidget(m_estimatePage);
 
     QVBoxLayout* layout = new QVBoxLayout(this);
     layout->setContentsMargins(4, 4, 4, 4);
@@ -263,6 +306,9 @@ PDFMarkupsListWidget::PDFMarkupsListWidget(pdf::PDFDrawWidgetProxy* proxy, QWidg
     connect(m_kindComboBox, &QComboBox::currentIndexChanged, this, &PDFMarkupsListWidget::applyFilter);
     connect(m_statusComboBox, &QComboBox::currentIndexChanged, this, &PDFMarkupsListWidget::applyFilter);
     connect(m_summaryButton, &QToolButton::toggled, this, &PDFMarkupsListWidget::setSummaryVisible);
+    connect(m_estimateButton, &QToolButton::toggled, this, &PDFMarkupsListWidget::setEstimateVisible);
+    connect(m_estimateView, &QTableView::doubleClicked, this, &PDFMarkupsListWidget::onEstimateDoubleClicked);
+    connect(priceLibraryButton, &QToolButton::clicked, this, [this]() { editPriceLibrary(); });
     connect(m_tableView->selectionModel(), &QItemSelectionModel::selectionChanged, this, &PDFMarkupsListWidget::onTableSelectionChanged);
     connect(m_tableView, &QTableView::doubleClicked, this, &PDFMarkupsListWidget::onTableDoubleClicked);
     connect(m_tableView, &QTableView::customContextMenuRequested, this, &PDFMarkupsListWidget::onTableContextMenuRequested);
@@ -535,6 +581,7 @@ void PDFMarkupsListWidget::applyFilter()
 {
     static_cast<PDFMarkupsListFilterModel*>(m_proxyModel)->setPredicate([this](int row) { return row >= 0 && row < int(m_items.size()) && isAccepted(m_items[row]); });
     updateSummary();
+    updateEstimate();
     updateCountLabel();
 }
 
@@ -654,11 +701,224 @@ void PDFMarkupsListWidget::setSelectedStatus(pdf::PDFMarkupStatus status)
     setStatus(annotations, status);
 }
 
+void PDFMarkupsListWidget::showPage(QWidget* page)
+{
+    QSignalBlocker summaryBlocker(m_summaryButton);
+    QSignalBlocker estimateBlocker(m_estimateButton);
+    m_summaryButton->setChecked(page == m_summaryView);
+    m_estimateButton->setChecked(page == m_estimatePage);
+    m_stackedWidget->setCurrentWidget(page);
+}
+
 void PDFMarkupsListWidget::setSummaryVisible(bool visible)
 {
-    QSignalBlocker blocker(m_summaryButton);
-    m_summaryButton->setChecked(visible);
-    m_stackedWidget->setCurrentWidget(visible ? static_cast<QWidget*>(m_summaryView) : static_cast<QWidget*>(m_tableView));
+    showPage(visible ? static_cast<QWidget*>(m_summaryView) : static_cast<QWidget*>(m_tableView));
+}
+
+void PDFMarkupsListWidget::setEstimateVisible(bool visible)
+{
+    if (visible)
+    {
+        // The library could have been changed in the tool chest or in another window
+        updateEstimate();
+    }
+    showPage(visible ? m_estimatePage : static_cast<QWidget*>(m_tableView));
+}
+
+bool PDFMarkupsListWidget::isEstimateVisible() const
+{
+    return m_stackedWidget->currentWidget() == m_estimatePage;
+}
+
+void PDFMarkupsListWidget::setEstimateLibraryFileName(const QString& fileName)
+{
+    m_estimateLibraryFileName = fileName;
+    updateEstimate();
+}
+
+QString PDFMarkupsListWidget::getEstimateLibraryFileName() const
+{
+    return m_estimateLibraryFileName.isEmpty() ? pdf::PDFEstimateLibrary::getDefaultFileName() : m_estimateLibraryFileName;
+}
+
+void PDFMarkupsListWidget::updateEstimate()
+{
+    const pdf::PDFEstimateLibrary library = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName);
+    m_estimate = pdf::PDFEstimator::calculate(library, getFilteredItems());
+
+    const std::vector<QStringList> table = pdf::PDFEstimator::createTable(m_estimate);
+    m_estimateModel->clear();
+    m_estimateModel->setHorizontalHeaderLabels(table.front());
+
+    constexpr int UnitCostColumn = 7;
+    constexpr int TotalColumn = 8;
+    const QColor unpricedColor(230, 81, 0);
+
+    for (size_t i = 0; i < m_estimate.lines.size(); ++i)
+    {
+        const pdf::PDFEstimateLine& line = m_estimate.lines[i];
+        const QStringList& texts = table[i + 1];
+
+        QList<QStandardItem*> row;
+        for (int column = 0; column < texts.size(); ++column)
+        {
+            QString text = texts[column];
+            if (line.priced && (column == UnitCostColumn || column == TotalColumn))
+            {
+                text = pdf::PDFEstimator::formatCurrency(column == UnitCostColumn ? line.unitCost : line.total);
+            }
+
+            QStandardItem* cell = new QStandardItem(text);
+            cell->setData(int(i), PDFMarkupsListWidgetHelper::ItemIndexRole);
+            if (column == 1 || column >= 5)
+            {
+                cell->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+            }
+            if (!line.priced)
+            {
+                cell->setForeground(unpricedColor);
+                cell->setToolTip(line.assemblyId.isEmpty() ? tr("Double-click to create an assembly for '%1'").arg(line.takeoffLabel)
+                                                           : tr("Double-click to edit the assembly '%1'").arg(line.assemblyName));
+            }
+            else
+            {
+                cell->setToolTip(tr("Assembly '%1' - double-click to edit it").arg(line.assemblyName));
+            }
+            row << cell;
+        }
+        m_estimateModel->appendRow(row);
+    }
+
+    // Totals (the table has an empty row before them)
+    for (size_t i = m_estimate.lines.size() + 2; i < table.size(); ++i)
+    {
+        const QStringList& texts = table[i];
+        QList<QStandardItem*> row;
+        for (int column = 0; column < texts.size(); ++column)
+        {
+            QStandardItem* cell = new QStandardItem(column == TotalColumn ? pdf::PDFEstimator::formatCurrency(texts[column].toDouble()) : texts[column]);
+            cell->setData(-1, PDFMarkupsListWidgetHelper::ItemIndexRole);
+            if (column >= UnitCostColumn)
+            {
+                cell->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+                QFont font = cell->font();
+                font.setBold(i == table.size() - 1 || column == TotalColumn);
+                cell->setFont(font);
+            }
+            row << cell;
+        }
+        m_estimateModel->appendRow(row);
+    }
+
+    m_estimateView->resizeColumnsToContents();
+
+    QString text;
+    if (library.isEmpty())
+    {
+        text = tr("The price library is empty. Click Price Library to add cost items and assemblies (or an example to start from).");
+    }
+    else
+    {
+        text = tr("Total: %1").arg(pdf::PDFEstimator::formatCurrency(m_estimate.total));
+        if (m_estimate.unpricedCount > 0)
+        {
+            text += QStringLiteral("    ") + tr("%n takeoff item(s) without a price - double-click to add an assembly", nullptr, m_estimate.unpricedCount);
+        }
+    }
+    m_estimateTotalLabel->setText(text);
+}
+
+PDFEstimateLibraryDialog* PDFMarkupsListWidget::createPriceLibraryDialog(const pdf::PDFEstimateLine* unpricedLine)
+{
+    PDFEstimateLibraryDialog* dialog = new PDFEstimateLibraryDialog(pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName), this);
+
+    if (unpricedLine)
+    {
+        if (!unpricedLine->assemblyId.isEmpty())
+        {
+            dialog->selectAssembly(unpricedLine->assemblyId);
+        }
+        else
+        {
+            pdf::PDFAssemblyBasis basis = pdf::PDFAssemblyBasis::Count;
+            QString unit;
+            pdf::PDFReal converted = 0.0;
+            if (unpricedLine->kind == pdf::PDFMarkupKind::Length)
+            {
+                basis = pdf::PDFAssemblyBasis::Length;
+                unit = pdf::PDFEstimator::convertLength(1.0, unpricedLine->takeoffUnit, QStringLiteral("m"), converted) ? unpricedLine->takeoffUnit : QString();
+            }
+            else if (unpricedLine->kind == pdf::PDFMarkupKind::Area)
+            {
+                basis = pdf::PDFAssemblyBasis::Area;
+                unit = pdf::PDFEstimator::convertArea(1.0, unpricedLine->takeoffUnit, QStringLiteral("sq m"), converted) ? unpricedLine->takeoffUnit : QString();
+            }
+            dialog->addAssembly(unpricedLine->takeoffLabel, basis, unit);
+        }
+    }
+
+    return dialog;
+}
+
+bool PDFMarkupsListWidget::applyPriceLibrary(const pdf::PDFEstimateLibrary& library)
+{
+    const bool saved = pdf::PDFEstimateLibrary::save(library, m_estimateLibraryFileName);
+    updateEstimate();
+    return saved;
+}
+
+void PDFMarkupsListWidget::editPriceLibrary(const pdf::PDFEstimateLine* unpricedLine)
+{
+    std::unique_ptr<PDFEstimateLibraryDialog> dialog(createPriceLibraryDialog(unpricedLine));
+    if (dialog->exec() == QDialog::Accepted && !applyPriceLibrary(dialog->getLibrary()))
+    {
+        QMessageBox::critical(this, tr("Price Library"), tr("Can't write the file '%1'.").arg(QDir::toNativeSeparators(getEstimateLibraryFileName())));
+    }
+}
+
+void PDFMarkupsListWidget::onEstimateDoubleClicked(const QModelIndex& index)
+{
+    const int lineIndex = index.data(PDFMarkupsListWidgetHelper::ItemIndexRole).toInt();
+    if (lineIndex >= 0 && size_t(lineIndex) < m_estimate.lines.size())
+    {
+        // The estimate is recalculated by the edit, so the line is copied
+        const pdf::PDFEstimateLine line = m_estimate.lines[lineIndex];
+        editPriceLibrary(&line);
+    }
+}
+
+bool PDFMarkupsListWidget::exportEstimate(const QString& fileName, QString* errorMessage) const
+{
+    const pdf::PDFEstimate estimate = pdf::PDFEstimator::calculate(pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName), getFilteredItems());
+    QString title;
+    if (m_document)
+    {
+        title = m_document->getInfo()->title;
+    }
+    return pdf::PDFEstimator::writeFile(fileName, estimate, title, errorMessage);
+}
+
+void PDFMarkupsListWidget::onExportEstimateTriggered(bool excel)
+{
+    const QString suffix = excel ? QStringLiteral(".xlsx") : QStringLiteral(".csv");
+    const QString filter = excel ? tr("Excel workbooks (*.xlsx)") : tr("CSV files (*.csv)");
+    const QString defaultFileName = QDir(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)).filePath(tr("Estimate") + suffix);
+    QString fileName = QFileDialog::getSaveFileName(this, tr("Export Estimate"), defaultFileName, filter);
+    if (fileName.isEmpty())
+    {
+        return;
+    }
+
+    if (!fileName.endsWith(suffix, Qt::CaseInsensitive))
+    {
+        fileName += suffix;
+    }
+
+    QString errorMessage;
+    if (!exportEstimate(fileName, &errorMessage))
+    {
+        QMessageBox::critical(this, tr("Export Estimate"), errorMessage);
+    }
 }
 
 bool PDFMarkupsListWidget::isSummaryVisible() const

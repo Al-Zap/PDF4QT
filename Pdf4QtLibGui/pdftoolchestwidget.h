@@ -27,6 +27,7 @@
 #include "pdfviewerglobal.h"
 #include "pdfcustomstamp.h"
 #include "pdftoolchest.h"
+#include "pdfestimate.h"
 #include "pdfdocument.h"
 
 #include <QWidget>
@@ -63,17 +64,27 @@ public:
     /// \param parent Parent widget
     /// \param toolChestFileName File of the tool chest (empty means the default file of the user)
     /// \param stampsFileName File of the custom stamps (empty means the default file of the user)
+    /// \param estimateLibraryFileName File of the price library (empty means the default file of the user)
     explicit PDFToolChestWidget(pdf::PDFDrawWidgetProxy* proxy,
                                 pdf::PDFToolManager* toolManager,
                                 QWidget* parent,
                                 QString toolChestFileName = QString(),
-                                QString stampsFileName = QString());
+                                QString stampsFileName = QString(),
+                                QString estimateLibraryFileName = QString());
     virtual ~PDFToolChestWidget() override;
 
     void setDocument(const pdf::PDFModifiedDocument& document);
 
     const pdf::PDFCustomStamps& getStamps() const { return m_stamps; }
     const pdf::PDFToolChestItems& getItems() const { return m_items; }
+    const pdf::PDFEstimateLibrary& getEstimateLibrary() const { return m_estimateLibrary; }
+
+    /// Replaces the price library (cost items and assemblies) and saves it
+    bool setEstimateLibrary(pdf::PDFEstimateLibrary library);
+
+    /// Shows the editor of the price library, the assembly is selected.
+    /// Returns true, if the library was changed.
+    bool editEstimateLibrary(const QString& assemblyId = QString());
 
     /// Replaces the custom stamps and saves them
     void setStamps(pdf::PDFCustomStamps stamps);
@@ -124,13 +135,18 @@ public:
     QListWidget* getStampsListWidget() const { return m_stampsListWidget; }
     QListWidget* getItemsListWidget() const { return m_itemsListWidget; }
     QToolButton* getAddButton() const { return m_addButton; }
+    QListWidget* getAssembliesListWidget() const { return m_assembliesListWidget; }
 
 signals:
     void stampsChanged();
+    void estimateLibraryChanged();
 
 private:
     QString getToolChestFileName() const;
     QString getStampsFileName() const;
+    QString getEstimateLibraryFileName() const;
+    void reloadEstimateLibrary();
+    void updateAssembliesList();
     void reloadFromFiles();
     void reloadItems();
     int reloadAndFindItem(int index);
@@ -153,6 +169,8 @@ private:
     const pdf::PDFDocument* m_document = nullptr;
     QString m_toolChestFileName;
     QString m_stampsFileName;
+    QString m_estimateLibraryFileName;
+    pdf::PDFEstimateLibrary m_estimateLibrary;
     pdf::PDFCustomStamps m_stamps;
     pdf::PDFToolChestItems m_items;
 
@@ -163,6 +181,8 @@ private:
     QToolButton* m_removeButton = nullptr;
     QToolButton* m_moreButton = nullptr;
     QToolButton* m_stampsButton = nullptr;
+    QToolButton* m_estimateLibraryButton = nullptr;
+    QListWidget* m_assembliesListWidget = nullptr;
     QLabel* m_hintLabel = nullptr;
     QFileSystemWatcher* m_fileSystemWatcher = nullptr;
 };

@@ -1,0 +1,133 @@
+// MIT License
+//
+// Copyright (c) 2018-2026 Jakub Melka and Contributors
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+#ifndef PDFESTIMATELIBRARYDIALOG_H
+#define PDFESTIMATELIBRARYDIALOG_H
+
+#include "pdfviewerglobal.h"
+#include "pdfestimate.h"
+
+#include <QDialog>
+
+class QLabel;
+class QLineEdit;
+class QComboBox;
+class QTabWidget;
+class QListWidget;
+class QPushButton;
+class QTableWidget;
+class QDoubleSpinBox;
+
+namespace pdfviewer
+{
+
+/// Editor of the price library: cost items (material, labor, equipment, ...
+/// with their unit costs), assemblies (what a fixture type or a measured length
+/// costs) and the rates of the estimate (sales tax, overhead and profit)
+class PDF4QTLIBGUILIBSHARED_EXPORT PDFEstimateLibraryDialog : public QDialog
+{
+    Q_OBJECT
+
+private:
+    using BaseClass = QDialog;
+
+public:
+    explicit PDFEstimateLibraryDialog(pdf::PDFEstimateLibrary library, QWidget* parent);
+    virtual ~PDFEstimateLibraryDialog() override;
+
+    const pdf::PDFEstimateLibrary& getLibrary() const { return m_library; }
+
+    /// Adds a new cost item and returns its id
+    QString addItem(const QString& name = QString(), pdf::PDFCostCategory category = pdf::PDFCostCategory::Material, const QString& unit = QString(), pdf::PDFReal unitCost = 0.0);
+
+    /// Removes the cost item (also from the assemblies)
+    void removeItem(int row);
+
+    /// Adds a new assembly, selects it and returns its id
+    QString addAssembly(const QString& name, pdf::PDFAssemblyBasis basis = pdf::PDFAssemblyBasis::Count, const QString& unit = QString());
+
+    /// Removes the assembly
+    void removeAssembly(int row);
+
+    /// Selects the assembly (and shows the page of the assemblies)
+    void selectAssembly(const QString& id);
+
+    /// Adds the cost item to the selected assembly
+    void addComponent(const QString& itemId, pdf::PDFReal quantity = 1.0);
+
+    /// Removes the item of the selected assembly
+    void removeComponent(int row);
+
+    /// Adds the items and assemblies of the example library
+    void addExample();
+
+    /// Returns the selected assembly, or nullptr
+    const pdf::PDFAssembly* getSelectedAssembly() const;
+
+    QTabWidget* getTabWidget() const { return m_tabWidget; }
+    QTableWidget* getItemsTable() const { return m_itemsTable; }
+    QListWidget* getAssembliesList() const { return m_assembliesList; }
+    QTableWidget* getComponentsTable() const { return m_componentsTable; }
+    QLineEdit* getAssemblyNameEdit() const { return m_assemblyNameEdit; }
+    QComboBox* getBasisComboBox() const { return m_basisComboBox; }
+    QComboBox* getUnitComboBox() const { return m_unitComboBox; }
+    QLabel* getUnitPriceLabel() const { return m_unitPriceLabel; }
+    QDoubleSpinBox* getTaxSpinBox() const { return m_taxSpinBox; }
+    QDoubleSpinBox* getMarkupSpinBox() const { return m_markupSpinBox; }
+
+private:
+    pdf::PDFAssembly* getSelectedAssemblyMutable();
+    void updateItemsTable();
+    void updateAssembliesList();
+    void updateAssemblyEditor();
+    void updateComponentsTable();
+    void updateUnitPrice();
+    void updateUnitComboBox();
+    QString getAssemblyText(const pdf::PDFAssembly& assembly) const;
+    void onItemCellChanged(int row, int column);
+    void onAssemblySelectionChanged();
+    void onAssemblyNameEdited(const QString& text);
+    void onBasisChanged(int index);
+    void onUnitEdited(const QString& text);
+    void onImportClicked();
+    void onExportClicked();
+
+    pdf::PDFEstimateLibrary m_library;
+    bool m_updating = false;
+
+    QTabWidget* m_tabWidget = nullptr;
+    QTableWidget* m_itemsTable = nullptr;
+    QListWidget* m_assembliesList = nullptr;
+    QWidget* m_assemblyEditor = nullptr;
+    QLineEdit* m_assemblyNameEdit = nullptr;
+    QComboBox* m_basisComboBox = nullptr;
+    QComboBox* m_unitComboBox = nullptr;
+    QTableWidget* m_componentsTable = nullptr;
+    QComboBox* m_addComponentComboBox = nullptr;
+    QLabel* m_unitPriceLabel = nullptr;
+    QDoubleSpinBox* m_taxSpinBox = nullptr;
+    QDoubleSpinBox* m_markupSpinBox = nullptr;
+};
+
+}   // namespace pdfviewer
+
+#endif // PDFESTIMATELIBRARYDIALOG_H
