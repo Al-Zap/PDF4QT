@@ -32,12 +32,16 @@
 #include "pdfcms.h"
 #include "pdfprogress.h"
 #include "pdfmarkupslistwidget.h"
+#include "pdfestimatelibrarydialog.h"
 
 #include <QtTest>
 #include <QBuffer>
 #include <QComboBox>
 #include <QLineEdit>
 #include <QTableView>
+#include <QLabel>
+#include <QToolButton>
+#include <QListWidget>
 #include <QTemporaryDir>
 #include <QItemSelectionModel>
 
@@ -70,6 +74,7 @@ private slots:
     void widgetFilters();
     void widgetSetsStatus();
     void widgetSelectionIsSynchronized();
+    void widgetEstimate();
 
 private:
     /// Test document: two pages with labels, various markups
@@ -749,6 +754,106 @@ void MarkupsListTest::widgetSelectionIsSynchronized()
     fixture.annotations.setSelectedAnnotations({ note });
     QCOMPARE(list->getSelectedItems().size(), size_t(1));
     QCOMPARE(list->getSelectedItems().front().annotation, note);
+}
+
+void MarkupsListTest::widgetEstimate()
+{
+    QTemporaryDir directory;
+    const QString libraryFileName = QDir(directory.path()).filePath("estimate-library.json");
+
+    PDFEstimateLibrary library;
+    library.materialTaxPercent = 10.0;
+    library.markupPercent = 20.0;
+    library.items = { PDFCostItem{ "fixture", "Fixture A1", PDFCostCategory::Material, "ea", 100.0 },
+                      PDFCostItem{ "labor", "Electrician", PDFCostCategory::Labor, "hr", 50.0 },
+                      PDFCostItem{ "conduit", "Conduit", PDFCostCategory::Material, "ft", 2.0 },
+                      PDFCostItem{ "paving", "Paving", PDFCostCategory::Material, "sq ft", 10.0 } };
+    library.assemblies = { PDFAssembly{ "a1", "a1", PDFAssemblyBasis::Count, QString(), { { "fixture", 1.0 }, { "labor", 2.0 } } },
+                           PDFAssembly{ "conduit", "Conduit", PDFAssemblyBasis::Length, "ft", { { "conduit", 1.0 } } },
+                           PDFAssembly{ "parking", "Parking", PDFAssemblyBasis::Area, "sq ft", { { "paving", 1.0 } } } };
+    QVERIFY(PDFEstimateLibrary::save(library, libraryFileName));
+
+    TestDocument test = createTestDocument();
+    MarkupsListFixture fixture(std::move(test.document));
+    pdfviewer::PDFMarkupsListWidget* list = fixture.list.get();
+    list->setEstimateLibraryFileName(libraryFileName);
+
+    // A1: 2 x (100 + 2 x 50) = 400, conduit 1.75 ft x 2 = 3.5, parking 1 sq ft x 10 = 10,
+    // B2 has no assembly, the cloud, the note and the arrow are not a takeoff
+    const PDFEstimate& estimate = list->getEstimate();
+    QCOMPARE(estimate.lines.size(), size_t(5));
+    QCOMPARE(estimate.unpricedCount, 1);
+    QCOMPARE(estimate.subtotal, 413.5);
+    QCOMPARE(estimate.tax, 21.35);
+    QVERIFY(qAbs(estimate.total - 434.85 * 1.2) < 1e-9);
+    QCOMPARE(list->getEstimateView()->model()->rowCount(), 5 + 6);
+    QVERIFY(list->getEstimateTotalLabel()->text().contains("521.82"));
+    QVERIFY(list->getEstimateTotalLabel()->text().contains("1 takeoff item"));
+
+    // Pages of the list
+    list->setEstimateVisible(true);
+    QVERIFY(list->isEstimateVisible());
+    QVERIFY(list->getEstimateButton()->isChecked());
+    list->setSummaryVisible(true);
+    QVERIFY(list->isSummaryVisible());
+    QVERIFY(!list->getEstimateButton()->isChecked());
+    list->getEstimateButton()->click();
+    QVERIFY(list->isEstimateVisible());
+    list->setEstimateVisible(false);
+    QVERIFY(!list->isEstimateVisible() && !list->isSummaryVisible());
+
+    // The estimate follows the filters (sheet LT-1: one A1 marker and the conduit)
+    QComboBox* sheet = list->getSheetFilter();
+    sheet->setCurrentIndex(1);
+    QCOMPARE(list->getEstimate().subtotal, 203.5);
+    QCOMPARE(list->getEstimate().unpricedCount, 0);
+    sheet->setCurrentIndex(0);
+
+    // Exports
+    const QString xlsxFileName = QDir(directory.path()).filePath("estimate.xlsx");
+    const QString csvFileName = QDir(directory.path()).filePath("estimate.csv");
+    QString errorMessage;
+    QVERIFY(list->exportEstimate(xlsxFileName, &errorMessage));
+    QVERIFY(list->exportEstimate(csvFileName, &errorMessage));
+    QFile xlsxFile(xlsxFileName);
+    QVERIFY(xlsxFile.open(QFile::ReadOnly));
+    QVERIFY(xlsxFile.read(2) == "PK");
+    QFile csvFile(csvFileName);
+    QVERIFY(csvFile.open(QFile::ReadOnly));
+    const QString csv = QString::fromUtf8(csvFile.readAll());
+    QVERIFY(csv.contains("B2,1,ea,No assembly"));
+    QVERIFY(csv.contains("Fixture A1"));
+    QVERIFY(csv.contains("Material List"));
+    QVERIFY(!list->exportEstimate(QDir(directory.path()).filePath("missing/estimate.csv"), &errorMessage));
+    QVERIFY(!errorMessage.isEmpty());
+
+    // The line without a price creates a new assembly of its takeoff item
+    auto it = std::find_if(estimate.lines.cbegin(), estimate.lines.cend(), [](const PDFEstimateLine& line) { return !line.priced; });
+    QVERIFY(it != estimate.lines.cend());
+    const PDFEstimateLine unpricedLine = *it;
+    std::unique_ptr<pdfviewer::PDFEstimateLibraryDialog> dialog(list->createPriceLibraryDialog(&unpricedLine));
+    QVERIFY(dialog->getSelectedAssembly());
+    QCOMPARE(dialog->getSelectedAssembly()->name, QString("B2"));
+    QCOMPARE(dialog->getSelectedAssembly()->basis, PDFAssemblyBasis::Count);
+    dialog->addComponent("fixture", 1.0);
+    QVERIFY(list->applyPriceLibrary(dialog->getLibrary()));
+    QCOMPARE(list->getEstimate().unpricedCount, 0);
+    QCOMPARE(list->getEstimate().subtotal, 513.5);
+
+    // A priced line selects its assembly
+    const PDFEstimateLine pricedLine = list->getEstimate().lines.front();
+    dialog.reset(list->createPriceLibraryDialog(&pricedLine));
+    QVERIFY(dialog->getSelectedAssembly());
+    QCOMPARE(dialog->getSelectedAssembly()->id, QString("a1"));
+
+    // A length without an assembly gets an assembly per length in the unit of the takeoff
+    PDFEstimateLine lengthLine;
+    lengthLine.takeoffLabel = "Trench";
+    lengthLine.kind = PDFMarkupKind::Length;
+    lengthLine.takeoffUnit = "m";
+    dialog.reset(list->createPriceLibraryDialog(&lengthLine));
+    QCOMPARE(dialog->getSelectedAssembly()->basis, PDFAssemblyBasis::Length);
+    QCOMPARE(dialog->getSelectedAssembly()->unit, QString("m"));
 }
 
 QTEST_MAIN(MarkupsListTest)

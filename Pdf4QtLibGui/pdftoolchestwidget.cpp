@@ -23,6 +23,7 @@
 
 #include "pdftoolchestwidget.h"
 #include "pdfcustomstampdialog.h"
+#include "pdfestimatelibrarydialog.h"
 #include "pdfplacemarkuptool.h"
 #include "pdfdrawspacecontroller.h"
 #include "pdfwidgetannotation.h"
@@ -56,13 +57,15 @@ PDFToolChestWidget::PDFToolChestWidget(pdf::PDFDrawWidgetProxy* proxy,
                                        pdf::PDFToolManager* toolManager,
                                        QWidget* parent,
                                        QString toolChestFileName,
-                                       QString stampsFileName) :
+                                       QString stampsFileName,
+                                       QString estimateLibraryFileName) :
     BaseClass(parent),
     m_proxy(proxy),
     m_toolManager(toolManager),
     m_placeTool(nullptr),
     m_toolChestFileName(std::move(toolChestFileName)),
-    m_stampsFileName(std::move(stampsFileName))
+    m_stampsFileName(std::move(stampsFileName)),
+    m_estimateLibraryFileName(std::move(estimateLibraryFileName))
 {
     m_placeTool = new pdf::PDFPlaceMarkupTool(proxy, toolManager, nullptr, this);
     if (m_toolManager)
@@ -119,6 +122,19 @@ PDFToolChestWidget::PDFToolChestWidget(pdf::PDFDrawWidgetProxy* proxy,
     m_itemsListWidget->setContextMenuPolicy(Qt::CustomContextMenu);
     m_itemsListWidget->setSelectionMode(QAbstractItemView::SingleSelection);
 
+    QLabel* assembliesLabel = new QLabel(tr("Assemblies and Prices"), this);
+    assembliesLabel->setFont(boldFont);
+
+    m_estimateLibraryButton = new QToolButton(this);
+    m_estimateLibraryButton->setObjectName("estimateLibraryButton");
+    m_estimateLibraryButton->setText(tr("Edit..."));
+    m_estimateLibraryButton->setToolTip(tr("Edit the cost items (material, labor, equipment) and the assemblies, which price the takeoff in the estimate of the markups list"));
+    m_estimateLibraryButton->setAutoRaise(true);
+
+    m_assembliesListWidget = new QListWidget(this);
+    m_assembliesListWidget->setObjectName("assembliesListWidget");
+    m_assembliesListWidget->setToolTip(tr("Assemblies price the fixture types and the measurements with the same name. Double-click to edit."));
+
     m_hintLabel = new QLabel(tr("Select markups on the page and click Add Selected to keep them for later. Click an item, then click on the page to place it (hold Shift to place more copies)."), this);
     m_hintLabel->setWordWrap(true);
     QPalette hintPalette = m_hintLabel->palette();
@@ -141,15 +157,24 @@ PDFToolChestWidget::PDFToolChestWidget(pdf::PDFDrawWidgetProxy* proxy,
     itemsButtonsLayout->addStretch();
     itemsButtonsLayout->addWidget(m_moreButton);
 
+    QHBoxLayout* assembliesHeaderLayout = new QHBoxLayout();
+    assembliesHeaderLayout->addWidget(assembliesLabel);
+    assembliesHeaderLayout->addStretch();
+    assembliesHeaderLayout->addWidget(m_estimateLibraryButton);
+
     QVBoxLayout* layout = new QVBoxLayout(this);
     layout->addLayout(stampsHeaderLayout);
     layout->addWidget(m_stampsListWidget, 2);
     layout->addLayout(itemsHeaderLayout);
     layout->addLayout(itemsButtonsLayout);
     layout->addWidget(m_itemsListWidget, 3);
+    layout->addLayout(assembliesHeaderLayout);
+    layout->addWidget(m_assembliesListWidget, 2);
     layout->addWidget(m_hintLabel);
 
     connect(m_stampsButton, &QToolButton::clicked, this, &PDFToolChestWidget::editStamps);
+    connect(m_estimateLibraryButton, &QToolButton::clicked, this, [this]() { editEstimateLibrary(); });
+    connect(m_assembliesListWidget, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* item) { editEstimateLibrary(item->data(Qt::UserRole).toString()); });
     connect(m_addButton, &QToolButton::clicked, this, &PDFToolChestWidget::addSelectedMarkups);
     connect(m_renameButton, &QToolButton::clicked, this, &PDFToolChestWidget::onRenameClicked);
     connect(m_removeButton, &QToolButton::clicked, this, &PDFToolChestWidget::onRemoveClicked);
@@ -167,13 +192,15 @@ PDFToolChestWidget::PDFToolChestWidget(pdf::PDFDrawWidgetProxy* proxy,
     m_items = pdf::PDFToolChest::load(m_toolChestFileName);
     updateStampsList();
     updateItemsList();
+    m_estimateLibrary = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName);
+    updateAssembliesList();
 
     // Each tab of the editor has its own tool chest panel, all of them share the files.
     // Changes made in another tab (or another editor window) are shown here, and each
     // change starts from the current content of the file, so a change of another panel
     // is never overwritten by an old copy.
     m_fileSystemWatcher = new QFileSystemWatcher(this);
-    for (const QString& fileName : { getToolChestFileName(), getStampsFileName() })
+    for (const QString& fileName : { getToolChestFileName(), getStampsFileName(), getEstimateLibraryFileName() })
     {
         const QString directory = QFileInfo(fileName).absolutePath();
         QDir().mkpath(directory);
@@ -195,8 +222,86 @@ QString PDFToolChestWidget::getStampsFileName() const
     return m_stampsFileName.isEmpty() ? pdf::PDFCustomStampLibrary::getDefaultFileName() : m_stampsFileName;
 }
 
+QString PDFToolChestWidget::getEstimateLibraryFileName() const
+{
+    return m_estimateLibraryFileName.isEmpty() ? pdf::PDFEstimateLibrary::getDefaultFileName() : m_estimateLibraryFileName;
+}
+
+void PDFToolChestWidget::reloadEstimateLibrary()
+{
+    pdf::PDFEstimateLibrary library = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName);
+    if (library != m_estimateLibrary)
+    {
+        m_estimateLibrary = std::move(library);
+        updateAssembliesList();
+        Q_EMIT estimateLibraryChanged();
+    }
+}
+
+void PDFToolChestWidget::updateAssembliesList()
+{
+    m_assembliesListWidget->clear();
+
+    for (const pdf::PDFAssembly& assembly : m_estimateLibrary.assemblies)
+    {
+        const QString unitPrice = pdf::PDFEstimator::formatCurrency(m_estimateLibrary.getUnitPrice(assembly));
+        QListWidgetItem* item = new QListWidgetItem(tr("%1 - %2 / %3").arg(assembly.name, unitPrice, pdf::PDFEstimator::getAssemblyUnit(assembly)), m_assembliesListWidget);
+        item->setData(Qt::UserRole, assembly.id);
+
+        QStringList toolTip;
+        for (const pdf::PDFAssemblyComponent& component : assembly.components)
+        {
+            if (const pdf::PDFCostItem* costItem = m_estimateLibrary.findItem(component.itemId))
+            {
+                toolTip << tr("%1 %2 %3 x %4").arg(pdf::PDFMarkupsList::formatValue(component.quantity), costItem->unit, costItem->name, pdf::PDFEstimator::formatCurrency(costItem->unitCost));
+            }
+        }
+        item->setToolTip(toolTip.join(QChar('\n')));
+    }
+
+    if (m_estimateLibrary.assemblies.empty())
+    {
+        QListWidgetItem* item = new QListWidgetItem(tr("No assemblies yet - click Edit to add your prices"), m_assembliesListWidget);
+        item->setFlags(Qt::NoItemFlags);
+    }
+}
+
+bool PDFToolChestWidget::setEstimateLibrary(pdf::PDFEstimateLibrary library)
+{
+    m_estimateLibrary = std::move(library);
+    const bool saved = pdf::PDFEstimateLibrary::save(m_estimateLibrary, m_estimateLibraryFileName);
+    updateAssembliesList();
+    Q_EMIT estimateLibraryChanged();
+    return saved;
+}
+
+bool PDFToolChestWidget::editEstimateLibrary(const QString& assemblyId)
+{
+    // Start from the current content of the file (it can be changed in another window)
+    reloadEstimateLibrary();
+
+    PDFEstimateLibraryDialog dialog(m_estimateLibrary, this);
+    if (!assemblyId.isEmpty())
+    {
+        dialog.selectAssembly(assemblyId);
+    }
+
+    if (dialog.exec() != QDialog::Accepted || dialog.getLibrary() == m_estimateLibrary)
+    {
+        return false;
+    }
+
+    if (!setEstimateLibrary(dialog.getLibrary()))
+    {
+        QMessageBox::critical(this, tr("Price Library"), tr("Can't write the file '%1'.").arg(QDir::toNativeSeparators(getEstimateLibraryFileName())));
+    }
+    return true;
+}
+
 void PDFToolChestWidget::reloadFromFiles()
 {
+    reloadEstimateLibrary();
+
     pdf::PDFCustomStamps stamps = pdf::PDFCustomStampLibrary::load(m_stampsFileName);
     if (stamps != m_stamps)
     {

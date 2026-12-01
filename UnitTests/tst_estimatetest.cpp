@@ -1,0 +1,847 @@
+// MIT License
+//
+// Copyright (c) 2018-2026 Jakub Melka and Contributors
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+#include "pdfestimate.h"
+#include "pdfestimatelibrarydialog.h"
+
+#include <QtTest>
+#include <QLabel>
+#include <QLineEdit>
+#include <QComboBox>
+#include <QListWidget>
+#include <QTableWidget>
+#include <QDoubleSpinBox>
+#include <QTemporaryDir>
+#include <QXmlStreamReader>
+
+#include <map>
+
+#include <zlib.h>
+
+using namespace pdf;
+
+/// Tests of the priced estimates of the takeoff (PDFEstimateLibrary, PDFEstimator,
+/// PDFEstimateLibraryDialog)
+class EstimateTest : public QObject
+{
+    Q_OBJECT
+
+public:
+    static void initMain()
+    {
+        if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM"))
+        {
+            qputenv("QT_QPA_PLATFORM", "offscreen");
+        }
+    }
+
+private slots:
+    void initTestCase();
+    void libraryJson();
+    void libraryLoadAndSave();
+    void exampleLibrary();
+    void unitConversion();
+    void estimateOfCounts();
+    void estimateOfLengthsAndAreas();
+    void estimateOfMarkups();
+    void unpricedTakeoff();
+    void itemTotals();
+    void table();
+    void csvFile();
+    void xlsxWorkbook();
+    void dialogEditsLibrary();
+    void dialogAssemblies();
+
+private:
+    /// Library: fixture, pole, labor, conduit, wire; assemblies A1 (count) and Trench (per foot)
+    static PDFEstimateLibrary createLibrary();
+
+    static PDFMarkupsSummaryItem createCount(const QString& label, int count);
+    static PDFMarkupsSummaryItem createLength(const QString& label, PDFReal length, const QString& unit);
+    static PDFMarkupsSummaryItem createArea(const QString& label, PDFReal area, const QString& unit);
+
+    /// Reads the files of a ZIP archive (stored or deflated)
+    static std::map<QString, QByteArray> readZipArchive(const QByteArray& archive);
+
+    /// Reads the cells of a worksheet: reference (A1) -> value / formula ("=F4*H4")
+    static std::map<QString, QString> readSheet(const QByteArray& sheet, std::map<QString, QString>* cachedValues = nullptr);
+
+    QTemporaryDir m_temporaryDirectory;
+};
+
+void EstimateTest::initTestCase()
+{
+    QVERIFY(m_temporaryDirectory.isValid());
+    QLocale::setDefault(QLocale::c());
+}
+
+PDFEstimateLibrary EstimateTest::createLibrary()
+{
+    PDFEstimateLibrary library;
+    library.items = { PDFCostItem{ "fixture", "LED area light", PDFCostCategory::Material, "ea", 650.0 },
+                      PDFCostItem{ "pole", "Pole, 20 ft", PDFCostCategory::Material, "ea", 900.0 },
+                      PDFCostItem{ "labor", "Electrician", PDFCostCategory::Labor, "hr", 100.0 },
+                      PDFCostItem{ "conduit", "PVC conduit, 1 in", PDFCostCategory::Material, "ft", 1.5 },
+                      PDFCostItem{ "wire", "THHN #10", PDFCostCategory::Material, "ft", 0.25 },
+                      PDFCostItem{ "trencher", "Trencher", PDFCostCategory::Equipment, "ft", 2.0 } };
+    library.assemblies = { PDFAssembly{ "a1", "A1", PDFAssemblyBasis::Count, QString(), { { "fixture", 1.0 }, { "pole", 1.0 }, { "labor", 3.0 } } },
+                           PDFAssembly{ "trench", "Trench", PDFAssemblyBasis::Length, "ft", { { "conduit", 1.0 }, { "wire", 3.0 }, { "trencher", 1.0 } } } };
+    return library;
+}
+
+PDFMarkupsSummaryItem EstimateTest::createCount(const QString& label, int count)
+{
+    PDFMarkupsSummaryItem item;
+    item.label = label;
+    item.kind = PDFMarkupKind::Count;
+    item.count = count;
+    return item;
+}
+
+PDFMarkupsSummaryItem EstimateTest::createLength(const QString& label, PDFReal length, const QString& unit)
+{
+    PDFMarkupsSummaryItem item;
+    item.label = label;
+    item.kind = PDFMarkupKind::Length;
+    item.count = 1;
+    item.length = length;
+    item.lengthUnit = unit;
+    item.hasLength = true;
+    return item;
+}
+
+PDFMarkupsSummaryItem EstimateTest::createArea(const QString& label, PDFReal area, const QString& unit)
+{
+    PDFMarkupsSummaryItem item;
+    item.label = label;
+    item.kind = PDFMarkupKind::Area;
+    item.count = 1;
+    item.area = area;
+    item.areaUnit = unit;
+    item.hasArea = true;
+    return item;
+}
+
+std::map<QString, QByteArray> EstimateTest::readZipArchive(const QByteArray& archive)
+{
+    std::map<QString, QByteArray> files;
+
+    auto readUInt16 = [&archive](qsizetype offset) -> quint32
+    {
+        return quint32(quint8(archive[offset])) | (quint32(quint8(archive[offset + 1])) << 8);
+    };
+    auto readUInt32 = [&readUInt16](qsizetype offset) -> quint32
+    {
+        return readUInt16(offset) | (readUInt16(offset + 2) << 16);
+    };
+
+    if (archive.size() < 22 || readUInt32(archive.size() - 22) != 0x06054b50)
+    {
+        return files;
+    }
+
+    const qsizetype endOffset = archive.size() - 22;
+    const quint32 count = readUInt16(endOffset + 10);
+    qsizetype offset = qsizetype(readUInt32(endOffset + 16));
+
+    for (quint32 i = 0; i < count; ++i)
+    {
+        if (readUInt32(offset) != 0x02014b50)
+        {
+            return { };
+        }
+
+        const quint32 method = readUInt16(offset + 10);
+        const quint32 crc = readUInt32(offset + 16);
+        const quint32 compressedSize = readUInt32(offset + 20);
+        const quint32 size = readUInt32(offset + 24);
+        const quint32 nameLength = readUInt16(offset + 28);
+        const quint32 extraLength = readUInt16(offset + 30);
+        const quint32 commentLength = readUInt16(offset + 32);
+        const qsizetype localOffset = qsizetype(readUInt32(offset + 42));
+        const QString name = QString::fromUtf8(archive.mid(offset + 46, nameLength));
+        offset += 46 + nameLength + extraLength + commentLength;
+
+        const qsizetype dataOffset = localOffset + 30 + readUInt16(localOffset + 26) + readUInt16(localOffset + 28);
+        const QByteArray storedData = archive.mid(dataOffset, compressedSize);
+
+        QByteArray data;
+        if (method == 0)
+        {
+            data = storedData;
+        }
+        else if (method == 8)
+        {
+            data.resize(size);
+            z_stream stream = { };
+            if (inflateInit2(&stream, -MAX_WBITS) != Z_OK)
+            {
+                return { };
+            }
+            stream.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(storedData.constData()));
+            stream.avail_in = uInt(storedData.size());
+            stream.next_out = reinterpret_cast<Bytef*>(data.data());
+            stream.avail_out = uInt(data.size());
+            const int result = inflate(&stream, Z_FINISH);
+            inflateEnd(&stream);
+            if (result != Z_STREAM_END)
+            {
+                return { };
+            }
+        }
+
+        if (quint32(crc32(crc32(0L, Z_NULL, 0), reinterpret_cast<const Bytef*>(data.constData()), uInt(data.size()))) != crc)
+        {
+            return { };
+        }
+
+        files[name] = data;
+    }
+
+    return files;
+}
+
+std::map<QString, QString> EstimateTest::readSheet(const QByteArray& sheet, std::map<QString, QString>* cachedValues)
+{
+    std::map<QString, QString> cells;
+    QXmlStreamReader reader(sheet);
+    QString reference;
+    QString type;
+
+    while (!reader.atEnd())
+    {
+        reader.readNext();
+        if (reader.isStartElement())
+        {
+            if (reader.name() == QLatin1String("c"))
+            {
+                reference = reader.attributes().value("r").toString();
+                type = reader.attributes().value("t").toString();
+            }
+            else if (reader.name() == QLatin1String("f"))
+            {
+                cells[reference] = QStringLiteral("=") + reader.readElementText();
+            }
+            else if (reader.name() == QLatin1String("v"))
+            {
+                const QString value = reader.readElementText();
+                if (!cells.count(reference))
+                {
+                    cells[reference] = value;
+                }
+                if (cachedValues)
+                {
+                    (*cachedValues)[reference] = value;
+                }
+            }
+            else if (reader.name() == QLatin1String("t") && type == QLatin1String("inlineStr"))
+            {
+                cells[reference] = reader.readElementText();
+            }
+        }
+    }
+
+    if (reader.hasError())
+    {
+        return { };
+    }
+
+    return cells;
+}
+
+void EstimateTest::libraryJson()
+{
+    PDFEstimateLibrary library = createLibrary();
+    library.materialTaxPercent = 6.0;
+    library.markupPercent = 15.0;
+    library.assemblies.push_back(PDFAssembly{ "parking", "Parking", PDFAssemblyBasis::Area, "sq ft", { } });
+
+    bool ok = false;
+    const PDFEstimateLibrary readLibrary = PDFEstimateLibrary::fromJson(library.toJson(), &ok);
+    QVERIFY(ok);
+    QCOMPARE(readLibrary, library);
+
+    // Invalid data
+    PDFEstimateLibrary::fromJson("not a json", &ok);
+    QVERIFY(!ok);
+    PDFEstimateLibrary::fromJson("[1, 2]", &ok);
+    QVERIFY(!ok);
+    PDFEstimateLibrary::fromJson("{\"toolchest\": []}", &ok);
+    QVERIFY(!ok);
+
+    // Invalid entries are skipped: no id, no name, duplicate id, components without an item
+    const QByteArray data = R"({
+        "items": [ { "id": "a", "name": "Item", "category": "labor", "unit": "hr", "unitCost": 10 },
+                   { "id": "a", "name": "Duplicate" },
+                   { "name": "No id" },
+                   { "id": "b", "category": "unknown" },
+                   { "id": "c", "name": "Unknown category", "category": "something" } ],
+        "assemblies": [ { "id": "x", "name": "X", "basis": "length", "unit": "m", "components": [ { "item": "a", "quantity": 2 }, { "quantity": 3 }, { "item": "c" } ] },
+                        { "id": "y" } ]
+    })";
+    const PDFEstimateLibrary partial = PDFEstimateLibrary::fromJson(data, &ok);
+    QVERIFY(ok);
+    QCOMPARE(partial.items.size(), size_t(2));
+    QCOMPARE(partial.items[0].category, PDFCostCategory::Labor);
+    QCOMPARE(partial.items[0].unitCost, 10.0);
+    QCOMPARE(partial.items[1].category, PDFCostCategory::Other);
+    QCOMPARE(partial.assemblies.size(), size_t(1));
+    QCOMPARE(partial.assemblies[0].basis, PDFAssemblyBasis::Length);
+    QCOMPARE(partial.assemblies[0].components.size(), size_t(2));
+    QCOMPARE(partial.assemblies[0].components[0].quantity, 2.0);
+    QCOMPARE(partial.assemblies[0].components[1].quantity, 1.0);
+
+    // Removal of an item removes it from the assemblies
+    PDFEstimateLibrary removed = createLibrary();
+    removed.removeItem("labor");
+    QVERIFY(!removed.findItem("labor"));
+    QCOMPARE(removed.findAssembly("a1")->components.size(), size_t(2));
+    QCOMPARE(removed.getUnitPrice(*removed.findAssembly("a1")), 1550.0);
+}
+
+void EstimateTest::libraryLoadAndSave()
+{
+    const QString fileName = QDir(m_temporaryDirectory.path()).filePath("prices/library.json");
+    QVERIFY(PDFEstimateLibrary::load(fileName).isEmpty());
+
+    const PDFEstimateLibrary library = createLibrary();
+    QVERIFY(PDFEstimateLibrary::save(library, fileName));
+    QCOMPARE(PDFEstimateLibrary::load(fileName), library);
+
+    // The library is kept next to the tool chest
+    QCOMPARE(QFileInfo(PDFEstimateLibrary::getDefaultFileName()).fileName(), QString("estimate-library.json"));
+    QVERIFY(PDFEstimateLibrary::createId() != PDFEstimateLibrary::createId());
+}
+
+void EstimateTest::exampleLibrary()
+{
+    const PDFEstimateLibrary library = PDFEstimateLibrary::createExample();
+    QVERIFY(!library.items.empty());
+    QVERIFY(!library.assemblies.empty());
+
+    for (const PDFAssembly& assembly : library.assemblies)
+    {
+        QVERIFY(!assembly.components.empty());
+        for (const PDFAssemblyComponent& component : assembly.components)
+        {
+            QVERIFY(library.findItem(component.itemId));
+        }
+        QVERIFY(library.getUnitPrice(assembly) > 0.0);
+    }
+
+    // The pole light: area light, pole, base, 3 h electrician, 2 h laborer, 1 h auger truck
+    const std::vector<const PDFAssembly*> poleLight = library.findAssembliesByName("sl1");
+    QCOMPARE(poleLight.size(), size_t(1));
+    QCOMPARE(library.getUnitPrice(*poleLight.front()), 650.0 + 900.0 + 450.0 + 3 * 95.0 + 2 * 55.0 + 150.0);
+
+    // Trench is priced per foot
+    const std::vector<const PDFAssembly*> trench = library.findAssembliesByName(" Trench ");
+    QCOMPARE(trench.size(), size_t(1));
+    QCOMPARE(trench.front()->basis, PDFAssemblyBasis::Length);
+    QCOMPARE(PDFEstimator::getAssemblyUnit(*trench.front()), QString("ft"));
+    QVERIFY(library.findAssembliesByName(QString()).empty());
+}
+
+void EstimateTest::unitConversion()
+{
+    PDFReal result = 0.0;
+
+    QVERIFY(PDFEstimator::convertLength(100.0, "m", "ft", result));
+    QVERIFY(qAbs(result - 328.08398950131) < 1e-9);
+    QVERIFY(PDFEstimator::convertLength(3.0, "yd", "FT", result));
+    QVERIFY(qAbs(result - 9.0) < 1e-12);
+    QVERIFY(PDFEstimator::convertLength(24.0, "in", "ft", result));
+    QVERIFY(qAbs(result - 2.0) < 1e-12);
+    QVERIFY(PDFEstimator::convertLength(1.0, "mi", "ft", result));
+    QVERIFY(qAbs(result - 5280.0) < 1e-9);
+    QVERIFY(PDFEstimator::convertLength(1.0, "km", "m", result));
+    QVERIFY(qAbs(result - 1000.0) < 1e-12);
+    QVERIFY(PDFEstimator::convertLength(10.0, "ft-in", "ft", result));
+    QCOMPARE(result, 10.0);
+    QVERIFY(PDFEstimator::convertLength(1500.0, "mm", "m.", result));
+    QVERIFY(qAbs(result - 1.5) < 1e-12);
+
+    // Same units and an assembly without a unit need no conversion
+    QVERIFY(PDFEstimator::convertLength(7.0, "pt", "pt", result));
+    QCOMPARE(result, 7.0);
+    QVERIFY(PDFEstimator::convertLength(7.0, "pt", QString(), result));
+    QCOMPARE(result, 7.0);
+
+    // Unknown units
+    QVERIFY(!PDFEstimator::convertLength(7.0, "pt", "ft", result));
+    QVERIFY(!PDFEstimator::convertLength(7.0, "ft", "furlong", result));
+
+    QVERIFY(PDFEstimator::convertArea(1.0, "sq m", "sq ft", result));
+    QVERIFY(qAbs(result - 10.7639104167) < 1e-9);
+    QVERIFY(PDFEstimator::convertArea(9.0, "sq ft", "sy", result));
+    QVERIFY(qAbs(result - 1.0) < 1e-12);
+    QVERIFY(PDFEstimator::convertArea(1.0, "m²", "ft2", result));
+    QVERIFY(qAbs(result - 10.7639104167) < 1e-9);
+    QVERIFY(PDFEstimator::convertArea(144.0, "sq. in", "SF", result));
+    QVERIFY(qAbs(result - 1.0) < 1e-12);
+    QVERIFY(PDFEstimator::convertArea(2.0, "square yards", "sq ft", result));
+    QVERIFY(qAbs(result - 18.0) < 1e-12);
+    QVERIFY(PDFEstimator::convertArea(1.0, "m^2", "sqm", result));
+    QVERIFY(qAbs(result - 1.0) < 1e-12);
+    QVERIFY(!PDFEstimator::convertArea(1.0, "sq pt", "sq ft", result));
+    QVERIFY(!PDFEstimator::convertArea(1.0, "acre", "sq ft", result));
+}
+
+void EstimateTest::estimateOfCounts()
+{
+    PDFEstimateLibrary library = createLibrary();
+    library.materialTaxPercent = 6.0;
+    library.markupPercent = 10.0;
+
+    // Letter case and spaces of the label are ignored
+    const PDFEstimate estimate = PDFEstimator::calculate(library, PDFMarkupsSummaryItems{ createCount(" a1 ", 4) });
+    QCOMPARE(estimate.lines.size(), size_t(3));
+    QCOMPARE(estimate.unpricedCount, 0);
+
+    const PDFEstimateLine& fixture = estimate.lines[0];
+    QVERIFY(fixture.priced);
+    QCOMPARE(fixture.takeoffLabel, QString(" a1 "));
+    QCOMPARE(fixture.takeoffQuantity, 4.0);
+    QCOMPARE(fixture.takeoffUnit, QString("ea"));
+    QCOMPARE(fixture.assemblyId, QString("a1"));
+    QCOMPARE(fixture.itemName, QString("LED area light"));
+    QCOMPARE(fixture.quantity, 4.0);
+    QCOMPARE(fixture.total, 2600.0);
+    QCOMPARE(estimate.lines[2].quantity, 12.0);
+    QCOMPARE(estimate.lines[2].category, PDFCostCategory::Labor);
+
+    QCOMPARE(estimate.categoryTotals[size_t(PDFCostCategory::Material)], 6200.0);
+    QCOMPARE(estimate.categoryTotals[size_t(PDFCostCategory::Labor)], 1200.0);
+    QCOMPARE(estimate.subtotal, 7400.0);
+    QCOMPARE(estimate.tax, 372.0);
+    QCOMPARE(estimate.markup, 777.2);
+    QCOMPARE(estimate.total, 8549.2);
+}
+
+void EstimateTest::estimateOfLengthsAndAreas()
+{
+    PDFEstimateLibrary library = createLibrary();
+    library.items.push_back(PDFCostItem{ "asphalt", "Asphalt patch", PDFCostCategory::Subcontract, "sq yd", 45.0 });
+    library.assemblies.push_back(PDFAssembly{ "patch", "Patch", PDFAssemblyBasis::Area, "sq yd", { { "asphalt", 1.0 } } });
+
+    // 100 m of the trench is 328.08 ft, 27 sq ft of the patch is 3 sq yd
+    const PDFEstimate estimate = PDFEstimator::calculate(library, PDFMarkupsSummaryItems{ createLength("Trench", 100.0, "m"), createArea("Patch", 27.0, "sq ft") });
+    QCOMPARE(estimate.unpricedCount, 0);
+    QCOMPARE(estimate.lines.size(), size_t(4));
+
+    const PDFReal feet = 100.0 / 0.3048;
+    QVERIFY(qAbs(estimate.lines[0].takeoffQuantity - feet) < 1e-9);
+    QCOMPARE(estimate.lines[0].takeoffUnit, QString("ft"));
+    QVERIFY(qAbs(estimate.lines[1].quantity - 3.0 * feet) < 1e-9);
+    QCOMPARE(estimate.lines[2].category, PDFCostCategory::Equipment);
+    QVERIFY(qAbs(estimate.lines[3].quantity - 3.0) < 1e-12);
+    QCOMPARE(estimate.lines[3].takeoffUnit, QString("sq yd"));
+    QVERIFY(qAbs(estimate.subtotal - (feet * (1.5 + 0.75 + 2.0) + 135.0)) < 1e-9);
+
+    // A count and a length assembly of the same name both price the measurement
+    library.items.push_back(PDFCostItem{ "box", "Pull box", PDFCostCategory::Material, "ea", 80.0 });
+    library.assemblies.push_back(PDFAssembly{ "trench-box", "trench", PDFAssemblyBasis::Count, QString(), { { "box", 1.0 } } });
+    const PDFEstimate both = PDFEstimator::calculate(library, PDFMarkupsSummaryItems{ createLength("Trench", 10.0, "ft") });
+    QCOMPARE(both.lines.size(), size_t(4));
+    QCOMPARE(both.subtotal, 10.0 * 4.25 + 80.0);
+}
+
+void EstimateTest::estimateOfMarkups()
+{
+    // Markups are summarized first: the counted fixtures of a type are summed up
+    PDFMarkupsListItems markups;
+    for (int i = 0; i < 3; ++i)
+    {
+        PDFMarkupsListItem item;
+        item.kind = PDFMarkupKind::Count;
+        item.subject = "A1";
+        markups.push_back(item);
+    }
+    PDFMarkupsListItem length;
+    length.kind = PDFMarkupKind::Length;
+    length.subject = "Trench";
+    length.length = 40.0;
+    length.lengthUnit = "ft";
+    markups.push_back(length);
+    length.length = 60.0;
+    markups.push_back(length);
+
+    const PDFEstimate estimate = PDFEstimator::calculate(createLibrary(), markups);
+    QCOMPARE(estimate.unpricedCount, 0);
+    QCOMPARE(estimate.lines.front().takeoffQuantity, 3.0);
+    QCOMPARE(estimate.lines.back().takeoffQuantity, 100.0);
+    QCOMPARE(estimate.subtotal, 3 * 1850.0 + 100.0 * 4.25);
+}
+
+void EstimateTest::unpricedTakeoff()
+{
+    PDFEstimateLibrary library = createLibrary();
+    library.assemblies.push_back(PDFAssembly{ "empty", "Empty", PDFAssemblyBasis::Count, QString(), { } });
+    library.assemblies.push_back(PDFAssembly{ "missing", "Missing", PDFAssemblyBasis::Count, QString(), { { "fixture", 1.0 }, { "deleted", 1.0 } } });
+
+    PDFMarkupsSummaryItem cloud;
+    cloud.label = "Revision";
+    cloud.kind = PDFMarkupKind::Cloud;
+    cloud.count = 5;
+
+    PDFMarkupsSummaryItem uncalibrated = createLength("Trench", 500.0, "pt");
+
+    PDFMarkupsSummaryItem countOfLengthAssembly = createCount("Trench", 2);
+
+    const PDFEstimate estimate = PDFEstimator::calculate(library, PDFMarkupsSummaryItems{ createCount("B2", 3), cloud, uncalibrated, countOfLengthAssembly,
+                                                                                         createLength("Conduit", 12.0, "ft"), createArea("Lawn", 5.0, "sq ft"),
+                                                                                         createCount("Empty", 1), createCount("Missing", 2) });
+
+    // Clouds are not a takeoff, the rest is listed without a price
+    auto findLine = [&estimate](const QString& label, int index = 0) -> const PDFEstimateLine*
+    {
+        for (const PDFEstimateLine& line : estimate.lines)
+        {
+            if (line.takeoffLabel == label && index-- == 0)
+            {
+                return &line;
+            }
+        }
+        return nullptr;
+    };
+
+    QVERIFY(!findLine("Revision"));
+    QVERIFY(findLine("B2") && !findLine("B2")->priced);
+    QCOMPARE(findLine("B2")->note, QString("No assembly"));
+    QCOMPARE(findLine("B2")->takeoffQuantity, 3.0);
+    QCOMPARE(findLine("Trench")->note, QString("Can't convert pt to ft"));
+    QCOMPARE(findLine("Trench")->assemblyId, QString("trench"));
+    QCOMPARE(findLine("Trench", 1)->note, QString("No length measured"));
+    QCOMPARE(findLine("Conduit")->takeoffQuantity, 12.0);
+    QCOMPARE(findLine("Conduit")->takeoffUnit, QString("ft"));
+    QCOMPARE(findLine("Lawn")->takeoffUnit, QString("sq ft"));
+    QCOMPARE(findLine("Empty")->note, QString("Assembly has no items"));
+
+    // The existing items of the assembly are priced
+    QVERIFY(findLine("Missing", 0)->priced);
+    QCOMPARE(findLine("Missing", 1)->note, QString("Missing cost item"));
+
+    QCOMPARE(estimate.unpricedCount, 7);
+    QCOMPARE(estimate.subtotal, 1300.0);
+
+    // An area assembly needs an area
+    library.assemblies.push_back(PDFAssembly{ "lawn", "Lawn", PDFAssemblyBasis::Area, "sq ft", { { "fixture", 1.0 } } });
+    const PDFEstimate area = PDFEstimator::calculate(library, PDFMarkupsSummaryItems{ createCount("Lawn", 1), createArea("Lawn", 2.0, "acre") });
+    QCOMPARE(area.unpricedCount, 2);
+    QCOMPARE(area.lines[0].note, QString("No area measured"));
+    QCOMPARE(area.lines[1].note, QString("Can't convert acre to sq ft"));
+}
+
+void EstimateTest::itemTotals()
+{
+    PDFEstimateLibrary library = createLibrary();
+    library.assemblies.push_back(PDFAssembly{ "b2", "B2", PDFAssemblyBasis::Count, QString(), { { "fixture", 2.0 }, { "labor", 1.0 } } });
+
+    const PDFEstimate estimate = PDFEstimator::calculate(library, PDFMarkupsSummaryItems{ createCount("A1", 2), createCount("B2", 1), createCount("C3", 1) });
+    const std::vector<PDFEstimateItemTotal> totals = estimate.getItemTotals();
+
+    // Material first (by name), then labor
+    QCOMPARE(totals.size(), size_t(3));
+    QCOMPARE(totals[0].itemName, QString("LED area light"));
+    QCOMPARE(totals[0].quantity, 4.0);
+    QCOMPARE(totals[0].total, 2600.0);
+    QCOMPARE(totals[1].itemName, QString("Pole, 20 ft"));
+    QCOMPARE(totals[2].itemName, QString("Electrician"));
+    QCOMPARE(totals[2].quantity, 7.0);
+}
+
+void EstimateTest::table()
+{
+    PDFEstimateLibrary library = createLibrary();
+    library.materialTaxPercent = 6.5;
+    library.markupPercent = 10.0;
+
+    const PDFEstimate estimate = PDFEstimator::calculate(library, PDFMarkupsSummaryItems{ createCount("A1", 2), createCount("B2", 1) });
+    const std::vector<QStringList> table = PDFEstimator::createTable(estimate);
+
+    // Header, 3 lines of A1, B2 without a price, empty row, material, labor, subtotal, tax, markup, total
+    QCOMPARE(table.size(), size_t(1 + 4 + 1 + 6));
+    QCOMPARE(table[0].size(), 9);
+    QCOMPARE(table[1], QStringList({ "A1", "2", "ea", "LED area light", "Material", "2", "ea", "650.00", "1300.00" }));
+    QCOMPARE(table[4], QStringList({ "B2", "1", "ea", "No assembly", "", "", "", "", "" }));
+    QVERIFY(table[5].isEmpty());
+    QCOMPARE(table[6].at(7), QString("Material"));
+    QCOMPARE(table[6].at(8), QString("3100.00"));
+    QCOMPARE(table[7].at(7), QString("Labor"));
+    QCOMPARE(table[9].at(7), QString("Sales Tax on Material (6.5 %)"));
+    QCOMPARE(table[9].at(8), QString("201.50"));
+    QCOMPARE(table.back().at(7), QString("Total"));
+    QCOMPARE(table.back().at(8), QString::number(estimate.total, 'f', 2));
+
+    const std::vector<QStringList> itemsTable = PDFEstimator::createItemTotalsTable(estimate);
+    QCOMPARE(itemsTable.size(), size_t(4));
+    QCOMPARE(itemsTable[3], QStringList({ "Electrician", "Labor", "6", "hr", "100.00", "600.00" }));
+
+    QCOMPARE(PDFEstimator::formatCurrency(1234.5), QString("$1,234.50"));
+    QCOMPARE(PDFEstimator::getCategoryFromKey(PDFEstimator::getCategoryKey(PDFCostCategory::Subcontract)), PDFCostCategory::Subcontract);
+}
+
+void EstimateTest::csvFile()
+{
+    PDFEstimateLibrary library = createLibrary();
+    library.items[0].name = "=HYPERLINK(\"http://example.com\")";
+
+    const PDFEstimate estimate = PDFEstimator::calculate(library, PDFMarkupsSummaryItems{ createCount("A1", 1), createLength("Trench", 10.0, "ft") });
+    const QString fileName = QDir(m_temporaryDirectory.path()).filePath("estimate.csv");
+    QString errorMessage;
+    QVERIFY(PDFEstimator::writeFile(fileName, estimate, "Site", &errorMessage));
+
+    QFile file(fileName);
+    QVERIFY(file.open(QFile::ReadOnly));
+    const QByteArray data = file.readAll();
+    QVERIFY(data.startsWith("\xEF\xBB\xBF"));
+    const QString text = QString::fromUtf8(data.mid(3));
+    QVERIFY(text.startsWith("Takeoff Item,Takeoff Qty,Takeoff Unit,Cost Item,Category,Quantity,Unit,Unit Cost,Total\r\n"));
+    QVERIFY(text.contains("Trench,10,ft,\"PVC conduit, 1 in\",Material,10,ft,1.50,15.00\r\n"));
+    // A formula in a name of an item is written as a text
+    QVERIFY(text.contains("\"'=HYPERLINK(\"\"http://example.com\"\")\""));
+    QVERIFY(text.contains("Material List\r\n"));
+
+    QVERIFY(!PDFEstimator::writeFile(QDir(m_temporaryDirectory.path()).filePath("missing/estimate.csv"), estimate, QString(), &errorMessage));
+    QVERIFY(errorMessage.contains("estimate.csv"));
+}
+
+void EstimateTest::xlsxWorkbook()
+{
+    PDFEstimateLibrary library = createLibrary();
+    library.materialTaxPercent = 8.0;
+    library.markupPercent = 12.5;
+    library.items[0].name = "=1+1 <light> & \"pole\"";
+
+    const PDFEstimate estimate = PDFEstimator::calculate(library, PDFMarkupsSummaryItems{ createCount("A1", 2), createLength("Trench", 10.0, "ft"), createCount("B2", 1) });
+
+    for (const bool compress : { false, true })
+    {
+        const std::map<QString, QByteArray> files = readZipArchive(PDFEstimator::createXlsx(estimate, "Site Lighting", compress));
+        QCOMPARE(files.size(), size_t(7));
+        for (const char* part : { "[Content_Types].xml", "_rels/.rels", "xl/workbook.xml", "xl/_rels/workbook.xml.rels", "xl/styles.xml", "xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml" })
+        {
+            QVERIFY2(files.count(part), part);
+
+            // Every part is a well formed XML document
+            QXmlStreamReader reader(files.at(part));
+            while (!reader.atEnd())
+            {
+                reader.readNext();
+            }
+            QVERIFY2(!reader.hasError(), part);
+        }
+
+        QVERIFY(files.at("xl/workbook.xml").contains("name=\"Estimate\""));
+        QVERIFY(files.at("xl/workbook.xml").contains("name=\"Material List\""));
+        QVERIFY(files.at("xl/workbook.xml").contains("r:id=\"rId2\""));
+        QVERIFY(files.at("xl/styles.xml").contains("&quot;$&quot;#,##0.00"));
+
+        std::map<QString, QString> cachedValues;
+        const std::map<QString, QString> cells = readSheet(files.at("xl/worksheets/sheet1.xml"), &cachedValues);
+        QCOMPARE(cells.at("A1"), QString("Estimate - Site Lighting"));
+        QCOMPARE(cells.at("A3"), QString("Takeoff Item"));
+        QCOMPARE(cells.at("I3"), QString("Total"));
+
+        // Lines from the row 4: A1 has 3 items, trench 3 items, B2 has no price (row 10)
+        QCOMPARE(cells.at("A4"), QString("A1"));
+        QCOMPARE(cells.at("B4"), QString("2"));
+        QCOMPARE(cells.at("D4"), QString("=1+1 <light> & \"pole\""));
+        QCOMPARE(cells.at("H4"), QString("650"));
+        QCOMPARE(cells.at("I4"), QString("=F4*H4"));
+        QCOMPARE(cachedValues.at("I4"), QString("1300"));
+        QCOMPARE(cells.at("A10"), QString("B2"));
+        QCOMPARE(cells.at("D10"), QString("No assembly"));
+        QVERIFY(!cells.count("I10"));
+
+        // Totals: categories (rows 12 - 16), subtotal, tax, markup, total
+        QCOMPARE(cells.at("G12"), QString("Material"));
+        QCOMPARE(cells.at("I12"), QString("=SUMIF($E$4:$E$10,\"Material\",$I$4:$I$10)"));
+        QCOMPARE(cachedValues.at("I12").toDouble(), estimate.categoryTotals[size_t(PDFCostCategory::Material)]);
+        QCOMPARE(cells.at("G14"), QString("Equipment"));
+        QCOMPARE(cachedValues.at("I14").toDouble(), 20.0);
+        QCOMPARE(cells.at("G17"), QString("Subtotal"));
+        QCOMPARE(cells.at("I17"), QString("=SUM($I$4:$I$10)"));
+        QCOMPARE(cells.at("H18"), QString("0.08"));
+        QCOMPARE(cells.at("I18"), QString("=I12*H18"));
+        QCOMPARE(cells.at("H19"), QString("0.125"));
+        QCOMPARE(cells.at("I19"), QString("=(I17+I18)*H19"));
+        QCOMPARE(cells.at("G20"), QString("Total"));
+        QCOMPARE(cells.at("I20"), QString("=I17+I18+I19"));
+        QVERIFY(qAbs(cachedValues.at("I20").toDouble() - estimate.total) < 1e-9);
+
+        const std::map<QString, QString> itemCells = readSheet(files.at("xl/worksheets/sheet2.xml"));
+        QCOMPARE(itemCells.at("A1"), QString("Cost Item"));
+        QCOMPARE(itemCells.at("F2"), QString("=C2*E2"));
+        const int lastRow = 1 + int(estimate.getItemTotals().size());
+        QCOMPARE(itemCells.at(QString("F%1").arg(lastRow + 2)), QString("=SUM(F2:F%1)").arg(lastRow));
+    }
+
+    // Estimate without lines is still a valid workbook
+    const std::map<QString, QByteArray> empty = readZipArchive(PDFEstimator::createXlsx(PDFEstimate(), QString(), false));
+    QCOMPARE(readSheet(empty.at("xl/worksheets/sheet1.xml")).at("A1"), QString("Estimate"));
+
+    // File of the workbook
+    const QString fileName = QDir(m_temporaryDirectory.path()).filePath("estimate.XLSX");
+    QString errorMessage;
+    QVERIFY(PDFEstimator::writeFile(fileName, estimate, QString(), &errorMessage));
+    QFile file(fileName);
+    QVERIFY(file.open(QFile::ReadOnly));
+    QCOMPARE(readZipArchive(file.readAll()).size(), size_t(7));
+}
+
+void EstimateTest::dialogEditsLibrary()
+{
+    PDFEstimateLibrary library = createLibrary();
+    library.materialTaxPercent = 7.0;
+    pdfviewer::PDFEstimateLibraryDialog dialog(library, nullptr);
+    QCOMPARE(dialog.getLibrary(), library);
+    QCOMPARE(dialog.getTaxSpinBox()->value(), 7.0);
+
+    // Items are listed with their category and cost
+    QTableWidget* items = dialog.getItemsTable();
+    QCOMPARE(items->rowCount(), int(library.items.size()));
+    QCOMPARE(items->item(2, 0)->text(), QString("Electrician"));
+    QCOMPARE(qobject_cast<QComboBox*>(items->cellWidget(2, 1))->currentIndex(), int(PDFCostCategory::Labor));
+
+    // Editing of the cells changes the library
+    items->item(2, 0)->setText("Foreman");
+    items->item(2, 2)->setText("h");
+    qobject_cast<QDoubleSpinBox*>(items->cellWidget(2, 3))->setValue(120.0);
+    qobject_cast<QComboBox*>(items->cellWidget(1, 1))->setCurrentIndex(int(PDFCostCategory::Subcontract));
+    QCOMPARE(dialog.getLibrary().items[2].name, QString("Foreman"));
+    QCOMPARE(dialog.getLibrary().items[2].unit, QString("h"));
+    QCOMPARE(dialog.getLibrary().items[2].unitCost, 120.0);
+    QCOMPARE(dialog.getLibrary().items[1].category, PDFCostCategory::Subcontract);
+
+    // Empty name is not accepted
+    items->item(2, 0)->setText(QString());
+    QCOMPARE(dialog.getLibrary().items[2].name, QString("Foreman"));
+
+    // The price of the selected assembly (A1) follows the costs
+    QCOMPARE(dialog.getSelectedAssembly()->id, QString("a1"));
+    QVERIFY(dialog.getUnitPriceLabel()->text().contains("$1,910.00"));
+    QVERIFY(dialog.getAssembliesList()->item(0)->text().contains("$1,910.00"));
+
+    // New item
+    const QString newItemId = dialog.addItem("Photocell", PDFCostCategory::Material, "ea", 25.0);
+    QCOMPARE(items->rowCount(), int(library.items.size()) + 1);
+    QCOMPARE(dialog.getLibrary().findItem(newItemId)->unitCost, 25.0);
+    const QString defaultItemId = dialog.addItem();
+    QCOMPARE(dialog.getLibrary().findItem(defaultItemId)->name, QString("New Item"));
+    QCOMPARE(dialog.getLibrary().findItem(defaultItemId)->unit, QString("ea"));
+
+    // Removed item is removed from the assemblies
+    dialog.removeItem(2);
+    QVERIFY(!dialog.getLibrary().findItem("labor"));
+    QCOMPARE(dialog.getLibrary().findAssembly("a1")->components.size(), size_t(2));
+    QCOMPARE(dialog.getComponentsTable()->rowCount(), 2);
+    dialog.removeItem(-1);
+    dialog.removeItem(100);
+
+    // Rates
+    dialog.getMarkupSpinBox()->setValue(15.0);
+    dialog.getTaxSpinBox()->setValue(6.25);
+    QCOMPARE(dialog.getLibrary().markupPercent, 15.0);
+    QCOMPARE(dialog.getLibrary().materialTaxPercent, 6.25);
+
+    // Example is added to the library
+    const size_t itemCount = dialog.getLibrary().items.size();
+    dialog.addExample();
+    QCOMPARE(dialog.getLibrary().items.size(), itemCount + PDFEstimateLibrary::createExample().items.size());
+}
+
+void EstimateTest::dialogAssemblies()
+{
+    pdfviewer::PDFEstimateLibraryDialog dialog(PDFEstimateLibrary(), nullptr);
+    QVERIFY(!dialog.getSelectedAssembly());
+    QVERIFY(dialog.getUnitPriceLabel()->text().isEmpty());
+
+    const QString fixture = dialog.addItem("Fixture", PDFCostCategory::Material, "ea", 500.0);
+    const QString labor = dialog.addItem("Electrician", PDFCostCategory::Labor, "hr", 90.0);
+    const QString wire = dialog.addItem("Wire", PDFCostCategory::Material, "ft", 0.5);
+
+    // New assembly is selected
+    const QString a1 = dialog.addAssembly("A1");
+    QCOMPARE(dialog.getSelectedAssembly()->id, a1);
+    QCOMPARE(dialog.getAssemblyNameEdit()->text(), QString("A1"));
+    QVERIFY(!dialog.getUnitComboBox()->isEnabled());
+    QCOMPARE(dialog.getUnitComboBox()->currentText(), QString("ea"));
+
+    dialog.addComponent(fixture);
+    dialog.addComponent(labor, 2.5);
+    dialog.addComponent("unknown");
+    QCOMPARE(dialog.getComponentsTable()->rowCount(), 2);
+    QCOMPARE(dialog.getLibrary().getUnitPrice(*dialog.getSelectedAssembly()), 725.0);
+    QVERIFY(dialog.getUnitPriceLabel()->text().contains("Price per ea: $725.00"));
+
+    // Quantity and item of a component are edited in the table
+    qobject_cast<QDoubleSpinBox*>(dialog.getComponentsTable()->cellWidget(1, 1))->setValue(2.0);
+    QCOMPARE(dialog.getSelectedAssembly()->components[1].quantity, 2.0);
+    QCOMPARE(dialog.getComponentsTable()->item(1, 4)->text(), QString("$180.00"));
+    QComboBox* itemComboBox = qobject_cast<QComboBox*>(dialog.getComponentsTable()->cellWidget(0, 0));
+    itemComboBox->setCurrentIndex(itemComboBox->findData(wire));
+    QCOMPARE(dialog.getSelectedAssembly()->components[0].itemId, wire);
+    QCOMPARE(dialog.getComponentsTable()->item(0, 2)->text(), QString("ft"));
+    QVERIFY(dialog.getUnitPriceLabel()->text().contains("$180.50"));
+    dialog.removeComponent(0);
+    dialog.removeComponent(5);
+    QCOMPARE(dialog.getSelectedAssembly()->components.size(), size_t(1));
+
+    // Name, basis and unit
+    dialog.getAssemblyNameEdit()->setText("ignored");
+    QTest::keyClicks(dialog.getAssemblyNameEdit(), "X");
+    QCOMPARE(dialog.getSelectedAssembly()->name, QString("ignoredX"));
+    dialog.getBasisComboBox()->setCurrentIndex(int(PDFAssemblyBasis::Length));
+    QCOMPARE(dialog.getSelectedAssembly()->basis, PDFAssemblyBasis::Length);
+    QCOMPARE(dialog.getSelectedAssembly()->unit, QString("ft"));
+    QVERIFY(dialog.getUnitComboBox()->isEnabled());
+    dialog.getUnitComboBox()->setCurrentText("m");
+    QCOMPARE(dialog.getSelectedAssembly()->unit, QString("m"));
+    QVERIFY(dialog.getAssembliesList()->item(0)->text().endsWith("/ m"));
+    dialog.getBasisComboBox()->setCurrentIndex(int(PDFAssemblyBasis::Area));
+    QCOMPARE(dialog.getSelectedAssembly()->unit, QString("sq ft"));
+    dialog.getBasisComboBox()->setCurrentIndex(int(PDFAssemblyBasis::Count));
+    QVERIFY(dialog.getSelectedAssembly()->unit.isEmpty());
+
+    // Second assembly per length, then the selection goes back
+    const QString trench = dialog.addAssembly("Trench", PDFAssemblyBasis::Length);
+    QCOMPARE(dialog.getLibrary().findAssembly(trench)->unit, QString("ft"));
+    QCOMPARE(dialog.getAssembliesList()->count(), 2);
+    QCOMPARE(dialog.getComponentsTable()->rowCount(), 0);
+    dialog.selectAssembly(a1);
+    QCOMPARE(dialog.getSelectedAssembly()->id, a1);
+    QCOMPARE(dialog.getComponentsTable()->rowCount(), 1);
+    dialog.selectAssembly("unknown");
+    QCOMPARE(dialog.getSelectedAssembly()->id, a1);
+
+    dialog.removeAssembly(0);
+    QCOMPARE(dialog.getAssembliesList()->count(), 1);
+    QCOMPARE(dialog.getSelectedAssembly()->id, trench);
+    dialog.removeAssembly(0);
+    QVERIFY(!dialog.getSelectedAssembly());
+    dialog.removeAssembly(0);
+}
+
+QTEST_MAIN(EstimateTest)
+
+#include "tst_estimatetest.moc"

@@ -25,6 +25,7 @@
 
 #include "pdfviewerglobal.h"
 #include "pdfmarkupslist.h"
+#include "pdfestimate.h"
 #include "pdfdocument.h"
 
 #include <QWidget>
@@ -46,6 +47,7 @@ class PDFDrawWidgetProxy;
 
 namespace pdfviewer
 {
+class PDFEstimateLibraryDialog;
 
 /// Markups list - a table of all comments, markups, counts and measurements
 /// of the document (one row for each markup, all sheets), with the review status
@@ -90,12 +92,43 @@ public:
     /// Writes the PDF report of the filtered markups
     bool exportPdf(const QString& fileName, QString* errorMessage) const;
 
+    /// Shows the priced estimate of the takeoff instead of the list (or the list)
+    void setEstimateVisible(bool visible);
+    bool isEstimateVisible() const;
+
+    /// Returns the estimate of the filtered markups (priced by the price library)
+    const pdf::PDFEstimate& getEstimate() const { return m_estimate; }
+
+    /// Writes the estimate of the filtered markups to an Excel (.xlsx) or a CSV file
+    bool exportEstimate(const QString& fileName, QString* errorMessage) const;
+
+    /// Sets the file of the price library (empty means the default file of the user)
+    void setEstimateLibraryFileName(const QString& fileName);
+    QString getEstimateLibraryFileName() const;
+
+    /// Creates the editor of the price library. If a line of the estimate without
+    /// a price is given, a new assembly for its takeoff item is added and selected.
+    /// The dialog is owned by the caller.
+    PDFEstimateLibraryDialog* createPriceLibraryDialog(const pdf::PDFEstimateLine* unpricedLine = nullptr);
+
+    /// Saves the price library and updates the estimate
+    bool applyPriceLibrary(const pdf::PDFEstimateLibrary& library);
+
+    /// Shows the editor of the price library (for the line of the estimate, see createPriceLibraryDialog)
+    void editPriceLibrary(const pdf::PDFEstimateLine* unpricedLine = nullptr);
+
+    /// Updates the estimate (the price library has been changed)
+    void updateEstimate();
+
     QTableView* getTableView() const { return m_tableView; }
     QTableView* getSummaryView() const { return m_summaryView; }
     QLineEdit* getSearchEdit() const { return m_searchEdit; }
     QComboBox* getKindFilter() const { return m_kindComboBox; }
     QComboBox* getStatusFilter() const { return m_statusComboBox; }
     QComboBox* getSheetFilter() const { return m_sheetComboBox; }
+    QTableView* getEstimateView() const { return m_estimateView; }
+    QToolButton* getEstimateButton() const { return m_estimateButton; }
+    QLabel* getEstimateTotalLabel() const { return m_estimateTotalLabel; }
 
 signals:
     void documentModified(pdf::PDFModifiedDocument document);
@@ -116,6 +149,9 @@ private:
     void onExportCsvTriggered();
     void onExportSummaryCsvTriggered();
     void onExportPdfTriggered();
+    void onExportEstimateTriggered(bool excel);
+    void onEstimateDoubleClicked(const QModelIndex& index);
+    void showPage(QWidget* page);
     void showItem(const pdf::PDFMarkupsListItem& item);
     QString getDefaultExportFileName(const QString& suffix) const;
     bool isAccepted(const pdf::PDFMarkupsListItem& item) const;
@@ -140,6 +176,13 @@ private:
     QStandardItemModel* m_model;
     QSortFilterProxyModel* m_proxyModel;
     QStandardItemModel* m_summaryModel;
+    QToolButton* m_estimateButton;
+    QWidget* m_estimatePage;
+    QTableView* m_estimateView;
+    QStandardItemModel* m_estimateModel;
+    QLabel* m_estimateTotalLabel;
+    QString m_estimateLibraryFileName;
+    pdf::PDFEstimate m_estimate;
     bool m_selectionChangeInProgress = false;
     bool m_rebuildPending = false;
 };

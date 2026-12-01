@@ -82,6 +82,7 @@ private slots:
     void widgetSavesAndPlacesMarkups();
     void widgetPlacesStamp();
     void widgetEditsItems();
+    void widgetShowsAssemblies();
     void stampDialog();
 
 private:
@@ -546,7 +547,8 @@ struct ToolChestFixture
         widget.getDrawWidgetProxy()->setProgress(&progress);
         toolChest.reset(new pdfviewer::PDFToolChestWidget(widget.getDrawWidgetProxy(), &tools, nullptr,
                                                           QDir(directory).filePath("toolchest.json"),
-                                                          QDir(directory).filePath("stamps.json")));
+                                                          QDir(directory).filePath("stamps.json"),
+                                                          QDir(directory).filePath("estimate-library.json")));
         apply(PDFModifiedDocument(document, nullptr));
 
         QObject::connect(&tools, &PDFToolManager::documentModified, &tools, [this](PDFModifiedDocument modified)
@@ -575,6 +577,38 @@ struct ToolChestFixture
         toolChest->setDocument(modified);
     }
 };
+
+void ToolChestTest::widgetShowsAssemblies()
+{
+    QTemporaryDir directory;
+    TestDocument test = createTestDocument();
+    ToolChestFixture fixture(std::move(test.document), directory.path());
+    pdfviewer::PDFToolChestWidget* toolChest = fixture.toolChest.get();
+
+    // Empty library: a hint, which can't be selected
+    QVERIFY(toolChest->getEstimateLibrary().isEmpty());
+    QCOMPARE(toolChest->getAssembliesListWidget()->count(), 1);
+    QCOMPARE(toolChest->getAssembliesListWidget()->item(0)->flags(), Qt::NoItemFlags);
+
+    // The library is saved next to the tool chest and listed with the unit prices
+    QSignalSpy changedSpy(toolChest, &pdfviewer::PDFToolChestWidget::estimateLibraryChanged);
+    PDFEstimateLibrary library = PDFEstimateLibrary::createExample();
+    QVERIFY(toolChest->setEstimateLibrary(library));
+    QCOMPARE(changedSpy.count(), 1);
+    QCOMPARE(PDFEstimateLibrary::load(QDir(directory.path()).filePath("estimate-library.json")), library);
+    QCOMPARE(toolChest->getAssembliesListWidget()->count(), int(library.assemblies.size()));
+    QListWidgetItem* first = toolChest->getAssembliesListWidget()->item(0);
+    QCOMPARE(first->data(Qt::UserRole).toString(), library.assemblies.front().id);
+    QVERIFY(first->text().startsWith("SL1 - "));
+    QVERIFY(first->text().endsWith(" / ea"));
+    QVERIFY(first->toolTip().contains("Electrician"));
+
+    // A change of the file made in another window is shown
+    library.assemblies.pop_back();
+    QVERIFY(PDFEstimateLibrary::save(library, QDir(directory.path()).filePath("estimate-library.json")));
+    QTRY_COMPARE(toolChest->getAssembliesListWidget()->count(), int(library.assemblies.size()));
+    QVERIFY(changedSpy.count() >= 2);
+}
 
 void ToolChestTest::widgetSavesAndPlacesMarkups()
 {

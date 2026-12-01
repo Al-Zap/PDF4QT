@@ -1727,6 +1727,11 @@ void PDFEditorMainWindow::createToolChest()
 {
     pdf::PDFToolManager* toolManager = m_programController->getToolManager();
     m_toolChestWidget = new PDFToolChestWidget(m_programController->getPdfWidget()->getDrawWidgetProxy(), toolManager, this);
+    if (m_markupsListWidget)
+    {
+        // The price library is kept in the tool chest, the estimate of the markups list uses it
+        connect(m_toolChestWidget, &PDFToolChestWidget::estimateLibraryChanged, m_markupsListWidget, &PDFMarkupsListWidget::updateEstimate);
+    }
     m_toolChestDockWidget = new QDockWidget(tr("Tool Chest"), this);
     m_toolChestDockWidget->setObjectName("ToolChestDockWidget");
     m_toolChestDockWidget->setWidget(m_toolChestWidget);

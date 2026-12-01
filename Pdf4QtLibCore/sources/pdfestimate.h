@@ -1,0 +1,271 @@
+// MIT License
+//
+// Copyright (c) 2018-2026 Jakub Melka and Contributors
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+#ifndef PDFESTIMATE_H
+#define PDFESTIMATE_H
+
+#include "pdfglobal.h"
+#include "pdfmarkupslist.h"
+
+#include <QJsonObject>
+#include <QStringList>
+
+#include <array>
+#include <vector>
+
+namespace pdf
+{
+
+/// Category of a cost item. The estimate shows a subtotal of each category,
+/// the sales tax is added to the material only.
+enum class PDFCostCategory
+{
+    Material,
+    Labor,
+    Equipment,
+    Subcontract,
+    Other,
+    LastCategory
+};
+
+/// What quantity of the takeoff drives an assembly: the number of the markups
+/// (fixtures of a type, pole bases), their total length (trench, conduit, wire)
+/// or their total area (concrete, restoration)
+enum class PDFAssemblyBasis
+{
+    Count,
+    Length,
+    Area,
+    LastBasis
+};
+
+/// Priced item of the library - a material (pole, fixture, conduit per foot),
+/// labor (electrician hour), equipment rental or a subcontract
+struct PDF4QTLIBCORESHARED_EXPORT PDFCostItem
+{
+    QString id;
+    QString name;
+    PDFCostCategory category = PDFCostCategory::Material;
+    QString unit;               ///< Unit of the item (ea, ft, hr, ...), shown only
+    PDFReal unitCost = 0.0;
+
+    bool operator==(const PDFCostItem&) const = default;
+
+    QJsonObject toJson() const;
+    static PDFCostItem fromJson(const QJsonObject& object);
+};
+
+/// Item of an assembly with its quantity per unit of the assembly (2 hours of labor
+/// per fixture, 1.1 ft of wire per foot of the trench, ...)
+struct PDF4QTLIBCORESHARED_EXPORT PDFAssemblyComponent
+{
+    QString itemId;
+    PDFReal quantity = 1.0;
+
+    bool operator==(const PDFAssemblyComponent&) const = default;
+};
+
+/// Assembly - what a takeoff item costs. The name of the assembly is matched with
+/// the label of the takeoff (fixture type of the count markers, subject of the
+/// measurements), letter case and spaces around are ignored.
+struct PDF4QTLIBCORESHARED_EXPORT PDFAssembly
+{
+    QString id;
+    QString name;
+    PDFAssemblyBasis basis = PDFAssemblyBasis::Count;
+    QString unit;               ///< Unit of the length (ft, m, ...) or of the area (sq ft, sq m); empty for counts
+    std::vector<PDFAssemblyComponent> components;
+
+    bool operator==(const PDFAssembly&) const = default;
+
+    QJsonObject toJson() const;
+    static PDFAssembly fromJson(const QJsonObject& object);
+};
+
+/// Price library of the user: cost items, assemblies and the rates of the estimate.
+/// It is kept with the tool chest of the user (a file next to the tool chest).
+struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateLibrary
+{
+    std::vector<PDFCostItem> items;
+    std::vector<PDFAssembly> assemblies;
+    PDFReal materialTaxPercent = 0.0;   ///< Sales tax added to the material
+    PDFReal markupPercent = 0.0;        ///< Overhead and profit added to the subtotal with the tax
+
+    bool operator==(const PDFEstimateLibrary&) const = default;
+
+    bool isEmpty() const { return items.empty() && assemblies.empty(); }
+
+    /// Returns the item with the id, or nullptr
+    const PDFCostItem* findItem(const QString& id) const;
+
+    /// Returns the assembly with the id, or nullptr
+    const PDFAssembly* findAssembly(const QString& id) const;
+
+    /// Returns the assemblies, whose name is the label of the takeoff
+    std::vector<const PDFAssembly*> findAssembliesByName(const QString& label) const;
+
+    /// Returns the price of one unit of the assembly (sum of the components)
+    PDFReal getUnitPrice(const PDFAssembly& assembly) const;
+
+    /// Removes the item and its use in the assemblies
+    void removeItem(const QString& itemId);
+
+    /// Creates a new unique id
+    static QString createId();
+
+    QByteArray toJson() const;
+    static PDFEstimateLibrary fromJson(const QByteArray& data, bool* ok = nullptr);
+
+    /// Returns the path of the file of the price library of the user (next to the tool chest)
+    static QString getDefaultFileName();
+
+    /// Loads the library (empty file name means the default file)
+    static PDFEstimateLibrary load(const QString& fileName = QString());
+
+    /// Saves the library (empty file name means the default file)
+    static bool save(const PDFEstimateLibrary& library, const QString& fileName = QString());
+
+    /// Creates an example library of a site lighting contractor (pole light,
+    /// wall pack, trench with conduit and wire). The prices are placeholders,
+    /// which the user replaces by their own prices.
+    static PDFEstimateLibrary createExample();
+};
+
+/// Line of the estimate - one item of an assembly of a takeoff row, or a takeoff
+/// row without a price (no assembly, or its quantity can't be converted)
+struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateLine
+{
+    QString takeoffLabel;           ///< Label of the takeoff (fixture type, subject)
+    PDFMarkupKind kind = PDFMarkupKind::Other;
+    PDFReal takeoffQuantity = 0.0;  ///< Quantity of the takeoff in the unit of the assembly
+    QString takeoffUnit;            ///< "ea", or the unit of the assembly
+    QString assemblyId;
+    QString assemblyName;
+    QString itemId;
+    QString itemName;
+    PDFCostCategory category = PDFCostCategory::Other;
+    PDFReal quantity = 0.0;         ///< Quantity of the item
+    QString unit;                   ///< Unit of the item
+    PDFReal unitCost = 0.0;
+    PDFReal total = 0.0;
+    bool priced = false;            ///< False for a takeoff row without a price
+    QString note;                   ///< Why the row is not priced
+};
+
+/// Total of one cost item over the whole estimate (material list)
+struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateItemTotal
+{
+    QString itemId;
+    QString itemName;
+    PDFCostCategory category = PDFCostCategory::Other;
+    PDFReal quantity = 0.0;
+    QString unit;
+    PDFReal unitCost = 0.0;
+    PDFReal total = 0.0;
+};
+
+/// Priced estimate of a takeoff
+struct PDF4QTLIBCORESHARED_EXPORT PDFEstimate
+{
+    std::vector<PDFEstimateLine> lines;
+    std::array<PDFReal, size_t(PDFCostCategory::LastCategory)> categoryTotals = { };
+    PDFReal subtotal = 0.0;
+    PDFReal materialTaxPercent = 0.0;
+    PDFReal tax = 0.0;
+    PDFReal markupPercent = 0.0;
+    PDFReal markup = 0.0;
+    PDFReal total = 0.0;
+    int unpricedCount = 0;          ///< Number of takeoff rows without a price
+
+    /// Totals of the cost items, ordered by the category and by the name
+    std::vector<PDFEstimateItemTotal> getItemTotals() const;
+};
+
+/// Calculation and export of estimates: takeoff rows (counts, lengths, areas)
+/// are priced by the assemblies of the price library.
+class PDF4QTLIBCORESHARED_EXPORT PDFEstimator
+{
+public:
+    PDFEstimator() = delete;
+
+    /// Prices the takeoff summary. Each summary row is priced by each assembly
+    /// with the same name, whose basis the row has (a count is always there,
+    /// a length and an area only for the measurements). Lengths and areas are
+    /// converted to the unit of the assembly.
+    static PDFEstimate calculate(const PDFEstimateLibrary& library, const PDFMarkupsSummaryItems& takeoff);
+
+    /// Prices the markups (takeoff summary of the markups)
+    static PDFEstimate calculate(const PDFEstimateLibrary& library, const PDFMarkupsListItems& markups);
+
+    /// Converts a length between the units (ft, in, yd, mi, mm, cm, m, km).
+    /// Returns false, if a unit is not known. Equal units need no conversion.
+    static bool convertLength(PDFReal value, const QString& fromUnit, const QString& toUnit, PDFReal& result);
+
+    /// Converts an area between the units (sq ft, ft², sf, sq m, m², ...).
+    /// Returns false, if a unit is not known. Equal units need no conversion.
+    static bool convertArea(PDFReal value, const QString& fromUnit, const QString& toUnit, PDFReal& result);
+
+    /// Returns the translated name of the category
+    static QString getCategoryName(PDFCostCategory category);
+
+    /// Returns the category of the (untranslated) key, which is stored in the files
+    static PDFCostCategory getCategoryFromKey(const QString& key);
+    static QString getCategoryKey(PDFCostCategory category);
+
+    /// Returns the translated name of the basis
+    static QString getBasisName(PDFAssemblyBasis basis);
+
+    /// Returns the default unit of the assembly of the basis (ea, ft, sq ft)
+    static QString getDefaultUnit(PDFAssemblyBasis basis);
+
+    /// Returns the unit shown for the assembly ("ea" for counts)
+    static QString getAssemblyUnit(const PDFAssembly& assembly);
+
+    /// Formats an amount of money in the currency of the locale (in the C locale
+    /// the dollar is used)
+    static QString formatCurrency(PDFReal value);
+
+    /// Creates the table of the estimate: header, lines, empty row and the totals
+    static std::vector<QStringList> createTable(const PDFEstimate& estimate);
+
+    /// Creates the material list (totals of the cost items) with a header
+    static std::vector<QStringList> createItemTotalsTable(const PDFEstimate& estimate);
+
+    /// Creates an Excel workbook (XLSX) of the estimate. The first sheet has the lines
+    /// and the totals (as formulas, so a change of a price in the sheet updates the
+    /// total), the second sheet has the material list.
+    /// \param estimate Estimate
+    /// \param title Title of the estimate (name of the document)
+    /// \param compress Compress the parts of the package (turned off only by the tests)
+    static QByteArray createXlsx(const PDFEstimate& estimate, const QString& title, bool compress = true);
+
+    /// Writes the estimate to a file: XLSX, if the file name ends with .xlsx, CSV otherwise
+    /// \param fileName File name
+    /// \param estimate Estimate
+    /// \param title Title of the estimate
+    /// \param errorMessage Error message, if the file can't be written
+    static bool writeFile(const QString& fileName, const PDFEstimate& estimate, const QString& title, QString* errorMessage);
+};
+
+}   // namespace pdf
+
+#endif // PDFESTIMATE_H
