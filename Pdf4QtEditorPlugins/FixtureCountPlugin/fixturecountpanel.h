@@ -93,6 +93,9 @@ public:
     /// Sets the marker size displayed in the panel
     void setMarkerSize(pdf::PDFReal markerSize);
 
+    /// Shows the result of the last search of the similar symbols, empty text hides it
+    void setLastSearchText(const QString& text);
+
     /// Returns the icon of the type (marker of its shape and color)
     static QIcon createTypeIcon(const FixtureType& type, int size = 16);
 
@@ -109,6 +112,7 @@ private:
     void onSheetCellDoubleClicked(int row, int column);
 
     QLabel* m_sheetLabel;
+    QLabel* m_lastSearchLabel;
     QTableWidget* m_table;
     QLabel* m_sheetsLabel;
     QTableWidget* m_sheetTable;

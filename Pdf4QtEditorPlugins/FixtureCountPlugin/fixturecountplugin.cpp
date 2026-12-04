@@ -65,6 +65,7 @@ FixtureCountPlugin::FixtureCountPlugin() :
     m_showPanelAction(nullptr),
     m_findSimilarAction(nullptr),
     m_findAllSheetsAction(nullptr),
+    m_sameTagAction(nullptr),
     m_search(nullptr),
     m_searchDocumentPageCount(0),
     m_searchDiscarded(false),
@@ -97,8 +98,9 @@ void FixtureCountPlugin::setWidget(pdf::PDFWidget* widget)
     m_removeTypeAction = new QAction(QIcon(":/pdfplugins/fixturecount/remove-type.svg"), tr("&Remove Type"), this);
     m_exportAction = new QAction(QIcon(":/pdfplugins/fixturecount/export.svg"), tr("E&xport Count..."), this);
     m_showPanelAction = new QAction(QIcon(":/pdfplugins/fixturecount/panel.svg"), tr("&Show Count Panel"), this);
-    m_findSimilarAction = new QAction(QIcon(":/pdfplugins/fixturecount/find-similar.svg"), tr("&Find Similar..."), this);
+    m_findSimilarAction = new QAction(QIcon(":/pdfplugins/fixturecount/find-similar.svg"), tr("&Find Similar"), this);
     m_findAllSheetsAction = new QAction(QIcon(":/pdfplugins/fixturecount/find-all-sheets.svg"), tr("Find on &All Sheets"), this);
+    m_sameTagAction = new QAction(QIcon(":/pdfplugins/fixturecount/same-tag.svg"), tr("Same &Tag Only"), this);
 
     m_countAction->setObjectName("fixturecount_CountAction");
     m_addTypeAction->setObjectName("fixturecount_AddTypeAction");
@@ -107,11 +109,17 @@ void FixtureCountPlugin::setWidget(pdf::PDFWidget* widget)
     m_exportAction->setObjectName("fixturecount_ExportAction");
     m_showPanelAction->setObjectName("fixturecount_ShowPanelAction");
     m_findSimilarAction->setObjectName("fixturecount_FindSimilarAction");
-    m_findSimilarAction->setToolTip(tr("Find all symbols similar to one fixture on the sheet: hold Ctrl and drag a rectangle around one fixture while counting"));
+    m_findSimilarAction->setToolTip(tr("Find all symbols similar to one fixture on the sheet: press it, then drag a rectangle around one fixture "
+                                       "(while counting, Ctrl + drag does the same)"));
     m_findAllSheetsAction->setObjectName("fixturecount_FindAllSheetsAction");
     m_findAllSheetsAction->setCheckable(true);
     m_findAllSheetsAction->setToolTip(tr("Find Similar searches every sheet of the set, not only the sheet of the selected fixture. "
                                          "The count of each sheet is shown in the count panel."));
+    m_sameTagAction->setObjectName("fixturecount_SameTagAction");
+    m_sameTagAction->setCheckable(true);
+    m_sameTagAction->setChecked(true);
+    m_sameTagAction->setToolTip(tr("When the selected fixture has a tag next to it (A, B2, S3...), Find Similar counts only the symbols with the same tag. "
+                                   "Fixture types drawn by the same symbol are told apart, and a symbol half covered by a line is still found, when its tag matches."));
 
     m_countAction->setCheckable(true);
     m_countAction->setShortcut(QKeySequence(Qt::Key_K));
@@ -133,7 +141,8 @@ void FixtureCountPlugin::setWidget(pdf::PDFWidget* widget)
     connect(m_countTool, &FixtureCountTool::typeRequested, this, &FixtureCountPlugin::onTypeRequested);
     connect(m_countTool, &FixtureCountTool::sampleSelected, this, &FixtureCountPlugin::onSampleSelected);
     connect(m_findSimilarAction, &QAction::triggered, this, &FixtureCountPlugin::onFindSimilarTriggered);
-    connect(m_findAllSheetsAction, &QAction::toggled, this, &FixtureCountPlugin::onFindAllSheetsToggled);
+    connect(m_findAllSheetsAction, &QAction::toggled, this, &FixtureCountPlugin::onSearchOptionToggled);
+    connect(m_sameTagAction, &QAction::toggled, this, &FixtureCountPlugin::onSearchOptionToggled);
     connect(m_addTypeAction, &QAction::triggered, this, &FixtureCountPlugin::onAddTypeTriggered);
     connect(m_editTypeAction, &QAction::triggered, this, &FixtureCountPlugin::onEditTypeTriggered);
     connect(m_removeTypeAction, &QAction::triggered, this, &FixtureCountPlugin::onRemoveTypeTriggered);
@@ -187,7 +196,7 @@ void FixtureCountPlugin::setDocument(const pdf::PDFModifiedDocument& document)
 
 std::vector<QAction*> FixtureCountPlugin::getActions() const
 {
-    std::vector<QAction*> actions = { m_countAction, m_findSimilarAction, m_findAllSheetsAction, m_showPanelAction, m_exportAction };
+    std::vector<QAction*> actions = { m_countAction, m_findSimilarAction, m_findAllSheetsAction, m_sameTagAction, m_showPanelAction, m_exportAction };
     if (m_lightingTools)
     {
         const std::vector<QAction*> lightingActions = m_lightingTools->getActions();
@@ -446,7 +455,7 @@ void FixtureCountPlugin::onDrawSpaceChanged()
     }
 }
 
-void FixtureCountPlugin::onSampleSelected(pdf::PDFInteger pageIndex, QRectF sampleRect)
+void FixtureCountPlugin::onSampleSelected(pdf::PDFInteger pageIndex, QList<QRectF> sampleRects)
 {
     if (!canModifyDocument())
     {
@@ -468,11 +477,16 @@ void FixtureCountPlugin::onSampleSelected(pdf::PDFInteger pageIndex, QRectF samp
         }
     }
 
-    startSimilarSearch(pageIndex, sampleRect);
+    startSimilarSearch(pageIndex, sampleRects);
 }
 
-void FixtureCountPlugin::startSimilarSearch(pdf::PDFInteger pageIndex, const QRectF& sampleRect)
+void FixtureCountPlugin::startSimilarSearch(pdf::PDFInteger pageIndex, const QList<QRectF>& sampleRects)
 {
+    if (sampleRects.isEmpty())
+    {
+        return;
+    }
+
     const pdf::PDFCatalog* catalog = m_document->getCatalog();
     if (pageIndex < 0 || size_t(pageIndex) >= catalog->getPageCount())
     {
@@ -484,7 +498,9 @@ void FixtureCountPlugin::startSimilarSearch(pdf::PDFInteger pageIndex, const QRe
     FixtureSimilarSearch::Job job;
     job.document = std::make_shared<const pdf::PDFDocument>(*m_document);
     job.samplePageIndex = pageIndex;
-    job.sampleRect = sampleRect;
+    job.sampleRect = sampleRects.front();
+    job.additionalSampleRects.assign(std::next(sampleRects.cbegin()), sampleRects.cend());
+    job.matchTag = m_sameTagAction->isChecked();
 
     // Annotations (also the markers) are not drawn, only the drawing itself,
     // in its real colors (the colors of the symbols are used by the search)
@@ -529,7 +545,14 @@ void FixtureCountPlugin::startSimilarSearch(pdf::PDFInteger pageIndex, const QRe
     }
 
     m_searchTypeName = m_types[m_currentTypeIndex].name;
-    m_searchSampleRect = sampleRect;
+    m_searchSampleRect = QRectF();
+    for (const QRectF& sampleRect : sampleRects)
+    {
+        if (sampleRect.width() * sampleRect.height() > m_searchSampleRect.width() * m_searchSampleRect.height())
+        {
+            m_searchSampleRect = sampleRect;
+        }
+    }
     m_searchDocumentPageCount = catalog->getPageCount();
     m_searchDiscarded = false;
 
@@ -609,7 +632,22 @@ void FixtureCountPlugin::onSearchFinished()
         Q_EMIT m_countTool->messageDisplayRequest(tr("Type %1 was removed during the search, nothing was added.").arg(m_searchTypeName), 10000);
         return;
     }
-    const FixtureType type = *typeIt;
+    // Type of each group of the samples: one group is counted as the selected type,
+    // more groups (fixtures with different tags) each as the type named by its tag
+    // (created, if it does not exist), the group without a tag as the selected type
+    std::vector<FixtureType> groupTypes;
+    const bool isMultiType = result.groupTags.size() > 1;
+    for (const QString& tag : result.groupTags)
+    {
+        const int typeIndex = (isMultiType && !tag.isEmpty()) ? getTypeForTag(tag) : int(std::distance(m_types.cbegin(), typeIt));
+        groupTypes.push_back(m_types[typeIndex]);
+    }
+    if (groupTypes.empty())
+    {
+        groupTypes.push_back(*typeIt);
+    }
+    std::vector<int> groupAddedCounts(groupTypes.size(), 0);
+    std::vector<int> groupFoundCounts(groupTypes.size(), 0);
 
     pdf::PDFDocumentModifier modifier(m_document);
     const pdf::PDFCatalog* catalog = m_document->getCatalog();
@@ -622,12 +660,14 @@ void FixtureCountPlugin::onSearchFinished()
 
     int foundCount = 0;
     int addedCount = 0;
+    int otherTagCount = 0;
     int sheetsWithSymbols = 0;
     QStringList skippedSheets;
     for (const FixtureSimilarSearch::PageResult& pageResult : result.pages)
     {
         const pdf::PDFInteger pageIndex = pageResult.pageIndex;
         const std::vector<QPointF>& centers = pageResult.centers;
+        otherTagCount += pageResult.otherTagCount;
         if (centers.empty())
         {
             continue;
@@ -652,8 +692,12 @@ void FixtureCountPlugin::onSearchFinished()
 
         // Fixtures, which are already counted (by any type), are skipped
         const pdf::PDFPage* page = catalog->getPage(pageIndex);
-        for (const QPointF& center : centers)
+        for (size_t i = 0; i < centers.size(); ++i)
         {
+            const QPointF& center = centers[i];
+            const size_t group = (i < pageResult.groups.size() && pageResult.groups[i] >= 0 && size_t(pageResult.groups[i]) < groupTypes.size()) ? size_t(pageResult.groups[i]) : 0;
+            ++groupFoundCounts[group];
+
             const bool isCounted = std::any_of(existingMarkers.cbegin(), existingMarkers.cend(), [&](const FixtureMarker& marker)
             {
                 return marker.pageIndex == pageIndex && QLineF(marker.getCenter(), center).length() < minimalDistance;
@@ -664,7 +708,8 @@ void FixtureCountPlugin::onSearchFinished()
                 continue;
             }
 
-            FixtureCountEditor::createMarker(modifier.getBuilder(), page->getPageReference(), center, m_markerSize, type);
+            FixtureCountEditor::createMarker(modifier.getBuilder(), page->getPageReference(), center, m_markerSize, groupTypes[group]);
+            ++groupAddedCounts[group];
             ++addedCount;
         }
     }
@@ -674,7 +719,55 @@ void FixtureCountPlugin::onSearchFinished()
         finishModification(modifier);
     }
 
+    // The count panel shows the running count of all types
+    QStringList lastSearchTexts;
+    for (size_t i = 0; i < groupTypes.size(); ++i)
+    {
+        lastSearchTexts << tr("%1 +%2").arg(groupTypes[i].name).arg(groupAddedCounts[i]);
+    }
+    if (foundCount > 0)
+    {
+        showPanel();
+        if (m_panel)
+        {
+            m_panel->setLastSearchText(tr("Last Find Similar: %1").arg(lastSearchTexts.join(QStringLiteral(", "))));
+        }
+    }
+
     const QString time = QString::number(result.time / 1000.0, 'f', 1);
+
+    // Names of the counted types (with the counts, when more types were counted at once)
+    QString typeText = groupTypes.front().name;
+    if (isMultiType)
+    {
+        QStringList typeTexts;
+        for (size_t i = 0; i < groupTypes.size(); ++i)
+        {
+            typeTexts << tr("%1 (%2)").arg(groupTypes[i].name).arg(groupAddedCounts[i]);
+        }
+        typeText = typeTexts.join(QStringLiteral(", "));
+    }
+
+    // Symbols of the other types (other tags) are mentioned, so it is clear, why they were not counted
+    QStringList tags;
+    for (const QString& tag : result.groupTags)
+    {
+        if (!tag.isEmpty())
+        {
+            tags << tag;
+        }
+    }
+    QString tagMessage;
+    if (!tags.isEmpty())
+    {
+        tagMessage = otherTagCount > 0 ? tr(" Only tag %1 counted, %2 look-alike(s) with other tags skipped.").arg(tags.join(QStringLiteral(", "))).arg(otherTagCount)
+                                       : tr(" Only tag %1 counted.").arg(tags.join(QStringLiteral(", ")));
+    }
+    if (result.invalidSampleCount > 0)
+    {
+        tagMessage += tr(" %1 rectangle(s) without a symbol were not used.").arg(result.invalidSampleCount);
+    }
+
     if (!isMultiSheet)
     {
         if (result.isCancelled)
@@ -683,20 +776,20 @@ void FixtureCountPlugin::onSearchFinished()
         }
         else if (foundCount == 0)
         {
-            Q_EMIT m_countTool->messageDisplayRequest(tr("No similar symbol was found in %1 s. Drag the rectangle tightly around one fixture symbol.").arg(time), 10000);
+            Q_EMIT m_countTool->messageDisplayRequest(tr("No similar symbol was found in %1 s. Drag the rectangle tightly around one fixture symbol.").arg(time) + tagMessage, 10000);
         }
         else
         {
             Q_EMIT m_countTool->messageDisplayRequest(tr("Found %1 matching symbol(s) in %2 s, %3 new marker(s) of %4 added. "
                                                          "Shift + click removes a wrong marker, Ctrl + Z undoes the whole search.")
-                                                      .arg(foundCount).arg(time).arg(addedCount).arg(type.name), 15000);
+                                                      .arg(foundCount).arg(time).arg(addedCount).arg(typeText) + tagMessage, 20000);
         }
         return;
     }
 
     QString message = tr("Found %1 matching symbol(s) on %2 of %3 searched sheets in %4 s, %5 new marker(s) of %6 added. "
                          "The count of each sheet is in the count panel, Ctrl + Z undoes the whole search.")
-                      .arg(foundCount).arg(sheetsWithSymbols).arg(result.pages.size()).arg(time).arg(addedCount).arg(type.name);
+                      .arg(foundCount).arg(sheetsWithSymbols).arg(result.pages.size()).arg(time).arg(addedCount).arg(typeText);
     if (result.isCancelled)
     {
         message = tr("Search stopped after %1 of %2 sheets. ").arg(result.pages.size()).arg(result.pageCount) + message;
@@ -705,7 +798,23 @@ void FixtureCountPlugin::onSearchFinished()
     {
         message += tr(" Skipped (too many matches, probably not fixtures): %1.").arg(skippedSheets.join(QStringLiteral(", ")));
     }
+    message += tagMessage;
     Q_EMIT m_countTool->messageDisplayRequest(message, 30000);
+}
+
+int FixtureCountPlugin::getTypeForTag(const QString& tag)
+{
+    auto it = std::find_if(m_types.cbegin(), m_types.cend(), [&tag](const FixtureType& type) { return type.name.compare(tag, Qt::CaseInsensitive) == 0; });
+    if (it != m_types.cend())
+    {
+        return int(std::distance(m_types.cbegin(), it));
+    }
+
+    FixtureType type = FixtureType::createDefaultType(int(m_types.size()));
+    type.name = tag;
+    m_types.push_back(type);
+    saveSettings();
+    return int(m_types.size()) - 1;
 }
 
 void FixtureCountPlugin::onFindSimilarTriggered()
@@ -715,15 +824,14 @@ void FixtureCountPlugin::onFindSimilarTriggered()
         m_countAction->trigger();
     }
 
-    QMessageBox::information(m_widget, tr("Find Similar"),
-                             tr("Hold Ctrl and drag a rectangle tightly around one fixture symbol on the sheet. "
-                                "All similar symbols on the sheet (also rotated) are counted as the selected type. "
-                                "With Find on All Sheets switched on, every sheet of the set is searched.\n\n"
-                                "Fixtures that are already counted are skipped. Check the result, Shift + click removes "
-                                "a wrong marker, Ctrl + Z undoes the whole search."));
+    // No dialog: the next drag on the sheet selects the sample symbol
+    if (m_countTool->isActive())
+    {
+        m_countTool->startSampleSelection();
+    }
 }
 
-void FixtureCountPlugin::onFindAllSheetsToggled(bool checked)
+void FixtureCountPlugin::onSearchOptionToggled(bool checked)
 {
     Q_UNUSED(checked);
     saveSettings();
@@ -778,7 +886,7 @@ void FixtureCountPlugin::showPanel()
             return;
         }
 
-        m_panel = new FixtureCountPanel({ m_countAction, m_findSimilarAction, m_findAllSheetsAction, nullptr, m_addTypeAction, m_editTypeAction, m_removeTypeAction, nullptr, m_exportAction }, mainWindow);
+        m_panel = new FixtureCountPanel({ m_countAction, m_findSimilarAction, m_findAllSheetsAction, m_sameTagAction, nullptr, m_addTypeAction, m_editTypeAction, m_removeTypeAction, nullptr, m_exportAction }, mainWindow);
         m_panel->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
         mainWindow->addDockWidget(Qt::RightDockWidgetArea, m_panel);
         m_panel->setFloating(false);
@@ -812,6 +920,7 @@ void FixtureCountPlugin::updateUI()
     m_showPanelAction->setEnabled(true);
     m_findSimilarAction->setEnabled(hasDocument);
     m_findAllSheetsAction->setEnabled(hasDocument);
+    m_sameTagAction->setEnabled(hasDocument);
 
     if (m_countTool)
     {
@@ -950,6 +1059,11 @@ void FixtureCountPlugin::loadSettings()
         const QSignalBlocker blocker(m_findAllSheetsAction);
         m_findAllSheetsAction->setChecked(settings.value("findAllSheets", false).toBool());
     }
+    if (m_sameTagAction)
+    {
+        const QSignalBlocker blocker(m_sameTagAction);
+        m_sameTagAction->setChecked(settings.value("findSameTag", true).toBool());
+    }
 
     // Types of the last counted set are offered again, plan sets of one project
     // are often split into more files with the same fixture schedule
@@ -988,6 +1102,10 @@ void FixtureCountPlugin::saveSettings() const
     if (m_findAllSheetsAction)
     {
         settings.setValue("findAllSheets", m_findAllSheetsAction->isChecked());
+    }
+    if (m_sameTagAction)
+    {
+        settings.setValue("findSameTag", m_sameTagAction->isChecked());
     }
     settings.beginWriteArray("types", int(m_types.size()));
     for (int i = 0; i < int(m_types.size()); ++i)
