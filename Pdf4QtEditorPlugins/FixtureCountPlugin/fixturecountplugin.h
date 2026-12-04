@@ -85,7 +85,7 @@ private:
     void onDrawSpaceChanged();
     void onSampleSelected(pdf::PDFInteger pageIndex, QRectF sampleRect);
     void onFindSimilarTriggered();
-    void onFindAllSheetsToggled(bool checked);
+    void onSearchOptionToggled(bool checked);
     void onTypesImported(const FixtureTypes& types);
     void onSearchProgress(int searchedPages, int pageCount);
     void onSearchFinished();
@@ -140,6 +140,7 @@ private:
     QAction* m_showPanelAction;
     QAction* m_findSimilarAction;
     QAction* m_findAllSheetsAction;
+    QAction* m_sameTagAction;
 
     /// Search of the similar symbols running in the worker thread
     FixtureSimilarSearch* m_search;

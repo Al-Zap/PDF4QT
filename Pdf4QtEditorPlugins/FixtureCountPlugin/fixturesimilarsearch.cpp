@@ -27,6 +27,9 @@
 #include "pdffont.h"
 #include "pdfoperationcontrol.h"
 #include "pdfpainter.h"
+#include "pdftextlayoutgenerator.h"
+
+#include "fixturetag.h"
 
 #include <QElapsedTimer>
 #include <QPointer>
@@ -124,8 +127,35 @@ FixtureSimilarSearch::Result FixtureSimilarSearch::run(const Job& job, const pdf
         sampleCompiledPage = std::move(compiledPage);
     }
 
+    // Tags of the symbols (the text next to them) are read only when needed,
+    // the text of the sample page is read once
+    auto getTags = [&](pdf::PDFInteger pageIndex)
+    {
+        pdf::PDFTextLayoutGenerator generator(job.features, catalog->getPage(pageIndex), document, &fontCache, &iccProfileCache, cms.data(),
+                                              &optionalContentActivity, QTransform(), job.meshQualitySettings);
+        generator.processContents();
+        const pdf::PDFTextLayout layout = generator.createTextLayout();
+        return FixtureTag::getTags(layout);
+    };
+
+    const pdf::PDFReal sampleRadius = 0.5 * qMax(job.sampleRect.width(), job.sampleRect.height());
+    FixtureTag::Tags sampleTags;
+    if (job.matchTag)
+    {
+        sampleTags = getTags(job.samplePageIndex);
+        result.sampleTag = FixtureTag::findTag(sampleTags, job.sampleRect.center(), sampleRadius);
+    }
+
+    // A symbol with the tag of the sample is a fixture of its type, even if a line
+    // covers a larger part of it, so such symbols are confirmed by a lower threshold
+    FixtureSymbolFinder::Settings searchSettings = job.settings;
+    if (!result.sampleTag.isEmpty())
+    {
+        searchSettings.threshold = std::min(searchSettings.threshold, TAGGED_SYMBOL_THRESHOLD);
+    }
+
     const pdf::PDFPage* samplePage = catalog->getPage(job.samplePageIndex);
-    const FixtureSymbolFinder::Sample sample = FixtureSymbolFinder::prepareSample(*sampleCompiledPage, samplePage, job.sampleRect, job.features, job.settings);
+    const FixtureSymbolFinder::Sample sample = FixtureSymbolFinder::prepareSample(*sampleCompiledPage, samplePage, job.sampleRect, job.features, searchSettings);
     result.isSampleValid = sample.isValid();
     if (!result.isSampleValid)
     {
@@ -165,8 +195,37 @@ FixtureSimilarSearch::Result FixtureSimilarSearch::run(const Job& job, const pdf
 
         PageResult pageResult;
         pageResult.pageIndex = pageIndex;
-        for (const FixtureSymbolFinder::Match& match : FixtureSymbolFinder::findOnPage(sample, *compiledPage, page, job.features, job.settings, control))
+        const std::vector<FixtureSymbolFinder::Match> matches = FixtureSymbolFinder::findOnPage(sample, *compiledPage, page, job.features, searchSettings, control);
+
+        // Symbols of other fixture types drawn by the same symbol are told apart by their tags
+        FixtureTag::Tags pageTags;
+        if (!result.sampleTag.isEmpty() && !matches.empty() && !pdf::PDFOperationControl::isOperationCancelled(control))
         {
+            pageTags = (pageIndex == job.samplePageIndex) ? sampleTags : getTags(pageIndex);
+        }
+
+        for (const FixtureSymbolFinder::Match& match : matches)
+        {
+            const bool isSimilar = FixtureSymbolFinder::isSimilar(match, job.settings.threshold);
+            if (!result.sampleTag.isEmpty())
+            {
+                const QString tag = FixtureTag::findTag(pageTags, match.center, sampleRadius * match.scale);
+                const bool isSameTag = FixtureTag::isSameTag(tag, result.sampleTag);
+                if (!tag.isEmpty() && !isSameTag)
+                {
+                    if (isSimilar)
+                    {
+                        ++pageResult.otherTagCount;
+                    }
+                    continue;
+                }
+
+                if (!isSimilar && !isSameTag)
+                {
+                    continue;
+                }
+            }
+
             pageResult.centers.push_back(match.center);
         }
 

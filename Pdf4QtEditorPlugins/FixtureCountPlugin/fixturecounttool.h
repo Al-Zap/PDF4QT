@@ -36,7 +36,8 @@ namespace pdfplugin
 /// fixture type, Shift + click (or a right click) removes the marker under
 /// the cursor, dragging pans the view, keys 1 - 9 select the fixture type.
 /// Ctrl + drag selects a rectangle around a sample symbol, the symbols
-/// similar to the sample are then searched on the sheet.
+/// similar to the sample are then searched on the sheet. After
+/// \ref startSampleSelection the next drag selects the sample without Ctrl.
 /// The tool itself does not modify the document, it only reports the requests.
 class FixtureCountTool : public pdf::PDFWidgetTool
 {
@@ -67,6 +68,12 @@ public:
 
     /// Sets the size of the placed markers in the page coordinate system
     void setMarkerSize(pdf::PDFReal markerSize);
+
+    /// The next drag selects the sample symbol (Ctrl is not needed), Esc cancels it
+    void startSampleSelection();
+
+    /// Returns true, if the next drag selects the sample symbol
+    bool isSampleSelectionStarted() const { return m_sampleSelectionStarted; }
 
     /// Sets the function, which returns true, if a marker is at the point of the page.
     /// A right click removes a marker only there, elsewhere the right click is not
@@ -106,6 +113,7 @@ private:
     bool m_leftButtonPressed;
     bool m_dragging;
     bool m_selectingSample;
+    bool m_sampleSelectionStarted;
     bool m_rightButtonHandled;
     std::function<bool(pdf::PDFInteger, const QPointF&)> m_markerHitTest;
     pdf::PDFInteger m_samplePageIndex;

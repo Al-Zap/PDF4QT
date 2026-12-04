@@ -93,6 +93,10 @@ public:
         std::map<pdf::PDFObjectReference, pdf::OCState> optionalContentStates;
 
         FixtureSymbolFinder::Settings settings;
+
+        /// Only the symbols with the tag of the sample are found, when the sample
+        /// has a tag (\ref FixtureTag), symbols with another tag are skipped
+        bool matchTag = true;
     };
 
     /// Symbols found on one page
@@ -102,6 +106,9 @@ public:
 
         /// Centers of the found symbols in the page coordinates
         std::vector<QPointF> centers;
+
+        /// Number of the similar symbols skipped, because they have another tag
+        int otherTagCount = 0;
     };
 
     struct Result
@@ -112,6 +119,9 @@ public:
 
         /// There is a symbol in the sample rectangle
         bool isSampleValid = false;
+
+        /// Tag of the sample (empty, if the sample has no tag or the tags are not matched)
+        QString sampleTag;
 
         /// The search was cancelled
         bool isCancelled = false;
@@ -156,6 +166,10 @@ signals:
 
 private:
     class OperationControl;
+
+    /// Threshold of the similarity of the symbols with the tag of the sample
+    /// (symbols without a tag need the threshold of the settings)
+    static constexpr double TAGGED_SYMBOL_THRESHOLD = 0.7;
 
     void onThreadFinished();
 

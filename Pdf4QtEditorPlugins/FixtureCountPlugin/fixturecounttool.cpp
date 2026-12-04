@@ -38,6 +38,7 @@ FixtureCountTool::FixtureCountTool(pdf::PDFDrawWidgetProxy* proxy, QAction* acti
     m_leftButtonPressed(false),
     m_dragging(false),
     m_selectingSample(false),
+    m_sampleSelectionStarted(false),
     m_rightButtonHandled(false),
     m_samplePageIndex(-1)
 {
@@ -74,7 +75,7 @@ void FixtureCountTool::drawPage(QPainter* painter,
         return;
     }
 
-    if (pageIndex != m_hoverPageIndex || !m_currentType.isValid() || m_dragging)
+    if (pageIndex != m_hoverPageIndex || !m_currentType.isValid() || m_dragging || m_sampleSelectionStarted)
     {
         return;
     }
@@ -100,8 +101,9 @@ void FixtureCountTool::shortcutOverrideEvent(QWidget* widget, QKeyEvent* event)
 {
     Q_UNUSED(widget);
 
-    // Keys 1 - 9 select the fixture type, so they must not be used as shortcuts
-    if (event->modifiers() == Qt::NoModifier && event->key() >= Qt::Key_1 && event->key() <= Qt::Key_9)
+    // Keys 1 - 9 select the fixture type, so they must not be used as shortcuts,
+    // Esc cancels the selection of the sample
+    if (event->modifiers() == Qt::NoModifier && ((event->key() >= Qt::Key_1 && event->key() <= Qt::Key_9) || (event->key() == Qt::Key_Escape && m_sampleSelectionStarted)))
     {
         event->accept();
         return;
@@ -118,6 +120,16 @@ void FixtureCountTool::keyPressEvent(QWidget* widget, QKeyEvent* event)
     {
         event->accept();
         Q_EMIT typeRequested(event->key() - Qt::Key_1);
+        return;
+    }
+
+    if (event->modifiers() == Qt::NoModifier && event->key() == Qt::Key_Escape && m_sampleSelectionStarted)
+    {
+        event->accept();
+        m_sampleSelectionStarted = false;
+        m_selectingSample = false;
+        Q_EMIT getProxy()->repaintNeeded();
+        Q_EMIT messageDisplayRequest(tr("Find Similar cancelled. Click a fixture to count it."), 5000);
         return;
     }
 
@@ -140,7 +152,7 @@ void FixtureCountTool::mousePressEvent(QWidget* widget, QMouseEvent* event)
 
             QPointF pagePoint;
             const pdf::PDFInteger pageIndex = getProxy()->getPageUnderPoint(event->pos(), &pagePoint);
-            m_selectingSample = event->modifiers().testFlag(Qt::ControlModifier) && pageIndex != -1;
+            m_selectingSample = (m_sampleSelectionStarted || event->modifiers().testFlag(Qt::ControlModifier)) && pageIndex != -1;
             if (m_selectingSample)
             {
                 m_samplePageIndex = pageIndex;
@@ -203,12 +215,14 @@ void FixtureCountTool::mouseReleaseEvent(QWidget* widget, QMouseEvent* event)
         if (m_dragging && !sampleRect.isEmpty())
         {
             m_dragging = false;
+            m_sampleSelectionStarted = false;
             Q_EMIT sampleSelected(m_samplePageIndex, sampleRect);
         }
         else
         {
             m_dragging = false;
-            Q_EMIT messageDisplayRequest(tr("Hold Ctrl and drag a rectangle around one fixture symbol to find all similar symbols on the sheet."), 5000);
+            Q_EMIT messageDisplayRequest(m_sampleSelectionStarted ? tr("Drag a rectangle tightly around one fixture symbol. Esc cancels.")
+                                                                  : tr("Hold Ctrl and drag a rectangle around one fixture symbol to find all similar symbols on the sheet."), m_sampleSelectionStarted ? 0 : 5000);
         }
         return;
     }
@@ -285,6 +299,14 @@ void FixtureCountTool::setMarkerHitTest(std::function<bool(pdf::PDFInteger, cons
     m_markerHitTest = std::move(hitTest);
 }
 
+void FixtureCountTool::startSampleSelection()
+{
+    m_sampleSelectionStarted = true;
+    m_selectingSample = false;
+    Q_EMIT getProxy()->repaintNeeded();
+    Q_EMIT messageDisplayRequest(tr("Find Similar: drag a rectangle tightly around one fixture symbol, all similar symbols are counted as the selected type. Esc cancels."), 0);
+}
+
 void FixtureCountTool::setMarkerSize(pdf::PDFReal markerSize)
 {
     m_markerSize = markerSize;
@@ -299,6 +321,7 @@ void FixtureCountTool::setActiveImpl(bool active)
     m_leftButtonPressed = false;
     m_dragging = false;
     m_selectingSample = false;
+    m_sampleSelectionStarted = false;
 
     if (active)
     {
