@@ -1823,6 +1823,45 @@ void FixtureCountTest::similarSearchSameTag()
     QCOMPARE(result.sampleTag, QString("B"));
     QCOMPARE(countNear(result.pages[0].centers, truthB), int(truthB.size()));
     QCOMPARE(result.pages[0].centers.size(), truthB.size());
+
+    // Samples A and B together: each dot is found once, in the group of its tag,
+    // and no look-alike is skipped, because the other group finds it
+    job.sampleRect = QRectF(sampleCenter - QPointF(5, 5), QSizeF(10, 10));
+    job.additionalSampleRects = { QRectF(truthB.front() - QPointF(5, 5), QSizeF(10, 10)) };
+    result = FixtureSimilarSearch::run(job, nullptr, FixtureSimilarSearch::ProgressCallback());
+    QVERIFY(result.isSampleValid);
+    QCOMPARE(result.invalidSampleCount, 0);
+    QCOMPARE(result.groupTags, std::vector<QString>({ QString("A"), QString("B") }));
+    QCOMPARE(result.pages.size(), size_t(1));
+    const FixtureSimilarSearch::PageResult& pageResult = result.pages[0];
+    QCOMPARE(pageResult.centers.size(), truthA.size() + truthB.size());
+    QCOMPARE(pageResult.groups.size(), pageResult.centers.size());
+    QCOMPARE(pageResult.otherTagCount, 0);
+    std::vector<QPointF> centersA;
+    std::vector<QPointF> centersB;
+    for (size_t i = 0; i < pageResult.centers.size(); ++i)
+    {
+        (pageResult.groups[i] == 0 ? centersA : centersB).push_back(pageResult.centers[i]);
+    }
+    QCOMPARE(countNear(centersA, truthA), int(truthA.size()));
+    QCOMPARE(countNear(centersB, truthB), int(truthB.size()));
+
+    // Two samples of the same kind without the tags: the clean dot and the covered
+    // dot form one group, so also the covered dot is found
+    job.matchTag = false;
+    job.additionalSampleRects = { QRectF(getCoveredTaggedPosition() - QPointF(5, 5), QSizeF(10, 10)) };
+    result = FixtureSimilarSearch::run(job, nullptr, FixtureSimilarSearch::ProgressCallback());
+    QCOMPARE(result.groupTags.size(), size_t(1));
+    QCOMPARE(countNear(result.pages[0].centers, truthA), int(truthA.size()));
+    QCOMPARE(countNear(result.pages[0].centers, truthB), int(truthB.size()));
+
+    // An empty rectangle is reported as invalid, the valid sample is still searched
+    job.matchTag = true;
+    job.additionalSampleRects = { QRectF(QPointF(1, 1), QSizeF(1, 1)) };
+    result = FixtureSimilarSearch::run(job, nullptr, FixtureSimilarSearch::ProgressCallback());
+    QVERIFY(result.isSampleValid);
+    QCOMPARE(result.invalidSampleCount, 1);
+    QCOMPARE(result.pages[0].centers.size(), truthA.size());
 }
 
 void FixtureCountTest::realDocumentBenchmark()
@@ -1888,7 +1927,21 @@ void FixtureCountTest::realDocumentBenchmark()
         const pdf::PDFPage* page = document.getCatalog()->getPage(pageIndex);
         QVERIFY(page);
 
-        const QRectF sampleRect = toRect(caseObject.value("sample"));
+        // One sample ("sample") or more samples ("samples", searched together)
+        std::vector<QRectF> sampleRects;
+        if (caseObject.contains("samples"))
+        {
+            for (const QJsonValue& value : caseObject.value("samples").toArray())
+            {
+                sampleRects.push_back(toRect(value));
+            }
+        }
+        else
+        {
+            sampleRects.push_back(toRect(caseObject.value("sample")));
+        }
+        QVERIFY(!sampleRects.empty());
+        const QRectF sampleRect = sampleRects.front();
         const qreal tolerance = caseObject.value("tolerance").toDouble(qMax(sampleRect.width(), sampleRect.height()) * 0.5);
 
         std::vector<QPointF> truth;
@@ -1908,6 +1961,7 @@ void FixtureCountTest::realDocumentBenchmark()
         pageJob.document = std::make_shared<const pdf::PDFDocument>(document);
         pageJob.samplePageIndex = pageIndex;
         pageJob.sampleRect = sampleRect;
+        pageJob.additionalSampleRects.assign(std::next(sampleRects.cbegin()), sampleRects.cend());
         pageJob.features = features;
         pageJob.cms = cms;
         pageJob.sampleCompiledPage = std::make_shared<const pdf::PDFPrecompiledPage>(compiledPage);
@@ -1988,7 +2042,7 @@ void FixtureCountTest::realDocumentBenchmark()
         totalTime += time;
 
         const int otherTagCount = pageSearchResult.pages.empty() ? 0 : pageSearchResult.pages.front().otherTagCount;
-        qInfo().noquote() << QString("%1: %2 symbols, found %3, wrong %4, missed %5, %6 ms, tag '%7', other tags skipped %8").arg(caseObject.value("name").toString()).arg(truth.size()).arg(truePositives).arg(falsePositives).arg(falseNegatives).arg(time).arg(pageSearchResult.sampleTag).arg(otherTagCount);
+        qInfo().noquote() << QString("%1: %2 symbols, found %3, wrong %4, missed %5, %6 ms, tag '%7', other tags skipped %8").arg(caseObject.value("name").toString()).arg(truth.size()).arg(truePositives).arg(falsePositives).arg(falseNegatives).arg(time).arg(QStringList(pageSearchResult.groupTags.cbegin(), pageSearchResult.groupTags.cend()).join(QStringLiteral(" "))).arg(otherTagCount);
 
         // The search of all sheets of the set by the same sample, as Find on All Sheets
         if (qEnvironmentVariableIsSet("PDF4QT_FIXTURE_FINDER_BENCHMARK_ALL_SHEETS"))

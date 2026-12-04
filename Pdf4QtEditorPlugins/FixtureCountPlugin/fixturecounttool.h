@@ -38,6 +38,8 @@ namespace pdfplugin
 /// Ctrl + drag selects a rectangle around a sample symbol, the symbols
 /// similar to the sample are then searched on the sheet. After
 /// \ref startSampleSelection the next drag selects the sample without Ctrl.
+/// Shift + drag adds a sample and waits for more (several fixture types, or
+/// more symbols of one type), the next drag without Shift starts the search.
 /// The tool itself does not modify the document, it only reports the requests.
 class FixtureCountTool : public pdf::PDFWidgetTool
 {
@@ -90,10 +92,10 @@ signals:
     /// Requests the type with the given index (0 for the key 1)
     void typeRequested(int index);
 
-    /// Requests the search of the symbols similar to the sample symbol
+    /// Requests the search of the symbols similar to the sample symbols
     /// \param pageIndex Page index
-    /// \param sampleRect Rectangle around the sample symbol in the page coordinate system
-    void sampleSelected(pdf::PDFInteger pageIndex, QRectF sampleRect);
+    /// \param sampleRects Rectangles around the sample symbols in the page coordinate system
+    void sampleSelected(pdf::PDFInteger pageIndex, QList<QRectF> sampleRects);
 
 protected:
     virtual void setActiveImpl(bool active) override;
@@ -114,6 +116,7 @@ private:
     bool m_dragging;
     bool m_selectingSample;
     bool m_sampleSelectionStarted;
+    QList<QRectF> m_pendingSamples;
     bool m_rightButtonHandled;
     std::function<bool(pdf::PDFInteger, const QPointF&)> m_markerHitTest;
     pdf::PDFInteger m_samplePageIndex;

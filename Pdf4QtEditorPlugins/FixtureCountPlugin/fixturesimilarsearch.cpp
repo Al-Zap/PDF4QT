@@ -32,6 +32,7 @@
 #include "fixturetag.h"
 
 #include <QElapsedTimer>
+#include <QLineF>
 #include <QPointer>
 #include <QThread>
 
@@ -138,31 +139,83 @@ FixtureSimilarSearch::Result FixtureSimilarSearch::run(const Job& job, const pdf
         return FixtureTag::getTags(layout);
     };
 
-    const pdf::PDFReal sampleRadius = 0.5 * qMax(job.sampleRect.width(), job.sampleRect.height());
+    // Samples, their tags and their groups (samples with the same tag, or all
+    // samples without a tag, find the symbols of one group)
+    struct SampleInfo
+    {
+        FixtureSymbolFinder::Sample sample;
+        FixtureSymbolFinder::Settings settings;
+        QString tag;
+        pdf::PDFReal radius = 0.0;
+        int group = -1;
+    };
+
+    std::vector<QRectF> sampleRects = { job.sampleRect };
+    sampleRects.insert(sampleRects.end(), job.additionalSampleRects.cbegin(), job.additionalSampleRects.cend());
+
     FixtureTag::Tags sampleTags;
     if (job.matchTag)
     {
         sampleTags = getTags(job.samplePageIndex);
-        result.sampleTag = FixtureTag::findTag(sampleTags, job.sampleRect.center(), sampleRadius);
-    }
-
-    // A symbol with the tag of the sample is a fixture of its type, even if a line
-    // covers a larger part of it, so such symbols are confirmed by a lower threshold
-    FixtureSymbolFinder::Settings searchSettings = job.settings;
-    if (!result.sampleTag.isEmpty())
-    {
-        searchSettings.threshold = std::min(searchSettings.threshold, TAGGED_SYMBOL_THRESHOLD);
     }
 
     const pdf::PDFPage* samplePage = catalog->getPage(job.samplePageIndex);
-    const FixtureSymbolFinder::Sample sample = FixtureSymbolFinder::prepareSample(*sampleCompiledPage, samplePage, job.sampleRect, job.features, searchSettings);
-    result.isSampleValid = sample.isValid();
+    std::vector<SampleInfo> samples;
+    pdf::PDFReal minimalRadius = 0.0;
+    for (const QRectF& sampleRect : sampleRects)
+    {
+        if (pdf::PDFOperationControl::isOperationCancelled(control))
+        {
+            break;
+        }
+
+        SampleInfo info;
+        info.radius = 0.5 * qMax(sampleRect.width(), sampleRect.height());
+        info.tag = job.matchTag ? FixtureTag::findTag(sampleTags, sampleRect.center(), info.radius) : QString();
+
+        // A symbol with the tag of the sample is a fixture of its type, even if a line
+        // covers a larger part of it, so such symbols are confirmed by a lower threshold
+        info.settings = job.settings;
+        if (!info.tag.isEmpty())
+        {
+            info.settings.threshold = std::min(info.settings.threshold, TAGGED_SYMBOL_THRESHOLD);
+        }
+
+        info.sample = FixtureSymbolFinder::prepareSample(*sampleCompiledPage, samplePage, sampleRect, job.features, info.settings);
+        if (!info.sample.isValid())
+        {
+            ++result.invalidSampleCount;
+            continue;
+        }
+
+        auto groupIt = std::find_if(result.groupTags.cbegin(), result.groupTags.cend(), [&info](const QString& tag) { return tag.isEmpty() ? info.tag.isEmpty() : FixtureTag::isSameTag(tag, info.tag); });
+        info.group = int(std::distance(result.groupTags.cbegin(), groupIt));
+        if (groupIt == result.groupTags.cend())
+        {
+            result.groupTags.push_back(info.tag);
+        }
+
+        minimalRadius = samples.empty() ? info.radius : std::min(minimalRadius, info.radius);
+        samples.push_back(std::move(info));
+    }
+
+    result.isSampleValid = !samples.empty();
+    result.sampleTag = result.isSampleValid ? samples.front().tag : QString();
     if (!result.isSampleValid)
     {
         result.isCancelled = pdf::PDFOperationControl::isOperationCancelled(control);
         result.time = timer.elapsed();
         return result;
     }
+
+    // A symbol found by more samples is found once (centers closer than a half
+    // of the smallest sample are the same symbol)
+    const bool hasTags = std::any_of(samples.cbegin(), samples.cend(), [](const SampleInfo& info) { return !info.tag.isEmpty(); });
+    const pdf::PDFReal duplicateDistance = minimalRadius;
+    auto isNear = [duplicateDistance](const std::vector<QPointF>& points, const QPointF& point)
+    {
+        return std::any_of(points.cbegin(), points.cend(), [&](const QPointF& other) { return QLineF(point, other).length() < duplicateDistance; });
+    };
 
     for (size_t i = 0; i < job.pageIndices.size(); ++i)
     {
@@ -195,38 +248,62 @@ FixtureSimilarSearch::Result FixtureSimilarSearch::run(const Job& job, const pdf
 
         PageResult pageResult;
         pageResult.pageIndex = pageIndex;
-        const std::vector<FixtureSymbolFinder::Match> matches = FixtureSymbolFinder::findOnPage(sample, *compiledPage, page, job.features, searchSettings, control);
 
-        // Symbols of other fixture types drawn by the same symbol are told apart by their tags
+        // Tags are read once for the page, when a sample has a tag
         FixtureTag::Tags pageTags;
-        if (!result.sampleTag.isEmpty() && !matches.empty() && !pdf::PDFOperationControl::isOperationCancelled(control))
-        {
-            pageTags = (pageIndex == job.samplePageIndex) ? sampleTags : getTags(pageIndex);
-        }
+        bool arePageTagsRead = false;
+        std::vector<QPointF> otherTagCenters;
 
-        for (const FixtureSymbolFinder::Match& match : matches)
+        for (const SampleInfo& info : samples)
         {
-            const bool isSimilar = FixtureSymbolFinder::isSimilar(match, job.settings.threshold);
-            if (!result.sampleTag.isEmpty())
+            if (pdf::PDFOperationControl::isOperationCancelled(control))
             {
-                const QString tag = FixtureTag::findTag(pageTags, match.center, sampleRadius * match.scale);
-                const bool isSameTag = FixtureTag::isSameTag(tag, result.sampleTag);
-                if (!tag.isEmpty() && !isSameTag)
-                {
-                    if (isSimilar)
-                    {
-                        ++pageResult.otherTagCount;
-                    }
-                    continue;
-                }
-
-                if (!isSimilar && !isSameTag)
-                {
-                    continue;
-                }
+                break;
             }
 
-            pageResult.centers.push_back(match.center);
+            const std::vector<FixtureSymbolFinder::Match> matches = FixtureSymbolFinder::findOnPage(info.sample, *compiledPage, page, job.features, info.settings, control);
+
+            // Symbols of other fixture types drawn by the same symbol are told apart by their tags
+            if (!info.tag.isEmpty() && !matches.empty() && !arePageTagsRead && !pdf::PDFOperationControl::isOperationCancelled(control))
+            {
+                pageTags = (pageIndex == job.samplePageIndex) ? sampleTags : getTags(pageIndex);
+                arePageTagsRead = true;
+            }
+
+            for (const FixtureSymbolFinder::Match& match : matches)
+            {
+                const bool isSimilar = FixtureSymbolFinder::isSimilar(match, job.settings.threshold);
+                if (!info.tag.isEmpty())
+                {
+                    const QString tag = FixtureTag::findTag(pageTags, match.center, info.radius * match.scale);
+                    const bool isSameTag = FixtureTag::isSameTag(tag, info.tag);
+                    if (!tag.isEmpty() && !isSameTag)
+                    {
+                        if (isSimilar && !isNear(otherTagCenters, match.center))
+                        {
+                            otherTagCenters.push_back(match.center);
+                        }
+                        continue;
+                    }
+
+                    if (!isSimilar && !isSameTag)
+                    {
+                        continue;
+                    }
+                }
+
+                if (!isNear(pageResult.centers, match.center))
+                {
+                    pageResult.centers.push_back(match.center);
+                    pageResult.groups.push_back(info.group);
+                }
+            }
+        }
+
+        // Look-alikes with another tag, which no other sample has found
+        if (hasTags)
+        {
+            pageResult.otherTagCount = int(std::count_if(otherTagCenters.cbegin(), otherTagCenters.cend(), [&](const QPointF& center) { return !isNear(pageResult.centers, center); }));
         }
 
         // A page interrupted by the cancellation is incomplete, it is not reported

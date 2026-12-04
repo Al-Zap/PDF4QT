@@ -57,25 +57,33 @@ void FixtureCountTool::drawPage(QPainter* painter,
     Q_UNUSED(layoutGetter);
     Q_UNUSED(errors);
 
+    // Samples waiting for the search and the sample being selected
+    if ((m_selectingSample || !m_pendingSamples.isEmpty()) && pageIndex == m_samplePageIndex)
+    {
+        QList<QRectF> sampleRects = m_pendingSamples;
+        if (m_selectingSample)
+        {
+            sampleRects << QRectF(m_sampleStartPoint, m_sampleEndPoint).normalized();
+        }
+
+        painter->save();
+        QPen pen(convertor.convert(QColor(Qt::blue), false, false), 1.0, Qt::DashLine);
+        pen.setCosmetic(true);
+        painter->setPen(pen);
+        painter->setBrush(Qt::NoBrush);
+        for (const QRectF& sampleRect : sampleRects)
+        {
+            painter->drawPolygon(pagePointToDevicePointMatrix.map(QPolygonF(sampleRect)));
+        }
+        painter->restore();
+    }
+
     if (m_selectingSample)
     {
-        if (pageIndex == m_samplePageIndex)
-        {
-            const QRectF sampleRect = QRectF(m_sampleStartPoint, m_sampleEndPoint).normalized();
-            const QPolygonF polygon = pagePointToDevicePointMatrix.map(QPolygonF(sampleRect));
-
-            painter->save();
-            QPen pen(convertor.convert(QColor(Qt::blue), false, false), 1.0, Qt::DashLine);
-            pen.setCosmetic(true);
-            painter->setPen(pen);
-            painter->setBrush(Qt::NoBrush);
-            painter->drawPolygon(polygon);
-            painter->restore();
-        }
         return;
     }
 
-    if (pageIndex != m_hoverPageIndex || !m_currentType.isValid() || m_dragging || m_sampleSelectionStarted)
+    if (pageIndex != m_hoverPageIndex || !m_currentType.isValid() || m_dragging || m_sampleSelectionStarted || !m_pendingSamples.isEmpty())
     {
         return;
     }
@@ -103,7 +111,7 @@ void FixtureCountTool::shortcutOverrideEvent(QWidget* widget, QKeyEvent* event)
 
     // Keys 1 - 9 select the fixture type, so they must not be used as shortcuts,
     // Esc cancels the selection of the sample
-    if (event->modifiers() == Qt::NoModifier && ((event->key() >= Qt::Key_1 && event->key() <= Qt::Key_9) || (event->key() == Qt::Key_Escape && m_sampleSelectionStarted)))
+    if (event->modifiers() == Qt::NoModifier && ((event->key() >= Qt::Key_1 && event->key() <= Qt::Key_9) || (event->key() == Qt::Key_Escape && (m_sampleSelectionStarted || !m_pendingSamples.isEmpty()))))
     {
         event->accept();
         return;
@@ -123,11 +131,12 @@ void FixtureCountTool::keyPressEvent(QWidget* widget, QKeyEvent* event)
         return;
     }
 
-    if (event->modifiers() == Qt::NoModifier && event->key() == Qt::Key_Escape && m_sampleSelectionStarted)
+    if (event->modifiers() == Qt::NoModifier && event->key() == Qt::Key_Escape && (m_sampleSelectionStarted || !m_pendingSamples.isEmpty()))
     {
         event->accept();
         m_sampleSelectionStarted = false;
         m_selectingSample = false;
+        m_pendingSamples.clear();
         Q_EMIT getProxy()->repaintNeeded();
         Q_EMIT messageDisplayRequest(tr("Find Similar cancelled. Click a fixture to count it."), 5000);
         return;
@@ -152,9 +161,14 @@ void FixtureCountTool::mousePressEvent(QWidget* widget, QMouseEvent* event)
 
             QPointF pagePoint;
             const pdf::PDFInteger pageIndex = getProxy()->getPageUnderPoint(event->pos(), &pagePoint);
-            m_selectingSample = (m_sampleSelectionStarted || event->modifiers().testFlag(Qt::ControlModifier)) && pageIndex != -1;
+            m_selectingSample = (m_sampleSelectionStarted || !m_pendingSamples.isEmpty() || event->modifiers().testFlag(Qt::ControlModifier)) && pageIndex != -1;
             if (m_selectingSample)
             {
+                // Samples are searched on one sheet
+                if (pageIndex != m_samplePageIndex)
+                {
+                    m_pendingSamples.clear();
+                }
                 m_samplePageIndex = pageIndex;
                 m_sampleStartPoint = pagePoint;
                 m_sampleEndPoint = pagePoint;
@@ -215,8 +229,19 @@ void FixtureCountTool::mouseReleaseEvent(QWidget* widget, QMouseEvent* event)
         if (m_dragging && !sampleRect.isEmpty())
         {
             m_dragging = false;
+            m_pendingSamples << sampleRect;
+
+            // Shift adds the sample and waits for more samples
+            if (event->modifiers().testFlag(Qt::ShiftModifier))
+            {
+                Q_EMIT messageDisplayRequest(tr("%1 sample(s) selected. Shift + drag adds another fixture, a drag without Shift adds the last one and finds them all. Esc cancels.").arg(m_pendingSamples.size()), 0);
+                return;
+            }
+
+            const QList<QRectF> sampleRects = m_pendingSamples;
+            m_pendingSamples.clear();
             m_sampleSelectionStarted = false;
-            Q_EMIT sampleSelected(m_samplePageIndex, sampleRect);
+            Q_EMIT sampleSelected(m_samplePageIndex, sampleRects);
         }
         else
         {
@@ -304,7 +329,8 @@ void FixtureCountTool::startSampleSelection()
     m_sampleSelectionStarted = true;
     m_selectingSample = false;
     Q_EMIT getProxy()->repaintNeeded();
-    Q_EMIT messageDisplayRequest(tr("Find Similar: drag a rectangle tightly around one fixture symbol, all similar symbols are counted as the selected type. Esc cancels."), 0);
+    Q_EMIT messageDisplayRequest(tr("Find Similar: drag a rectangle tightly around one fixture symbol, all similar symbols are counted. "
+                                    "Shift + drag selects more fixtures first (several types, or the same type drawn differently). Esc cancels."), 0);
 }
 
 void FixtureCountTool::setMarkerSize(pdf::PDFReal markerSize)
@@ -322,6 +348,7 @@ void FixtureCountTool::setActiveImpl(bool active)
     m_dragging = false;
     m_selectingSample = false;
     m_sampleSelectionStarted = false;
+    m_pendingSamples.clear();
 
     if (active)
     {

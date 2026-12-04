@@ -455,7 +455,7 @@ void FixtureCountPlugin::onDrawSpaceChanged()
     }
 }
 
-void FixtureCountPlugin::onSampleSelected(pdf::PDFInteger pageIndex, QRectF sampleRect)
+void FixtureCountPlugin::onSampleSelected(pdf::PDFInteger pageIndex, QList<QRectF> sampleRects)
 {
     if (!canModifyDocument())
     {
@@ -477,11 +477,16 @@ void FixtureCountPlugin::onSampleSelected(pdf::PDFInteger pageIndex, QRectF samp
         }
     }
 
-    startSimilarSearch(pageIndex, sampleRect);
+    startSimilarSearch(pageIndex, sampleRects);
 }
 
-void FixtureCountPlugin::startSimilarSearch(pdf::PDFInteger pageIndex, const QRectF& sampleRect)
+void FixtureCountPlugin::startSimilarSearch(pdf::PDFInteger pageIndex, const QList<QRectF>& sampleRects)
 {
+    if (sampleRects.isEmpty())
+    {
+        return;
+    }
+
     const pdf::PDFCatalog* catalog = m_document->getCatalog();
     if (pageIndex < 0 || size_t(pageIndex) >= catalog->getPageCount())
     {
@@ -493,7 +498,8 @@ void FixtureCountPlugin::startSimilarSearch(pdf::PDFInteger pageIndex, const QRe
     FixtureSimilarSearch::Job job;
     job.document = std::make_shared<const pdf::PDFDocument>(*m_document);
     job.samplePageIndex = pageIndex;
-    job.sampleRect = sampleRect;
+    job.sampleRect = sampleRects.front();
+    job.additionalSampleRects.assign(std::next(sampleRects.cbegin()), sampleRects.cend());
     job.matchTag = m_sameTagAction->isChecked();
 
     // Annotations (also the markers) are not drawn, only the drawing itself,
@@ -539,7 +545,14 @@ void FixtureCountPlugin::startSimilarSearch(pdf::PDFInteger pageIndex, const QRe
     }
 
     m_searchTypeName = m_types[m_currentTypeIndex].name;
-    m_searchSampleRect = sampleRect;
+    m_searchSampleRect = QRectF();
+    for (const QRectF& sampleRect : sampleRects)
+    {
+        if (sampleRect.width() * sampleRect.height() > m_searchSampleRect.width() * m_searchSampleRect.height())
+        {
+            m_searchSampleRect = sampleRect;
+        }
+    }
     m_searchDocumentPageCount = catalog->getPageCount();
     m_searchDiscarded = false;
 
@@ -619,7 +632,22 @@ void FixtureCountPlugin::onSearchFinished()
         Q_EMIT m_countTool->messageDisplayRequest(tr("Type %1 was removed during the search, nothing was added.").arg(m_searchTypeName), 10000);
         return;
     }
-    const FixtureType type = *typeIt;
+    // Type of each group of the samples: one group is counted as the selected type,
+    // more groups (fixtures with different tags) each as the type named by its tag
+    // (created, if it does not exist), the group without a tag as the selected type
+    std::vector<FixtureType> groupTypes;
+    const bool isMultiType = result.groupTags.size() > 1;
+    for (const QString& tag : result.groupTags)
+    {
+        const int typeIndex = (isMultiType && !tag.isEmpty()) ? getTypeForTag(tag) : int(std::distance(m_types.cbegin(), typeIt));
+        groupTypes.push_back(m_types[typeIndex]);
+    }
+    if (groupTypes.empty())
+    {
+        groupTypes.push_back(*typeIt);
+    }
+    std::vector<int> groupAddedCounts(groupTypes.size(), 0);
+    std::vector<int> groupFoundCounts(groupTypes.size(), 0);
 
     pdf::PDFDocumentModifier modifier(m_document);
     const pdf::PDFCatalog* catalog = m_document->getCatalog();
@@ -664,8 +692,12 @@ void FixtureCountPlugin::onSearchFinished()
 
         // Fixtures, which are already counted (by any type), are skipped
         const pdf::PDFPage* page = catalog->getPage(pageIndex);
-        for (const QPointF& center : centers)
+        for (size_t i = 0; i < centers.size(); ++i)
         {
+            const QPointF& center = centers[i];
+            const size_t group = (i < pageResult.groups.size() && pageResult.groups[i] >= 0 && size_t(pageResult.groups[i]) < groupTypes.size()) ? size_t(pageResult.groups[i]) : 0;
+            ++groupFoundCounts[group];
+
             const bool isCounted = std::any_of(existingMarkers.cbegin(), existingMarkers.cend(), [&](const FixtureMarker& marker)
             {
                 return marker.pageIndex == pageIndex && QLineF(marker.getCenter(), center).length() < minimalDistance;
@@ -676,7 +708,8 @@ void FixtureCountPlugin::onSearchFinished()
                 continue;
             }
 
-            FixtureCountEditor::createMarker(modifier.getBuilder(), page->getPageReference(), center, m_markerSize, type);
+            FixtureCountEditor::createMarker(modifier.getBuilder(), page->getPageReference(), center, m_markerSize, groupTypes[group]);
+            ++groupAddedCounts[group];
             ++addedCount;
         }
     }
@@ -686,14 +719,53 @@ void FixtureCountPlugin::onSearchFinished()
         finishModification(modifier);
     }
 
+    // The count panel shows the running count of all types
+    QStringList lastSearchTexts;
+    for (size_t i = 0; i < groupTypes.size(); ++i)
+    {
+        lastSearchTexts << tr("%1 +%2").arg(groupTypes[i].name).arg(groupAddedCounts[i]);
+    }
+    if (foundCount > 0)
+    {
+        showPanel();
+        if (m_panel)
+        {
+            m_panel->setLastSearchText(tr("Last Find Similar: %1").arg(lastSearchTexts.join(QStringLiteral(", "))));
+        }
+    }
+
     const QString time = QString::number(result.time / 1000.0, 'f', 1);
 
-    // Symbols of the other types (other tags) are mentioned, so it is clear, why they were not counted
-    QString tagMessage;
-    if (!result.sampleTag.isEmpty())
+    // Names of the counted types (with the counts, when more types were counted at once)
+    QString typeText = groupTypes.front().name;
+    if (isMultiType)
     {
-        tagMessage = otherTagCount > 0 ? tr(" Only tag %1 counted, %2 look-alike(s) with other tags skipped.").arg(result.sampleTag).arg(otherTagCount)
-                                       : tr(" Only tag %1 counted.").arg(result.sampleTag);
+        QStringList typeTexts;
+        for (size_t i = 0; i < groupTypes.size(); ++i)
+        {
+            typeTexts << tr("%1 (%2)").arg(groupTypes[i].name).arg(groupAddedCounts[i]);
+        }
+        typeText = typeTexts.join(QStringLiteral(", "));
+    }
+
+    // Symbols of the other types (other tags) are mentioned, so it is clear, why they were not counted
+    QStringList tags;
+    for (const QString& tag : result.groupTags)
+    {
+        if (!tag.isEmpty())
+        {
+            tags << tag;
+        }
+    }
+    QString tagMessage;
+    if (!tags.isEmpty())
+    {
+        tagMessage = otherTagCount > 0 ? tr(" Only tag %1 counted, %2 look-alike(s) with other tags skipped.").arg(tags.join(QStringLiteral(", "))).arg(otherTagCount)
+                                       : tr(" Only tag %1 counted.").arg(tags.join(QStringLiteral(", ")));
+    }
+    if (result.invalidSampleCount > 0)
+    {
+        tagMessage += tr(" %1 rectangle(s) without a symbol were not used.").arg(result.invalidSampleCount);
     }
 
     if (!isMultiSheet)
@@ -710,14 +782,14 @@ void FixtureCountPlugin::onSearchFinished()
         {
             Q_EMIT m_countTool->messageDisplayRequest(tr("Found %1 matching symbol(s) in %2 s, %3 new marker(s) of %4 added. "
                                                          "Shift + click removes a wrong marker, Ctrl + Z undoes the whole search.")
-                                                      .arg(foundCount).arg(time).arg(addedCount).arg(type.name) + tagMessage, 20000);
+                                                      .arg(foundCount).arg(time).arg(addedCount).arg(typeText) + tagMessage, 20000);
         }
         return;
     }
 
     QString message = tr("Found %1 matching symbol(s) on %2 of %3 searched sheets in %4 s, %5 new marker(s) of %6 added. "
                          "The count of each sheet is in the count panel, Ctrl + Z undoes the whole search.")
-                      .arg(foundCount).arg(sheetsWithSymbols).arg(result.pages.size()).arg(time).arg(addedCount).arg(type.name);
+                      .arg(foundCount).arg(sheetsWithSymbols).arg(result.pages.size()).arg(time).arg(addedCount).arg(typeText);
     if (result.isCancelled)
     {
         message = tr("Search stopped after %1 of %2 sheets. ").arg(result.pages.size()).arg(result.pageCount) + message;
@@ -728,6 +800,21 @@ void FixtureCountPlugin::onSearchFinished()
     }
     message += tagMessage;
     Q_EMIT m_countTool->messageDisplayRequest(message, 30000);
+}
+
+int FixtureCountPlugin::getTypeForTag(const QString& tag)
+{
+    auto it = std::find_if(m_types.cbegin(), m_types.cend(), [&tag](const FixtureType& type) { return type.name.compare(tag, Qt::CaseInsensitive) == 0; });
+    if (it != m_types.cend())
+    {
+        return int(std::distance(m_types.cbegin(), it));
+    }
+
+    FixtureType type = FixtureType::createDefaultType(int(m_types.size()));
+    type.name = tag;
+    m_types.push_back(type);
+    saveSettings();
+    return int(m_types.size()) - 1;
 }
 
 void FixtureCountPlugin::onFindSimilarTriggered()
