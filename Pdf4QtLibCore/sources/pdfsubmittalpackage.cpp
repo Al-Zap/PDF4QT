@@ -28,10 +28,10 @@
 #include "pdfaction.h"
 #include "pdfconstants.h"
 #include "pdfutils.h"
+#include "pdfencoding.h"
+#include "pdfstreamfilters.h"
 
 #include <QFileInfo>
-#include <QFontMetricsF>
-#include <QPainter>
 #include <QRegularExpression>
 
 #include <set>
@@ -55,12 +55,127 @@ public:
     static constexpr PDFReal TABLE_HEADER_HEIGHT = 22.0;
     static constexpr PDFReal MAXIMAL_NOTES_HEIGHT = 160.0;
 
-    static QFont createFont(int pixelSize, bool bold)
+    /// Content stream of a cover page, written in the coordinate system of the
+    /// layout (origin at the top left corner, y axis downwards, points). The text
+    /// uses the standard fonts Helvetica (/F1) and Helvetica-Bold (/F2), so it is
+    /// searchable and does not depend on the fonts of the system.
+    class Content
     {
-        QFont font(QStringLiteral("Helvetica"));
-        font.setPixelSize(pixelSize);
-        font.setBold(bold);
-        return font;
+    public:
+        static QByteArray number(PDFReal value)
+        {
+            return QByteArray::number(value, 'f', 2);
+        }
+
+        static QByteArray color(const QColor& color, bool stroke)
+        {
+            return number(color.redF()) + " " + number(color.greenF()) + " " + number(color.blueF()) + (stroke ? " RG\n" : " rg\n");
+        }
+
+        void text(PDFReal x, PDFReal baseline, bool bold, PDFReal fontSize, const QString& string, const QColor& textColor = Qt::black)
+        {
+            const QByteArray encoded = PDFEncoding::convertToEncoding(PDFPageStamper::getRepresentableText(string), PDFEncoding::Encoding::WinAnsi);
+            QByteArray literal = "(";
+            for (const char character : encoded)
+            {
+                const unsigned char code = static_cast<unsigned char>(character);
+                if (character == '(' || character == ')' || character == '\\')
+                {
+                    literal.append('\\');
+                    literal.append(character);
+                }
+                else if (code < 32 || code >= 127)
+                {
+                    literal.append('\\');
+                    literal.append(QByteArray::number(code, 8).rightJustified(3, '0'));
+                }
+                else
+                {
+                    literal.append(character);
+                }
+            }
+            literal.append(')');
+
+            data += color(textColor, false);
+            data += "BT " + QByteArray(bold ? "/F2 " : "/F1 ") + number(fontSize) + " Tf " + number(x) + " " + number(PAGE_HEIGHT - baseline) + " Td " + literal + " Tj ET\n";
+        }
+
+        /// Writes a single line of text into the cell (elided), vertically centered
+        void cell(const QRectF& rect, Qt::Alignment alignment, bool bold, PDFReal fontSize, const QString& string, const QColor& textColor = Qt::black)
+        {
+            const QString elided = elide(string.simplified(), bold, fontSize, rect.width());
+            const PDFReal width = getWidth(elided, bold, fontSize);
+            PDFReal x = rect.left();
+            if (alignment.testFlag(Qt::AlignRight))
+            {
+                x = rect.right() - width;
+            }
+            else if (alignment.testFlag(Qt::AlignHCenter))
+            {
+                x = rect.center().x() - width * 0.5;
+            }
+            text(x, rect.center().y() + fontSize * 0.36, bold, fontSize, elided, textColor);
+        }
+
+        void line(QPointF from, QPointF to, PDFReal width)
+        {
+            data += "0 0 0 RG " + number(width) + " w " + number(from.x()) + " " + number(PAGE_HEIGHT - from.y()) + " m " + number(to.x()) + " " + number(PAGE_HEIGHT - to.y()) + " l S\n";
+        }
+
+        void fillRect(const QRectF& rect, const QColor& fillColor)
+        {
+            data += color(fillColor, false);
+            data += number(rect.left()) + " " + number(PAGE_HEIGHT - rect.bottom()) + " " + number(rect.width()) + " " + number(rect.height()) + " re f\n";
+        }
+
+        QByteArray data;
+    };
+
+    static PDFReal getWidth(const QString& text, bool bold, PDFReal fontSize)
+    {
+        return PDFPageStamper::getTextWidth(bold ? PDFStampFont::HelveticaBold : PDFStampFont::Helvetica, text, fontSize);
+    }
+
+    /// Returns the text shortened by an ellipsis, so it fits into the width
+    static QString elide(const QString& text, bool bold, PDFReal fontSize, PDFReal width)
+    {
+        if (getWidth(text, bold, fontSize) <= width)
+        {
+            return text;
+        }
+
+        const QString ellipsis = QStringLiteral("...");
+        QString result = text;
+        while (!result.isEmpty() && getWidth(result + ellipsis, bold, fontSize) > width)
+        {
+            result.chop(1);
+        }
+        return result.trimmed() + ellipsis;
+    }
+
+    /// Splits the text into lines, which fit into the width (words longer than the width are elided)
+    static QStringList wrap(const QString& text, bool bold, PDFReal fontSize, PDFReal width)
+    {
+        QStringList lines;
+        for (const QString& paragraph : text.split(QChar('\n')))
+        {
+            QString line;
+            for (const QString& word : paragraph.simplified().split(QChar(' '), Qt::SkipEmptyParts))
+            {
+                const QString candidate = line.isEmpty() ? word : line + QChar(' ') + word;
+                if (line.isEmpty() || getWidth(candidate, bold, fontSize) <= width)
+                {
+                    line = candidate;
+                }
+                else
+                {
+                    lines << elide(line, bold, fontSize, width);
+                    line = word;
+                }
+            }
+            lines << elide(line, bold, fontSize, width);
+        }
+        return lines;
     }
 
     /// Label and value rows of the project on the cover page
@@ -87,41 +202,28 @@ public:
     }
 
     /// Draws the header of the first cover page (title, project, notes and the
-    /// title of the contents), or only measures it, when the painter is nullptr.
+    /// title of the contents), or only measures it, when the content is nullptr.
     /// Returns the top of the table of the contents.
-    static PDFReal drawHeader(QPainter* painter, const PDFSubmittalSettings& settings)
+    static PDFReal drawHeader(Content* content, const PDFSubmittalSettings& settings)
     {
         const PDFReal left = MARGIN;
         const PDFReal right = PAGE_WIDTH - MARGIN;
         PDFReal y = MARGIN;
 
-        const QFont titleFont = createFont(22, true);
-        const QFont labelFont = createFont(10, true);
-        const QFont textFont = createFont(10, false);
-        const QFont sectionFont = createFont(12, true);
-
         const QString title = settings.title.trimmed().isEmpty() ? PDFSubmittalPackage::tr("Lighting Fixture Submittal") : settings.title.simplified();
-        if (painter)
+        if (content)
         {
-            painter->setFont(titleFont);
-            painter->setPen(Qt::black);
-            painter->drawText(QRectF(left, y, right - left, 28.0), Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine,
-                              QFontMetricsF(titleFont).elidedText(title, Qt::ElideRight, right - left));
-            painter->setPen(QPen(Qt::black, 1.5));
-            painter->drawLine(QPointF(left, y + 34.0), QPointF(right, y + 34.0));
+            content->cell(QRectF(left, y, right - left, 28.0), Qt::AlignLeft, true, 22.0, title);
+            content->line(QPointF(left, y + 34.0), QPointF(right, y + 34.0), 1.5);
         }
         y += 50.0;
 
         for (const auto& row : getProjectRows(settings))
         {
-            if (painter)
+            if (content)
             {
-                painter->setPen(Qt::black);
-                painter->setFont(labelFont);
-                painter->drawText(QRectF(left, y, 100.0, 16.0), Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine, row.first);
-                painter->setFont(textFont);
-                painter->drawText(QRectF(left + 100.0, y, right - left - 100.0, 16.0), Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine,
-                                  QFontMetricsF(textFont).elidedText(row.second, Qt::ElideRight, right - left - 100.0));
+                content->cell(QRectF(left, y, 100.0, 16.0), Qt::AlignLeft, true, 10.0, row.first);
+                content->cell(QRectF(left + 100.0, y, right - left - 100.0, 16.0), Qt::AlignLeft, false, 10.0, row.second);
             }
             y += 17.0;
         }
@@ -129,28 +231,23 @@ public:
         const QString notes = settings.notes.trimmed();
         if (!notes.isEmpty())
         {
+            constexpr PDFReal lineHeight = 13.0;
             y += 8.0;
-            const QRectF notesRect(left, y, right - left, MAXIMAL_NOTES_HEIGHT);
-            const QRectF boundingRect = QFontMetricsF(textFont).boundingRect(notesRect, Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap, notes);
-            const PDFReal height = qMin(boundingRect.height(), MAXIMAL_NOTES_HEIGHT);
-            if (painter)
+            const QStringList lines = wrap(notes, false, 10.0, right - left).mid(0, int(MAXIMAL_NOTES_HEIGHT / lineHeight));
+            for (const QString& line : lines)
             {
-                painter->setPen(Qt::black);
-                painter->setFont(textFont);
-                painter->save();
-                painter->setClipRect(QRectF(left, y, right - left, height));
-                painter->drawText(notesRect, Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap, notes);
-                painter->restore();
+                if (content)
+                {
+                    content->cell(QRectF(left, y, right - left, lineHeight), Qt::AlignLeft, false, 10.0, line);
+                }
+                y += lineHeight;
             }
-            y += height;
         }
 
         y += 22.0;
-        if (painter)
+        if (content)
         {
-            painter->setPen(Qt::black);
-            painter->setFont(sectionFont);
-            painter->drawText(QRectF(left, y, right - left, 18.0), Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine, PDFSubmittalPackage::tr("Contents"));
+            content->cell(QRectF(left, y, right - left, 18.0), Qt::AlignLeft, true, 12.0, PDFSubmittalPackage::tr("Contents"));
         }
         y += 24.0;
         return y;
@@ -188,40 +285,30 @@ public:
         return { left, left + 66.0, left + 320.0, right - 70.0, right };
     }
 
-    static void drawTableHeader(QPainter* painter, PDFReal y)
+    static QRectF getCell(int column, PDFReal y, PDFReal height)
     {
         const std::array<PDFReal, 5> columns = getColumns();
-        painter->setPen(Qt::black);
-        painter->setFont(createFont(10, true));
-        const int alignment = Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine;
-        painter->drawText(QRectF(columns[0] + 4.0, y, columns[1] - columns[0] - 8.0, 16.0), alignment, PDFSubmittalPackage::tr("Type"));
-        painter->drawText(QRectF(columns[1] + 4.0, y, columns[2] - columns[1] - 8.0, 16.0), alignment, PDFSubmittalPackage::tr("Description"));
-        painter->drawText(QRectF(columns[2] + 4.0, y, columns[3] - columns[2] - 8.0, 16.0), alignment, PDFSubmittalPackage::tr("Cut sheets"));
-        painter->drawText(QRectF(columns[3] + 4.0, y, columns[4] - columns[3] - 8.0, 16.0), Qt::AlignRight | Qt::AlignVCenter | Qt::TextSingleLine, PDFSubmittalPackage::tr("Page"));
-        painter->setPen(QPen(Qt::black, 1.0));
-        painter->drawLine(QPointF(columns[0], y + 18.0), QPointF(columns[4], y + 18.0));
+        return QRectF(columns[column] + 4.0, y, columns[column + 1] - columns[column] - 8.0, height);
+    }
+
+    static void drawTableHeader(Content* content, PDFReal y)
+    {
+        const std::array<PDFReal, 5> columns = getColumns();
+        content->cell(getCell(0, y, 16.0), Qt::AlignLeft, true, 10.0, PDFSubmittalPackage::tr("Type"));
+        content->cell(getCell(1, y, 16.0), Qt::AlignLeft, true, 10.0, PDFSubmittalPackage::tr("Description"));
+        content->cell(getCell(2, y, 16.0), Qt::AlignLeft, true, 10.0, PDFSubmittalPackage::tr("Cut sheets"));
+        content->cell(getCell(3, y, 16.0), Qt::AlignRight, true, 10.0, PDFSubmittalPackage::tr("Page"));
+        content->line(QPointF(columns[0], y + 18.0), QPointF(columns[4], y + 18.0), 1.0);
     }
 
     /// Draws a row of the contents
-    static void drawRow(QPainter* painter, PDFReal y, size_t rowIndex, const PDFSubmittalPackage::Entry& entry)
+    static void drawRow(Content* content, PDFReal y, size_t rowIndex, const PDFSubmittalPackage::Entry& entry)
     {
         const std::array<PDFReal, 5> columns = getColumns();
-        const QRectF rowRect(columns[0], y, columns[4] - columns[0], ROW_HEIGHT);
         if (rowIndex % 2 == 1)
         {
-            painter->fillRect(rowRect, QColor(240, 240, 240));
+            content->fillRect(QRectF(columns[0], y, columns[4] - columns[0], ROW_HEIGHT), QColor(240, 240, 240));
         }
-
-        const int alignment = Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine;
-        const QFont boldFont = createFont(10, true);
-        const QFont textFont = createFont(9, false);
-
-        auto drawCell = [&](int column, const QFont& font, const QString& text, int cellAlignment)
-        {
-            const QRectF cell(columns[column] + 4.0, y, columns[column + 1] - columns[column] - 8.0, ROW_HEIGHT);
-            painter->setFont(font);
-            painter->drawText(cell, cellAlignment, QFontMetricsF(font).elidedText(text.simplified(), Qt::ElideRight, cell.width()));
-        };
 
         QStringList fileNames;
         for (const QString& file : entry.files)
@@ -229,51 +316,88 @@ public:
             fileNames << QFileInfo(file).completeBaseName();
         }
 
-        painter->setPen(Qt::black);
-        drawCell(0, boldFont, entry.type, alignment);
-        drawCell(1, textFont, entry.description, alignment);
-        drawCell(2, textFont, fileNames.join(QStringLiteral(", ")), alignment);
+        content->cell(getCell(0, y, ROW_HEIGHT), Qt::AlignLeft, true, 10.0, entry.type);
+        content->cell(getCell(1, y, ROW_HEIGHT), Qt::AlignLeft, false, 9.0, entry.description);
+        content->cell(getCell(2, y, ROW_HEIGHT), Qt::AlignLeft, false, 9.0, fileNames.join(QStringLiteral(", ")));
 
         if (entry.pageCount > 0)
         {
-            drawCell(3, boldFont, PDFSubmittalPackage::getPageRangeText(entry), Qt::AlignRight | Qt::AlignVCenter | Qt::TextSingleLine);
+            content->cell(getCell(3, y, ROW_HEIGHT), Qt::AlignRight, true, 10.0, PDFSubmittalPackage::getPageRangeText(entry));
         }
         else
         {
-            painter->setPen(QColor(192, 0, 0));
-            drawCell(3, textFont, PDFSubmittalPackage::tr("Not attached"), Qt::AlignRight | Qt::AlignVCenter | Qt::TextSingleLine);
+            content->cell(getCell(3, y, ROW_HEIGHT), Qt::AlignRight, false, 9.0, PDFSubmittalPackage::tr("Not attached"), QColor(192, 0, 0));
         }
     }
 
     /// Draws the page number of a cover page at the position of the page numbers of the stamps
-    static void drawPageNumber(QPainter* painter, const PDFSubmittalSettings& settings, const QString& text)
+    static void drawPageNumber(Content* content, const PDFSubmittalSettings& settings, const QString& text)
     {
         const PDFReal margin = settings.stampMargin;
-        const QFont font = createFont(qRound(settings.smallFontSize), false);
-        const PDFReal height = QFontMetricsF(font).height();
+        const PDFReal fontSize = settings.smallFontSize;
+        const PDFReal height = fontSize * 1.2;
         const PDFHeaderFooterSettings::Position position = settings.pageNumberPosition;
         const bool isHeader = position == PDFHeaderFooterSettings::HeaderLeft || position == PDFHeaderFooterSettings::HeaderCenter || position == PDFHeaderFooterSettings::HeaderRight;
 
-        int alignment = Qt::AlignVCenter | Qt::TextSingleLine;
+        Qt::Alignment alignment = Qt::AlignHCenter;
         switch (position)
         {
             case PDFHeaderFooterSettings::HeaderLeft:
             case PDFHeaderFooterSettings::FooterLeft:
-                alignment |= Qt::AlignLeft;
+                alignment = Qt::AlignLeft;
                 break;
             case PDFHeaderFooterSettings::HeaderRight:
             case PDFHeaderFooterSettings::FooterRight:
-                alignment |= Qt::AlignRight;
+                alignment = Qt::AlignRight;
                 break;
             default:
-                alignment |= Qt::AlignHCenter;
                 break;
         }
 
         const QRectF rect(margin, isHeader ? margin : PAGE_HEIGHT - margin - height, PAGE_WIDTH - 2.0 * margin, height);
-        painter->setPen(Qt::black);
-        painter->setFont(font);
-        painter->drawText(rect, alignment, text);
+        content->cell(rect, alignment, false, fontSize, text);
+    }
+
+    /// Creates the font dictionary of the cover pages (standard fonts, WinAnsiEncoding)
+    static PDFObject createFontResources(PDFDocumentBuilder* builder)
+    {
+        auto createFont = [builder](PDFStampFont font)
+        {
+            PDFObjectFactory factory;
+            factory.beginDictionary();
+            factory.beginDictionaryItem("Type");
+            factory << WrapName("Font");
+            factory.endDictionaryItem();
+            factory.beginDictionaryItem("Subtype");
+            factory << WrapName("Type1");
+            factory.endDictionaryItem();
+            factory.beginDictionaryItem("BaseFont");
+            factory << WrapName(PDFPageStamper::getFontName(font));
+            factory.endDictionaryItem();
+            factory.beginDictionaryItem("Encoding");
+            factory << WrapName("WinAnsiEncoding");
+            factory.endDictionaryItem();
+            factory.endDictionary();
+            return builder->addObject(factory.takeObject());
+        };
+
+        const PDFObjectReference regular = createFont(PDFStampFont::Helvetica);
+        const PDFObjectReference bold = createFont(PDFStampFont::HelveticaBold);
+
+        PDFObjectFactory factory;
+        factory.beginDictionary();
+        factory.beginDictionaryItem("Font");
+        factory.beginDictionary();
+        factory.beginDictionaryItem("F1");
+        factory << regular;
+        factory.endDictionaryItem();
+        factory.beginDictionaryItem("F2");
+        factory << bold;
+        factory.endDictionaryItem();
+        factory.endDictionary();
+        factory.endDictionaryItem();
+        factory.endDictionary();
+        return factory.takeObject();
     }
 
     /// Text with the braces escaped for the variables of the stamps
@@ -595,20 +719,20 @@ PDFSubmittalPackage::Result PDFSubmittalPackage::build(const PDFSubmittalSetting
         PDFStampVariables variables;
         variables.startPageNumber = 1;
 
+        const PDFObject resources = PDFSubmittalPackageHelper::createFontResources(&coverBuilder);
         for (PDFInteger coverPage = 0; coverPage < result.coverPageCount; ++coverPage)
         {
             const PDFObjectReference pageReference = coverBuilder.appendPage(QRectF(QPointF(0.0, 0.0), coverSize));
-            PDFPageContentStreamBuilder contentBuilder(&coverBuilder);
-            QPainter* painter = contentBuilder.begin(pageReference);
+            PDFSubmittalPackageHelper::Content content;
 
-            PDFReal y = coverPage == 0 ? PDFSubmittalPackageHelper::drawHeader(painter, settings) : PDFSubmittalPackageHelper::MARGIN;
-            PDFSubmittalPackageHelper::drawTableHeader(painter, y);
+            PDFReal y = coverPage == 0 ? PDFSubmittalPackageHelper::drawHeader(&content, settings) : PDFSubmittalPackageHelper::MARGIN;
+            PDFSubmittalPackageHelper::drawTableHeader(&content, y);
             y += PDFSubmittalPackageHelper::TABLE_HEADER_HEIGHT;
 
             const int rowCount = coverPage == 0 ? firstPageRows : otherPageRows;
             for (int i = 0; i < rowCount && row < result.entries.size(); ++i, ++row)
             {
-                PDFSubmittalPackageHelper::drawRow(painter, y, row, result.entries[row]);
+                PDFSubmittalPackageHelper::drawRow(&content, y, row, result.entries[row]);
                 const std::array<PDFReal, 5> columns = PDFSubmittalPackageHelper::getColumns();
                 coverRows[coverPage].emplace_back(row, QRectF(columns[0], y, columns[4] - columns[0], PDFSubmittalPackageHelper::ROW_HEIGHT));
                 y += PDFSubmittalPackageHelper::ROW_HEIGHT;
@@ -617,10 +741,25 @@ PDFSubmittalPackage::Result PDFSubmittalPackage::build(const PDFSubmittalSetting
             if (settings.pageNumbers)
             {
                 const QString text = PDFPageStamper::expandVariables(settings.pageNumberText, variables, coverPage, totalPageCount, settings.title);
-                PDFSubmittalPackageHelper::drawPageNumber(painter, settings, text);
+                PDFSubmittalPackageHelper::drawPageNumber(&content, settings, text);
             }
 
-            contentBuilder.end(painter);
+            QByteArray compressedContent = PDFFlateDecodeFilter::compress(content.data);
+            PDFDictionaryBuilder contentDictionary;
+            contentDictionary.setEntry(PDFInplaceOrMemoryString("Length"), PDFObject::createInteger(compressedContent.size()));
+            contentDictionary.setEntry(PDFInplaceOrMemoryString("Filter"), PDFObject::createName("FlateDecode"));
+            const PDFObjectReference contentReference = coverBuilder.addObject(PDFObject::createStream(PDFStream(std::move(contentDictionary), std::move(compressedContent))));
+
+            PDFObjectFactory factory;
+            factory.beginDictionary();
+            factory.beginDictionaryItem("Contents");
+            factory << contentReference;
+            factory.endDictionaryItem();
+            factory.beginDictionaryItem("Resources");
+            factory << resources;
+            factory.endDictionaryItem();
+            factory.endDictionary();
+            coverBuilder.mergeTo(pageReference, factory.takeObject());
         }
 
         coverDocument = coverBuilder.build();

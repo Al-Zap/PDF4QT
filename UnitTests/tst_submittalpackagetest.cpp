@@ -123,13 +123,44 @@ PDFDocument SubmittalPackageTest::createCutSheet(const QString& name, int pageCo
     for (int i = 0; i < pageCount; ++i)
     {
         const PDFObjectReference page = builder.appendPage(QRectF(QPointF(0.0, 0.0), pageSize));
-        PDFPageContentStreamBuilder contentBuilder(&builder);
-        QPainter* painter = contentBuilder.begin(page);
-        QFont font(QStringLiteral("Helvetica"));
-        font.setPixelSize(20);
-        painter->setFont(font);
-        painter->drawText(QPointF(72.0, 200.0), QStringLiteral("%1 page %2").arg(name).arg(i + 1));
-        contentBuilder.end(painter);
+
+        // Text in a standard font, so it can be read without the fonts of the system
+        const QByteArray content = "BT /F1 20 Tf 72 500 Td (" + QStringLiteral("%1 page %2").arg(name).arg(i + 1).toLatin1() + ") Tj ET\n";
+        PDFDictionaryBuilder contentDictionary;
+        contentDictionary.setEntry(PDFInplaceOrMemoryString("Length"), PDFObject::createInteger(content.size()));
+        const PDFObjectReference contentReference = builder.addObject(PDFObject::createStream(PDFStream(std::move(contentDictionary), QByteArray(content))));
+
+        PDFObjectFactory factory;
+        factory.beginDictionary();
+        factory.beginDictionaryItem("Type");
+        factory << WrapName("Font");
+        factory.endDictionaryItem();
+        factory.beginDictionaryItem("Subtype");
+        factory << WrapName("Type1");
+        factory.endDictionaryItem();
+        factory.beginDictionaryItem("BaseFont");
+        factory << WrapName("Helvetica");
+        factory.endDictionaryItem();
+        factory.endDictionary();
+        const PDFObjectReference font = builder.addObject(factory.takeObject());
+
+        factory.beginDictionary();
+        factory.beginDictionaryItem("Contents");
+        factory << contentReference;
+        factory.endDictionaryItem();
+        factory.beginDictionaryItem("Resources");
+        factory.beginDictionary();
+        factory.beginDictionaryItem("Font");
+        factory.beginDictionary();
+        factory.beginDictionaryItem("F1");
+        factory << font;
+        factory.endDictionaryItem();
+        factory.endDictionary();
+        factory.endDictionaryItem();
+        factory.endDictionary();
+        factory.endDictionaryItem();
+        factory.endDictionary();
+        builder.mergeTo(page, factory.takeObject());
         if (rotation != PageRotation::None)
         {
             builder.setPageRotation(page, rotation);
@@ -166,8 +197,7 @@ QString SubmittalPackageTest::getPageText(const PDFDocument& document, PDFIntege
     {
         texts << item.first;
     }
-    // Spaces of the text drawn by QPainter are read as tabulators
-    return texts.join(QChar('\n')).replace(QChar('\t'), QChar(' '));
+    return texts.join(QChar('\n'));
 }
 
 std::vector<const PDFAnnotation*> SubmittalPackageTest::getLinks(const PDFDocument& document, PDFInteger pageIndex, std::vector<PDFAnnotationPtr>& storage)
