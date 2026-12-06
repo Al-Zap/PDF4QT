@@ -59,6 +59,7 @@ public:
         StyleTitle = 6,         ///< bold, larger font
         StyleInteger = 7,       ///< #,##0
         StyleBoldNumber = 8,    ///< bold #,##0.00
+        StyleOneDecimal = 9,    ///< 0.0 (values of the calculation points of the photometric plans)
         StyleCount
     };
 

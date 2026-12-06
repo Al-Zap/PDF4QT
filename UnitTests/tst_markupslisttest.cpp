@@ -1216,9 +1216,9 @@ void MarkupsListTest::takeoffWorkbookUpdatesExistingWorkbook()
 
     // Styles of the takeoff are appended to the styles of the workbook
     const QByteArray updatedStyles = updatedMap.at("xl/styles.xml");
-    QVERIFY(updatedStyles.contains("<cellXfs count=\"11\">"));
+    QVERIFY(updatedStyles.contains("<cellXfs count=\"12\">"));
     QVERIFY(updatedStyles.contains("<fonts count=\"5\">"));
-    QVERIFY(updatedStyles.contains("<numFmts count=\"5\">"));
+    QVERIFY(updatedStyles.contains("<numFmts count=\"6\">"));
     QVERIFY(updatedStyles.contains("numFmtId=\"171\""));
     QVERIFY(updatedStyles.contains("<font><i/><sz val=\"11\"/><name val=\"Aptos\"/></font>"));
     QCOMPARE(sheets.at("takeoff summary").at("A1").style, 2 + PDFXlsxWorkbook::StyleTitle);
@@ -1242,7 +1242,7 @@ void MarkupsListTest::takeoffWorkbookUpdatesExistingWorkbook()
     }
     QByteArray withoutStyles;
     QVERIFY(takeoff.update(PDFDocxExporter::createZipArchive(files, false), withoutStyles, &errorMessage));
-    QVERIFY(getZipFile(withoutStyles, "xl/styles.xml").contains("<cellXfs count=\"9\">"));
+    QVERIFY(getZipFile(withoutStyles, "xl/styles.xml").contains("<cellXfs count=\"10\">"));
     QVERIFY(getZipFile(withoutStyles, "xl/_rels/workbook.xml.rels").contains("relationships/styles"));
 }
 

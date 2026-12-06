@@ -275,6 +275,8 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfocrexport.cpp
     sources/pdfdocxexporter.h
     sources/pdfdocxexporter.cpp
+    sources/pdfofficeexporter.h
+    sources/pdfofficeexporter.cpp
     sources/pdfocrcompression.h
     sources/pdfocrcompression.cpp
     sources/pdfocrapplyprocessor.h

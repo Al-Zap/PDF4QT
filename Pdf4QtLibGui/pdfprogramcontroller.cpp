@@ -80,6 +80,7 @@
 #include "pdffullscreenwidget.h"
 #include "pdfpagegeometry.h"
 #include "pdfdocxexporter.h"
+#include "pdfofficeexporter.h"
 #include "pdfoperationcontrol.h"
 #include "pdfvectorsnapshot.h"
 
@@ -616,6 +617,14 @@ void PDFProgramController::initialize(Features features,
     if (QAction* action = m_actionManager->getAction(PDFActionManager::ExportToWord))
     {
         connect(action, &QAction::triggered, this, &PDFProgramController::onActionExportToWordTriggered);
+    }
+    if (QAction* action = m_actionManager->getAction(PDFActionManager::ExportToExcel))
+    {
+        connect(action, &QAction::triggered, this, &PDFProgramController::onActionExportToExcelTriggered);
+    }
+    if (QAction* action = m_actionManager->getAction(PDFActionManager::ExportToPowerPoint))
+    {
+        connect(action, &QAction::triggered, this, &PDFProgramController::onActionExportToPowerPointTriggered);
     }
     if (QAction* action = m_actionManager->getAction(PDFActionManager::CompareDocuments))
     {
@@ -2014,35 +2023,78 @@ private:
 
 void PDFProgramController::onActionExportToWordTriggered()
 {
+    exportToOfficeFormat(OfficeExportFormat::Word);
+}
+
+void PDFProgramController::onActionExportToExcelTriggered()
+{
+    exportToOfficeFormat(OfficeExportFormat::Excel);
+}
+
+void PDFProgramController::onActionExportToPowerPointTriggered()
+{
+    exportToOfficeFormat(OfficeExportFormat::PowerPoint);
+}
+
+void PDFProgramController::exportToOfficeFormat(OfficeExportFormat format)
+{
     if (!m_pdfDocument)
     {
         return;
     }
 
+    QString title;
+    QString extension;
+    QString filter;
+    QString progressText;
+    switch (format)
+    {
+        case OfficeExportFormat::Word:
+            title = tr("Export to Word");
+            extension = QStringLiteral(".docx");
+            filter = tr("Word Document (*.docx)");
+            progressText = tr("Exporting to Word...");
+            break;
+
+        case OfficeExportFormat::Excel:
+            title = tr("Export to Excel");
+            extension = QStringLiteral(".xlsx");
+            filter = tr("Excel Workbook (*.xlsx)");
+            progressText = tr("Exporting to Excel...");
+            break;
+
+        case OfficeExportFormat::PowerPoint:
+            title = tr("Export to PowerPoint");
+            extension = QStringLiteral(".pptx");
+            filter = tr("PowerPoint Presentation (*.pptx)");
+            progressText = tr("Exporting to PowerPoint...");
+            break;
+    }
+
     const pdf::PDFSecurityHandler* securityHandler = m_pdfDocument->getStorage().getSecurityHandler();
     if (securityHandler && !securityHandler->isAllowed(pdf::PDFSecurityHandler::Permission::CopyContent))
     {
-        QMessageBox::critical(m_mainWindow, tr("Export to Word"), tr("The document doesn't allow copying of its content."));
+        QMessageBox::critical(m_mainWindow, title, tr("The document doesn't allow copying of its content."));
         return;
     }
 
     // Default file: the same name as the PDF, in the same folder
-    QString defaultFileName = tr("Document.docx");
+    QString defaultFileName = tr("Document") + extension;
     if (!m_fileInfo.originalFileName.isEmpty())
     {
         QFileInfo fileInfo(m_fileInfo.originalFileName);
-        defaultFileName = fileInfo.dir().filePath(fileInfo.completeBaseName() + QStringLiteral(".docx"));
+        defaultFileName = fileInfo.dir().filePath(fileInfo.completeBaseName() + extension);
     }
 
-    QString fileName = QFileDialog::getSaveFileName(m_mainWindow, tr("Export to Word"), defaultFileName, tr("Word Document (*.docx)"));
+    QString fileName = QFileDialog::getSaveFileName(m_mainWindow, title, defaultFileName, filter);
     if (fileName.isEmpty())
     {
         return;
     }
 
-    if (!fileName.endsWith(QStringLiteral(".docx"), Qt::CaseInsensitive))
+    if (!fileName.endsWith(extension, Qt::CaseInsensitive))
     {
-        fileName += QStringLiteral(".docx");
+        fileName += extension;
     }
 
     // The document is held by the shared pointer, so it stays valid during the export
@@ -2053,13 +2105,44 @@ void PDFProgramController::onActionExportToWordTriggered()
 
     PDFExportToWordOperationControl operationControl;
     std::atomic<size_t> processedPages = 0;
+    auto progressCallback = [&processedPages](size_t processed, size_t total) { Q_UNUSED(total); processedPages.store(processed); };
 
-    pdf::PDFDocxExporter exporter;
-    exporter.setOperationControl(&operationControl);
-    exporter.setProgressCallback([&processedPages](size_t processed, size_t total) { Q_UNUSED(total); processedPages.store(processed); });
+    std::function<pdf::PDFOperationResult()> exportFunction;
+    switch (format)
+    {
+        case OfficeExportFormat::Word:
+            exportFunction = [&operationControl, progressCallback, document, pageIndices, fileName]()
+            {
+                pdf::PDFDocxExporter exporter;
+                exporter.setOperationControl(&operationControl);
+                exporter.setProgressCallback(progressCallback);
+                return exporter.exportDocument(document.data(), pageIndices, fileName);
+            };
+            break;
 
-    QProgressDialog progressDialog(tr("Exporting to Word..."), tr("Cancel"), 0, int(pageCount), m_mainWindow);
-    progressDialog.setWindowTitle(tr("Export to Word"));
+        case OfficeExportFormat::Excel:
+            exportFunction = [&operationControl, progressCallback, document, pageIndices, fileName]()
+            {
+                pdf::PDFXlsxExporter exporter;
+                exporter.setOperationControl(&operationControl);
+                exporter.setProgressCallback(progressCallback);
+                return exporter.exportDocument(document.data(), pageIndices, fileName);
+            };
+            break;
+
+        case OfficeExportFormat::PowerPoint:
+            exportFunction = [&operationControl, progressCallback, document, pageIndices, fileName]()
+            {
+                pdf::PDFPptxExporter exporter;
+                exporter.setOperationControl(&operationControl);
+                exporter.setProgressCallback(progressCallback);
+                return exporter.exportDocument(document.data(), pageIndices, fileName);
+            };
+            break;
+    }
+
+    QProgressDialog progressDialog(progressText, tr("Cancel"), 0, int(pageCount), m_mainWindow);
+    progressDialog.setWindowTitle(title);
     progressDialog.setWindowModality(Qt::WindowModal);
     progressDialog.setMinimumDuration(500);
     progressDialog.setValue(0);
@@ -2073,9 +2156,9 @@ void PDFProgramController::onActionExportToWordTriggered()
     connect(&progressDialog, &QProgressDialog::canceled, &progressDialog, [&operationControl]() { operationControl.cancel(); });
     connect(&timer, &QTimer::timeout, &progressDialog, [&progressDialog, &processedPages]() { progressDialog.setValue(int(processedPages.load())); });
 
-    watcher.setFuture(QtConcurrent::run([&exporter, document, pageIndices, fileName]() -> QString
+    watcher.setFuture(QtConcurrent::run([&exportFunction]() -> QString
     {
-        pdf::PDFOperationResult result = exporter.exportDocument(document.data(), pageIndices, fileName);
+        pdf::PDFOperationResult result = exportFunction();
         return result ? QString() : result.getErrorMessage();
     }));
 
@@ -2095,11 +2178,11 @@ void PDFProgramController::onActionExportToWordTriggered()
 
     if (!errorMessage.isEmpty())
     {
-        QMessageBox::critical(m_mainWindow, tr("Export to Word"), tr("The document can't be exported: %1").arg(errorMessage));
+        QMessageBox::critical(m_mainWindow, title, tr("The document can't be exported: %1").arg(errorMessage));
         return;
     }
 
-    if (QMessageBox::question(m_mainWindow, tr("Export to Word"), tr("The document was exported to %1.\n\nDo you want to open it now?").arg(QDir::toNativeSeparators(fileName))) == QMessageBox::Yes)
+    if (QMessageBox::question(m_mainWindow, title, tr("The document was exported to %1.\n\nDo you want to open it now?").arg(QDir::toNativeSeparators(fileName))) == QMessageBox::Yes)
     {
         QDesktopServices::openUrl(QUrl::fromLocalFile(fileName));
     }
@@ -3272,6 +3355,8 @@ void PDFProgramController::updateActionsAvailability()
     m_actionManager->setEnabled(PDFActionManager::Print, hasValidDocument && canPrint);
     m_actionManager->setEnabled(PDFActionManager::RenderToImages, hasValidDocument && canPrint);
     m_actionManager->setEnabled(PDFActionManager::ExportToWord, hasValidDocument);
+    m_actionManager->setEnabled(PDFActionManager::ExportToExcel, hasValidDocument);
+    m_actionManager->setEnabled(PDFActionManager::ExportToPowerPoint, hasValidDocument);
     m_actionManager->setEnabled(PDFActionManager::CompareDocuments, true);
     m_actionManager->setEnabled(PDFActionManager::ReplaceSheets, hasValidDocument && canModify);
     m_actionManager->setEnabled(PDFActionManager::Optimize, hasValidDocument);

@@ -445,6 +445,21 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     m_actionManager->setAction(PDFActionManager::RenderToImages, ui->actionRender_to_Images);
     m_actionManager->setAction(PDFActionManager::ExportToWord, ui->actionExport_to_Word);
 
+    // Export of the whole document into Excel (a sheet per page) and PowerPoint (a slide per page)
+    m_exportToExcelAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-export-excel")), tr("Export to &Excel..."), this);
+    m_exportToExcelAction->setObjectName("actionExportToExcel");
+    m_exportToExcelAction->setToolTip(tr("Export the text of the document into an Excel workbook (.xlsx), a sheet for each page, columns of the tables as cells"));
+    ui->menuFile->insertAction(ui->actionExport_to_Word, m_exportToExcelAction);
+    m_actionManager->setAction(PDFActionManager::ExportToExcel, m_exportToExcelAction);
+
+    m_exportToPowerPointAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-export-powerpoint")), tr("Export to &PowerPoint..."), this);
+    m_exportToPowerPointAction->setObjectName("actionExportToPowerPoint");
+    m_exportToPowerPointAction->setToolTip(tr("Export the document into a PowerPoint presentation (.pptx), a slide for each page with the graphics as a picture and editable text boxes"));
+    ui->menuFile->insertAction(ui->actionExport_to_Word, m_exportToPowerPointAction);
+    m_actionManager->setAction(PDFActionManager::ExportToPowerPoint, m_exportToPowerPointAction);
+    ui->menuFile->removeAction(ui->actionExport_to_Word);
+    ui->menuFile->insertAction(m_exportToExcelAction, ui->actionExport_to_Word);
+
     // Visual comparison of two revisions (it is also available without an open document)
     m_compareDocumentsAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-compare")), tr("Compare &Documents..."), this);
     m_compareDocumentsAction->setObjectName("actionCompareDocuments");
@@ -1228,6 +1243,8 @@ void PDFEditorMainWindow::createRibbon()
 
     group = m_ribbon->getGroup("convert", "export", tr("Export"));
     group->addLargeAction(ui->actionExport_to_Word, tr("To Word"));
+    group->addLargeAction(m_exportToExcelAction, tr("To Excel"));
+    group->addLargeAction(m_exportToPowerPointAction, tr("To PowerPoint"));
     group->addLargeAction(ui->actionRender_to_Images, tr("To Images"));
     group->addLargeAction(ui->actionSend_by_E_Mail, tr("E-Mail"));
 

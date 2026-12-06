@@ -157,6 +157,8 @@ public:
         SendByMail,
         RenderToImages,
         ExportToWord,
+        ExportToExcel,
+        ExportToPowerPoint,
         CompareDocuments,
         ReplaceSheets,
         Optimize,
@@ -496,6 +498,19 @@ private:
     void onActionSendByEMailTriggered();
     void onActionRenderToImagesTriggered();
     void onActionExportToWordTriggered();
+    void onActionExportToExcelTriggered();
+    void onActionExportToPowerPointTriggered();
+
+    /// Kind of the export into an office format
+    enum class OfficeExportFormat
+    {
+        Word,
+        Excel,
+        PowerPoint
+    };
+
+    /// Exports the document into Word, Excel or PowerPoint with a progress dialog
+    void exportToOfficeFormat(OfficeExportFormat format);
     void onActionCompareDocumentsTriggered();
     void onActionReplaceSheetsTriggered();
     void onActionOptimizeTriggered();

@@ -22,6 +22,7 @@
 
 
 #include "lightingtools.h"
+#include "pdfofficeexporter.h"
 #include "countlegend.h"
 #include "lightingshapetool.h"
 #include "submittalpackagedialog.h"
@@ -710,9 +711,10 @@ void LightingTools::onScheduleAreaPicked(pdf::PDFInteger pageIndex, QPolygonF po
     }
 
     FixtureScheduleDialog dialog(table, m_widget);
-    connect(&dialog, &FixtureScheduleDialog::exportRequested, this, [this](const FixtureScheduleTable& exportedTable)
+    connect(&dialog, &FixtureScheduleDialog::exportRequested, this, [this, &dialog](const FixtureScheduleTable& exportedTable)
     {
-        exportCsv(exportedTable, tr(" - fixture schedule"), tr("Export Fixture Schedule"));
+        // Rows above the header (title of the schedule) and the header are bold
+        exportCsv(exportedTable, tr(" - fixture schedule"), tr("Export Fixture Schedule"), dialog.getHeaderRow() + 1);
     });
 
     const int result = dialog.exec();
@@ -1107,20 +1109,55 @@ void LightingTools::finishModification(pdf::PDFDocumentModifier& modifier)
     }
 }
 
-void LightingTools::exportCsv(const std::vector<QStringList>& rows, const QString& suffix, const QString& title)
+void LightingTools::exportCsv(const std::vector<QStringList>& rows, const QString& suffix, const QString& title, int headerRows)
 {
     QString fileName = m_dataExchange ? m_dataExchange->getOriginalFileName() : QString();
     QString defaultFileName;
     if (!fileName.isEmpty())
     {
         QFileInfo fileInfo(fileName);
-        defaultFileName = fileInfo.absoluteDir().filePath(fileInfo.completeBaseName() + suffix + ".csv");
+        defaultFileName = fileInfo.absoluteDir().filePath(fileInfo.completeBaseName() + suffix + ".xlsx");
     }
 
-    fileName = QFileDialog::getSaveFileName(m_widget, title, defaultFileName, tr("CSV files (*.csv);;All files (*.*)"));
+    // Excel workbook (numbers are numbers, the header is bold and frozen) or CSV
+    const QString excelFilter = tr("Excel Workbook (*.xlsx)");
+    const QString csvFilter = tr("CSV files (*.csv)");
+    QString selectedFilter = excelFilter;
+    fileName = QFileDialog::getSaveFileName(m_widget, title, defaultFileName, excelFilter + ";;" + csvFilter, &selectedFilter);
     if (fileName.isEmpty())
     {
         return;
+    }
+
+    const bool isCsv = fileName.endsWith(".csv", Qt::CaseInsensitive) || (selectedFilter == csvFilter && !fileName.endsWith(".xlsx", Qt::CaseInsensitive));
+    if (!isCsv)
+    {
+        if (!fileName.endsWith(".xlsx", Qt::CaseInsensitive))
+        {
+            fileName += ".xlsx";
+        }
+
+        if (headerRows < 0)
+        {
+            headerRows = pdf::PDFTableExport::guessHeaderRows(rows);
+        }
+
+        QString sheetName = suffix;
+        sheetName.remove(QChar('-'));
+        QString errorMessage;
+        if (!pdf::PDFTableExport::writeXlsx(fileName, rows, sheetName.trimmed(), headerRows, &errorMessage))
+        {
+            QMessageBox::critical(m_widget, tr("Error"), errorMessage);
+            return;
+        }
+
+        showMessage(tr("Exported to %1").arg(QFileInfo(fileName).fileName()), 5000);
+        return;
+    }
+
+    if (!fileName.endsWith(".csv", Qt::CaseInsensitive))
+    {
+        fileName += ".csv";
     }
 
     QFile file(fileName);

@@ -220,6 +220,8 @@ private:
     QAction* m_navigationPaneAction;
     QAction* m_commentsListAction = nullptr;
     QAction* m_compareDocumentsAction = nullptr;
+    QAction* m_exportToExcelAction = nullptr;
+    QAction* m_exportToPowerPointAction = nullptr;
     QAction* m_replaceSheetsAction = nullptr;
     QAction* m_sheetLinksAction = nullptr;
     QAction* m_removeSheetLinksAction = nullptr;

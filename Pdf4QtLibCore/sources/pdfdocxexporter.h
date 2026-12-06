@@ -27,6 +27,8 @@
 #include "pdfutils.h"
 
 #include <QByteArray>
+#include <QColor>
+#include <QRectF>
 #include <QString>
 
 #include <functional>
@@ -61,6 +63,44 @@ struct PDFDocxExportSettings
 
     /// Parts of the package are compressed (turned off only by the tests)
     bool compress = true;
+
+    /// Pages, where most of the text is invisible (scanned pages), get the
+    /// picture too (used by the export into PowerPoint, where the recognized
+    /// text is kept as an invisible text over the picture)
+    bool pictureOfScannedPages = false;
+};
+
+/// Part of a line of the text separated from the other parts by a large gap
+/// (a column of a table). Coordinates are in points of the exported page,
+/// the origin is the top left corner of the visible page, y axis goes down.
+struct PDFOfficeTextSegment
+{
+    QString text;
+    QRectF rect;                ///< Bounding box of the text (top is the baseline minus the font size)
+    PDFReal baseline = 0.0;
+    PDFReal fontSize = 0.0;
+    QString fontFamily;
+    bool bold = false;
+    bool italic = false;
+    QRgb color = 0xFF000000;
+};
+
+/// Line of the text, segments are sorted from the left
+struct PDFOfficeTextLine
+{
+    PDFReal baseline = 0.0;
+    PDFReal fontSize = 0.0;
+    std::vector<PDFOfficeTextSegment> segments;
+};
+
+/// Text and graphics of a page for the export into the office formats
+struct PDFOfficePage
+{
+    PDFReal width = 612.0;      ///< Width of the exported page in points
+    PDFReal height = 792.0;     ///< Height of the exported page in points
+    bool isScanned = false;     ///< Most of the text is invisible (recognized text of a scanned page)
+    std::vector<PDFOfficeTextLine> lines;   ///< Lines from the top
+    QByteArray backgroundPng;   ///< Graphics without the text (empty, if the page has no graphics)
 };
 
 /// Exports pages of a PDF document into the Word format (Office Open XML, DOCX).
@@ -97,6 +137,17 @@ public:
     /// \param pageIndices Indices of the exported pages (zero based)
     /// \param fileName Name of the DOCX file
     PDFOperationResult exportDocument(const PDFDocument* document, const std::vector<PDFInteger>& pageIndices, const QString& fileName) const;
+
+    /// Reads the text lines and renders the graphics of the pages for the
+    /// export into the other office formats (Excel, PowerPoint). Pages larger
+    /// than the maximal size are scaled down uniformly.
+    /// \param document Document
+    /// \param pageIndices Indices of the pages (zero based)
+    /// \param maximalSize Maximal width and height of an exported page in points
+    /// \param columnGap Gap between the segments of a line in the font sizes
+    ///        (word spaces are about 0.3 of the font size)
+    /// \param[out] pages Pages, in the order of the indices
+    PDFOperationResult extractPages(const PDFDocument* document, const std::vector<PDFInteger>& pageIndices, PDFReal maximalSize, PDFReal columnGap, std::vector<PDFOfficePage>& pages) const;
 
     /// Creates a ZIP archive (DOCX package) from the files. Files are stored
     /// in the given order (the first file of a DOCX package must be [Content_Types].xml).
