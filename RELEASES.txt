@@ -1,4 +1,5 @@
 CURRENT:
+ - Pages > Insert Pages from File starts in the folder of the document and asks where the pages go (before or after a page, first, last), Split Document names the files after the document, and the view follows a page moved by dragging its thumbnail
  - Rotated sheets: the preview of a custom stamp is upright while it is placed (it was stretched), the preview of a tool chest item turns with the sheet as the placed item does, and triangle fixture markers point up on the screen
  - Markups: a rectangle is saved as a square annotation and a freehand drawing as an ink annotation, so the markups list and other PDF programs call them Rectangle and Ink (they were a polygon and a polyline); right click on a text box > Fit Box to Text sizes the box to its text; Tab and Shift + Tab cycle through the markups overlapping under the cursor (like Alt + click); keys 1 to 5 in the Markups List set the review status of the selected rows (Open, Accepted, Rejected, Cancelled, Done)
  - Temporary measurements stay on their pages when pages are rotated, moved, inserted or deleted, or an edit is undone (they were cleared)

@@ -25,6 +25,7 @@
 
 #include "pdfaboutdialog.h"
 #include "pdfsidebarwidget.h"
+#include "pdfpageorganizerui.h"
 #include "pdfmarkupslistwidget.h"
 #include "pdftoolchestwidget.h"
 #include "pdfplacemarkuptool.h"
@@ -585,6 +586,11 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     setFocusProxy(m_programController->getPdfWidget());
 
     m_sidebarWidget = new PDFSidebarWidget(m_programController->getPdfWidget()->getDrawWidgetProxy(), m_programController->getTextToSpeech(), m_programController->getCertificateStore(), m_programController->getBookmarkManager(), m_programController->getSettings(), true, this);
+    if (PDFPageOrganizerUI* pageOrganizer = m_sidebarWidget->getPageOrganizer())
+    {
+        // Insert and split start in the folder of the document
+        pageOrganizer->setFileNameProvider([this]() { return m_programController->getOriginalFileName(); });
+    }
     m_sidebarDockWidget = new QDockWidget(tr("&Sidebar"), this);
     m_sidebarDockWidget->setObjectName("SidebarDockWidget");
     m_sidebarDockWidget->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);

@@ -31,6 +31,16 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QButtonGroup>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFormLayout>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QPushButton>
+#include <QRadioButton>
+#include <QSpinBox>
+#include <QVBoxLayout>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -216,7 +226,8 @@ void PDFPageOrganizerUI::movePages(std::vector<pdf::PDFInteger> pageIndices, pdf
         selection.push_back(firstPage + pdf::PDFInteger(i));
     }
 
-    applyDocument(std::move(document), std::move(selection));
+    // The view follows the moved pages
+    applyDocument(std::move(document), std::move(selection), firstPage);
 }
 
 void PDFPageOrganizerUI::insertFiles(const QStringList& fileNames, pdf::PDFInteger insertPosition)
@@ -413,9 +424,80 @@ void PDFPageOrganizerUI::onInsertFromFile()
         return;
     }
 
+    m_lastDirectory = QFileInfo(fileNames.front()).absolutePath();
+
     const std::vector<pdf::PDFInteger> pages = getSelectedPages();
-    const pdf::PDFInteger insertPosition = pages.empty() ? pdf::PDFInteger(m_document->getCatalog()->getPageCount()) : pages.back() + 1;
+    const pdf::PDFInteger pageCount = pdf::PDFInteger(m_document->getCatalog()->getPageCount());
+    pdf::PDFInteger insertPosition = 0;
+    if (pageCount > 0)
+    {
+        insertPosition = askInsertPosition(m_dialogParent, pageCount, pages.empty() ? pageCount - 1 : pages.back());
+        if (insertPosition < 0)
+        {
+            return;
+        }
+    }
+
     insertFiles(fileNames, insertPosition);
+}
+
+pdf::PDFInteger PDFPageOrganizerUI::askInsertPosition(QWidget* parent, pdf::PDFInteger pageCount, pdf::PDFInteger defaultPage)
+{
+    if (pageCount <= 0)
+    {
+        return 0;
+    }
+
+    QDialog dialog(parent);
+    dialog.setObjectName("insertPositionDialog");
+    dialog.setWindowTitle(tr("Insert Pages"));
+
+    QVBoxLayout* layout = new QVBoxLayout(&dialog);
+    QFormLayout* formLayout = new QFormLayout();
+
+    QRadioButton* beforeButton = new QRadioButton(tr("&Before"), &dialog);
+    beforeButton->setObjectName("insertPositionBefore");
+    QRadioButton* afterButton = new QRadioButton(tr("&After"), &dialog);
+    afterButton->setObjectName("insertPositionAfter");
+    afterButton->setChecked(true);
+    QHBoxLayout* locationLayout = new QHBoxLayout();
+    locationLayout->addWidget(beforeButton);
+    locationLayout->addWidget(afterButton);
+    locationLayout->addStretch(1);
+    formLayout->addRow(tr("Location:"), locationLayout);
+
+    QSpinBox* pageSpinBox = new QSpinBox(&dialog);
+    pageSpinBox->setObjectName("insertPositionPage");
+    pageSpinBox->setRange(1, int(pageCount));
+    pageSpinBox->setValue(int(qBound(pdf::PDFInteger(0), defaultPage, pageCount - 1) + 1));
+    pageSpinBox->setSuffix(tr(" of %1").arg(pageCount));
+    QPushButton* firstButton = new QPushButton(tr("&First"), &dialog);
+    firstButton->setObjectName("insertPositionFirst");
+    QPushButton* lastButton = new QPushButton(tr("&Last"), &dialog);
+    lastButton->setObjectName("insertPositionLast");
+    QHBoxLayout* pageLayout = new QHBoxLayout();
+    pageLayout->addWidget(pageSpinBox, 1);
+    pageLayout->addWidget(firstButton);
+    pageLayout->addWidget(lastButton);
+    formLayout->addRow(tr("&Page:"), pageLayout);
+    layout->addLayout(formLayout);
+
+    connect(firstButton, &QPushButton::clicked, &dialog, [=]() { beforeButton->setChecked(true); pageSpinBox->setValue(1); });
+    connect(lastButton, &QPushButton::clicked, &dialog, [=]() { afterButton->setChecked(true); pageSpinBox->setValue(int(pageCount)); });
+
+    QDialogButtonBox* buttonBox = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    layout->addWidget(buttonBox);
+    connect(buttonBox, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttonBox, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    pageSpinBox->setFocus();
+
+    if (dialog.exec() != QDialog::Accepted)
+    {
+        return -1;
+    }
+
+    const pdf::PDFInteger page = pageSpinBox->value() - 1;
+    return beforeButton->isChecked() ? page : page + 1;
 }
 
 void PDFPageOrganizerUI::onInsertBlankPage()
@@ -471,7 +553,7 @@ void PDFPageOrganizerUI::onSplit()
         return;
     }
 
-    QString baseFileName = QFileDialog::getSaveFileName(m_dialogParent, tr("Split Document - Name of the Files"), QDir(getDirectory()).filePath(tr("Document.pdf")), tr("PDF document (*.pdf)"), nullptr, QFileDialog::DontConfirmOverwrite);
+    QString baseFileName = QFileDialog::getSaveFileName(m_dialogParent, tr("Split Document - Name of the Files"), QDir(getDirectory()).filePath(getFileName().isEmpty() ? tr("Document.pdf") : QFileInfo(getFileName()).fileName()), tr("PDF document (*.pdf)"), nullptr, QFileDialog::DontConfirmOverwrite);
     if (baseFileName.isEmpty())
     {
         return;
@@ -619,7 +701,18 @@ bool PDFPageOrganizerUI::checkResult(const pdf::PDFOperationResult& result)
 
 QString PDFPageOrganizerUI::getDirectory() const
 {
-    return m_lastDirectory;
+    if (!m_lastDirectory.isEmpty())
+    {
+        return m_lastDirectory;
+    }
+
+    const QString fileName = getFileName();
+    return fileName.isEmpty() ? QString() : QFileInfo(fileName).absolutePath();
+}
+
+QString PDFPageOrganizerUI::getFileName() const
+{
+    return m_fileNameProvider ? m_fileNameProvider() : QString();
 }
 
 }   // namespace pdfviewer
