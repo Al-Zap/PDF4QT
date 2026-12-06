@@ -42,6 +42,7 @@
 #include "pdfpainter.h"
 #include "pdfrenderer.h"
 #include "pdfsnapper.h"
+#include "pdfutils.h"
 
 class DimensionsTest : public QObject
 {
@@ -73,6 +74,8 @@ private slots:
     void test_copy_document_scales();
     void test_page_keys();
     void test_readable_scale();
+    void test_curve_geometry();
+    void test_path_measurement();
     void test_geometry_snap_priority();
     void test_geometry_snap_curve();
     void test_geometry_snap_limits();
@@ -813,6 +816,88 @@ void DimensionsTest::test_page_keys()
     const pdf::PDFDocument annotated = annotationBuilder.build();
     QCOMPARE(annotated.getCatalog()->getPage(1)->getAnnotations().size(), size_t(1));
     QCOMPARE(pdfplugin::DocumentIdentity::createPageKey(&annotated, 1), keys[1]);
+}
+
+void DimensionsTest::test_curve_geometry()
+{
+    // Circle through three points
+    QPointF center;
+    double radius = 0.0;
+    QVERIFY(pdf::PDFGeometryUtils::getCircleThroughPoints(QPointF(110, 50), QPointF(50, 110), QPointF(-10, 50), center, radius));
+    QVERIFY(qAbs(center.x() - 50.0) < 1e-9);
+    QVERIFY(qAbs(center.y() - 50.0) < 1e-9);
+    QVERIFY(qAbs(radius - 60.0) < 1e-9);
+
+    // Points on a line and the same points do not define a circle
+    QVERIFY(!pdf::PDFGeometryUtils::getCircleThroughPoints(QPointF(0, 0), QPointF(1, 1), QPointF(3, 3), center, radius));
+    QVERIFY(!pdf::PDFGeometryUtils::getCircleThroughPoints(QPointF(5, 5), QPointF(5, 5), QPointF(5, 5), center, radius));
+
+    // Sweep of the arc: the point between the start and the end decides the direction
+    const QPointF origin(0, 0);
+    QVERIFY(qAbs(pdf::PDFGeometryUtils::getArcSweep(origin, QPointF(1, 0), QPointF(0, 1), QPointF(M_SQRT1_2, M_SQRT1_2)) - M_PI_2) < 1e-12);
+    QVERIFY(qAbs(pdf::PDFGeometryUtils::getArcSweep(origin, QPointF(1, 0), QPointF(0, 1), QPointF(-1, 0)) + 1.5 * M_PI) < 1e-12);
+    QVERIFY(qAbs(pdf::PDFGeometryUtils::getArcSweep(origin, QPointF(1, 0), QPointF(-1, 0), QPointF(0, -1)) + M_PI) < 1e-12);
+    QVERIFY(qAbs(pdf::PDFGeometryUtils::getArcSweep(origin, QPointF(0, -1), QPointF(1, 0), QPointF(M_SQRT1_2, -M_SQRT1_2)) - M_PI_2) < 1e-12);
+
+    // Arc made of curves: starts and ends exactly, stays on the circle
+    for (const double sweep : { M_PI / 7.0, M_PI_2, -2.5, 2.0 * M_PI })
+    {
+        const QPainterPath path = pdf::PDFGeometryUtils::createArcPath(QPointF(10, 20), 100.0, 0.3, sweep);
+        QVERIFY(path.elementCount() >= 4);
+        QCOMPARE((path.elementCount() - 1) % 3, 0);
+        QVERIFY((path.elementCount() - 1) / 3 >= int(std::ceil(qAbs(sweep) / (M_PI / 8.0) - 1e-9)));
+
+        const QPointF start = path.elementAt(0);
+        const QPointF end = path.elementAt(path.elementCount() - 1);
+        QVERIFY(QLineF(start, QPointF(10 + 100 * std::cos(0.3), 20 + 100 * std::sin(0.3))).length() < 1e-9);
+        QVERIFY(QLineF(end, QPointF(10 + 100 * std::cos(0.3 + sweep), 20 + 100 * std::sin(0.3 + sweep))).length() < 1e-9);
+
+        for (int i = 0; i <= 100; ++i)
+        {
+            const QPointF point = path.pointAtPercent(i / 100.0);
+            QVERIFY(qAbs(QLineF(QPointF(10, 20), point).length() - 100.0) < 1e-4);
+        }
+
+        QVERIFY(qAbs(pdf::PDFGeometryUtils::getPathLength(path) - 100.0 * qAbs(sweep)) < 1e-4);
+    }
+}
+
+void DimensionsTest::test_path_measurement()
+{
+    // Polygon: square 10 x 10, counterclockwise and clockwise
+    QPainterPath square;
+    square.addPolygon(QPolygonF({ QPointF(0, 0), QPointF(10, 0), QPointF(10, 10), QPointF(0, 10) }));
+    QCOMPARE(pdf::PDFGeometryUtils::getPathArea(square), 100.0);
+    QCOMPARE(pdf::PDFGeometryUtils::getPathLength(square), 30.0);
+    square.closeSubpath();
+    QCOMPARE(pdf::PDFGeometryUtils::getPathLength(square), 40.0);
+    QCOMPARE(pdf::PDFGeometryUtils::getPathArea(square.toReversed()), -100.0);
+
+    // Two subpaths: their areas are summed with their orientations
+    QPainterPath twoSquares = square;
+    twoSquares.addPolygon(QPolygonF({ QPointF(2, 2), QPointF(2, 4), QPointF(4, 4), QPointF(4, 2) }));
+    QCOMPARE(pdf::PDFGeometryUtils::getPathArea(twoSquares), 96.0);
+
+    // Full circle made of curves has the area pi r^2 and the circumference 2 pi r
+    QPainterPath circle = pdf::PDFGeometryUtils::createArcPath(QPointF(-40, 70), 250.0, 1.0, 2.0 * M_PI);
+    circle.closeSubpath();
+    QVERIFY(qAbs(pdf::PDFGeometryUtils::getPathArea(circle) / (M_PI * 250.0 * 250.0) - 1.0) < 1e-7);
+    QVERIFY(qAbs(pdf::PDFGeometryUtils::getPathLength(circle) / (2.0 * M_PI * 250.0) - 1.0) < 1e-6);
+
+    // Circular segment: half of a circle closed by its diameter
+    QPainterPath half = pdf::PDFGeometryUtils::createArcPath(QPointF(0, 0), 10.0, 0.0, M_PI);
+    half.closeSubpath();
+    QVERIFY(qAbs(pdf::PDFGeometryUtils::getPathArea(half) - M_PI * 50.0) < 1e-4);
+    QVERIFY(qAbs(pdf::PDFGeometryUtils::getPathLength(half) - (M_PI * 10.0 + 20.0)) < 1e-4);
+
+    // Quadratic curve is converted to a cubic one by Qt, the area is exact (2/3 of the box)
+    QPainterPath parabola;
+    parabola.moveTo(0, 0);
+    parabola.quadTo(1, 2, 2, 0);
+    QVERIFY(qAbs(qAbs(pdf::PDFGeometryUtils::getPathArea(parabola)) - 4.0 / 3.0) < 1e-12);
+
+    QCOMPARE(pdf::PDFGeometryUtils::getPathArea(QPainterPath()), 0.0);
+    QCOMPARE(pdf::PDFGeometryUtils::getPathLength(QPainterPath()), 0.0);
 }
 
 void DimensionsTest::test_geometry_snap_priority()

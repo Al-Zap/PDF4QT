@@ -190,6 +190,10 @@ void DimensionsPlugin::setWidget(pdf::PDFWidget* widget)
     QAction* angleAction = new QAction(QIcon(":/pdfplugins/dimensiontool/angle.svg"), tr("An&gle"), this);
     QAction* calibrateAction = new QAction(QIcon(":/pdfplugins/dimensiontool/calibrate.svg"), tr("Cali&brate Scale"), this);
     QAction* scaleRegionAction = new QAction(QIcon(":/pdfplugins/dimensiontool/scale-region.svg"), tr("Scale &Region"), this);
+    QAction* areaWithCutoutsAction = new QAction(QIcon(":/pdfplugins/dimensiontool/area-cutouts.svg"), tr("Area with C&utouts"), this);
+    QAction* circleRadiusAction = new QAction(QIcon(":/pdfplugins/dimensiontool/circle-radius.svg"), tr("Circle by Ra&dius"), this);
+    QAction* circleDiameterAction = new QAction(QIcon(":/pdfplugins/dimensiontool/circle-diameter.svg"), tr("Circle by Dia&meter"), this);
+    QAction* arcAction = new QAction(QIcon(":/pdfplugins/dimensiontool/arc.svg"), tr("Ar&c Length"), this);
 
     horizontalDimensionAction->setObjectName("dimensiontool_LinearHorizontalAction");
     verticalDimensionAction->setObjectName("dimensiontool_LinearVerticalAction");
@@ -202,6 +206,10 @@ void DimensionsPlugin::setWidget(pdf::PDFWidget* widget)
     angleAction->setObjectName("dimensiontool_AngleAction");
     calibrateAction->setObjectName("dimensiontool_CalibrateAction");
     scaleRegionAction->setObjectName("dimensiontool_ScaleRegionAction");
+    areaWithCutoutsAction->setObjectName("dimensiontool_AreaWithCutoutsAction");
+    circleRadiusAction->setObjectName("dimensiontool_CircleRadiusAction");
+    circleDiameterAction->setObjectName("dimensiontool_CircleDiameterAction");
+    arcAction->setObjectName("dimensiontool_ArcAction");
 
     horizontalDimensionAction->setCheckable(true);
     verticalDimensionAction->setCheckable(true);
@@ -214,6 +222,10 @@ void DimensionsPlugin::setWidget(pdf::PDFWidget* widget)
     angleAction->setCheckable(true);
     calibrateAction->setCheckable(true);
     scaleRegionAction->setCheckable(true);
+    areaWithCutoutsAction->setCheckable(true);
+    circleRadiusAction->setCheckable(true);
+    circleDiameterAction->setCheckable(true);
+    arcAction->setCheckable(true);
 
     calibrateAction->setToolTip(tr("Pick two points of a known distance in the document to calculate the scale of the drawing (S)"));
     calibrateAction->setShortcut(QKeySequence(Qt::Key_S));
@@ -223,6 +235,11 @@ void DimensionsPlugin::setWidget(pdf::PDFWidget* widget)
     polylineDimensionAction->setToolTip(tr("Measure the length of an open polyline. Double click or press Enter to finish it."));
     perimeterDimensionAction->setToolTip(tr("Measure the perimeter of a polygon. Click the first point, double click or press Enter to finish it."));
     areaDimensionAction->setToolTip(tr("Measure the area of a polygon. Click the first point, double click or press Enter to finish it."));
+    areaWithCutoutsAction->setToolTip(tr("Measure an area minus its cutouts (a parking lot minus the islands). Pick the outline and close it by a double click or Enter, "
+                                         "then pick each cutout the same way. Press Enter once more to finish the area."));
+    circleRadiusAction->setToolTip(tr("Measure a circle by its radius: click the center, then a point on the circle. Shows the radius, the area and the circumference."));
+    circleDiameterAction->setToolTip(tr("Measure a circle by its diameter: click the two ends of the diameter. Shows the diameter, the area and the circumference."));
+    arcAction->setToolTip(tr("Measure the length of an arc (a curved curb, a radius of a drive): click the start and the end of the arc, then any point on the arc."));
 
     m_dimensionTools[DimensionTool::LinearHorizontal] = new DimensionTool(DimensionTool::LinearHorizontal, widget->getDrawWidgetProxy(), horizontalDimensionAction, this);
     m_dimensionTools[DimensionTool::LinearVertical] = new DimensionTool(DimensionTool::LinearVertical, widget->getDrawWidgetProxy(), verticalDimensionAction, this);
@@ -235,6 +252,10 @@ void DimensionsPlugin::setWidget(pdf::PDFWidget* widget)
     m_dimensionTools[DimensionTool::Angle] = new DimensionTool(DimensionTool::Angle, widget->getDrawWidgetProxy(), angleAction, this);
     m_dimensionTools[DimensionTool::Calibrate] = new DimensionTool(DimensionTool::Calibrate, widget->getDrawWidgetProxy(), calibrateAction, this);
     m_dimensionTools[DimensionTool::ScaleRegion] = new DimensionTool(DimensionTool::ScaleRegion, widget->getDrawWidgetProxy(), scaleRegionAction, this);
+    m_dimensionTools[DimensionTool::AreaWithCutouts] = new DimensionTool(DimensionTool::AreaWithCutouts, widget->getDrawWidgetProxy(), areaWithCutoutsAction, this);
+    m_dimensionTools[DimensionTool::CircleRadius] = new DimensionTool(DimensionTool::CircleRadius, widget->getDrawWidgetProxy(), circleRadiusAction, this);
+    m_dimensionTools[DimensionTool::CircleDiameter] = new DimensionTool(DimensionTool::CircleDiameter, widget->getDrawWidgetProxy(), circleDiameterAction, this);
+    m_dimensionTools[DimensionTool::Arc] = new DimensionTool(DimensionTool::Arc, widget->getDrawWidgetProxy(), arcAction, this);
 
     pdf::PDFToolManager* toolManager = widget->getToolManager();
     for (DimensionTool* tool : m_dimensionTools)
@@ -868,7 +889,14 @@ void DimensionsPlugin::drawPage(QPainter* painter,
                 painter->setBrush(convertor.convert(QBrush(settings.backgroundColor, isArea ? Qt::SolidPattern : Qt::DiagCrossPattern)));
 
                 painter->setTransform(QTransform(pagePointToDevicePointMatrix), true);
-                painter->drawPolygon(polygon.data(), int(polygon.size()), Qt::OddEvenFill);
+                if (dimension.getCutouts().empty())
+                {
+                    painter->drawPolygon(polygon.data(), int(polygon.size()), Qt::OddEvenFill);
+                }
+                else
+                {
+                    painter->drawPath(getAreaPath(dimension));
+                }
                 painter->restore();
 
                 QPen penPoint(convertor.convert(settings.textColor, false, true));
@@ -931,6 +959,61 @@ void DimensionsPlugin::drawPage(QPainter* painter,
                 const size_t segmentIndex = (mappedPolygon.size() - 1) / 2;
                 const QPointF textPoint = (mappedPolygon[segmentIndex] + mappedPolygon[segmentIndex + 1]) * 0.5;
 
+                QString text = getDimensionText(dimension);
+                QRectF textBoundingRect;
+                QRectF textRect(0, 0, fontMetrics.horizontalAdvance(text) * 2, fontMetrics.lineSpacing() * 2);
+                textRect.moveCenter(textPoint);
+                painter->setPen(convertor.convert(settings.textColor, false, true));
+                painter->drawText(textRect, Qt::AlignCenter | Qt::TextDontClip, text, &textBoundingRect);
+                painter->fillRect(textBoundingRect, convertor.convert(settings.backgroundColor, true, false));
+                painter->drawText(textRect, Qt::AlignCenter | Qt::TextDontClip, text);
+                break;
+            }
+
+            case Dimension::Circle:
+            case Dimension::Arc:
+            {
+                const QPainterPath path = Dimension::createCurvePath(dimension.getType(), dimension.getPolygon());
+                if (path.isEmpty())
+                {
+                    continue;
+                }
+
+                const bool isCircle = dimension.getType() == Dimension::Circle;
+                qreal lineSize = pdf::PDFWidgetUtils::scaleDPI_x(painter->device(), 1);
+                qreal pointSize = pdf::PDFWidgetUtils::scaleDPI_x(painter->device(), 5);
+
+                QPen pen(convertor.convert(settings.textColor, false, true));
+                pen.setWidthF(lineSize);
+                painter->setPen(pen);
+                painter->setBrush(isCircle ? convertor.convert(QBrush(settings.backgroundColor, Qt::SolidPattern)) : QBrush(Qt::NoBrush));
+                painter->drawPath(pagePointToDevicePointMatrix.map(path));
+                painter->setBrush(Qt::NoBrush);
+
+                QPolygonF definingPoints;
+                for (const QPointF& point : dimension.getPolygon())
+                {
+                    definingPoints << pagePointToDevicePointMatrix.map(point);
+                }
+
+                if (isCircle)
+                {
+                    // Radius (diameter) line
+                    QLineF radiusLine(definingPoints.front(), definingPoints.back());
+                    if (dimension.isDiameterShown())
+                    {
+                        radiusLine.setP1(definingPoints.front() * 2.0 - definingPoints.back());
+                    }
+                    painter->drawLine(radiusLine);
+                }
+
+                QPen penPoint(convertor.convert(settings.textColor, false, true));
+                penPoint.setCapStyle(Qt::RoundCap);
+                penPoint.setWidthF(pointSize);
+                painter->setPen(penPoint);
+                painter->drawPoints(definingPoints);
+
+                const QPointF textPoint = isCircle ? definingPoints.front() : pagePointToDevicePointMatrix.map(path.pointAtPercent(0.5));
                 QString text = getDimensionText(dimension);
                 QRectF textBoundingRect;
                 QRectF textRect(0, 0, fontMetrics.horizontalAdvance(text) * 2, fontMetrics.lineSpacing() * 2);
@@ -1028,13 +1111,41 @@ QString DimensionsPlugin::getDimensionText(const Dimension& dimension, bool isPe
                 return tr("A = %1 %2").arg(areaText, settings.areaUnit.symbol);
             }
 
-            // Takeoff of an area needs also its perimeter (curbs, edges, trenches around it)
-            const pdf::PDFReal perimeter = Dimension::computeMeasuredValue(Dimension::Perimeter, getClosedPolygon(dimension.getPolygon()), getUserUnit(dimension.getPageIndex()));
+            // Takeoff of an area needs also its perimeter (curbs, edges, trenches around it),
+            // the edges of the cutouts are a part of it (curbs around the islands)
+            const pdf::PDFReal userUnit = getUserUnit(dimension.getPageIndex());
+            const pdf::PDFReal perimeter = Dimension::computeMeasuredValue(Dimension::Perimeter, getClosedPolygon(dimension.getPolygon()), userUnit) +
+                                           Dimension::computeCutoutsPerimeter(dimension.getCutouts(), userUnit);
             return tr("A = %1 %2, P = %3").arg(areaText, settings.areaUnit.symbol, settings.lengthUnit.formatLength(perimeter * scaleFactor * settings.lengthUnit.scale));
         }
 
         case Dimension::Angular:
             return QString("%1 %2").arg(locale.toString(dimension.getMeasuredValue() * settings.angleUnit.scale, 'f', 2), settings.angleUnit.symbol);
+
+        case Dimension::Circle:
+        {
+            // Length is the radius
+            const QString areaText = locale.toString(M_PI * length * length * settings.areaUnit.scale / (settings.lengthUnit.scale * settings.lengthUnit.scale), 'f', 2);
+            const QString circumferenceText = settings.lengthUnit.formatLength(2.0 * M_PI * length);
+
+            if (dimension.isDiameterShown())
+            {
+                return tr("D = %1, A = %2 %3, C = %4").arg(settings.lengthUnit.formatLength(2.0 * length), areaText, settings.areaUnit.symbol, circumferenceText);
+            }
+
+            return tr("R = %1, A = %2 %3, C = %4").arg(settings.lengthUnit.formatLength(length), areaText, settings.areaUnit.symbol, circumferenceText);
+        }
+
+        case Dimension::Arc:
+        {
+            QPointF center;
+            pdf::PDFReal radius = 0.0;
+            pdf::PDFReal startAngle = 0.0;
+            pdf::PDFReal sweepAngle = 0.0;
+            Dimension::getArcGeometry(dimension.getPolygon(), center, radius, startAngle, sweepAngle);
+            const pdf::PDFReal radiusLength = radius * getUserUnit(dimension.getPageIndex()) * scaleFactor * settings.lengthUnit.scale;
+            return tr("L = %1, R = %2").arg(settings.lengthUnit.formatLength(length), settings.lengthUnit.formatLength(radiusLength));
+        }
 
         default:
             Q_ASSERT(false);
@@ -1062,6 +1173,12 @@ QString DimensionsPlugin::getDimensionTypeName(Dimension::Type type)
 
         case Dimension::Polyline:
             return tr("Polyline Length");
+
+        case Dimension::Circle:
+            return tr("Circle");
+
+        case Dimension::Arc:
+            return tr("Arc Length");
 
         default:
             Q_ASSERT(false);
@@ -1684,6 +1801,7 @@ bool DimensionsPlugin::createDimensionAnnotation(pdf::PDFDocumentBuilder* builde
     pdf::PDFObjectReference annotation;
     const char* intent = nullptr;
     bool isAnnotationFilled = false;
+    QPainterPath curvePath;
 
     switch (dimension.getType())
     {
@@ -1727,6 +1845,35 @@ bool DimensionsPlugin::createDimensionAnnotation(pdf::PDFDocumentBuilder* builde
             break;
         }
 
+        case Dimension::Circle:
+        case Dimension::Arc:
+        {
+            // Jakub Melka: the curve is stored exactly in the path (PDF 2.0) made of cubic
+            // curves. Vertices hold the same shape as a fine polygon for the viewers, which
+            // do not know the path.
+            curvePath = Dimension::createCurvePath(dimension.getType(), polygon);
+            if (curvePath.isEmpty())
+            {
+                return false;
+            }
+
+            const QPolygonF vertices = getCurveVertices(curvePath);
+            if (dimension.getType() == Dimension::Circle)
+            {
+                isAnnotationFilled = isFilled;
+                annotation = builder->createAnnotationPolygon(pageReference, vertices, lineWidth, fillColor, settings.textColor, author, subject, contents);
+                intent = "PolygonDimension";
+            }
+            else
+            {
+                annotation = builder->createAnnotationPolyline(pageReference, vertices,
+                                                               lineWidth, QColor(), settings.textColor, author, subject, contents,
+                                                               pdf::AnnotationLineEnding::None, pdf::AnnotationLineEnding::None);
+                intent = "PolyLineDimension";
+            }
+            break;
+        }
+
         default:
             Q_ASSERT(false);
             return false;
@@ -1743,7 +1890,34 @@ bool DimensionsPlugin::createDimensionAnnotation(pdf::PDFDocumentBuilder* builde
     factory << createMeasureDictionary(dimension);
     factory.endDictionaryItem();
 
-    if (dimension.getType() == Dimension::Polyline)
+    if (!curvePath.isEmpty())
+    {
+        factory.beginDictionaryItem("Path");
+        factory << createPathObject(curvePath);
+        factory.endDictionaryItem();
+    }
+
+    if (dimension.getType() == Dimension::Area && !dimension.getCutouts().empty())
+    {
+        factory.beginDictionaryItem(pdf::PDFPolygonalGeometryAnnotation::CUTOUTS_KEY);
+        factory.beginArray();
+        for (const std::vector<QPointF>& cutout : dimension.getCutouts())
+        {
+            std::vector<pdf::PDFReal> coordinates;
+            // The closing point is not repeated, as in the vertices of the polygon
+            const size_t count = (cutout.size() > 1 && cutout.front() == cutout.back()) ? cutout.size() - 1 : cutout.size();
+            for (size_t i = 0; i < count; ++i)
+            {
+                coordinates.push_back(cutout[i].x());
+                coordinates.push_back(cutout[i].y());
+            }
+            factory << coordinates;
+        }
+        factory.endArray();
+        factory.endDictionaryItem();
+    }
+
+    if (dimension.getType() == Dimension::Polyline || dimension.getType() == Dimension::Arc)
     {
         // A dimension polyline with three points is an angle by convention,
         // so the measured length is marked explicitly
@@ -1786,6 +1960,92 @@ pdf::PDFReal DimensionsPlugin::getUserUnit(pdf::PDFInteger pageIndex) const
     }
 
     return m_document->getCatalog()->getPage(size_t(pageIndex))->getUserUnit();
+}
+
+QPainterPath DimensionsPlugin::getAreaPath(const Dimension& dimension)
+{
+    QPainterPath path;
+    path.setFillRule(Qt::OddEvenFill);
+    const std::vector<QPointF>& polygon = dimension.getPolygon();
+    path.addPolygon(QPolygonF(polygon.cbegin(), polygon.cend()));
+    path.closeSubpath();
+
+    for (const std::vector<QPointF>& cutout : dimension.getCutouts())
+    {
+        path.addPolygon(QPolygonF(cutout.cbegin(), cutout.cend()));
+        path.closeSubpath();
+    }
+
+    return path;
+}
+
+QPolygonF DimensionsPlugin::getCurveVertices(const QPainterPath& path)
+{
+    // Each cubic curve spans at most 22.5 degrees, eight points per curve
+    // deviate from the arc by less than 0.03 % of the radius
+    constexpr int STEPS = 8;
+
+    QPolygonF vertices;
+    QPointF current;
+    for (int i = 0; i < path.elementCount(); ++i)
+    {
+        const QPainterPath::Element element = path.elementAt(i);
+        if (element.isMoveTo() || element.isLineTo())
+        {
+            current = element;
+            if (vertices.isEmpty() || vertices.back() != current)
+            {
+                vertices << current;
+            }
+        }
+        else if (element.isCurveTo() && i + 2 < path.elementCount())
+        {
+            const QPointF p0 = current;
+            const QPointF p1 = element;
+            const QPointF p2 = path.elementAt(i + 1);
+            const QPointF p3 = path.elementAt(i + 2);
+            for (int step = 1; step <= STEPS; ++step)
+            {
+                const pdf::PDFReal t = pdf::PDFReal(step) / STEPS;
+                const pdf::PDFReal u = 1.0 - t;
+                vertices << p0 * (u * u * u) + p1 * (3.0 * u * u * t) + p2 * (3.0 * u * t * t) + p3 * (t * t * t);
+            }
+            current = p3;
+            i += 2;
+        }
+    }
+
+    if (vertices.size() > 2 && vertices.front() == vertices.back())
+    {
+        // Vertices of a polygon are closed implicitly
+        vertices.removeLast();
+    }
+
+    return vertices;
+}
+
+pdf::PDFObject DimensionsPlugin::createPathObject(const QPainterPath& path)
+{
+    // Path entry: [x y] for the move to and the lines, [x1 y1 x2 y2 x3 y3] for the curves
+    pdf::PDFObjectFactory factory;
+    factory.beginArray();
+    for (int i = 0; i < path.elementCount(); ++i)
+    {
+        const QPainterPath::Element element = path.elementAt(i);
+        if (element.isCurveTo() && i + 2 < path.elementCount())
+        {
+            const QPainterPath::Element c2 = path.elementAt(i + 1);
+            const QPainterPath::Element end = path.elementAt(i + 2);
+            factory << std::vector<pdf::PDFReal>{ element.x, element.y, c2.x, c2.y, end.x, end.y };
+            i += 2;
+        }
+        else
+        {
+            factory << std::vector<pdf::PDFReal>{ element.x, element.y };
+        }
+    }
+    factory.endArray();
+    return factory.takeObject();
 }
 
 std::vector<QPointF> DimensionsPlugin::getClosedPolygon(std::vector<QPointF> polygon)
@@ -2035,7 +2295,31 @@ std::vector<DimensionsPlugin::MeasurementAnnotation> DimensionsPlugin::getMeasur
                 case pdf::AnnotationType::Polyline:
                 {
                     const pdf::PDFPolygonalGeometryAnnotation* polygonalAnnotation = static_cast<const pdf::PDFPolygonalGeometryAnnotation*>(annotation.data());
-                    if (polygonalAnnotation->getIntent() == pdf::PDFPolygonalGeometryAnnotation::Intent::Dimension && polygonalAnnotation->getVertices().size() >= 2)
+                    const QPainterPath& path = polygonalAnnotation->getPath();
+                    bool hasCurves = false;
+                    for (int i = 0; i < path.elementCount() && !hasCurves; ++i)
+                    {
+                        hasCurves = path.elementAt(i).isCurveTo();
+                    }
+
+                    if (polygonalAnnotation->getIntent() == pdf::PDFPolygonalGeometryAnnotation::Intent::Dimension && hasCurves)
+                    {
+                        // Circle and arc created by this plugin, their defining points
+                        // are taken from the curves of the path
+                        if (annotation->getType() == pdf::AnnotationType::Polygon)
+                        {
+                            const QRectF boundingRect = path.boundingRect();
+                            points = { boundingRect.center(), QPointF(boundingRect.right(), boundingRect.center().y()) };
+                            types = { Dimension::Circle };
+                        }
+                        else
+                        {
+                            const QPainterPath::Element lastElement = path.elementAt(path.elementCount() - 1);
+                            points = { QPointF(path.elementAt(0)), QPointF(lastElement), path.pointAtPercent(0.5) };
+                            types = { Dimension::Arc };
+                        }
+                    }
+                    else if (polygonalAnnotation->getIntent() == pdf::PDFPolygonalGeometryAnnotation::Intent::Dimension && polygonalAnnotation->getVertices().size() >= 2)
                     {
                         points = polygonalAnnotation->getVertices();
 
@@ -2069,10 +2353,37 @@ std::vector<DimensionsPlugin::MeasurementAnnotation> DimensionsPlugin::getMeasur
                 Dimension dimension(type, pdf::PDFInteger(pageIndex), Dimension::computeMeasuredValue(type, points, page->getUserUnit()), points);
                 dimension.setScale(scale);
 
+                if (type == Dimension::Area || type == Dimension::Perimeter)
+                {
+                    const pdf::PDFPolygonalGeometryAnnotation* polygonalAnnotation = static_cast<const pdf::PDFPolygonalGeometryAnnotation*>(annotation.data());
+                    std::vector<std::vector<QPointF>> cutouts;
+                    for (std::vector<QPointF> cutout : polygonalAnnotation->getCutouts())
+                    {
+                        cutout.push_back(cutout.front());
+                        cutouts.push_back(qMove(cutout));
+                    }
+
+                    if (type == Dimension::Area && !cutouts.empty())
+                    {
+                        const pdf::PDFReal area = dimension.getMeasuredValue() - Dimension::computeCutoutsArea(cutouts, page->getUserUnit());
+                        dimension = Dimension(type, pdf::PDFInteger(pageIndex), qMax(area, 0.0), points);
+                        dimension.setScale(scale);
+                    }
+                    dimension.setCutouts(qMove(cutouts));
+                }
+
                 // Only the annotations displaying exactly the value computed by this
                 // plugin are recognized, a text edited by the user is never replaced
-                if (getDimensionText(dimension) == annotation->getContents() ||
-                    (type == Dimension::Area && getDimensionText(dimension, false) == annotation->getContents()))
+                bool isRecognized = getDimensionText(dimension) == annotation->getContents() ||
+                                    (type == Dimension::Area && getDimensionText(dimension, false) == annotation->getContents());
+
+                if (!isRecognized && type == Dimension::Circle)
+                {
+                    dimension.setDiameterShown(true);
+                    isRecognized = getDimensionText(dimension) == annotation->getContents();
+                }
+
+                if (isRecognized)
                 {
                     result.push_back(MeasurementAnnotation{ annotationReference, qMove(dimension), annotation->getContents() });
                     break;

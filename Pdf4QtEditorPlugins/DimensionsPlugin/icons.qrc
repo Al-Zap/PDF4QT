@@ -18,5 +18,9 @@
         <file>show-scale-regions.svg</file>
         <file>export-measurements.svg</file>
         <file>convert-to-annotations.svg</file>
+        <file>area-cutouts.svg</file>
+        <file>circle-radius.svg</file>
+        <file>circle-diameter.svg</file>
+        <file>arc.svg</file>
     </qresource>
 </RCC>

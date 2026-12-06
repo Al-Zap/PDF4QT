@@ -25,6 +25,8 @@
 #include "pdfdocumentwriter.h"
 #include "pdfdocumentreader.h"
 #include "pdffile.h"
+#include "pdfmeasure.h"
+#include "pdfutils.h"
 
 #include <QtTest>
 #include <QBuffer>
@@ -99,6 +101,7 @@ private slots:
     void measurementFieldOfPolygon();
     void measurementOfEditedShape();
     void measurementOfPath();
+    void measurementOfCurvesAndCutouts();
     void setRectangle();
     void addedAndReplacedParts();
     void erasedInk();
@@ -3079,6 +3082,117 @@ void AnnotationManipulatorTest::measurementOfPath()
     PDFDocumentDataLoaderDecorator loader(&modified.getStorage());
     QVERIFY(fuzzyCompare(loader.readNumberArray(path.getArray()->getItem(0)), std::vector<PDFReal>{ -150, 100 }));
     QVERIFY(fuzzyCompare(loader.readNumberArray(path.getArray()->getItem(2)), std::vector<PDFReal>{ -100, 150 }));
+}
+
+void AnnotationManipulatorTest::measurementOfCurvesAndCutouts()
+{
+    auto values = [](const PDFDocument& document, PDFObjectReference reference)
+    {
+        const PDFAnnotationPtr parsed = PDFAnnotation::parse(&document.getStorage(), reference);
+        return PDFAnnotationManipulator::getMeasuredValues(parsed.data(), PDFMeasure());
+    };
+
+    auto curveArray = [](const QPainterPath& path)
+    {
+        PDFObjectFactory factory;
+        factory.beginArray();
+        for (int i = 0; i < path.elementCount(); ++i)
+        {
+            const QPainterPath::Element element = path.elementAt(i);
+            if (element.isCurveTo())
+            {
+                factory << std::vector<PDFReal>{ element.x, element.y, path.elementAt(i + 1).x, path.elementAt(i + 1).y, path.elementAt(i + 2).x, path.elementAt(i + 2).y };
+                i += 2;
+            }
+            else
+            {
+                factory << std::vector<PDFReal>{ element.x, element.y };
+            }
+        }
+        factory.endArray();
+        return factory.takeObject();
+    };
+
+    const QPolygonF square = { QPointF(100, 100), QPointF(200, 100), QPointF(200, 200), QPointF(100, 200) };
+
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 400, 400));
+
+    // Circle of the radius 50 stored as a path of curves, the vertices are just a square
+    const PDFObjectReference circle = builder.createAnnotationPolygon(page, square, 1.0, Qt::yellow, Qt::black, "Title", "Circle", "");
+    setEntry(builder, circle, "Path", curveArray(PDFGeometryUtils::createArcPath(QPointF(150, 150), 50.0, 0.0, 2.0 * M_PI)));
+    setMeasurement(builder, circle, "PolygonDimension", "C = 31.42 m, A = 78.54 sq m", measure(0.1, 0.0, 0.0, 0.0, 0.0));
+
+    // Quarter of a circle of the radius 100 as a polyline
+    const PDFObjectReference arc = builder.createAnnotationPolyline(page, square, 1.0, QColor(), Qt::black, "Title", "Arc Length", "",
+                                                                    AnnotationLineEnding::None, AnnotationLineEnding::None);
+    setEntry(builder, arc, "Path", curveArray(PDFGeometryUtils::createArcPath(QPointF(100, 100), 100.0, 0.0, M_PI_2)));
+    setMeasurement(builder, arc, "PolyLineDimension", "L = 15.71 m", measure(0.1, 0.0, 0.0, 0.0, 0.0));
+
+    // Square 100 x 100 with two cutouts 20 x 20 and 10 x 10, one of them closed by
+    // its first point; a cutout without an area and an invalid entry are ignored
+    const PDFObjectReference cutouts = builder.createAnnotationPolygon(page, square, 1.0, Qt::yellow, Qt::black, "Title", "Area", "");
+    PDFObjectFactory cutoutsFactory;
+    cutoutsFactory.beginArray();
+    cutoutsFactory << std::vector<PDFReal>{ 120, 120, 140, 120, 140, 140, 120, 140 };
+    cutoutsFactory << std::vector<PDFReal>{ 160, 160, 170, 160, 170, 170, 160, 170, 160, 160 };
+    cutoutsFactory << std::vector<PDFReal>{ 150, 150, 155, 155 };
+    cutoutsFactory << WrapName("Invalid");
+    cutoutsFactory.endArray();
+    setEntry(builder, cutouts, PDFPolygonalGeometryAnnotation::CUTOUTS_KEY, cutoutsFactory.takeObject());
+    setMeasurement(builder, cutouts, "PolygonDimension", "A = 95.00 sq m, P = 52.00 m", measure(0.1, 0.0, 0.0, 0.0, 0.0));
+
+    // Cutouts of a polyline are not read
+    const PDFObjectReference polyline = builder.createAnnotationPolyline(page, square, 1.0, QColor(), Qt::black, "Title", "Subject", "",
+                                                                         AnnotationLineEnding::None, AnnotationLineEnding::None);
+    setEntry(builder, polyline, PDFPolygonalGeometryAnnotation::CUTOUTS_KEY, pathArray({ { 120, 120, 140, 120, 140, 140 } }));
+    const PDFDocument document = builder.build();
+
+    // Curves are measured exactly, not as polylines
+    std::vector<PDFAnnotationManipulator::MeasuredValue> circleValues = values(document, circle);
+    QCOMPARE(circleValues.size(), size_t(2));
+    QVERIFY(qAbs(circleValues[0].value - 100.0 * M_PI) < 1e-4);
+    QVERIFY(qAbs(circleValues[1].value - 2500.0 * M_PI) < 1e-3);
+
+    std::vector<PDFAnnotationManipulator::MeasuredValue> arcValues = values(document, arc);
+    QCOMPARE(arcValues.size(), size_t(1));
+    QVERIFY(qAbs(arcValues[0].value - 50.0 * M_PI) < 1e-4);
+
+    // Cutouts are subtracted from the area, their edges belong to the perimeter
+    const PDFAnnotationPtr parsedCutouts = PDFAnnotation::parse(&document.getStorage(), cutouts);
+    const PDFPolygonalGeometryAnnotation* polygonal = dynamic_cast<const PDFPolygonalGeometryAnnotation*>(parsedCutouts.data());
+    QVERIFY(polygonal);
+    QCOMPARE(polygonal->getCutouts().size(), size_t(2));
+    QCOMPARE(polygonal->getCutouts()[1].size(), size_t(4));
+
+    std::vector<PDFAnnotationManipulator::MeasuredValue> cutoutValues = values(document, cutouts);
+    QCOMPARE(cutoutValues.size(), size_t(2));
+    QVERIFY(qFuzzyCompare(cutoutValues[0].value, 520.0));
+    QVERIFY(qFuzzyCompare(cutoutValues[1].value, 9500.0));
+
+    const PDFAnnotationPtr parsedPolyline = PDFAnnotation::parse(&document.getStorage(), polyline);
+    QVERIFY(dynamic_cast<const PDFPolygonalGeometryAnnotation*>(parsedPolyline.data())->getCutouts().empty());
+
+    // The cutouts follow the transformation, the measured values follow the geometry
+    const PDFDocument scaled = transform(document, cutouts, QTransform::fromScale(2.0, 2.0));
+    QCOMPARE(text(scaled, cutouts, "Contents"), QString("A = 380.00 sq m, P = 104.00 m"));
+    const PDFObject scaledCutouts = entry(scaled, cutouts, PDFPolygonalGeometryAnnotation::CUTOUTS_KEY);
+    QVERIFY(scaledCutouts.isArray());
+    PDFDocumentDataLoaderDecorator loader(&scaled.getStorage());
+    QVERIFY(fuzzyCompare(loader.readNumberArray(scaledCutouts.getArray()->getItem(0)), std::vector<PDFReal>{ 240, 240, 280, 240, 280, 280, 240, 280 }));
+
+    QCOMPARE(text(transform(document, circle, QTransform::fromScale(2.0, 2.0)), circle, "Contents"), QString("C = 62.83 m, A = 314.16 sq m"));
+    QCOMPARE(text(transform(document, arc, QTransform::fromScale(3.0, 3.0)), arc, "Contents"), QString("L = 47.12 m"));
+
+    // A cutout larger than the area does not make the area negative
+    PDFDocumentBuilder largeBuilder;
+    const PDFObjectReference largePage = largeBuilder.appendPage(QRectF(0, 0, 400, 400));
+    const PDFObjectReference large = largeBuilder.createAnnotationPolygon(largePage, square, 1.0, Qt::yellow, Qt::black, "Title", "Area", "");
+    setEntry(largeBuilder, large, PDFPolygonalGeometryAnnotation::CUTOUTS_KEY, pathArray({ { 0, 0, 300, 0, 300, 300, 0, 300 } }));
+    setMeasurement(largeBuilder, large, "PolygonDimension", "", PDFObject());
+    const std::vector<PDFAnnotationManipulator::MeasuredValue> largeValues = values(largeBuilder.build(), large);
+    QCOMPARE(largeValues.size(), size_t(2));
+    QCOMPARE(largeValues[1].value, 0.0);
 }
 
 void AnnotationManipulatorTest::setRectangle()
