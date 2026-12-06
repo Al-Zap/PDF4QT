@@ -30,6 +30,9 @@
 #include "pdfparser.h"
 #include "pdfstreamfilters.h"
 #include "pdfannotationmanipulator.h"
+#include "pdfform.h"
+#include "pdfformfieldformat.h"
+#include "pdfpagestamper.h"
 
 #include <QBuffer>
 #include <QFontMetricsF>
@@ -1635,6 +1638,15 @@ void PDFDocumentBuilder::updateAnnotationAppearanceStreams(PDFObjectReference an
         }
     }
 
+    // Text fields share the standard font of the default resources of the form
+    if (!missingOnly || annotation->getAppearanceStreams().getAppearanceKeys().empty())
+    {
+        if (updateTextFieldAppearanceStream(annotationReference, annotation.data()))
+        {
+            return;
+        }
+    }
+
     // Jakub Melka: the entry P of the annotation is optional, so the page
     // is searched in the page tree, if the annotation does not refer to it.
     const PDFDictionary* pageDictionary = m_storage.getDictionaryFromObject(m_storage.getObject(annotation->getPageReference()));
@@ -1934,6 +1946,388 @@ bool PDFDocumentBuilder::updateHighlightAnnotationAppearanceStream(PDFObjectRefe
     annotationFactory.beginDictionaryItem("Rect");
     annotationFactory << boundingRectangle;
     annotationFactory.endDictionaryItem();
+    annotationFactory.beginDictionaryItem("AP");
+    annotationFactory.beginDictionary();
+    annotationFactory.beginDictionaryItem("N");
+    annotationFactory << formReference;
+    annotationFactory.endDictionaryItem();
+    annotationFactory.endDictionary();
+    annotationFactory.endDictionaryItem();
+    annotationFactory.endDictionary();
+
+    mergeTo(annotationReference, annotationFactory.takeObject());
+    return true;
+}
+
+bool PDFDocumentBuilder::updateTextFieldAppearanceStream(PDFObjectReference annotationReference, const PDFAnnotation* annotation)
+{
+    if (!m_formManager || !annotation || annotation->getType() != AnnotationType::Widget)
+    {
+        return false;
+    }
+
+    const PDFFormFieldText* field = dynamic_cast<const PDFFormFieldText*>(m_formManager->getFormFieldForWidget(annotationReference));
+    if (!field || m_formManager->isEditorDrawEnabled(field))
+    {
+        return false;
+    }
+
+    const PDFFormField::FieldFlags flags = m_formManager->getEffectiveFieldFlags(field);
+    if (flags.testFlag(PDFFormField::Password) || flags.testFlag(PDFFormField::Comb) ||
+        flags.testFlag(PDFFormField::RichText) || flags.testFlag(PDFFormField::FileSelect))
+    {
+        return false;
+    }
+    const bool isMultiline = flags.testFlag(PDFFormField::Multiline);
+
+    const PDFDictionary* widgetDictionary = getDictionaryFromObject(getObjectByReference(annotationReference));
+    if (!widgetDictionary)
+    {
+        return false;
+    }
+
+    // Rotated contents of the widget are left to the general drawing
+    PDFDocumentDataLoaderDecorator loader(&m_storage);
+    if (const PDFDictionary* appearanceCharacteristics = getDictionaryFromObject(widgetDictionary->get("MK")))
+    {
+        if (loader.readIntegerFromDictionary(appearanceCharacteristics, "R", 0) % 360 != 0)
+        {
+            return false;
+        }
+    }
+
+    const QRectF rectangle = annotation->getRectangle().normalized();
+    if (!rectangle.isValid() || rectangle.isEmpty())
+    {
+        return false;
+    }
+
+    QByteArray defaultAppearanceString = field->getDefaultAppearance();
+    if (defaultAppearanceString.isEmpty())
+    {
+        defaultAppearanceString = m_formManager->getForm()->getDefaultAppearance().value_or(QByteArray());
+    }
+    const PDFAnnotationDefaultAppearance defaultAppearance = PDFAnnotationDefaultAppearance::parse(defaultAppearanceString);
+    const QByteArray fontResourceName = defaultAppearance.getFontName();
+    if (fontResourceName.isEmpty())
+    {
+        return false;
+    }
+
+    // Font of the default appearance must be a standard font of the default resources
+    // of the form (no font program, no own metrics), so its widths are known.
+    const PDFDictionary* resourcesDictionary = getDictionaryFromObject(m_formManager->getForm()->getResources());
+    const PDFDictionary* fontsDictionary = resourcesDictionary ? getDictionaryFromObject(resourcesDictionary->get("Font")) : nullptr;
+    if (!fontsDictionary)
+    {
+        return false;
+    }
+
+    const PDFObject& fontObject = fontsDictionary->get(fontResourceName);
+    const PDFDictionary* fontDictionary = getDictionaryFromObject(fontObject);
+    if (!fontDictionary ||
+        loader.readNameFromDictionary(fontDictionary, "Subtype") != "Type1" ||
+        fontDictionary->hasKey("FontDescriptor") ||
+        fontDictionary->hasKey("Widths"))
+    {
+        return false;
+    }
+
+    const std::optional<PDFStampFont> font = PDFPageStamper::getFontFromName(QString::fromLatin1(loader.readNameFromDictionary(fontDictionary, "BaseFont")));
+    if (!font)
+    {
+        return false;
+    }
+
+    // Without WinAnsiEncoding, the font has its standard encoding, which is the same
+    // only for the printable ASCII characters except of the quotes.
+    const PDFObject& encodingObject = m_storage.getObject(fontDictionary->get("Encoding"));
+    const bool isWinAnsiEncoding = encodingObject.isName() && encodingObject.getString() == "WinAnsiEncoding";
+    if (!encodingObject.isNull() && !isWinAnsiEncoding)
+    {
+        return false;
+    }
+
+    // Value of the field (inheritable entry V, read from the storage, so the value
+    // just written by the builder is used)
+    PDFObject value;
+    std::set<const PDFDictionary*> visitedFields;
+    for (const PDFDictionary* fieldDictionary = widgetDictionary; fieldDictionary && visitedFields.insert(fieldDictionary).second; fieldDictionary = getDictionaryFromObject(fieldDictionary->get("Parent")))
+    {
+        if (fieldDictionary->hasKey("V"))
+        {
+            value = m_storage.getObject(fieldDictionary->get("V"));
+            break;
+        }
+    }
+    QString text = loader.readTextString(value, QString());
+
+    // The text is formatted as the editor shows it (format action, or the text
+    // of the keystroke action for editing)
+    const PDFFormWidget* formWidget = nullptr;
+    for (const PDFFormWidget& widget : field->getWidgets())
+    {
+        if (widget.getWidget() == annotationReference)
+        {
+            formWidget = &widget;
+            break;
+        }
+    }
+
+    auto getAction = [formWidget, field](PDFAnnotationAdditionalActions::Action actionType) -> const PDFAction*
+    {
+        if (formWidget)
+        {
+            if (const PDFAction* action = formWidget->getAction(actionType))
+            {
+                return action;
+            }
+        }
+
+        for (const PDFFormField* formField = field; formField; formField = formField->getParentField())
+        {
+            if (const PDFAction* action = formField->getAction(actionType))
+            {
+                return action;
+            }
+        }
+
+        return nullptr;
+    };
+
+    QColor textColor = defaultAppearance.getFontColor();
+    if (!textColor.isValid())
+    {
+        textColor = Qt::black;
+    }
+
+    const PDFFormFieldFormat format = PDFFormFieldFormat::parse(getAction(PDFAnnotationAdditionalActions::FormFieldFormatted));
+    if (format.isFormat())
+    {
+        PDFFormFieldFormat::FormattedText formattedText = format.format(text);
+        text = formattedText.text;
+
+        if (formattedText.textColor.isValid())
+        {
+            textColor = formattedText.textColor;
+        }
+    }
+    else
+    {
+        text = PDFFormFieldFormat::parse(getAction(PDFAnnotationAdditionalActions::FormFieldModified)).getEditText(text);
+    }
+
+    text.replace(QLatin1String("\r\n"), QLatin1String("\n"));
+    text.replace(QChar('\r'), QChar('\n'));
+    QStringList paragraphs = text.split(QChar('\n'));
+    if (!isMultiline)
+    {
+        paragraphs = QStringList(paragraphs.join(QChar(' ')));
+    }
+
+    for (const QString& paragraph : std::as_const(paragraphs))
+    {
+        if (!PDFEncoding::canConvertToEncoding(paragraph, PDFEncoding::Encoding::WinAnsi, nullptr))
+        {
+            return false;
+        }
+
+        for (const QChar character : paragraph)
+        {
+            const char16_t code = character.unicode();
+            if (code < 0x20 || (!isWinAnsiEncoding && (code > 0x7E || code == '\'' || code == '`')))
+            {
+                return false;
+            }
+        }
+    }
+
+    const PDFReal width = rectangle.width();
+    const PDFReal height = rectangle.height();
+    const PDFReal padding = 2.0;
+    const PDFReal availableWidth = qMax<PDFReal>(width - 2.0 * padding, 1.0);
+    const PDFReal ascent = PDFPageStamper::getFontAscent(*font);
+    const PDFReal descent = PDFPageStamper::getFontDescent(*font);
+
+    PDFReal fontSize = defaultAppearance.getFontSize();
+    if (fontSize <= 0.0)
+    {
+        // Auto size - the text fits into the height of the field (as the editor
+        // shows it), single line text is shrunk to the width of the field.
+        fontSize = qMax<PDFReal>(1.0, qCeil((height - 4.0) * 0.7));
+        if (isMultiline)
+        {
+            fontSize = qMin<PDFReal>(fontSize, 12.0);
+        }
+        else if (!paragraphs.isEmpty())
+        {
+            const PDFReal textWidth = PDFPageStamper::getTextWidth(*font, paragraphs.front(), fontSize);
+            if (textWidth > availableWidth)
+            {
+                fontSize = qMax<PDFReal>(1.0, fontSize * availableWidth / textWidth);
+            }
+        }
+    }
+
+    // Lines of the text, multiline text is wrapped at the word boundaries
+    // (a word longer than the field is wrapped anywhere)
+    QStringList lines;
+    if (isMultiline)
+    {
+        for (const QString& paragraph : std::as_const(paragraphs))
+        {
+            QString line;
+            const QStringList words = paragraph.split(QChar(' '));
+            for (const QString& word : words)
+            {
+                QString candidate = line.isEmpty() ? word : line + QChar(' ') + word;
+                if (line.isEmpty() || PDFPageStamper::getTextWidth(*font, candidate, fontSize) <= availableWidth)
+                {
+                    line = candidate;
+                }
+                else
+                {
+                    lines << line;
+                    line = word;
+                }
+
+                while (line.size() > 1 && PDFPageStamper::getTextWidth(*font, line, fontSize) > availableWidth)
+                {
+                    qsizetype count = line.size() - 1;
+                    while (count > 1 && PDFPageStamper::getTextWidth(*font, line.left(count), fontSize) > availableWidth)
+                    {
+                        --count;
+                    }
+                    lines << line.left(count);
+                    line = line.mid(count);
+                }
+            }
+            lines << line;
+        }
+    }
+    else
+    {
+        lines = paragraphs;
+    }
+
+    auto toLiteralString = [](const QByteArray& string)
+    {
+        QByteArray result;
+        result.reserve(string.size() + 2);
+        result.append('(');
+        for (const char character : string)
+        {
+            const unsigned char code = static_cast<unsigned char>(character);
+            if (character == '(' || character == ')' || character == '\\')
+            {
+                result.append('\\');
+                result.append(character);
+            }
+            else if (code < 32 || code >= 127)
+            {
+                result.append('\\');
+                result.append(QByteArray::number(code, 8).rightJustified(3, '0'));
+            }
+            else
+            {
+                result.append(character);
+            }
+        }
+        result.append(')');
+        return result;
+    };
+
+    const Qt::Alignment alignment = (field->getAlignment() & Qt::AlignHorizontal_Mask) ? field->getAlignment() : m_formManager->getForm()->getDefaultAlignment();
+    const PDFReal lineHeight = qMax<PDFReal>(ascent - descent, 1.15) * fontSize;
+    const PDFReal firstBaseline = isMultiline ? height - padding - ascent * fontSize
+                                              : (height - (ascent - descent) * fontSize) * 0.5 - descent * fontSize;
+
+    QByteArray content;
+    content.append("/Tx BMC\n");
+    QByteArray textContent;
+    for (qsizetype i = 0; i < lines.size(); ++i)
+    {
+        const QString& line = lines[i];
+        if (line.isEmpty())
+        {
+            continue;
+        }
+
+        const PDFReal lineWidth = PDFPageStamper::getTextWidth(*font, line, fontSize);
+        PDFReal x = padding;
+        if (alignment & Qt::AlignHCenter)
+        {
+            x = (width - lineWidth) * 0.5;
+        }
+        else if (alignment & Qt::AlignRight)
+        {
+            x = width - padding - lineWidth;
+        }
+        const PDFReal y = firstBaseline - i * lineHeight;
+
+        textContent.append("1 0 0 1 " + formatPDFReal(x) + ' ' + formatPDFReal(y) + " Tm\n");
+        textContent.append(toLiteralString(PDFEncoding::convertToEncoding(line, PDFEncoding::Encoding::WinAnsi)) + " Tj\n");
+    }
+
+    if (!textContent.isEmpty())
+    {
+        content.append("q\n1 1 " + formatPDFReal(qMax<PDFReal>(width - 2.0, 0.0)) + ' ' + formatPDFReal(qMax<PDFReal>(height - 2.0, 0.0)) + " re W n\nBT\n");
+        content.append('/' + fontResourceName + ' ' + formatPDFReal(fontSize) + " Tf\n");
+        if (textColor.red() == textColor.green() && textColor.green() == textColor.blue())
+        {
+            content.append(formatPDFReal(textColor.redF()) + " g\n");
+        }
+        else
+        {
+            content.append(formatPDFReal(textColor.redF()) + ' ' + formatPDFReal(textColor.greenF()) + ' ' + formatPDFReal(textColor.blueF()) + " rg\n");
+        }
+        content.append(textContent);
+        content.append("ET\nQ\n");
+    }
+    content.append("EMC\n");
+
+    // The font is shared with the default resources of the form
+    PDFObjectFactory resourcesFactory;
+    resourcesFactory.beginDictionary();
+    resourcesFactory.beginDictionaryItem("Font");
+    resourcesFactory.beginDictionary();
+    resourcesFactory.beginDictionaryItem(fontResourceName);
+    resourcesFactory << fontObject;
+    resourcesFactory.endDictionaryItem();
+    resourcesFactory.endDictionary();
+    resourcesFactory.endDictionaryItem();
+    resourcesFactory.endDictionary();
+
+    PDFObjectFactory formDictionaryFactory;
+    formDictionaryFactory.beginDictionary();
+    formDictionaryFactory.beginDictionaryItem("Type");
+    formDictionaryFactory << WrapName("XObject");
+    formDictionaryFactory.endDictionaryItem();
+    formDictionaryFactory.beginDictionaryItem("Subtype");
+    formDictionaryFactory << WrapName("Form");
+    formDictionaryFactory.endDictionaryItem();
+    formDictionaryFactory.beginDictionaryItem("BBox");
+    formDictionaryFactory << QRectF(0.0, 0.0, width, height);
+    formDictionaryFactory.endDictionaryItem();
+    formDictionaryFactory.beginDictionaryItem("Resources");
+    formDictionaryFactory << resourcesFactory.takeObject();
+    formDictionaryFactory.endDictionaryItem();
+    formDictionaryFactory.beginDictionaryItem("Length");
+    formDictionaryFactory << PDFInteger(content.size());
+    formDictionaryFactory.endDictionaryItem();
+    formDictionaryFactory.endDictionary();
+
+    PDFObject formDictionaryObject = formDictionaryFactory.takeObject();
+    const PDFDictionary* formDictionary = formDictionaryObject.getDictionary();
+    if (!formDictionary)
+    {
+        return false;
+    }
+
+    const PDFObjectReference formReference = addObject(PDFObject::createStream(PDFStream(PDFDictionaryBuilder(*formDictionary), qMove(content))));
+
+    PDFObjectFactory annotationFactory;
+    annotationFactory.beginDictionary();
     annotationFactory.beginDictionaryItem("AP");
     annotationFactory.beginDictionary();
     annotationFactory.beginDictionaryItem("N");

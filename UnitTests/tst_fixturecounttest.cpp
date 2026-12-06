@@ -612,6 +612,36 @@ void FixtureCountTest::shapePolygons()
     const QPolygonF triangle = FixtureType::getShapePolygon(FixtureMarkerShape::Triangle, rect);
     QCOMPARE(triangle.size(), 3);
     QCOMPARE(triangle[2], QPointF(25, 50));
+
+    // On a page rotated by 90 degrees clockwise (/Rotate 90) the screen up is the page -x, so
+    // the triangle points to -x and is upright on the screen, by 270 degrees to +x
+    const QPolygonF rotated90 = FixtureType::getShapePolygon(FixtureMarkerShape::Triangle, rect, 90);
+    QVERIFY(qAbs(rotated90[2].x() - 10.0) < 0.01 && qAbs(rotated90[2].y() - 35.0) < 0.01);
+    const QPolygonF rotated270 = FixtureType::getShapePolygon(FixtureMarkerShape::Triangle, rect, -90);
+    QVERIFY(qAbs(rotated270[2].x() - 40.0) < 0.01 && qAbs(rotated270[2].y() - 35.0) < 0.01);
+    const QPolygonF rotated180 = FixtureType::getShapePolygon(FixtureMarkerShape::Triangle, rect, 180);
+    QVERIFY(qAbs(rotated180[2].x() - 25.0) < 0.01 && qAbs(rotated180[2].y() - 20.0) < 0.01);
+
+    // A marker created on a rotated page is upright on the screen too
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 400, 300));
+    builder.setPageRotation(page, PageRotation::Rotate90);
+    FixtureType type;
+    type.name = "T";
+    type.shape = FixtureMarkerShape::Triangle;
+    PDFDocument document = builder.build();
+    QCOMPARE(FixtureCountEditor::getPageRotation(&document, 0), 90);
+    QCOMPARE(FixtureCountEditor::getPageRotation(&document, 1), 0);
+    PDFDocumentBuilder markerBuilder(&document);
+    const PDFObjectReference marker = FixtureCountEditor::createMarker(&markerBuilder, page, QPointF(100, 100), 20.0, type, 90);
+    const PDFDocument markedDocument = markerBuilder.build();
+    PDFAnnotationPtr annotation = PDFAnnotation::parse(&markedDocument.getStorage(), marker);
+    const PDFPolygonalGeometryAnnotation* polygon = dynamic_cast<const PDFPolygonalGeometryAnnotation*>(annotation.get());
+    QVERIFY(polygon);
+    const std::vector<QPointF>& vertices = polygon->getVertices();
+    QVERIFY(vertices.size() >= 3);
+    const auto leftmost = std::min_element(vertices.cbegin(), vertices.cend(), [](const QPointF& l, const QPointF& r) { return l.x() < r.x(); });
+    QVERIFY(qAbs(leftmost->x() - 90.0) < 0.01 && qAbs(leftmost->y() - 100.0) < 0.01);
 }
 
 void FixtureCountTest::drawFixtureSymbol(QPainter& painter, QPointF center, qreal angle)

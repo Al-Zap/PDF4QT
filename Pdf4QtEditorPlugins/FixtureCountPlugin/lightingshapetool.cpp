@@ -110,7 +110,11 @@ void LightingShapeTool::drawPage(QPainter* painter,
     // Live readout next to the cursor
     if (m_labelProvider && m_hoverPageIndex == pageIndex && shape.size() >= 2)
     {
-        const QString label = m_labelProvider(pageIndex, shape);
+        QString label = m_labelProvider(pageIndex, shape);
+        if (!m_lengthEntry.isEmpty())
+        {
+            label = QString("%1   %2").arg(label, m_lengthEntry.getText()).trimmed();
+        }
         if (!label.isEmpty())
         {
             const QPointF devicePoint = pagePointToDevicePointMatrix.map(m_hoverPoint) + QPointF(14, 18);
@@ -135,6 +139,12 @@ void LightingShapeTool::shortcutOverrideEvent(QWidget* widget, QKeyEvent* event)
 
     // Keys finishing or correcting the shape must not be used as shortcuts while picking
     const bool isPicking = !m_points.isEmpty();
+    if (isLengthEntryKey(event))
+    {
+        event->accept();
+        return;
+    }
+
     switch (event->key())
     {
         case Qt::Key_Return:
@@ -159,9 +169,38 @@ void LightingShapeTool::keyPressEvent(QWidget* widget, QKeyEvent* event)
 {
     Q_UNUSED(widget);
 
+    if (event->key() == Qt::Key_Shift)
+    {
+        updateAngleLock(event->modifiers() | Qt::ShiftModifier);
+    }
+
     if (m_points.isEmpty())
     {
         event->ignore();
+        return;
+    }
+
+    // Typed length and angle of the next point
+    if (isLengthEntryKey(event))
+    {
+        if (m_lengthEntry.keyPressEvent(event) == pdf::PDFLengthEntry::KeyResult::Commit)
+        {
+            if (m_lengthEntry.isValid(m_pageIndex, m_points.back()))
+            {
+                // Without a typed angle, the point lies in the direction of the cursor
+                const QPointF cursorPoint = m_hoverPageIndex == m_pageIndex ? m_hoverPoint : m_points.back() + QPointF(1.0, 0.0);
+                const QPointF point = getNextPoint(cursorPoint);
+                m_lengthEntry.clear();
+                addPoint(m_pageIndex, point);
+            }
+            else
+            {
+                Q_EMIT messageDisplayRequest(tr("'%1' is not a length, or the scale of the sheet is not known.").arg(m_lengthEntry.getLengthText()), 4000);
+            }
+        }
+
+        event->accept();
+        Q_EMIT getProxy()->repaintNeeded();
         return;
     }
 
@@ -190,9 +229,53 @@ void LightingShapeTool::keyPressEvent(QWidget* widget, QKeyEvent* event)
     event->ignore();
 }
 
+void LightingShapeTool::keyReleaseEvent(QWidget* widget, QKeyEvent* event)
+{
+    if (event->key() == Qt::Key_Shift)
+    {
+        updateAngleLock(event->modifiers() & ~Qt::ShiftModifier);
+    }
+
+    BaseClass::keyReleaseEvent(widget, event);
+}
+
+void LightingShapeTool::setLengthScaleProvider(pdf::PDFLengthEntry::ScaleProvider scaleProvider)
+{
+    m_hasLengthEntry = static_cast<bool>(scaleProvider);
+    m_lengthEntry.setScaleProvider(std::move(scaleProvider));
+}
+
+void LightingShapeTool::updateAngleLock(Qt::KeyboardModifiers modifiers)
+{
+    const bool isAngleLocked = m_hasLengthEntry && m_mode != Mode::Point && modifiers.testFlag(Qt::ShiftModifier);
+    if (m_isAngleLocked != isAngleLocked)
+    {
+        m_isAngleLocked = isAngleLocked;
+        Q_EMIT getProxy()->repaintNeeded();
+    }
+}
+
+bool LightingShapeTool::isLengthEntryKey(const QKeyEvent* event) const
+{
+    return m_hasLengthEntry && m_mode != Mode::Point && !m_points.isEmpty() && m_lengthEntry.isKeyUsed(event);
+}
+
+QPointF LightingShapeTool::getNextPoint(const QPointF& cursorPoint) const
+{
+    if (m_points.isEmpty() || (m_lengthEntry.isEmpty() && !m_isAngleLocked))
+    {
+        return cursorPoint;
+    }
+
+    const pdf::PDFPage* page = getDocument() ? getDocument()->getCatalog()->getPage(m_pageIndex) : nullptr;
+    const pdf::PageRotation rotation = page ? pdf::getPageRotationCombined(page->getPageRotation(), getProxy()->getPageRotation()) : getProxy()->getPageRotation();
+    return m_lengthEntry.getNextPoint(m_pageIndex, m_points.back(), cursorPoint, rotation, m_isAngleLocked);
+}
+
 void LightingShapeTool::mousePressEvent(QWidget* widget, QMouseEvent* event)
 {
     Q_UNUSED(widget);
+    updateAngleLock(event->modifiers());
 
     if (event->button() == Qt::RightButton && !m_points.isEmpty())
     {
@@ -281,13 +364,17 @@ void LightingShapeTool::mouseReleaseEvent(QWidget* widget, QMouseEvent* event)
         return;
     }
 
-    addPoint(pageIndex, pagePoint);
+    // A click gets the typed length (in the direction of the click), or it is locked to the angle
+    const QPointF point = pageIndex == m_pageIndex ? getNextPoint(pagePoint) : pagePoint;
+    m_lengthEntry.clear();
+    addPoint(pageIndex, point);
 }
 
 void LightingShapeTool::mouseMoveEvent(QWidget* widget, QMouseEvent* event)
 {
     Q_UNUSED(widget);
     event->accept();
+    updateAngleLock(event->modifiers());
 
     if (m_leftButtonPressed && !m_dragging && (event->pos() - m_pressPosition).manhattanLength() > DRAG_THRESHOLD)
     {
@@ -341,6 +428,7 @@ void LightingShapeTool::finishShape()
 
 void LightingShapeTool::cancelShape()
 {
+    m_lengthEntry.clear();
     m_points.clear();
     m_pageIndex = -1;
     Q_EMIT getProxy()->repaintNeeded();
@@ -364,6 +452,7 @@ void LightingShapeTool::setActiveImpl(bool active)
     BaseClass::setActiveImpl(active);
 
     m_points.clear();
+    m_lengthEntry.clear();
     m_pageIndex = -1;
     m_hoverPageIndex = -1;
     m_leftButtonPressed = false;
@@ -413,9 +502,9 @@ QPolygonF LightingShapeTool::getLiveShape() const
         return QPolygonF(QRectF(m_pressPagePoint, m_hoverPoint).normalized()).mid(0, 4);
     }
 
-    if (!shape.isEmpty() && m_hoverPageIndex == m_pageIndex)
+    if (!shape.isEmpty() && (m_hoverPageIndex == m_pageIndex || !m_lengthEntry.isEmpty()))
     {
-        shape << m_hoverPoint;
+        shape << getNextPoint(m_hoverPageIndex == m_pageIndex ? m_hoverPoint : m_points.back() + QPointF(1.0, 0.0));
     }
 
     return shape;

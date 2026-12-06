@@ -849,6 +849,19 @@ void MarkupsListTest::widgetSetsStatus()
     // Status column shows the status
     const QModelIndex statusIndex = table->model()->index(1, PDFMarkupsList::ColumnStatus);
     QCOMPARE(statusIndex.data().toString(), PDFMarkupsList::getStatusName(PDFMarkupStatus::Done));
+
+    // Keys 1 - 5 in the list set the status of the selected rows
+    QAction* rejectAction = table->findChild<QAction*>("actionMarkupStatusKey3");
+    QVERIFY(rejectAction);
+    QCOMPARE(rejectAction->shortcut(), QKeySequence(Qt::Key_3));
+    QCOMPARE(rejectAction->shortcutContext(), Qt::WidgetShortcut);
+    QVERIFY(table->actions().contains(rejectAction));
+    rejectAction->trigger();
+    QCOMPARE(spy.count(), 3);
+    QCOMPARE(findItem(list->getItems(), selected)->status, PDFMarkupStatus::Rejected);
+    QVERIFY(table->findChild<QAction*>("actionMarkupStatusKey1"));
+    QVERIFY(table->findChild<QAction*>("actionMarkupStatusKey5"));
+    QVERIFY(!table->findChild<QAction*>("actionMarkupStatusKey6"));
 }
 
 void MarkupsListTest::widgetSelectionIsSynchronized()
