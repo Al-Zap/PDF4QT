@@ -980,7 +980,14 @@ void PDFPrecompiledPage::draw(QPainter* painter,
                               PDFReal opacity,
                               PDFScaledImageCache* scaledImageCache) const
 {
-    drawImpl(painter, cropBox, pagePointToDevicePointMatrix, features, opacity, scaledImageCache, DrawContext());
+    // Paths are drawn as copies: the paint engine caches its own form of each drawn path
+    // in the data of the path (as much memory as the path itself). Thumbnails of the heavy
+    // sheets of Lot B left 480 MB of these caches in the compiled pages, which the cache of
+    // the compiled pages did not count. Copies also never write into the data of the page,
+    // which can be drawn by other threads at the same time.
+    DrawContext context;
+    context.isolatePaths = true;
+    drawImpl(painter, cropBox, pagePointToDevicePointMatrix, features, opacity, scaledImageCache, context);
 }
 
 void PDFPrecompiledPage::drawParallel(QImage* image,

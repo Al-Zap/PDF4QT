@@ -103,6 +103,8 @@
 #include <atomic>
 #include <numeric>
 
+#include "pdflongoperation.h"
+
 #include "pdfdbgheap.h"
 
 #ifdef Q_OS_WIN
@@ -928,12 +930,25 @@ void PDFProgramController::performPrint()
         return;
     }
 
-    pdf::ProgressStartupInfo info;
-    info.showDialog = true;
-    info.text = tr("Printing document");
-    m_progress->start(sheets.size(), qMove(info));
-    const bool isPrinted = PDFPrintRenderer::print(printDialog.getPrinter(), sheets, m_pdfDocument.data(), proxy, printDialog.getPrintSettings().tileMarks, [this]() { m_progress->step(); return true; });
-    m_progress->finish();
+    // Sheets are drawn on a worker thread (QPainter can paint onto a QPrinter in
+    // a worker thread), the window is not frozen and printing can be cancelled.
+    pdf::PDFLongOperation operation(m_mainWindow, tr("Print"), tr("Printing %1 sheet(s)...").arg(sheets.size()));
+    operation.setMaximum(qint64(sheets.size()));
+    QPrinter* printer = printDialog.getPrinter();
+    const bool tileMarks = printDialog.getPrintSettings().tileMarks;
+    const pdf::PDFDocument* document = m_pdfDocument.data();
+    bool isPrinted = false;
+    const bool isCompleted = operation.run([&]()
+    {
+        isPrinted = PDFPrintRenderer::print(printer, sheets, document, proxy, tileMarks, [&operation]() { operation.step(); return !operation.isOperationCancelled(); });
+    });
+
+    if (!isCompleted)
+    {
+        // Sheets sent to the printer before the cancellation can't be taken back
+        m_mainWindowInterface->setStatusBarMessage(tr("Printing was cancelled."), 4000);
+        return;
+    }
 
     if (!isPrinted)
     {
@@ -2133,22 +2148,21 @@ void PDFProgramController::onActionSheetLinksTriggered()
     commitPendingFormChanges();
 
     // Text of all pages is needed to find the sheet numbers and the references. The text
-    // of the search is used, if it is ready, otherwise it is created now.
+    // of the search is used (it is created only once), the window is not frozen meanwhile.
     pdf::PDFDrawWidgetProxy* proxy = m_pdfWidget->getDrawWidgetProxy();
     std::optional<pdf::PDFTextLayoutStorage> createdStorage;
-    const pdf::PDFTextLayoutStorage* storage = proxy->getTextLayoutCompiler()->getTextLayoutStorage();
-
-    QApplication::setOverrideCursor(Qt::WaitCursor);
+    const pdf::PDFTextLayoutStorage* storage = pdf::PDFLongOperation::getTextLayouts(proxy, m_mainWindow, createdStorage);
     if (!storage)
     {
-        pdf::PDFCMSPointer cms = proxy->getCMSManager()->getCurrentCMS();
-        proxy->getFontCache()->setCacheShrinkEnabled(this, false);
-        createdStorage = pdf::PDFRedactSearch::createTextLayouts(m_pdfDocument.data(), proxy->getFontCache(), proxy->getIccProfileCache(), cms.data(), proxy->getOptionalContentActivity(), proxy->getMeshQualitySettings());
-        proxy->getFontCache()->setCacheShrinkEnabled(this, true);
-        storage = &createdStorage.value();
+        return;
     }
-    const pdf::PDFSheetLinks::Sheets sheets = pdf::PDFSheetLinks::findSheets(m_pdfDocument.data(), *storage);
-    QApplication::restoreOverrideCursor();
+
+    pdf::PDFSheetLinks::Sheets sheets;
+    pdf::PDFLongOperation operation(m_mainWindow, tr("Sheet Links"), tr("Finding the sheet numbers..."));
+    if (!operation.run([&]() { sheets = pdf::PDFSheetLinks::findSheets(m_pdfDocument.data(), *storage); }))
+    {
+        return;
+    }
 
     QStringList pageLabels;
     for (size_t i = 0; i < sheets.size(); ++i)
@@ -2257,9 +2271,14 @@ void PDFProgramController::addPageStamp(int mode)
         return;
     }
 
-    QApplication::setOverrideCursor(Qt::WaitCursor);
-    const pdf::PDFPageStamper::Result result = dialog.apply();
-    QApplication::restoreOverrideCursor();
+    // Stamps are added on a worker thread, the window is not frozen on large documents
+    pdf::PDFPageStamper::Result result;
+    std::function<pdf::PDFPageStamper::Result(void)> applyFunction = dialog.createApplyFunction();
+    pdf::PDFLongOperation operation(m_mainWindow, dialog.windowTitle(), tr("Stamping the pages..."));
+    if (!operation.run([&]() { result = applyFunction(); }))
+    {
+        return;
+    }
 
     if (!result.isSuccess())
     {
@@ -2325,7 +2344,12 @@ void PDFProgramController::onActionRemoveStampsTriggered()
         return;
     }
 
-    const pdf::PDFPageStamper::Result result = pdf::PDFPageStamper::removeStamps(m_pdfDocument.data(), kinds, { });
+    pdf::PDFPageStamper::Result result;
+    pdf::PDFLongOperation operation(m_mainWindow, tr("Remove Headers, Footers and Watermarks"), tr("Removing the stamps..."));
+    if (!operation.run([&]() { result = pdf::PDFPageStamper::removeStamps(m_pdfDocument.data(), kinds, { }); }))
+    {
+        return;
+    }
     if (!result.isSuccess())
     {
         QMessageBox::critical(m_mainWindow, QApplication::applicationDisplayName(), result.errorMessage);

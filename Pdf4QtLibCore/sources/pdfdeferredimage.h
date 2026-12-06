@@ -177,8 +177,10 @@ public:
     /// Images with less pixels are decoded as usual
     static constexpr qint64 MINIMAL_PIXEL_COUNT = 1024 * 1024;
 
-    /// Resolution of the preview (pixels per inch)
-    static constexpr qreal PREVIEW_RESOLUTION = 150.0;
+    /// Resolution of the preview (pixels per inch). A sheet fit into the window is drawn
+    /// at 20 - 40 ppi, a larger zoom decodes a larger scale. Images of 600 ppi plots get
+    /// the 1/8 scale (previews of 150 ppi held 400 MB for the first sheets of a large set).
+    static constexpr qreal PREVIEW_RESOLUTION = 75.0;
 
     /// Tolerance of the comparison of the decoded size with the device size (pixels)
     static constexpr qreal SIZE_TOLERANCE = 0.01;

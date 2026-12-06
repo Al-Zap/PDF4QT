@@ -49,6 +49,7 @@
 #include <QRadioButton>
 #include <QDoubleSpinBox>
 #include <QDialogButtonBox>
+#include <QtConcurrent/QtConcurrent>
 
 #include <set>
 #include <cmath>
@@ -252,10 +253,21 @@ QString PDFPrintRenderer::getSheetDescription(const pdf::PDFPrintSheet& sheet)
 // -------------------------------------------------------------------------
 
 PDFPrintPreviewWidget::PDFPrintPreviewWidget(QWidget* parent) :
-    BaseClass(parent)
+    BaseClass(parent),
+    m_threadPool(new QThreadPool(this)),
+    m_watcher(new QFutureWatcher<QImage>(this))
 {
     setObjectName("printPreviewWidget");
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+
+    m_threadPool->setMaxThreadCount(1);
+    connect(m_watcher, &QFutureWatcher<QImage>::finished, this, &PDFPrintPreviewWidget::onRenderingFinished);
+}
+
+PDFPrintPreviewWidget::~PDFPrintPreviewWidget()
+{
+    // The image being drawn uses the document and the caches of the proxy
+    m_watcher->waitForFinished();
 }
 
 void PDFPrintPreviewWidget::setSheet(const pdf::PDFPrintSheet& sheet, const pdf::PDFDocument* document, const pdf::PDFDrawWidgetProxy* proxy, bool tileMarks)
@@ -264,7 +276,7 @@ void PDFPrintPreviewWidget::setSheet(const pdf::PDFPrintSheet& sheet, const pdf:
     m_document = document;
     m_proxy = proxy;
     m_tileMarks = tileMarks;
-    m_image = QImage();
+    ++m_generation;
     update();
 }
 
@@ -272,13 +284,19 @@ void PDFPrintPreviewWidget::clear()
 {
     m_sheet.reset();
     m_image = QImage();
+    ++m_generation;
     update();
 }
 
 QImage PDFPrintPreviewWidget::getPaperImage()
 {
     updateImage();
-    return m_image;
+    return isImageCurrent() ? m_image : QImage();
+}
+
+bool PDFPrintPreviewWidget::isRendering() const
+{
+    return m_watcher->isRunning();
 }
 
 QSize PDFPrintPreviewWidget::sizeHint() const
@@ -310,35 +328,101 @@ QRectF PDFPrintPreviewWidget::getPaperRect() const
     return paperRect;
 }
 
-void PDFPrintPreviewWidget::updateImage()
+QSize PDFPrintPreviewWidget::getImageSize() const
 {
     const QRectF paperRect = getPaperRect();
     if (paperRect.isEmpty())
+    {
+        return QSize();
+    }
+
+    return (paperRect.size() * devicePixelRatioF()).toSize();
+}
+
+bool PDFPrintPreviewWidget::isImageCurrent() const
+{
+    const QSize imageSize = getImageSize();
+    return !m_image.isNull() && !imageSize.isEmpty() && m_imageGeneration == m_generation && m_image.size() == imageSize;
+}
+
+QImage PDFPrintPreviewWidget::renderImage(const pdf::PDFPrintSheet& sheet,
+                                          QSize imageSize,
+                                          qreal ratio,
+                                          const pdf::PDFDocument* document,
+                                          const pdf::PDFDrawWidgetProxy* proxy,
+                                          bool tileMarks)
+{
+    QImage image(imageSize, QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::white);
+
+    const qreal pixelsPerPoint = qreal(imageSize.width()) / sheet.paperSize.width();
+    const QTransform paperToDevice = QTransform::fromScale(pixelsPerPoint, pixelsPerPoint);
+
+    QPainter painter(&image);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    PDFPrintRenderer::drawSheet(&painter, sheet, paperToDevice, document, proxy, tileMarks);
+    painter.end();
+
+    image.setDevicePixelRatio(ratio);
+    return image;
+}
+
+void PDFPrintPreviewWidget::updateImage()
+{
+    // Synchronous drawing of the image (the image of the preview is requested)
+    const QSize imageSize = getImageSize();
+    if (imageSize.isEmpty())
     {
         m_image = QImage();
         return;
     }
 
-    const qreal ratio = devicePixelRatioF();
-    const QSize imageSize = (paperRect.size() * ratio).toSize();
-    if (!m_image.isNull() && m_image.size() == imageSize)
+    if (isImageCurrent())
     {
         return;
     }
 
-    m_image = QImage(imageSize, QImage::Format_ARGB32_Premultiplied);
-    m_image.fill(Qt::white);
+    m_watcher->waitForFinished();
+    m_image = renderImage(*m_sheet, imageSize, devicePixelRatioF(), m_document, m_proxy, m_tileMarks);
+    m_imageGeneration = m_generation;
+}
 
-    const qreal pixelsPerPoint = qreal(imageSize.width()) / m_sheet->paperSize.width();
-    const QTransform paperToDevice = QTransform::fromScale(pixelsPerPoint, pixelsPerPoint);
+void PDFPrintPreviewWidget::startRendering()
+{
+    const QSize imageSize = getImageSize();
+    if (imageSize.isEmpty() || isImageCurrent())
+    {
+        return;
+    }
 
-    QPainter painter(&m_image);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-    PDFPrintRenderer::drawSheet(&painter, *m_sheet, paperToDevice, m_document, m_proxy, m_tileMarks);
-    painter.end();
+    if (m_watcher->isRunning())
+    {
+        // Drawing of the image is started again, when the current one is finished
+        return;
+    }
 
-    m_image.setDevicePixelRatio(ratio);
+    m_renderingGeneration = m_generation;
+    m_renderingSize = imageSize;
+    m_watcher->setFuture(QtConcurrent::run(m_threadPool, &PDFPrintPreviewWidget::renderImage, *m_sheet, imageSize, devicePixelRatioF(), m_document, m_proxy, m_tileMarks));
+}
+
+void PDFPrintPreviewWidget::onRenderingFinished()
+{
+    QImage image = m_watcher->result();
+    if (m_renderingGeneration == m_generation && m_renderingSize == getImageSize())
+    {
+        m_image = std::move(image);
+        m_imageGeneration = m_generation;
+    }
+    else if (m_image.isNull() || m_renderingGeneration == m_generation)
+    {
+        // Image of another size is shown scaled, until the image of the current size is ready
+        m_image = std::move(image);
+        m_imageGeneration = m_renderingGeneration;
+    }
+
+    update();
 }
 
 void PDFPrintPreviewWidget::paintEvent(QPaintEvent* event)
@@ -354,12 +438,26 @@ void PDFPrintPreviewWidget::paintEvent(QPaintEvent* event)
         return;
     }
 
-    updateImage();
+    // Image is drawn in the background, the image of the previous size is shown
+    // scaled meanwhile (the image of another sheet is not shown)
+    startRendering();
 
     // Shadow of the paper
     const qreal shadow = pdf::PDFWidgetUtils::scaleDPI_x(this, 3);
     painter.fillRect(paperRect.translated(shadow, shadow), QColor(0, 0, 0, 80));
-    painter.drawImage(paperRect.topLeft(), m_image);
+    if (!m_image.isNull() && m_imageGeneration == m_generation)
+    {
+        painter.save();
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        painter.drawImage(paperRect, m_image);
+        painter.restore();
+    }
+    else
+    {
+        painter.fillRect(paperRect, Qt::white);
+        painter.setPen(QColor(128, 128, 128));
+        painter.drawText(paperRect, Qt::AlignCenter, tr("Drawing the preview..."));
+    }
 
     // Printable area (parts outside of it are not printed)
     const qreal scale = paperRect.width() / m_sheet->paperSize.width();

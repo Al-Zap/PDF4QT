@@ -31,6 +31,8 @@
 #include <QDialog>
 #include <QPrinter>
 #include <QPageSize>
+#include <QFutureWatcher>
+#include <QThreadPool>
 
 #include <memory>
 #include <optional>
@@ -109,6 +111,7 @@ private:
 
 public:
     explicit PDFPrintPreviewWidget(QWidget* parent);
+    virtual ~PDFPrintPreviewWidget() override;
 
     /// Sets the sheet shown in the preview
     void setSheet(const pdf::PDFPrintSheet& sheet, const pdf::PDFDocument* document, const pdf::PDFDrawWidgetProxy* proxy, bool tileMarks);
@@ -116,8 +119,12 @@ public:
     /// Clears the preview (no sheet is shown)
     void clear();
 
-    /// Returns the image of the paper shown in the preview (null image, if no sheet is shown)
+    /// Returns the image of the paper shown in the preview (null image, if no sheet is shown).
+    /// The image is drawn now, if it is not ready yet.
     QImage getPaperImage();
+
+    /// Returns true, if the image of the preview is being drawn in the background
+    bool isRendering() const;
 
     virtual QSize sizeHint() const override;
     virtual QSize minimumSizeHint() const override;
@@ -127,13 +134,33 @@ protected:
 
 private:
     QRectF getPaperRect() const;
+    QSize getImageSize() const;
+    bool isImageCurrent() const;
     void updateImage();
+
+    /// Starts drawing of the image in the background (sheets of large drawings take
+    /// seconds, the dialog is not frozen meanwhile)
+    void startRendering();
+    void onRenderingFinished();
+
+    static QImage renderImage(const pdf::PDFPrintSheet& sheet,
+                              QSize imageSize,
+                              qreal ratio,
+                              const pdf::PDFDocument* document,
+                              const pdf::PDFDrawWidgetProxy* proxy,
+                              bool tileMarks);
 
     std::optional<pdf::PDFPrintSheet> m_sheet;
     const pdf::PDFDocument* m_document = nullptr;
     const pdf::PDFDrawWidgetProxy* m_proxy = nullptr;
     bool m_tileMarks = true;
     QImage m_image;
+    quint64 m_generation = 0;           ///< Changed with each sheet
+    quint64 m_imageGeneration = 0;      ///< Generation of m_image
+    quint64 m_renderingGeneration = 0;  ///< Generation of the image being drawn
+    QSize m_renderingSize;
+    QThreadPool* m_threadPool = nullptr;
+    QFutureWatcher<QImage>* m_watcher = nullptr;
 };
 
 /// Print dialog: printer, paper, pages, scale (fit to paper, actual size for 1:1 drawings,
