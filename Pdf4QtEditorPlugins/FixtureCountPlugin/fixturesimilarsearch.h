@@ -78,6 +78,12 @@ public:
         pdf::PDFInteger samplePageIndex = -1;
         QRectF sampleRect;
 
+        /// More samples on the page of the sample (several fixture types counted
+        /// at once, or more symbols of one type, for example one clean and one
+        /// crossed by a line). Samples with the same tag (or all samples without
+        /// a tag) form one group, whose symbols are found by any of its samples.
+        std::vector<QRectF> additionalSampleRects;
+
         /// Compiled page of the sample in its real colors, if it is available
         /// (the displayed page), otherwise the page is compiled by the search
         std::shared_ptr<const pdf::PDFPrecompiledPage> sampleCompiledPage;
@@ -93,6 +99,10 @@ public:
         std::map<pdf::PDFObjectReference, pdf::OCState> optionalContentStates;
 
         FixtureSymbolFinder::Settings settings;
+
+        /// Only the symbols with the tag of the sample are found, when the sample
+        /// has a tag (\ref FixtureTag), symbols with another tag are skipped
+        bool matchTag = true;
     };
 
     /// Symbols found on one page
@@ -102,6 +112,14 @@ public:
 
         /// Centers of the found symbols in the page coordinates
         std::vector<QPointF> centers;
+
+        /// Group of the samples (index into \ref Result::groupTags), which found
+        /// the symbol, for each center
+        std::vector<int> groups;
+
+        /// Number of the similar symbols skipped, because they have another tag
+        /// (and no sample of another group found them)
+        int otherTagCount = 0;
     };
 
     struct Result
@@ -112,6 +130,16 @@ public:
 
         /// There is a symbol in the sample rectangle
         bool isSampleValid = false;
+
+        /// Tag of the sample (empty, if the sample has no tag or the tags are not matched)
+        QString sampleTag;
+
+        /// Tags of the groups of the samples (an empty tag for the group of the
+        /// samples without a tag), the first group has the first valid sample
+        std::vector<QString> groupTags;
+
+        /// Number of the samples without a symbol (they were not used)
+        int invalidSampleCount = 0;
 
         /// The search was cancelled
         bool isCancelled = false;
@@ -156,6 +184,10 @@ signals:
 
 private:
     class OperationControl;
+
+    /// Threshold of the similarity of the symbols with the tag of the sample
+    /// (symbols without a tag need the threshold of the settings)
+    static constexpr double TAGGED_SYMBOL_THRESHOLD = 0.7;
 
     void onThreadFinished();
 
