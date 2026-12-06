@@ -90,6 +90,7 @@ private slots:
     void findOnPageRejectsOtherSymbols();
     void findOnPageWithoutMirrors();
     void findOnPageSampleCrossedByLine();
+    void findOnPageDoubleHeadsNotSingle();
     void findLargeSample();
     void preparedSampleSameAsSinglePage();
     void similarSearchAllSheets();
@@ -1440,6 +1441,53 @@ void FixtureCountTest::findOnPageSampleCrossedByLine()
     const std::vector<FixtureSymbolFinder::Match> matches = findOnPage(page, QRectF(52, 54, 16, 12));
     QCOMPARE(countMatchesNear(matches, fixtures, 1.5), int(fixtures.size()));
     QCOMPARE(matches.size(), fixtures.size());
+}
+
+void FixtureCountTest::findOnPageDoubleHeadsNotSingle()
+{
+    // Lot B: a single head is a square on a short arm with the pole dot, a double head
+    // is two single heads back to back sharing the pole dot. The halves of the double
+    // heads are not single heads.
+    auto addHead = [](pdf::PDFPrecompiledPage& page, QPointF pole, qreal angle)
+    {
+        QTransform transform;
+        transform.translate(pole.x(), pole.y());
+        transform.rotate(angle);
+
+        QPainterPath head;
+        head.addRect(QRectF(-7.5, -2.5, 5.0, 5.0));
+        page.addPath(QPen(Qt::black, 0.6), QBrush(Qt::NoBrush), transform.map(head), false);
+
+        QPainterPath arm;
+        arm.moveTo(-2.5, 0.0);
+        arm.lineTo(-0.9, 0.0);
+        page.addPath(QPen(Qt::black, 0.6), QBrush(Qt::NoBrush), transform.map(arm), false);
+
+        QPainterPath dot;
+        dot.addEllipse(QPointF(0.0, 0.0), 0.9, 0.9);
+        page.addPath(QPen(Qt::NoPen), QBrush(Qt::black), transform.map(dot), false);
+    };
+
+    pdf::PDFPrecompiledPage page;
+    page.addSetWorldMatrix(QTransform());
+    const std::vector<std::pair<QPointF, qreal>> singles = { { QPointF(60, 60), 0.0 }, { QPointF(160, 60), 90.0 }, { QPointF(360, 60), 270.0 } };
+    std::vector<QPointF> singleCenters;
+    for (const auto& single : singles)
+    {
+        addHead(page, single.first, single.second);
+        singleCenters.push_back(QTransform().translate(single.first.x(), single.first.y()).rotate(single.second).map(QPointF(-4.2, 0.0)));
+    }
+
+    const std::vector<std::pair<QPointF, qreal>> doubles = { { QPointF(60, 200), 90.0 }, { QPointF(200, 200), 270.0 }, { QPointF(340, 200), 45.0 }, { QPointF(480, 200), 135.0 } };
+    for (const auto& pair : doubles)
+    {
+        addHead(page, pair.first, pair.second);
+        addHead(page, pair.first, pair.second + 180.0);
+    }
+
+    const std::vector<FixtureSymbolFinder::Match> matches = findOnPage(page, QRectF(51.5, 56.5, 10.5, 7.0));
+    QCOMPARE(countMatchesNear(matches, singleCenters, 2.0), int(singleCenters.size()));
+    QCOMPARE(matches.size(), singleCenters.size());
 }
 
 void FixtureCountTest::findLargeSample()

@@ -133,7 +133,244 @@ PDFSheetLinks::Sheets PDFSheetLinks::findSheets(const PDFDocument* document, con
         }
     }
 
+    // Title blocks drawn by lines have no text, the numbers of such sheets are
+    // deduced from the references of the sheets to each other (matchlines)
+    const bool hasPageWithoutNumber = std::any_of(sheets.cbegin(), sheets.cend(), [](const Sheet& sheet) { return sheet.number.isEmpty(); });
+    if (hasPageWithoutNumber)
+    {
+        std::vector<QString> numbers;
+        numbers.reserve(sheets.size());
+        for (const Sheet& sheet : sheets)
+        {
+            numbers.push_back(sheet.number);
+        }
+
+        const std::vector<QString> deducedNumbers = deduceNumbersFromReferences(findReferences(document, storage), numbers);
+        for (size_t i = 0; i < sheets.size() && i < deducedNumbers.size(); ++i)
+        {
+            if (sheets[i].number.isEmpty() && !deducedNumbers[i].isEmpty())
+            {
+                sheets[i].number = deducedNumbers[i];
+                sheets[i].fromReferences = true;
+            }
+        }
+    }
+
     return sheets;
+}
+
+std::vector<QStringList> PDFSheetLinks::findReferences(const PDFDocument* document, const PDFTextLayoutStorage& storage)
+{
+    const PDFInteger pageCount = PDFInteger(document->getCatalog()->getPageCount());
+    std::vector<QStringList> references(pageCount);
+
+    const QRegularExpression numberExpression = getSheetNumberExpression();
+    const QRegularExpression expression(QStringLiteral("\\bSEE\\s+(?:SHEET|SHT\\.?|DWG\\.?|DRAWING)\\s+(?:NO\\.?\\s*)?%1").arg(numberExpression.pattern()), QRegularExpression::CaseInsensitiveOption);
+    for (const PDFRedactSearch::Match& match : PDFRedactSearch::find(storage, expression))
+    {
+        if (match.pageIndex < 0 || match.pageIndex >= pageCount)
+        {
+            continue;
+        }
+
+        // The number is the last sheet number of the match (the expression of the number is case sensitive)
+        QString number;
+        QRegularExpressionMatchIterator iterator = numberExpression.globalMatch(match.matched.simplified().toUpper());
+        while (iterator.hasNext())
+        {
+            number = iterator.next().captured();
+        }
+
+        QStringList& pageReferences = references[match.pageIndex];
+        if (!number.isEmpty() && !pageReferences.contains(number))
+        {
+            pageReferences << number;
+        }
+    }
+
+    return references;
+}
+
+/// Search of the assignment of the deduced sheet numbers (backtracking over the pages)
+class PDFSheetLinksDeduction
+{
+public:
+    std::vector<QStringList> references;    ///< References of the pages taking part
+    QStringList candidates;                 ///< Referenced numbers, which no page has
+    std::vector<int> assignment;            ///< Index of the candidate of each page, -1 = none
+    std::vector<bool> isUsed;               ///< Candidate is assigned
+    std::vector<int> bestAssignment;
+    int bestAssigned = 0;
+    int bestInversions = 0;
+    int bestCount = 0;                      ///< Number of the assignments, which are as good as the best one
+    int steps = 0;
+    bool isAborted = false;
+
+    static constexpr int MAX_STEPS = 200000;
+
+    bool isReferenced(size_t page, int candidate) const { return references[page].contains(candidates[candidate]); }
+
+    void search(size_t page)
+    {
+        if (isAborted || ++steps > MAX_STEPS)
+        {
+            isAborted = true;
+            return;
+        }
+
+        if (page == references.size())
+        {
+            evaluate();
+            return;
+        }
+
+        for (int candidate = 0; candidate < int(candidates.size()); ++candidate)
+        {
+            // A sheet does not refer to itself, and the references are mutual
+            if (isUsed[candidate] || isReferenced(page, candidate))
+            {
+                continue;
+            }
+
+            bool isConsistent = true;
+            for (size_t other = 0; other < page && isConsistent; ++other)
+            {
+                if (assignment[other] >= 0)
+                {
+                    isConsistent = isReferenced(page, assignment[other]) == isReferenced(other, candidate);
+                }
+            }
+
+            if (isConsistent)
+            {
+                assignment[page] = candidate;
+                isUsed[candidate] = true;
+                search(page + 1);
+                isUsed[candidate] = false;
+                assignment[page] = -1;
+            }
+        }
+
+        // The page may be a sheet outside of the referenced ones
+        search(page + 1);
+    }
+
+    void evaluate()
+    {
+        // Each sheet with a number must have a neighbour, which refers to it
+        int assigned = 0;
+        for (size_t page = 0; page < assignment.size(); ++page)
+        {
+            if (assignment[page] < 0)
+            {
+                continue;
+            }
+
+            bool hasNeighbour = false;
+            for (size_t other = 0; other < assignment.size() && !hasNeighbour; ++other)
+            {
+                hasNeighbour = other != page && assignment[other] >= 0 && isReferenced(other, assignment[page]);
+            }
+
+            if (!hasNeighbour)
+            {
+                return;
+            }
+            ++assigned;
+        }
+
+        if (assigned < 2)
+        {
+            return;
+        }
+
+        // Pages of a set usually follow the order of the sheet numbers
+        int inversions = 0;
+        for (size_t i = 0; i < assignment.size(); ++i)
+        {
+            for (size_t j = i + 1; j < assignment.size(); ++j)
+            {
+                if (assignment[i] >= 0 && assignment[j] >= 0 && QString::compare(candidates[assignment[i]], candidates[assignment[j]], Qt::CaseInsensitive) > 0)
+                {
+                    ++inversions;
+                }
+            }
+        }
+
+        if (assigned > bestAssigned || (assigned == bestAssigned && inversions < bestInversions))
+        {
+            bestAssigned = assigned;
+            bestInversions = inversions;
+            bestAssignment = assignment;
+            bestCount = 1;
+        }
+        else if (assigned == bestAssigned && inversions == bestInversions)
+        {
+            ++bestCount;
+        }
+    }
+};
+
+std::vector<QString> PDFSheetLinks::deduceNumbersFromReferences(const std::vector<QStringList>& references, const std::vector<QString>& numbers)
+{
+    std::vector<QString> result(references.size());
+
+    QStringList knownNumbers;
+    for (const QString& number : numbers)
+    {
+        if (!number.isEmpty())
+        {
+            knownNumbers << number;
+        }
+    }
+
+    // Pages without a number, which refer to the other sheets
+    PDFSheetLinksDeduction deduction;
+    std::vector<size_t> pages;
+    for (size_t i = 0; i < references.size(); ++i)
+    {
+        const bool hasNumber = i < numbers.size() && !numbers[i].isEmpty();
+        if (hasNumber || references[i].isEmpty())
+        {
+            continue;
+        }
+
+        pages.push_back(i);
+        deduction.references.push_back(references[i]);
+        for (const QString& reference : references[i])
+        {
+            if (!knownNumbers.contains(reference) && !deduction.candidates.contains(reference))
+            {
+                deduction.candidates << reference;
+            }
+        }
+    }
+
+    // Small sets only (a plan set split by matchlines has a few sheets)
+    constexpr size_t MAX_PAGES = 24;
+    if (pages.size() < 2 || pages.size() > MAX_PAGES || deduction.candidates.size() < 2)
+    {
+        return result;
+    }
+
+    deduction.assignment.assign(pages.size(), -1);
+    deduction.isUsed.assign(deduction.candidates.size(), false);
+    deduction.search(0);
+
+    if (deduction.isAborted || deduction.bestCount != 1)
+    {
+        return result;
+    }
+
+    for (size_t i = 0; i < pages.size(); ++i)
+    {
+        if (deduction.bestAssignment[i] >= 0)
+        {
+            result[pages[i]] = deduction.candidates[deduction.bestAssignment[i]];
+        }
+    }
+
+    return result;
 }
 
 std::vector<QRectF> PDFSheetLinks::getForeignLinkRectangles(const PDFDocument* document, PDFInteger pageIndex)

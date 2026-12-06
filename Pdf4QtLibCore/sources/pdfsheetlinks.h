@@ -50,6 +50,7 @@ public:
     {
         QString number;             ///< Sheet number, empty, if the page has none
         bool fromPageLabel = false; ///< Number was taken from the page label
+        bool fromReferences = false;///< Number was deduced from the references of the sheets to each other (matchlines)
         QRectF rectangle;           ///< Number in the title block (page space), empty for a page label
     };
     using Sheets = std::vector<Sheet>;
@@ -79,6 +80,21 @@ public:
     /// \param document Document
     /// \param storage Text layouts of all pages of the document
     static Sheets findSheets(const PDFDocument* document, const PDFTextLayoutStorage& storage);
+
+    /// Deduces the numbers of the sheets, whose title blocks have no text (title blocks
+    /// drawn by lines), from the references of the sheets to each other. Sheets of a site
+    /// split by matchlines refer to their neighbours ("MATCHLINE - SEE SHEET C09.3") and
+    /// the neighbours refer back, so each sheet gets a referenced number, which it does not
+    /// refer to itself, such that the references are mutual. Of more such assignments, the
+    /// one following the order of the pages is taken; nothing is deduced, if it is not unique.
+    /// \param references Sheet numbers referred to by each page (one item for each page)
+    /// \param numbers Known numbers of the pages (one item for each page, empty if not known);
+    ///        only the pages without a number get one and the known numbers are not used
+    /// \returns Deduced numbers (one item for each page, empty if nothing was deduced)
+    static std::vector<QString> deduceNumbersFromReferences(const std::vector<QStringList>& references, const std::vector<QString>& numbers);
+
+    /// Returns the sheet numbers referred to on each page ("SEE SHEET C09.2")
+    static std::vector<QStringList> findReferences(const PDFDocument* document, const PDFTextLayoutStorage& storage);
 
     /// Finds the references to the sheets. A sheet number, which belongs to more pages,
     /// is ambiguous and it is not linked, a page does not link to itself, and a place
