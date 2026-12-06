@@ -67,7 +67,13 @@ Check ((Get-PdfDefault) -eq $pdfDefaultBefore) 'default PDF application not chan
 
 # The editor installs a newer build this way (Help > Check for Updates) and is started again afterwards
 Write-Host 'Update started by the editor'
-$process = Start-Process -FilePath $Installer -ArgumentList @('/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/RELAUNCH', "/LOG=`"$(Join-Path $logDir 'relaunch.log')`"") -Wait -PassThru
+# Start-Process -Wait would also wait for the editor started by the installer, so only the installer process is awaited
+$process = Start-Process -FilePath $Installer -ArgumentList @('/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/RELAUNCH', "/LOG=`"$(Join-Path $logDir 'relaunch.log')`"") -PassThru
+$null = $process.Handle
+if (-not $process.WaitForExit(600000)) {
+    $process | Stop-Process -Force
+    throw 'update installer with /RELAUNCH did not finish in 10 minutes'
+}
 Check ($process.ExitCode -eq 0) "update installer exit code is 0 (was $($process.ExitCode))"
 Check-Installed
 # The installer logs the start of the editor (a [Run] entry); the process itself may end at once (the dummy
