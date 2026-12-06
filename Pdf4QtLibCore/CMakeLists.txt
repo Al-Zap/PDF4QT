@@ -65,6 +65,10 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdffile.h
     sources/pdfform.cpp
     sources/pdfform.h
+    sources/pdfformdesigner.cpp
+    sources/pdfformdesigner.h
+    sources/pdfformfielddetector.cpp
+    sources/pdfformfielddetector.h
     sources/pdfformfieldformat.cpp
     sources/pdfformfieldformat.h
     sources/pdficontheme.cpp

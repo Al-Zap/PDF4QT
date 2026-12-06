@@ -336,6 +336,9 @@ ${PDF4QT_WIX_OCR_COMPONENTS}<?endif?>
       <Component Id="cmpFixtureCountPlugin" Directory="dir_pdfplugins" Guid="{2D264622-BAD1-40DA-B04C-0CF78B4929D4}">
         <File Id="filFixtureCountPlugin" KeyPath="yes" Source="$(var.MyInstallDir)\pdfplugins\FixtureCountPlugin.dll" />
       </Component>
+      <Component Id="cmpFormDesignerPlugin" Directory="dir_pdfplugins" Guid="{3C9B045C-29D1-4BC0-A65F-15977889AADA}">
+        <File Id="filFormDesignerPlugin" KeyPath="yes" Source="$(var.MyInstallDir)\pdfplugins\FormDesignerPlugin.dll" />
+      </Component>
       <Component Id="cmpObjectInspectorPlugin" Directory="dir_pdfplugins" Guid="{9058F5AB-6248-406D-8634-5657552DA6D2}">
         <File Id="filObjectInspectorPlugin" KeyPath="yes" Source="$(var.MyInstallDir)\pdfplugins\ObjectInspectorPlugin.dll" />
       </Component>

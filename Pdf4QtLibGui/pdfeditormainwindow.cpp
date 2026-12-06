@@ -1090,7 +1090,10 @@ void PDFEditorMainWindow::createRibbon()
     group->addSmallAction(ui->actionInsertPageNumbers, tr("Page Numbers"));
     group->addSmallAction(ui->actionRemoveStamps, tr("Remove"));
 
-    // Forms
+    // Forms - groups of the form designer (plugin) are in front of the filling
+    m_ribbon->getGroup("forms", "create", tr("Prepare Form"));
+    m_ribbon->getGroup("forms", "field", tr("Field"));
+
     group = m_ribbon->getGroup("forms", "fill", tr("Fill In"));
     group->addLargeAction(m_handToolAction, tr("Fill Form"));
     group->addLargeAction(ui->actionCreateTypewriter);
@@ -1527,6 +1530,20 @@ QMenu* PDFEditorMainWindow::addPluginUserInterface(pdf::PDFPlugin* plugin,
         Helper::placeActions(group, remainingActions, { "editortool_activateAction", "editortool_createTextAction" }, { });
         Helper::placeRemainingActions(group, remainingActions, tr("Insert"), Helper::getThemedIcon(QStringLiteral("annot-polygon")), { "editortool_undoAction", "editortool_redoAction", "editortool_clearAction" });
         Helper::placeActions(group, remainingActions, { }, { "editortool_undoAction", "editortool_redoAction", "editortool_clearAction" });
+    }
+    else if (pluginName == QLatin1String("FormDesigner"))
+    {
+        std::vector<QAction*> remainingActions = actions;
+        Helper::placeActions(m_ribbon->getGroup("forms", "create", tr("Prepare Form")), remainingActions,
+                             { "formdesigner_SelectFieldsAction", "formdesigner_TextFieldAction", "formdesigner_CheckBoxAction", "formdesigner_DetectFieldsAction" },
+                             { "formdesigner_RadioButtonAction", "formdesigner_DropdownAction", "formdesigner_ListBoxAction",
+                               "formdesigner_SignatureAction", "formdesigner_ButtonAction" },
+                             { { "formdesigner_SelectFieldsAction", tr("Select Fields") }, { "formdesigner_SignatureAction", tr("Signature") },
+                               { "formdesigner_DetectFieldsAction", tr("Detect Fields") } });
+        PDFRibbonGroup* group = m_ribbon->getGroup("forms", "field", tr("Field"));
+        Helper::placeActions(group, remainingActions, { "formdesigner_PropertiesAction" }, { "formdesigner_DuplicateAction", "formdesigner_DeleteAction" },
+                             { { "formdesigner_PropertiesAction", tr("Properties") }, { "formdesigner_DuplicateAction", tr("Duplicate") }, { "formdesigner_DeleteAction", tr("Delete") } });
+        Helper::placeRemainingActions(group, remainingActions, tr("Arrange"), Helper::getThemedIcon(QStringLiteral("ribbon-comments-list")));
     }
     else if (pluginName == QLatin1String("Signature"))
     {
