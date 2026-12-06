@@ -166,6 +166,7 @@ public:
         SheetLinks,
         RemoveSheetLinks,
         NameSheets,
+        StitchSheets,
         HeaderFooter,
         BatesNumbering,
         Watermark,
@@ -498,6 +499,7 @@ private:
     void onActionSheetLinksTriggered();
     void onActionRemoveSheetLinksTriggered();
     void onActionNameSheetsTriggered();
+    void onActionStitchSheetsTriggered();
     void onActionHeaderFooterTriggered();
     void onActionBatesNumberingTriggered();
     void onActionWatermarkTriggered();

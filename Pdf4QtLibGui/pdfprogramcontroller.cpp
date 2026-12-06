@@ -46,6 +46,9 @@
 #include "pdfsheetlinksdialog.h"
 #include "pdfsheetlinks.h"
 #include "pdfsheetnamesdialog.h"
+#include "pdfsheetstitchdialog.h"
+#include "pdfsheetstitch.h"
+#include "pdfmarkupslist.h"
 #include "pdfcompiler.h"
 #include "pdfredact.h"
 #include "pdfocrpagepreparer.h"
@@ -645,6 +648,10 @@ void PDFProgramController::initialize(Features features,
     if (QAction* action = m_actionManager->getAction(PDFActionManager::NameSheets))
     {
         connect(action, &QAction::triggered, this, &PDFProgramController::onActionNameSheetsTriggered);
+    }
+    if (QAction* action = m_actionManager->getAction(PDFActionManager::StitchSheets))
+    {
+        connect(action, &QAction::triggered, this, &PDFProgramController::onActionStitchSheetsTriggered);
     }
     if (QAction* action = m_actionManager->getAction(PDFActionManager::HeaderFooter))
     {
@@ -2322,6 +2329,191 @@ void PDFProgramController::onActionNameSheetsTriggered()
     m_mainWindowInterface->setStatusBarMessage(tr("Sheets named: %1.").arg(count), 4000);
 }
 
+void PDFProgramController::onActionStitchSheetsTriggered()
+{
+    if (!m_pdfDocument || m_pdfDocument->getCatalog()->getPageCount() < 2)
+    {
+        return;
+    }
+
+    commitPendingFormChanges();
+
+    // Matchline notes and sheet numbers are read from the text of the search
+    pdf::PDFDrawWidgetProxy* proxy = m_pdfWidget->getDrawWidgetProxy();
+    std::optional<pdf::PDFTextLayoutStorage> createdStorage;
+    const pdf::PDFTextLayoutStorage* storage = pdf::PDFLongOperation::getTextLayouts(proxy, m_mainWindow, createdStorage);
+    if (!storage)
+    {
+        return;
+    }
+
+    std::vector<pdf::PDFSheetStitchNote> notes;
+    pdf::PDFSheetLinks::Sheets sheets;
+    pdf::PDFLongOperation findOperation(m_mainWindow, tr("Stitch Sheets"), tr("Finding the matchlines..."));
+    if (!findOperation.run([&]() { notes = pdf::PDFSheetStitch::findNotes(*storage); sheets = pdf::PDFSheetLinks::findSheets(m_pdfDocument.data(), *storage); }))
+    {
+        return;
+    }
+
+    const pdf::PDFInteger pageCount = pdf::PDFInteger(m_pdfDocument->getCatalog()->getPageCount());
+    QStringList sheetNames = pdf::PDFMarkupsList::getSheetNames(m_pdfDocument.data());
+    QStringList sheetNumbers;
+    std::vector<QStringList> pageNotes(pageCount);
+    for (pdf::PDFInteger i = 0; i < pageCount; ++i)
+    {
+        sheetNumbers << (i < pdf::PDFInteger(sheets.size()) ? sheets[i].number : QString());
+
+        // Pages without a sheet name are shown by the sheet number found on them
+        const QString defaultName = pdf::PDFTranslationContext::tr("Page %1").arg(i + 1);
+        if (i < sheetNames.size() && (sheetNames[i].isEmpty() || sheetNames[i] == defaultName) && !sheetNumbers.back().isEmpty())
+        {
+            sheetNames[i] = QStringLiteral("%1 (%2)").arg(sheetNumbers.back(), defaultName);
+        }
+    }
+    for (const pdf::PDFSheetStitchNote& note : notes)
+    {
+        if (note.pageIndex >= 0 && note.pageIndex < pageCount && !pageNotes[note.pageIndex].contains(note.referencedSheet))
+        {
+            pageNotes[note.pageIndex] << note.referencedSheet;
+        }
+    }
+
+    if (notes.empty())
+    {
+        QMessageBox::information(m_mainWindow, tr("Stitch Sheets"), tr("No matchline notes (MATCHLINE - SEE SHEET C09.2) were found in the text of the sheets. "
+                                                                       "Sheets drawn by AutoCAD with the text as lines need Recognize Text (drawing mode) first."));
+        return;
+    }
+
+    std::vector<pdf::PDFInteger> currentPages = m_pdfWidget->getDrawWidget()->getCurrentPages();
+    const pdf::PDFInteger currentPageIndex = !currentPages.empty() ? currentPages.front() : 0;
+    const QFileInfo sourceFileInfo(m_fileInfo.originalFileName);
+    const QString defaultFileName = !m_fileInfo.originalFileName.isEmpty() ? sourceFileInfo.dir().filePath(tr("%1 - Stitched.pdf").arg(sourceFileInfo.completeBaseName())) : QString();
+
+    PDFSheetStitchDialog dialog(sheetNumbers, sheetNames, pageNotes, currentPageIndex, defaultFileName, m_fileInfo.originalFileName, m_mainWindow);
+    if (dialog.exec() != QDialog::Accepted)
+    {
+        return;
+    }
+
+    const std::vector<pdf::PDFInteger> pages = dialog.getPages();
+    const QStringList numbers = dialog.getSheetNumbers();
+    const QString fileName = dialog.getFileName();
+
+    QStringList names;
+    for (const pdf::PDFInteger pageIndex : pages)
+    {
+        names << (pageIndex < sheetNames.size() ? sheetNames[pageIndex] : QString());
+    }
+
+    // Geometry of the sheets is needed to find the matchlines and the lines crossing them
+    pdf::PDFSheetStitchLayout layout;
+    std::optional<pdf::PDFDocument> stitchedDocument;
+    QString errorMessage;
+    pdf::PDFLongOperation operation(m_mainWindow, tr("Stitch Sheets"), tr("Stitching the sheets..."));
+    proxy->getFontCache()->setCacheShrinkEnabled(this, false);
+    const bool finished = operation.run([&]()
+    {
+        pdf::PDFCMSPointer cms = proxy->getCMSManager()->getCurrentCMS();
+        std::map<pdf::PDFInteger, pdf::PDFSheetStitchGeometry> geometries;
+        operation.setMaximum(pdf::PDFInteger(pages.size()) + 1);
+        for (const pdf::PDFInteger pageIndex : pages)
+        {
+            if (operation.isOperationCancelled())
+            {
+                return;
+            }
+            geometries[pageIndex] = pdf::PDFSheetStitch::createGeometry(m_pdfDocument.data(), pageIndex, proxy->getFontCache(), proxy->getIccProfileCache(),
+                                                                        cms.data(), proxy->getOptionalContentActivity(), proxy->getMeshQualitySettings());
+            operation.step();
+        }
+
+        const std::vector<pdf::PDFSheetStitchMatchline> matchlines = pdf::PDFSheetStitch::findMatchlines(notes, geometries);
+        layout = pdf::PDFSheetStitch::createLayout(m_pdfDocument.data(), pages, numbers, matchlines, geometries);
+        for (size_t i = 0; i < layout.sheets.size() && i < size_t(names.size()); ++i)
+        {
+            if (!names[int(i)].isEmpty())
+            {
+                layout.sheets[i].name = names[int(i)];
+            }
+        }
+
+        if (layout.isValid())
+        {
+            try
+            {
+                QStringList placedNames;
+                for (const pdf::PDFSheetStitchSheet& sheet : layout.sheets)
+                {
+                    if (sheet.isPlaced)
+                    {
+                        placedNames << sheet.name;
+                    }
+                }
+                stitchedDocument = pdf::PDFSheetStitch::createDocument(m_pdfDocument.data(), layout, m_fileInfo.originalFileName, tr("Stitched sheets %1").arg(placedNames.join(QStringLiteral(", "))));
+            }
+            catch (const pdf::PDFException& exception)
+            {
+                errorMessage = exception.getMessage();
+            }
+        }
+        operation.step();
+    });
+    proxy->getFontCache()->setCacheShrinkEnabled(this, true);
+
+    if (!finished)
+    {
+        return;
+    }
+
+    if (!errorMessage.isEmpty())
+    {
+        QMessageBox::critical(m_mainWindow, tr("Stitch Sheets"), errorMessage);
+        return;
+    }
+
+    // Summary of the joins and of the sheets, which were not joined
+    QStringList summary;
+    for (const pdf::PDFSheetStitchJoin& join : layout.joins)
+    {
+        const QString nameA = layout.sheets[join.sheetA].name;
+        const QString nameB = layout.sheets[join.sheetB].name;
+        if (join.isUsed)
+        {
+            summary << (join.isAlignedByCrossings ? tr("%1 joined to %2 (aligned by %3 crossing lines)").arg(nameB, nameA).arg(join.crossingCount)
+                                                  : tr("%1 joined to %2 (centers of the matchlines)").arg(nameB, nameA));
+        }
+        else if (layout.sheets[join.sheetA].isPlaced && layout.sheets[join.sheetB].isPlaced)
+        {
+            summary << tr("%1 and %2 checked, difference %3 mm").arg(nameA, nameB).arg(pdf::convertPDFPointToMM(join.misfit), 0, 'f', 1);
+        }
+    }
+    for (const pdf::PDFSheetStitchSheet& sheet : layout.sheets)
+    {
+        if (!sheet.isPlaced)
+        {
+            summary << tr("%1 is not joined (no mutual matchline notes found)").arg(sheet.name);
+        }
+    }
+
+    if (!stitchedDocument)
+    {
+        QMessageBox::warning(m_mainWindow, tr("Stitch Sheets"), tr("The sheets could not be joined by their matchlines.") + QStringLiteral("\n\n") + summary.join(QChar('\n')));
+        return;
+    }
+
+    pdf::PDFDocumentWriter writer(nullptr);
+    pdf::PDFOperationResult result = writer.write(fileName, &stitchedDocument.value(), true);
+    if (!result)
+    {
+        QMessageBox::critical(m_mainWindow, tr("Stitch Sheets"), result.getErrorMessage());
+        return;
+    }
+
+    m_mainWindowInterface->setStatusBarMessage(tr("Sheets stitched: %1 of %2. %3").arg(layout.getPlacedCount()).arg(layout.sheets.size()).arg(summary.join(QStringLiteral("; "))), 15000);
+    requestOpenDocument(fileName);
+}
+
 void PDFProgramController::onActionCompareDocumentsTriggered()
 {
     // Unsaved changes of the open document are compared as they are (the document
@@ -3037,6 +3229,7 @@ void PDFProgramController::updateActionsAvailability()
     m_actionManager->setEnabled(PDFActionManager::SheetLinks, hasValidDocument);
     m_actionManager->setEnabled(PDFActionManager::RemoveSheetLinks, hasValidDocument);
     m_actionManager->setEnabled(PDFActionManager::NameSheets, hasValidDocument && canModify);
+    m_actionManager->setEnabled(PDFActionManager::StitchSheets, hasValidDocument);
     m_actionManager->setEnabled(PDFActionManager::HeaderFooter, hasValidDocument && canModify);
     m_actionManager->setEnabled(PDFActionManager::BatesNumbering, hasValidDocument && canModify);
     m_actionManager->setEnabled(PDFActionManager::Watermark, hasValidDocument && canModify);

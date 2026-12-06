@@ -92,6 +92,8 @@ add_library(Pdf4QtLibGui SHARED
     pdfsheetlinksdialog.h
     pdfsheetnamesdialog.cpp
     pdfsheetnamesdialog.h
+    pdfsheetstitchdialog.cpp
+    pdfsheetstitchdialog.h
     pdfestimatelibrarydialog.cpp
     pdfestimatelibrarydialog.h
     pdfmarkupslistwidget.cpp
