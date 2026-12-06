@@ -30,6 +30,7 @@ add_library(FixtureCountPlugin SHARED
     fixturetag.cpp
     fixtureschedule.cpp
     fixtureschedulecheck.cpp
+    fixtureplanreview.cpp
     fixturesymbolfinder.cpp
     footcandlestats.cpp
     lightingcodecheck.cpp
