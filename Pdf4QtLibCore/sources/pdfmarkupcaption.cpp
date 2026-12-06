@@ -24,6 +24,7 @@
 #include "pdfmarkuplayers.h"
 #include "pdfdocument.h"
 #include "pdfdocumentbuilder.h"
+#include "pdfmarkupcolumns.h"
 
 #include <QLocale>
 
@@ -131,11 +132,46 @@ public:
         const PDFMarkupsListItem& item = context.item;
         const QString& field = token.text;
 
+        // Custom column of the markups list with the name of the field
+        const PDFMarkupColumn* column = nullptr;
+        const PDFMarkupColumnValue* columnValue = nullptr;
+        if (item.columns)
+        {
+            for (size_t i = 0; i < item.columns->size() && i < item.columnValues.size(); ++i)
+            {
+                if ((*item.columns)[i].name.simplified().toLower() == field)
+                {
+                    column = &(*item.columns)[i];
+                    columnValue = &item.columnValues[i];
+                    break;
+                }
+            }
+        }
+
         // Own fields have precedence, so a field of the user can override a computed value
+        // (an empty own field doesn't hide the value of a column)
         auto it = context.fields.find(field);
-        if (it != context.fields.cend())
+        if (it != context.fields.cend() && (!column || !it->second.isEmpty()))
         {
             return it->second;
+        }
+
+        if (column)
+        {
+            if (!columnValue->applies)
+            {
+                return QString();
+            }
+            if (columnValue->hasNumber() && column->type != PDFMarkupColumnType::Check)
+            {
+                PDFMarkupColumn formatColumn = *column;
+                if (token.decimals >= 0)
+                {
+                    formatColumn.decimals = token.decimals;
+                }
+                return PDFMarkupColumnSet::formatNumber(formatColumn, columnValue->number, true);
+            }
+            return columnValue->text;
         }
 
         if (field == "subject")
@@ -261,13 +297,19 @@ QStringList PDFMarkupCaption::getTemplateFieldNames(const QString& captionTempla
     return result;
 }
 
-QStringList PDFMarkupCaption::getOwnFieldNames(const QString& captionTemplate)
+QStringList PDFMarkupCaption::getOwnFieldNames(const QString& captionTemplate, const QStringList& columnNames)
 {
     const QStringList standardFields = getStandardFieldNames();
+    QStringList lowerColumnNames;
+    for (const QString& name : columnNames)
+    {
+        lowerColumnNames << name.simplified().toLower();
+    }
+
     QStringList result;
     for (const QString& field : getTemplateFieldNames(captionTemplate))
     {
-        if (!standardFields.contains(field))
+        if (!standardFields.contains(field) && !lowerColumnNames.contains(field))
         {
             result << field;
         }

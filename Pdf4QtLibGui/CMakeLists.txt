@@ -23,6 +23,8 @@
 add_library(Pdf4QtLibGui SHARED
     pdfaboutdialog.cpp
     pdfaboutdialog.h
+    pdfupdatechecker.cpp
+    pdfupdatechecker.h
     pdfadvancedfindwidget.cpp
     pdfadvancedfindwidget.h
     pdfdocumentpropertiesdialog.cpp
@@ -99,6 +101,8 @@ add_library(Pdf4QtLibGui SHARED
     pdfmarkuplayersdialog.cpp
     pdfmarkuplayersdialog.h
     pdfmarkupcaptiondialog.cpp
+    pdfmarkupcolumnsdialog.cpp
+    pdfmarkupcolumnsdialog.h
     pdfmarkupcaptiondialog.h
     pdfcustomstampdialog.cpp
     pdfcustomstampdialog.h
@@ -162,12 +166,25 @@ GENERATE_EXPORT_HEADER(Pdf4QtLibGui
                        PDF4QTLIBGUILIBSHARED_EXPORT
                        EXPORT_FILE_NAME "${CMAKE_BINARY_DIR}/${INSTALL_INCLUDEDIR}/pdf4qtlibgui_export.h")
 
-target_link_libraries(Pdf4QtLibGui PRIVATE Pdf4QtLibCore Pdf4QtLibWidgets Qt6::Core Qt6::Gui Qt6::Widgets Qt6::PrintSupport Qt6::TextToSpeech Qt6::Xml Qt6::Svg)
+target_link_libraries(Pdf4QtLibGui PRIVATE Pdf4QtLibCore Pdf4QtLibWidgets Qt6::Core Qt6::Gui Qt6::Widgets Qt6::PrintSupport Qt6::TextToSpeech Qt6::Xml Qt6::Svg Qt6::Network)
 # OCR engine adapter is optional; without it, the OCR dialog works with saved projects only
 if(PDF4QT_ENABLE_OCR)
     target_link_libraries(Pdf4QtLibGui PRIVATE Pdf4QtOcrTesseract)
     target_compile_definitions(Pdf4QtLibGui PRIVATE PDF4QT_OCR_TESSERACT)
 endif()
+
+# Build of the daily build (Help > Check for Updates, see pdfupdatechecker.h)
+set(PDF4QT_BUILD_NUMBER 0 CACHE STRING "Build number of the daily build (run number of the Windows build workflow), 0 outside of the CI")
+set(PDF4QT_BUILD_COMMIT "" CACHE STRING "Commit of the daily build")
+set(PDF4QT_UPDATE_RELEASE_URL "https://api.github.com/repos/al-zap/pdf4qt/releases/latest" CACHE STRING "GitHub API url of the latest release, which is offered as an update")
+if(NOT PDF4QT_BUILD_NUMBER MATCHES "^[0-9]+$")
+    message(FATAL_ERROR "PDF4QT_BUILD_NUMBER must be a number, not '${PDF4QT_BUILD_NUMBER}'")
+endif()
+if(NOT PDF4QT_BUILD_COMMIT MATCHES "^[0-9a-fA-F]*$")
+    message(FATAL_ERROR "PDF4QT_BUILD_COMMIT must be a commit hash, not '${PDF4QT_BUILD_COMMIT}'")
+endif()
+configure_file(pdfbuildinfo.h.in ${CMAKE_CURRENT_BINARY_DIR}/pdfbuildinfo.h)
+target_include_directories(Pdf4QtLibGui PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 
 target_include_directories(Pdf4QtLibGui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_include_directories(Pdf4QtLibGui PUBLIC ${CMAKE_BINARY_DIR}/${INSTALL_INCLUDEDIR})

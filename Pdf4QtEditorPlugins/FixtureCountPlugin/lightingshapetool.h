@@ -25,6 +25,7 @@
 #define LIGHTINGSHAPETOOL_H
 
 #include "pdfwidgettool.h"
+#include "pdflengthentry.h"
 
 #include <QPolygonF>
 
@@ -66,6 +67,7 @@ public:
 
     virtual void shortcutOverrideEvent(QWidget* widget, QKeyEvent* event) override;
     virtual void keyPressEvent(QWidget* widget, QKeyEvent* event) override;
+    virtual void keyReleaseEvent(QWidget* widget, QKeyEvent* event) override;
     virtual void mousePressEvent(QWidget* widget, QMouseEvent* event) override;
     virtual void mouseDoubleClickEvent(QWidget* widget, QMouseEvent* event) override;
     virtual void mouseReleaseEvent(QWidget* widget, QMouseEvent* event) override;
@@ -80,6 +82,14 @@ public:
     /// for the shape being picked (live length of a run, count of the values
     /// in an area), the shape includes the point under the cursor
     void setLabelProvider(std::function<QString(pdf::PDFInteger, const QPolygonF&)> labelProvider) { m_labelProvider = std::move(labelProvider); }
+
+    /// Sets the function, which returns the scale of the sheet at a place. Then a length
+    /// (and an angle) typed after the first point places the next point at this scale,
+    /// Shift locks the direction to multiples of 45 degrees (see \ref pdf::PDFLengthEntry).
+    void setLengthScaleProvider(pdf::PDFLengthEntry::ScaleProvider scaleProvider);
+
+    /// Returns the length and the angle typed by the user
+    const pdf::PDFLengthEntry& getLengthEntry() const { return m_lengthEntry; }
 
     /// Sets the color of the shape
     void setColor(const QColor& color);
@@ -113,6 +123,16 @@ private:
     /// Returns the shape including the point under the cursor
     QPolygonF getLiveShape() const;
 
+    /// Returns the next point of the shape for the point under the cursor (placed by
+    /// the typed length and angle, or locked to the angle)
+    QPointF getNextPoint(const QPointF& cursorPoint) const;
+
+    /// Locks the direction of the next point, while the Shift key is held
+    void updateAngleLock(Qt::KeyboardModifiers modifiers);
+
+    /// Returns true, if the typed length can process the key now
+    bool isLengthEntryKey(const QKeyEvent* event) const;
+
     /// Distance in pixels, after which the press becomes a drag
     static constexpr int DRAG_THRESHOLD = 4;
 
@@ -132,6 +152,9 @@ private:
     QPoint m_pressPosition;
     pdf::PDFInteger m_pressPageIndex;
     QPointF m_pressPagePoint;
+    pdf::PDFLengthEntry m_lengthEntry;
+    bool m_hasLengthEntry = false;
+    bool m_isAngleLocked = false;
 };
 
 }   // namespace pdfplugin

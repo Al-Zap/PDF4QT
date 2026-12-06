@@ -49,12 +49,14 @@ enum class PDFCostCategory
 
 /// What quantity of the takeoff drives an assembly: the number of the markups
 /// (fixtures of a type, pole bases), their total length (trench, conduit, wire)
-/// or their total area (concrete, restoration)
+/// or their total area (concrete, restoration), or the total of a custom column
+/// of the markups list (trench volume in cu yd, labor hours)
 enum class PDFAssemblyBasis
 {
     Count,
     Length,
     Area,
+    Column,
     LastBasis
 };
 
@@ -94,6 +96,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFAssembly
     PDFAssemblyBasis basis = PDFAssemblyBasis::Count;
     QString unit;               ///< Unit of the length (ft, m, ...) or of the area (sq ft, sq m); empty for counts
     std::vector<PDFAssemblyComponent> components;
+    QString column;             ///< Name of the custom column of PDFAssemblyBasis::Column (its total is the quantity)
 
     bool operator==(const PDFAssembly&) const = default;
 
@@ -218,8 +221,9 @@ public:
 
     /// Prices the takeoff summary. Each summary row is priced by each assembly
     /// with the same name, whose basis the row has (a count is always there,
-    /// a length and an area only for the measurements). Lengths and areas are
-    /// converted to the unit of the assembly.
+    /// a length and an area only for the measurements, a column total only when
+    /// the markups have values of the column, see PDFMarkupColumn). Lengths and
+    /// areas are converted to the unit of the assembly.
     static PDFEstimate calculate(const PDFEstimateLibrary& library, const PDFMarkupsSummaryItems& takeoff);
 
     /// Prices the markups (takeoff summary of the markups)
