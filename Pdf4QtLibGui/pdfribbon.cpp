@@ -35,7 +35,9 @@
 #include <QWheelEvent>
 #include <QWidgetAction>
 #include <QStackedWidget>
+#include <QSet>
 #include <QTimer>
+#include <QContextMenuEvent>
 
 #include "pdfdbgheap.h"
 
@@ -429,6 +431,28 @@ void PDFRibbonButton::onClicked()
     updateFromAction();
 }
 
+void PDFRibbonButton::contextMenuEvent(QContextMenuEvent* event)
+{
+    // The ribbon is found by the parents of the objects, the button of a collapsed
+    // group lies in a drop down window, which is not a child widget of the ribbon.
+    PDFRibbon* ribbon = nullptr;
+    for (QObject* object = parent(); object && !ribbon; object = object->parent())
+    {
+        ribbon = qobject_cast<PDFRibbon*>(object);
+    }
+
+    if (!ribbon)
+    {
+        BaseClass::contextMenuEvent(event);
+        return;
+    }
+
+    QMenu* menu = ribbon->createButtonContextMenu(this, this);
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    menu->popup(event->globalPos());
+    event->accept();
+}
+
 void PDFRibbonButton::setDisplayedText(const QString& text)
 {
     QString displayedText = text;
@@ -621,6 +645,23 @@ int PDFRibbonGroup::getReducedWidth(Reduction reduction)
     }
 
     return width;
+}
+
+bool PDFRibbonGroup::checkReducedWidth()
+{
+    if (m_isCollapsedMenuOpen)
+    {
+        return true;
+    }
+
+    const int width = m_reducedWidths[size_t(m_reduction)];
+    if (width < 0 || width == sizeHint().width())
+    {
+        return true;
+    }
+
+    m_reducedWidths.fill(-1);
+    return false;
 }
 
 void PDFRibbonGroup::setReduction(Reduction reduction)
@@ -1007,6 +1048,31 @@ bool PDFRibbonPage::fitToWidth(int width)
         }
     }
 
+    // The reduction is computed again, when a cached width of a group was wrong
+    bool fits = false;
+    for (int attempt = 0; attempt < 2; ++attempt)
+    {
+        fits = fitGroupsToWidth(groups, width);
+
+        bool isValid = true;
+        for (PDFRibbonGroup* group : groups)
+        {
+            isValid = group->checkReducedWidth() && isValid;
+        }
+
+        if (isValid)
+        {
+            break;
+        }
+    }
+
+    return fits;
+}
+
+bool PDFRibbonPage::fitGroupsToWidth(const std::vector<PDFRibbonGroup*>& groups, int width)
+{
+    using Reduction = PDFRibbonGroup::Reduction;
+
     const QMargins margins = m_layout->contentsMargins();
     std::vector<Reduction> reductions(groups.size(), Reduction::None);
     std::vector<int> widths(groups.size(), 0);
@@ -1059,9 +1125,247 @@ std::vector<PDFRibbonGroup*> PDFRibbonPage::getGroups() const
     return groups;
 }
 
+PDFRibbonQuickAccessBar::PDFRibbonQuickAccessBar(QWidget* parent) :
+    BaseClass(parent),
+    m_layout(nullptr),
+    m_customizeButton(nullptr),
+    m_customizeMenu(nullptr)
+{
+    setObjectName("ribbonQuickAccessBar");
+
+    m_layout = new QHBoxLayout(this);
+    m_layout->setContentsMargins(0, 0, 0, 0);
+    m_layout->setSpacing(1);
+
+    m_customizeMenu = new QMenu(this);
+    m_customizeMenu->setObjectName("ribbonQuickAccessMenu");
+    m_customizeMenu->setToolTipsVisible(true);
+    connect(m_customizeMenu, &QMenu::aboutToShow, this, &PDFRibbonQuickAccessBar::updateCustomizeMenu);
+
+    m_customizeButton = new QToolButton(this);
+    m_customizeButton->setObjectName("ribbonQuickAccessCustomizeButton");
+    m_customizeButton->setProperty("ribbonButton", true);
+    m_customizeButton->setProperty("ribbonQuickAccessCustomize", true);
+    m_customizeButton->setAutoRaise(true);
+    m_customizeButton->setFocusPolicy(Qt::NoFocus);
+    m_customizeButton->setPopupMode(QToolButton::InstantPopup);
+    QIcon customizeIcon(QStringLiteral(":/resources/ribbon-quick-access-menu.svg"));
+    if (pdf::PDFWidgetUtils::isDarkTheme())
+    {
+        customizeIcon = pdf::PDFWidgetUtils::convertIconForDarkTheme(customizeIcon, QSize(16, 16), devicePixelRatioF());
+    }
+    m_customizeButton->setIcon(customizeIcon);
+    m_customizeButton->setIconSize(QSize(pdf::PDFWidgetUtils::scaleDPI_x(this, 12), pdf::PDFWidgetUtils::scaleDPI_y(this, 12)));
+    m_customizeButton->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    m_customizeButton->setToolTip(tr("Customize Quick Access Toolbar"));
+    m_customizeButton->setMenu(m_customizeMenu);
+    const int customizeSize = pdf::PDFWidgetUtils::scaleDPI_x(this, PDFRibbonHelper::SMALL_BUTTON_HEIGHT);
+    m_customizeButton->setFixedSize(pdf::PDFWidgetUtils::scaleDPI_x(this, 16), customizeSize);
+    m_layout->addWidget(m_customizeButton, 0, Qt::AlignVCenter);
+}
+
+void PDFRibbonQuickAccessBar::setActions(const QList<QAction*>& actions)
+{
+    QList<QAction*> newActions;
+    for (QAction* action : actions)
+    {
+        if (action && !newActions.contains(action))
+        {
+            newActions.push_back(action);
+        }
+    }
+
+    if (newActions == m_actions)
+    {
+        return;
+    }
+
+    for (QAction* action : std::as_const(m_actions))
+    {
+        disconnect(action, &QObject::destroyed, this, &PDFRibbonQuickAccessBar::onActionDestroyed);
+    }
+
+    m_actions = std::move(newActions);
+
+    for (QAction* action : std::as_const(m_actions))
+    {
+        connect(action, &QObject::destroyed, this, &PDFRibbonQuickAccessBar::onActionDestroyed);
+    }
+
+    rebuildButtons();
+    Q_EMIT actionsChanged();
+}
+
+bool PDFRibbonQuickAccessBar::pinAction(QAction* action)
+{
+    if (!action || m_actions.contains(action))
+    {
+        return false;
+    }
+
+    QList<QAction*> actions = m_actions;
+    actions.push_back(action);
+    setActions(actions);
+    return true;
+}
+
+bool PDFRibbonQuickAccessBar::unpinAction(QAction* action)
+{
+    if (!m_actions.contains(action))
+    {
+        return false;
+    }
+
+    QList<QAction*> actions = m_actions;
+    actions.removeAll(action);
+    setActions(actions);
+    return true;
+}
+
+void PDFRibbonQuickAccessBar::setSuggestedActions(const QList<QAction*>& actions)
+{
+    m_suggestedActions.clear();
+    for (QAction* action : actions)
+    {
+        if (action)
+        {
+            m_suggestedActions.push_back(action);
+        }
+    }
+}
+
+void PDFRibbonQuickAccessBar::setCustomizeActions(const QList<QAction*>& actions)
+{
+    m_customizeActions.clear();
+    for (QAction* action : actions)
+    {
+        m_customizeActions.push_back(action);
+    }
+}
+
+void PDFRibbonQuickAccessBar::updateCustomizeMenu()
+{
+    m_customizeMenu->clear();
+
+    QAction* titleAction = m_customizeMenu->addSection(tr("Customize Quick Access Toolbar"));
+    titleAction->setObjectName("ribbonQuickAccessMenuTitle");
+
+    // Common commands are switched on and off by the check boxes, the commands
+    // pinned from the ribbon are listed after them, so they can be removed here too
+    QList<QAction*> listedActions;
+    for (const QPointer<QAction>& suggestedAction : std::as_const(m_suggestedActions))
+    {
+        if (suggestedAction)
+        {
+            listedActions.push_back(suggestedAction.data());
+        }
+    }
+    for (QAction* action : std::as_const(m_actions))
+    {
+        if (!listedActions.contains(action))
+        {
+            listedActions.push_back(action);
+        }
+    }
+
+    for (QAction* action : std::as_const(listedActions))
+    {
+        QAction* menuAction = m_customizeMenu->addAction(action->icon(), PDFRibbonButton::getCleanText(action->text()));
+        menuAction->setObjectName(QString("quickAccessToggle_%1").arg(action->objectName()));
+        menuAction->setCheckable(true);
+        menuAction->setChecked(m_actions.contains(action));
+        QPointer<QAction> actionGuard(action);
+        connect(menuAction, &QAction::toggled, this, [this, actionGuard](bool checked)
+        {
+            if (!actionGuard)
+            {
+                return;
+            }
+
+            if (checked)
+            {
+                pinAction(actionGuard.data());
+            }
+            else
+            {
+                unpinAction(actionGuard.data());
+            }
+        });
+    }
+
+    bool isSeparatorNeeded = true;
+    for (const QPointer<QAction>& customizeAction : std::as_const(m_customizeActions))
+    {
+        if (isSeparatorNeeded || !customizeAction)
+        {
+            m_customizeMenu->addSeparator();
+            isSeparatorNeeded = false;
+        }
+
+        if (customizeAction)
+        {
+            m_customizeMenu->addAction(customizeAction.data());
+        }
+    }
+}
+
+QList<PDFRibbonButton*> PDFRibbonQuickAccessBar::getButtons() const
+{
+    return m_buttons;
+}
+
+void PDFRibbonQuickAccessBar::rebuildButtons()
+{
+    for (PDFRibbonButton* button : std::as_const(m_buttons))
+    {
+        m_layout->removeWidget(button);
+        button->hide();
+        button->deleteLater();
+    }
+    m_buttons.clear();
+
+    int index = 0;
+    for (QAction* action : std::as_const(m_actions))
+    {
+        PDFRibbonButton* button = new PDFRibbonButton(PDFRibbonButton::Size::IconOnly, this);
+        button->setObjectName(QString("quickAccess_%1").arg(action->objectName()));
+        button->setProperty("ribbonQuickAccess", true);
+        button->setAction(action);
+        m_layout->insertWidget(index++, button, 0, Qt::AlignVCenter);
+        m_buttons.push_back(button);
+    }
+
+    updateGeometry();
+}
+
+void PDFRibbonQuickAccessBar::onActionDestroyed(QObject* object)
+{
+    // The action is no longer valid, its button is removed (the pointer is only compared)
+    QList<QAction*> actions;
+    for (QAction* action : std::as_const(m_actions))
+    {
+        if (static_cast<QObject*>(action) != object)
+        {
+            actions.push_back(action);
+        }
+    }
+
+    // The signal is not emitted: the user has not changed the toolbar, the commands are deleted
+    // with the window (or with a plugin), and they must stay in the settings of the toolbar
+    if (actions.size() != m_actions.size())
+    {
+        m_actions = std::move(actions);
+        rebuildButtons();
+    }
+}
+
 PDFRibbon::PDFRibbon(QWidget* parent) :
     BaseClass(parent),
     m_fileButton(nullptr),
+    m_quickAccessRow(nullptr),
+    m_quickAccessBar(nullptr),
+    m_quickAccessPositionAction(nullptr),
+    m_quickAccessPosition(QuickAccessPosition::AboveRibbon),
     m_tabBar(nullptr),
     m_tabRowLayout(nullptr),
     m_cornerLayout(nullptr),
@@ -1080,6 +1384,28 @@ PDFRibbon::PDFRibbon(QWidget* parent) :
     QVBoxLayout* ribbonLayout = new QVBoxLayout(this);
     ribbonLayout->setContentsMargins(0, 0, 0, 0);
     ribbonLayout->setSpacing(0);
+
+    // Quick access toolbar, it is in its own row above the tabs (it can be moved into the row of the tabs)
+    m_quickAccessRow = new QWidget(this);
+    m_quickAccessRow->setObjectName("ribbonQuickAccessRow");
+    m_quickAccessRow->setAttribute(Qt::WA_StyledBackground, true);
+    QHBoxLayout* quickAccessRowLayout = new QHBoxLayout(m_quickAccessRow);
+    quickAccessRowLayout->setContentsMargins(4, 1, 4, 1);
+    quickAccessRowLayout->setSpacing(0);
+    m_quickAccessBar = new PDFRibbonQuickAccessBar(m_quickAccessRow);
+    quickAccessRowLayout->addWidget(m_quickAccessBar);
+    quickAccessRowLayout->addStretch(1);
+    ribbonLayout->addWidget(m_quickAccessRow);
+    connect(m_quickAccessBar, &PDFRibbonQuickAccessBar::actionsChanged, this, &PDFRibbon::updateTabRow);
+
+    m_quickAccessPositionAction = new QAction(tr("Show Quick Access Toolbar in the Row of the Tabs"), this);
+    m_quickAccessPositionAction->setObjectName("actionQuickAccessInTabRow");
+    m_quickAccessPositionAction->setCheckable(true);
+    m_quickAccessPositionAction->setToolTip(tr("The quick access toolbar is next to the search box, so the ribbon takes less space"));
+    connect(m_quickAccessPositionAction, &QAction::toggled, this, [this](bool checked)
+    {
+        setQuickAccessPosition(checked ? QuickAccessPosition::TabRow : QuickAccessPosition::AboveRibbon);
+    });
 
     QWidget* tabRow = new QWidget(this);
     tabRow->setObjectName("ribbonTabRow");
@@ -1237,6 +1563,155 @@ PDFRibbonButton* PDFRibbon::addCornerAction(QAction* action)
     return button;
 }
 
+void PDFRibbon::setQuickAccessPosition(QuickAccessPosition position)
+{
+    if (m_quickAccessPosition == position)
+    {
+        return;
+    }
+
+    m_quickAccessPosition = position;
+
+    if (position == QuickAccessPosition::TabRow)
+    {
+        m_quickAccessRow->layout()->removeWidget(m_quickAccessBar);
+        m_quickAccessBar->setParent(m_tabBar->parentWidget());
+        m_cornerLayout->insertWidget(0, m_quickAccessBar, 0, Qt::AlignVCenter);
+        m_quickAccessRow->hide();
+    }
+    else
+    {
+        m_cornerLayout->removeWidget(m_quickAccessBar);
+        m_quickAccessBar->setParent(m_quickAccessRow);
+        static_cast<QHBoxLayout*>(m_quickAccessRow->layout())->insertWidget(0, m_quickAccessBar);
+        m_quickAccessRow->show();
+    }
+    m_quickAccessBar->show();
+
+    m_quickAccessPositionAction->setChecked(position == QuickAccessPosition::TabRow);
+    updateTabRow();
+    Q_EMIT quickAccessPositionChanged();
+}
+
+std::vector<PDFRibbon::Command> PDFRibbon::getCommands() const
+{
+    std::vector<Command> commands;
+    QSet<QAction*> listedActions;
+
+    auto addCommand = [&](QAction* action, PDFRibbonPage* page, PDFRibbonGroup* group)
+    {
+        if (!action || action->isSeparator() || action->menu() || qobject_cast<QWidgetAction*>(action) || listedActions.contains(action))
+        {
+            return;
+        }
+
+        listedActions.insert(action);
+        Command command;
+        command.action = action;
+        command.pageId = page->getId();
+        command.pageTitle = getPageTitle(page->getId());
+        command.groupTitle = group->getTitle();
+        commands.push_back(std::move(command));
+    };
+
+    for (PDFRibbonPage* page : m_pages)
+    {
+        for (PDFRibbonGroup* group : page->getGroups())
+        {
+            for (PDFRibbonButton* button : group->findChildren<PDFRibbonButton*>())
+            {
+                if (button == group->getCollapsedButton())
+                {
+                    continue;
+                }
+
+                addCommand(button->getAction(), page, group);
+
+                if (QMenu* menu = button->menu())
+                {
+                    for (QAction* action : menu->actions())
+                    {
+                        addCommand(action, page, group);
+                    }
+                }
+            }
+        }
+    }
+
+    return commands;
+}
+
+QString PDFRibbon::getPageTitle(const QString& id) const
+{
+    for (size_t i = 0; i < m_pages.size(); ++i)
+    {
+        if (m_pages[i]->getId() == id)
+        {
+            return m_tabBar->tabText(int(i));
+        }
+    }
+
+    return QString();
+}
+
+QMenu* PDFRibbon::createButtonContextMenu(PDFRibbonButton* button, QWidget* parent)
+{
+    QMenu* menu = new QMenu(parent);
+    menu->setObjectName("ribbonButtonContextMenu");
+
+    QAction* action = button ? button->getAction() : nullptr;
+    QPointer<QAction> actionGuard(action);
+    QPointer<PDFRibbonQuickAccessBar> bar(m_quickAccessBar);
+
+    if (action && m_quickAccessBar->containsAction(action))
+    {
+        QAction* removeAction = menu->addAction(tr("Remove from Quick Access Toolbar"));
+        removeAction->setObjectName("actionRemoveFromQuickAccess");
+        connect(removeAction, &QAction::triggered, this, [bar, actionGuard]()
+        {
+            if (bar && actionGuard)
+            {
+                bar->unpinAction(actionGuard.data());
+            }
+        });
+    }
+    else
+    {
+        // Only commands with a name can be remembered in the settings
+        QAction* addAction = menu->addAction(tr("Add to Quick Access Toolbar"));
+        addAction->setObjectName("actionAddToQuickAccess");
+        addAction->setEnabled(action && !action->objectName().isEmpty());
+        connect(addAction, &QAction::triggered, this, [bar, actionGuard]()
+        {
+            if (bar && actionGuard)
+            {
+                bar->pinAction(actionGuard.data());
+            }
+        });
+    }
+
+    menu->addSeparator();
+    m_quickAccessBar->updateCustomizeMenu();
+    for (QAction* customizeAction : m_quickAccessBar->getCustomizeMenu()->actions())
+    {
+        // Dialogs and profiles of the customize menu (not the check boxes of the commands)
+        if (!customizeAction->isSeparator() && !customizeAction->isCheckable() && customizeAction->parent() != m_quickAccessBar->getCustomizeMenu())
+        {
+            menu->addAction(customizeAction);
+        }
+    }
+    menu->addAction(m_quickAccessPositionAction);
+
+    menu->addSeparator();
+    QAction* collapseAction = menu->addAction(tr("Collapse the Ribbon"));
+    collapseAction->setObjectName("actionContextCollapseRibbon");
+    collapseAction->setCheckable(true);
+    collapseAction->setChecked(m_isCollapsed);
+    connect(collapseAction, &QAction::toggled, this, &PDFRibbon::setCollapsed);
+
+    return menu;
+}
+
 void PDFRibbon::setCurrentPage(const QString& id)
 {
     for (size_t i = 0; i < m_pages.size(); ++i)
@@ -1295,6 +1770,7 @@ QString PDFRibbon::createStyleSheet(bool isDarkTheme)
         // Ribbon
         "QWidget#ribbon { background: @page; border-bottom: 1px solid @border; }"
         "QWidget#ribbonTabRow { background: @bar; border-bottom: 1px solid @border; }"
+        "QWidget#ribbonQuickAccessRow { background: @bar; }"
         "QScrollArea#ribbonPages, QStackedWidget#ribbonStack, QWidget[ribbonPage=\"true\"] { background: @page; }"
         "QToolButton#ribbonFileButton { background: @accent; color: #ffffff; border: none; padding: 0px 20px; font-weight: 600; }"
         "QToolButton#ribbonFileButton:hover, QToolButton#ribbonFileButton:pressed { background: @accentHover; }"
@@ -1322,6 +1798,8 @@ QString PDFRibbon::createStyleSheet(bool isDarkTheme)
         "QToolButton[ribbonSize=\"small\"]::menu-button, QToolButton[ribbonSize=\"icon\"]::menu-button { subcontrol-origin: border; subcontrol-position: center right; width: 14px; border: none; border-left: 1px solid transparent; border-top-right-radius: 4px; border-bottom-right-radius: 4px; }"
         "QToolButton[ribbonSize=\"small\"]::menu-button:hover, QToolButton[ribbonSize=\"icon\"]::menu-button:hover { background: @checked; border-left: 1px solid @hoverBorder; }"
         "QToolButton[ribbonSize=\"small\"]::menu-indicator, QToolButton[ribbonSize=\"icon\"]::menu-indicator { subcontrol-origin: border; subcontrol-position: center right; right: 3px; }"
+        "QToolButton[ribbonQuickAccessCustomize=\"true\"] { padding: 0px; border-radius: 3px; }"
+        "QToolButton[ribbonQuickAccessCustomize=\"true\"]::menu-indicator { image: none; width: 0px; }"
         "QToolButton[ribbonScrollButton=\"true\"] { background: @bar; border: 1px solid @border; }"
         "QToolButton[ribbonScrollButton=\"true\"]:hover { background: @hover; }"
         "QLineEdit#ribbonSearchBox { background: @page; color: @text; border: 1px solid @border; border-radius: 4px; padding: 2px 6px; }"
@@ -1528,6 +2006,10 @@ PDFStatusBarMessageFitter::PDFStatusBarMessageFitter(QStatusBar* statusBar) :
 {
     connect(m_statusBar, &QStatusBar::messageChanged, this, &PDFStatusBarMessageFitter::update);
     m_statusBar->installEventFilter(this);
+
+    // The permanent widgets must not keep the window wide (with the fonts of Linux they
+    // need about 900 px), the groups are hidden instead, when the status bar is narrow
+    m_statusBar->setMinimumWidth(1);
 }
 
 void PDFStatusBarMessageFitter::addWidgets(const QList<QWidget*>& widgets)
@@ -1593,6 +2075,23 @@ void PDFStatusBarMessageFitter::update()
             m_statusBar->layout()->invalidate();
             m_statusBar->layout()->activate();
         }
+    }
+
+    if (m_statusBar->isVisible() && m_statusBar->layout())
+    {
+        // Groups are hidden one by one, until the permanent widgets fit into the status bar
+        m_statusBar->layout()->invalidate();
+        for (const auto& group : m_groups)
+        {
+            if (m_statusBar->layout()->totalMinimumSize().width() <= m_statusBar->width())
+            {
+                break;
+            }
+
+            setGroupVisible(group, false);
+            m_statusBar->layout()->invalidate();
+        }
+        m_statusBar->layout()->activate();
     }
 
     m_isUpdating = false;

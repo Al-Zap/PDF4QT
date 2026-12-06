@@ -856,9 +856,6 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     {
         actionComboBox->setObjectName("ribbonSearchBox");
         actionComboBox->setPlaceholderText(tr("Tell me what you want to do..."));
-        m_ribbon->addCornerAction(ui->actionSave);
-        m_ribbon->addCornerAction(ui->actionUndo);
-        m_ribbon->addCornerAction(ui->actionRedo);
         m_ribbon->addCornerWidget(actionComboBox, pdf::PDFWidgetUtils::scaleDPI_x(actionComboBox, 120));
         m_ribbon->addCornerAction(m_collapseRibbonAction);
     }
@@ -882,6 +879,7 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     {
         // Plugins have placed their widgets on the status bar, page and zoom controls are the last ones
         createRibbonStatusBar();
+        createWorkspace();
         m_ribbon->updateGroups();
         finishRibbon();
     }
@@ -1444,6 +1442,31 @@ void PDFEditorMainWindow::createRibbonStatusBar()
     messageFitter->addWidgets(navigationWidgets);
 
     updateZoomSlider();
+}
+
+void PDFEditorMainWindow::createWorkspace()
+{
+    // Quick access toolbar (Save, Undo and Redo by default), keyboard shortcuts and profiles.
+    // All buttons of the ribbon exist now (plugins have placed their buttons).
+    m_workspaceController = new PDFWorkspaceController(this, m_ribbon, m_actionManager);
+    m_workspaceController->initialize();
+
+    const std::vector<QAction*> workspaceActions = { m_workspaceController->getCustomizeQuickAccessAction(),
+                                                     m_workspaceController->getShortcutsAction(),
+                                                     m_workspaceController->getSaveProfileAction(),
+                                                     m_workspaceController->getManageProfilesAction() };
+    for (QAction* action : workspaceActions)
+    {
+        m_actionManager->addAdditionalAction(action);
+    }
+    m_actionManager->recordDefaultShortcuts();
+    QSettings settings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName());
+    PDFActionManager::readShortcuts(settings, workspaceActions);
+
+    PDFRibbonGroup* group = m_ribbon->getGroup("help", "settings", tr("Settings"));
+    group->addSmallAction(m_workspaceController->getCustomizeQuickAccessAction(), tr("Quick Access"));
+    group->addSmallAction(m_workspaceController->getShortcutsAction(), tr("Shortcuts"));
+    group->addMenu(PDFRibbonButton::Size::Small, tr("Profiles"), PDFEditorMainWindowHelper::getThemedIcon(QStringLiteral("ribbon-profiles")), m_workspaceController->getProfilesMenu());
 }
 
 void PDFEditorMainWindow::finishRibbon()

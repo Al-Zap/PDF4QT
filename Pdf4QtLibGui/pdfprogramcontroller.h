@@ -47,6 +47,7 @@
 class QMainWindow;
 class QComboBox;
 class QToolBar;
+class QSettings;
 
 namespace pdf
 {
@@ -330,6 +331,23 @@ public:
 
     void initActions(QSize iconSize, bool initializeStampActions);
     void styleActions();
+
+    /// Remembers the current shortcuts of all actions as their default shortcuts
+    /// (call it before the shortcuts of the user are read from the settings)
+    void recordDefaultShortcuts();
+
+    /// Returns the default shortcuts of the action (see recordDefaultShortcuts)
+    static QList<QKeySequence> getDefaultShortcuts(const QAction* action);
+
+    /// Parses shortcuts in the portable text ("Ctrl+2; W"), empty shortcuts are skipped
+    static QList<QKeySequence> parseShortcuts(const QString& text);
+
+    /// Reads the shortcuts of the user from the settings (group "Actions")
+    static void readShortcuts(QSettings& settings, const std::vector<QAction*>& actions);
+
+    /// Writes the shortcuts into the settings (group "Actions"), all shortcuts of an action
+    /// are written ("Ctrl+2; W")
+    static void writeShortcuts(QSettings& settings, const std::vector<QAction*>& actions);
 
 private:
     bool hasActions(const std::initializer_list<Action>& actionTypes) const;
