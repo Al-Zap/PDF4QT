@@ -27,6 +27,7 @@
 #include "pdfviewerglobal.h"
 #include "pdfcustomstamp.h"
 #include "pdftoolchest.h"
+#include "pdfsequence.h"
 #include "pdfestimate.h"
 #include "pdfdocument.h"
 
@@ -48,8 +49,8 @@ class PDFPlaceMarkupTool;
 namespace pdfviewer
 {
 
-/// Tool chest: custom stamps and markups saved by the user. A click on an item
-/// starts the placing of the item on the page.
+/// Tool chest: custom stamps, numbered tags and markups saved by the user. A click
+/// on an item starts the placing of the item on the page.
 class PDF4QTLIBGUILIBSHARED_EXPORT PDFToolChestWidget : public QWidget
 {
     Q_OBJECT
@@ -65,12 +66,14 @@ public:
     /// \param toolChestFileName File of the tool chest (empty means the default file of the user)
     /// \param stampsFileName File of the custom stamps (empty means the default file of the user)
     /// \param estimateLibraryFileName File of the price library (empty means the default file of the user)
+    /// \param sequencesFileName File of the numbered tags (empty means the default file of the user)
     explicit PDFToolChestWidget(pdf::PDFDrawWidgetProxy* proxy,
                                 pdf::PDFToolManager* toolManager,
                                 QWidget* parent,
                                 QString toolChestFileName = QString(),
                                 QString stampsFileName = QString(),
-                                QString estimateLibraryFileName = QString());
+                                QString estimateLibraryFileName = QString(),
+                                QString sequencesFileName = QString());
     virtual ~PDFToolChestWidget() override;
 
     void setDocument(const pdf::PDFModifiedDocument& document);
@@ -78,6 +81,28 @@ public:
     const pdf::PDFCustomStamps& getStamps() const { return m_stamps; }
     const pdf::PDFToolChestItems& getItems() const { return m_items; }
     const pdf::PDFEstimateLibrary& getEstimateLibrary() const { return m_estimateLibrary; }
+    const pdf::PDFSequences& getSequences() const { return m_sequences; }
+
+    /// Replaces the numbered tags and saves them
+    void setSequences(pdf::PDFSequences sequences);
+
+    /// Starts the placing of the numbered tag: each click places the next number,
+    /// until the tool is stopped. Returns false, if it can't be placed.
+    bool activateSequence(int index);
+
+    /// Shows the editor of the numbered tag (index -1 creates a new one).
+    /// Returns true, if the tag was changed or added.
+    bool editSequence(int index);
+
+    /// Removes the numbered tag from the tool chest (tags in the documents stay)
+    void removeSequence(int index);
+
+    /// Renumbers the tags of the sequence in the document (without gaps and
+    /// duplicates). Returns the count of the changed tags.
+    int renumberSequence(int index);
+
+    /// Returns the label of the next tag of the sequence on the page of the document
+    QString getNextLabel(int index, pdf::PDFInteger pageIndex) const;
 
     /// Replaces the price library (cost items and assemblies) and saves it
     bool setEstimateLibrary(pdf::PDFEstimateLibrary library);
@@ -134,6 +159,7 @@ public:
     pdf::PDFPlaceMarkupTool* getPlaceTool() const { return m_placeTool; }
     QListWidget* getStampsListWidget() const { return m_stampsListWidget; }
     QListWidget* getItemsListWidget() const { return m_itemsListWidget; }
+    QListWidget* getSequencesListWidget() const { return m_sequencesListWidget; }
     QToolButton* getAddButton() const { return m_addButton; }
     QListWidget* getAssembliesListWidget() const { return m_assembliesListWidget; }
 
@@ -145,6 +171,14 @@ private:
     QString getToolChestFileName() const;
     QString getStampsFileName() const;
     QString getEstimateLibraryFileName() const;
+    QString getSequencesFileName() const;
+    void reloadSequences();
+    void updateSequencesList();
+    void updateSequencesText();
+    const pdf::PDFSequence* findSequence(const QString& id) const;
+    void onSequenceClicked(QListWidgetItem* item);
+    void onSequencesContextMenuRequested(const QPoint& pos);
+    void onMarkupPlaced();
     void reloadEstimateLibrary();
     void updateAssembliesList();
     void reloadFromFiles();
@@ -170,11 +204,17 @@ private:
     QString m_toolChestFileName;
     QString m_stampsFileName;
     QString m_estimateLibraryFileName;
+    QString m_sequencesFileName;
+    QString m_activeSequenceId;
+    pdf::PDFSequences m_sequences;
     pdf::PDFEstimateLibrary m_estimateLibrary;
     pdf::PDFCustomStamps m_stamps;
     pdf::PDFToolChestItems m_items;
 
     QListWidget* m_stampsListWidget = nullptr;
+    QListWidget* m_sequencesListWidget = nullptr;
+    QToolButton* m_newSequenceButton = nullptr;
+    QToolButton* m_editSequenceButton = nullptr;
     QListWidget* m_itemsListWidget = nullptr;
     QToolButton* m_addButton = nullptr;
     QToolButton* m_renameButton = nullptr;

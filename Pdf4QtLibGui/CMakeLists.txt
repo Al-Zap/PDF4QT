@@ -96,6 +96,8 @@ add_library(Pdf4QtLibGui SHARED
     pdfcustomstampdialog.h
     pdftoolchestwidget.cpp
     pdftoolchestwidget.h
+    pdfsequencedialog.cpp
+    pdfsequencedialog.h
     pdfsanitizedocumentdialog.ui
     pdfsanitizedocumentdialog.cpp
     pdfsanitizedocumentdialog.h
