@@ -2571,6 +2571,9 @@ void PDFWidgetAnnotationManager::showSelectionMenu(QPoint globalPosition, std::o
             multiplyAction->setEnabled(isModificationAllowed());
             connect(multiplyAction, &QAction::triggered, this, &PDFWidgetAnnotationManager::multiplySelectionRequested);
         }
+
+        // Commands of the plugins for the selected markups
+        Q_EMIT selectionContextMenuCreated(&menu);
     }
 
     menu.addSeparator();
