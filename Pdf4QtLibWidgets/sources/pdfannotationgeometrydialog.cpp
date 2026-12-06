@@ -22,6 +22,8 @@
 
 #include "pdfannotationgeometrydialog.h"
 #include "pdfwidgetutils.h"
+#include "pdfannotation.h"
+#include "pdfmeasure.h"
 
 #include <QLabel>
 #include <QLocale>
@@ -165,12 +167,19 @@ PDFAnnotationGeometryDialog::PDFAnnotationGeometryDialog(const QRectF& rectangle
     segmentLayout->addRow(tr("Segment"), m_segmentSpinBox);
     segmentLayout->addRow(tr("Length"), m_segmentLengthSpinBox);
     segmentLayout->addRow(tr("Angle"), m_segmentAngleSpinBox);
+
+    // Total length of an open shape (a measured run), the last segment follows it
+    m_totalLengthSpinBox = createSpinBox(0.001);
+    m_totalLengthSpinBox->setToolTip(tr("Length of the whole line. The last segment is extended or shortened in its direction."));
+    segmentLayout->addRow(tr("Total length"), m_totalLengthSpinBox);
     pointsLayout->addLayout(segmentLayout);
 
     const bool canEditSegment = m_capabilities.testFlag(PDFAnnotationManipulator::EditPoints) && getSegmentCount() > 0;
     m_segmentSpinBox->setEnabled(getSegmentCount() > 1);
     m_segmentLengthSpinBox->setEnabled(canEditSegment);
     m_segmentAngleSpinBox->setEnabled(canEditSegment);
+    m_totalLengthSpinBox->setEnabled(canEditSegment && !m_isClosed);
+    segmentLayout->setRowVisible(m_totalLengthSpinBox, !m_isClosed && getSegmentCount() > 1);
 
     pointsLayout->addWidget(m_lineInfoLabel);
     m_pointsGroupBox->setVisible(!m_points.empty());
@@ -187,6 +196,7 @@ PDFAnnotationGeometryDialog::PDFAnnotationGeometryDialog(const QRectF& rectangle
     connect(m_segmentSpinBox, &QSpinBox::valueChanged, this, &PDFAnnotationGeometryDialog::onUnitChanged);
     connect(m_segmentLengthSpinBox, &QDoubleSpinBox::valueChanged, this, &PDFAnnotationGeometryDialog::onSegmentEdited);
     connect(m_segmentAngleSpinBox, &QDoubleSpinBox::valueChanged, this, &PDFAnnotationGeometryDialog::onSegmentEdited);
+    connect(m_totalLengthSpinBox, &QDoubleSpinBox::valueChanged, this, &PDFAnnotationGeometryDialog::onTotalLengthEdited);
 
     for (QDoubleSpinBox* spinBox : { m_leftSpinBox, m_bottomSpinBox, m_widthSpinBox, m_heightSpinBox })
     {
@@ -264,6 +274,89 @@ void PDFAnnotationGeometryDialog::setSegmentLength(qreal length)
 void PDFAnnotationGeometryDialog::setSegmentAngle(qreal degrees)
 {
     m_segmentAngleSpinBox->setValue(degrees);
+}
+
+void PDFAnnotationGeometryDialog::setMeasureUnit(qreal unitsPerPoint, const QString& unitLabel)
+{
+    if (!(unitsPerPoint > 0.0) || !std::isfinite(unitsPerPoint))
+    {
+        return;
+    }
+
+    m_unitComboBox->addItem(tr("Measured (%1)").arg(unitLabel), unitsPerPoint);
+    m_unitComboBox->setCurrentIndex(m_unitComboBox->count() - 1);
+}
+
+bool PDFAnnotationGeometryDialog::setMeasureUnitOfAnnotation(const PDFObjectStorage* storage, PDFObjectReference annotation)
+{
+    const PDFAnnotationPtr parsedAnnotation = storage ? PDFAnnotation::parse(storage, annotation) : PDFAnnotationPtr();
+    const PDFDictionary* dictionary = storage ? storage->getDictionaryFromObject(storage->getObject(annotation)) : nullptr;
+    if (!parsedAnnotation || !dictionary || PDFAnnotationManipulator::isAngularMeasurement(parsedAnnotation.data()))
+    {
+        return false;
+    }
+
+    // Jakub Melka: a single unit for the lengths in all directions exists only for an isotropic scale
+    const PDFMeasure measure = PDFMeasure::parse(storage, dictionary->get("Measure"));
+    if (!measure.isRectilinear() || !(measure.getUnitsPerUserSpaceUnit() > 0.0) || measure.isAnisotropic())
+    {
+        return false;
+    }
+
+    // The ratio of the measured length and of the length in the page units is the unit of the measure
+    const std::vector<PDFAnnotationManipulator::MeasuredValue> measuredValues = PDFAnnotationManipulator::getMeasuredValues(parsedAnnotation.data(), measure);
+    const std::vector<PDFAnnotationManipulator::MeasuredValue> pageValues = PDFAnnotationManipulator::getMeasuredValues(parsedAnnotation.data(), PDFMeasure());
+    if (measuredValues.empty() || pageValues.empty() || !(pageValues.front().value > 0.0))
+    {
+        return false;
+    }
+
+    const PDFReal unitsPerPoint = measuredValues.front().value / pageValues.front().value;
+    setMeasureUnit(unitsPerPoint, measuredValues.front().unit);
+    return unitsPerPoint > 0.0;
+}
+
+void PDFAnnotationGeometryDialog::setTotalLength(qreal length)
+{
+    m_totalLengthSpinBox->setValue(length * getUnitFactor());
+}
+
+qreal PDFAnnotationGeometryDialog::getTotalLength() const
+{
+    qreal length = 0.0;
+    const int segmentCount = getSegmentCount();
+    for (int i = 0; i < segmentCount; ++i)
+    {
+        length += QLineF(m_points[size_t(i)], m_points[size_t(i + 1) % m_points.size()]).length();
+    }
+    return length;
+}
+
+void PDFAnnotationGeometryDialog::onTotalLengthEdited()
+{
+    const int segmentCount = getSegmentCount();
+    if (m_isUpdating || m_isClosed || segmentCount < 1)
+    {
+        return;
+    }
+
+    // Jakub Melka: the last segment keeps its direction, the other segments stay. A length,
+    // which would turn the last segment around, is refused (the old value is displayed again).
+    const QLineF lastSegment(m_points[m_points.size() - 2], m_points.back());
+    const qreal otherLength = getTotalLength() - lastSegment.length();
+    const qreal newLastLength = m_totalLengthSpinBox->value() / getUnitFactor() - otherLength;
+    if (newLastLength > 0.0 && lastSegment.length() > 0.0)
+    {
+        QLineF newSegment = lastSegment;
+        newSegment.setLength(newLastLength);
+        m_points.back() = newSegment.p2();
+
+        m_isPointsChanged = true;
+        m_rectangleGroupBox->setEnabled(false);
+        m_rectangleGroupBox->setToolTip(tr("The rectangle cannot be edited, because the points were changed."));
+    }
+
+    updateWidgets();
 }
 
 void PDFAnnotationGeometryDialog::setRectangle(const QRectF& rectangle)
@@ -457,6 +550,8 @@ void PDFAnnotationGeometryDialog::updateWidgets()
         m_lineInfoLabel->setText(tr("Segment %1: length %2, angle %3°").arg(segment + 1).arg(QLocale().toString(line.length() * factor, 'f', 3),
                                                                                               QLocale().toString(angle, 'f', 2)));
     }
+
+    m_totalLengthSpinBox->setValue(getTotalLength() * factor);
 
     m_isUpdating = false;
 }

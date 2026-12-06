@@ -84,6 +84,7 @@ class PDFMarkupsListWidget;
 class PDFMarkupLayersController;
 class PDFToolChestWidget;
 class PDFAssistantWidget;
+class PDFUpdateNotifier;
 
 class PDF4QTLIBGUILIBSHARED_EXPORT PDFEditorMainWindow : public QMainWindow, public IMainWindow
 {
@@ -220,9 +221,12 @@ private:
     QAction* m_replaceSheetsAction = nullptr;
     QAction* m_sheetLinksAction = nullptr;
     QAction* m_removeSheetLinksAction = nullptr;
+    QAction* m_checkForUpdatesAction = nullptr;
+    PDFUpdateNotifier* m_updateNotifier = nullptr;
     QAction* m_nameSheetsAction = nullptr;
     QAction* m_collapseRibbonAction;
     QAction* m_splitViewAction = nullptr;
+    QAction* m_createDocumentAction = nullptr;
     QSplitter* m_splitter = nullptr;
     PDFSplitViewWidget* m_splitViewWidget = nullptr;
     std::function<bool(const QString&)> m_openDocumentElsewhereHandler;

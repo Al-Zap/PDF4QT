@@ -227,7 +227,7 @@ void PDFToolStampApplication::readOptions(QCommandLineParser* parser, const QStr
         }
         else if (kind == "header-footer")
         {
-            options.removedKinds = pdf::PDFPageStamper::HeaderFooter;
+            options.removedKinds = pdf::PDFPageStamper::HeaderFooterAndBates;
         }
         else if (kind == "watermark")
         {

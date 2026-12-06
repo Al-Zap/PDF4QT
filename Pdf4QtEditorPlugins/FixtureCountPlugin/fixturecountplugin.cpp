@@ -279,7 +279,7 @@ void FixtureCountPlugin::onMarkerRequested(pdf::PDFInteger pageIndex, QPointF pa
     else
     {
         const pdf::PDFPage* page = m_document->getCatalog()->getPage(pageIndex);
-        FixtureCountEditor::createMarker(modifier.getBuilder(), page->getPageReference(), pagePoint, m_markerSize, type);
+        FixtureCountEditor::createMarker(modifier.getBuilder(), page->getPageReference(), pagePoint, m_markerSize, type, FixtureCountEditor::getPageRotation(m_document, pageIndex));
     }
 
     finishModification(modifier);
@@ -412,7 +412,15 @@ void FixtureCountPlugin::onExportTriggered()
     FixtureTypes countedTypes;
     std::copy_if(m_types.cbegin(), m_types.cend(), std::back_inserter(countedTypes), [this](const FixtureType& type) { return m_data.getCount(type.name) > 0; });
 
-    const std::vector<QStringList> table = FixtureCountReport::createTable(countedTypes, m_data, m_sheetNames);
+    std::vector<QStringList> table = FixtureCountReport::createTable(countedTypes, m_data, m_sheetNames);
+
+    // Count in the spaces (named areas) follows the count of the sheets
+    const std::vector<QStringList> spaceTable = FixtureCountReport::createSpaceTable(countedTypes, m_data);
+    if (!spaceTable.empty())
+    {
+        table.push_back(QStringList());
+        table.insert(table.end(), spaceTable.cbegin(), spaceTable.cend());
+    }
     // Excel in the locales with the decimal comma expects a semicolon,
     // with a comma all values would be in the first column
     const QString csv = FixtureCountReport::createCsv(table, pdf::PDFSysUtils::getSystemListSeparator());
@@ -714,7 +722,7 @@ void FixtureCountPlugin::onSearchFinished()
                 continue;
             }
 
-            FixtureCountEditor::createMarker(modifier.getBuilder(), page->getPageReference(), center, m_markerSize, groupTypes[group]);
+            FixtureCountEditor::createMarker(modifier.getBuilder(), page->getPageReference(), center, m_markerSize, groupTypes[group], FixtureCountEditor::getPageRotation(m_document, pageIndex));
             ++groupAddedCounts[group];
             ++addedCount;
         }

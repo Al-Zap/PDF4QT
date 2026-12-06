@@ -580,11 +580,24 @@ private:
     /// QFontDatabase::addApplicationFontFromData) and clears the id list.
     void clearTextDrawingApplicationFonts();
 
+    /// Objects of the font (the font dictionary and the objects referred by it, as the
+    /// font descriptor, the font program, the widths and the encoding), with their references
+    using FontObjects = std::vector<std::pair<PDFObjectReference, PDFObject>>;
+
+    /// Returns the objects of the font
+    /// \param document Document
+    /// \param reference Reference of the font dictionary
+    static FontObjects getFontObjects(const PDFDocument* document, PDFObjectReference reference);
+
+    /// Removes the font and its realized fonts from the cache
+    void removeFont(PDFObjectReference reference);
+
     size_t m_fontCacheLimit;
     size_t m_realizedFontCacheLimit;
     mutable QMutex m_mutex;
     const PDFDocument* m_document;
     mutable std::map<PDFObjectReference, PDFFontPointer> m_fontCache;
+    mutable std::map<PDFObjectReference, FontObjects> m_fontObjects; ///< Objects, from which the cached fonts were created
     mutable std::map<std::pair<PDFFontPointer, PDFReal>, PDFRealizedFontPointer> m_realizedFontCache;
     mutable std::set<const void*> m_fontCacheShrinkDisabledObjects;
     mutable std::map<PDFFontPointer, TextDrawingFontInfo> m_textDrawingFontCache;

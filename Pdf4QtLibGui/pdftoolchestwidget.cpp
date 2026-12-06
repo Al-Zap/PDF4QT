@@ -851,7 +851,7 @@ bool PDFToolChestWidget::activateStamp(int index)
     };
 
     m_activeSequenceId.clear();
-    m_placeTool->setMarkup(stamp.name, creator, renderStampPreview(stamp, 2.0), size);
+    m_placeTool->setMarkup(stamp.name, creator, renderStampPreview(stamp, 2.0), size, true);
     m_toolManager->setActiveTool(nullptr);
     m_toolManager->setActiveTool(m_placeTool);
     return true;

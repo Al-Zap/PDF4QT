@@ -486,6 +486,17 @@ public:
     /// point without starting over. If no point remains, the tool is reset.
     void removeLastPickedPoint();
 
+    /// Picks the point, as if the user clicked it (a point placed by a typed
+    /// length, for example). The point must lie on the page of the picked points.
+    /// \param pageIndex Page index
+    /// \param pagePoint Point in the page coordinates
+    void pickPoint(PDFInteger pageIndex, const QPointF& pagePoint);
+
+    /// Replaces the last picked point (by a point constrained by the tool, for example
+    /// locked to an angle). Does nothing, if no point is picked.
+    /// \param pagePoint Point in the page coordinates
+    void replaceLastPickedPoint(const QPointF& pagePoint);
+
 signals:
     void pointPicked(pdf::PDFInteger pageIndex, QPointF pagePoint);
     void rectanglePicked(pdf::PDFInteger pageIndex, QRectF pageRectangle);
@@ -500,6 +511,9 @@ private:
 
     /// Picks the point under the mouse cursor (in points or rectangles mode)
     void pickSnappedPoint();
+
+    /// Adds the picked point and emits the signals
+    void addPickedPoint(PDFInteger pageIndex, const QPointF& pagePoint);
 
     /// Returns color adjusted color of the selection rectangle. See setSelectionRectangleColor.
     /// \param convertor Color convertor of the page content
@@ -594,6 +608,29 @@ private:
     PDFPickTool* m_pickTool;
 };
 
+/// Zoom box: the user drags a rectangle (or clicks its two corners) and the
+/// view is zoomed, so the rectangle fills it. The tool is deactivated after
+/// the zoom (hold Shift to keep it active for another zoom).
+class PDF4QTLIBWIDGETSSHARED_EXPORT PDFZoomBoxTool : public PDFWidgetTool
+{
+    Q_OBJECT
+
+private:
+    using BaseClass = PDFWidgetTool;
+
+public:
+    /// Constructs new zoom box tool
+    /// \param proxy Draw widget proxy
+    /// \param action Tool activation action
+    /// \param parent Parent object
+    explicit PDFZoomBoxTool(PDFDrawWidgetProxy* proxy, QAction* action, QObject* parent);
+
+private:
+    void onRectanglePicked(PDFInteger pageIndex, QRectF pageRectangle);
+
+    PDFPickTool* m_pickTool;
+};
+
 /// Tool that extracts image from page and copies it to the clipboard,
 /// using image original size (not zoomed size from widget area)
 class PDF4QTLIBWIDGETSSHARED_EXPORT PDFExtractImageTool : public PDFWidgetTool
@@ -642,6 +679,7 @@ public:
         QAction* magnifierAction = nullptr;
         QAction* screenshotToolAction = nullptr;
         QAction* extractImageAction = nullptr;
+        QAction* zoomBoxAction = nullptr;
     };
 
     /// Construct new text search tool
@@ -665,6 +703,7 @@ public:
         MagnifierTool,
         ScreenshotTool,
         ExtractImageTool,
+        ZoomBoxTool,
         ToolEnd
     };
 

@@ -1116,6 +1116,7 @@ PDFToolManager::PDFToolManager(PDFDrawWidgetProxy* proxy, Actions actions, QObje
     m_predefinedTools[MagnifierTool] = new PDFMagnifierTool(proxy, actions.magnifierAction, this);
     m_predefinedTools[ScreenshotTool] = new PDFScreenshotTool(proxy, actions.screenshotToolAction, this);
     m_predefinedTools[ExtractImageTool] = new PDFExtractImageTool(proxy, actions.extractImageAction, this);
+    m_predefinedTools[ZoomBoxTool] = new PDFZoomBoxTool(proxy, actions.zoomBoxAction, this);
 
     for (PDFWidgetTool* tool : m_predefinedTools)
     {
@@ -1677,6 +1678,28 @@ void PDFPickTool::pickSnappedPoint()
     {
         pageIndex = getProxy()->getPageUnderPoint(m_snapper.getSnappedPoint().toPoint(), &pagePoint);
     }
+    addPickedPoint(pageIndex, pagePoint);
+}
+
+void PDFPickTool::pickPoint(PDFInteger pageIndex, const QPointF& pagePoint)
+{
+    addPickedPoint(pageIndex, pagePoint);
+}
+
+void PDFPickTool::replaceLastPickedPoint(const QPointF& pagePoint)
+{
+    if (m_pickedPoints.empty())
+    {
+        return;
+    }
+
+    m_pickedPoints.back() = pagePoint;
+    m_snapper.setReferencePoint(m_pageIndex, pagePoint);
+    Q_EMIT getProxy()->repaintNeeded();
+}
+
+void PDFPickTool::addPickedPoint(PDFInteger pageIndex, const QPointF& pagePoint)
+{
     if (pageIndex != -1 &&    // We have picked some point on page
         (m_pageIndex == -1 || m_pageIndex == pageIndex)) // We are under current page
     {
@@ -1969,6 +1992,27 @@ void PDFScreenshotTool::onRectanglePicked(PDFInteger pageIndex, QRectF pageRecta
             QApplication::clipboard()->setImage(image, QClipboard::Clipboard);
             Q_EMIT messageDisplayRequest(tr("Page contents of size %1 x %2 pixels were copied to the clipboard.").arg(image.width()).arg(image.height()), 5000);
         }
+    }
+}
+
+PDFZoomBoxTool::PDFZoomBoxTool(PDFDrawWidgetProxy* proxy, QAction* action, QObject* parent) :
+    BaseClass(proxy, action, parent),
+    m_pickTool(nullptr)
+{
+    m_pickTool = new PDFPickTool(proxy, PDFPickTool::Mode::Rectangles, this);
+    addTool(m_pickTool);
+    connect(m_pickTool, &PDFPickTool::rectanglePicked, this, &PDFZoomBoxTool::onRectanglePicked);
+}
+
+void PDFZoomBoxTool::onRectanglePicked(PDFInteger pageIndex, QRectF pageRectangle)
+{
+    getProxy()->zoomToPageRectangle(pageIndex, pageRectangle);
+
+    // The tool is used for a single zoom, unless Shift is held. It is deactivated
+    // later, the pick tool is still processing the mouse event.
+    if (!QApplication::keyboardModifiers().testFlag(Qt::ShiftModifier))
+    {
+        QMetaObject::invokeMethod(this, [this]() { setActive(false); }, Qt::QueuedConnection);
     }
 }
 

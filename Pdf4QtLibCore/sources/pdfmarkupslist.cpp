@@ -22,6 +22,7 @@
 
 #include "pdfmarkupslist.h"
 #include "pdfmarkuplayers.h"
+#include "pdfmarkupcolumns.h"
 #include "pdfaction.h"
 #include "pdfannotation.h"
 #include "pdfannotationmanipulator.h"
@@ -31,6 +32,7 @@
 #include "pdfmeasure.h"
 #include "pdfocrpagepreparer.h"
 #include "pdfoutline.h"
+#include "pdfspaces.h"
 
 #include <QFile>
 #include <QPainter>
@@ -75,7 +77,43 @@ public:
                            const std::vector<qreal>& columnWeights,
                            qreal y,
                            const QRectF& pageRect);
+
+    /// Header of a custom column in the exported tables ("Trench Depth (in)")
+    static QString getColumnHeader(const PDFMarkupColumn& column);
+
+    /// Header of the total of a custom column ("Total Trench Volume (cu yd)")
+    static QString getTotalHeader(const PDFMarkupColumn& column);
+
+    /// Exported text of a custom column (numbers without the unit)
+    static QString getColumnExportText(const PDFMarkupsListItem& item, size_t columnIndex);
 };
+
+QString PDFMarkupsListHelper::getColumnHeader(const PDFMarkupColumn& column)
+{
+    return column.unit.isEmpty() || !column.isNumeric() || column.type == PDFMarkupColumnType::Check ? column.name : QString("%1 (%2)").arg(column.name, column.unit);
+}
+
+QString PDFMarkupsListHelper::getTotalHeader(const PDFMarkupColumn& column)
+{
+    const QString name = getColumnHeader(column);
+    return column.total == PDFMarkupColumnTotal::Average ? PDFTranslationContext::tr("Average %1").arg(name) : PDFTranslationContext::tr("Total %1").arg(name);
+}
+
+QString PDFMarkupsListHelper::getColumnExportText(const PDFMarkupsListItem& item, size_t columnIndex)
+{
+    if (!item.columns || columnIndex >= item.columnValues.size() || !item.columnValues[columnIndex].applies)
+    {
+        return QString();
+    }
+
+    const PDFMarkupColumn& column = (*item.columns)[columnIndex];
+    const PDFMarkupColumnValue& value = item.columnValues[columnIndex];
+    if (value.hasNumber() && column.type != PDFMarkupColumnType::Check)
+    {
+        return PDFMarkupColumnSet::formatNumber(column, value.number, false);
+    }
+    return value.text;
+}
 
 QString PDFMarkupsListItem::getLabel() const
 {
@@ -291,7 +329,12 @@ PDFMarkupsListItems PDFMarkupsList::collect(const PDFDocument* document)
     const PDFObjectStorage* storage = &document->getStorage();
     const PDFCatalog* catalog = document->getCatalog();
     const QStringList sheetNames = getSheetNames(document);
+    const PDFSpaceList spaces = PDFSpaces::collect(document);
     PDFDocumentDataLoaderDecorator loader(document);
+
+    // Custom columns, shared by all items
+    PDFMarkupColumns columnList = PDFMarkupColumnSet::getColumns(document);
+    const PDFMarkupColumnsPtr columns = columnList.empty() ? PDFMarkupColumnsPtr() : std::make_shared<const PDFMarkupColumns>(std::move(columnList));
 
     // Index of the item of each listed annotation (replies can be on another page,
     // than the annotation they reply to, so they are assigned after all pages are read)
@@ -336,6 +379,12 @@ PDFMarkupsListItems PDFMarkupsList::collect(const PDFDocument* document)
 
             const PDFDictionary* dictionary = storage->getDictionaryFromObject(storage->getObject(annotationReference));
 
+            // Spaces are the areas, into which the markups are grouped, not markups
+            if (PDFSpaces::isSpace(dictionary))
+            {
+                continue;
+            }
+
             // Measured values
             const PDFMeasure measure = PDFMeasure::parse(storage, dictionary ? dictionary->get("Measure") : PDFObject());
             const bool isMeasureValid = measure.isRectilinear() && measure.getUnitsPerUserSpaceUnit() > 0.0;
@@ -353,6 +402,7 @@ PDFMarkupsListItems PDFMarkupsList::collect(const PDFDocument* document)
             item.modified = annotation->getLastModifiedDateTime().isValid() ? annotation->getLastModifiedDateTime() : markupAnnotation->getCreationDate();
             item.color = PDFAnnotation::getFillColorFromAnnotationColor(annotation->getColor(), 1.0);
             item.rectangle = annotation->getRectangle();
+            item.space = PDFSpaces::findSpaceName(spaces, item.pageIndex, PDFSpaces::getReferencePoints(annotation.data()));
             item.layer = PDFMarkupLayers::getAnnotationLayerName(storage, annotationReference);
             item.hidden = annotation->getFlags().testFlag(PDFAnnotation::Hidden);
 
@@ -451,19 +501,83 @@ PDFMarkupsListItems PDFMarkupsList::collect(const PDFDocument* document)
         item.replies << (author.isEmpty() ? text : QString("%1: %2").arg(author, text));
     }
 
+    // Custom columns - formulas can use the status, so they are evaluated after the replies
+    if (columns)
+    {
+        for (PDFMarkupsListItem& item : items)
+        {
+            PDFMarkupColumnSet::evaluate(columns, item, PDFMarkupColumnSet::getValues(storage, item.annotation));
+        }
+    }
+
     return items;
 }
 
-PDFMarkupsSummaryItems PDFMarkupsList::summarize(const PDFMarkupsListItems& items)
+PDFMarkupColumnsPtr PDFMarkupsList::getColumns(const PDFMarkupsListItems& items)
+{
+    for (const PDFMarkupsListItem& item : items)
+    {
+        if (item.columns)
+        {
+            return item.columns;
+        }
+    }
+    return PDFMarkupColumnsPtr();
+}
+
+QString PDFMarkupsList::getColumnCellText(const PDFMarkupsListItem& item, size_t columnIndex)
+{
+    if (columnIndex >= item.columnValues.size() || !item.columnValues[columnIndex].applies)
+    {
+        return QString();
+    }
+    return item.columnValues[columnIndex].text;
+}
+
+QString PDFMarkupsList::getColumnTotalText(const PDFMarkupsSummaryItem& item, size_t columnIndex)
+{
+    if (!item.columns || columnIndex >= item.columnTotals.size() || std::isnan(item.columnTotals[columnIndex]))
+    {
+        return QString();
+    }
+    return PDFMarkupColumnSet::formatNumber((*item.columns)[columnIndex], item.columnTotals[columnIndex], true);
+}
+
+PDFReal PDFMarkupsSummaryItem::getColumnTotal(const QString& columnName) const
+{
+    if (!columns)
+    {
+        return qQNaN();
+    }
+
+    const QString name = columnName.simplified();
+    for (size_t i = 0; i < columns->size() && i < columnTotals.size(); ++i)
+    {
+        if ((*columns)[i].name.simplified().compare(name, Qt::CaseInsensitive) == 0)
+        {
+            return columnTotals[i];
+        }
+    }
+    return qQNaN();
+}
+
+bool PDFMarkupsList::hasSpaces(const PDFMarkupsListItems& items)
+{
+    return std::any_of(items.cbegin(), items.cend(), [](const PDFMarkupsListItem& item) { return !item.space.isEmpty(); });
+}
+
+PDFMarkupsSummaryItems PDFMarkupsList::summarize(const PDFMarkupsListItems& items, bool bySpace)
 {
     PDFMarkupsSummaryItems summary;
 
     for (const PDFMarkupsListItem& item : items)
     {
         const QString label = item.getLabel();
+        const QString space = bySpace ? item.space : QString();
         auto it = std::find_if(summary.begin(), summary.end(), [&](const PDFMarkupsSummaryItem& summaryItem)
         {
             return summaryItem.label == label &&
+                   summaryItem.space == space &&
                    summaryItem.kind == item.kind &&
                    (!item.hasLength() || !summaryItem.hasLength || summaryItem.lengthUnit == item.lengthUnit) &&
                    (!item.hasArea() || !summaryItem.hasArea || summaryItem.areaUnit == item.areaUnit);
@@ -472,6 +586,7 @@ PDFMarkupsSummaryItems PDFMarkupsList::summarize(const PDFMarkupsListItems& item
         if (it == summary.end())
         {
             PDFMarkupsSummaryItem summaryItem;
+            summaryItem.space = space;
             summaryItem.label = label;
             summaryItem.kind = item.kind;
             summary.push_back(summaryItem);
@@ -480,6 +595,29 @@ PDFMarkupsSummaryItems PDFMarkupsList::summarize(const PDFMarkupsListItems& item
 
         ++it->count;
         ++it->statusCounts[size_t(item.status)];
+
+        if (item.columns)
+        {
+            const size_t columnCount = item.columns->size();
+            if (it->columnTotals.size() != columnCount)
+            {
+                it->columns = item.columns;
+                it->columnTotals.assign(columnCount, qQNaN());
+                it->columnValueCounts.assign(columnCount, 0);
+            }
+
+            for (size_t i = 0; i < columnCount && i < item.columnValues.size(); ++i)
+            {
+                const PDFMarkupColumnValue& value = item.columnValues[i];
+                if ((*item.columns)[i].total == PDFMarkupColumnTotal::None || !value.applies || !value.hasNumber())
+                {
+                    continue;
+                }
+
+                it->columnTotals[i] = (it->columnValueCounts[i] == 0 ? 0.0 : it->columnTotals[i]) + value.number;
+                ++it->columnValueCounts[i];
+            }
+        }
 
         if (item.hasLength())
         {
@@ -496,8 +634,25 @@ PDFMarkupsSummaryItems PDFMarkupsList::summarize(const PDFMarkupsListItems& item
         }
     }
 
+    // Averages of the columns
+    for (PDFMarkupsSummaryItem& summaryItem : summary)
+    {
+        for (size_t i = 0; i < summaryItem.columnTotals.size(); ++i)
+        {
+            if ((*summaryItem.columns)[i].total == PDFMarkupColumnTotal::Average && summaryItem.columnValueCounts[i] > 0)
+            {
+                summaryItem.columnTotals[i] /= PDFReal(summaryItem.columnValueCounts[i]);
+            }
+        }
+    }
+
     std::stable_sort(summary.begin(), summary.end(), [](const PDFMarkupsSummaryItem& left, const PDFMarkupsSummaryItem& right)
     {
+        if (left.space != right.space)
+        {
+            return PDFSpaces::compareNames(left.space, right.space) < 0;
+        }
+
         const int leftOrder = PDFMarkupsListHelper::getKindOrder(left.kind);
         const int rightOrder = PDFMarkupsListHelper::getKindOrder(right.kind);
         if (leftOrder != rightOrder)
@@ -697,6 +852,8 @@ QString PDFMarkupsList::getColumnTitle(Column column)
     {
         case ColumnSheet:
             return PDFTranslationContext::tr("Sheet");
+        case ColumnSpace:
+            return PDFTranslationContext::tr("Space");
         case ColumnKind:
             return PDFTranslationContext::tr("Type");
         case ColumnSubject:
@@ -771,6 +928,8 @@ QString PDFMarkupsList::getCellText(const PDFMarkupsListItem& item, Column colum
     {
         case ColumnSheet:
             return item.sheet;
+        case ColumnSpace:
+            return item.space;
         case ColumnKind:
             return getKindName(item.kind);
         case ColumnSubject:
@@ -803,6 +962,7 @@ std::vector<QStringList> PDFMarkupsList::createTable(const PDFMarkupsListItems& 
     QStringList header;
     header << getColumnTitle(ColumnSheet)
            << PDFTranslationContext::tr("Page")
+           << getColumnTitle(ColumnSpace)
            << getColumnTitle(ColumnKind)
            << getColumnTitle(ColumnSubject)
            << getColumnTitle(ColumnContents)
@@ -819,6 +979,16 @@ std::vector<QStringList> PDFMarkupsList::createTable(const PDFMarkupsListItems& 
            << PDFTranslationContext::tr("Color")
            << getColumnTitle(ColumnReplies)
            << getColumnTitle(ColumnLayer);
+
+    // Custom columns - numbers without the unit (the unit is in the header), so they can be summed
+    const PDFMarkupColumnsPtr columns = getColumns(items);
+    if (columns)
+    {
+        for (const PDFMarkupColumn& column : *columns)
+        {
+            header << PDFMarkupsListHelper::getColumnHeader(column);
+        }
+    }
     table.push_back(header);
 
     for (const PDFMarkupsListItem& item : items)
@@ -826,6 +996,7 @@ std::vector<QStringList> PDFMarkupsList::createTable(const PDFMarkupsListItems& 
         QStringList row;
         row << item.sheet
             << QString::number(item.pageIndex + 1)
+            << item.space
             << getKindName(item.kind)
             << item.subject
             << item.contents
@@ -842,6 +1013,13 @@ std::vector<QStringList> PDFMarkupsList::createTable(const PDFMarkupsListItems& 
             << (item.color.isValid() ? item.color.name() : QString())
             << item.replies.join(QStringLiteral(" | "))
             << getCellText(item, ColumnLayer);
+        if (columns)
+        {
+            for (size_t i = 0; i < columns->size(); ++i)
+            {
+                row << PDFMarkupsListHelper::getColumnExportText(item, i);
+            }
+        }
         table.push_back(row);
     }
 
@@ -851,8 +1029,13 @@ std::vector<QStringList> PDFMarkupsList::createTable(const PDFMarkupsListItems& 
 std::vector<QStringList> PDFMarkupsList::createSummaryTable(const PDFMarkupsSummaryItems& items)
 {
     std::vector<QStringList> table;
+    const bool bySpace = std::any_of(items.cbegin(), items.cend(), [](const PDFMarkupsSummaryItem& item) { return !item.space.isEmpty(); });
 
     QStringList header;
+    if (bySpace)
+    {
+        header << getColumnTitle(ColumnSpace);
+    }
     header << PDFTranslationContext::tr("Item")
            << getColumnTitle(ColumnKind)
            << PDFTranslationContext::tr("Count")
@@ -862,11 +1045,39 @@ std::vector<QStringList> PDFMarkupsList::createSummaryTable(const PDFMarkupsSumm
     {
         header << getStatusName(PDFMarkupStatus(i));
     }
+
+    // Totals of the custom columns
+    PDFMarkupColumnsPtr columns;
+    for (const PDFMarkupsSummaryItem& item : items)
+    {
+        if (item.columns)
+        {
+            columns = item.columns;
+            break;
+        }
+    }
+    std::vector<size_t> totalColumns;
+    if (columns)
+    {
+        for (size_t i = 0; i < columns->size(); ++i)
+        {
+            const PDFMarkupColumn& column = (*columns)[i];
+            if (column.total != PDFMarkupColumnTotal::None)
+            {
+                totalColumns.push_back(i);
+                header << PDFMarkupsListHelper::getTotalHeader(column);
+            }
+        }
+    }
     table.push_back(header);
 
     for (const PDFMarkupsSummaryItem& item : items)
     {
         QStringList row;
+        if (bySpace)
+        {
+            row << PDFSpaces::getDisplayName(item.space);
+        }
         row << item.label
             << getKindName(item.kind)
             << QString::number(item.count)
@@ -875,6 +1086,10 @@ std::vector<QStringList> PDFMarkupsList::createSummaryTable(const PDFMarkupsSumm
         for (int statusCount : item.statusCounts)
         {
             row << QString::number(statusCount);
+        }
+        for (size_t columnIndex : totalColumns)
+        {
+            row << getColumnTotalText(item, columnIndex);
         }
         table.push_back(row);
     }
@@ -1089,26 +1304,65 @@ bool PDFMarkupsList::writePdfReport(const QString& fileName, const QString& titl
     // Takeoff summary
     drawLine(PDFTranslationContext::tr("Takeoff Summary"), headingFont, gap * 0.25);
     painter.setFont(textFont);
-    y = PDFMarkupsListHelper::drawTable(&writer, &painter, createSummaryTable(summarize(items)), { 3.0, 1.2, 0.8, 1.5, 1.5, 0.8, 0.8, 0.8, 0.8, 0.8 }, y, pageRect);
+    const bool bySpace = hasSpaces(items);
+    std::vector<qreal> summaryWeights = { 3.0, 1.2, 0.8, 1.5, 1.5, 0.8, 0.8, 0.8, 0.8, 0.8 };
+    if (bySpace)
+    {
+        summaryWeights.insert(summaryWeights.begin(), 2.0);
+    }
+    const std::vector<QStringList> summaryTable = createSummaryTable(summarize(items, bySpace));
+    if (!summaryTable.empty())
+    {
+        // Totals of the custom columns
+        summaryWeights.resize(size_t(summaryTable.front().size()), 1.4);
+    }
+    y = PDFMarkupsListHelper::drawTable(&writer, &painter, summaryTable, summaryWeights, y, pageRect);
     y += gap;
 
-    // List of the markups
+    // List of the markups (with the space, if the markups lie in spaces)
+    std::vector<Column> columns = { ColumnSheet, ColumnKind, ColumnSubject, ColumnContents, ColumnMeasurement, ColumnStatus, ColumnAuthor, ColumnDate };
+    std::vector<qreal> columnWeights = { 1.2, 1.0, 1.4, 3.0, 1.6, 0.8, 1.0, 1.2, 2.0 };
+    if (bySpace)
+    {
+        columns.insert(columns.begin() + 1, ColumnSpace);
+        columnWeights.insert(columnWeights.begin() + 1, 1.2);
+    }
+
     std::vector<QStringList> table;
     QStringList header;
-    for (Column column : { ColumnSheet, ColumnKind, ColumnSubject, ColumnContents, ColumnMeasurement, ColumnStatus, ColumnAuthor, ColumnDate, ColumnReplies })
+    for (Column column : columns)
     {
         header << getColumnTitle(column);
+    }
+    header << getColumnTitle(ColumnReplies);
+
+    // Custom columns
+    const PDFMarkupColumnsPtr customColumns = getColumns(items);
+    if (customColumns)
+    {
+        for (const PDFMarkupColumn& column : *customColumns)
+        {
+            header << column.name;
+            columnWeights.push_back(1.1);
+        }
     }
     table.push_back(header);
 
     for (const PDFMarkupsListItem& item : items)
     {
         QStringList row;
-        for (Column column : { ColumnSheet, ColumnKind, ColumnSubject, ColumnContents, ColumnMeasurement, ColumnStatus, ColumnAuthor, ColumnDate })
+        for (Column column : columns)
         {
             row << getCellText(item, column);
         }
         row << item.replies.join(QChar('\n'));
+        if (customColumns)
+        {
+            for (size_t i = 0; i < customColumns->size(); ++i)
+            {
+                row << getColumnCellText(item, i);
+            }
+        }
         table.push_back(row);
     }
 
@@ -1120,7 +1374,7 @@ bool PDFMarkupsList::writePdfReport(const QString& fileName, const QString& titl
     }
     drawLine(PDFTranslationContext::tr("Markups"), headingFont, gap * 0.25);
     painter.setFont(textFont);
-    PDFMarkupsListHelper::drawTable(&writer, &painter, table, { 1.2, 1.0, 1.4, 3.0, 1.6, 0.8, 1.0, 1.2, 2.0 }, y, pageRect);
+    PDFMarkupsListHelper::drawTable(&writer, &painter, table, columnWeights, y, pageRect);
 
     if (!painter.end())
     {
@@ -1132,6 +1386,374 @@ bool PDFMarkupsList::writePdfReport(const QString& fileName, const QString& titl
     }
 
     return true;
+}
+
+PDFXlsxWorkbook PDFMarkupsList::createTakeoffWorkbook(const PDFMarkupsListItems& items, const QString& title, bool sheetTabs)
+{
+    using Cell = PDFXlsxWorkbook::Cell;
+    using Row = PDFXlsxWorkbook::Row;
+
+    // Columns of the sheet of all markups
+    enum MarkupColumn
+    {
+        MarkupSheet, MarkupPage, MarkupKind, MarkupItem, MarkupSubject, MarkupContents,
+        MarkupLength, MarkupLengthUnit, MarkupArea, MarkupAreaUnit, MarkupAngle, MarkupScale,
+        MarkupStatus, MarkupStatusBy, MarkupAuthor, MarkupDate, MarkupColor, MarkupReplies,
+        MarkupColumnCount
+    };
+
+    struct TakeoffRow
+    {
+        QString label;
+        PDFMarkupKind kind = PDFMarkupKind::Other;
+        TakeoffQuantity quantity = TakeoffQuantity::Count;
+        QString unit;
+        int column = -1;        ///< Index of the custom column of TakeoffQuantity::Column
+
+        bool operator==(const TakeoffRow&) const = default;
+    };
+
+    const PDFMarkupColumnsPtr customColumns = getColumns(items);
+    const int customColumnCount = customColumns ? int(customColumns->size()) : 0;
+
+    auto getTakeoffRows = [&customColumns](const PDFMarkupsListItem& item)
+    {
+        std::vector<TakeoffRow> rows;
+        if (item.hasLength())
+        {
+            rows.push_back({ item.getLabel(), item.kind, TakeoffQuantity::Length, item.lengthUnit, -1 });
+        }
+        if (item.hasArea())
+        {
+            rows.push_back({ item.getLabel(), item.kind, TakeoffQuantity::Area, item.areaUnit, -1 });
+        }
+        if (rows.empty())
+        {
+            rows.push_back({ item.getLabel(), item.kind, TakeoffQuantity::Count, PDFTranslationContext::tr("ea"), -1 });
+        }
+
+        // Summed custom columns (trench volume, labor hours)
+        if (customColumns)
+        {
+            for (size_t i = 0; i < customColumns->size() && i < item.columnValues.size(); ++i)
+            {
+                const PDFMarkupColumn& column = (*customColumns)[i];
+                const PDFMarkupColumnValue& value = item.columnValues[i];
+                if (column.total == PDFMarkupColumnTotal::Sum && value.applies && value.hasNumber())
+                {
+                    rows.push_back({ item.getLabel(), item.kind, TakeoffQuantity::Column, column.unit, int(i) });
+                }
+            }
+        }
+        return rows;
+    };
+
+    auto getValue = [](const PDFMarkupsListItem& item, const TakeoffRow& row)
+    {
+        switch (row.quantity)
+        {
+            case TakeoffQuantity::Length:
+                return item.length;
+            case TakeoffQuantity::Area:
+                return item.area;
+            case TakeoffQuantity::Column:
+                return item.columnValues[size_t(row.column)].number;
+            default:
+                return 1.0;
+        }
+    };
+
+    auto getQuantityName = [&customColumns](const TakeoffRow& row)
+    {
+        switch (row.quantity)
+        {
+            case TakeoffQuantity::Length:
+                return PDFTranslationContext::tr("Length");
+            case TakeoffQuantity::Area:
+                return PDFTranslationContext::tr("Area");
+            case TakeoffQuantity::Column:
+                return (*customColumns)[size_t(row.column)].name;
+            default:
+                return PDFTranslationContext::tr("Count");
+        }
+    };
+
+    // Rows of the takeoff - counts, then measurements, ordered by the label
+    std::vector<TakeoffRow> takeoffRows;
+    std::vector<PDFInteger> pageIndices;
+    std::map<PDFInteger, QString> sheetNames;
+    for (const PDFMarkupsListItem& item : items)
+    {
+        for (const TakeoffRow& row : getTakeoffRows(item))
+        {
+            if (std::find(takeoffRows.cbegin(), takeoffRows.cend(), row) == takeoffRows.cend())
+            {
+                takeoffRows.push_back(row);
+            }
+        }
+
+        if (!sheetNames.count(item.pageIndex))
+        {
+            pageIndices.push_back(item.pageIndex);
+            sheetNames[item.pageIndex] = item.sheet;
+        }
+    }
+    std::sort(pageIndices.begin(), pageIndices.end());
+    std::stable_sort(takeoffRows.begin(), takeoffRows.end(), [](const TakeoffRow& left, const TakeoffRow& right)
+    {
+        const int leftOrder = PDFMarkupsListHelper::getKindOrder(left.kind);
+        const int rightOrder = PDFMarkupsListHelper::getKindOrder(right.kind);
+        if (leftOrder != rightOrder)
+        {
+            return leftOrder < rightOrder;
+        }
+
+        const int labelOrder = QString::localeAwareCompare(left.label, right.label);
+        if (labelOrder != 0)
+        {
+            return labelOrder < 0;
+        }
+
+        if (left.quantity != right.quantity)
+        {
+            return left.quantity < right.quantity;
+        }
+
+        return left.column < right.column;
+    });
+
+    const QString summarySheetName = PDFXlsxWorkbook::sanitizeSheetName(PDFTranslationContext::tr("Takeoff Summary"));
+    QString markupsSheetName = PDFXlsxWorkbook::sanitizeSheetName(PDFTranslationContext::tr("All Markups"));
+    if (markupsSheetName.compare(summarySheetName, Qt::CaseInsensitive) == 0)
+    {
+        markupsSheetName += QStringLiteral(" (2)");
+    }
+    const QString markups = PDFXlsxWorkbook::quoteSheetName(markupsSheetName) + QChar('!');
+
+    auto getColumnRange = [&markups](int column)
+    {
+        const QString name = PDFXlsxWorkbook::getColumnName(column);
+        return QString("%1$%2:$%2").arg(markups, name);
+    };
+
+    // Formula of the quantity of the row on the page and its value
+    auto createQuantityCell = [&](const TakeoffRow& row, PDFInteger pageIndex)
+    {
+        QString criteria = QString("%1,%2,%3,%4,%5,%6").arg(getColumnRange(MarkupPage)).arg(pageIndex + 1)
+                                                        .arg(getColumnRange(MarkupKind), PDFXlsxWorkbook::getExactCriterion(getKindName(row.kind)))
+                                                        .arg(getColumnRange(MarkupItem), PDFXlsxWorkbook::getExactCriterion(row.label));
+        QString formula;
+        int style = PDFXlsxWorkbook::StyleNumber;
+        switch (row.quantity)
+        {
+            case TakeoffQuantity::Count:
+                formula = QString("COUNTIFS(%1)").arg(criteria);
+                style = PDFXlsxWorkbook::StyleInteger;
+                break;
+            case TakeoffQuantity::Length:
+                formula = QString("SUMIFS(%1,%2,%3,%4)").arg(getColumnRange(MarkupLength), criteria, getColumnRange(MarkupLengthUnit), PDFXlsxWorkbook::getExactCriterion(row.unit));
+                break;
+            case TakeoffQuantity::Area:
+                formula = QString("SUMIFS(%1,%2,%3,%4)").arg(getColumnRange(MarkupArea), criteria, getColumnRange(MarkupAreaUnit), PDFXlsxWorkbook::getExactCriterion(row.unit));
+                break;
+            case TakeoffQuantity::Column:
+                formula = QString("SUMIFS(%1,%2)").arg(getColumnRange(MarkupColumnCount + row.column), criteria);
+                break;
+        }
+
+        PDFReal value = 0.0;
+        bool found = false;
+        for (const PDFMarkupsListItem& item : items)
+        {
+            if (item.pageIndex == pageIndex)
+            {
+                const std::vector<TakeoffRow> itemRows = getTakeoffRows(item);
+                if (std::find(itemRows.cbegin(), itemRows.cend(), row) != itemRows.cend())
+                {
+                    value += getValue(item, row);
+                    found = true;
+                }
+            }
+        }
+
+        return std::make_pair(found ? Cell::createFormula(formula, value, style) : Cell(), value);
+    };
+
+    PDFXlsxWorkbook workbook;
+
+    // Summary - items in the rows, sheets in the columns
+    {
+        std::vector<Row> rows;
+        rows.push_back({ Cell::createText(title.trimmed().isEmpty() ? PDFTranslationContext::tr("Takeoff Summary")
+                                                                    : PDFTranslationContext::tr("Takeoff Summary - %1").arg(title.trimmed()),
+                                          PDFXlsxWorkbook::StyleTitle) });
+        rows.push_back({ });
+
+        Row header = { Cell::createText(PDFTranslationContext::tr("Item"), PDFXlsxWorkbook::StyleBold),
+                       Cell::createText(getColumnTitle(ColumnKind), PDFXlsxWorkbook::StyleBold),
+                       Cell::createText(PDFTranslationContext::tr("Quantity"), PDFXlsxWorkbook::StyleBold),
+                       Cell::createText(PDFTranslationContext::tr("Unit"), PDFXlsxWorkbook::StyleBold) };
+        for (PDFInteger pageIndex : pageIndices)
+        {
+            header.push_back(Cell::createText(sheetNames[pageIndex], PDFXlsxWorkbook::StyleBold));
+        }
+        header.push_back(Cell::createText(PDFTranslationContext::tr("Total"), PDFXlsxWorkbook::StyleBold));
+        rows.push_back(std::move(header));
+
+        const int firstSheetColumn = 4;
+        const int lastSheetColumn = firstSheetColumn + int(pageIndices.size()) - 1;
+        for (const TakeoffRow& takeoffRow : takeoffRows)
+        {
+            Row row = { Cell::createText(takeoffRow.label),
+                        Cell::createText(getKindName(takeoffRow.kind)),
+                        Cell::createText(getQuantityName(takeoffRow)),
+                        Cell::createText(takeoffRow.unit) };
+
+            PDFReal total = 0.0;
+            for (PDFInteger pageIndex : pageIndices)
+            {
+                auto [cell, value] = createQuantityCell(takeoffRow, pageIndex);
+                row.push_back(std::move(cell));
+                total += value;
+            }
+
+            const int rowIndex = int(rows.size());
+            const int totalStyle = takeoffRow.quantity == TakeoffQuantity::Count ? PDFXlsxWorkbook::StyleInteger : PDFXlsxWorkbook::StyleBoldNumber;
+            const QString totalFormula = pageIndices.empty() ? QStringLiteral("0")
+                                                             : QString("SUM(%1:%2)").arg(PDFXlsxWorkbook::getCellReference(rowIndex, firstSheetColumn),
+                                                                                         PDFXlsxWorkbook::getCellReference(rowIndex, lastSheetColumn));
+            row.push_back(Cell::createFormula(totalFormula, total, totalStyle));
+            rows.push_back(std::move(row));
+        }
+
+        std::vector<int> widths = { 24, 12, 10, 8 };
+        widths.insert(widths.end(), pageIndices.size(), 14);
+        widths.push_back(12);
+        workbook.addSheet(summarySheetName, std::move(rows), std::move(widths), 3);
+    }
+
+    // All markups
+    auto createMarkupRows = [&customColumns](const PDFMarkupsListItems& markupItems)
+    {
+        std::vector<Row> rows;
+        const QStringList titles = { getColumnTitle(ColumnSheet), PDFTranslationContext::tr("Page"), getColumnTitle(ColumnKind),
+                                     PDFTranslationContext::tr("Item"), getColumnTitle(ColumnSubject), getColumnTitle(ColumnContents),
+                                     PDFTranslationContext::tr("Length"), PDFTranslationContext::tr("Length Unit"),
+                                     PDFTranslationContext::tr("Area"), PDFTranslationContext::tr("Area Unit"),
+                                     PDFTranslationContext::tr("Angle"), PDFTranslationContext::tr("Scale"),
+                                     getColumnTitle(ColumnStatus), PDFTranslationContext::tr("Status By"), getColumnTitle(ColumnAuthor),
+                                     getColumnTitle(ColumnDate), PDFTranslationContext::tr("Color"), getColumnTitle(ColumnReplies) };
+        Q_ASSERT(titles.size() == MarkupColumnCount);
+
+        Row header;
+        for (const QString& text : titles)
+        {
+            header.push_back(Cell::createText(text, PDFXlsxWorkbook::StyleBold));
+        }
+        if (customColumns)
+        {
+            for (const PDFMarkupColumn& column : *customColumns)
+            {
+                header.push_back(Cell::createText(PDFMarkupsListHelper::getColumnHeader(column), PDFXlsxWorkbook::StyleBold));
+            }
+        }
+        rows.push_back(std::move(header));
+
+        for (const PDFMarkupsListItem& item : markupItems)
+        {
+            auto createNumber = [](bool hasValue, PDFReal value) { return hasValue ? Cell::createNumber(value, PDFXlsxWorkbook::StyleNumber) : Cell(); };
+            auto createOptionalText = [](bool hasValue, const QString& text) { return hasValue ? Cell::createText(text) : Cell(); };
+
+            rows.push_back({ Cell::createText(item.sheet),
+                             Cell::createNumber(PDFReal(item.pageIndex + 1)),
+                             Cell::createText(getKindName(item.kind)),
+                             Cell::createText(item.getLabel()),
+                             Cell::createText(item.subject),
+                             Cell::createText(item.contents),
+                             createNumber(item.hasLength(), item.length),
+                             createOptionalText(item.hasLength(), item.lengthUnit),
+                             createNumber(item.hasArea(), item.area),
+                             createOptionalText(item.hasArea(), item.areaUnit),
+                             createNumber(item.hasAngle(), item.angle),
+                             Cell::createText(item.scale),
+                             Cell::createText(getStatusName(item.status)),
+                             Cell::createText(item.statusAuthor),
+                             Cell::createText(item.author),
+                             Cell::createText(getCellText(item, ColumnDate)),
+                             Cell::createText(item.color.isValid() ? item.color.name() : QString()),
+                             Cell::createText(item.replies.join(QStringLiteral(" | "))) });
+
+            if (customColumns)
+            {
+                Row& row = rows.back();
+                for (size_t i = 0; i < customColumns->size(); ++i)
+                {
+                    const PDFMarkupColumn& column = (*customColumns)[i];
+                    const PDFMarkupColumnValue* value = i < item.columnValues.size() ? &item.columnValues[i] : nullptr;
+                    if (!value || !value->applies)
+                    {
+                        row.push_back(Cell());
+                    }
+                    else if (value->hasNumber() && column.type != PDFMarkupColumnType::Check)
+                    {
+                        row.push_back(Cell::createNumber(value->number, PDFXlsxWorkbook::StyleNumber));
+                    }
+                    else
+                    {
+                        row.push_back(value->text.isEmpty() ? Cell() : Cell::createText(value->text));
+                    }
+                }
+            }
+        }
+        return rows;
+    };
+    std::vector<int> markupWidths = { 18, 6, 10, 20, 16, 30, 10, 8, 10, 8, 8, 16, 10, 12, 12, 16, 9, 30 };
+    markupWidths.insert(markupWidths.end(), size_t(customColumnCount), 14);
+    workbook.addSheet(markupsSheetName, createMarkupRows(items), markupWidths, 1);
+
+    // One sheet for each sheet of the plan set
+    if (sheetTabs)
+    {
+        for (PDFInteger pageIndex : pageIndices)
+        {
+            std::vector<Row> rows;
+            rows.push_back({ Cell::createText(sheetNames[pageIndex], PDFXlsxWorkbook::StyleTitle) });
+            rows.push_back({ });
+            rows.push_back({ Cell::createText(PDFTranslationContext::tr("Item"), PDFXlsxWorkbook::StyleBold),
+                             Cell::createText(getColumnTitle(ColumnKind), PDFXlsxWorkbook::StyleBold),
+                             Cell::createText(PDFTranslationContext::tr("Quantity"), PDFXlsxWorkbook::StyleBold),
+                             Cell::createText(PDFTranslationContext::tr("Unit"), PDFXlsxWorkbook::StyleBold),
+                             Cell::createText(PDFTranslationContext::tr("Total"), PDFXlsxWorkbook::StyleBold) });
+
+            for (const TakeoffRow& takeoffRow : takeoffRows)
+            {
+                auto [cell, value] = createQuantityCell(takeoffRow, pageIndex);
+                Q_UNUSED(value);
+                if (cell.type != Cell::Type::Empty)
+                {
+                    rows.push_back({ Cell::createText(takeoffRow.label),
+                                     Cell::createText(getKindName(takeoffRow.kind)),
+                                     Cell::createText(getQuantityName(takeoffRow)),
+                                     Cell::createText(takeoffRow.unit),
+                                     std::move(cell) });
+                }
+            }
+
+            rows.push_back({ });
+            rows.push_back({ });
+
+            PDFMarkupsListItems pageItems;
+            std::copy_if(items.cbegin(), items.cend(), std::back_inserter(pageItems), [pageIndex](const PDFMarkupsListItem& item) { return item.pageIndex == pageIndex; });
+            for (Row& row : createMarkupRows(pageItems))
+            {
+                rows.push_back(std::move(row));
+            }
+
+            workbook.addSheet(sheetNames[pageIndex].isEmpty() ? PDFTranslationContext::tr("Page %1").arg(pageIndex + 1) : sheetNames[pageIndex], std::move(rows), markupWidths);
+        }
+    }
+
+    return workbook;
 }
 
 }   // namespace pdf

@@ -3446,11 +3446,118 @@ void PDFFontCache::setDocument(const PDFModifiedDocument& document)
         if (document.hasReset() || document.hasPageContentsChanged())
         {
             m_fontCache.clear();
+            m_fontObjects.clear();
             m_realizedFontCache.clear();
             m_textDrawingFontCache.clear();
             clearTextDrawingApplicationFonts();
         }
+        else if (m_document)
+        {
+            // Other changes (annotations) keep the fonts of the pages. But a font of an
+            // appearance stream can be replaced by another font under the same reference -
+            // after an undo, new objects get the object numbers of the undone ones - so the
+            // fonts, whose objects are not the same anymore, are removed.
+            std::vector<PDFObjectReference> changedFonts;
+            for (const auto& [reference, objects] : m_fontObjects)
+            {
+                const bool isChanged = std::any_of(objects.cbegin(), objects.cend(), [this](const std::pair<PDFObjectReference, PDFObject>& item)
+                {
+                    return m_document->getObjectByReference(item.first) != item.second;
+                });
+
+                if (isChanged)
+                {
+                    changedFonts.push_back(reference);
+                }
+            }
+
+            for (const PDFObjectReference& reference : changedFonts)
+            {
+                removeFont(reference);
+            }
+        }
     }
+}
+
+PDFFontCache::FontObjects PDFFontCache::getFontObjects(const PDFDocument* document, PDFObjectReference reference)
+{
+    // Objects are searched breadth first, the count is limited (type 3 fonts can refer
+    // to large resource dictionaries), the font dictionary is always the first object
+    constexpr size_t MAXIMUM_OBJECT_COUNT = 64;
+
+    FontObjects objects;
+    if (!document)
+    {
+        return objects;
+    }
+
+    std::set<PDFObjectReference> visited;
+    std::vector<PDFObjectReference> queue = { reference };
+    for (size_t i = 0; i < queue.size() && objects.size() < MAXIMUM_OBJECT_COUNT; ++i)
+    {
+        const PDFObjectReference currentReference = queue[i];
+        if (!visited.insert(currentReference).second)
+        {
+            continue;
+        }
+
+        const PDFObject& object = document->getObjectByReference(currentReference);
+        objects.emplace_back(currentReference, object);
+
+        std::vector<const PDFObject*> stack = { &object };
+        while (!stack.empty())
+        {
+            const PDFObject* current = stack.back();
+            stack.pop_back();
+
+            if (current->isReference())
+            {
+                queue.push_back(current->getReference());
+            }
+            else if (const PDFArray* array = current->isArray() ? current->getArray() : nullptr)
+            {
+                for (size_t j = 0, count = array->getCount(); j < count; ++j)
+                {
+                    stack.push_back(&array->getItem(j));
+                }
+            }
+            else if (const PDFDictionary* dictionary = current->isDictionary() ? current->getDictionary() : (current->isStream() ? current->getStream()->getDictionary() : nullptr))
+            {
+                for (size_t j = 0, count = dictionary->getCount(); j < count; ++j)
+                {
+                    stack.push_back(&dictionary->getValue(j));
+                }
+            }
+        }
+    }
+
+    return objects;
+}
+
+void PDFFontCache::removeFont(PDFObjectReference reference)
+{
+    auto it = m_fontCache.find(reference);
+    if (it != m_fontCache.end())
+    {
+        const PDFFontPointer font = it->second;
+        m_fontCache.erase(it);
+
+        for (auto realizedIt = m_realizedFontCache.begin(); realizedIt != m_realizedFontCache.end();)
+        {
+            if (realizedIt->first.first == font)
+            {
+                realizedIt = m_realizedFontCache.erase(realizedIt);
+            }
+            else
+            {
+                ++realizedIt;
+            }
+        }
+
+        m_textDrawingFontCache.erase(font);
+    }
+
+    m_fontObjects.erase(reference);
 }
 
 const PDFFontCache::TextDrawingFontInfo* PDFFontCache::getFontForTextDrawing(const PDFFontPointer& font, PDFRenderErrorReporter* reporter) const
@@ -3538,8 +3645,10 @@ PDFFontPointer PDFFontCache::getFont(const PDFObject& fontObject, const QByteArr
             {
                 // We have exceeded the cache limit. Clear the cache.
                 m_fontCache.clear();
+                m_fontObjects.clear();
             }
 
+            m_fontObjects[reference] = getFontObjects(m_document, reference);
             it = m_fontCache.insert(std::make_pair(reference, qMove(font))).first;
         }
         return it->second;
@@ -3617,6 +3726,7 @@ void PDFFontCache::shrink()
         if (m_fontCache.size() >= m_fontCacheLimit)
         {
             m_fontCache.clear();
+            m_fontObjects.clear();
         }
         if (m_realizedFontCache.size() >= m_realizedFontCacheLimit)
         {

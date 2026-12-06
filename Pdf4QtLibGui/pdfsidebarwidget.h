@@ -145,6 +145,9 @@ public:
     /// Returns the width of the strip of the icons of the navigation pane
     int getNavigationStripWidth() const;
 
+    /// Returns the organizer of the pages (only in the editor, otherwise nullptr)
+    PDFPageOrganizerUI* getPageOrganizer() const { return m_pageOrganizer; }
+
 signals:
     /// Emitted, when the navigation pane is collapsed to the strip of the icons, or opened
     void navigationCollapsedChanged(bool collapsed);

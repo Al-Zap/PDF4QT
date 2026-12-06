@@ -68,8 +68,17 @@ public:
     /// into the XObject dictionary and painted by the output content).
     void finishTransparencyGroups();
 
-    /// Returns the output content (open transparency groups are finished first)
+    /// Returns the output content (open transparency groups and optional content are finished first)
     const QByteArray& getOutputContent();
+
+    /// Finishes the open transparency groups and the open optional content (marked content
+    /// sequences of the layers of the written elements are closed)
+    void finishOptionalContent();
+
+    /// Property lists of the optional content of the elements (resource category Properties),
+    /// the optional content, which is already present, is referred by its name
+    const PDFDictionaryBuilder& getPropertiesDictionary() { finishOptionalContent(); return m_propertiesDictionary; }
+    void setPropertiesDictionary(PDFDictionaryBuilder newPropertiesDictionary);
 
     /// Resource dictionaries (open transparency groups are finished first)
     const PDFDictionaryBuilder& getFontDictionary() { finishTransparencyGroups(); return m_fontDictionary; }
@@ -129,7 +138,12 @@ private:
         QByteArray outputContent;           ///< Output content of the enclosing group (or of the page)
         PDFPageContentProcessorState state; ///< Current state of the enclosing group (or of the page)
         QRectF boundingBox;                 ///< Bounding box of the elements of the group, in the page coordinate space
+        std::vector<PDFObjectReference> optionalContent; ///< Open optional content of the enclosing group (or of the page)
     };
+
+    /// Closes the optional content (marked content sequences of the layers), which the element
+    /// doesn't belong to, and opens the optional content of the element, which is not open yet
+    void updateOptionalContent(const std::vector<PDFObjectReference>& optionalContent);
 
     /// Finishes transparency groups, which don't contain the element, and starts
     /// transparency groups of the element, which are not yet started.
@@ -192,6 +206,8 @@ private:
     PDFDictionaryBuilder m_xobjectDictionary;
     PDFDictionaryBuilder m_graphicStateDictionary;
     PDFDictionaryBuilder m_shadingDictionary;
+    PDFDictionaryBuilder m_propertiesDictionary;
+    std::vector<PDFObjectReference> m_currentOptionalContent; ///< Open optional content of the current output, from the outermost one
     QByteArray m_outputContent;
     PDFPageContentProcessorState m_currentState;
     PDFFontPointer m_textFont;

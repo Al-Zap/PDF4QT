@@ -332,6 +332,19 @@ public:
     /// \returns true, if the annotation has been modified
     bool removeAnnotationCalloutLine(PDFObjectReference annotation);
 
+    /// Fits the text box of a free text annotation to its text: the width to the
+    /// longest line (at most up to the right edge of the page, longer lines are wrapped),
+    /// the height to the lines. The left and the upper edge of the text box stay.
+    /// \returns true, if the annotation has been modified
+    bool fitAnnotationTextToContents(PDFObjectReference annotation);
+
+    /// Selects the next (or the previous) of the annotations, which overlap at the given
+    /// position, after the selected one (Tab / Shift + Tab, the same as Alt + click).
+    /// \param widgetPos Position in the widget (usually the position of the cursor)
+    /// \param next Next or previous annotation
+    /// \returns true, if an annotation has been selected
+    bool cycleSelectionAt(QPoint widgetPos, bool next);
+
     /// Removes a part of the annotation (a marked region of a text markup, a stroke of an ink)
     /// \returns true, if the annotation has been modified
     bool removeAnnotationPart(PDFObjectReference annotation, size_t index);
@@ -419,6 +432,11 @@ signals:
     void actionTriggered(const PDFAction* action);
     void documentModified(PDFModifiedDocument document);
     void selectionChanged();
+
+    /// Emitted, when the user asks for copies of the selected annotations at a spacing
+    /// (Multiply in the context menu of the selection). The menu item is shown only
+    /// when something is connected to this signal.
+    void multiplySelectionRequested();
 
 private:
     /// Selected annotation

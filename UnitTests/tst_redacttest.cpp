@@ -34,6 +34,7 @@
 #include "pdfform.h"
 #include "pdfexecutionpolicy.h"
 #include "pdfimage.h"
+#include "pdfoptionalcontent.h"
 
 #include <QtTest>
 #include <QBuffer>
@@ -74,6 +75,7 @@ private slots:
     void test_empty_mark_removed();
     void test_document_data_options();
     void test_structure_tree_removed();
+    void test_optional_content_kept();
     void test_page_marks();
     void test_no_marks();
     void test_write_read_round_trip();
@@ -125,8 +127,8 @@ private:
     /// Returns bounding box of the first occurrence of the word on the page
     static QRectF getWordBoundingBox(const pdf::PDFDocument& document, pdf::PDFInteger pageIndex, const QString& word);
 
-    /// Decomposes the page into the edited content elements
-    static pdf::PDFEditedPageContent getContent(const pdf::PDFDocument& document, pdf::PDFInteger pageIndex);
+    /// Decomposes the page into the edited content elements (hidden layers too, if requested)
+    static pdf::PDFEditedPageContent getContent(const pdf::PDFDocument& document, pdf::PDFInteger pageIndex, bool allLayers = false);
 
     /// Returns true, if any object of the document (decoded stream, string, name) contains the text
     static bool documentContains(const pdf::PDFDocument& document, const QByteArray& text);
@@ -411,7 +413,7 @@ QRectF RedactTest::getWordBoundingBox(const pdf::PDFDocument& document, pdf::PDF
     return QRectF();
 }
 
-pdf::PDFEditedPageContent RedactTest::getContent(const pdf::PDFDocument& document, pdf::PDFInteger pageIndex)
+pdf::PDFEditedPageContent RedactTest::getContent(const pdf::PDFDocument& document, pdf::PDFInteger pageIndex, bool allLayers)
 {
     const pdf::PDFPage* page = document.getCatalog()->getPage(pageIndex);
     pdf::PDFCMSGeneric cms;
@@ -421,7 +423,7 @@ pdf::PDFEditedPageContent RedactTest::getContent(const pdf::PDFDocument& documen
     pdf::PDFModifiedDocument modifiedDocument(const_cast<pdf::PDFDocument*>(&document), &activity);
     fontCache.setDocument(modifiedDocument);
     iccProfileCache.setDocument(modifiedDocument);
-    pdf::PDFPageContentEditorProcessor processor(page, &document, &fontCache, &iccProfileCache, &cms, &activity, QTransform(), pdf::PDFMeshQualitySettings());
+    pdf::PDFPageContentEditorProcessor processor(page, &document, &fontCache, &iccProfileCache, &cms, allLayers ? nullptr : &activity, QTransform(), pdf::PDFMeshQualitySettings());
     processor.processContents();
     return processor.takeEditedPageContent();
 }
@@ -1219,6 +1221,102 @@ void RedactTest::test_structure_tree_removed()
     // Without redacted pages the tree stays
     redacted = redact(test.document, Qt::black);
     QVERIFY(documentContains(redacted, "TAGSECRET"));
+}
+
+void RedactTest::test_optional_content_kept()
+{
+    // Two layers - the hidden one has a text and a form, the visible one a text
+    pdf::PDFDocumentBuilder builder;
+    pdf::PDFObjectReference page = builder.appendPage(QRectF(0, 0, 612, 792));
+    pdf::PDFObjectReference hidden = builder.addObject(createDictionary({ { "Type", pdf::PDFObject::createName("OCG") }, { "Name", pdf::PDFObject::createString("Hidden") } }));
+    pdf::PDFObjectReference visible = builder.addObject(createDictionary({ { "Type", pdf::PDFObject::createName("OCG") }, { "Name", pdf::PDFObject::createString("Visible") } }));
+    pdf::PDFObject fonts = createFontResources(&builder);
+    pdf::PDFObjectReference form = builder.addObject(createStream({ { "Type", pdf::PDFObject::createName("XObject") },
+                                                                    { "Subtype", pdf::PDFObject::createName("Form") },
+                                                                    { "BBox", createRealArray({ 0, 0, 612, 792 }) },
+                                                                    { "OC", pdf::PDFObject::createReference(hidden) },
+                                                                    { "Resources", createDictionary({ { "Font", fonts } }) } },
+                                                                  "BT /F1 12 Tf 72 400 Td (FORMLAYER) Tj ET"));
+    pdf::PDFObjectReference content = builder.addObject(createStream({ }, "/OC /L1 BDC BT /F1 12 Tf 72 600 Td (HIDDENLAYER) Tj ET EMC\n"
+                                                                            "/OC /L2 BDC BT /F1 12 Tf 72 550 Td (VISIBLELAYER) Tj ET EMC\n"
+                                                                            "BT /F1 12 Tf 72 700 Td (SECRET here) Tj ET\n"
+                                                                            "/Fm1 Do\n"));
+    builder.mergeTo(page, createDictionary({ { "Resources", createDictionary({ { "Font", fonts },
+                                                                               { "XObject", createDictionary({ { "Fm1", pdf::PDFObject::createReference(form) } }) },
+                                                                               { "Properties", createDictionary({ { "L1", pdf::PDFObject::createReference(hidden) },
+                                                                                                                  { "L2", pdf::PDFObject::createReference(visible) } }) } }) },
+                                             { "Contents", pdf::PDFObject::createReference(content) } }));
+    pdf::PDFArrayBuilder ocgs;
+    ocgs.appendItem(pdf::PDFObject::createReference(hidden));
+    ocgs.appendItem(pdf::PDFObject::createReference(visible));
+    pdf::PDFArrayBuilder off;
+    off.appendItem(pdf::PDFObject::createReference(hidden));
+    builder.mergeTo(builder.getCatalogReference(), createDictionary({ { "OCProperties", createDictionary({ { "OCGs", pdf::PDFObject::createArray(std::move(ocgs)) },
+                                                                                                           { "D", createDictionary({ { "OFF", pdf::PDFObject::createArray(std::move(off)) } }) } }) } }));
+    const pdf::PDFDocument document = builder.build();
+    // Text of all layers (also of the hidden ones)
+    auto getAllLayersText = [](const pdf::PDFDocument& document)
+    {
+        QString result;
+        pdf::PDFEditedPageContent allContent = getContent(document, 0, true);
+        for (size_t i = 0; i < allContent.getElementCount(); ++i)
+        {
+            if (const pdf::PDFEditedPageContentElementText* textElement = allContent.getElement(i)->asText())
+            {
+                result += textElement->getItemsAsText();
+            }
+        }
+        return result;
+    };
+    QVERIFY(getAllLayersText(document).contains("HIDDENLAYER"));
+    QVERIFY(!getPageText(document, 0).contains("HIDDENLAYER"));
+    QVERIFY(getPageText(document, 0).contains("VISIBLELAYER"));
+
+    // Redaction of another place keeps the layers: the hidden content stays in the file and
+    // hidden, the visible content stays in its layer (it was moved out of it or lost)
+    const QRectF secret = getWordBoundingBox(document, 0, "SECRET");
+    QVERIFY(secret.isValid());
+    QStringList errors;
+    pdf::PDFDocument redacted = redact(addMarks(document, 0, { secret }), Qt::black, pdf::PDFRedact::KeepDocumentData, nullptr, &errors);
+    QVERIFY2(errors.isEmpty(), qPrintable(errors.join("; ")));
+    QVERIFY(!getAllLayersText(redacted).contains("SECRET"));
+    QVERIFY(getAllLayersText(redacted).contains("HIDDENLAYER"));
+    QVERIFY(getAllLayersText(redacted).contains("FORMLAYER"));
+    const QString text = getPageText(redacted, 0);
+    QVERIFY(text.contains("VISIBLELAYER"));
+    QVERIFY(!text.contains("HIDDENLAYER"));
+    QVERIFY(!text.contains("FORMLAYER"));
+
+    pdf::PDFEditedPageContent redactedContent = getContent(redacted, 0, true);
+    std::map<QString, std::vector<pdf::PDFObjectReference>> layers;
+    for (size_t i = 0; i < redactedContent.getElementCount(); ++i)
+    {
+        if (const pdf::PDFEditedPageContentElementText* textElement = redactedContent.getElement(i)->asText())
+        {
+            for (const QString word : { QString("HIDDENLAYER"), QString("VISIBLELAYER"), QString("FORMLAYER"), QString("here") })
+            {
+                if (textElement->getItemsAsText().contains(word))
+                {
+                    layers[word] = textElement->getOptionalContent();
+                }
+            }
+        }
+    }
+    QVERIFY(layers["HIDDENLAYER"] == std::vector<pdf::PDFObjectReference>{ hidden });
+    QVERIFY(layers["FORMLAYER"] == std::vector<pdf::PDFObjectReference>{ hidden });
+    QVERIFY(layers["VISIBLELAYER"] == std::vector<pdf::PDFObjectReference>{ visible });
+    QVERIFY(layers.count("here") && layers["here"].empty());
+
+    // The layers are still turned on and off by the viewer
+    pdf::PDFOptionalContentActivity activity(&redacted, pdf::OCUsage::View, nullptr);
+    QCOMPARE(activity.getState(hidden), pdf::OCState::OFF);
+
+    // Text of a hidden layer under a mark is redacted too
+    const QRectF hiddenText(70, 595, 120, 20);
+    pdf::PDFDocument redactedHidden = redact(addMarks(document, 0, { hiddenText }), Qt::black);
+    QVERIFY(!getAllLayersText(redactedHidden).contains("HIDDENLAYER"));
+    QVERIFY(getAllLayersText(redactedHidden).contains("VISIBLELAYER"));
+    QVERIFY(getAllLayersText(redactedHidden).contains("FORMLAYER"));
 }
 
 void RedactTest::test_page_marks()

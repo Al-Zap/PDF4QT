@@ -41,6 +41,7 @@
         <file>resources/stop.svg</file>
         <file>resources/magnifier.svg</file>
         <file>resources/screenshot-tool.svg</file>
+        <file>resources/zoom-box.svg</file>
         <file>resources/extract-image.svg</file>
         <file>resources/form-settings.svg</file>
         <file>resources/undo.svg</file>
@@ -137,6 +138,7 @@
         <file>resources/ribbon-link-remove.svg</file>
         <file>resources/ribbon-navigation-pane.svg</file>
         <file>resources/ribbon-auto-refresh.svg</file>
+        <file>resources/ribbon-update.svg</file>
         <file>resources/ribbon-reset-settings.svg</file>
         <file>resources/ribbon-page-insert-file.svg</file>
         <file>resources/ribbon-page-blank.svg</file>
@@ -145,6 +147,7 @@
         <file>resources/ribbon-watermark.svg</file>
         <file>resources/ribbon-stamp-remove.svg</file>
         <file>resources/ribbon-compare.svg</file>
+        <file>resources/ribbon-create-pdf.svg</file>
         <file>resources/ribbon-replace-sheets.svg</file>
         <file>resources/ribbon-split-view.svg</file>
         <file>resources/ribbon-page-extract.svg</file>

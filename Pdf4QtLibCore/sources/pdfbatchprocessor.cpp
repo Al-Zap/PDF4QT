@@ -1202,7 +1202,7 @@ PDFBatchAction PDFBatchAction::fromJson(const QJsonObject& object, QString* erro
             PDFPageStamper::StampKinds kinds = PDFPageStamper::None;
             if (object.value(QStringLiteral("headerFooter")).toBool(true))
             {
-                kinds |= PDFPageStamper::HeaderFooter;
+                kinds |= PDFPageStamper::HeaderFooterAndBates;
             }
             if (object.value(QStringLiteral("watermark")).toBool(true))
             {
@@ -1295,6 +1295,12 @@ PDFBatchAction PDFBatchAction::fromJson(const QJsonObject& object, QString* erro
 bool PDFBatchSettings::writesDocument() const
 {
     return std::any_of(actions.cbegin(), actions.cend(), [](const PDFBatchAction& action) { return action.isModifying(); });
+}
+
+bool PDFBatchSettings::writesDocument(const QString& inputFile) const
+{
+    // A batch, which only prints, prints the converted document and writes nothing
+    return writesDocument() || (PDFDocumentCreator::isConvertibleFile(inputFile) && writesFiles());
 }
 
 bool PDFBatchSettings::writesFiles() const
@@ -1393,6 +1399,7 @@ QJsonObject PDFBatchSettings::toJson() const
     object[QStringLiteral("version")] = PDFBatchProcessorHelper::SEQUENCE_VERSION;
     object[QStringLiteral("actions")] = actionArray;
     object[QStringLiteral("output")] = output;
+    object[QStringLiteral("creation")] = creation.toJson();
     return object;
 }
 
@@ -1412,6 +1419,11 @@ PDFBatchSettings PDFBatchSettings::fromJson(const QJsonObject& object, QString* 
             continue;
         }
         settings.actions.push_back(std::move(action));
+    }
+
+    if (object.contains(QStringLiteral("creation")))
+    {
+        settings.creation = PDFDocumentCreatorSettings::fromJson(object.value(QStringLiteral("creation")).toObject());
     }
 
     if (object.contains(QStringLiteral("output")))
@@ -1566,7 +1578,7 @@ QStringList PDFBatchProcessor::getOutputFiles(const QString& inputFile) const
     QStringList files;
     const QString baseName = getOutputBaseName(inputFile);
 
-    if (m_settings.writesDocument())
+    if (m_settings.writesDocument(inputFile))
     {
         files << baseName + QStringLiteral(".pdf");
     }
@@ -1613,15 +1625,17 @@ QString PDFBatchProcessor::getUniqueFileName(const QString& fileName, const QStr
     }
 }
 
-QStringList PDFBatchProcessor::findPdfFiles(const QString& directory, bool recursive)
+QStringList PDFBatchProcessor::findPdfFiles(const QString& directory, bool recursive, bool includeConvertible)
 {
     QStringList files;
-    QDirIterator iterator(directory, QStringList({ QStringLiteral("*.pdf"), QStringLiteral("*.PDF"), QStringLiteral("*.Pdf") }), QDir::Files | QDir::Readable,
-                          recursive ? QDirIterator::Subdirectories : QDirIterator::NoIteratorFlags);
+    QDirIterator iterator(directory, QDir::Files | QDir::Readable, recursive ? QDirIterator::Subdirectories : QDirIterator::NoIteratorFlags);
     while (iterator.hasNext())
     {
         const QString file = QDir::cleanPath(iterator.next());
-        if (!files.contains(file, Qt::CaseInsensitive))
+        const PDFDocumentCreator::FileKind kind = PDFDocumentCreator::getFileKind(file);
+        const bool accepted = kind == PDFDocumentCreator::FileKind::Pdf || (includeConvertible && kind != PDFDocumentCreator::FileKind::Unsupported);
+        const bool isOfficeLockFile = iterator.fileName().startsWith(QStringLiteral("~$"));
+        if (accepted && !isOfficeLockFile && !files.contains(file, Qt::CaseInsensitive))
         {
             files << file;
         }
@@ -1815,26 +1829,50 @@ PDFBatchProcessor::FileResult PDFBatchProcessor::processFileImpl(const QString& 
         return password;
     };
 
-    PDFDocumentReader reader(nullptr, passwordCallback, true, false);
-    context.document = reader.readFromFile(inputFile);
-    if (reader.getReadingResult() != PDFDocumentReader::Result::OK)
+    if (PDFDocumentCreator::isConvertibleFile(inputFile))
     {
-        const QString reason = reader.getReadingResult() == PDFDocumentReader::Result::Cancelled ? PDFTranslationContext::tr("The document is protected by a password.") : reader.getErrorMessage();
-        result.message = PDFTranslationContext::tr("The document cannot be read. %1").arg(reason);
-        return result;
+        // Images and Office files are converted into a PDF document first
+        if (progress)
+        {
+            progress(0, int(m_settings.actions.size()), PDFTranslationContext::tr("Converting to PDF"));
+        }
+
+        PDFDocumentCreator creator(m_settings.creation);
+        PDFDocumentCreator::Result creationResult = creator.createDocument(QStringList(inputFile), PDFDocumentCreator::ProgressCallback(), operationControl);
+        if (isCancelled())
+        {
+            return cancelled();
+        }
+        if (!creationResult.isSuccess())
+        {
+            result.message = PDFTranslationContext::tr("The file cannot be converted to PDF. %1").arg(creationResult.errorMessage);
+            return result;
+        }
+        context.document = std::move(*creationResult.document);
+    }
+    else
+    {
+        PDFDocumentReader reader(nullptr, passwordCallback, true, false);
+        context.document = reader.readFromFile(inputFile);
+        if (reader.getReadingResult() != PDFDocumentReader::Result::OK)
+        {
+            const QString reason = reader.getReadingResult() == PDFDocumentReader::Result::Cancelled ? PDFTranslationContext::tr("The document is protected by a password.") : reader.getErrorMessage();
+            result.message = PDFTranslationContext::tr("The document cannot be read. %1").arg(reason);
+            return result;
+        }
     }
 
     result.pageCount = int(context.document.getCatalog()->getPageCount());
 
     const PDFSecurityHandler* securityHandler = context.document.getStorage().getSecurityHandler();
-    if (m_settings.writesDocument() && securityHandler && !securityHandler->isAllowed(PDFSecurityHandler::Permission::Modify))
+    if (m_settings.writesDocument(inputFile) && securityHandler && !securityHandler->isAllowed(PDFSecurityHandler::Permission::Modify))
     {
         result.status = FileResult::Status::Skipped;
         result.message = PDFTranslationContext::tr("The document does not allow changes. Enter the owner password of the document.");
         return result;
     }
 
-    if (m_settings.writesDocument() && PDFOCRApplyProcessor::hasSignatureFields(&context.document))
+    if (m_settings.writesDocument(inputFile) && PDFOCRApplyProcessor::hasSignatureFields(&context.document))
     {
         context.details << PDFTranslationContext::tr("The signatures of the document are not valid in the processed copy.");
     }
@@ -1868,7 +1906,7 @@ PDFBatchProcessor::FileResult PDFBatchProcessor::processFileImpl(const QString& 
         }
     }
 
-    if (m_settings.writesDocument())
+    if (m_settings.writesDocument(inputFile))
     {
         if (progress)
         {

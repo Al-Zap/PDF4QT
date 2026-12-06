@@ -56,6 +56,7 @@
 #include "pdfocrlanguagesdialog.h"
 #include "pdfocrbatchdialog.h"
 #include "pdfbatchprocessingdialog.h"
+#include "pdfcreatedocumentdialog.h"
 #include "pdfflattendialog.h"
 #include "pdfocrmakesearchable.h"
 
@@ -269,6 +270,7 @@ void PDFActionManager::initActions(QSize iconSize, bool initializeStampActions)
     setShortcut(BookmarkGoToPrevious, QKeySequence("Ctrl+,"));
     setShortcut(FullscreenMode, QKeySequence("Ctrl+L"));
     setShortcut(PageGeometry, QKeySequence("Ctrl+Shift+R"));
+    setShortcut(ToolZoomBox, QKeySequence(Qt::Key_Z));
 
     if (hasActions({ CreateStickyNoteComment, CreateStickyNoteHelp, CreateStickyNoteInsert, CreateStickyNoteKey, CreateStickyNoteNewParagraph, CreateStickyNoteNote, CreateStickyNoteParagraph }))
     {
@@ -687,6 +689,10 @@ void PDFProgramController::initialize(Features features,
     if (QAction* action = m_actionManager->getAction(PDFActionManager::BatchProcessing))
     {
         connect(action, &QAction::triggered, this, &PDFProgramController::onActionBatchProcessingTriggered);
+    }
+    if (QAction* action = m_actionManager->getAction(PDFActionManager::CreateDocument))
+    {
+        connect(action, &QAction::triggered, this, &PDFProgramController::onActionCreateDocumentTriggered);
     }
     if (QAction* action = m_actionManager->getAction(PDFActionManager::MakeSearchable))
     {
@@ -1222,6 +1228,7 @@ void PDFProgramController::initializeToolManager()
     actions.magnifierAction = m_actionManager->getAction(PDFActionManager::ToolMagnifier);
     actions.screenshotToolAction = m_actionManager->getAction(PDFActionManager::ToolScreenshot);
     actions.extractImageAction = m_actionManager->getAction(PDFActionManager::ToolExtractImage);
+    actions.zoomBoxAction = m_actionManager->getAction(PDFActionManager::ToolZoomBox);
     m_toolManager = new pdf::PDFToolManager(m_pdfWidget->getDrawWidgetProxy(), actions, this, m_mainWindow);
     m_pdfWidget->setToolManager(m_toolManager);
     updateMagnifierToolSettings();
@@ -2429,18 +2436,20 @@ void PDFProgramController::onActionRemoveStampsTriggered()
     }
 
     const pdf::PDFInteger headerFooterPages = pdf::PDFPageStamper::getStampedPageCount(m_pdfDocument.data(), pdf::PDFPageStamper::HeaderFooter);
+    const pdf::PDFInteger batesPages = pdf::PDFPageStamper::getStampedPageCount(m_pdfDocument.data(), pdf::PDFPageStamper::Bates);
     const pdf::PDFInteger watermarkPages = pdf::PDFPageStamper::getStampedPageCount(m_pdfDocument.data(), pdf::PDFPageStamper::Watermark);
-    if (headerFooterPages == 0 && watermarkPages == 0)
+    if (headerFooterPages == 0 && batesPages == 0 && watermarkPages == 0)
     {
         QMessageBox::information(m_mainWindow, QApplication::applicationDisplayName(), tr("The document has no headers, footers, Bates numbers or watermarks added by this application."));
         return;
     }
 
     QMessageBox messageBox(QMessageBox::Question, tr("Remove Headers, Footers and Watermarks"),
-                           tr("Headers, footers and Bates numbers are on %1 pages, watermarks on %2 pages. Which of them do you want to remove?").arg(headerFooterPages).arg(watermarkPages),
+                           tr("Headers and footers are on %1 pages, Bates numbers on %2 pages, watermarks on %3 pages. Which of them do you want to remove?").arg(headerFooterPages).arg(batesPages).arg(watermarkPages),
                            QMessageBox::NoButton, m_mainWindow);
     QPushButton* allButton = messageBox.addButton(tr("All"), QMessageBox::AcceptRole);
     QPushButton* headerFooterButton = headerFooterPages > 0 ? messageBox.addButton(tr("Headers and Footers"), QMessageBox::AcceptRole) : nullptr;
+    QPushButton* batesButton = batesPages > 0 ? messageBox.addButton(tr("Bates Numbers"), QMessageBox::AcceptRole) : nullptr;
     QPushButton* watermarkButton = watermarkPages > 0 ? messageBox.addButton(tr("Watermarks"), QMessageBox::AcceptRole) : nullptr;
     messageBox.addButton(QMessageBox::Cancel);
     messageBox.setDefaultButton(allButton);
@@ -2454,6 +2463,10 @@ void PDFProgramController::onActionRemoveStampsTriggered()
     else if (headerFooterButton && messageBox.clickedButton() == headerFooterButton)
     {
         kinds = pdf::PDFPageStamper::HeaderFooter;
+    }
+    else if (batesButton && messageBox.clickedButton() == batesButton)
+    {
+        kinds = pdf::PDFPageStamper::Bates;
     }
     else if (watermarkButton && messageBox.clickedButton() == watermarkButton)
     {
@@ -2597,6 +2610,22 @@ void PDFProgramController::onActionBatchProcessingTriggered()
     if (dialog.exec() == QDialog::Accepted && !dialog.getDocumentToOpen().isEmpty())
     {
         requestOpenDocument(dialog.getDocumentToOpen());
+    }
+}
+
+void PDFProgramController::onActionCreateDocumentTriggered()
+{
+    createDocumentFromFiles(QStringList());
+}
+
+void PDFProgramController::createDocumentFromFiles(const QStringList& files)
+{
+    // The new document is written into a new file, the current document is not changed
+    PDFCreateDocumentDialog dialog(m_mainWindow);
+    dialog.addFiles(files);
+    if (dialog.exec() == QDialog::Accepted && !dialog.getCreatedFile().isEmpty())
+    {
+        requestOpenDocument(dialog.getCreatedFile());
     }
 }
 
@@ -2953,10 +2982,7 @@ void PDFProgramController::readSettings(Settings settingsFlags)
     if (settingsFlags.testFlag(RecentFileSettings) && m_recentFileManager)
     {
         // Load recent files
-        settings.beginGroup("RecentFiles");
-        m_recentFileManager->setRecentFilesLimit(settings.value("MaximumRecentFilesCount", PDFRecentFileManager::getDefaultRecentFiles()).toInt());
-        m_recentFileManager->setRecentFiles(settings.value("RecentFileList", QStringList()).toStringList());
-        settings.endGroup();
+        m_recentFileManager->load();
     }
 
     if (settingsFlags.testFlag(CertificateSettings))
@@ -3024,6 +3050,7 @@ void PDFProgramController::updateActionsAvailability()
     m_actionManager->setEnabled(PDFActionManager::ManageOCRLanguages, !isBusy);
     m_actionManager->setEnabled(PDFActionManager::BatchRecognizeText, !isBusy);
     m_actionManager->setEnabled(PDFActionManager::BatchProcessing, !isBusy);
+    m_actionManager->setEnabled(PDFActionManager::CreateDocument, !isBusy);
     m_actionManager->setEnabled(PDFActionManager::MakeSearchable, hasValidDocument && m_pdfDocument->getCatalog()->getPageCount() > 0 && !(m_makeSearchable && m_makeSearchable->isRunning()));
 
     // Preparation of the scanned pages changes the pages (crop, split, deskew)
@@ -3162,12 +3189,25 @@ void PDFProgramController::updateFileWatcher(bool forceDisable)
 
 void PDFProgramController::requestOpenDocument(const QString& fileName)
 {
+    // Images and Office files are converted into a new PDF document first
+    if (pdf::PDFDocumentCreator::isConvertibleFile(fileName))
+    {
+        createDocumentFromFiles(QStringList(fileName));
+        return;
+    }
+
     if (m_mainWindowInterface && m_mainWindowInterface->openDocumentElsewhere(fileName))
     {
         return;
     }
 
     openDocument(fileName);
+}
+
+bool PDFProgramController::openDocumentFromPlugin(const QString& fileName)
+{
+    requestOpenDocument(fileName);
+    return true;
 }
 
 bool PDFProgramController::isDocumentModified() const
@@ -3177,6 +3217,11 @@ bool PDFProgramController::isDocumentModified() const
 
 void PDFProgramController::openDocument(const QString& fileName)
 {
+    if (pdf::PDFDocumentCreator::isConvertibleFile(fileName))
+    {
+        createDocumentFromFiles(QStringList(fileName));
+        return;
+    }
 
     // Unsaved changes of the old document would be lost (and its recovery
     // copy is removed, when it is closed), so user must decide first.
@@ -3864,11 +3909,8 @@ void PDFProgramController::writeSettings()
     }
     settings.endGroup();
 
-    // Save recent files
-    settings.beginGroup("RecentFiles");
-    settings.setValue("MaximumRecentFilesCount", m_recentFileManager->getRecentFilesLimit());
-    settings.setValue("RecentFileList", m_recentFileManager->getRecentFiles());
-    settings.endGroup();
+    // Recent files are saved by the recent file manager, when they change
+    // (the list is shared by all windows, a window must not write its old copy)
 
     // Save allowed plugins
     settings.beginGroup("Plugins");
@@ -3973,7 +4015,7 @@ void PDFProgramController::onPageLayoutChanged()
 
 void PDFProgramController::onActionOpenTriggered()
 {
-    QString fileName = QFileDialog::getOpenFileName(m_mainWindow, tr("Select PDF document"), m_settings->getDirectory(), tr("PDF document (*.pdf)"));
+    QString fileName = QFileDialog::getOpenFileName(m_mainWindow, tr("Select PDF document"), m_settings->getDirectory(), pdf::PDFDocumentCreator::getFileDialogFilter(true));
     if (!fileName.isEmpty())
     {
         requestOpenDocument(fileName);

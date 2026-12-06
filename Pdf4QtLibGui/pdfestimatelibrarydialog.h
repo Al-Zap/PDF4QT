@@ -83,6 +83,10 @@ public:
     /// Returns the selected assembly, or nullptr
     const pdf::PDFAssembly* getSelectedAssembly() const;
 
+    /// Sets the custom columns of the markups list (name and unit), which can
+    /// price an assembly (basis "Per column total")
+    void setColumns(const std::vector<std::pair<QString, QString>>& columns);
+
     QTabWidget* getTabWidget() const { return m_tabWidget; }
     QTableWidget* getItemsTable() const { return m_itemsTable; }
     QListWidget* getAssembliesList() const { return m_assembliesList; }
@@ -90,6 +94,7 @@ public:
     QLineEdit* getAssemblyNameEdit() const { return m_assemblyNameEdit; }
     QComboBox* getBasisComboBox() const { return m_basisComboBox; }
     QComboBox* getUnitComboBox() const { return m_unitComboBox; }
+    QComboBox* getColumnComboBox() const { return m_columnComboBox; }
     QLabel* getUnitPriceLabel() const { return m_unitPriceLabel; }
     QDoubleSpinBox* getTaxSpinBox() const { return m_taxSpinBox; }
     QDoubleSpinBox* getMarkupSpinBox() const { return m_markupSpinBox; }
@@ -108,6 +113,7 @@ private:
     void onAssemblyNameEdited(const QString& text);
     void onBasisChanged(int index);
     void onUnitEdited(const QString& text);
+    void onColumnEdited(const QString& text);
     void onImportClicked();
     void onExportClicked();
 
@@ -121,6 +127,8 @@ private:
     QLineEdit* m_assemblyNameEdit = nullptr;
     QComboBox* m_basisComboBox = nullptr;
     QComboBox* m_unitComboBox = nullptr;
+    QComboBox* m_columnComboBox = nullptr;
+    std::vector<std::pair<QString, QString>> m_columns;
     QTableWidget* m_componentsTable = nullptr;
     QComboBox* m_addComponentComboBox = nullptr;
     QLabel* m_unitPriceLabel = nullptr;

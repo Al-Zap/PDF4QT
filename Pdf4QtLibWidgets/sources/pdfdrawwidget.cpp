@@ -33,6 +33,7 @@
 #include <QPainter>
 #include <QGridLayout>
 #include <QKeyEvent>
+#include <QCursor>
 #include <QApplication>
 #include <QPixmapCache>
 #include <QColorSpace>
@@ -114,6 +115,17 @@ bool PDFWidget::focusNextPrevChild(bool next)
     if (m_formManager && m_formManager->focusNextPrevFormField(next))
     {
         return true;
+    }
+
+    // Tab cycles through the markups overlapping under the cursor
+    if (m_annotationManager && m_drawWidget)
+    {
+        QWidget* drawWidget = m_drawWidget->getWidget();
+        const QPoint position = drawWidget->mapFromGlobal(QCursor::pos());
+        if (drawWidget->rect().contains(position) && m_annotationManager->cycleSelectionAt(position, next))
+        {
+            return true;
+        }
     }
 
     return QWidget::focusNextPrevChild(next);
@@ -345,6 +357,29 @@ bool PDFDrawWidget::event(QEvent* event)
     if (event->type() == QEvent::ShortcutOverride)
     {
         return processEvent<QKeyEvent, &IDrawWidgetInputInterface::shortcutOverrideEvent>(static_cast<QKeyEvent*>(event));
+    }
+
+    if (event->type() == QEvent::KeyPress)
+    {
+        // Tab moves the focus, unless the active tool uses it (the angle of a typed
+        // length of a measurement). The tool tells it by the shortcut override.
+        QKeyEvent* keyEvent = static_cast<QKeyEvent*>(event);
+        PDFToolManager* toolManager = m_widget->getToolManager();
+        if (toolManager && (keyEvent->key() == Qt::Key_Tab || keyEvent->key() == Qt::Key_Backtab))
+        {
+            QKeyEvent overrideEvent(QEvent::ShortcutOverride, keyEvent->key(), keyEvent->modifiers(), keyEvent->text());
+            overrideEvent.ignore();
+            toolManager->shortcutOverrideEvent(this, &overrideEvent);
+            if (overrideEvent.isAccepted())
+            {
+                keyEvent->ignore();
+                toolManager->keyPressEvent(this, keyEvent);
+                if (keyEvent->isAccepted())
+                {
+                    return true;
+                }
+            }
+        }
     }
 
     return BaseClass::event(event);

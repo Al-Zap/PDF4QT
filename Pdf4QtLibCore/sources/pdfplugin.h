@@ -73,6 +73,10 @@ public:
     virtual pdf::PDFTextSelection getSelectedText() const = 0;
     virtual QMainWindow* getMainWindow() const = 0;
     virtual VoiceSettings getVoiceSettings() const = 0;
+
+    /// Opens the document in the application (in a new tab of the editor).
+    /// Returns false, if the application can't open documents for the plugins.
+    virtual bool openDocumentFromPlugin(const QString& fileName) { Q_UNUSED(fileName); return false; }
 };
 
 class PDF4QTLIBCORESHARED_EXPORT PDFPlugin : public QObject
