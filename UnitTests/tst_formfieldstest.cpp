@@ -71,6 +71,7 @@ private slots:
     void savedAndReopened();
     void textWithoutAppearance_data();
     void textWithoutAppearance();
+    void textAppearanceSharesFont();
     void choiceDefaultAppearance();
     void inheritedDefaultAppearance_data();
     void inheritedDefaultAppearance();
@@ -1188,6 +1189,49 @@ void FormFieldsTest::textWithoutAppearance()
     QCOMPARE(fixture.isGreen(corner), content.contains(" rg"));
     QCOMPARE(fixture.modificationCount, 0);
     QCOMPARE(fixture.appearance(widget), appearance);
+}
+
+void FormFieldsTest::textAppearanceSharesFont()
+{
+    // Text of a field is written by the standard font of the default resources of the form,
+    // the appearance stream refers to the font object of the form, no font program is embedded
+    FormFixture fixture(FormFieldsTestHelper::createTextFieldDocument(FormFieldsTestHelper::TextField::TextBox, "/Tx BMC EMC", false));
+    QWidget* target = fixture.widget.getDrawWidget()->getWidget();
+    const PDFObjectReference widget = fixture.widgetReference();
+
+    fixture.click(FormFieldsTestHelper::TEXT_FIELD.center());
+    QTest::keyClick(target, Qt::Key_A, Qt::ControlModifier);
+    QTest::keyClick(target, Qt::Key_Backspace);
+    QTest::keyClicks(target, "Shared (font)");
+    QTest::keyClick(target, Qt::Key_Return);
+    fixture.click(QPointF(5, 5));
+
+    const PDFObject& normal = fixture.document->getObject(fixture.document->getDictionaryFromObject(fixture.appearance(widget))->get("N"));
+    QVERIFY(normal.isStream());
+    const QByteArray content = fixture.document->getDecodedStream(normal.getStream());
+    QVERIFY2(content.contains("(Shared \\(font\\)) Tj"), content.constData());
+    QVERIFY(content.contains("/Helv 20 Tf"));
+    QVERIFY(content.startsWith("/Tx BMC"));
+
+    const PDFDictionary* formResources = fixture.document->getDictionaryFromObject(fixture.forms.getForm()->getResources());
+    QVERIFY(formResources);
+    const PDFObject formFont = fixture.document->getDictionaryFromObject(formResources->get("Font"))->get("Helv");
+    QVERIFY(formFont.isReference());
+
+    const PDFDictionary* streamResources = fixture.document->getDictionaryFromObject(normal.getStream()->getDictionary()->get("Resources"));
+    QVERIFY(streamResources);
+    const PDFObject streamFont = fixture.document->getDictionaryFromObject(streamResources->get("Font"))->get("Helv");
+    QCOMPARE(streamFont, formFont);
+
+    for (const PDFObjectStorage::Entry& entry : fixture.document->getStorage().getObjects())
+    {
+        if (const PDFDictionary* dictionary = fixture.document->getDictionaryFromObject(entry.object))
+        {
+            QVERIFY(!dictionary->hasKey("FontFile") && !dictionary->hasKey("FontFile2") && !dictionary->hasKey("FontFile3"));
+        }
+    }
+
+    QVERIFY(fixture.hasDarkPixels(FormFieldsTestHelper::TEXT_FIELD));
 }
 
 void FormFieldsTest::choiceDefaultAppearance()

@@ -1691,6 +1691,12 @@ private:
     PDFFreeTextStyle createDefaultFreeTextStyle(TextAlignment alignment) const;
     bool updateHighlightAnnotationAppearanceStream(PDFObjectReference annotationReference,
                                                    const PDFHighlightAnnotation* annotation);
+
+    /// Writes the appearance stream of a text field widget directly by the standard font
+    /// of the default resources of the form, so all fields share one font object instead
+    /// of a font subset embedded for each field. Returns false (nothing is written), when
+    /// the field or its text can't be written this way.
+    bool updateTextFieldAppearanceStream(PDFObjectReference annotationReference, const PDFAnnotation* annotation);
     QRectF resizeFreeTextRectangleToContents(QRectF rectangle,
                                              const QString& contents,
                                              const PDFFreeTextStyle& style,

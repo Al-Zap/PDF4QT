@@ -117,11 +117,19 @@ public:
     const PDFEditedPageContentTransparencyGroupPointer& getTransparencyGroup() const;
     void setTransparencyGroup(const PDFEditedPageContentTransparencyGroupPointer& transparencyGroup);
 
+    /// Returns the optional content (layers), to which the element belongs: optional
+    /// content groups or membership dictionaries of the enclosing marked content
+    /// sequences and XObjects, from the outermost one. Empty, if the element
+    /// is not optional content.
+    const std::vector<PDFObjectReference>& getOptionalContent() const;
+    void setOptionalContent(std::vector<PDFObjectReference> optionalContent);
+
 protected:
     PDFPageContentProcessorState m_state;
     QTransform m_transform;
     QPainterPath m_clipPath;
     PDFEditedPageContentTransparencyGroupPointer m_transparencyGroup;
+    std::vector<PDFObjectReference> m_optionalContent;
 };
 
 class PDF4QTLIBCORESHARED_EXPORT PDFEditedPageContentElementPath : public PDFEditedPageContentElement
@@ -392,6 +400,8 @@ protected:
     virtual void performProcessTextSequence(const TextSequence& textSequence, ProcessOrder order) override;
     virtual void performBeginTransparencyGroup(ProcessOrder order, const PDFTransparencyGroup& transparencyGroup) override;
     virtual void performEndTransparencyGroup(ProcessOrder order, const PDFTransparencyGroup& transparencyGroup) override;
+    virtual void performOptionalContentBegin(PDFObjectReference ocgOrOcmd) override;
+    virtual void performOptionalContentEnd() override;
 
 private:
     /// Maximum number of tiles of a tiling pattern, which is decomposed into
@@ -419,6 +429,10 @@ private:
     /// be flattened into the page (or null, if there is no such group)
     PDFEditedPageContentTransparencyGroupPointer getCurrentTransparencyGroup() const;
 
+    /// Returns the optional content of the elements being created (valid references
+    /// of the open optional content, from the outermost one)
+    std::vector<PDFObjectReference> getCurrentOptionalContent() const;
+
     /// Returns the shading object, which can be painted from the page content stream.
     /// Names of the color space resources in the color space of the shading (including
     /// the color spaces, on which it depends, such as the alternate color space of the
@@ -434,6 +448,7 @@ private:
     void registerFontResources(PDFEditedPageContentElementText* textElement) const;
 
     PDFEditedPageContent m_content;
+    std::vector<PDFObjectReference> m_optionalContentStack; ///< Open optional content (an invalid reference, if it is not a reference)
 
     /// Stack of clip paths. The paths are stored in the page coordinate
     /// space (each clip path is mapped by the current transformation matrix

@@ -699,6 +699,16 @@ protected:
     /// Implement to react on marked content end
     virtual void performMarkedContentEnd();
 
+    /// Implement to react on the begin of an optional content: marked content
+    /// with the tag OC, or an XObject with the entry OC. It is called also for
+    /// the content, which is not suppressed (it is visible).
+    /// \param ocgOrOcmd Optional content group or membership dictionary (can be invalid,
+    ///        if the properties of the marked content are not a reference)
+    virtual void performOptionalContentBegin(PDFObjectReference ocgOrOcmd);
+
+    /// Implement to react on the end of an optional content
+    virtual void performOptionalContentEnd();
+
     /// Implement to react on set char width request
     virtual void performSetCharWidth(PDFReal wx, PDFReal wy);
 

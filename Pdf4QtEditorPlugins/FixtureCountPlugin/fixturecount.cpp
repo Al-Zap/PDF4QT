@@ -117,7 +117,7 @@ QString FixtureType::getShapeKey(FixtureMarkerShape shape)
     return QString();
 }
 
-QPolygonF FixtureType::getShapePolygon(FixtureMarkerShape shape, const QRectF& rect)
+QPolygonF FixtureType::getShapePolygon(FixtureMarkerShape shape, const QRectF& rect, int pageRotation)
 {
     const QRectF r = rect.normalized();
     QPolygonF polygon;
@@ -150,6 +150,18 @@ QPolygonF FixtureType::getShapePolygon(FixtureMarkerShape shape, const QRectF& r
             }
             break;
         }
+    }
+
+    pageRotation = ((pageRotation % 360) + 360) % 360;
+    if (pageRotation != 0)
+    {
+        // The page is displayed rotated clockwise, so the shape is rotated counterclockwise
+        // in the page coordinate system (y axis up), then it is upright on the screen
+        QTransform matrix;
+        matrix.translate(r.center().x(), r.center().y());
+        matrix.rotate(pageRotation);
+        matrix.translate(-r.center().x(), -r.center().y());
+        polygon = matrix.map(polygon);
     }
 
     return polygon;
@@ -336,7 +348,8 @@ pdf::PDFObjectReference FixtureCountEditor::createMarker(pdf::PDFDocumentBuilder
                                                          pdf::PDFObjectReference pageReference,
                                                          const QPointF& center,
                                                          pdf::PDFReal size,
-                                                         const FixtureType& type)
+                                                         const FixtureType& type,
+                                                         int pageRotation)
 {
     constexpr pdf::PDFReal borderWidth = 1.0;
 
@@ -358,7 +371,7 @@ pdf::PDFObjectReference FixtureCountEditor::createMarker(pdf::PDFDocumentBuilder
 
         case FixtureMarkerShape::Diamond:
         case FixtureMarkerShape::Triangle:
-            annotation = builder->createAnnotationPolygon(pageReference, FixtureType::getShapePolygon(type.shape, rect), borderWidth, type.color, type.color, author, subject, contents);
+            annotation = builder->createAnnotationPolygon(pageReference, FixtureType::getShapePolygon(type.shape, rect, pageRotation), borderWidth, type.color, type.color, author, subject, contents);
             break;
 
         default:
@@ -460,7 +473,17 @@ bool FixtureCountEditor::changeMarkerType(pdf::PDFDocumentBuilder* builder,
     const pdf::PDFObjectReference pageReference = catalog->getPage(marker.pageIndex)->getPageReference();
     const pdf::PDFReal size = marker.size > 0.0 ? marker.size : qMin(marker.rect.width(), marker.rect.height());
     builder->removeAnnotation(pageReference, marker.annotation);
-    return createMarker(builder, pageReference, marker.getCenter(), size, type).isValid();
+    return createMarker(builder, pageReference, marker.getCenter(), size, type, getPageRotation(document, marker.pageIndex)).isValid();
+}
+
+int FixtureCountEditor::getPageRotation(const pdf::PDFDocument* document, pdf::PDFInteger pageIndex)
+{
+    if (!document || pageIndex < 0 || size_t(pageIndex) >= document->getCatalog()->getPageCount())
+    {
+        return 0;
+    }
+
+    return int(document->getCatalog()->getPage(size_t(pageIndex))->getPageRotation()) * 90;
 }
 
 pdf::PDFInteger FixtureCountHelper::getDestinationPageIndex(const pdf::PDFDocument* document, const pdf::PDFDestination& destination)

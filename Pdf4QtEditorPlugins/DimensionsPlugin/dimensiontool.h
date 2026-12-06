@@ -57,6 +57,7 @@ public:
 
     Type getType() const { return m_type; }
     pdf::PDFInteger getPageIndex() const { return m_pageIndex; }
+    void setPageIndex(pdf::PDFInteger pageIndex) { m_pageIndex = pageIndex; }
     pdf::PDFReal getMeasuredValue() const { return m_measuredValue; }
     const std::vector<QPointF>& getPolygon() const { return m_polygon; }
 

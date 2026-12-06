@@ -30,6 +30,7 @@
 #include <QObject>
 #include <QPointer>
 
+#include <functional>
 #include <vector>
 
 class QAction;
@@ -88,6 +89,18 @@ public:
     /// Inserts the PDF files before the given page (page count means the end)
     void insertFiles(const QStringList& fileNames, pdf::PDFInteger insertPosition);
 
+    /// Sets the function returning the file name of the document. The file dialogs
+    /// start in its folder and the files of the split are named after it.
+    void setFileNameProvider(std::function<QString()> fileNameProvider) { m_fileNameProvider = std::move(fileNameProvider); }
+
+    /// Asks the user, where the inserted pages go (before or after a page)
+    /// \param parent Parent of the dialog
+    /// \param pageCount Page count of the document (at least 1)
+    /// \param defaultPage Page offered (index), the pages go after it by default
+    /// \returns Index of the page, before which the pages are inserted (page count
+    ///          means the end), or -1, if the user cancelled the dialog
+    static pdf::PDFInteger askInsertPosition(QWidget* parent, pdf::PDFInteger pageCount, pdf::PDFInteger defaultPage);
+
 signals:
     void documentModified(pdf::PDFModifiedDocument document);
 
@@ -123,8 +136,12 @@ private:
     /// Shows the error message, if operation failed, returns success of the operation
     bool checkResult(const pdf::PDFOperationResult& result);
 
-    /// Returns the directory for the file dialogs
+    /// Returns the directory for the file dialogs (the last used one, or the
+    /// folder of the document)
     QString getDirectory() const;
+
+    /// Returns the file name of the document (empty, if it has none)
+    QString getFileName() const;
 
     pdf::PDFDrawWidgetProxy* m_proxy;
     QListView* m_thumbnailsView;
@@ -136,6 +153,7 @@ private:
     std::vector<pdf::PDFInteger> m_pendingSelection;
     bool m_thumbnailsActive = false;
     QString m_lastDirectory;
+    std::function<QString()> m_fileNameProvider;
 };
 
 }   // namespace pdfviewer
