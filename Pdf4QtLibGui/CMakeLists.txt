@@ -147,6 +147,8 @@ add_library(Pdf4QtLibGui SHARED
     pdffullscreenwidget.cpp
     pdfsplitviewwidget.h
     pdfsplitviewwidget.cpp
+    pdfplansetwidget.h
+    pdfplansetwidget.cpp
     pdfeditortabwindow.h
     pdfeditortabwindow.cpp
 )

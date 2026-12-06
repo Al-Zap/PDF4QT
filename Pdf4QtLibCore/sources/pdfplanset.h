@@ -1,0 +1,295 @@
+// MIT License
+//
+// Copyright (c) 2018-2026 Jakub Melka and Contributors
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+#ifndef PDFPLANSET_H
+#define PDFPLANSET_H
+
+#include "pdfdocument.h"
+#include "pdfmarkupslist.h"
+#include "pdfsheetreplace.h"
+#include "pdftextlayout.h"
+
+#include <QJsonObject>
+#include <QStringList>
+#include <QDateTime>
+#include <QRectF>
+#include <QCoreApplication>
+
+#include <optional>
+#include <vector>
+
+class QRegularExpression;
+
+namespace pdf
+{
+
+/// File of a plan set
+struct PDF4QTLIBCORESHARED_EXPORT PDFPlanSetFile
+{
+    QString fileName;   ///< Absolute path of the PDF file
+    QString label;      ///< Name shown instead of the file name (for example "Electrical"), can be empty
+    QString role;       ///< Role of the file in the job (plans, addendum, revision, ...), free text, can be empty
+
+    bool operator==(const PDFPlanSetFile&) const = default;
+};
+
+using PDFPlanSetFiles = std::vector<PDFPlanSetFile>;
+
+/// Plan set - several PDF files handled as one set of drawings (bid sets often
+/// arrive as one PDF for each sheet or for each discipline, plus addenda). The set
+/// is stored in a small JSON file (*.pdf4qtset) next to the drawings, the paths of the
+/// files are stored relative to it, so the folder can be moved or copied. The markups,
+/// counts and measurements stay in the PDF files (other viewers see them, Replace
+/// Sheets keeps them), the set only lists the files.
+///
+/// Entries of the JSON object, which this class does not know (for example a future
+/// "job" section with the takeoff items and the estimate), are kept when the set is
+/// read and written again, so the set file can be extended into a job file.
+class PDF4QTLIBCORESHARED_EXPORT PDFPlanSet
+{
+    Q_DECLARE_TR_FUNCTIONS(pdf::PDFPlanSet)
+
+public:
+    PDFPlanSet() = default;
+
+    /// Suffix of the set files (without the dot)
+    static QString getFileSuffix() { return QStringLiteral("pdf4qtset"); }
+
+    /// Value of the entry "format" of the set file
+    static QString getFormatName() { return QStringLiteral("PDF4QT Plan Set"); }
+
+    /// Version of the format written by this class
+    static constexpr int FORMAT_VERSION = 1;
+
+    const QString& getName() const { return m_name; }
+    void setName(const QString& name) { m_name = name; }
+
+    /// Returns the name of the set, or the base name of the set file, or "Plan Set"
+    QString getDisplayName() const;
+
+    /// File name of the set file, empty, if the set was not saved yet
+    const QString& getFileName() const { return m_fileName; }
+    void setFileName(const QString& fileName) { m_fileName = fileName; }
+
+    const PDFPlanSetFiles& getFiles() const { return m_files; }
+    size_t getFileCount() const { return m_files.size(); }
+    bool isEmpty() const { return m_files.empty(); }
+
+    /// Returns the file with the index, or nullptr, if the index is invalid
+    const PDFPlanSetFile* getFile(int index) const;
+
+    /// Adds the file to the end of the set. Returns false, if the file is already in the set.
+    bool addFile(const QString& fileName, const QString& label = QString(), const QString& role = QString());
+
+    /// Adds all PDF files of the folder (in the natural order of the names). Returns count
+    /// of the added files (files already in the set are not added again).
+    int addFolder(const QString& directory, bool recursive);
+
+    /// Removes the file from the set (the file itself is not touched)
+    void removeFile(int index);
+
+    /// Moves the file to another position in the set
+    void moveFile(int from, int to);
+
+    /// Changes the label of the file
+    void setFileLabel(int index, const QString& label);
+
+    /// Returns index of the file in the set, or -1. Paths are compared after they
+    /// are made absolute and clean (case insensitive on Windows).
+    int indexOf(const QString& fileName) const;
+
+    /// Returns the label of the file, or its file name, if it has no label
+    static QString getFileDisplayName(const PDFPlanSetFile& file);
+
+    /// Returns true, if both paths point to the same file
+    static bool isSameFile(const QString& left, const QString& right);
+
+    /// Additional entries of the set file, which are not interpreted by this class
+    const QJsonObject& getExtraData() const { return m_extraData; }
+    void setExtraData(const QJsonObject& extraData) { m_extraData = extraData; }
+
+    /// Creates the JSON object of the set. Paths are written relative to the directory
+    /// (and also as absolute paths, which are used, when the relative path is not found).
+    QJsonObject toJson(const QString& baseDirectory) const;
+
+    /// Reads the set from the JSON object
+    /// \param object JSON object
+    /// \param baseDirectory Directory of the set file
+    /// \param errorMessage Error message, if the set can't be read
+    static std::optional<PDFPlanSet> fromJson(const QJsonObject& object, const QString& baseDirectory, QString* errorMessage);
+
+    /// Writes the set into a file and remembers the file name
+    bool save(const QString& fileName, QString* errorMessage);
+
+    /// Reads the set from a file
+    static std::optional<PDFPlanSet> load(const QString& fileName, QString* errorMessage);
+
+    bool operator==(const PDFPlanSet&) const = default;
+
+private:
+    static QString normalizePath(const QString& fileName);
+
+    QString m_name;
+    QString m_fileName;
+    PDFPlanSetFiles m_files;
+    QJsonObject m_extraData;
+};
+
+/// What the plan set needs to know about one of its files: the sheets and the markups.
+/// It is read from the document of an open tab, or from the file on the disk.
+struct PDF4QTLIBCORESHARED_EXPORT PDFPlanSetFileContent
+{
+    QString errorMessage;           ///< The file could not be read (empty = success)
+    PDFInteger pageCount = 0;
+    QStringList sheetNames;         ///< Name of each page (see PDFMarkupsList::getSheetNames)
+    PDFMarkupsListItems markups;    ///< Markups of all pages (see PDFMarkupsList::collect)
+    QDateTime lastModified;         ///< Time of the last modification of the file, when it was read
+    bool fromOpenDocument = false;  ///< Content was read from the document of an open tab
+
+    bool isValid() const { return errorMessage.isEmpty(); }
+};
+
+using PDFPlanSetFileContents = std::vector<PDFPlanSetFileContent>;
+
+/// Sheet of the plan set
+struct PDF4QTLIBCORESHARED_EXPORT PDFPlanSetSheet
+{
+    int fileIndex = -1;
+    PDFInteger pageIndex = -1;
+    QString sheetName;      ///< Name of the sheet in its file ("E-101 SITE LIGHTING PLAN", "Page 3")
+    QString name;           ///< Name unique in the set, the file name is added, when the name repeats in more files
+    QString key;            ///< Sheet number key used to pair the sheets (see PDFPlanSetIndex::getSheetKey), can be empty
+    bool duplicateKey = false; ///< Another sheet of the set has the same sheet number
+};
+
+using PDFPlanSetSheets = std::vector<PDFPlanSetSheet>;
+
+/// Occurrence of a searched text in a file of the plan set
+struct PDF4QTLIBCORESHARED_EXPORT PDFPlanSetFindResult
+{
+    int fileIndex = -1;
+    PDFInteger pageIndex = -1;
+    QString matched;
+    QString context;
+    QRectF rectangle;       ///< Bounding rectangle of the match on the page (page coordinates)
+};
+
+using PDFPlanSetFindResults = std::vector<PDFPlanSetFindResult>;
+
+/// Sheets of one file of the set, which are replaced by the sheets of a revision
+struct PDF4QTLIBCORESHARED_EXPORT PDFPlanSetReplaceFile
+{
+    int fileIndex = -1;
+    PDFSheetReplacePairs pairs;
+};
+
+/// Pairing of the sheets of a revision file with the sheets of the set
+struct PDF4QTLIBCORESHARED_EXPORT PDFPlanSetReplacePlan
+{
+    std::vector<PDFPlanSetReplaceFile> files;   ///< Files of the set with their pairs, in the order of the set
+    std::vector<PDFInteger> unmatchedPages;     ///< Pages of the revision, which have no sheet in the set
+    QStringList unmatchedNames;                 ///< Names of the unmatched pages (parallel to unmatchedPages)
+
+    /// Returns count of the paired sheets
+    int getPairCount() const;
+};
+
+/// Functions, which make one set of the files: sheets of all files, markups of all
+/// files (the takeoff of the set), search in all files and pairing of the sheets
+/// of a revision with the sheets of the set.
+class PDF4QTLIBCORESHARED_EXPORT PDFPlanSetIndex
+{
+    Q_DECLARE_TR_FUNCTIONS(pdf::PDFPlanSetIndex)
+
+public:
+    PDFPlanSetIndex() = delete;
+
+    /// Reads a document from the file (documents protected by a password are not read)
+    /// \param fileName File name
+    /// \param errorMessage Error message, if the document can't be read
+    static PDFDocumentPointer readDocument(const QString& fileName, QString* errorMessage);
+
+    /// Reads the content of a document. Text of AutoCAD SHX fonts (invisible annotations,
+    /// see PDFSheetReplace::isDrawingAnnotation) is not a markup.
+    /// \param document Document
+    /// \param detectSheetNames Sheets without a sheet number in the page label get the sheet
+    ///        number and the title from the title block (text of the pages is read, it is slow)
+    static PDFPlanSetFileContent readContent(const PDFDocument* document, bool detectSheetNames);
+
+    /// Creates the text layouts of all pages of the document
+    static PDFTextLayoutStorage createTextLayouts(const PDFDocument* document);
+
+    /// Reads the content of a file on the disk (with the sheet names of the title blocks)
+    static PDFPlanSetFileContent readFile(const QString& fileName);
+
+    /// Returns the sheet number key of the sheet name: the sheet number (E-101) of the
+    /// name in upper case without spaces, dashes, dots and underscores (E101), or an
+    /// empty string, if the name has no sheet number (Page 3).
+    static QString getSheetKey(const QString& sheetName);
+
+    /// Creates the sheets of the set. Names of the sheets, which are used in more files
+    /// (Page 1, or the same sheet number in two files), get the label of the file
+    /// in front of them, so each sheet has a unique name in the set.
+    /// \param set Plan set
+    /// \param contents Content of each file of the set (parallel to the files)
+    static PDFPlanSetSheets createSheets(const PDFPlanSet& set, const PDFPlanSetFileContents& contents);
+
+    /// Collects the markups of all files. Sheet names of the markups are the unique
+    /// names of the sheets in the set, so the takeoff summary and the workbook have
+    /// one column / tab for each sheet of the set.
+    /// \param sheets Sheets of the set (see \ref createSheets)
+    /// \param contents Content of each file of the set
+    /// \param[out] fileIndices Index of the file of each markup (optional)
+    static PDFMarkupsListItems collectMarkups(const PDFPlanSetSheets& sheets,
+                                              const PDFPlanSetFileContents& contents,
+                                              std::vector<int>* fileIndices);
+
+    /// Returns index of the sheet of the page, or -1
+    static int findSheet(const PDFPlanSetSheets& sheets, int fileIndex, PDFInteger pageIndex);
+
+    /// Finds the text in the document (text layouts of all pages are created). The text
+    /// of AutoCAD SHX fonts stored in invisible annotations is searched too.
+    /// \param document Document
+    /// \param fileIndex Index of the file in the set (stored in the results)
+    /// \param expression Regular expression (see PDFRedactSearch::createExpression)
+    static PDFPlanSetFindResults find(const PDFDocument* document, int fileIndex, const QRegularExpression& expression);
+
+    /// Pairs the sheets of the revision with the sheets of the set:
+    ///  - a file of the set with the same file name as the revision gets the revision
+    ///    page by page (the same sheet names first, then in the order of the pages),
+    ///  - otherwise each sheet of the revision replaces the sheet of the set with the same
+    ///    sheet number (a sheet number found in more files of the set is not paired);
+    ///    a revision with a single page without a sheet name takes the sheet number
+    ///    from its file name (one PDF for each sheet).
+    /// \param set Plan set
+    /// \param contents Content of each file of the set
+    /// \param revisionFileName File name of the revision
+    /// \param revisionSheetNames Sheet names of the pages of the revision (PDFMarkupsList::getSheetNames)
+    static PDFPlanSetReplacePlan createReplacePlan(const PDFPlanSet& set,
+                                                   const PDFPlanSetFileContents& contents,
+                                                   const QString& revisionFileName,
+                                                   const QStringList& revisionSheetNames);
+};
+
+}   // namespace pdf
+
+#endif // PDFPLANSET_H

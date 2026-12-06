@@ -471,6 +471,14 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     m_splitViewAction->setToolTip(tr("Show a second pane next to the document: another page of the document, or another file (for example the previous revision of a sheet)"));
     connect(m_splitViewAction, &QAction::toggled, this, &PDFEditorMainWindow::setSplitViewVisible);
     ui->menuView->addAction(m_splitViewAction);
+
+    // Several files as one plan set (the panel belongs to the window with the tabs)
+    m_planSetAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-plan-set")), tr("Plan &Set"), this);
+    m_planSetAction->setObjectName("actionPlanSet");
+    m_planSetAction->setCheckable(true);
+    m_planSetAction->setEnabled(false);
+    m_planSetAction->setToolTip(tr("Open several PDF files as one plan set: one sheet list, one markups list, one count, one takeoff and Find in all files"));
+    ui->menuView->addAction(m_planSetAction);
     m_actionManager->setAction(PDFActionManager::Optimize, ui->actionOptimize);
     m_actionManager->setAction(PDFActionManager::OptimizeImages, ui->actionOptimizeImages);
     m_actionManager->setAction(PDFActionManager::Sanitize, ui->actionSanitize);
@@ -1211,6 +1219,7 @@ void PDFEditorMainWindow::createRibbon()
     group->addLargeAction(m_navigationPaneAction);
     group->addLargeAction(ui->actionFullscreenMode, tr("Full Screen"));
     group->addLargeAction(m_splitViewAction, tr("Split View"));
+    group->addLargeAction(m_planSetAction, tr("Plan Set"));
 
     group = m_ribbon->getGroup("view", "layout", tr("Page Layout"));
     group->addSmallAction(ui->actionPageLayoutSinglePage);

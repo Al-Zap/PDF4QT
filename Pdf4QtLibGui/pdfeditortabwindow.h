@@ -27,12 +27,16 @@
 
 #include <QMainWindow>
 
+#include <functional>
+
 class QTabWidget;
 class QToolButton;
+class QDockWidget;
 
 namespace pdfviewer
 {
 class PDFEditorMainWindow;
+class PDFPlanSetWidget;
 
 /// Window of the editor with several documents, each of them in its own tab.
 /// Each tab is a complete editor (PDFEditorMainWindow embedded as a widget),
@@ -70,6 +74,26 @@ public:
     /// \param fileName File name of the document
     void openDocument(const QString& fileName);
 
+    /// Opens the document (see \ref openDocument) and calls the function, when the document
+    /// is shown in its tab (at once, if it is already open). The function is not called,
+    /// if the document can't be opened. Plan set files (*.pdf4qtset) are opened in the plan set panel.
+    void openDocument(const QString& fileName, std::function<void(PDFEditorMainWindow*)> onOpened);
+
+    /// Returns the editor, which shows the document of the file, or nullptr
+    PDFEditorMainWindow* findEditorOfFile(const QString& fileName) const;
+
+    /// Returns the panel of the plan set (several files handled as one set)
+    PDFPlanSetWidget* getPlanSetWidget() const { return m_planSetWidget; }
+
+    /// Shows or hides the panel of the plan set
+    void setPlanSetVisible(bool visible);
+
+    /// Returns true, if the panel of the plan set is shown
+    bool isPlanSetVisible() const;
+
+    /// Opens the plan set file in the panel of the plan set
+    bool openPlanSet(const QString& fileName);
+
     /// Closes the tab, the user is asked to save the changes of the document.
     /// The last tab is not removed, only its document is closed.
     /// \param index Index of the tab
@@ -79,6 +103,10 @@ public:
     /// Returns the text of the tab of the editor
     static QString getTabText(const PDFEditorMainWindow* editor);
 
+signals:
+    /// Document of the editor has been changed (opened, modified, closed)
+    void documentChanged(PDFEditorMainWindow* editor);
+
 protected:
     virtual void closeEvent(QCloseEvent* event) override;
     virtual void dragEnterEvent(QDragEnterEvent* event) override;
@@ -86,6 +114,8 @@ protected:
     virtual void dropEvent(QDropEvent* event) override;
 
 private:
+    PDFEditorMainWindow* openDocumentInTab(const QString& fileName);
+    void updatePlanSetActions();
     bool openDocumentElsewhere(PDFEditorMainWindow* editor, const QString& fileName);
     int findEditor(const QString& fileName) const;
     void updateTab(PDFEditorMainWindow* editor);
@@ -97,6 +127,8 @@ private:
 
     QTabWidget* m_tabWidget;
     QToolButton* m_newTabButton;
+    QDockWidget* m_planSetDock;
+    PDFPlanSetWidget* m_planSetWidget;
 };
 
 }   // namespace pdfviewer

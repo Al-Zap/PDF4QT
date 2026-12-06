@@ -126,6 +126,10 @@ public:
 
     QAction* getSplitViewAction() const { return m_splitViewAction; }
 
+    /// Action, which shows the panel of the plan set (several files as one set). It is
+    /// enabled by the window with the tabs, which owns the panel.
+    QAction* getPlanSetAction() const { return m_planSetAction; }
+
     /// Returns the ribbon, on which the features place their actions (see
     /// PDFRibbon::getGroup). Returns nullptr, if the classic layout is used.
     PDFRibbon* getRibbon() const { return m_ribbon; }
@@ -219,6 +223,7 @@ private:
     QAction* m_nameSheetsAction = nullptr;
     QAction* m_collapseRibbonAction;
     QAction* m_splitViewAction = nullptr;
+    QAction* m_planSetAction = nullptr;
     QAction* m_createDocumentAction = nullptr;
     QSplitter* m_splitter = nullptr;
     PDFSplitViewWidget* m_splitViewWidget = nullptr;
