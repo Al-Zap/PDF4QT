@@ -128,6 +128,40 @@ public:
         Right       ///< End of the baseline stays at its place
     };
 
+    /// Block of lines of text, which wrap onto the next line (a paragraph of a spec
+    /// sheet or of a note). Lines are joined into a paragraph, when they are written
+    /// in the same content stream by the same font, size and color, follow each other
+    /// with the same line spacing, are aligned to the left, to the center or to the
+    /// right, and the first word of each next line wouldn't fit onto the previous line.
+    /// Every line is in exactly one paragraph, most paragraphs have a single line.
+    struct Paragraph
+    {
+        /// Lines of the paragraph from the top to the bottom
+        std::vector<size_t> lineIndices;
+
+        /// Text of the lines joined by spaces (a line ending with a hyphen
+        /// is joined without a space)
+        QString text;
+
+        /// Bounding quadrilateral of the paragraph in the page space (the same order
+        /// of the corners as PDFPageTextLine::boundingPolygon)
+        QPolygonF boundingPolygon;
+
+        /// Distance of the baselines in the page space (0 for a single line)
+        PDFReal lineSpacing = 0.0;
+
+        /// Width of the paragraph in the page space (the longest line)
+        PDFReal width = 0.0;
+
+        /// Alignment of the lines detected from their positions
+        Alignment alignment = Alignment::Left;
+
+        /// Can the paragraph be reflowed? (all lines are editable and the text
+        /// state of the first line allows to write more lines in its place)
+        bool isEditable = false;
+        QString notEditableReason;
+    };
+
     /// Change of a single line
     struct Edit
     {
@@ -175,6 +209,25 @@ public:
     /// \param text New text (empty text removes the line)
     /// \param alignment Which point of the line stays at its place
     Result replaceLineText(size_t lineIndex, const QString& text, Alignment alignment = Alignment::Left) const;
+
+    /// Returns all paragraphs of the page in the order of the content stream
+    const std::vector<Paragraph>& getParagraphs() const;
+
+    /// Returns index of the paragraph containing the line (or -1 for an invalid line)
+    PDFInteger getParagraphOfLine(size_t lineIndex) const;
+
+    /// Replaces text of the paragraph. The text is wrapped into lines, which fit into
+    /// the width of the paragraph, and the lines are placed from the baseline of the first
+    /// line downwards with the line spacing of the paragraph (a longer text makes the
+    /// paragraph longer, a shorter one shorter). New line characters in the text start
+    /// a new line. Font, size, color and character spacing of the first line are used
+    /// for all lines; when the font can't write some of the characters, the whole paragraph
+    /// is written by a standard font (see the class description).
+    /// \param paragraphIndex Index of the paragraph
+    /// \param text New text (empty text removes the paragraph)
+    /// \param alignment Alignment of the lines in the width of the paragraph
+    /// \param width Width of the paragraph in the page space (0 keeps the width)
+    Result replaceParagraphText(size_t paragraphIndex, const QString& text, Alignment alignment, PDFReal width = 0.0) const;
 
     /// Replaces text of more lines at once (each line can be changed only once)
     Result replaceText(const std::vector<Edit>& edits) const;

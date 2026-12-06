@@ -198,7 +198,7 @@ void EditorPlugin::setWidget(pdf::PDFWidget* widget)
     m_editPageTextAction = new QAction(QIcon(":/pdfplugins/editorplugin/edit-page-text.svg"), tr("Edit &Text"), this);
     m_editPageTextAction->setObjectName("editortool_editPageTextAction");
     m_editPageTextAction->setCheckable(true);
-    m_editPageTextAction->setToolTip(tr("Edit Text\n\nClick a line of text of the page and change it in place. The text keeps its font, size and position."));
+    m_editPageTextAction->setToolTip(tr("Edit Text\n\nClick a line or a paragraph of text of the page and change it in place. The text keeps its font, size and position, the lines of a paragraph are wrapped again in its width. Alt + click edits a single line of a paragraph."));
     m_replacePageTextAction = new QAction(QIcon(":/pdfplugins/editorplugin/replace-page-text.svg"), tr("&Replace Text..."), this);
     m_replacePageTextAction->setObjectName("editortool_replacePageTextAction");
     m_replacePageTextAction->setToolTip(tr("Find a word or a phrase in the text of the pages and replace it in place"));

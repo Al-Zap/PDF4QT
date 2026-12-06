@@ -282,6 +282,7 @@ if(NOT PDF4QT_BUILD_ONLY_CORE_LIBRARY)
         ../Pdf4QtEditorPlugins/FixtureCountPlugin/fixturecount.cpp
         ../Pdf4QtEditorPlugins/FixtureCountPlugin/fixtureschedule.cpp
         ../Pdf4QtEditorPlugins/FixtureCountPlugin/fixtureschedulecheck.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/fixtureplanreview.cpp
         ../Pdf4QtEditorPlugins/FixtureCountPlugin/fixturetag.cpp
         ../Pdf4QtEditorPlugins/FixtureCountPlugin/footcandlestats.cpp
         ../Pdf4QtEditorPlugins/FixtureCountPlugin/lightingcodecheck.cpp
@@ -303,6 +304,37 @@ if(NOT PDF4QT_BUILD_ONLY_CORE_LIBRARY)
     )
     add_test(UnitTestsLightingTools "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsLightingTools")
     set_tests_properties(UnitTestsLightingTools PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()
+
+if(NOT PDF4QT_BUILD_ONLY_CORE_LIBRARY)
+    add_executable(UnitTestsPlanReview
+        tst_planreviewtest.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/countlegend.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/fixturecount.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/fixtureplanreview.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/fixtureschedule.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/fixtureschedulecheck.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/fixturetag.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/footcandlestats.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/lightingcodecheck.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/lightingdialogs.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/lightingshapetool.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/lightingtable.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/lightingtext.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/lightingtools.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/submittalpackagedialog.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/wiretakeoff.cpp
+    )
+    target_include_directories(UnitTestsPlanReview PRIVATE ${CMAKE_SOURCE_DIR}/Pdf4QtEditorPlugins/FixtureCountPlugin)
+    target_link_libraries(UnitTestsPlanReview PRIVATE Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)
+    set_target_properties(UnitTestsPlanReview PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE OFF
+        LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_LIB_DIR}
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}
+    )
+    add_test(UnitTestsPlanReview "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsPlanReview")
+    set_tests_properties(UnitTestsPlanReview PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
 
 if(NOT PDF4QT_BUILD_ONLY_CORE_LIBRARY)
