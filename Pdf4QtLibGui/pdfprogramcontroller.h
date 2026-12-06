@@ -156,6 +156,7 @@ public:
         RenderToImages,
         ExportToWord,
         CompareDocuments,
+        ReplaceSheets,
         Optimize,
         OptimizeImages,
         Sanitize,
@@ -474,6 +475,7 @@ private:
     void onActionRenderToImagesTriggered();
     void onActionExportToWordTriggered();
     void onActionCompareDocumentsTriggered();
+    void onActionReplaceSheetsTriggered();
     void onActionOptimizeTriggered();
     void onActionOptimizeImagesTriggered();
     void onActionSanitizeTriggered();

@@ -37,7 +37,8 @@ class PDFDocumentBuilder;
 /// Tool, which places a prepared markup (a custom stamp, a markup of the tool
 /// chest) on the page by a click. A preview of the markup follows the mouse
 /// cursor. The tool is deactivated after the markup is placed, unless Shift is
-/// held - then more copies can be placed.
+/// held - then more copies can be placed. Markups placed repeatedly (numbered
+/// tags) are placed by each click until the tool is stopped.
 class PDF4QTLIBWIDGETSSHARED_EXPORT PDFPlaceMarkupTool : public PDFWidgetTool
 {
     Q_OBJECT
@@ -49,6 +50,17 @@ public:
     /// Creates the markup on the page. Parameters are the builder, the page, its index
     /// and the center of the markup in the page coordinates. Returns the created annotations.
     using Creator = std::function<std::vector<PDFObjectReference>(PDFDocumentBuilder*, PDFObjectReference, PDFInteger, QPointF)>;
+
+    /// Preview of the markup, which depends on the page (number of the next tag)
+    struct Preview
+    {
+        QString name;
+        QImage image;
+        QSizeF size;
+    };
+
+    /// Returns the preview of the markup for the page index
+    using PreviewProvider = std::function<Preview(PDFInteger)>;
 
     /// Creates the tool
     /// \param proxy Proxy
@@ -63,6 +75,19 @@ public:
     /// \param preview Preview image
     /// \param size Size of the markup in the page coordinates (size of the preview)
     void setMarkup(const QString& name, Creator creator, QImage preview, QSizeF size);
+
+    /// Sets the markup, which is placed repeatedly by each click (until the tool is
+    /// stopped), its preview depends on the page and on the document (numbered tags).
+    /// \param name Name of the markup (displayed in the status bar)
+    /// \param creator Function creating the markup
+    /// \param previewProvider Function returning the preview of the next markup on the page
+    void setRepeatedMarkup(const QString& name, Creator creator, PreviewProvider previewProvider);
+
+    /// Updates the preview (the document or the next markup was changed)
+    void updatePreview();
+
+    /// Returns true, if each click places the markup (the tool stays active)
+    bool isRepeated() const { return m_repeated; }
 
     /// Places the markup on the page (as a click of the user does)
     /// \param pageIndex Page index
@@ -97,6 +122,9 @@ private:
     Creator m_creator;
     QImage m_preview;
     QSizeF m_size;
+    PreviewProvider m_previewProvider;
+    bool m_repeated = false;
+    PDFInteger m_previewPageIndex = -1;
     PDFInteger m_pageIndex = -1;
     QPointF m_pagePoint;
 };

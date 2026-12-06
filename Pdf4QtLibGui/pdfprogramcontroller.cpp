@@ -42,6 +42,7 @@
 #include "pdfsanitizedocumentdialog.h"
 #include "pdfpagestampdialog.h"
 #include "pdfvisualcomparedialog.h"
+#include "pdfsheetreplacedialog.h"
 #include "pdfsheetlinksdialog.h"
 #include "pdfsheetlinks.h"
 #include "pdfsheetnamesdialog.h"
@@ -609,6 +610,10 @@ void PDFProgramController::initialize(Features features,
     if (QAction* action = m_actionManager->getAction(PDFActionManager::CompareDocuments))
     {
         connect(action, &QAction::triggered, this, &PDFProgramController::onActionCompareDocumentsTriggered);
+    }
+    if (QAction* action = m_actionManager->getAction(PDFActionManager::ReplaceSheets))
+    {
+        connect(action, &QAction::triggered, this, &PDFProgramController::onActionReplaceSheetsTriggered);
     }
     if (QAction* action = m_actionManager->getAction(PDFActionManager::Optimize))
     {
@@ -2322,6 +2327,30 @@ void PDFProgramController::onActionCompareDocumentsTriggered()
     }
 }
 
+void PDFProgramController::onActionReplaceSheetsTriggered()
+{
+    if (!m_pdfDocument || m_pdfDocument->getCatalog()->getPageCount() == 0)
+    {
+        return;
+    }
+
+    std::vector<pdf::PDFInteger> currentPages = m_pdfWidget->getDrawWidget()->getCurrentPages();
+    const pdf::PDFInteger currentPageIndex = !currentPages.empty() ? currentPages.front() : 0;
+
+    PDFSheetReplaceDialog dialog(m_pdfDocument.data(), currentPageIndex, m_mainWindow);
+    if (dialog.exec() != QDialog::Accepted)
+    {
+        return;
+    }
+
+    const pdf::PDFSheetReplaceResult& result = dialog.getResult();
+    if (result.document)
+    {
+        onDocumentModified(pdf::PDFModifiedDocument(result.document, m_optionalContentActivity, result.flags));
+    }
+    m_mainWindowInterface->setStatusBarMessage(dialog.getResultSummary(), 10000);
+}
+
 void PDFProgramController::onActionHeaderFooterTriggered()
 {
     addPageStamp(int(PDFPageStampDialog::Mode::HeaderFooter));
@@ -2971,6 +3000,7 @@ void PDFProgramController::updateActionsAvailability()
     m_actionManager->setEnabled(PDFActionManager::RenderToImages, hasValidDocument && canPrint);
     m_actionManager->setEnabled(PDFActionManager::ExportToWord, hasValidDocument);
     m_actionManager->setEnabled(PDFActionManager::CompareDocuments, true);
+    m_actionManager->setEnabled(PDFActionManager::ReplaceSheets, hasValidDocument && canModify);
     m_actionManager->setEnabled(PDFActionManager::Optimize, hasValidDocument);
     m_actionManager->setEnabled(PDFActionManager::OptimizeImages, hasValidDocument);
     m_actionManager->setEnabled(PDFActionManager::Sanitize, hasValidDocument);
