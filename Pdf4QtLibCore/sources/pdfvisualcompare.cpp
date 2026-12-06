@@ -1047,6 +1047,26 @@ PDFVisualComparePageResult PDFVisualCompare::compareImages(const QImage& oldImag
     return result;
 }
 
+qint64 PDFVisualCompare::estimateMemory(const PagePair& pair) const
+{
+    // Images of both pages, the aligned old page, the overlay (4 bytes per pixel each),
+    // the ink masks with their pyramids and the classification of the pixels
+    constexpr qint64 BYTES_PER_PIXEL = 22;
+
+    const PDFReal pixelsPerPoint = m_settings.resolution / 72.0;
+    qint64 pixels = 0;
+    for (const auto& [document, pageIndex] : { std::make_pair(m_oldDocument, pair.first), std::make_pair(m_newDocument, pair.second) })
+    {
+        if (pageIndex >= 0)
+        {
+            const QSizeF size = getPageSize(document, pageIndex) * pixelsPerPoint;
+            pixels = qMax(pixels, qint64(size.width()) * qint64(size.height()));
+        }
+    }
+
+    return pixels * BYTES_PER_PIXEL;
+}
+
 PDFVisualComparePageResult PDFVisualCompare::comparePages(PDFInteger oldPageIndex, PDFInteger newPageIndex) const
 {
     PDFVisualComparePageResult result;
@@ -1104,9 +1124,12 @@ PDFVisualCompareResult PDFVisualCompare::compare(const PagePairs& pairs, const P
         m_progress->start(pairs.size(), std::move(info));
     }
 
-    // Pages are compared in batches, so only a few page images are in the memory
-    const size_t batchSize = size_t(qMax(1, QThread::idealThreadCount()));
-    for (size_t batchStart = 0; batchStart < pairs.size(); batchStart += batchSize)
+    // Pages are compared in batches, so only a few page images are in the memory. A batch
+    // has at most one pair per core, and the images of its pairs fit into the memory budget
+    // (36 x 24 inch sheets at 600 ppi need gigabytes per pair, so they are compared one by one).
+    const size_t maximumBatchSize = size_t(qMax(1, QThread::idealThreadCount()));
+    size_t count = 0;
+    for (size_t batchStart = 0; batchStart < pairs.size(); batchStart += count)
     {
         if (PDFOperationControl::isOperationCancelled(m_operationControl))
         {
@@ -1114,7 +1137,20 @@ PDFVisualCompareResult PDFVisualCompare::compare(const PagePairs& pairs, const P
             break;
         }
 
-        const size_t count = qMin(batchSize, pairs.size() - batchStart);
+        count = 0;
+        qint64 batchBytes = 0;
+        while (batchStart + count < pairs.size() && count < maximumBatchSize)
+        {
+            const qint64 pairBytes = estimateMemory(pairs[batchStart + count]);
+            if (count > 0 && batchBytes + pairBytes > m_settings.memoryBudget)
+            {
+                break;
+            }
+
+            batchBytes += pairBytes;
+            ++count;
+        }
+
         std::vector<PDFVisualComparePageResult> batch(count);
         std::vector<size_t> indices(count);
         std::iota(indices.begin(), indices.end(), size_t(0));

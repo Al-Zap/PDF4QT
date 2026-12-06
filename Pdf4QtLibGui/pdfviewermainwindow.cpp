@@ -346,8 +346,13 @@ void PDFViewerMainWindow::onProgressStarted(pdf::ProgressStartupInfo info)
     m_progressTaskbarIndicator->reset();
     m_progressTaskbarIndicator->show();
 
-    m_programController->setIsBusy(true);
-    m_programController->updateActionsAvailability();
+    // Background tasks (indexing of the text for Find) do not disable the window
+    m_isBackgroundProgress = info.backgroundTask;
+    if (!info.backgroundTask)
+    {
+        m_programController->setIsBusy(true);
+        m_programController->updateActionsAvailability();
+    }
 }
 
 void PDFViewerMainWindow::onProgressStep(int percentage)
@@ -368,8 +373,12 @@ void PDFViewerMainWindow::onProgressFinished()
     m_progressBarOnStatusBar->hide();
     m_progressTaskbarIndicator->hide();
 
-    m_programController->setIsBusy(false);
-    m_programController->updateActionsAvailability();
+    if (!m_isBackgroundProgress)
+    {
+        m_programController->setIsBusy(false);
+        m_programController->updateActionsAvailability();
+    }
+    m_isBackgroundProgress = false;
 }
 
 void PDFViewerMainWindow::updateUI(bool fullUpdate)

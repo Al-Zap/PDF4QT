@@ -30,6 +30,8 @@ add_library(Pdf4QtLibWidgets SHARED
     sources/pdfwidgettool.cpp
     sources/pdfwidgetutils.cpp
     sources/pdfwidgettool.h
+    sources/pdflongoperation.cpp
+    sources/pdflongoperation.h
     sources/pdfwidgetutils.h
     sources/pdfcertificatemanagerdialog.cpp
     sources/pdfcertificatemanagerdialog.h

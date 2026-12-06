@@ -55,6 +55,10 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFVisualCompareSettings
     /// Resolution of the comparison in pixels per inch
     PDFReal resolution = 150.0;
 
+    /// Memory in bytes, which the page images of the pairs compared at once may take.
+    /// Pairs are compared in parallel (one per core) only while they fit into it.
+    qint64 memoryBudget = qint64(1536) * 1024 * 1024;
+
     /// Alignment of the old page to the new page
     Alignment alignment = Alignment::Automatic;
 
@@ -222,6 +226,9 @@ public:
 
     /// Compares a single pair of pages. One of the indices can be -1 (added or removed page).
     PDFVisualComparePageResult comparePages(PDFInteger oldPageIndex, PDFInteger newPageIndex) const;
+
+    /// Returns estimated memory in bytes needed to compare the page pair
+    qint64 estimateMemory(const PagePair& pair) const;
 
     /// Compares the pairs of pages. Pages are compared in parallel. When a callback
     /// is given, it is called for each page in the order of the pairs (in the calling

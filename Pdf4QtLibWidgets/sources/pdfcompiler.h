@@ -380,6 +380,12 @@ public:
     /// Returns true, if text layout is ready
     bool isTextLayoutReady() const { return m_textLayouts.has_value(); }
 
+    /// Returns true, if text layout of the document is being created
+    bool isTextLayoutRunning() const { return m_isRunning; }
+
+    /// Returns true, if the engine is active (a document is set)
+    bool isActive() const { return m_state == State::Active; }
+
     /// Returns text layout storage (if it is ready), or nullptr
     const PDFTextLayoutStorage* getTextLayoutStorage() const { return isTextLayoutReady() ? &m_textLayouts.value() : nullptr; }
 
@@ -396,6 +402,11 @@ private:
     PDFDrawWidgetProxy* m_proxy;
     State m_state = State::Inactive;
     bool m_isRunning;
+
+    /// Text layout was requested (makeTextLayout), but it is not ready. If the
+    /// compilation is stopped by a change of the document (an annotation was added
+    /// while the text was indexed), it is started again for the new document.
+    bool m_isTextLayoutRequested = false;
 
     /// Cancels the running compilation of the text layout, so the GUI thread doesn't
     /// wait for the text of the whole document, when the document is changed or closed.
