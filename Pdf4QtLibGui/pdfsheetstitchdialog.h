@@ -25,6 +25,7 @@
 
 #include "pdfviewerglobal.h"
 #include "pdfglobal.h"
+#include "pdfsheetstitchpickdialog.h"
 
 #include <QDialog>
 
@@ -52,12 +53,14 @@ public:
     /// \param currentPageIndex Current page, it is the base sheet, if it has matchline notes
     /// \param fileName Default file name of the stitched document
     /// \param sourceFileName File name of the plan set, it is never written over
+    /// \param provider Pages of the document for the matchlines picked by the user (Pick Matchlines is hidden without it)
     explicit PDFSheetStitchDialog(const QStringList& sheetNumbers,
                                   const QStringList& sheetNames,
                                   const std::vector<QStringList>& notes,
                                   pdf::PDFInteger currentPageIndex,
                                   const QString& fileName,
                                   const QString& sourceFileName,
+                                  PDFSheetStitchPickDialog::Provider provider,
                                   QWidget* parent);
 
     /// Returns the checked pages, the base sheet is the first one
@@ -68,6 +71,12 @@ public:
 
     /// Returns the file name of the stitched document
     QString getFileName() const;
+
+    /// Returns the joins of the matchlines picked by the user
+    const std::vector<pdf::PDFSheetStitch::LineJoin>& getPickedJoins() const { return m_pickedJoins; }
+
+    /// Sets the joins of the matchlines picked by the user (their sheets are checked)
+    void setPickedJoins(const std::vector<pdf::PDFSheetStitch::LineJoin>& joins);
 
     virtual void accept() override;
 
@@ -80,6 +89,8 @@ private:
         ColumnCount
     };
 
+    void onPickMatchlinesClicked();
+    void updateNotes();
     void updateBaseSheets();
     void updateSummary();
     std::vector<pdf::PDFInteger> getCheckedPages() const;
@@ -91,6 +102,10 @@ private:
     QLabel* m_summaryLabel;
     QDialogButtonBox* m_buttonBox;
     pdf::PDFInteger m_preferredBasePage;
+    QStringList m_sheetNames;
+    std::vector<QStringList> m_notes;
+    PDFSheetStitchPickDialog::Provider m_provider;
+    std::vector<pdf::PDFSheetStitch::LineJoin> m_pickedJoins;
 };
 
 }   // namespace pdfviewer

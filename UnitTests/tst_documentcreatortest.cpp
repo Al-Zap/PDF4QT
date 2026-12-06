@@ -426,7 +426,18 @@ void DocumentCreatorTest::test_cmyk_and_gray_jpeg()
     QCOMPARE(getName(document, images.front(), "ColorSpace"), QByteArray("DeviceGray"));
 
     QImage cmyk(64, 32, QImage::Format_CMYK8888);
-    cmyk.fill(QColor::fromCmyk(0, 255, 255, 0));
+    // QImage::fill paints by QPainter, which can't paint on CMYK images in Qt 6.11.3
+    for (int y = 0; y < cmyk.height(); ++y)
+    {
+        uchar* line = cmyk.scanLine(y);
+        for (int x = 0; x < cmyk.width(); ++x)
+        {
+            line[4 * x + 0] = 0;
+            line[4 * x + 1] = 255;
+            line[4 * x + 2] = 255;
+            line[4 * x + 3] = 0;
+        }
+    }
     const QString cmykFile = writeJpeg("cmyk.jpg", cmyk);
     if (cmykFile.isEmpty())
     {

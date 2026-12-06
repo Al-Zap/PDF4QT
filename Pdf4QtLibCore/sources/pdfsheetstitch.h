@@ -141,6 +141,38 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFSheetStitchLayout
     size_t getPlacedCount() const;
 };
 
+/// Sheet of a stitched page, as it is described by the entry PDF4QT_Stitch of the page
+struct PDFSheetStitchSource
+{
+    PDFInteger pageIndex = -1;  ///< Page of the sheet in the source document
+    QString name;               ///< Sheet number or name
+    QTransform matrix;          ///< Maps page coordinates of the sheet to the stitched page
+    PDFReal scale = 1.0;        ///< Scale of the sheet in the stitched page
+    QPolygonF region;           ///< Region of the sheet in the stitched page
+};
+
+/// Description of a stitched page (entry PDF4QT_Stitch of the page)
+struct PDFSheetStitchInfo
+{
+    QString sourceFileName;     ///< File of the source document
+    QString id;                 ///< Identifier of the stitched page (markups written back from it carry it)
+    std::vector<PDFSheetStitchSource> sheets;
+
+    bool isValid() const { return !sheets.empty(); }
+};
+
+/// Result of the write back of the markups of a stitched page to the source sheets
+struct PDFSheetStitchWriteBack
+{
+    PDFDocumentPointer document;    ///< Source document with the markups on its sheets (null, if nothing has been changed)
+    int markupCount = 0;        ///< Markups of the stitched page written back
+    int createdCount = 0;       ///< Markups created on the sheets (a markup crossing a matchline is split into the parts of the sheets)
+    int splitCount = 0;         ///< Markups split by a matchline
+    int removedCount = 0;       ///< Markups of an earlier write back of the same stitched page removed
+    int skippedCount = 0;       ///< Markups outside of every sheet
+    std::vector<PDFInteger> pageIndices;    ///< Pages of the sheets, which got markups (sorted)
+};
+
 /// Stitching of the sheets of a plan set split by matchlines (a long site drawn on more sheets)
 /// into a single page: the sheets are placed side by side on their matchlines, each sheet shows
 /// only its own side of the matchlines and its drawing area (title block is left out), so the
@@ -267,6 +299,20 @@ public:
                                                       const std::vector<LineJoin>& joins,
                                                       const std::map<PDFInteger, PDFSheetStitchGeometry>& geometries);
 
+    /// Returns the joins of the pages, which refer to each other by their matchlines (see \ref createLayout)
+    /// \param pages Pages to be stitched
+    /// \param names Names of the pages (one for each page of \p pages)
+    /// \param matchlines Matchlines found from their notes
+    static std::vector<LineJoin> getLineJoins(const std::vector<PDFInteger>& pages,
+                                              const QStringList& names,
+                                              const std::vector<PDFSheetStitchMatchline>& matchlines);
+
+    /// Joins the lines picked by the user with the joins of the matchlines: a picked join
+    /// replaces the join of the matchlines of the same two pages
+    /// \param joins Joins of the matchlines found from their notes
+    /// \param pickedJoins Joins picked by the user
+    static std::vector<LineJoin> mergeLineJoins(const std::vector<LineJoin>& joins, const std::vector<LineJoin>& pickedJoins);
+
     /// Creates the document with the stitched page
     /// \param document Source document
     /// \param layout Layout of the sheets (only placed sheets are drawn)
@@ -285,6 +331,30 @@ public:
                                                  const PDFCMS* cms,
                                                  const PDFOptionalContentActivity* optionalContentActivity,
                                                  const PDFMeshQualitySettings& meshQualitySettings);
+
+    /// Reads the description of the stitched page (the first page of the stitched document).
+    /// Invalid description is returned, if the document is not a stitched document.
+    static PDFSheetStitchInfo getStitchInfo(const PDFDocument* stitchedDocument);
+
+    /// Writes the markups of the stitched page back to the sheets of the source document. Each
+    /// markup goes to the sheet, in whose region it lies, transformed into the page of the sheet,
+    /// measurements get the measure of the sheet (the measured values stay the same). Lines,
+    /// polylines and polygons crossing a matchline are split into the parts of the sheets. The
+    /// markups carry the identifier of the stitched page (PDF4QT_StitchOrigin), so a repeated write
+    /// back replaces the markups written earlier (changed and removed markups are updated).
+    /// Throws PDFException, if the document is not a stitched page or the source does not match.
+    /// \param stitchedDocument Document with the stitched page
+    /// \param sourceDocument Source document of the sheets
+    static PDFSheetStitchWriteBack writeBack(const PDFDocument* stitchedDocument, const PDFDocument* sourceDocument);
+
+    /// Splits the polyline into the parts lying inside of the region
+    /// \param points Points of the polyline
+    /// \param region Region (any simple polygon)
+    /// \param closed Polyline is closed (last point joins the first one)
+    static std::vector<std::vector<QPointF>> clipPolyline(const std::vector<QPointF>& points, const QPolygonF& region, bool closed);
+
+    /// Key of the markups written back from a stitched page (identifier of the stitched page)
+    static constexpr const char* STITCH_ORIGIN_KEY = "PDF4QT_StitchOrigin";
 
     /// Returns the transform of the displayed page (page rotation applied)
     static QTransform getPageRotationMatrix(const PDFPage* page);

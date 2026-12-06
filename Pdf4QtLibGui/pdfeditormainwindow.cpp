@@ -543,6 +543,11 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     m_stitchSheetsAction->setToolTip(tr("Place the sheets of a site split by matchlines side by side into one page for counting and measuring"));
     ui->menuInsert->addAction(m_stitchSheetsAction);
     m_actionManager->setAction(PDFActionManager::StitchSheets, m_stitchSheetsAction);
+    m_writeBackToSheetsAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-write-back-sheets")), tr("&Write Back to Sheets"), this);
+    m_writeBackToSheetsAction->setObjectName("actionWriteBackToSheets");
+    m_writeBackToSheetsAction->setToolTip(tr("Write the counts and measurements of the stitched page back to the source sheets (markups crossing a matchline are split)"));
+    ui->menuInsert->addAction(m_writeBackToSheetsAction);
+    m_actionManager->setAction(PDFActionManager::WriteBackToSheets, m_writeBackToSheetsAction);
     m_actionManager->setAction(PDFActionManager::HeaderFooter, ui->actionHeaderFooter);
     m_actionManager->setAction(PDFActionManager::BatesNumbering, ui->actionBatesNumbering);
     m_actionManager->setAction(PDFActionManager::Watermark, ui->actionWatermark);
@@ -1213,6 +1218,7 @@ void PDFEditorMainWindow::createRibbon()
     group->addLargeAction(ui->actionPrepareScannedPages, tr("Crop, Split and Deskew"));
     group->addLargeAction(m_nameSheetsAction, tr("Name Sheets"));
     group->addLargeAction(m_stitchSheetsAction, tr("Stitch Sheets"));
+    group->addLargeAction(m_writeBackToSheetsAction, tr("Write Back"));
 
     group = m_ribbon->getGroup("pages", "design", tr("Page Design"));
     group->addLargeAction(ui->actionHeaderFooter, tr("Header/Footer"));

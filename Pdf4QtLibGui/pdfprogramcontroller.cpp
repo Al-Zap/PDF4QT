@@ -47,7 +47,11 @@
 #include "pdfsheetlinks.h"
 #include "pdfsheetnamesdialog.h"
 #include "pdfsheetstitchdialog.h"
+#include "pdfsheetstitchpickdialog.h"
+#include "pdfrenderer.h"
 #include "pdfsheetstitch.h"
+#include "pdfeditortabwindow.h"
+#include "pdfeditormainwindow.h"
 #include "pdfmarkupslist.h"
 #include "pdfcompiler.h"
 #include "pdfredact.h"
@@ -93,6 +97,7 @@
 #include <QDesktopServices>
 #include <QApplication>
 #include <QFileDialog>
+#include <QPainter>
 #include <QtConcurrent/QtConcurrent>
 #include <QInputDialog>
 #include <QMainWindow>
@@ -665,6 +670,10 @@ void PDFProgramController::initialize(Features features,
     if (QAction* action = m_actionManager->getAction(PDFActionManager::StitchSheets))
     {
         connect(action, &QAction::triggered, this, &PDFProgramController::onActionStitchSheetsTriggered);
+    }
+    if (QAction* action = m_actionManager->getAction(PDFActionManager::WriteBackToSheets))
+    {
+        connect(action, &QAction::triggered, this, &PDFProgramController::onActionWriteBackToSheetsTriggered);
     }
     if (QAction* action = m_actionManager->getAction(PDFActionManager::HeaderFooter))
     {
@@ -2472,20 +2481,69 @@ void PDFProgramController::onActionStitchSheetsTriggered()
     if (notes.empty())
     {
         QMessageBox::information(m_mainWindow, tr("Stitch Sheets"), tr("No matchline notes (MATCHLINE - SEE SHEET C09.2) were found in the text of the sheets. "
-                                                                       "Sheets drawn by AutoCAD with the text as lines need Recognize Text (drawing mode) first."));
-        return;
+                                                                       "Pick the matchlines in the sheets by Pick Matchlines. "
+                                                                       "Sheets drawn by AutoCAD with the text as lines can get their notes by Recognize Text (drawing mode)."));
     }
+
+    // Pages for the matchlines picked by the user: images of the pages and their geometry (created once for each page)
+    pdf::PDFDocumentPointer document = m_pdfDocument;
+    auto pickGeometries = std::make_shared<std::map<pdf::PDFInteger, pdf::PDFSheetStitchGeometry>>();
+    PDFSheetStitchPickDialog::Provider provider;
+    provider.renderPage = [document, proxy](pdf::PDFInteger pageIndex, int width, QTransform* pageToImage) -> QImage
+    {
+        const pdf::PDFPage* page = document->getCatalog()->getPage(pageIndex);
+        if (!page)
+        {
+            return QImage();
+        }
+
+        const QSizeF pageSize = page->getRotatedMediaBox().size();
+        const QSize imageSize(width, qMax(1, qRound(width * pageSize.height() / qMax(pageSize.width(), 1.0))));
+        QImage image(imageSize, QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::white);
+
+        pdf::PDFCMSPointer cms = proxy->getCMSManager()->getCurrentCMS();
+        pdf::PDFRenderer renderer(document.data(), proxy->getFontCache(), proxy->getIccProfileCache(), cms.data(), proxy->getOptionalContentActivity(),
+                                  pdf::PDFRenderer::getDefaultFeatures(), proxy->getMeshQualitySettings());
+        const QTransform matrix = pdf::PDFRenderer::createPagePointToDevicePointMatrix(page, QRectF(QPointF(0, 0), QSizeF(imageSize)));
+        {
+            QPainter painter(&image);
+            renderer.render(&painter, matrix, size_t(pageIndex));
+        }
+
+        if (pageToImage)
+        {
+            *pageToImage = matrix;
+        }
+        return image;
+    };
+    provider.findLine = [document, proxy, pickGeometries](pdf::PDFInteger pageIndex, QPointF point, pdf::PDFReal tolerance) -> std::optional<QLineF>
+    {
+        auto it = pickGeometries->find(pageIndex);
+        if (it == pickGeometries->end())
+        {
+            pdf::PDFCMSPointer cms = proxy->getCMSManager()->getCurrentCMS();
+            it = pickGeometries->emplace(pageIndex, pdf::PDFSheetStitch::createGeometry(document.data(), pageIndex, proxy->getFontCache(), proxy->getIccProfileCache(),
+                                                                                        cms.data(), proxy->getOptionalContentActivity(), proxy->getMeshQualitySettings())).first;
+        }
+        return pdf::PDFSheetStitch::findLineAt(it->second, point, tolerance);
+    };
 
     std::vector<pdf::PDFInteger> currentPages = m_pdfWidget->getDrawWidget()->getCurrentPages();
     const pdf::PDFInteger currentPageIndex = !currentPages.empty() ? currentPages.front() : 0;
     const QFileInfo sourceFileInfo(m_fileInfo.originalFileName);
     const QString defaultFileName = !m_fileInfo.originalFileName.isEmpty() ? sourceFileInfo.dir().filePath(tr("%1 - Stitched.pdf").arg(sourceFileInfo.completeBaseName())) : QString();
 
-    PDFSheetStitchDialog dialog(sheetNumbers, sheetNames, pageNotes, currentPageIndex, defaultFileName, m_fileInfo.originalFileName, m_mainWindow);
-    if (dialog.exec() != QDialog::Accepted)
+    proxy->getFontCache()->setCacheShrinkEnabled(this, false);
+    PDFSheetStitchDialog dialog(sheetNumbers, sheetNames, pageNotes, currentPageIndex, defaultFileName, m_fileInfo.originalFileName, provider, m_mainWindow);
+    const int dialogResult = dialog.exec();
+    proxy->getFontCache()->setCacheShrinkEnabled(this, true);
+    if (dialogResult != QDialog::Accepted)
     {
         return;
     }
+
+    const std::vector<pdf::PDFSheetStitch::LineJoin> pickedJoins = dialog.getPickedJoins();
 
     const std::vector<pdf::PDFInteger> pages = dialog.getPages();
     const QStringList numbers = dialog.getSheetNumbers();
@@ -2520,7 +2578,8 @@ void PDFProgramController::onActionStitchSheetsTriggered()
         }
 
         const std::vector<pdf::PDFSheetStitchMatchline> matchlines = pdf::PDFSheetStitch::findMatchlines(notes, geometries);
-        layout = pdf::PDFSheetStitch::createLayout(m_pdfDocument.data(), pages, numbers, matchlines, geometries);
+        const std::vector<pdf::PDFSheetStitch::LineJoin> joins = pdf::PDFSheetStitch::mergeLineJoins(pdf::PDFSheetStitch::getLineJoins(pages, numbers, matchlines), pickedJoins);
+        layout = pdf::PDFSheetStitch::createLayoutFromLines(m_pdfDocument.data(), pages, numbers, joins, geometries);
         for (size_t i = 0; i < layout.sheets.size() && i < size_t(names.size()); ++i)
         {
             if (!names[int(i)].isEmpty())
@@ -2603,6 +2662,105 @@ void PDFProgramController::onActionStitchSheetsTriggered()
 
     m_mainWindowInterface->setStatusBarMessage(tr("Sheets stitched: %1 of %2. %3").arg(layout.getPlacedCount()).arg(layout.sheets.size()).arg(summary.join(QStringLiteral("; "))), 15000);
     requestOpenDocument(fileName);
+}
+
+void PDFProgramController::onActionWriteBackToSheetsTriggered()
+{
+    if (!m_pdfDocument)
+    {
+        return;
+    }
+
+    commitPendingFormChanges();
+
+    const pdf::PDFSheetStitchInfo info = pdf::PDFSheetStitch::getStitchInfo(m_pdfDocument.data());
+    if (!info.isValid())
+    {
+        QMessageBox::information(m_mainWindow, tr("Write Back to Sheets"), tr("The document is not a page of stitched sheets. Create it by Stitch Sheets first."));
+        return;
+    }
+
+    // The markups go to the document of the sheets in its tab (undo is possible, the user saves it)
+    PDFEditorTabWindow* tabWindow = nullptr;
+    for (QWidget* widget = m_mainWindow; widget && !tabWindow; widget = widget->parentWidget())
+    {
+        tabWindow = qobject_cast<PDFEditorTabWindow*>(widget);
+    }
+
+    if (!tabWindow)
+    {
+        QMessageBox::information(m_mainWindow, tr("Write Back to Sheets"), tr("The markups can be written back to the sheets only in the editor."));
+        return;
+    }
+
+    QString sourceFileName = info.sourceFileName;
+    if (sourceFileName.isEmpty() || !QFileInfo::exists(sourceFileName))
+    {
+        const QString directory = QFileInfo(m_fileInfo.originalFileName).absolutePath();
+        sourceFileName = QFileDialog::getOpenFileName(m_mainWindow, tr("Document with the Sheets"), directory, tr("Portable Document (*.pdf)"));
+        if (sourceFileName.isEmpty())
+        {
+            return;
+        }
+    }
+
+    const pdf::PDFDocumentPointer stitchedDocument = m_pdfDocument;
+    const QString stitchedFileName = QFileInfo(m_fileInfo.originalFileName).fileName();
+    tabWindow->openDocument(sourceFileName, [stitchedDocument, stitchedFileName](PDFEditorMainWindow* editor)
+    {
+        PDFProgramController* programController = editor->getProgramController();
+        pdf::PDFDocument* document = programController->getDocument();
+        if (!document)
+        {
+            return;
+        }
+
+        pdf::PDFSheetStitchWriteBack result;
+        QString errorMessage;
+        pdf::PDFLongOperation operation(editor, tr("Write Back to Sheets"), tr("Writing the markups to the sheets..."));
+        if (!operation.run([&]()
+        {
+            try
+            {
+                result = pdf::PDFSheetStitch::writeBack(stitchedDocument.data(), document);
+            }
+            catch (const pdf::PDFException& exception)
+            {
+                errorMessage = exception.getMessage();
+            }
+        }))
+        {
+            return;
+        }
+
+        if (!errorMessage.isEmpty())
+        {
+            QMessageBox::critical(editor, tr("Write Back to Sheets"), errorMessage);
+            return;
+        }
+
+        if (result.document)
+        {
+            programController->onDocumentModified(pdf::PDFModifiedDocument(result.document, programController->getOptionalContentActivity(), pdf::PDFModifiedDocument::Annotation));
+        }
+
+        QStringList lines;
+        lines << tr("%1 markups of %2 written to %3 sheets.").arg(result.markupCount).arg(stitchedFileName).arg(result.pageIndices.size());
+        if (result.splitCount > 0)
+        {
+            lines << tr("%1 markups crossing a matchline were split into the parts of the sheets.").arg(result.splitCount);
+        }
+        if (result.removedCount > 0)
+        {
+            lines << tr("%1 markups of the previous write back were replaced.").arg(result.removedCount);
+        }
+        if (result.skippedCount > 0)
+        {
+            lines << tr("%1 markups outside of the sheets were left out.").arg(result.skippedCount);
+        }
+        lines << tr("Save the document to keep the markups.");
+        QMessageBox::information(editor, tr("Write Back to Sheets"), lines.join(QChar('\n')));
+    });
 }
 
 void PDFProgramController::onActionCompareDocumentsTriggered()
@@ -3367,6 +3525,7 @@ void PDFProgramController::updateActionsAvailability()
     m_actionManager->setEnabled(PDFActionManager::RemoveSheetLinks, hasValidDocument);
     m_actionManager->setEnabled(PDFActionManager::NameSheets, hasValidDocument && canModify);
     m_actionManager->setEnabled(PDFActionManager::StitchSheets, hasValidDocument);
+    m_actionManager->setEnabled(PDFActionManager::WriteBackToSheets, hasValidDocument && pdf::PDFSheetStitch::getStitchInfo(m_pdfDocument.data()).isValid());
     m_actionManager->setEnabled(PDFActionManager::HeaderFooter, hasValidDocument && canModify);
     m_actionManager->setEnabled(PDFActionManager::BatesNumbering, hasValidDocument && canModify);
     m_actionManager->setEnabled(PDFActionManager::Watermark, hasValidDocument && canModify);
