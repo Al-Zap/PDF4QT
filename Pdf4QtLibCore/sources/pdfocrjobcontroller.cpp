@@ -27,6 +27,7 @@
 #include "pdfpage.h"
 #include "pdfmeshqualitysettings.h"
 #include "pdfexception.h"
+#include "pdfpainter.h"
 
 #include <QRunnable>
 #include <QDateTime>
@@ -34,6 +35,12 @@
 #include <QThread>
 #include <QDirIterator>
 #include <QRegularExpression>
+#include <QScopeGuard>
+
+#include <array>
+#include <cmath>
+#include <tuple>
+#include <algorithm>
 
 namespace pdf
 {
@@ -98,6 +105,21 @@ bool PDFOCRJobController::start(PDFOCRJobDescription description, int* generatio
 
     auto job = std::make_shared<Job>();
     job->description = std::move(description);
+
+    // The drawing mode recognizes the tiles of a sheet as a sparse text: the automatic
+    // layout analysis splits a drawing into columns and blocks, which do not exist
+    auto normalizeDrawingLayout = [](PDFOCRConfiguration& configuration)
+    {
+        if (configuration.cadDrawing && (configuration.layout == PDFOCRLayout::Automatic || configuration.layout == PDFOCRLayout::AutomaticWithOrientation))
+        {
+            configuration.layout = PDFOCRLayout::SparseText;
+        }
+    };
+    normalizeDrawingLayout(job->description.configuration);
+    for (PDFOCRPageTask& task : job->description.pages)
+    {
+        normalizeDrawingLayout(task.configuration);
+    }
     job->environment = m_environment;
     job->generation = ++m_generation;
     job->cancelToken = std::make_shared<PDFOCRCancelToken>();
@@ -649,6 +671,34 @@ PDFOCRPageResult PDFOCRJobController::processPage(Job& job, const PDFOCRPageTask
     // pixel count limit and still exceed the maximal width or height of the engine.
     const int maximumDimension = capabilities.maximumImageSize.isEmpty() ? 0 : qMin(capabilities.maximumImageSize.width(), capabilities.maximumImageSize.height());
 
+    // Drawing mode: the page is rasterized and recognized in tiles
+    if (configuration.cadDrawing)
+    {
+        Q_EMIT pageStateChanged(job.generation, task.pageIndex, int(PDFOCRPageState::Recognizing), PDFTranslationContext::tr("Recognition of the drawing"));
+
+        PDFOCRError drawingError = recognizeDrawing(job, task, engine, operationControl, getRemainingMilliseconds, result);
+        if (drawingError)
+        {
+            return finishWithError(std::move(drawingError));
+        }
+
+        const QStringList validationErrors = PDFOCRValidator::validate(result);
+        if (!validationErrors.isEmpty())
+        {
+            return finishWithError(PDFOCRError::create(PDFOCRErrorCode::InvalidEngineOutput, validationErrors.front(), PDFTranslationContext::tr("Recognition"), validationErrors.join(QChar('\n'))));
+        }
+
+        result.state = result.hasUsableText() ? PDFOCRPageState::Done : PDFOCRPageState::NoText;
+        if (result.state == PDFOCRPageState::NoText)
+        {
+            result.skipReason = PDFTranslationContext::tr("No text was found on the drawing.");
+        }
+
+        result.originalBlocks = result.blocks;
+        result.elapsedMilliseconds = timer.elapsed();
+        return result;
+    }
+
     // 1. Preparing: rasterization
     Q_EMIT pageStateChanged(job.generation, task.pageIndex, int(PDFOCRPageState::Preparing), PDFTranslationContext::tr("Rendering"));
 
@@ -1060,6 +1110,432 @@ PDFOCRPageResult PDFOCRJobController::processPage(Job& job, const PDFOCRPageTask
     result.originalBlocks = result.blocks;
     result.elapsedMilliseconds = timer.elapsed();
     return result;
+}
+
+PDFOCRError PDFOCRJobController::recognizeDrawing(Job& job,
+                                                  const PDFOCRPageTask& task,
+                                                  PDFOCREngine* engine,
+                                                  const PDFOperationControl* operationControl,
+                                                  const std::function<qint64()>& remainingMilliseconds,
+                                                  PDFOCRPageResult& result)
+{
+    // Tile of 8 x 8 inches, neighbouring tiles overlap by 1.5 inch (a word up to this
+    // length lies whole in the tile of its center). Vector paths larger than 1 inch are
+    // lines, borders and areas of the drawing, not the strokes of the text.
+    constexpr double TileInches = 8.0;
+    constexpr double OverlapInches = 1.5;
+    constexpr double MaximalPathInches = 1.0;
+
+    // A tile with less dark pixels has no text
+    constexpr int MinimumInkPixels = 64;
+
+    const PDFOCRConfiguration& configuration = task.configuration;
+    const Environment& environment = job.environment;
+    const QString step = PDFTranslationContext::tr("Recognition of the drawing");
+
+    auto cancelledError = [&step]()
+    {
+        return PDFOCRError::create(PDFOCRErrorCode::Cancelled, PDFTranslationContext::tr("Recognition was stopped."), step);
+    };
+
+    auto isDeadlineExceeded = [&remainingMilliseconds]()
+    {
+        return remainingMilliseconds() == 0;
+    };
+
+    auto timeoutError = [&]()
+    {
+        return PDFOCRError::create(PDFOCRErrorCode::Timeout,
+                                   PDFTranslationContext::tr("Recognition of the page exceeded the time limit of %1 s.").arg(configuration.pageTimeoutSeconds),
+                                   step);
+    };
+
+    const PDFCatalog* catalog = environment.document->getCatalog();
+    if (task.pageIndex < 0 || size_t(task.pageIndex) >= catalog->getPageCount())
+    {
+        return PDFOCRError::create(PDFOCRErrorCode::RasterizationFailed, PDFTranslationContext::tr("Page %1 does not exist.").arg(task.pageIndex + 1), step);
+    }
+
+    const PDFPage* page = catalog->getPage(task.pageIndex);
+    const PDFOCREngineCapabilities capabilities = engine->getCapabilities();
+    const int maximumDimension = capabilities.maximumImageSize.isEmpty() ? 0 : qMin(capabilities.maximumImageSize.width(), capabilities.maximumImageSize.height());
+
+    const double dpi = configuration.dpi;
+    int tileSize = qMax(256, qRound(dpi * TileInches));
+    if (maximumDimension > 0)
+    {
+        tileSize = qMin(tileSize, maximumDimension);
+    }
+    const int overlap = qRound(dpi * OverlapInches);
+
+    result.geometry = PDFOCRPagePreparer::createPageGeometry(page, dpi, dpi);
+    if (result.geometry.rasterSize.isEmpty())
+    {
+        return PDFOCRError::create(PDFOCRErrorCode::RasterizationFailed, PDFTranslationContext::tr("Page %1 has invalid size.").arg(task.pageIndex + 1), step);
+    }
+
+    const std::vector<PDFOCRPagePreparer::DrawingTile> tiles = PDFOCRPagePreparer::getDrawingTiles(result.geometry.rasterSize, tileSize, overlap);
+    result.geometry.pipeline << QStringLiteral("drawing(dpi=%1,size=%2x%3,rotation=%4,tiles=%5,tile=%6,overlap=%7)")
+                                .arg(dpi).arg(result.geometry.rasterSize.width()).arg(result.geometry.rasterSize.height())
+                                .arg(result.geometry.rotation).arg(tiles.size()).arg(tileSize).arg(overlap);
+
+    // Memory of a tile: the drawn tile, its gray image, a rotated copy and the data of the engine
+    const qint64 tileBytes = qint64(tileSize) * qint64(tileSize) * 8;
+    PDFOCRError memoryError;
+    const qint64 remaining = remainingMilliseconds();
+    const QDeadlineTimer memoryDeadline = remaining < 0 ? QDeadlineTimer(QDeadlineTimer::Forever) : QDeadlineTimer(remaining);
+    if (!acquireMemory(job, tileBytes, operationControl, memoryDeadline, &memoryError))
+    {
+        return memoryError ? memoryError : cancelledError();
+    }
+    auto memoryGuard = qScopeGuard([this, tileBytes]() { releaseMemory(tileBytes); });
+
+    PDFOCRPagePreparer preparer(environment.document, environment.fontCache, environment.iccProfileCache, environment.cms, environment.optionalContentActivity, *environment.meshQualitySettings, environment.rendererEngine);
+
+    const double userUnit = page->getUserUnit() > 0.0 && std::isfinite(page->getUserUnit()) ? page->getUserUnit() : 1.0;
+    PDFPrecompiledPage compiledPage;
+    if (PDFOCRError error = preparer.compileDrawing(task.pageIndex, &compiledPage, MaximalPathInches * 72.0 / userUnit, operationControl))
+    {
+        return error;
+    }
+
+    std::vector<QRectF> excludedRectangles = task.maskedRectangles;
+    for (const PDFOCRRegion& region : task.regions)
+    {
+        if (region.type == PDFOCRRegionType::Exclude)
+        {
+            excludedRectangles.push_back(region.rect);
+        }
+    }
+
+    struct Pass
+    {
+        PDFOCRRecognitionOutput output;
+        QTransform outputToEngine;
+        int rotation = 0;
+    };
+
+    struct Candidate
+    {
+        QString text;
+        bool accepted = false;
+        size_t pass = 0;
+        size_t block = 0;
+        size_t line = 0;
+        size_t word = 0;
+        QRectF rect;
+        double score = 0.0;
+    };
+
+    // Passes of a tile: three directions in the full resolution, and the same in the half
+    // resolution for the large text (titles, sheet numbers), which the engine reads better
+    // with less pixels; the passes are merged by the confidence of the words
+    struct PassSpecification
+    {
+        int rotation = 0;
+        int reduction = 1;
+    };
+    const std::array<PassSpecification, 6> passSpecifications = { PassSpecification{ 0, 1 }, PassSpecification{ 90, 1 }, PassSpecification{ 270, 1 },
+                                                                  PassSpecification{ 0, 2 }, PassSpecification{ 90, 2 }, PassSpecification{ 270, 2 } };
+    const size_t stepCount = tiles.size() * passSpecifications.size();
+    size_t currentStep = 0;
+    int skippedTiles = 0;
+
+    for (const PDFOCRPagePreparer::DrawingTile& tile : tiles)
+    {
+        if (PDFOperationControl::isOperationCancelled(operationControl))
+        {
+            return cancelledError();
+        }
+        if (isDeadlineExceeded())
+        {
+            return timeoutError();
+        }
+
+        QImage tileImage = preparer.rasterizeDrawingTile(compiledPage, page, result.geometry.pageToRaster, tile.rect, task.maskedRectangles);
+        if (tileImage.isNull())
+        {
+            return PDFOCRError::create(PDFOCRErrorCode::OutOfMemory, PDFTranslationContext::tr("Not enough memory for a tile of the page %1.").arg(task.pageIndex + 1), step);
+        }
+
+        if (!task.regions.empty())
+        {
+            const QTransform pageToTile = result.geometry.pageToRaster * QTransform::fromTranslate(-tile.rect.left(), -tile.rect.top());
+            tileImage = PDFOCRPagePreparer::maskRegions(std::move(tileImage), pageToTile, task.regions);
+        }
+
+        // Empty tiles are not recognized
+        int inkPixels = 0;
+        for (int y = 0; y < tileImage.height() && inkPixels < MinimumInkPixels; ++y)
+        {
+            const uchar* line = tileImage.constScanLine(y);
+            for (int x = 0; x < tileImage.width(); ++x)
+            {
+                inkPixels += line[x] < 128 ? 1 : 0;
+            }
+        }
+
+        if (inkPixels < MinimumInkPixels)
+        {
+            ++skippedTiles;
+            currentStep += passSpecifications.size();
+            continue;
+        }
+
+        std::vector<Pass> passes;
+        QImage reducedTileImage;
+        for (const PassSpecification& specification : passSpecifications)
+        {
+            if (PDFOperationControl::isOperationCancelled(operationControl))
+            {
+                return cancelledError();
+            }
+            if (isDeadlineExceeded())
+            {
+                return timeoutError();
+            }
+
+            const int rotation = specification.rotation;
+            Pass pass;
+            pass.rotation = rotation;
+
+            QImage sourceImage = tileImage;
+            QTransform sourceToTile;
+            if (specification.reduction > 1)
+            {
+                if (reducedTileImage.isNull())
+                {
+                    reducedTileImage = tileImage.scaled(qMax(1, tileImage.width() / specification.reduction), qMax(1, tileImage.height() / specification.reduction), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+                }
+                sourceImage = reducedTileImage;
+                sourceToTile = QTransform::fromScale(double(tileImage.width()) / sourceImage.width(), double(tileImage.height()) / sourceImage.height());
+            }
+
+            const QTransform tileToEngine = sourceToTile * QTransform::fromTranslate(tile.rect.left(), tile.rect.top());
+            QImage inputImage = sourceImage;
+            if (rotation == 0)
+            {
+                pass.outputToEngine = tileToEngine;
+            }
+            else
+            {
+                QTransform rotationMatrix;
+                rotationMatrix.rotate(rotation);
+                const QTransform trueMatrix = QImage::trueMatrix(rotationMatrix, sourceImage.width(), sourceImage.height());
+                inputImage = sourceImage.transformed(rotationMatrix, Qt::FastTransformation);
+                pass.outputToEngine = trueMatrix.inverted() * tileToEngine;
+            }
+
+            PDFOCRRecognitionInput input;
+            input.image = inputImage;
+            input.dpi = dpi / specification.reduction;
+            input.region = inputImage.rect();
+            input.configuration = configuration;
+            input.models = job.description.models;
+            input.remainingMilliseconds = remainingMilliseconds();
+
+            const size_t passStep = currentStep++;
+            auto progressCallback = [this, &job, &task, passStep, stepCount](int percent)
+            {
+                int total = -1;
+                if (percent >= 0)
+                {
+                    total = int((100 * passStep + qBound(0, percent, 100)) / stepCount);
+                }
+                Q_EMIT pageProgress(job.generation, task.pageIndex, total);
+            };
+
+            pass.output = engine->recognize(input, operationControl, progressCallback);
+            if (pass.output.cancelled)
+            {
+                return cancelledError();
+            }
+            if (pass.output.error)
+            {
+                return pass.output.error;
+            }
+            if (isDeadlineExceeded())
+            {
+                return timeoutError();
+            }
+            if (!pass.output.imageSize.isEmpty() && pass.output.imageSize != inputImage.size())
+            {
+                return PDFOCRError::create(PDFOCRErrorCode::InvalidEngineOutput,
+                                           PDFTranslationContext::tr("Engine returned coordinates of a different image (%1 x %2 instead of %3 x %4).").arg(pass.output.imageSize.width()).arg(pass.output.imageSize.height()).arg(inputImage.width()).arg(inputImage.height()),
+                                           step);
+            }
+
+            if (pass.output.orientation && !result.orientation)
+            {
+                result.orientation = pass.output.orientation;
+            }
+
+            passes.push_back(std::move(pass));
+        }
+
+        // Candidates: words with a letter or a digit and a sufficient confidence, whose
+        // center lies in the core of the tile, are accepted
+        std::vector<Candidate> candidates;
+        for (size_t passIndex = 0; passIndex < passes.size(); ++passIndex)
+        {
+            const Pass& pass = passes[passIndex];
+            for (size_t blockIndex = 0; blockIndex < pass.output.blocks.size(); ++blockIndex)
+            {
+                const PDFOCRRawBlock& block = pass.output.blocks[blockIndex];
+                for (size_t lineIndex = 0; lineIndex < block.lines.size(); ++lineIndex)
+                {
+                    const PDFOCRRawLine& line = block.lines[lineIndex];
+                    for (size_t wordIndex = 0; wordIndex < line.words.size(); ++wordIndex)
+                    {
+                        const PDFOCRRawWord& word = line.words[wordIndex];
+                        const QString text = word.text.trimmed();
+                        const double confidence = word.rawConfidence.value_or(0.0);
+                        const QRectF rect = pass.outputToEngine.mapRect(word.rect);
+                        if (text.isEmpty() || !rect.isValid() || !std::isfinite(rect.left()) || !std::isfinite(rect.top()))
+                        {
+                            continue;
+                        }
+
+                        // Words outside of the core are kept for the detection of the patterns
+                        Candidate candidate;
+                        candidate.text = text;
+                        candidate.accepted = PDFOCRPagePreparer::isAcceptedDrawingWord(text, confidence, pass.rotation != 0) && QRectF(tile.core).contains(rect.center());
+                        candidate.pass = passIndex;
+                        candidate.block = blockIndex;
+                        candidate.line = lineIndex;
+                        candidate.word = wordIndex;
+                        candidate.rect = rect;
+                        candidate.score = confidence * (1.0 + std::log(double(qMax<qsizetype>(1, text.size()))));
+                        candidates.push_back(candidate);
+                    }
+                }
+            }
+        }
+
+        // Hatches and dashed lines are read as chains of the same short word (Z Z Z...):
+        // a short word with two equal words of a similar size next to it is a pattern (all
+        // words of all passes are compared, also the words with a low confidence)
+        std::vector<bool> isPattern(candidates.size(), false);
+        for (size_t i = 0; i < candidates.size(); ++i)
+        {
+            const Candidate& candidate = candidates[i];
+            if (!candidate.accepted || candidate.text.size() > 2)
+            {
+                continue;
+            }
+
+            const double size = qMax(candidate.rect.width(), candidate.rect.height());
+            int neighbours = 0;
+            for (size_t j = 0; j < candidates.size() && neighbours < 2; ++j)
+            {
+                const Candidate& other = candidates[j];
+                if (i == j || other.text != candidate.text)
+                {
+                    continue;
+                }
+
+                const double otherSize = qMax(other.rect.width(), other.rect.height());
+                const QPointF delta = other.rect.center() - candidate.rect.center();
+                if (otherSize < size * 1.5 && size < otherSize * 1.5 && std::hypot(delta.x(), delta.y()) < 2.5 * size)
+                {
+                    ++neighbours;
+                }
+            }
+
+            isPattern[i] = neighbours >= 2;
+        }
+
+        size_t patternIndex = 0;
+        candidates.erase(std::remove_if(candidates.begin(), candidates.end(), [&](const Candidate& candidate) { return isPattern[patternIndex++] || !candidate.accepted; }), candidates.end());
+
+        // Overlapping words of different passes: the word with the higher score wins
+        std::stable_sort(candidates.begin(), candidates.end(), [](const Candidate& left, const Candidate& right) { return left.score > right.score; });
+        std::vector<const Candidate*> accepted;
+        for (const Candidate& candidate : candidates)
+        {
+            const double area = candidate.rect.width() * candidate.rect.height();
+            bool overlaps = false;
+            for (const Candidate* other : accepted)
+            {
+                if (other->pass == candidate.pass)
+                {
+                    continue;
+                }
+
+                const QRectF intersection = other->rect.intersected(candidate.rect);
+                const double otherArea = other->rect.width() * other->rect.height();
+                if (!intersection.isEmpty() && intersection.width() * intersection.height() > 0.2 * qMin(area, otherArea))
+                {
+                    overlaps = true;
+                    break;
+                }
+            }
+
+            if (!overlaps)
+            {
+                accepted.push_back(&candidate);
+            }
+        }
+
+        std::set<std::tuple<size_t, size_t, size_t, size_t>> keep;
+        for (const Candidate* candidate : accepted)
+        {
+            keep.emplace(candidate->pass, candidate->block, candidate->line, candidate->word);
+        }
+
+        for (size_t passIndex = 0; passIndex < passes.size(); ++passIndex)
+        {
+            Pass& pass = passes[passIndex];
+            std::vector<PDFOCRRawBlock> blocks;
+            for (size_t blockIndex = 0; blockIndex < pass.output.blocks.size(); ++blockIndex)
+            {
+                PDFOCRRawBlock& block = pass.output.blocks[blockIndex];
+                std::vector<PDFOCRRawLine> lines;
+                for (size_t lineIndex = 0; lineIndex < block.lines.size(); ++lineIndex)
+                {
+                    PDFOCRRawLine& line = block.lines[lineIndex];
+                    std::vector<PDFOCRRawWord> words;
+                    for (size_t wordIndex = 0; wordIndex < line.words.size(); ++wordIndex)
+                    {
+                        if (keep.count(std::make_tuple(passIndex, blockIndex, lineIndex, wordIndex)))
+                        {
+                            PDFOCRRawWord& word = line.words[wordIndex];
+                            word.text = PDFOCRPagePreparer::normalizeDrawingWord(word.text.trimmed());
+                            words.push_back(std::move(word));
+                        }
+                    }
+
+                    if (!words.empty())
+                    {
+                        line.words = std::move(words);
+                        lines.push_back(std::move(line));
+                    }
+                }
+
+                if (!lines.empty())
+                {
+                    block.lines = std::move(lines);
+                    blocks.push_back(std::move(block));
+                }
+            }
+
+            pass.output.blocks = std::move(blocks);
+            PDFOCRPagePreparer::appendOutput(result, pass.output, result.geometry, -1, excludedRectangles, pass.outputToEngine);
+        }
+    }
+
+    if (skippedTiles > 0)
+    {
+        result.geometry.pipeline << QStringLiteral("drawing-empty-tiles(%1)").arg(skippedTiles);
+    }
+
+    const int removedWords = PDFOCRPagePreparer::removeWordsOverlappingExistingText(result);
+    if (removedWords > 0)
+    {
+        result.geometry.pipeline << QStringLiteral("drawing-words-over-text(%1)").arg(removedWords);
+    }
+
+    return PDFOCRError::none();
 }
 
 }   // namespace pdf

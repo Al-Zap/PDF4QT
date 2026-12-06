@@ -166,6 +166,7 @@ void PDFToolOCR::initializeCommandLineParser(QCommandLineParser* parser)
     parser->addOption(QCommandLineOption("binarization", "Binarization of the image (auto|otsu|adaptive-otsu|sauvola).", "method"));
     parser->addOption(QCommandLineOption("invert", "Invert a light text on a dark background."));
     parser->addOption(QCommandLineOption("no-blank-detection", "Recognize also the pages detected as blank."));
+    parser->addOption(QCommandLineOption("cad-drawing", "Drawing mode for CAD sheets, whose text is drawn as lines or printed as a raster: the sheet is read in tiles without its long lines, also rotated by 90 and 270 degrees, the digital text is kept and only the missing text is added. Pages with a digital text are recognized too."));
 
     // Existing text
     parser->addOption(QCommandLineOption("existing-text", "Policy of the pages with an existing text: skip (recognize only the pages without text), replace-own (replace the text layer created by PDF4QT), review-only (recognize, but never write into the PDF), regions (recognize the regions of the project).", "policy", "skip"));
@@ -364,6 +365,10 @@ void PDFToolOCR::readOptions(QCommandLineParser* parser, PDFToolOCROptions& opti
     if (parser->isSet("invert"))
     {
         addChange([](Configuration& configuration) { configuration.preprocessing.invert = true; });
+    }
+    if (parser->isSet("cad-drawing"))
+    {
+        addChange([](Configuration& configuration) { configuration.cadDrawing = true; });
     }
     if (parser->isSet("no-blank-detection"))
     {
