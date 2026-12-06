@@ -44,6 +44,7 @@
 #include "pdfvisualcomparedialog.h"
 #include "pdfsheetlinksdialog.h"
 #include "pdfsheetlinks.h"
+#include "pdfsheetnamesdialog.h"
 #include "pdfcompiler.h"
 #include "pdfredact.h"
 #include "pdfocrpagepreparer.h"
@@ -54,6 +55,7 @@
 #include "pdfocrlanguagesdialog.h"
 #include "pdfocrbatchdialog.h"
 #include "pdfbatchprocessingdialog.h"
+#include "pdfflattendialog.h"
 #include "pdfocrmakesearchable.h"
 
 #ifdef PDF4QT_OCR_TESSERACT
@@ -630,6 +632,10 @@ void PDFProgramController::initialize(Features features,
     if (QAction* action = m_actionManager->getAction(PDFActionManager::RemoveSheetLinks))
     {
         connect(action, &QAction::triggered, this, &PDFProgramController::onActionRemoveSheetLinksTriggered);
+    }
+    if (QAction* action = m_actionManager->getAction(PDFActionManager::NameSheets))
+    {
+        connect(action, &QAction::triggered, this, &PDFProgramController::onActionNameSheetsTriggered);
     }
     if (QAction* action = m_actionManager->getAction(PDFActionManager::HeaderFooter))
     {
@@ -1370,10 +1376,22 @@ void PDFProgramController::performSaveAs()
 
 void PDFProgramController::performSaveFlattenedCopy()
 {
-    if (!m_pdfDocument || !m_formManager || !askForWriteUnwrittenChanges())
+    if (!m_pdfDocument || !askForWriteUnwrittenChanges())
     {
         return;
     }
+
+    // Choice of the markups and of the form fields
+    const pdf::PDFAnnotationFlattener::KindCounts counts = pdf::PDFAnnotationFlattener::countMarkups(m_pdfDocument.data());
+    const int formWidgetCount = (m_formManager && m_formManager->hasAcroForm()) ? int(m_formManager->getWidgets().size()) : 0;
+    PDFFlattenDialog flattenDialog(counts, formWidgetCount, m_mainWindow);
+    if (flattenDialog.exec() != QDialog::Accepted)
+    {
+        return;
+    }
+
+    const pdf::PDFAnnotationFlattener::Kinds kinds = flattenDialog.getKinds();
+    const bool flattenForms = flattenDialog.isFlattenFormsChecked();
 
     // Suggest "<name> (flattened).pdf" next to the original file
     QFileInfo fileInfo(m_fileInfo.originalFileName);
@@ -1390,13 +1408,32 @@ void PDFProgramController::performSaveFlattenedCopy()
         return;
     }
 
-    pdf::PDFDocument flattenedDocument;
+    pdf::PDFDocument flattenedDocument = *m_pdfDocument;
+    int flattenedMarkupCount = 0;
     try
     {
-        flattenedDocument = m_formManager->createFlattenedDocument();
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+
+        if (flattenForms && m_formManager)
+        {
+            flattenedDocument = m_formManager->createFlattenedDocument();
+        }
+
+        if (kinds != pdf::PDFAnnotationFlattener::None)
+        {
+            pdf::PDFAnnotationFlattener::Result flattenResult = pdf::PDFAnnotationFlattener::flatten(&flattenedDocument, kinds);
+            flattenedMarkupCount = flattenResult.flattenedCount;
+            if (flattenResult.isChanged())
+            {
+                flattenedDocument = std::move(flattenResult.document);
+            }
+        }
+
+        QApplication::restoreOverrideCursor();
     }
     catch (const pdf::PDFException& exception)
     {
+        QApplication::restoreOverrideCursor();
         QMessageBox::critical(m_mainWindow, tr("Error"), exception.getMessage());
         return;
     }
@@ -1410,7 +1447,7 @@ void PDFProgramController::performSaveFlattenedCopy()
     }
     else
     {
-        m_mainWindow->statusBar()->showMessage(tr("Flattened copy saved to %1").arg(QDir::toNativeSeparators(saveFileName)), 5000);
+        m_mainWindow->statusBar()->showMessage(tr("Flattened copy saved to %1 (%n markup(s) flattened)", nullptr, flattenedMarkupCount).arg(QDir::toNativeSeparators(saveFileName)), 5000);
     }
 }
 
@@ -2204,6 +2241,61 @@ void PDFProgramController::onActionRemoveSheetLinksTriggered()
     m_mainWindowInterface->setStatusBarMessage(tr("Sheet links removed: %1.").arg(count), 4000);
 }
 
+void PDFProgramController::onActionNameSheetsTriggered()
+{
+    if (!m_pdfDocument)
+    {
+        return;
+    }
+
+    commitPendingFormChanges();
+
+    // Text of all pages is needed to read the title blocks. The text of the search
+    // is used, if it is ready, otherwise it is created now.
+    pdf::PDFDrawWidgetProxy* proxy = m_pdfWidget->getDrawWidgetProxy();
+    std::optional<pdf::PDFTextLayoutStorage> createdStorage;
+    const pdf::PDFTextLayoutStorage* storage = proxy->getTextLayoutCompiler()->getTextLayoutStorage();
+
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    if (!storage)
+    {
+        pdf::PDFCMSPointer cms = proxy->getCMSManager()->getCurrentCMS();
+        proxy->getFontCache()->setCacheShrinkEnabled(this, false);
+        createdStorage = pdf::PDFRedactSearch::createTextLayouts(m_pdfDocument.data(), proxy->getFontCache(), proxy->getIccProfileCache(), cms.data(), proxy->getOptionalContentActivity(), proxy->getMeshQualitySettings());
+        proxy->getFontCache()->setCacheShrinkEnabled(this, true);
+        storage = &createdStorage.value();
+    }
+    const pdf::PDFSheetNames::SheetNames names = pdf::PDFSheetNames::findSheetNames(m_pdfDocument.data(), *storage);
+    QApplication::restoreOverrideCursor();
+
+    QStringList pageLabels;
+    for (size_t i = 0; i < names.size(); ++i)
+    {
+        pageLabels << pdf::PDFOCRPagePreparer::getPageLabel(m_pdfDocument.data(), pdf::PDFInteger(i));
+    }
+
+    PDFSheetNamesDialog dialog(names, pageLabels, pdf::PDFSheetNames::getDefaultBookmarkMode(m_pdfDocument.data()), m_mainWindow);
+    connect(&dialog, &PDFSheetNamesDialog::pageSelected, this, [proxy](pdf::PDFInteger pageIndex) { proxy->goToPage(pageIndex); });
+    if (dialog.exec() != QDialog::Accepted)
+    {
+        return;
+    }
+
+    const pdf::PDFSheetNames::SheetNames correctedNames = dialog.getSheetNames();
+    pdf::PDFDocumentModifier modifier(m_pdfDocument.data());
+    pdf::PDFSheetNames::apply(modifier.getBuilder(), m_pdfDocument.data(), correctedNames, dialog.getSettings());
+    modifier.markReset();
+
+    if (modifier.finalize())
+    {
+        pdf::PDFModifiedDocument document(modifier.getDocument(), m_optionalContentActivity, modifier.getFlags());
+        onDocumentModified(qMove(document));
+    }
+
+    const qsizetype count = std::count_if(correctedNames.cbegin(), correctedNames.cend(), [](const pdf::PDFSheetNames::SheetName& name) { return !name.getName().isEmpty(); });
+    m_mainWindowInterface->setStatusBarMessage(tr("Sheets named: %1.").arg(count), 4000);
+}
+
 void PDFProgramController::onActionCompareDocumentsTriggered()
 {
     // Unsaved changes of the open document are compared as they are (the document
@@ -2864,6 +2956,7 @@ void PDFProgramController::updateActionsAvailability()
     m_actionManager->setEnabled(PDFActionManager::RemoveExternalLinks, hasValidDocument);
     m_actionManager->setEnabled(PDFActionManager::SheetLinks, hasValidDocument);
     m_actionManager->setEnabled(PDFActionManager::RemoveSheetLinks, hasValidDocument);
+    m_actionManager->setEnabled(PDFActionManager::NameSheets, hasValidDocument && canModify);
     m_actionManager->setEnabled(PDFActionManager::HeaderFooter, hasValidDocument && canModify);
     m_actionManager->setEnabled(PDFActionManager::BatesNumbering, hasValidDocument && canModify);
     m_actionManager->setEnabled(PDFActionManager::Watermark, hasValidDocument && canModify);
@@ -2884,7 +2977,7 @@ void PDFProgramController::updateActionsAvailability()
     m_actionManager->setEnabled(PDFActionManager::Encryption, hasValidDocument);
     m_actionManager->setEnabled(PDFActionManager::Save, hasValidDocument);
     m_actionManager->setEnabled(PDFActionManager::SaveAs, hasValidDocument);
-    m_actionManager->setEnabled(PDFActionManager::SaveFlattenedCopy, hasValidDocument && m_formManager && m_formManager->hasAcroForm());
+    m_actionManager->setEnabled(PDFActionManager::SaveFlattenedCopy, hasValidDocument);
     m_actionManager->setEnabled(PDFActionManager::Properties, hasDocument);
     m_actionManager->setEnabled(PDFActionManager::SendByMail, hasDocument);
     m_actionManager->setEnabled(PDFActionManager::FullscreenMode, hasValidDocument);

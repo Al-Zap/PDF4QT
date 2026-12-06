@@ -86,6 +86,8 @@ add_library(Pdf4QtLibGui SHARED
     pdfvisualcomparedialog.h
     pdfsheetlinksdialog.cpp
     pdfsheetlinksdialog.h
+    pdfsheetnamesdialog.cpp
+    pdfsheetnamesdialog.h
     pdfestimatelibrarydialog.cpp
     pdfestimatelibrarydialog.h
     pdfmarkupslistwidget.cpp
@@ -113,6 +115,8 @@ add_library(Pdf4QtLibGui SHARED
     pdfocrbatchdialog.cpp
     pdfocrbatchdialog.h
     pdfbatchprocessingdialog.cpp
+    pdfflattendialog.cpp
+    pdfflattendialog.h
     pdfbatchprocessingdialog.h
     pdfocrbackgroundtask.cpp
     pdfocrbackgroundtask.h

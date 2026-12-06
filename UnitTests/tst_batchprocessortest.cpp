@@ -71,6 +71,7 @@ private slots:
     void headerFooterAndWatermark();
     void removeStamps();
     void flattenForms();
+    void flattenMarkups();
     void rotatePages();
     void optimizeAndSanitize();
     void setPassword();
@@ -81,6 +82,7 @@ private slots:
     void cancellation();
     void unreadableFile();
     void recognizeText();
+    void print();
 
 private:
     static PDFDocument createDocument(int pageCount, const QString& text = QString(), const QString& title = QString());
@@ -384,6 +386,7 @@ void BatchProcessorTest::actionJsonRoundTrip()
     action.watermark.offset = QPointF(5, -7);
     action.watermark.behindContent = true;
     action.removedStamps = PDFPageStamper::Watermark;
+    action.flattenedMarkups = PDFAnnotationFlattener::Clouds | PDFAnnotationFlattener::Counts;
     action.rotation = 270;
     action.ocrConfiguration.languages = QStringList({ QStringLiteral("deu"), QStringLiteral("eng") });
     action.ocrConfiguration.profile = PDFOCRModelProfile::Best;
@@ -400,6 +403,17 @@ void BatchProcessorTest::actionJsonRoundTrip()
     action.wordGraphicsResolution = 300;
     action.imageFormat = QStringLiteral("jpg");
     action.imageResolution = 96;
+    action.printSettings.scaleMode = PDFPrintSettings::ScaleMode::CustomScale;
+    action.printSettings.customScale = 0.5;
+    action.printSettings.autoRotate = false;
+    action.printSettings.tiling = true;
+    action.printSettings.tileOverlap = 18.0;
+    action.printSettings.tileMarks = false;
+    action.printerName = QStringLiteral("Plotter HP T650");
+    action.printPaper = QStringLiteral("ArchB");
+    action.printPaperSize = QSizeF(864, 1296);
+    action.printCopies = 3;
+    action.printToPdfFile = true;
 
     const QJsonObject json = action.toJson();
     QString errorMessage;
@@ -444,6 +458,11 @@ void BatchProcessorTest::actionJsonRoundTrip()
             QCOMPARE(restored.removedStamps, PDFPageStamper::StampKinds(PDFPageStamper::Watermark));
             break;
 
+        case PDFBatchAction::Type::FlattenMarkups:
+            QCOMPARE(restored.flattenedMarkups, PDFAnnotationFlattener::Clouds | PDFAnnotationFlattener::Counts);
+            QCOMPARE(restored.pages, QStringLiteral("2-3"));
+            break;
+
         case PDFBatchAction::Type::RotatePages:
             QCOMPARE(restored.rotation, 270);
             break;
@@ -474,6 +493,16 @@ void BatchProcessorTest::actionJsonRoundTrip()
         case PDFBatchAction::Type::ExportImages:
             QCOMPARE(restored.imageFormat, QStringLiteral("jpg"));
             QCOMPARE(restored.imageResolution, 96);
+            break;
+
+        case PDFBatchAction::Type::Print:
+            QCOMPARE(restored.printSettings, action.printSettings);
+            QCOMPARE(restored.printerName, action.printerName);
+            QCOMPARE(restored.printPaper, action.printPaper);
+            QCOMPARE(restored.printPaperSize, action.printPaperSize);
+            QCOMPARE(restored.printCopies, 3);
+            QCOMPARE(restored.printToPdfFile, true);
+            QCOMPARE(restored.pages, QStringLiteral("2-3"));
             break;
 
         default:
@@ -1006,6 +1035,57 @@ void BatchProcessorTest::flattenForms()
     QVERIFY(result.details.join(' ').contains("no form fields"));
 }
 
+void BatchProcessorTest::flattenMarkups()
+{
+    // Two pages, each with a cloud, page 1 also with a sticky note
+    const PDFDocument plain = createDocument(2, "Plan");
+    PDFDocumentBuilder builder(&plain);
+    const PDFObjectReference page1 = plain.getCatalog()->getPage(0)->getPageReference();
+    const PDFObjectReference page2 = plain.getCatalog()->getPage(1)->getPageReference();
+    const PDFObjectReference note = builder.createAnnotationText(page1, QRectF(100, 100, 20, 20), TextAnnotationIcon::Comment, "Alice", QString(), "Note", false);
+    for (PDFObjectReference page : { page1, page2 })
+    {
+        const PDFObjectReference cloud = builder.createAnnotationSquare(page, QRectF(200, 200, 100, 60), 1.0, QColor(), Qt::red, "Bob", "Revision", "Changed");
+        PDFObjectFactory factory;
+        factory.beginDictionary();
+        factory.beginDictionaryItem("BE");
+        factory.beginDictionary();
+        factory.beginDictionaryItem("S");
+        factory << WrapName("C");
+        factory.endDictionaryItem();
+        factory.endDictionary();
+        factory.endDictionaryItem();
+        factory.endDictionary();
+        builder.mergeTo(cloud, factory.takeObject());
+    }
+    QVERIFY(writeDocument(inputPath("markups.pdf"), builder.build()).isEmpty());
+
+    // Clouds of page 2 only
+    PDFBatchAction flatten = PDFBatchAction::create(PDFBatchAction::Type::FlattenMarkups);
+    QCOMPARE(flatten.flattenedMarkups, PDFAnnotationFlattener::Kinds(PDFAnnotationFlattener::AllKinds));
+    QVERIFY(PDFBatchAction::hasPages(PDFBatchAction::Type::FlattenMarkups));
+    flatten.flattenedMarkups = PDFAnnotationFlattener::Clouds;
+    flatten.pages = QStringLiteral("2");
+    QVERIFY(flatten.validate().isEmpty());
+    QVERIFY(flatten.getSummary().startsWith(QStringLiteral("Clouds")));
+
+    PDFBatchProcessor processor(folderSettings(m_output.path(), { flatten }));
+    PDFBatchProcessor::FileResult result = processor.processFile(inputPath("markups.pdf"), PDFBatchProcessor::ProgressCallback(), nullptr);
+    QVERIFY2(result.isSuccess(), qPrintable(result.message));
+    QVERIFY(result.details.join(' ').contains("1 markup"));
+
+    const PDFDocument output = readDocument(outputPath("markups.pdf"));
+    const PDFDocument input = readDocument(inputPath("markups.pdf"));
+    QCOMPARE(output.getCatalog()->getPage(0)->getAnnotations().size(), input.getCatalog()->getPage(0)->getAnnotations().size());
+    QVERIFY(output.getCatalog()->getPage(1)->getAnnotations().empty());
+    QVERIFY(pageText(output, 1).contains("Plan 2"));
+    Q_UNUSED(note);
+
+    // Nothing selected is an error of the step
+    flatten.flattenedMarkups = PDFAnnotationFlattener::None;
+    QVERIFY(!flatten.validate().isEmpty());
+}
+
 void BatchProcessorTest::rotatePages()
 {
     QVERIFY(writeDocument(inputPath("pages.pdf"), createDocument(3)).isEmpty());
@@ -1325,6 +1405,151 @@ void BatchProcessorTest::recognizeText()
     result = tolerant.processFile(inputPath("scan.pdf"), PDFBatchProcessor::ProgressCallback(), nullptr);
     QVERIFY2(result.isSuccess(), qPrintable(result.message));
     QVERIFY(result.details.join(' ').contains("failed"));
+}
+
+void BatchProcessorTest::print()
+{
+    QVERIFY(writeDocument(inputPath("sheet.pdf"), createDocument(3, "Sheet")).isEmpty());
+
+    PDFBatchAction print = PDFBatchAction::create(PDFBatchAction::Type::Print);
+    print.pages = QStringLiteral("2-3");
+    print.printSettings.scaleMode = PDFPrintSettings::ScaleMode::CustomScale;
+    print.printSettings.customScale = 0.5;
+    QVERIFY(PDFBatchAction::hasPages(PDFBatchAction::Type::Print));
+    QVERIFY(!print.isModifying());
+    QVERIFY(!print.writesFile());
+    QVERIFY(print.getSummary().contains("Default printer"));
+    QVERIFY(print.getSummary().contains("50 %"));
+    QVERIFY(print.getSummary().contains("pages 2-3"));
+
+    struct Call
+    {
+        std::vector<PDFInteger> pageIndices;
+        QString jobName;
+        QString outputFileName;
+        PDFInteger rotation = 0;
+        PDFPrintSettings settings;
+    };
+    std::vector<Call> calls;
+    QString handlerError;
+    auto handler = [&](const PDFDocument* document, const std::vector<PDFInteger>& pageIndices, const PDFBatchAction& action,
+                       const QString& jobName, const QString& outputFileName, const PDFOperationControl*) -> QString
+    {
+        Call call;
+        call.pageIndices = pageIndices;
+        call.jobName = jobName;
+        call.outputFileName = outputFileName;
+        call.rotation = document->getCatalog()->getPage(1)->getPageRotation() == PageRotation::Rotate90 ? 90 : 0;
+        call.settings = action.printSettings;
+        calls.push_back(call);
+
+        if (!outputFileName.isEmpty())
+        {
+            QFile file(outputFileName);
+            if (file.open(QIODevice::WriteOnly))
+            {
+                file.write("%PDF-1.7 printed");
+            }
+        }
+        return handlerError;
+    };
+
+    // A batch, which only prints, writes no files and needs no output folder
+    PDFBatchSettings settings;
+    settings.actions = { print };
+    settings.outputDirectory.clear();
+    QVERIFY(!settings.writesDocument());
+    QVERIFY(!settings.writesFiles());
+    QVERIFY2(settings.validate().isEmpty(), qPrintable(settings.validate().join('\n')));
+
+    // The command line tool can't print
+    {
+        PDFBatchProcessor processor(settings);
+        QVERIFY(processor.validate().join(' ').contains("only in the editor"));
+        const PDFBatchProcessor::FileResult result = processor.processFile(inputPath("sheet.pdf"), PDFBatchProcessor::ProgressCallback(), nullptr);
+        QCOMPARE(result.status, PDFBatchProcessor::FileResult::Status::Failed);
+        QVERIFY(calls.empty());
+    }
+
+    {
+        PDFBatchProcessor processor(settings);
+        processor.setPrintHandler(handler);
+        QVERIFY(processor.validate().isEmpty());
+        QVERIFY(processor.getOutputFiles(inputPath("sheet.pdf")).isEmpty());
+        const PDFBatchProcessor::FileResult result = processor.processFile(inputPath("sheet.pdf"), PDFBatchProcessor::ProgressCallback(), nullptr);
+        QVERIFY2(result.isSuccess(), qPrintable(result.message));
+        QVERIFY(result.outputFiles.isEmpty());
+        QCOMPARE(result.message, QStringLiteral("2 page(s) printed."));
+        QCOMPARE(calls.size(), size_t(1));
+        QCOMPARE(calls[0].pageIndices, std::vector<PDFInteger>({ 1, 2 }));
+        QCOMPARE(calls[0].jobName, QStringLiteral("sheet.pdf"));
+        QVERIFY(calls[0].outputFileName.isEmpty());
+        QCOMPARE(calls[0].settings, print.printSettings);
+    }
+
+    // Printing sees the steps in front of it; printing to paper twice (two printers) is allowed,
+    // the printed sheets into a PDF file are an output file
+    calls.clear();
+    PDFBatchAction rotate = PDFBatchAction::create(PDFBatchAction::Type::RotatePages);
+    rotate.pages = QStringLiteral("2");
+    PDFBatchAction pdfFile = print;
+    pdfFile.printToPdfFile = true;
+    QVERIFY(pdfFile.writesFile());
+    QVERIFY(pdfFile.getSummary().contains("PDF file"));
+    {
+        PDFBatchSettings twice = folderSettings(m_output.path(), { print, print });
+        QVERIFY(twice.validate().isEmpty());
+        twice.actions = { pdfFile, pdfFile };
+        QVERIFY(twice.validate().join(' ').contains("more than once"));
+    }
+
+    {
+        PDFBatchProcessor processor(folderSettings(m_output.path(), { print, rotate, pdfFile }));
+        processor.setPrintHandler(handler);
+        QCOMPARE(processor.getOutputFiles(inputPath("sheet.pdf")), QStringList({ outputPath("sheet.pdf"), outputPath("sheet-print.pdf") }));
+        const PDFBatchProcessor::FileResult result = processor.processFile(inputPath("sheet.pdf"), PDFBatchProcessor::ProgressCallback(), nullptr);
+        QVERIFY2(result.isSuccess(), qPrintable(result.message));
+        QCOMPARE(result.outputFiles, QStringList({ outputPath("sheet.pdf"), outputPath("sheet-print.pdf") }));
+        QCOMPARE(calls.size(), size_t(2));
+        QCOMPARE(calls[0].rotation, PDFInteger(0));
+        QCOMPARE(calls[1].rotation, PDFInteger(90));
+        QCOMPARE(calls[1].outputFileName, outputPath("sheet-print.pdf"));
+        QCOMPARE(result.message, QStringLiteral("2 file(s) written, 2 page(s) printed."));
+    }
+
+    // A failed printing fails the file and leaves no output
+    QDir(m_output.path()).removeRecursively();
+    calls.clear();
+    handlerError = QStringLiteral("Paper jam");
+    {
+        PDFBatchProcessor processor(folderSettings(m_output.path(), { rotate, pdfFile }));
+        processor.setPrintHandler(handler);
+        const PDFBatchProcessor::FileResult result = processor.processFile(inputPath("sheet.pdf"), PDFBatchProcessor::ProgressCallback(), nullptr);
+        QCOMPARE(result.status, PDFBatchProcessor::FileResult::Status::Failed);
+        QVERIFY(result.message.contains("Paper jam"));
+        QVERIFY(!QFileInfo::exists(outputPath("sheet-print.pdf")));
+        QVERIFY(!QFileInfo::exists(outputPath("sheet.pdf")));
+    }
+
+    // Stopped while printing
+    PDFBatchCancelToken cancelToken;
+    handlerError.clear();
+    {
+        PDFBatchProcessor processor(folderSettings(m_output.path(), { print }));
+        processor.setPrintHandler([&](const PDFDocument*, const std::vector<PDFInteger>&, const PDFBatchAction&, const QString&, const QString&, const PDFOperationControl* operationControl) -> QString
+        {
+            cancelToken.cancel();
+            return operationControl->isOperationCancelled() ? QStringLiteral("The printing was stopped.") : QString();
+        });
+        const PDFBatchProcessor::FileResult result = processor.processFile(inputPath("sheet.pdf"), PDFBatchProcessor::ProgressCallback(), &cancelToken);
+        QCOMPARE(result.status, PDFBatchProcessor::FileResult::Status::Cancelled);
+    }
+
+    // Invalid settings
+    PDFBatchAction invalid = print;
+    invalid.printSettings.customScale = 0.0;
+    invalid.printCopies = 0;
+    QCOMPARE(invalid.validate().size(), qsizetype(2));
 }
 
 QTEST_MAIN(BatchProcessorTest)

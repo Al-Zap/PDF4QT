@@ -468,6 +468,11 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     ui->menuInsert->addAction(m_removeSheetLinksAction);
     m_actionManager->setAction(PDFActionManager::SheetLinks, m_sheetLinksAction);
     m_actionManager->setAction(PDFActionManager::RemoveSheetLinks, m_removeSheetLinksAction);
+    m_nameSheetsAction = new QAction(PDFEditorMainWindowHelper::getThemedIcon(QStringLiteral("outline")), tr("&Name Sheets..."), this);
+    m_nameSheetsAction->setObjectName("actionNameSheets");
+    m_nameSheetsAction->setToolTip(tr("Read the sheet numbers and titles from the title blocks and write them as page labels and bookmarks"));
+    ui->menuInsert->addAction(m_nameSheetsAction);
+    m_actionManager->setAction(PDFActionManager::NameSheets, m_nameSheetsAction);
     m_actionManager->setAction(PDFActionManager::HeaderFooter, ui->actionHeaderFooter);
     m_actionManager->setAction(PDFActionManager::BatesNumbering, ui->actionBatesNumbering);
     m_actionManager->setAction(PDFActionManager::Watermark, ui->actionWatermark);
@@ -1059,6 +1064,7 @@ void PDFEditorMainWindow::createRibbon()
     group->addLargeAction(m_markupsListAction);
     group->addLargeAction(m_commentsListAction);
     group->addLargeAction(ui->actionDeleteAnnotation, tr("Delete Comments"));
+    group->addLargeAction(ui->actionSaveFlattenedCopy, tr("Flatten"));
 
     group = m_ribbon->getGroup("comment", "compare", tr("Compare"));
     group->addLargeAction(m_compareDocumentsAction, tr("Compare Documents"));
@@ -1082,6 +1088,7 @@ void PDFEditorMainWindow::createRibbon()
     group = m_ribbon->getGroup("pages", "setup", tr("Page Setup"));
     group->addLargeAction(ui->actionPageGeometry);
     group->addLargeAction(ui->actionPrepareScannedPages, tr("Crop, Split and Deskew"));
+    group->addLargeAction(m_nameSheetsAction, tr("Name Sheets"));
 
     group = m_ribbon->getGroup("pages", "design", tr("Page Design"));
     group->addLargeAction(ui->actionHeaderFooter, tr("Header/Footer"));
