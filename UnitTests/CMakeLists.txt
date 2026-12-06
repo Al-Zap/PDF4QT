@@ -290,6 +290,7 @@ if(NOT PDF4QT_BUILD_ONLY_CORE_LIBRARY)
         ../Pdf4QtEditorPlugins/FixtureCountPlugin/lightingtable.cpp
         ../Pdf4QtEditorPlugins/FixtureCountPlugin/lightingtext.cpp
         ../Pdf4QtEditorPlugins/FixtureCountPlugin/lightingtools.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/submittalpackagedialog.cpp
         ../Pdf4QtEditorPlugins/FixtureCountPlugin/wiretakeoff.cpp
     )
     target_include_directories(UnitTestsLightingTools PRIVATE ${CMAKE_SOURCE_DIR}/Pdf4QtEditorPlugins/FixtureCountPlugin)
@@ -302,6 +303,23 @@ if(NOT PDF4QT_BUILD_ONLY_CORE_LIBRARY)
     )
     add_test(UnitTestsLightingTools "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsLightingTools")
     set_tests_properties(UnitTestsLightingTools PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()
+
+if(NOT PDF4QT_BUILD_ONLY_CORE_LIBRARY)
+    add_executable(UnitTestsSubmittalPackage
+        tst_submittalpackagetest.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/submittalpackagedialog.cpp
+    )
+    target_include_directories(UnitTestsSubmittalPackage PRIVATE ${CMAKE_SOURCE_DIR}/Pdf4QtEditorPlugins/FixtureCountPlugin)
+    target_link_libraries(UnitTestsSubmittalPackage PRIVATE Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)
+    set_target_properties(UnitTestsSubmittalPackage PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE OFF
+        LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_LIB_DIR}
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}
+    )
+    add_test(UnitTestsSubmittalPackage "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsSubmittalPackage")
+    set_tests_properties(UnitTestsSubmittalPackage PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
 
 add_executable(UnitTestsRedact

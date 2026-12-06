@@ -3199,6 +3199,12 @@ void PDFProgramController::requestOpenDocument(const QString& fileName)
     openDocument(fileName);
 }
 
+bool PDFProgramController::openDocumentFromPlugin(const QString& fileName)
+{
+    requestOpenDocument(fileName);
+    return true;
+}
+
 bool PDFProgramController::isDocumentModified() const
 {
     return m_pdfDocument && m_undoRedoManager && !m_undoRedoManager->isCurrentSaved();

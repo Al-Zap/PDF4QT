@@ -440,6 +440,7 @@ public:
     virtual pdf::PDFTextSelection getSelectedText() const override;
     virtual QMainWindow* getMainWindow() const override;
     virtual VoiceSettings getVoiceSettings() const override;
+    virtual bool openDocumentFromPlugin(const QString& fileName) override;
 
     bool isFactorySettingsBeingRestored() const;
 
