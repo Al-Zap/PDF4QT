@@ -84,6 +84,8 @@ add_library(Pdf4QtLibGui SHARED
     pdfpagestampdialog.h
     pdfvisualcomparedialog.cpp
     pdfvisualcomparedialog.h
+    pdfsheetreplacedialog.cpp
+    pdfsheetreplacedialog.h
     pdfsheetlinksdialog.cpp
     pdfsheetlinksdialog.h
     pdfsheetnamesdialog.cpp
@@ -96,6 +98,8 @@ add_library(Pdf4QtLibGui SHARED
     pdfcustomstampdialog.h
     pdftoolchestwidget.cpp
     pdftoolchestwidget.h
+    pdfsequencedialog.cpp
+    pdfsequencedialog.h
     pdfsanitizedocumentdialog.ui
     pdfsanitizedocumentdialog.cpp
     pdfsanitizedocumentdialog.h
