@@ -39,6 +39,7 @@
 #include <QComboBox>
 #include <QTableWidget>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -63,6 +64,7 @@ public:
     }
 
 private slots:
+    void initTestCase();
     void cleanupTestCase();
     void transform();
     void transformRotated();
@@ -357,6 +359,20 @@ void SheetReplaceTest::handleNextModalWidget(std::function<void(QWidget*)> funct
         }
     });
     timer->start();
+}
+
+void SheetReplaceTest::initTestCase()
+{
+    QVERIFY(m_directory.isValid());
+
+    // Settings of the application are not touched by the test (without the name
+    // of the organization QSettings can't read or write anything on Windows)
+    QStandardPaths::setTestModeEnabled(true);
+    QCoreApplication::setOrganizationName("PDF4QT-UnitTests");
+    QCoreApplication::setApplicationName("PDF4QT Sheet Replace Test");
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_directory.filePath("settings"));
+    QSettings().clear();
 }
 
 void SheetReplaceTest::cleanupTestCase()
