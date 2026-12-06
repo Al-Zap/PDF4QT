@@ -26,6 +26,8 @@
 
 #include "pdfviewerglobal.h"
 #include "pdfprintlayout.h"
+#include "pdfrenderer.h"
+#include "pdfmeshqualitysettings.h"
 
 #include <QImage>
 #include <QDialog>
@@ -52,16 +54,55 @@ namespace pdf
 {
 class PDFDocument;
 class PDFDrawWidgetProxy;
+class PDFFontCache;
+class PDFICCProfileCache;
+class PDFCMSManager;
+class PDFOperationControl;
+struct PDFBatchAction;
 }
 
 namespace pdfviewer
 {
+
+/// Caches and settings of the rendering of the printed sheets (taken from the proxy
+/// of the draw widget, or created for a document printed by a batch)
+struct PDF4QTLIBGUILIBSHARED_EXPORT PDFPrintRenderResources
+{
+    pdf::PDFFontCache* fontCache = nullptr;
+    const pdf::PDFICCProfileCache* iccProfileCache = nullptr;
+    const pdf::PDFCMSManager* cmsManager = nullptr;
+    pdf::PDFRenderer::Features features = pdf::PDFRenderer::getDefaultFeatures();
+    pdf::PDFMeshQualitySettings meshQualitySettings;
+
+    /// Returns the resources of the proxy
+    static PDFPrintRenderResources fromProxy(const pdf::PDFDrawWidgetProxy* proxy);
+
+    bool isValid() const { return fontCache && cmsManager; }
+};
 
 /// Draws the sheets of the print job (pages with their annotations, tile marks)
 class PDF4QTLIBGUILIBSHARED_EXPORT PDFPrintRenderer
 {
 public:
     PDFPrintRenderer() = delete;
+
+    /// Draws a sheet of paper with the given caches and settings of the rendering, see the
+    /// overload with the proxy
+    static void drawSheet(QPainter* painter,
+                          const pdf::PDFPrintSheet& sheet,
+                          const QTransform& paperToDevice,
+                          const pdf::PDFDocument* document,
+                          const PDFPrintRenderResources& resources,
+                          bool tileMarks);
+
+    /// Prints the sheets with the given caches and settings of the rendering, see the
+    /// overload with the proxy
+    static bool print(QPrinter* printer,
+                      const std::vector<pdf::PDFPrintSheet>& sheets,
+                      const pdf::PDFDocument* document,
+                      const PDFPrintRenderResources& resources,
+                      bool tileMarks,
+                      const std::function<bool(void)>& progress);
 
     /// Draws a sheet of paper: the page (or its part, when the sheet is a tile) as it is
     /// printed, in the colors of the document (color adjustments of the screen are not
@@ -99,6 +140,35 @@ public:
     /// Returns a short description of the sheet (page, tile, scale), for example
     /// "Page 2, tile A3 (2 x 3 tiles), 100 %"
     static QString getSheetDescription(const pdf::PDFPrintSheet& sheet);
+};
+
+/// Printing of the step Print of the batch processing (PDFBatchProcessor::setPrintHandler):
+/// each document of the batch gets its own caches (fonts, ICC profiles), a printer with the
+/// printer, paper and copies of the step, and the sheets laid out by the print settings of
+/// the step (the same layout as the print dialog). It can run on a worker thread.
+class PDF4QTLIBGUILIBSHARED_EXPORT PDFBatchPrinter
+{
+public:
+    PDFBatchPrinter() = delete;
+
+    /// Prints the pages of the document, see PDFBatchProcessor::PrintHandler
+    static QString print(const pdf::PDFDocument* document,
+                         const std::vector<pdf::PDFInteger>& pageIndices,
+                         const pdf::PDFBatchAction& action,
+                         const QString& jobName,
+                         const QString& outputFileName,
+                         const pdf::PDFOperationControl* operationControl);
+
+    /// Returns the paper of the key (QPageSize::key) of the printer (an empty name means
+    /// the default printer), or of the standard sizes; an invalid page size, if the key is unknown
+    /// \param printerName Printer name
+    /// \param key Key of the paper
+    /// \param size Size of the paper in points used, when the key is unknown
+    static QPageSize getPageSize(const QString& printerName, const QString& key, const QSizeF& size);
+
+    /// Returns the paper sizes offered for the printer (standard sizes for the PDF file
+    /// or a printer, which reports none)
+    static QList<QPageSize> getPageSizes(const QString& printerName, bool pdfFile);
 };
 
 /// Preview of one sheet of paper of the print job
