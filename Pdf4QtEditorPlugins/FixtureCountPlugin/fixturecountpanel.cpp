@@ -48,6 +48,7 @@ namespace pdfplugin
 FixtureCountPanel::FixtureCountPanel(const std::vector<QAction*>& actions, QWidget* parent) :
     BaseClass(tr("Fixture Count"), parent),
     m_sheetLabel(nullptr),
+    m_lastSearchLabel(nullptr),
     m_table(nullptr),
     m_sheetsLabel(nullptr),
     m_sheetTable(nullptr),
@@ -87,6 +88,14 @@ FixtureCountPanel::FixtureCountPanel(const std::vector<QAction*>& actions, QWidg
     m_sheetLabel->setWordWrap(true);
     m_sheetLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     layout->addWidget(m_sheetLabel);
+
+    m_lastSearchLabel = new QLabel(widget);
+    m_lastSearchLabel->setObjectName("fixturecount_LastSearchLabel");
+    m_lastSearchLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_lastSearchLabel->setWordWrap(true);
+    m_lastSearchLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_lastSearchLabel->setVisible(false);
+    layout->addWidget(m_lastSearchLabel);
 
     m_table = new QTableWidget(widget);
     m_table->setObjectName("fixturecount_Table");
@@ -306,6 +315,13 @@ void FixtureCountPanel::onSheetCellDoubleClicked(int row, int column)
     {
         Q_EMIT sheetRequested(item->data(Qt::UserRole).toLongLong());
     }
+}
+
+void FixtureCountPanel::setLastSearchText(const QString& text)
+{
+    m_lastSearchLabel->setText(text);
+    m_lastSearchLabel->setToolTip(text);
+    m_lastSearchLabel->setVisible(!text.isEmpty());
 }
 
 void FixtureCountPanel::setMarkerSize(pdf::PDFReal markerSize)

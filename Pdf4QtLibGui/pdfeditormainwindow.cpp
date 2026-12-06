@@ -1507,9 +1507,9 @@ QMenu* PDFEditorMainWindow::addPluginUserInterface(pdf::PDFPlugin* plugin,
         std::vector<QAction*> remainingActions = actions;
         PDFRibbonGroup* group = m_ribbon->getGroup("lighting", "count", tr("Fixture Count"));
         Helper::placeActions(group, remainingActions,
-                             { "fixturecount_CountAction", "fixturecount_FindSimilarAction", "fixturecount_ShowPanelAction", "fixturecount_ExportAction" }, { "fixturecount_FindAllSheetsAction" },
+                             { "fixturecount_CountAction", "fixturecount_FindSimilarAction", "fixturecount_ShowPanelAction", "fixturecount_ExportAction" }, { "fixturecount_FindAllSheetsAction", "fixturecount_SameTagAction" },
                              { { "fixturecount_CountAction", tr("Count") }, { "fixturecount_ShowPanelAction", tr("Count Panel") }, { "fixturecount_ExportAction", tr("Export") },
-                               { "fixturecount_FindAllSheetsAction", tr("All Sheets") } });
+                               { "fixturecount_FindAllSheetsAction", tr("All Sheets") }, { "fixturecount_SameTagAction", tr("Same Tag") } });
 
         // Lighting tools of the same plugin have their own groups on the Lighting tab
         Helper::placeActions(m_ribbon->getGroup("lighting", "legend", tr("Legend")), remainingActions,

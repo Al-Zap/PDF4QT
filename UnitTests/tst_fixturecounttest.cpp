@@ -23,6 +23,7 @@
 #include "fixturecount.h"
 #include "fixturesimilarsearch.h"
 #include "fixturesymbolfinder.h"
+#include "fixturetag.h"
 
 #include "pdfaction.h"
 #include "pdfcms.h"
@@ -94,6 +95,8 @@ private slots:
     void similarSearchCancelled();
     void similarSearchInWorkerThread();
     void tinySampleOnDenseSheet();
+    void fixtureTags();
+    void similarSearchSameTag();
     void realDocumentBenchmark();
 
 private:
@@ -115,6 +118,13 @@ private:
     static std::shared_ptr<const PDFDocument> createPlanSet();
     static std::vector<QPointF> getSetFixturePositions(int pageIndex);
     static FixtureSimilarSearch::Job createSetJob(const std::shared_ptr<const PDFDocument>& document);
+
+    /// Sheet 1224 x 792 pt with dots of two fixture types told apart only by their
+    /// tags A and B (with light levels of a smaller font over the tags), one dot A
+    /// is partially covered by a short bar
+    static std::shared_ptr<const PDFDocument> createTaggedSheet();
+    static std::vector<QPointF> getTaggedPositions(QChar tag);
+    static QPointF getCoveredTaggedPosition() { return QPointF(1000, 600); }
 };
 
 /// Cancellation of a test
@@ -1659,6 +1669,201 @@ void FixtureCountTest::tinySampleOnDenseSheet()
     QVERIFY(timer.elapsed() < 2000);
 }
 
+void FixtureCountTest::fixtureTags()
+{
+    QVERIFY(FixtureTag::isTag("A"));
+    QVERIFY(FixtureTag::isTag("B2"));
+    QVERIFY(FixtureTag::isTag("SA-1"));
+    QVERIFY(FixtureTag::isTag("1A"));
+    QVERIFY(FixtureTag::isTag("P1/2"));
+    QVERIFY(!FixtureTag::isTag(QString()));
+    QVERIFY(!FixtureTag::isTag("2.5"));     // light level
+    QVERIFY(!FixtureTag::isTag("12"));      // mounting height
+    QVERIFY(!FixtureTag::isTag("Ab"));      // ordinary word
+    QVERIFY(!FixtureTag::isTag("-A"));
+    QVERIFY(!FixtureTag::isTag("A B"));
+    QVERIFY(!FixtureTag::isTag("ABCDEFGHI")); // too long
+
+    FixtureTag::Tags tags;
+    tags.push_back({ "A", QPointF(110, 100), 8.0 });
+    tags.push_back({ "B", QPointF(200, 100), 8.0 });
+    tags.push_back({ "C", QPointF(104, 110), 4.0 });
+
+    // The nearest tag within its distance from the edge of the symbol
+    QCOMPARE(FixtureTag::findTag(tags, QPointF(100, 100), 4.0), QString("A"));
+    QCOMPARE(FixtureTag::findTag(tags, QPointF(197, 100), 4.0), QString("B"));
+    QCOMPARE(FixtureTag::findTag(tags, QPointF(103, 104), 1.0), QString("C"));
+    QVERIFY(FixtureTag::findTag(tags, QPointF(150, 100), 4.0).isEmpty());
+    QVERIFY(FixtureTag::findTag(FixtureTag::Tags(), QPointF(100, 100), 4.0).isEmpty());
+    QVERIFY(FixtureTag::isSameTag("sa-1", "SA-1"));
+    QVERIFY(!FixtureTag::isSameTag("A", "A1"));
+}
+
+std::vector<QPointF> FixtureCountTest::getTaggedPositions(QChar tag)
+{
+    if (tag == QChar('A'))
+    {
+        return { QPointF(150, 600), QPointF(300, 550), QPointF(450, 640), QPointF(600, 500), QPointF(250, 300), QPointF(700, 250) };
+    }
+    return { QPointF(200, 450), QPointF(500, 350), QPointF(850, 600), QPointF(900, 200) };
+}
+
+std::shared_ptr<const PDFDocument> FixtureCountTest::createTaggedSheet()
+{
+    QBuffer buffer;
+    buffer.open(QIODevice::WriteOnly);
+    {
+        QPdfWriter writer(&buffer);
+        writer.setResolution(72);
+        writer.setPageSize(QPageSize(QSizeF(1224, 792), QPageSize::Point));
+        writer.setPageMargins(QMarginsF(0, 0, 0, 0));
+
+        QPainter painter(&writer);
+        painter.setRenderHint(QPainter::Antialiasing);
+        QFont tagFont("Helvetica");
+        tagFont.setPixelSize(8);
+        QFont valueFont("Courier");
+        valueFont.setPixelSize(5);
+
+        auto drawDot = [&](QPointF position, const QString& tag)
+        {
+            // Painter has the y axis down
+            const QPointF center(position.x(), 792 - position.y());
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(Qt::black);
+            painter.drawEllipse(center, 4.0, 4.0);
+
+            // Tag right of the dot, a light level of the grid over it
+            painter.setPen(Qt::black);
+            painter.setFont(tagFont);
+            painter.drawText(center + QPointF(6, 3), tag);
+            painter.setFont(valueFont);
+            painter.drawText(center + QPointF(2, 5), "2.5");
+            painter.drawText(center + QPointF(10, 1), "1.7");
+        };
+
+        for (const QPointF& position : getTaggedPositions('A'))
+        {
+            drawDot(position, "A");
+        }
+        for (const QPointF& position : getTaggedPositions('B'))
+        {
+            drawDot(position, "B");
+        }
+
+        // Dot A partially covered by a short bar (smaller than the symbol, so it is not removed)
+        drawDot(getCoveredTaggedPosition(), "A");
+        const QPointF coveredCenter(getCoveredTaggedPosition().x(), 792 - getCoveredTaggedPosition().y());
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(Qt::black);
+        painter.drawRect(QRectF(coveredCenter + QPointF(-4, 2.5), QSizeF(8, 1.5)));
+    }
+    buffer.close();
+
+    PDFDocumentReader reader(nullptr, [](bool* ok) { *ok = false; return QString(); }, true, false);
+    PDFDocument document = reader.readFromBuffer(buffer.data());
+    if (reader.getReadingResult() != PDFDocumentReader::Result::OK)
+    {
+        return nullptr;
+    }
+    return std::make_shared<const PDFDocument>(std::move(document));
+}
+
+void FixtureCountTest::similarSearchSameTag()
+{
+    const std::shared_ptr<const PDFDocument> document = createTaggedSheet();
+    QVERIFY(document);
+
+    FixtureSimilarSearch::Job job;
+    job.document = document;
+    job.samplePageIndex = 0;
+    const QPointF sampleCenter = getTaggedPositions('A').front();
+    job.sampleRect = QRectF(sampleCenter - QPointF(5, 5), QSizeF(10, 10));
+    job.pageIndices = { 0 };
+    job.features = pdf::PDFRenderer::getDefaultFeatures();
+    job.features.setFlag(pdf::PDFRenderer::DisplayAnnotations, false);
+
+    auto countNear = [](const std::vector<QPointF>& centers, const std::vector<QPointF>& points)
+    {
+        return int(std::count_if(points.cbegin(), points.cend(), [&](const QPointF& point)
+        {
+            return std::any_of(centers.cbegin(), centers.cend(), [&](const QPointF& center) { return QLineF(center, point).length() < 3.0; });
+        }));
+    };
+
+    std::vector<QPointF> truthA = getTaggedPositions('A');
+    const std::vector<QPointF> truthB = getTaggedPositions('B');
+
+    // Without the tags, the dots of both types are found, the covered dot is not similar enough
+    job.matchTag = false;
+    FixtureSimilarSearch::Result result = FixtureSimilarSearch::run(job, nullptr, FixtureSimilarSearch::ProgressCallback());
+    QVERIFY(result.isSampleValid);
+    QVERIFY(result.sampleTag.isEmpty());
+    QCOMPARE(result.pages.size(), size_t(1));
+    QCOMPARE(countNear(result.pages[0].centers, truthA), int(truthA.size()));
+    QCOMPARE(countNear(result.pages[0].centers, truthB), int(truthB.size()));
+    QCOMPARE(countNear(result.pages[0].centers, { getCoveredTaggedPosition() }), 0);
+    QCOMPARE(result.pages[0].otherTagCount, 0);
+
+    // With the tags, only the dots A are found (the tag is read without the light
+    // levels drawn over it), also the covered one
+    job.matchTag = true;
+    result = FixtureSimilarSearch::run(job, nullptr, FixtureSimilarSearch::ProgressCallback());
+    QCOMPARE(result.sampleTag, QString("A"));
+    QCOMPARE(result.pages.size(), size_t(1));
+    truthA.push_back(getCoveredTaggedPosition());
+    QCOMPARE(countNear(result.pages[0].centers, truthA), int(truthA.size()));
+    QCOMPARE(countNear(result.pages[0].centers, truthB), 0);
+    QCOMPARE(result.pages[0].centers.size(), truthA.size());
+    QCOMPARE(result.pages[0].otherTagCount, int(truthB.size()));
+
+    // Sample B
+    job.sampleRect = QRectF(truthB.front() - QPointF(5, 5), QSizeF(10, 10));
+    result = FixtureSimilarSearch::run(job, nullptr, FixtureSimilarSearch::ProgressCallback());
+    QCOMPARE(result.sampleTag, QString("B"));
+    QCOMPARE(countNear(result.pages[0].centers, truthB), int(truthB.size()));
+    QCOMPARE(result.pages[0].centers.size(), truthB.size());
+
+    // Samples A and B together: each dot is found once, in the group of its tag,
+    // and no look-alike is skipped, because the other group finds it
+    job.sampleRect = QRectF(sampleCenter - QPointF(5, 5), QSizeF(10, 10));
+    job.additionalSampleRects = { QRectF(truthB.front() - QPointF(5, 5), QSizeF(10, 10)) };
+    result = FixtureSimilarSearch::run(job, nullptr, FixtureSimilarSearch::ProgressCallback());
+    QVERIFY(result.isSampleValid);
+    QCOMPARE(result.invalidSampleCount, 0);
+    QCOMPARE(result.groupTags, std::vector<QString>({ QString("A"), QString("B") }));
+    QCOMPARE(result.pages.size(), size_t(1));
+    const FixtureSimilarSearch::PageResult& pageResult = result.pages[0];
+    QCOMPARE(pageResult.centers.size(), truthA.size() + truthB.size());
+    QCOMPARE(pageResult.groups.size(), pageResult.centers.size());
+    QCOMPARE(pageResult.otherTagCount, 0);
+    std::vector<QPointF> centersA;
+    std::vector<QPointF> centersB;
+    for (size_t i = 0; i < pageResult.centers.size(); ++i)
+    {
+        (pageResult.groups[i] == 0 ? centersA : centersB).push_back(pageResult.centers[i]);
+    }
+    QCOMPARE(countNear(centersA, truthA), int(truthA.size()));
+    QCOMPARE(countNear(centersB, truthB), int(truthB.size()));
+
+    // Two samples of the same kind without the tags: the clean dot and the covered
+    // dot form one group, so also the covered dot is found
+    job.matchTag = false;
+    job.additionalSampleRects = { QRectF(getCoveredTaggedPosition() - QPointF(5, 5), QSizeF(10, 10)) };
+    result = FixtureSimilarSearch::run(job, nullptr, FixtureSimilarSearch::ProgressCallback());
+    QCOMPARE(result.groupTags.size(), size_t(1));
+    QCOMPARE(countNear(result.pages[0].centers, truthA), int(truthA.size()));
+    QCOMPARE(countNear(result.pages[0].centers, truthB), int(truthB.size()));
+
+    // An empty rectangle is reported as invalid, the valid sample is still searched
+    job.matchTag = true;
+    job.additionalSampleRects = { QRectF(QPointF(1, 1), QSizeF(1, 1)) };
+    result = FixtureSimilarSearch::run(job, nullptr, FixtureSimilarSearch::ProgressCallback());
+    QVERIFY(result.isSampleValid);
+    QCOMPARE(result.invalidSampleCount, 1);
+    QCOMPARE(result.pages[0].centers.size(), truthA.size());
+}
+
 void FixtureCountTest::realDocumentBenchmark()
 {
     // Precision and recall of the search on real sheets. The cases are described
@@ -1705,17 +1910,38 @@ void FixtureCountTest::realDocumentBenchmark()
         pdf::PDFModifiedDocument modifiedDocument(const_cast<pdf::PDFDocument*>(&document), &optionalContentActivity);
         fontCache.setDocument(modifiedDocument);
         iccProfileCache.setDocument(modifiedDocument);
-        pdf::PDFCMSGeneric cms;
+        // Color management of the editor (PDF4QT_FIXTURE_FINDER_BENCHMARK_CMS=1) or the generic one
+        pdf::PDFCMSManager cmsManager(nullptr);
+        cmsManager.setDocument(&document);
+        pdf::PDFCMSPointer cms(new pdf::PDFCMSGeneric());
+        if (qEnvironmentVariable("PDF4QT_FIXTURE_FINDER_BENCHMARK_CMS") == "1")
+        {
+            cms = cmsManager.getCurrentCMS();
+        }
 
         pdf::PDFRenderer::Features features = pdf::PDFRenderer::getDefaultFeatures();
         features.setFlag(pdf::PDFRenderer::DisplayAnnotations, false);
-        pdf::PDFRenderer renderer(&document, &fontCache, &iccProfileCache, &cms, &optionalContentActivity, features, pdf::PDFMeshQualitySettings());
+        pdf::PDFRenderer renderer(&document, &fontCache, &iccProfileCache, cms.data(), &optionalContentActivity, features, pdf::PDFMeshQualitySettings());
         pdf::PDFPrecompiledPage compiledPage;
         renderer.compile(&compiledPage, size_t(pageIndex));
         const pdf::PDFPage* page = document.getCatalog()->getPage(pageIndex);
         QVERIFY(page);
 
-        const QRectF sampleRect = toRect(caseObject.value("sample"));
+        // One sample ("sample") or more samples ("samples", searched together)
+        std::vector<QRectF> sampleRects;
+        if (caseObject.contains("samples"))
+        {
+            for (const QJsonValue& value : caseObject.value("samples").toArray())
+            {
+                sampleRects.push_back(toRect(value));
+            }
+        }
+        else
+        {
+            sampleRects.push_back(toRect(caseObject.value("sample")));
+        }
+        QVERIFY(!sampleRects.empty());
+        const QRectF sampleRect = sampleRects.front();
         const qreal tolerance = caseObject.value("tolerance").toDouble(qMax(sampleRect.width(), sampleRect.height()) * 0.5);
 
         std::vector<QPointF> truth;
@@ -1730,10 +1956,36 @@ void FixtureCountTest::realDocumentBenchmark()
             ignoredRects.push_back(toRect(value));
         }
 
+        // The search of Find Similar (also the tags of the symbols), only on the page of the sample
+        FixtureSimilarSearch::Job pageJob;
+        pageJob.document = std::make_shared<const pdf::PDFDocument>(document);
+        pageJob.samplePageIndex = pageIndex;
+        pageJob.sampleRect = sampleRect;
+        pageJob.additionalSampleRects.assign(std::next(sampleRects.cbegin()), sampleRects.cend());
+        pageJob.features = features;
+        pageJob.cms = cms;
+        pageJob.sampleCompiledPage = std::make_shared<const pdf::PDFPrecompiledPage>(compiledPage);
+        pageJob.pageIndices = { pageIndex };
+        pageJob.matchTag = qEnvironmentVariable("PDF4QT_FIXTURE_FINDER_BENCHMARK_TAGS") != "0";
+        if (qEnvironmentVariableIsSet("PDF4QT_FIXTURE_FINDER_BENCHMARK_THRESHOLD"))
+        {
+            pageJob.settings.threshold = qEnvironmentVariable("PDF4QT_FIXTURE_FINDER_BENCHMARK_THRESHOLD").toDouble();
+        }
+
         QElapsedTimer timer;
         timer.start();
-        const std::vector<FixtureSymbolFinder::Match> matches = FixtureSymbolFinder::findOnPage(compiledPage, page, sampleRect, features, FixtureSymbolFinder::Settings());
+        const FixtureSimilarSearch::Result pageSearchResult = FixtureSimilarSearch::run(pageJob, nullptr, FixtureSimilarSearch::ProgressCallback());
         const qint64 time = timer.elapsed();
+        std::vector<FixtureSymbolFinder::Match> matches;
+        for (const FixtureSimilarSearch::PageResult& pageResult : pageSearchResult.pages)
+        {
+            for (const QPointF& center : pageResult.centers)
+            {
+                FixtureSymbolFinder::Match match;
+                match.center = center;
+                matches.push_back(match);
+            }
+        }
 
         // Each true symbol is matched with the nearest found symbol at most once
         std::vector<bool> isTruthFound(truth.size(), false);
@@ -1789,7 +2041,8 @@ void FixtureCountTest::realDocumentBenchmark()
         totalFalseNegatives += falseNegatives;
         totalTime += time;
 
-        qInfo().noquote() << QString("%1: %2 symbols, found %3, wrong %4, missed %5, %6 ms").arg(caseObject.value("name").toString()).arg(truth.size()).arg(truePositives).arg(falsePositives).arg(falseNegatives).arg(time);
+        const int otherTagCount = pageSearchResult.pages.empty() ? 0 : pageSearchResult.pages.front().otherTagCount;
+        qInfo().noquote() << QString("%1: %2 symbols, found %3, wrong %4, missed %5, %6 ms, tag '%7', other tags skipped %8").arg(caseObject.value("name").toString()).arg(truth.size()).arg(truePositives).arg(falsePositives).arg(falseNegatives).arg(time).arg(QStringList(pageSearchResult.groupTags.cbegin(), pageSearchResult.groupTags.cend()).join(QStringLiteral(" "))).arg(otherTagCount);
 
         // The search of all sheets of the set by the same sample, as Find on All Sheets
         if (qEnvironmentVariableIsSet("PDF4QT_FIXTURE_FINDER_BENCHMARK_ALL_SHEETS"))
