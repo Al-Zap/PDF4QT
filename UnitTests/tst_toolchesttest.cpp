@@ -23,6 +23,8 @@
 
 #include "pdfcustomstamp.h"
 #include "pdftoolchest.h"
+#include "pdfsequence.h"
+#include "pdfsequencedialog.h"
 #include "pdfannotation.h"
 #include "pdfannotationmanipulator.h"
 #include "pdfdocumentbuilder.h"
@@ -42,6 +44,11 @@
 #include <QBuffer>
 #include <QLabel>
 #include <QLineEdit>
+#include <QSpinBox>
+#include <QComboBox>
+#include <QCheckBox>
+#include <QDialogButtonBox>
+#include <QPushButton>
 #include <QListWidget>
 #include <QToolButton>
 #include <QPlainTextEdit>
@@ -52,8 +59,9 @@
 
 using namespace pdf;
 
-/// Tests of the tool chest (PDFToolChest, PDFToolChestWidget) and of the
-/// custom stamps (PDFCustomStampLibrary, PDFCustomStampDialog)
+/// Tests of the tool chest (PDFToolChest, PDFToolChestWidget), of the
+/// custom stamps (PDFCustomStampLibrary, PDFCustomStampDialog) and of the
+/// numbered tags (PDFSequenceLibrary, PDFSequenceDialog)
 class ToolChestTest : public QObject
 {
     Q_OBJECT
@@ -84,6 +92,15 @@ private slots:
     void widgetEditsItems();
     void widgetShowsAssemblies();
     void stampDialog();
+    void sequenceLabels();
+    void sequenceJson();
+    void sequenceShapes();
+    void sequenceAnnotation();
+    void sequenceAnnotationOnRotatedPage();
+    void sequenceNextNumber();
+    void sequenceRenumber();
+    void widgetPlacesSequence();
+    void sequenceDialog();
 
 private:
     /// Test document: two pages, a cloud with a reply and a popup, a note
@@ -113,6 +130,12 @@ private:
 
     /// Returns the number of pixels, which are not transparent
     static int countOpaquePixels(const QImage& image);
+
+    /// Returns the sequence of the pole tags P1, P2, ...
+    static PDFSequence createPoleSequence();
+
+    /// Returns the labels (contents) of the tags of the sequence in the document
+    static QStringList getTagLabels(const PDFDocument& document, const QString& sequenceId, PDFInteger pageIndex = -1);
 
     QTemporaryDir m_temporaryDirectory;
 };
@@ -548,7 +571,8 @@ struct ToolChestFixture
         toolChest.reset(new pdfviewer::PDFToolChestWidget(widget.getDrawWidgetProxy(), &tools, nullptr,
                                                           QDir(directory).filePath("toolchest.json"),
                                                           QDir(directory).filePath("stamps.json"),
-                                                          QDir(directory).filePath("estimate-library.json")));
+                                                          QDir(directory).filePath("estimate-library.json"),
+                                                          QDir(directory).filePath("sequences.json")));
         apply(PDFModifiedDocument(document, nullptr));
 
         QObject::connect(&tools, &PDFToolManager::documentModified, &tools, [this](PDFModifiedDocument modified)
@@ -813,6 +837,428 @@ void ToolChestTest::stampDialog()
     QCOMPARE(dialog.importStamps(fileName), int(otherStamps.size()));
     QCOMPARE(dialog.getStamps().size(), otherStamps.size() + 1);
     QCOMPARE(dialog.importStamps(QDir(directory.path()).filePath("missing.json")), -1);
+}
+
+PDFSequence ToolChestTest::createPoleSequence()
+{
+    PDFSequence sequence;
+    sequence.id = QStringLiteral("TestPoles");
+    sequence.name = QStringLiteral("Pole Tag (Test)");
+    sequence.prefix = QStringLiteral("P");
+    sequence.shape = PDFSequence::Shape::Circle;
+    sequence.color = QColor(198, 40, 40);
+    return sequence;
+}
+
+QStringList ToolChestTest::getTagLabels(const PDFDocument& document, const QString& sequenceId, PDFInteger pageIndex)
+{
+    QStringList labels;
+    for (const PDFSequenceLibrary::Tag& tag : PDFSequenceLibrary::findTags(&document, sequenceId, pageIndex))
+    {
+        PDFAnnotationPtr annotation = PDFAnnotation::parse(&document.getStorage(), tag.annotation);
+        labels << (annotation ? annotation->getContents() : QString());
+    }
+    return labels;
+}
+
+void ToolChestTest::sequenceLabels()
+{
+    PDFSequence sequence = createPoleSequence();
+    QCOMPARE(PDFSequenceLibrary::getLabel(sequence, 1), QString("P1"));
+    QCOMPARE(PDFSequenceLibrary::getLabel(sequence, 12), QString("P12"));
+
+    sequence.digits = 3;
+    sequence.suffix = QStringLiteral("-A");
+    QCOMPARE(PDFSequenceLibrary::getLabel(sequence, 7), QString("P007-A"));
+    QCOMPARE(PDFSequenceLibrary::getLabel(sequence, 1234), QString("P1234-A"));
+    QCOMPARE(PDFSequenceLibrary::formatNumber(sequence, 0), QString("000"));
+
+    // Letters: bijective base 26
+    sequence.prefix.clear();
+    sequence.suffix.clear();
+    sequence.digits = 1;
+    sequence.format = PDFSequence::NumberFormat::UpperLetters;
+    QCOMPARE(PDFSequenceLibrary::formatNumber(sequence, 1), QString("A"));
+    QCOMPARE(PDFSequenceLibrary::formatNumber(sequence, 26), QString("Z"));
+    QCOMPARE(PDFSequenceLibrary::formatNumber(sequence, 27), QString("AA"));
+    QCOMPARE(PDFSequenceLibrary::formatNumber(sequence, 52), QString("AZ"));
+    QCOMPARE(PDFSequenceLibrary::formatNumber(sequence, 702), QString("ZZ"));
+    QCOMPARE(PDFSequenceLibrary::formatNumber(sequence, 703), QString("AAA"));
+    sequence.format = PDFSequence::NumberFormat::LowerLetters;
+    QCOMPARE(PDFSequenceLibrary::formatNumber(sequence, 3), QString("c"));
+
+    // Zero can't be a letter
+    QCOMPARE(PDFSequenceLibrary::formatNumber(sequence, 0), QString("0"));
+}
+
+void ToolChestTest::sequenceJson()
+{
+    PDFSequence sequence = createPoleSequence();
+    sequence.suffix = QStringLiteral("x");
+    sequence.start = 10;
+    sequence.step = 2;
+    sequence.digits = 2;
+    sequence.format = PDFSequence::NumberFormat::LowerLetters;
+    sequence.shape = PDFSequence::Shape::Hexagon;
+    sequence.scope = PDFSequence::Scope::Page;
+    sequence.fontSize = 14.0;
+    sequence.filled = false;
+
+    PDFSequence invalid;
+    invalid.name = QStringLiteral("No identifier");
+
+    bool ok = false;
+    const PDFSequences sequences = PDFSequenceLibrary::fromJson(PDFSequenceLibrary::toJson({ sequence, invalid }), &ok);
+    QVERIFY(ok);
+    QCOMPARE(sequences.size(), size_t(1));
+    QVERIFY(sequences.front() == sequence);
+
+    // Values out of range are corrected
+    QJsonObject object = sequence.toJson();
+    object["step"] = -5;
+    object["digits"] = 50;
+    object["fontSize"] = 1000.0;
+    object["shape"] = "star";
+    const PDFSequence corrected = PDFSequence::fromJson(object);
+    QCOMPARE(corrected.step, PDFInteger(1));
+    QCOMPARE(corrected.digits, 9);
+    QCOMPARE(corrected.fontSize, 72.0);
+    QCOMPARE(corrected.shape, PDFSequence::Shape::Circle);
+
+    PDFSequenceLibrary::fromJson("{\"type\":\"PDF4QT-ToolChest\"}", &ok);
+    QVERIFY(!ok);
+
+    // Missing file gives the default tags, the user can delete all of them
+    QTemporaryDir directory;
+    const QString fileName = QDir(directory.path()).filePath("sequences.json");
+    QCOMPARE(PDFSequenceLibrary::load(fileName).size(), PDFSequenceLibrary::getDefaultSequences().size());
+    QVERIFY(PDFSequenceLibrary::save({ sequence }, fileName));
+    QVERIFY(PDFSequenceLibrary::load(fileName) == PDFSequences({ sequence }));
+    QVERIFY(PDFSequenceLibrary::save({ }, fileName));
+    QVERIFY(PDFSequenceLibrary::load(fileName).empty());
+
+    for (const PDFSequence& defaultSequence : PDFSequenceLibrary::getDefaultSequences())
+    {
+        QVERIFY(defaultSequence.isValid());
+    }
+}
+
+void ToolChestTest::sequenceShapes()
+{
+    PDFSequence sequence = createPoleSequence();
+    for (PDFSequence::Shape shape : { PDFSequence::Shape::None, PDFSequence::Shape::Box, PDFSequence::Shape::RoundedBox,
+                                      PDFSequence::Shape::Circle, PDFSequence::Shape::Hexagon, PDFSequence::Shape::Diamond })
+    {
+        sequence.shape = shape;
+        const QSizeF shortSize = PDFSequenceLibrary::getSize(sequence, "P1");
+        const QSizeF longSize = PDFSequenceLibrary::getSize(sequence, "P1000");
+        QVERIFY(shortSize.width() > 5.0 && shortSize.height() > 5.0);
+        QVERIFY(longSize.width() > shortSize.width());
+
+        const QImage image = PDFSequenceLibrary::renderPreview(sequence, "P1", 4.0);
+        QCOMPARE(image.size(), (shortSize * 4.0).toSize());
+        QVERIFY(countOpaquePixels(image) > 0);
+
+        // Text is drawn in the color of the tag in the middle
+        bool hasTextColor = false;
+        const QImage converted = image.convertToFormat(QImage::Format_ARGB32);
+        for (int x = 0; x < converted.width() && !hasTextColor; ++x)
+        {
+            const QColor color = converted.pixelColor(x, converted.height() / 2);
+            hasTextColor = color.alpha() == 255 && color.red() > 150 && color.green() < 90;
+        }
+        QVERIFY(hasTextColor);
+    }
+
+    sequence.shape = PDFSequence::Shape::Circle;
+    const QSizeF circle = PDFSequenceLibrary::getSize(sequence, "P1");
+    QCOMPARE(circle.width(), circle.height());
+
+    // Larger text gives a larger tag
+    sequence.fontSize = 20.0;
+    QVERIFY(PDFSequenceLibrary::getSize(sequence, "P1").width() > circle.width() * 1.8);
+
+    // White background hides the lines below the tag
+    sequence.filled = true;
+    const QImage filled = PDFSequenceLibrary::renderPreview(sequence, "P1", 2.0);
+    sequence.filled = false;
+    const QImage transparent = PDFSequenceLibrary::renderPreview(sequence, "P1", 2.0);
+    QVERIFY(countOpaquePixels(filled) > countOpaquePixels(transparent) * 2);
+}
+
+void ToolChestTest::sequenceAnnotation()
+{
+    TestDocument test = createTestDocument();
+    const PDFSequence sequence = createPoleSequence();
+
+    PDFDocumentBuilder builder(&test.document);
+    const PDFObjectReference annotationReference = PDFSequenceLibrary::createAnnotation(&builder, test.page2, QPointF(400, 300), sequence, 7, "Gremlin");
+    QVERIFY(annotationReference.isValid());
+
+    // Appearance stream of the tag is kept, when the appearance streams are updated
+    builder.updateAnnotationAppearanceStreams(annotationReference);
+    PDFDocument document = writeAndRead(builder.build());
+    QVERIFY(document.getCatalog());
+
+    const std::vector<PDFObjectReference> annotations = getAnnotations(document, 1);
+    QCOMPARE(annotations.size(), size_t(1));
+    PDFAnnotationPtr annotation = PDFAnnotation::parse(&document.getStorage(), annotations.front());
+    QVERIFY(annotation);
+    QCOMPARE(annotation->getType(), AnnotationType::Stamp);
+    QCOMPARE(annotation->getContents(), QString("P7"));
+    QCOMPARE(annotation->asMarkupAnnotation()->getWindowTitle(), QString("Gremlin"));
+    QCOMPARE(annotation->asMarkupAnnotation()->getSubject(), sequence.name);
+
+    const QSizeF size = PDFSequenceLibrary::getSize(sequence, "P7");
+    const QRectF rectangle = annotation->getRectangle();
+    QVERIFY(qAbs(rectangle.center().x() - 400) < 0.01);
+    QVERIFY(qAbs(rectangle.center().y() - 300) < 0.01);
+    QVERIFY(qAbs(rectangle.width() - size.width()) < 0.01);
+    QVERIFY(qAbs(rectangle.height() - size.height()) < 0.01);
+
+    const PDFDictionary* dictionary = document.getDictionaryFromObject(document.getObjectByReference(annotations.front()));
+    const PDFObject& form = document.getObject(document.getDictionaryFromObject(dictionary->get("AP"))->get("N"));
+    QVERIFY(form.isStream());
+
+    // Text is drawn as outlines, the appearance has no font (fonts of an undone
+    // change with the same object numbers can still be in the font cache of a viewer)
+    const PDFDictionary* resources = document.getDictionaryFromObject(form.getStream()->getDictionary()->get("Resources"));
+    const PDFDictionary* fonts = resources ? document.getDictionaryFromObject(resources->get("Font")) : nullptr;
+    QVERIFY(!fonts || fonts->getCount() == 0);
+
+    // The tag is found with its number also in the written document
+    const std::vector<PDFSequenceLibrary::Tag> tags = PDFSequenceLibrary::findTags(&document, sequence.id);
+    QCOMPARE(tags.size(), size_t(1));
+    QCOMPARE(tags.front().number, PDFInteger(7));
+    QCOMPARE(tags.front().pageIndex, PDFInteger(1));
+    QVERIFY(PDFSequenceLibrary::findTags(&document, sequence.id, 0).empty());
+    QVERIFY(PDFSequenceLibrary::findTags(&document, "OtherSequence").empty());
+
+    // The tag is drawn by its appearance stream
+    PDFToolChestItem item = PDFToolChest::createItem(&document, annotations, QString());
+    QVERIFY(item.isValid());
+    const QImage image = PDFToolChest::renderItem(item, QSize(200, 200));
+    QVERIFY(countOpaquePixels(image) > image.width() * image.height() / 3);
+}
+
+void ToolChestTest::sequenceAnnotationOnRotatedPage()
+{
+    TestDocument test = createTestDocument(PageRotation::Rotate90);
+    PDFSequence sequence = createPoleSequence();
+    sequence.shape = PDFSequence::Shape::Box;
+    const QSizeF size = PDFSequenceLibrary::getSize(sequence, "P1000");
+    QVERIFY(size.width() > size.height() * 1.5);
+
+    PDFDocumentBuilder builder(&test.document);
+    const PDFObjectReference annotationReference = PDFSequenceLibrary::createAnnotation(&builder, test.page2, QPointF(400, 300), sequence, 1000, "Gremlin", 90);
+    const PDFDocument document = builder.build();
+
+    // The tag is upright on the screen - its rectangle on the page is transposed
+    PDFAnnotationPtr annotation = PDFAnnotation::parse(&document.getStorage(), annotationReference);
+    QVERIFY(annotation);
+    QVERIFY(qAbs(annotation->getRectangle().width() - size.height()) < 0.01);
+    QVERIFY(qAbs(annotation->getRectangle().height() - size.width()) < 0.01);
+    QVERIFY(qAbs(annotation->getRectangle().center().x() - 400) < 0.01);
+    QVERIFY(qAbs(annotation->getRectangle().center().y() - 300) < 0.01);
+}
+
+void ToolChestTest::sequenceNextNumber()
+{
+    TestDocument test = createTestDocument();
+    PDFSequence sequence = createPoleSequence();
+    PDFSequence other = createPoleSequence();
+    other.id = QStringLiteral("Other");
+
+    QCOMPARE(PDFSequenceLibrary::getNextNumber(&test.document, sequence, 0), PDFInteger(1));
+    QCOMPARE(PDFSequenceLibrary::getNextNumber(nullptr, sequence, 0), PDFInteger(1));
+
+    PDFDocumentBuilder builder(&test.document);
+    PDFSequenceLibrary::createAnnotation(&builder, test.page1, QPointF(100, 100), sequence, 1, "Gremlin");
+    const PDFObjectReference second = PDFSequenceLibrary::createAnnotation(&builder, test.page2, QPointF(100, 100), sequence, 2, "Gremlin");
+    PDFSequenceLibrary::createAnnotation(&builder, test.page1, QPointF(200, 100), other, 40, "Gremlin");
+    PDFDocument document = builder.build();
+
+    // Numbers continue over the pages, tags of other sequences are ignored
+    QCOMPARE(PDFSequenceLibrary::getNextNumber(&document, sequence, 0), PDFInteger(3));
+    QCOMPARE(PDFSequenceLibrary::getNextNumber(&document, sequence, 1), PDFInteger(3));
+    QCOMPARE(PDFSequenceLibrary::getNextNumber(&document, other, 0), PDFInteger(41));
+
+    // Each sheet starts again
+    sequence.scope = PDFSequence::Scope::Page;
+    QCOMPARE(PDFSequenceLibrary::getNextNumber(&document, sequence, 0), PDFInteger(2));
+    QCOMPARE(PDFSequenceLibrary::getNextNumber(&document, sequence, 1), PDFInteger(3));
+    sequence.scope = PDFSequence::Scope::Document;
+
+    // Step and a start above the existing numbers
+    sequence.step = 10;
+    QCOMPARE(PDFSequenceLibrary::getNextNumber(&document, sequence, 0), PDFInteger(12));
+    sequence.step = 1;
+    sequence.start = 100;
+    QCOMPARE(PDFSequenceLibrary::getNextNumber(&document, sequence, 0), PDFInteger(100));
+    sequence.start = 1;
+
+    // A deleted tag (or an undo) gives its number back
+    builder.removeAnnotation(test.page2, second);
+    document = builder.build();
+    QCOMPARE(PDFSequenceLibrary::getNextNumber(&document, sequence, 0), PDFInteger(2));
+}
+
+void ToolChestTest::sequenceRenumber()
+{
+    TestDocument test = createTestDocument();
+    PDFSequence sequence = createPoleSequence();
+
+    PDFDocumentBuilder builder(&test.document);
+    PDFSequenceLibrary::createAnnotation(&builder, test.page1, QPointF(100, 100), sequence, 1, "Gremlin");
+    PDFSequenceLibrary::createAnnotation(&builder, test.page1, QPointF(200, 100), sequence, 5, "Gremlin");
+    PDFSequenceLibrary::createAnnotation(&builder, test.page2, QPointF(100, 100), sequence, 2, "Gremlin");
+    PDFSequenceLibrary::createAnnotation(&builder, test.page2, QPointF(300, 100), sequence, 5, "Gremlin");
+    const PDFDocument original = builder.build();
+    QCOMPARE(getTagLabels(original, sequence.id), QStringList({ "P1", "P5", "P2", "P5" }));
+
+    // Gaps and duplicates are removed, the order of the numbers is kept
+    sequence.digits = 2;
+    QCOMPARE(PDFSequenceLibrary::renumber(&builder, sequence), 4);
+    PDFDocument document = writeAndRead(builder.build());
+    QCOMPARE(getTagLabels(document, sequence.id), QStringList({ "P01", "P03", "P02", "P04" }));
+    QCOMPARE(PDFSequenceLibrary::getNextNumber(&document, sequence, 0), PDFInteger(5));
+
+    // Tags keep their centers
+    const std::vector<PDFSequenceLibrary::Tag> tags = PDFSequenceLibrary::findTags(&document, sequence.id, 1);
+    QCOMPARE(tags.size(), size_t(2));
+    QVERIFY(qAbs(tags.back().rectangle.center().x() - 300) < 0.01);
+    QVERIFY(qAbs(tags.back().rectangle.center().y() - 100) < 0.01);
+
+    // Each sheet starts again
+    PDFDocumentBuilder pageBuilder(&original);
+    sequence.digits = 1;
+    sequence.scope = PDFSequence::Scope::Page;
+    QCOMPARE(PDFSequenceLibrary::renumber(&pageBuilder, sequence), 4);
+    QCOMPARE(getTagLabels(pageBuilder.build(), sequence.id), QStringList({ "P1", "P2", "P1", "P2" }));
+
+    // Nothing to renumber
+    PDFDocumentBuilder emptyBuilder(&test.document);
+    QCOMPARE(PDFSequenceLibrary::renumber(&emptyBuilder, sequence), 0);
+}
+
+void ToolChestTest::widgetPlacesSequence()
+{
+    QTemporaryDir directory;
+    TestDocument test = createTestDocument();
+    const PDFObjectReference page2 = test.page2;
+    ToolChestFixture fixture(std::move(test.document), directory.path());
+    pdfviewer::PDFToolChestWidget* toolChest = fixture.toolChest.get();
+
+    // Default tags are offered
+    QCOMPARE(toolChest->getSequences().size(), PDFSequenceLibrary::getDefaultSequences().size());
+    QCOMPARE(toolChest->getSequencesListWidget()->count(), int(toolChest->getSequences().size()));
+    QVERIFY(!toolChest->getSequencesListWidget()->item(0)->icon().isNull());
+
+    toolChest->setSequences({ createPoleSequence() });
+    QCOMPARE(toolChest->getSequencesListWidget()->count(), 1);
+    QVERIFY(PDFSequenceLibrary::load(QDir(directory.path()).filePath("sequences.json")) == toolChest->getSequences());
+    QCOMPARE(toolChest->getSequencesListWidget()->item(0)->text(), QString("Pole Tag (Test) - next P1"));
+
+    // Each click places the next number, the tool stays active
+    QVERIFY(toolChest->activateSequence(0));
+    PDFPlaceMarkupTool* tool = toolChest->getPlaceTool();
+    QCOMPARE(fixture.tools.getActiveTool(), tool);
+    QVERIFY(tool->isRepeated());
+    QCOMPARE(tool->getName(), QString("P1"));
+    QCOMPARE(tool->placeMarkup(0, QPointF(100, 100)).size(), size_t(1));
+    QCOMPARE(tool->getName(), QString("P2"));
+    QCOMPARE(tool->placeMarkup(0, QPointF(200, 100)).size(), size_t(1));
+    QCOMPARE(tool->placeMarkup(1, QPointF(300, 100)).size(), size_t(1));
+    QCOMPARE(fixture.modifications, 3);
+    QCOMPARE(getTagLabels(*fixture.document, "TestPoles"), QStringList({ "P1", "P2", "P3" }));
+    QCOMPARE(tool->getName(), QString("P4"));
+    QCOMPARE(toolChest->getSequencesListWidget()->item(0)->text(), QString("Pole Tag (Test) - next P4"));
+
+    // Undo (a document without the last tag) gives the number back
+    const std::vector<PDFSequenceLibrary::Tag> tags = PDFSequenceLibrary::findTags(fixture.document.get(), "TestPoles");
+    PDFDocumentBuilder builder(fixture.document.get());
+    builder.removeAnnotation(page2, tags.back().annotation);
+    builder.removeAnnotation(fixture.document->getCatalog()->getPage(0)->getPageReference(), tags.front().annotation);
+    fixture.document.reset(new PDFDocument(builder.build()));
+    fixture.apply(PDFModifiedDocument(fixture.document, nullptr, PDFModifiedDocument::Annotation));
+    QCOMPARE(tool->getName(), QString("P3"));
+    QCOMPARE(toolChest->getNextLabel(0, 0), QString("P3"));
+
+    // A change of the style is used for the next tag
+    PDFSequence changed = createPoleSequence();
+    changed.prefix = QStringLiteral("SL-");
+    toolChest->setSequences({ changed });
+    QCOMPARE(fixture.tools.getActiveTool(), tool);
+    QCOMPARE(tool->getName(), QString("SL-3"));
+    QCOMPARE(tool->placeMarkup(1, QPointF(400, 100)).size(), size_t(1));
+    QCOMPARE(getTagLabels(*fixture.document, "TestPoles"), QStringList({ "P2", "SL-3" }));
+
+    // Renumbering closes the gap of the deleted first tag
+    QCOMPARE(toolChest->renumberSequence(0), 2);
+    QCOMPARE(getTagLabels(*fixture.document, "TestPoles"), QStringList({ "SL-1", "SL-2" }));
+    QCOMPARE(tool->getName(), QString("SL-3"));
+
+    // Other markups of the tool chest are placed once again
+    QVERIFY(toolChest->activateStamp(0));
+    QVERIFY(!tool->isRepeated());
+
+    // Removed tag stops its placing
+    QVERIFY(toolChest->activateSequence(0));
+    toolChest->removeSequence(0);
+    QVERIFY(toolChest->getSequences().empty());
+    QCOMPARE(fixture.tools.getActiveTool(), nullptr);
+    QVERIFY(!toolChest->activateSequence(0));
+    QCOMPARE(toolChest->renumberSequence(0), 0);
+
+    // No document
+    pdfviewer::PDFToolChestWidget secondToolChest(fixture.widget.getDrawWidgetProxy(), nullptr, nullptr,
+                                                  QDir(directory.path()).filePath("toolchest.json"),
+                                                  QDir(directory.path()).filePath("stamps.json"),
+                                                  QDir(directory.path()).filePath("estimate-library.json"),
+                                                  QDir(directory.path()).filePath("other-sequences.json"));
+    QCOMPARE(secondToolChest.getSequences().size(), PDFSequenceLibrary::getDefaultSequences().size());
+    QVERIFY(!secondToolChest.activateSequence(0));
+}
+
+void ToolChestTest::sequenceDialog()
+{
+    PDFSequence sequence = createPoleSequence();
+    pdfviewer::PDFSequenceDialog dialog(sequence, nullptr);
+    QVERIFY(dialog.getSequence() == sequence);
+    QVERIFY(!dialog.getPreviewLabel()->pixmap().isNull());
+
+    dialog.findChild<QLineEdit*>("prefixEdit")->setText("C");
+    dialog.findChild<QLineEdit*>("suffixEdit")->setText("a");
+    dialog.findChild<QSpinBox*>("startSpinBox")->setValue(5);
+    dialog.findChild<QSpinBox*>("stepSpinBox")->setValue(2);
+    dialog.findChild<QSpinBox*>("digitsSpinBox")->setValue(2);
+    QComboBox* shapeComboBox = dialog.findChild<QComboBox*>("shapeComboBox");
+    shapeComboBox->setCurrentIndex(shapeComboBox->findData(int(PDFSequence::Shape::Hexagon)));
+    QComboBox* scopeComboBox = dialog.findChild<QComboBox*>("scopeComboBox");
+    scopeComboBox->setCurrentIndex(scopeComboBox->findData(int(PDFSequence::Scope::Page)));
+    dialog.findChild<QDoubleSpinBox*>("fontSizeSpinBox")->setValue(14.0);
+    dialog.findChild<QCheckBox*>("filledCheckBox")->setChecked(false);
+
+    const PDFSequence edited = dialog.getSequence();
+    QCOMPARE(edited.id, sequence.id);
+    QCOMPARE(PDFSequenceLibrary::getLabel(edited, edited.start), QString("C05a"));
+    QCOMPARE(edited.step, PDFInteger(2));
+    QCOMPARE(edited.shape, PDFSequence::Shape::Hexagon);
+    QCOMPARE(edited.scope, PDFSequence::Scope::Page);
+    QCOMPARE(edited.fontSize, 14.0);
+    QVERIFY(!edited.filled);
+
+    // Digits are used only for the numbers, not for the letters
+    QComboBox* formatComboBox = dialog.findChild<QComboBox*>("formatComboBox");
+    formatComboBox->setCurrentIndex(formatComboBox->findData(int(PDFSequence::NumberFormat::UpperLetters)));
+    QVERIFY(!dialog.findChild<QSpinBox*>("digitsSpinBox")->isEnabled());
+    QCOMPARE(PDFSequenceLibrary::getLabel(dialog.getSequence(), 5), QString("CEa"));
+
+    // A tag must have a name
+    QPushButton* okButton = dialog.findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);
+    QVERIFY(okButton->isEnabled());
+    dialog.findChild<QLineEdit*>("nameEdit")->setText("  ");
+    QVERIFY(!okButton->isEnabled());
 }
 
 QTEST_MAIN(ToolChestTest)
