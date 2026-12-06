@@ -27,6 +27,7 @@
 #include "pdfdrawspacecontroller.h"
 #include "pdftextlayout.h"
 #include "pdfsnapper.h"
+#include "pdfofficeexporter.h"
 
 #include <QDialog>
 #include <QCursor>
@@ -573,6 +574,9 @@ private:
     void autodetectTableGeometry();
 
     bool isTablePicked() const;
+
+    /// Returns the texts of the cells of the picked table (rows from the top)
+    PDFTextTable createTable();
 
     void onRectanglePicked(PDFInteger pageIndex, QRectF pageRectangle);
 

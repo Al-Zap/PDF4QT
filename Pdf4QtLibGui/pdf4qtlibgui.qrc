@@ -127,6 +127,8 @@
         <file>resources/ribbon-layout-first-page-right.svg</file>
         <file>resources/ribbon-fullscreen.svg</file>
         <file>resources/ribbon-export-word.svg</file>
+        <file>resources/ribbon-export-excel.svg</file>
+        <file>resources/ribbon-export-powerpoint.svg</file>
         <file>resources/ribbon-export-images.svg</file>
         <file>resources/ribbon-stamp.svg</file>
         <file>resources/ribbon-ocr-batch.svg</file>

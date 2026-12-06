@@ -116,7 +116,7 @@ QStringList PDFXlsxWorkbookHelper::getNumberFormats()
     }
     currencySymbol.replace(QChar('"'), QString());
 
-    return { QStringLiteral("#,##0.00"), QString("\"%1\"#,##0.00").arg(currencySymbol), QStringLiteral("0.00%"), QStringLiteral("#,##0") };
+    return { QStringLiteral("#,##0.00"), QString("\"%1\"#,##0.00").arg(currencySymbol), QStringLiteral("0.00%"), QStringLiteral("#,##0"), QStringLiteral("0.0") };
 }
 
 std::vector<std::pair<bool, int>> PDFXlsxWorkbookHelper::getFonts()
@@ -134,7 +134,8 @@ std::array<PDFXlsxWorkbookHelper::Format, PDFXlsxWorkbook::StyleCount> PDFXlsxWo
              Format{ 2, 0 },    // StylePercent
              Format{ -1, 2 },   // StyleTitle
              Format{ 3, 0 },    // StyleInteger
-             Format{ 0, 1 } };  // StyleBoldNumber
+             Format{ 0, 1 },    // StyleBoldNumber
+             Format{ 4, 0 } };  // StyleOneDecimal
 }
 
 QString PDFXlsxWorkbookHelper::formatNumber(double value)

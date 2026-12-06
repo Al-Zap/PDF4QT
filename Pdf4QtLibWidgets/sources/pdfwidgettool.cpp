@@ -28,6 +28,7 @@
 #include "pdfcms.h"
 #include "pdfwidgetannotation.h"
 #include "pdfprogress.h"
+#include "pdfofficeexporter.h"
 
 #include <QLabel>
 #include <QAction>
@@ -44,6 +45,10 @@
 #include <QStyleOptionTitleBar>
 #include <QVector2D>
 #include <QTimer>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QMessageBox>
+#include <QMimeData>
 
 #include <algorithm>
 
@@ -2195,7 +2200,7 @@ void PDFSelectTableTool::shortcutOverrideEvent(QWidget* widget, QKeyEvent* event
 {
     Q_UNUSED(widget);
 
-    if (event == QKeySequence::Copy)
+    if (event == QKeySequence::Copy || (event == QKeySequence::Save && isTablePicked()))
     {
         event->accept();
         return;
@@ -2206,116 +2211,152 @@ void PDFSelectTableTool::keyPressEvent(QWidget* widget, QKeyEvent* event)
 {
     Q_UNUSED(widget);
 
+    if (!isTablePicked())
+    {
+        return;
+    }
+
+    if (event == QKeySequence::Save)
+    {
+        // Table is written into an Excel workbook (numbers as numbers)
+        const PDFTextTable table = createTable();
+        event->accept();
+
+        QString fileName = QFileDialog::getSaveFileName(getProxy()->getWidget(), tr("Export Table to Excel"), tr("Table.xlsx"), tr("Excel Workbook (*.xlsx)"));
+        if (fileName.isEmpty())
+        {
+            return;
+        }
+
+        if (!fileName.endsWith(QStringLiteral(".xlsx"), Qt::CaseInsensitive))
+        {
+            fileName += QStringLiteral(".xlsx");
+        }
+
+        QString errorMessage;
+        if (PDFTableExport::writeXlsx(fileName, table, tr("Page %1").arg(m_pageIndex + 1), PDFTableExport::guessHeaderRows(table), &errorMessage))
+        {
+            Q_EMIT messageDisplayRequest(tr("Table with %1 rows was exported to %2.").arg(table.size()).arg(QFileInfo(fileName).fileName()), 5000);
+            setActive(false);
+        }
+        else
+        {
+            QMessageBox::critical(getProxy()->getWidget(), tr("Export Table to Excel"), errorMessage);
+        }
+        return;
+    }
+
     if (event == QKeySequence::Copy ||
         event->key() == Qt::Key_Return ||
         event->key() == Qt::Key_Enter)
     {
-        // Create table cells
-        struct TableCell
-        {
-            size_t row = 0;
-            size_t column = 0;
-            QRectF rectangle;
-            QString text;
-        };
+        // Cells separated by tabs and a HTML table are pasted into the cells of Excel and Word
+        const PDFTextTable table = createTable();
+        QMimeData* mimeData = new QMimeData();
+        mimeData->setText(PDFTableExport::createTsv(table));
+        mimeData->setHtml(PDFTableExport::createHtml(table));
+        QApplication::clipboard()->setMimeData(mimeData);
 
-        std::vector<TableCell> tableCells;
-        std::vector<PDFReal> horizontalBreaks = m_horizontalBreaks;
-        std::vector<PDFReal> verticalBreaks = m_verticalBreaks;
-
-        horizontalBreaks.insert(horizontalBreaks.begin(), m_pickedRectangle.left());
-        horizontalBreaks.push_back(m_pickedRectangle.right());
-
-        verticalBreaks.insert(verticalBreaks.begin(), m_pickedRectangle.top());
-        verticalBreaks.push_back(m_pickedRectangle.bottom());
-
-        tableCells.reserve((horizontalBreaks.size() - 1) * (verticalBreaks.size() - 1));
-        for (size_t rowIndex = 1; rowIndex < verticalBreaks.size(); ++rowIndex)
-        {
-            const PDFReal top = verticalBreaks[rowIndex - 1];
-            const PDFReal bottom = verticalBreaks[rowIndex];
-            const PDFReal height = bottom - top;
-
-            for (size_t columnIndex = 1; columnIndex < horizontalBreaks.size(); ++columnIndex)
-            {
-                const PDFReal left = horizontalBreaks[columnIndex - 1];
-                const PDFReal right = horizontalBreaks[columnIndex];
-                const PDFReal width = right - left;
-
-                TableCell cell;
-                cell.row = rowIndex;
-                cell.column = columnIndex;
-                cell.rectangle = QRectF(left, top, width, height);
-
-                PDFTextSelection textSelection = m_textLayout.createTextSelection(m_pageIndex, cell.rectangle.bottomLeft(), cell.rectangle.topRight(), Qt::yellow, true);
-                cell.text = m_textLayout.getTextFromSelection(textSelection, m_pageIndex).trimmed();
-                cell.text = cell.text.remove(QChar('\n'));
-
-                tableCells.push_back(cell);
-            }
-        }
-
-        switch (m_rotation)
-        {
-            case PageRotation::None:
-            {
-                for (TableCell& cell : tableCells)
-                {
-                    cell.row = verticalBreaks.size() - cell.row;
-                }
-                break;
-            }
-
-            default:
-                break;
-        }
-
-        if (m_isTransposed)
-        {
-            auto comparator = [](const TableCell& left, const TableCell right)
-            {
-                return std::make_pair(left.column, left.row) < std::make_pair(right.column, right.row);
-            };
-            std::sort(tableCells.begin(), tableCells.end(), comparator);
-        }
-        else
-        {
-            auto comparator = [](const TableCell& left, const TableCell right)
-            {
-                return std::make_pair(left.row, left.column) < std::make_pair(right.row, right.column);
-            };
-            std::sort(tableCells.begin(), tableCells.end(), comparator);
-        }
-
-        // Make CSV string
-        QString string;
-        {
-            QTextStream stream(&string, QIODevice::WriteOnly | QIODevice::Text);
-
-            bool isFirst = true;
-            for (const TableCell& tableCell : tableCells)
-            {
-                if ((!m_isTransposed && tableCell.column == 1) ||
-                    (m_isTransposed && tableCell.row == 1))
-                {
-                    if (isFirst)
-                    {
-                        isFirst = false;
-                    }
-                    else
-                    {
-                        stream << Qt::endl;
-                    }
-                }
-
-                stream << tableCell.text << ";";
-            }
-        }
-        QApplication::clipboard()->setText(string);
-
+        Q_EMIT messageDisplayRequest(tr("Table with %1 rows was copied to the clipboard.").arg(table.size()), 5000);
         setActive(false);
         event->accept();
     }
+}
+
+PDFTextTable PDFSelectTableTool::createTable()
+{
+    // Create table cells
+    struct TableCell
+    {
+        size_t row = 0;
+        size_t column = 0;
+        QRectF rectangle;
+        QString text;
+    };
+
+    std::vector<TableCell> tableCells;
+    std::vector<PDFReal> horizontalBreaks = m_horizontalBreaks;
+    std::vector<PDFReal> verticalBreaks = m_verticalBreaks;
+
+    horizontalBreaks.insert(horizontalBreaks.begin(), m_pickedRectangle.left());
+    horizontalBreaks.push_back(m_pickedRectangle.right());
+
+    verticalBreaks.insert(verticalBreaks.begin(), m_pickedRectangle.top());
+    verticalBreaks.push_back(m_pickedRectangle.bottom());
+
+    tableCells.reserve((horizontalBreaks.size() - 1) * (verticalBreaks.size() - 1));
+    for (size_t rowIndex = 1; rowIndex < verticalBreaks.size(); ++rowIndex)
+    {
+        const PDFReal top = verticalBreaks[rowIndex - 1];
+        const PDFReal bottom = verticalBreaks[rowIndex];
+        const PDFReal height = bottom - top;
+
+        for (size_t columnIndex = 1; columnIndex < horizontalBreaks.size(); ++columnIndex)
+        {
+            const PDFReal left = horizontalBreaks[columnIndex - 1];
+            const PDFReal right = horizontalBreaks[columnIndex];
+            const PDFReal width = right - left;
+
+            TableCell cell;
+            cell.row = rowIndex;
+            cell.column = columnIndex;
+            cell.rectangle = QRectF(left, top, width, height);
+
+            PDFTextSelection textSelection = m_textLayout.createTextSelection(m_pageIndex, cell.rectangle.bottomLeft(), cell.rectangle.topRight(), Qt::yellow, true);
+            cell.text = m_textLayout.getTextFromSelection(textSelection, m_pageIndex).trimmed();
+            cell.text = cell.text.simplified();
+
+            tableCells.push_back(cell);
+        }
+    }
+
+    switch (m_rotation)
+    {
+        case PageRotation::None:
+        {
+            for (TableCell& cell : tableCells)
+            {
+                cell.row = verticalBreaks.size() - cell.row;
+            }
+            break;
+        }
+
+        default:
+            break;
+    }
+
+    if (m_isTransposed)
+    {
+        auto comparator = [](const TableCell& left, const TableCell right)
+        {
+            return std::make_pair(left.column, left.row) < std::make_pair(right.column, right.row);
+        };
+        std::sort(tableCells.begin(), tableCells.end(), comparator);
+    }
+    else
+    {
+        auto comparator = [](const TableCell& left, const TableCell right)
+        {
+            return std::make_pair(left.row, left.column) < std::make_pair(right.row, right.column);
+        };
+        std::sort(tableCells.begin(), tableCells.end(), comparator);
+    }
+
+    // Rows of the table (columns of the page, if the table is transposed)
+    PDFTextTable table;
+    size_t lastKey = 0;
+    for (const TableCell& tableCell : tableCells)
+    {
+        const size_t key = m_isTransposed ? tableCell.column : tableCell.row;
+        if (table.empty() || key != lastKey)
+        {
+            table.emplace_back();
+            lastKey = key;
+        }
+        table.back() << tableCell.text;
+    }
+
+    return table;
 }
 
 void PDFSelectTableTool::setActiveImpl(bool active)
@@ -2375,7 +2416,7 @@ void PDFSelectTableTool::onRectanglePicked(PDFInteger pageIndex, QRectF pageRect
     m_rotation = rotation;
     autodetectTableGeometry();
 
-    Q_EMIT messageDisplayRequest(tr("Table region was selected. Use left/right mouse buttons to add/remove rows/columns, then use Enter key to copy the table."), 5000);
+    Q_EMIT messageDisplayRequest(tr("Table region was selected. Use left/right mouse buttons to add/remove rows/columns, then press Enter to copy the table (pastes into Excel cells) or Ctrl+S to save it as an Excel workbook."), 5000);
 }
 
 void PDFSelectTableTool::autodetectTableGeometry()

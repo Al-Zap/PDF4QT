@@ -757,7 +757,7 @@ FixtureScheduleDialog::FixtureScheduleDialog(const FixtureScheduleTable& table, 
     layout->addWidget(m_typesLabel);
 
     QDialogButtonBox* buttonBox = new QDialogButtonBox(QDialogButtonBox::Close, this);
-    QPushButton* exportButton = buttonBox->addButton(tr("Export to CSV..."), QDialogButtonBox::ActionRole);
+    QPushButton* exportButton = buttonBox->addButton(tr("Export to Excel..."), QDialogButtonBox::ActionRole);
     exportButton->setObjectName("exportButton");
     m_createTypesButton = buttonBox->addButton(tr("Create Count Types"), QDialogButtonBox::AcceptRole);
     m_createTypesButton->setObjectName("createTypesButton");
@@ -930,7 +930,7 @@ FixtureScheduleCheckDialog::FixtureScheduleCheckDialog(const FixtureScheduleTabl
     layout->addWidget(noteLabel);
 
     QDialogButtonBox* buttonBox = new QDialogButtonBox(QDialogButtonBox::Close, this);
-    QPushButton* exportButton = buttonBox->addButton(tr("Export to CSV..."), QDialogButtonBox::ActionRole);
+    QPushButton* exportButton = buttonBox->addButton(tr("Export to Excel..."), QDialogButtonBox::ActionRole);
     exportButton->setObjectName("exportButton");
     connect(exportButton, &QPushButton::clicked, this, [this]() { Q_EMIT exportRequested(FixtureScheduleCheck::createTable(m_result, m_sheetNames)); });
     connect(buttonBox, &QDialogButtonBox::rejected, this, &QDialog::reject);
@@ -1386,7 +1386,7 @@ WireTakeoffDialog::WireTakeoffDialog(const WireRuns& runs, const WireTakeoffSett
     layout->addWidget(m_infoLabel);
 
     QDialogButtonBox* buttonBox = new QDialogButtonBox(QDialogButtonBox::Close, this);
-    QPushButton* exportButton = buttonBox->addButton(tr("Export to CSV..."), QDialogButtonBox::ActionRole);
+    QPushButton* exportButton = buttonBox->addButton(tr("Export to Excel..."), QDialogButtonBox::ActionRole);
     exportButton->setObjectName("exportButton");
     QPushButton* placeButton = buttonBox->addButton(tr("Place Table on Sheet"), QDialogButtonBox::AcceptRole);
     placeButton->setObjectName("placeButton");

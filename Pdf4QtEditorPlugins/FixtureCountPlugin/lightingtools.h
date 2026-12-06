@@ -156,7 +156,9 @@ private:
     void finishModification(pdf::PDFDocumentModifier& modifier);
 
     /// Writes the table into a CSV file chosen by the user
-    void exportCsv(const std::vector<QStringList>& rows, const QString& suffix, const QString& title);
+    /// Exports the table into an Excel workbook or a CSV file (chosen in the file dialog).
+    /// \param headerRows Count of the bold header rows, -1 = the first row, if it is a header
+    void exportCsv(const std::vector<QStringList>& rows, const QString& suffix, const QString& title, int headerRows = -1);
 
     /// Displays the message in the status bar
     void showMessage(const QString& text, int timeout);
