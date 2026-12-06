@@ -1635,8 +1635,9 @@ QMenu* PDFEditorMainWindow::addPluginUserInterface(pdf::PDFPlugin* plugin,
                              { "lighting_FootcandleStatsAction", "lighting_CodeCheckAction" }, { },
                              { { "lighting_FootcandleStatsAction", tr("Grid Stats") }, { "lighting_CodeCheckAction", tr("Code Check") } });
         Helper::placeActions(m_ribbon->getGroup("lighting", "schedule", tr("Schedule")), remainingActions,
-                             { "lighting_ReadScheduleAction", "lighting_ScheduleCheckAction", "lighting_SubmittalPackageAction" }, { },
-                             { { "lighting_ReadScheduleAction", tr("Read Schedule") }, { "lighting_ScheduleCheckAction", tr("Check Plan") }, { "lighting_SubmittalPackageAction", tr("Submittal") } });
+                             { "lighting_ReadScheduleAction", "lighting_ScheduleCheckAction", "lighting_PlanReviewAction", "lighting_SubmittalPackageAction" }, { },
+                             { { "lighting_ReadScheduleAction", tr("Read Schedule") }, { "lighting_ScheduleCheckAction", tr("Check Plan") }, { "lighting_SubmittalPackageAction", tr("Submittal") },
+                               { "lighting_PlanReviewAction", tr("Review Checks") } });
         Helper::placeActions(m_ribbon->getGroup("lighting", "wire", tr("Wire Takeoff")), remainingActions,
                              { "lighting_WireRunAction", "lighting_WireTakeoffAction" }, { },
                              { { "lighting_WireRunAction", tr("Wire Run") }, { "lighting_WireTakeoffAction", tr("Takeoff") } });
