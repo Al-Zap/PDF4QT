@@ -253,6 +253,24 @@ void DimensionsPlugin::setWidget(pdf::PDFWidget* widget)
             }
             return getDimensionText(previewDimension);
         });
+        tool->setLengthScaleProvider([this](pdf::PDFInteger pageIndex, const QPointF& point)
+        {
+            // Typed lengths are in the units of the measurements, at the scale of the place
+            DimensionScale scale = getScaleFromViewport(pageIndex, point);
+            if (!scale.isValid())
+            {
+                scale = getScaleForPage(pageIndex);
+            }
+
+            const DimensionUnit& unit = getSettings().lengthUnit;
+            pdf::PDFLengthEntry::Scale result;
+            if (scale.isValid() && unit.isValid())
+            {
+                result.unitsPerPagePoint = getUserUnit(pageIndex) * scale.getScaleFactor() * unit.scale;
+                result.unit = unit.isFeetAndInches() ? QStringLiteral("ft") : QString::fromLatin1(unit.id);
+            }
+            return result;
+        });
     }
 
     m_showDimensionsAction = new QAction(QIcon(":/pdfplugins/dimensiontool/show-dimensions.svg"), tr("&Show Dimensions"), this);
