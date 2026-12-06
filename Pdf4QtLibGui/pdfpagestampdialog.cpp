@@ -1083,21 +1083,37 @@ bool PDFPageStampDialog::isReplaceExisting() const
 
 pdf::PDFPageStamper::Result PDFPageStampDialog::apply() const
 {
+    return createApplyFunction()();
+}
+
+std::function<pdf::PDFPageStamper::Result(void)> PDFPageStampDialog::createApplyFunction() const
+{
     QString errorMessage;
     const std::vector<pdf::PDFInteger> pageIndices = getPageIndices(&errorMessage);
     if (pageIndices.empty())
     {
-        pdf::PDFPageStamper::Result result;
-        result.errorMessage = errorMessage;
-        return result;
+        return [errorMessage]()
+        {
+            pdf::PDFPageStamper::Result result;
+            result.errorMessage = errorMessage;
+            return result;
+        };
     }
 
+    const pdf::PDFDocument* document = m_document;
+    const bool replaceExisting = isReplaceExisting();
     if (m_mode == Mode::Watermark)
     {
-        return pdf::PDFPageStamper::addWatermark(m_document, getWatermarkSettings(), pageIndices, isReplaceExisting());
+        return [document, settings = getWatermarkSettings(), pageIndices, replaceExisting]()
+        {
+            return pdf::PDFPageStamper::addWatermark(document, settings, pageIndices, replaceExisting);
+        };
     }
 
-    return pdf::PDFPageStamper::addHeaderFooter(m_document, getHeaderFooterSettings(), pageIndices, isReplaceExisting());
+    return [document, settings = getHeaderFooterSettings(), pageIndices, replaceExisting]()
+    {
+        return pdf::PDFPageStamper::addHeaderFooter(document, settings, pageIndices, replaceExisting);
+    };
 }
 
 void PDFPageStampDialog::updatePreview()

@@ -27,6 +27,7 @@
 #include "pdfpainterutils.h"
 #include "pdfcms.h"
 #include "pdfwidgetannotation.h"
+#include "pdfprogress.h"
 
 #include <QLabel>
 #include <QAction>
@@ -42,6 +43,7 @@
 #include <QStylePainter>
 #include <QStyleOptionTitleBar>
 #include <QVector2D>
+#include <QTimer>
 
 #include <algorithm>
 
@@ -332,29 +334,14 @@ bool PDFFindTextToolDialog::event(QEvent* event)
         {
             QKeyEvent* keyEvent = dynamic_cast<QKeyEvent*>(event);
 
-            if (!keyEvent->modifiers() || ((keyEvent->modifiers() & Qt::KeypadModifier) && keyEvent->key() == Qt::Key_Enter))
+            // Enter goes to the next result, Shift + Enter to the previous one (as in the browsers
+            // and other PDF programs), the line edit leaves the Enter key to the dialog
+            const Qt::KeyboardModifiers modifiers = keyEvent->modifiers() & ~Qt::KeypadModifier;
+            if ((keyEvent->key() == Qt::Key_Return || keyEvent->key() == Qt::Key_Enter) && (modifiers == Qt::NoModifier || modifiers == Qt::ShiftModifier))
             {
-                switch (keyEvent->key())
-                {
-                    case Qt::Key_Return:
-                    case Qt::Key_Enter:
-                    case Qt::Key_Home:
-                    {
-                        keyEvent->accept();
-                        Q_EMIT goToFirstResult();
-                        return true;
-                    }
-
-                    case Qt::Key_End:
-                    {
-                        keyEvent->accept();
-                        Q_EMIT goToLastResult();
-                        return true;
-                    }
-
-                    default:
-                        break;
-                }
+                keyEvent->accept();
+                Q_EMIT enterPressed(modifiers == Qt::ShiftModifier);
+                return true;
             }
             break;
         }
@@ -383,6 +370,12 @@ PDFFindTextTool::PDFFindTextTool(PDFDrawWidgetProxy* proxy, QAction* prevAction,
     connect(compiler, &PDFAsynchronousTextLayoutCompiler::textLayoutChanged, this, &PDFFindTextTool::performSearch);
     connect(m_prevAction, &QAction::triggered, this, &PDFFindTextTool::onActionPrevious);
     connect(m_nextAction, &QAction::triggered, this, &PDFFindTextTool::onActionNext);
+
+    // Text is searched while it is typed (after a short pause)
+    m_searchTimer = new QTimer(this);
+    m_searchTimer->setSingleShot(true);
+    m_searchTimer->setInterval(350);
+    connect(m_searchTimer, &QTimer::timeout, this, &PDFFindTextTool::onSearchText);
 
     updateActions();
 }
@@ -440,6 +433,10 @@ void PDFFindTextTool::setActiveImpl(bool active)
 
         // For find, we will need text layout
         getProxy()->getTextLayoutCompiler()->makeTextLayout();
+        if (PDFProgress* progress = getProxy()->getProgress())
+        {
+            connect(progress, &PDFProgress::progressStep, this, &PDFFindTextTool::onProgressStep, Qt::UniqueConnection);
+        }
 
         // Create dialog
         m_dialog = new PDFFindTextToolDialog(getProxy(), m_parentDialog, Qt::Popup);
@@ -455,28 +452,43 @@ void PDFFindTextTool::setActiveImpl(bool active)
         //  - 2 push buttons (previous/next)
 
         m_findTextEdit = new QLineEdit(m_dialog);
+        m_findTextEdit->setObjectName("findTextEdit");
+        m_findTextEdit->setClearButtonEnabled(true);
+        m_findTextEdit->setPlaceholderText(tr("Type to search, Enter for the next result"));
         m_caseSensitiveCheckBox = new QCheckBox(tr("Case sensitive"), m_dialog);
         m_wholeWordsCheckBox = new QCheckBox(tr("Whole words only"), m_dialog);
         m_previousButton = new QPushButton(tr("Previous"), m_dialog);
         m_nextButton = new QPushButton(tr("Next"), m_dialog);
+        m_showAllButton = new QPushButton(tr("List All Results"), m_dialog);
+        m_showAllButton->setObjectName("findShowAllButton");
+        m_showAllButton->setToolTip(tr("Shows all results with their pages and context in the Advanced Find panel"));
+        m_statusLabel = new QLabel(m_dialog);
+        m_statusLabel->setObjectName("findStatusLabel");
+        m_statusLabel->setMinimumWidth(m_statusLabel->fontMetrics().horizontalAdvance(QString(36, QChar('M'))) / 2);
 
         m_findTextEdit->setText(m_savedText);
         m_caseSensitiveCheckBox->setChecked(m_savedIsCaseSensitive);
         m_wholeWordsCheckBox->setChecked(m_savedIsWholeWords);
 
         m_previousButton->setDefault(false);
-        m_nextButton->setDefault(true);
+        m_previousButton->setAutoDefault(false);
+        m_nextButton->setDefault(false);
+        m_nextButton->setAutoDefault(false);
+        m_showAllButton->setAutoDefault(false);
 
         m_previousButton->setShortcut(m_prevAction->shortcut());
         m_nextButton->setShortcut(m_nextAction->shortcut());
 
         connect(m_previousButton, &QPushButton::clicked, m_prevAction, &QAction::trigger);
         connect(m_nextButton, &QPushButton::clicked, m_nextAction, &QAction::trigger);
-        connect(m_findTextEdit, &QLineEdit::editingFinished, this, &PDFFindTextTool::onSearchText);
+        connect(m_findTextEdit, &QLineEdit::textEdited, m_searchTimer, qOverload<>(&QTimer::start));
         connect(m_caseSensitiveCheckBox, &QCheckBox::clicked, this, &PDFFindTextTool::onSearchText);
         connect(m_wholeWordsCheckBox, &QCheckBox::clicked, this, &PDFFindTextTool::onSearchText);
-        connect(m_dialog, &PDFFindTextToolDialog::goToFirstResult, this, &PDFFindTextTool::onActionFirst);
-        connect(m_dialog, &PDFFindTextToolDialog::goToLastResult, this, &PDFFindTextTool::onActionLast);
+        connect(m_dialog, &PDFFindTextToolDialog::enterPressed, this, &PDFFindTextTool::onEnterPressed);
+        connect(m_showAllButton, &QPushButton::clicked, this, [this]()
+        {
+            Q_EMIT showAllResultsRequested(m_findTextEdit->text(), m_caseSensitiveCheckBox->isChecked(), m_wholeWordsCheckBox->isChecked());
+        });
 
         QMargins margins = layout->contentsMargins();
         margins.setTop(margins.top() + m_dialog->style()->pixelMetric(QStyle::PM_TitleBarHeight));
@@ -488,6 +500,8 @@ void PDFFindTextTool::setActiveImpl(bool active)
         layout->addWidget(m_wholeWordsCheckBox, 3, 0, 1, -1, Qt::AlignLeft);
         layout->addWidget(m_previousButton, 4, 0);
         layout->addWidget(m_nextButton, 4, 1);
+        layout->addWidget(m_showAllButton, 5, 0, 1, -1);
+        layout->addWidget(m_statusLabel, 6, 0, 1, -1, Qt::AlignLeft);
         m_dialog->setFixedSize(m_dialog->sizeHint());
 
         PDFWidget* widget = getProxy()->getWidget();
@@ -511,6 +525,7 @@ void PDFFindTextTool::setActiveImpl(bool active)
         m_savedIsCaseSensitive = m_caseSensitiveCheckBox->isChecked();
         m_savedIsWholeWords = m_wholeWordsCheckBox->isChecked();
 
+        m_searchTimer->stop();
         m_dialog->deleteLater();
         m_dialog = nullptr;
         m_caseSensitiveCheckBox = nullptr;
@@ -518,9 +533,86 @@ void PDFFindTextTool::setActiveImpl(bool active)
         m_findTextEdit = nullptr;
         m_previousButton = nullptr;
         m_nextButton = nullptr;
+        m_showAllButton = nullptr;
+        m_statusLabel = nullptr;
 
+        m_parameters = SearchParameters();
         clearResults();
     }
+}
+
+bool PDFFindTextTool::isSearchChanged() const
+{
+    return m_parameters.phrase != m_findTextEdit->text() ||
+           m_parameters.isCaseSensitive != m_caseSensitiveCheckBox->isChecked() ||
+           m_parameters.isWholeWordsOnly != m_wholeWordsCheckBox->isChecked();
+}
+
+void PDFFindTextTool::onEnterPressed(bool backwards)
+{
+    if (!isActive())
+    {
+        return;
+    }
+
+    // Typed text, which was not searched yet, is searched now (the view goes
+    // to the first result at or after the current page, when the search ends)
+    if (m_searchTimer->isActive() || isSearchChanged())
+    {
+        m_searchTimer->stop();
+        onSearchText();
+        return;
+    }
+
+    if (backwards)
+    {
+        onActionPrevious();
+    }
+    else
+    {
+        onActionNext();
+    }
+}
+
+void PDFFindTextTool::onProgressStep(int percentage)
+{
+    PDFAsynchronousTextLayoutCompiler* compiler = getProxy()->getTextLayoutCompiler();
+    if (m_statusLabel && compiler->isTextLayoutRunning())
+    {
+        m_indexingPercentage = percentage;
+        updateStatus();
+    }
+}
+
+void PDFFindTextTool::updateStatus()
+{
+    if (!m_statusLabel)
+    {
+        return;
+    }
+
+    QString text;
+    PDFAsynchronousTextLayoutCompiler* compiler = getProxy()->getTextLayoutCompiler();
+    if (!m_parameters.phrase.isEmpty())
+    {
+        if (!m_parameters.isSearchFinished)
+        {
+            text = compiler->isTextLayoutRunning() ? tr("Reading the text of the pages... %1 %").arg(m_indexingPercentage) : tr("Searching...");
+        }
+        else if (m_findResults.empty())
+        {
+            text = tr("No results");
+        }
+        else
+        {
+            const pdf::PDFFindResult& result = m_findResults[m_selectedResultIndex];
+            const PDFInteger pageIndex = !result.textSelectionItems.empty() ? result.textSelectionItems.front().first.pageIndex : -1;
+            text = tr("Result %1 of %2, page %3").arg(m_selectedResultIndex + 1).arg(m_findResults.size()).arg(pageIndex + 1);
+        }
+    }
+
+    m_statusLabel->setText(text);
+    m_showAllButton->setEnabled(!m_findTextEdit->text().isEmpty());
 }
 
 void PDFFindTextTool::onSearchText()
@@ -530,6 +622,14 @@ void PDFFindTextTool::onSearchText()
         return;
     }
 
+    m_searchTimer->stop();
+    if (!isSearchChanged() && m_parameters.isSearchFinished && !m_parameters.phrase.isEmpty())
+    {
+        // Nothing has changed, the results are kept (and the current result too)
+        return;
+    }
+
+    m_indexingPercentage = 0;
     m_parameters.phrase = m_findTextEdit->text();
     m_parameters.isCaseSensitive = m_caseSensitiveCheckBox->isChecked();
     m_parameters.isWholeWordsOnly = m_wholeWordsCheckBox->isChecked();
@@ -596,6 +696,7 @@ void PDFFindTextTool::setCurrentResultIndex(size_t index)
         getProxy()->repaintNeeded();
         goToCurrentResult();
         updateTitle();
+        updateStatus();
     }
 }
 
@@ -664,6 +765,31 @@ void PDFFindTextTool::performSearch()
     getProxy()->repaintNeeded();
 
     updateResultsUI();
+
+    // The view goes to the first result at or after the current page (it stays,
+    // when the result is visible), so the user sees the found text immediately
+    if (!m_findResults.empty())
+    {
+        PDFInteger currentPageIndex = 0;
+        std::vector<PDFInteger> currentPages = getProxy()->getWidget()->getDrawWidget()->getCurrentPages();
+        if (!currentPages.empty())
+        {
+            currentPageIndex = *std::min_element(currentPages.cbegin(), currentPages.cend());
+        }
+
+        size_t index = 0;
+        for (size_t i = 0; i < m_findResults.size(); ++i)
+        {
+            const pdf::PDFFindResult& result = m_findResults[i];
+            if (!result.textSelectionItems.empty() && result.textSelectionItems.front().first.pageIndex >= currentPageIndex)
+            {
+                index = i;
+                break;
+            }
+        }
+
+        setCurrentResultIndex(index);
+    }
 }
 
 void PDFFindTextTool::updateActions()
@@ -681,10 +807,11 @@ void PDFFindTextTool::updateActions()
 
 void PDFFindTextTool::updateResultsUI()
 {
-    m_selectedResultIndex = qBound(size_t(0), m_selectedResultIndex, m_findResults.size());
+    m_selectedResultIndex = qBound(size_t(0), m_selectedResultIndex, m_findResults.empty() ? size_t(0) : m_findResults.size() - 1);
 
     updateActions();
     updateTitle();
+    updateStatus();
 }
 
 void PDFFindTextTool::updateTitle()
