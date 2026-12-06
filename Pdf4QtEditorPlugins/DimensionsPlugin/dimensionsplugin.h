@@ -25,6 +25,7 @@
 
 #include "dimensionsettings.h"
 #include "dimensiontool.h"
+#include "multiplycontroller.h"
 
 #include "pdfplugin.h"
 
@@ -357,6 +358,7 @@ private:
     std::vector<QStringList> getAnnotationExportRows() const;
 
     std::array<DimensionTool*, DimensionTool::LastStyle> m_dimensionTools;
+    MultiplyController* m_multiplyController = nullptr;
     std::vector<Dimension> m_dimensions;
 
     QAction* m_showDimensionsAction;

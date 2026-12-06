@@ -413,6 +413,11 @@ signals:
     void documentModified(PDFModifiedDocument document);
     void selectionChanged();
 
+    /// Emitted, when the user asks for copies of the selected annotations at a spacing
+    /// (Multiply in the context menu of the selection). The menu item is shown only
+    /// when something is connected to this signal.
+    void multiplySelectionRequested();
+
 private:
     /// Selected annotation
     struct SelectedAnnotation

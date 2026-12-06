@@ -40,6 +40,7 @@
 #include <cmath>
 #include <QImage>
 #include <QMenu>
+#include <QMetaMethod>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPainterPathStroker>
@@ -2454,6 +2455,15 @@ void PDFWidgetAnnotationManager::showSelectionMenu(QPoint globalPosition, std::o
         QAction* copyToPagesAction = menu.addAction(tr("Copy to Multiple Pages..."));
         copyToPagesAction->setEnabled(isModificationAllowed());
         connect(copyToPagesAction, &QAction::triggered, this, &PDFWidgetAnnotationManager::onCopyAnnotation);
+
+        // Multiply is provided by the measuring plugin (spacing at the scale of the sheet)
+        if (isSignalConnected(QMetaMethod::fromSignal(&PDFWidgetAnnotationManager::multiplySelectionRequested)))
+        {
+            QAction* multiplyAction = menu.addAction(tr("Multiply..."));
+            multiplyAction->setToolTip(tr("Copies of the selected markups at a set spacing along a line you draw, or in rows and columns"));
+            multiplyAction->setEnabled(isModificationAllowed());
+            connect(multiplyAction, &QAction::triggered, this, &PDFWidgetAnnotationManager::multiplySelectionRequested);
+        }
     }
 
     menu.addSeparator();

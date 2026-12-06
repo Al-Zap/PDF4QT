@@ -441,6 +441,23 @@ if(NOT PDF4QT_BUILD_ONLY_CORE_LIBRARY)
     add_test(UnitTestsAnnotationSelection "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsAnnotationSelection")
     set_tests_properties(UnitTestsAnnotationSelection PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+    add_executable(UnitTestsMarkupMultiplier
+        tst_markupmultipliertest.cpp
+        ../Pdf4QtEditorPlugins/DimensionsPlugin/multiplycontroller.cpp
+        ../Pdf4QtEditorPlugins/DimensionsPlugin/multiplydialog.cpp
+        ../Pdf4QtEditorPlugins/DimensionsPlugin/multiplytool.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/fixturecount.cpp
+    )
+    target_include_directories(UnitTestsMarkupMultiplier PRIVATE ${CMAKE_SOURCE_DIR}/Pdf4QtEditorPlugins/DimensionsPlugin ${CMAKE_SOURCE_DIR}/Pdf4QtEditorPlugins/FixtureCountPlugin)
+    target_link_libraries(UnitTestsMarkupMultiplier PRIVATE Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)
+    set_target_properties(UnitTestsMarkupMultiplier PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE OFF
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}
+    )
+    add_test(UnitTestsMarkupMultiplier "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsMarkupMultiplier")
+    set_tests_properties(UnitTestsMarkupMultiplier PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
     add_executable(UnitTestsAnnotationIntegration tst_annotationintegrationtest.cpp)
     target_link_libraries(UnitTestsAnnotationIntegration PRIVATE Pdf4QtLibGui Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)
     set_target_properties(UnitTestsAnnotationIntegration PROPERTIES
