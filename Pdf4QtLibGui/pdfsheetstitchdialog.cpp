@@ -49,6 +49,7 @@ PDFSheetStitchDialog::PDFSheetStitchDialog(const QStringList& sheetNumbers,
                                            pdf::PDFInteger currentPageIndex,
                                            const QString& fileName,
                                            const QString& sourceFileName,
+                                           PDFSheetStitchPickDialog::Provider provider,
                                            QWidget* parent) :
     QDialog(parent),
     m_sourceFileName(sourceFileName),
@@ -57,7 +58,9 @@ PDFSheetStitchDialog::PDFSheetStitchDialog(const QStringList& sheetNumbers,
     m_fileNameEdit(nullptr),
     m_summaryLabel(nullptr),
     m_buttonBox(nullptr),
-    m_preferredBasePage(currentPageIndex)
+    m_preferredBasePage(currentPageIndex),
+    m_notes(notes),
+    m_provider(std::move(provider))
 {
     setWindowTitle(tr("Stitch Sheets"));
     setObjectName("sheetStitchDialog");
@@ -66,6 +69,7 @@ PDFSheetStitchDialog::PDFSheetStitchDialog(const QStringList& sheetNumbers,
 
     QLabel* introLabel = new QLabel(tr("The checked sheets are placed side by side on their matchlines into one page, so the whole site can be counted and measured at once. "
                                        "Matchlines are found from their notes (MATCHLINE - SEE SHEET C09.2); two sheets are joined, when their notes refer to each other. "
+                                       "Matchlines without notes are picked by Pick Matchlines. "
                                        "Each sheet shows its own side of the matchlines without the title block, the scales of the sheets are kept. "
                                        "The stitched page is written into a new file and opened."), this);
     introLabel->setWordWrap(true);
@@ -86,6 +90,7 @@ PDFSheetStitchDialog::PDFSheetStitchDialog(const QStringList& sheetNumbers,
     {
         const QStringList pageNotes = row < int(notes.size()) ? notes[row] : QStringList();
         const QString name = row < sheetNames.size() && !sheetNames[row].isEmpty() ? sheetNames[row] : tr("Page %1").arg(row + 1);
+        m_sheetNames << name;
 
         QTableWidgetItem* sheetItem = new QTableWidgetItem(name);
         sheetItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable);
@@ -99,6 +104,16 @@ PDFSheetStitchDialog::PDFSheetStitchDialog(const QStringList& sheetNumbers,
         m_table->setItem(row, NotesColumn, notesItem);
     }
     layout->addWidget(m_table, 1);
+
+    QPushButton* pickButton = new QPushButton(tr("Pick Matchlines..."), this);
+    pickButton->setObjectName("pickMatchlinesButton");
+    pickButton->setToolTip(tr("Join sheets by matchlines clicked in the sheets (sheets without matchline notes)"));
+    pickButton->setVisible(static_cast<bool>(m_provider.renderPage) && static_cast<bool>(m_provider.findLine));
+    connect(pickButton, &QPushButton::clicked, this, &PDFSheetStitchDialog::onPickMatchlinesClicked);
+    QHBoxLayout* pickLayout = new QHBoxLayout();
+    pickLayout->addWidget(pickButton);
+    pickLayout->addStretch(1);
+    layout->addLayout(pickLayout);
 
     QFormLayout* optionsLayout = new QFormLayout();
     m_baseSheetComboBox = new QComboBox(this);
@@ -219,6 +234,68 @@ void PDFSheetStitchDialog::accept()
     QDialog::accept();
 }
 
+void PDFSheetStitchDialog::onPickMatchlinesClicked()
+{
+    // The selected sheet and the next checked sheet are shown first
+    const std::vector<pdf::PDFInteger> pages = getCheckedPages();
+    pdf::PDFInteger pageA = m_table->currentRow() >= 0 ? m_table->currentRow() : (!pages.empty() ? pages.front() : 0);
+    pdf::PDFInteger pageB = pageA + 1 < m_table->rowCount() ? pageA + 1 : 0;
+    for (const pdf::PDFInteger pageIndex : pages)
+    {
+        if (pageIndex != pageA)
+        {
+            pageB = pageIndex;
+            break;
+        }
+    }
+
+    PDFSheetStitchPickDialog dialog(m_sheetNames, m_provider, m_pickedJoins, pageA, pageB, this);
+    if (dialog.exec() == QDialog::Accepted)
+    {
+        setPickedJoins(dialog.getJoins());
+    }
+}
+
+void PDFSheetStitchDialog::setPickedJoins(const std::vector<pdf::PDFSheetStitch::LineJoin>& joins)
+{
+    m_pickedJoins = joins;
+
+    {
+        QSignalBlocker blocker(m_table);
+        for (const pdf::PDFSheetStitch::LineJoin& join : m_pickedJoins)
+        {
+            for (const pdf::PDFInteger pageIndex : { join.pageA, join.pageB })
+            {
+                if (pageIndex >= 0 && pageIndex < m_table->rowCount())
+                {
+                    m_table->item(int(pageIndex), SheetColumn)->setCheckState(Qt::Checked);
+                }
+            }
+        }
+        updateNotes();
+    }
+
+    updateBaseSheets();
+    updateSummary();
+}
+
+void PDFSheetStitchDialog::updateNotes()
+{
+    for (int row = 0; row < m_table->rowCount(); ++row)
+    {
+        QStringList texts = row < int(m_notes.size()) ? m_notes[row] : QStringList();
+        for (const pdf::PDFSheetStitch::LineJoin& join : m_pickedJoins)
+        {
+            if (join.pageA == row || join.pageB == row)
+            {
+                const pdf::PDFInteger otherPage = join.pageA == row ? join.pageB : join.pageA;
+                texts << tr("%1 (picked)").arg(otherPage >= 0 && otherPage < m_sheetNames.size() ? m_sheetNames[otherPage] : QString());
+            }
+        }
+        m_table->item(row, NotesColumn)->setText(texts.join(QStringLiteral(", ")));
+    }
+}
+
 void PDFSheetStitchDialog::updateBaseSheets()
 {
     const pdf::PDFInteger preferredBasePage = m_preferredBasePage;
@@ -246,6 +323,10 @@ void PDFSheetStitchDialog::updateSummary()
     else
     {
         text = tr("%1 sheets will be stitched.").arg(count);
+        if (!m_pickedJoins.empty())
+        {
+            text += QChar(' ') + tr("%n joins by picked matchlines.", nullptr, int(m_pickedJoins.size()));
+        }
     }
     m_summaryLabel->setText(text);
     m_buttonBox->button(QDialogButtonBox::Ok)->setEnabled(count >= 2 && !getFileName().isEmpty());

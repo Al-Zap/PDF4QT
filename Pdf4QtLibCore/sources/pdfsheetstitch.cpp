@@ -1046,10 +1046,15 @@ std::optional<QLineF> PDFSheetStitch::findLine(const PDFSheetStitchGeometry& geo
 
 std::optional<QLineF> PDFSheetStitch::findLineAt(const PDFSheetStitchGeometry& geometry, QPointF point, PDFReal tolerance)
 {
-    // Nearest straight segment gives the direction
-    PDFReal bestDistance = tolerance;
-    QPointF bestDirection;
-    QPointF bestPoint;
+    // Straight segments near the point are the candidates, each gives a direction
+    struct Candidate
+    {
+        PDFReal distance = 0.0;
+        QPointF point;
+        QPointF direction;
+    };
+
+    std::vector<Candidate> candidates;
     for (const PDFSheetStitchGeometry::Segment& segment : geometry.getSegments())
     {
         const QPointF p1 = segment.p1();
@@ -1063,20 +1068,56 @@ std::optional<QLineF> PDFSheetStitch::findLineAt(const PDFSheetStitchGeometry& g
         const PDFReal t = qBound(0.0, PDFSheetStitchHelper::dot(point - p1, vector) / squaredLength, 1.0);
         const QPointF nearest = p1 + vector * t;
         const PDFReal distance = PDFSheetStitchHelper::length(point - nearest);
-        if (distance <= bestDistance)
+        if (distance <= tolerance)
         {
-            bestDistance = distance;
-            bestDirection = PDFSheetStitchHelper::normalized(vector);
-            bestPoint = nearest;
+            candidates.push_back(Candidate{ distance, nearest, PDFSheetStitchHelper::normalized(vector) });
         }
     }
 
-    if (bestDirection.isNull())
+    if (candidates.empty())
     {
         return std::nullopt;
     }
 
-    return PDFSheetStitchHelper::findRun(geometry, bestPoint, bestDirection, 0.0, 250.0, 0.0, 0.0, 0.0, 1.0);
+    // The matchline is a long line (often dashed): the line of the nearest candidates, which is
+    // the longest one after the dashes are joined, wins, farther lines must be much longer
+    std::sort(candidates.begin(), candidates.end(), [](const Candidate& l, const Candidate& r) { return l.distance < r.distance; });
+    constexpr size_t MAX_CANDIDATES = 24;
+    std::optional<QLineF> bestLine;
+    PDFReal bestScore = 0.0;
+    std::vector<QLineF> testedLines;
+    for (size_t i = 0; i < candidates.size() && i < MAX_CANDIDATES; ++i)
+    {
+        const Candidate& candidate = candidates[i];
+        if (std::any_of(testedLines.cbegin(), testedLines.cend(), [&candidate](const QLineF& line)
+        {
+            // Candidate lies on a line, which has been found already
+            const QPointF direction = PDFSheetStitchHelper::getUnitDirection(line);
+            const QPointF normal(-direction.y(), direction.x());
+            return std::abs(PDFSheetStitchHelper::dot(candidate.point - line.p1(), normal)) < 0.5 &&
+                   std::abs(PDFSheetStitchHelper::dot(candidate.direction, direction)) > 0.9998;
+        }))
+        {
+            continue;
+        }
+
+        std::optional<QLineF> line = PDFSheetStitchHelper::findRun(geometry, candidate.point, candidate.direction, 0.0, 250.0, 0.0, 0.0, 0.0, 1.0);
+        if (!line)
+        {
+            continue;
+        }
+
+        testedLines.push_back(*line);
+        const PDFReal relativeDistance = candidate.distance / qMax(tolerance, 1e-6);
+        const PDFReal score = line->length() / (1.0 + 4.0 * relativeDistance * relativeDistance);
+        if (!bestLine || score > bestScore)
+        {
+            bestLine = line;
+            bestScore = score;
+        }
+    }
+
+    return bestLine;
 }
 
 std::vector<PDFSheetStitchMatchline> PDFSheetStitch::findMatchlines(const std::vector<PDFSheetStitchNote>& notes,
@@ -1419,11 +1460,9 @@ QPolygonF PDFSheetStitch::cutByLine(const QPolygonF& polygon, const QLineF& line
     return PDFSheetStitchHelper::getArea(left) >= PDFSheetStitchHelper::getArea(right) ? left : right;
 }
 
-PDFSheetStitchLayout PDFSheetStitch::createLayout(const PDFDocument* document,
-                                                  const std::vector<PDFInteger>& pages,
-                                                  const QStringList& names,
-                                                  const std::vector<PDFSheetStitchMatchline>& matchlines,
-                                                  const std::map<PDFInteger, PDFSheetStitchGeometry>& geometries)
+std::vector<PDFSheetStitch::LineJoin> PDFSheetStitch::getLineJoins(const std::vector<PDFInteger>& pages,
+                                                                   const QStringList& names,
+                                                                   const std::vector<PDFSheetStitchMatchline>& matchlines)
 {
     // Pages refer to each other: the matchline of page A refers to the sheet of page B
     // and the matchline of page B refers to the sheet of page A
@@ -1460,7 +1499,34 @@ PDFSheetStitchLayout PDFSheetStitch::createLayout(const PDFDocument* document,
         }
     }
 
-    return createLayoutImpl(document, pages, names, joins, geometries);
+    return joins;
+}
+
+PDFSheetStitchLayout PDFSheetStitch::createLayout(const PDFDocument* document,
+                                                  const std::vector<PDFInteger>& pages,
+                                                  const QStringList& names,
+                                                  const std::vector<PDFSheetStitchMatchline>& matchlines,
+                                                  const std::map<PDFInteger, PDFSheetStitchGeometry>& geometries)
+{
+    return createLayoutImpl(document, pages, names, getLineJoins(pages, names, matchlines), geometries);
+}
+
+std::vector<PDFSheetStitch::LineJoin> PDFSheetStitch::mergeLineJoins(const std::vector<LineJoin>& joins, const std::vector<LineJoin>& pickedJoins)
+{
+    std::vector<LineJoin> result;
+    for (const LineJoin& join : joins)
+    {
+        auto isSamePair = [&join](const LineJoin& picked)
+        {
+            return (picked.pageA == join.pageA && picked.pageB == join.pageB) || (picked.pageA == join.pageB && picked.pageB == join.pageA);
+        };
+        if (std::none_of(pickedJoins.cbegin(), pickedJoins.cend(), isSamePair))
+        {
+            result.push_back(join);
+        }
+    }
+    result.insert(result.end(), pickedJoins.cbegin(), pickedJoins.cend());
+    return result;
 }
 
 PDFSheetStitchLayout PDFSheetStitch::createLayoutFromLines(const PDFDocument* document,

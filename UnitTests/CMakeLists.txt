@@ -407,6 +407,12 @@ add_executable(UnitTestsSheetStitch
 
 target_link_libraries(UnitTestsSheetStitch PRIVATE Pdf4QtLibCore Qt6::Core Qt6::Gui Qt6::Test)
 
+# Dialog of the matchlines picked by the user is tested, when the application shell is built
+if(TARGET Pdf4QtLibGui)
+    target_link_libraries(UnitTestsSheetStitch PRIVATE Pdf4QtLibGui Pdf4QtLibWidgets Qt6::Widgets)
+    target_compile_definitions(UnitTestsSheetStitch PRIVATE PDF4QT_SHEET_STITCH_DIALOG_TESTS)
+endif()
+
 set_target_properties(UnitTestsSheetStitch PROPERTIES
     WIN32_EXECUTABLE OFF
     MACOSX_BUNDLE OFF

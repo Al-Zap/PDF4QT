@@ -299,6 +299,20 @@ public:
                                                       const std::vector<LineJoin>& joins,
                                                       const std::map<PDFInteger, PDFSheetStitchGeometry>& geometries);
 
+    /// Returns the joins of the pages, which refer to each other by their matchlines (see \ref createLayout)
+    /// \param pages Pages to be stitched
+    /// \param names Names of the pages (one for each page of \p pages)
+    /// \param matchlines Matchlines found from their notes
+    static std::vector<LineJoin> getLineJoins(const std::vector<PDFInteger>& pages,
+                                              const QStringList& names,
+                                              const std::vector<PDFSheetStitchMatchline>& matchlines);
+
+    /// Joins the lines picked by the user with the joins of the matchlines: a picked join
+    /// replaces the join of the matchlines of the same two pages
+    /// \param joins Joins of the matchlines found from their notes
+    /// \param pickedJoins Joins picked by the user
+    static std::vector<LineJoin> mergeLineJoins(const std::vector<LineJoin>& joins, const std::vector<LineJoin>& pickedJoins);
+
     /// Creates the document with the stitched page
     /// \param document Source document
     /// \param layout Layout of the sheets (only placed sheets are drawn)

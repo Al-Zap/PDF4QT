@@ -47,6 +47,8 @@
 #include "pdfsheetlinks.h"
 #include "pdfsheetnamesdialog.h"
 #include "pdfsheetstitchdialog.h"
+#include "pdfsheetstitchpickdialog.h"
+#include "pdfrenderer.h"
 #include "pdfsheetstitch.h"
 #include "pdfeditortabwindow.h"
 #include "pdfeditormainwindow.h"
@@ -94,6 +96,7 @@
 #include <QDesktopServices>
 #include <QApplication>
 #include <QFileDialog>
+#include <QPainter>
 #include <QtConcurrent/QtConcurrent>
 #include <QInputDialog>
 #include <QMainWindow>
@@ -2395,20 +2398,69 @@ void PDFProgramController::onActionStitchSheetsTriggered()
     if (notes.empty())
     {
         QMessageBox::information(m_mainWindow, tr("Stitch Sheets"), tr("No matchline notes (MATCHLINE - SEE SHEET C09.2) were found in the text of the sheets. "
-                                                                       "Sheets drawn by AutoCAD with the text as lines need Recognize Text (drawing mode) first."));
-        return;
+                                                                       "Pick the matchlines in the sheets by Pick Matchlines. "
+                                                                       "Sheets drawn by AutoCAD with the text as lines can get their notes by Recognize Text (drawing mode)."));
     }
+
+    // Pages for the matchlines picked by the user: images of the pages and their geometry (created once for each page)
+    pdf::PDFDocumentPointer document = m_pdfDocument;
+    auto pickGeometries = std::make_shared<std::map<pdf::PDFInteger, pdf::PDFSheetStitchGeometry>>();
+    PDFSheetStitchPickDialog::Provider provider;
+    provider.renderPage = [document, proxy](pdf::PDFInteger pageIndex, int width, QTransform* pageToImage) -> QImage
+    {
+        const pdf::PDFPage* page = document->getCatalog()->getPage(pageIndex);
+        if (!page)
+        {
+            return QImage();
+        }
+
+        const QSizeF pageSize = page->getRotatedMediaBox().size();
+        const QSize imageSize(width, qMax(1, qRound(width * pageSize.height() / qMax(pageSize.width(), 1.0))));
+        QImage image(imageSize, QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::white);
+
+        pdf::PDFCMSPointer cms = proxy->getCMSManager()->getCurrentCMS();
+        pdf::PDFRenderer renderer(document.data(), proxy->getFontCache(), proxy->getIccProfileCache(), cms.data(), proxy->getOptionalContentActivity(),
+                                  pdf::PDFRenderer::getDefaultFeatures(), proxy->getMeshQualitySettings());
+        const QTransform matrix = pdf::PDFRenderer::createPagePointToDevicePointMatrix(page, QRectF(QPointF(0, 0), QSizeF(imageSize)));
+        {
+            QPainter painter(&image);
+            renderer.render(&painter, matrix, size_t(pageIndex));
+        }
+
+        if (pageToImage)
+        {
+            *pageToImage = matrix;
+        }
+        return image;
+    };
+    provider.findLine = [document, proxy, pickGeometries](pdf::PDFInteger pageIndex, QPointF point, pdf::PDFReal tolerance) -> std::optional<QLineF>
+    {
+        auto it = pickGeometries->find(pageIndex);
+        if (it == pickGeometries->end())
+        {
+            pdf::PDFCMSPointer cms = proxy->getCMSManager()->getCurrentCMS();
+            it = pickGeometries->emplace(pageIndex, pdf::PDFSheetStitch::createGeometry(document.data(), pageIndex, proxy->getFontCache(), proxy->getIccProfileCache(),
+                                                                                        cms.data(), proxy->getOptionalContentActivity(), proxy->getMeshQualitySettings())).first;
+        }
+        return pdf::PDFSheetStitch::findLineAt(it->second, point, tolerance);
+    };
 
     std::vector<pdf::PDFInteger> currentPages = m_pdfWidget->getDrawWidget()->getCurrentPages();
     const pdf::PDFInteger currentPageIndex = !currentPages.empty() ? currentPages.front() : 0;
     const QFileInfo sourceFileInfo(m_fileInfo.originalFileName);
     const QString defaultFileName = !m_fileInfo.originalFileName.isEmpty() ? sourceFileInfo.dir().filePath(tr("%1 - Stitched.pdf").arg(sourceFileInfo.completeBaseName())) : QString();
 
-    PDFSheetStitchDialog dialog(sheetNumbers, sheetNames, pageNotes, currentPageIndex, defaultFileName, m_fileInfo.originalFileName, m_mainWindow);
-    if (dialog.exec() != QDialog::Accepted)
+    proxy->getFontCache()->setCacheShrinkEnabled(this, false);
+    PDFSheetStitchDialog dialog(sheetNumbers, sheetNames, pageNotes, currentPageIndex, defaultFileName, m_fileInfo.originalFileName, provider, m_mainWindow);
+    const int dialogResult = dialog.exec();
+    proxy->getFontCache()->setCacheShrinkEnabled(this, true);
+    if (dialogResult != QDialog::Accepted)
     {
         return;
     }
+
+    const std::vector<pdf::PDFSheetStitch::LineJoin> pickedJoins = dialog.getPickedJoins();
 
     const std::vector<pdf::PDFInteger> pages = dialog.getPages();
     const QStringList numbers = dialog.getSheetNumbers();
@@ -2443,7 +2495,8 @@ void PDFProgramController::onActionStitchSheetsTriggered()
         }
 
         const std::vector<pdf::PDFSheetStitchMatchline> matchlines = pdf::PDFSheetStitch::findMatchlines(notes, geometries);
-        layout = pdf::PDFSheetStitch::createLayout(m_pdfDocument.data(), pages, numbers, matchlines, geometries);
+        const std::vector<pdf::PDFSheetStitch::LineJoin> joins = pdf::PDFSheetStitch::mergeLineJoins(pdf::PDFSheetStitch::getLineJoins(pages, numbers, matchlines), pickedJoins);
+        layout = pdf::PDFSheetStitch::createLayoutFromLines(m_pdfDocument.data(), pages, numbers, joins, geometries);
         for (size_t i = 0; i < layout.sheets.size() && i < size_t(names.size()); ++i)
         {
             if (!names[int(i)].isEmpty())

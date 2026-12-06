@@ -38,6 +38,16 @@
 #include "pdfannotation.h"
 #include "pdfannotationmanipulator.h"
 
+#ifdef PDF4QT_SHEET_STITCH_DIALOG_TESTS
+#include "pdfsheetstitchdialog.h"
+#include "pdfsheetstitchpickdialog.h"
+
+#include <QLabel>
+#include <QListWidget>
+#include <QPushButton>
+#include <QTableWidget>
+#endif
+
 #include <QtTest>
 #include <QBuffer>
 #include <QPainterPath>
@@ -66,6 +76,8 @@ private slots:
     void threeSheetsInLoop();
     void clipPolyline();
     void writeBack();
+    void pickedJoins();
+    void pickDialog();
     void realDocument();
 
 private:
@@ -488,6 +500,19 @@ void SheetStitchTest::findLineAt()
     QVERIFY(std::abs(qMax(line->p1().y(), line->p2().y()) - 590) < 0.1);
 
     QVERIFY(!PDFSheetStitch::findLineAt(geometry, QPointF(400, 95), 5.0).has_value());
+
+    // Clicked between a short line and the dashed matchline (a click in a zoomed out view, large
+    // tolerance): the long dashed line wins over the nearer short line
+    geometry.addSegment(QPointF(185, 140), QPointF(190, 160));
+    line = PDFSheetStitch::findLineAt(geometry, QPointF(193, 150), 15.0);
+    QVERIFY(line.has_value());
+    QVERIFY(line->length() > 500.0);
+    QVERIFY(std::abs(line->p1().x() - 200) < 0.1);
+
+    // The short line is picked, when it is clicked in a zoomed in view
+    line = PDFSheetStitch::findLineAt(geometry, QPointF(187.5, 150), 1.0);
+    QVERIFY(line.has_value());
+    QVERIFY(line->length() < 30.0);
 }
 
 void SheetStitchTest::notesAndMatchlines()
@@ -984,6 +1009,143 @@ void SheetStitchTest::writeBack()
     QVERIFY(getWrittenMarkups(*emptied.document, 0).empty());
     QVERIFY(getWrittenMarkups(*emptied.document, 1).empty());
 }
+
+void SheetStitchTest::pickedJoins()
+{
+    // The second sheet has no note referring back, the sheets are joined by the picked lines
+    const PDFDocument document = createTwoSheets(1.0, false);
+    const PDFTextLayoutStorage storage = getTextLayouts(document);
+    const std::map<PDFInteger, PDFSheetStitchGeometry> geometries = getGeometries(document);
+    const std::vector<PDFSheetStitchMatchline> matchlines = PDFSheetStitch::findMatchlines(PDFSheetStitch::findNotes(storage), geometries);
+    QVERIFY(PDFSheetStitch::getLineJoins({ 0, 1 }, { "C1", "C2" }, matchlines).empty());
+
+    std::optional<QLineF> lineA = PDFSheetStitch::findLineAt(geometries.at(0), QPointF(1101, 600), 5.0);
+    std::optional<QLineF> lineB = PDFSheetStitch::findLineAt(geometries.at(1), QPointF(150, 99), 5.0);
+    QVERIFY(lineA && lineB);
+    const PDFSheetStitch::LineJoin picked{ 1, *lineB, 0, *lineA };
+    const std::vector<PDFSheetStitch::LineJoin> joins = PDFSheetStitch::mergeLineJoins(PDFSheetStitch::getLineJoins({ 0, 1 }, { "C1", "C2" }, matchlines), { picked });
+    QCOMPARE(joins.size(), size_t(1));
+    const PDFSheetStitchLayout layout = PDFSheetStitch::createLayoutFromLines(&document, { 0, 1 }, { "C1", "C2" }, joins, geometries);
+    QVERIFY(layout.isValid());
+    checkModelPoints(layout, 0, getFirstSheet().modelToPage, 1, getSecondSheet(1.0, true).modelToPage);
+
+    // A picked join replaces the join of the notes of the same sheets, other joins are kept
+    const PDFDocument referringDocument = createTwoSheets();
+    const std::map<PDFInteger, PDFSheetStitchGeometry> referringGeometries = getGeometries(referringDocument);
+    const std::vector<PDFSheetStitchMatchline> referringMatchlines = PDFSheetStitch::findMatchlines(PDFSheetStitch::findNotes(getTextLayouts(referringDocument)), referringGeometries);
+    const std::vector<PDFSheetStitch::LineJoin> noteJoins = PDFSheetStitch::getLineJoins({ 0, 1 }, { "C1", "C2" }, referringMatchlines);
+    QCOMPARE(noteJoins.size(), size_t(1));
+    const PDFSheetStitch::LineJoin otherJoin{ 2, QLineF(0, 0, 0, 100), 3, QLineF(0, 0, 100, 0) };
+    const std::vector<PDFSheetStitch::LineJoin> merged = PDFSheetStitch::mergeLineJoins(noteJoins, { picked, otherJoin });
+    QCOMPARE(merged.size(), size_t(2));
+    QCOMPARE(merged[0].pageA, PDFInteger(1));
+    QCOMPARE(merged[0].lineB, *lineA);
+    QCOMPARE(merged[1].pageA, PDFInteger(2));
+
+    // Layout of the joins of the notes is the layout of createLayout
+    const PDFSheetStitchLayout layoutOfNotes = PDFSheetStitch::createLayoutFromLines(&referringDocument, { 0, 1 }, { "C1", "C2" }, noteJoins, referringGeometries);
+    const PDFSheetStitchLayout layoutOfMatchlines = PDFSheetStitch::createLayout(&referringDocument, { 0, 1 }, { "C1", "C2" }, referringMatchlines, referringGeometries);
+    QVERIFY(layoutOfNotes.isValid() && layoutOfMatchlines.isValid());
+    QCOMPARE(layoutOfNotes.sheets[1].matrix, layoutOfMatchlines.sheets[1].matrix);
+}
+
+#ifdef PDF4QT_SHEET_STITCH_DIALOG_TESTS
+void SheetStitchTest::pickDialog()
+{
+    const PDFDocument document = createTwoSheets(1.0, false);
+    const std::map<PDFInteger, PDFSheetStitchGeometry> geometries = getGeometries(document);
+
+    PDFCMSGeneric cms;
+    PDFFontCache fontCache(DEFAULT_FONT_CACHE_LIMIT, DEFAULT_REALIZED_FONT_CACHE_LIMIT);
+    PDFICCProfileCache iccProfileCache;
+    PDFOptionalContentActivity activity(&document, OCUsage::View, nullptr);
+    PDFModifiedDocument modifiedDocument(const_cast<PDFDocument*>(&document), &activity);
+    fontCache.setDocument(modifiedDocument);
+    iccProfileCache.setDocument(modifiedDocument);
+    fontCache.setCacheShrinkEnabled(nullptr, false);
+
+    std::map<PDFInteger, QTransform> pageToImageMatrices;
+    pdfviewer::PDFSheetStitchPickDialog::Provider provider;
+    provider.renderPage = [&](PDFInteger pageIndex, int width, QTransform* pageToImage)
+    {
+        const PDFPage* page = document.getCatalog()->getPage(pageIndex);
+        const QSizeF pageSize = page->getRotatedMediaBox().size();
+        const QSize imageSize(width, qRound(width * pageSize.height() / pageSize.width()));
+        QImage image(imageSize, QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::white);
+        const QTransform matrix = PDFRenderer::createPagePointToDevicePointMatrix(page, QRectF(QPointF(0, 0), QSizeF(imageSize)));
+        PDFRenderer renderer(&document, &fontCache, &iccProfileCache, &cms, &activity, PDFRenderer::getDefaultFeatures(), PDFMeshQualitySettings());
+        {
+            QPainter painter(&image);
+            renderer.render(&painter, matrix, size_t(pageIndex));
+        }
+        *pageToImage = matrix;
+        pageToImageMatrices[pageIndex] = matrix;
+        return image;
+    };
+    provider.findLine = [&](PDFInteger pageIndex, QPointF point, PDFReal tolerance) { return PDFSheetStitch::findLineAt(geometries.at(pageIndex), point, tolerance); };
+
+    pdfviewer::PDFSheetStitchPickDialog dialog({ "C1", "C2" }, provider, {}, 0, 1, nullptr);
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    QPushButton* addButton = dialog.findChild<QPushButton*>("addJoinButton");
+    QVERIFY(addButton && !addButton->isEnabled());
+
+    // Click on the dashed matchline of the first sheet in the view
+    pdfviewer::PDFSheetStitchPickView* viewA = dialog.findChild<pdfviewer::PDFSheetStitchPickView*>("sheetViewA");
+    QVERIFY(viewA);
+    QVERIFY(viewA->getPixelSize() > 0.0);
+    const QPoint clickPosition = viewA->mapFromScene(pageToImageMatrices.at(0).map(QPointF(1100, 650)));
+    QTest::mouseClick(viewA->viewport(), Qt::LeftButton, Qt::NoModifier, clickPosition);
+    QVERIFY(dialog.getPickedLine(0).has_value());
+    QVERIFY(std::abs(dialog.getPickedLine(0)->x1() - 1100.0) < 1.0 && std::abs(dialog.getPickedLine(0)->x2() - 1100.0) < 1.0);
+    QVERIFY(dialog.getPickedLine(0)->length() > 600.0);
+
+    // Blank paper picks nothing, the matchline of the second sheet is picked
+    dialog.pickLine(1, QPointF(450, 1150));
+    QVERIFY(!dialog.getPickedLine(1).has_value());
+    QVERIFY(!addButton->isEnabled());
+    dialog.pickLine(1, QPointF(150, 99));
+    QVERIFY(dialog.getPickedLine(1).has_value());
+    QVERIFY(addButton->isEnabled());
+
+    // Zoom keeps the clicked point under the mouse
+    const QPointF sceneBefore = viewA->mapToScene(clickPosition);
+    viewA->zoom(2.0, clickPosition);
+    QVERIFY(QLineF(viewA->mapToScene(clickPosition), sceneBefore).length() < 2.0);
+
+    QTest::mouseClick(addButton, Qt::LeftButton);
+    QCOMPARE(dialog.getJoins().size(), size_t(1));
+    QCOMPARE(dialog.getJoins().front().pageA, PDFInteger(0));
+    QCOMPARE(dialog.getJoins().front().pageB, PDFInteger(1));
+
+    // The same sheets again replace the join
+    dialog.addJoin();
+    QCOMPARE(dialog.getJoins().size(), size_t(1));
+    QCOMPARE(dialog.findChild<QListWidget*>("joinsList")->count(), 1);
+
+    // Stitch dialog: the sheets of the picked joins are checked and the joins are listed
+    pdfviewer::PDFSheetStitchDialog stitchDialog({ "C1", "C2", "C3" }, { "C1", "C2", "C3" }, { QStringList(), QStringList(), QStringList() }, 0, QStringLiteral("stitched.pdf"), QString(), provider, nullptr);
+    QPushButton* pickButton = stitchDialog.findChild<QPushButton*>("pickMatchlinesButton");
+    QVERIFY(pickButton && !pickButton->isHidden());
+    QVERIFY(stitchDialog.getPages().empty());
+    stitchDialog.setPickedJoins(dialog.getJoins());
+    QCOMPARE(stitchDialog.getPages(), std::vector<PDFInteger>({ 0, 1 }));
+    QCOMPARE(stitchDialog.getPickedJoins().size(), size_t(1));
+    QTableWidget* table = stitchDialog.findChild<QTableWidget*>("sheetStitchTable");
+    QVERIFY(table->item(0, 2)->text().contains(QStringLiteral("C2")));
+    QVERIFY(stitchDialog.findChild<QLabel*>("summaryLabel")->text().contains(QStringLiteral("picked")));
+
+    // Without the pages of the document the matchlines can't be picked
+    pdfviewer::PDFSheetStitchDialog plainDialog({ "C1", "C2" }, { "C1", "C2" }, { QStringList(), QStringList() }, 0, QString(), QString(), pdfviewer::PDFSheetStitchPickDialog::Provider(), nullptr);
+    QVERIFY(plainDialog.findChild<QPushButton*>("pickMatchlinesButton")->isHidden());
+}
+#else
+void SheetStitchTest::pickDialog()
+{
+    QSKIP("The application shell is not built");
+}
+#endif
 
 void SheetStitchTest::realDocument()
 {
