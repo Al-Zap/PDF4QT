@@ -25,6 +25,7 @@
 #include "pdfdocumentreader.h"
 #include "pdfdocumentwriter.h"
 #include "pdfmeasure.h"
+#include "pdfutils.h"
 
 #include <QUuid>
 #include <QBuffer>
@@ -628,6 +629,7 @@ bool PDFAnnotationManipulator::transformAnnotation(PDFDocumentBuilder* builder,
         transformPointArray(modifiedDictionary, storage, "L", transform);
         transformPointArrays(modifiedDictionary, storage, "InkList", transform);
         transformPointArrays(modifiedDictionary, storage, "Path", transform);
+        transformPointArrays(modifiedDictionary, storage, PDFPolygonalGeometryAnnotation::CUTOUTS_KEY, transform);
 
         if (!isTranslation)
         {
@@ -1343,6 +1345,8 @@ std::vector<PDFAnnotationManipulator::MeasuredValue> PDFAnnotationManipulator::g
 {
     std::vector<MeasuredValue> values;
     std::vector<QPointF> points;
+    QPainterPath shape;
+    const std::vector<std::vector<QPointF>>* cutouts = nullptr;
     bool isClosed = false;
 
     if (const PDFLineAnnotation* lineAnnotation = dynamic_cast<const PDFLineAnnotation*>(annotation))
@@ -1368,9 +1372,11 @@ std::vector<PDFAnnotationManipulator::MeasuredValue> PDFAnnotationManipulator::g
             {
                 const QPolygonF polygon = path.toSubpathPolygons().front();
                 points.assign(polygon.cbegin(), polygon.cend());
+                shape = path;
             }
 
             isClosed = annotation->getType() == AnnotationType::Polygon;
+            cutouts = &polygonalAnnotation->getCutouts();
         }
     }
 
@@ -1415,20 +1421,38 @@ std::vector<PDFAnnotationManipulator::MeasuredValue> PDFAnnotationManipulator::g
         return values;
     }
 
-    if (isClosed)
+    if (shape.isEmpty())
     {
-        points.push_back(points.front());
+        shape.addPolygon(QPolygonF(points.cbegin(), points.cend()));
     }
 
-    // Length (perimeter) and area. Both axes can have a different scale.
-    PDFReal length = 0.0;
-    PDFReal area = 0.0;
-    for (size_t i = 1; i < points.size(); ++i)
+    if (isClosed)
     {
-        const QPointF start(points[i - 1].x() * scaleX, points[i - 1].y() * scaleY);
-        const QPointF end(points[i].x() * scaleX, points[i].y() * scaleY);
-        length += std::hypot(end.x() - start.x(), end.y() - start.y());
-        area += start.x() * end.y() - start.y() * end.x();
+        shape.closeSubpath();
+    }
+
+    // Length (perimeter) and area. Both axes can have a different scale. Curves
+    // of the path (a circle, an arc) are measured exactly, not as polylines.
+    const QTransform scaleTransform = QTransform::fromScale(scaleX, scaleY);
+    const QPainterPath scaledShape = scaleTransform.map(shape);
+    PDFReal length = PDFGeometryUtils::getPathLength(scaledShape);
+    PDFReal area = std::abs(PDFGeometryUtils::getPathArea(scaledShape));
+
+    if (isClosed && cutouts)
+    {
+        // Jakub Melka: the cutouts (holes) of the area are subtracted from it, their
+        // edges are a part of the perimeter (curbs around the islands of a parking lot)
+        for (const std::vector<QPointF>& cutout : *cutouts)
+        {
+            QPainterPath cutoutPath;
+            cutoutPath.addPolygon(QPolygonF(cutout.cbegin(), cutout.cend()));
+            cutoutPath.closeSubpath();
+            cutoutPath = scaleTransform.map(cutoutPath);
+            length += PDFGeometryUtils::getPathLength(cutoutPath);
+            area -= std::abs(PDFGeometryUtils::getPathArea(cutoutPath));
+        }
+
+        area = std::max(area, 0.0);
     }
 
     // If the distance format is missing, then the distance is displayed using
@@ -1441,7 +1465,7 @@ std::vector<PDFAnnotationManipulator::MeasuredValue> PDFAnnotationManipulator::g
 
     if (isClosed)
     {
-        values.push_back(createValue(std::abs(area) * 0.5, MeasuredQuantity::Area, measure.getAreaFormat()));
+        values.push_back(createValue(area, MeasuredQuantity::Area, measure.getAreaFormat()));
     }
 
     return values;
@@ -1466,9 +1490,9 @@ PDFAnnotationManipulator::MeasuredQuantity PDFAnnotationManipulator::getQuantity
         {
             symbolCue = MeasuredQuantity::Area;
         }
-        else if (QStringLiteral("PLD").contains(symbol))
+        else if (QStringLiteral("PLDC").contains(symbol))
         {
-            // Perimeter, length, distance
+            // Perimeter, length, distance, circumference
             symbolCue = MeasuredQuantity::Length;
         }
     }

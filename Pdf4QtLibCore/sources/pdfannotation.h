@@ -1083,11 +1083,25 @@ public:
     /// it has three points (which would be an angular measurement otherwise)
     bool isLengthMeasurement() const { return m_isLengthMeasurement; }
 
+    /// Name of the private entry of a polygon, which holds the cutouts (holes) of the
+    /// polygon - an array of arrays of coordinates (x1 y1 x2 y2 ...), one array for each
+    /// cutout. An area measured with cutouts (a parking lot minus the islands) is stored
+    /// in this way. The holes are a part of the appearance stream, so other viewers
+    /// display them too.
+    static constexpr const char* CUTOUTS_KEY = "PDF4QT_Cutouts";
+
+    /// Returns the cutouts (holes) of a polygon, see \p CUTOUTS_KEY. Each cutout
+    /// has at least three points, the closing point is not repeated.
+    const std::vector<std::vector<QPointF>>& getCutouts() const { return m_cutouts; }
+
 protected:
     virtual QColor getFillColor() const override;
 
 private:
     friend PDFAnnotationPtr PDFAnnotation::parse(const PDFObjectStorage* storage, PDFObjectReference reference);
+
+    /// Returns the outline of the polygon with the cutouts as further subpaths
+    QPainterPath getPathWithCutouts(const QPainterPath& outline) const;
 
     AnnotationType m_type;
     std::vector<QPointF> m_vertices;
@@ -1099,6 +1113,7 @@ private:
     PDFObject m_measure;
     QPainterPath m_path;
     bool m_isLengthMeasurement = false;
+    std::vector<std::vector<QPointF>> m_cutouts;
 };
 
 /// Annotation for text highlighting. Can highlight, underline, strikeout,
