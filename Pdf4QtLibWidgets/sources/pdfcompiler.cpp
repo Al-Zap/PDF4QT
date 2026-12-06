@@ -620,6 +620,13 @@ void PDFAsynchronousTextLayoutCompiler::start()
         case State::Inactive:
         {
             m_state = State::Active;
+
+            // Text layout was requested and its compilation was stopped by a change
+            // of the document, it is created again for the new document (Find waits for it)
+            if (m_isTextLayoutRequested && !m_textLayouts.has_value())
+            {
+                QMetaObject::invokeMethod(this, &PDFAsynchronousTextLayoutCompiler::makeTextLayout, Qt::QueuedConnection);
+            }
             break;
         }
 
@@ -664,6 +671,9 @@ void PDFAsynchronousTextLayoutCompiler::stop(bool clearCache)
             {
                 m_textLayouts = std::nullopt;
                 m_cache.clear();
+
+                // Text of the changed pages or of another document is created, when it is requested again
+                m_isTextLayoutRequested = false;
             }
 
             m_state = State::Inactive;
@@ -816,6 +826,8 @@ void PDFAsynchronousTextLayoutCompiler::makeTextLayout()
         return;
     }
 
+    m_isTextLayoutRequested = true;
+
     if (m_isRunning)
     {
         // Text layout is already being processed
@@ -828,6 +840,7 @@ void PDFAsynchronousTextLayoutCompiler::makeTextLayout()
 
     ProgressStartupInfo info;
     info.showDialog = false;
+    info.backgroundTask = true;
     info.text = tr("Indexing document contents...");
 
     m_proxy->getFontCache()->setCacheShrinkEnabled(this, false);
@@ -883,6 +896,7 @@ void PDFAsynchronousTextLayoutCompiler::onTextLayoutCreated()
     m_cache.clear();
 
     m_textLayouts = m_textLayoutCompileFuture.result();
+    m_isTextLayoutRequested = false;
     Q_EMIT textLayoutChanged();
 }
 

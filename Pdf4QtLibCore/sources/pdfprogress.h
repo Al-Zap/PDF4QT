@@ -36,6 +36,10 @@ struct ProgressStartupInfo
 {
     bool showDialog = false;
     QString text;
+
+    /// The operation runs in the background and the user can keep working
+    /// (for example, indexing of the text for Find), the window is not disabled
+    bool backgroundTask = false;
 };
 
 class PDF4QTLIBCORESHARED_EXPORT PDFProgress : public QObject
