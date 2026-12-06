@@ -2197,7 +2197,7 @@ void LightingToolsTest::placeLegendByClick()
     // Actions are disabled without a document
     fixture.lighting.setDocument(nullptr);
     QVERIFY(!fixture.action("lighting_PlaceSheetLegendAction")->isEnabled());
-    QCOMPARE(fixture.lighting.getActions().size(), size_t(12));
+    QCOMPARE(fixture.lighting.getActions().size(), size_t(13));
 
     // The submittal package does not need a document
     QVERIFY(fixture.action("lighting_SubmittalPackageAction")->isEnabled());
