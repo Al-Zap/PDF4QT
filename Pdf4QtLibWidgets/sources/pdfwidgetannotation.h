@@ -37,6 +37,7 @@
 #include <optional>
 #include <functional>
 
+class QMenu;
 class QMimeData;
 
 namespace pdf
@@ -210,6 +211,12 @@ public:
 
     /// Returns references of the selected annotations
     std::vector<PDFObjectReference> getSelectedAnnotations() const;
+
+    /// Function called before the context menu of the annotations is shown, so the
+    /// application can add its own commands for the annotations (the selected
+    /// annotations, or a hidden annotation chosen in the sidebar).
+    using ContextMenuExtender = std::function<void(QMenu*, const std::vector<PDFObjectReference>&)>;
+    void setContextMenuExtender(ContextMenuExtender extender) { m_contextMenuExtender = std::move(extender); }
 
     /// Returns true, if the annotation is selected
     bool isAnnotationSelected(PDFObjectReference annotation) const;
@@ -412,6 +419,11 @@ signals:
     void actionTriggered(const PDFAction* action);
     void documentModified(PDFModifiedDocument document);
     void selectionChanged();
+
+    /// Emitted, when the user asks for copies of the selected annotations at a spacing
+    /// (Multiply in the context menu of the selection). The menu item is shown only
+    /// when something is connected to this signal.
+    void multiplySelectionRequested();
 
 private:
     /// Selected annotation
@@ -821,6 +833,7 @@ private:
     PDFObjectReference m_pendingDeselection;    ///< Selected annotation clicked with a modifier, it is deselected on release (if it is not dragged)
 
     std::vector<SelectedAnnotation> m_selection;
+    ContextMenuExtender m_contextMenuExtender;
     int m_activePoint = -1;                 ///< Point of the selected annotation, which is edited from the keyboard
     PDFSnapper m_snapper;                   ///< Snapping of the dragged point
     mutable std::optional<QCursor> m_rotationCursor;

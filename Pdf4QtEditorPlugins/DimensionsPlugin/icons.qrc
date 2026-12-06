@@ -22,5 +22,6 @@
         <file>circle-radius.svg</file>
         <file>circle-diameter.svg</file>
         <file>arc.svg</file>
+        <file>multiply.svg</file>
     </qresource>
 </RCC>

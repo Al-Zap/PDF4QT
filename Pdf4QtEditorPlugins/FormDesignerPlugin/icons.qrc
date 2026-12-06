@@ -1,0 +1,26 @@
+<RCC>
+    <qresource prefix="/pdfplugins/formdesignerplugin">
+        <file>align-bottom.svg</file>
+        <file>align-left.svg</file>
+        <file>align-right.svg</file>
+        <file>align-top.svg</file>
+        <file>button.svg</file>
+        <file>center-horizontally.svg</file>
+        <file>center-vertically.svg</file>
+        <file>check-box.svg</file>
+        <file>delete-fields.svg</file>
+        <file>detect-fields.svg</file>
+        <file>dropdown.svg</file>
+        <file>duplicate-fields.svg</file>
+        <file>field-properties.svg</file>
+        <file>list-box.svg</file>
+        <file>match-height.svg</file>
+        <file>match-size.svg</file>
+        <file>match-width.svg</file>
+        <file>radio-button.svg</file>
+        <file>remove-all-fields.svg</file>
+        <file>select-fields.svg</file>
+        <file>signature-field.svg</file>
+        <file>text-field.svg</file>
+    </qresource>
+</RCC>
