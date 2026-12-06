@@ -48,6 +48,10 @@ public:
 
     /// Gap between the words of a cell relative to the font size (larger gaps separate the cells)
     static constexpr pdf::PDFReal CELL_GAP = 1.2;
+
+    /// Smallest free gap between the words relative to the font size, at which a
+    /// column can be split by the header row (a space is about 0.28 of the font size)
+    static constexpr pdf::PDFReal COLUMN_GAP = 0.45;
 };
 
 bool FixtureScheduleHelper::isTypeHeader(const QString& text)
@@ -175,6 +179,155 @@ FixtureScheduleTable FixtureSchedule::readTable(const pdf::PDFTextLayout& layout
         columns.emplace_back(minimum, maximum);
     }
 
+    // Columns of the schedules of the photometric programs (AGi32, Visual) are
+    // often closer than the gap of the cells, so the cells of neighbouring columns
+    // join ("Symbol Qty" in the header, "14, 20 A" below "MH Tag"). Such a column
+    // is split at a gap between the words, which is free in the header row and in
+    // all rows below it, and which has words of the header row on both sides.
+    std::vector<std::vector<Word>> wordRows;
+    {
+        std::vector<Word> singleWords;
+        for (const LightingTextToken& word : LightingText::getTokens(layout, area, FixtureScheduleHelper::CELL_GAP, true))
+        {
+            if (qRound(word.direction.x()) != qRound(direction.x()) || qRound(word.direction.y()) != qRound(direction.y()))
+            {
+                continue;
+            }
+
+            auto along = [&direction](const QPointF& point) { return point.x() * direction.x() + point.y() * direction.y(); };
+            auto across = [&up](const QPointF& point) { return point.x() * up.x() + point.y() * up.y(); };
+            singleWords.push_back(Word{ word.text, along(word.start), along(word.end), across(word.start), word.fontSize });
+        }
+
+        std::sort(singleWords.begin(), singleWords.end(), [](const Word& l, const Word& r) { return l.baseline > r.baseline; });
+        for (const Word& word : singleWords)
+        {
+            if (!wordRows.empty() && std::abs(wordRows.back().front().baseline - word.baseline) < 0.4 * qMax(word.fontSize, wordRows.back().front().fontSize))
+            {
+                wordRows.back().push_back(word);
+            }
+            else
+            {
+                wordRows.push_back({ word });
+            }
+        }
+
+        for (std::vector<Word>& row : wordRows)
+        {
+            std::sort(row.begin(), row.end(), [](const Word& l, const Word& r) { return l.left < r.left; });
+        }
+    }
+
+    auto isHeaderRow = [](const std::vector<Word>& row)
+    {
+        return std::any_of(row.cbegin(), row.cend(), [](const Word& word) { return FixtureScheduleHelper::isTypeHeader(word.text); });
+    };
+    const auto headerIt = std::find_if(wordRows.cbegin(), wordRows.cend(), isHeaderRow);
+    const int headerWordRow = headerIt != wordRows.cend() ? int(std::distance(wordRows.cbegin(), headerIt)) : -1;
+
+    bool columnsSplit = false;
+    if (headerWordRow >= 0)
+    {
+        std::vector<std::pair<pdf::PDFReal, pdf::PDFReal>> splitColumns;
+        for (const auto& column : columns)
+        {
+            auto isInColumn = [&column](const Word& word)
+            {
+                const pdf::PDFReal center = (word.left + word.right) * 0.5;
+                return center >= column.first && center <= column.second;
+            };
+
+            // Words of the column from the header row down, merged into the covered intervals
+            std::vector<std::pair<pdf::PDFReal, pdf::PDFReal>> covered;
+            pdf::PDFReal fontSize = 0.0;
+            for (size_t i = size_t(headerWordRow); i < wordRows.size(); ++i)
+            {
+                for (const Word& word : wordRows[i])
+                {
+                    if (isInColumn(word))
+                    {
+                        covered.emplace_back(word.left, word.right);
+                        fontSize = qMax(fontSize, word.fontSize);
+                    }
+                }
+            }
+            std::sort(covered.begin(), covered.end());
+
+            std::vector<pdf::PDFReal> splits;
+            pdf::PDFReal coveredRight = covered.empty() ? 0.0 : covered.front().second;
+            for (size_t i = 1; i < covered.size(); ++i)
+            {
+                const pdf::PDFReal gapLeft = coveredRight;
+                const pdf::PDFReal gapRight = covered[i].first;
+                if (gapRight - gapLeft >= FixtureScheduleHelper::COLUMN_GAP * fontSize)
+                {
+                    const std::vector<Word>& header = wordRows[headerWordRow];
+                    const bool hasLeft = std::any_of(header.cbegin(), header.cend(), [&](const Word& word) { return isInColumn(word) && word.right <= gapLeft; });
+                    const bool hasRight = std::any_of(header.cbegin(), header.cend(), [&](const Word& word) { return isInColumn(word) && word.left >= gapRight; });
+                    if (hasLeft && hasRight)
+                    {
+                        splits.push_back((gapLeft + gapRight) * 0.5);
+                    }
+                }
+                coveredRight = qMax(coveredRight, covered[i].second);
+            }
+
+            pdf::PDFReal left = column.first;
+            for (const pdf::PDFReal split : splits)
+            {
+                splitColumns.emplace_back(left, split);
+                left = split;
+            }
+            splitColumns.emplace_back(left, column.second);
+            columnsSplit = columnsSplit || !splits.empty();
+        }
+
+        if (columnsSplit)
+        {
+            columns = std::move(splitColumns);
+        }
+    }
+
+    if (columnsSplit)
+    {
+        // Cells are made of the single words. Rows above the header row (the
+        // title of the schedule) are written into the first cell.
+        for (int rowIndex = 0; rowIndex < int(wordRows.size()); ++rowIndex)
+        {
+            QStringList cells;
+            for (size_t i = 0; i < columns.size(); ++i)
+            {
+                cells << QString();
+            }
+
+            for (const Word& word : wordRows[rowIndex])
+            {
+                int bestColumn = 0;
+                if (rowIndex >= headerWordRow)
+                {
+                    const pdf::PDFReal center = (word.left + word.right) * 0.5;
+                    pdf::PDFReal bestDistance = std::numeric_limits<pdf::PDFReal>::max();
+                    for (int i = 0; i < int(columns.size()); ++i)
+                    {
+                        const pdf::PDFReal distance = (center < columns[i].first) ? columns[i].first - center : ((center > columns[i].second) ? center - columns[i].second : 0.0);
+                        if (distance < bestDistance)
+                        {
+                            bestDistance = distance;
+                            bestColumn = i;
+                        }
+                    }
+                }
+
+                QString& cell = cells[bestColumn];
+                cell = cell.isEmpty() ? word.text : cell + QChar(' ') + word.text;
+            }
+
+            table.push_back(cells);
+        }
+
+        return table;
+    }
+
     for (const std::vector<Word>& row : rows)
     {
         QStringList cells;
@@ -232,13 +385,40 @@ int FixtureSchedule::findTypeColumn(const FixtureScheduleTable& table, int heade
 {
     if (headerRow >= 0 && headerRow < int(table.size()))
     {
+        // Schedules of the photometric programs have more such columns (Symbol,
+        // Label and Tag of AGi32 or Visual), one of them is the picture of the
+        // symbol, another the catalog number. The column with the most cells,
+        // which can be a type (short text), wins, the first one when none has any.
         const QStringList& header = table[headerRow];
+        int bestColumn = -1;
+        int bestCount = -1;
         for (int i = 0; i < header.size(); ++i)
         {
-            if (FixtureScheduleHelper::isTypeHeader(header[i]))
+            if (!FixtureScheduleHelper::isTypeHeader(header[i]))
             {
-                return i;
+                continue;
             }
+
+            int count = 0;
+            for (int row = headerRow + 1; row < int(table.size()); ++row)
+            {
+                const QString cell = i < table[row].size() ? table[row][i].simplified() : QString();
+                if (!cell.isEmpty() && cell.size() <= MAXIMAL_TYPE_LENGTH)
+                {
+                    ++count;
+                }
+            }
+
+            if (count > bestCount)
+            {
+                bestColumn = i;
+                bestCount = count;
+            }
+        }
+
+        if (bestColumn >= 0)
+        {
+            return bestColumn;
         }
     }
 
