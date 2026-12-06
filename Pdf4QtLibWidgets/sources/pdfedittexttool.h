@@ -34,6 +34,8 @@
 class QFrame;
 class QLineEdit;
 class QPlainTextEdit;
+class QFontComboBox;
+class QDoubleSpinBox;
 class QToolButton;
 
 namespace pdf
@@ -129,6 +131,94 @@ private:
     QPointer<QFrame> m_editorFrame;
     QPointer<QLineEdit> m_lineEdit;
     QPointer<QPlainTextEdit> m_paragraphEdit;
+    QPointer<QToolButton> m_alignLeftButton;
+    QPointer<QToolButton> m_alignCenterButton;
+    QPointer<QToolButton> m_alignRightButton;
+};
+
+/// Tool for adding a new text into the page content. A click places the top left
+/// corner of the text (the lines are not wrapped), a drag gives the width, in which
+/// the lines are wrapped. The text is typed into an editor placed over the page,
+/// with the font, size, style, color and alignment; Ctrl + Enter (or a click outside
+/// of the editor) writes the text into the page, Escape cancels it. The font is
+/// embedded as a subset (see PDFPageTextEditor::addTextBox), so the text can be
+/// edited later by the Edit Text tool.
+class PDF4QTLIBWIDGETSSHARED_EXPORT PDFAddPageTextTool : public PDFWidgetTool
+{
+    Q_OBJECT
+
+private:
+    using BaseClass = PDFWidgetTool;
+
+public:
+    explicit PDFAddPageTextTool(PDFDrawWidgetProxy* proxy, PDFToolManager* toolManager, QAction* action, QObject* parent);
+    virtual ~PDFAddPageTextTool() override;
+
+    virtual void drawPage(QPainter* painter,
+                          PDFInteger pageIndex,
+                          const PDFPrecompiledPage* compiledPage,
+                          PDFTextLayoutGetter& layoutGetter,
+                          const QTransform& pagePointToDevicePointMatrix,
+                          const PDFColorConvertor& convertor,
+                          QList<PDFRenderError>& errors) const override;
+
+    virtual void shortcutOverrideEvent(QWidget* widget, QKeyEvent* event) override;
+    virtual void keyPressEvent(QWidget* widget, QKeyEvent* event) override;
+    virtual void mousePressEvent(QWidget* widget, QMouseEvent* event) override;
+    virtual void mouseReleaseEvent(QWidget* widget, QMouseEvent* event) override;
+    virtual void mouseMoveEvent(QWidget* widget, QMouseEvent* event) override;
+
+    /// Opens the editor of a new text (used by the tests too)
+    /// \param pageIndex Page
+    /// \param position Top left corner of the text in the page space
+    /// \param width Width of the text in the points of the displayed page (0 - no wrapping)
+    bool beginText(PDFInteger pageIndex, QPointF position, PDFReal width);
+
+    /// Writes the text of the editor into the page
+    /// \returns true, if the document was changed
+    bool commitText();
+
+    /// Closes the editor without a change
+    void cancelText();
+
+    /// Returns the editor of the text (or nullptr, if no text is being added)
+    QPlainTextEdit* getTextEdit() const;
+
+    /// Style of the new text (remembered for the next text)
+    PDFPageTextEditor::TextBox getStyle() const { return m_style; }
+    void setStyle(const PDFPageTextEditor::TextBox& style);
+
+protected:
+    virtual void setActiveImpl(bool active) override;
+    virtual void updateActions() override;
+
+private:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+    void updateEditorGeometry();
+    void readStyleFromWidgets();
+    QTransform getPageToDisplayMatrix(PDFInteger pageIndex) const;
+
+    PDFToolManager* m_toolManager;
+    PDFPageTextEditor::TextBox m_style;
+    bool m_isCommitting = false;
+
+    PDFInteger m_pageIndex = -1;
+    QPointF m_position;
+    PDFReal m_width = 0.0;
+
+    // Drag of the width
+    PDFInteger m_dragPageIndex = -1;
+    QPointF m_dragStart;
+    QPointF m_dragEnd;
+    bool m_isDragging = false;
+
+    QPointer<QFrame> m_editorFrame;
+    QPointer<QPlainTextEdit> m_textEdit;
+    QPointer<QFontComboBox> m_fontComboBox;
+    QPointer<QDoubleSpinBox> m_sizeSpinBox;
+    QPointer<QToolButton> m_boldButton;
+    QPointer<QToolButton> m_italicButton;
+    QPointer<QToolButton> m_colorButton;
     QPointer<QToolButton> m_alignLeftButton;
     QPointer<QToolButton> m_alignCenterButton;
     QPointer<QToolButton> m_alignRightButton;
