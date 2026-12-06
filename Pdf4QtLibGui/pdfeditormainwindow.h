@@ -82,6 +82,7 @@ class PDFAdvancedFindWidget;
 class PDFSplitViewWidget;
 class PDFMarkupsListWidget;
 class PDFToolChestWidget;
+class PDFUpdateNotifier;
 
 class PDF4QTLIBGUILIBSHARED_EXPORT PDFEditorMainWindow : public QMainWindow, public IMainWindow
 {
@@ -212,6 +213,8 @@ private:
     QAction* m_compareDocumentsAction = nullptr;
     QAction* m_sheetLinksAction = nullptr;
     QAction* m_removeSheetLinksAction = nullptr;
+    QAction* m_checkForUpdatesAction = nullptr;
+    PDFUpdateNotifier* m_updateNotifier = nullptr;
     QAction* m_collapseRibbonAction;
     QAction* m_splitViewAction = nullptr;
     QSplitter* m_splitter = nullptr;

@@ -65,6 +65,21 @@ Check ($uninstallers.Count -eq 1) "single uninstaller after the update ($($unins
 
 Check ((Get-PdfDefault) -eq $pdfDefaultBefore) 'default PDF application not changed by the installer'
 
+# The editor installs a newer build this way (Help > Check for Updates) and is started again afterwards
+Write-Host 'Update started by the editor'
+$process = Start-Process -FilePath $Installer -ArgumentList @('/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/RELAUNCH', "/LOG=`"$(Join-Path $logDir 'relaunch.log')`"") -Wait -PassThru
+Check ($process.ExitCode -eq 0) "update installer exit code is 0 (was $($process.ExitCode))"
+Check-Installed
+$editor = $null
+$deadline = (Get-Date).AddSeconds(60)
+while (($null -eq $editor) -and ((Get-Date) -lt $deadline)) {
+    $editor = Get-Process -Name 'Pdf4QtEditor' -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$appDir\*" } | Select-Object -First 1
+    if ($null -eq $editor) { Start-Sleep -Seconds 1 }
+}
+Check ($null -ne $editor) 'editor started again after the update (/RELAUNCH)'
+Get-Process -Name 'Pdf4QtEditor' -ErrorAction SilentlyContinue | Stop-Process -Force
+Start-Sleep -Seconds 2
+
 Write-Host 'Uninstallation'
 $process = Start-Process -FilePath (Join-Path $appDir 'unins000.exe') -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$(Join-Path $logDir 'uninstall.log')`"") -Wait -PassThru
 Check ($process.ExitCode -eq 0) "uninstaller exit code is 0 (was $($process.ExitCode))"

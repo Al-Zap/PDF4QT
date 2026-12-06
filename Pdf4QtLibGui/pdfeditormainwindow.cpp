@@ -24,6 +24,7 @@
 #include "ui_pdfeditormainwindow.h"
 
 #include "pdfaboutdialog.h"
+#include "pdfupdatechecker.h"
 #include "pdfsidebarwidget.h"
 #include "pdfmarkupslistwidget.h"
 #include "pdftoolchestwidget.h"
@@ -467,6 +468,19 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     ui->menuInsert->addAction(m_sheetLinksAction);
     ui->menuInsert->addAction(m_removeSheetLinksAction);
     m_actionManager->setAction(PDFActionManager::SheetLinks, m_sheetLinksAction);
+
+    // Newer build published on GitHub by the daily build, see PDFUpdateNotifier
+    m_checkForUpdatesAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-update")), tr("Check for &Updates..."), this);
+    m_checkForUpdatesAction->setObjectName("actionCheckForUpdates");
+    m_checkForUpdatesAction->setToolTip(tr("Look for a newer build of the editor and install it"));
+    connect(m_checkForUpdatesAction, &QAction::triggered, this, [this]()
+    {
+        if (!m_updateNotifier)
+        {
+            m_updateNotifier = new PDFUpdateNotifier(this);
+        }
+        m_updateNotifier->checkNow();
+    });
     m_actionManager->setAction(PDFActionManager::RemoveSheetLinks, m_removeSheetLinksAction);
     m_actionManager->setAction(PDFActionManager::HeaderFooter, ui->actionHeaderFooter);
     m_actionManager->setAction(PDFActionManager::BatesNumbering, ui->actionBatesNumbering);
@@ -1184,6 +1198,7 @@ void PDFEditorMainWindow::createRibbon()
 
     group = m_ribbon->getGroup("help", "about", tr("About"));
     group->addLargeAction(ui->actionAbout);
+    group->addLargeAction(m_checkForUpdatesAction, tr("Updates"));
     group->addLargeAction(ui->actionGetSource);
     group->addLargeAction(ui->actionBecomeASponsor, tr("Sponsor"));
 
