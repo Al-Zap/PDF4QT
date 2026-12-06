@@ -1618,7 +1618,7 @@ QByteArray PDFFormDesignerHelper::createFrame(const PDFFormFieldDesign& design, 
             // Light and dark edges inside of the border
             const bool beveled = design.borderStyle == PDFFormFieldDesign::BorderStyle::Beveled;
             const QByteArray topLeftColor = beveled ? "1 g" : "0.5 g";
-            const QByteArray bottomRightColor = beveled ? (design.backgroundColor.isValid() ? getColorOperator(design.backgroundColor.darker(150), false) : QByteArray("0.75 g")) : "0.75 g";
+            const QByteArray bottomRightColor = beveled ? (design.backgroundColor.isValid() ? getColorOperator(design.backgroundColor.darker(150), false) : QByteArray("0.75 g")) : QByteArray("0.75 g");
             const PDFReal b = borderWidth;
             const PDFReal b2 = borderWidth * 2.0;
             content += topLeftColor + "\n" + num(b) + " " + num(b) + " m " + num(b) + " " + num(height - b) + " l " + num(width - b) + " " + num(height - b) + " l " +
