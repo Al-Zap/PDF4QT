@@ -23,6 +23,8 @@
 
 #include "countlegend.h"
 #include "fixtureschedule.h"
+#include "fixtureschedulecheck.h"
+#include "fixturetag.h"
 #include "footcandlestats.h"
 #include "lightingcodecheck.h"
 #include "lightingdialogs.h"
@@ -102,6 +104,9 @@ private slots:
     void scheduleTable();
     void scheduleTypes();
     void scheduleWithoutHeader();
+    void scheduleCheckColumnsAndKeys();
+    void scheduleCheckCompare();
+    void scheduleCheckWithoutCount();
 
     void wireScale();
     void wireRunsAndTotals();
@@ -120,12 +125,14 @@ private slots:
     void codeCheckToolReadsTable();
     void codeCheckToolOfCalculationPoints();
     void scheduleToolCreatesTypes();
+    void scheduleCheckTool();
     void wireRunToolCreatesRun();
 
     void footcandleDialog();
     void codeCheckDialog();
     void codeCheckRealDocument();
     void scheduleDialog();
+    void scheduleCheckRealDocument();
     void wireRunDialog();
     void wireTakeoffDialog();
 
@@ -1527,6 +1534,189 @@ void LightingToolsTest::scheduleWithoutHeader()
     QCOMPARE(FixtureSchedule::findDescriptionColumn(FixtureScheduleTable(), -1, 0), -1);
 }
 
+void LightingToolsTest::scheduleCheckColumnsAndKeys()
+{
+    const FixtureScheduleTable table = {
+        { "LUMINAIRE SCHEDULE" },
+        { "TYPE", "DESCRIPTION", "QTY.", "MOUNTING" },
+        { "SA-1", "AREA LIGHT", "12 EA", "POLE" },
+        { "SA-2", "AREA LIGHT", "", "POLE" },
+        { "sa1", "DUPLICATE", "3", "POLE" },
+        { "WP", "WALL PACK", "(4)", "WALL" },
+    };
+
+    QCOMPARE(FixtureScheduleCheck::findQuantityColumn(table, 1, 0), 2);
+    QCOMPARE(FixtureScheduleCheck::findQuantityColumn(table, -1, 0), -1);
+    QCOMPARE(FixtureScheduleCheck::findQuantityColumn({ { "MARK", "COUNT" } }, 0, 0), 1);
+    QCOMPARE(FixtureScheduleCheck::findQuantityColumn({ { "MARK", "DESCRIPTION" } }, 0, 0), -1);
+
+    // Schedule of a photometric program (AGi32): Symbol is a picture, Label the catalog number, Tag the type
+    const FixtureScheduleTable photometricTable = {
+        { "Symbol", "Qty", "Label", "MH", "Tag" },
+        { "", "14", "PRV-XL-C100-D-UNV-T4-BZ", "14, 20", "A" },
+        { "", "5", "PRV-XL-C175-D-UNV-T5-BZ", "20", "B" },
+    };
+    QCOMPARE(FixtureSchedule::findTypeColumn(photometricTable, 0), 4);
+    QCOMPARE(FixtureScheduleCheck::findQuantityColumn(photometricTable, 0, 4), 1);
+    QCOMPARE(FixtureSchedule::findTypeColumn({ { "Symbol", "Label", "Qty" }, { "", "A", "13" } }, 0), 1);
+
+    QCOMPARE(FixtureScheduleCheck::parseQuantity("12 EA"), 12);
+    QCOMPARE(FixtureScheduleCheck::parseQuantity("(4)"), 4);
+    QCOMPARE(FixtureScheduleCheck::parseQuantity(""), -1);
+    QCOMPARE(FixtureScheduleCheck::parseQuantity("-"), -1);
+
+    QCOMPARE(FixtureScheduleCheck::getTypeKey("sa-1"), QString("SA1"));
+    QCOMPARE(FixtureScheduleCheck::getTypeKey(" S.A 1 "), QString("SA1"));
+
+    // Repeated types (also in another letter case or without the dash) are skipped
+    const FixtureScheduleEntries entries = FixtureScheduleCheck::readEntries(table, 1, 0, 1, 2);
+    QCOMPARE(entries.size(), size_t(3));
+    QCOMPARE(entries[0].type, QString("SA-1"));
+    QCOMPARE(entries[0].description, QString("AREA LIGHT"));
+    QCOMPARE(entries[0].quantity, 12);
+    QCOMPARE(entries[1].quantity, -1);
+    QCOMPARE(entries[2].type, QString("WP"));
+    QCOMPARE(entries[2].quantity, 4);
+    QCOMPARE(FixtureScheduleCheck::readEntries(table, 1, 0, 1, -1)[0].quantity, -1);
+
+    // Tags of the form of a scheduled type
+    QVERIFY(FixtureScheduleCheck::isLikeScheduledType("SA-3", entries));
+    QVERIFY(!FixtureScheduleCheck::isLikeScheduledType("SB-3", entries));
+    QVERIFY(!FixtureScheduleCheck::isLikeScheduledType("SA-10", entries));
+    QVERIFY(!FixtureScheduleCheck::isLikeScheduledType("SA3", entries));
+    QVERIFY(!FixtureScheduleCheck::isLikeScheduledType("WX", entries));
+    QVERIFY(FixtureScheduleCheck::isLikeScheduledType("B4", { { "B1", QString(), -1 } }));
+    QVERIFY(!FixtureScheduleCheck::isLikeScheduledType("E-101", { { "E1", QString(), -1 } }));
+
+    // Tags of the schedule area are removed
+    FixtureTag::Tags tags(2);
+    tags[0].text = "SA-1";
+    tags[0].center = QPointF(10, 10);
+    tags[1].text = "SA-1";
+    tags[1].center = QPointF(100, 100);
+    const FixtureTag::Tags outside = FixtureScheduleCheck::removeTagsInArea(tags, rect(0, 0, 50, 50));
+    QCOMPARE(outside.size(), size_t(1));
+    QCOMPARE(outside.front().center, QPointF(100, 100));
+}
+
+void LightingToolsTest::scheduleCheckCompare()
+{
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page1 = builder.appendPage(QRectF(0, 0, 1000, 1000));
+    const PDFObjectReference page2 = builder.appendPage(QRectF(0, 0, 1000, 1000));
+    builder.build();
+
+    // A1 counted 2x (schedule 2), WP counted 1x (schedule 3), XL counted but not
+    // scheduled, a-1 is A1 written differently, B1 never placed, C1 only tagged
+    FixtureCountEditor::createMarker(&builder, page1, QPointF(100, 100), 10.0, type("A1", FixtureMarkerShape::Circle, Qt::red));
+    FixtureCountEditor::createMarker(&builder, page2, QPointF(100, 100), 10.0, type("a-1", FixtureMarkerShape::Circle, Qt::red));
+    FixtureCountEditor::createMarker(&builder, page2, QPointF(200, 100), 10.0, type("WP", FixtureMarkerShape::Square, Qt::blue));
+    FixtureCountEditor::createMarker(&builder, page1, QPointF(300, 100), 10.0, type("XL", FixtureMarkerShape::Diamond, Qt::green, "Extra light"));
+    const PDFDocument document = builder.build();
+    const FixtureCountData data = FixtureCountData::scan(&document);
+
+    const FixtureScheduleEntries entries = { { "A1", "AREA LIGHT", 2 }, { "B1", "BOLLARD", 1 }, { "C1", "CANOPY", -1 }, { "WP", "WALL PACK", 3 } };
+
+    std::map<PDFInteger, FixtureTag::Tags> pageTags;
+    auto addTag = [&](PDFInteger pageIndex, const QString& text)
+    {
+        FixtureTag::Tag tag;
+        tag.text = text;
+        tag.fontSize = 8.0;
+        pageTags[pageIndex].push_back(tag);
+    };
+    addTag(0, "A1");
+    addTag(1, "A1");
+    addTag(1, "C1");
+    addTag(1, "C1");
+    addTag(1, "B4");
+    addTag(0, "B4");
+    addTag(0, "B10");
+    addTag(0, "NOTE");
+    addTag(1, "XL");
+    addTag(1, "C1.");
+    addTag(1, "B4-");
+
+    const FixtureScheduleCheckResult result = FixtureScheduleCheck::check(entries, data, pageTags);
+    QVERIFY(result.hasCount);
+    QCOMPARE(result.rows.size(), size_t(6));
+
+    QCOMPARE(result.rows[0].type, QString("A1"));
+    QCOMPARE(result.rows[0].status, FixtureScheduleCheckStatus::Ok);
+    QCOMPARE(result.rows[0].countedTotal, 2);
+    QCOMPARE(result.rows[0].tagTotal, 2);
+
+    QCOMPARE(result.rows[1].type, QString("B1"));
+    QCOMPARE(result.rows[1].status, FixtureScheduleCheckStatus::NotPlaced);
+    QCOMPARE(result.rows[1].getFirstPage(), PDFInteger(-1));
+
+    QCOMPARE(result.rows[2].type, QString("C1"));
+    QCOMPARE(result.rows[2].status, FixtureScheduleCheckStatus::NotCounted);
+    QCOMPARE(result.rows[2].tagTotal, 2);
+    QCOMPARE(result.rows[2].getFirstPage(), PDFInteger(1));
+
+    QCOMPARE(result.rows[3].type, QString("WP"));
+    QCOMPARE(result.rows[3].status, FixtureScheduleCheckStatus::QuantityMismatch);
+    QCOMPARE(result.rows[3].countedTotal, 1);
+
+    QCOMPARE(result.rows[4].type, QString("XL"));
+    QCOMPARE(result.rows[4].description, QString("Extra light"));
+    QCOMPARE(result.rows[4].status, FixtureScheduleCheckStatus::NotInSchedule);
+    QCOMPARE(result.rows[4].tagTotal, 1);
+    QCOMPARE(result.rows[4].getFirstPage(), PDFInteger(0));
+
+    QCOMPARE(result.rows[5].type, QString("B4"));
+    QCOMPARE(result.rows[5].status, FixtureScheduleCheckStatus::TagNotInSchedule);
+    QCOMPARE(result.rows[5].tagTotal, 2);
+    QCOMPARE(result.rows[5].getFirstPage(), PDFInteger(0));
+
+    QCOMPARE(result.getIssueCount(), 5);
+    QCOMPARE(FixtureScheduleCheck::getSummary(result),
+             QString("5 issue(s): 1 counted type(s) not in the schedule, 1 tag(s) on the sheets not in the schedule, 1 scheduled type(s) not on the plan, "
+                     "1 type(s) tagged but not counted, 1 quantity difference(s)."));
+
+    const std::vector<QStringList> table = FixtureScheduleCheck::createTable(result, { "E-101", "E-102" });
+    QCOMPARE(table.size(), size_t(7));
+    QCOMPARE(table[0], (QStringList{ "Type", "Description", "Schedule Qty", "Counted", "Tags on Sheets", "Status", "Counted per Sheet", "Tags per Sheet" }));
+    QCOMPARE(table[1], (QStringList{ "A1", "AREA LIGHT", "2", "2", "2", "OK", "E-101: 1, E-102: 1", "E-101: 1, E-102: 1" }));
+    QCOMPARE(table[3], (QStringList{ "C1", "CANOPY", "", "0", "2", "Tagged, not counted", "", "E-102: 2" }));
+    QCOMPARE(table[4], (QStringList{ "WP", "WALL PACK", "3", "1", "0", "Quantity differs", "E-102: 1", "" }));
+    QCOMPARE(table[5][2], QString("not in schedule"));
+    QCOMPARE(table[6][5], QString("Tag not in schedule"));
+    QCOMPARE(FixtureScheduleCheck::getStatusColor(FixtureScheduleCheckStatus::Ok), QColor(0, 128, 0));
+    QCOMPARE(FixtureScheduleCheck::getStatusColor(FixtureScheduleCheckStatus::NotPlaced), QColor(200, 0, 0));
+}
+
+void LightingToolsTest::scheduleCheckWithoutCount()
+{
+    // Nothing counted yet: the tags are the only information, their count is
+    // compared with the quantity of the schedule (one tag next to each fixture)
+    const FixtureScheduleEntries entries = { { "A1", "AREA LIGHT", 2 }, { "B1", "BOLLARD", 1 }, { "C1", "CANOPY", 3 }, { "D1", "DOWNLIGHT", -1 } };
+    std::map<PDFInteger, FixtureTag::Tags> pageTags;
+    FixtureTag::Tag tag;
+    tag.text = "A1";
+    pageTags[0].push_back(tag);
+    pageTags[1].push_back(tag);
+    tag.text = "C1";
+    pageTags[1].push_back(tag);
+    tag.text = "D1";
+    pageTags[1].push_back(tag);
+
+    const FixtureScheduleCheckResult result = FixtureScheduleCheck::check(entries, FixtureCountData(), pageTags);
+    QVERIFY(!result.hasCount);
+    QCOMPARE(result.rows.size(), size_t(4));
+    QCOMPARE(result.rows[0].status, FixtureScheduleCheckStatus::Ok);
+    QCOMPARE(result.rows[1].status, FixtureScheduleCheckStatus::NotPlaced);
+    QCOMPARE(result.rows[2].status, FixtureScheduleCheckStatus::TagQuantityMismatch);
+    QCOMPARE(result.rows[3].status, FixtureScheduleCheckStatus::Ok);
+    QCOMPARE(FixtureScheduleCheck::createTable(result, QStringList())[1][3], QString());
+    QCOMPARE(FixtureScheduleCheck::createTable(result, QStringList())[3][5], QString("Tags differ from Qty"));
+    QCOMPARE(FixtureScheduleCheck::getSummary(result), QString("2 issue(s): 1 scheduled type(s) not on the plan, 1 type(s) with tags different from the quantity."));
+
+    const FixtureScheduleCheckResult allPlaced = FixtureScheduleCheck::check({ entries.front() }, FixtureCountData(), pageTags);
+    QCOMPARE(FixtureScheduleCheck::getSummary(allPlaced), QString("All 1 scheduled type(s) are on the plan, no other types were found."));
+}
+
 void LightingToolsTest::wireScale()
 {
     WireScale scale = WireScale::fromPaperScale(1.0, 20.0, "ft", 1.0);
@@ -2000,7 +2190,7 @@ void LightingToolsTest::placeLegendByClick()
     // Actions are disabled without a document
     fixture.lighting.setDocument(nullptr);
     QVERIFY(!fixture.action("lighting_PlaceSheetLegendAction")->isEnabled());
-    QCOMPARE(fixture.lighting.getActions().size(), size_t(8));
+    QCOMPARE(fixture.lighting.getActions().size(), size_t(9));
 }
 
 void LightingToolsTest::footcandleToolPlacesTable()
@@ -2245,6 +2435,102 @@ void LightingToolsTest::scheduleToolCreatesTypes()
     QCOMPARE(fixture.importedTypes.size(), size_t(1));
     QCOMPARE(fixture.importedTypes.front().name, QString("WP"));
     QCOMPARE(fixture.importedTypes.front().description, QString("WALL PACK"));
+    QVERIFY(!fixture.tools.getActiveTool());
+    QCOMPARE(fixture.modificationCount, 0);
+}
+
+void LightingToolsTest::scheduleCheckTool()
+{
+    // Schedule on the top of the sheet, the plan below it
+    QByteArray content;
+    content += "BT /F1 8 Tf 100 680 Td (TYPE) Tj ET\n";
+    content += "BT /F1 8 Tf 150 680 Td (DESCRIPTION) Tj ET\n";
+    content += "BT /F1 8 Tf 300 680 Td (QTY) Tj ET\n";
+    content += "BT /F1 8 Tf 100 665 Td (A1) Tj ET\n";
+    content += "BT /F1 8 Tf 150 665 Td (AREA LIGHT) Tj ET\n";
+    content += "BT /F1 8 Tf 300 665 Td (2) Tj ET\n";
+    content += "BT /F1 8 Tf 100 650 Td (B1) Tj ET\n";
+    content += "BT /F1 8 Tf 150 650 Td (BOLLARD) Tj ET\n";
+    content += "BT /F1 8 Tf 300 650 Td (1) Tj ET\n";
+    content += "BT /F1 8 Tf 100 635 Td (WP) Tj ET\n";
+    content += "BT /F1 8 Tf 150 635 Td (WALL PACK) Tj ET\n";
+    content += "BT /F1 8 Tf 300 635 Td (3) Tj ET\n";
+    content += "BT /F1 8 Tf 100 300 Td (A1) Tj ET\n";
+    content += "BT /F1 8 Tf 200 300 Td (A1) Tj ET\n";
+    content += "BT /F1 8 Tf 300 300 Td (B4) Tj ET\n";
+    content += "BT /F1 8 Tf 400 300 Td (WP) Tj ET\n";
+    PDFDocument document = readPdf(createPdf(content, QSizeF(800, 800)));
+    const PDFObjectReference page = document.getCatalog()->getPage(0)->getPageReference();
+    document = modify(document, [&](PDFDocumentBuilder* builder)
+    {
+        FixtureCountEditor::createMarker(builder, page, QPointF(105, 290), 10.0, type("A1", FixtureMarkerShape::Circle, Qt::red));
+        FixtureCountEditor::createMarker(builder, page, QPointF(205, 290), 10.0, type("A1", FixtureMarkerShape::Circle, Qt::red));
+        FixtureCountEditor::createMarker(builder, page, QPointF(405, 290), 10.0, type("WP", FixtureMarkerShape::Square, Qt::blue));
+        FixtureCountEditor::createMarker(builder, page, QPointF(505, 290), 10.0, type("XL", FixtureMarkerShape::Diamond, Qt::green));
+    });
+    LightingFixture fixture(std::move(document));
+
+    QAction* action = fixture.action("lighting_ScheduleCheckAction");
+    QVERIFY(action);
+    QVERIFY(action->isEnabled());
+    action->trigger();
+    LightingShapeTool* tool = fixture.activeTool();
+    QVERIFY(tool);
+
+    QString summary;
+    QString quantityColumn;
+    QStringList types;
+    QStringList statuses;
+    int issueRows = -1;
+    handleNextDialog([&](QDialog* dialog)
+    {
+        QVERIFY(qobject_cast<FixtureScheduleCheckDialog*>(dialog));
+        summary = dialog->findChild<QLabel*>("summaryLabel")->text();
+        quantityColumn = dialog->findChild<QComboBox*>("quantityColumnComboBox")->currentText();
+        QTableWidget* results = dialog->findChild<QTableWidget*>("resultsTable");
+        for (int i = 0; i < results->rowCount(); ++i)
+        {
+            types << results->item(i, 0)->text();
+            statuses << results->item(i, 5)->text();
+        }
+        dialog->findChild<QCheckBox*>("issuesOnlyCheckBox")->setChecked(true);
+        issueRows = results->rowCount();
+        dialog->reject();
+    });
+    fixture.drag(tool, QPointF(90, 695), QPointF(400, 625));
+
+    QCOMPARE(quantityColumn, QString("Column 3: QTY"));
+    QCOMPARE(types, (QStringList{ "A1", "B1", "WP", "XL", "B4" }));
+    QCOMPARE(statuses, (QStringList{ "OK", "Not on the plan", "Quantity differs", "Not in schedule", "Tag not in schedule" }));
+    QCOMPARE(issueRows, 4);
+    QVERIFY(summary.startsWith("4 issue(s): "));
+    QVERIFY(!fixture.tools.getActiveTool());
+    QCOMPARE(fixture.modificationCount, 0);
+
+    // The same check from the Read Schedule dialog, with its columns (no quantities)
+    fixture.action("lighting_ReadScheduleAction")->trigger();
+    tool = fixture.activeTool();
+    QVERIFY(tool);
+    statuses.clear();
+    handleNextDialog([&](QDialog* dialog)
+    {
+        QVERIFY(qobject_cast<FixtureScheduleDialog*>(dialog));
+        handleNextDialog([&](QDialog* checkDialog)
+        {
+            QVERIFY(qobject_cast<FixtureScheduleCheckDialog*>(checkDialog));
+            checkDialog->findChild<QComboBox*>("quantityColumnComboBox")->setCurrentIndex(0);
+            QTableWidget* results = checkDialog->findChild<QTableWidget*>("resultsTable");
+            for (int i = 0; i < results->rowCount(); ++i)
+            {
+                statuses << results->item(i, 5)->text();
+            }
+            checkDialog->reject();
+        });
+        dialog->findChild<QPushButton*>("checkPlanButton")->click();
+    });
+    fixture.drag(tool, QPointF(90, 695), QPointF(400, 625));
+
+    QCOMPARE(statuses, (QStringList{ "OK", "Not on the plan", "OK", "Not in schedule", "Tag not in schedule" }));
     QVERIFY(!fixture.tools.getActiveTool());
     QCOMPARE(fixture.modificationCount, 0);
 }
@@ -2563,6 +2849,82 @@ void LightingToolsTest::scheduleDialog()
     // Column without types
     FixtureScheduleDialog empty({ { "", "x" } }, nullptr);
     QVERIFY(!empty.findChild<QPushButton*>("createTypesButton")->isEnabled());
+}
+
+void LightingToolsTest::scheduleCheckRealDocument()
+{
+    // PDF4QT_SCHEDULE_CHECK_TEST_FILE=<file>, PDF4QT_SCHEDULE_CHECK_TEST_BOX=<page>,<left>,<bottom>,<right>,<top>
+    // (page from 1, box of the schedule in the page coordinate system) prints the check
+    // of the tags of all sheets against the schedule (the count of the document too)
+    const QString fileName = qEnvironmentVariable("PDF4QT_SCHEDULE_CHECK_TEST_FILE");
+    const QStringList box = qEnvironmentVariable("PDF4QT_SCHEDULE_CHECK_TEST_BOX").split(QChar(','));
+    if (fileName.isEmpty() || box.size() != 5)
+    {
+        QSKIP("PDF4QT_SCHEDULE_CHECK_TEST_FILE and PDF4QT_SCHEDULE_CHECK_TEST_BOX are not set");
+    }
+
+    QFile file(fileName);
+    QVERIFY(file.open(QFile::ReadOnly));
+    const PDFDocument document = readPdf(file.readAll());
+    const PDFInteger schedulePage = box[0].toInt() - 1;
+    QVERIFY(schedulePage >= 0 && schedulePage < PDFInteger(document.getCatalog()->getPageCount()));
+    const QPolygonF area = QPolygonF(QRectF(QPointF(box[1].toDouble(), box[2].toDouble()), QPointF(box[3].toDouble(), box[4].toDouble())).normalized()).mid(0, 4);
+
+    QElapsedTimer timer;
+    timer.start();
+    std::map<PDFInteger, FixtureTag::Tags> pageTags;
+    FixtureScheduleTable table;
+    for (PDFInteger i = 0; i < PDFInteger(document.getCatalog()->getPageCount()); ++i)
+    {
+        const PDFTextLayout layout = createTextLayout(document, i);
+        pageTags[i] = FixtureTag::getTags(layout);
+        if (i == schedulePage)
+        {
+            table = FixtureSchedule::readTable(layout, area);
+            pageTags[i] = FixtureScheduleCheck::removeTagsInArea(pageTags[i], area);
+        }
+    }
+    const qint64 readTime = timer.restart();
+
+    const int headerRow = FixtureSchedule::findHeaderRow(table);
+    const int typeColumn = FixtureSchedule::findTypeColumn(table, headerRow);
+    const FixtureScheduleTable joined = FixtureSchedule::joinWrappedRows(table, headerRow, typeColumn);
+    const FixtureScheduleEntries entries = FixtureScheduleCheck::readEntries(joined, headerRow, typeColumn,
+                                                                            FixtureSchedule::findDescriptionColumn(joined, headerRow, typeColumn),
+                                                                            FixtureScheduleCheck::findQuantityColumn(joined, headerRow, typeColumn));
+    const FixtureScheduleCheckResult result = FixtureScheduleCheck::check(entries, FixtureCountData::scan(&document), pageTags);
+    qInfo().noquote() << "Sheets read in" << readTime << "ms, check" << timer.elapsed() << "ms";
+    for (const QStringList& row : table)
+    {
+        qInfo().noquote() << "  schedule row:" << row.join(QLatin1String(" | "));
+    }
+    for (const QStringList& row : FixtureScheduleCheck::createTable(result, FixtureCountReport::getSheetNames(&document)))
+    {
+        qInfo().noquote() << "  " << row.join(QLatin1String(" | "));
+    }
+    for (const auto& [pageIndex, tags] : pageTags)
+    {
+        for (const FixtureTag::Tag& tag : tags)
+        {
+            const bool isRowType = std::any_of(result.rows.cbegin(), result.rows.cend(), [&tag](const FixtureScheduleCheckRow& row) { return FixtureScheduleCheck::getTypeKey(row.type) == FixtureScheduleCheck::getTypeKey(tag.text); });
+            if (isRowType)
+            {
+                qInfo().noquote() << "  tag" << tag.text << "page" << pageIndex + 1 << "at" << tag.center << "font" << tag.fontSize;
+            }
+        }
+    }
+    qInfo().noquote() << FixtureScheduleCheck::getSummary(result);
+
+    // PDF4QT_SCHEDULE_CHECK_TEST_SCREENSHOT=<file.png> writes a picture of the dialog
+    const QString screenshot = qEnvironmentVariable("PDF4QT_SCHEDULE_CHECK_TEST_SCREENSHOT");
+    if (!screenshot.isEmpty())
+    {
+        FixtureScheduleCheckDialog dialog(table, FixtureCountData::scan(&document), pageTags, FixtureCountReport::getSheetNames(&document), nullptr);
+        dialog.resize(dialog.sizeHint().expandedTo(QSize(1000, 520)));
+        dialog.show();
+        QApplication::processEvents();
+        QVERIFY(dialog.grab().save(screenshot));
+    }
 }
 
 void LightingToolsTest::wireRunDialog()

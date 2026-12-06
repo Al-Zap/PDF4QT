@@ -1,0 +1,217 @@
+// MIT License
+//
+// Copyright (c) 2018-2026 Jakub Melka and Contributors
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+
+#ifndef PDFPAGETEXTEDIT_H
+#define PDFPAGETEXTEDIT_H
+
+#include "pdfdocument.h"
+#include "pdfdocumentbuilder.h"
+
+#include <QColor>
+#include <QPolygonF>
+
+#include <memory>
+#include <vector>
+
+namespace pdf
+{
+
+class PDFCMS;
+class PDFFontCache;
+class PDFICCProfileCache;
+class PDFOptionalContentActivity;
+
+/// Line of text of a page, which can be edited in place. A line is a sequence
+/// of the text showing operators of a single text object (BT ... ET), which use
+/// the same font, size, color and rendering mode and whose characters follow each
+/// other on the same baseline (words placed by separate operators are joined).
+struct PDF4QTLIBCORESHARED_EXPORT PDFPageTextLine
+{
+    /// Text of the line. Words placed by separate operators are separated
+    /// by a space, characters without the unicode value are U+FFFD.
+    QString text;
+
+    /// Bounding quadrilateral of the line in the page space: bottom left, bottom right,
+    /// top right and top left corner in the reading direction (from the descent to
+    /// the ascent of the font)
+    QPolygonF boundingPolygon;
+
+    /// Start and end of the baseline in the page space
+    QPointF baselineStart;
+    QPointF baselineEnd;
+
+    /// Height of the font in the page space (font size multiplied by the scale of the
+    /// text matrix and of the transformation matrix)
+    PDFReal fontHeight = 0.0;
+
+    /// Angle of the baseline in degrees (counterclockwise, 0 for the horizontal text)
+    PDFReal angle = 0.0;
+
+    /// PostScript name of the font (without the subset prefix)
+    QString fontName;
+
+    bool isBold = false;
+    bool isItalic = false;
+    bool isSerif = false;
+    bool isFixedPitch = false;
+
+    /// Fill color of the text
+    QColor color = Qt::black;
+
+    /// Can the line be changed? A line can't be changed, if the content stream
+    /// can't be read reliably (for example, it contains a damaged token), if it
+    /// is a part of a pattern or of a glyph of a Type 3 font, or if it is invisible
+    /// (text of the AutoCAD SHX fonts drawn by lines, text layers of the scans).
+    bool isEditable = false;
+
+    /// Reason, why the line can't be changed (empty for an editable line)
+    QString notEditableReason;
+};
+
+/// Edits existing text of a page in place: the text showing operators of a line
+/// are replaced in the content stream, in which the line is written, everything else
+/// in the page stays as it was (byte by byte). The new text keeps the font, its size,
+/// color, character and word spacing, horizontal scaling and the start of the baseline.
+/// When the font can't write some of the characters (a subset of the font embedded
+/// in the file doesn't contain them, or the encoding of the font has no code for
+/// them), the whole line is written by a standard font (Helvetica, Times or Courier,
+/// regular or bold, chosen by the original font), which is not embedded.
+///
+/// Text written by a form XObject is changed in a copy of the form, which is used
+/// only by the page (other pages using the same form are not changed).
+class PDF4QTLIBCORESHARED_EXPORT PDFPageTextEditor
+{
+public:
+    /// Analyzes the text of the page
+    /// \param document Document
+    /// \param pageIndex Index of the page
+    /// \param fontCache Font cache of the document (if nullptr, own cache is created)
+    /// \param iccProfileCache Cache of the ICC profiles of the document (can be nullptr)
+    /// \param cms Color management system (if nullptr, generic one is used)
+    /// \param optionalContentActivity Activity of the optional content (if nullptr,
+    ///        the default configuration of the document is used)
+    explicit PDFPageTextEditor(const PDFDocument* document,
+                               PDFInteger pageIndex,
+                               const PDFFontCache* fontCache = nullptr,
+                               const PDFICCProfileCache* iccProfileCache = nullptr,
+                               const PDFCMS* cms = nullptr,
+                               const PDFOptionalContentActivity* optionalContentActivity = nullptr);
+    ~PDFPageTextEditor();
+
+    PDFPageTextEditor(const PDFPageTextEditor&) = delete;
+    PDFPageTextEditor& operator=(const PDFPageTextEditor&) = delete;
+
+    enum class Alignment
+    {
+        Left,       ///< Start of the baseline stays at its place
+        Center,     ///< Center of the line stays at its place
+        Right       ///< End of the baseline stays at its place
+    };
+
+    /// Change of a single line
+    struct Edit
+    {
+        size_t lineIndex = 0;
+        QString text;
+        Alignment alignment = Alignment::Left;
+    };
+
+    struct Result
+    {
+        bool success = false;
+
+        /// Document with the changed text (null, if the text was not changed)
+        PDFDocumentPointer document;
+        PDFModifiedDocument::ModificationFlags flags = PDFModifiedDocument::None;
+
+        /// Error message (if not successful)
+        QString errorMessage;
+
+        /// Lines written by a standard font, because the font of the page
+        /// can't write some of the characters
+        std::vector<size_t> fallbackLines;
+
+        /// Name of the standard font used for the last of the fallback lines
+        QString fallbackFontName;
+
+        /// Characters, which caused the fallback
+        QString missingCharacters;
+    };
+
+    /// Returns index of the page
+    PDFInteger getPageIndex() const;
+
+    /// Returns all lines of the page in the order of the content stream
+    const std::vector<PDFPageTextLine>& getLines() const;
+
+    /// Returns index of the line under the point (or -1, if no line is there). If more lines
+    /// are under the point, the smallest one is returned (a small text over a large one).
+    /// \param point Point in the page space
+    /// \param tolerance Tolerance in the page space (the line rectangles are enlarged by it)
+    PDFInteger findLine(QPointF point, PDFReal tolerance = 0.0) const;
+
+    /// Replaces text of a single line
+    /// \param lineIndex Index of the line
+    /// \param text New text (empty text removes the line)
+    /// \param alignment Which point of the line stays at its place
+    Result replaceLineText(size_t lineIndex, const QString& text, Alignment alignment = Alignment::Left) const;
+
+    /// Replaces text of more lines at once (each line can be changed only once)
+    Result replaceText(const std::vector<Edit>& edits) const;
+
+    /// Replaces each occurrence of the text in all lines of the given pages. Occurrences,
+    /// which span over more lines (for example a phrase broken onto the next line, or
+    /// written by more fonts), are not found.
+    /// \param document Document
+    /// \param pageIndices Pages (all pages, if empty)
+    /// \param findText Text to find
+    /// \param replaceText Replacement
+    /// \param caseSensitivity Case sensitivity of the search
+    /// \param wholeWords Find whole words only
+    /// \param[out] replacedCount Number of replaced occurrences
+    /// \param[out] fallbackCount Number of lines written by a standard font
+    static Result replaceAll(const PDFDocument* document,
+                             std::vector<PDFInteger> pageIndices,
+                             const QString& findText,
+                             const QString& replaceText,
+                             Qt::CaseSensitivity caseSensitivity,
+                             bool wholeWords,
+                             PDFInteger* replacedCount,
+                             PDFInteger* fallbackCount);
+
+    /// Replaces occurrences of the text in a single string (the same matching as replaceAll)
+    /// \returns Number of replaced occurrences
+    static PDFInteger replaceInString(QString& text,
+                                      const QString& findText,
+                                      const QString& replaceText,
+                                      Qt::CaseSensitivity caseSensitivity,
+                                      bool wholeWords);
+
+private:
+    class Implementation;
+    std::unique_ptr<Implementation> m_impl;
+};
+
+}   // namespace pdf
+
+#endif // PDFPAGETEXTEDIT_H

@@ -1560,7 +1560,8 @@ QMenu* PDFEditorMainWindow::addPluginUserInterface(pdf::PDFPlugin* plugin,
                              { "lighting_FootcandleStatsAction", "lighting_CodeCheckAction" }, { },
                              { { "lighting_FootcandleStatsAction", tr("Grid Stats") }, { "lighting_CodeCheckAction", tr("Code Check") } });
         Helper::placeActions(m_ribbon->getGroup("lighting", "schedule", tr("Schedule")), remainingActions,
-                             { "lighting_ReadScheduleAction" }, { }, { { "lighting_ReadScheduleAction", tr("Read Schedule") } });
+                             { "lighting_ReadScheduleAction", "lighting_ScheduleCheckAction" }, { },
+                             { { "lighting_ReadScheduleAction", tr("Read Schedule") }, { "lighting_ScheduleCheckAction", tr("Check Plan") } });
         Helper::placeActions(m_ribbon->getGroup("lighting", "wire", tr("Wire Takeoff")), remainingActions,
                              { "lighting_WireRunAction", "lighting_WireTakeoffAction" }, { },
                              { { "lighting_WireRunAction", tr("Wire Run") }, { "lighting_WireTakeoffAction", tr("Takeoff") } });
@@ -1570,7 +1571,8 @@ QMenu* PDFEditorMainWindow::addPluginUserInterface(pdf::PDFPlugin* plugin,
     {
         std::vector<QAction*> remainingActions = actions;
         PDFRibbonGroup* group = m_ribbon->getGroup("edit", "content", tr("Page Content"));
-        Helper::placeActions(group, remainingActions, { "editortool_activateAction", "editortool_createTextAction" }, { });
+        Helper::placeActions(group, remainingActions, { "editortool_editPageTextAction", "editortool_activateAction", "editortool_createTextAction" }, { "editortool_replacePageTextAction" },
+                             { { "editortool_editPageTextAction", tr("Edit Text") }, { "editortool_replacePageTextAction", tr("Replace Text") } });
         Helper::placeRemainingActions(group, remainingActions, tr("Insert"), Helper::getThemedIcon(QStringLiteral("annot-polygon")), { "editortool_undoAction", "editortool_redoAction", "editortool_clearAction" });
         Helper::placeActions(group, remainingActions, { }, { "editortool_undoAction", "editortool_redoAction", "editortool_clearAction" });
     }
