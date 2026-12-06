@@ -32,6 +32,9 @@
 #include "pdfpagecontenteditorcontentstreambuilder.h"
 #include "pdfstreamfilters.h"
 #include "pdfoptimizer.h"
+#include "pdfedittexttool.h"
+#include "pdfpagetextedit.h"
+#include "pdfsecurityhandler.h"
 
 #include <QAction>
 #include <QToolButton>
@@ -40,6 +43,15 @@
 #include <QFileDialog>
 #include <QSettings>
 #include <QCoreApplication>
+#include <QApplication>
+#include <QCheckBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFormLayout>
+#include <QLineEdit>
+#include <QRadioButton>
+#include <QVBoxLayout>
+#include <QPushButton>
 
 namespace pdfplugin
 {
@@ -182,6 +194,18 @@ void EditorPlugin::setWidget(pdf::PDFWidget* widget)
     m_tools[DotTool] = new pdf::PDFCreatePCElementDotTool(widget->getDrawWidgetProxy(), &m_scene, createDotAction, this);
     m_tools[ImageTool] = new pdf::PDFCreatePCElementImageTool(widget->getDrawWidgetProxy(), &m_scene, createSvgImageAction, QByteArray(), true, this);
 
+    // Editing of the existing text of the pages in place
+    m_editPageTextAction = new QAction(QIcon(":/pdfplugins/editorplugin/edit-page-text.svg"), tr("Edit &Text"), this);
+    m_editPageTextAction->setObjectName("editortool_editPageTextAction");
+    m_editPageTextAction->setCheckable(true);
+    m_editPageTextAction->setToolTip(tr("Edit Text\n\nClick a line of text of the page and change it in place. The text keeps its font, size and position."));
+    m_replacePageTextAction = new QAction(QIcon(":/pdfplugins/editorplugin/replace-page-text.svg"), tr("&Replace Text..."), this);
+    m_replacePageTextAction->setObjectName("editortool_replacePageTextAction");
+    m_replacePageTextAction->setToolTip(tr("Find a word or a phrase in the text of the pages and replace it in place"));
+    m_editPageTextTool = new pdf::PDFEditPageTextTool(widget->getDrawWidgetProxy(), widget->getToolManager(), m_editPageTextAction, this);
+    widget->getToolManager()->addTool(m_editPageTextTool);
+    connect(m_replacePageTextAction, &QAction::triggered, this, &EditorPlugin::onReplacePageTextTriggered);
+
     pdf::PDFToolManager* toolManager = widget->getToolManager();
     for (pdf::PDFWidgetTool* tool : m_tools)
     {
@@ -228,6 +252,9 @@ std::vector<QAction*> EditorPlugin::getActions() const
     // a separator both in the menu and in the toolbar of the plugin.
     std::vector<QAction*> result;
 
+    result.push_back(m_editPageTextAction);
+    result.push_back(m_replacePageTextAction);
+    result.push_back(nullptr);
     result.push_back(m_actions[Activate]);
     result.push_back(nullptr);
 
@@ -265,6 +292,7 @@ std::vector<QAction*> EditorPlugin::getToolbarActions() const
     // plugin and in the toolbox, which is displayed while the editing is active.
     std::vector<QAction*> result;
 
+    result.push_back(m_editPageTextAction);
     result.push_back(m_actions[Activate]);
 
     return result;
@@ -801,8 +829,102 @@ void EditorPlugin::writeSettings()
     settings.endGroup();
 }
 
+void EditorPlugin::onReplacePageTextTriggered()
+{
+    if (!m_document || !m_widget)
+    {
+        return;
+    }
+
+    QDialog dialog(m_dataExchangeInterface ? static_cast<QWidget*>(m_dataExchangeInterface->getMainWindow()) : static_cast<QWidget*>(m_widget));
+    dialog.setObjectName("replacePageTextDialog");
+    dialog.setWindowTitle(tr("Replace Text"));
+
+    QVBoxLayout* layout = new QVBoxLayout(&dialog);
+    QFormLayout* formLayout = new QFormLayout();
+    QLineEdit* findEdit = new QLineEdit(&dialog);
+    QLineEdit* replaceEdit = new QLineEdit(&dialog);
+    findEdit->setObjectName("findEdit");
+    replaceEdit->setObjectName("replaceEdit");
+    formLayout->addRow(tr("Find:"), findEdit);
+    formLayout->addRow(tr("Replace with:"), replaceEdit);
+    layout->addLayout(formLayout);
+
+    QCheckBox* matchCaseCheckBox = new QCheckBox(tr("Match case"), &dialog);
+    QCheckBox* wholeWordsCheckBox = new QCheckBox(tr("Whole words only"), &dialog);
+    QRadioButton* allPagesButton = new QRadioButton(tr("All pages"), &dialog);
+    QRadioButton* currentPageButton = new QRadioButton(tr("Current page"), &dialog);
+    matchCaseCheckBox->setObjectName("matchCaseCheckBox");
+    wholeWordsCheckBox->setObjectName("wholeWordsCheckBox");
+    allPagesButton->setObjectName("allPagesButton");
+    currentPageButton->setObjectName("currentPageButton");
+    allPagesButton->setChecked(true);
+    layout->addWidget(matchCaseCheckBox);
+    layout->addWidget(wholeWordsCheckBox);
+    layout->addWidget(allPagesButton);
+    layout->addWidget(currentPageButton);
+
+    QDialogButtonBox* buttonBox = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    buttonBox->button(QDialogButtonBox::Ok)->setText(tr("Replace All"));
+    connect(buttonBox, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttonBox, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(buttonBox);
+
+    if (dialog.exec() != QDialog::Accepted || findEdit->text().isEmpty())
+    {
+        return;
+    }
+
+    std::vector<pdf::PDFInteger> pageIndices;
+    if (currentPageButton->isChecked())
+    {
+        std::vector<pdf::PDFInteger> currentPages = m_widget->getDrawWidget()->getCurrentPages();
+        if (!currentPages.empty())
+        {
+            pageIndices.push_back(currentPages.front());
+        }
+    }
+
+    pdf::PDFInteger replacedCount = 0;
+    pdf::PDFInteger fallbackCount = 0;
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    pdf::PDFPageTextEditor::Result result = pdf::PDFPageTextEditor::replaceAll(m_document, pageIndices, findEdit->text(), replaceEdit->text(),
+                                                                               matchCaseCheckBox->isChecked() ? Qt::CaseSensitive : Qt::CaseInsensitive,
+                                                                               wholeWordsCheckBox->isChecked(), &replacedCount, &fallbackCount);
+    QApplication::restoreOverrideCursor();
+
+    QString message = tr("%n occurrence(s) replaced.", nullptr, int(replacedCount));
+    if (fallbackCount > 0)
+    {
+        message += QLatin1Char('\n') + tr("%n line(s) were written by the font %1, because their embedded font doesn't contain all the characters.", nullptr, int(fallbackCount)).arg(result.fallbackFontName);
+    }
+    if (!result.errorMessage.isEmpty())
+    {
+        message += QLatin1Char('\n') + tr("Some lines were not changed:") + QLatin1Char('\n') + result.errorMessage;
+    }
+
+    if (result.document)
+    {
+        Q_EMIT m_widget->getToolManager()->documentModified(pdf::PDFModifiedDocument(result.document, nullptr, result.flags));
+    }
+
+    QMessageBox::information(m_widget, tr("Replace Text"), message);
+}
+
 void EditorPlugin::updateActions()
 {
+    if (m_replacePageTextAction)
+    {
+        // Text of the pages can't be edited, while the page content editing is active
+        const bool canEditText = m_document && !m_scene.isActive() && m_document->getStorage().getSecurityHandler()->isAllowed(pdf::PDFSecurityHandler::Permission::Modify);
+        m_replacePageTextAction->setEnabled(canEditText);
+        if (!canEditText && m_editPageTextTool && m_editPageTextTool->isActive())
+        {
+            m_editPageTextTool->setActive(false);
+        }
+        m_editPageTextAction->setEnabled(canEditText);
+    }
+
     m_actions[Activate]->setEnabled(m_document);
 
     if (!m_scene.isActive() || !m_document)
