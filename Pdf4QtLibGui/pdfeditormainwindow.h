@@ -82,6 +82,7 @@ class PDFAdvancedFindWidget;
 class PDFSplitViewWidget;
 class PDFMarkupsListWidget;
 class PDFToolChestWidget;
+class PDFAssistantWidget;
 
 class PDF4QTLIBGUILIBSHARED_EXPORT PDFEditorMainWindow : public QMainWindow, public IMainWindow
 {
@@ -183,6 +184,9 @@ private:
     PDFMarkupsListWidget* m_markupsListWidget = nullptr;
     QDockWidget* m_markupsListDockWidget = nullptr;
     QAction* m_markupsListAction = nullptr;
+    PDFAssistantWidget* m_assistantWidget = nullptr;
+    QDockWidget* m_assistantDockWidget = nullptr;
+    QAction* m_assistantAction = nullptr;
     PDFToolChestWidget* m_toolChestWidget = nullptr;
     QDockWidget* m_toolChestDockWidget = nullptr;
     QAction* m_toolChestAction = nullptr;

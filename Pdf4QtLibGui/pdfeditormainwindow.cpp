@@ -27,6 +27,7 @@
 #include "pdfsidebarwidget.h"
 #include "pdfmarkupslistwidget.h"
 #include "pdftoolchestwidget.h"
+#include "pdfassistantwidget.h"
 #include "pdfplacemarkuptool.h"
 #include "pdfwidgetannotation.h"
 #include "pdfadvancedfindwidget.h"
@@ -711,6 +712,38 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     ui->menuView->addSeparator();
     ui->menuView->addAction(m_markupsListAction);
 
+    // AI assistant: questions about the document answered by Claude
+    m_assistantWidget = new PDFAssistantWidget(m_programController->getPdfWidget()->getDrawWidgetProxy(), this);
+    m_assistantWidget->setToolsProvider([this]()
+    {
+        pdf::PDFAssistantTools tools;
+        for (pdf::PDFPlugin* plugin : m_programController->getPlugins())
+        {
+            pdf::PDFAssistantTools pluginTools = plugin->getAssistantTools();
+            std::move(pluginTools.begin(), pluginTools.end(), std::back_inserter(tools));
+        }
+        return tools;
+    });
+    m_assistantDockWidget = new QDockWidget(tr("AI Assistant"), this);
+    m_assistantDockWidget->setObjectName("AssistantDockWidget");
+    m_assistantDockWidget->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea | Qt::BottomDockWidgetArea);
+    m_assistantDockWidget->setWidget(m_assistantWidget);
+    addDockWidget(Qt::RightDockWidgetArea, m_assistantDockWidget);
+    m_assistantDockWidget->hide();
+    if (!m_assistantAction)
+    {
+        m_assistantAction = m_assistantDockWidget->toggleViewAction();
+        m_assistantAction->setObjectName("actionAssistant");
+        m_assistantAction->setText(tr("AI &Assistant"));
+        m_actionManager->addAdditionalAction(m_assistantAction);
+    }
+    else
+    {
+        connect(m_assistantAction, &QAction::toggled, m_assistantDockWidget, &QDockWidget::setVisible);
+        connect(m_assistantDockWidget->toggleViewAction(), &QAction::toggled, m_assistantAction, &QAction::setChecked);
+    }
+    ui->menuView->addAction(m_assistantAction);
+
     createToolChest();
 
     ui->menuView->addSeparator();
@@ -929,6 +962,13 @@ void PDFEditorMainWindow::createRibbon()
     m_markupsListAction->setToolTip(tr("Show the table of all markups, counts and measurements of all sheets with their status, the takeoff summary and the export to CSV or PDF"));
     m_actionManager->addAdditionalAction(m_markupsListAction);
 
+    m_assistantAction = new QAction(Helper::getIcon(QStringLiteral("ribbon-assistant")), tr("AI &Assistant"), this);
+    m_assistantAction->setObjectName("actionAssistant");
+    m_assistantAction->setCheckable(true);
+    m_assistantAction->setToolTip(tr("Ask Claude (AI) about the open document: summaries, fixture types, notes, photometric values and code checks. "
+                                     "Needs your own API key of the Claude API; the parts of the document it reads are sent to Anthropic."));
+    m_actionManager->addAdditionalAction(m_assistantAction);
+
     m_collapseRibbonAction = new QAction(Helper::getIcon(QStringLiteral("ribbon-ribbon-collapse")), tr("&Collapse the Ribbon"), this);
     m_collapseRibbonAction->setObjectName("actionCollapseRibbon");
     m_collapseRibbonAction->setCheckable(true);
@@ -999,6 +1039,9 @@ void PDFEditorMainWindow::createRibbon()
     group = m_ribbon->getGroup("home", "convert", tr("Convert"));
     group->addLargeAction(ui->actionMakeSearchable, tr("Make Searchable"));
     group->addLargeAction(ui->actionExport_to_Word, tr("To Word"));
+
+    group = m_ribbon->getGroup("home", "assistant", tr("Assistant"));
+    group->addLargeAction(m_assistantAction, tr("AI Assistant"));
 
     // Edit
     group = m_ribbon->getGroup("edit", "undo", tr("Undo"));
@@ -1842,6 +1885,11 @@ void PDFEditorMainWindow::setDocument(const pdf::PDFModifiedDocument& document)
     if (m_markupsListWidget)
     {
         m_markupsListWidget->setDocument(document);
+    }
+
+    if (m_assistantWidget)
+    {
+        m_assistantWidget->setDocument(document, m_programController->getOriginalFileName());
     }
 
     if (m_toolChestWidget)

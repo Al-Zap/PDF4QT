@@ -25,6 +25,7 @@
 #include "fixtureschedule.h"
 #include "footcandlestats.h"
 #include "lightingcodecheck.h"
+#include "fixturecountassistant.h"
 #include "lightingdialogs.h"
 #include "lightingshapetool.h"
 #include "lightingtable.h"
@@ -91,6 +92,7 @@ private slots:
     void parseFootcandleValues();
     void footcandleStatistics();
     void footcandleValuesFromText();
+    void assistantTools();
     void footcandleValuesOfRotatedText();
     void footcandleTable();
 
@@ -970,6 +972,103 @@ void LightingToolsTest::footcandleStatistics()
     QCOMPARE(FootcandleGrid::formatRatio(10.0, true), QString("10.0:1"));
     QCOMPARE(FootcandleGrid::formatRatio(3.0, false), QString("N/A"));
     QCOMPARE(FootcandleGrid::formatRatio(std::numeric_limits<PDFReal>::infinity(), true), QString("N/A"));
+}
+
+void LightingToolsTest::assistantTools()
+{
+    // Tools of the AI assistant: calculation points, a statistics table and the code check
+    QByteArray content;
+    content += "BT /F1 8 Tf 100 500 Td (0.5   1.2   2.4   3.6) Tj ET\n";
+    content += "BT /F1 8 Tf 100 480 Td (0.0) Tj ET\n";
+    content += "BT /F1 8 Tf 130 480 Td (1.1) Tj ET\n";
+    content += "BT /F1 10 Tf 600 400 Td (Calculation Summary) Tj ET\n";
+    content += "BT /F1 8 Tf 600 385 Td (Label) Tj ET\n";
+    content += "BT /F1 8 Tf 720 385 Td (Avg) Tj ET\n";
+    content += "BT /F1 8 Tf 760 385 Td (Max) Tj ET\n";
+    content += "BT /F1 8 Tf 800 385 Td (Min) Tj ET\n";
+    content += "BT /F1 8 Tf 600 372 Td (Parking Lot) Tj ET\n";
+    content += "BT /F1 8 Tf 720 372 Td (2.16) Tj ET\n";
+    content += "BT /F1 8 Tf 760 372 Td (5.9) Tj ET\n";
+    content += "BT /F1 8 Tf 800 372 Td (0.3) Tj ET\n";
+    const PDFDocument document = readPdf(createPdf(content));
+    pdf::PDFAssistantToolContext context(&document, "photometric.pdf");
+
+    pdf::PDFAssistantTools tools = FixtureCountAssistantTools::createTools();
+    QStringList names;
+    for (const pdf::PDFAssistantTool& tool : tools)
+    {
+        names << tool.name;
+        QVERIFY(!tool.mainThread);
+        QCOMPARE(tool.inputSchema.value("type").toString(), QString("object"));
+    }
+    QCOMPARE(names, QStringList({ "get_fixture_counts", "read_calculation_points", "read_table", "check_lighting_code" }));
+
+    // Region of the grid in the fractions of the displayed page (1224 x 792 points)
+    const QRectF gridRect = context.toView(0, QRectF(90, 470, 150, 45));
+    pdf::PDFAssistantToolResult result = FixtureCountAssistantTools::readCalculationPoints(context, QJsonObject{ { "page", 1 },
+        { "region", QJsonArray{ gridRect.left(), gridRect.top(), gridRect.right(), gridRect.bottom() } } });
+    QVERIFY2(!result.error, qPrintable(result.text));
+    QVERIFY2(result.text.contains("Values found: 6, used: 5 (zeros left out)"), qPrintable(result.text));
+    QVERIFY(result.text.contains("Maximum: 3.6"));
+    QVERIFY(result.text.contains("Minimum: 0.5"));
+    QVERIFY(result.text.contains("Max:Min: 7.20"));
+    QVERIFY(result.activity.contains("5 calculation points"));
+
+    result = FixtureCountAssistantTools::readCalculationPoints(context, QJsonObject{ { "page", 1 }, { "ignore_zeros", false },
+        { "region", QJsonArray{ gridRect.left(), gridRect.top(), gridRect.right(), gridRect.bottom() } } });
+    QVERIFY(result.text.contains("used: 6"));
+    QVERIFY(result.text.contains("not defined"));
+    QVERIFY(FixtureCountAssistantTools::readCalculationPoints(context, QJsonObject{ { "page", 2 } }).error);
+
+    // Statistics table
+    const QRectF tableRect = context.toView(0, QRectF(590, 360, 260, 55));
+    result = FixtureCountAssistantTools::readTable(context, QJsonObject{ { "page", 1 },
+        { "region", QJsonArray{ tableRect.left(), tableRect.top(), tableRect.right(), tableRect.bottom() } } });
+    QVERIFY2(!result.error, qPrintable(result.text));
+    QVERIFY2(result.text.contains("Parking Lot | 2.16 | 5.9 | 0.3"), qPrintable(result.text));
+    QVERIFY(result.text.contains("Statistics areas parsed"));
+    QVERIFY(result.text.contains("Parking Lot | fc | 2.16 | 5.90 | 0.30 | 7.20 | 19.67"));
+
+    // Code check with targets and with a preset
+    const QJsonArray areas{ QJsonObject{ { "label", "Parking Lot" }, { "average", 2.16 }, { "maximum", 5.9 }, { "minimum", 0.3 } },
+                            QJsonObject{ { "label", "Walkway" }, { "average", "1.0" }, { "maximum", 2.0 }, { "minimum", 0.5 } },
+                            QJsonObject{ { "label", "Drive" }, { "average", 1.5 } } };
+    result = FixtureCountAssistantTools::checkLightingCode(context, QJsonObject{ { "areas", areas },
+        { "targets", QJsonObject{ { "name", "Township" }, { "min_average", 1.0 }, { "max_avg_to_min", 4.0 } } } });
+    QVERIFY2(!result.error, qPrintable(result.text));
+    QVERIFY2(result.text.contains("Parking Lot | FAIL"), qPrintable(result.text));
+    QVERIFY(result.text.contains("Walkway | PASS"));
+    QVERIFY(result.text.contains("Passed: 1, failed: 1, missing values: 1"));
+
+    result = FixtureCountAssistantTools::checkLightingCode(context, QJsonObject{ { "areas", areas }, { "preset", "IES RP-20 parking, basic" } });
+    QVERIFY2(!result.error, qPrintable(result.text));
+    QVERIFY(result.text.contains("Parking Lot | PASS"));
+
+    // Lux targets are converted to the footcandles of the area
+    result = FixtureCountAssistantTools::checkLightingCode(context, QJsonObject{ { "areas", QJsonArray{ areas[0] } },
+        { "targets", QJsonObject{ { "unit", "lux" }, { "min_average", 20.0 } } } });
+    QVERIFY(result.text.contains("Parking Lot | PASS"));
+
+    QVERIFY(FixtureCountAssistantTools::checkLightingCode(context, QJsonObject{ { "areas", areas } }).error);
+    QVERIFY(FixtureCountAssistantTools::checkLightingCode(context, QJsonObject{ { "areas", areas }, { "preset", "nonsense" } }).error);
+    QVERIFY(FixtureCountAssistantTools::checkLightingCode(context, QJsonObject{ { "preset", "IES RP-20 parking, basic" } }).error);
+
+    // Fixture count of a document without markers and with markers
+    result = FixtureCountAssistantTools::getFixtureCounts(context, QJsonObject());
+    QVERIFY(!result.error);
+    QVERIFY(result.text.contains("no fixture count markers"));
+
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 1224, 792));
+    builder.build();
+    const FixtureType typeA = type("A1", FixtureMarkerShape::Circle, Qt::red, "Pole light");
+    FixtureCountEditor::createMarker(&builder, page, QPointF(300, 300), 10.0, typeA);
+    FixtureCountEditor::createMarker(&builder, page, QPointF(400, 300), 10.0, typeA);
+    const PDFDocument counted = builder.build();
+    pdf::PDFAssistantToolContext countedContext(&counted, QString());
+    result = FixtureCountAssistantTools::getFixtureCounts(countedContext, QJsonObject());
+    QVERIFY2(result.text.contains("Fixture count markers: 2 in total."), qPrintable(result.text));
+    QVERIFY(result.text.contains("A1 | Pole light"));
 }
 
 void LightingToolsTest::footcandleValuesFromText()

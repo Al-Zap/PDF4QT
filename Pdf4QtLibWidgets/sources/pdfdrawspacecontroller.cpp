@@ -1942,24 +1942,51 @@ void PDFDrawWidgetProxy::fitToDestinationRectangle(PDFInteger pageIndex, const Q
 {
     PDFDrawSpaceController::LayoutItem layoutItem = m_controller->getLayoutItemForPage(pageIndex);
     const PDFPage* page = m_controller->getDocument()->getCatalog()->getPage(pageIndex);
-    if (!layoutItem.isValid() || !page || !rectangle.isValid())
+
+    // Rectangle of a destination has its top above its bottom (y axis of the page
+    // goes up), so it must be normalized before it is checked.
+    const QRectF normalizedRectangle = rectangle.normalized();
+    if (!layoutItem.isValid() || !page || !normalizedRectangle.isValid())
     {
         goToPage(pageIndex);
         return;
     }
 
-    const QRectF normalizedRectangle = rectangle.normalized();
+    QSizeF destinationSizeMM = page->getRectMM(normalizedRectangle).size();
+    const PageRotation rotation = page->getPageRotation();
+    if (rotation == PageRotation::Rotate90 || rotation == PageRotation::Rotate270)
+    {
+        destinationSizeMM.transpose();
+    }
 
-    const QRectF destinationRectangleMM = page->getRectMM(normalizedRectangle);
-
-    if (destinationRectangleMM.isValid() && !qFuzzyIsNull(destinationRectangleMM.width()) && !qFuzzyIsNull(destinationRectangleMM.height()))
+    if (destinationSizeMM.isValid() && !qFuzzyIsNull(destinationSizeMM.width()) && !qFuzzyIsNull(destinationSizeMM.height()))
     {
         m_zoomMode = ZoomMode::Custom;
-        zoomImpl(getZoomToFitSize(ZoomHint::Fit, destinationRectangleMM.size()));
+        zoomImpl(getZoomToFitSize(ZoomHint::Fit, destinationSizeMM));
     }
 
     goToPage(pageIndex);
-    alignViewToPagePoint(pageIndex, normalizedRectangle.left(), normalizedRectangle.top());
+
+    // Rectangle is placed to the center of the view
+    layoutItem = m_controller->getLayoutItemForPage(pageIndex);
+    if (m_widget && layoutItem.isValid())
+    {
+        QRectF pageRect = fromDeviceSpace(layoutItem.pageRectMM);
+        QRectF placedRect = pageRect.translated(m_horizontalOffset - m_layout.blockRect.left(), m_verticalOffset - m_layout.blockRect.top());
+        QTransform matrix = QTransform(createPagePointToDevicePointMatrix(page, placedRect));
+        const QPointF rectangleCenter = matrix.map(normalizedRectangle.center());
+        const QPointF viewCenter = QRectF(m_widget->getDrawWidget()->getWidget()->rect()).center();
+        const QPoint delta = (viewCenter - rectangleCenter).toPoint();
+
+        if (!delta.isNull())
+        {
+            scrollByPixels(delta);
+        }
+    }
+    else
+    {
+        alignViewToPagePoint(pageIndex, normalizedRectangle.left(), normalizedRectangle.bottom());
+    }
 }
 
 void PDFDrawWidgetProxy::goToDestination(const PDFDestination& destination)

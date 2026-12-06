@@ -69,6 +69,7 @@ public:
     virtual QString getPluginMenuName() const override;
     virtual PluginMenuLocation getPluginMenuLocation() const override;
     virtual QString getToolbarSection() const override;
+    virtual pdf::PDFAssistantTools getAssistantTools() const override;
 
 private:
     void onCountToolActivityChanged(bool active);

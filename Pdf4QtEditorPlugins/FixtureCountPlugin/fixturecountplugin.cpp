@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "fixturecountplugin.h"
+#include "fixturecountassistant.h"
 #include "fixturecountpanel.h"
 #include "fixturecounttool.h"
 #include "fixturesimilarsearch.h"
@@ -223,6 +224,11 @@ pdf::PDFPlugin::PluginMenuLocation FixtureCountPlugin::getPluginMenuLocation() c
 QString FixtureCountPlugin::getToolbarSection() const
 {
     return QStringLiteral("lighting");
+}
+
+pdf::PDFAssistantTools FixtureCountPlugin::getAssistantTools() const
+{
+    return FixtureCountAssistantTools::createTools();
 }
 
 void FixtureCountPlugin::onCountToolActivityChanged(bool active)
