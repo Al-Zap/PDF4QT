@@ -21,6 +21,7 @@ private slots:
     void deletionRespectsFlags_data();
     void deletionRespectsFlags();
     void activationDoesNotIndexDocument();
+    void rectangleAndFreehandHaveStandardTypes();
 
 private:
     QTemporaryDir m_settingsDirectory;
@@ -144,6 +145,91 @@ void AnnotationToolsTest::activationDoesNotIndexDocument()
     redact.setActive(true);
     redact.setActive(false);
     QCOMPARE(indexing.count(), 0);
+}
+
+void AnnotationToolsTest::rectangleAndFreehandHaveStandardTypes()
+{
+    pdf::PDFDocumentBuilder builder;
+    builder.appendPage(QRectF(0, 0, 200, 200));
+    AnnotationFixture fixture(builder.build());
+    auto* proxy = fixture.widget.getDrawWidgetProxy();
+    pdf::PDFDocumentPointer modifiedDocument;
+    QObject::connect(&fixture.tools, &pdf::PDFToolManager::documentModified, &fixture.tools, [&modifiedDocument](pdf::PDFModifiedDocument document)
+    {
+        modifiedDocument = document;
+    });
+
+    const QTransform pageToDevice = proxy->getSnapshot().items.front().pageToDeviceMatrix;
+    auto sendMouse = [&fixture, &pageToDevice](pdf::PDFWidgetTool& tool, QEvent::Type type, QPointF pagePoint, Qt::MouseButtons buttons)
+    {
+        const QPoint position = pageToDevice.map(pagePoint).toPoint();
+        const Qt::MouseButton button = type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton;
+        QMouseEvent event(type, position, position, button, buttons, Qt::NoModifier);
+        switch (type)
+        {
+            case QEvent::MouseButtonPress:
+                tool.mousePressEvent(&fixture.widget, &event);
+                break;
+            case QEvent::MouseButtonRelease:
+                tool.mouseReleaseEvent(&fixture.widget, &event);
+                break;
+            default:
+                tool.mouseMoveEvent(&fixture.widget, &event);
+                break;
+        }
+    };
+    auto getSubtype = [&modifiedDocument]() -> QByteArray
+    {
+        if (!modifiedDocument)
+        {
+            return QByteArray();
+        }
+        const pdf::PDFPage* page = modifiedDocument->getCatalog()->getPage(0);
+        if (page->getAnnotations().empty())
+        {
+            return QByteArray();
+        }
+        const pdf::PDFDictionary* dictionary = modifiedDocument->getDictionaryFromObject(modifiedDocument->getObjectByReference(page->getAnnotations().back()));
+        return dictionary ? modifiedDocument->getObject(dictionary->get("Subtype")).getString() : QByteArray();
+    };
+
+    // A rectangle is a square annotation (other programs list it as a rectangle, not as a polygon)
+    QAction rectangleAction;
+    pdf::PDFCreateLineTypeTool rectangle(proxy, &fixture.tools, pdf::PDFCreateLineTypeTool::Type::Rectangle, &rectangleAction, nullptr);
+    rectangle.setDocument(pdf::PDFModifiedDocument(&fixture.document, nullptr));
+    rectangle.setActive(true);
+    sendMouse(rectangle, QEvent::MouseMove, QPointF(40, 40), Qt::NoButton);
+    sendMouse(rectangle, QEvent::MouseButtonPress, QPointF(40, 40), Qt::LeftButton);
+    sendMouse(rectangle, QEvent::MouseMove, QPointF(120, 100), Qt::LeftButton);
+    sendMouse(rectangle, QEvent::MouseButtonRelease, QPointF(120, 100), Qt::NoButton);
+    QCOMPARE(getSubtype(), QByteArray("Square"));
+    rectangle.setActive(false);
+
+    // A cloud is still a polygon with the cloudy border
+    modifiedDocument.reset();
+    QAction cloudAction;
+    pdf::PDFCreateLineTypeTool cloud(proxy, &fixture.tools, pdf::PDFCreateLineTypeTool::Type::CloudRectangle, &cloudAction, nullptr);
+    cloud.setDocument(pdf::PDFModifiedDocument(&fixture.document, nullptr));
+    cloud.setActive(true);
+    sendMouse(cloud, QEvent::MouseMove, QPointF(40, 40), Qt::NoButton);
+    sendMouse(cloud, QEvent::MouseButtonPress, QPointF(40, 40), Qt::LeftButton);
+    sendMouse(cloud, QEvent::MouseMove, QPointF(120, 100), Qt::LeftButton);
+    sendMouse(cloud, QEvent::MouseButtonRelease, QPointF(120, 100), Qt::NoButton);
+    QCOMPARE(getSubtype(), QByteArray("Polygon"));
+    cloud.setActive(false);
+
+    // A freehand drawing is an ink annotation
+    modifiedDocument.reset();
+    QAction freehandAction;
+    pdf::PDFCreateFreehandCurveTool freehand(proxy, &fixture.tools, &freehandAction, nullptr);
+    freehand.setDocument(pdf::PDFModifiedDocument(&fixture.document, nullptr));
+    freehand.setActive(true);
+    sendMouse(freehand, QEvent::MouseButtonPress, QPointF(40, 40), Qt::LeftButton);
+    sendMouse(freehand, QEvent::MouseMove, QPointF(60, 70), Qt::LeftButton);
+    sendMouse(freehand, QEvent::MouseMove, QPointF(90, 80), Qt::LeftButton);
+    sendMouse(freehand, QEvent::MouseButtonRelease, QPointF(120, 60), Qt::NoButton);
+    QCOMPARE(getSubtype(), QByteArray("Ink"));
+    freehand.setActive(false);
 }
 
 QTEST_MAIN(AnnotationToolsTest)

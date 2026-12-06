@@ -172,9 +172,21 @@ PDFMarkupsListWidget::PDFMarkupsListWidget(pdf::PDFDrawWidgetProxy* proxy, QWidg
 
     m_statusButton->setObjectName("markupsStatusButton");
     m_statusButton->setText(tr("Set Status"));
-    m_statusButton->setToolTip(tr("Set the review status of the selected markups"));
+    m_statusButton->setToolTip(tr("Set the review status of the selected markups (keys 1 to 5 in the list)"));
     m_statusButton->setPopupMode(QToolButton::InstantPopup);
     m_statusButton->setMenu(createStatusMenu(m_statusButton));
+
+    // Keys 1 - 5 set the status of the selected markups in the list
+    for (int i = 0; i < int(pdf::PDFMarkupStatus::LastStatus); ++i)
+    {
+        const pdf::PDFMarkupStatus status = pdf::PDFMarkupStatus(i);
+        QAction* action = new QAction(pdf::PDFMarkupsList::getStatusName(status), m_tableView);
+        action->setObjectName(QString("actionMarkupStatusKey%1").arg(i + 1));
+        action->setShortcut(QKeySequence(Qt::Key_1 + i));
+        action->setShortcutContext(Qt::WidgetShortcut);
+        connect(action, &QAction::triggered, this, [this, status]() { setSelectedStatus(status); });
+        m_tableView->addAction(action);
+    }
 
     m_summaryButton->setObjectName("markupsSummaryButton");
     m_summaryButton->setText(tr("Takeoff Summary"));
@@ -334,6 +346,8 @@ QMenu* PDFMarkupsListWidget::createStatusMenu(QWidget* parent)
         const pdf::PDFMarkupStatus status = pdf::PDFMarkupStatus(i);
         QAction* action = menu->addAction(PDFMarkupsListWidgetHelper::createColorIcon(PDFMarkupsListWidgetHelper::getStatusColor(status), 16), pdf::PDFMarkupsList::getStatusName(status));
         action->setObjectName(QString("actionMarkupStatus%1").arg(QString::fromLatin1(pdf::PDFMarkupsList::getStateName(status))));
+        action->setShortcut(QKeySequence(Qt::Key_1 + i));
+        action->setShortcutContext(Qt::WidgetShortcut);
         connect(action, &QAction::triggered, this, [this, status]() { setSelectedStatus(status); });
     }
     return menu;

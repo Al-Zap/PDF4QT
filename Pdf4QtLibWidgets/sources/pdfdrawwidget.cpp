@@ -33,6 +33,7 @@
 #include <QPainter>
 #include <QGridLayout>
 #include <QKeyEvent>
+#include <QCursor>
 #include <QApplication>
 #include <QPixmapCache>
 #include <QColorSpace>
@@ -114,6 +115,17 @@ bool PDFWidget::focusNextPrevChild(bool next)
     if (m_formManager && m_formManager->focusNextPrevFormField(next))
     {
         return true;
+    }
+
+    // Tab cycles through the markups overlapping under the cursor
+    if (m_annotationManager && m_drawWidget)
+    {
+        QWidget* drawWidget = m_drawWidget->getWidget();
+        const QPoint position = drawWidget->mapFromGlobal(QCursor::pos());
+        if (drawWidget->rect().contains(position) && m_annotationManager->cycleSelectionAt(position, next))
+        {
+            return true;
+        }
     }
 
     return QWidget::focusNextPrevChild(next);
