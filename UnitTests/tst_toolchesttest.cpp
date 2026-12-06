@@ -983,7 +983,14 @@ void ToolChestTest::sequenceShapes()
     const QImage filled = PDFSequenceLibrary::renderPreview(sequence, "P1", 2.0);
     sequence.filled = false;
     const QImage transparent = PDFSequenceLibrary::renderPreview(sequence, "P1", 2.0);
-    QVERIFY(countOpaquePixels(filled) > countOpaquePixels(transparent) * 2);
+    QVERIFY(countOpaquePixels(filled) > countOpaquePixels(transparent));
+
+    // Point inside of the circle below its border (border is 2 pt = 4 px, the text
+    // is in the middle) is white or transparent
+    const QColor filledColor = filled.convertToFormat(QImage::Format_ARGB32).pixelColor(filled.width() / 2, 9);
+    const QColor transparentColor = transparent.convertToFormat(QImage::Format_ARGB32).pixelColor(transparent.width() / 2, 9);
+    QCOMPARE(filledColor, QColor(Qt::white));
+    QCOMPARE(transparentColor.alpha(), 0);
 }
 
 void ToolChestTest::sequenceAnnotation()
