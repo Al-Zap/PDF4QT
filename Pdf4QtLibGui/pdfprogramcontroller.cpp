@@ -270,6 +270,7 @@ void PDFActionManager::initActions(QSize iconSize, bool initializeStampActions)
     setShortcut(BookmarkGoToPrevious, QKeySequence("Ctrl+,"));
     setShortcut(FullscreenMode, QKeySequence("Ctrl+L"));
     setShortcut(PageGeometry, QKeySequence("Ctrl+Shift+R"));
+    setShortcut(ToolZoomBox, QKeySequence(Qt::Key_Z));
 
     if (hasActions({ CreateStickyNoteComment, CreateStickyNoteHelp, CreateStickyNoteInsert, CreateStickyNoteKey, CreateStickyNoteNewParagraph, CreateStickyNoteNote, CreateStickyNoteParagraph }))
     {
@@ -1227,6 +1228,7 @@ void PDFProgramController::initializeToolManager()
     actions.magnifierAction = m_actionManager->getAction(PDFActionManager::ToolMagnifier);
     actions.screenshotToolAction = m_actionManager->getAction(PDFActionManager::ToolScreenshot);
     actions.extractImageAction = m_actionManager->getAction(PDFActionManager::ToolExtractImage);
+    actions.zoomBoxAction = m_actionManager->getAction(PDFActionManager::ToolZoomBox);
     m_toolManager = new pdf::PDFToolManager(m_pdfWidget->getDrawWidgetProxy(), actions, this, m_mainWindow);
     m_pdfWidget->setToolManager(m_toolManager);
     updateMagnifierToolSettings();
@@ -2434,18 +2436,20 @@ void PDFProgramController::onActionRemoveStampsTriggered()
     }
 
     const pdf::PDFInteger headerFooterPages = pdf::PDFPageStamper::getStampedPageCount(m_pdfDocument.data(), pdf::PDFPageStamper::HeaderFooter);
+    const pdf::PDFInteger batesPages = pdf::PDFPageStamper::getStampedPageCount(m_pdfDocument.data(), pdf::PDFPageStamper::Bates);
     const pdf::PDFInteger watermarkPages = pdf::PDFPageStamper::getStampedPageCount(m_pdfDocument.data(), pdf::PDFPageStamper::Watermark);
-    if (headerFooterPages == 0 && watermarkPages == 0)
+    if (headerFooterPages == 0 && batesPages == 0 && watermarkPages == 0)
     {
         QMessageBox::information(m_mainWindow, QApplication::applicationDisplayName(), tr("The document has no headers, footers, Bates numbers or watermarks added by this application."));
         return;
     }
 
     QMessageBox messageBox(QMessageBox::Question, tr("Remove Headers, Footers and Watermarks"),
-                           tr("Headers, footers and Bates numbers are on %1 pages, watermarks on %2 pages. Which of them do you want to remove?").arg(headerFooterPages).arg(watermarkPages),
+                           tr("Headers and footers are on %1 pages, Bates numbers on %2 pages, watermarks on %3 pages. Which of them do you want to remove?").arg(headerFooterPages).arg(batesPages).arg(watermarkPages),
                            QMessageBox::NoButton, m_mainWindow);
     QPushButton* allButton = messageBox.addButton(tr("All"), QMessageBox::AcceptRole);
     QPushButton* headerFooterButton = headerFooterPages > 0 ? messageBox.addButton(tr("Headers and Footers"), QMessageBox::AcceptRole) : nullptr;
+    QPushButton* batesButton = batesPages > 0 ? messageBox.addButton(tr("Bates Numbers"), QMessageBox::AcceptRole) : nullptr;
     QPushButton* watermarkButton = watermarkPages > 0 ? messageBox.addButton(tr("Watermarks"), QMessageBox::AcceptRole) : nullptr;
     messageBox.addButton(QMessageBox::Cancel);
     messageBox.setDefaultButton(allButton);
@@ -2459,6 +2463,10 @@ void PDFProgramController::onActionRemoveStampsTriggered()
     else if (headerFooterButton && messageBox.clickedButton() == headerFooterButton)
     {
         kinds = pdf::PDFPageStamper::HeaderFooter;
+    }
+    else if (batesButton && messageBox.clickedButton() == batesButton)
+    {
+        kinds = pdf::PDFPageStamper::Bates;
     }
     else if (watermarkButton && messageBox.clickedButton() == watermarkButton)
     {
@@ -2974,10 +2982,7 @@ void PDFProgramController::readSettings(Settings settingsFlags)
     if (settingsFlags.testFlag(RecentFileSettings) && m_recentFileManager)
     {
         // Load recent files
-        settings.beginGroup("RecentFiles");
-        m_recentFileManager->setRecentFilesLimit(settings.value("MaximumRecentFilesCount", PDFRecentFileManager::getDefaultRecentFiles()).toInt());
-        m_recentFileManager->setRecentFiles(settings.value("RecentFileList", QStringList()).toStringList());
-        settings.endGroup();
+        m_recentFileManager->load();
     }
 
     if (settingsFlags.testFlag(CertificateSettings))
@@ -3904,11 +3909,8 @@ void PDFProgramController::writeSettings()
     }
     settings.endGroup();
 
-    // Save recent files
-    settings.beginGroup("RecentFiles");
-    settings.setValue("MaximumRecentFilesCount", m_recentFileManager->getRecentFilesLimit());
-    settings.setValue("RecentFileList", m_recentFileManager->getRecentFiles());
-    settings.endGroup();
+    // Recent files are saved by the recent file manager, when they change
+    // (the list is shared by all windows, a window must not write its old copy)
 
     // Save allowed plugins
     settings.beginGroup("Plugins");

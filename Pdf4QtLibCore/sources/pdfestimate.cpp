@@ -22,6 +22,7 @@
 
 #include "pdfestimate.h"
 #include "pdfdocxexporter.h"
+#include "pdfxlsxwriter.h"
 
 #include <QDir>
 #include <QFile>
@@ -32,7 +33,6 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QStandardPaths>
-#include <QXmlStreamWriter>
 
 #include <algorithm>
 #include <map>
@@ -46,41 +46,6 @@ class PDFEstimatorHelper
 public:
     PDFEstimatorHelper() = delete;
 
-    /// Cell of a sheet of the XLSX workbook
-    struct Cell
-    {
-        enum class Type
-        {
-            Empty,
-            Text,
-            Number,
-            Formula
-        };
-
-        Type type = Type::Empty;
-        QString text;           ///< Text, or the formula
-        PDFReal value = 0.0;    ///< Number, or the cached value of the formula
-        int style = 0;
-
-        static Cell createText(QString text, int style = 0) { return Cell{ Type::Text, std::move(text), 0.0, style }; }
-        static Cell createNumber(PDFReal value, int style) { return Cell{ Type::Number, QString(), value, style }; }
-        static Cell createFormula(QString formula, PDFReal value, int style) { return Cell{ Type::Formula, std::move(formula), value, style }; }
-    };
-
-    using Row = std::vector<Cell>;
-
-    /// Styles of the cells (indices of cellXfs of the styles part)
-    enum Style
-    {
-        StyleDefault = 0,
-        StyleBold = 1,
-        StyleNumber = 2,
-        StyleCurrency = 3,
-        StyleBoldCurrency = 4,
-        StylePercent = 5,
-        StyleTitle = 6
-    };
-
     /// Returns the unit normalized for the comparison (lower case, trimmed)
     static QString normalizeUnit(const QString& unit);
 
@@ -90,27 +55,13 @@ public:
     /// Returns the length unit of an area unit (sq ft -> ft, m² -> m)
     static QString getLengthUnitOfArea(const QString& unit);
 
-    /// Returns the name of the column of the spreadsheet (0 = A, 26 = AA)
-    static QString getColumnName(int column);
-
-    /// Formats a number for the files (decimal point, no thousands separators)
-    static QString formatNumber(PDFReal value);
-
     /// Formats an amount of money for the tables (two decimals)
     static QString formatAmount(PDFReal value);
 
     /// Returns the locale used for the amounts of money
     static QLocale getCurrencyLocale();
-
-    /// Creates the XML of a worksheet
-    static QByteArray createSheet(const std::vector<Row>& rows, const std::vector<int>& columnWidths);
-
-    /// Creates the XML of the styles part
-    static QByteArray createStyles();
-
-    /// Returns the text of a formula string literal ("Material" with doubled quotes)
-    static QString quoteFormulaText(const QString& text);
 };
+
 
 QString PDFEstimatorHelper::normalizeUnit(const QString& unit)
 {
@@ -198,24 +149,6 @@ QString PDFEstimatorHelper::getLengthUnitOfArea(const QString& unit)
     return QString();
 }
 
-QString PDFEstimatorHelper::getColumnName(int column)
-{
-    QString name;
-    int value = column + 1;
-    while (value > 0)
-    {
-        const int remainder = (value - 1) % 26;
-        name.prepend(QChar('A' + remainder));
-        value = (value - 1) / 26;
-    }
-    return name;
-}
-
-QString PDFEstimatorHelper::formatNumber(PDFReal value)
-{
-    return QString::number(value, 'g', 15);
-}
-
 QString PDFEstimatorHelper::formatAmount(PDFReal value)
 {
     return QString::number(value, 'f', 2);
@@ -229,225 +162,6 @@ QLocale PDFEstimatorHelper::getCurrencyLocale()
         locale = QLocale(QLocale::English, QLocale::UnitedStates);
     }
     return locale;
-}
-
-QString PDFEstimatorHelper::quoteFormulaText(const QString& text)
-{
-    QString escapedText = text;
-    escapedText.replace(QChar('"'), QStringLiteral("\"\""));
-    return QString("\"%1\"").arg(escapedText);
-}
-
-QByteArray PDFEstimatorHelper::createSheet(const std::vector<Row>& rows, const std::vector<int>& columnWidths)
-{
-    QByteArray data;
-    QXmlStreamWriter writer(&data);
-    writer.writeStartDocument(QStringLiteral("1.0"), true);
-    writer.writeStartElement(QStringLiteral("worksheet"));
-    writer.writeDefaultNamespace(QStringLiteral("http://schemas.openxmlformats.org/spreadsheetml/2006/main"));
-
-    if (!columnWidths.empty())
-    {
-        writer.writeStartElement(QStringLiteral("cols"));
-        for (size_t i = 0; i < columnWidths.size(); ++i)
-        {
-            writer.writeStartElement(QStringLiteral("col"));
-            writer.writeAttribute(QStringLiteral("min"), QString::number(i + 1));
-            writer.writeAttribute(QStringLiteral("max"), QString::number(i + 1));
-            writer.writeAttribute(QStringLiteral("width"), QString::number(columnWidths[i]));
-            writer.writeAttribute(QStringLiteral("customWidth"), QStringLiteral("1"));
-            writer.writeEndElement();
-        }
-        writer.writeEndElement();
-    }
-
-    writer.writeStartElement(QStringLiteral("sheetData"));
-    for (size_t rowIndex = 0; rowIndex < rows.size(); ++rowIndex)
-    {
-        const QString rowName = QString::number(rowIndex + 1);
-        writer.writeStartElement(QStringLiteral("row"));
-        writer.writeAttribute(QStringLiteral("r"), rowName);
-
-        const Row& row = rows[rowIndex];
-        for (size_t columnIndex = 0; columnIndex < row.size(); ++columnIndex)
-        {
-            const Cell& cell = row[columnIndex];
-            if (cell.type == Cell::Type::Empty)
-            {
-                continue;
-            }
-
-            writer.writeStartElement(QStringLiteral("c"));
-            writer.writeAttribute(QStringLiteral("r"), getColumnName(int(columnIndex)) + rowName);
-            if (cell.style != StyleDefault)
-            {
-                writer.writeAttribute(QStringLiteral("s"), QString::number(cell.style));
-            }
-
-            switch (cell.type)
-            {
-                case Cell::Type::Text:
-                    // Inline strings are always texts, a text starting with '=' is never a formula
-                    writer.writeAttribute(QStringLiteral("t"), QStringLiteral("inlineStr"));
-                    writer.writeStartElement(QStringLiteral("is"));
-                    writer.writeStartElement(QStringLiteral("t"));
-                    if (cell.text != cell.text.trimmed())
-                    {
-                        writer.writeAttribute(QStringLiteral("xml:space"), QStringLiteral("preserve"));
-                    }
-                    writer.writeCharacters(cell.text);
-                    writer.writeEndElement();
-                    writer.writeEndElement();
-                    break;
-
-                case Cell::Type::Number:
-                    writer.writeTextElement(QStringLiteral("v"), formatNumber(cell.value));
-                    break;
-
-                case Cell::Type::Formula:
-                    writer.writeTextElement(QStringLiteral("f"), cell.text);
-                    writer.writeTextElement(QStringLiteral("v"), formatNumber(cell.value));
-                    break;
-
-                default:
-                    break;
-            }
-
-            writer.writeEndElement();
-        }
-
-        writer.writeEndElement();
-    }
-    writer.writeEndElement();
-
-    writer.writeEndElement();
-    writer.writeEndDocument();
-    return data;
-}
-
-QByteArray PDFEstimatorHelper::createStyles()
-{
-    QString currencySymbol = getCurrencyLocale().currencySymbol();
-    if (currencySymbol.isEmpty())
-    {
-        currencySymbol = QStringLiteral("$");
-    }
-    currencySymbol.replace(QChar('"'), QString());
-    const QString currencyFormat = QString("\"%1\"#,##0.00").arg(currencySymbol);
-
-    QByteArray data;
-    QXmlStreamWriter writer(&data);
-    writer.writeStartDocument(QStringLiteral("1.0"), true);
-    writer.writeStartElement(QStringLiteral("styleSheet"));
-    writer.writeDefaultNamespace(QStringLiteral("http://schemas.openxmlformats.org/spreadsheetml/2006/main"));
-
-    writer.writeStartElement(QStringLiteral("numFmts"));
-    writer.writeAttribute(QStringLiteral("count"), QStringLiteral("3"));
-    auto writeNumberFormat = [&writer](int id, const QString& code)
-    {
-        writer.writeStartElement(QStringLiteral("numFmt"));
-        writer.writeAttribute(QStringLiteral("numFmtId"), QString::number(id));
-        writer.writeAttribute(QStringLiteral("formatCode"), code);
-        writer.writeEndElement();
-    };
-    writeNumberFormat(164, QStringLiteral("#,##0.00"));
-    writeNumberFormat(165, currencyFormat);
-    writeNumberFormat(166, QStringLiteral("0.00%"));
-    writer.writeEndElement();
-
-    writer.writeStartElement(QStringLiteral("fonts"));
-    writer.writeAttribute(QStringLiteral("count"), QStringLiteral("3"));
-    auto writeFont = [&writer](bool bold, int size)
-    {
-        writer.writeStartElement(QStringLiteral("font"));
-        if (bold)
-        {
-            writer.writeEmptyElement(QStringLiteral("b"));
-        }
-        writer.writeEmptyElement(QStringLiteral("sz"));
-        writer.writeAttribute(QStringLiteral("val"), QString::number(size));
-        writer.writeEmptyElement(QStringLiteral("name"));
-        writer.writeAttribute(QStringLiteral("val"), QStringLiteral("Calibri"));
-        writer.writeEndElement();
-    };
-    writeFont(false, 11);
-    writeFont(true, 11);
-    writeFont(true, 14);
-    writer.writeEndElement();
-
-    writer.writeStartElement(QStringLiteral("fills"));
-    writer.writeAttribute(QStringLiteral("count"), QStringLiteral("2"));
-    for (const QString& pattern : { QStringLiteral("none"), QStringLiteral("gray125") })
-    {
-        writer.writeStartElement(QStringLiteral("fill"));
-        writer.writeEmptyElement(QStringLiteral("patternFill"));
-        writer.writeAttribute(QStringLiteral("patternType"), pattern);
-        writer.writeEndElement();
-    }
-    writer.writeEndElement();
-
-    writer.writeStartElement(QStringLiteral("borders"));
-    writer.writeAttribute(QStringLiteral("count"), QStringLiteral("1"));
-    writer.writeStartElement(QStringLiteral("border"));
-    for (const QString& side : { QStringLiteral("left"), QStringLiteral("right"), QStringLiteral("top"), QStringLiteral("bottom"), QStringLiteral("diagonal") })
-    {
-        writer.writeEmptyElement(side);
-    }
-    writer.writeEndElement();
-    writer.writeEndElement();
-
-    writer.writeStartElement(QStringLiteral("cellStyleXfs"));
-    writer.writeAttribute(QStringLiteral("count"), QStringLiteral("1"));
-    writer.writeEmptyElement(QStringLiteral("xf"));
-    writer.writeAttribute(QStringLiteral("numFmtId"), QStringLiteral("0"));
-    writer.writeAttribute(QStringLiteral("fontId"), QStringLiteral("0"));
-    writer.writeAttribute(QStringLiteral("fillId"), QStringLiteral("0"));
-    writer.writeAttribute(QStringLiteral("borderId"), QStringLiteral("0"));
-    writer.writeEndElement();
-
-    // Order of the formats is the order of the enumeration Style
-    const std::array<std::pair<int, int>, 7> formats = {
-        std::make_pair(0, 0),       // StyleDefault
-        std::make_pair(0, 1),       // StyleBold
-        std::make_pair(164, 0),     // StyleNumber
-        std::make_pair(165, 0),     // StyleCurrency
-        std::make_pair(165, 1),     // StyleBoldCurrency
-        std::make_pair(166, 0),     // StylePercent
-        std::make_pair(0, 2)        // StyleTitle
-    };
-
-    writer.writeStartElement(QStringLiteral("cellXfs"));
-    writer.writeAttribute(QStringLiteral("count"), QString::number(formats.size()));
-    for (const auto& [numberFormat, font] : formats)
-    {
-        writer.writeEmptyElement(QStringLiteral("xf"));
-        writer.writeAttribute(QStringLiteral("numFmtId"), QString::number(numberFormat));
-        writer.writeAttribute(QStringLiteral("fontId"), QString::number(font));
-        writer.writeAttribute(QStringLiteral("fillId"), QStringLiteral("0"));
-        writer.writeAttribute(QStringLiteral("borderId"), QStringLiteral("0"));
-        writer.writeAttribute(QStringLiteral("xfId"), QStringLiteral("0"));
-        if (numberFormat != 0)
-        {
-            writer.writeAttribute(QStringLiteral("applyNumberFormat"), QStringLiteral("1"));
-        }
-        if (font != 0)
-        {
-            writer.writeAttribute(QStringLiteral("applyFont"), QStringLiteral("1"));
-        }
-    }
-    writer.writeEndElement();
-
-    writer.writeStartElement(QStringLiteral("cellStyles"));
-    writer.writeAttribute(QStringLiteral("count"), QStringLiteral("1"));
-    writer.writeEmptyElement(QStringLiteral("cellStyle"));
-    writer.writeAttribute(QStringLiteral("name"), QStringLiteral("Normal"));
-    writer.writeAttribute(QStringLiteral("xfId"), QStringLiteral("0"));
-    writer.writeAttribute(QStringLiteral("builtinId"), QStringLiteral("0"));
-    writer.writeEndElement();
-
-    writer.writeEndElement();
-    writer.writeEndDocument();
-    return data;
 }
 
 QJsonObject PDFCostItem::toJson() const
@@ -1180,19 +894,19 @@ std::vector<QStringList> PDFEstimator::createItemTotalsTable(const PDFEstimate& 
 
 QByteArray PDFEstimator::createXlsx(const PDFEstimate& estimate, const QString& title, bool compress)
 {
-    using Cell = PDFEstimatorHelper::Cell;
-    using Row = PDFEstimatorHelper::Row;
+    using Cell = PDFXlsxWorkbook::Cell;
+    using Row = PDFXlsxWorkbook::Row;
 
     // Sheet of the estimate: title, header, lines, totals (formulas)
     std::vector<Row> rows;
-    rows.push_back({ Cell::createText(title.isEmpty() ? PDFTranslationContext::tr("Estimate") : PDFTranslationContext::tr("Estimate - %1").arg(title), PDFEstimatorHelper::StyleTitle) });
+    rows.push_back({ Cell::createText(title.isEmpty() ? PDFTranslationContext::tr("Estimate") : PDFTranslationContext::tr("Estimate - %1").arg(title), PDFXlsxWorkbook::StyleTitle) });
     rows.push_back({ });
 
     Row header;
     const std::vector<QStringList> headerTable = createTable(estimate);
     for (const QString& text : headerTable.front())
     {
-        header.push_back(Cell::createText(text, PDFEstimatorHelper::StyleBold));
+        header.push_back(Cell::createText(text, PDFXlsxWorkbook::StyleBold));
     }
     rows.push_back(header);
 
@@ -1203,17 +917,17 @@ QByteArray PDFEstimator::createXlsx(const PDFEstimate& estimate, const QString& 
 
         Row row;
         row.push_back(Cell::createText(line.takeoffLabel));
-        row.push_back(Cell::createNumber(line.takeoffQuantity, PDFEstimatorHelper::StyleNumber));
+        row.push_back(Cell::createNumber(line.takeoffQuantity, PDFXlsxWorkbook::StyleNumber));
         row.push_back(Cell::createText(line.takeoffUnit));
 
         if (line.priced)
         {
             row.push_back(Cell::createText(line.itemName));
             row.push_back(Cell::createText(getCategoryName(line.category)));
-            row.push_back(Cell::createNumber(line.quantity, PDFEstimatorHelper::StyleNumber));
+            row.push_back(Cell::createNumber(line.quantity, PDFXlsxWorkbook::StyleNumber));
             row.push_back(Cell::createText(line.unit));
-            row.push_back(Cell::createNumber(line.unitCost, PDFEstimatorHelper::StyleCurrency));
-            row.push_back(Cell::createFormula(QString("F%1*H%1").arg(rowName), line.total, PDFEstimatorHelper::StyleCurrency));
+            row.push_back(Cell::createNumber(line.unitCost, PDFXlsxWorkbook::StyleCurrency));
+            row.push_back(Cell::createFormula(QString("F%1*H%1").arg(rowName), line.total, PDFXlsxWorkbook::StyleCurrency));
         }
         else
         {
@@ -1249,29 +963,30 @@ QByteArray PDFEstimator::createXlsx(const PDFEstimate& estimate, const QString& 
         {
             materialRow = int(rows.size()) + 1;
         }
-        rows.push_back(createTotalRow(categoryName, PDFEstimatorHelper::StyleDefault, Cell(),
-                                      Cell::createFormula(QString("SUMIF(%1,%2,%3)").arg(categoryRange, PDFEstimatorHelper::quoteFormulaText(categoryName), totalRange),
-                                                          estimate.categoryTotals[i], PDFEstimatorHelper::StyleCurrency)));
+        rows.push_back(createTotalRow(categoryName, PDFXlsxWorkbook::StyleDefault, Cell(),
+                                      Cell::createFormula(QString("SUMIF(%1,%2,%3)").arg(categoryRange, PDFXlsxWorkbook::quoteFormulaText(categoryName), totalRange),
+                                                          estimate.categoryTotals[i], PDFXlsxWorkbook::StyleCurrency)));
     }
 
     const int subtotalRow = int(rows.size()) + 1;
-    rows.push_back(createTotalRow(PDFTranslationContext::tr("Subtotal"), PDFEstimatorHelper::StyleBold, Cell(),
-                                  Cell::createFormula(QString("SUM(%1)").arg(totalRange), estimate.subtotal, PDFEstimatorHelper::StyleBoldCurrency)));
+    rows.push_back(createTotalRow(PDFTranslationContext::tr("Subtotal"), PDFXlsxWorkbook::StyleBold, Cell(),
+                                  Cell::createFormula(QString("SUM(%1)").arg(totalRange), estimate.subtotal, PDFXlsxWorkbook::StyleBoldCurrency)));
 
     const int taxRow = int(rows.size()) + 1;
-    rows.push_back(createTotalRow(PDFTranslationContext::tr("Sales Tax on Material"), PDFEstimatorHelper::StyleDefault,
-                                  Cell::createNumber(estimate.materialTaxPercent / 100.0, PDFEstimatorHelper::StylePercent),
-                                  Cell::createFormula(QString("I%1*H%2").arg(materialRow).arg(taxRow), estimate.tax, PDFEstimatorHelper::StyleCurrency)));
+    rows.push_back(createTotalRow(PDFTranslationContext::tr("Sales Tax on Material"), PDFXlsxWorkbook::StyleDefault,
+                                  Cell::createNumber(estimate.materialTaxPercent / 100.0, PDFXlsxWorkbook::StylePercent),
+                                  Cell::createFormula(QString("I%1*H%2").arg(materialRow).arg(taxRow), estimate.tax, PDFXlsxWorkbook::StyleCurrency)));
 
     const int markupRow = int(rows.size()) + 1;
-    rows.push_back(createTotalRow(PDFTranslationContext::tr("Overhead & Profit"), PDFEstimatorHelper::StyleDefault,
-                                  Cell::createNumber(estimate.markupPercent / 100.0, PDFEstimatorHelper::StylePercent),
-                                  Cell::createFormula(QString("(I%1+I%2)*H%3").arg(subtotalRow).arg(taxRow).arg(markupRow), estimate.markup, PDFEstimatorHelper::StyleCurrency)));
+    rows.push_back(createTotalRow(PDFTranslationContext::tr("Overhead & Profit"), PDFXlsxWorkbook::StyleDefault,
+                                  Cell::createNumber(estimate.markupPercent / 100.0, PDFXlsxWorkbook::StylePercent),
+                                  Cell::createFormula(QString("(I%1+I%2)*H%3").arg(subtotalRow).arg(taxRow).arg(markupRow), estimate.markup, PDFXlsxWorkbook::StyleCurrency)));
 
-    rows.push_back(createTotalRow(PDFTranslationContext::tr("Total"), PDFEstimatorHelper::StyleBold, Cell(),
-                                  Cell::createFormula(QString("I%1+I%2+I%3").arg(subtotalRow).arg(taxRow).arg(markupRow), estimate.total, PDFEstimatorHelper::StyleBoldCurrency)));
+    rows.push_back(createTotalRow(PDFTranslationContext::tr("Total"), PDFXlsxWorkbook::StyleBold, Cell(),
+                                  Cell::createFormula(QString("I%1+I%2+I%3").arg(subtotalRow).arg(taxRow).arg(markupRow), estimate.total, PDFXlsxWorkbook::StyleBoldCurrency)));
 
-    const QByteArray estimateSheet = PDFEstimatorHelper::createSheet(rows, { 18, 12, 12, 36, 13, 12, 8, 22, 14 });
+    PDFXlsxWorkbook workbook;
+    workbook.addSheet(PDFTranslationContext::tr("Estimate"), std::move(rows), { 18, 12, 12, 36, 13, 12, 8, 22, 14 });
 
     // Sheet of the material list
     std::vector<Row> itemRows;
@@ -1279,7 +994,7 @@ QByteArray PDFEstimator::createXlsx(const PDFEstimate& estimate, const QString& 
     const std::vector<QStringList> itemHeaderTable = createItemTotalsTable(estimate);
     for (const QString& text : itemHeaderTable.front())
     {
-        itemHeader.push_back(Cell::createText(text, PDFEstimatorHelper::StyleBold));
+        itemHeader.push_back(Cell::createText(text, PDFXlsxWorkbook::StyleBold));
     }
     itemRows.push_back(itemHeader);
 
@@ -1289,89 +1004,21 @@ QByteArray PDFEstimator::createXlsx(const PDFEstimate& estimate, const QString& 
         const QString rowName = QString::number(itemRows.size() + 1);
         itemRows.push_back({ Cell::createText(total.itemName),
                              Cell::createText(getCategoryName(total.category)),
-                             Cell::createNumber(total.quantity, PDFEstimatorHelper::StyleNumber),
+                             Cell::createNumber(total.quantity, PDFXlsxWorkbook::StyleNumber),
                              Cell::createText(total.unit),
-                             Cell::createNumber(total.unitCost, PDFEstimatorHelper::StyleCurrency),
-                             Cell::createFormula(QString("C%1*E%1").arg(rowName), total.total, PDFEstimatorHelper::StyleCurrency) });
+                             Cell::createNumber(total.unitCost, PDFXlsxWorkbook::StyleCurrency),
+                             Cell::createFormula(QString("C%1*E%1").arg(rowName), total.total, PDFXlsxWorkbook::StyleCurrency) });
         itemsTotal += total.total;
     }
     const int lastItemRow = qMax(2, int(itemRows.size()));
     itemRows.push_back({ });
     Row itemTotalRow(4);
-    itemTotalRow.push_back(Cell::createText(PDFTranslationContext::tr("Total"), PDFEstimatorHelper::StyleBold));
-    itemTotalRow.push_back(Cell::createFormula(QString("SUM(F2:F%1)").arg(lastItemRow), itemsTotal, PDFEstimatorHelper::StyleBoldCurrency));
+    itemTotalRow.push_back(Cell::createText(PDFTranslationContext::tr("Total"), PDFXlsxWorkbook::StyleBold));
+    itemTotalRow.push_back(Cell::createFormula(QString("SUM(F2:F%1)").arg(lastItemRow), itemsTotal, PDFXlsxWorkbook::StyleBoldCurrency));
     itemRows.push_back(itemTotalRow);
 
-    const QByteArray itemsSheet = PDFEstimatorHelper::createSheet(itemRows, { 36, 13, 12, 8, 14, 14 });
-
-    // Sheet names can't contain some characters and are at most 31 characters long
-    auto sanitizeSheetName = [](QString name)
-    {
-        for (QChar character : QStringLiteral("[]:*?/\\"))
-        {
-            name.remove(character);
-        }
-        return name.left(31);
-    };
-
-    QByteArray workbook;
-    {
-        QXmlStreamWriter writer(&workbook);
-        writer.writeStartDocument(QStringLiteral("1.0"), true);
-        writer.writeStartElement(QStringLiteral("workbook"));
-        writer.writeDefaultNamespace(QStringLiteral("http://schemas.openxmlformats.org/spreadsheetml/2006/main"));
-        writer.writeNamespace(QStringLiteral("http://schemas.openxmlformats.org/officeDocument/2006/relationships"), QStringLiteral("r"));
-        writer.writeStartElement(QStringLiteral("sheets"));
-        const QStringList sheetNames = { sanitizeSheetName(PDFTranslationContext::tr("Estimate")), sanitizeSheetName(PDFTranslationContext::tr("Material List")) };
-        for (int i = 0; i < sheetNames.size(); ++i)
-        {
-            writer.writeEmptyElement(QStringLiteral("sheet"));
-            writer.writeAttribute(QStringLiteral("name"), sheetNames[i]);
-            writer.writeAttribute(QStringLiteral("sheetId"), QString::number(i + 1));
-            writer.writeAttribute(QStringLiteral("http://schemas.openxmlformats.org/officeDocument/2006/relationships"), QStringLiteral("id"), QString("rId%1").arg(i + 1));
-        }
-        writer.writeEndElement();
-        // Formulas are calculated again by the spreadsheet, the stored values are only a cache
-        writer.writeEmptyElement(QStringLiteral("calcPr"));
-        writer.writeAttribute(QStringLiteral("fullCalcOnLoad"), QStringLiteral("1"));
-        writer.writeEndElement();
-        writer.writeEndDocument();
-    }
-
-    const QByteArray contentTypes =
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
-        "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
-        "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
-        "<Default Extension=\"xml\" ContentType=\"application/xml\"/>"
-        "<Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>"
-        "<Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>"
-        "<Override PartName=\"/xl/worksheets/sheet2.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>"
-        "<Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>"
-        "</Types>";
-
-    const QByteArray packageRelationships =
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
-        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
-        "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/>"
-        "</Relationships>";
-
-    const QByteArray workbookRelationships =
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
-        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
-        "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/>"
-        "<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet2.xml\"/>"
-        "<Relationship Id=\"rId3\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>"
-        "</Relationships>";
-
-    std::vector<std::pair<QString, QByteArray>> files;
-    files.emplace_back(QStringLiteral("[Content_Types].xml"), contentTypes);
-    files.emplace_back(QStringLiteral("_rels/.rels"), packageRelationships);
-    files.emplace_back(QStringLiteral("xl/workbook.xml"), workbook);
-    files.emplace_back(QStringLiteral("xl/_rels/workbook.xml.rels"), workbookRelationships);
-    files.emplace_back(QStringLiteral("xl/styles.xml"), PDFEstimatorHelper::createStyles());
-    files.emplace_back(QStringLiteral("xl/worksheets/sheet1.xml"), estimateSheet);
-    files.emplace_back(QStringLiteral("xl/worksheets/sheet2.xml"), itemsSheet);
-    return PDFDocxExporter::createZipArchive(files, compress);
+    workbook.addSheet(PDFTranslationContext::tr("Material List"), std::move(itemRows), { 36, 13, 12, 8, 14, 14 });
+    return workbook.create(compress);
 }
 
 bool PDFEstimator::writeFile(const QString& fileName, const PDFEstimate& estimate, const QString& title, QString* errorMessage)

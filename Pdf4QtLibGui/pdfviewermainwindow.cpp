@@ -170,6 +170,12 @@ PDFViewerMainWindow::PDFViewerMainWindow(QWidget* parent) :
     m_actionManager->setAction(PDFActionManager::ToolSelectText, ui->actionSelectText);
     m_actionManager->setAction(PDFActionManager::ToolSelectTable, ui->actionSelectTable);
     m_actionManager->setAction(PDFActionManager::ToolMagnifier, ui->actionMagnifier);
+    QAction* zoomBoxAction = new QAction(QIcon(":/resources/zoom-box.svg"), tr("Zoom &Box"), this);
+    zoomBoxAction->setObjectName("actionZoomBox");
+    zoomBoxAction->setCheckable(true);
+    zoomBoxAction->setToolTip(tr("Zoom Box (Z): drag a rectangle around a detail to zoom into it"));
+    addAction(zoomBoxAction);
+    m_actionManager->setAction(PDFActionManager::ToolZoomBox, zoomBoxAction);
     m_actionManager->setAction(PDFActionManager::BookmarkPage, ui->actionBookmarkPage);
     m_actionManager->setAction(PDFActionManager::BookmarkGoToNext, ui->actionGotoNextBookmark);
     m_actionManager->setAction(PDFActionManager::BookmarkGoToPrevious, ui->actionGotoPreviousBookmark);
@@ -183,6 +189,7 @@ PDFViewerMainWindow::PDFViewerMainWindow(QWidget* parent) :
         ui->menuFile->insertAction(ui->actionClearRecentFileHistory, action);
     }
     m_programController->getRecentFileManager()->setClearRecentFileHistoryAction(ui->actionClearRecentFileHistory);
+    m_programController->getRecentFileManager()->installMenu(ui->menuFile);
     ui->menuFile->insertSeparator(ui->actionQuit);
 
     connect(ui->actionQuit, &QAction::triggered, this, &PDFViewerMainWindow::onActionQuitTriggered);
@@ -227,6 +234,7 @@ PDFViewerMainWindow::PDFViewerMainWindow(QWidget* parent) :
     ui->mainToolBar->addAction(ui->actionSelectText);
     ui->mainToolBar->addAction(ui->actionSelectTable);
     ui->mainToolBar->addAction(ui->actionMagnifier);
+    ui->mainToolBar->addAction(m_actionManager->getAction(PDFActionManager::ToolZoomBox));
     ui->mainToolBar->addSeparator();
 
     // Special tools
