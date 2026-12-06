@@ -3322,6 +3322,11 @@ void PDFProgramController::onDocumentModified(pdf::PDFModifiedDocument document)
 
     pdf::PDFBoolGuard guard(m_isDocumentSetInProgress);
 
+    if (m_documentModifiedFilter && m_pdfDocument)
+    {
+        document = m_documentModifiedFilter(m_pdfDocument.data(), qMove(document));
+    }
+
     if (m_undoRedoManager && m_pdfDocument)
     {
         m_undoRedoManager->createUndo(document, m_pdfDocument);

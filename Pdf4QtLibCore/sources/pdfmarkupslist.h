@@ -109,6 +109,8 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFMarkupsListItem
     QString areaUnit;
     PDFReal angle = qQNaN();
     QString scale;              ///< Scale of the measurement (R entry of the measure, for example "1 in = 20 ft")
+    QString layer;              ///< Name of the layer of the markup (entry OC), empty if it is on no layer
+    bool hidden = false;        ///< Markup is hidden (flag Hidden)
 
     bool hasLength() const { return !std::isnan(length); }
     bool hasArea() const { return !std::isnan(area); }
@@ -159,6 +161,7 @@ public:
         ColumnAuthor,
         ColumnDate,
         ColumnReplies,
+        ColumnLayer,
         ColumnCount
     };
 
