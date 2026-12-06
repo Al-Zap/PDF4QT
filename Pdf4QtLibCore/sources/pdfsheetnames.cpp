@@ -49,11 +49,6 @@ struct PDFSheetNames::TitleBlockLine
     bool hasTitleWord = false;
 };
 
-QString PDFSheetNames::SheetName::getName() const
-{
-    return QStringList({ number.trimmed(), title.trimmed() }).join(QChar(' ')).trimmed();
-}
-
 bool PDFSheetNames::hasTitleWord(const QString& text)
 {
     static const QRegularExpression expression(QStringLiteral("\\b(?:PLANS?|LIGHTING|PHOTOMETRICS?|DETAILS?|SCHEDULES?|NOTES|ELEVATIONS?|SECTIONS?|COVER|LAYOUT|DIAGRAMS?|RISER|SPECIFICATIONS?|"

@@ -27,6 +27,7 @@
 #include "pdftextlayout.h"
 
 #include <QRectF>
+#include <QStringList>
 
 namespace pdf
 {
@@ -61,7 +62,7 @@ public:
         Source titleSource = Source::None;
 
         /// Returns the number and the title joined by a space ("E-101 SITE LIGHTING PLAN")
-        QString getName() const;
+        QString getName() const { return QStringList({ number.trimmed(), title.trimmed() }).join(QChar(' ')).trimmed(); }
     };
     using SheetNames = std::vector<SheetName>;
 
