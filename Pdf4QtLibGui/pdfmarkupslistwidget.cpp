@@ -23,6 +23,7 @@
 #include "pdfmarkupslistwidget.h"
 #include "pdfspaces.h"
 #include "pdfestimatelibrarydialog.h"
+#include "pdfmarkupcolumnsdialog.h"
 #include "pdfdrawspacecontroller.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfwidgetannotation.h"
@@ -50,6 +51,9 @@
 #include <QStandardItemModel>
 #include <QSortFilterProxyModel>
 #include <QStandardPaths>
+#include <QStyledItemDelegate>
+#include <QInputDialog>
+#include <QSaveFile>
 
 #include <algorithm>
 
@@ -83,6 +87,87 @@ private:
     std::function<bool(int)> m_predicate;
 };
 
+/// Editor of the cells of the custom columns: a combo box for the choices,
+/// a line edit for the other columns (check columns are check boxes of the cells)
+class PDFMarkupColumnDelegate : public QStyledItemDelegate
+{
+public:
+    using ColumnGetter = std::function<const pdf::PDFMarkupColumn*(int)>;
+
+    explicit PDFMarkupColumnDelegate(ColumnGetter getter, QObject* parent) :
+        QStyledItemDelegate(parent),
+        m_getter(std::move(getter))
+    {
+
+    }
+
+    virtual QWidget* createEditor(QWidget* parent, const QStyleOptionViewItem& option, const QModelIndex& index) const override
+    {
+        const pdf::PDFMarkupColumn* column = m_getter(index.column());
+        if (!column)
+        {
+            return QStyledItemDelegate::createEditor(parent, option, index);
+        }
+
+        if (column->type == pdf::PDFMarkupColumnType::Choice)
+        {
+            QComboBox* comboBox = new QComboBox(parent);
+            comboBox->setObjectName("markupColumnChoiceEditor");
+            comboBox->addItem(QString());
+            comboBox->addItems(column->choices);
+            return comboBox;
+        }
+
+        QLineEdit* lineEdit = new QLineEdit(parent);
+        lineEdit->setObjectName("markupColumnValueEditor");
+        if (column->type == pdf::PDFMarkupColumnType::Date)
+        {
+            lineEdit->setPlaceholderText(QStringLiteral("yyyy-mm-dd"));
+        }
+        else if (column->type == pdf::PDFMarkupColumnType::Number)
+        {
+            lineEdit->setPlaceholderText(column->defaultValue);
+        }
+        return lineEdit;
+    }
+
+    virtual void setEditorData(QWidget* editor, const QModelIndex& index) const override
+    {
+        const QString value = index.data(Qt::UserRole + 2).toString();
+        if (QComboBox* comboBox = qobject_cast<QComboBox*>(editor))
+        {
+            comboBox->setCurrentIndex(qMax(0, comboBox->findText(value)));
+        }
+        else if (QLineEdit* lineEdit = qobject_cast<QLineEdit*>(editor))
+        {
+            lineEdit->setText(value);
+        }
+        else
+        {
+            QStyledItemDelegate::setEditorData(editor, index);
+        }
+    }
+
+    virtual void setModelData(QWidget* editor, QAbstractItemModel* model, const QModelIndex& index) const override
+    {
+        if (QComboBox* comboBox = qobject_cast<QComboBox*>(editor))
+        {
+            model->setData(index, comboBox->currentText(), Qt::UserRole + 3);
+        }
+        else if (QLineEdit* lineEdit = qobject_cast<QLineEdit*>(editor))
+        {
+            model->setData(index, lineEdit->text(), Qt::UserRole + 3);
+        }
+        else
+        {
+            QStyledItemDelegate::setModelData(editor, model, index);
+        }
+    }
+
+private:
+    ColumnGetter m_getter;
+};
+
 /// Helper functions of the markups list widget
 class PDFMarkupsListWidgetHelper
 {
@@ -94,6 +179,12 @@ public:
 
     /// Role holding the sort key
     static constexpr int SortRole = Qt::UserRole + 1;
+
+    /// Role holding the stored value of a custom column
+    static constexpr int RawValueRole = Qt::UserRole + 2;
+
+    /// Role, into which the editor of a custom column writes the new value
+    static constexpr int NewValueRole = Qt::UserRole + 3;
 
     /// Creates an icon with the color of the markup
     static QIcon createColorIcon(const QColor& color, int size);
@@ -150,6 +241,7 @@ PDFMarkupsListWidget::PDFMarkupsListWidget(pdf::PDFDrawWidgetProxy* proxy, QWidg
     m_summaryButton(new QToolButton(this)),
     m_bySpaceButton(new QToolButton(this)),
     m_exportButton(new QToolButton(this)),
+    m_columnsButton(new QToolButton(this)),
     m_countLabel(new QLabel(this)),
     m_stackedWidget(new QStackedWidget(this)),
     m_tableView(new QTableView(this)),
@@ -225,6 +317,26 @@ PDFMarkupsListWidget::PDFMarkupsListWidget(pdf::PDFDrawWidgetProxy* proxy, QWidg
     exportMenu->addAction(tr("Estimate to CSV..."), this, [this]() { onExportEstimateTriggered(false); })->setObjectName("actionMarkupsExportEstimateCsv");
     m_exportButton->setMenu(exportMenu);
 
+    m_columnsButton->setObjectName("markupsColumnsButton");
+    m_columnsButton->setText(tr("Columns"));
+    m_columnsButton->setToolTip(tr("Custom columns of the markups: text, numbers, choices, dates, checks and formulas (trench volume, labor hours)"));
+    m_columnsButton->setPopupMode(QToolButton::InstantPopup);
+    QMenu* columnsMenu = new QMenu(m_columnsButton);
+    columnsMenu->addAction(tr("Edit Columns..."), this, &PDFMarkupsListWidget::editColumns)->setObjectName("actionMarkupsEditColumns");
+    QMenu* presetMenu = columnsMenu->addMenu(tr("Add Preset"));
+    presetMenu->setToolTipsVisible(true);
+    for (int i = 0; i < int(pdf::PDFMarkupColumnSet::Preset::LastPreset); ++i)
+    {
+        const pdf::PDFMarkupColumnSet::Preset preset = pdf::PDFMarkupColumnSet::Preset(i);
+        QAction* action = presetMenu->addAction(pdf::PDFMarkupColumnSet::getPresetName(preset), this, [this, preset]() { addColumnPreset(preset); });
+        action->setObjectName(QString("actionMarkupsColumnPreset%1").arg(i));
+        action->setToolTip(pdf::PDFMarkupColumnSet::getPresetDescription(preset));
+    }
+    columnsMenu->addSeparator();
+    columnsMenu->addAction(tr("Add My Default Columns"), this, &PDFMarkupsListWidget::addDefaultColumns)->setObjectName("actionMarkupsAddDefaultColumns");
+    columnsMenu->addAction(tr("Save Columns as My Default"), this, &PDFMarkupsListWidget::saveDefaultColumns)->setObjectName("actionMarkupsSaveDefaultColumns");
+    m_columnsButton->setMenu(columnsMenu);
+
     m_countLabel->setObjectName("markupsCountLabel");
 
     // Long sheet names must not make the panel (and with it the whole window) wide:
@@ -248,6 +360,7 @@ PDFMarkupsListWidget::PDFMarkupsListWidget(pdf::PDFDrawWidgetProxy* proxy, QWidg
     toolbarLayout->addWidget(m_summaryButton);
     toolbarLayout->addWidget(m_bySpaceButton);
     toolbarLayout->addWidget(m_estimateButton);
+    toolbarLayout->addWidget(m_columnsButton);
     toolbarLayout->addWidget(m_exportButton);
     toolbarLayout->addWidget(m_countLabel);
 
@@ -259,7 +372,13 @@ PDFMarkupsListWidget::PDFMarkupsListWidget(pdf::PDFDrawWidgetProxy* proxy, QWidg
     m_tableView->setModel(m_proxyModel);
     m_tableView->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_tableView->setSelectionMode(QAbstractItemView::ExtendedSelection);
-    m_tableView->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    // Only the cells of the input columns are editable (double-click, F2)
+    m_tableView->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed);
+    m_tableView->setItemDelegate(new PDFMarkupColumnDelegate([this](int modelColumn) -> const pdf::PDFMarkupColumn*
+    {
+        const int index = modelColumn - FIRST_CUSTOM_COLUMN;
+        return m_columns && index >= 0 && index < int(m_columns->size()) ? &(*m_columns)[index] : nullptr;
+    }, m_tableView));
     m_tableView->setSortingEnabled(true);
     m_tableView->setAlternatingRowColors(true);
     m_tableView->setWordWrap(false);
@@ -345,6 +464,7 @@ PDFMarkupsListWidget::PDFMarkupsListWidget(pdf::PDFDrawWidgetProxy* proxy, QWidg
     connect(m_tableView->selectionModel(), &QItemSelectionModel::selectionChanged, this, &PDFMarkupsListWidget::onTableSelectionChanged);
     connect(m_tableView, &QTableView::doubleClicked, this, &PDFMarkupsListWidget::onTableDoubleClicked);
     connect(m_tableView, &QTableView::customContextMenuRequested, this, &PDFMarkupsListWidget::onTableContextMenuRequested);
+    connect(m_model, &QStandardItemModel::itemChanged, this, &PDFMarkupsListWidget::onModelItemChanged);
 
     static_cast<PDFMarkupsListFilterModel*>(m_proxyModel)->setPredicate([this](int row) { return row >= 0 && row < int(m_items.size()) && isAccepted(m_items[row]); });
 
@@ -413,6 +533,7 @@ void PDFMarkupsListWidget::rebuild()
 {
     m_rebuildPending = false;
     pdf::PDFTemporaryValueChange<bool> guard(&m_selectionChangeInProgress, true);
+    pdf::PDFTemporaryValueChange<bool> rebuildGuard(&m_rebuilding, true);
 
     // Selection is kept over the rebuild (the status of a markup was changed etc.)
     std::vector<pdf::PDFObjectReference> selectedAnnotations;
@@ -423,6 +544,24 @@ void PDFMarkupsListWidget::rebuild()
 
     m_items = pdf::PDFMarkupsList::collect(m_document);
     m_model->removeRows(0, m_model->rowCount());
+
+    // Custom columns of the document follow the fixed columns
+    m_columns = m_document ? std::make_shared<const pdf::PDFMarkupColumns>(pdf::PDFMarkupColumnSet::getColumns(m_document)) : pdf::PDFMarkupColumnsPtr();
+    if (m_columns && m_columns->empty())
+    {
+        m_columns.reset();
+    }
+    const int customColumnCount = m_columns ? int(m_columns->size()) : 0;
+    m_model->setColumnCount(pdf::PDFMarkupsList::ColumnCount + customColumnCount);
+    for (int i = 0; i < customColumnCount; ++i)
+    {
+        const pdf::PDFMarkupColumn& column = (*m_columns)[i];
+        const bool showUnit = column.isNumeric() && column.type != pdf::PDFMarkupColumnType::Check && !column.unit.isEmpty();
+        QStandardItem* headerItem = new QStandardItem(showUnit ? QString("%1 (%2)").arg(column.name, column.unit) : column.name);
+        headerItem->setToolTip(column.type == pdf::PDFMarkupColumnType::Formula ? tr("%1 = %2").arg(column.name, column.formula)
+                                                                                : tr("%1 (%2) - double-click a cell to type the value").arg(column.name, pdf::PDFMarkupColumnSet::getTypeName(column.type)));
+        m_model->setHorizontalHeaderItem(FIRST_CUSTOM_COLUMN + i, headerItem);
+    }
 
     const int iconSize = pdf::PDFWidgetUtils::scaleDPI_x(this, 12);
     for (size_t i = 0; i < m_items.size(); ++i)
@@ -499,6 +638,66 @@ void PDFMarkupsListWidget::rebuild()
                     break;
             }
 
+            cell->setFlags(cell->flags() & ~Qt::ItemIsEditable);
+            row << cell;
+        }
+
+        // Custom columns
+        for (int columnIndex = 0; columnIndex < customColumnCount; ++columnIndex)
+        {
+            const pdf::PDFMarkupColumn& column = (*m_columns)[columnIndex];
+            const pdf::PDFMarkupColumnValue* value = size_t(columnIndex) < item.columnValues.size() ? &item.columnValues[columnIndex] : nullptr;
+            const bool applies = value && value->applies;
+
+            QStandardItem* cell = new QStandardItem();
+            cell->setData(int(i), PDFMarkupsListWidgetHelper::ItemIndexRole);
+            Qt::ItemFlags flags = cell->flags() & ~(Qt::ItemIsEditable | Qt::ItemIsUserCheckable);
+
+            if (applies)
+            {
+                cell->setData(value->raw, PDFMarkupsListWidgetHelper::RawValueRole);
+                if (column.type == pdf::PDFMarkupColumnType::Check)
+                {
+                    flags |= Qt::ItemIsUserCheckable;
+                    cell->setData(value->number != 0.0 ? Qt::Checked : Qt::Unchecked, Qt::CheckStateRole);
+                    cell->setData(value->number, PDFMarkupsListWidgetHelper::SortRole);
+                }
+                else
+                {
+                    cell->setText(value->text);
+                    if (value->hasNumber())
+                    {
+                        cell->setData(value->number, PDFMarkupsListWidgetHelper::SortRole);
+                        cell->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+                    }
+                    else
+                    {
+                        cell->setData(value->text, PDFMarkupsListWidgetHelper::SortRole);
+                    }
+                    if (column.isInput())
+                    {
+                        flags |= Qt::ItemIsEditable;
+                    }
+                }
+
+                if (!value->error.isEmpty())
+                {
+                    cell->setForeground(QColor(198, 40, 40));
+                    cell->setToolTip(value->error);
+                }
+                else if (column.isInput() && value->raw.isEmpty() && !column.defaultValue.isEmpty())
+                {
+                    // Default value of the column
+                    cell->setForeground(QColor(117, 117, 117));
+                    cell->setToolTip(tr("Default value of the column"));
+                }
+            }
+            else
+            {
+                cell->setData(QString(), PDFMarkupsListWidgetHelper::SortRole);
+            }
+
+            cell->setFlags(flags);
             row << cell;
         }
 
@@ -517,7 +716,7 @@ void PDFMarkupsListWidget::rebuild()
         if (itemIndex >= 0 && itemIndex < int(m_items.size()) &&
             std::find(selectedAnnotations.cbegin(), selectedAnnotations.cend(), m_items[itemIndex].annotation) != selectedAnnotations.cend())
         {
-            selection.select(index, m_proxyModel->index(row, pdf::PDFMarkupsList::ColumnCount - 1));
+            selection.select(index, m_proxyModel->index(row, m_model->columnCount() - 1));
         }
     }
     m_tableView->selectionModel()->select(selection, QItemSelectionModel::ClearAndSelect);
@@ -649,6 +848,10 @@ bool PDFMarkupsListWidget::isAccepted(const pdf::PDFMarkupsListItem& item) const
             found = pdf::PDFMarkupsList::getCellText(item, pdf::PDFMarkupsList::Column(column)).contains(text, Qt::CaseInsensitive);
         }
         found = found || item.replies.join(QChar('\n')).contains(text, Qt::CaseInsensitive);
+        for (size_t i = 0; i < item.columnValues.size() && !found; ++i)
+        {
+            found = pdf::PDFMarkupsList::getColumnCellText(item, i).contains(text, Qt::CaseInsensitive);
+        }
 
         if (!found)
         {
@@ -914,6 +1117,20 @@ PDFEstimateLibraryDialog* PDFMarkupsListWidget::createPriceLibraryDialog(const p
 {
     PDFEstimateLibraryDialog* dialog = new PDFEstimateLibraryDialog(pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName), this);
 
+    // Summed custom columns can price the assemblies (trench volume, labor hours)
+    std::vector<std::pair<QString, QString>> columns;
+    if (m_columns)
+    {
+        for (const pdf::PDFMarkupColumn& column : *m_columns)
+        {
+            if (column.total == pdf::PDFMarkupColumnTotal::Sum)
+            {
+                columns.emplace_back(column.name, column.unit);
+            }
+        }
+    }
+    dialog->setColumns(columns);
+
     if (unpricedLine)
     {
         if (!unpricedLine->assemblyId.isEmpty())
@@ -1146,6 +1363,267 @@ void PDFMarkupsListWidget::onExportPdfTriggered()
     }
 }
 
+void PDFMarkupsListWidget::setColumns(const pdf::PDFMarkupColumns& columns)
+{
+    if (!m_document)
+    {
+        return;
+    }
+
+    pdf::PDFDocumentModifier modifier(m_document);
+    pdf::PDFMarkupColumnSet::setColumns(modifier.getBuilder(), columns);
+    modifier.markAnnotationsChanged();
+    if (modifier.finalize())
+    {
+        Q_EMIT documentModified(pdf::PDFModifiedDocument(modifier.getDocument(), nullptr, modifier.getFlags()));
+    }
+}
+
+void PDFMarkupsListWidget::addColumnPreset(pdf::PDFMarkupColumnSet::Preset preset)
+{
+    pdf::PDFMarkupColumns columns = m_columns ? *m_columns : pdf::PDFMarkupColumns();
+    const size_t oldCount = columns.size();
+    pdf::PDFMarkupColumnSet::addPreset(columns, preset);
+    if (columns.size() != oldCount)
+    {
+        setColumns(columns);
+    }
+}
+
+bool PDFMarkupsListWidget::setColumnValue(const std::vector<pdf::PDFObjectReference>& annotations, const QString& columnId, const QString& value)
+{
+    if (!m_document || !m_columns)
+    {
+        return false;
+    }
+
+    auto columnIt = std::find_if(m_columns->cbegin(), m_columns->cend(), [&columnId](const pdf::PDFMarkupColumn& column) { return column.id == columnId; });
+    if (columnIt == m_columns->cend() || !columnIt->isInput())
+    {
+        return false;
+    }
+
+    const size_t columnIndex = size_t(std::distance(m_columns->cbegin(), columnIt));
+    QString normalized;
+    if (!pdf::PDFMarkupColumnSet::normalizeValue(*columnIt, value, normalized))
+    {
+        return false;
+    }
+
+    // A check column with a checked default stores the unchecked value explicitly
+    if (columnIt->type == pdf::PDFMarkupColumnType::Check && normalized.isEmpty() &&
+        pdf::PDFExpression::Value::createText(columnIt->defaultValue).toBool())
+    {
+        normalized = QStringLiteral("No");
+    }
+
+    pdf::PDFDocumentModifier modifier(m_document);
+    bool isModified = false;
+    for (const pdf::PDFObjectReference& annotation : annotations)
+    {
+        auto it = std::find_if(m_items.cbegin(), m_items.cend(), [annotation](const pdf::PDFMarkupsListItem& item) { return item.annotation == annotation; });
+        if (it == m_items.cend() || columnIndex >= it->columnValues.size() || !it->columnValues[columnIndex].applies ||
+            it->columnValues[columnIndex].raw == normalized)
+        {
+            continue;
+        }
+
+        pdf::PDFMarkupColumnSet::setValue(modifier.getBuilder(), annotation, columnId, normalized);
+        isModified = true;
+    }
+
+    if (isModified)
+    {
+        modifier.markAnnotationsChanged();
+        if (modifier.finalize())
+        {
+            Q_EMIT documentModified(pdf::PDFModifiedDocument(modifier.getDocument(), nullptr, modifier.getFlags()));
+        }
+    }
+
+    return true;
+}
+
+PDFMarkupColumnsDialog* PDFMarkupsListWidget::createColumnsDialog()
+{
+    return new PDFMarkupColumnsDialog(m_columns ? *m_columns : pdf::PDFMarkupColumns(), this);
+}
+
+void PDFMarkupsListWidget::editColumns()
+{
+    if (!m_document)
+    {
+        return;
+    }
+
+    std::unique_ptr<PDFMarkupColumnsDialog> dialog(createColumnsDialog());
+    if (dialog->exec() == QDialog::Accepted)
+    {
+        const pdf::PDFMarkupColumns oldColumns = m_columns ? *m_columns : pdf::PDFMarkupColumns();
+        if (dialog->getColumns() != oldColumns)
+        {
+            setColumns(dialog->getColumns());
+        }
+    }
+}
+
+void PDFMarkupsListWidget::saveDefaultColumns()
+{
+    if (!m_columns)
+    {
+        QMessageBox::information(this, tr("Markup Columns"), tr("The document has no custom columns."));
+        return;
+    }
+
+    const QString fileName = pdf::PDFMarkupColumnSet::getDefaultFileName();
+    QDir().mkpath(QFileInfo(fileName).absolutePath());
+    QSaveFile file(fileName);
+    if (!file.open(QFile::WriteOnly) || file.write(pdf::PDFMarkupColumnSet::toJson(*m_columns)) < 0 || !file.commit())
+    {
+        QMessageBox::critical(this, tr("Markup Columns"), tr("Can't write the file '%1'.").arg(QDir::toNativeSeparators(fileName)));
+    }
+}
+
+void PDFMarkupsListWidget::addDefaultColumns()
+{
+    QFile file(pdf::PDFMarkupColumnSet::getDefaultFileName());
+    bool ok = false;
+    pdf::PDFMarkupColumns defaultColumns;
+    if (file.open(QFile::ReadOnly))
+    {
+        defaultColumns = pdf::PDFMarkupColumnSet::fromJson(file.readAll(), &ok);
+    }
+
+    if (!ok || defaultColumns.empty())
+    {
+        QMessageBox::information(this, tr("Markup Columns"), tr("You have no default columns yet. Set up the columns of a document and choose Save Columns as My Default."));
+        return;
+    }
+
+    pdf::PDFMarkupColumns columns = m_columns ? *m_columns : pdf::PDFMarkupColumns();
+    pdf::PDFMarkupColumnSet::merge(columns, defaultColumns);
+    if (pdf::PDFMarkupColumnSet::validate(columns).isEmpty())
+    {
+        setColumns(columns);
+    }
+}
+
+void PDFMarkupsListWidget::onModelItemChanged(QStandardItem* cell)
+{
+    if (m_rebuilding || !cell || !m_columns)
+    {
+        return;
+    }
+
+    const int columnIndex = cell->column() - FIRST_CUSTOM_COLUMN;
+    const int itemIndex = cell->data(PDFMarkupsListWidgetHelper::ItemIndexRole).toInt();
+    if (columnIndex < 0 || columnIndex >= int(m_columns->size()) || itemIndex < 0 || itemIndex >= int(m_items.size()))
+    {
+        return;
+    }
+
+    const pdf::PDFMarkupColumn& column = (*m_columns)[columnIndex];
+    QString value;
+    if (column.type == pdf::PDFMarkupColumnType::Check)
+    {
+        const pdf::PDFMarkupColumnValue& currentValue = m_items[itemIndex].columnValues[columnIndex];
+        const bool checked = cell->checkState() == Qt::Checked;
+        if (checked == (currentValue.number != 0.0))
+        {
+            return;
+        }
+        value = checked ? QStringLiteral("Yes") : QString();
+    }
+    else
+    {
+        const QVariant newValue = cell->data(PDFMarkupsListWidgetHelper::NewValueRole);
+        if (!newValue.isValid())
+        {
+            return;
+        }
+
+        {
+            pdf::PDFTemporaryValueChange<bool> guard(&m_rebuilding, true);
+            cell->setData(QVariant(), PDFMarkupsListWidgetHelper::NewValueRole);
+        }
+        value = newValue.toString();
+    }
+
+    // The value is set for all selected markups, if the edited one is selected
+    const pdf::PDFObjectReference annotation = m_items[itemIndex].annotation;
+    std::vector<pdf::PDFObjectReference> annotations;
+    for (const pdf::PDFMarkupsListItem& item : getSelectedItems())
+    {
+        annotations.push_back(item.annotation);
+    }
+    if (std::find(annotations.cbegin(), annotations.cend(), annotation) == annotations.cend())
+    {
+        annotations = { annotation };
+    }
+
+    const QString columnId = column.id;
+    const QString columnName = column.name;
+    if (!setColumnValue(annotations, columnId, value))
+    {
+        QMessageBox::warning(this, tr("Markup Columns"), tr("'%1' is not a valid value of the column '%2'.").arg(value, columnName));
+        rebuild();
+    }
+}
+
+void PDFMarkupsListWidget::editSelectedColumnValue(size_t columnIndex)
+{
+    if (!m_columns || columnIndex >= m_columns->size())
+    {
+        return;
+    }
+
+    const pdf::PDFMarkupColumn column = (*m_columns)[columnIndex];
+    const pdf::PDFMarkupsListItems selectedItems = getSelectedItems();
+    std::vector<pdf::PDFObjectReference> annotations;
+    QString currentValue;
+    for (const pdf::PDFMarkupsListItem& item : selectedItems)
+    {
+        if (columnIndex < item.columnValues.size() && item.columnValues[columnIndex].applies)
+        {
+            if (annotations.empty())
+            {
+                currentValue = item.columnValues[columnIndex].raw;
+            }
+            annotations.push_back(item.annotation);
+        }
+    }
+
+    if (annotations.empty())
+    {
+        QMessageBox::information(this, tr("Markup Columns"), tr("The column '%1' is not used for the selected markups.").arg(column.name));
+        return;
+    }
+
+    const QString label = tr("%1 of %n markup(s):", nullptr, int(annotations.size())).arg(column.name);
+    bool ok = false;
+    QString value;
+    if (column.type == pdf::PDFMarkupColumnType::Choice || column.type == pdf::PDFMarkupColumnType::Check)
+    {
+        QStringList choices = column.type == pdf::PDFMarkupColumnType::Check ? QStringList({ tr("Yes"), tr("No") }) : column.choices;
+        choices.prepend(QString());
+        const int current = qMax(0, choices.indexOf(currentValue));
+        value = QInputDialog::getItem(this, tr("Set Column Value"), label, choices, current, false, &ok);
+        if (column.type == pdf::PDFMarkupColumnType::Check)
+        {
+            value = value == tr("Yes") ? QStringLiteral("Yes") : QString();
+        }
+    }
+    else
+    {
+        value = QInputDialog::getText(this, tr("Set Column Value"), label, QLineEdit::Normal, currentValue, &ok);
+    }
+
+    if (ok && !setColumnValue(annotations, column.id, value))
+    {
+        QMessageBox::warning(this, tr("Markup Columns"), tr("'%1' is not a valid value of the column '%2'.").arg(value, column.name));
+    }
+}
+
 void PDFMarkupsListWidget::showItem(const pdf::PDFMarkupsListItem& item)
 {
     if (!m_proxy || item.pageIndex < 0)
@@ -1201,7 +1679,7 @@ void PDFMarkupsListWidget::onAnnotationSelectionChanged()
         if (itemIndex >= 0 && itemIndex < int(m_items.size()) &&
             std::find(selectedAnnotations.cbegin(), selectedAnnotations.cend(), m_items[itemIndex].annotation) != selectedAnnotations.cend())
         {
-            selection.select(index, m_proxyModel->index(row, pdf::PDFMarkupsList::ColumnCount - 1));
+            selection.select(index, m_proxyModel->index(row, m_model->columnCount() - 1));
             if (!firstIndex.isValid())
             {
                 firstIndex = index;
@@ -1218,6 +1696,12 @@ void PDFMarkupsListWidget::onAnnotationSelectionChanged()
 
 void PDFMarkupsListWidget::onTableDoubleClicked(const QModelIndex& index)
 {
+    // Double-click on a cell of an input column edits the value
+    if (index.flags().testFlag(Qt::ItemIsEditable) || index.flags().testFlag(Qt::ItemIsUserCheckable))
+    {
+        return;
+    }
+
     const int itemIndex = index.data(PDFMarkupsListWidgetHelper::ItemIndexRole).toInt();
     if (index.isValid() && itemIndex >= 0 && itemIndex < int(m_items.size()))
     {
@@ -1253,6 +1737,27 @@ void PDFMarkupsListWidget::onTableContextMenuRequested(const QPoint& pos)
     {
         m_sheetComboBox->setCurrentIndex(qMax(0, m_sheetComboBox->findData(QVariant::fromValue(m_items[itemIndex].pageIndex))));
     });
+
+    // Values of the input columns for all selected markups
+    if (m_columns)
+    {
+        QMenu* valuesMenu = nullptr;
+        for (size_t i = 0; i < m_columns->size(); ++i)
+        {
+            if (!(*m_columns)[i].isInput())
+            {
+                continue;
+            }
+
+            if (!valuesMenu)
+            {
+                menu.addSeparator();
+                valuesMenu = menu.addMenu(tr("Set Column Value"));
+                valuesMenu->setObjectName("markupsSetColumnValueMenu");
+            }
+            valuesMenu->addAction(tr("%1...").arg((*m_columns)[i].name), this, [this, i]() { editSelectedColumnValue(i); });
+        }
+    }
 
     // Commands of the application for the selected markups (layers, captions, hide)
     std::vector<pdf::PDFObjectReference> annotations;

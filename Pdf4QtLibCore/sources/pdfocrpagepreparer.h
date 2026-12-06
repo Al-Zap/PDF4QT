@@ -74,11 +74,15 @@ public:
     /// \param regions Regions of the page (optional). An inclusive region overlapping
     ///        the existing text of the page is a collision, which the user must resolve
     ///        before the run (chapter 6.2): the decision is NeedsDecision.
+    /// \param cadDrawing Drawing mode (PDFOCRConfiguration::cadDrawing): pages with a visible
+    ///        text or only with vector graphics are recognized, the words over the existing
+    ///        text are left out by the recognition.
     static PolicyDecision evaluateExistingTextPolicy(const PDFOCRPageAnalysis& analysis,
                                                      PDFOCRExistingTextPolicy policy,
                                                      bool hasInclusiveRegions,
                                                      QString* reason,
-                                                     const std::vector<PDFOCRRegion>* regions = nullptr);
+                                                     const std::vector<PDFOCRRegion>* regions = nullptr,
+                                                     bool cadDrawing = false);
 
     /// Returns the inclusive regions overlapping the existing text of the page (chapter 6.2)
     static std::vector<const PDFOCRRegion*> getRegionsCollidingWithText(const PDFOCRPageAnalysis& analysis, const std::vector<PDFOCRRegion>& regions);
@@ -156,6 +160,78 @@ public:
                            qint64 maximumPixels,
                            const PDFOperationControl* operationControl,
                            int maximumDimension = 0) const;
+
+    /// Geometry of the whole visible page at the given resolution, without a raster:
+    /// the drawing mode rasterizes the page in tiles, the tiles are parts of this raster.
+    /// \param page Page
+    /// \param requestedDpi Requested resolution
+    /// \param dpi Used resolution
+    static PDFOCRPageGeometry createPageGeometry(const PDFPage* page, double requestedDpi, double dpi);
+
+    /// Compiles the page for the drawing mode (PDFOCRConfiguration::cadDrawing): the digital
+    /// text is removed (it is readable already, the words over it are not written) and so are
+    /// the vector paths larger than \p maximalPathSize (lines, borders, hatches, areas of the
+    /// drawing), so the strokes of the text drawn as lines stay with the small symbols.
+    /// Images (sheets printed as a raster) are kept.
+    /// \param pageIndex Page index
+    /// \param compiledPage Compiled page (output)
+    /// \param maximalPathSize Maximal width and height of a kept vector path in the page space
+    /// \param operationControl Operation control
+    PDFOCRError compileDrawing(PDFInteger pageIndex, PDFPrecompiledPage* compiledPage, PDFReal maximalPathSize, const PDFOperationControl* operationControl) const;
+
+    /// Draws a tile of the raster of the page compiled by \p compileDrawing into an 8-bit
+    /// grayscale image. The darkness of a pixel is given by its darkest channel, so a text
+    /// of a light color (yellow, cyan) is as dark as a black text, and the darkness is
+    /// amplified, so thin light gray strokes are visible for the engine.
+    /// \param compiledPage Page compiled by compileDrawing
+    /// \param page Page
+    /// \param pageToRaster Transformation of the page into the raster of the whole page
+    /// \param tile Tile in the raster of the whole page
+    /// \param maskedRectangles Rectangles painted white (page space)
+    QImage rasterizeDrawingTile(const PDFPrecompiledPage& compiledPage,
+                                const PDFPage* page,
+                                const QTransform& pageToRaster,
+                                const QRect& tile,
+                                const std::vector<QRectF>& maskedRectangles) const;
+
+    /// Tile of the drawing mode: the rectangle rasterized and recognized, and its core.
+    /// The cores of the tiles cover the raster without overlaps; a word belongs to the
+    /// tile, whose core contains the center of the word. The tiles overlap by \p overlap
+    /// pixels, so a word up to this length is whole in the tile of its center.
+    struct DrawingTile
+    {
+        QRect rect;
+        QRect core;
+    };
+
+    /// Divides the raster into the tiles of the drawing mode
+    /// \param size Size of the raster of the whole page
+    /// \param tileSize Maximal width and height of a tile
+    /// \param overlap Overlap of the neighbouring tiles
+    static std::vector<DrawingTile> getDrawingTiles(QSize size, int tileSize, int overlap);
+
+    /// Returns true, if a word recognized in a tile of the drawing mode is accepted. The
+    /// tiles are recognized in three directions and the drawing has lines, hatches and
+    /// symbols read as short words, so a word must have a letter or a digit, the words
+    /// up to three characters need a high confidence (more with lowercase letters, the
+    /// text of a drawing is mostly uppercase), and the words of the rotated passes need
+    /// a higher confidence than the horizontal words.
+    /// \param text Text of the word
+    /// \param confidence Raw confidence of the engine (0 - 100)
+    /// \param rotated The word was recognized in a rotated tile
+    static bool isAcceptedDrawingWord(const QString& text, double confidence, bool rotated);
+
+    /// Corrects a frequent error of the recognition of the sheet numbers of a drawing: the
+    /// digit zero after the letters of the discipline is read as the letter O (C09.1 is
+    /// read as CO9.1). In a word of one or two letters followed by digits, dots and dashes,
+    /// the letters O among the digits are replaced by zeros, a zero read twice (CO09.2) is
+    /// read once. Other words are not changed.
+    static QString normalizeDrawingWord(const QString& text);
+
+    /// Removes the words, which overlap the existing text of the page (the text rectangles
+    /// of the analysis of the result), with the tolerance used by the text layer writer
+    /// (10 % of the smaller side of the word). Returns the number of the removed words.
+    static int removeWordsOverlappingExistingText(PDFOCRPageResult& result);
 
     struct PreprocessResult
     {

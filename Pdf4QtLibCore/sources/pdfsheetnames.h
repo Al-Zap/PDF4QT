@@ -50,7 +50,9 @@ public:
         None,
         PageLabel,
         TitleBlock,
-        User
+        User,
+        References,     ///< Number deduced from the references of the sheets to each other (matchlines)
+        Heading         ///< Heading of the drawing added to a title shared by more sheets
     };
 
     /// Name of one sheet
@@ -94,6 +96,11 @@ public:
     /// \param number Sheet number of the page (it is not a title)
     static QString findTitle(const PDFPage* page, const PDFTextLayout& layout, const QString& number);
 
+    /// Finds the headings of the drawings outside of the title block (short lines ending
+    /// by a word like SCHEDULE, DETAIL or SUMMARY: Luminaire Schedule, Light Base Detail),
+    /// the largest first, then from the top of the displayed page
+    static QStringList findHeadings(const PDFPage* page, const PDFTextLayout& layout);
+
     /// Finds the sheet number written after a label in the title block ("SHEET 2"),
     /// used for title blocks, whose sheet numbers are plain numbers
     /// \param fontSize Font size of the found number (optional)
@@ -122,7 +129,9 @@ public:
 private:
     struct TitleBlockLine;
 
-    static std::vector<TitleBlockLine> getTitleBlockLines(const PDFPage* page, const PDFTextLayout& layout);
+    /// Returns the lines of the title block area (or the lines left of the right strip of the title block, if \p isTitleBlock is false)
+    static std::vector<TitleBlockLine> getTitleBlockLines(const PDFPage* page, const PDFTextLayout& layout, bool isTitleBlock = true);
+    static void makeTitlesDistinct(const PDFDocument* document, const PDFTextLayoutStorage& storage, SheetNames& names);
     static bool isExcludedLine(const QString& text);
     static bool isTitleLabel(const QString& text);
     static bool isTitleStart(const QString& text);

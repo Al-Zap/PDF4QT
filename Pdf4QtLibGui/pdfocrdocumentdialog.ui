@@ -1100,6 +1100,19 @@
               </widget>
              </item>
              <item>
+              <widget class="QCheckBox" name="cadDrawingCheckBox">
+               <property name="text">
+                <string>CAD drawing (text drawn as lines, vertical title blocks)</string>
+               </property>
+               <property name="toolTip">
+                <string>For plans exported from AutoCAD and similar programs, whose text is drawn as lines or printed as a raster. The sheet is read in tiles without its long lines, also rotated by 90 degrees for vertical text. The existing digital text of the sheet is kept, only the missing text is added. Large sheets are not limited by the size of the image.</string>
+               </property>
+               <property name="accessibleName">
+                <string>CAD drawing</string>
+               </property>
+              </widget>
+             </item>
+             <item>
               <widget class="QCheckBox" name="autoOrientationCheckBox">
                <property name="text">
                 <string>Detect the orientation automatically</string>

@@ -179,6 +179,16 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFOCRConfiguration
     /// Blank page detection
     bool detectBlankPages = true;
 
+    /// Drawing mode for CAD sheets (plans exported by AutoCAD and similar programs), whose
+    /// text is drawn as lines or is a part of a raster of the sheet. The page is rendered
+    /// in tiles without the digital text and without the long lines and large areas of the
+    /// vector drawing, each tile is recognized as a sparse text horizontally and rotated
+    /// by 90 and 270 degrees (vertical text of title blocks), the words of the tiles are
+    /// merged. Pages with a digital text are recognized too (only the text drawn as lines
+    /// is added), words over the existing text are left out. The page is not limited by
+    /// the raster size limit, only a tile is rasterized at once.
+    bool cadDrawing = false;
+
     PDFOCRExistingTextPolicy existingTextPolicy = PDFOCRExistingTextPolicy::OnlyPagesWithoutText;
 
     /// Store detailed review data (original text, scores) into the document (PDF-10)

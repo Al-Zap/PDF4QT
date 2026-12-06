@@ -138,6 +138,7 @@
         <file>resources/ribbon-link-remove.svg</file>
         <file>resources/ribbon-navigation-pane.svg</file>
         <file>resources/ribbon-auto-refresh.svg</file>
+        <file>resources/ribbon-update.svg</file>
         <file>resources/ribbon-reset-settings.svg</file>
         <file>resources/ribbon-page-insert-file.svg</file>
         <file>resources/ribbon-page-blank.svg</file>

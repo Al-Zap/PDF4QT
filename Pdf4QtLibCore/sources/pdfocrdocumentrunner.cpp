@@ -374,7 +374,7 @@ PDFOCRDocumentRunner::Result PDFOCRDocumentRunner::runImpl(const PDFDocument* do
         }
 
         QString reason;
-        switch (PDFOCRPagePreparer::evaluateExistingTextPolicy(analysis, configuration.existingTextPolicy, hasInclusiveRegions, &reason, pageResult ? &pageResult->regions : nullptr))
+        switch (PDFOCRPagePreparer::evaluateExistingTextPolicy(analysis, configuration.existingTextPolicy, hasInclusiveRegions, &reason, pageResult ? &pageResult->regions : nullptr, configuration.cadDrawing))
         {
             case PDFOCRPagePreparer::PolicyDecision::Recognize:
                 pagesToRecognize.push_back(page);
@@ -440,8 +440,8 @@ PDFOCRDocumentRunner::Result PDFOCRDocumentRunner::runImpl(const PDFDocument* do
 
             // A page recognized under a writing policy is no more review only,
             // otherwise the flag of the previous result is inherited
-            if (PDFOCRPagePreparer::evaluateExistingTextPolicy(result.analysis[page], configuration.existingTextPolicy, true, nullptr) != PDFOCRPagePreparer::PolicyDecision::Recognize ||
-                result.analysis[page].hasUsableVisibleText())
+            if (PDFOCRPagePreparer::evaluateExistingTextPolicy(result.analysis[page], configuration.existingTextPolicy, true, nullptr, nullptr, configuration.cadDrawing) != PDFOCRPagePreparer::PolicyDecision::Recognize ||
+                (!configuration.cadDrawing && result.analysis[page].hasUsableVisibleText()))
             {
                 reviewOnlyPages.insert(page);
             }
@@ -456,6 +456,12 @@ PDFOCRDocumentRunner::Result PDFOCRDocumentRunner::runImpl(const PDFDocument* do
         QStringList reducedPages;
         for (PDFInteger page : pagesToRecognize)
         {
+            // The drawing mode rasterizes only a tile at once
+            if (session->getEffectiveConfiguration(page).cadDrawing)
+            {
+                continue;
+            }
+
             const double requestedDpi = session->getEffectiveConfiguration(page).dpi;
             const double limitedDpi = PDFOCRPagePreparer::getLimitedDpi(document->getCatalog()->getPage(size_t(page)), requestedDpi, PDFOCRPagePreparer::DefaultMaximumPixels, maximumDimension);
             if (limitedDpi + 0.5 < requestedDpi)
