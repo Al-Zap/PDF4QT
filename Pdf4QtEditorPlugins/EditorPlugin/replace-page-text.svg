@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<svg version="1.1" xmlns="http://www.w3.org/2000/svg" width="24px" height="24px" viewBox="0 0 24 24">
+	<path fill="#292D32" d="M1.5,10l2.8-7.5h1.6L8.7,10H7.2L6.6,8.2H3.6L3,10H1.5z M4.1,6.9h2L5.1,4.1L4.1,6.9z"/>
+	<path fill="#292D32" d="M14,21.5v-7.5h3c1.5,0,2.4,0.7,2.4,1.9c0,0.7-0.4,1.3-1,1.5c0.8,0.2,1.3,0.9,1.3,1.8c0,1.4-1,2.3-2.6,2.3H14z M15.5,17.1h1.3c0.7,0,1.1-0.3,1.1-0.9c0-0.5-0.4-0.9-1.1-0.9h-1.3V17.1z M15.5,20.2h1.6c0.7,0,1.1-0.4,1.1-1c0-0.6-0.4-0.9-1.1-0.9h-1.6V20.2z"/>
+	<path fill="none" stroke="#1E78D2" stroke-width="1.5" d="M10.5,4.5c4,0,7,2.5,7,6.5"/>
+	<polygon fill="#1E78D2" points="15,10 17.5,13.5 20,10"/>
+	<path fill="none" stroke="#1E78D2" stroke-width="1.5" d="M11,19.5c-4,0-7-2.5-7-6.5"/>
+	<polygon fill="#1E78D2" points="1.5,14 4,10.5 6.5,14"/>
+</svg>

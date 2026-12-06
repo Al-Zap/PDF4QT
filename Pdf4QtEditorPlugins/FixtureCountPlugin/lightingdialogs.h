@@ -25,6 +25,7 @@
 #define LIGHTINGDIALOGS_H
 
 #include "fixtureschedule.h"
+#include "fixtureschedulecheck.h"
 #include "footcandlestats.h"
 #include "lightingcodecheck.h"
 #include "wiretakeoff.h"
@@ -171,8 +172,10 @@ public:
     /// Result code of the button, which creates the fixture types
     static constexpr int CreateTypesResult = 2;
 
+    /// Result code of the button, which checks the plan against the schedule
+    static constexpr int CheckPlanResult = 3;
     /// Result code of the button, which builds a submittal package of the types
-    static constexpr int SubmittalPackageResult = 3;
+    static constexpr int SubmittalPackageResult = 4;
 
     /// Returns the table (wrapped rows are joined, if requested)
     FixtureScheduleTable getTable() const;
@@ -180,6 +183,7 @@ public:
     int getHeaderRow() const;
     int getTypeColumn() const;
     int getDescriptionColumn() const;
+    bool isJoinWrappedRows() const;
 
 signals:
     /// Export of the table to a CSV file was requested
@@ -197,6 +201,61 @@ private:
     QTableWidget* m_previewTable;
     QLabel* m_typesLabel;
     QPushButton* m_createTypesButton;
+};
+
+/// Check of the plan against the fixture schedule: types counted or tagged on
+/// the sheets, which are not in the schedule, scheduled types never placed and
+/// quantity differences. The columns of the schedule can be changed, the result
+/// is updated at once. A double click on a row shows its first sheet.
+class FixtureScheduleCheckDialog : public QDialog
+{
+    Q_OBJECT
+
+public:
+    /// \param table Table of the schedule read from the sheet
+    /// \param data Count of the document
+    /// \param pageTags Tags of the sheets (the schedule area removed)
+    /// \param sheetNames Names of the sheets
+    /// \param parent Parent widget
+    explicit FixtureScheduleCheckDialog(const FixtureScheduleTable& table,
+                                        const FixtureCountData& data,
+                                        const std::map<pdf::PDFInteger, FixtureTag::Tags>& pageTags,
+                                        const QStringList& sheetNames,
+                                        QWidget* parent);
+
+    /// Sets the columns chosen in the schedule dialog
+    void setColumns(int headerRow, int typeColumn, int descriptionColumn, bool joinWrappedRows);
+
+    const FixtureScheduleCheckResult& getResult() const { return m_result; }
+
+signals:
+    /// Export of the result to a CSV file was requested
+    void exportRequested(const std::vector<QStringList>& table);
+
+    /// The sheet with the given index should be shown
+    void sheetRequested(pdf::PDFInteger pageIndex);
+
+private:
+    void updateColumns();
+    void updateResult();
+    void fillResults();
+    int getHeaderRow() const;
+    int getColumn(QComboBox* comboBox) const;
+
+    FixtureScheduleTable m_table;
+    FixtureCountData m_data;
+    std::map<pdf::PDFInteger, FixtureTag::Tags> m_pageTags;
+    QStringList m_sheetNames;
+    FixtureScheduleCheckResult m_result;
+    bool m_joinWrappedRows;
+
+    QSpinBox* m_headerRowSpinBox;
+    QComboBox* m_typeColumnComboBox;
+    QComboBox* m_descriptionColumnComboBox;
+    QComboBox* m_quantityColumnComboBox;
+    QCheckBox* m_issuesOnlyCheckBox;
+    QLabel* m_summaryLabel;
+    QTableWidget* m_resultsTable;
 };
 
 /// Properties of a new wire run
