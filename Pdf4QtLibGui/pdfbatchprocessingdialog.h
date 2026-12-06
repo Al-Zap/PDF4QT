@@ -45,6 +45,7 @@ class QRadioButton;
 class QTableWidget;
 class QProgressBar;
 class QDialogButtonBox;
+class QDoubleSpinBox;
 
 namespace pdf
 {
@@ -76,6 +77,11 @@ public:
     virtual void accept() override;
 
 private:
+    void updatePrintPaperSizes();
+    void updatePrintWidgets();
+    bool isPrintToPdfFile() const;
+    static bool isImperial();
+
     pdf::PDFBatchAction m_action;
 
     QLineEdit* m_pagesEdit = nullptr;
@@ -117,12 +123,29 @@ private:
 
     // FlattenMarkups
     std::vector<std::pair<QCheckBox*, pdf::PDFAnnotationFlattener::Kind>> m_flattenCheckBoxes;
+
+    // Print
+    QComboBox* m_printerComboBox = nullptr;
+    QComboBox* m_paperComboBox = nullptr;
+    QSpinBox* m_copiesSpinBox = nullptr;
+    QComboBox* m_scaleComboBox = nullptr;
+    QDoubleSpinBox* m_customScaleSpinBox = nullptr;
+    QCheckBox* m_autoRotateCheckBox = nullptr;
+    QCheckBox* m_tilingCheckBox = nullptr;
+    QDoubleSpinBox* m_overlapSpinBox = nullptr;
+    QCheckBox* m_tileMarksCheckBox = nullptr;
+
+    /// Values shown for the original scale and overlap: an unchanged widget keeps
+    /// the exact value of the step (the widgets round it)
+    double m_initialCustomScale = 0.0;
+    double m_initialOverlap = 0.0;
 };
 
 /// Batch processing of many PDF files (Kofax Power PDF style), Convert > Batch Process.
 /// The user picks the files (or folders, optionally with the subfolders) and a sequence
 /// of actions (stamps, flattening, rotation, OCR, optimization, removal of the hidden
-/// information, password, exports to Word, text and images). The sequence can be saved
+/// information, password, exports to Word, text and images, printing of a whole set with
+/// one print setting, for example every sheet at half size). The sequence can be saved
 /// into a JSON file and loaded again (also by the command line tool, PdfTool batch).
 /// The files are processed by PDFBatchProcessor on a worker thread, one after another;
 /// the originals are never changed.

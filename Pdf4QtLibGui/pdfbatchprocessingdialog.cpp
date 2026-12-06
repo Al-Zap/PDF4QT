@@ -26,6 +26,7 @@
 #include "pdfpagestampdialog.h"
 #include "pdfocrmodelmanager.h"
 #include "pdfwidgetutils.h"
+#include "pdfprintdialog.h"
 
 #include <QDir>
 #include <QMenu>
@@ -58,6 +59,9 @@
 #include <QJsonDocument>
 #include <QDialogButtonBox>
 #include <QRegularExpression>
+#include <QDoubleSpinBox>
+#include <QPrinterInfo>
+#include <QLocale>
 
 #include "pdfdbgheap.h"
 
@@ -275,6 +279,122 @@ PDFBatchActionDialog::PDFBatchActionDialog(const pdf::PDFBatchAction& action, QW
             break;
         }
 
+        case Type::Print:
+        {
+            const pdf::PDFPrintSettings& settings = action.printSettings;
+
+            m_printerComboBox = new QComboBox(this);
+            m_printerComboBox->setObjectName("printerComboBox");
+            m_printerComboBox->addItem(tr("Default printer"), QString());
+            for (const QString& printerName : QPrinterInfo::availablePrinterNames())
+            {
+                m_printerComboBox->addItem(printerName, printerName);
+            }
+            m_printerComboBox->addItem(tr("PDF file (next to the other output files)"), QString());
+            if (action.printToPdfFile)
+            {
+                m_printerComboBox->setCurrentIndex(m_printerComboBox->count() - 1);
+            }
+            else if (!action.printerName.isEmpty())
+            {
+                int index = m_printerComboBox->findData(action.printerName);
+                if (index < 0)
+                {
+                    // Printer of a loaded sequence, which is not installed here (the batch reports it)
+                    index = m_printerComboBox->count() - 1;
+                    m_printerComboBox->insertItem(index, tr("%1 (not available)").arg(action.printerName), action.printerName);
+                }
+                m_printerComboBox->setCurrentIndex(index);
+            }
+            formLayout->addRow(tr("Printer:"), m_printerComboBox);
+
+            m_paperComboBox = new QComboBox(this);
+            m_paperComboBox->setObjectName("paperComboBox");
+            formLayout->addRow(tr("Paper:"), m_paperComboBox);
+            updatePrintPaperSizes();
+            if (!action.printPaper.isEmpty())
+            {
+                int index = m_paperComboBox->findData(action.printPaper);
+                if (index < 0)
+                {
+                    const QPageSize pageSize = PDFBatchPrinter::getPageSize(QString(), action.printPaper, action.printPaperSize);
+                    m_paperComboBox->addItem(pageSize.isValid() ? pageSize.name() : action.printPaper, action.printPaper);
+                    index = m_paperComboBox->count() - 1;
+                    m_paperComboBox->setItemData(index, action.printPaperSize, Qt::UserRole + 1);
+                }
+                m_paperComboBox->setCurrentIndex(index);
+            }
+
+            m_copiesSpinBox = new QSpinBox(this);
+            m_copiesSpinBox->setObjectName("copiesSpinBox");
+            m_copiesSpinBox->setRange(1, 999);
+            m_copiesSpinBox->setValue(action.printCopies);
+            formLayout->addRow(tr("Copies:"), m_copiesSpinBox);
+
+            m_scaleComboBox = new QComboBox(this);
+            m_scaleComboBox->setObjectName("scaleComboBox");
+            m_scaleComboBox->addItem(tr("Fit to paper"), int(pdf::PDFPrintSettings::ScaleMode::FitToPaper));
+            m_scaleComboBox->addItem(tr("Shrink oversized pages"), int(pdf::PDFPrintSettings::ScaleMode::ShrinkToFit));
+            m_scaleComboBox->addItem(tr("Actual size (true scale)"), int(pdf::PDFPrintSettings::ScaleMode::ActualSize));
+            m_scaleComboBox->addItem(tr("Custom scale (50 % is half size)"), int(pdf::PDFPrintSettings::ScaleMode::CustomScale));
+            m_scaleComboBox->setCurrentIndex(qMax(0, m_scaleComboBox->findData(int(settings.scaleMode))));
+            formLayout->addRow(tr("Scale:"), m_scaleComboBox);
+
+            m_customScaleSpinBox = new QDoubleSpinBox(this);
+            m_customScaleSpinBox->setObjectName("customScaleSpinBox");
+            m_customScaleSpinBox->setRange(1.0, 1000.0);
+            m_customScaleSpinBox->setDecimals(1);
+            m_customScaleSpinBox->setSuffix(tr(" %"));
+            m_customScaleSpinBox->setValue(settings.customScale * 100.0);
+            formLayout->addRow(tr("Custom scale:"), m_customScaleSpinBox);
+            m_initialCustomScale = m_customScaleSpinBox->value();
+
+            m_autoRotateCheckBox = new QCheckBox(tr("Rotate the pages to fit the paper"), this);
+            m_autoRotateCheckBox->setObjectName("autoRotateCheckBox");
+            m_autoRotateCheckBox->setChecked(settings.autoRotate);
+            formLayout->addRow(QString(), m_autoRotateCheckBox);
+
+            m_tilingCheckBox = new QCheckBox(tr("Print large pages on several sheets (tiles)"), this);
+            m_tilingCheckBox->setObjectName("tilingCheckBox");
+            m_tilingCheckBox->setChecked(settings.tiling);
+            formLayout->addRow(QString(), m_tilingCheckBox);
+
+            m_overlapSpinBox = new QDoubleSpinBox(this);
+            m_overlapSpinBox->setObjectName("overlapSpinBox");
+            if (isImperial())
+            {
+                m_overlapSpinBox->setRange(0.0, 4.0);
+                m_overlapSpinBox->setDecimals(2);
+                m_overlapSpinBox->setSingleStep(0.25);
+                m_overlapSpinBox->setSuffix(tr(" in"));
+                m_overlapSpinBox->setValue(settings.tileOverlap / 72.0);
+            }
+            else
+            {
+                m_overlapSpinBox->setRange(0.0, 100.0);
+                m_overlapSpinBox->setDecimals(0);
+                m_overlapSpinBox->setSuffix(tr(" mm"));
+                m_overlapSpinBox->setValue(settings.tileOverlap * 25.4 / 72.0);
+            }
+            formLayout->addRow(tr("Tile overlap:"), m_overlapSpinBox);
+            m_initialOverlap = m_overlapSpinBox->value();
+
+            m_tileMarksCheckBox = new QCheckBox(tr("Trim lines and labels on the tiles"), this);
+            m_tileMarksCheckBox->setObjectName("tileMarksCheckBox");
+            m_tileMarksCheckBox->setChecked(settings.tileMarks);
+            formLayout->addRow(QString(), m_tileMarksCheckBox);
+
+            QLabel* noteLabel = new QLabel(tr("Every file of the batch is printed with these settings. The pages are printed with their comments, measurements and stamps."), this);
+            noteLabel->setWordWrap(true);
+            formLayout->addRow(noteLabel);
+
+            connect(m_printerComboBox, &QComboBox::currentIndexChanged, this, [this]() { updatePrintPaperSizes(); updatePrintWidgets(); });
+            connect(m_scaleComboBox, &QComboBox::currentIndexChanged, this, &PDFBatchActionDialog::updatePrintWidgets);
+            connect(m_tilingCheckBox, &QCheckBox::toggled, this, &PDFBatchActionDialog::updatePrintWidgets);
+            updatePrintWidgets();
+            break;
+        }
+
         default:
             break;
     }
@@ -404,7 +524,67 @@ pdf::PDFBatchAction PDFBatchActionDialog::getAction() const
         action.imageResolution = m_imageResolutionSpinBox->value();
     }
 
+    if (m_printerComboBox)
+    {
+        action.printToPdfFile = isPrintToPdfFile();
+        action.printerName = action.printToPdfFile ? QString() : m_printerComboBox->currentData().toString();
+        action.printPaper = m_paperComboBox->currentData().toString();
+        action.printPaperSize = m_paperComboBox->currentData(Qt::UserRole + 1).toSizeF();
+        action.printCopies = m_copiesSpinBox->value();
+        action.printSettings.scaleMode = pdf::PDFPrintSettings::ScaleMode(m_scaleComboBox->currentData().toInt());
+        if (m_customScaleSpinBox->value() != m_initialCustomScale)
+        {
+            action.printSettings.customScale = m_customScaleSpinBox->value() / 100.0;
+        }
+        action.printSettings.autoRotate = m_autoRotateCheckBox->isChecked();
+        action.printSettings.tiling = m_tilingCheckBox->isChecked();
+        if (m_overlapSpinBox->value() != m_initialOverlap)
+        {
+            action.printSettings.tileOverlap = m_overlapSpinBox->value() * (isImperial() ? 72.0 : 72.0 / 25.4);
+        }
+        action.printSettings.tileMarks = m_tileMarksCheckBox->isChecked();
+    }
+
     return action;
+}
+
+bool PDFBatchActionDialog::isPrintToPdfFile() const
+{
+    return m_printerComboBox && m_printerComboBox->currentIndex() == m_printerComboBox->count() - 1;
+}
+
+bool PDFBatchActionDialog::isImperial()
+{
+    return QLocale().measurementSystem() != QLocale::MetricSystem;
+}
+
+void PDFBatchActionDialog::updatePrintPaperSizes()
+{
+    // Keep the selected paper, when the new printer has it
+    const QString currentKey = m_paperComboBox->currentData().toString();
+
+    m_paperComboBox->blockSignals(true);
+    m_paperComboBox->clear();
+    m_paperComboBox->addItem(isPrintToPdfFile() ? tr("Default paper") : tr("Paper set for the printer"), QString());
+    for (const QPageSize& pageSize : PDFBatchPrinter::getPageSizes(m_printerComboBox->currentData().toString(), isPrintToPdfFile()))
+    {
+        m_paperComboBox->addItem(pageSize.name(), pageSize.key());
+        m_paperComboBox->setItemData(m_paperComboBox->count() - 1, pageSize.size(QPageSize::Point), Qt::UserRole + 1);
+    }
+    m_paperComboBox->setCurrentIndex(qMax(0, m_paperComboBox->findData(currentKey)));
+    m_paperComboBox->blockSignals(false);
+}
+
+void PDFBatchActionDialog::updatePrintWidgets()
+{
+    const bool pdfFile = isPrintToPdfFile();
+    const bool custom = m_scaleComboBox->currentData().toInt() == int(pdf::PDFPrintSettings::ScaleMode::CustomScale);
+    const bool fit = m_scaleComboBox->currentData().toInt() == int(pdf::PDFPrintSettings::ScaleMode::FitToPaper);
+    m_copiesSpinBox->setEnabled(!pdfFile);
+    m_customScaleSpinBox->setEnabled(custom);
+    m_tilingCheckBox->setEnabled(!fit);
+    m_overlapSpinBox->setEnabled(!fit && m_tilingCheckBox->isChecked());
+    m_tileMarksCheckBox->setEnabled(!fit && m_tilingCheckBox->isChecked());
 }
 
 void PDFBatchActionDialog::accept()
@@ -516,7 +696,8 @@ void PDFBatchProcessingDialog::createUi()
         { pdf::PDFBatchAction::Type::HeaderFooter, pdf::PDFBatchAction::Type::BatesNumbering, pdf::PDFBatchAction::Type::Watermark, pdf::PDFBatchAction::Type::RemoveStamps },
         { pdf::PDFBatchAction::Type::FlattenForms, pdf::PDFBatchAction::Type::FlattenMarkups, pdf::PDFBatchAction::Type::RotatePages, pdf::PDFBatchAction::Type::RecognizeText },
         { pdf::PDFBatchAction::Type::Optimize, pdf::PDFBatchAction::Type::Sanitize, pdf::PDFBatchAction::Type::SetPassword },
-        { pdf::PDFBatchAction::Type::ExportWord, pdf::PDFBatchAction::Type::ExportText, pdf::PDFBatchAction::Type::ExportImages }
+        { pdf::PDFBatchAction::Type::ExportWord, pdf::PDFBatchAction::Type::ExportText, pdf::PDFBatchAction::Type::ExportImages },
+        { pdf::PDFBatchAction::Type::Print }
     };
     for (const auto& group : groups)
     {
@@ -1073,6 +1254,7 @@ QStringList PDFBatchProcessingDialog::startBatch()
     const pdf::PDFBatchSettings settings = getSettings();
     auto processor = std::make_shared<pdf::PDFBatchProcessor>(settings);
     processor->setOCRModelManager(m_modelManager);
+    processor->setPrintHandler(&PDFBatchPrinter::print);
 
     QStringList errors;
     if (m_filesTable->rowCount() == 0)
