@@ -213,6 +213,12 @@ void EditorPlugin::setWidget(pdf::PDFWidget* widget)
     m_replacePageTextAction->setToolTip(tr("Find a word or a phrase in the text of the pages and replace it in place"));
     m_editPageTextTool = new pdf::PDFEditPageTextTool(widget->getDrawWidgetProxy(), widget->getToolManager(), m_editPageTextAction, this);
     widget->getToolManager()->addTool(m_editPageTextTool);
+    m_addPageTextAction = new QAction(QIcon(":/pdfplugins/editorplugin/add-page-text.svg"), tr("&Add Text"), this);
+    m_addPageTextAction->setObjectName("editortool_addPageTextAction");
+    m_addPageTextAction->setCheckable(true);
+    m_addPageTextAction->setToolTip(tr("Add Text\n\nClick the page to add a new text into the page content, or drag to set the width, in which the lines are wrapped. The font is embedded as a subset, so the text can be edited later."));
+    m_addPageTextTool = new pdf::PDFAddPageTextTool(widget->getDrawWidgetProxy(), widget->getToolManager(), m_addPageTextAction, this);
+    widget->getToolManager()->addTool(m_addPageTextTool);
     connect(m_replacePageTextAction, &QAction::triggered, this, &EditorPlugin::onReplacePageTextTriggered);
 
     pdf::PDFToolManager* toolManager = widget->getToolManager();
@@ -262,6 +268,7 @@ std::vector<QAction*> EditorPlugin::getActions() const
     std::vector<QAction*> result;
 
     result.push_back(m_editPageTextAction);
+    result.push_back(m_addPageTextAction);
     result.push_back(m_replacePageTextAction);
     result.push_back(nullptr);
     result.push_back(m_actions[Activate]);
@@ -944,7 +951,12 @@ void EditorPlugin::updateActions()
         {
             m_editPageTextTool->setActive(false);
         }
+        if (!canEditText && m_addPageTextTool && m_addPageTextTool->isActive())
+        {
+            m_addPageTextTool->setActive(false);
+        }
         m_editPageTextAction->setEnabled(canEditText);
+        m_addPageTextAction->setEnabled(canEditText);
     }
 
     m_actions[Activate]->setEnabled(m_document);

@@ -2802,15 +2802,9 @@ void PDFPageContentElementEdited::drawPage(QPainter* painter,
 
 uint PDFPageContentElementEdited::getManipulationMode(const QPointF& point, PDFReal snapPointDistanceThreshold) const
 {
-    Q_UNUSED(point);
-    Q_UNUSED(snapPointDistanceThreshold);
-
-    if (getBoundingBox().contains(point))
-    {
-        return Translate;
-    }
-
-    return None;
+    // Objects of the page (images, paths, text) can be moved and resized by the edges
+    // and the corners of their bounding box
+    return getRectangleManipulationMode(getBoundingBox(), point, snapPointDistanceThreshold);
 }
 
 void PDFPageContentElementEdited::performManipulation(uint mode, const QPointF& offset)
@@ -2818,6 +2812,7 @@ void PDFPageContentElementEdited::performManipulation(uint mode, const QPointF& 
     switch (mode)
     {
     case None:
+    case Select:
         break;
 
     case Translate:
@@ -2828,10 +2823,113 @@ void PDFPageContentElementEdited::performManipulation(uint mode, const QPointF& 
         break;
     }
 
+    case Top:
+    case Left:
+    case Right:
+    case Bottom:
+    case TopLeft:
+    case TopRight:
+    case BottomLeft:
+    case BottomRight:
+    {
+        const QRectF oldRectangle = getBoundingBox();
+        QRectF newRectangle = oldRectangle;
+        performRectangleManipulation(newRectangle, mode, offset);
+
+        // Shift keeps the proportions, when a corner is dragged
+        const bool isCorner = mode == TopLeft || mode == TopRight || mode == BottomLeft || mode == BottomRight;
+        if (isCorner && QApplication::keyboardModifiers().testFlag(Qt::ShiftModifier) && oldRectangle.width() > 0.0 && oldRectangle.height() > 0.0)
+        {
+            const PDFReal scale = qMax(newRectangle.width() / oldRectangle.width(), newRectangle.height() / oldRectangle.height());
+            const QSizeF size(oldRectangle.width() * scale, oldRectangle.height() * scale);
+            const bool anchorRight = mode == TopLeft || mode == BottomLeft;
+            const bool anchorBottom = mode == TopLeft || mode == TopRight;
+            const PDFReal left = anchorRight ? oldRectangle.right() - size.width() : oldRectangle.left();
+            const PDFReal top = anchorBottom ? oldRectangle.bottom() - size.height() : oldRectangle.top();
+            newRectangle = QRectF(QPointF(left, top), size);
+        }
+
+        resize(oldRectangle, newRectangle);
+        break;
+    }
+
     default:
         Q_ASSERT(false);
         break;
     }
+}
+
+void PDFPageContentElementEdited::resize(const QRectF& oldRectangle, QRectF newRectangle)
+{
+    // Objects are not made smaller than a point (they could not be made larger
+    // again), a line without a height (width) keeps it
+    const PDFReal minimumSize = 1.0;
+    PDFReal scaleX = 1.0;
+    PDFReal scaleY = 1.0;
+
+    if (oldRectangle.width() > 1e-6)
+    {
+        if (newRectangle.width() < minimumSize)
+        {
+            newRectangle.setWidth(qMin(minimumSize, oldRectangle.width()));
+        }
+        scaleX = newRectangle.width() / oldRectangle.width();
+    }
+    else
+    {
+        newRectangle.setLeft(oldRectangle.left());
+        newRectangle.setWidth(oldRectangle.width());
+    }
+
+    if (oldRectangle.height() > 1e-6)
+    {
+        if (newRectangle.height() < minimumSize)
+        {
+            newRectangle.setHeight(qMin(minimumSize, oldRectangle.height()));
+        }
+        scaleY = newRectangle.height() / oldRectangle.height();
+    }
+    else
+    {
+        newRectangle.setTop(oldRectangle.top());
+        newRectangle.setHeight(oldRectangle.height());
+    }
+
+    const QTransform mapping = QTransform::fromTranslate(-oldRectangle.left(), -oldRectangle.top()) *
+                               QTransform::fromScale(scaleX, scaleY) *
+                               QTransform::fromTranslate(newRectangle.left(), newRectangle.top());
+    m_element->setTransform(m_element->getTransform() * mapping);
+}
+
+QTransform PDFPageContentElementEdited::getReplacedImageTransform(const QTransform& transform, QSize imageSize)
+{
+    const QPointF origin = transform.map(QPointF(0.0, 0.0));
+    const PDFReal width = QLineF(origin, transform.map(QPointF(1.0, 0.0))).length();
+    const PDFReal height = QLineF(origin, transform.map(QPointF(0.0, 1.0))).length();
+
+    if (imageSize.isEmpty() || width <= 0.0 || height <= 0.0)
+    {
+        return transform;
+    }
+
+    const PDFReal aspectRatio = PDFReal(imageSize.width()) / PDFReal(imageSize.height());
+    PDFReal newWidth = width;
+    PDFReal newHeight = height;
+
+    if (aspectRatio * height <= width)
+    {
+        newWidth = aspectRatio * height;
+    }
+    else
+    {
+        newHeight = width / aspectRatio;
+    }
+
+    // Scale and center the image in the unit square of the old image
+    const PDFReal scaleX = newWidth / width;
+    const PDFReal scaleY = newHeight / height;
+    const QTransform unitSquareTransform(scaleX, 0.0, 0.0, scaleY, (1.0 - scaleX) * 0.5, (1.0 - scaleY) * 0.5);
+    return unitSquareTransform * transform;
 }
 
 QRectF PDFPageContentElementEdited::getBoundingBox() const
@@ -2841,7 +2939,10 @@ QRectF PDFPageContentElementEdited::getBoundingBox() const
 
 void PDFPageContentElementEdited::setSize(QSizeF size)
 {
-    Q_UNUSED(size);
+    const QRectF oldRectangle = getBoundingBox();
+    QRectF newRectangle = oldRectangle;
+    performRectangleSetSize(newRectangle, size);
+    resize(oldRectangle, newRectangle);
 }
 
 QString PDFPageContentElementEdited::getDescription() const

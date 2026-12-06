@@ -23,6 +23,7 @@
 
 #include "pdfcustomstamp.h"
 #include "pdftoolchest.h"
+#include "pdfbluebeam.h"
 #include "pdfsequence.h"
 #include "pdfsequencedialog.h"
 #include "pdfannotation.h"
@@ -874,6 +875,26 @@ void ToolChestTest::widgetEditsItems()
     QCOMPARE(toolChest->getItems().size(), size_t(2));
     QCOMPARE(toolChest->importItems(exportFileName), 0);
     QCOMPARE(toolChest->importItems(QDir(directory.path()).filePath("missing.json")), -1);
+
+    // Bluebeam tool set: readable tools are added (once), the others are reported
+    const QString toolSetFileName = QDir(directory.path()).filePath("lighting.btx");
+    {
+        QFile toolSetFile(toolSetFileName);
+        QVERIFY(toolSetFile.open(QFile::WriteOnly));
+        toolSetFile.write("<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<BluebeamRevuToolSet Version=\"1\"><Title>Lighting</Title>"
+                          "<ToolChestItem Version=\"1\"><Name>Pole Cloud</Name><Type>Bluebeam.PDF.Annotations.AnnotationPolygon</Type><Raw>");
+        toolSetFile.write(PDFBluebeam::encodeData("<</IT/PolygonCloud/Vertices[0 0 50 0 50 50 0 50]/C[1 0 0]>>"));
+        toolSetFile.write("</Raw></ToolChestItem><ToolChestItem Version=\"1\"><Name>Broken</Name><Type>Bluebeam.PDF.Annotations.AnnotationPolygon</Type><Raw>00</Raw></ToolChestItem>"
+                          "</BluebeamRevuToolSet>");
+    }
+    const size_t countBeforeToolSet = toolChest->getItems().size();
+    QCOMPARE(toolChest->importItems(toolSetFileName), 1);
+    QCOMPARE(toolChest->getLastSkippedTools(), QStringList({ "Broken" }));
+    QCOMPARE(toolChest->getItems().size(), countBeforeToolSet + 1);
+    QCOMPARE(toolChest->getItems().back().name, QString("Pole Cloud"));
+    QCOMPARE(toolChest->importItems(toolSetFileName), 0);
+    toolChest->removeItem(int(toolChest->getItems().size()) - 1);
+    QCOMPARE(toolChest->getItems().size(), countBeforeToolSet);
     QCOMPARE(PDFToolChest::load(QDir(directory.path()).filePath("toolchest.json")).size(), size_t(2));
 
     // Second panel (another tab of the editor) shares the files: its changes start from

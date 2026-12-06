@@ -165,6 +165,7 @@
         <file>resources/ribbon-markups-list.svg</file>
         <file>resources/ribbon-markup-layers.svg</file>
         <file>resources/ribbon-caption.svg</file>
+        <file>resources/ribbon-markup-legend.svg</file>
         <file>resources/ribbon-tool-chest.svg</file>
         <file>resources/ribbon-tool-chest-add.svg</file>
         <file>resources/ribbon-stamp-custom.svg</file>

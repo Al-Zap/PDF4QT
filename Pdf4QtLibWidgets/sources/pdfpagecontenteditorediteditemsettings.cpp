@@ -252,6 +252,8 @@ void PDFPageContentEditorEditedItemSettings::saveToElement(PDFPageContentElement
         // lose, if the original image could not be decoded) the image data.
         if (m_imageChanged)
         {
+            // The new image keeps its proportions in the place of the old image
+            imageElement->setTransform(PDFPageContentElementEdited::getReplacedImageTransform(imageElement->getTransform(), m_image.size()));
             imageElement->setImage(m_image);
             imageElement->setImageObject(PDFObject());
         }

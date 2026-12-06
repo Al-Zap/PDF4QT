@@ -87,6 +87,11 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFMarkupColumn
     /// case insensitive; empty means all labels
     QStringList labels;
 
+    /// Index of the Bluebeam custom column (value of BSIColumnData of the markups),
+    /// whose values the column shows, when the markup has no own value; -1 if none.
+    /// It is not stored, it is found by the name, when the columns are read.
+    int bluebeamIndex = -1;
+
     bool operator==(const PDFMarkupColumn&) const = default;
 
     /// Returns true, if the values are numbers (number, check and formula columns)
@@ -129,7 +134,8 @@ public:
         LastPreset
     };
 
-    /// Returns the columns of the document
+    /// Returns the columns of the document, including the custom columns of
+    /// Bluebeam (see PDFBluebeam::addMarkupColumns)
     static PDFMarkupColumns getColumns(const PDFDocument* document);
 
     /// Stores the columns into the document (an empty list removes the entry).

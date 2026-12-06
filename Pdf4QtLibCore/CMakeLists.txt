@@ -98,11 +98,15 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfmarkuplayers.cpp
     sources/pdfmarkuplayers.h
     sources/pdfmarkupcaption.cpp
+    sources/pdfmarkuplegend.cpp
     sources/pdfmarkupcolumns.cpp
     sources/pdfmarkupcolumns.h
     sources/pdfexpression.cpp
     sources/pdfexpression.h
     sources/pdfmarkupcaption.h
+    sources/pdfmarkuplegend.h
+    sources/pdfmarkupattachments.cpp
+    sources/pdfmarkupattachments.h
     sources/pdfmarkupslist.cpp
     sources/pdfmarkupslist.h
     sources/pdfspaces.cpp
@@ -110,6 +114,8 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfcustomstamp.cpp
     sources/pdfcustomstamp.h
     sources/pdftoolchest.cpp
+    sources/pdfbluebeam.cpp
+    sources/pdfbluebeam.h
     sources/pdftoolchest.h
     sources/pdfsequence.cpp
     sources/pdfsequence.h
@@ -159,6 +165,8 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfvisualcompare.h
     sources/pdfsheetreplace.cpp
     sources/pdfsheetreplace.h
+    sources/pdfvectorsnapshot.cpp
+    sources/pdfvectorsnapshot.h
     sources/pdfredact.cpp
     sources/pdfredact.h
     sources/pdfsheetlinks.cpp

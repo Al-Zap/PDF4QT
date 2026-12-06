@@ -83,6 +83,7 @@ class PDFAdvancedFindWidget;
 class PDFSplitViewWidget;
 class PDFMarkupsListWidget;
 class PDFMarkupLayersController;
+class PDFMarkupLegendController;
 class PDFToolChestWidget;
 class PDFUpdateNotifier;
 
@@ -195,6 +196,7 @@ private:
     PDFMarkupsListWidget* m_markupsListWidget = nullptr;
     PDFMarkupLayersController* m_markupLayersController = nullptr;
     PDFWorkspaceController* m_workspaceController = nullptr;
+    PDFMarkupLegendController* m_markupLegendController = nullptr;
     QDockWidget* m_markupsListDockWidget = nullptr;
     QAction* m_markupsListAction = nullptr;
     PDFToolChestWidget* m_toolChestWidget = nullptr;
