@@ -103,6 +103,8 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfexpression.cpp
     sources/pdfexpression.h
     sources/pdfmarkupcaption.h
+    sources/pdfmarkupattachments.cpp
+    sources/pdfmarkupattachments.h
     sources/pdfmarkupslist.cpp
     sources/pdfmarkupslist.h
     sources/pdfspaces.cpp

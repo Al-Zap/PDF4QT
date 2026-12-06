@@ -32,6 +32,7 @@
 #include "pdfprogress.h"
 #include "pdfobjecteditormodel.h"
 #include "pdffile.h"
+#include "pdfmarkupattachments.h"
 
 #include <QtTest>
 #include <QAction>
@@ -43,6 +44,8 @@
 #include <QDoubleSpinBox>
 #include <QTextEdit>
 #include <QLabel>
+#include <QGroupBox>
+#include <QBuffer>
 
 #include <map>
 #include <set>
@@ -128,6 +131,7 @@ private slots:
     void handlesOfLongMarkupAreNearCursor();
     void replyIsWrittenInPopup();
     void attachedFileIsReplaced();
+    void markupAttachmentsInPopupAndMenu();
     void pointSnapsToOtherAnnotation();
     void alignAndDistribute();
     void keyboardEditsPoints();
@@ -2704,6 +2708,57 @@ void AnnotationSelectionTest::replyIsWrittenInPopup()
     QVERIFY(!fixture.annotations.addAnnotationReply(PDFObjectReference(), "Text"));
     QVERIFY(fixture.annotations.addAnnotationReply(replies.front(), "Why?"));
     QCOMPARE(PDFAnnotationManipulator::getReplies(&fixture.document->getStorage(), page, square).size(), size_t(2));
+}
+
+void AnnotationSelectionTest::markupAttachmentsInPopupAndMenu()
+{
+    QImage image(120, 80, QImage::Format_RGB32);
+    image.fill(Qt::darkGreen);
+    QByteArray photo;
+    QBuffer buffer(&photo);
+    buffer.open(QBuffer::WriteOnly);
+    image.save(&buffer, "PNG");
+
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 300, 300));
+    const PDFObjectReference square = builder.createAnnotationSquare(page, QRectF(50, 50, 60, 40), 1.0, Qt::yellow, Qt::black, "Title", "Subject", "Contents");
+    const PDFObjectReference attachment = PDFMarkupAttachmentsManager::attachFile(&builder, square, "pole-photo.png", photo, "Crew");
+    QVERIFY(attachment.isValid());
+    SelectionFixture fixture(builder.build());
+    fixture.annotations.setSelectedAnnotations({ square });
+
+    auto showMenu = [&]() { fixture.press(fixture.device(QPointF(80, 70)), Qt::NoModifier, Qt::RightButton); };
+
+    // Context menu of the markup attaches files and lists the attached files
+    const std::map<QString, bool> actions = SelectionFixture::menuActions(showMenu);
+    QVERIFY(actions.count("Attach File..."));
+    QVERIFY(actions.count("Attached Files (1)"));
+
+    // The file is not a separate selectable annotation
+    QVERIFY(!fixture.annotations.isAnnotationSelected(attachment));
+
+    // Popup window shows the photo and removes it
+    bool isDisplayed = false;
+    QVERIFY(SelectionFixture::triggerMenuAction(showMenu, "Show Popup Window", [&isDisplayed](QDialog* dialog)
+    {
+        QGroupBox* groupBox = dialog->findChild<QGroupBox*>("attachmentGroupBox");
+        QLabel* fileLabel = dialog->findChild<QLabel*>("attachmentFileLabel");
+        QPushButton* thumbnailButton = dialog->findChild<QPushButton*>("attachmentThumbnailButton");
+        QPushButton* removeButton = dialog->findChild<QPushButton*>("attachmentRemoveButton");
+        isDisplayed = groupBox && groupBox->title().startsWith("File attached by Crew") && fileLabel && fileLabel->text().startsWith("pole-photo.png") &&
+                      thumbnailButton && !thumbnailButton->icon().isNull() && dialog->findChild<QPushButton*>("attachmentOpenButton") &&
+                      dialog->findChild<QPushButton*>("attachmentSaveButton") && dialog->findChild<QPushButton*>("attachFileButton") && removeButton;
+        if (!isDisplayed || !removeButton)
+        {
+            dialog->reject();
+            return;
+        }
+        removeButton->click();
+    }));
+    QVERIFY(isDisplayed);
+    QCOMPARE(fixture.modificationCount, 1);
+    QVERIFY(PDFMarkupAttachmentsManager::getAttachments(&fixture.document->getStorage(), square).empty());
+    QVERIFY(PDFAnnotation::parse(&fixture.document->getStorage(), square));
 }
 
 void AnnotationSelectionTest::attachedFileIsReplaced()
