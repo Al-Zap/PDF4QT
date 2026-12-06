@@ -359,6 +359,29 @@ bool PDFDrawWidget::event(QEvent* event)
         return processEvent<QKeyEvent, &IDrawWidgetInputInterface::shortcutOverrideEvent>(static_cast<QKeyEvent*>(event));
     }
 
+    if (event->type() == QEvent::KeyPress)
+    {
+        // Tab moves the focus, unless the active tool uses it (the angle of a typed
+        // length of a measurement). The tool tells it by the shortcut override.
+        QKeyEvent* keyEvent = static_cast<QKeyEvent*>(event);
+        PDFToolManager* toolManager = m_widget->getToolManager();
+        if (toolManager && (keyEvent->key() == Qt::Key_Tab || keyEvent->key() == Qt::Key_Backtab))
+        {
+            QKeyEvent overrideEvent(QEvent::ShortcutOverride, keyEvent->key(), keyEvent->modifiers(), keyEvent->text());
+            overrideEvent.ignore();
+            toolManager->shortcutOverrideEvent(this, &overrideEvent);
+            if (overrideEvent.isAccepted())
+            {
+                keyEvent->ignore();
+                toolManager->keyPressEvent(this, keyEvent);
+                if (keyEvent->isAccepted())
+                {
+                    return true;
+                }
+            }
+        }
+    }
+
     return BaseClass::event(event);
 }
 

@@ -36,6 +36,7 @@
 #include <QStandardPaths>
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 
 namespace pdf
@@ -205,6 +206,10 @@ QJsonObject PDFAssembly::toJson() const
         case PDFAssemblyBasis::Area:
             object["basis"] = QStringLiteral("area");
             break;
+        case PDFAssemblyBasis::Column:
+            object["basis"] = QStringLiteral("column");
+            object["column"] = column;
+            break;
         default:
             object["basis"] = QStringLiteral("count");
             break;
@@ -238,6 +243,11 @@ PDFAssembly PDFAssembly::fromJson(const QJsonObject& object)
     else if (basis == QLatin1String("area"))
     {
         assembly.basis = PDFAssemblyBasis::Area;
+    }
+    else if (basis == QLatin1String("column"))
+    {
+        assembly.basis = PDFAssemblyBasis::Column;
+        assembly.column = object["column"].toString().trimmed();
     }
 
     assembly.unit = object["unit"].toString();
@@ -603,6 +613,17 @@ PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDF
                     break;
                 }
 
+                case PDFAssemblyBasis::Column:
+                {
+                    quantity = row.getColumnTotal(assembly->column);
+                    if (std::isnan(quantity))
+                    {
+                        addUnpricedLine(row, assembly, row.count, getDefaultUnit(PDFAssemblyBasis::Count), PDFTranslationContext::tr("No value of the column '%1'").arg(assembly->column));
+                        continue;
+                    }
+                    break;
+                }
+
                 default:
                     Q_ASSERT(false);
                     break;
@@ -785,6 +806,8 @@ QString PDFEstimator::getBasisName(PDFAssemblyBasis basis)
             return PDFTranslationContext::tr("Per length");
         case PDFAssemblyBasis::Area:
             return PDFTranslationContext::tr("Per area");
+        case PDFAssemblyBasis::Column:
+            return PDFTranslationContext::tr("Per column total");
         default:
             break;
     }
@@ -800,6 +823,8 @@ QString PDFEstimator::getDefaultUnit(PDFAssemblyBasis basis)
             return QStringLiteral("ft");
         case PDFAssemblyBasis::Area:
             return QStringLiteral("sq ft");
+        case PDFAssemblyBasis::Column:
+            return QString();
         default:
             break;
     }

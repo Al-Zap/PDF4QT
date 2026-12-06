@@ -65,6 +65,27 @@ Check ($uninstallers.Count -eq 1) "single uninstaller after the update ($($unins
 
 Check ((Get-PdfDefault) -eq $pdfDefaultBefore) 'default PDF application not changed by the installer'
 
+# The editor installs a newer build this way (Help > Check for Updates) and is started again afterwards
+Write-Host 'Update started by the editor'
+# Start-Process -Wait would also wait for the editor started by the installer, so only the installer process is awaited
+$process = Start-Process -FilePath $Installer -ArgumentList @('/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/RELAUNCH', "/LOG=`"$(Join-Path $logDir 'relaunch.log')`"") -PassThru
+$null = $process.Handle
+if (-not $process.WaitForExit(600000)) {
+    $process | Stop-Process -Force
+    throw 'update installer with /RELAUNCH did not finish in 10 minutes'
+}
+Check ($process.ExitCode -eq 0) "update installer exit code is 0 (was $($process.ExitCode))"
+Check-Installed
+# The installer logs the start of the editor (a [Run] entry); the process itself may end at once (the dummy
+# files of installer-check.yml) or keep running (a real build), so the log is checked, not the process
+$relaunchLog = Get-Content (Join-Path $logDir 'relaunch.log') -Raw
+Check ($relaunchLog -match '-- Run entry --[\s\S]*?Filename: .*\\Pdf4QtEditor\.exe') 'editor started again after the update (/RELAUNCH)'
+$normalLog = Get-Content (Join-Path $logDir 'update.log') -Raw
+Check (-not ($normalLog -match '-- Run entry --')) 'editor not started by a silent install without /RELAUNCH'
+Start-Sleep -Seconds 2
+Get-Process -Name 'Pdf4QtEditor' -ErrorAction SilentlyContinue | Stop-Process -Force
+Start-Sleep -Seconds 2
+
 Write-Host 'Uninstallation'
 $process = Start-Process -FilePath (Join-Path $appDir 'unins000.exe') -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$(Join-Path $logDir 'uninstall.log')`"") -Wait -PassThru
 Check ($process.ExitCode -eq 0) "uninstaller exit code is 0 (was $($process.ExitCode))"

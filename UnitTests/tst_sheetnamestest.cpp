@@ -55,6 +55,9 @@ private slots:
     void writtenLabelsAndBookmarks();
     void bookmarksInFrontOfExistingOnes();
     void defaultBookmarkMode();
+    void numbersDeducedFromReferences();
+    void numbersFromMatchlines();
+    void distinctTitlesFromHeadings();
     void realDocument();
 
 private:
@@ -443,6 +446,104 @@ void SheetNamesTest::defaultBookmarkMode()
     PDFSheetNames::Settings settings;
     settings.bookmarkMode = PDFSheetNames::getDefaultBookmarkMode(&document);
     QCOMPARE(getBookmarks(applyNames(document, { name("1", "Lighting Plan") }, settings)), QStringList({ "1 Lighting Plan" }));
+}
+
+void SheetNamesTest::numbersDeducedFromReferences()
+{
+    // Yeatman: the sheets split by matchlines refer to their neighbours, the sheet of the
+    // details refers to none. C09.3 and C09.5 refer to the same sheets, the order of the
+    // pages decides between them.
+    const std::vector<QStringList> yeatman = { { "C09.2" }, { "C09.1", "C09.3", "C09.5" }, { "C09.2", "C09.4" }, { "C09.3", "C09.5" }, { "C09.2", "C09.4" }, { } };
+    QCOMPARE(PDFSheetLinks::deduceNumbersFromReferences(yeatman, std::vector<QString>(6)),
+             std::vector<QString>({ "C09.1", "C09.2", "C09.3", "C09.4", "C09.5", QString() }));
+
+    // Pages in another order get the numbers of their own references
+    const std::vector<QStringList> shuffled = { { "C09.3", "C09.5" }, { "C09.2" }, { "C09.1", "C09.3", "C09.5" }, { "C09.2", "C09.4" } };
+    QCOMPARE(PDFSheetLinks::deduceNumbersFromReferences(shuffled, std::vector<QString>(4)), std::vector<QString>({ "C09.4", "C09.1", "C09.2", "C09.5" }));
+
+    // A known number is kept and not given to another page; the other two sheets refer to each other
+    const std::vector<QStringList> known = { { "A-2" }, { "A-1", "E-1" }, { "A-2" } };
+    QCOMPARE(PDFSheetLinks::deduceNumbersFromReferences(known, { QString(), QString(), "E-1" }), std::vector<QString>({ "A-1", "A-2", QString() }));
+
+    // References, which are not mutual, give more equally good answers, so nothing is deduced
+    const std::vector<QStringList> cycle = { { "S2" }, { "S3" }, { "S1" } };
+    QCOMPARE(PDFSheetLinks::deduceNumbersFromReferences(cycle, std::vector<QString>(3)), std::vector<QString>(3));
+
+    // A single page, or a page referring only to one sheet, gives nothing
+    QCOMPARE(PDFSheetLinks::deduceNumbersFromReferences({ { "C1", "C2" } }, std::vector<QString>(1)), std::vector<QString>(1));
+    QCOMPARE(PDFSheetLinks::deduceNumbersFromReferences({ { "C1" }, { "C1" } }, std::vector<QString>(2)), std::vector<QString>(2));
+}
+
+void SheetNamesTest::numbersFromMatchlines()
+{
+    // Title blocks drawn by lines (no text): the numbers of the sheets come from the
+    // matchlines along the edges of the drawings (rotated pages as Yeatman, the references
+    // are written vertically), the details sheet without matchlines stays without a number
+    PDFDocumentBuilder builder;
+    const QList<QByteArray> contents = {
+        "BT /F1 14 Tf 0 1 -1 0 300 1500 Tm (MATCHLINE - SEE SHEET C09.2) Tj ET\n",
+        "BT /F1 14 Tf 0 1 -1 0 300 400 Tm (MATCHLINE - SEE SHEET C09.1) Tj ET\nBT /F1 14 Tf 1000 200 Td (MATCHLINE - SEE SHEET C09.3) Tj ET\nBT /F1 14 Tf 0 1 -1 0 1800 900 Tm (MATCHLINE - SEE SHEET C09.5) Tj ET\n",
+        "BT /F1 14 Tf 1000 2000 Td (MATCHLINE - SEE SHEET C09.2) Tj ET\nBT /F1 14 Tf 0 1 -1 0 1800 900 Tm (MATCHLINE - SEE SHEET C09.4) Tj ET\n",
+        "BT /F1 14 Tf 0 1 -1 0 300 900 Tm (MATCHLINE - SEE SHEET C09.3) Tj ET\nBT /F1 14 Tf 1000 2000 Td (MATCHLINE - SEE SHEET C09.5) Tj ET\n",
+        "BT /F1 14 Tf 1000 200 Td (MATCHLINE - See Sheet C09.2) Tj ET\nBT /F1 14 Tf 0 1 -1 0 300 900 Tm (MATCHLINE - SEE SHEET C09.4) Tj ET\nBT /F1 7 Tf 900 900 Td (Type SC 80) Tj ET\n",
+        "BT /F1 10 Tf 200 200 Td (Civil Engineering | Land Planning) Tj ET\n"
+    };
+    for (const QByteArray& content : contents)
+    {
+        PDFObjectReference page = addPage(&builder, QRectF(0, 0, 2160, 3024), content);
+        builder.setPageRotation(page, PageRotation::Rotate270);
+    }
+
+    const PDFDocument document = builder.build();
+    const PDFTextLayoutStorage storage = getTextLayouts(document);
+    const PDFSheetNames::SheetNames names = PDFSheetNames::findSheetNames(&document, storage);
+    QCOMPARE(names.size(), size_t(6));
+    for (int i = 0; i < 5; ++i)
+    {
+        QCOMPARE(names[i].number, QString("C09.%1").arg(i + 1));
+        QCOMPARE(names[i].numberSource, PDFSheetNames::Source::References);
+    }
+    QCOMPARE(names[5].number, QString());
+
+    // The deduced numbers are linked by the sheet links
+    const PDFSheetLinks::Sheets sheets = PDFSheetLinks::findSheets(&document, storage);
+    QVERIFY(sheets[1].fromReferences);
+    const PDFSheetLinks::Links links = PDFSheetLinks::findLinks(&document, storage, sheets);
+    QCOMPARE(links.size(), size_t(10));
+    QVERIFY(std::any_of(links.cbegin(), links.cend(), [](const PDFSheetLinks::Link& link) { return link.pageIndex == 1 && link.targetPageIndex == 4; }));
+}
+
+void SheetNamesTest::distinctTitlesFromHeadings()
+{
+    // The title block of the company says Lighting Plan on both sheets (Rohers Quarry,
+    // Lighting Plan-4-23-25): the second sheet holds the schedules and gets their headings,
+    // the note common to both sheets and the sentences of the notes are not headings
+    PDFDocumentBuilder builder;
+    const QByteArray titleBlock = "BT /F1 38 Tf 0 1 -1 0 2455 1300 Tm (Lighting Plan) Tj ET\n"
+                                  "BT /F1 40 Tf 0 1 -1 0 2500 1300 Tm (Rohers Quarry) Tj ET\n";
+    addPage(&builder, QRectF(0, 0, 2592, 1728), titleBlock + "BT /F1 15 Tf 0 1 -1 0 2490 1600 Tm (SHEET 1) Tj ET\n"
+                                                             "BT /F1 18 Tf 1800 100 Td (Isolines at 1 and 0.1 Footcandles) Tj ET\n"
+                                                             "BT /F1 18 Tf 900 800 Td (PROP. TWO-STORY HEADQUARTERS) Tj ET\n");
+    addPage(&builder, QRectF(0, 0, 2592, 1728), titleBlock + "BT /F1 15 Tf 0 1 -1 0 2490 1600 Tm (SHEET 2) Tj ET\n"
+                                                             "BT /F1 18 Tf 70 440 Td (Isolines at 1 and 0.1 Footcandles) Tj ET\n"
+                                                             "BT /F1 15 Tf 80 400 Td (Calculation Summary) Tj ET\n"
+                                                             "BT /F1 15 Tf 80 250 Td (Luminaire Schedule) Tj ET\n"
+                                                             "BT /F1 15 Tf 80 600 Td (House side shields shall be installed on site per the detail) Tj ET\n");
+    // A third sheet with its own title is not changed
+    addPage(&builder, QRectF(0, 0, 2592, 1728), "BT /F1 38 Tf 0 1 -1 0 2455 1300 Tm (Photometric Plan) Tj ET\n"
+                                                "BT /F1 15 Tf 0 1 -1 0 2490 1600 Tm (SHEET 3) Tj ET\n"
+                                                "BT /F1 15 Tf 80 250 Td (Luminaire Schedule) Tj ET\n");
+
+    const PDFDocument document = builder.build();
+    const PDFSheetNames::SheetNames names = PDFSheetNames::findSheetNames(&document, getTextLayouts(document));
+    QCOMPARE(names[0].getName(), QString("1 Lighting Plan"));
+    QCOMPARE(names[0].titleSource, PDFSheetNames::Source::TitleBlock);
+    QCOMPARE(names[1].getName(), QString("2 Lighting Plan - Calculation Summary, Luminaire Schedule"));
+    QCOMPARE(names[1].titleSource, PDFSheetNames::Source::Heading);
+    QCOMPARE(names[2].getName(), QString("3 Photometric Plan"));
+
+    const PDFTextLayoutStorage storage = getTextLayouts(document);
+    QCOMPARE(PDFSheetNames::findHeadings(document.getCatalog()->getPage(1), storage.getTextLayout(1)), QStringList({ "Calculation Summary", "Luminaire Schedule" }));
 }
 
 void SheetNamesTest::realDocument()

@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "pdfmarkupcaptiondialog.h"
+#include "pdfmarkupcolumns.h"
 #include "pdfwidgetutils.h"
 #include "pdfutils.h"
 
@@ -73,6 +74,19 @@ PDFMarkupCaptionDialog::PDFMarkupCaptionDialog(const std::vector<pdf::PDFMarkupC
     {
         QAction* action = fieldsMenu->addAction(QString("{%1} - %2").arg(field, pdf::PDFMarkupCaption::getFieldDescription(field)));
         connect(action, &QAction::triggered, this, [this, field]() { m_templateEdit->insert(QString("{%1}").arg(field)); m_templateEdit->setFocus(); });
+    }
+
+    // Custom columns of the markups list
+    const QStringList columnNames = getColumnNames();
+    if (!columnNames.isEmpty())
+    {
+        fieldsMenu->addSeparator();
+        for (const QString& columnName : columnNames)
+        {
+            const QString field = columnName.simplified().toLower();
+            QAction* action = fieldsMenu->addAction(tr("{%1} - column of the Markups List").arg(field));
+            connect(action, &QAction::triggered, this, [this, field]() { m_templateEdit->insert(QString("{%1}").arg(field)); m_templateEdit->setFocus(); });
+        }
     }
     m_insertFieldButton->setMenu(fieldsMenu);
     templateLayout->addWidget(m_templateEdit, 1);
@@ -154,6 +168,23 @@ PDFMarkupCaptionDialog::PDFMarkupCaptionDialog(const std::vector<pdf::PDFMarkupC
     resize(pdf::PDFWidgetUtils::scaleDPI(this, QSize(560, 360)));
 }
 
+QStringList PDFMarkupCaptionDialog::getColumnNames() const
+{
+    QStringList names;
+    for (const pdf::PDFMarkupCaption::Context& context : m_contexts)
+    {
+        if (context.item.columns)
+        {
+            for (const pdf::PDFMarkupColumn& column : *context.item.columns)
+            {
+                names << column.name;
+            }
+            break;
+        }
+    }
+    return names;
+}
+
 PDFMarkupCaptionDialog::~PDFMarkupCaptionDialog()
 {
 
@@ -175,7 +206,7 @@ pdf::PDFMarkupCaption::Fields PDFMarkupCaptionDialog::getEditedFields() const
 {
     // Only the fields of the current template are changed
     pdf::PDFMarkupCaption::Fields fields;
-    const QStringList ownFields = pdf::PDFMarkupCaption::getOwnFieldNames(getTemplate());
+    const QStringList ownFields = pdf::PDFMarkupCaption::getOwnFieldNames(getTemplate(), getColumnNames());
     for (const auto& [name, value] : m_editedFields)
     {
         if (ownFields.contains(name))
@@ -252,7 +283,7 @@ void PDFMarkupCaptionDialog::setLastTemplate(const QString& captionTemplate)
 
 void PDFMarkupCaptionDialog::updateFields()
 {
-    const QStringList ownFields = pdf::PDFMarkupCaption::getOwnFieldNames(getTemplate());
+    const QStringList ownFields = pdf::PDFMarkupCaption::getOwnFieldNames(getTemplate(), getColumnNames());
 
     QStringList currentFields;
     for (int row = 0; row < m_fieldsTable->rowCount(); ++row)

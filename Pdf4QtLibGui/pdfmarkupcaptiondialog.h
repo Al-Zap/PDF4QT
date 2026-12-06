@@ -102,6 +102,7 @@ private:
     void updatePreview();
     void updatePresets();
     pdf::PDFMarkupCaption::Context getPreviewContext() const;
+    QStringList getColumnNames() const;
 
     std::vector<pdf::PDFMarkupCaption::Context> m_contexts;
     QComboBox* m_presetComboBox = nullptr;

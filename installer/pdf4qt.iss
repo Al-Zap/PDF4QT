@@ -30,6 +30,8 @@
 ;   ISCC.exe /DAppVersion=1.7.0.0 /DSourceDir=<path to build\install\usr\bin> [/DAppName="..."] installer\pdf4qt.iss
 ; Silent install (used by the CI smoke test):
 ;   PDF4QT-Setup-<version>.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART [/TASKS="desktopicon"]
+; Update from the editor (only the progress is shown, the editor is started again afterwards):
+;   PDF4QT-Setup-<version>.exe /SILENT /SUPPRESSMSGBOXES /NORESTART /RELAUNCH
 
 #ifndef AppVersion
   #error AppVersion must be defined, pass /DAppVersion=<version> to ISCC
@@ -131,6 +133,8 @@ Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueNa
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+; Update started by the editor (Help > Check for Updates): /SILENT /RELAUNCH starts the editor again
+Filename: "{app}\{#AppExeName}"; Flags: nowait; Check: IsRelaunchRequested
 
 [UninstallDelete]
 Type: dirifempty; Name: "{app}"
@@ -155,6 +159,17 @@ begin
   Uri := 'ms-settings:defaultapps?registeredAppUser=' + Uri;
   if not ShellExec('open', Uri, '', '', SW_SHOWNORMAL, ewNoWait, ErrorCode) then
     Log('Windows Settings could not be opened: ' + SysErrorMessage(ErrorCode));
+end;
+
+// True, when the installer was started with /RELAUNCH (update from the editor, see PDFUpdateChecker)
+function IsRelaunchRequested(): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), '/RELAUNCH') = 0 then
+      Result := True;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

@@ -1678,6 +1678,28 @@ void PDFPickTool::pickSnappedPoint()
     {
         pageIndex = getProxy()->getPageUnderPoint(m_snapper.getSnappedPoint().toPoint(), &pagePoint);
     }
+    addPickedPoint(pageIndex, pagePoint);
+}
+
+void PDFPickTool::pickPoint(PDFInteger pageIndex, const QPointF& pagePoint)
+{
+    addPickedPoint(pageIndex, pagePoint);
+}
+
+void PDFPickTool::replaceLastPickedPoint(const QPointF& pagePoint)
+{
+    if (m_pickedPoints.empty())
+    {
+        return;
+    }
+
+    m_pickedPoints.back() = pagePoint;
+    m_snapper.setReferencePoint(m_pageIndex, pagePoint);
+    Q_EMIT getProxy()->repaintNeeded();
+}
+
+void PDFPickTool::addPickedPoint(PDFInteger pageIndex, const QPointF& pagePoint)
+{
     if (pageIndex != -1 &&    // We have picked some point on page
         (m_pageIndex == -1 || m_pageIndex == pageIndex)) // We are under current page
     {

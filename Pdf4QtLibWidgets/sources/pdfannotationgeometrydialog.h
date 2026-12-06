@@ -120,11 +120,33 @@ public:
     /// counterclockwise from the direction of the x axis of the page)
     void setSegmentAngle(qreal degrees);
 
+    /// Adds the unit of the scale of a measurement annotation (the measured length,
+    /// for example feet at the scale of the drawing) and selects it, so the lengths
+    /// are typed as they are measured
+    /// \param unitsPerPoint Count of the measured units in a point of the page
+    /// \param unitLabel Label of the unit ("ft")
+    void setMeasureUnit(qreal unitsPerPoint, const QString& unitLabel);
+
+    /// Adds the unit of the scale of the measurement annotation (dimension line, measured
+    /// polyline or polygon with a measure of an isotropic scale) and selects it, see
+    /// \ref setMeasureUnit. Returns true, if the annotation measures lengths at a scale.
+    /// \param storage Object storage of the document
+    /// \param annotation Annotation
+    bool setMeasureUnitOfAnnotation(const PDFObjectStorage* storage, PDFObjectReference annotation);
+
+    /// Sets the total length of an open shape (in the page units), as if the user typed
+    /// it. The last segment is extended or shortened in its direction.
+    void setTotalLength(qreal length);
+
+    /// Returns the total length of the shape (in the page units)
+    qreal getTotalLength() const;
+
 private:
     void onUnitChanged();
     void onRectangleEdited();
     void onPointEdited();
     void onSegmentEdited();
+    void onTotalLengthEdited();
     void updateWidgets();
 
     /// Returns the count of the segments between the points
@@ -158,6 +180,7 @@ private:
     QSpinBox* m_segmentSpinBox = nullptr;
     QDoubleSpinBox* m_segmentLengthSpinBox = nullptr;
     QDoubleSpinBox* m_segmentAngleSpinBox = nullptr;
+    QDoubleSpinBox* m_totalLengthSpinBox = nullptr;
 };
 
 }   // namespace pdf
