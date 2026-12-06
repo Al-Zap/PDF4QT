@@ -27,10 +27,13 @@
 #include "pdfdocument.h"
 #include "pdfrenderer.h"
 #include "pdftextlayout.h"
+#include "pdfoperationcontrol.h"
 
 #include <QColor>
 #include <QPolygonF>
 #include <QRegularExpression>
+
+#include <functional>
 
 namespace pdf
 {
@@ -94,6 +97,14 @@ public:
     /// \param options Options, which document data are kept
     PDFDocument perform(Options options);
 
+    /// Sets the operation control. When the operation is cancelled,
+    /// \p perform stops and returns an empty document.
+    void setOperationControl(const PDFOperationControl* operationControl) { m_operationControl = operationControl; }
+
+    /// Sets the callback, which is called after each processed page
+    /// (processed pages, page count), it can be called from a worker thread
+    void setProgressCallback(std::function<void(size_t, size_t)> progressCallback) { m_progressCallback = std::move(progressCallback); }
+
     /// Returns statistics of the last \p perform call
     const Statistics& getStatistics() const { return m_statistics; }
 
@@ -117,6 +128,8 @@ private:
     const PDFOptionalContentActivity* m_optionalContentActivity;
     const PDFMeshQualitySettings* m_meshQualitySettings;
     QColor m_redactFillColor;
+    const PDFOperationControl* m_operationControl = nullptr;
+    std::function<void(size_t, size_t)> m_progressCallback;
     Statistics m_statistics;
     QStringList m_errors;
 };

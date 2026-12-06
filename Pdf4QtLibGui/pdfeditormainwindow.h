@@ -204,6 +204,7 @@ private:
     QProgressBar* m_progressBarOnStatusBar;
     QLabel* m_progressBarLeftLabelOnStatusBar;
     bool m_isChangingProgressStep;
+    bool m_isBackgroundProgress = false;
 
     bool m_isClassicLayout;
     PDFRibbon* m_ribbon;
