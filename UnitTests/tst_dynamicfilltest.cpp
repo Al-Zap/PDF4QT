@@ -22,10 +22,17 @@
 
 #include "pdfdynamicfill.h"
 #include "pdfpainter.h"
+#include "pdfcms.h"
+#include "pdfconstants.h"
+#include "pdfdocumentreader.h"
+#include "pdfoptionalcontent.h"
+#include "pdfrenderer.h"
 
 #include <QtTest>
 #include <QPainterPath>
 #include <QPen>
+#include <QPainter>
+#include <QImage>
 
 #include <cmath>
 
@@ -54,6 +61,7 @@ private slots:
     void test_click_inside_island();
     void test_acute_corner();
     void test_performance_dense_sheet();
+    void realDocument();
 
 private:
     static pdf::PDFDynamicFill createFill(QRectF pageBounds);
@@ -254,7 +262,7 @@ void DynamicFillTest::test_circle_area()
     QCOMPARE(result.status, pdf::PDFDynamicFill::Status::Found);
     const double expected = M_PI * 100.0 * 100.0;
     QVERIFY2(qAbs(result.region.getArea() - expected) / expected < 0.001, qPrintable(QString::number(result.region.getArea())));
-    QVERIFY(qAbs(result.region.getOuterPerimeter() - 2.0 * M_PI * 100.0) < 0.5);
+    QVERIFY2(qAbs(result.region.getOuterPerimeter() - 2.0 * M_PI * 100.0) < 0.5, qPrintable(QString::number(result.region.getOuterPerimeter())));
 }
 
 void DynamicFillTest::test_boundary_closes_opening()
@@ -392,28 +400,161 @@ void DynamicFillTest::test_acute_corner()
 
 void DynamicFillTest::test_performance_dense_sheet()
 {
-    // ARCH D sheet with 200 000 short lines (hatches, text drawn by lines) and a large lot
+    // ARCH D sheet with a large lot full of short lines (symbols, labels drawn by
+    // lines) and a field of hatch lines near each other, which form one island
     pdf::PDFDynamicFill fill = createFill(QRectF(0, 0, 2592, 1728));
     addRectangle(fill, QRectF(100, 100, 2000, 1400), true);
 
-    for (int i = 0; i < 200000; ++i)
+    for (int i = 0; i < 60000; ++i)
     {
-        const qreal x = 120 + (i % 500) * 3.9;
-        const qreal y = 120 + (i / 500) * 3.4;
+        const qreal x = 120 + (i % 300) * 6.0;
+        const qreal y = 120 + (i / 300) * 6.0;
         addLine(fill, QPointF(x, y), QPointF(x + 1.0, y + 0.5));
+    }
+
+    for (int i = 0; i < 10000; ++i)
+    {
+        const qreal x = 1950 + (i % 50) * 2.0;
+        const qreal y = 1250 + (i / 50) * 1.0;
+        addLine(fill, QPointF(x, y), QPointF(x + 1.0, y));
     }
 
     QElapsedTimer timer;
     timer.start();
-    pdf::PDFDynamicFill::Result result = fill.findRegion(QPointF(2050, 1450), pdf::PDFDynamicFill::Settings());
+    pdf::PDFDynamicFill::Result result = fill.findRegion(QPointF(2080, 1490), pdf::PDFDynamicFill::Settings());
     const qint64 elapsed = timer.elapsed();
     qInfo() << "Dense sheet:" << elapsed << "ms," << result.polylineCount << "polylines";
 
     QCOMPARE(result.status, pdf::PDFDynamicFill::Status::Found);
-    QVERIFY(qAbs(result.region.getArea() - 2800000.0) < 1.0);
+    QCOMPARE(result.region.getHoleCount(), size_t(1));
+
+    // The hatched field is a cutout of the size of the field
+    const pdf::PDFReal holeArea = qAbs(pdf::PDFDynamicFillRegion::getSignedArea(result.region.getParts().front().holes.front()));
+    QVERIFY2(qAbs(holeArea - 99.0 * 199.0) < 300.0, qPrintable(QString::number(holeArea)));
+    QVERIFY2(qAbs(result.region.getArea() + holeArea - 2800000.0) < 1.0, qPrintable(QString::number(result.region.getArea())));
     QVERIFY2(elapsed < 20000, qPrintable(QString::number(elapsed)));
+
+    // Second click uses the raster of the page created by the first one
+    timer.restart();
+    result = fill.findRegion(QPointF(150, 1490), pdf::PDFDynamicFill::Settings());
+    qInfo() << "Second click:" << timer.elapsed() << "ms";
+    QCOMPARE(result.status, pdf::PDFDynamicFill::Status::Found);
 }
 
-QTEST_GUILESS_MAIN(DynamicFillTest)
+void DynamicFillTest::realDocument()
+{
+    // PDF4QT_DYNAMIC_FILL_TEST_FILE = file, PDF4QT_DYNAMIC_FILL_TEST_PAGE = page index,
+    // PDF4QT_DYNAMIC_FILL_TEST_POINTS = "x,y;x,y" in the page coordinates (a grid
+    // of points when not set), PDF4QT_DYNAMIC_FILL_TEST_IMAGE = image with the areas
+    const QString fileName = qEnvironmentVariable("PDF4QT_DYNAMIC_FILL_TEST_FILE");
+    if (fileName.isEmpty())
+    {
+        QSKIP("PDF4QT_DYNAMIC_FILL_TEST_FILE is not set");
+    }
+
+    pdf::PDFDocumentReader reader(nullptr, [](bool* ok) { *ok = false; return QString(); }, true, false);
+    const pdf::PDFDocument document = reader.readFromFile(fileName);
+    QVERIFY2(reader.getReadingResult() == pdf::PDFDocumentReader::Result::OK, qPrintable(fileName));
+    const size_t pageIndex = size_t(qEnvironmentVariableIntValue("PDF4QT_DYNAMIC_FILL_TEST_PAGE"));
+    const pdf::PDFPage* page = document.getCatalog()->getPage(pageIndex);
+    QVERIFY(page);
+
+    pdf::PDFFontCache fontCache(pdf::DEFAULT_FONT_CACHE_LIMIT, pdf::DEFAULT_REALIZED_FONT_CACHE_LIMIT);
+    pdf::PDFICCProfileCache iccProfileCache;
+    pdf::PDFOptionalContentActivity optionalContentActivity(&document, pdf::OCUsage::View, nullptr);
+    pdf::PDFModifiedDocument modifiedDocument(const_cast<pdf::PDFDocument*>(&document), &optionalContentActivity);
+    fontCache.setDocument(modifiedDocument);
+    iccProfileCache.setDocument(modifiedDocument);
+    pdf::PDFCMSPointer cms(new pdf::PDFCMSGeneric());
+    pdf::PDFRenderer::Features features = pdf::PDFRenderer::getDefaultFeatures();
+    features.setFlag(pdf::PDFRenderer::DisplayAnnotations, false);
+    pdf::PDFRenderer renderer(&document, &fontCache, &iccProfileCache, cms.data(), &optionalContentActivity, features, pdf::PDFMeshQualitySettings());
+
+    QElapsedTimer timer;
+    timer.start();
+    pdf::PDFPrecompiledPage compiledPage;
+    renderer.compile(&compiledPage, pageIndex);
+    const qint64 compileTime = timer.restart();
+    const pdf::PDFDynamicFill fill = pdf::PDFDynamicFill::create(&compiledPage, page->getMediaBox());
+    const qint64 createTime = timer.restart();
+    qInfo().noquote() << QString("Page %1: compiled in %2 ms, %3 polylines in %4 ms").arg(pageIndex).arg(compileTime).arg(fill.getPolylineCount()).arg(createTime);
+
+    std::vector<QPointF> points;
+    const QString pointsText = qEnvironmentVariable("PDF4QT_DYNAMIC_FILL_TEST_POINTS");
+    for (const QString& pointText : pointsText.split(';', Qt::SkipEmptyParts))
+    {
+        const QStringList coordinates = pointText.split(',');
+        if (coordinates.size() == 2)
+        {
+            points.emplace_back(coordinates[0].toDouble(), coordinates[1].toDouble());
+        }
+    }
+
+    const QRectF mediaBox = page->getMediaBox();
+    if (points.empty())
+    {
+        for (int i = 1; i < 6; ++i)
+        {
+            for (int j = 1; j < 6; ++j)
+            {
+                points.emplace_back(mediaBox.left() + mediaBox.width() * i / 6.0, mediaBox.top() + mediaBox.height() * j / 6.0);
+            }
+        }
+    }
+
+    std::vector<pdf::PDFDynamicFillRegion> regions;
+    for (const QPointF& point : points)
+    {
+        timer.restart();
+        pdf::PDFDynamicFill::Result result = fill.findRegion(point, pdf::PDFDynamicFill::Settings());
+        const qint64 time = timer.elapsed();
+
+        size_t vertexCount = 0;
+        for (const pdf::PDFDynamicFillRegion::Part& part : result.region.getParts())
+        {
+            vertexCount += part.outer.size();
+            for (const QPolygonF& hole : part.holes)
+            {
+                vertexCount += hole.size();
+            }
+        }
+
+        qInfo().noquote() << QString("(%1, %2): status %3, area %4 pt2, perimeter %5 pt, %6 holes, %7 vertices, window %8 pt, %9 polylines, %10 ms")
+                             .arg(point.x(), 0, 'f', 1).arg(point.y(), 0, 'f', 1).arg(int(result.status)).arg(result.region.getArea(), 0, 'f', 1)
+                             .arg(result.region.getOuterPerimeter(), 0, 'f', 1).arg(result.region.getHoleCount()).arg(vertexCount)
+                             .arg(result.window.width(), 0, 'f', 0).arg(result.polylineCount).arg(time);
+        regions.push_back(result.region);
+    }
+
+    const QString imageFileName = qEnvironmentVariable("PDF4QT_DYNAMIC_FILL_TEST_IMAGE");
+    if (!imageFileName.isEmpty())
+    {
+        const qreal scale = 3000.0 / qMax(mediaBox.width(), mediaBox.height());
+        QImage image(qCeil(mediaBox.width() * scale), qCeil(mediaBox.height() * scale), QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::white);
+        QTransform matrix;
+        matrix.translate(0, image.height());
+        matrix.scale(scale, -scale);
+        matrix.translate(-mediaBox.left(), -mediaBox.top());
+
+        QPainter painter(&image);
+        compiledPage.draw(&painter, mediaBox, matrix, features, 1.0);
+        painter.setRenderHint(QPainter::Antialiasing);
+        for (size_t i = 0; i < regions.size(); ++i)
+        {
+            QColor color = QColor::fromHsv(int(i * 47) % 360, 255, 220);
+            painter.setPen(QPen(color, 2.0));
+            color.setAlpha(80);
+            painter.setBrush(color);
+            painter.drawPath(matrix.map(regions[i].toPainterPath()));
+            painter.setPen(Qt::red);
+            painter.drawEllipse(matrix.map(points[i]), 5, 5);
+        }
+        painter.end();
+        QVERIFY(image.save(imageFileName));
+    }
+}
+
+QTEST_MAIN(DynamicFillTest)
 
 #include "tst_dynamicfilltest.moc"

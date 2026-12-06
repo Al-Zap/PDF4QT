@@ -1453,7 +1453,7 @@ QMenu* PDFEditorMainWindow::addPluginUserInterface(pdf::PDFPlugin* plugin,
         Helper::setActionIcon(Helper::findAction(actions, "dimensiontool_SnapToDrawingAction"), QStringLiteral("ribbon-snap"));
 
         const QStringList measureTools = { "dimensiontool_LinearAction", "dimensiontool_PolylineAction", "dimensiontool_AreaAction",
-                                           "dimensiontool_LinearHorizontalAction", "dimensiontool_LinearVerticalAction", "dimensiontool_AngleAction",
+                                           "dimensiontool_DynamicFillAction", "dimensiontool_LinearHorizontalAction", "dimensiontool_LinearVerticalAction", "dimensiontool_AngleAction",
                                            "dimensiontool_PerimeterAction", "dimensiontool_RectanglePerimeterAction", "dimensiontool_RectangleAreaAction",
                                            "dimensiontool_AreaWithCutoutsAction", "dimensiontool_CircleRadiusAction", "dimensiontool_CircleDiameterAction",
                                            "dimensiontool_ArcAction" };
@@ -1466,6 +1466,7 @@ QMenu* PDFEditorMainWindow::addPluginUserInterface(pdf::PDFPlugin* plugin,
                                                 { "dimensiontool_ScalePerSheetAction", tr("This Sheet Only") },
                                                 { "dimensiontool_LinearAction", tr("Length") },
                                                 { "dimensiontool_PolylineAction", tr("Polyline") },
+                                                { "dimensiontool_DynamicFillAction", tr("Dynamic Fill") },
                                                 { "dimensiontool_LinearHorizontalAction", tr("Horizontal") },
                                                 { "dimensiontool_LinearVerticalAction", tr("Vertical") },
                                                 { "dimensiontool_RectanglePerimeterAction", tr("Rect. Perimeter") },
@@ -1482,7 +1483,7 @@ QMenu* PDFEditorMainWindow::addPluginUserInterface(pdf::PDFPlugin* plugin,
         Helper::placeActions(m_ribbon->getGroup("measure", "scale", tr("Scale")), remainingActions,
                              { "dimensiontool_CalibrateAction", "dimensiontool_ScaleAction", "dimensiontool_ScaleRegionAction" },
                              { "dimensiontool_ScalePerSheetAction", "dimensiontool_SnapToDrawingAction", "dimensiontool_ShowScaleRegionsAction" }, texts);
-        Helper::placeActions(m_ribbon->getGroup("measure", "measure", tr("Measure")), remainingActions, measureTools.mid(0, 3), measureTools.mid(3), texts);
+        Helper::placeActions(m_ribbon->getGroup("measure", "measure", tr("Measure")), remainingActions, measureTools.mid(0, 4), measureTools.mid(4), texts);
         Helper::placeActions(m_ribbon->getGroup("measure", "results", tr("Measurements")), remainingActions,
                              { "dimensiontool_ShowDimensionsAction", "dimensiontool_ExportAction" },
                              { "dimensiontool_ConvertToAnnotationsAction", "dimensiontool_ClearDimensionsAction", "dimensiontool_SettingsAction" }, texts);

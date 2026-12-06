@@ -25,6 +25,7 @@
 
 #include "dimensionsettings.h"
 #include "dimensiontool.h"
+#include "dynamicfilltool.h"
 
 #include "pdfplugin.h"
 
@@ -115,6 +116,10 @@ private:
     void onScaleRegionPicked(pdf::PDFInteger pageIndex, QRectF rectangle);
     void onWindowTitleChanged();
     void onDimensionCreated(Dimension dimension);
+    void onDynamicFillDimensionCreated(Dimension dimension, QPointF scalePoint);
+
+    /// Stores the measurement (its scale is already set) as an annotation or as a temporary measurement
+    void storeDimension(Dimension dimension);
 
     void updateActions();
     void updateGraphics();
@@ -367,6 +372,7 @@ private:
     std::vector<QStringList> getAnnotationExportRows() const;
 
     std::array<DimensionTool*, DimensionTool::LastStyle> m_dimensionTools;
+    DynamicFillTool* m_dynamicFillTool = nullptr;
     std::vector<Dimension> m_dimensions;
 
     QAction* m_showDimensionsAction;

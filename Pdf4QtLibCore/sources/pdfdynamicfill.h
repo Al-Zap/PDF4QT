@@ -29,7 +29,10 @@
 #include <QRectF>
 #include <QPainterPath>
 #include <QTransform>
+#include <QImage>
+#include <QMutex>
 
+#include <memory>
 #include <vector>
 
 namespace pdf
@@ -114,11 +117,20 @@ private:
 /// enclose nothing. If the face touches the border of the window, the window
 /// is enlarged; a face touching the border of the page is not closed.
 ///
-/// The object is immutable after it is created, so it can be used by more threads.
+/// The area is first found in a raster of the page (the rasters are created
+/// when they are needed for the first time and kept for the last gap tolerance),
+/// then only the lines touching it are processed exactly.
+///
+/// The object is not changed after it is created (except its raster cache,
+/// which is guarded by a mutex), so it can be used by more threads.
 class PDF4QTLIBCORESHARED_EXPORT PDFDynamicFill
 {
 public:
     explicit PDFDynamicFill() = default;
+    PDFDynamicFill(const PDFDynamicFill& other) : m_polylines(other.m_polylines), m_pageBounds(other.m_pageBounds) { }
+    PDFDynamicFill(PDFDynamicFill&& other) noexcept : m_polylines(std::move(other.m_polylines)), m_pageBounds(other.m_pageBounds) { }
+    PDFDynamicFill& operator=(const PDFDynamicFill& other) { m_polylines = other.m_polylines; m_pageBounds = other.m_pageBounds; clearRasters(); return *this; }
+    PDFDynamicFill& operator=(PDFDynamicFill&& other) noexcept { m_polylines = std::move(other.m_polylines); m_pageBounds = other.m_pageBounds; clearRasters(); return *this; }
 
     struct Settings
     {
@@ -167,7 +179,7 @@ public:
     void addPolyline(QPolygonF polyline);
 
     /// Sets the bounds of the page in the page coordinates
-    void setPageBounds(QRectF pageBounds) { m_pageBounds = pageBounds; }
+    void setPageBounds(QRectF pageBounds) { m_pageBounds = pageBounds; clearRasters(); }
     QRectF getPageBounds() const { return m_pageBounds; }
 
     size_t getPolylineCount() const { return m_polylines.size(); }
@@ -186,14 +198,61 @@ public:
     Result findRegion(QPointF point, const Settings& settings, const std::vector<QPolygonF>& boundaries) const;
 
 private:
+    void clearRasters() { QMutexLocker lock(&m_rasterMutex); m_rasters.clear(); }
+
     struct Polyline
     {
         QPolygonF points;
         QRectF boundingRect;
     };
 
+    /// Raster of the lines of the page, used to find the area quickly
+    struct InkRaster
+    {
+        PDFReal halfGap = 0.0;
+        bool isThick = false;       ///< The lines are thicker (otherwise thinner) than the thickened lines of the exact computation
+        PDFReal pixelSize = 1.0;    ///< Size of a pixel in page units
+        PDFReal lineWidth = 0.0;    ///< Width of the drawn lines in page units
+        QTransform pageToPixel;
+        QImage image;               ///< Lines are white, the rest is black
+    };
+
+    /// Area found in the raster with the thin lines
+    struct RasterFace
+    {
+        enum class Status
+        {
+            Found,      ///< The area was found, the exact area lies inside of it
+            NotClosed,  ///< The area is surely not closed (it leaks out also in the raster with the thick lines)
+            Unknown     ///< The exact computation must decide
+        };
+
+        Status status = Status::Unknown;
+        QRectF window;                  ///< Window of the exact computation (page coordinates)
+        QTransform pageToPixel;
+        PDFReal pixelSize = 1.0;
+        QRect tableRect;                ///< Rectangle of the summed area table (pixels)
+        int searchRadius = 0;           ///< Lines nearer to the area than this distance (pixels) touch it
+        std::vector<uint32_t> table;    ///< Summed area table of the pixels of the area
+
+        /// Returns true, if the polyline (page coordinates) touches the area
+        bool isTouching(const QPolygonF& polyline, const QRectF& boundingRect) const;
+    };
+
+    /// Finds the area exactly in a window
+    Result findRegionInWindow(QPointF point, const Settings& settings, const std::vector<const Polyline*>& polylines, QRectF window) const;
+
+    /// Returns the raster of the lines, it is created when it is needed for the first time
+    std::shared_ptr<const InkRaster> getInkRaster(PDFReal halfGap, bool isThick) const;
+
+    /// Finds the area in the raster
+    RasterFace findRasterFace(QPointF point, PDFReal halfGap, const std::vector<Polyline>& boundaries) const;
+
     std::vector<Polyline> m_polylines;
     QRectF m_pageBounds;
+
+    mutable QMutex m_rasterMutex;
+    mutable std::vector<std::shared_ptr<const InkRaster>> m_rasters;
 };
 
 }   // namespace pdf
