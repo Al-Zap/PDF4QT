@@ -94,8 +94,12 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFPageTextLine
 /// color, character and word spacing, horizontal scaling and the start of the baseline.
 /// When the font can't write some of the characters (a subset of the font embedded
 /// in the file doesn't contain them, or the encoding of the font has no code for
-/// them), the whole line is written by a standard font (Helvetica, Times or Courier,
-/// regular or bold, chosen by the original font), which is not embedded.
+/// them), the whole line is written by another font: the same font installed in the
+/// system (for example Calibri or Arial), embedded as a subset of the characters of
+/// the line; otherwise a standard font (Helvetica, Times or Courier, regular or bold,
+/// chosen by the original font), which is not embedded; and for characters outside
+/// of the standard encoding a font of the application (Liberation Sans, Serif or Mono),
+/// embedded as a subset.
 ///
 /// Text written by a form XObject is changed in a copy of the form, which is used
 /// only by the page (other pages using the same form are not changed).
@@ -185,7 +189,10 @@ public:
         /// can't write some of the characters
         std::vector<size_t> fallbackLines;
 
-        /// Name of the standard font used for the last of the fallback lines
+        /// Name of the font used for the last of the fallback lines: a standard font
+        /// (Helvetica, Times, Courier), or the family of the font of the system embedded
+        /// as a subset (the font of the system matching the font of the text, or a font
+        /// of the application for the characters outside of the standard encoding)
         QString fallbackFontName;
 
         /// Characters, which caused the fallback
@@ -251,6 +258,42 @@ public:
                              bool wholeWords,
                              PDFInteger* replacedCount,
                              PDFInteger* fallbackCount);
+
+    /// New text added into the page content
+    struct TextBox
+    {
+        /// Text (new line characters start a new line)
+        QString text;
+
+        /// Top left corner of the box in the page space (the text is upright
+        /// in the displayed page, also on rotated pages)
+        QPointF position;
+
+        /// Width of the box in the points of the displayed page, lines longer
+        /// than the width are wrapped (0 - lines are not wrapped)
+        PDFReal width = 0.0;
+
+        /// Family of the font of the system (empty - the font of the application
+        /// metric compatible with Arial). The font is embedded as a subset of the
+        /// characters of the text; when it can't be embedded, the font of the
+        /// application is used.
+        QString fontFamily;
+        PDFReal fontSize = 12.0;
+        bool bold = false;
+        bool italic = false;
+        QColor color = Qt::black;
+        Alignment alignment = Alignment::Left;
+
+        /// Distance of the baselines as a multiple of the font size
+        PDFReal lineSpacing = 1.2;
+    };
+
+    /// Adds a new text into the page content. The text is written by a font of the system
+    /// embedded as a subset into a content stream appended to the page (the existing content
+    /// is enclosed between q / Q), so it is a real text of the page - it can be searched,
+    /// selected and changed later by the editor. \p Result::fallbackFontName holds the family
+    /// of the embedded font.
+    static Result addTextBox(const PDFDocument* document, PDFInteger pageIndex, const TextBox& textBox);
 
     /// Replaces occurrences of the text in a single string (the same matching as replaceAll)
     /// \returns Number of replaced occurrences

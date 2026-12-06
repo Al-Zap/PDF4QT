@@ -424,6 +424,17 @@ public:
     const PDFEditedPageContentElement* getElement() const { return m_element.get(); }
     PDFEditedPageContentElement* getElement() { return m_element.get(); }
 
+    /// Resizes the element, so its bounding box becomes the new rectangle (the transformation
+    /// of the element is scaled, so images, paths and text are stretched)
+    void resize(const QRectF& oldRectangle, QRectF newRectangle);
+
+    /// Returns the transformation of an image of the given size, which replaces an image
+    /// drawn by the transformation (the new image keeps its proportions, it is centered
+    /// in the place of the old image and fits into it)
+    /// \param transform Transformation of the old image (maps the unit square to the page)
+    /// \param imageSize Size of the new image in pixels
+    static QTransform getReplacedImageTransform(const QTransform& transform, QSize imageSize);
+
 private:
     std::unique_ptr<PDFEditedPageContentElement> m_element;
 };

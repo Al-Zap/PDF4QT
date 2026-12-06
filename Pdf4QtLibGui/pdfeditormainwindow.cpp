@@ -1647,8 +1647,8 @@ QMenu* PDFEditorMainWindow::addPluginUserInterface(pdf::PDFPlugin* plugin,
     {
         std::vector<QAction*> remainingActions = actions;
         PDFRibbonGroup* group = m_ribbon->getGroup("edit", "content", tr("Page Content"));
-        Helper::placeActions(group, remainingActions, { "editortool_editPageTextAction", "editortool_activateAction", "editortool_createTextAction" }, { "editortool_replacePageTextAction" },
-                             { { "editortool_editPageTextAction", tr("Edit Text") }, { "editortool_replacePageTextAction", tr("Replace Text") } });
+        Helper::placeActions(group, remainingActions, { "editortool_editPageTextAction", "editortool_activateAction", "editortool_createTextAction" }, { "editortool_addPageTextAction", "editortool_replacePageTextAction" },
+                             { { "editortool_editPageTextAction", tr("Edit Text") }, { "editortool_addPageTextAction", tr("Add Text") }, { "editortool_replacePageTextAction", tr("Replace Text") } });
         Helper::placeRemainingActions(group, remainingActions, tr("Insert"), Helper::getThemedIcon(QStringLiteral("annot-polygon")), { "editortool_undoAction", "editortool_redoAction", "editortool_clearAction" });
         Helper::placeActions(group, remainingActions, { }, { "editortool_undoAction", "editortool_redoAction", "editortool_clearAction" });
     }

@@ -74,6 +74,11 @@ private slots:
     void paragraphOfQuoteOperatorsAndJustifiedText();
     void paragraphOfSubsetFontFallback();
     void toolEditsParagraph();
+    void systemFontForMissingCharacters();
+    void bundledFontForCharactersOutsideOfStandardEncoding();
+    void textBoxIsAdded();
+    void textBoxOnRotatedPage();
+    void toolAddsText();
 
 private:
     struct PageDescription
@@ -492,13 +497,14 @@ void PageTextEditTest::embeddedSubsetFallback()
     QVERIFY(result.missingCharacters.contains('Z'));
     QVERIFY(result.missingCharacters.contains('b'));
     QVERIFY(result.missingCharacters.contains('a'));
-    QVERIFY(result.fallbackFontName.startsWith("Helvetica"));
+    // The font of the subset is installed (registered by the test), so it is embedded again
+    QCOMPARE(result.fallbackFontName, QString("Liberation Sans"));
 
     PDFPageTextEditor changedEditor(result.document.data(), 0);
     const PDFInteger changedIndex = findLine(changedEditor, "Hello Zebra");
     QVERIFY2(changedIndex >= 0, qPrintable(getLineTexts(result.document.data(), 0).join('|')));
     const PDFPageTextLine& changedLine = changedEditor.getLines()[changedIndex];
-    QVERIFY(changedLine.fontName.startsWith("Helvetica"));
+    QVERIFY(changedLine.fontName.startsWith("LiberationSans"));
     QVERIFY(QLineF(changedLine.baselineStart, line.baselineStart).length() < 0.01);
     QVERIFY(qAbs(changedLine.fontHeight - line.fontHeight) < 0.01);
 }
@@ -978,14 +984,14 @@ void PageTextEditTest::paragraphOfSubsetFontFallback()
     PDFPageTextEditor::Result fallbackResult = editor.replaceParagraphText(size_t(paragraphIndex), fallbackText, PDFPageTextEditor::Alignment::Left);
     QVERIFY2(fallbackResult.success, qPrintable(fallbackResult.errorMessage));
     QCOMPARE(fallbackResult.fallbackLines.size(), size_t(2));
-    QCOMPARE(fallbackResult.fallbackFontName, QString("Helvetica"));
+    QCOMPARE(fallbackResult.fallbackFontName, QString("Liberation Sans"));
 
     PDFPageTextEditor fallbackEditor(fallbackResult.document.data(), 0);
     const PDFInteger fallbackIndex = findParagraph(fallbackEditor, fallbackText);
     QVERIFY2(fallbackIndex >= 0, qPrintable(getLineTexts(fallbackResult.document.data(), 0).join(" | ")));
     for (size_t lineIndex : fallbackEditor.getParagraphs()[fallbackIndex].lineIndices)
     {
-        QCOMPARE(fallbackEditor.getLines()[lineIndex].fontName, QString("Helvetica"));
+        QVERIFY(fallbackEditor.getLines()[lineIndex].fontName.startsWith("LiberationSans"));
     }
 }
 
@@ -1037,6 +1043,213 @@ void PageTextEditTest::toolEditsParagraph()
     QVERIFY(lineFixture.tool->getLineEdit());
     QCOMPARE(lineFixture.tool->getLineEdit()->text(), QString("120V"));
     lineFixture.tool->cancelEdit();
+}
+
+void PageTextEditTest::systemFontForMissingCharacters()
+{
+    // Subset of Liberation Sans (registered in the application) lacks the characters -
+    // the same font is embedded as a new subset, also for characters outside of WinAnsi
+    const PDFDocument document = createSubsetFontDocument("Hello World");
+    PDFPageTextEditor editor(&document, 0);
+    const PDFInteger lineIndex = findLine(editor, "Hello World");
+    QVERIFY(lineIndex >= 0);
+    const PDFPageTextLine line = editor.getLines()[lineIndex];
+
+    const QString text = QString::fromUtf8("Hello \xce\xa9 \xe2\x89\xa5 5");
+    PDFPageTextEditor::Result result = editor.replaceLineText(size_t(lineIndex), text);
+    QVERIFY2(result.success, qPrintable(result.errorMessage));
+    QCOMPARE(result.fallbackLines.size(), size_t(1));
+    QCOMPARE(result.fallbackFontName, QString("Liberation Sans"));
+
+    const PDFDocument readDocument = read(write(*result.document));
+    PDFPageTextEditor changedEditor(&readDocument, 0);
+    const PDFInteger changedIndex = findLine(changedEditor, text);
+    QVERIFY2(changedIndex >= 0, qPrintable(getLineTexts(&readDocument, 0).join('|')));
+    const PDFPageTextLine& changedLine = changedEditor.getLines()[changedIndex];
+    QVERIFY(changedLine.fontName.startsWith("LiberationSans"));
+    QVERIFY(changedLine.isEditable);
+    QVERIFY(QLineF(changedLine.baselineStart, line.baselineStart).length() < 0.01);
+    QVERIFY(qAbs(changedLine.fontHeight - line.fontHeight) < 0.01);
+
+    // The changed line can be changed again by its new font
+    PDFPageTextEditor::Result againResult = changedEditor.replaceLineText(size_t(changedIndex), QString::fromUtf8("Hello \xce\xa9"));
+    QVERIFY2(againResult.success, qPrintable(againResult.errorMessage));
+    QVERIFY(againResult.fallbackLines.empty());
+}
+
+void PageTextEditTest::bundledFontForCharactersOutsideOfStandardEncoding()
+{
+    // Helvetica (standard font, WinAnsi) can't write Omega - a font of the application
+    // is embedded as a subset
+    const PDFDocument document = createDocument({ { "BT /F1 12 Tf 72 700 Td (Output 5 Ohm) Tj ET\n", false } });
+    PDFPageTextEditor editor(&document, 0);
+    const QString text = QString::fromUtf8("Output 5 \xce\xa9");
+    PDFPageTextEditor::Result result = editor.replaceLineText(0, text);
+    QVERIFY2(result.success, qPrintable(result.errorMessage));
+    QCOMPARE(result.fallbackLines.size(), size_t(1));
+    QVERIFY(!result.fallbackFontName.isEmpty());
+
+    const PDFDocument readDocument = read(write(*result.document));
+    QCOMPARE(getLineTexts(&readDocument, 0), QStringList({ text }));
+    PDFPageTextEditor changedEditor(&readDocument, 0);
+    QVERIFY(changedEditor.getLines().front().fontName != QString("Helvetica"));
+    QVERIFY(qAbs(changedEditor.getLines().front().baselineStart.x() - 72.0) < 0.01);
+
+    // WinAnsi characters still use the standard font
+    PDFPageTextEditor::Result standardResult = editor.replaceLineText(0, QString::fromUtf8("Output 5 \xc2\xb1"));
+    QVERIFY2(standardResult.success, qPrintable(standardResult.errorMessage));
+}
+
+void PageTextEditTest::textBoxIsAdded()
+{
+    const PDFDocument document = createDocument({ { "q 0 0 1 rg 100 100 50 50 re f\nBT /F1 12 Tf 72 700 Td (Existing) Tj ET\n1 0 0 1 10 10 cm\n", false } });
+
+    PDFPageTextEditor::TextBox textBox;
+    textBox.text = QString::fromUtf8("NOTE: Poles shall be painted dark bronze to match the existing luminaires.\nSee detail 3 \xe2\x80\x93 \xce\xa9");
+    textBox.position = QPointF(72, 600);
+    textBox.width = 180.0;
+    textBox.fontSize = 10.0;
+    textBox.color = QColor(200, 0, 0);
+
+    PDFPageTextEditor::Result result = PDFPageTextEditor::addTextBox(&document, 0, textBox);
+    QVERIFY2(result.success, qPrintable(result.errorMessage));
+    QVERIFY(result.document);
+    QVERIFY(result.flags.testFlag(PDFModifiedDocument::PageContents));
+    QVERIFY(!result.fallbackFontName.isEmpty());
+
+    const PDFDocument readDocument = read(write(*result.document));
+    PDFPageTextEditor editor(&readDocument, 0);
+
+    // Existing text is not moved by the unbalanced q and cm of the content
+    const PDFInteger existingIndex = findLine(editor, "Existing");
+    QVERIFY(existingIndex >= 0);
+    QVERIFY(qAbs(editor.getLines()[existingIndex].baselineStart.x() - 72.0) < 0.01);
+
+    // Wrapped lines form a paragraph (a full line followed by a hard break can't
+    // be told from a wrapped one, so the last line can be a part of it too)
+    QCOMPARE(getLineTexts(&readDocument, 0), QStringList({ "Existing", "NOTE: Poles shall be painted dark", "bronze to match the existing luminaires.", QString::fromUtf8("See detail 3 \xe2\x80\x93 \xce\xa9") }));
+    const PDFInteger paragraphIndex = editor.getParagraphOfLine(size_t(findLine(editor, "NOTE: Poles shall be painted dark")));
+    QVERIFY(paragraphIndex >= 0);
+    const PDFPageTextEditor::Paragraph& paragraph = editor.getParagraphs()[paragraphIndex];
+    QVERIFY(paragraph.text.startsWith("NOTE: Poles shall be painted dark bronze to match the existing luminaires."));
+    QVERIFY(paragraph.lineIndices.size() >= 2);
+    QVERIFY(paragraph.width <= 180.01);
+    QVERIFY(qAbs(paragraph.lineSpacing - 12.0) < 0.01);
+    const PDFPageTextLine& firstLine = editor.getLines()[paragraph.lineIndices.front()];
+    QVERIFY(qAbs(firstLine.baselineStart.x() - 72.0) < 0.01);
+    QVERIFY(firstLine.baselineStart.y() < 600.0 && firstLine.baselineStart.y() > 590.0);
+    QVERIFY(qAbs(firstLine.fontHeight - 10.0) < 0.01);
+    QCOMPARE(firstLine.color.rgb(), QColor(200, 0, 0).rgb());
+
+    // Added text is editable by the editor
+    const QString newText = "NOTE: Poles shall be painted black.";
+    PDFPageTextEditor::Result editResult = editor.replaceParagraphText(size_t(paragraphIndex), newText, PDFPageTextEditor::Alignment::Left);
+    QVERIFY2(editResult.success, qPrintable(editResult.errorMessage));
+    QVERIFY(findLine(PDFPageTextEditor(editResult.document.data(), 0), newText) >= 0);
+
+    // Empty text changes nothing
+    textBox.text = "  \n ";
+    PDFPageTextEditor::Result emptyResult = PDFPageTextEditor::addTextBox(&document, 0, textBox);
+    QVERIFY(emptyResult.success);
+    QVERIFY(!emptyResult.document);
+}
+
+void PageTextEditTest::textBoxOnRotatedPage()
+{
+    PDFDocument document = createDocument({ { "BT /F1 12 Tf 72 700 Td (Existing) Tj ET\n", false } });
+    {
+        PDFDocumentModifier modifier(&document);
+        const PDFObjectReference pageReference = document.getCatalog()->getPage(0)->getPageReference();
+        PDFDictionaryBuilder pageDictionary(*document.getStorage().getDictionaryFromObject(document.getStorage().getObjectByReference(pageReference)));
+        pageDictionary.setEntry(PDFInplaceOrMemoryString("Rotate"), PDFObject::createInteger(90));
+        modifier.getBuilder()->setObject(pageReference, PDFObject::createDictionary(std::move(pageDictionary)));
+        modifier.markReset();
+        QVERIFY(modifier.finalize());
+        document = read(write(*modifier.getDocument()));
+    }
+
+    PDFPageTextEditor::TextBox textBox;
+    textBox.text = "SHEET LT-1";
+    textBox.position = QPointF(500, 500);
+    PDFPageTextEditor::Result result = PDFPageTextEditor::addTextBox(&document, 0, textBox);
+    QVERIFY2(result.success, qPrintable(result.errorMessage));
+
+    PDFPageTextEditor editor(result.document.data(), 0);
+    const PDFInteger lineIndex = findLine(editor, "SHEET LT-1");
+    QVERIFY(lineIndex >= 0);
+
+    // Upright in the displayed page - the baseline goes up in the page space (Rotate 90)
+    const PDFPageTextLine& line = editor.getLines()[lineIndex];
+    QVERIFY(line.baselineEnd.y() - line.baselineStart.y() > 20.0);
+    QVERIFY(qAbs(line.baselineEnd.x() - line.baselineStart.x()) < 0.01);
+}
+
+void PageTextEditTest::toolAddsText()
+{
+    EditTextFixture fixture(createDocument({ { "BT /F1 12 Tf 72 700 Td (Existing) Tj ET\n", false } }));
+    QAction& addTextAction = *new QAction(&fixture.widget);
+    addTextAction.setCheckable(true);
+    PDFAddPageTextTool* tool = new PDFAddPageTextTool(fixture.widget.getDrawWidgetProxy(), &fixture.tools, &addTextAction, &fixture.widget);
+    fixture.tools.addTool(tool);
+    fixture.tools.setDocument(PDFModifiedDocument(fixture.document, nullptr));
+    QVERIFY(addTextAction.isEnabled());
+    addTextAction.trigger();
+    QVERIFY(tool->isActive());
+
+    // Click places the text, Enter starts a new line, Ctrl + Enter writes the text
+    fixture.click(fixture.toWidget(0, QPointF(100, 500)));
+    QPlainTextEdit* textEdit = tool->getTextEdit();
+    QVERIFY(textEdit);
+    QTest::keyClicks(textEdit, "SHEET LT-1");
+    QTest::keyClick(textEdit, Qt::Key_Return);
+    QTest::keyClicks(textEdit, "REV 3");
+    QCOMPARE(fixture.modificationCount, 0);
+    QTest::keyClick(textEdit, Qt::Key_Return, Qt::ControlModifier);
+    QCOMPARE(fixture.modificationCount, 1);
+    QVERIFY(!tool->getTextEdit());
+    QCOMPARE(getLineTexts(fixture.document.data(), 0), QStringList({ "Existing", "SHEET LT-1", "REV 3" }));
+
+    PDFPageTextEditor editor(fixture.document.data(), 0);
+    const PDFPageTextLine& line = editor.getLines()[findLine(editor, "SHEET LT-1")];
+    QVERIFY(qAbs(line.baselineStart.x() - 100.0) < 1.5);
+    QVERIFY(line.baselineStart.y() < 500.0 && line.baselineStart.y() > 488.0);
+    QVERIFY(qAbs(line.fontHeight - tool->getStyle().fontSize) < 0.01);
+
+    // Drag sets the width, the lines are wrapped
+    PDFPageTextEditor::TextBox style = tool->getStyle();
+    style.fontSize = 12.0;
+    tool->setStyle(style);
+    QVERIFY(tool->beginText(0, QPointF(72, 400), 100.0));
+    tool->getTextEdit()->setPlainText("Poles shall be painted dark bronze.");
+    QVERIFY(tool->commitText());
+    QCOMPARE(fixture.modificationCount, 2);
+    PDFPageTextEditor wrappedEditor(fixture.document.data(), 0);
+    const QStringList texts = getLineTexts(fixture.document.data(), 0);
+    QVERIFY2(texts.size() >= 5, qPrintable(texts.join(" | ")));
+    for (const PDFPageTextLine& wrappedLine : wrappedEditor.getLines())
+    {
+        if (qAbs(wrappedLine.baselineStart.x() - 72.0) < 0.01 && wrappedLine.baselineStart.y() < 400.0)
+        {
+            QVERIFY(wrappedLine.baselineEnd.x() - 72.0 <= 100.01);
+        }
+    }
+
+    // Escape cancels, empty text writes nothing
+    QVERIFY(tool->beginText(0, QPointF(72, 300), 0.0));
+    tool->getTextEdit()->setPlainText("Cancelled");
+    QTest::keyClick(tool->getTextEdit(), Qt::Key_Escape);
+    QVERIFY(!tool->getTextEdit());
+    QVERIFY(tool->beginText(0, QPointF(72, 300), 0.0));
+    QVERIFY(!tool->commitText());
+    QCOMPARE(fixture.modificationCount, 2);
+
+    // Deactivation writes the text being typed
+    QVERIFY(tool->beginText(0, QPointF(72, 200), 0.0));
+    tool->getTextEdit()->setPlainText("Written");
+    addTextAction.trigger();
+    QVERIFY(!tool->isActive());
+    QCOMPARE(fixture.modificationCount, 3);
+    QVERIFY(getLineTexts(fixture.document.data(), 0).contains("Written"));
 }
 
 QTEST_MAIN(PageTextEditTest)
