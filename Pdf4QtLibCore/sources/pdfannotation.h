@@ -1644,6 +1644,10 @@ public:
     /// Returns true, if any page in the document has annotation
     bool hasAnyPageAnnotation() const;
 
+    /// Returns true, if the annotation is on a hidden layer (optional content of
+    /// its entry OC is switched off)
+    bool isAnnotationSuppressedByOptionalContent(const PageAnnotation& annotation) const;
+
 protected:
     void drawWidgetAnnotationHighlight(QRectF annotationRectangle,
                                        const PDFAnnotation* annotation,

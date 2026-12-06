@@ -49,6 +49,8 @@
 #include <QSortFilterProxyModel>
 #include <QStandardPaths>
 
+#include <algorithm>
+
 namespace pdfviewer
 {
 
@@ -300,6 +302,7 @@ PDFMarkupsListWidget::PDFMarkupsListWidget(pdf::PDFDrawWidgetProxy* proxy, QWidg
     m_tableView->setColumnWidth(pdf::PDFMarkupsList::ColumnAuthor, characterWidth * 14);
     m_tableView->setColumnWidth(pdf::PDFMarkupsList::ColumnDate, characterWidth * 19);
     m_tableView->setColumnWidth(pdf::PDFMarkupsList::ColumnReplies, characterWidth * 8);
+    m_tableView->setColumnWidth(pdf::PDFMarkupsList::ColumnLayer, characterWidth * 16);
 
     connect(m_searchEdit, &QLineEdit::textChanged, this, &PDFMarkupsListWidget::applyFilter);
     connect(m_sheetComboBox, &QComboBox::currentIndexChanged, this, &PDFMarkupsListWidget::applyFilter);
@@ -1111,6 +1114,22 @@ void PDFMarkupsListWidget::onTableContextMenuRequested(const QPoint& pos)
     {
         m_sheetComboBox->setCurrentIndex(qMax(0, m_sheetComboBox->findData(QVariant::fromValue(m_items[itemIndex].pageIndex))));
     });
+
+    // Commands of the application for the selected markups (layers, captions, hide)
+    std::vector<pdf::PDFObjectReference> annotations;
+    for (const pdf::PDFMarkupsListItem& item : getSelectedItems())
+    {
+        annotations.push_back(item.annotation);
+    }
+    if (std::find(annotations.cbegin(), annotations.cend(), m_items[itemIndex].annotation) == annotations.cend())
+    {
+        annotations = { m_items[itemIndex].annotation };
+    }
+    if (m_contextMenuExtender)
+    {
+        m_contextMenuExtender(&menu, annotations);
+    }
+
     menu.exec(m_tableView->viewport()->mapToGlobal(pos));
 }
 

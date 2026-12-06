@@ -40,6 +40,8 @@
 #include <QFuture>
 #include <QTimer>
 
+#include <functional>
+
 #include <array>
 
 class QMainWindow;
@@ -370,6 +372,14 @@ public:
     PDFViewerSettings* getSettings() const { return m_settings; }
     pdf::PDFDocument* getDocument() const { return m_pdfDocument.data(); }
     pdf::PDFOptionalContentActivity* getOptionalContentActivity() const { return m_optionalContentActivity; }
+    pdf::PDFWidgetAnnotationManager* getAnnotationManager() const { return m_annotationManager; }
+
+    /// Filter of the modifications of the document. It gets the document before
+    /// the modification and the modified document, and returns the document, which
+    /// is used instead (for example new markups placed on the current markup layer).
+    /// The result is one step of undo/redo.
+    using DocumentModifiedFilter = std::function<pdf::PDFModifiedDocument(const pdf::PDFDocument*, pdf::PDFModifiedDocument)>;
+    void setDocumentModifiedFilter(DocumentModifiedFilter filter) { m_documentModifiedFilter = std::move(filter); }
 
     pdf::PDFCertificateStore* getCertificateStore() const { return const_cast<pdf::PDFCertificateStore*>(&m_certificateStore); }
     PDFBookmarkManager* getBookmarkManager() const { return m_bookmarkManager; }
@@ -612,6 +622,7 @@ private:
     pdf::PDFCMSManager* m_CMSManager;
     pdf::PDFToolManager* m_toolManager;
     pdf::PDFWidgetAnnotationManager* m_annotationManager;
+    DocumentModifiedFilter m_documentModifiedFilter;
     pdf::PDFWidgetFormManager* m_formManager;
     PDFBookmarkManager* m_bookmarkManager;
     PDFActionComboBox* m_actionComboBox;
