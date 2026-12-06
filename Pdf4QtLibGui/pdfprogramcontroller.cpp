@@ -44,6 +44,7 @@
 #include "pdfvisualcomparedialog.h"
 #include "pdfsheetlinksdialog.h"
 #include "pdfsheetlinks.h"
+#include "pdfsheetnamesdialog.h"
 #include "pdfcompiler.h"
 #include "pdfredact.h"
 #include "pdfocrpagepreparer.h"
@@ -631,6 +632,10 @@ void PDFProgramController::initialize(Features features,
     if (QAction* action = m_actionManager->getAction(PDFActionManager::RemoveSheetLinks))
     {
         connect(action, &QAction::triggered, this, &PDFProgramController::onActionRemoveSheetLinksTriggered);
+    }
+    if (QAction* action = m_actionManager->getAction(PDFActionManager::NameSheets))
+    {
+        connect(action, &QAction::triggered, this, &PDFProgramController::onActionNameSheetsTriggered);
     }
     if (QAction* action = m_actionManager->getAction(PDFActionManager::HeaderFooter))
     {
@@ -2236,6 +2241,61 @@ void PDFProgramController::onActionRemoveSheetLinksTriggered()
     m_mainWindowInterface->setStatusBarMessage(tr("Sheet links removed: %1.").arg(count), 4000);
 }
 
+void PDFProgramController::onActionNameSheetsTriggered()
+{
+    if (!m_pdfDocument)
+    {
+        return;
+    }
+
+    commitPendingFormChanges();
+
+    // Text of all pages is needed to read the title blocks. The text of the search
+    // is used, if it is ready, otherwise it is created now.
+    pdf::PDFDrawWidgetProxy* proxy = m_pdfWidget->getDrawWidgetProxy();
+    std::optional<pdf::PDFTextLayoutStorage> createdStorage;
+    const pdf::PDFTextLayoutStorage* storage = proxy->getTextLayoutCompiler()->getTextLayoutStorage();
+
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    if (!storage)
+    {
+        pdf::PDFCMSPointer cms = proxy->getCMSManager()->getCurrentCMS();
+        proxy->getFontCache()->setCacheShrinkEnabled(this, false);
+        createdStorage = pdf::PDFRedactSearch::createTextLayouts(m_pdfDocument.data(), proxy->getFontCache(), proxy->getIccProfileCache(), cms.data(), proxy->getOptionalContentActivity(), proxy->getMeshQualitySettings());
+        proxy->getFontCache()->setCacheShrinkEnabled(this, true);
+        storage = &createdStorage.value();
+    }
+    const pdf::PDFSheetNames::SheetNames names = pdf::PDFSheetNames::findSheetNames(m_pdfDocument.data(), *storage);
+    QApplication::restoreOverrideCursor();
+
+    QStringList pageLabels;
+    for (size_t i = 0; i < names.size(); ++i)
+    {
+        pageLabels << pdf::PDFOCRPagePreparer::getPageLabel(m_pdfDocument.data(), pdf::PDFInteger(i));
+    }
+
+    PDFSheetNamesDialog dialog(names, pageLabels, pdf::PDFSheetNames::getDefaultBookmarkMode(m_pdfDocument.data()), m_mainWindow);
+    connect(&dialog, &PDFSheetNamesDialog::pageSelected, this, [proxy](pdf::PDFInteger pageIndex) { proxy->goToPage(pageIndex); });
+    if (dialog.exec() != QDialog::Accepted)
+    {
+        return;
+    }
+
+    const pdf::PDFSheetNames::SheetNames correctedNames = dialog.getSheetNames();
+    pdf::PDFDocumentModifier modifier(m_pdfDocument.data());
+    pdf::PDFSheetNames::apply(modifier.getBuilder(), m_pdfDocument.data(), correctedNames, dialog.getSettings());
+    modifier.markReset();
+
+    if (modifier.finalize())
+    {
+        pdf::PDFModifiedDocument document(modifier.getDocument(), m_optionalContentActivity, modifier.getFlags());
+        onDocumentModified(qMove(document));
+    }
+
+    const qsizetype count = std::count_if(correctedNames.cbegin(), correctedNames.cend(), [](const pdf::PDFSheetNames::SheetName& name) { return !name.getName().isEmpty(); });
+    m_mainWindowInterface->setStatusBarMessage(tr("Sheets named: %1.").arg(count), 4000);
+}
+
 void PDFProgramController::onActionCompareDocumentsTriggered()
 {
     // Unsaved changes of the open document are compared as they are (the document
@@ -2896,6 +2956,7 @@ void PDFProgramController::updateActionsAvailability()
     m_actionManager->setEnabled(PDFActionManager::RemoveExternalLinks, hasValidDocument);
     m_actionManager->setEnabled(PDFActionManager::SheetLinks, hasValidDocument);
     m_actionManager->setEnabled(PDFActionManager::RemoveSheetLinks, hasValidDocument);
+    m_actionManager->setEnabled(PDFActionManager::NameSheets, hasValidDocument && canModify);
     m_actionManager->setEnabled(PDFActionManager::HeaderFooter, hasValidDocument && canModify);
     m_actionManager->setEnabled(PDFActionManager::BatesNumbering, hasValidDocument && canModify);
     m_actionManager->setEnabled(PDFActionManager::Watermark, hasValidDocument && canModify);
