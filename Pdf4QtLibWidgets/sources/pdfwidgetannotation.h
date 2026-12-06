@@ -438,6 +438,11 @@ signals:
     /// when something is connected to this signal.
     void multiplySelectionRequested();
 
+    /// Emitted, when the context menu of the selection is created, so a plugin can add
+    /// its commands for the selected markups (Offset, Round Corners, Convert To)
+    /// \param menu Context menu
+    void selectionContextMenuCreated(QMenu* menu);
+
 private:
     /// Selected annotation
     struct SelectedAnnotation

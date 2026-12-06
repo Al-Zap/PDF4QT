@@ -29,7 +29,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <deque>
 #include <limits>
+#include <unordered_set>
 
 #include "pdfdbgheap.h"
 
@@ -650,6 +652,212 @@ void PDFPageGeometrySnapIndex::build()
     {
         forEachSegmentCell(m_segments[segmentIndex], [&, segmentIndex](int cell) { m_cellItems[fillPosition[cell]++] = segmentIndex; });
     }
+}
+
+std::vector<uint32_t> PDFPageGeometrySnapIndex::getCandidates(const QRectF& rectangle) const
+{
+    std::vector<uint32_t> candidates;
+    if (m_segments.empty() || m_cellStart.empty() || !rectangle.intersects(m_bounds.adjusted(-m_cellSize, -m_cellSize, m_cellSize, m_cellSize)))
+    {
+        return candidates;
+    }
+
+    // One more cell around, see forEachSegmentCell
+    const int column1 = qMax(0, getCellColumn(rectangle.left()) - 1);
+    const int column2 = qMin(m_columns - 1, getCellColumn(rectangle.right()) + 1);
+    const int row1 = qMax(0, getCellRow(rectangle.top()) - 1);
+    const int row2 = qMin(m_rows - 1, getCellRow(rectangle.bottom()) + 1);
+
+    for (int row = row1; row <= row2; ++row)
+    {
+        for (int column = column1; column <= column2; ++column)
+        {
+            const size_t cell = size_t(row) * size_t(m_columns) + size_t(column);
+            candidates.insert(candidates.end(), m_cellItems.begin() + m_cellStart[cell], m_cellItems.begin() + m_cellStart[cell + 1]);
+        }
+    }
+
+    std::sort(candidates.begin(), candidates.end());
+    candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
+    return candidates;
+}
+
+std::vector<QPointF> PDFPageGeometrySnapIndex::traceLine(QPointF point, PDFReal tolerance, bool* isClosed) const
+{
+    std::vector<QPointF> line;
+    if (isClosed)
+    {
+        *isClosed = false;
+    }
+
+    if (tolerance <= 0.0)
+    {
+        return line;
+    }
+
+    auto getDistance = [](QPointF a, QPointF b)
+    {
+        const QPointF difference = a - b;
+        return qSqrt(QPointF::dotProduct(difference, difference));
+    };
+
+    auto getSegmentDistance = [&getDistance](QPointF p, QPointF a, QPointF b)
+    {
+        const QPointF ab = b - a;
+        const PDFReal lengthSquared = QPointF::dotProduct(ab, ab);
+        const PDFReal t = lengthSquared > 0.0 ? qBound(0.0, QPointF::dotProduct(p - a, ab) / lengthSquared, 1.0) : 0.0;
+        return getDistance(p, a + t * ab);
+    };
+
+    auto getP1 = [this](uint32_t index) { return QPointF(m_segments[index].x1, m_segments[index].y1); };
+    auto getP2 = [this](uint32_t index) { return QPointF(m_segments[index].x2, m_segments[index].y2); };
+
+    // Segment under the point
+    const std::vector<uint32_t> candidates = getCandidates(QRectF(point.x() - tolerance, point.y() - tolerance, 2.0 * tolerance, 2.0 * tolerance));
+    uint32_t seed = std::numeric_limits<uint32_t>::max();
+    PDFReal seedDistance = tolerance;
+    for (uint32_t segmentIndex : candidates)
+    {
+        if (getDistance(getP1(segmentIndex), getP2(segmentIndex)) <= 0.0)
+        {
+            continue;
+        }
+
+        const PDFReal distance = getSegmentDistance(point, getP1(segmentIndex), getP2(segmentIndex));
+        if (distance <= seedDistance)
+        {
+            seedDistance = distance;
+            seed = segmentIndex;
+        }
+    }
+
+    if (seed == std::numeric_limits<uint32_t>::max())
+    {
+        return line;
+    }
+
+    // End points of the segments written by CAD meet exactly, a small tolerance
+    // covers rounding of the coordinates (single precision of the index)
+    const PDFReal joinTolerance = qBound(0.01, tolerance * 0.05, 0.25);
+    constexpr size_t MAXIMAL_SEGMENT_COUNT = 100000;
+
+    std::unordered_set<uint32_t> usedSegments = { seed };
+    std::deque<QPointF> points = { getP1(seed), getP2(seed) };
+    bool closed = false;
+
+    // Extends the line at its end (at its start, if atStart is true), returns false, when the line ends
+    auto extend = [&](bool atStart) -> bool
+    {
+        const QPointF end = atStart ? points.front() : points.back();
+        const QPointF previous = atStart ? points[1] : points[points.size() - 2];
+        const std::vector<uint32_t> nearSegments = getCandidates(QRectF(end.x() - joinTolerance, end.y() - joinTolerance, 2.0 * joinTolerance, 2.0 * joinTolerance));
+
+        std::vector<QPointF> continuations;
+        std::vector<uint32_t> continuationSegments;
+        for (uint32_t segmentIndex : nearSegments)
+        {
+            if (usedSegments.count(segmentIndex))
+            {
+                continue;
+            }
+
+            const QPointF p1 = getP1(segmentIndex);
+            const QPointF p2 = getP2(segmentIndex);
+            QPointF other;
+            if (getDistance(p1, end) <= joinTolerance)
+            {
+                other = p2;
+            }
+            else if (getDistance(p2, end) <= joinTolerance)
+            {
+                other = p1;
+            }
+            else
+            {
+                continue;
+            }
+
+            if (getDistance(other, end) <= joinTolerance || getDistance(other, previous) <= joinTolerance)
+            {
+                // Zero length segment, or the last segment drawn once more
+                usedSegments.insert(segmentIndex);
+                continue;
+            }
+
+            // Several copies of the same continuation are a single continuation
+            auto it = std::find_if(continuations.cbegin(), continuations.cend(), [&](QPointF candidate) { return getDistance(candidate, other) <= joinTolerance; });
+            if (it == continuations.cend())
+            {
+                continuations.push_back(other);
+            }
+            continuationSegments.push_back(segmentIndex);
+        }
+
+        if (continuations.size() != 1)
+        {
+            // The line ends, or it branches
+            return false;
+        }
+
+        usedSegments.insert(continuationSegments.cbegin(), continuationSegments.cend());
+        const QPointF next = continuations.front();
+        const QPointF otherEnd = atStart ? points.back() : points.front();
+        if (getDistance(next, otherEnd) <= joinTolerance)
+        {
+            closed = true;
+            return false;
+        }
+
+        if (atStart)
+        {
+            points.push_front(next);
+        }
+        else
+        {
+            points.push_back(next);
+        }
+
+        return usedSegments.size() < MAXIMAL_SEGMENT_COUNT;
+    };
+
+    while (extend(false))
+    {
+    }
+
+    if (!closed)
+    {
+        while (extend(true))
+        {
+        }
+    }
+
+    // Points lying on a straight line between their neighbours are removed
+    for (const QPointF& linePoint : points)
+    {
+        if (line.size() >= 2)
+        {
+            const QPointF a = line[line.size() - 2];
+            const QPointF b = line.back();
+            const QPointF ab = b - a;
+            const QPointF bc = linePoint - b;
+            const PDFReal cross = ab.x() * bc.y() - ab.y() * bc.x();
+            const PDFReal lengths = qSqrt(QPointF::dotProduct(ab, ab) * QPointF::dotProduct(bc, bc));
+            if (lengths > 0.0 && QPointF::dotProduct(ab, bc) > 0.0 && qAbs(cross) <= lengths * 1e-6)
+            {
+                line.back() = linePoint;
+                continue;
+            }
+        }
+
+        line.push_back(linePoint);
+    }
+
+    if (isClosed)
+    {
+        *isClosed = closed && line.size() >= 3;
+    }
+
+    return line;
 }
 
 PDFPageGeometrySnapIndex::Result PDFPageGeometrySnapIndex::find(QPointF point, PDFReal tolerance) const
