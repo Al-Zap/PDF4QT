@@ -28,12 +28,14 @@
 #include "pdfglobal.h"
 #include "pdfdocument.h"
 #include "pdfpagestamper.h"
+#include "pdfannotationflattener.h"
 #include "pdfoptimizer.h"
 #include "pdfimageoptimizer.h"
 #include "pdfdocumentsanitizer.h"
 #include "pdfocrconfiguration.h"
 #include "pdfocrdocumentrunner.h"
 #include "pdfoperationcontrol.h"
+#include "pdfprintlayout.h"
 
 #include <QJsonObject>
 #include <QStringList>
@@ -51,7 +53,8 @@ class PDFOCRModelManager;
 /// document in their order: the steps, which modify the document (stamps, flattening,
 /// rotation, recognition, optimization, sanitization, password), work above the
 /// document in the memory, the exports (Word, text, images) write the document
-/// in its current state (after the steps in front of them) into their files.
+/// in its current state (after the steps in front of them) into their files,
+/// the printing prints it (or writes the printed sheets into a PDF file).
 /// The modified document is written once, after the last step.
 struct PDF4QTLIBCORESHARED_EXPORT PDFBatchAction
 {
@@ -62,6 +65,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFBatchAction
         Watermark,          ///< Watermark (PDFPageStamper::addWatermark)
         RemoveStamps,       ///< Removal of the stamps added by PDF4QT
         FlattenForms,       ///< Values of the form fields become a part of the page content
+        FlattenMarkups,     ///< Markups (comments, clouds, measurements, counts) become a part of the page content
         RotatePages,        ///< Rotation of the pages by a multiple of 90 degrees
         RecognizeText,      ///< Invisible text layer of the scanned pages (OCR)
         Optimize,           ///< Reduction of the file size (objects, streams, images)
@@ -70,6 +74,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFBatchAction
         ExportWord,         ///< Export into a Word document (DOCX)
         ExportText,         ///< Export of the text into a text file
         ExportImages,       ///< Export of the pages into images
+        Print,              ///< Printing with one print setting for all files (PDFBatchProcessor::setPrintHandler)
         TypeCount
     };
 
@@ -90,6 +95,9 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFBatchAction
 
     // RemoveStamps
     PDFPageStamper::StampKinds removedStamps = PDFPageStamper::AllKinds;
+
+    // FlattenMarkups
+    PDFAnnotationFlattener::Kinds flattenedMarkups = PDFAnnotationFlattener::AllKinds;
 
     // RotatePages: angle of the rotation, clockwise (90, 180 or 270)
     int rotation = 90;
@@ -124,12 +132,32 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFBatchAction
     QString imageFormat = QStringLiteral("png");
     int imageResolution = 150;
 
+    // Print: scale, rotation and tiles of the pages on the paper
+    PDFPrintSettings printSettings;
+
+    /// Name of the printer, empty means the default printer of the system
+    QString printerName;
+
+    /// Paper (QPageSize::key), empty means the paper set for the printer in the system.
+    /// The size in points is kept too, for a paper unknown to the printer.
+    QString printPaper;
+    QSizeF printPaperSize;
+
+    int printCopies = 1;
+
+    /// The printed sheets are written into a PDF file next to the other outputs
+    /// ("<name>-print.pdf") instead of being sent to a printer
+    bool printToPdfFile = false;
+
     /// Creates a step of the type with the default settings
     static PDFBatchAction create(Type type);
 
     /// Returns true, if the step changes the document (otherwise it is an export)
     bool isModifying() const { return isModifying(type); }
     static bool isModifying(Type type);
+
+    /// Returns true, if the step writes a file (the printing writes a file only into a PDF file)
+    bool writesFile() const;
 
     /// Returns true, if the step works only with the selected pages
     static bool hasPages(Type type);
@@ -199,6 +227,10 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFBatchSettings
     /// Returns true, if any step modifies the document (the PDF is written then)
     bool writesDocument() const;
 
+    /// Returns true, if any file is written (a batch, which only prints, writes none
+    /// and needs no output folder)
+    bool writesFiles() const;
+
     /// Returns the errors of the settings (translated)
     QStringList validate() const;
 
@@ -266,11 +298,31 @@ public:
     /// Progress of a file: index of the running step, count of the steps, name of the step
     using ProgressCallback = std::function<void(int step, int stepCount, const QString& name)>;
 
+    /// Prints the pages of the document by the settings of the step (the core library
+    /// can't print, the application sets the printing, see PDFBatchPrinter).
+    /// \param document Document in its state after the steps in front of the printing
+    /// \param pageIndices Selected pages (zero based)
+    /// \param action Step with the settings of the printing
+    /// \param jobName Name of the print job (name of the original file)
+    /// \param outputFileName PDF file of the printed sheets (Print::printToPdfFile), otherwise empty
+    /// \param operationControl Cancellation
+    /// \returns Error message, empty on success
+    using PrintHandler = std::function<QString(const PDFDocument* document,
+                                               const std::vector<PDFInteger>& pageIndices,
+                                               const PDFBatchAction& action,
+                                               const QString& jobName,
+                                               const QString& outputFileName,
+                                               const PDFOperationControl* operationControl)>;
+
     const PDFBatchSettings& getSettings() const { return m_settings; }
 
     /// Model manager of the recognition (if not set, the processor creates its own
     /// manager with the bundled catalog, when the recognition is needed)
     void setOCRModelManager(PDFOCRModelManager* modelManager) { m_modelManager = modelManager; }
+
+    /// Sets the printing of the step Print. Without it a sequence with a printing is invalid
+    /// (the command line tool can't print).
+    void setPrintHandler(PrintHandler handler) { m_printHandler = std::move(handler); }
 
     /// Returns the errors of the settings and of the availability of the OCR engine
     QStringList validate() const;
@@ -310,6 +362,7 @@ private:
 
     QString recognizeText(const PDFBatchAction& action, Context& context, const PDFOperationControl* operationControl);
     QString exportImages(const PDFBatchAction& action, Context& context, const QString& firstFileName, const PDFOperationControl* operationControl);
+    QString print(const PDFBatchAction& action, Context& context, const std::vector<PDFInteger>& pageIndices, const PDFOperationControl* operationControl);
 
     /// Returns the base name of the outputs of the original (folder, name and suffix, no extension)
     QString getOutputBaseName(const QString& inputFile) const;
@@ -321,6 +374,7 @@ private:
 
     PDFBatchSettings m_settings;
     PDFOCRModelManager* m_modelManager = nullptr;
+    PrintHandler m_printHandler;
     std::unique_ptr<PDFOCRModelManager> m_ownModelManager;
 
     /// Next Bates number of the step (index of the step), continued over the files

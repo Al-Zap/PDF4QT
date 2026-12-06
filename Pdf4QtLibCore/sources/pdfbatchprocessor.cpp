@@ -54,6 +54,8 @@
 #include <QJsonArray>
 #include <QElapsedTimer>
 #include <QMutex>
+#include <QLocale>
+#include <QPageSize>
 
 #include <algorithm>
 #include <numeric>
@@ -81,6 +83,11 @@ public:
     static QImage imageFromBase64(const QString& text);
     static QString getAlignmentId(Qt::Alignment alignment);
     static Qt::Alignment getAlignmentFromId(const QString& id, Qt::Alignment defaultAlignment);
+    static QString getScaleModeId(PDFPrintSettings::ScaleMode mode);
+    static PDFPrintSettings::ScaleMode getScaleModeFromId(const QString& id, PDFPrintSettings::ScaleMode defaultMode);
+
+    /// Returns the name of the paper of the key (QPageSize::key), or its size
+    static QString getPaperName(const QString& key, const QSizeF& size);
 
     /// Returns true, if any text of the header and footer contains the variable {bates}
     static bool hasBatesVariable(const PDFHeaderFooterSettings& settings);
@@ -307,6 +314,57 @@ Qt::Alignment PDFBatchProcessorHelper::getAlignmentFromId(const QString& id, Qt:
     return alignment;
 }
 
+QString PDFBatchProcessorHelper::getScaleModeId(PDFPrintSettings::ScaleMode mode)
+{
+    switch (mode)
+    {
+        case PDFPrintSettings::ScaleMode::FitToPaper:
+            return QStringLiteral("fit");
+        case PDFPrintSettings::ScaleMode::ShrinkToFit:
+            return QStringLiteral("shrink");
+        case PDFPrintSettings::ScaleMode::ActualSize:
+            return QStringLiteral("actual");
+        case PDFPrintSettings::ScaleMode::CustomScale:
+            return QStringLiteral("custom");
+    }
+
+    return QStringLiteral("fit");
+}
+
+PDFPrintSettings::ScaleMode PDFBatchProcessorHelper::getScaleModeFromId(const QString& id, PDFPrintSettings::ScaleMode defaultMode)
+{
+    for (PDFPrintSettings::ScaleMode mode : { PDFPrintSettings::ScaleMode::FitToPaper, PDFPrintSettings::ScaleMode::ShrinkToFit,
+                                              PDFPrintSettings::ScaleMode::ActualSize, PDFPrintSettings::ScaleMode::CustomScale })
+    {
+        if (getScaleModeId(mode) == id)
+        {
+            return mode;
+        }
+    }
+
+    return defaultMode;
+}
+
+QString PDFBatchProcessorHelper::getPaperName(const QString& key, const QSizeF& size)
+{
+    for (int i = 0; i <= int(QPageSize::LastPageSize); ++i)
+    {
+        const QPageSize pageSize(static_cast<QPageSize::PageSizeId>(i));
+        if (pageSize.isValid() && pageSize.key() == key)
+        {
+            return pageSize.name();
+        }
+    }
+
+    if (size.isValid())
+    {
+        const QLocale locale;
+        return PDFTranslationContext::tr("%1 x %2 in").arg(locale.toString(size.width() / 72.0, 'g', 4), locale.toString(size.height() / 72.0, 'g', 4));
+    }
+
+    return key;
+}
+
 bool PDFBatchProcessorHelper::hasBatesVariable(const PDFHeaderFooterSettings& settings)
 {
     return getBatesPosition(settings) != PDFHeaderFooterSettings::PositionCount;
@@ -379,11 +437,22 @@ bool PDFBatchAction::isModifying(Type type)
         case Type::ExportWord:
         case Type::ExportText:
         case Type::ExportImages:
+        case Type::Print:
             return false;
 
         default:
             return true;
     }
+}
+
+bool PDFBatchAction::writesFile() const
+{
+    if (type == Type::Print)
+    {
+        return printToPdfFile;
+    }
+
+    return !isModifying();
 }
 
 bool PDFBatchAction::hasPages(Type type)
@@ -394,11 +463,13 @@ bool PDFBatchAction::hasPages(Type type)
         case Type::BatesNumbering:
         case Type::Watermark:
         case Type::RemoveStamps:
+        case Type::FlattenMarkups:
         case Type::RotatePages:
         case Type::RecognizeText:
         case Type::ExportWord:
         case Type::ExportText:
         case Type::ExportImages:
+        case Type::Print:
             return true;
 
         default:
@@ -420,6 +491,8 @@ QString PDFBatchAction::getTypeName(Type type)
             return PDFTranslationContext::tr("Remove Headers, Footers and Watermarks");
         case Type::FlattenForms:
             return PDFTranslationContext::tr("Flatten Form Fields");
+        case Type::FlattenMarkups:
+            return PDFTranslationContext::tr("Flatten Markups");
         case Type::RotatePages:
             return PDFTranslationContext::tr("Rotate Pages");
         case Type::RecognizeText:
@@ -436,6 +509,8 @@ QString PDFBatchAction::getTypeName(Type type)
             return PDFTranslationContext::tr("Convert to Text");
         case Type::ExportImages:
             return PDFTranslationContext::tr("Convert to Images");
+        case Type::Print:
+            return PDFTranslationContext::tr("Print");
         case Type::TypeCount:
             break;
     }
@@ -458,6 +533,8 @@ QString PDFBatchAction::getTypeId(Type type)
             return QStringLiteral("remove-stamps");
         case Type::FlattenForms:
             return QStringLiteral("flatten-forms");
+        case Type::FlattenMarkups:
+            return QStringLiteral("flatten-markups");
         case Type::RotatePages:
             return QStringLiteral("rotate");
         case Type::RecognizeText:
@@ -474,6 +551,8 @@ QString PDFBatchAction::getTypeId(Type type)
             return QStringLiteral("export-text");
         case Type::ExportImages:
             return QStringLiteral("export-images");
+        case Type::Print:
+            return QStringLiteral("print");
         case Type::TypeCount:
             break;
     }
@@ -555,6 +634,10 @@ QString PDFBatchAction::getSummary() const
 
         case Type::FlattenForms:
             summary = PDFTranslationContext::tr("Values of the form fields become a part of the pages");
+            break;
+
+        case Type::FlattenMarkups:
+            summary = PDFAnnotationFlattener::getKindsSummary(flattenedMarkups);
             break;
 
         case Type::RotatePages:
@@ -669,6 +752,48 @@ QString PDFBatchAction::getSummary() const
             summary = PDFTranslationContext::tr("%1, %2 DPI, a file for each page").arg(imageFormat.toUpper()).arg(imageResolution);
             break;
 
+        case Type::Print:
+        {
+            QStringList parts;
+            if (printToPdfFile)
+            {
+                parts << PDFTranslationContext::tr("PDF file");
+            }
+            else
+            {
+                parts << (printerName.isEmpty() ? PDFTranslationContext::tr("Default printer") : printerName);
+            }
+            if (!printPaper.isEmpty())
+            {
+                parts << PDFBatchProcessorHelper::getPaperName(printPaper, printPaperSize);
+            }
+            switch (printSettings.scaleMode)
+            {
+                case PDFPrintSettings::ScaleMode::FitToPaper:
+                    parts << PDFTranslationContext::tr("fit to paper");
+                    break;
+                case PDFPrintSettings::ScaleMode::ShrinkToFit:
+                    parts << PDFTranslationContext::tr("shrink oversized pages");
+                    break;
+                case PDFPrintSettings::ScaleMode::ActualSize:
+                    parts << PDFTranslationContext::tr("actual size");
+                    break;
+                case PDFPrintSettings::ScaleMode::CustomScale:
+                    parts << PDFTranslationContext::tr("%1 %").arg(QLocale().toString(printSettings.customScale * 100.0, 'g', 4));
+                    break;
+            }
+            if (printSettings.isTilingUsed())
+            {
+                parts << PDFTranslationContext::tr("tiles");
+            }
+            if (printCopies > 1)
+            {
+                parts << PDFTranslationContext::tr("%1 copies").arg(printCopies);
+            }
+            summary = parts.join(QStringLiteral(", "));
+            break;
+        }
+
         case Type::TypeCount:
             Q_ASSERT(false);
             break;
@@ -781,6 +906,13 @@ QStringList PDFBatchAction::validate() const
             }
             break;
 
+        case Type::FlattenMarkups:
+            if (!(flattenedMarkups & PDFAnnotationFlattener::AllKinds))
+            {
+                addError(PDFTranslationContext::tr("select the markups to flatten."));
+            }
+            break;
+
         case Type::RotatePages:
             if (rotation != 90 && rotation != 180 && rotation != 270)
             {
@@ -859,6 +991,21 @@ QStringList PDFBatchAction::validate() const
             }
             break;
 
+        case Type::Print:
+            if (printSettings.scaleMode == PDFPrintSettings::ScaleMode::CustomScale && (printSettings.customScale < 0.01 || printSettings.customScale > 10.0))
+            {
+                addError(PDFTranslationContext::tr("the scale must be from 1 % to 1000 %."));
+            }
+            if (printCopies < 1 || printCopies > 999)
+            {
+                addError(PDFTranslationContext::tr("the number of copies must be from 1 to 999."));
+            }
+            if (printSettings.tileOverlap < 0.0 || printSettings.tileOverlap > 288.0)
+            {
+                addError(PDFTranslationContext::tr("the overlap of the tiles must be from 0 to 4 inches."));
+            }
+            break;
+
         case Type::FlattenForms:
         case Type::ExportText:
             break;
@@ -925,6 +1072,10 @@ QJsonObject PDFBatchAction::toJson() const
             object[QStringLiteral("watermark")] = removedStamps.testFlag(PDFPageStamper::Watermark);
             break;
 
+        case Type::FlattenMarkups:
+            object[QStringLiteral("markups")] = QJsonArray::fromStringList(PDFAnnotationFlattener::toIds(flattenedMarkups));
+            break;
+
         case Type::RotatePages:
             object[QStringLiteral("rotation")] = rotation;
             break;
@@ -954,6 +1105,23 @@ QJsonObject PDFBatchAction::toJson() const
         case Type::ExportImages:
             object[QStringLiteral("format")] = imageFormat;
             object[QStringLiteral("resolution")] = imageResolution;
+            break;
+
+        case Type::Print:
+            object[QStringLiteral("scaleMode")] = PDFBatchProcessorHelper::getScaleModeId(printSettings.scaleMode);
+            object[QStringLiteral("scale")] = printSettings.customScale;
+            object[QStringLiteral("autoRotate")] = printSettings.autoRotate;
+            object[QStringLiteral("tiling")] = printSettings.tiling;
+            object[QStringLiteral("tileOverlap")] = printSettings.tileOverlap;
+            object[QStringLiteral("tileMarks")] = printSettings.tileMarks;
+            object[QStringLiteral("printer")] = printerName;
+            object[QStringLiteral("paper")] = printPaper;
+            if (printPaperSize.isValid())
+            {
+                object[QStringLiteral("paperSize")] = QJsonArray({ printPaperSize.width(), printPaperSize.height() });
+            }
+            object[QStringLiteral("copies")] = printCopies;
+            object[QStringLiteral("pdfFile")] = printToPdfFile;
             break;
 
         case Type::FlattenForms:
@@ -1044,6 +1212,18 @@ PDFBatchAction PDFBatchAction::fromJson(const QJsonObject& object, QString* erro
             break;
         }
 
+        case Type::FlattenMarkups:
+            if (object.contains(QStringLiteral("markups")))
+            {
+                QStringList ids;
+                for (const QJsonValue& value : object.value(QStringLiteral("markups")).toArray())
+                {
+                    ids << value.toString();
+                }
+                action.flattenedMarkups = PDFAnnotationFlattener::fromIds(ids);
+            }
+            break;
+
         case Type::RotatePages:
             action.rotation = object.value(QStringLiteral("rotation")).toInt(action.rotation);
             break;
@@ -1078,6 +1258,26 @@ PDFBatchAction PDFBatchAction::fromJson(const QJsonObject& object, QString* erro
             action.imageResolution = object.value(QStringLiteral("resolution")).toInt(action.imageResolution);
             break;
 
+        case Type::Print:
+        {
+            action.printSettings.scaleMode = PDFBatchProcessorHelper::getScaleModeFromId(object.value(QStringLiteral("scaleMode")).toString(), action.printSettings.scaleMode);
+            action.printSettings.customScale = object.value(QStringLiteral("scale")).toDouble(action.printSettings.customScale);
+            action.printSettings.autoRotate = object.value(QStringLiteral("autoRotate")).toBool(action.printSettings.autoRotate);
+            action.printSettings.tiling = object.value(QStringLiteral("tiling")).toBool(action.printSettings.tiling);
+            action.printSettings.tileOverlap = object.value(QStringLiteral("tileOverlap")).toDouble(action.printSettings.tileOverlap);
+            action.printSettings.tileMarks = object.value(QStringLiteral("tileMarks")).toBool(action.printSettings.tileMarks);
+            action.printerName = object.value(QStringLiteral("printer")).toString();
+            action.printPaper = object.value(QStringLiteral("paper")).toString();
+            const QJsonArray paperSize = object.value(QStringLiteral("paperSize")).toArray();
+            if (paperSize.size() == 2 && paperSize[0].toDouble() > 0.0 && paperSize[1].toDouble() > 0.0)
+            {
+                action.printPaperSize = QSizeF(paperSize[0].toDouble(), paperSize[1].toDouble());
+            }
+            action.printCopies = object.value(QStringLiteral("copies")).toInt(action.printCopies);
+            action.printToPdfFile = object.value(QStringLiteral("pdfFile")).toBool(action.printToPdfFile);
+            break;
+        }
+
         case Type::FlattenForms:
         case Type::SetPassword:
         case Type::ExportText:
@@ -1095,6 +1295,11 @@ PDFBatchAction PDFBatchAction::fromJson(const QJsonObject& object, QString* erro
 bool PDFBatchSettings::writesDocument() const
 {
     return std::any_of(actions.cbegin(), actions.cend(), [](const PDFBatchAction& action) { return action.isModifying(); });
+}
+
+bool PDFBatchSettings::writesFiles() const
+{
+    return std::any_of(actions.cbegin(), actions.cend(), [](const PDFBatchAction& action) { return action.isModifying() || action.writesFile(); });
 }
 
 QStringList PDFBatchSettings::validate() const
@@ -1122,7 +1327,7 @@ QStringList PDFBatchSettings::validate() const
             passwordSet = true;
         }
 
-        if (!action.isModifying())
+        if (action.writesFile())
         {
             if (std::find(exports.cbegin(), exports.cend(), action.type) != exports.cend())
             {
@@ -1132,17 +1337,18 @@ QStringList PDFBatchSettings::validate() const
         }
     }
 
+    // A batch, which only prints, writes no files and needs no output folder
     switch (outputLocation)
     {
         case OutputLocation::Folder:
-            if (outputDirectory.trimmed().isEmpty())
+            if (outputDirectory.trimmed().isEmpty() && writesFiles())
             {
                 errors << PDFTranslationContext::tr("Select the output folder.");
             }
             break;
 
         case OutputLocation::NextToOriginal:
-            if (suffix.isEmpty())
+            if (suffix.isEmpty() && writesFiles())
             {
                 errors << PDFTranslationContext::tr("Enter a suffix of the file names, the original files are never overwritten.");
             }
@@ -1257,6 +1463,9 @@ struct PDFBatchProcessor::Context
     std::map<size_t, PDFInteger> nextBatesNumbers;
 
     QStringList details;
+
+    /// Pages sent to a printer (Print)
+    int printedPages = 0;
 };
 
 PDFBatchProcessor::PDFBatchProcessor(PDFBatchSettings settings) :
@@ -1273,6 +1482,15 @@ PDFBatchProcessor::~PDFBatchProcessor()
 QStringList PDFBatchProcessor::validate() const
 {
     QStringList errors = m_settings.validate();
+
+    for (const PDFBatchAction& action : m_settings.actions)
+    {
+        if (action.type == PDFBatchAction::Type::Print && !m_printHandler)
+        {
+            errors << PDFTranslationContext::tr("Printing is available only in the editor (Convert > Batch Process).");
+            break;
+        }
+    }
 
     for (const PDFBatchAction& action : m_settings.actions)
     {
@@ -1336,6 +1554,8 @@ QString PDFBatchProcessor::getExportExtension(const PDFBatchAction& action)
             return QStringLiteral(".txt");
         case PDFBatchAction::Type::ExportImages:
             return QStringLiteral("-001.") + action.imageFormat.toLower();
+        case PDFBatchAction::Type::Print:
+            return QStringLiteral("-print.pdf");
         default:
             return QStringLiteral(".pdf");
     }
@@ -1353,7 +1573,7 @@ QStringList PDFBatchProcessor::getOutputFiles(const QString& inputFile) const
 
     for (const PDFBatchAction& action : m_settings.actions)
     {
-        if (!action.isModifying())
+        if (action.writesFile())
         {
             files << baseName + getExportExtension(action);
         }
@@ -1520,7 +1740,7 @@ PDFBatchProcessor::FileResult PDFBatchProcessor::processFileImpl(const QString& 
     }
 
     // Output files: the originals are never overwritten, the policy of the existing files is applied
-    if (m_settings.outputLocation == PDFBatchSettings::OutputLocation::Folder)
+    if (m_settings.outputLocation == PDFBatchSettings::OutputLocation::Folder && m_settings.writesFiles())
     {
         if (!QDir().mkpath(m_settings.outputDirectory))
         {
@@ -1670,7 +1890,18 @@ PDFBatchProcessor::FileResult PDFBatchProcessor::processFileImpl(const QString& 
 
     result.status = FileResult::Status::Succeeded;
     result.outputFiles = context.writtenFiles;
-    result.message = PDFTranslationContext::tr("%n file(s) written.", nullptr, int(context.writtenFiles.size()));
+    if (context.printedPages > 0 && context.writtenFiles.isEmpty())
+    {
+        result.message = PDFTranslationContext::tr("%n page(s) printed.", nullptr, context.printedPages);
+    }
+    else if (context.printedPages > 0)
+    {
+        result.message = PDFTranslationContext::tr("%n file(s) written, ", nullptr, int(context.writtenFiles.size())) + PDFTranslationContext::tr("%n page(s) printed.", nullptr, context.printedPages);
+    }
+    else
+    {
+        result.message = PDFTranslationContext::tr("%n file(s) written.", nullptr, int(context.writtenFiles.size()));
+    }
     return result;
 }
 
@@ -1788,6 +2019,17 @@ QString PDFBatchProcessor::applyStep(size_t index, const PDFBatchAction& action,
             formManager.setDocument(PDFModifiedDocument());
             document = std::move(flattened);
             context.details << PDFTranslationContext::tr("%n form field widget(s) flattened.", nullptr, int(widgetCount));
+            return QString();
+        }
+
+        case PDFBatchAction::Type::FlattenMarkups:
+        {
+            PDFAnnotationFlattener::Result flattenResult = PDFAnnotationFlattener::flatten(&document, action.flattenedMarkups, pageIndices);
+            if (flattenResult.isChanged())
+            {
+                document = std::move(flattenResult.document);
+            }
+            context.details << PDFTranslationContext::tr("%n markup(s) flattened.", nullptr, flattenResult.flattenedCount);
             return QString();
         }
 
@@ -2013,6 +2255,11 @@ QString PDFBatchProcessor::exportStep(const PDFBatchAction& action, Context& con
         return pageError;
     }
 
+    if (action.type == PDFBatchAction::Type::Print)
+    {
+        return print(action, context, pageIndices, operationControl);
+    }
+
     const PDFSecurityHandler* securityHandler = document.getStorage().getSecurityHandler();
     if (action.type != PDFBatchAction::Type::ExportImages && securityHandler && !securityHandler->isAllowed(PDFSecurityHandler::Permission::CopyContent))
     {
@@ -2176,6 +2423,42 @@ QString PDFBatchProcessor::exportImages(const PDFBatchAction& action, Context& c
     }
 
     return QString();
+}
+
+QString PDFBatchProcessor::print(const PDFBatchAction& action, Context& context, const std::vector<PDFInteger>& pageIndices, const PDFOperationControl* operationControl)
+{
+    if (!m_printHandler)
+    {
+        return PDFTranslationContext::tr("Printing is available only in the editor (Convert > Batch Process).");
+    }
+
+    const PDFSecurityHandler* securityHandler = context.document.getStorage().getSecurityHandler();
+    if (securityHandler && !securityHandler->isAllowed(PDFSecurityHandler::Permission::PrintLowResolution))
+    {
+        return PDFTranslationContext::tr("The document does not allow printing. Enter the owner password of the document.");
+    }
+
+    const QString fileName = action.printToPdfFile ? context.baseName + getExportExtension(action) : QString();
+    const QString jobName = QFileInfo(context.inputFile).fileName();
+    const QString error = m_printHandler(&context.document, pageIndices, action, jobName, fileName, operationControl);
+
+    // A partially written file is listed, so it is removed, when the original fails
+    if (!fileName.isEmpty() && QFileInfo::exists(fileName))
+    {
+        context.writtenFiles << fileName;
+    }
+
+    if (error.isEmpty() && !fileName.isEmpty() && !QFileInfo::exists(fileName))
+    {
+        return PDFTranslationContext::tr("The file '%1' cannot be written.").arg(QDir::toNativeSeparators(fileName));
+    }
+
+    if (error.isEmpty() && fileName.isEmpty())
+    {
+        context.printedPages += int(pageIndices.size());
+    }
+
+    return error;
 }
 
 }   // namespace pdf
