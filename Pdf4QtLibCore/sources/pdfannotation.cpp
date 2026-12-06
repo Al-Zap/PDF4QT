@@ -1648,7 +1648,33 @@ bool PDFAnnotationManager::isAnnotationDrawEnabled(const PageAnnotation& annotat
     return !(annotationFlags.testFlag(PDFAnnotation::Hidden) || // Annotation is completely hidden
        (m_target == Target::Print && !annotationFlags.testFlag(PDFAnnotation::Print)) || // Target is print and annotation is marked as not printed
        (m_target == Target::View && annotationFlags.testFlag(PDFAnnotation::NoView)) ||  // Target is view, and annotation is disabled for screen
-        annotation.annotation->isReplyTo()); // Annotation is reply to another annotation, display just the first annotation
+        annotation.annotation->isReplyTo() || // Annotation is reply to another annotation, display just the first annotation
+        isAnnotationSuppressedByOptionalContent(annotation)); // Annotation is on a hidden layer
+}
+
+bool PDFAnnotationManager::isAnnotationSuppressedByOptionalContent(const PageAnnotation& annotation) const
+{
+    const PDFObjectReference optionalContent = annotation.annotation->getOptionalContent();
+    if (!optionalContent.isValid() || !m_optionalActivity || !m_document || m_features.testFlag(PDFRenderer::IgnoreOptionalContent))
+    {
+        return false;
+    }
+
+    const PDFOptionalContentProperties* properties = m_document->getCatalog()->getOptionalContentProperties();
+    if (properties->hasOptionalContentGroup(optionalContent))
+    {
+        return m_optionalActivity->getState(optionalContent) == OCState::OFF;
+    }
+
+    try
+    {
+        PDFOptionalContentMembershipObject membershipObject = PDFOptionalContentMembershipObject::create(m_document, PDFObject::createReference(optionalContent));
+        return membershipObject.isValid() && membershipObject.evaluate(m_optionalActivity) == OCState::OFF;
+    }
+    catch (const PDFException&)
+    {
+        return false;
+    }
 }
 
 bool PDFAnnotationManager::isAnnotationDrawnByEditor(const PageAnnotation& annotation) const

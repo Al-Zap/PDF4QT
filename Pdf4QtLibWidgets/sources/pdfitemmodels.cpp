@@ -71,11 +71,16 @@ void PDFTreeItemModel::setDocument(const PDFModifiedDocument& document)
 
         // We must only update only, when document has been reset, i.e.
         // all document content has been changed.
-        if (document.hasReset())
+        if (isUpdateNeeded(document))
         {
             update();
         }
     }
+}
+
+bool PDFTreeItemModel::isUpdateNeeded(const PDFModifiedDocument& document) const
+{
+    return document.hasReset();
 }
 
 bool PDFTreeItemModel::isEmpty() const
@@ -207,8 +212,72 @@ QVariant PDFOptionalContentTreeItemModel::data(const QModelIndex& index, int rol
     return QVariant();
 }
 
+bool PDFOptionalContentTreeItemModel::isUpdateNeeded(const PDFModifiedDocument& document) const
+{
+    return document.hasReset() || getLayersSignature(document) != m_layersSignature;
+}
+
+QStringList PDFOptionalContentTreeItemModel::getLayersSignature(const PDFDocument* document)
+{
+    QStringList signature;
+    if (!document)
+    {
+        return signature;
+    }
+
+    const PDFOptionalContentProperties* properties = document->getCatalog()->getOptionalContentProperties();
+    if (!properties->isValid())
+    {
+        return signature;
+    }
+
+    for (const PDFObjectReference& reference : properties->getAllOptionalContentGroups())
+    {
+        signature << QString("%1 %2 %3").arg(reference.objectNumber).arg(reference.generation).arg(properties->getOptionalContentGroup(reference).getName());
+    }
+
+    // Order of the layers panel (nested arrays are written in brackets)
+    std::function<void(const PDFObject&, int)> addOrder = [&](const PDFObject& object, int depth)
+    {
+        if (depth > 32)
+        {
+            return;
+        }
+
+        if (object.isReference())
+        {
+            const PDFObject& dereferencedObject = document->getObject(object);
+            if (dereferencedObject.isArray())
+            {
+                addOrder(dereferencedObject, depth + 1);
+            }
+            else
+            {
+                signature << QString("R%1").arg(object.getReference().objectNumber);
+            }
+        }
+        else if (object.isArray())
+        {
+            signature << QStringLiteral("[");
+            for (const PDFObject& item : *object.getArray())
+            {
+                addOrder(item, depth + 1);
+            }
+            signature << QStringLiteral("]");
+        }
+        else if (object.isString())
+        {
+            signature << QString::fromLatin1(object.getString());
+        }
+    };
+    addOrder(properties->getDefaultConfiguration().getOrder(), 0);
+
+    return signature;
+}
+
 void PDFOptionalContentTreeItemModel::update()
 {
+    m_layersSignature = getLayersSignature(m_document);
     beginResetModel();
 
     PDFOptionalContentTreeItem* root = new PDFOptionalContentTreeItem(nullptr, PDFObjectReference(), QString(), false);

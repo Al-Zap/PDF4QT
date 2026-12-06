@@ -26,6 +26,7 @@
 #include "pdfaboutdialog.h"
 #include "pdfsidebarwidget.h"
 #include "pdfmarkupslistwidget.h"
+#include "pdfmarkuplayerscontroller.h"
 #include "pdftoolchestwidget.h"
 #include "pdfplacemarkuptool.h"
 #include "pdfwidgetannotation.h"
@@ -737,6 +738,21 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     }
     ui->menuView->addSeparator();
     ui->menuView->addAction(m_markupsListAction);
+
+    // Markup layers and custom captions
+    m_markupLayersController = new PDFMarkupLayersController(m_programController, this, this);
+    auto extendContextMenu = [this](QMenu* menu, const std::vector<pdf::PDFObjectReference>& annotations) { m_markupLayersController->fillContextMenu(menu, annotations); };
+    m_markupsListWidget->setContextMenuExtender(extendContextMenu);
+    m_programController->getAnnotationManager()->setContextMenuExtender(extendContextMenu);
+    m_programController->setDocumentModifiedFilter([this](const pdf::PDFDocument* oldDocument, pdf::PDFModifiedDocument document)
+    {
+        return m_markupLayersController->filterModifiedDocument(oldDocument, std::move(document));
+    });
+    if (m_ribbon)
+    {
+        m_ribbon->getGroup("comment", "manage", tr("Manage"))->addMenu(PDFRibbonButton::Size::Large, tr("Markup Layers"), PDFEditorMainWindowHelper::getThemedIcon(QStringLiteral("ribbon-markup-layers")), m_markupLayersController->getLayersMenu());
+        m_ribbon->getGroup("measure", "results", tr("Measurements"))->addLargeAction(m_markupLayersController->getCaptionAction(), tr("Caption"));
+    }
 
     createToolChest();
 

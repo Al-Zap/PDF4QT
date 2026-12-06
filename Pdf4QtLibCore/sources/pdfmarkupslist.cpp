@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "pdfmarkupslist.h"
+#include "pdfmarkuplayers.h"
 #include "pdfaction.h"
 #include "pdfannotation.h"
 #include "pdfannotationmanipulator.h"
@@ -361,6 +362,8 @@ PDFMarkupsListItems PDFMarkupsList::collect(const PDFDocument* document)
             item.color = PDFAnnotation::getFillColorFromAnnotationColor(annotation->getColor(), 1.0);
             item.rectangle = annotation->getRectangle();
             item.space = PDFSpaces::findSpaceName(spaces, item.pageIndex, PDFSpaces::getReferencePoints(annotation.data()));
+            item.layer = PDFMarkupLayers::getAnnotationLayerName(storage, annotationReference);
+            item.hidden = annotation->getFlags().testFlag(PDFAnnotation::Hidden);
 
             if (item.kind == PDFMarkupKind::Count)
             {
@@ -734,6 +737,8 @@ QString PDFMarkupsList::getColumnTitle(Column column)
             return PDFTranslationContext::tr("Date");
         case ColumnReplies:
             return PDFTranslationContext::tr("Replies");
+        case ColumnLayer:
+            return PDFTranslationContext::tr("Layer");
         default:
             break;
     }
@@ -808,6 +813,8 @@ QString PDFMarkupsList::getCellText(const PDFMarkupsListItem& item, Column colum
             return item.modified.isValid() ? item.modified.toLocalTime().toString("yyyy-MM-dd HH:mm") : QString();
         case ColumnReplies:
             return item.replyCount > 0 ? QString::number(item.replyCount) : QString();
+        case ColumnLayer:
+            return item.hidden ? (item.layer.isEmpty() ? PDFTranslationContext::tr("(hidden)") : PDFTranslationContext::tr("%1 (hidden)").arg(item.layer)) : item.layer;
         default:
             break;
     }
@@ -837,7 +844,8 @@ std::vector<QStringList> PDFMarkupsList::createTable(const PDFMarkupsListItems& 
            << getColumnTitle(ColumnAuthor)
            << getColumnTitle(ColumnDate)
            << PDFTranslationContext::tr("Color")
-           << getColumnTitle(ColumnReplies);
+           << getColumnTitle(ColumnReplies)
+           << getColumnTitle(ColumnLayer);
     table.push_back(header);
 
     for (const PDFMarkupsListItem& item : items)
@@ -860,7 +868,8 @@ std::vector<QStringList> PDFMarkupsList::createTable(const PDFMarkupsListItems& 
             << item.author
             << getCellText(item, ColumnDate)
             << (item.color.isValid() ? item.color.name() : QString())
-            << item.replies.join(QStringLiteral(" | "));
+            << item.replies.join(QStringLiteral(" | "))
+            << getCellText(item, ColumnLayer);
         table.push_back(row);
     }
 
