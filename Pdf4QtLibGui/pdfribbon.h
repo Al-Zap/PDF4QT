@@ -193,6 +193,12 @@ public:
     /// cached, the group is laid out only when a width is not known.
     int getReducedWidth(Reduction reduction);
 
+    /// Checks, that the cached width of the current reduction is the width of the laid out
+    /// group (the size of a button can change without a notification, for example when
+    /// the style is polished). A wrong width is removed from the cache.
+    /// \return true, if the cached width is valid
+    bool checkReducedWidth();
+
     /// Reduces the group (or restores it with Reduction::None)
     void setReduction(Reduction reduction);
     Reduction getReduction() const { return m_reduction; }
@@ -295,6 +301,8 @@ signals:
     void reductionInvalidated();
 
 private:
+    bool fitGroupsToWidth(const std::vector<PDFRibbonGroup*>& groups, int width);
+
     QString m_id;
     QHBoxLayout* m_layout;
     std::vector<std::pair<QString, PDFRibbonGroup*>> m_groups;

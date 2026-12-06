@@ -923,7 +923,17 @@ void RibbonTest::editorRibbonFitsNarrowWindow()
             QCoreApplication::processEvents();
 
             pdfviewer::PDFRibbonPage* page = ribbon->getPage(pageId);
-            QVERIFY2(page->sizeHint().width() <= ribbon->width(), qPrintable(QString("Width %1: page '%2' needs %3 px of %4 px").arg(width).arg(pageId).arg(page->sizeHint().width()).arg(ribbon->width())));
+            // The groups are described only for a failure, the cached widths are computed by a reduction of the group
+            QString groupsDescription;
+            for (pdfviewer::PDFRibbonGroup* group : page->getGroups())
+            {
+                if (page->sizeHint().width() > ribbon->width() && !group->isEmpty() && !group->isHidden())
+                {
+                    groupsDescription += QString(" [%1: reduction %2, %3 px, cached %4 / %5 / %6 / %7]").arg(group->getTitle()).arg(int(group->getReduction())).arg(group->sizeHint().width())
+                                         .arg(group->getReducedWidth(Reduction::None)).arg(group->getReducedWidth(Reduction::SmallButtons)).arg(group->getReducedWidth(Reduction::IconButtons)).arg(group->getReducedWidth(Reduction::Collapsed));
+                }
+            }
+            QVERIFY2(page->sizeHint().width() <= ribbon->width(), qPrintable(QString("Width %1: page '%2' needs %3 px of %4 px:%5").arg(width).arg(pageId).arg(page->sizeHint().width()).arg(ribbon->width()).arg(groupsDescription)));
             QVERIFY2(scrollArea->horizontalScrollBar()->maximum() == 0, qPrintable(QString("Width %1: page '%2' scrolls").arg(width).arg(pageId)));
 
             for (pdfviewer::PDFRibbonGroup* group : page->getGroups())

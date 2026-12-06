@@ -647,6 +647,23 @@ int PDFRibbonGroup::getReducedWidth(Reduction reduction)
     return width;
 }
 
+bool PDFRibbonGroup::checkReducedWidth()
+{
+    if (m_isCollapsedMenuOpen)
+    {
+        return true;
+    }
+
+    const int width = m_reducedWidths[size_t(m_reduction)];
+    if (width < 0 || width == sizeHint().width())
+    {
+        return true;
+    }
+
+    m_reducedWidths.fill(-1);
+    return false;
+}
+
 void PDFRibbonGroup::setReduction(Reduction reduction)
 {
     m_reduction = reduction;
@@ -1030,6 +1047,31 @@ bool PDFRibbonPage::fitToWidth(int width)
             groups.push_back(group.second);
         }
     }
+
+    // The reduction is computed again, when a cached width of a group was wrong
+    bool fits = false;
+    for (int attempt = 0; attempt < 2; ++attempt)
+    {
+        fits = fitGroupsToWidth(groups, width);
+
+        bool isValid = true;
+        for (PDFRibbonGroup* group : groups)
+        {
+            isValid = group->checkReducedWidth() && isValid;
+        }
+
+        if (isValid)
+        {
+            break;
+        }
+    }
+
+    return fits;
+}
+
+bool PDFRibbonPage::fitGroupsToWidth(const std::vector<PDFRibbonGroup*>& groups, int width)
+{
+    using Reduction = PDFRibbonGroup::Reduction;
 
     const QMargins margins = m_layout->contentsMargins();
     std::vector<Reduction> reductions(groups.size(), Reduction::None);
