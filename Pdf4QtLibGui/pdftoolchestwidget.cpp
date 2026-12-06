@@ -23,6 +23,8 @@
 
 #include "pdftoolchestwidget.h"
 #include "pdfcustomstampdialog.h"
+#include "pdfsequencedialog.h"
+#include "pdfdocumentbuilder.h"
 #include "pdfestimatelibrarydialog.h"
 #include "pdfplacemarkuptool.h"
 #include "pdfdrawspacecontroller.h"
@@ -58,14 +60,16 @@ PDFToolChestWidget::PDFToolChestWidget(pdf::PDFDrawWidgetProxy* proxy,
                                        QWidget* parent,
                                        QString toolChestFileName,
                                        QString stampsFileName,
-                                       QString estimateLibraryFileName) :
+                                       QString estimateLibraryFileName,
+                                       QString sequencesFileName) :
     BaseClass(parent),
     m_proxy(proxy),
     m_toolManager(toolManager),
     m_placeTool(nullptr),
     m_toolChestFileName(std::move(toolChestFileName)),
     m_stampsFileName(std::move(stampsFileName)),
-    m_estimateLibraryFileName(std::move(estimateLibraryFileName))
+    m_estimateLibraryFileName(std::move(estimateLibraryFileName)),
+    m_sequencesFileName(std::move(sequencesFileName))
 {
     m_placeTool = new pdf::PDFPlaceMarkupTool(proxy, toolManager, nullptr, this);
     if (m_toolManager)
@@ -89,6 +93,27 @@ PDFToolChestWidget::PDFToolChestWidget(pdf::PDFDrawWidgetProxy* proxy,
     m_stampsListWidget = new QListWidget(this);
     m_stampsListWidget->setObjectName("stampsListWidget");
     m_stampsListWidget->setIconSize(iconSize);
+
+    QLabel* sequencesLabel = new QLabel(tr("Numbered Tags"), this);
+    sequencesLabel->setFont(boldFont);
+
+    m_newSequenceButton = new QToolButton(this);
+    m_newSequenceButton->setObjectName("newSequenceButton");
+    m_newSequenceButton->setText(tr("New..."));
+    m_newSequenceButton->setToolTip(tr("Create a numbered tag (P1, P2, P3 for the poles, C1, C2 for the circuits, ...)"));
+    m_newSequenceButton->setAutoRaise(true);
+
+    m_editSequenceButton = new QToolButton(this);
+    m_editSequenceButton->setObjectName("editSequenceButton");
+    m_editSequenceButton->setText(tr("Edit..."));
+    m_editSequenceButton->setToolTip(tr("Edit the prefix, the numbers and the style of the selected numbered tag"));
+    m_editSequenceButton->setAutoRaise(true);
+
+    m_sequencesListWidget = new QListWidget(this);
+    m_sequencesListWidget->setObjectName("sequencesListWidget");
+    m_sequencesListWidget->setIconSize(iconSize);
+    m_sequencesListWidget->setContextMenuPolicy(Qt::CustomContextMenu);
+    m_sequencesListWidget->setSelectionMode(QAbstractItemView::SingleSelection);
 
     QLabel* itemsLabel = new QLabel(tr("Saved Markups"), this);
     itemsLabel->setFont(boldFont);
@@ -146,6 +171,12 @@ PDFToolChestWidget::PDFToolChestWidget(pdf::PDFDrawWidgetProxy* proxy,
     stampsHeaderLayout->addStretch();
     stampsHeaderLayout->addWidget(m_stampsButton);
 
+    QHBoxLayout* sequencesHeaderLayout = new QHBoxLayout();
+    sequencesHeaderLayout->addWidget(sequencesLabel);
+    sequencesHeaderLayout->addStretch();
+    sequencesHeaderLayout->addWidget(m_newSequenceButton);
+    sequencesHeaderLayout->addWidget(m_editSequenceButton);
+
     QHBoxLayout* itemsHeaderLayout = new QHBoxLayout();
     itemsHeaderLayout->addWidget(itemsLabel);
     itemsHeaderLayout->addStretch();
@@ -165,6 +196,8 @@ PDFToolChestWidget::PDFToolChestWidget(pdf::PDFDrawWidgetProxy* proxy,
     QVBoxLayout* layout = new QVBoxLayout(this);
     layout->addLayout(stampsHeaderLayout);
     layout->addWidget(m_stampsListWidget, 2);
+    layout->addLayout(sequencesHeaderLayout);
+    layout->addWidget(m_sequencesListWidget, 2);
     layout->addLayout(itemsHeaderLayout);
     layout->addLayout(itemsButtonsLayout);
     layout->addWidget(m_itemsListWidget, 3);
@@ -179,6 +212,12 @@ PDFToolChestWidget::PDFToolChestWidget(pdf::PDFDrawWidgetProxy* proxy,
     connect(m_renameButton, &QToolButton::clicked, this, &PDFToolChestWidget::onRenameClicked);
     connect(m_removeButton, &QToolButton::clicked, this, &PDFToolChestWidget::onRemoveClicked);
     connect(m_stampsListWidget, &QListWidget::itemClicked, this, &PDFToolChestWidget::onStampClicked);
+    connect(m_sequencesListWidget, &QListWidget::itemClicked, this, &PDFToolChestWidget::onSequenceClicked);
+    connect(m_sequencesListWidget, &QListWidget::customContextMenuRequested, this, &PDFToolChestWidget::onSequencesContextMenuRequested);
+    connect(m_sequencesListWidget, &QListWidget::currentRowChanged, this, &PDFToolChestWidget::updateButtons);
+    connect(m_newSequenceButton, &QToolButton::clicked, this, [this]() { editSequence(-1); });
+    connect(m_editSequenceButton, &QToolButton::clicked, this, [this]() { editSequence(m_sequencesListWidget->currentRow()); });
+    connect(m_placeTool, &pdf::PDFPlaceMarkupTool::markupPlaced, this, &PDFToolChestWidget::onMarkupPlaced);
     connect(m_itemsListWidget, &QListWidget::itemClicked, this, &PDFToolChestWidget::onItemClicked);
     connect(m_itemsListWidget, &QListWidget::currentRowChanged, this, &PDFToolChestWidget::updateButtons);
     connect(m_itemsListWidget, &QListWidget::customContextMenuRequested, this, &PDFToolChestWidget::onItemsContextMenuRequested);
@@ -190,7 +229,9 @@ PDFToolChestWidget::PDFToolChestWidget(pdf::PDFDrawWidgetProxy* proxy,
 
     m_stamps = pdf::PDFCustomStampLibrary::load(m_stampsFileName);
     m_items = pdf::PDFToolChest::load(m_toolChestFileName);
+    m_sequences = pdf::PDFSequenceLibrary::load(m_sequencesFileName);
     updateStampsList();
+    updateSequencesList();
     updateItemsList();
     m_estimateLibrary = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName);
     updateAssembliesList();
@@ -200,7 +241,7 @@ PDFToolChestWidget::PDFToolChestWidget(pdf::PDFDrawWidgetProxy* proxy,
     // change starts from the current content of the file, so a change of another panel
     // is never overwritten by an old copy.
     m_fileSystemWatcher = new QFileSystemWatcher(this);
-    for (const QString& fileName : { getToolChestFileName(), getStampsFileName(), getEstimateLibraryFileName() })
+    for (const QString& fileName : { getToolChestFileName(), getStampsFileName(), getEstimateLibraryFileName(), getSequencesFileName() })
     {
         const QString directory = QFileInfo(fileName).absolutePath();
         QDir().mkpath(directory);
@@ -225,6 +266,302 @@ QString PDFToolChestWidget::getStampsFileName() const
 QString PDFToolChestWidget::getEstimateLibraryFileName() const
 {
     return m_estimateLibraryFileName.isEmpty() ? pdf::PDFEstimateLibrary::getDefaultFileName() : m_estimateLibraryFileName;
+}
+
+QString PDFToolChestWidget::getSequencesFileName() const
+{
+    return m_sequencesFileName.isEmpty() ? pdf::PDFSequenceLibrary::getDefaultFileName() : m_sequencesFileName;
+}
+
+void PDFToolChestWidget::reloadSequences()
+{
+    pdf::PDFSequences sequences = pdf::PDFSequenceLibrary::load(m_sequencesFileName);
+    if (sequences != m_sequences)
+    {
+        m_sequences = std::move(sequences);
+        updateSequencesList();
+        if (!m_activeSequenceId.isEmpty() && m_placeTool->isActive())
+        {
+            m_placeTool->updatePreview();
+        }
+    }
+}
+
+const pdf::PDFSequence* PDFToolChestWidget::findSequence(const QString& id) const
+{
+    auto it = std::find_if(m_sequences.cbegin(), m_sequences.cend(), [&id](const pdf::PDFSequence& sequence) { return sequence.id == id; });
+    return it != m_sequences.cend() ? &*it : nullptr;
+}
+
+void PDFToolChestWidget::setSequences(pdf::PDFSequences sequences)
+{
+    m_sequences = std::move(sequences);
+    if (!pdf::PDFSequenceLibrary::save(m_sequences, m_sequencesFileName))
+    {
+        Q_EMIT m_placeTool->messageDisplayRequest(tr("The numbered tags can't be saved."), 5000);
+    }
+    updateSequencesList();
+
+    if (!m_activeSequenceId.isEmpty() && m_placeTool->isActive())
+    {
+        if (findSequence(m_activeSequenceId))
+        {
+            m_placeTool->updatePreview();
+        }
+        else if (m_toolManager)
+        {
+            m_toolManager->setActiveTool(nullptr);
+        }
+    }
+}
+
+QString PDFToolChestWidget::getNextLabel(int index, pdf::PDFInteger pageIndex) const
+{
+    if (index < 0 || size_t(index) >= m_sequences.size())
+    {
+        return QString();
+    }
+
+    const pdf::PDFSequence& sequence = m_sequences[index];
+    return pdf::PDFSequenceLibrary::getLabel(sequence, pdf::PDFSequenceLibrary::getNextNumber(m_document, sequence, pageIndex));
+}
+
+bool PDFToolChestWidget::activateSequence(int index)
+{
+    if (index < 0 || size_t(index) >= m_sequences.size() || !canModifyDocument() || !m_toolManager)
+    {
+        return false;
+    }
+
+    // The sequence is looked up at each click, so a change of its style or of its
+    // numbers is used immediately. The next number is found from the tags of the
+    // document, so an undo or a deleted tag is taken into account.
+    const QString id = m_sequences[index].id;
+    auto creator = [this, id](pdf::PDFDocumentBuilder* builder, pdf::PDFObjectReference page, pdf::PDFInteger pageIndex, QPointF center) -> std::vector<pdf::PDFObjectReference>
+    {
+        const pdf::PDFSequence* sequence = findSequence(id);
+        if (!sequence)
+        {
+            return { };
+        }
+
+        int rotation = 0;
+        if (const pdf::PDFPage* pdfPage = m_document ? m_document->getCatalog()->getPage(pageIndex) : nullptr)
+        {
+            rotation = int(pdfPage->getPageRotation()) * 90;
+        }
+
+        const pdf::PDFInteger number = pdf::PDFSequenceLibrary::getNextNumber(m_document, *sequence, pageIndex);
+        const pdf::PDFObjectReference annotation = pdf::PDFSequenceLibrary::createAnnotation(builder, page, center, *sequence, number, pdf::PDFAuthorSettings::getAuthorName(), rotation);
+        return annotation.isValid() ? std::vector<pdf::PDFObjectReference>{ annotation } : std::vector<pdf::PDFObjectReference>();
+    };
+
+    auto previewProvider = [this, id](pdf::PDFInteger pageIndex) -> pdf::PDFPlaceMarkupTool::Preview
+    {
+        pdf::PDFPlaceMarkupTool::Preview preview;
+        if (const pdf::PDFSequence* sequence = findSequence(id))
+        {
+            const QString label = pdf::PDFSequenceLibrary::getLabel(*sequence, pdf::PDFSequenceLibrary::getNextNumber(m_document, *sequence, pageIndex));
+            preview.name = label;
+            preview.image = pdf::PDFSequenceLibrary::renderPreview(*sequence, label, 4.0);
+            preview.size = pdf::PDFSequenceLibrary::getSize(*sequence, label);
+        }
+        return preview;
+    };
+
+    m_activeSequenceId = id;
+    m_placeTool->setRepeatedMarkup(m_sequences[index].name, creator, previewProvider);
+    m_toolManager->setActiveTool(nullptr);
+    m_toolManager->setActiveTool(m_placeTool);
+    return true;
+}
+
+bool PDFToolChestWidget::editSequence(int index)
+{
+    reloadSequences();
+
+    const bool isNew = index < 0 || size_t(index) >= m_sequences.size();
+    pdf::PDFSequence sequence;
+    if (isNew)
+    {
+        sequence.id = pdf::PDFSequenceLibrary::createId();
+        sequence.name = tr("Tag");
+        sequence.prefix = QStringLiteral("T");
+    }
+    else
+    {
+        sequence = m_sequences[index];
+    }
+
+    PDFSequenceDialog dialog(sequence, this);
+    if (dialog.exec() != QDialog::Accepted)
+    {
+        return false;
+    }
+
+    const pdf::PDFSequence editedSequence = dialog.getSequence();
+    if (!editedSequence.isValid() || (!isNew && editedSequence == m_sequences[index]))
+    {
+        return false;
+    }
+
+    pdf::PDFSequences sequences = m_sequences;
+    if (isNew)
+    {
+        sequences.push_back(editedSequence);
+        index = int(sequences.size()) - 1;
+    }
+    else
+    {
+        sequences[index] = editedSequence;
+    }
+
+    setSequences(std::move(sequences));
+    m_sequencesListWidget->setCurrentRow(index);
+    return true;
+}
+
+void PDFToolChestWidget::removeSequence(int index)
+{
+    if (index < 0 || size_t(index) >= m_sequences.size())
+    {
+        return;
+    }
+
+    const QString id = m_sequences[index].id;
+    reloadSequences();
+    auto it = std::find_if(m_sequences.begin(), m_sequences.end(), [&id](const pdf::PDFSequence& sequence) { return sequence.id == id; });
+    if (it == m_sequences.end())
+    {
+        return;
+    }
+
+    pdf::PDFSequences sequences = m_sequences;
+    sequences.erase(std::next(sequences.begin(), std::distance(m_sequences.begin(), it)));
+    setSequences(std::move(sequences));
+}
+
+int PDFToolChestWidget::renumberSequence(int index)
+{
+    if (index < 0 || size_t(index) >= m_sequences.size() || !canModifyDocument() || !m_toolManager)
+    {
+        return 0;
+    }
+
+    pdf::PDFDocumentModifier modifier(m_document);
+    const int count = pdf::PDFSequenceLibrary::renumber(modifier.getBuilder(), m_sequences[index]);
+    if (count > 0)
+    {
+        modifier.markAnnotationsChanged();
+        if (modifier.finalize())
+        {
+            Q_EMIT m_toolManager->documentModified(pdf::PDFModifiedDocument(modifier.getDocument(), nullptr, modifier.getFlags()));
+        }
+    }
+
+    return count;
+}
+
+void PDFToolChestWidget::updateSequencesList()
+{
+    const QSize iconSize = m_sequencesListWidget->iconSize() * devicePixelRatioF();
+    const int row = m_sequencesListWidget->currentRow();
+
+    QSignalBlocker blocker(m_sequencesListWidget);
+    m_sequencesListWidget->clear();
+    for (const pdf::PDFSequence& sequence : m_sequences)
+    {
+        // Icon shows the first tag at the size of the page at 100 % zoom (but at most the icon size)
+        const QImage preview = pdf::PDFSequenceLibrary::renderPreview(sequence, pdf::PDFSequenceLibrary::getLabel(sequence, sequence.start), 2.0 * devicePixelRatioF());
+        const QImage image = (preview.width() > iconSize.width() || preview.height() > iconSize.height()) ? preview.scaled(iconSize, Qt::KeepAspectRatio, Qt::SmoothTransformation) : preview;
+        QPixmap pixmap(iconSize);
+        pixmap.fill(Qt::transparent);
+        QPainter painter(&pixmap);
+        painter.drawImage((iconSize.width() - image.width()) / 2, (iconSize.height() - image.height()) / 2, image);
+        painter.end();
+        pixmap.setDevicePixelRatio(devicePixelRatioF());
+
+        QListWidgetItem* item = new QListWidgetItem(QIcon(pixmap), sequence.name);
+        item->setData(Qt::UserRole, sequence.id);
+        m_sequencesListWidget->addItem(item);
+    }
+    m_sequencesListWidget->setCurrentRow(qMin(row, m_sequencesListWidget->count() - 1));
+
+    updateSequencesText();
+    updateButtons();
+}
+
+void PDFToolChestWidget::updateSequencesText()
+{
+    for (int i = 0; i < m_sequencesListWidget->count() && size_t(i) < m_sequences.size(); ++i)
+    {
+        const pdf::PDFSequence& sequence = m_sequences[i];
+        QListWidgetItem* item = m_sequencesListWidget->item(i);
+
+        QString text = sequence.name;
+        if (sequence.scope == pdf::PDFSequence::Scope::Page)
+        {
+            text = tr("%1 - %2... on each sheet").arg(sequence.name, pdf::PDFSequenceLibrary::getLabel(sequence, sequence.start));
+        }
+        else if (m_document)
+        {
+            text = tr("%1 - next %2").arg(sequence.name, getNextLabel(i, 0));
+        }
+        item->setText(text);
+        item->setToolTip(tr("Click, then click on the page for each tag - every click places the next number. Press Esc to stop. Right-click to edit or renumber."));
+    }
+}
+
+void PDFToolChestWidget::onSequenceClicked(QListWidgetItem* item)
+{
+    if (!activateSequence(m_sequencesListWidget->row(item)) && !canModifyDocument())
+    {
+        Q_EMIT m_placeTool->messageDisplayRequest(tr("Open a document, into which markups can be added, to place the tags."), 5000);
+    }
+}
+
+void PDFToolChestWidget::onSequencesContextMenuRequested(const QPoint& pos)
+{
+    const int row = m_sequencesListWidget->row(m_sequencesListWidget->itemAt(pos));
+
+    QMenu menu(this);
+    if (row >= 0)
+    {
+        m_sequencesListWidget->setCurrentRow(row);
+        menu.addAction(tr("Place"), this, [this, row]() { activateSequence(row); })->setEnabled(canModifyDocument());
+        menu.addAction(tr("Edit..."), this, [this, row]() { editSequence(row); });
+        menu.addAction(tr("Renumber Tags in Document"), this, [this, row]()
+        {
+            const int count = renumberSequence(row);
+            Q_EMIT m_placeTool->messageDisplayRequest(tr("%n tag(s) renumbered.", nullptr, count), 5000);
+        })->setEnabled(canModifyDocument());
+        menu.addSeparator();
+        menu.addAction(tr("Delete"), this, [this, row]()
+        {
+            if (QMessageBox::question(this, tr("Delete"), tr("Delete the numbered tag '%1' from the tool chest? Tags placed in documents stay.").arg(m_sequences[row].name)) == QMessageBox::Yes)
+            {
+                removeSequence(row);
+            }
+        });
+        menu.addSeparator();
+    }
+    menu.addAction(tr("New Numbered Tag..."), this, [this]() { editSequence(-1); });
+    menu.exec(m_sequencesListWidget->viewport()->mapToGlobal(pos));
+}
+
+void PDFToolChestWidget::onMarkupPlaced()
+{
+    if (m_activeSequenceId.isEmpty() || !m_placeTool->isRepeated())
+    {
+        return;
+    }
+
+    const pdf::PDFSequence* sequence = findSequence(m_activeSequenceId);
+    if (sequence && sequence->scope == pdf::PDFSequence::Scope::Document)
+    {
+        const QString label = pdf::PDFSequenceLibrary::getLabel(*sequence, pdf::PDFSequenceLibrary::getNextNumber(m_document, *sequence, 0));
+        Q_EMIT m_placeTool->messageDisplayRequest(tr("Next tag: %1. Click to place it, press Esc to stop.").arg(label), 10000);
+    }
 }
 
 void PDFToolChestWidget::reloadEstimateLibrary()
@@ -301,6 +638,7 @@ bool PDFToolChestWidget::editEstimateLibrary(const QString& assemblyId)
 void PDFToolChestWidget::reloadFromFiles()
 {
     reloadEstimateLibrary();
+    reloadSequences();
 
     pdf::PDFCustomStamps stamps = pdf::PDFCustomStampLibrary::load(m_stampsFileName);
     if (stamps != m_stamps)
@@ -346,7 +684,14 @@ PDFToolChestWidget::~PDFToolChestWidget() = default;
 void PDFToolChestWidget::setDocument(const pdf::PDFModifiedDocument& document)
 {
     m_document = document.getDocument();
+    updateSequencesText();
     updateButtons();
+
+    // Next number of the tag being placed depends on the tags of the document
+    if (!m_activeSequenceId.isEmpty() && m_placeTool->isRepeated())
+    {
+        m_placeTool->updatePreview();
+    }
 }
 
 void PDFToolChestWidget::setStamps(pdf::PDFCustomStamps stamps)
@@ -505,6 +850,7 @@ bool PDFToolChestWidget::activateStamp(int index)
         return annotation.isValid() ? std::vector<pdf::PDFObjectReference>{ annotation } : std::vector<pdf::PDFObjectReference>();
     };
 
+    m_activeSequenceId.clear();
     m_placeTool->setMarkup(stamp.name, creator, renderStampPreview(stamp, 2.0), size);
     m_toolManager->setActiveTool(nullptr);
     m_toolManager->setActiveTool(m_placeTool);
@@ -540,6 +886,7 @@ bool PDFToolChestWidget::activateItem(int index)
     const pdf::PDFReal margin = qMax(2.0, maximalSize * 0.04);
     const QSizeF size = boundingRectangle.size() + QSizeF(2.0 * margin, 2.0 * margin);
 
+    m_activeSequenceId.clear();
     m_placeTool->setMarkup(item.name, creator, pdf::PDFToolChest::renderItem(item, previewSize), size);
     m_toolManager->setActiveTool(nullptr);
     m_toolManager->setActiveTool(m_placeTool);
@@ -640,6 +987,7 @@ void PDFToolChestWidget::updateButtons()
     m_addButton->setEnabled(m_document && hasSelection);
     m_renameButton->setEnabled(hasCurrentItem);
     m_removeButton->setEnabled(hasCurrentItem);
+    m_editSequenceButton->setEnabled(m_sequencesListWidget->currentRow() >= 0);
     m_hintLabel->setVisible(m_items.empty());
 }
 
