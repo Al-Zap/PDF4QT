@@ -49,6 +49,8 @@ add_library(Pdf4QtLibGui SHARED
     pdfsendmail.h
     pdfribbon.cpp
     pdfribbon.h
+    pdfworkspace.cpp
+    pdfworkspace.h
     pdfsidebarwidget.cpp
     pdfsidebarwidget.h
     pdfpageorganizerui.cpp

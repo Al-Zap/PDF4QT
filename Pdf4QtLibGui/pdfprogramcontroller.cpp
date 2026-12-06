@@ -234,6 +234,69 @@ void PDFActionManager::addAdditionalAction(QAction* action)
     m_additionalActions.push_back(action);
 }
 
+void PDFActionManager::recordDefaultShortcuts()
+{
+    for (QAction* action : getActions())
+    {
+        if (action && !action->property("pdf4qtDefaultShortcuts").isValid())
+        {
+            action->setProperty("pdf4qtDefaultShortcuts", QKeySequence::listToString(action->shortcuts(), QKeySequence::PortableText));
+        }
+    }
+}
+
+QList<QKeySequence> PDFActionManager::getDefaultShortcuts(const QAction* action)
+{
+    if (!action)
+    {
+        return { };
+    }
+
+    const QVariant defaultShortcuts = action->property("pdf4qtDefaultShortcuts");
+    if (!defaultShortcuts.isValid())
+    {
+        return action->shortcuts();
+    }
+
+    return parseShortcuts(defaultShortcuts.toString());
+}
+
+QList<QKeySequence> PDFActionManager::parseShortcuts(const QString& text)
+{
+    QList<QKeySequence> shortcuts = QKeySequence::listFromString(text, QKeySequence::PortableText);
+    shortcuts.removeIf([](const QKeySequence& sequence) { return sequence.isEmpty(); });
+    return shortcuts;
+}
+
+void PDFActionManager::readShortcuts(QSettings& settings, const std::vector<QAction*>& actions)
+{
+    settings.beginGroup("Actions");
+    for (QAction* action : actions)
+    {
+        const QString name = action ? action->objectName() : QString();
+        if (!name.isEmpty() && settings.contains(name))
+        {
+            // All shortcuts of the action are stored, separated by "; " (one shortcut in older versions)
+            action->setShortcuts(parseShortcuts(settings.value(name).toString()));
+        }
+    }
+    settings.endGroup();
+}
+
+void PDFActionManager::writeShortcuts(QSettings& settings, const std::vector<QAction*>& actions)
+{
+    settings.beginGroup("Actions");
+    for (QAction* action : actions)
+    {
+        const QString name = action ? action->objectName() : QString();
+        if (!name.isEmpty())
+        {
+            settings.setValue(name, QKeySequence::listToString(action->shortcuts(), QKeySequence::PortableText));
+        }
+    }
+    settings.endGroup();
+}
+
 void PDFActionManager::initActions(QSize iconSize, bool initializeStampActions)
 {
     setShortcut(Open, QKeySequence::Open);
@@ -2966,17 +3029,9 @@ void PDFProgramController::readSettings(Settings settingsFlags)
     // Load action shortcuts
     if (settingsFlags.testFlag(ActionSettings))
     {
-        settings.beginGroup("Actions");
-        for (QAction* action : m_actionManager->getActions())
-        {
-            QString name = action->objectName();
-            if (!name.isEmpty() && settings.contains(name))
-            {
-                QKeySequence sequence = QKeySequence::fromString(settings.value(name, action->shortcut().toString(QKeySequence::PortableText)).toString(), QKeySequence::PortableText);
-                action->setShortcut(sequence);
-            }
-        }
-        settings.endGroup();
+        // Defaults of the shortcut editor are the shortcuts before the settings of the user
+        m_actionManager->recordDefaultShortcuts();
+        PDFActionManager::readShortcuts(settings, m_actionManager->getActions());
     }
 
     if (settingsFlags.testFlag(RecentFileSettings) && m_recentFileManager)
@@ -3898,17 +3953,7 @@ void PDFProgramController::writeSettings()
     m_settings->writeSettings(settings);
 
     // Save action shortcuts
-    settings.beginGroup("Actions");
-    for (QAction* action : m_actionManager->getActions())
-    {
-        QString name = action->objectName();
-        if (!name.isEmpty())
-        {
-            QString accelerator = action->shortcut().toString(QKeySequence::PortableText);
-            settings.setValue(name, accelerator);
-        }
-    }
-    settings.endGroup();
+    PDFActionManager::writeShortcuts(settings, m_actionManager->getActions());
 
     // Recent files are saved by the recent file manager, when they change
     // (the list is shared by all windows, a window must not write its old copy)

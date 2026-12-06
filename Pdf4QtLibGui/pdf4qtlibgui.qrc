@@ -155,6 +155,10 @@
         <file>resources/ribbon-snap.svg</file>
         <file>resources/ribbon-scale-sheet.svg</file>
         <file>resources/ribbon-ribbon-collapse.svg</file>
+        <file>resources/ribbon-quick-access.svg</file>
+        <file>resources/ribbon-quick-access-menu.svg</file>
+        <file>resources/ribbon-shortcuts.svg</file>
+        <file>resources/ribbon-profiles.svg</file>
         <file>resources/ribbon-ribbon-expand.svg</file>
         <file>resources/ribbon-text-blocks.svg</file>
         <file>resources/ribbon-comments-list.svg</file>

@@ -42,6 +42,7 @@
 #include "pdfprogramcontroller.h"
 #include "pdfwintaskbarprogress.h"
 #include "pdfribbon.h"
+#include "pdfworkspace.h"
 
 #include <QFuture>
 #include <QTreeView>
@@ -135,6 +136,10 @@ public:
     /// PDFRibbon::getGroup). Returns nullptr, if the classic layout is used.
     PDFRibbon* getRibbon() const { return m_ribbon; }
 
+    /// Returns the quick access toolbar, shortcuts and profiles of the window,
+    /// or nullptr, if the classic layout is used
+    PDFWorkspaceController* getWorkspaceController() const { return m_workspaceController; }
+
     /// Returns true, if the classic layout (all toolbars and menus of PDF4QT)
     /// is used instead of the ribbon. The setting takes effect after
     /// the application is restarted.
@@ -167,6 +172,7 @@ private:
     void createToolChest();
     void updateToolChestActions();
     void finishRibbon();
+    void createWorkspace();
     void setRibbonShortcuts();
     void onNavigationCollapsedChanged(bool collapsed);
     void onCommentsListTriggered();
@@ -188,6 +194,7 @@ private:
     QDockWidget* m_advancedFindDockWidget;
     PDFMarkupsListWidget* m_markupsListWidget = nullptr;
     PDFMarkupLayersController* m_markupLayersController = nullptr;
+    PDFWorkspaceController* m_workspaceController = nullptr;
     QDockWidget* m_markupsListDockWidget = nullptr;
     QAction* m_markupsListAction = nullptr;
     PDFToolChestWidget* m_toolChestWidget = nullptr;

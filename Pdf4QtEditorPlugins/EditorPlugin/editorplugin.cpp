@@ -166,6 +166,15 @@ void EditorPlugin::setWidget(pdf::PDFWidget* widget)
     createSvgImageAction->setShortcut(QKeySequence("I"));
     createMultipleElementsAction->setShortcut(QKeySequence("M"));
 
+    // The shortcuts of the tools work only while the page content is edited, so the
+    // shortcut editor doesn't take them away, when a command of the application gets them
+    for (QAction* action : { createTextAction, createFreehandCurveAction, createAcceptMarkAction, createRejectMarkAction,
+                             createRectangleAction, createRoundedRectangleAction, createHorizontalLineAction, createVerticalLineAction,
+                             createLineAction, createDotAction, createSvgImageAction, createMultipleElementsAction, undoAction, redoAction })
+    {
+        action->setProperty("pdf4qtShortcutScope", QStringLiteral("pageContentEditor"));
+    }
+
     QFile acceptMarkFile(":/pdfplugins/editorplugin/accept-mark.svg");
     QByteArray acceptMarkContent;
     if (acceptMarkFile.open(QFile::ReadOnly))

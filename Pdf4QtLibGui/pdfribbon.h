@@ -36,6 +36,7 @@
 #include <vector>
 
 class QMenu;
+class QContextMenuEvent;
 class QLabel;
 class QAction;
 class QTabBar;
@@ -107,6 +108,10 @@ public:
 signals:
     /// The text or the visibility of the button has changed, so has its size
     void sizeHintChanged();
+
+protected:
+    /// Opens the context menu of the ribbon (add to / remove from the quick access toolbar)
+    virtual void contextMenuEvent(QContextMenuEvent* event) override;
 
 private:
     void applyButtonSize();
@@ -295,6 +300,62 @@ private:
     std::vector<std::pair<QString, PDFRibbonGroup*>> m_groups;
 };
 
+/// Quick access toolbar of the ribbon: small buttons of the commands, which the user
+/// has pinned, and a button with the menu, which customizes the toolbar. It lies in its
+/// own row above the tabs, or in the row of the tabs next to the search box.
+class PDF4QTLIBGUILIBSHARED_EXPORT PDFRibbonQuickAccessBar : public QWidget
+{
+    Q_OBJECT
+
+private:
+    using BaseClass = QWidget;
+
+public:
+    explicit PDFRibbonQuickAccessBar(QWidget* parent);
+
+    /// Sets the pinned commands (duplicates and nullptr are skipped)
+    void setActions(const QList<QAction*>& actions);
+    const QList<QAction*>& getActions() const { return m_actions; }
+    bool containsAction(const QAction* action) const { return m_actions.contains(action); }
+
+    /// Pins the command at the end of the toolbar, returns false, if it is pinned already
+    bool pinAction(QAction* action);
+
+    /// Removes the command from the toolbar, returns false, if it was not pinned
+    bool unpinAction(QAction* action);
+
+    /// Commands offered as check boxes in the customize menu (common commands)
+    void setSuggestedActions(const QList<QAction*>& actions);
+
+    /// Commands at the end of the customize menu (dialogs, profiles), nullptr is a separator
+    void setCustomizeActions(const QList<QAction*>& actions);
+
+    /// Returns the menu of the customize button, it is filled, when it is shown
+    QMenu* getCustomizeMenu() const { return m_customizeMenu; }
+
+    /// Fills the customize menu (it is called, when the menu is about to show)
+    void updateCustomizeMenu();
+
+    /// Returns the buttons of the pinned commands
+    QList<PDFRibbonButton*> getButtons() const;
+
+signals:
+    /// The pinned commands were changed (by the user or by the program)
+    void actionsChanged();
+
+private:
+    void rebuildButtons();
+    void onActionDestroyed(QObject* object);
+
+    QHBoxLayout* m_layout;
+    QToolButton* m_customizeButton;
+    QMenu* m_customizeMenu;
+    QList<QAction*> m_actions;
+    QList<PDFRibbonButton*> m_buttons;
+    QList<QPointer<QAction>> m_suggestedActions;
+    QList<QPointer<QAction>> m_customizeActions;
+};
+
 /// Ribbon: the application button (File), tabs with pages of grouped buttons
 /// and an area for widgets on the right side of the tabs. It replaces the menu
 /// bar and the toolbars of the main window.
@@ -348,9 +409,46 @@ public:
     /// Accent color of the user interface
     static QColor getAccentColor(bool isDarkTheme);
 
+    enum class QuickAccessPosition
+    {
+        AboveRibbon,    ///< Own row above the tabs
+        TabRow          ///< In the row of the tabs, on the left of the search box
+    };
+
+    /// Returns the quick access toolbar
+    PDFRibbonQuickAccessBar* getQuickAccessBar() const { return m_quickAccessBar; }
+
+    void setQuickAccessPosition(QuickAccessPosition position);
+    QuickAccessPosition getQuickAccessPosition() const { return m_quickAccessPosition; }
+
+    /// Returns the checkable action, which moves the quick access toolbar into the row of the tabs
+    QAction* getQuickAccessPositionAction() const { return m_quickAccessPositionAction; }
+
+    /// Command of the ribbon: an action of a button with the place of the button
+    struct Command
+    {
+        QAction* action = nullptr;
+        QString pageId;
+        QString pageTitle;
+        QString groupTitle;
+    };
+
+    /// Returns the commands of the buttons of all pages in the order of the pages
+    /// and the groups. Each action is listed once (at its first place). Actions of
+    /// the drop down lists of the buttons are listed too.
+    std::vector<Command> getCommands() const;
+
+    /// Returns the title of the page (without the mnemonic)
+    QString getPageTitle(const QString& id) const;
+
+    /// Creates the context menu of a button (pin to / remove from the quick access toolbar,
+    /// position of the toolbar, collapse of the ribbon). The caller owns the menu.
+    QMenu* createButtonContextMenu(PDFRibbonButton* button, QWidget* parent);
+
 signals:
     void collapsedChanged(bool collapsed);
     void currentPageChanged(const QString& id);
+    void quickAccessPositionChanged();
 
 protected:
     virtual void resizeEvent(QResizeEvent* event) override;
@@ -365,6 +463,10 @@ private:
     void scrollPage(int direction);
 
     QToolButton* m_fileButton;
+    QWidget* m_quickAccessRow;
+    PDFRibbonQuickAccessBar* m_quickAccessBar;
+    QAction* m_quickAccessPositionAction;
+    QuickAccessPosition m_quickAccessPosition;
     QTabBar* m_tabBar;
     QHBoxLayout* m_tabRowLayout;
     QHBoxLayout* m_cornerLayout;
@@ -382,7 +484,9 @@ private:
 
 /// Hides the less important permanent widgets of the status bar (page layout, zoom
 /// slider, ...), while a message is shown, which would be cut off by them. The
-/// widgets are shown again, when the message is cleared.
+/// widgets are shown again, when the message is cleared. The widgets are hidden too,
+/// when the window is narrower than all of them (they don't set the minimum width of
+/// the window).
 class PDF4QTLIBGUILIBSHARED_EXPORT PDFStatusBarMessageFitter : public QObject
 {
     Q_OBJECT

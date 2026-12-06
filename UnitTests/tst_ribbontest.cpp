@@ -1051,13 +1051,26 @@ void RibbonTest::statusBarMessageIsNotCutOff()
 
     const QString longMessage = "Click to add the next point of the polyline, double click or press Enter to finish it.";
 
+    // Width of all permanent widgets. They don't keep the window wide: in a narrower status bar
+    // the less important widgets are hidden also without a message (the fonts of Linux need
+    // about 900 px, the fonts of Windows less than 800 px).
+    m_window->resize(1400, 800);
+    QCoreApplication::processEvents();
+    statusBar->clearMessage();
+    QVERIFY(slider->isVisible());
+    const int allWidgetsWidth = statusBar->layout()->totalMinimumSize().width();
+    auto checkWidgetsWithoutMessage = [&]()
+    {
+        return slider->isVisible() == (statusBar->width() >= allWidgetsWidth);
+    };
+
     // In a window about 1000 px wide, the long message of a tool was cut off by the widgets of the status bar
     for (const int width : { 1000, 900, 1200 })
     {
         m_window->resize(width, 800);
         QCoreApplication::processEvents();
         statusBar->clearMessage();
-        QVERIFY(slider->isVisible());
+        QVERIFY2(checkWidgetsWithoutMessage(), qPrintable(QString("Width %1: status bar %2 px, widgets %3 px").arg(width).arg(statusBar->width()).arg(allWidgetsWidth)));
 
         // Other messages (errors of the rendering) can replace the message, while the events are processed
         statusBar->showMessage(longMessage);
@@ -1082,7 +1095,20 @@ void RibbonTest::statusBarMessageIsNotCutOff()
 
         // The widgets are shown again, when the message disappears
         statusBar->clearMessage();
-        QVERIFY(slider->isVisible());
+        QVERIFY2(checkWidgetsWithoutMessage(), qPrintable(QString("Width %1: status bar %2 px, widgets %3 px").arg(width - 50).arg(statusBar->width()).arg(allWidgetsWidth)));
+    }
+
+    // A window narrower than the widgets: the window is not wider than requested, the
+    // page number and the zoom value stay visible
+    m_window->resize(qMin(allWidgetsWidth, 800) - 40, 700);
+    QCoreApplication::processEvents();
+    statusBar->clearMessage();
+    QVERIFY2(m_window->width() < allWidgetsWidth, qPrintable(QString("Window %1 px, widgets %2 px").arg(m_window->width()).arg(allWidgetsWidth)));
+    QVERIFY(!slider->isVisible());
+    for (QAbstractSpinBox* spinBox : statusBar->findChildren<QAbstractSpinBox*>())
+    {
+        QVERIFY(spinBox->isVisible());
+        QVERIFY(spinBox->geometry().right() <= statusBar->width());
     }
 
     // A short message does not hide anything
