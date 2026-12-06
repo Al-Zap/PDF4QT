@@ -3499,6 +3499,7 @@ void PDFProgramController::setDocument(pdf::PDFModifiedDocument document, std::v
     }
 
     updateActionsAvailability();
+    Q_EMIT documentChanged();
 }
 
 void PDFProgramController::closeDocument()

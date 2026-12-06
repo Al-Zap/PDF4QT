@@ -454,6 +454,9 @@ signals:
     /// The user has closed the document by the Close action
     void documentClosedByUser();
 
+    /// Document has been changed (opened, modified, closed)
+    void documentChanged();
+
 
 private:
 
