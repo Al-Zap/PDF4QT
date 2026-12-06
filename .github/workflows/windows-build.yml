@@ -10,6 +10,10 @@
 # AZURE_SIGNING_PROFILE are set (Settings > Secrets and variables > Actions). Only pushes to master and manual
 # runs are signed, pull requests never are (they cannot read the secrets and would spend the signature quota).
 # See installer/SIGNING.md.
+#
+# Every green build of master (build and tests passed) is published by the job publish_build as the release
+# build-<run number> with the installer and the ZIP archive. The editor finds it by Help > Check for Updates
+# and once a day at the start (Pdf4QtLibGui/pdfupdatechecker.h), the run number is compiled into the editor.
 name: Windows build
 
 on:
@@ -41,6 +45,10 @@ jobs:
     # The image contains Visual Studio 2022 (redistributables of MSVC) and WiX Toolset v3
     runs-on: windows-2022
     timeout-minutes: 150
+
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      signed: ${{ steps.signing.outputs.enabled }}
 
     defaults:
       run:
@@ -225,7 +233,7 @@ jobs:
         working-directory: pdf4qt
         run: |
           # The dependencies are already installed, CMake must not run vcpkg install again into the build tree
-          cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=$VCPKG_TRIPLET -DVCPKG_HOST_TRIPLET=$VCPKG_TRIPLET -DVCPKG_INSTALLED_DIR="$VCPKG_INSTALLED_DIR" -DVCPKG_MANIFEST_INSTALL=OFF -DPDF4QT_INSTALL_QT_DEPENDENCIES=ON -DPDF4QT_INSTALL_DEPENDENCIES=ON -DPDF4QT_QT_ROOT="$QT_ROOT_DIR" -DPDF4QT_INSTALL_MSVC_REDISTRIBUTABLE=ON -DPDF4QT_INSTALL_PREPARE_WIX_INSTALLER=OFF -DPDF4QT_INSTALL_TO_USR=ON
+          cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=$VCPKG_TRIPLET -DVCPKG_HOST_TRIPLET=$VCPKG_TRIPLET -DVCPKG_INSTALLED_DIR="$VCPKG_INSTALLED_DIR" -DVCPKG_MANIFEST_INSTALL=OFF -DPDF4QT_INSTALL_QT_DEPENDENCIES=ON -DPDF4QT_INSTALL_DEPENDENCIES=ON -DPDF4QT_QT_ROOT="$QT_ROOT_DIR" -DPDF4QT_INSTALL_MSVC_REDISTRIBUTABLE=ON -DPDF4QT_INSTALL_PREPARE_WIX_INSTALLER=OFF -DPDF4QT_INSTALL_TO_USR=ON -DPDF4QT_BUILD_NUMBER=${{ github.run_number }} -DPDF4QT_BUILD_COMMIT=${{ github.sha }}
           cmake --build build --target release_translations --config Release -j6
           cmake --build build --config Release -j6
           cmake --install build --config Release
@@ -261,11 +269,13 @@ jobs:
           Write-Host "Runtime of MSVC $runtime, compiler $compiler"
 
       - name: Read version
+        id: version
         shell: pwsh
         run: |
           $version = (Get-Content -Path ".\pdf4qt\build\version.txt" -Raw).Trim()
           Write-Host "Version: $version"
           echo "pdf4qt_version=$version" >> $env:GITHUB_ENV
+          echo "version=$version" >> $env:GITHUB_OUTPUT
 
       # Signing is used, when all of its settings exist, and only for pushes to master and manual runs
       - name: 'Signing: Check configuration'
@@ -425,3 +435,74 @@ jobs:
             pdf4qt/*-output.txt
           if-no-files-found: ignore
           retention-days: 30
+
+  # The release, which the editor offers as an update. Only green builds of pushes to master are published,
+  # a re-run of the same run does not publish it twice. Nothing is ever deleted.
+  publish_build:
+    needs: build_windows
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    permissions:
+      contents: write
+      actions: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build_windows.outputs.version }}
+          SIGNED: ${{ needs.build_windows.outputs.signed }}
+          BUILD: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          tag="build-$BUILD"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag exists already"
+            exit 0
+          fi
+
+          mkdir -p assets
+          gh run download "$GITHUB_RUN_ID" --dir assets --pattern "PDF4QT-Setup-$VERSION.exe" --pattern "PDF4QT-Windows-$VERSION.zip"
+          installer="assets/PDF4QT-Setup-$VERSION.exe/PDF4QT-Setup-$VERSION.exe"
+          archive="assets/PDF4QT-Windows-$VERSION.zip/PDF4QT-Windows-$VERSION.zip"
+          test -s "$installer"
+          test -s "$archive"
+
+          # Changes since the previous published build: titles of the merged pull requests and commits pushed
+          # directly to master (first parent history)
+          previous="$(gh release list --limit 50 --exclude-drafts --json tagName --jq '[.[] | select(.tagName | test("^build-[0-9]+$")) | .tagName][0] // ""')"
+          range="$GITHUB_SHA"
+          if [ -n "$previous" ] && git rev-parse -q --verify "refs/tags/$previous" >/dev/null; then
+            range="$previous..$GITHUB_SHA"
+          fi
+          {
+            echo "## Changes"
+            echo
+            git log --first-parent --max-count=40 --format='%H' "$range" | while read -r commit; do
+              subject="$(git log -1 --format='%s' "$commit")"
+              if [[ "$subject" =~ ^Merge\ pull\ request\ \#([0-9]+) ]]; then
+                title="$(git log -1 --format='%b' "$commit" | sed -n '/./{p;q}')"
+                echo "- ${title:-$subject} (#${BASH_REMATCH[1]})"
+              else
+                echo "- $subject"
+              fi
+            done
+            echo
+            if [ "$SIGNED" = "true" ]; then
+              echo "The installer is code signed."
+            else
+              echo "The installer is not code signed yet, Windows SmartScreen may warn before it runs."
+            fi
+            echo
+            echo "Commit $GITHUB_SHA, [build log]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
+          } > notes.md
+          cat notes.md
+
+          gh release create "$tag" "$installer" "$archive" --target "$GITHUB_SHA" --title "Build $BUILD ($(date -u +%Y-%m-%d))" --notes-file notes.md --latest
