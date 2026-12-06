@@ -1,4 +1,5 @@
 CURRENT:
+ - Filled text fields share the standard font of the form instead of embedding a font copy in each field, so a filled form stays small (a form with many fields grew by a font for every field)
  - A custom stamp placed right after an undo no longer shows the text of the undone stamp on the screen (the font of the undone stamp was kept in the font cache under the same object number)
  - Redaction keeps the layers: content of hidden layers stays in the file and hidden (it was lost), content of visible layers stays in its layer (it was moved out of it), and text of a hidden layer under a redaction mark is removed as well; content edited by the content editor also stays in its layer
  - Pages > Insert Pages from File starts in the folder of the document and asks where the pages go (before or after a page, first, last), Split Document names the files after the document, and the view follows a page moved by dragging its thumbnail
