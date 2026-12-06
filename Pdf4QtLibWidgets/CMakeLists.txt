@@ -23,6 +23,8 @@
 add_library(Pdf4QtLibWidgets SHARED
     sources/pdfadvancedtools.cpp
     sources/pdfadvancedtools.h
+    sources/pdfmarkupattachmentui.cpp
+    sources/pdfmarkupattachmentui.h
     sources/pdfplacemarkuptool.cpp
     sources/pdfplacemarkuptool.h
     sources/pdfedittexttool.cpp

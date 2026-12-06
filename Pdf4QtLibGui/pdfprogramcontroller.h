@@ -180,6 +180,7 @@ public:
         BatchRecognizeText,
         BatchProcessing,
         CreateDocument,
+        CreateDocumentFromSnapshot,
         MakeSearchable,
         Encryption,
         FitPage,
@@ -371,6 +372,11 @@ public:
     /// files, the created document is opened (the files are added to the list of the dialog)
     void createDocumentFromFiles(const QStringList& files);
 
+    /// Writes the vector snapshot of the clipboard (Snapshot tool) into a new PDF file
+    /// and opens it. Returns false (and tells the user), when the clipboard holds no
+    /// snapshot or the file can't be written.
+    bool createDocumentFromSnapshot(const QString& fileName);
+
     void setDocument(pdf::PDFModifiedDocument document, std::vector<pdf::PDFSignatureVerificationResult> signatureVerificationResult, bool isCurrentSaved);
     void closeDocument();
 
@@ -525,6 +531,7 @@ private:
     void onActionBatchRecognizeTextTriggered();
     void onActionBatchProcessingTriggered();
     void onActionCreateDocumentTriggered();
+    void onActionCreateDocumentFromSnapshotTriggered();
     void onActionManageOCRLanguagesTriggered();
     void onActionMakeSearchableTriggered();
     void onActionEncryptionTriggered();

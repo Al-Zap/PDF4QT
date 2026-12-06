@@ -29,6 +29,7 @@
 #include "pdfwidgetannotation.h"
 #include "pdfprogress.h"
 #include "pdfofficeexporter.h"
+#include "pdfvectorsnapshot.h"
 
 #include <QLabel>
 #include <QAction>
@@ -40,6 +41,7 @@
 #include <QMouseEvent>
 #include <QWheelEvent>
 #include <QClipboard>
+#include <QMimeData>
 #include <QApplication>
 #include <QStylePainter>
 #include <QStyleOptionTitleBar>
@@ -48,7 +50,6 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QMessageBox>
-#include <QMimeData>
 
 #include <algorithm>
 
@@ -1994,8 +1995,29 @@ void PDFScreenshotTool::onRectanglePicked(PDFInteger pageIndex, QRectF pageRecta
                 getProxy()->drawPages(&painter, getProxy()->getWidget()->rect(), getProxy()->getFeatures() | PDFRenderer::DenyExtraGraphics);
             }
 
-            QApplication::clipboard()->setImage(image, QClipboard::Clipboard);
-            Q_EMIT messageDisplayRequest(tr("Page contents of size %1 x %2 pixels were copied to the clipboard.").arg(image.width()).arg(image.height()), 5000);
+            // Jakub Melka: the region is copied also as vectors (a small PDF document),
+            // which is pasted by Ctrl+V onto a page of any document as a stamp, which
+            // stays sharp at any size. Other applications get the image.
+            QMimeData* mimeData = new QMimeData();
+            mimeData->setImageData(image);
+
+            QString message = tr("Page contents of size %1 x %2 pixels were copied to the clipboard.").arg(image.width()).arg(image.height());
+            if (const PDFDocument* document = getDocument())
+            {
+                QApplication::setOverrideCursor(Qt::WaitCursor);
+                const PDFDocument snapshot = PDFVectorSnapshot::createSnapshot(document, pageIndex, pageRectangle, getProxy()->getOptionalContentActivity(), true);
+                const QByteArray data = PDFVectorSnapshot::isValid(snapshot) ? PDFVectorSnapshot::serialize(snapshot) : QByteArray();
+                QApplication::restoreOverrideCursor();
+                if (!data.isEmpty())
+                {
+                    mimeData->setData(PDFVectorSnapshot::getMimeType(), data);
+                    const QSizeF size = PDFVectorSnapshot::getSize(snapshot) * PDF_POINT_TO_INCH;
+                    message = tr("Snapshot of %1 x %2 in was copied to the clipboard as vectors. Press Ctrl+V to paste it onto a page, other applications get an image.").arg(size.width(), 0, 'f', 2).arg(size.height(), 0, 'f', 2);
+                }
+            }
+
+            QApplication::clipboard()->setMimeData(mimeData, QClipboard::Clipboard);
+            Q_EMIT messageDisplayRequest(message, 5000);
         }
     }
 }

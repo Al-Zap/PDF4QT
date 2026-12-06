@@ -29,6 +29,7 @@
 #include "pdfpagecontenteditorwidget.h"
 #include "pdfpagecontentelements.h"
 #include "pdfprogress.h"
+#include "pdfpagecontenteditorprocessor.h"
 
 #include <QtTest>
 #include <QAction>
@@ -50,6 +51,9 @@ private slots:
     void previewIsDrawnWhilePageIsNotCompiled();
     void pageContentIsDrawnWhenPageIsCompiled();
     void toolButtonHasNoShortcutOfItsAction();
+    void pageObjectsAreResizedByHandles();
+    void pageObjectsAreResizedBySize();
+    void replacedImageKeepsItsProportions();
 };
 
 /// Widget with a single page document, on which the page content editing tools
@@ -398,6 +402,105 @@ void PageContentEditorToolsTest::toolButtonHasNoShortcutOfItsAction()
     QVERIFY(it != buttons.cend());
     QVERIFY((*it)->shortcut().isEmpty());
     QVERIFY((*it)->toolTip().contains(QString("R")));
+}
+
+static void compareRectangles(const QRectF& actual, const QRectF& expected)
+{
+    const qreal tolerance = 1e-6;
+    QVERIFY2(qAbs(actual.left() - expected.left()) < tolerance &&
+             qAbs(actual.top() - expected.top()) < tolerance &&
+             qAbs(actual.width() - expected.width()) < tolerance &&
+             qAbs(actual.height() - expected.height()) < tolerance,
+             qPrintable(QString("(%1, %2, %3 x %4) != (%5, %6, %7 x %8)")
+                            .arg(actual.left()).arg(actual.top()).arg(actual.width()).arg(actual.height())
+                            .arg(expected.left()).arg(expected.top()).arg(expected.width()).arg(expected.height())));
+}
+
+void PageContentEditorToolsTest::pageObjectsAreResizedByHandles()
+{
+    // Image of the page drawn into the rectangle (10, 20, 100 x 50)
+    QImage image(20, 10, QImage::Format_RGB32);
+    image.fill(Qt::red);
+    pdf::PDFEditedPageContentElementImage imageElement(pdf::PDFPageContentProcessorState(), pdf::PDFObject(), image, QTransform(100.0, 0.0, 0.0, 50.0, 10.0, 20.0));
+    pdf::PDFPageContentElementEdited edited(&imageElement);
+    compareRectangles(edited.getBoundingBox(), QRectF(10.0, 20.0, 100.0, 50.0));
+
+    // Edges and corners resize, the inside moves the object
+    const qreal threshold = 2.0;
+    QCOMPARE(edited.getManipulationMode(QPointF(110.0, 45.0), threshold), uint(pdf::PDFPageContentElement::Right));
+    QCOMPARE(edited.getManipulationMode(QPointF(60.0, 20.5), threshold), uint(pdf::PDFPageContentElement::Top));
+    QCOMPARE(edited.getManipulationMode(QPointF(110.0, 70.0), threshold), uint(pdf::PDFPageContentElement::BottomRight));
+    QCOMPARE(edited.getManipulationMode(QPointF(10.5, 20.5), threshold), uint(pdf::PDFPageContentElement::TopLeft));
+    QCOMPARE(edited.getManipulationMode(QPointF(60.0, 45.0), threshold), uint(pdf::PDFPageContentElement::Translate));
+    QCOMPARE(edited.getManipulationMode(QPointF(200.0, 45.0), threshold), uint(pdf::PDFPageContentElement::None));
+
+    edited.performManipulation(pdf::PDFPageContentElement::Right, QPointF(50.0, 0.0));
+    compareRectangles(edited.getBoundingBox(), QRectF(10.0, 20.0, 150.0, 50.0));
+
+    edited.performManipulation(pdf::PDFPageContentElement::TopLeft, QPointF(-10.0, -20.0));
+    compareRectangles(edited.getBoundingBox(), QRectF(0.0, 0.0, 160.0, 70.0));
+
+    edited.performManipulation(pdf::PDFPageContentElement::Bottom, QPointF(0.0, 30.0));
+    compareRectangles(edited.getBoundingBox(), QRectF(0.0, 0.0, 160.0, 100.0));
+
+    edited.performManipulation(pdf::PDFPageContentElement::Translate, QPointF(5.0, 5.0));
+    compareRectangles(edited.getBoundingBox(), QRectF(5.0, 5.0, 160.0, 100.0));
+
+    // The object is not made smaller than a point
+    edited.performManipulation(pdf::PDFPageContentElement::Left, QPointF(500.0, 0.0));
+    QVERIFY(edited.getBoundingBox().width() >= 1.0 - 1e-6);
+    QVERIFY(edited.getBoundingBox().width() < 1.0 + 1e-6);
+
+    // The image itself is the same, only its placement changed
+    const pdf::PDFEditedPageContentElementImage* resizedImage = edited.getElement()->asImage();
+    QVERIFY(resizedImage);
+    QCOMPARE(resizedImage->getImage().size(), image.size());
+
+    // Vector graphics: a path is scaled with its transformation, a horizontal line keeps its height
+    QPainterPath path;
+    path.moveTo(0.0, 0.0);
+    path.lineTo(40.0, 0.0);
+    pdf::PDFEditedPageContentElementPath pathElement(pdf::PDFPageContentProcessorState(), path, true, false, QTransform::fromTranslate(100.0, 200.0));
+    pdf::PDFPageContentElementEdited editedPath(&pathElement);
+    compareRectangles(editedPath.getBoundingBox(), QRectF(100.0, 200.0, 40.0, 0.0));
+    editedPath.performManipulation(pdf::PDFPageContentElement::Right, QPointF(60.0, 0.0));
+    compareRectangles(editedPath.getBoundingBox(), QRectF(100.0, 200.0, 100.0, 0.0));
+    editedPath.performManipulation(pdf::PDFPageContentElement::Bottom, QPointF(0.0, 30.0));
+    compareRectangles(editedPath.getBoundingBox(), QRectF(100.0, 200.0, 100.0, 0.0));
+}
+
+void PageContentEditorToolsTest::pageObjectsAreResizedBySize()
+{
+    QPainterPath path;
+    path.addRect(0.0, 0.0, 10.0, 20.0);
+    pdf::PDFEditedPageContentElementPath pathElement(pdf::PDFPageContentProcessorState(), path, true, true, QTransform(2.0, 0.0, 0.0, 2.0, 50.0, 60.0));
+    pdf::PDFPageContentElementEdited edited(&pathElement);
+    compareRectangles(edited.getBoundingBox(), QRectF(50.0, 60.0, 20.0, 40.0));
+
+    edited.setSize(QSizeF(30.0, 10.0));
+    QCOMPARE(edited.getBoundingBox().size(), QSizeF(30.0, 10.0));
+}
+
+void PageContentEditorToolsTest::replacedImageKeepsItsProportions()
+{
+    // A square image replacing a wide image is centered horizontally
+    const QTransform wide(100.0, 0.0, 0.0, 50.0, 10.0, 20.0);
+    compareRectangles(pdf::PDFPageContentElementEdited::getReplacedImageTransform(wide, QSize(64, 64)).mapRect(QRectF(0.0, 0.0, 1.0, 1.0)), QRectF(35.0, 20.0, 50.0, 50.0));
+
+    // A wide image replacing a square image is centered vertically
+    const QTransform square(80.0, 0.0, 0.0, 80.0, 0.0, 0.0);
+    compareRectangles(pdf::PDFPageContentElementEdited::getReplacedImageTransform(square, QSize(200, 100)).mapRect(QRectF(0.0, 0.0, 1.0, 1.0)), QRectF(0.0, 20.0, 80.0, 40.0));
+
+    // Flipped and rotated images keep their orientation
+    const QTransform rotated = QTransform(100.0, 0.0, 0.0, -50.0, 0.0, 50.0) * QTransform().rotate(90.0);
+    const QTransform replaced = pdf::PDFPageContentElementEdited::getReplacedImageTransform(rotated, QSize(10, 10));
+    QCOMPARE(QLineF(replaced.map(QPointF(0.0, 0.0)), replaced.map(QPointF(1.0, 0.0))).length(), 50.0);
+    QCOMPARE(QLineF(replaced.map(QPointF(0.0, 0.0)), replaced.map(QPointF(0.0, 1.0))).length(), 50.0);
+    QCOMPARE(replaced.map(QPointF(0.5, 0.5)), rotated.map(QPointF(0.5, 0.5)));
+    QVERIFY(replaced.determinant() * rotated.determinant() > 0.0);
+
+    // An empty image does not change the placement
+    QCOMPARE(pdf::PDFPageContentElementEdited::getReplacedImageTransform(wide, QSize()), wide);
 }
 
 QTEST_MAIN(PageContentEditorToolsTest)

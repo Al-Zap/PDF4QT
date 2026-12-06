@@ -32,6 +32,9 @@
 #include "pdfdocumentbuilder.h"
 #include "pdfdrawspacecontroller.h"
 #include "pdfdrawwidget.h"
+#include "pdflongoperation.h"
+#include "pdfplanreview.h"
+#include "pdfsequence.h"
 #include "pdffont.h"
 #include "pdfplugin.h"
 #include "pdfsecurityhandler.h"
@@ -69,6 +72,7 @@ LightingTools::LightingTools(QObject* parent) :
     m_scheduleAction(nullptr),
     m_submittalAction(nullptr),
     m_scheduleCheckAction(nullptr),
+    m_planReviewAction(nullptr),
     m_wireRunAction(nullptr),
     m_wireTakeoffAction(nullptr),
     m_spaceAction(nullptr),
@@ -103,6 +107,7 @@ void LightingTools::initialize(pdf::PDFWidget* widget, pdf::IPluginDataExchange*
     m_scheduleAction = new QAction(QIcon(":/pdfplugins/fixturecount/schedule.svg"), tr("Read Fixture &Schedule"), this);
     m_submittalAction = new QAction(QIcon(":/pdfplugins/fixturecount/submittal.svg"), tr("Submittal &Package..."), this);
     m_scheduleCheckAction = new QAction(QIcon(":/pdfplugins/fixturecount/schedule-check.svg"), tr("Check Plan Against Sc&hedule"), this);
+    m_planReviewAction = new QAction(QIcon(":/pdfplugins/fixturecount/plan-review.svg"), tr("Plan &Review Checks..."), this);
     m_wireRunAction = new QAction(QIcon(":/pdfplugins/fixturecount/wire-run.svg"), tr("&Wire Run"), this);
     m_wireTakeoffAction = new QAction(QIcon(":/pdfplugins/fixturecount/takeoff.svg"), tr("Wire &Takeoff..."), this);
     m_spaceAction = new QAction(QIcon(":/pdfplugins/fixturecount/space.svg"), tr("S&pace"), this);
@@ -117,6 +122,7 @@ void LightingTools::initialize(pdf::PDFWidget* widget, pdf::IPluginDataExchange*
     m_scheduleAction->setObjectName("lighting_ReadScheduleAction");
     m_submittalAction->setObjectName("lighting_SubmittalPackageAction");
     m_scheduleCheckAction->setObjectName("lighting_ScheduleCheckAction");
+    m_planReviewAction->setObjectName("lighting_PlanReviewAction");
     m_wireRunAction->setObjectName("lighting_WireRunAction");
     m_wireTakeoffAction->setObjectName("lighting_WireTakeoffAction");
     m_spaceAction->setObjectName("lighting_SpaceAction");
@@ -131,6 +137,7 @@ void LightingTools::initialize(pdf::PDFWidget* widget, pdf::IPluginDataExchange*
     m_scheduleAction->setToolTip(tr("Read a fixture schedule: drag a box around the schedule on the sheet to export it to Excel or to create the fixture types of the count"));
     m_submittalAction->setToolTip(tr("Submittal package: the cut sheets of the fixture types in one PDF with a cover page, the type stamped on each page, page numbers and bookmarks"));
     m_scheduleCheckAction->setToolTip(tr("Check the plan against the fixture schedule: drag a box around the schedule to list the types on the plan missing from the schedule, scheduled types never placed and quantities, which differ from the count"));
+    m_planReviewAction->setToolTip(tr("Plan review checks: sheets referenced on the plans but not in the set, duplicate and skipped pole or circuit tags, and fixture tags without a count marker, each with a link to its place and revision clouds"));
     m_wireRunAction->setToolTip(tr("Wire run: click the points of a conduit run between the fixtures of a circuit, double click or Enter to finish"));
     m_wireTakeoffAction->setToolTip(tr("Wire and conduit takeoff by circuit with the drops per fixture and the waste, export to Excel or place on the sheet"));
 
@@ -227,6 +234,7 @@ void LightingTools::initialize(pdf::PDFWidget* widget, pdf::IPluginDataExchange*
     connect(m_updateTablesAction, &QAction::triggered, this, &LightingTools::onUpdateTablesTriggered);
     connect(m_wireTakeoffAction, &QAction::triggered, this, &LightingTools::onWireTakeoffTriggered);
     connect(m_submittalAction, &QAction::triggered, this, &LightingTools::onSubmittalPackageTriggered);
+    connect(m_planReviewAction, &QAction::triggered, this, &LightingTools::onPlanReviewTriggered);
     connect(m_placeTool, &LightingShapeTool::shapePicked, this, &LightingTools::onPlacePointPicked);
     connect(m_footcandleTool, &LightingShapeTool::shapePicked, this, &LightingTools::onFootcandleAreaPicked);
     connect(m_codeCheckTool, &LightingShapeTool::shapePicked, this, &LightingTools::onCodeCheckAreaPicked);
@@ -251,6 +259,7 @@ void LightingTools::setDocument(pdf::PDFDocument* document)
 {
     m_document = document;
     m_textLayouts.clear();
+    m_ownedTextLayouts.reset();
     m_pageValues.clear();
     updateActions();
 }
@@ -259,7 +268,7 @@ std::vector<QAction*> LightingTools::getActions() const
 {
     return { m_placeSheetLegendAction, m_placeSetLegendAction, m_updateTablesAction,
              m_footcandleAction, m_codeCheckAction,
-             m_scheduleAction, m_scheduleCheckAction, m_submittalAction,
+             m_scheduleAction, m_scheduleCheckAction, m_planReviewAction, m_submittalAction,
              m_wireRunAction, m_wireTakeoffAction,
              m_spaceAction, m_renameSpaceAction };
 }
@@ -814,6 +823,151 @@ void LightingTools::showScheduleCheck(pdf::PDFInteger pageIndex, const QPolygonF
     dialog.exec();
 }
 
+void LightingTools::onPlanReviewTriggered()
+{
+    if (!m_document)
+    {
+        return;
+    }
+
+    PlanReviewDialog dialog(m_planReviewSettings, FixtureCountReport::getSheetNames(m_document), m_widget);
+    dialog.setRunFunction([this](const PlanReviewSettings& settings) { return runPlanReview(settings); });
+    dialog.setCloudCount(pdf::PDFPlanReview::getCloudCount(m_document));
+
+    connect(&dialog, &PlanReviewDialog::locationRequested, this, [this](pdf::PDFInteger pageIndex, QRectF rectangle)
+    {
+        // Place of the problem with some of its surroundings
+        const qreal margin = qMax<qreal>(72.0, 2.0 * qMax(rectangle.width(), rectangle.height()));
+        m_widget->getDrawWidgetProxy()->zoomToPageRectangle(pageIndex, rectangle.normalized().adjusted(-margin, -margin, margin, margin));
+    });
+    connect(&dialog, &PlanReviewDialog::cloudsRequested, this, [this, &dialog]()
+    {
+        const pdf::PDFPlanReviewIssues issues = dialog.getCheckedIssues();
+        if (issues.empty() || !canModifyDocument())
+        {
+            return;
+        }
+
+        pdf::PDFDocumentModifier modifier(m_document);
+        const int count = pdf::PDFPlanReview::createClouds(modifier.getBuilder(), m_document, issues, pdf::PDFAuthorSettings::getAuthorName());
+        if (count > 0)
+        {
+            finishModification(modifier);
+        }
+        dialog.setCloudCount(pdf::PDFPlanReview::getCloudCount(m_document));
+        showMessage(count > 0 ? tr("%n revision cloud(s) added.", nullptr, count) : tr("The problems already have their clouds."), 5000);
+    });
+    connect(&dialog, &PlanReviewDialog::removeCloudsRequested, this, [this, &dialog]()
+    {
+        if (!canModifyDocument())
+        {
+            return;
+        }
+
+        pdf::PDFDocumentModifier modifier(m_document);
+        const int count = pdf::PDFPlanReview::removeClouds(modifier.getBuilder(), m_document);
+        if (count > 0)
+        {
+            finishModification(modifier);
+        }
+        dialog.setCloudCount(pdf::PDFPlanReview::getCloudCount(m_document));
+        showMessage(tr("%n revision cloud(s) removed.", nullptr, count), 5000);
+    });
+    connect(&dialog, &PlanReviewDialog::exportRequested, this, [this](const std::vector<QStringList>& rows)
+    {
+        exportCsv(rows, tr(" - plan review"), tr("Export Plan Review"));
+    });
+
+    dialog.runChecks();
+    dialog.exec();
+
+    m_planReviewSettings = dialog.getSettings();
+    saveSettings();
+}
+
+std::optional<PlanReviewResult> LightingTools::runPlanReview(const PlanReviewSettings& settings)
+{
+    PlanReviewResult result;
+    pdf::PDFPlanReviewIssues& issues = result.issues;
+    if (!m_document)
+    {
+        return result;
+    }
+
+    if (settings.numberedTags)
+    {
+        const pdf::PDFPlanReviewIssues tagIssues = pdf::PDFPlanReview::checkSequenceTags(m_document, pdf::PDFSequenceLibrary::load(), settings.duplicates, settings.skipped);
+        issues.insert(issues.end(), tagIssues.cbegin(), tagIssues.cend());
+    }
+
+    const bool textTags = settings.textTags && !settings.getPrefixes().isEmpty();
+    if (!settings.missingSheets && !textTags && !settings.countTags)
+    {
+        return result;
+    }
+
+    // Text of all pages - the same text layouts, which Find uses
+    const pdf::PDFTextLayoutStorage* storage = pdf::PDFLongOperation::getTextLayouts(m_widget->getDrawWidgetProxy(), m_widget, m_ownedTextLayouts);
+    if (!storage)
+    {
+        return std::nullopt;
+    }
+
+    if (settings.missingSheets)
+    {
+        const pdf::PDFSheetLinks::Sheets sheets = pdf::PDFSheetLinks::findSheets(m_document, *storage);
+        const QStringList setNumbers = pdf::PDFPlanReview::getSetSheetNumbers(sheets, FixtureCountReport::getSheetNames(m_document));
+        if (setNumbers.isEmpty())
+        {
+            // Without the numbers of the sheets every reference would be reported
+            result.notes << tr("Sheet references were not checked: no sheet numbers were found on the pages (title blocks drawn as lines). Name the sheets by Pages > Name Sheets first.");
+        }
+        else
+        {
+            const pdf::PDFPlanReviewIssues sheetIssues = pdf::PDFPlanReview::findMissingSheets(*storage, setNumbers);
+            issues.insert(issues.end(), sheetIssues.cbegin(), sheetIssues.cend());
+        }
+    }
+
+    if (textTags)
+    {
+        const pdf::PDFPlanReviewTextTags tags = pdf::PDFPlanReview::findTextTags(*storage, settings.getPrefixes());
+        const pdf::PDFPlanReviewIssues tagIssues = pdf::PDFPlanReview::checkTextTags(tags, settings.perSheet, settings.duplicates, settings.skipped);
+        issues.insert(issues.end(), tagIssues.cbegin(), tagIssues.cend());
+    }
+
+    if (settings.countTags)
+    {
+        const FixtureCountData data = FixtureCountData::scan(m_document);
+
+        // Types of the count: types with markers and the types defined by the user
+        QStringList typeNames;
+        for (const FixtureType& type : data.getTypes())
+        {
+            typeNames << type.name;
+        }
+        if (m_typesProvider)
+        {
+            for (const FixtureType& type : m_typesProvider())
+            {
+                typeNames << type.name;
+            }
+        }
+        typeNames.removeDuplicates();
+
+        std::map<pdf::PDFInteger, FixtureTag::Tags> pageTags;
+        for (size_t i = 0; i < storage->getCount(); ++i)
+        {
+            pageTags[pdf::PDFInteger(i)] = FixtureTag::getTags(storage->getTextLayout(pdf::PDFInteger(i)));
+        }
+
+        const pdf::PDFPlanReviewIssues countIssues = FixturePlanReview::findCountIssues(data, typeNames, pageTags);
+        issues.insert(issues.end(), countIssues.cbegin(), countIssues.cend());
+    }
+
+    return result;
+}
+
 bool LightingTools::collectPageTags(std::map<pdf::PDFInteger, FixtureTag::Tags>& pageTags)
 {
     const size_t pageCount = m_document->getCatalog()->getPageCount();
@@ -1067,6 +1221,9 @@ void LightingTools::loadSettings()
     m_manualRealLength = qBound(0.001, settings.value("manualRealLength", 20.0).toDouble(), 1000000.0);
     m_manualRealUnit = settings.value("manualRealUnit", QStringLiteral("ft")).toString();
 
+    const QJsonDocument planReviewDocument = QJsonDocument::fromJson(settings.value("planReview").toByteArray());
+    m_planReviewSettings = planReviewDocument.isObject() ? PlanReviewSettings::fromJson(planReviewDocument.object()) : PlanReviewSettings();
+
     const QJsonDocument criteriaDocument = QJsonDocument::fromJson(settings.value("codeCheckCriteria").toByteArray());
     m_codeCriteria = criteriaDocument.isObject() ? LightingCriteria::fromJson(criteriaDocument.object()) : LightingCodeCheck::getPresets().front();
     const QJsonDocument presetsDocument = QJsonDocument::fromJson(settings.value("codeCheckPresets").toByteArray());
@@ -1084,6 +1241,7 @@ void LightingTools::saveSettings() const
     settings.setValue("manualPaperInches", m_manualPaperInches);
     settings.setValue("manualRealLength", m_manualRealLength);
     settings.setValue("manualRealUnit", m_manualRealUnit);
+    settings.setValue("planReview", QJsonDocument(m_planReviewSettings.toJson()).toJson(QJsonDocument::Compact));
     settings.setValue("codeCheckCriteria", QJsonDocument(m_codeCriteria.toJson()).toJson(QJsonDocument::Compact));
     settings.setValue("codeCheckPresets", QJsonDocument(LightingCodeCheck::toJson(m_codePresets)).toJson(QJsonDocument::Compact));
 }

@@ -26,6 +26,7 @@
 #include "pdfglobal.h"
 #include "pdfobject.h"
 #include "pdfxlsxwriter.h"
+#include "pdfmarkupattachments.h"
 
 #include <QColor>
 #include <QRectF>
@@ -120,6 +121,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFMarkupsListItem
     QDateTime statusDate;       ///< Date of the most recent state reply
     int replyCount = 0;         ///< Count of the replies (state replies are not counted)
     QStringList replies;        ///< Texts of the replies ("Author: text"), oldest first
+    PDFMarkupAttachments attachments; ///< Files attached to the markup (photos, cut sheets), see PDFMarkupAttachmentsManager
 
     /// Measured values. Length is the length of a line or polyline, or the
     /// perimeter of a polygon. NaN, if the markup does not measure the quantity.
@@ -199,12 +201,13 @@ public:
         ColumnAuthor,
         ColumnDate,
         ColumnReplies,
+        ColumnAttachments,
         ColumnLayer,
         ColumnCount
     };
 
     /// Collects the markups of all pages of the document. Popup annotations,
-    /// replies, links, form fields and other non-markup annotations are not
+    /// replies (files attached to a markup are its attachments), links, form fields and other non-markup annotations are not
     /// listed. Spaces (named areas, see PDFSpaces) are not markups, each markup
     /// gets the name of the space, in which it lies. The items are ordered by
     /// the page and by the order of the annotations on the page.

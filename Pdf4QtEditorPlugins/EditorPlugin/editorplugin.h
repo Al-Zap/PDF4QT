@@ -35,6 +35,7 @@ namespace pdf
 {
 class PDFPageContentEditorWidget;
 class PDFEditPageTextTool;
+class PDFAddPageTextTool;
 }
 
 namespace pdfplugin
@@ -197,6 +198,8 @@ private:
     QAction* m_editPageTextAction = nullptr;
     QAction* m_replacePageTextAction = nullptr;
     pdf::PDFEditPageTextTool* m_editPageTextTool = nullptr;
+    QAction* m_addPageTextAction = nullptr;
+    pdf::PDFAddPageTextTool* m_addPageTextTool = nullptr;
 
     pdf::PDFPageContentScene m_scene;
     std::map<pdf::PDFInteger, pdf::PDFEditedPageContent> m_editedPageContent;

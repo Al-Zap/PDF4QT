@@ -25,12 +25,14 @@
 #define LIGHTINGTOOLS_H
 
 #include "lightingdialogs.h"
+#include "fixtureplanreview.h"
 #include "pdfsubmittalpackage.h"
 
 #include <QObject>
 
 #include <functional>
 #include <map>
+#include <optional>
 
 class QAction;
 
@@ -39,6 +41,7 @@ namespace pdf
 class PDFDocument;
 class PDFDocumentModifier;
 class PDFTextLayout;
+class PDFTextLayoutStorage;
 class PDFWidget;
 class IPluginDataExchange;
 }
@@ -113,6 +116,10 @@ private:
     void onUpdateTablesTriggered();
     void onWireTakeoffTriggered();
     void onSubmittalPackageTriggered();
+    void onPlanReviewTriggered();
+
+    /// Runs the checks of the plan review, returns nothing, if the user cancelled the reading of the text
+    std::optional<PlanReviewResult> runPlanReview(const PlanReviewSettings& settings);
 
     /// Shows the dialog of the submittal package with the items
     void showSubmittalPackage(const pdf::PDFSubmittalItems& items);
@@ -185,6 +192,7 @@ private:
     QAction* m_scheduleAction;
     QAction* m_submittalAction;
     QAction* m_scheduleCheckAction;
+    QAction* m_planReviewAction;
     QAction* m_wireRunAction;
     QAction* m_wireTakeoffAction;
     QAction* m_spaceAction;
@@ -204,6 +212,11 @@ private:
 
     /// Text layouts of the pages of the current document
     std::map<pdf::PDFInteger, pdf::PDFTextLayout> m_textLayouts;
+
+    /// Text layouts of all pages for the plan review, if the widget can't provide them
+    std::optional<pdf::PDFTextLayoutStorage> m_ownedTextLayouts;
+
+    PlanReviewSettings m_planReviewSettings;
 
     /// Values of the calculation points of the pages (live readout of the area)
     std::map<pdf::PDFInteger, FootcandleValues> m_pageValues;
