@@ -24,7 +24,11 @@
 #include "ui_pdfeditormainwindow.h"
 
 #include "pdfaboutdialog.h"
+#include "pdfdocumentcreator.h"
 #include "pdfsidebarwidget.h"
+
+#include <QTimer>
+#include <QPointer>
 #include "pdfmarkupslistwidget.h"
 #include "pdfmarkuplayerscontroller.h"
 #include "pdftoolchestwidget.h"
@@ -444,6 +448,13 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     m_compareDocumentsAction->setToolTip(tr("Overlay two revisions of a document and mark the changes by revision clouds"));
     ui->menuTools->addAction(m_compareDocumentsAction);
     m_actionManager->setAction(PDFActionManager::CompareDocuments, m_compareDocumentsAction);
+
+    // New PDF document from images, photos and Office files (also without an open document)
+    m_createDocumentAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-create-pdf")), tr("Create PDF from &Files..."), this);
+    m_createDocumentAction->setObjectName("actionCreateDocument");
+    m_createDocumentAction->setToolTip(tr("Create a PDF document from photos, images (JPEG, PNG, TIFF), Word, Excel and PowerPoint files"));
+    ui->menuFile->addAction(m_createDocumentAction);
+    m_actionManager->setAction(PDFActionManager::CreateDocument, m_createDocumentAction);
 
     // Sheets replaced by a new revision, the markups stay on them
     m_replaceSheetsAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-replace-sheets")), tr("&Replace Sheets..."), this);
@@ -1040,6 +1051,7 @@ void PDFEditorMainWindow::createRibbon()
     group->addActionList(Size::Large, { ui->actionCreateCloudRectangle, ui->actionCreateCloudPolygon });
 
     group = m_ribbon->getGroup("home", "convert", tr("Convert"));
+    group->addLargeAction(m_createDocumentAction, tr("Create PDF"));
     group->addLargeAction(ui->actionMakeSearchable, tr("Make Searchable"));
     group->addLargeAction(ui->actionExport_to_Word, tr("To Word"));
 
@@ -1159,7 +1171,8 @@ void PDFEditorMainWindow::createRibbon()
     group->addLargeAction(ui->actionSend_by_E_Mail, tr("E-Mail"));
 
     // Scanner (plugin) is in front of the optimization
-    m_ribbon->getGroup("convert", "create", tr("Create"));
+    group = m_ribbon->getGroup("convert", "create", tr("Create"));
+    group->addLargeAction(m_createDocumentAction, tr("From Files"));
 
     group = m_ribbon->getGroup("convert", "batch", tr("Batch"));
     group->addLargeAction(ui->actionBatchProcessing, tr("Batch Process"));
@@ -2016,6 +2029,26 @@ void PDFEditorMainWindow::dropEvent(QDropEvent* event)
         // Links from a web browser etc. are not files, they would open an empty failed document
         QList<QUrl> urls = event->mimeData()->urls();
         urls.removeIf([](const QUrl& url) { return !url.isLocalFile(); });
+
+        // Images and Office files dropped together become one new PDF document
+        QStringList convertibleFiles;
+        for (const QUrl& url : urls)
+        {
+            if (pdf::PDFDocumentCreator::isConvertibleFile(url.toLocalFile()))
+            {
+                convertibleFiles << url.toLocalFile();
+            }
+        }
+        urls.removeIf([](const QUrl& url) { return pdf::PDFDocumentCreator::isConvertibleFile(url.toLocalFile()); });
+
+        if (!convertibleFiles.isEmpty())
+        {
+            // The dialog is shown after the drop, so the source of the drag is not blocked by it
+            QPointer<PDFProgramController> programController(m_programController);
+            QTimer::singleShot(0, this, [programController, convertibleFiles]() { if (programController) { programController->createDocumentFromFiles(convertibleFiles); } });
+            event->acceptProposedAction();
+        }
+
         if (urls.size() == 1)
         {
             m_programController->requestOpenDocument(urls.front().toLocalFile());

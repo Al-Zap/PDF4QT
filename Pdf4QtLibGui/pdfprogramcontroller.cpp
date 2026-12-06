@@ -56,6 +56,7 @@
 #include "pdfocrlanguagesdialog.h"
 #include "pdfocrbatchdialog.h"
 #include "pdfbatchprocessingdialog.h"
+#include "pdfcreatedocumentdialog.h"
 #include "pdfflattendialog.h"
 #include "pdfocrmakesearchable.h"
 
@@ -687,6 +688,10 @@ void PDFProgramController::initialize(Features features,
     if (QAction* action = m_actionManager->getAction(PDFActionManager::BatchProcessing))
     {
         connect(action, &QAction::triggered, this, &PDFProgramController::onActionBatchProcessingTriggered);
+    }
+    if (QAction* action = m_actionManager->getAction(PDFActionManager::CreateDocument))
+    {
+        connect(action, &QAction::triggered, this, &PDFProgramController::onActionCreateDocumentTriggered);
     }
     if (QAction* action = m_actionManager->getAction(PDFActionManager::MakeSearchable))
     {
@@ -2600,6 +2605,22 @@ void PDFProgramController::onActionBatchProcessingTriggered()
     }
 }
 
+void PDFProgramController::onActionCreateDocumentTriggered()
+{
+    createDocumentFromFiles(QStringList());
+}
+
+void PDFProgramController::createDocumentFromFiles(const QStringList& files)
+{
+    // The new document is written into a new file, the current document is not changed
+    PDFCreateDocumentDialog dialog(m_mainWindow);
+    dialog.addFiles(files);
+    if (dialog.exec() == QDialog::Accepted && !dialog.getCreatedFile().isEmpty())
+    {
+        requestOpenDocument(dialog.getCreatedFile());
+    }
+}
+
 void PDFProgramController::onActionManageOCRLanguagesTriggered()
 {
     PDFOCRLanguagesDialog dialog(nullptr, m_mainWindow);
@@ -3024,6 +3045,7 @@ void PDFProgramController::updateActionsAvailability()
     m_actionManager->setEnabled(PDFActionManager::ManageOCRLanguages, !isBusy);
     m_actionManager->setEnabled(PDFActionManager::BatchRecognizeText, !isBusy);
     m_actionManager->setEnabled(PDFActionManager::BatchProcessing, !isBusy);
+    m_actionManager->setEnabled(PDFActionManager::CreateDocument, !isBusy);
     m_actionManager->setEnabled(PDFActionManager::MakeSearchable, hasValidDocument && m_pdfDocument->getCatalog()->getPageCount() > 0 && !(m_makeSearchable && m_makeSearchable->isRunning()));
 
     // Preparation of the scanned pages changes the pages (crop, split, deskew)
@@ -3162,6 +3184,13 @@ void PDFProgramController::updateFileWatcher(bool forceDisable)
 
 void PDFProgramController::requestOpenDocument(const QString& fileName)
 {
+    // Images and Office files are converted into a new PDF document first
+    if (pdf::PDFDocumentCreator::isConvertibleFile(fileName))
+    {
+        createDocumentFromFiles(QStringList(fileName));
+        return;
+    }
+
     if (m_mainWindowInterface && m_mainWindowInterface->openDocumentElsewhere(fileName))
     {
         return;
@@ -3177,6 +3206,11 @@ bool PDFProgramController::isDocumentModified() const
 
 void PDFProgramController::openDocument(const QString& fileName)
 {
+    if (pdf::PDFDocumentCreator::isConvertibleFile(fileName))
+    {
+        createDocumentFromFiles(QStringList(fileName));
+        return;
+    }
 
     // Unsaved changes of the old document would be lost (and its recovery
     // copy is removed, when it is closed), so user must decide first.
@@ -3973,7 +4007,7 @@ void PDFProgramController::onPageLayoutChanged()
 
 void PDFProgramController::onActionOpenTriggered()
 {
-    QString fileName = QFileDialog::getOpenFileName(m_mainWindow, tr("Select PDF document"), m_settings->getDirectory(), tr("PDF document (*.pdf)"));
+    QString fileName = QFileDialog::getOpenFileName(m_mainWindow, tr("Select PDF document"), m_settings->getDirectory(), pdf::PDFDocumentCreator::getFileDialogFilter(true));
     if (!fileName.isEmpty())
     {
         requestOpenDocument(fileName);

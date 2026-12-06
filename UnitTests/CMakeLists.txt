@@ -639,6 +639,17 @@ if(NOT PDF4QT_BUILD_ONLY_CORE_LIBRARY)
     add_test(UnitTestsBatchProcessingDialog "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsBatchProcessingDialog")
     set_tests_properties(UnitTestsBatchProcessingDialog PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+    add_executable(UnitTestsDocumentCreator tst_documentcreatortest.cpp)
+    target_link_libraries(UnitTestsDocumentCreator PRIVATE Pdf4QtLibGui Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)
+    target_compile_definitions(UnitTestsDocumentCreator PRIVATE PDF4QT_UNIT_TESTS_DATA_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/data")
+    set_target_properties(UnitTestsDocumentCreator PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE OFF
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}
+    )
+    add_test(UnitTestsDocumentCreator "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsDocumentCreator")
+    set_tests_properties(UnitTestsDocumentCreator PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
     add_executable(UnitTestsFormFields tst_formfieldstest.cpp)
     target_link_libraries(UnitTestsFormFields PRIVATE Pdf4QtLibGui Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)
     set_target_properties(UnitTestsFormFields PROPERTIES
