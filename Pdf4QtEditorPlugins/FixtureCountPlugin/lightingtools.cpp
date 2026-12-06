@@ -336,6 +336,7 @@ void LightingTools::onRenameSpaceTriggered()
         finishModification(modifier);
         showMessage(tr("Space '%1' renamed to '%2' (%3 areas).").arg(oldName, newName).arg(count), 4000);
     }
+}
 
 int LightingTools::updateTables(pdf::PDFDocumentBuilder* builder, const FixtureTypes& types, const WireTakeoffSettings& takeoffSettings)
 {
