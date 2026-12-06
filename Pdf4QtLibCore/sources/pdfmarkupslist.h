@@ -25,6 +25,7 @@
 
 #include "pdfglobal.h"
 #include "pdfobject.h"
+#include "pdfxlsxwriter.h"
 
 #include <QColor>
 #include <QRectF>
@@ -33,6 +34,7 @@
 
 #include <array>
 #include <cmath>
+#include <memory>
 #include <vector>
 
 namespace pdf
@@ -82,12 +84,30 @@ enum class PDFMarkupKind
     Other
 };
 
+struct PDFMarkupColumn;
+
+/// Custom columns of the markups list (see PDFMarkupColumns), shared by the items
+using PDFMarkupColumnsPtr = std::shared_ptr<const std::vector<PDFMarkupColumn>>;
+
+/// Value of a custom column of a markup
+struct PDF4QTLIBCORESHARED_EXPORT PDFMarkupColumnValue
+{
+    QString raw;                ///< Stored value (input columns), empty for formulas
+    QString text;               ///< Displayed text (formatted number, Yes/No of a check, ...)
+    PDFReal number = qQNaN();   ///< Numeric value, NaN if the value is not a number
+    QString error;              ///< Error of the formula
+    bool applies = true;        ///< False, if the column is not used for the markup (kinds / types of the column)
+
+    bool hasNumber() const { return !std::isnan(number); }
+};
+
 /// Single markup of the document (a row of the markups list)
 struct PDF4QTLIBCORESHARED_EXPORT PDFMarkupsListItem
 {
     PDFObjectReference annotation;
     PDFInteger pageIndex = -1;
     QString sheet;              ///< Name of the sheet (page label, bookmark), or "Page N"
+    QString space;              ///< Name of the space (named area of the sheet), in which the markup lies, or empty
     PDFMarkupKind kind = PDFMarkupKind::Other;
     QString subject;            ///< Subject of the annotation (Subj), fixture type of a count marker
     QString contents;           ///< Text of the comment (Contents)
@@ -109,6 +129,14 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFMarkupsListItem
     QString areaUnit;
     PDFReal angle = qQNaN();
     QString scale;              ///< Scale of the measurement (R entry of the measure, for example "1 in = 20 ft")
+    QString layer;              ///< Name of the layer of the markup (entry OC), empty if it is on no layer
+    bool hidden = false;        ///< Markup is hidden (flag Hidden)
+
+    /// Custom columns of the document (the same object for all items of a document,
+    /// nullptr if the document has no custom columns) and the values of this markup
+    /// in the order of the columns
+    PDFMarkupColumnsPtr columns;
+    std::vector<PDFMarkupColumnValue> columnValues;
 
     bool hasLength() const { return !std::isnan(length); }
     bool hasArea() const { return !std::isnan(area); }
@@ -125,6 +153,7 @@ using PDFMarkupsListItems = std::vector<PDFMarkupsListItem>;
 /// with the subject "Conduit").
 struct PDF4QTLIBCORESHARED_EXPORT PDFMarkupsSummaryItem
 {
+    QString space;              ///< Space of the row, if the summary is grouped by the spaces
     QString label;
     PDFMarkupKind kind = PDFMarkupKind::Other;
     int count = 0;
@@ -135,6 +164,16 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFMarkupsSummaryItem
     bool hasLength = false;
     bool hasArea = false;
     std::array<int, size_t(PDFMarkupStatus::LastStatus)> statusCounts = { };
+
+    /// Totals of the custom columns (sum or average, see PDFMarkupColumn::total),
+    /// in the order of the columns; NaN for the columns without a total or without
+    /// a numeric value in the row
+    PDFMarkupColumnsPtr columns;
+    std::vector<PDFReal> columnTotals;
+    std::vector<int> columnValueCounts;     ///< Number of markups with a numeric value of the column
+
+    /// Returns the total of the column with the name (case insensitive), NaN if there is none
+    PDFReal getColumnTotal(const QString& columnName) const;
 };
 
 using PDFMarkupsSummaryItems = std::vector<PDFMarkupsSummaryItem>;
@@ -151,6 +190,7 @@ public:
     enum Column
     {
         ColumnSheet,
+        ColumnSpace,
         ColumnKind,
         ColumnSubject,
         ColumnContents,
@@ -159,20 +199,37 @@ public:
         ColumnAuthor,
         ColumnDate,
         ColumnReplies,
+        ColumnLayer,
         ColumnCount
     };
 
     /// Collects the markups of all pages of the document. Popup annotations,
     /// replies, links, form fields and other non-markup annotations are not
-    /// listed. The items are ordered by the page and by the order of the
-    /// annotations on the page.
+    /// listed. Spaces (named areas, see PDFSpaces) are not markups, each markup
+    /// gets the name of the space, in which it lies. The items are ordered by
+    /// the page and by the order of the annotations on the page.
     /// \param document Document (can be nullptr)
     static PDFMarkupsListItems collect(const PDFDocument* document);
 
     /// Creates the takeoff summary of the markups. Rows are ordered by the kind
     /// (counts first, then measurements, then the others) and by the label.
     /// \param items Markups
-    static PDFMarkupsSummaryItems summarize(const PDFMarkupsListItems& items);
+    /// \param bySpace Rows are made for each space (markups of the same label in
+    ///        different spaces are summed separately), ordered by the space first
+    static PDFMarkupsSummaryItems summarize(const PDFMarkupsListItems& items, bool bySpace = false);
+
+    /// Returns the custom columns of the markups (nullptr, if there are none)
+    static PDFMarkupColumnsPtr getColumns(const PDFMarkupsListItems& items);
+
+    /// Returns the text of the custom column of the item (empty, if the column
+    /// doesn't apply to the markup), errors of the formulas are shown as #ERROR
+    static QString getColumnCellText(const PDFMarkupsListItem& item, size_t columnIndex);
+
+    /// Returns the text of the total of the custom column of the summary row
+    static QString getColumnTotalText(const PDFMarkupsSummaryItem& item, size_t columnIndex);
+
+    /// Returns true, if any of the markups lies in a space
+    static bool hasSpaces(const PDFMarkupsListItems& items);
 
     /// Returns the name of each page. Sheet number is taken from the page label
     /// (plan sets are labelled by the sheet numbers, AutoCAD writes "[1] Name") or
@@ -217,7 +274,8 @@ public:
     /// table can be summed up in a spreadsheet.
     static std::vector<QStringList> createTable(const PDFMarkupsListItems& items);
 
-    /// Creates the table of the takeoff summary (header + one row for each summary row)
+    /// Creates the table of the takeoff summary (header + one row for each summary row).
+    /// If the rows are grouped by the spaces, the first column is the space.
     static std::vector<QStringList> createSummaryTable(const PDFMarkupsSummaryItems& items);
 
     /// Escapes the field of a CSV file. Fields starting with a character, which
@@ -227,13 +285,40 @@ public:
     /// Creates CSV text of the table (fields separated by the separator, rows by CRLF)
     static QString createCsv(const std::vector<QStringList>& table, QChar separator = QChar(','));
 
-    /// Writes a PDF report: title, takeoff summary and the list of the markups.
+    /// Writes a PDF report: title, takeoff summary (by the spaces, if the markups
+    /// lie in spaces) and the list of the markups.
     /// \param fileName Name of the written file
     /// \param title Title of the report (name of the document)
     /// \param items Markups
     /// \param errorMessage Error message, if the report can't be written
     /// \returns true, if the report has been written
     static bool writePdfReport(const QString& fileName, const QString& title, const PDFMarkupsListItems& items, QString* errorMessage);
+
+    /// Quantity of a row of the takeoff workbook
+    enum class TakeoffQuantity
+    {
+        Count,
+        Length,
+        Area,
+        Column      ///< Sum of a custom column (see PDFMarkupColumn::total)
+    };
+
+    /// Creates the takeoff workbook (Excel):
+    ///  - sheet "Takeoff Summary": one row for each item (label, kind, quantity
+    ///    and unit), one column for each sheet of the plan set with markups and
+    ///    a total column,
+    ///  - sheet "All Markups": all markups with the measured values in numeric columns
+    ///    and the custom columns (summed custom columns are rows of the summary too),
+    ///  - one sheet for each sheet of the plan set with its summary and its markups.
+    /// Quantities are formulas (COUNTIFS / SUMIFS over the sheet "All Markups"
+    /// and SUM of the totals) with cached values, so the workbook stays consistent,
+    /// when the markups are edited in the spreadsheet. The workbook can be written
+    /// as a new file or it can refresh an existing workbook in place
+    /// (PDFXlsxWorkbook::update), keeping the user's own sheets.
+    /// \param items Markups
+    /// \param title Title (name of the document)
+    /// \param sheetTabs Create one sheet for each sheet of the plan set
+    static PDFXlsxWorkbook createTakeoffWorkbook(const PDFMarkupsListItems& items, const QString& title, bool sheetTabs = true);
 };
 
 }   // namespace pdf

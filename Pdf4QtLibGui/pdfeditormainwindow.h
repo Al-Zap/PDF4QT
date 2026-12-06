@@ -82,7 +82,9 @@ class PDFAdvancedFindWidget;
 class PDFSplitViewWidget;
 class PDFRevisionOverlayWidget;
 class PDFMarkupsListWidget;
+class PDFMarkupLayersController;
 class PDFToolChestWidget;
+class PDFUpdateNotifier;
 
 class PDF4QTLIBGUILIBSHARED_EXPORT PDFEditorMainWindow : public QMainWindow, public IMainWindow
 {
@@ -134,6 +136,9 @@ public:
     PDFRevisionOverlayWidget* getRevisionOverlayWidget() const { return m_revisionOverlayWidget; }
 
     QAction* getRevisionOverlayAction() const { return m_revisionOverlayAction; }
+    /// Action, which shows the panel of the plan set (several files as one set). It is
+    /// enabled by the window with the tabs, which owns the panel.
+    QAction* getPlanSetAction() const { return m_planSetAction; }
 
     /// Returns the ribbon, on which the features place their actions (see
     /// PDFRibbon::getGroup). Returns nullptr, if the classic layout is used.
@@ -191,6 +196,7 @@ private:
     PDFAdvancedFindWidget* m_advancedFindWidget;
     QDockWidget* m_advancedFindDockWidget;
     PDFMarkupsListWidget* m_markupsListWidget = nullptr;
+    PDFMarkupLayersController* m_markupLayersController = nullptr;
     QDockWidget* m_markupsListDockWidget = nullptr;
     QAction* m_markupsListAction = nullptr;
     PDFToolChestWidget* m_toolChestWidget = nullptr;
@@ -224,9 +230,13 @@ private:
     QAction* m_replaceSheetsAction = nullptr;
     QAction* m_sheetLinksAction = nullptr;
     QAction* m_removeSheetLinksAction = nullptr;
+    QAction* m_checkForUpdatesAction = nullptr;
+    PDFUpdateNotifier* m_updateNotifier = nullptr;
     QAction* m_nameSheetsAction = nullptr;
     QAction* m_collapseRibbonAction;
     QAction* m_splitViewAction = nullptr;
+    QAction* m_planSetAction = nullptr;
+    QAction* m_createDocumentAction = nullptr;
     QSplitter* m_splitter = nullptr;
     PDFSplitViewWidget* m_splitViewWidget = nullptr;
     QAction* m_revisionOverlayAction = nullptr;

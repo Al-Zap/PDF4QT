@@ -603,7 +603,7 @@ void PDFOCRDocumentDialog::initializeUi()
         connect(comboBox, &QComboBox::currentIndexChanged, this, &PDFOCRDocumentDialog::onConfigurationChanged);
     }
     for (QCheckBox* checkBox : { ui->autoOrientationCheckBox, ui->deskewCheckBox, ui->grayscaleCheckBox, ui->denoiseCheckBox, ui->invertCheckBox, ui->detectBlankPagesCheckBox,
-                                 ui->onlyReviewedCheckBox, ui->keepReviewDataCheckBox, ui->reviewDictionaryCheckBox })
+                                 ui->cadDrawingCheckBox, ui->onlyReviewedCheckBox, ui->keepReviewDataCheckBox, ui->reviewDictionaryCheckBox })
     {
         connect(checkBox, &QCheckBox::toggled, this, &PDFOCRDocumentDialog::onConfigurationChanged);
     }
@@ -1415,6 +1415,7 @@ pdf::PDFOCRConfiguration PDFOCRDocumentDialog::getConfigurationFromUi() const
     configuration.preprocessing.invert = ui->invertCheckBox->isChecked();
     configuration.preprocessing.binarization = pdf::PDFOCRBinarization(ui->binarizationComboBox->currentData().toInt());
     configuration.detectBlankPages = ui->detectBlankPagesCheckBox->isChecked();
+    configuration.cadDrawing = ui->cadDrawingCheckBox->isChecked();
     configuration.keepReviewDataInDocument = ui->keepReviewDataCheckBox->isChecked();
     configuration.reviewThreshold = ui->reviewThresholdSpinBox->value();
     configuration.reviewOutsideDictionary = ui->reviewDictionaryCheckBox->isChecked();
@@ -1474,6 +1475,7 @@ void PDFOCRDocumentDialog::setConfigurationToUi(const pdf::PDFOCRConfiguration& 
     ui->denoiseCheckBox->setChecked(configuration.preprocessing.denoise);
     ui->invertCheckBox->setChecked(configuration.preprocessing.invert);
     ui->detectBlankPagesCheckBox->setChecked(configuration.detectBlankPages);
+    ui->cadDrawingCheckBox->setChecked(configuration.cadDrawing);
     ui->keepReviewDataCheckBox->setChecked(configuration.keepReviewDataInDocument);
     ui->reviewThresholdSpinBox->setValue(qRound(configuration.reviewThreshold));
     ui->reviewDictionaryCheckBox->setChecked(configuration.reviewOutsideDictionary);
@@ -1704,6 +1706,15 @@ void PDFOCRDocumentDialog::updateMemoryEstimate()
 
     const pdf::PDFPage* page = m_context.document->getCatalog()->getPage(size_t(m_currentPage));
     const double requestedDpi = m_session->getEffectiveConfiguration(m_currentPage).dpi;
+
+    if (m_session->getEffectiveConfiguration(m_currentPage).cadDrawing)
+    {
+        // The drawing mode rasterizes a tile at once, the page is not limited
+        const QSize size = pdf::PDFOCRPagePreparer::getRasterSize(page, requestedDpi);
+        ui->memoryEstimateLabel->setText(tr("Current page: %1 x %2 pixels (%3 MP), read as a CAD drawing in tiles.").arg(size.width()).arg(size.height()).arg(double(size.width()) * size.height() / 1.0e6, 0, 'f', 1));
+        return;
+    }
+
     const double usedDpi = pdf::PDFOCRPagePreparer::getLimitedDpi(page, requestedDpi, pdf::PDFOCRPagePreparer::DefaultMaximumPixels, getMaximumImageDimension(m_engineCapabilities));
     const QSize size = pdf::PDFOCRPagePreparer::getRasterSize(page, usedDpi);
     const double megabytes = double(pdf::PDFOCRPagePreparer::estimateRasterBytes(page, usedDpi)) / (1024.0 * 1024.0);
@@ -1760,7 +1771,7 @@ void PDFOCRDocumentDialog::updatePolicySummary()
             hasInclusiveRegions = std::any_of(result->regions.begin(), result->regions.end(), [](const pdf::PDFOCRRegion& region) { return region.type == pdf::PDFOCRRegionType::Recognize; });
         }
 
-        switch (pdf::PDFOCRPagePreparer::evaluateExistingTextPolicy(it->second, policy, hasInclusiveRegions, nullptr))
+        switch (pdf::PDFOCRPagePreparer::evaluateExistingTextPolicy(it->second, policy, hasInclusiveRegions, nullptr, nullptr, ui->cadDrawingCheckBox->isChecked()))
         {
             case pdf::PDFOCRPagePreparer::PolicyDecision::Recognize:
                 ++recognize;
@@ -2582,7 +2593,7 @@ bool PDFOCRDocumentDialog::startRecognition(const std::vector<pdf::PDFInteger>& 
             // Inclusive regions over the existing text are collisions, which the user must
             // resolve before the run (chapter 6.2, R05)
             QString skipReason;
-            switch (pdf::PDFOCRPagePreparer::evaluateExistingTextPolicy(m_analysis[page], configuration.existingTextPolicy, hasInclusiveRegions, &skipReason, result ? &result->regions : nullptr))
+            switch (pdf::PDFOCRPagePreparer::evaluateExistingTextPolicy(m_analysis[page], configuration.existingTextPolicy, hasInclusiveRegions, &skipReason, result ? &result->regions : nullptr, configuration.cadDrawing))
             {
                 case pdf::PDFOCRPagePreparer::PolicyDecision::Recognize:
                     pagesToRecognize.push_back(page);
@@ -2718,8 +2729,8 @@ bool PDFOCRDocumentDialog::startRecognition(const std::vector<pdf::PDFInteger>& 
 
                 // A page recognized under a writing policy is no more review only,
                 // otherwise the flag of the previous result is inherited
-                if (pdf::PDFOCRPagePreparer::evaluateExistingTextPolicy(m_analysis[page], configuration.existingTextPolicy, true, nullptr) != pdf::PDFOCRPagePreparer::PolicyDecision::Recognize ||
-                    m_analysis[page].hasUsableVisibleText())
+                if (pdf::PDFOCRPagePreparer::evaluateExistingTextPolicy(m_analysis[page], configuration.existingTextPolicy, true, nullptr, nullptr, configuration.cadDrawing) != pdf::PDFOCRPagePreparer::PolicyDecision::Recognize ||
+                    (!configuration.cadDrawing && m_analysis[page].hasUsableVisibleText()))
                 {
                     reviewOnlyPages.insert(page);
                 }
@@ -2783,6 +2794,12 @@ bool PDFOCRDocumentDialog::startRecognition(const std::vector<pdf::PDFInteger>& 
         QStringList limitedPages;
         for (pdf::PDFInteger page : pagesToRecognize)
         {
+            // The drawing mode rasterizes only a tile at once
+            if (m_session->getEffectiveConfiguration(page).cadDrawing)
+            {
+                continue;
+            }
+
             const double requestedDpi = m_session->getEffectiveConfiguration(page).dpi;
             const double limitedDpi = pdf::PDFOCRPagePreparer::getLimitedDpi(m_context.document->getCatalog()->getPage(size_t(page)), requestedDpi, pdf::PDFOCRPagePreparer::DefaultMaximumPixels, maximumDimension);
             if (limitedDpi + 0.5 < requestedDpi)

@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "pdfannotation.h"
+#include "pdfspaces.h"
 #include "pdfdocument.h"
 #include "pdfencoding.h"
 #include "pdfpainter.h"
@@ -731,6 +732,7 @@ PDFAnnotationPtr PDFAnnotation::parse(const PDFObjectStorage* storage, PDFObject
         annotation->m_measure = storage->getObject(dictionary->get("Measure"));
         annotation->m_path = parsePath(storage, dictionary, subtype == "Polygon");
         annotation->m_isLengthMeasurement = loader.readNameFromDictionary(dictionary, PDFPolygonalGeometryAnnotation::MEASURED_QUANTITY_KEY) == PDFPolygonalGeometryAnnotation::MEASURED_LENGTH;
+        annotation->m_isSpace = subtype == "Polygon" && PDFSpaces::isSpace(dictionary);
     }
     else if (subtype == "Highlight" ||
              subtype == "Underline" ||
@@ -1646,7 +1648,33 @@ bool PDFAnnotationManager::isAnnotationDrawEnabled(const PageAnnotation& annotat
     return !(annotationFlags.testFlag(PDFAnnotation::Hidden) || // Annotation is completely hidden
        (m_target == Target::Print && !annotationFlags.testFlag(PDFAnnotation::Print)) || // Target is print and annotation is marked as not printed
        (m_target == Target::View && annotationFlags.testFlag(PDFAnnotation::NoView)) ||  // Target is view, and annotation is disabled for screen
-        annotation.annotation->isReplyTo()); // Annotation is reply to another annotation, display just the first annotation
+        annotation.annotation->isReplyTo() || // Annotation is reply to another annotation, display just the first annotation
+        isAnnotationSuppressedByOptionalContent(annotation)); // Annotation is on a hidden layer
+}
+
+bool PDFAnnotationManager::isAnnotationSuppressedByOptionalContent(const PageAnnotation& annotation) const
+{
+    const PDFObjectReference optionalContent = annotation.annotation->getOptionalContent();
+    if (!optionalContent.isValid() || !m_optionalActivity || !m_document || m_features.testFlag(PDFRenderer::IgnoreOptionalContent))
+    {
+        return false;
+    }
+
+    const PDFOptionalContentProperties* properties = m_document->getCatalog()->getOptionalContentProperties();
+    if (properties->hasOptionalContentGroup(optionalContent))
+    {
+        return m_optionalActivity->getState(optionalContent) == OCState::OFF;
+    }
+
+    try
+    {
+        PDFOptionalContentMembershipObject membershipObject = PDFOptionalContentMembershipObject::create(m_document, PDFObject::createReference(optionalContent));
+        return membershipObject.isValid() && membershipObject.evaluate(m_optionalActivity) == OCState::OFF;
+    }
+    catch (const PDFException&)
+    {
+        return false;
+    }
 }
 
 bool PDFAnnotationManager::isAnnotationDrawnByEditor(const PageAnnotation& annotation) const
@@ -2519,6 +2547,26 @@ void PDFPolygonalGeometryAnnotation::draw(AnnotationDrawParameters& parameters) 
             break;
     }
 
+    if (m_isSpace && m_type == AnnotationType::Polygon && !getContents().trimmed().isEmpty())
+    {
+        QPolygonF outline;
+        if (m_path.isEmpty())
+        {
+            outline = QPolygonF(QList<QPointF>(m_vertices.cbegin(), m_vertices.cend()));
+        }
+        else if (!m_path.toSubpathPolygons().isEmpty())
+        {
+            outline = m_path.toSubpathPolygons().front();
+        }
+
+        QPainterPath namePath;
+        drawSpaceName(painter, outline, namePath);
+        if (!namePath.isEmpty())
+        {
+            parameters.boundingRectangle = parameters.boundingRectangle.united(namePath.boundingRect());
+        }
+    }
+
     if (m_intent == Intent::Dimension && !getContents().isEmpty() && !m_vertices.empty())
     {
         // Measurement annotation displays the measured value. Without it, only
@@ -2600,6 +2648,74 @@ void PDFPolygonalGeometryAnnotation::draw(AnnotationDrawParameters& parameters) 
             parameters.boundingRectangle = parameters.boundingRectangle.united(captionPath.boundingRect());
         }
     }
+}
+
+void PDFPolygonalGeometryAnnotation::drawSpaceName(QPainter& painter, const QPolygonF& polygon, QPainterPath& boundingPath) const
+{
+    const QRectF bounds = polygon.boundingRect();
+    if (polygon.size() < 3 || !bounds.isValid())
+    {
+        return;
+    }
+
+    const QString text = getContents().simplified();
+
+    // Text height is 7 % of the smaller side of the space (between 8 and 48 points),
+    // and the text is made smaller, if it would be wider than 80 % of the space
+    QFont font = painter.font();
+    font.setBold(true);
+    font.setPixelSize(100);
+
+    QPainterPath textPath;
+    textPath.addText(0, 0, font, text);
+    const QRectF textRect = textPath.controlPointRect();
+    if (!textRect.isValid())
+    {
+        return;
+    }
+
+    PDFReal height = qBound<PDFReal>(8.0, qMin(bounds.width(), bounds.height()) * 0.07, 48.0);
+    PDFReal scale = height / textRect.height();
+    if (textRect.width() * scale > bounds.width() * 0.8)
+    {
+        scale = qMax<PDFReal>(bounds.width() * 0.8 / textRect.width(), 4.0 / textRect.height());
+    }
+
+    // Center of the space: the center of the bounding box, if it lies inside of the
+    // polygon, otherwise the inner point of the horizontal line through it
+    QPointF center = bounds.center();
+    if (!polygon.containsPoint(center, Qt::OddEvenFill))
+    {
+        std::vector<PDFReal> crossings;
+        const int count = int(polygon.size());
+        for (int i = 0; i < count; ++i)
+        {
+            const QPointF& start = polygon[i];
+            const QPointF& end = polygon[(i + 1) % count];
+            if ((start.y() <= center.y()) != (end.y() <= center.y()))
+            {
+                crossings.push_back(start.x() + (center.y() - start.y()) * (end.x() - start.x()) / (end.y() - start.y()));
+            }
+        }
+        std::sort(crossings.begin(), crossings.end());
+
+        PDFReal bestWidth = 0.0;
+        for (size_t i = 1; i < crossings.size(); i += 2)
+        {
+            if (crossings[i] - crossings[i - 1] > bestWidth)
+            {
+                bestWidth = crossings[i] - crossings[i - 1];
+                center.setX((crossings[i] + crossings[i - 1]) * 0.5);
+            }
+        }
+    }
+
+    // Page y axis points up, the text is flipped
+    textPath = QTransform(scale, 0, 0, -scale, 0, 0).map(textPath);
+    textPath.translate(center - textPath.controlPointRect().center());
+
+    painter.fillPath(textPath, QBrush(painter.pen().color(), Qt::SolidPattern));
+    boundingPath.addPath(textPath);
 }
 
 QColor PDFPolygonalGeometryAnnotation::getFillColor() const

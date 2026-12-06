@@ -26,6 +26,7 @@
 #include "pdftoolstamp.h"
 #include "pdftoolcompare.h"
 #include "pdftoolbatch.h"
+#include "pdftoolcreate.h"
 #include "pdfdocumentreader.h"
 #include "pdfutils.h"
 
@@ -182,8 +183,15 @@ void PDFToolAbstractApplication::initializeCommandLineParser(QCommandLineParser*
 
     if (optionFlags.testFlag(Unite))
     {
-        parser->addPositionalArgument("source", "Documents to be merged into single document.", "file1.pdf [file2.pdf, ...]");
-        parser->addPositionalArgument("target", "Merged document filename.");
+        if (getStandardString(Command) == QLatin1String("create"))
+        {
+            PDFToolCreate::initializeCommandLineParser(parser);
+        }
+        else
+        {
+            parser->addPositionalArgument("source", "Documents to be merged into single document.", "file1.pdf [file2.pdf, ...]");
+            parser->addPositionalArgument("target", "Merged document filename.");
+        }
     }
 
     if (optionFlags.testFlag(Diff))
@@ -1173,6 +1181,11 @@ PDFToolOptions PDFToolAbstractApplication::getOptions(QCommandLineParser* parser
     if (optionFlags.testFlag(Unite))
     {
         options.uniteFiles = positionalArguments;
+
+        if (getStandardString(Command) == QLatin1String("create"))
+        {
+            PDFToolCreate::readOptions(parser, options.create);
+        }
     }
 
     if (optionFlags.testFlag(Diff))

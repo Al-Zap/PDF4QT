@@ -1083,11 +1083,20 @@ public:
     /// it has three points (which would be an angular measurement otherwise)
     bool isLengthMeasurement() const { return m_isLengthMeasurement; }
 
+    /// Returns true, if the polygon is a space of the takeoff (named area,
+    /// see PDFSpaces). The name of the space is drawn inside of it.
+    bool isSpace() const { return m_isSpace; }
+
 protected:
     virtual QColor getFillColor() const override;
 
 private:
     friend PDFAnnotationPtr PDFAnnotation::parse(const PDFObjectStorage* storage, PDFObjectReference reference);
+
+    /// Draws the name of the space in the middle of the polygon. The size of
+    /// the text follows the size of the space, so the name is readable on large
+    /// site plans and fits into small spaces.
+    void drawSpaceName(QPainter& painter, const QPolygonF& polygon, QPainterPath& boundingPath) const;
 
     AnnotationType m_type;
     std::vector<QPointF> m_vertices;
@@ -1099,6 +1108,7 @@ private:
     PDFObject m_measure;
     QPainterPath m_path;
     bool m_isLengthMeasurement = false;
+    bool m_isSpace = false;
 };
 
 /// Annotation for text highlighting. Can highlight, underline, strikeout,
@@ -1643,6 +1653,10 @@ public:
 
     /// Returns true, if any page in the document has annotation
     bool hasAnyPageAnnotation() const;
+
+    /// Returns true, if the annotation is on a hidden layer (optional content of
+    /// its entry OC is switched off)
+    bool isAnnotationSuppressedByOptionalContent(const PageAnnotation& annotation) const;
 
 protected:
     void drawWidgetAnnotationHighlight(QRectF annotationRectangle,

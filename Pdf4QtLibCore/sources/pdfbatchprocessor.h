@@ -35,6 +35,7 @@
 #include "pdfocrconfiguration.h"
 #include "pdfocrdocumentrunner.h"
 #include "pdfoperationcontrol.h"
+#include "pdfdocumentcreator.h"
 #include "pdfprintlayout.h"
 
 #include <QJsonObject>
@@ -224,9 +225,16 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFBatchSettings
     /// Password of the protected originals (never written into the JSON)
     QString password;
 
+    /// Conversion of the images and of the Office files, which are processed as PDF
+    /// documents (each file is converted into its own document first, its PDF is always written)
+    PDFDocumentCreatorSettings creation;
+
     /// Returns true, if any step modifies the document (the PDF is written then)
     bool writesDocument() const;
 
+    /// Returns true, if the PDF of the file is written (a step modifies the document, or the
+    /// file is an image or an Office file converted into a PDF document and the batch writes files)
+    bool writesDocument(const QString& inputFile) const;
     /// Returns true, if any file is written (a batch, which only prints, writes none
     /// and needs no output folder)
     bool writesFiles() const;
@@ -339,8 +347,9 @@ public:
     /// by the earlier files of the batch (a new batch)
     void restartNumbering() { m_nextBatesNumbers.clear(); m_runOutputFiles.clear(); }
 
-    /// Returns the PDF files of the folder (sorted by the name), optionally of the subfolders too
-    static QStringList findPdfFiles(const QString& directory, bool recursive);
+    /// Returns the PDF files of the folder (sorted by the name), optionally of the subfolders too.
+    /// With \p includeConvertible, the images and the Office files are returned too.
+    static QStringList findPdfFiles(const QString& directory, bool recursive, bool includeConvertible = false);
 
     /// Returns the translated name of the status
     static QString getStatusName(FileResult::Status status);

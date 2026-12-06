@@ -25,10 +25,13 @@
 
 #include "pdfviewerglobal.h"
 #include "pdfmarkupslist.h"
+#include "pdfmarkupcolumns.h"
 #include "pdfestimate.h"
 #include "pdfdocument.h"
 
 #include <QWidget>
+
+#include <functional>
 
 class QMenu;
 class QLabel;
@@ -37,6 +40,7 @@ class QLineEdit;
 class QTableView;
 class QToolButton;
 class QStackedWidget;
+class QStandardItem;
 class QStandardItemModel;
 class QSortFilterProxyModel;
 
@@ -48,6 +52,7 @@ class PDFDrawWidgetProxy;
 namespace pdfviewer
 {
 class PDFEstimateLibraryDialog;
+class PDFMarkupColumnsDialog;
 
 /// Markups list - a table of all comments, markups, counts and measurements
 /// of the document (one row for each markup, all sheets), with the review status
@@ -82,6 +87,30 @@ public:
     /// Sets the status of the selected markups
     void setSelectedStatus(pdf::PDFMarkupStatus status);
 
+    /// Returns the custom columns of the document (nullptr, if there are none)
+    const pdf::PDFMarkupColumnsPtr& getColumns() const { return m_columns; }
+
+    /// Replaces the custom columns of the document (one modification of the document)
+    void setColumns(const pdf::PDFMarkupColumns& columns);
+
+    /// Adds the columns of the preset to the document
+    void addColumnPreset(pdf::PDFMarkupColumnSet::Preset preset);
+
+    /// Sets the value of an input column of the markups (one modification of the
+    /// document). The value is normalized (see PDFMarkupColumnSet::normalizeValue),
+    /// returns false, if it is not valid for the column. Markups, which don't use
+    /// the column, are skipped.
+    bool setColumnValue(const std::vector<pdf::PDFObjectReference>& annotations, const QString& columnId, const QString& value);
+
+    /// Creates the editor of the columns of the document (owned by the caller)
+    PDFMarkupColumnsDialog* createColumnsDialog();
+
+    /// Shows the editor of the columns and applies the result
+    void editColumns();
+
+    /// Index of the first custom column in the table of the list
+    static constexpr int FIRST_CUSTOM_COLUMN = pdf::PDFMarkupsList::ColumnCount;
+
     /// Shows the takeoff summary instead of the list (or the list)
     void setSummaryVisible(bool visible);
     bool isSummaryVisible() const;
@@ -91,6 +120,12 @@ public:
 
     /// Writes the PDF report of the filtered markups
     bool exportPdf(const QString& fileName, QString* errorMessage) const;
+
+    /// Writes the takeoff workbook of the filtered markups (summary per sheet,
+    /// all markups, one sheet for each sheet of the plan set) to an Excel file.
+    /// If \p updateExisting is true and the file exists, the takeoff sheets of
+    /// the workbook are refreshed in place and other sheets are kept.
+    bool exportTakeoffXlsx(const QString& fileName, bool updateExisting, QString* errorMessage);
 
     /// Shows the priced estimate of the takeoff instead of the list (or the list)
     void setEstimateVisible(bool visible);
@@ -126,9 +161,22 @@ public:
     QComboBox* getKindFilter() const { return m_kindComboBox; }
     QComboBox* getStatusFilter() const { return m_statusComboBox; }
     QComboBox* getSheetFilter() const { return m_sheetComboBox; }
+    QComboBox* getSpaceFilter() const { return m_spaceComboBox; }
+    QToolButton* getBySpaceButton() const { return m_bySpaceButton; }
+    QToolButton* getColumnsButton() const { return m_columnsButton; }
+    QStandardItemModel* getModel() const { return m_model; }
+
+    /// Returns true, if the takeoff summary and the estimate are grouped by the spaces
+    /// (the markups lie in spaces and the By Space button is checked)
+    bool isGroupedBySpace() const;
     QTableView* getEstimateView() const { return m_estimateView; }
     QToolButton* getEstimateButton() const { return m_estimateButton; }
     QLabel* getEstimateTotalLabel() const { return m_estimateTotalLabel; }
+
+    /// Function called before the context menu of the list is shown, so the
+    /// application can add its commands for the selected markups
+    using ContextMenuExtender = std::function<void(QMenu*, const std::vector<pdf::PDFObjectReference>&)>;
+    void setContextMenuExtender(ContextMenuExtender extender) { m_contextMenuExtender = std::move(extender); }
 
 signals:
     void documentModified(pdf::PDFModifiedDocument document);
@@ -149,6 +197,7 @@ private:
     void onExportCsvTriggered();
     void onExportSummaryCsvTriggered();
     void onExportPdfTriggered();
+    void onExportTakeoffXlsxTriggered();
     void onExportEstimateTriggered(bool excel);
     void onEstimateDoubleClicked(const QModelIndex& index);
     void showPage(QWidget* page);
@@ -157,18 +206,26 @@ private:
     bool isAccepted(const pdf::PDFMarkupsListItem& item) const;
     std::vector<int> getSelectedItemIndices() const;
     QMenu* createStatusMenu(QWidget* parent);
+    void onModelItemChanged(QStandardItem* cell);
+    void editSelectedColumnValue(size_t columnIndex);
+    void saveDefaultColumns();
+    void addDefaultColumns();
 
     pdf::PDFDrawWidgetProxy* m_proxy;
     const pdf::PDFDocument* m_document = nullptr;
     pdf::PDFMarkupsListItems m_items;
+    pdf::PDFMarkupColumnsPtr m_columns;
 
     QLineEdit* m_searchEdit;
     QComboBox* m_sheetComboBox;
+    QComboBox* m_spaceComboBox;
     QComboBox* m_kindComboBox;
     QComboBox* m_statusComboBox;
     QToolButton* m_statusButton;
     QToolButton* m_summaryButton;
+    QToolButton* m_bySpaceButton;
     QToolButton* m_exportButton;
+    QToolButton* m_columnsButton;
     QLabel* m_countLabel;
     QStackedWidget* m_stackedWidget;
     QTableView* m_tableView;
@@ -182,9 +239,12 @@ private:
     QStandardItemModel* m_estimateModel;
     QLabel* m_estimateTotalLabel;
     QString m_estimateLibraryFileName;
+    QString m_lastTakeoffWorkbookFileName;
     pdf::PDFEstimate m_estimate;
     bool m_selectionChangeInProgress = false;
     bool m_rebuildPending = false;
+    bool m_rebuilding = false;
+    ContextMenuExtender m_contextMenuExtender;
 };
 
 }   // namespace pdfviewer

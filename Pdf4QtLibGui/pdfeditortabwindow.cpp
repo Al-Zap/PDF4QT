@@ -23,8 +23,12 @@
 #include "pdfeditortabwindow.h"
 #include "pdfeditormainwindow.h"
 #include "pdfprogramcontroller.h"
+#include "pdfdocumentcreator.h"
+#include "pdfplansetwidget.h"
 
 #include <QDir>
+#include <QTimer>
+#include <QPointer>
 #include <QAction>
 #include <QScreen>
 #include <QMimeData>
@@ -34,6 +38,7 @@
 #include <QTabBar>
 #include <QToolButton>
 #include <QCloseEvent>
+#include <QDockWidget>
 #include <QApplication>
 
 #include "pdfdbgheap.h"
@@ -44,7 +49,9 @@ namespace pdfviewer
 PDFEditorTabWindow::PDFEditorTabWindow(QWidget* parent) :
     BaseClass(parent),
     m_tabWidget(new QTabWidget(this)),
-    m_newTabButton(new QToolButton(m_tabWidget))
+    m_newTabButton(new QToolButton(m_tabWidget)),
+    m_planSetDock(new QDockWidget(tr("Plan Set"), this)),
+    m_planSetWidget(nullptr)
 {
     setObjectName("PDFEditorTabWindow");
     setAcceptDrops(true);
@@ -93,6 +100,24 @@ PDFEditorTabWindow::PDFEditorTabWindow(QWidget* parent) :
         }
     });
 
+    // Several files handled as one plan set
+    m_planSetWidget = new PDFPlanSetWidget(this, m_planSetDock);
+    m_planSetDock->setObjectName("planSetDock");
+    m_planSetDock->setWidget(m_planSetWidget);
+    m_planSetDock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
+    addDockWidget(Qt::LeftDockWidgetArea, m_planSetDock);
+    m_planSetDock->hide();
+    connect(m_planSetDock, &QDockWidget::visibilityChanged, this, &PDFEditorTabWindow::updatePlanSetActions);
+    connect(m_planSetWidget, &PDFPlanSetWidget::titleChanged, this, [this]()
+    {
+        QString title = tr("Plan Set");
+        if (!m_planSetWidget->getPlanSet().isEmpty() || !m_planSetWidget->getPlanSet().getFileName().isEmpty())
+        {
+            title = tr("Plan Set - %1").arg(m_planSetWidget->getPlanSet().getDisplayName());
+        }
+        m_planSetDock->setWindowTitle(title);
+    });
+
     readGeometry();
     addEditor();
 }
@@ -113,6 +138,15 @@ PDFEditorMainWindow* PDFEditorTabWindow::addEditor()
 {
     PDFEditorMainWindow* editor = new PDFEditorMainWindow(m_tabWidget, true);
     editor->setOpenDocumentElsewhereHandler([this, editor](const QString& fileName) { return openDocumentElsewhere(editor, fileName); });
+    connect(editor->getProgramController(), &PDFProgramController::documentChanged, this, [this, editor]() { Q_EMIT documentChanged(editor); });
+
+    // Plan set panel belongs to the window, the action of each tab shows it
+    if (QAction* planSetAction = editor->getPlanSetAction())
+    {
+        planSetAction->setEnabled(true);
+        planSetAction->setChecked(isPlanSetVisible());
+        connect(planSetAction, &QAction::triggered, this, &PDFEditorTabWindow::setPlanSetVisible);
+    }
     connect(editor, &QWidget::windowTitleChanged, this, [this, editor]() { updateTab(editor); });
 
     // The Close action closes the tab, the last tab stays without a document
@@ -148,11 +182,22 @@ int PDFEditorTabWindow::getEditorCount() const
 
 void PDFEditorTabWindow::openDocument(const QString& fileName)
 {
+    openDocumentInTab(fileName);
+}
+
+PDFEditorMainWindow* PDFEditorTabWindow::openDocumentInTab(const QString& fileName)
+{
+    if (QFileInfo(fileName).suffix().compare(pdf::PDFPlanSet::getFileSuffix(), Qt::CaseInsensitive) == 0)
+    {
+        openPlanSet(fileName);
+        return nullptr;
+    }
+
     const int index = findEditor(fileName);
     if (index >= 0)
     {
         m_tabWidget->setCurrentIndex(index);
-        return;
+        return getEditor(index);
     }
 
     PDFEditorMainWindow* editor = getCurrentEditor();
@@ -162,6 +207,101 @@ void PDFEditorTabWindow::openDocument(const QString& fileName)
     }
 
     editor->getProgramController()->openDocument(fileName);
+    return editor;
+}
+
+void PDFEditorTabWindow::openDocument(const QString& fileName, std::function<void(PDFEditorMainWindow*)> onOpened)
+{
+    if (PDFEditorMainWindow* editor = findEditorOfFile(fileName))
+    {
+        m_tabWidget->setCurrentIndex(m_tabWidget->indexOf(editor));
+        if (onOpened)
+        {
+            onOpened(editor);
+        }
+        return;
+    }
+
+    PDFEditorMainWindow* editor = openDocumentInTab(fileName);
+    if (!editor || !onOpened)
+    {
+        return;
+    }
+
+    if (findEditorOfFile(fileName) == editor)
+    {
+        // Document was opened synchronously
+        onOpened(editor);
+        return;
+    }
+
+    // Document is read in the background, the function is called, when it is set
+    std::shared_ptr<QMetaObject::Connection> connection = std::make_shared<QMetaObject::Connection>();
+    QPointer<PDFEditorMainWindow> editorPointer(editor);
+    *connection = connect(editor->getProgramController(), &PDFProgramController::documentChanged, this, [this, connection, editorPointer, fileName, onOpened]()
+    {
+        QObject::disconnect(*connection);
+
+        // The function is not called inside of the change of the document
+        QTimer::singleShot(0, this, [this, editorPointer, fileName, onOpened]()
+        {
+            if (editorPointer && findEditorOfFile(fileName) == editorPointer)
+            {
+                onOpened(editorPointer);
+            }
+        });
+    });
+}
+
+PDFEditorMainWindow* PDFEditorTabWindow::findEditorOfFile(const QString& fileName) const
+{
+    const int index = findEditor(fileName);
+    PDFEditorMainWindow* editor = getEditor(index);
+    if (editor && editor->getProgramController()->getDocument())
+    {
+        return editor;
+    }
+
+    return nullptr;
+}
+
+void PDFEditorTabWindow::setPlanSetVisible(bool visible)
+{
+    m_planSetDock->setVisible(visible);
+    if (visible)
+    {
+        m_planSetDock->raise();
+    }
+    updatePlanSetActions();
+}
+
+bool PDFEditorTabWindow::isPlanSetVisible() const
+{
+    return m_planSetDock->isVisible() || (!isVisible() && !m_planSetDock->isHidden());
+}
+
+bool PDFEditorTabWindow::openPlanSet(const QString& fileName)
+{
+    if (!m_planSetWidget->askToSaveChanges())
+    {
+        return false;
+    }
+
+    setPlanSetVisible(true);
+    return m_planSetWidget->openPlanSet(fileName);
+}
+
+void PDFEditorTabWindow::updatePlanSetActions()
+{
+    const bool visible = isPlanSetVisible();
+    for (int i = 0; i < getEditorCount(); ++i)
+    {
+        if (QAction* planSetAction = getEditor(i)->getPlanSetAction())
+        {
+            QSignalBlocker blocker(planSetAction);
+            planSetAction->setChecked(visible);
+        }
+    }
 }
 
 bool PDFEditorTabWindow::closeEditor(int index)
@@ -196,6 +336,7 @@ bool PDFEditorTabWindow::closeEditor(int index)
 
     // The closing can be requested by the editor itself (Close action)
     editor->deleteLater();
+    Q_EMIT documentChanged(nullptr);
     return true;
 }
 
@@ -219,6 +360,12 @@ QString PDFEditorTabWindow::getTabText(const PDFEditorMainWindow* editor)
 
 void PDFEditorTabWindow::closeEvent(QCloseEvent* event)
 {
+    if (!m_planSetWidget->askToSaveChanges())
+    {
+        event->ignore();
+        return;
+    }
+
     writeGeometry();
 
     bool isFactorySettingsBeingRestored = false;
@@ -273,11 +420,32 @@ void PDFEditorTabWindow::dropEvent(QDropEvent* event)
     if (event->mimeData()->hasUrls())
     {
         const QList<QUrl> urls = event->mimeData()->urls();
+        QStringList convertibleFiles;
         for (const QUrl& url : urls)
         {
-            if (url.isLocalFile())
+            if (!url.isLocalFile())
+            {
+                continue;
+            }
+
+            if (pdf::PDFDocumentCreator::isConvertibleFile(url.toLocalFile()))
+            {
+                convertibleFiles << url.toLocalFile();
+            }
+            else
             {
                 openDocument(url.toLocalFile());
+            }
+        }
+
+        // Images and Office files dropped together become one new PDF document. The dialog
+        // is shown after the drop, so the source of the drag is not blocked by it.
+        if (!convertibleFiles.isEmpty())
+        {
+            if (PDFEditorMainWindow* editor = getCurrentEditor())
+            {
+                QPointer<PDFProgramController> programController(editor->getProgramController());
+                QTimer::singleShot(0, this, [programController, convertibleFiles]() { if (programController) { programController->createDocumentFromFiles(convertibleFiles); } });
             }
         }
         event->acceptProposedAction();
@@ -286,6 +454,12 @@ void PDFEditorTabWindow::dropEvent(QDropEvent* event)
 
 bool PDFEditorTabWindow::openDocumentElsewhere(PDFEditorMainWindow* editor, const QString& fileName)
 {
+    if (QFileInfo(fileName).suffix().compare(pdf::PDFPlanSet::getFileSuffix(), Qt::CaseInsensitive) == 0)
+    {
+        openPlanSet(fileName);
+        return true;
+    }
+
     const int index = findEditor(fileName);
     if (index >= 0 && getEditor(index) != editor)
     {

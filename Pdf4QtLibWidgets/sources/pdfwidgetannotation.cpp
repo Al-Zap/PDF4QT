@@ -40,7 +40,9 @@
 #include <cmath>
 #include <QImage>
 #include <QMenu>
+#include <QMetaMethod>
 #include <QPainter>
+#include <QFontMetricsF>
 #include <QPainterPath>
 #include <QPainterPathStroker>
 #include <QPixmap>
@@ -704,6 +706,57 @@ bool PDFWidgetAnnotationManager::removeAnnotationCalloutLine(PDFObjectReference 
 
     Q_EMIT documentModified(PDFModifiedDocument(modifier.getDocument(), nullptr, modifier.getFlags()));
     return true;
+}
+
+bool PDFWidgetAnnotationManager::fitAnnotationTextToContents(PDFObjectReference annotation)
+{
+    const PDFInteger pageIndex = findAnnotationPage(annotation);
+    const PageAnnotation* pageAnnotation = pageIndex != -1 ? findPageAnnotation(pageIndex, annotation) : nullptr;
+    const PDFFreeTextAnnotation* freeTextAnnotation = pageAnnotation ? dynamic_cast<const PDFFreeTextAnnotation*>(pageAnnotation->annotation.data()) : nullptr;
+    if (!freeTextAnnotation || !canTransformAnnotation(*pageAnnotation))
+    {
+        return false;
+    }
+
+    QRectF textRectangle = PDFAnnotationManipulator::getFreeTextRectangle(&m_document->getStorage(), annotation).normalized();
+    if (!textRectangle.isValid())
+    {
+        return false;
+    }
+
+    // The text is drawn by the same font as in PDFFreeTextAnnotation::draw
+    const PDFAnnotationDefaultAppearance defaultAppearance = PDFAnnotationDefaultAppearance::parse(freeTextAnnotation->getDefaultAppearance());
+    QFont font(defaultAppearance.getFontName());
+    font.setPixelSize(qMax(int(defaultAppearance.getFontSize()), 1));
+    QFontMetricsF metrics(font);
+
+    const QString text = freeTextAnnotation->getContents().isEmpty() ? QStringLiteral(" ") : freeTextAnnotation->getContents();
+    PDFReal longestLine = 0.0;
+    for (const QString& line : text.split(QLatin1Char('\n')))
+    {
+        longestLine = qMax(longestLine, metrics.horizontalAdvance(line.isEmpty() ? QStringLiteral(" ") : line));
+    }
+
+    // A small reserve, so the longest line is not wrapped because of rounding
+    const PDFReal reserve = qMax(1.0, metrics.averageCharWidth() * 0.5);
+    PDFReal width = std::ceil(longestLine + reserve);
+    const QRectF mediaBox = m_document->getCatalog()->getPage(pageIndex)->getMediaBox().normalized();
+    if (mediaBox.isValid() && textRectangle.left() < mediaBox.right())
+    {
+        width = qMin(width, qMax(mediaBox.right() - textRectangle.left(), metrics.height()));
+    }
+
+    const QRectF wrappedTextRect = metrics.boundingRect(QRectF(0.0, 0.0, width, 1000000.0), int(Qt::TextWordWrap | Qt::AlignLeft | Qt::AlignTop), text);
+    const PDFReal height = std::ceil(qMax(wrappedTextRect.height(), metrics.height()) + reserve);
+
+    // Page coordinates go up, the upper edge is the larger y coordinate
+    const QRectF fittedRectangle(textRectangle.left(), textRectangle.bottom() - height, width, height);
+    if (qFuzzyCompare(fittedRectangle.width(), textRectangle.width()) && qFuzzyCompare(fittedRectangle.height(), textRectangle.height()))
+    {
+        return false;
+    }
+
+    return setAnnotationTextRectangle(annotation, fittedRectangle);
 }
 
 bool PDFWidgetAnnotationManager::removeAnnotationPart(PDFObjectReference annotation, size_t index)
@@ -1649,6 +1702,55 @@ const PDFAnnotationManager::PageAnnotation* PDFWidgetAnnotationManager::findNext
     return annotations[nextIndex];
 }
 
+bool PDFWidgetAnnotationManager::cycleSelectionAt(QPoint widgetPos, bool next)
+{
+    if (!m_document || isToolActive() || m_interaction.type != Interaction::None || m_partEdit != PartEdit::None)
+    {
+        return false;
+    }
+
+    PDFInteger pageIndex = -1;
+    const std::vector<const PageAnnotation*> annotations = findSelectableAnnotations(widgetPos, &pageIndex);
+    if (annotations.empty())
+    {
+        return false;
+    }
+
+    std::optional<size_t> selectedIndex;
+    for (size_t i = 0; i < annotations.size(); ++i)
+    {
+        if (isAnnotationSelected(annotations[i]->annotation->getSelfReference()))
+        {
+            selectedIndex = i;
+            if (!next)
+            {
+                // The first selected one, when going backwards
+                break;
+            }
+        }
+    }
+
+    size_t index = 0;
+    if (selectedIndex)
+    {
+        index = next ? (*selectedIndex + 1) % annotations.size() : (*selectedIndex + annotations.size() - 1) % annotations.size();
+    }
+    else if (!next)
+    {
+        index = annotations.size() - 1;
+    }
+
+    const PDFObjectReference annotation = annotations[index]->annotation->getSelfReference();
+    if (m_selection.size() == 1 && isAnnotationSelected(annotation))
+    {
+        // A single annotation under the cursor, which is already selected
+        return false;
+    }
+
+    selectAnnotation(annotation, true);
+    return true;
+}
+
 PDFWidgetAnnotationManager::HandleLayout PDFWidgetAnnotationManager::computeHandleLayout(PDFInteger pageIndex, const QTransform& pageToDevice) const
 {
     HandleLayout layout;
@@ -2355,6 +2457,12 @@ void PDFWidgetAnnotationManager::showUnselectableAnnotationMenu(const PageAnnota
     deleteAction->setEnabled(canModifyAnnotation(annotation));
     connect(deleteAction, &QAction::triggered, this, &PDFWidgetAnnotationManager::onDeleteAnnotation);
 
+    // Commands of the application (for example the markup layers, show the hidden markup)
+    if (m_contextMenuExtender)
+    {
+        m_contextMenuExtender(&menu, { annotation.annotation->getSelfReference() });
+    }
+
     menu.exec(globalPosition);
 }
 
@@ -2454,6 +2562,18 @@ void PDFWidgetAnnotationManager::showSelectionMenu(QPoint globalPosition, std::o
         QAction* copyToPagesAction = menu.addAction(tr("Copy to Multiple Pages..."));
         copyToPagesAction->setEnabled(isModificationAllowed());
         connect(copyToPagesAction, &QAction::triggered, this, &PDFWidgetAnnotationManager::onCopyAnnotation);
+
+        // Multiply is provided by the measuring plugin (spacing at the scale of the sheet)
+        if (isSignalConnected(QMetaMethod::fromSignal(&PDFWidgetAnnotationManager::multiplySelectionRequested)))
+        {
+            QAction* multiplyAction = menu.addAction(tr("Multiply..."));
+            multiplyAction->setToolTip(tr("Copies of the selected markups at a set spacing along a line you draw, or in rows and columns"));
+            multiplyAction->setEnabled(isModificationAllowed());
+            connect(multiplyAction, &QAction::triggered, this, &PDFWidgetAnnotationManager::multiplySelectionRequested);
+        }
+
+        // Commands of the plugins for the selected markups
+        Q_EMIT selectionContextMenuCreated(&menu);
     }
 
     menu.addSeparator();
@@ -2645,6 +2765,11 @@ void PDFWidgetAnnotationManager::showSelectionMenu(QPoint globalPosition, std::o
 
         if (singleAnnotation->annotation->getType() == AnnotationType::FreeText)
         {
+            QAction* fitTextAction = menu.addAction(tr("Fit Box to Text"));
+            fitTextAction->setObjectName("actionFitBoxToText");
+            fitTextAction->setToolTip(tr("Resizes the text box to its text, the upper left corner stays."));
+            connect(fitTextAction, &QAction::triggered, this, [this, annotation]() { fitAnnotationTextToContents(annotation); });
+
             if (getTextBoxInfo().isValid())
             {
                 QAction* removeCalloutAction = menu.addAction(tr("Remove Callout Line"));
@@ -2715,6 +2840,12 @@ void PDFWidgetAnnotationManager::showSelectionMenu(QPoint globalPosition, std::o
                 }
             });
         }
+    }
+
+    // Commands of the application (for example the markup layers, captions)
+    if (m_contextMenuExtender)
+    {
+        m_contextMenuExtender(&menu, getSelectedAnnotations());
     }
 
     QAction* selectAllAction = menu.addAction(tr("Select All on Displayed Pages"));
@@ -5039,6 +5170,8 @@ void PDFWidgetAnnotationManager::onEditGeometry()
     const PDFAnnotationManipulator::EditablePoints points = PDFAnnotationManipulator::getEditablePoints(pageAnnotation->annotation.data());
 
     PDFAnnotationGeometryDialog dialog(rectangle, points, capabilities, m_proxy->getWidget());
+    // Lengths of a measurement are typed in its units at the scale of the drawing
+    dialog.setMeasureUnitOfAnnotation(m_document ? &m_document->getStorage() : nullptr, annotation);
     if (dialog.exec() != QDialog::Accepted)
     {
         return;

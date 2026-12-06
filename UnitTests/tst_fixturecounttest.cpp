@@ -68,6 +68,7 @@ private slots:
     void savedAndReopened();
     void sheetNamesFromBookmarks();
     void tableAndCsv();
+    void countsInSpaces();
     void csvEscaping();
     void defaultTypesDiffer();
     void shapePolygons();
@@ -89,6 +90,7 @@ private slots:
     void findOnPageRejectsOtherSymbols();
     void findOnPageWithoutMirrors();
     void findOnPageSampleCrossedByLine();
+    void findOnPageDoubleHeadsNotSingle();
     void findLargeSample();
     void preparedSampleSameAsSinglePage();
     void similarSearchAllSheets();
@@ -460,6 +462,63 @@ void FixtureCountTest::sheetNamesFromBookmarks()
     QVERIFY(FixtureCountReport::getSheetNames(nullptr).isEmpty());
 }
 
+void FixtureCountTest::countsInSpaces()
+{
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page1 = builder.appendPage(QRectF(0, 0, 2592, 1728));
+    const PDFObjectReference page2 = builder.appendPage(QRectF(0, 0, 2592, 1728));
+
+    const FixtureType a1 = type("A1", FixtureMarkerShape::Circle, Qt::red, "Pole light");
+    const FixtureType b2 = type("B2", FixtureMarkerShape::Square, Qt::blue, "Wall pack");
+
+    // Lot 2 on both sheets, Lot 10 with a building inside of it on sheet 1
+    PDFSpaces::createSpace(&builder, page1, QPolygonF(QRectF(0, 0, 1000, 1000)), "Lot 10", Qt::blue, QString());
+    PDFSpaces::createSpace(&builder, page1, QPolygonF(QRectF(400, 400, 200, 200)), "Building", Qt::red, QString());
+    PDFSpaces::createSpace(&builder, page1, QPolygonF(QRectF(1000, 0, 1000, 1000)), "Lot 2", Qt::green, QString());
+    PDFSpaces::createSpace(&builder, page2, QPolygonF(QRectF(0, 0, 1000, 1000)), "Lot 2", Qt::green, QString());
+
+    FixtureCountEditor::createMarker(&builder, page1, QPointF(100, 100), 12.0, a1);
+    FixtureCountEditor::createMarker(&builder, page1, QPointF(200, 100), 12.0, a1);
+    FixtureCountEditor::createMarker(&builder, page1, QPointF(500, 500), 12.0, b2);
+    FixtureCountEditor::createMarker(&builder, page1, QPointF(1500, 500), 12.0, a1);
+    FixtureCountEditor::createMarker(&builder, page2, QPointF(500, 500), 12.0, a1);
+    FixtureCountEditor::createMarker(&builder, page2, QPointF(500, 1500), 12.0, b2);
+
+    const PDFDocument document = builder.build();
+    const FixtureCountData data = FixtureCountData::scan(&document);
+
+    // Spaces are not markers
+    QCOMPARE(data.getMarkers().size(), size_t(6));
+    QCOMPARE(data.getSpaces().size(), size_t(4));
+    QCOMPARE(data.getSpaceNames(), QStringList({ "Building", "Lot 2", "Lot 10" }));
+    QVERIFY(data.hasMarkersInSpaces());
+
+    QCOMPARE(data.getSpaceCount("A1", "Lot 10"), 2);
+    QCOMPARE(data.getSpaceCount("B2", "Lot 10"), 0);
+    QCOMPARE(data.getSpaceCount("B2", "Building"), 1);
+    QCOMPARE(data.getSpaceCount("A1", "Lot 2"), 2);
+    QCOMPARE(data.getSpaceCount(QString(), "Lot 2"), 2);
+    QCOMPARE(data.getSpaceCount("B2", QString()), 1);
+    QCOMPARE(data.getSpaceCount(QString(), QString()), 1);
+
+    // Table: types, one column for each space and the markers outside of all spaces
+    const std::vector<QStringList> table = FixtureCountReport::createSpaceTable({ a1, b2 }, data);
+    QCOMPARE(table.size(), size_t(4));
+    QCOMPARE(table[0], QStringList({ "Type", "Description", "Building", "Lot 2", "Lot 10", PDFSpaces::getNoSpaceText(), "Total" }));
+    QCOMPARE(table[1], QStringList({ "A1", "Pole light", "0", "2", "2", "0", "4" }));
+    QCOMPARE(table[2], QStringList({ "B2", "Wall pack", "1", "0", "0", "1", "2" }));
+    QCOMPARE(table[3], QStringList({ "Total", "", "1", "2", "2", "1", "6" }));
+
+    // Without spaces there is no table
+    PDFDocumentBuilder plainBuilder;
+    const PDFObjectReference plainPage = plainBuilder.appendPage(QRectF(0, 0, 100, 100));
+    FixtureCountEditor::createMarker(&plainBuilder, plainPage, QPointF(50, 50), 12.0, a1);
+    const PDFDocument plainDocument = plainBuilder.build();
+    const FixtureCountData plainData = FixtureCountData::scan(&plainDocument);
+    QVERIFY(!plainData.hasMarkersInSpaces());
+    QVERIFY(FixtureCountReport::createSpaceTable({ a1 }, plainData).empty());
+}
+
 void FixtureCountTest::tableAndCsv()
 {
     PDFDocumentBuilder builder;
@@ -554,6 +613,36 @@ void FixtureCountTest::shapePolygons()
     const QPolygonF triangle = FixtureType::getShapePolygon(FixtureMarkerShape::Triangle, rect);
     QCOMPARE(triangle.size(), 3);
     QCOMPARE(triangle[2], QPointF(25, 50));
+
+    // On a page rotated by 90 degrees clockwise (/Rotate 90) the screen up is the page -x, so
+    // the triangle points to -x and is upright on the screen, by 270 degrees to +x
+    const QPolygonF rotated90 = FixtureType::getShapePolygon(FixtureMarkerShape::Triangle, rect, 90);
+    QVERIFY(qAbs(rotated90[2].x() - 10.0) < 0.01 && qAbs(rotated90[2].y() - 35.0) < 0.01);
+    const QPolygonF rotated270 = FixtureType::getShapePolygon(FixtureMarkerShape::Triangle, rect, -90);
+    QVERIFY(qAbs(rotated270[2].x() - 40.0) < 0.01 && qAbs(rotated270[2].y() - 35.0) < 0.01);
+    const QPolygonF rotated180 = FixtureType::getShapePolygon(FixtureMarkerShape::Triangle, rect, 180);
+    QVERIFY(qAbs(rotated180[2].x() - 25.0) < 0.01 && qAbs(rotated180[2].y() - 20.0) < 0.01);
+
+    // A marker created on a rotated page is upright on the screen too
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 400, 300));
+    builder.setPageRotation(page, PageRotation::Rotate90);
+    FixtureType type;
+    type.name = "T";
+    type.shape = FixtureMarkerShape::Triangle;
+    PDFDocument document = builder.build();
+    QCOMPARE(FixtureCountEditor::getPageRotation(&document, 0), 90);
+    QCOMPARE(FixtureCountEditor::getPageRotation(&document, 1), 0);
+    PDFDocumentBuilder markerBuilder(&document);
+    const PDFObjectReference marker = FixtureCountEditor::createMarker(&markerBuilder, page, QPointF(100, 100), 20.0, type, 90);
+    const PDFDocument markedDocument = markerBuilder.build();
+    PDFAnnotationPtr annotation = PDFAnnotation::parse(&markedDocument.getStorage(), marker);
+    const PDFPolygonalGeometryAnnotation* polygon = dynamic_cast<const PDFPolygonalGeometryAnnotation*>(annotation.get());
+    QVERIFY(polygon);
+    const std::vector<QPointF>& vertices = polygon->getVertices();
+    QVERIFY(vertices.size() >= 3);
+    const auto leftmost = std::min_element(vertices.cbegin(), vertices.cend(), [](const QPointF& l, const QPointF& r) { return l.x() < r.x(); });
+    QVERIFY(qAbs(leftmost->x() - 90.0) < 0.01 && qAbs(leftmost->y() - 100.0) < 0.01);
 }
 
 void FixtureCountTest::drawFixtureSymbol(QPainter& painter, QPointF center, qreal angle)
@@ -1352,6 +1441,53 @@ void FixtureCountTest::findOnPageSampleCrossedByLine()
     const std::vector<FixtureSymbolFinder::Match> matches = findOnPage(page, QRectF(52, 54, 16, 12));
     QCOMPARE(countMatchesNear(matches, fixtures, 1.5), int(fixtures.size()));
     QCOMPARE(matches.size(), fixtures.size());
+}
+
+void FixtureCountTest::findOnPageDoubleHeadsNotSingle()
+{
+    // Lot B: a single head is a square on a short arm with the pole dot, a double head
+    // is two single heads back to back sharing the pole dot. The halves of the double
+    // heads are not single heads.
+    auto addHead = [](pdf::PDFPrecompiledPage& page, QPointF pole, qreal angle)
+    {
+        QTransform transform;
+        transform.translate(pole.x(), pole.y());
+        transform.rotate(angle);
+
+        QPainterPath head;
+        head.addRect(QRectF(-7.5, -2.5, 5.0, 5.0));
+        page.addPath(QPen(Qt::black, 0.6), QBrush(Qt::NoBrush), transform.map(head), false);
+
+        QPainterPath arm;
+        arm.moveTo(-2.5, 0.0);
+        arm.lineTo(-0.9, 0.0);
+        page.addPath(QPen(Qt::black, 0.6), QBrush(Qt::NoBrush), transform.map(arm), false);
+
+        QPainterPath dot;
+        dot.addEllipse(QPointF(0.0, 0.0), 0.9, 0.9);
+        page.addPath(QPen(Qt::NoPen), QBrush(Qt::black), transform.map(dot), false);
+    };
+
+    pdf::PDFPrecompiledPage page;
+    page.addSetWorldMatrix(QTransform());
+    const std::vector<std::pair<QPointF, qreal>> singles = { { QPointF(60, 60), 0.0 }, { QPointF(160, 60), 90.0 }, { QPointF(360, 60), 270.0 } };
+    std::vector<QPointF> singleCenters;
+    for (const auto& single : singles)
+    {
+        addHead(page, single.first, single.second);
+        singleCenters.push_back(QTransform().translate(single.first.x(), single.first.y()).rotate(single.second).map(QPointF(-4.2, 0.0)));
+    }
+
+    const std::vector<std::pair<QPointF, qreal>> doubles = { { QPointF(60, 200), 90.0 }, { QPointF(200, 200), 270.0 }, { QPointF(340, 200), 45.0 }, { QPointF(480, 200), 135.0 } };
+    for (const auto& pair : doubles)
+    {
+        addHead(page, pair.first, pair.second);
+        addHead(page, pair.first, pair.second + 180.0);
+    }
+
+    const std::vector<FixtureSymbolFinder::Match> matches = findOnPage(page, QRectF(51.5, 56.5, 10.5, 7.0));
+    QCOMPARE(countMatchesNear(matches, singleCenters, 2.0), int(singleCenters.size()));
+    QCOMPARE(matches.size(), singleCenters.size());
 }
 
 void FixtureCountTest::findLargeSample()

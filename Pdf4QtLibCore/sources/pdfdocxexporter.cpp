@@ -1547,6 +1547,134 @@ PDFDocxExporter::PDFDocxExporter(PDFDocxExportSettings settings) :
 
 }
 
+bool PDFDocxExporter::readZipArchive(const QByteArray& archive, std::vector<std::pair<QString, QByteArray>>& files)
+{
+    files.clear();
+
+    const qsizetype archiveSize = archive.size();
+    auto readUInt16 = [&archive](qsizetype offset) -> quint32
+    {
+        return quint32(quint8(archive[offset])) | (quint32(quint8(archive[offset + 1])) << 8);
+    };
+    auto readUInt32 = [&readUInt16](qsizetype offset) -> quint32
+    {
+        return readUInt16(offset) | (readUInt16(offset + 2) << 16);
+    };
+    auto isInside = [archiveSize](qsizetype offset, qsizetype size)
+    {
+        return offset >= 0 && size >= 0 && offset <= archiveSize && size <= archiveSize - offset;
+    };
+
+    // End of the central directory record - it is followed by a comment of at most 65535 bytes
+    qsizetype endOffset = -1;
+    for (qsizetype offset = archiveSize - 22; offset >= 0 && offset >= archiveSize - 22 - 65535; --offset)
+    {
+        if (readUInt32(offset) == 0x06054b50)
+        {
+            endOffset = offset;
+            break;
+        }
+    }
+
+    if (endOffset < 0)
+    {
+        return false;
+    }
+
+    const quint32 count = readUInt16(endOffset + 10);
+    qsizetype offset = qsizetype(readUInt32(endOffset + 16));
+
+    // Limit of the total size of the decompressed files (protection against zip bombs)
+    constexpr qsizetype MAXIMAL_TOTAL_SIZE = qsizetype(512) * 1024 * 1024;
+    qsizetype totalSize = 0;
+
+    for (quint32 i = 0; i < count; ++i)
+    {
+        if (!isInside(offset, 46) || readUInt32(offset) != 0x02014b50)
+        {
+            return false;
+        }
+
+        const quint32 flags = readUInt16(offset + 8);
+        const quint32 method = readUInt16(offset + 10);
+        const quint32 crc = readUInt32(offset + 16);
+        const quint32 compressedSize = readUInt32(offset + 20);
+        const quint32 size = readUInt32(offset + 24);
+        const quint32 nameLength = readUInt16(offset + 28);
+        const quint32 extraLength = readUInt16(offset + 30);
+        const quint32 commentLength = readUInt16(offset + 32);
+        const qsizetype localOffset = qsizetype(readUInt32(offset + 42));
+        if (!isInside(offset + 46, nameLength) || (flags & 0x0001) || size == 0xFFFFFFFF || compressedSize == 0xFFFFFFFF)
+        {
+            return false;
+        }
+
+        const QString name = QString::fromUtf8(archive.mid(offset + 46, nameLength));
+        offset += 46 + nameLength + extraLength + commentLength;
+
+        if (!isInside(localOffset, 30) || readUInt32(localOffset) != 0x04034b50)
+        {
+            return false;
+        }
+
+        const qsizetype dataOffset = localOffset + 30 + readUInt16(localOffset + 26) + readUInt16(localOffset + 28);
+        if (!isInside(dataOffset, compressedSize))
+        {
+            return false;
+        }
+
+        totalSize += size;
+        if (totalSize > MAXIMAL_TOTAL_SIZE)
+        {
+            return false;
+        }
+
+        const QByteArray storedData = archive.mid(dataOffset, compressedSize);
+        QByteArray data;
+        if (method == 0)
+        {
+            data = storedData;
+        }
+        else if (method == 8)
+        {
+            data.resize(qsizetype(size));
+            z_stream stream = { };
+            if (inflateInit2(&stream, -MAX_WBITS) != Z_OK)
+            {
+                return false;
+            }
+            stream.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(storedData.constData()));
+            stream.avail_in = uInt(storedData.size());
+            stream.next_out = reinterpret_cast<Bytef*>(data.data());
+            stream.avail_out = uInt(data.size());
+            const int result = inflate(&stream, Z_FINISH);
+            const bool complete = (result == Z_STREAM_END) && (stream.total_out == uLong(size));
+            inflateEnd(&stream);
+            if (!complete)
+            {
+                return false;
+            }
+        }
+        else
+        {
+            return false;
+        }
+
+        if (data.size() != qsizetype(size) || quint32(crc32(crc32(0L, Z_NULL, 0), reinterpret_cast<const Bytef*>(data.constData()), uInt(data.size()))) != crc)
+        {
+            return false;
+        }
+
+        // Directories are not files
+        if (!name.endsWith(QChar('/')))
+        {
+            files.emplace_back(name, std::move(data));
+        }
+    }
+
+    return true;
+}
+
 QByteArray PDFDocxExporter::createZipArchive(const std::vector<std::pair<QString, QByteArray>>& files, bool compress)
 {
     QByteArray archive;

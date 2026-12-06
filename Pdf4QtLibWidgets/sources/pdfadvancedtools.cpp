@@ -962,7 +962,30 @@ void PDFCreateLineTypeTool::finishDefinition()
         case Type::Rectangle:
         case Type::CloudRectangle:
         {
-            if (!m_rectOnPage.isEmpty())
+            if (!m_rectOnPage.isEmpty() && m_type == Type::Rectangle)
+            {
+                // A plain rectangle is stored as a square annotation, which is the way,
+                // how other PDF editors store rectangles (they are listed as rectangles).
+                PDFDocumentModifier modifier(getDocument());
+
+                QString author = PDFAuthorSettings::getAuthorName();
+                PDFObjectReference page = getDocument()->getCatalog()->getPage(m_pickTool->getPageIndex())->getPageReference();
+                PDFObjectReference annotation = modifier.getBuilder()->createAnnotationSquare(page, m_rectOnPage, penWidth, fillColor, strokeColor, author, QString(), QString());
+                if (fillColor.isValid())
+                {
+                    modifier.getBuilder()->setAnnotationFillOpacity(annotation, fillColor.alphaF());
+                }
+                modifier.getBuilder()->updateAnnotationAppearanceStreams(annotation);
+                modifier.markAnnotationsChanged();
+
+                if (modifier.finalize())
+                {
+                    Q_EMIT m_toolManager->documentModified(PDFModifiedDocument(modifier.getDocument(), nullptr, modifier.getFlags()));
+                }
+
+                setActive(false);
+            }
+            else if (!m_rectOnPage.isEmpty())
             {
                 QPolygonF polygon;
                 polygon << m_rectOnPage.topLeft();
@@ -1576,7 +1599,9 @@ void PDFCreateFreehandCurveTool::mouseReleaseEvent(QWidget* widget, QMouseEvent*
                 QString author = PDFAuthorSettings::getAuthorName();
                 PDFObjectReference page = getDocument()->getCatalog()->getPage(m_pageIndex)->getPageReference();
                 const PDFAnnotationStyle& style = m_styleManager->getStyle();
-                modifier.getBuilder()->createAnnotationPolyline(page, polygon, style.penWidth, Qt::black, style.strokeColor, author, QString(), QString(), AnnotationLineEnding::None, AnnotationLineEnding::None);
+                // Freehand drawing is stored as an ink annotation, as in other PDF editors
+                PDFObjectReference annotation = modifier.getBuilder()->createAnnotationInk(page, polygon, style.penWidth, style.strokeColor, author, QString(), QString());
+                modifier.getBuilder()->updateAnnotationAppearanceStreams(annotation);
                 modifier.markAnnotationsChanged();
 
                 if (modifier.finalize())

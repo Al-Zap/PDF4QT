@@ -1,0 +1,1443 @@
+// MIT License
+//
+// Copyright (c) 2018-2026 Jakub Melka and Contributors
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+#include "pdfplansetwidget.h"
+#include "pdfeditortabwindow.h"
+#include "pdfeditormainwindow.h"
+#include "pdfprogramcontroller.h"
+#include "pdfdrawspacecontroller.h"
+#include "pdfdrawwidget.h"
+#include "pdfwidgetannotation.h"
+#include "pdflongoperation.h"
+#include "pdfredact.h"
+#include "pdfutils.h"
+#include "pdfexecutionpolicy.h"
+
+#include <QDir>
+#include <QFile>
+#include <QLabel>
+#include <QTimer>
+#include <QMenu>
+#include <QToolBar>
+#include <QCheckBox>
+#include <QLineEdit>
+#include <QFileInfo>
+#include <QTabWidget>
+#include <QTreeWidget>
+#include <QHeaderView>
+#include <QPushButton>
+#include <QToolButton>
+#include <QMessageBox>
+#include <QFileDialog>
+#include <QInputDialog>
+#include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QApplication>
+#include <QElapsedTimer>
+#include <QtConcurrent/QtConcurrent>
+
+#include <map>
+
+#include "pdfdbgheap.h"
+
+namespace pdfviewer
+{
+
+/// Roles of the data of the items of the trees
+class PDFPlanSetWidgetHelper
+{
+public:
+    PDFPlanSetWidgetHelper() = delete;
+
+    static constexpr int FileIndexRole = Qt::UserRole;
+    static constexpr int PageIndexRole = Qt::UserRole + 1;
+    static constexpr int RectangleRole = Qt::UserRole + 2;
+    static constexpr int AnnotationObjectRole = Qt::UserRole + 3;
+    static constexpr int AnnotationGenerationRole = Qt::UserRole + 4;
+
+    static void setTarget(QTreeWidgetItem* item, int fileIndex, pdf::PDFInteger pageIndex, QRectF rectangle = QRectF(), pdf::PDFObjectReference annotation = pdf::PDFObjectReference())
+    {
+        item->setData(0, FileIndexRole, fileIndex);
+        item->setData(0, PageIndexRole, qint64(pageIndex));
+        item->setData(0, RectangleRole, rectangle);
+        item->setData(0, AnnotationObjectRole, qint64(annotation.objectNumber));
+        item->setData(0, AnnotationGenerationRole, qint64(annotation.generation));
+    }
+
+    static QTreeWidget* createTree(QWidget* parent, const QString& objectName, const QStringList& headers)
+    {
+        QTreeWidget* tree = new QTreeWidget(parent);
+        tree->setObjectName(objectName);
+        tree->setHeaderLabels(headers);
+        tree->setUniformRowHeights(true);
+        tree->setAlternatingRowColors(true);
+        tree->setSelectionMode(QAbstractItemView::ExtendedSelection);
+        tree->header()->setStretchLastSection(true);
+        return tree;
+    }
+};
+
+struct PDFPlanSetWidget::RefreshResult
+{
+    std::vector<std::pair<QString, pdf::PDFPlanSetFileContent>> contents;
+};
+
+PDFPlanSetWidget::PDFPlanSetWidget(PDFEditorTabWindow* tabWindow, QWidget* parent) :
+    BaseClass(parent),
+    m_tabWindow(tabWindow),
+    m_refreshTimer(new QTimer(this)),
+    m_findCancelled(std::make_shared<std::atomic_bool>(false)),
+    m_titleLabel(new QLabel(this)),
+    m_statusLabel(new QLabel(this)),
+    m_tabWidget(new QTabWidget(this)),
+    m_sheetsTree(nullptr),
+    m_markupsFilter(nullptr),
+    m_markupsTree(nullptr),
+    m_countsTree(nullptr),
+    m_takeoffTree(nullptr),
+    m_findEdit(nullptr),
+    m_findCaseSensitive(nullptr),
+    m_findWholeWords(nullptr),
+    m_findButton(nullptr),
+    m_findStatusLabel(nullptr),
+    m_findTree(nullptr),
+    m_saveAction(nullptr),
+    m_removeAction(nullptr)
+{
+    setObjectName("PDFPlanSetWidget");
+
+    m_refreshTimer->setSingleShot(true);
+    m_refreshTimer->setInterval(700);
+    connect(m_refreshTimer, &QTimer::timeout, this, &PDFPlanSetWidget::refresh);
+
+    QVBoxLayout* layout = new QVBoxLayout(this);
+    layout->setContentsMargins(2, 2, 2, 2);
+
+    QToolBar* toolBar = new QToolBar(this);
+    toolBar->setObjectName("planSetToolBar");
+    toolBar->setToolButtonStyle(Qt::ToolButtonTextOnly);
+
+    QToolButton* setButton = new QToolButton(toolBar);
+    setButton->setText(tr("Set"));
+    setButton->setPopupMode(QToolButton::InstantPopup);
+    QMenu* setMenu = new QMenu(setButton);
+    setMenu->addAction(tr("New Set"), this, &PDFPlanSetWidget::onNewSetTriggered)->setObjectName("actionPlanSetNew");
+    setMenu->addAction(tr("Open Set..."), this, &PDFPlanSetWidget::onOpenSetTriggered)->setObjectName("actionPlanSetOpen");
+    m_saveAction = setMenu->addAction(tr("Save Set"), this, [this]() { onSaveSetTriggered(false); });
+    m_saveAction->setObjectName("actionPlanSetSave");
+    setMenu->addAction(tr("Save Set As..."), this, [this]() { onSaveSetTriggered(true); })->setObjectName("actionPlanSetSaveAs");
+    setMenu->addSeparator();
+    setMenu->addAction(tr("Rename Set..."), this, [this]()
+    {
+        bool ok = false;
+        const QString name = QInputDialog::getText(this, tr("Rename Set"), tr("Name of the plan set:"), QLineEdit::Normal, m_planSet.getDisplayName(), &ok);
+        if (ok && name != m_planSet.getName())
+        {
+            m_planSet.setName(name);
+            setModified(true);
+            Q_EMIT titleChanged();
+            updateStatus();
+        }
+    })->setObjectName("actionPlanSetRename");
+    setButton->setMenu(setMenu);
+    toolBar->addWidget(setButton);
+
+    QAction* addFilesAction = toolBar->addAction(tr("Add Files"), this, &PDFPlanSetWidget::onAddFilesTriggered);
+    addFilesAction->setObjectName("actionPlanSetAddFiles");
+    addFilesAction->setToolTip(tr("Add PDF files to the plan set"));
+    QAction* addFolderAction = toolBar->addAction(tr("Add Folder"), this, &PDFPlanSetWidget::onAddFolderTriggered);
+    addFolderAction->setObjectName("actionPlanSetAddFolder");
+    addFolderAction->setToolTip(tr("Add all PDF files of a folder and of its subfolders to the plan set"));
+    m_removeAction = toolBar->addAction(tr("Remove"), this, &PDFPlanSetWidget::onRemoveFileTriggered);
+    m_removeAction->setObjectName("actionPlanSetRemove");
+    m_removeAction->setToolTip(tr("Remove the selected files from the plan set (the files are not deleted)"));
+    QAction* refreshAction = toolBar->addAction(tr("Refresh"), this, &PDFPlanSetWidget::refresh);
+    refreshAction->setObjectName("actionPlanSetRefresh");
+    refreshAction->setToolTip(tr("Read the sheets and the markups of all files again"));
+
+    QToolButton* moreButton = new QToolButton(toolBar);
+    moreButton->setText(tr("More"));
+    moreButton->setPopupMode(QToolButton::InstantPopup);
+    QMenu* moreMenu = new QMenu(moreButton);
+    QAction* replaceAction = moreMenu->addAction(tr("Replace Sheets from Revisions..."), this, &PDFPlanSetWidget::onReplaceSheetsTriggered);
+    replaceAction->setObjectName("actionPlanSetReplaceSheets");
+    replaceAction->setToolTip(tr("Replace the sheets of the set by the sheets of new revisions with the same sheet numbers, the markups stay on them"));
+    moreMenu->addSeparator();
+    moreMenu->addAction(tr("Takeoff to Excel..."), this, &PDFPlanSetWidget::onExportXlsxTriggered)->setObjectName("actionPlanSetExportXlsx");
+    moreMenu->addAction(tr("Markups to CSV..."), this, &PDFPlanSetWidget::onExportCsvTriggered)->setObjectName("actionPlanSetExportCsv");
+    moreMenu->addAction(tr("Markups Report (PDF)..."), this, &PDFPlanSetWidget::onExportReportTriggered)->setObjectName("actionPlanSetExportReport");
+    moreButton->setMenu(moreMenu);
+    toolBar->addWidget(moreButton);
+
+    layout->addWidget(toolBar);
+
+    QFont titleFont = m_titleLabel->font();
+    titleFont.setBold(true);
+    m_titleLabel->setFont(titleFont);
+    m_titleLabel->setObjectName("planSetTitleLabel");
+    m_titleLabel->setWordWrap(true);
+    layout->addWidget(m_titleLabel);
+
+    m_statusLabel->setObjectName("planSetStatusLabel");
+    m_statusLabel->setWordWrap(true);
+    layout->addWidget(m_statusLabel);
+
+    m_tabWidget->setObjectName("planSetTabWidget");
+    m_tabWidget->setDocumentMode(true);
+    layout->addWidget(m_tabWidget, 1);
+
+    // Sheets
+    m_sheetsTree = PDFPlanSetWidgetHelper::createTree(m_tabWidget, "planSetSheetsTree", { tr("Sheet"), tr("Markups") });
+    m_sheetsTree->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_tabWidget->addTab(m_sheetsTree, tr("Sheets"));
+
+    // Markups
+    QWidget* markupsPage = new QWidget(m_tabWidget);
+    QVBoxLayout* markupsLayout = new QVBoxLayout(markupsPage);
+    markupsLayout->setContentsMargins(0, 2, 0, 0);
+    m_markupsFilter = new QLineEdit(markupsPage);
+    m_markupsFilter->setObjectName("planSetMarkupsFilter");
+    m_markupsFilter->setPlaceholderText(tr("Filter the markups of all files"));
+    m_markupsFilter->setClearButtonEnabled(true);
+    markupsLayout->addWidget(m_markupsFilter);
+    m_markupsTree = PDFPlanSetWidgetHelper::createTree(markupsPage, "planSetMarkupsTree",
+                                                       { pdf::PDFMarkupsList::getColumnTitle(pdf::PDFMarkupsList::ColumnSheet),
+                                                         pdf::PDFMarkupsList::getColumnTitle(pdf::PDFMarkupsList::ColumnKind),
+                                                         pdf::PDFMarkupsList::getColumnTitle(pdf::PDFMarkupsList::ColumnSubject),
+                                                         pdf::PDFMarkupsList::getColumnTitle(pdf::PDFMarkupsList::ColumnMeasurement),
+                                                         pdf::PDFMarkupsList::getColumnTitle(pdf::PDFMarkupsList::ColumnStatus),
+                                                         pdf::PDFMarkupsList::getColumnTitle(pdf::PDFMarkupsList::ColumnAuthor),
+                                                         pdf::PDFMarkupsList::getColumnTitle(pdf::PDFMarkupsList::ColumnContents) });
+    m_markupsTree->setRootIsDecorated(false);
+    m_markupsTree->setSortingEnabled(true);
+    m_markupsTree->sortByColumn(-1, Qt::AscendingOrder);
+    markupsLayout->addWidget(m_markupsTree);
+    m_tabWidget->addTab(markupsPage, tr("Markups"));
+    connect(m_markupsFilter, &QLineEdit::textChanged, this, &PDFPlanSetWidget::rebuildMarkups);
+
+    // Counts
+    m_countsTree = PDFPlanSetWidgetHelper::createTree(m_tabWidget, "planSetCountsTree", { tr("Fixture Type / Sheet"), tr("Count") });
+    m_tabWidget->addTab(m_countsTree, tr("Counts"));
+
+    // Takeoff summary
+    m_takeoffTree = PDFPlanSetWidgetHelper::createTree(m_tabWidget, "planSetTakeoffTree", { });
+    m_takeoffTree->setRootIsDecorated(false);
+    m_tabWidget->addTab(m_takeoffTree, tr("Takeoff"));
+
+    // Find
+    QWidget* findPage = new QWidget(m_tabWidget);
+    QVBoxLayout* findLayout = new QVBoxLayout(findPage);
+    findLayout->setContentsMargins(0, 2, 0, 0);
+    QHBoxLayout* findEditLayout = new QHBoxLayout();
+    m_findEdit = new QLineEdit(findPage);
+    m_findEdit->setObjectName("planSetFindEdit");
+    m_findEdit->setPlaceholderText(tr("Find in all files of the set"));
+    m_findEdit->setClearButtonEnabled(true);
+    m_findButton = new QPushButton(tr("Find"), findPage);
+    m_findButton->setObjectName("planSetFindButton");
+    findEditLayout->addWidget(m_findEdit, 1);
+    findEditLayout->addWidget(m_findButton);
+    findLayout->addLayout(findEditLayout);
+    QHBoxLayout* findOptionsLayout = new QHBoxLayout();
+    m_findCaseSensitive = new QCheckBox(tr("Match case"), findPage);
+    m_findCaseSensitive->setObjectName("planSetFindCaseSensitive");
+    m_findWholeWords = new QCheckBox(tr("Whole words"), findPage);
+    m_findWholeWords->setObjectName("planSetFindWholeWords");
+    findOptionsLayout->addWidget(m_findCaseSensitive);
+    findOptionsLayout->addWidget(m_findWholeWords);
+    findOptionsLayout->addStretch(1);
+    findLayout->addLayout(findOptionsLayout);
+    m_findStatusLabel = new QLabel(findPage);
+    m_findStatusLabel->setObjectName("planSetFindStatusLabel");
+    m_findStatusLabel->setWordWrap(true);
+    findLayout->addWidget(m_findStatusLabel);
+    m_findTree = PDFPlanSetWidgetHelper::createTree(findPage, "planSetFindTree", { tr("Sheet"), tr("Text") });
+    m_findTree->setRootIsDecorated(false);
+    findLayout->addWidget(m_findTree, 1);
+    m_tabWidget->addTab(findPage, tr("Find"));
+    connect(m_findButton, &QPushButton::clicked, this, &PDFPlanSetWidget::onFindTriggered);
+    connect(m_findEdit, &QLineEdit::returnPressed, this, &PDFPlanSetWidget::onFindTriggered);
+
+    for (QTreeWidget* tree : { m_sheetsTree, m_markupsTree, m_countsTree, m_findTree })
+    {
+        connect(tree, &QTreeWidget::itemActivated, this, &PDFPlanSetWidget::onItemActivated);
+    }
+
+    if (m_tabWindow)
+    {
+        connect(m_tabWindow, &PDFEditorTabWindow::documentChanged, this, &PDFPlanSetWidget::scheduleRefresh);
+    }
+
+    rebuildViews();
+}
+
+PDFPlanSetWidget::~PDFPlanSetWidget()
+{
+    // Workers post their results to this object, so they must end first
+    m_findCancelled->store(true);
+    m_findFuture.waitForFinished();
+    m_refreshFuture.waitForFinished();
+}
+
+void PDFPlanSetWidget::setPlanSet(const pdf::PDFPlanSet& planSet)
+{
+    stopFind();
+    m_planSet = planSet;
+    m_findResults.clear();
+    m_findStatusLabel->clear();
+    setModified(false);
+    Q_EMIT titleChanged();
+    refresh();
+}
+
+bool PDFPlanSetWidget::openPlanSet(const QString& fileName)
+{
+    QString errorMessage;
+    std::optional<pdf::PDFPlanSet> planSet = pdf::PDFPlanSet::load(fileName, &errorMessage);
+    if (!planSet)
+    {
+        QMessageBox::critical(this, tr("Open Plan Set"), errorMessage);
+        return false;
+    }
+
+    setPlanSet(*planSet);
+    return true;
+}
+
+bool PDFPlanSetWidget::savePlanSet(const QString& fileName, QString* errorMessage)
+{
+    if (!m_planSet.save(fileName, errorMessage))
+    {
+        return false;
+    }
+
+    setModified(false);
+    Q_EMIT titleChanged();
+    updateStatus();
+    return true;
+}
+
+int PDFPlanSetWidget::addFiles(const QStringList& fileNames)
+{
+    int count = 0;
+    for (const QString& fileName : fileNames)
+    {
+        if (m_planSet.addFile(fileName))
+        {
+            ++count;
+        }
+    }
+
+    if (count > 0)
+    {
+        setModified(true);
+        refresh();
+    }
+    return count;
+}
+
+int PDFPlanSetWidget::addFolder(const QString& directory)
+{
+    const int count = m_planSet.addFolder(directory, true);
+    if (count > 0)
+    {
+        setModified(true);
+        refresh();
+    }
+    return count;
+}
+
+bool PDFPlanSetWidget::askToSaveChanges()
+{
+    if (!m_modified || m_planSet.isEmpty())
+    {
+        return true;
+    }
+
+    const QMessageBox::StandardButton button = QMessageBox::question(this, tr("Plan Set"),
+                                                                     tr("The plan set '%1' has been changed. Do you want to save it?").arg(m_planSet.getDisplayName()),
+                                                                     QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
+    switch (button)
+    {
+        case QMessageBox::Save:
+            return onSaveSetTriggered(false);
+
+        case QMessageBox::Discard:
+            return true;
+
+        default:
+            return false;
+    }
+}
+
+void PDFPlanSetWidget::refresh()
+{
+    m_refreshTimer->stop();
+
+    if (m_refreshResult)
+    {
+        // Files are being read, they are read once more, when it is done
+        m_refreshAgain = true;
+        return;
+    }
+
+    // Old contents by the file name, unchanged files are not read again
+    std::map<QString, pdf::PDFPlanSetFileContent> oldContents;
+    for (size_t i = 0; i < m_contents.size() && i < m_contentFileNames.size(); ++i)
+    {
+        oldContents[m_contentFileNames[i]] = std::move(m_contents[i]);
+    }
+
+    const pdf::PDFPlanSetFiles& files = m_planSet.getFiles();
+    pdf::PDFPlanSetFileContents contents(files.size());
+    std::vector<QString> fileNames;
+    std::vector<QString> filesToRead;
+
+    for (size_t i = 0; i < files.size(); ++i)
+    {
+        const QString& fileName = files[i].fileName;
+        fileNames.push_back(fileName);
+
+        if (pdf::PDFDocument* document = getOpenDocument(fileName))
+        {
+            // Text of the pages is not read on each change of the document, sheet names
+            // found in the title blocks, when the file was read, are kept
+            contents[i] = pdf::PDFPlanSetIndex::readContent(document, false);
+            contents[i].fromOpenDocument = true;
+
+            auto it = oldContents.find(fileName);
+            if (it != oldContents.cend() && it->second.isValid() && it->second.pageCount == contents[i].pageCount)
+            {
+                QStringList& sheetNames = contents[i].sheetNames;
+                for (int pageIndex = 0; pageIndex < sheetNames.size() && pageIndex < it->second.sheetNames.size(); ++pageIndex)
+                {
+                    if (pdf::PDFPlanSetIndex::getSheetKey(sheetNames[pageIndex]).isEmpty())
+                    {
+                        sheetNames[pageIndex] = it->second.sheetNames[pageIndex];
+                    }
+                }
+            }
+            continue;
+        }
+
+        auto it = oldContents.find(fileName);
+        const QFileInfo fileInfo(fileName);
+        if (it != oldContents.cend() && !it->second.fromOpenDocument && it->second.isValid() &&
+            it->second.lastModified.isValid() && it->second.lastModified == fileInfo.lastModified())
+        {
+            contents[i] = std::move(it->second);
+            continue;
+        }
+
+        if (it != oldContents.cend() && it->second.isValid())
+        {
+            // Old content is shown, until the file is read
+            contents[i] = std::move(it->second);
+            contents[i].fromOpenDocument = false;
+            contents[i].lastModified = QDateTime();
+        }
+        else
+        {
+            contents[i].errorMessage = tr("Reading the file...");
+        }
+        filesToRead.push_back(fileName);
+    }
+
+    m_contents = std::move(contents);
+    m_contentFileNames = std::move(fileNames);
+    rebuildViews();
+
+    if (filesToRead.empty())
+    {
+        return;
+    }
+
+    std::shared_ptr<RefreshResult> result = std::make_shared<RefreshResult>();
+    m_refreshResult = result;
+    updateStatus();
+
+    m_refreshFuture = QtConcurrent::run([this, result, filesToRead]()
+    {
+        std::vector<std::pair<QString, pdf::PDFPlanSetFileContent>> contents(filesToRead.size());
+        auto readFile = [&](size_t index)
+        {
+            contents[index] = std::make_pair(filesToRead[index], pdf::PDFPlanSetIndex::readFile(filesToRead[index]));
+        };
+
+        // Files are read in parallel, pages of each file are processed one by one
+        pdf::PDFIntegerRange<size_t> range(0, filesToRead.size());
+        pdf::PDFExecutionPolicy::execute(pdf::PDFExecutionPolicy::Scope::Unknown, range.begin(), range.end(), readFile);
+
+        result->contents = std::move(contents);
+        QMetaObject::invokeMethod(this, &PDFPlanSetWidget::onRefreshFinished, Qt::QueuedConnection);
+    });
+}
+
+void PDFPlanSetWidget::onRefreshFinished()
+{
+    std::shared_ptr<RefreshResult> result = std::move(m_refreshResult);
+    m_refreshResult.reset();
+
+    if (result)
+    {
+        for (auto& [fileName, content] : result->contents)
+        {
+            for (size_t i = 0; i < m_contentFileNames.size() && i < m_contents.size(); ++i)
+            {
+                // Content of an open tab is newer than the file
+                if (m_contentFileNames[i] == fileName && !m_contents[i].fromOpenDocument)
+                {
+                    m_contents[i] = content;
+                }
+            }
+        }
+    }
+
+    rebuildViews();
+
+    if (m_refreshAgain)
+    {
+        m_refreshAgain = false;
+        refresh();
+    }
+}
+
+void PDFPlanSetWidget::waitForBackgroundWork()
+{
+    QElapsedTimer timer;
+    timer.start();
+    while ((m_refreshResult || m_refreshAgain || m_refreshTimer->isActive() || isFinding() || m_findFilesDone < m_findFileCount) && timer.elapsed() < 600000)
+    {
+        if (m_refreshTimer->isActive() && !m_refreshResult)
+        {
+            refresh();
+        }
+        QApplication::processEvents(QEventLoop::AllEvents, 20);
+    }
+    QApplication::processEvents();
+}
+
+void PDFPlanSetWidget::scheduleRefresh()
+{
+    if (!m_planSet.isEmpty())
+    {
+        m_refreshTimer->start();
+    }
+}
+
+void PDFPlanSetWidget::setModified(bool modified)
+{
+    if (m_modified != modified)
+    {
+        m_modified = modified;
+        Q_EMIT titleChanged();
+    }
+}
+
+pdf::PDFDocument* PDFPlanSetWidget::getOpenDocument(const QString& fileName) const
+{
+    if (PDFEditorMainWindow* editor = m_tabWindow ? m_tabWindow->findEditorOfFile(fileName) : nullptr)
+    {
+        return editor->getProgramController()->getDocument();
+    }
+
+    return nullptr;
+}
+
+void PDFPlanSetWidget::rebuildViews()
+{
+    m_sheets = pdf::PDFPlanSetIndex::createSheets(m_planSet, m_contents);
+    m_markups = pdf::PDFPlanSetIndex::collectMarkups(m_sheets, m_contents, &m_markupFileIndices);
+
+    rebuildSheets();
+    rebuildMarkups();
+    rebuildCounts();
+    rebuildTakeoff();
+    rebuildFindResults();
+    updateStatus();
+
+    Q_EMIT contentChanged();
+}
+
+void PDFPlanSetWidget::rebuildSheets()
+{
+    // Expanded state of the files is kept
+    std::map<QString, bool> expanded;
+    for (int i = 0; i < m_sheetsTree->topLevelItemCount(); ++i)
+    {
+        QTreeWidgetItem* item = m_sheetsTree->topLevelItem(i);
+        expanded[item->toolTip(0)] = item->isExpanded();
+    }
+
+    std::map<std::pair<int, pdf::PDFInteger>, int> markupCounts;
+    for (size_t i = 0; i < m_markups.size() && i < m_markupFileIndices.size(); ++i)
+    {
+        ++markupCounts[std::make_pair(m_markupFileIndices[i], m_markups[i].pageIndex)];
+    }
+
+    m_sheetsTree->clear();
+
+    const pdf::PDFPlanSetFiles& files = m_planSet.getFiles();
+    std::vector<QTreeWidgetItem*> fileItems;
+    for (size_t fileIndex = 0; fileIndex < files.size(); ++fileIndex)
+    {
+        const pdf::PDFPlanSetFile& file = files[fileIndex];
+        QTreeWidgetItem* fileItem = new QTreeWidgetItem(m_sheetsTree);
+        fileItem->setText(0, pdf::PDFPlanSet::getFileDisplayName(file));
+        fileItem->setToolTip(0, QDir::toNativeSeparators(file.fileName));
+        QFont font = fileItem->font(0);
+        font.setBold(true);
+        fileItem->setFont(0, font);
+        PDFPlanSetWidgetHelper::setTarget(fileItem, int(fileIndex), 0);
+
+        if (fileIndex < m_contents.size())
+        {
+            const pdf::PDFPlanSetFileContent& content = m_contents[fileIndex];
+            if (!content.isValid())
+            {
+                fileItem->setText(1, content.errorMessage);
+                fileItem->setToolTip(1, content.errorMessage);
+            }
+            else if (content.fromOpenDocument)
+            {
+                fileItem->setText(1, tr("open in a tab"));
+            }
+        }
+
+        auto it = expanded.find(fileItem->toolTip(0));
+        fileItem->setExpanded(it != expanded.cend() ? it->second : true);
+        fileItems.push_back(fileItem);
+    }
+
+    for (const pdf::PDFPlanSetSheet& sheet : m_sheets)
+    {
+        if (sheet.fileIndex < 0 || sheet.fileIndex >= int(fileItems.size()))
+        {
+            continue;
+        }
+
+        QTreeWidgetItem* sheetItem = new QTreeWidgetItem(fileItems[sheet.fileIndex]);
+        sheetItem->setText(0, sheet.sheetName);
+        auto it = markupCounts.find(std::make_pair(sheet.fileIndex, sheet.pageIndex));
+        if (it != markupCounts.cend())
+        {
+            sheetItem->setText(1, QString::number(it->second));
+        }
+
+        QString toolTip = tr("Page %1 of %2").arg(sheet.pageIndex + 1).arg(fileItems[sheet.fileIndex]->text(0));
+        if (sheet.duplicateKey)
+        {
+            toolTip += QChar('\n') + tr("The sheet number is used by more sheets of the set.");
+            sheetItem->setForeground(0, QColor(Qt::darkRed));
+        }
+        sheetItem->setToolTip(0, toolTip);
+        PDFPlanSetWidgetHelper::setTarget(sheetItem, sheet.fileIndex, sheet.pageIndex);
+    }
+
+    m_sheetsTree->resizeColumnToContents(0);
+}
+
+void PDFPlanSetWidget::rebuildMarkups()
+{
+    const QString filter = m_markupsFilter->text().trimmed();
+    const std::array<pdf::PDFMarkupsList::Column, 7> columns = { pdf::PDFMarkupsList::ColumnSheet,
+                                                                 pdf::PDFMarkupsList::ColumnKind,
+                                                                 pdf::PDFMarkupsList::ColumnSubject,
+                                                                 pdf::PDFMarkupsList::ColumnMeasurement,
+                                                                 pdf::PDFMarkupsList::ColumnStatus,
+                                                                 pdf::PDFMarkupsList::ColumnAuthor,
+                                                                 pdf::PDFMarkupsList::ColumnContents };
+
+    m_markupsTree->setSortingEnabled(false);
+    m_markupsTree->clear();
+
+    QList<QTreeWidgetItem*> items;
+    for (size_t i = 0; i < m_markups.size(); ++i)
+    {
+        const pdf::PDFMarkupsListItem& markup = m_markups[i];
+        QStringList texts;
+        for (pdf::PDFMarkupsList::Column column : columns)
+        {
+            texts << pdf::PDFMarkupsList::getCellText(markup, column).simplified();
+        }
+
+        if (!filter.isEmpty() && !texts.join(QChar('\t')).contains(filter, Qt::CaseInsensitive))
+        {
+            continue;
+        }
+
+        QTreeWidgetItem* item = new QTreeWidgetItem(texts);
+        const int fileIndex = i < m_markupFileIndices.size() ? m_markupFileIndices[i] : -1;
+        PDFPlanSetWidgetHelper::setTarget(item, fileIndex, markup.pageIndex, markup.rectangle, markup.annotation);
+        items << item;
+    }
+
+    m_markupsTree->addTopLevelItems(items);
+    m_markupsTree->setSortingEnabled(true);
+}
+
+void PDFPlanSetWidget::rebuildCounts()
+{
+    struct TypeCount
+    {
+        int total = 0;
+        std::map<int, int> sheetCounts;     ///< Index of the sheet -> count
+    };
+
+    std::map<QString, TypeCount> counts;
+    for (size_t i = 0; i < m_markups.size(); ++i)
+    {
+        const pdf::PDFMarkupsListItem& markup = m_markups[i];
+        if (markup.kind != pdf::PDFMarkupKind::Count)
+        {
+            continue;
+        }
+
+        TypeCount& typeCount = counts[markup.getLabel()];
+        ++typeCount.total;
+
+        const int fileIndex = i < m_markupFileIndices.size() ? m_markupFileIndices[i] : -1;
+        ++typeCount.sheetCounts[pdf::PDFPlanSetIndex::findSheet(m_sheets, fileIndex, markup.pageIndex)];
+    }
+
+    std::vector<QString> types;
+    for (const auto& item : counts)
+    {
+        types.push_back(item.first);
+    }
+    std::sort(types.begin(), types.end(), &pdf::PDFStringUtils::isNaturallyLess);
+
+    m_countsTree->clear();
+    int total = 0;
+    for (const QString& type : types)
+    {
+        const TypeCount& typeCount = counts[type];
+        total += typeCount.total;
+
+        QTreeWidgetItem* typeItem = new QTreeWidgetItem(m_countsTree, { type, QString::number(typeCount.total) });
+        QFont font = typeItem->font(0);
+        font.setBold(true);
+        typeItem->setFont(0, font);
+        typeItem->setFont(1, font);
+
+        for (const auto& [sheetIndex, count] : typeCount.sheetCounts)
+        {
+            const bool validSheet = sheetIndex >= 0 && sheetIndex < int(m_sheets.size());
+            QTreeWidgetItem* sheetItem = new QTreeWidgetItem(typeItem, { validSheet ? m_sheets[sheetIndex].name : tr("Unknown sheet"), QString::number(count) });
+            if (validSheet)
+            {
+                PDFPlanSetWidgetHelper::setTarget(sheetItem, m_sheets[sheetIndex].fileIndex, m_sheets[sheetIndex].pageIndex);
+            }
+        }
+    }
+
+    if (!types.empty())
+    {
+        QTreeWidgetItem* totalItem = new QTreeWidgetItem(m_countsTree, { tr("Total of the set"), QString::number(total) });
+        QFont font = totalItem->font(0);
+        font.setBold(true);
+        totalItem->setFont(0, font);
+        totalItem->setFont(1, font);
+    }
+
+    m_countsTree->resizeColumnToContents(0);
+}
+
+void PDFPlanSetWidget::rebuildTakeoff()
+{
+    const std::vector<QStringList> table = pdf::PDFMarkupsList::createSummaryTable(pdf::PDFMarkupsList::summarize(m_markups, false));
+
+    m_takeoffTree->clear();
+    if (table.empty())
+    {
+        return;
+    }
+
+    m_takeoffTree->setColumnCount(int(table.front().size()));
+    m_takeoffTree->setHeaderLabels(table.front());
+    for (size_t i = 1; i < table.size(); ++i)
+    {
+        new QTreeWidgetItem(m_takeoffTree, table[i]);
+    }
+
+    for (int i = 0; i < m_takeoffTree->columnCount(); ++i)
+    {
+        m_takeoffTree->resizeColumnToContents(i);
+    }
+}
+
+void PDFPlanSetWidget::rebuildFindResults()
+{
+    m_findTree->clear();
+
+    QList<QTreeWidgetItem*> items;
+    for (const pdf::PDFPlanSetFindResult& result : m_findResults)
+    {
+        const int sheetIndex = pdf::PDFPlanSetIndex::findSheet(m_sheets, result.fileIndex, result.pageIndex);
+        QString sheetName;
+        if (sheetIndex >= 0)
+        {
+            sheetName = m_sheets[sheetIndex].name;
+        }
+        else if (const pdf::PDFPlanSetFile* file = m_planSet.getFile(result.fileIndex))
+        {
+            sheetName = tr("%1, page %2").arg(pdf::PDFPlanSet::getFileDisplayName(*file)).arg(result.pageIndex + 1);
+        }
+
+        QTreeWidgetItem* item = new QTreeWidgetItem({ sheetName, result.context.simplified() });
+        item->setToolTip(1, result.context);
+        PDFPlanSetWidgetHelper::setTarget(item, result.fileIndex, result.pageIndex, result.rectangle);
+        items << item;
+    }
+
+    m_findTree->addTopLevelItems(items);
+}
+
+void PDFPlanSetWidget::updateStatus()
+{
+    QString title = m_planSet.getDisplayName();
+    if (m_modified)
+    {
+        title += QStringLiteral(" *");
+    }
+    m_titleLabel->setText(title);
+    m_titleLabel->setToolTip(QDir::toNativeSeparators(m_planSet.getFileName()));
+
+    int countCount = 0;
+    for (const pdf::PDFMarkupsListItem& item : m_markups)
+    {
+        if (item.kind == pdf::PDFMarkupKind::Count)
+        {
+            ++countCount;
+        }
+    }
+
+    QString status;
+    if (m_planSet.isEmpty())
+    {
+        status = tr("Add PDF files or a folder of PDF files. All files of the set have one sheet list, one markups list, one count and one takeoff.");
+    }
+    else
+    {
+        status = tr("%1 files, %2 sheets, %3 markups, %4 counted fixtures.").arg(m_planSet.getFileCount()).arg(m_sheets.size()).arg(m_markups.size()).arg(countCount);
+        if (m_refreshResult)
+        {
+            status += QChar(' ') + tr("Reading the files...");
+        }
+    }
+    m_statusLabel->setText(status);
+
+    m_saveAction->setEnabled(!m_planSet.isEmpty() || !m_planSet.getFileName().isEmpty());
+    m_removeAction->setEnabled(!m_planSet.isEmpty());
+}
+
+void PDFPlanSetWidget::onNewSetTriggered()
+{
+    if (!askToSaveChanges())
+    {
+        return;
+    }
+
+    setPlanSet(pdf::PDFPlanSet());
+}
+
+void PDFPlanSetWidget::onOpenSetTriggered()
+{
+    if (!askToSaveChanges())
+    {
+        return;
+    }
+
+    const QString fileName = QFileDialog::getOpenFileName(this, tr("Open Plan Set"), QFileInfo(m_planSet.getFileName()).absolutePath(),
+                                                          tr("Plan sets (*.%1)").arg(pdf::PDFPlanSet::getFileSuffix()));
+    if (!fileName.isEmpty())
+    {
+        openPlanSet(fileName);
+    }
+}
+
+bool PDFPlanSetWidget::onSaveSetTriggered(bool saveAs)
+{
+    QString fileName = m_planSet.getFileName();
+    if (saveAs || fileName.isEmpty())
+    {
+        QString defaultFileName = fileName;
+        if (defaultFileName.isEmpty() && !m_planSet.isEmpty())
+        {
+            const QFileInfo firstFile(m_planSet.getFiles().front().fileName);
+            defaultFileName = firstFile.dir().filePath(m_planSet.getDisplayName() + QStringLiteral(".") + pdf::PDFPlanSet::getFileSuffix());
+        }
+
+        fileName = QFileDialog::getSaveFileName(this, tr("Save Plan Set"), defaultFileName, tr("Plan sets (*.%1)").arg(pdf::PDFPlanSet::getFileSuffix()));
+        if (fileName.isEmpty())
+        {
+            return false;
+        }
+
+        if (QFileInfo(fileName).suffix().isEmpty())
+        {
+            fileName += QStringLiteral(".") + pdf::PDFPlanSet::getFileSuffix();
+        }
+    }
+
+    QString errorMessage;
+    if (!savePlanSet(fileName, &errorMessage))
+    {
+        QMessageBox::critical(this, tr("Save Plan Set"), errorMessage);
+        return false;
+    }
+
+    return true;
+}
+
+void PDFPlanSetWidget::onAddFilesTriggered()
+{
+    QString directory;
+    if (!m_planSet.isEmpty())
+    {
+        directory = QFileInfo(m_planSet.getFiles().back().fileName).absolutePath();
+    }
+
+    const QStringList fileNames = QFileDialog::getOpenFileNames(this, tr("Add Files to the Plan Set"), directory, tr("PDF files (*.pdf)"));
+    addFiles(fileNames);
+}
+
+void PDFPlanSetWidget::onAddFolderTriggered()
+{
+    QString directory;
+    if (!m_planSet.isEmpty())
+    {
+        directory = QFileInfo(m_planSet.getFiles().back().fileName).absolutePath();
+    }
+
+    directory = QFileDialog::getExistingDirectory(this, tr("Add Folder to the Plan Set"), directory);
+    if (!directory.isEmpty() && addFolder(directory) == 0)
+    {
+        QMessageBox::information(this, tr("Add Folder to the Plan Set"), tr("No new PDF files were found in the folder."));
+    }
+}
+
+void PDFPlanSetWidget::onRemoveFileTriggered()
+{
+    std::vector<int> fileIndices;
+    for (QTreeWidgetItem* item : m_sheetsTree->selectedItems())
+    {
+        // A file is selected, or a sheet of the file
+        QTreeWidgetItem* fileItem = item->parent() ? item->parent() : item;
+        const int fileIndex = fileItem->data(0, PDFPlanSetWidgetHelper::FileIndexRole).toInt();
+        if (std::find(fileIndices.cbegin(), fileIndices.cend(), fileIndex) == fileIndices.cend())
+        {
+            fileIndices.push_back(fileIndex);
+        }
+    }
+
+    if (fileIndices.empty())
+    {
+        QMessageBox::information(this, tr("Remove from the Plan Set"), tr("Select a file of the set on the tab Sheets."));
+        return;
+    }
+
+    std::sort(fileIndices.rbegin(), fileIndices.rend());
+    for (int fileIndex : fileIndices)
+    {
+        m_planSet.removeFile(fileIndex);
+    }
+
+    setModified(true);
+    refresh();
+}
+
+QString PDFPlanSetWidget::getDefaultExportFileName(const QString& suffix) const
+{
+    QString directory;
+    if (!m_planSet.getFileName().isEmpty())
+    {
+        directory = QFileInfo(m_planSet.getFileName()).absolutePath();
+    }
+    else if (!m_planSet.isEmpty())
+    {
+        directory = QFileInfo(m_planSet.getFiles().front().fileName).absolutePath();
+    }
+
+    return QDir(directory).filePath(m_planSet.getDisplayName() + suffix);
+}
+
+bool PDFPlanSetWidget::exportTakeoffXlsx(const QString& fileName, QString* errorMessage) const
+{
+    const pdf::PDFXlsxWorkbook workbook = pdf::PDFMarkupsList::createTakeoffWorkbook(m_markups, m_planSet.getDisplayName());
+    return workbook.writeFile(fileName, false, errorMessage);
+}
+
+bool PDFPlanSetWidget::exportMarkupsCsv(const QString& fileName, QString* errorMessage) const
+{
+    QFile file(fileName);
+    if (!file.open(QFile::WriteOnly | QFile::Truncate))
+    {
+        if (errorMessage)
+        {
+            *errorMessage = tr("The file '%1' can't be written. %2").arg(QDir::toNativeSeparators(fileName), file.errorString());
+        }
+        return false;
+    }
+
+    // UTF-8 with the byte order mark, so Excel reads the characters correctly
+    file.write("\xEF\xBB\xBF");
+    file.write(pdf::PDFMarkupsList::createCsv(pdf::PDFMarkupsList::createTable(m_markups)).toUtf8());
+    return true;
+}
+
+void PDFPlanSetWidget::onExportXlsxTriggered()
+{
+    const QString fileName = QFileDialog::getSaveFileName(this, tr("Export Takeoff of the Set to Excel"), getDefaultExportFileName(tr(" Takeoff") + QStringLiteral(".xlsx")), tr("Excel workbooks (*.xlsx)"));
+    if (fileName.isEmpty())
+    {
+        return;
+    }
+
+    QString errorMessage;
+    if (!exportTakeoffXlsx(fileName, &errorMessage))
+    {
+        QMessageBox::critical(this, tr("Export Takeoff of the Set to Excel"), errorMessage);
+    }
+}
+
+void PDFPlanSetWidget::onExportCsvTriggered()
+{
+    const QString fileName = QFileDialog::getSaveFileName(this, tr("Export Markups of the Set"), getDefaultExportFileName(tr(" Markups") + QStringLiteral(".csv")), tr("CSV files (*.csv)"));
+    if (fileName.isEmpty())
+    {
+        return;
+    }
+
+    QString errorMessage;
+    if (!exportMarkupsCsv(fileName, &errorMessage))
+    {
+        QMessageBox::critical(this, tr("Export Markups of the Set"), errorMessage);
+    }
+}
+
+void PDFPlanSetWidget::onExportReportTriggered()
+{
+    const QString fileName = QFileDialog::getSaveFileName(this, tr("Markups Report of the Set"), getDefaultExportFileName(tr(" Markups Report") + QStringLiteral(".pdf")), tr("PDF files (*.pdf)"));
+    if (fileName.isEmpty())
+    {
+        return;
+    }
+
+    for (const pdf::PDFPlanSetFile& file : m_planSet.getFiles())
+    {
+        if (pdf::PDFPlanSet::isSameFile(file.fileName, fileName))
+        {
+            QMessageBox::critical(this, tr("Markups Report of the Set"), tr("The report can't be written over a file of the set."));
+            return;
+        }
+    }
+
+    QString errorMessage;
+    if (!pdf::PDFMarkupsList::writePdfReport(fileName, m_planSet.getDisplayName(), m_markups, &errorMessage))
+    {
+        QMessageBox::critical(this, tr("Markups Report of the Set"), errorMessage);
+    }
+}
+
+void PDFPlanSetWidget::onFindTriggered()
+{
+    if (isFinding())
+    {
+        stopFind();
+        return;
+    }
+
+    find(m_findEdit->text(), m_findCaseSensitive->isChecked(), m_findWholeWords->isChecked());
+}
+
+void PDFPlanSetWidget::stopFind()
+{
+    if (m_findFuture.isRunning())
+    {
+        m_findCancelled->store(true);
+        m_findFuture.waitForFinished();
+    }
+
+    if (m_findFilesDone < m_findFileCount)
+    {
+        m_findFileCount = m_findFilesDone;
+        ++m_findGeneration;
+        m_findStatusLabel->setText(tr("Search stopped, %1 results.").arg(m_findResults.size()));
+        Q_EMIT findFinished();
+    }
+
+    if (m_findButton)
+    {
+        m_findButton->setText(tr("Find"));
+    }
+}
+
+void PDFPlanSetWidget::find(const QString& text, bool caseSensitive, bool wholeWords)
+{
+    stopFind();
+
+    if (m_findEdit->text() != text)
+    {
+        m_findEdit->setText(text);
+    }
+    m_findCaseSensitive->setChecked(caseSensitive);
+    m_findWholeWords->setChecked(wholeWords);
+
+    m_findResults.clear();
+    rebuildFindResults();
+
+    pdf::PDFRedactSearch::Settings settings;
+    settings.text = text;
+    settings.caseSensitive = caseSensitive;
+    settings.wholeWords = wholeWords;
+
+    QString errorMessage;
+    const QRegularExpression expression = pdf::PDFRedactSearch::createExpression(settings, &errorMessage);
+    if (text.trimmed().isEmpty() || !pdf::PDFRedactSearch::isValidExpression(expression))
+    {
+        m_findStatusLabel->setText(errorMessage.isEmpty() ? tr("Enter the text to find.") : errorMessage);
+        Q_EMIT findFinished();
+        return;
+    }
+
+    // Documents of the open tabs are searched with their changes (copies, the tab
+    // can change its document meanwhile), the other files are read from the disk
+    std::vector<std::pair<int, pdf::PDFDocumentPointer>> openDocuments;
+    std::vector<std::pair<int, QString>> files;
+    const pdf::PDFPlanSetFiles& setFiles = m_planSet.getFiles();
+    for (size_t i = 0; i < setFiles.size(); ++i)
+    {
+        if (pdf::PDFDocument* document = getOpenDocument(setFiles[i].fileName))
+        {
+            openDocuments.emplace_back(int(i), pdf::PDFDocumentPointer(new pdf::PDFDocument(*document)));
+        }
+        else
+        {
+            files.emplace_back(int(i), setFiles[i].fileName);
+        }
+    }
+
+    const quint64 generation = ++m_findGeneration;
+    m_findFileCount = int(setFiles.size());
+    m_findFilesDone = 0;
+    m_findCancelled = std::make_shared<std::atomic_bool>(false);
+    m_findButton->setText(tr("Stop"));
+    m_findStatusLabel->setText(tr("Searching %1 files...").arg(m_findFileCount));
+    m_tabWidget->setCurrentIndex(FindPage);
+
+    if (m_findFileCount == 0)
+    {
+        stopFind();
+        return;
+    }
+
+    std::shared_ptr<std::atomic_bool> cancelled = m_findCancelled;
+    m_findFuture = QtConcurrent::run([this, generation, cancelled, openDocuments, files, expression]()
+    {
+        for (const auto& [fileIndex, document] : openDocuments)
+        {
+            if (cancelled->load())
+            {
+                return;
+            }
+
+            pdf::PDFPlanSetFindResults results = pdf::PDFPlanSetIndex::find(document.data(), fileIndex, expression);
+            QMetaObject::invokeMethod(this, [this, generation, results]() { onFindResultsReady(generation, results, 1); }, Qt::QueuedConnection);
+        }
+
+        for (const auto& [fileIndex, fileName] : files)
+        {
+            if (cancelled->load())
+            {
+                return;
+            }
+
+            QString errorMessage;
+            pdf::PDFPlanSetFindResults results;
+            if (pdf::PDFDocumentPointer document = pdf::PDFPlanSetIndex::readDocument(fileName, &errorMessage))
+            {
+                results = pdf::PDFPlanSetIndex::find(document.data(), fileIndex, expression);
+            }
+            QMetaObject::invokeMethod(this, [this, generation, results]() { onFindResultsReady(generation, results, 1); }, Qt::QueuedConnection);
+        }
+    });
+}
+
+void PDFPlanSetWidget::onFindResultsReady(quint64 generation, pdf::PDFPlanSetFindResults results, int filesDone)
+{
+    if (generation != m_findGeneration)
+    {
+        return;
+    }
+
+    m_findResults.insert(m_findResults.end(), results.begin(), results.end());
+    std::stable_sort(m_findResults.begin(), m_findResults.end(), [](const pdf::PDFPlanSetFindResult& l, const pdf::PDFPlanSetFindResult& r)
+    {
+        return std::make_pair(l.fileIndex, l.pageIndex) < std::make_pair(r.fileIndex, r.pageIndex);
+    });
+    m_findFilesDone += filesDone;
+    rebuildFindResults();
+
+    if (m_findFilesDone >= m_findFileCount)
+    {
+        m_findStatusLabel->setText(tr("%1 results in %2 files.").arg(m_findResults.size()).arg(m_findFileCount));
+        m_findButton->setText(tr("Find"));
+        Q_EMIT findFinished();
+    }
+    else
+    {
+        m_findStatusLabel->setText(tr("Searching... %1 results, %2 of %3 files searched.").arg(m_findResults.size()).arg(m_findFilesDone).arg(m_findFileCount));
+    }
+}
+
+void PDFPlanSetWidget::onItemActivated(QTreeWidgetItem* item)
+{
+    if (!item || !item->data(0, PDFPlanSetWidgetHelper::FileIndexRole).isValid())
+    {
+        return;
+    }
+
+    const int fileIndex = item->data(0, PDFPlanSetWidgetHelper::FileIndexRole).toInt();
+    const pdf::PDFInteger pageIndex = item->data(0, PDFPlanSetWidgetHelper::PageIndexRole).toLongLong();
+    const QRectF rectangle = item->data(0, PDFPlanSetWidgetHelper::RectangleRole).toRectF();
+    const pdf::PDFObjectReference annotation(item->data(0, PDFPlanSetWidgetHelper::AnnotationObjectRole).toLongLong(),
+                                             item->data(0, PDFPlanSetWidgetHelper::AnnotationGenerationRole).toLongLong());
+    goTo(fileIndex, pageIndex, rectangle, annotation);
+}
+
+void PDFPlanSetWidget::goTo(int fileIndex, pdf::PDFInteger pageIndex, QRectF rectangle, pdf::PDFObjectReference annotation)
+{
+    const pdf::PDFPlanSetFile* file = m_planSet.getFile(fileIndex);
+    if (!file || !m_tabWindow)
+    {
+        return;
+    }
+
+    m_tabWindow->openDocument(file->fileName, [pageIndex, rectangle, annotation](PDFEditorMainWindow* editor)
+    {
+        QPointer<PDFEditorMainWindow> editorPointer(editor);
+
+        // The document opened just now is fitted to the window after it is set
+        QTimer::singleShot(0, editor, [editorPointer, pageIndex, rectangle, annotation]()
+        {
+            if (!editorPointer)
+            {
+                return;
+            }
+
+            PDFProgramController* programController = editorPointer->getProgramController();
+            pdf::PDFDocument* document = programController->getDocument();
+            if (!document || pageIndex < 0 || pageIndex >= pdf::PDFInteger(document->getCatalog()->getPageCount()))
+            {
+                return;
+            }
+
+            pdf::PDFDrawWidgetProxy* proxy = programController->getPdfWidget()->getDrawWidgetProxy();
+            if (rectangle.isValid() && !rectangle.isEmpty())
+            {
+                proxy->goToPageAndEnsureVisible(pageIndex, rectangle);
+            }
+            else
+            {
+                proxy->goToPage(pageIndex);
+            }
+
+            if (annotation.isValid())
+            {
+                if (pdf::PDFWidgetAnnotationManager* annotationManager = programController->getAnnotationManager())
+                {
+                    annotationManager->selectAnnotation(annotation, true);
+                }
+            }
+        });
+    });
+}
+
+void PDFPlanSetWidget::onReplaceSheetsTriggered()
+{
+    if (m_planSet.isEmpty())
+    {
+        QMessageBox::information(this, tr("Replace Sheets"), tr("Add the files of the plan set first."));
+        return;
+    }
+
+    QString directory = QFileInfo(m_planSet.getFiles().front().fileName).absolutePath();
+    const QStringList fileNames = QFileDialog::getOpenFileNames(this, tr("Select the Revisions"), directory, tr("PDF files (*.pdf)"));
+    if (!fileNames.isEmpty())
+    {
+        replaceSheets(fileNames, true);
+    }
+}
+
+std::vector<pdf::PDFPlanSetReplacePlan> PDFPlanSetWidget::replaceSheets(const QStringList& revisionFileNames, bool confirm)
+{
+    std::vector<pdf::PDFPlanSetReplacePlan> plans;
+    std::vector<pdf::PDFDocumentPointer> revisions;
+    QStringList errors;
+    QStringList pairTexts;
+    QStringList unmatchedTexts;
+
+    // Files are read now (the set may be refreshed in the background)
+    waitForBackgroundWork();
+
+    for (const QString& revisionFileName : revisionFileNames)
+    {
+        if (m_planSet.indexOf(revisionFileName) >= 0)
+        {
+            errors << tr("%1: the file is a part of the set.").arg(QFileInfo(revisionFileName).fileName());
+            plans.emplace_back();
+            revisions.emplace_back();
+            continue;
+        }
+
+        QString errorMessage;
+        pdf::PDFDocumentPointer revision = pdf::PDFPlanSetIndex::readDocument(revisionFileName, &errorMessage);
+        if (!revision)
+        {
+            errors << tr("%1: %2").arg(QFileInfo(revisionFileName).fileName(), errorMessage);
+            plans.emplace_back();
+            revisions.emplace_back();
+            continue;
+        }
+
+        const QStringList revisionSheetNames = pdf::PDFMarkupsList::getSheetNames(revision.data());
+        pdf::PDFPlanSetReplacePlan plan = pdf::PDFPlanSetIndex::createReplacePlan(m_planSet, m_contents, revisionFileName, revisionSheetNames);
+
+        for (const pdf::PDFPlanSetReplaceFile& file : plan.files)
+        {
+            for (const pdf::PDFSheetReplacePair& pair : file.pairs)
+            {
+                const int sheetIndex = pdf::PDFPlanSetIndex::findSheet(m_sheets, file.fileIndex, pair.pageIndex);
+                const QString sheetName = sheetIndex >= 0 ? m_sheets[sheetIndex].name : tr("Page %1").arg(pair.pageIndex + 1);
+                pairTexts << tr("%1  <-  %2, page %3").arg(sheetName, QFileInfo(revisionFileName).fileName()).arg(pair.revisionPageIndex + 1);
+            }
+        }
+
+        for (int i = 0; i < plan.unmatchedNames.size(); ++i)
+        {
+            unmatchedTexts << tr("%1, page %2 (%3)").arg(QFileInfo(revisionFileName).fileName()).arg(plan.unmatchedPages[i] + 1).arg(plan.unmatchedNames[i]);
+        }
+
+        plans.push_back(std::move(plan));
+        revisions.push_back(std::move(revision));
+    }
+
+    int pairCount = 0;
+    for (const pdf::PDFPlanSetReplacePlan& plan : plans)
+    {
+        pairCount += plan.getPairCount();
+    }
+
+    if (confirm)
+    {
+        QString details;
+        if (!pairTexts.isEmpty())
+        {
+            details += tr("Replaced sheets:") + QChar('\n') + pairTexts.join(QChar('\n'));
+        }
+        if (!unmatchedTexts.isEmpty())
+        {
+            details += QStringLiteral("\n\n") + tr("Sheets of the revisions without a sheet in the set:") + QChar('\n') + unmatchedTexts.join(QChar('\n'));
+        }
+        if (!errors.isEmpty())
+        {
+            details += QStringLiteral("\n\n") + tr("Errors:") + QChar('\n') + errors.join(QChar('\n'));
+        }
+
+        if (pairCount == 0)
+        {
+            QMessageBox messageBox(QMessageBox::Information, tr("Replace Sheets"), tr("No sheet of the revisions has the sheet number of a sheet of the set."), QMessageBox::Ok, this);
+            messageBox.setDetailedText(details);
+            messageBox.exec();
+            return plans;
+        }
+
+        QMessageBox messageBox(QMessageBox::Question, tr("Replace Sheets"),
+                               tr("%1 sheets of the set will be replaced by the revisions. The markups, counts and measurements stay on the sheets. "
+                                  "The changed files are opened in tabs, check them and save them.").arg(pairCount),
+                               QMessageBox::Ok | QMessageBox::Cancel, this);
+        messageBox.setDetailedText(details);
+        if (messageBox.exec() != QMessageBox::Ok)
+        {
+            return plans;
+        }
+    }
+
+    for (size_t i = 0; i < plans.size(); ++i)
+    {
+        const pdf::PDFDocumentPointer revision = revisions[i];
+        if (!revision)
+        {
+            continue;
+        }
+
+        for (const pdf::PDFPlanSetReplaceFile& file : plans[i].files)
+        {
+            const pdf::PDFPlanSetFile* setFile = m_planSet.getFile(file.fileIndex);
+            if (!setFile || !m_tabWindow)
+            {
+                continue;
+            }
+
+            const pdf::PDFSheetReplacePairs pairs = file.pairs;
+            QPointer<PDFPlanSetWidget> self(this);
+            m_tabWindow->openDocument(setFile->fileName, [self, revision, pairs](PDFEditorMainWindow* editor)
+            {
+                PDFProgramController* programController = editor->getProgramController();
+                pdf::PDFDocument* document = programController->getDocument();
+                if (!document)
+                {
+                    return;
+                }
+
+                pdf::PDFSheetReplaceSettings settings;
+                pdf::PDFSheetReplace sheetReplace(document, revision.data(), settings);
+                pdf::PDFSheetReplaceResult result;
+
+                pdf::PDFLongOperation operation(editor, tr("Replace Sheets"), tr("Replacing the sheets..."));
+                sheetReplace.setOperationControl(&operation);
+                if (!operation.run([&]() { result = sheetReplace.replace(pairs); }))
+                {
+                    return;
+                }
+
+                if (result.document)
+                {
+                    programController->onDocumentModified(pdf::PDFModifiedDocument(result.document, programController->getOptionalContentActivity(), result.flags));
+                }
+
+                if (self)
+                {
+                    self->m_statusLabel->setText(tr("%1 sheets of %2 replaced, %3 markups kept.")
+                                                 .arg(result.getReplacedCount())
+                                                 .arg(QFileInfo(programController->getOriginalFileName()).fileName())
+                                                 .arg(result.getKeptMarkupCount()));
+                }
+            });
+        }
+    }
+
+    return plans;
+}
+
+}   // namespace pdfviewer

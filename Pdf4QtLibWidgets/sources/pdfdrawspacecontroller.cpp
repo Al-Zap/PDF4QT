@@ -1782,6 +1782,46 @@ void PDFDrawWidgetProxy::goToPageAndEnsureVisible(PDFInteger pageIndex, QRectF e
     }
 }
 
+void PDFDrawWidgetProxy::zoomToPageRectangle(PDFInteger pageIndex, const QRectF& rectangle)
+{
+    const PDFDocument* document = m_controller->getDocument();
+    const bool isPageValid = document && pageIndex >= 0 && size_t(pageIndex) < document->getCatalog()->getPageCount();
+    const PDFPage* page = isPageValid ? document->getCatalog()->getPage(pageIndex) : nullptr;
+    PDFDrawSpaceController::LayoutItem layoutItem = m_controller->getLayoutItemForPage(pageIndex);
+    if (!page || !m_widget || !layoutItem.isValid() || !rectangle.isValid())
+    {
+        return;
+    }
+
+    if (isBlockMode() && size_t(layoutItem.blockIndex) != m_currentBlock)
+    {
+        setBlockIndex(layoutItem.blockIndex);
+    }
+
+    auto getPageToWidgetMatrix = [&, this]()
+    {
+        const PDFDrawSpaceController::LayoutItem item = m_controller->getLayoutItemForPage(pageIndex);
+        const QRectF pageRect = fromDeviceSpace(item.pageRectMM);
+        const QRectF placedRect = pageRect.translated(m_horizontalOffset - m_layout.blockRect.left(), m_verticalOffset - m_layout.blockRect.top());
+        return QTransform(createPagePointToDevicePointMatrix(page, placedRect));
+    };
+
+    const QRectF normalizedRectangle = rectangle.normalized();
+    const QRectF widgetRectangle = getPageToWidgetMatrix().mapRect(normalizedRectangle);
+    const QRect viewRectangle = m_widget->getDrawWidget()->getWidget()->rect();
+    if (widgetRectangle.width() < 1.0 || widgetRectangle.height() < 1.0 || viewRectangle.isEmpty())
+    {
+        return;
+    }
+
+    // A small margin around the rectangle
+    const PDFReal factor = 0.97 * qMin(viewRectangle.width() / widgetRectangle.width(), viewRectangle.height() / widgetRectangle.height());
+    zoom(m_zoom * factor, widgetRectangle.center());
+
+    const QPointF center = getPageToWidgetMatrix().map(normalizedRectangle.center());
+    scrollByPixels((QPointF(viewRectangle.center()) - center).toPoint());
+}
+
 void PDFDrawWidgetProxy::setPageLayout(PageLayout pageLayout)
 {
     if (getPageLayout() != pageLayout)

@@ -763,8 +763,10 @@ PDFDocument PDFRedact::perform(Options options)
         const QRectF regionBoundingRect = region.boundingRect();
 
         // 1) Decompose the page into the content elements, characters
-        //    under the marks are removed during this step.
-        PDFRedactContentProcessor processor(page, m_document, m_fontCache, m_iccProfileCache, m_cms, m_optionalContentActivity, *m_meshQualitySettings, region);
+        //    under the marks are removed during this step. Content of the hidden
+        //    layers is decomposed too (no optional content activity), it is redacted
+        //    as well and written back into its layers, so it stays hidden.
+        PDFRedactContentProcessor processor(page, m_document, m_fontCache, m_iccProfileCache, m_cms, nullptr, *m_meshQualitySettings, region);
         QList<PDFRenderError> errors = processor.processContents();
         for (const PDFRenderError& error : errors)
         {
@@ -782,6 +784,18 @@ PDFDocument PDFRedact::perform(Options options)
         contentStreamBuilder.setFontDictionary(content.getFontDictionary());
         contentStreamBuilder.setGraphicStateDictionary(content.getGraphicStateDictionary());
         contentStreamBuilder.setShadingDictionary(content.getShadingDictionary());
+
+        // Optional content of the elements refers to the property lists of the page
+        // (the names of the layers, which the page already has, are kept)
+        PDFDictionaryBuilder pagePropertiesDictionary;
+        if (const PDFDictionary* pageResourcesDictionary = m_document->getDictionaryFromObject(page->getResources()))
+        {
+            if (const PDFDictionary* propertiesDictionary = m_document->getDictionaryFromObject(pageResourcesDictionary->get("Properties")))
+            {
+                pagePropertiesDictionary = PDFDictionaryBuilder(*propertiesDictionary);
+            }
+        }
+        contentStreamBuilder.setPropertiesDictionary(std::move(pagePropertiesDictionary));
 
         // XObject dictionary starts empty - forms are decomposed into the elements,
         // so the original forms (with the redacted content) are no longer used.
@@ -972,6 +986,7 @@ PDFDocument PDFRedact::perform(Options options)
             m_errors << PDFTranslationContext::tr("Page %1: %2").arg(pageIndex + 1).arg(error);
         }
 
+        PDFDictionaryBuilder propertiesDictionary = contentStreamBuilder.getPropertiesDictionary();
         PDFDictionaryBuilder fontDictionary = contentStreamBuilder.getFontDictionary();
         PDFDictionaryBuilder xobjectDictionary = contentStreamBuilder.getXObjectDictionary();
         PDFDictionaryBuilder graphicStateDictionary = contentStreamBuilder.getGraphicStateDictionary();
@@ -1012,6 +1027,7 @@ PDFDocument PDFRedact::perform(Options options)
         setResources("XObject", xobjectDictionary);
         setResources("ExtGState", graphicStateDictionary);
         setResources("Shading", shadingDictionary);
+        setResources("Properties", propertiesDictionary);
 
         // Page dictionary is replaced (not merged), so the categories of the resources,
         // which were regenerated, don't keep the original entries.

@@ -117,7 +117,7 @@ QString FixtureType::getShapeKey(FixtureMarkerShape shape)
     return QString();
 }
 
-QPolygonF FixtureType::getShapePolygon(FixtureMarkerShape shape, const QRectF& rect)
+QPolygonF FixtureType::getShapePolygon(FixtureMarkerShape shape, const QRectF& rect, int pageRotation)
 {
     const QRectF r = rect.normalized();
     QPolygonF polygon;
@@ -152,6 +152,18 @@ QPolygonF FixtureType::getShapePolygon(FixtureMarkerShape shape, const QRectF& r
         }
     }
 
+    pageRotation = ((pageRotation % 360) + 360) % 360;
+    if (pageRotation != 0)
+    {
+        // The page is displayed rotated clockwise, so the shape is rotated counterclockwise
+        // in the page coordinate system (y axis up), then it is upright on the screen
+        QTransform matrix;
+        matrix.translate(r.center().x(), r.center().y());
+        matrix.rotate(pageRotation);
+        matrix.translate(-r.center().x(), -r.center().y());
+        polygon = matrix.map(polygon);
+    }
+
     return polygon;
 }
 
@@ -182,6 +194,7 @@ FixtureCountData FixtureCountData::scan(const pdf::PDFDocument* document)
     pdf::PDFDocumentDataLoaderDecorator loader(document);
     const pdf::PDFCatalog* catalog = document->getCatalog();
     const size_t pageCount = catalog->getPageCount();
+    data.m_spaces = pdf::PDFSpaces::collect(document);
 
     for (size_t pageIndex = 0; pageIndex < pageCount; ++pageIndex)
     {
@@ -206,6 +219,10 @@ FixtureCountData FixtureCountData::scan(const pdf::PDFDocument* document)
             marker.typeName = typeName;
             marker.rect = loader.readRectangle(dictionary->get("Rect"), QRectF()).normalized();
             marker.size = loader.readNumberFromDictionary(dictionary, FIXTURE_SIZE_KEY, qMin(marker.rect.width(), marker.rect.height()));
+            if (const pdf::PDFSpace* space = pdf::PDFSpaces::findSpace(data.m_spaces, marker.pageIndex, marker.getCenter()))
+            {
+                marker.space = space->name;
+            }
             data.m_markers.push_back(marker);
             data.m_counts[typeName][marker.pageIndex] += 1;
 
@@ -233,6 +250,19 @@ FixtureCountData FixtureCountData::scan(const pdf::PDFDocument* document)
     }
 
     return data;
+}
+
+bool FixtureCountData::hasMarkersInSpaces() const
+{
+    return std::any_of(m_markers.cbegin(), m_markers.cend(), [](const FixtureMarker& marker) { return !marker.space.isEmpty(); });
+}
+
+int FixtureCountData::getSpaceCount(const QString& typeName, const QString& space) const
+{
+    return int(std::count_if(m_markers.cbegin(), m_markers.cend(), [&](const FixtureMarker& marker)
+    {
+        return marker.space == space && (typeName.isEmpty() || marker.typeName == typeName);
+    }));
 }
 
 int FixtureCountData::getCount(const QString& typeName, pdf::PDFInteger pageIndex) const
@@ -336,7 +366,8 @@ pdf::PDFObjectReference FixtureCountEditor::createMarker(pdf::PDFDocumentBuilder
                                                          pdf::PDFObjectReference pageReference,
                                                          const QPointF& center,
                                                          pdf::PDFReal size,
-                                                         const FixtureType& type)
+                                                         const FixtureType& type,
+                                                         int pageRotation)
 {
     constexpr pdf::PDFReal borderWidth = 1.0;
 
@@ -358,7 +389,7 @@ pdf::PDFObjectReference FixtureCountEditor::createMarker(pdf::PDFDocumentBuilder
 
         case FixtureMarkerShape::Diamond:
         case FixtureMarkerShape::Triangle:
-            annotation = builder->createAnnotationPolygon(pageReference, FixtureType::getShapePolygon(type.shape, rect), borderWidth, type.color, type.color, author, subject, contents);
+            annotation = builder->createAnnotationPolygon(pageReference, FixtureType::getShapePolygon(type.shape, rect, pageRotation), borderWidth, type.color, type.color, author, subject, contents);
             break;
 
         default:
@@ -460,7 +491,17 @@ bool FixtureCountEditor::changeMarkerType(pdf::PDFDocumentBuilder* builder,
     const pdf::PDFObjectReference pageReference = catalog->getPage(marker.pageIndex)->getPageReference();
     const pdf::PDFReal size = marker.size > 0.0 ? marker.size : qMin(marker.rect.width(), marker.rect.height());
     builder->removeAnnotation(pageReference, marker.annotation);
-    return createMarker(builder, pageReference, marker.getCenter(), size, type).isValid();
+    return createMarker(builder, pageReference, marker.getCenter(), size, type, getPageRotation(document, marker.pageIndex)).isValid();
+}
+
+int FixtureCountEditor::getPageRotation(const pdf::PDFDocument* document, pdf::PDFInteger pageIndex)
+{
+    if (!document || pageIndex < 0 || size_t(pageIndex) >= document->getCatalog()->getPageCount())
+    {
+        return 0;
+    }
+
+    return int(document->getCatalog()->getPage(size_t(pageIndex))->getPageRotation()) * 90;
 }
 
 pdf::PDFInteger FixtureCountHelper::getDestinationPageIndex(const pdf::PDFDocument* document, const pdf::PDFDestination& destination)
@@ -601,6 +642,72 @@ std::vector<QStringList> FixtureCountReport::createTable(const FixtureTypes& typ
     for (pdf::PDFInteger pageIndex : pages)
     {
         totals << QString::number(data.getTotalCount(pageIndex));
+    }
+    totals << QString::number(data.getTotalCount());
+    table.push_back(totals);
+
+    return table;
+}
+
+std::vector<QStringList> FixtureCountReport::createSpaceTable(const FixtureTypes& types, const FixtureCountData& data)
+{
+    std::vector<QStringList> table;
+    if (!data.hasMarkersInSpaces())
+    {
+        return table;
+    }
+
+    // Spaces with at least one marker, then the markers outside of all spaces
+    QStringList spaces;
+    for (const QString& space : data.getSpaceNames())
+    {
+        if (data.getSpaceCount(QString(), space) > 0)
+        {
+            spaces << space;
+        }
+    }
+    if (data.getSpaceCount(QString(), QString()) > 0)
+    {
+        spaces << QString();
+    }
+
+    QStringList header;
+    header << QCoreApplication::translate("pdfplugin::FixtureCountReport", "Type");
+    header << QCoreApplication::translate("pdfplugin::FixtureCountReport", "Description");
+    for (const QString& space : spaces)
+    {
+        header << pdf::PDFSpaces::getDisplayName(space);
+    }
+    header << QCoreApplication::translate("pdfplugin::FixtureCountReport", "Total");
+    table.push_back(header);
+
+    FixtureTypes allTypes = types;
+    for (const FixtureType& type : data.getTypes())
+    {
+        auto it = std::find_if(allTypes.cbegin(), allTypes.cend(), [&type](const FixtureType& item) { return item.name == type.name; });
+        if (it == allTypes.cend())
+        {
+            allTypes.push_back(type);
+        }
+    }
+
+    for (const FixtureType& type : allTypes)
+    {
+        QStringList row;
+        row << type.name << type.description;
+        for (const QString& space : spaces)
+        {
+            row << QString::number(data.getSpaceCount(type.name, space));
+        }
+        row << QString::number(data.getCount(type.name));
+        table.push_back(row);
+    }
+
+    QStringList totals;
+    totals << QCoreApplication::translate("pdfplugin::FixtureCountReport", "Total") << QString();
+    for (const QString& space : spaces)
+    {
+        totals << QString::number(data.getSpaceCount(QString(), space));
     }
     totals << QString::number(data.getTotalCount());
     table.push_back(totals);

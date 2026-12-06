@@ -24,8 +24,15 @@
 #include "ui_pdfeditormainwindow.h"
 
 #include "pdfaboutdialog.h"
+#include "pdfupdatechecker.h"
+#include "pdfdocumentcreator.h"
 #include "pdfsidebarwidget.h"
+#include "pdfpageorganizerui.h"
+
+#include <QTimer>
+#include <QPointer>
 #include "pdfmarkupslistwidget.h"
+#include "pdfmarkuplayerscontroller.h"
 #include "pdftoolchestwidget.h"
 #include "pdfplacemarkuptool.h"
 #include "pdfwidgetannotation.h"
@@ -446,6 +453,13 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     ui->menuTools->addAction(m_compareDocumentsAction);
     m_actionManager->setAction(PDFActionManager::CompareDocuments, m_compareDocumentsAction);
 
+    // New PDF document from images, photos and Office files (also without an open document)
+    m_createDocumentAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-create-pdf")), tr("Create PDF from &Files..."), this);
+    m_createDocumentAction->setObjectName("actionCreateDocument");
+    m_createDocumentAction->setToolTip(tr("Create a PDF document from photos, images (JPEG, PNG, TIFF), Word, Excel and PowerPoint files"));
+    ui->menuFile->addAction(m_createDocumentAction);
+    m_actionManager->setAction(PDFActionManager::CreateDocument, m_createDocumentAction);
+
     // Sheets replaced by a new revision, the markups stay on them
     m_replaceSheetsAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-replace-sheets")), tr("&Replace Sheets..."), this);
     m_replaceSheetsAction->setObjectName("actionReplaceSheets");
@@ -469,6 +483,14 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     m_revisionOverlayAction->setToolTip(tr("Show an older revision of the sheet over the page in the view: drawing only in the old revision is red, only in the current revision green, aligned automatically"));
     connect(m_revisionOverlayAction, &QAction::toggled, this, &PDFEditorMainWindow::setRevisionOverlayVisible);
     ui->menuView->addAction(m_revisionOverlayAction);
+
+    // Several files as one plan set (the panel belongs to the window with the tabs)
+    m_planSetAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-plan-set")), tr("Plan &Set"), this);
+    m_planSetAction->setObjectName("actionPlanSet");
+    m_planSetAction->setCheckable(true);
+    m_planSetAction->setEnabled(false);
+    m_planSetAction->setToolTip(tr("Open several PDF files as one plan set: one sheet list, one markups list, one count, one takeoff and Find in all files"));
+    ui->menuView->addAction(m_planSetAction);
     m_actionManager->setAction(PDFActionManager::Optimize, ui->actionOptimize);
     m_actionManager->setAction(PDFActionManager::OptimizeImages, ui->actionOptimizeImages);
     m_actionManager->setAction(PDFActionManager::Sanitize, ui->actionSanitize);
@@ -485,6 +507,19 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     ui->menuInsert->addAction(m_sheetLinksAction);
     ui->menuInsert->addAction(m_removeSheetLinksAction);
     m_actionManager->setAction(PDFActionManager::SheetLinks, m_sheetLinksAction);
+
+    // Newer build published on GitHub by the daily build, see PDFUpdateNotifier
+    m_checkForUpdatesAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-update")), tr("Check for &Updates..."), this);
+    m_checkForUpdatesAction->setObjectName("actionCheckForUpdates");
+    m_checkForUpdatesAction->setToolTip(tr("Look for a newer build of the editor and install it"));
+    connect(m_checkForUpdatesAction, &QAction::triggered, this, [this]()
+    {
+        if (!m_updateNotifier)
+        {
+            m_updateNotifier = new PDFUpdateNotifier(this);
+        }
+        m_updateNotifier->checkNow();
+    });
     m_actionManager->setAction(PDFActionManager::RemoveSheetLinks, m_removeSheetLinksAction);
     m_nameSheetsAction = new QAction(PDFEditorMainWindowHelper::getThemedIcon(QStringLiteral("outline")), tr("&Name Sheets..."), this);
     m_nameSheetsAction->setObjectName("actionNameSheets");
@@ -517,6 +552,12 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     m_actionManager->setAction(PDFActionManager::ToolSelectText, ui->actionSelectText);
     m_actionManager->setAction(PDFActionManager::ToolSelectTable, ui->actionSelectTable);
     m_actionManager->setAction(PDFActionManager::ToolMagnifier, ui->actionMagnifier);
+    QAction* zoomBoxAction = new QAction(QIcon(":/resources/zoom-box.svg"), tr("Zoom &Box"), this);
+    zoomBoxAction->setObjectName("actionZoomBox");
+    zoomBoxAction->setCheckable(true);
+    zoomBoxAction->setToolTip(tr("Zoom Box (Z): drag a rectangle around a detail to zoom into it"));
+    addAction(zoomBoxAction);
+    m_actionManager->setAction(PDFActionManager::ToolZoomBox, zoomBoxAction);
     m_actionManager->setAction(PDFActionManager::ToolScreenshot, ui->actionScreenshot);
     m_actionManager->setAction(PDFActionManager::ToolExtractImage, ui->actionExtractImage);
     m_actionManager->setAction(PDFActionManager::BookmarkPage, ui->actionBookmarkPage);
@@ -532,6 +573,7 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
         ui->menuFile->insertAction(ui->actionClearRecentFileHistory, action);
     }
     m_programController->getRecentFileManager()->setClearRecentFileHistoryAction(ui->actionClearRecentFileHistory);
+    m_programController->getRecentFileManager()->installMenu(ui->menuFile);
     ui->menuFile->insertSeparator(ui->actionQuit);
 
     connect(ui->actionQuit, &QAction::triggered, this, &PDFEditorMainWindow::onActionQuitTriggered);
@@ -601,6 +643,11 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     setFocusProxy(m_programController->getPdfWidget());
 
     m_sidebarWidget = new PDFSidebarWidget(m_programController->getPdfWidget()->getDrawWidgetProxy(), m_programController->getTextToSpeech(), m_programController->getCertificateStore(), m_programController->getBookmarkManager(), m_programController->getSettings(), true, this);
+    if (PDFPageOrganizerUI* pageOrganizer = m_sidebarWidget->getPageOrganizer())
+    {
+        // Insert and split start in the folder of the document
+        pageOrganizer->setFileNameProvider([this]() { return m_programController->getOriginalFileName(); });
+    }
     m_sidebarDockWidget = new QDockWidget(tr("&Sidebar"), this);
     m_sidebarDockWidget->setObjectName("SidebarDockWidget");
     m_sidebarDockWidget->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
@@ -748,6 +795,21 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     }
     ui->menuView->addSeparator();
     ui->menuView->addAction(m_markupsListAction);
+
+    // Markup layers and custom captions
+    m_markupLayersController = new PDFMarkupLayersController(m_programController, this, this);
+    auto extendContextMenu = [this](QMenu* menu, const std::vector<pdf::PDFObjectReference>& annotations) { m_markupLayersController->fillContextMenu(menu, annotations); };
+    m_markupsListWidget->setContextMenuExtender(extendContextMenu);
+    m_programController->getAnnotationManager()->setContextMenuExtender(extendContextMenu);
+    m_programController->setDocumentModifiedFilter([this](const pdf::PDFDocument* oldDocument, pdf::PDFModifiedDocument document)
+    {
+        return m_markupLayersController->filterModifiedDocument(oldDocument, std::move(document));
+    });
+    if (m_ribbon)
+    {
+        m_ribbon->getGroup("comment", "manage", tr("Manage"))->addMenu(PDFRibbonButton::Size::Large, tr("Markup Layers"), PDFEditorMainWindowHelper::getThemedIcon(QStringLiteral("ribbon-markup-layers")), m_markupLayersController->getLayersMenu());
+        m_ribbon->getGroup("measure", "results", tr("Measurements"))->addLargeAction(m_markupLayersController->getCaptionAction(), tr("Caption"));
+    }
 
     createToolChest();
 
@@ -1031,6 +1093,7 @@ void PDFEditorMainWindow::createRibbon()
     group->addLargeAction(ui->actionFitPage);
     group->addLargeAction(ui->actionFitWidth);
     group->addSmallAction(ui->actionFitHeight);
+    group->addSmallAction(m_actionManager->getAction(PDFActionManager::ToolZoomBox));
     group->addSmallAction(ui->actionRotateLeft, tr("Rotate View Left"));
     group->addSmallAction(ui->actionRotateRight, tr("Rotate View Right"));
 
@@ -1041,6 +1104,7 @@ void PDFEditorMainWindow::createRibbon()
     group->addActionList(Size::Large, { ui->actionCreateCloudRectangle, ui->actionCreateCloudPolygon });
 
     group = m_ribbon->getGroup("home", "convert", tr("Convert"));
+    group->addLargeAction(m_createDocumentAction, tr("Create PDF"));
     group->addLargeAction(ui->actionMakeSearchable, tr("Make Searchable"));
     group->addLargeAction(ui->actionExport_to_Word, tr("To Word"));
 
@@ -1117,6 +1181,7 @@ void PDFEditorMainWindow::createRibbon()
 
     // Lighting: tools made for the lighting plans (fixture count plugin)
     m_ribbon->getGroup("lighting", "count", tr("Fixture Count"));
+    m_ribbon->getGroup("lighting", "spaces", tr("Spaces"));
     m_ribbon->getGroup("lighting", "legend", tr("Legend"));
     m_ribbon->getGroup("lighting", "footcandles", tr("Footcandles"));
     m_ribbon->getGroup("lighting", "schedule", tr("Schedule"));
@@ -1138,7 +1203,10 @@ void PDFEditorMainWindow::createRibbon()
     group->addSmallAction(ui->actionInsertPageNumbers, tr("Page Numbers"));
     group->addSmallAction(ui->actionRemoveStamps, tr("Remove"));
 
-    // Forms
+    // Forms - groups of the form designer (plugin) are in front of the filling
+    m_ribbon->getGroup("forms", "create", tr("Prepare Form"));
+    m_ribbon->getGroup("forms", "field", tr("Field"));
+
     group = m_ribbon->getGroup("forms", "fill", tr("Fill In"));
     group->addLargeAction(m_handToolAction, tr("Fill Form"));
     group->addLargeAction(ui->actionCreateTypewriter);
@@ -1161,7 +1229,8 @@ void PDFEditorMainWindow::createRibbon()
     group->addLargeAction(ui->actionSend_by_E_Mail, tr("E-Mail"));
 
     // Scanner (plugin) is in front of the optimization
-    m_ribbon->getGroup("convert", "create", tr("Create"));
+    group = m_ribbon->getGroup("convert", "create", tr("Create"));
+    group->addLargeAction(m_createDocumentAction, tr("From Files"));
 
     group = m_ribbon->getGroup("convert", "batch", tr("Batch"));
     group->addLargeAction(ui->actionBatchProcessing, tr("Batch Process"));
@@ -1182,6 +1251,7 @@ void PDFEditorMainWindow::createRibbon()
     group->addLargeAction(m_navigationPaneAction);
     group->addLargeAction(ui->actionFullscreenMode, tr("Full Screen"));
     group->addLargeAction(m_splitViewAction, tr("Split View"));
+    group->addLargeAction(m_planSetAction, tr("Plan Set"));
 
     group = m_ribbon->getGroup("view", "layout", tr("Page Layout"));
     group->addSmallAction(ui->actionPageLayoutSinglePage);
@@ -1232,6 +1302,7 @@ void PDFEditorMainWindow::createRibbon()
 
     group = m_ribbon->getGroup("help", "about", tr("About"));
     group->addLargeAction(ui->actionAbout);
+    group->addLargeAction(m_checkForUpdatesAction, tr("Updates"));
     group->addLargeAction(ui->actionGetSource);
     group->addLargeAction(ui->actionBecomeASponsor, tr("Sponsor"));
 
@@ -1525,6 +1596,14 @@ QMenu* PDFEditorMainWindow::addPluginUserInterface(pdf::PDFPlugin* plugin,
                              { "dimensiontool_CalibrateAction", "dimensiontool_ScaleAction", "dimensiontool_ScaleRegionAction" },
                              { "dimensiontool_ScalePerSheetAction", "dimensiontool_SnapToDrawingAction", "dimensiontool_ShowScaleRegionsAction" }, texts);
         Helper::placeActions(m_ribbon->getGroup("measure", "measure", tr("Measure")), remainingActions, measureTools.mid(0, 3), measureTools.mid(3), texts);
+        Helper::placeActions(m_ribbon->getGroup("measure", "multiply", tr("Shapes")), remainingActions,
+                             { "dimensiontool_MultiplyAction", "dimensiontool_DrawingLineAction" },
+                             { "dimensiontool_OffsetAction", "dimensiontool_RoundCornersAction", "dimensiontool_ConvertMarkupAction" },
+                             { { "dimensiontool_MultiplyAction", tr("Multiply") },
+                               { "dimensiontool_DrawingLineAction", tr("Pick Line") },
+                               { "dimensiontool_OffsetAction", tr("Offset") },
+                               { "dimensiontool_RoundCornersAction", tr("Round Corners") },
+                               { "dimensiontool_ConvertMarkupAction", tr("Convert To") } });
         Helper::placeActions(m_ribbon->getGroup("measure", "results", tr("Measurements")), remainingActions,
                              { "dimensiontool_ShowDimensionsAction", "dimensiontool_ExportAction" },
                              { "dimensiontool_ConvertToAnnotationsAction", "dimensiontool_ClearDimensionsAction", "dimensiontool_SettingsAction" }, texts);
@@ -1554,6 +1633,9 @@ QMenu* PDFEditorMainWindow::addPluginUserInterface(pdf::PDFPlugin* plugin,
                                { "fixturecount_FindAllSheetsAction", tr("All Sheets") }, { "fixturecount_SameTagAction", tr("Same Tag") } });
 
         // Lighting tools of the same plugin have their own groups on the Lighting tab
+        Helper::placeActions(m_ribbon->getGroup("lighting", "spaces", tr("Spaces")), remainingActions,
+                             { "lighting_SpaceAction" }, { "lighting_RenameSpaceAction" },
+                             { { "lighting_SpaceAction", tr("Space") }, { "lighting_RenameSpaceAction", tr("Rename") } });
         Helper::placeActions(m_ribbon->getGroup("lighting", "legend", tr("Legend")), remainingActions,
                              { "lighting_PlaceSheetLegendAction", "lighting_PlaceSetLegendAction" }, { "lighting_UpdateTablesAction" },
                              { { "lighting_PlaceSheetLegendAction", tr("Sheet Legend") }, { "lighting_PlaceSetLegendAction", tr("Set Legend") },
@@ -1562,8 +1644,8 @@ QMenu* PDFEditorMainWindow::addPluginUserInterface(pdf::PDFPlugin* plugin,
                              { "lighting_FootcandleStatsAction", "lighting_CodeCheckAction" }, { },
                              { { "lighting_FootcandleStatsAction", tr("Grid Stats") }, { "lighting_CodeCheckAction", tr("Code Check") } });
         Helper::placeActions(m_ribbon->getGroup("lighting", "schedule", tr("Schedule")), remainingActions,
-                             { "lighting_ReadScheduleAction", "lighting_ScheduleCheckAction" }, { },
-                             { { "lighting_ReadScheduleAction", tr("Read Schedule") }, { "lighting_ScheduleCheckAction", tr("Check Plan") } });
+                             { "lighting_ReadScheduleAction", "lighting_ScheduleCheckAction", "lighting_SubmittalPackageAction" }, { },
+                             { { "lighting_ReadScheduleAction", tr("Read Schedule") }, { "lighting_ScheduleCheckAction", tr("Check Plan") }, { "lighting_SubmittalPackageAction", tr("Submittal") } });
         Helper::placeActions(m_ribbon->getGroup("lighting", "wire", tr("Wire Takeoff")), remainingActions,
                              { "lighting_WireRunAction", "lighting_WireTakeoffAction" }, { },
                              { { "lighting_WireRunAction", tr("Wire Run") }, { "lighting_WireTakeoffAction", tr("Takeoff") } });
@@ -1577,6 +1659,20 @@ QMenu* PDFEditorMainWindow::addPluginUserInterface(pdf::PDFPlugin* plugin,
                              { { "editortool_editPageTextAction", tr("Edit Text") }, { "editortool_replacePageTextAction", tr("Replace Text") } });
         Helper::placeRemainingActions(group, remainingActions, tr("Insert"), Helper::getThemedIcon(QStringLiteral("annot-polygon")), { "editortool_undoAction", "editortool_redoAction", "editortool_clearAction" });
         Helper::placeActions(group, remainingActions, { }, { "editortool_undoAction", "editortool_redoAction", "editortool_clearAction" });
+    }
+    else if (pluginName == QLatin1String("FormDesigner"))
+    {
+        std::vector<QAction*> remainingActions = actions;
+        Helper::placeActions(m_ribbon->getGroup("forms", "create", tr("Prepare Form")), remainingActions,
+                             { "formdesigner_SelectFieldsAction", "formdesigner_TextFieldAction", "formdesigner_CheckBoxAction", "formdesigner_DetectFieldsAction" },
+                             { "formdesigner_RadioButtonAction", "formdesigner_DropdownAction", "formdesigner_ListBoxAction",
+                               "formdesigner_SignatureAction", "formdesigner_ButtonAction" },
+                             { { "formdesigner_SelectFieldsAction", tr("Select Fields") }, { "formdesigner_SignatureAction", tr("Signature") },
+                               { "formdesigner_DetectFieldsAction", tr("Detect Fields") } });
+        PDFRibbonGroup* group = m_ribbon->getGroup("forms", "field", tr("Field"));
+        Helper::placeActions(group, remainingActions, { "formdesigner_PropertiesAction" }, { "formdesigner_DuplicateAction", "formdesigner_DeleteAction" },
+                             { { "formdesigner_PropertiesAction", tr("Properties") }, { "formdesigner_DuplicateAction", tr("Duplicate") }, { "formdesigner_DeleteAction", tr("Delete") } });
+        Helper::placeRemainingActions(group, remainingActions, tr("Arrange"), Helper::getThemedIcon(QStringLiteral("ribbon-comments-list")));
     }
     else if (pluginName == QLatin1String("Signature"))
     {
@@ -2033,6 +2129,26 @@ void PDFEditorMainWindow::dropEvent(QDropEvent* event)
         // Links from a web browser etc. are not files, they would open an empty failed document
         QList<QUrl> urls = event->mimeData()->urls();
         urls.removeIf([](const QUrl& url) { return !url.isLocalFile(); });
+
+        // Images and Office files dropped together become one new PDF document
+        QStringList convertibleFiles;
+        for (const QUrl& url : urls)
+        {
+            if (pdf::PDFDocumentCreator::isConvertibleFile(url.toLocalFile()))
+            {
+                convertibleFiles << url.toLocalFile();
+            }
+        }
+        urls.removeIf([](const QUrl& url) { return pdf::PDFDocumentCreator::isConvertibleFile(url.toLocalFile()); });
+
+        if (!convertibleFiles.isEmpty())
+        {
+            // The dialog is shown after the drop, so the source of the drag is not blocked by it
+            QPointer<PDFProgramController> programController(m_programController);
+            QTimer::singleShot(0, this, [programController, convertibleFiles]() { if (programController) { programController->createDocumentFromFiles(convertibleFiles); } });
+            event->acceptProposedAction();
+        }
+
         if (urls.size() == 1)
         {
             m_programController->requestOpenDocument(urls.front().toLocalFile());

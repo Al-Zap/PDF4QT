@@ -315,6 +315,17 @@ bool EditorPlugin::updatePageContent(pdf::PDFInteger pageIndex,
     contentStreamBuilder.setGraphicStateDictionary(editedPageContent.getGraphicStateDictionary());
     contentStreamBuilder.setShadingDictionary(editedPageContent.getShadingDictionary());
 
+    // Edited elements stay in their layers, the layers refer to the property lists of the page
+    pdf::PDFDictionaryBuilder pagePropertiesDictionary;
+    if (const pdf::PDFDictionary* pageResourcesDictionary = m_document->getDictionaryFromObject(page->getResources()))
+    {
+        if (const pdf::PDFDictionary* propertiesDictionary = m_document->getDictionaryFromObject(pageResourcesDictionary->get("Properties")))
+        {
+            pagePropertiesDictionary = pdf::PDFDictionaryBuilder(*propertiesDictionary);
+        }
+    }
+    contentStreamBuilder.setPropertiesDictionary(std::move(pagePropertiesDictionary));
+
     for (const pdf::PDFPageContentElement* element : elements)
     {
         const pdf::PDFPageContentElementEdited* editedElement = element->asElementEdited();
@@ -425,6 +436,7 @@ bool EditorPlugin::updatePageContent(pdf::PDFInteger pageIndex,
         }
     }
 
+    pdf::PDFDictionaryBuilder propertiesDictionary = contentStreamBuilder.getPropertiesDictionary();
     pdf::PDFDictionaryBuilder fontDictionary = contentStreamBuilder.getFontDictionary();
     pdf::PDFDictionaryBuilder xobjectDictionary = contentStreamBuilder.getXObjectDictionary();
     pdf::PDFDictionaryBuilder graphicStateDictionary = contentStreamBuilder.getGraphicStateDictionary();
@@ -472,6 +484,7 @@ bool EditorPlugin::updatePageContent(pdf::PDFInteger pageIndex,
     setResources("XObject", xobjectDictionary);
     setResources("ExtGState", graphicStateDictionary);
     setResources("Shading", shadingDictionary);
+    setResources("Properties", propertiesDictionary);
 
     pdf::PDFObjectFactory factory;
     factory.beginDictionary();

@@ -18,5 +18,10 @@
         <file>show-scale-regions.svg</file>
         <file>export-measurements.svg</file>
         <file>convert-to-annotations.svg</file>
+        <file>multiply.svg</file>
+        <file>offset.svg</file>
+        <file>round-corners.svg</file>
+        <file>convert-markup.svg</file>
+        <file>drawing-line.svg</file>
     </qresource>
 </RCC>

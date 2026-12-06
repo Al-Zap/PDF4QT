@@ -32,6 +32,7 @@
 #include "lightingtable.h"
 #include "lightingtext.h"
 #include "lightingtools.h"
+#include "submittalpackagedialog.h"
 #include "wiretakeoff.h"
 
 #include "pdfannotation.h"
@@ -49,6 +50,9 @@
 #include "pdftextlayoutgenerator.h"
 #include "pdfwidgettool.h"
 
+#include "pdfspaces.h"
+#include "pdfmeasure.h"
+
 #include <QtTest>
 #include <QAction>
 #include <QApplication>
@@ -56,6 +60,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPainter>
@@ -125,8 +130,10 @@ private slots:
     void codeCheckToolReadsTable();
     void codeCheckToolOfCalculationPoints();
     void scheduleToolCreatesTypes();
+    void scheduleToolOpensSubmittalPackage();
     void scheduleCheckTool();
     void wireRunToolCreatesRun();
+    void spaceToolCreatesSpace();
 
     void footcandleDialog();
     void codeCheckDialog();
@@ -2190,7 +2197,10 @@ void LightingToolsTest::placeLegendByClick()
     // Actions are disabled without a document
     fixture.lighting.setDocument(nullptr);
     QVERIFY(!fixture.action("lighting_PlaceSheetLegendAction")->isEnabled());
-    QCOMPARE(fixture.lighting.getActions().size(), size_t(9));
+    QCOMPARE(fixture.lighting.getActions().size(), size_t(12));
+
+    // The submittal package does not need a document
+    QVERIFY(fixture.action("lighting_SubmittalPackageAction")->isEnabled());
 }
 
 void LightingToolsTest::footcandleToolPlacesTable()
@@ -2439,6 +2449,57 @@ void LightingToolsTest::scheduleToolCreatesTypes()
     QCOMPARE(fixture.modificationCount, 0);
 }
 
+void LightingToolsTest::scheduleToolOpensSubmittalPackage()
+{
+    QByteArray content;
+    content += "BT /F1 8 Tf 100 680 Td (TYPE) Tj ET\n";
+    content += "BT /F1 8 Tf 150 680 Td (DESCRIPTION) Tj ET\n";
+    content += "BT /F1 8 Tf 100 665 Td (SA) Tj ET\n";
+    content += "BT /F1 8 Tf 150 665 Td (LED AREA LIGHT) Tj ET\n";
+    content += "BT /F1 8 Tf 100 650 Td (WP) Tj ET\n";
+    content += "BT /F1 8 Tf 150 650 Td (WALL PACK) Tj ET\n";
+    LightingFixture fixture(readPdf(createPdf(content, QSizeF(800, 800))));
+
+    // Types of the schedule go to the submittal package (also types, which exist in the count)
+    fixture.types = { type("SA", FixtureMarkerShape::Circle, Qt::red) };
+    fixture.action("lighting_ReadScheduleAction")->trigger();
+    LightingShapeTool* tool = fixture.activeTool();
+    QVERIFY(tool);
+
+    QStringList rows;
+    std::function<void(QDialog*)> handleSubmittal = [&rows, &handleSubmittal](QDialog* dialog)
+    {
+        SubmittalPackageDialog* submittalDialog = qobject_cast<SubmittalPackageDialog*>(dialog);
+        if (!submittalDialog)
+        {
+            handleNextDialog(handleSubmittal);
+            return;
+        }
+        for (const pdf::PDFSubmittalItem& item : submittalDialog->getItems())
+        {
+            rows << item.type + ": " + item.description;
+        }
+        submittalDialog->reject();
+    };
+    handleNextDialog([&handleSubmittal](QDialog* dialog)
+    {
+        dialog->findChild<QPushButton*>("submittalButton")->click();
+        handleNextDialog(handleSubmittal);
+    });
+    fixture.drag(tool, QPointF(90, 690), QPointF(400, 640));
+
+    QCOMPARE(rows, QStringList({ "SA: LED AREA LIGHT", "WP: WALL PACK" }));
+    QVERIFY(fixture.importedTypes.empty());
+    QVERIFY(!fixture.tools.getActiveTool());
+    QCOMPARE(fixture.modificationCount, 0);
+
+    // The ribbon button starts with the types of the count
+    rows.clear();
+    handleNextDialog(handleSubmittal);
+    fixture.action("lighting_SubmittalPackageAction")->trigger();
+    QCOMPARE(rows, QStringList({ "SA: " }));
+}
+
 void LightingToolsTest::scheduleCheckTool()
 {
     // Schedule on the top of the sheet, the plan below it
@@ -2605,6 +2666,151 @@ void LightingToolsTest::wireRunToolCreatesRun()
     fixture.click(fixture.activeTool(), QPointF(50, 650));
     QCOMPARE(fixture.modificationCount, 2);
     QCOMPARE(LightingTableWriter::scan(fixture.document.data(), LightingTableKind::WireTakeoff).size(), size_t(2));
+}
+
+void LightingToolsTest::spaceToolCreatesSpace()
+{
+    // Measure of the sheet: one point is one foot
+    PDFObjectFactory factory;
+    auto createFormat = [&factory](const char* unit)
+    {
+        factory.beginArray();
+        factory.beginDictionary();
+        factory.beginDictionaryItem("Type");
+        factory << WrapName("NumberFormat");
+        factory.endDictionaryItem();
+        factory.beginDictionaryItem("U");
+        factory << QString::fromLatin1(unit);
+        factory.endDictionaryItem();
+        factory.beginDictionaryItem("C");
+        factory << 1.0;
+        factory.endDictionaryItem();
+        factory.endDictionary();
+        factory.endArray();
+    };
+    factory.beginDictionary();
+    factory.beginDictionaryItem("Type");
+    factory << WrapName("Measure");
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("Subtype");
+    factory << WrapName("RL");
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("R");
+    factory << QString("1 in = 72 ft");
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("X");
+    createFormat("ft");
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("A");
+    createFormat("sq ft");
+    factory.endDictionaryItem();
+    factory.endDictionary();
+
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 720, 720));
+    PDFViewport::addViewport(&builder, page, PDFViewport::createViewport(QRectF(0, 0, 720, 720), "Site", factory.takeObject(), false));
+    LightingFixture fixture(builder.build());
+
+    fixture.action("lighting_SpaceAction")->trigger();
+    LightingShapeTool* tool = fixture.activeTool();
+    QVERIFY(tool);
+    QCOMPARE(tool->getMode(), LightingShapeTool::Mode::Area);
+
+    // Polygon of 288 x 144 pt, the sheet has the scale 1 pt = 1 ft
+    QString defaultName;
+    QString areaText;
+    handleNextDialog([&](QDialog* dialog)
+    {
+        QComboBox* nameComboBox = dialog->findChild<QComboBox*>("spaceNameComboBox");
+        defaultName = nameComboBox->currentText();
+        QLabel* areaLabel = dialog->findChild<QLabel*>("spaceAreaLabel");
+        areaText = areaLabel ? areaLabel->text() : QString();
+        nameComboBox->setCurrentText("  Lot   A ");
+        dialog->accept();
+    });
+    fixture.click(tool, QPointF(72, 72));
+    fixture.click(tool, QPointF(360, 72));
+    fixture.click(tool, QPointF(360, 216));
+    fixture.click(tool, QPointF(72, 216));
+    fixture.key(tool, Qt::Key_Return);
+
+    QCOMPARE(defaultName, QString("Space 1"));
+    QVERIFY2(areaText.endsWith("sq ft"), qPrintable(areaText));
+    QVERIFY2(QString(areaText).remove(QRegularExpression("[^0-9]")) == QString("41472"), qPrintable(areaText));
+    QCOMPARE(fixture.modificationCount, 1);
+
+    PDFSpaceList spaces = PDFSpaces::collect(fixture.document.data());
+    QCOMPARE(spaces.size(), size_t(1));
+    QCOMPARE(spaces.front().name, QString("Lot A"));
+    QCOMPARE(spaces.front().pageIndex, PDFInteger(0));
+    QVERIFY(qAbs(spaces.front().area - 288.0 * 144.0) < 1.0);
+    const QColor firstColor = spaces.front().color;
+
+    // Second space of the same name (another part of the lot) keeps the color of the lot,
+    // the existing names are offered; an empty name is refused
+    QStringList offeredNames;
+    bool refused = false;
+    handleNextDialog([&](QDialog* dialog)
+    {
+        QComboBox* nameComboBox = dialog->findChild<QComboBox*>("spaceNameComboBox");
+        for (int i = 0; i < nameComboBox->count(); ++i)
+        {
+            offeredNames << nameComboBox->itemText(i);
+        }
+        nameComboBox->setCurrentText(QString());
+        handleNextDialog([](QDialog* messageBox) { messageBox->accept(); });
+        dialog->accept();
+        refused = dialog->isVisible();
+        nameComboBox->setCurrentText("Lot A");
+        dialog->accept();
+    });
+    fixture.click(tool, QPointF(400, 400));
+    fixture.click(tool, QPointF(500, 400));
+    fixture.click(tool, QPointF(500, 500));
+    fixture.key(tool, Qt::Key_Return);
+
+    QVERIFY(refused);
+    QCOMPARE(offeredNames, QStringList({ "Lot A" }));
+    QCOMPARE(fixture.modificationCount, 2);
+    spaces = PDFSpaces::collect(fixture.document.data());
+    QCOMPARE(spaces.size(), size_t(2));
+    QCOMPARE(PDFSpaces::getSpaceNames(spaces), QStringList({ "Lot A" }));
+    QCOMPARE(spaces[0].color, firstColor);
+    QCOMPARE(spaces[1].color, firstColor);
+
+    // Cancelled dialog creates nothing
+    handleNextDialog([](QDialog* dialog) { dialog->reject(); });
+    fixture.click(tool, QPointF(100, 500));
+    fixture.click(tool, QPointF(200, 500));
+    fixture.click(tool, QPointF(200, 600));
+    fixture.key(tool, Qt::Key_Return);
+    QCOMPARE(fixture.modificationCount, 2);
+    fixture.tools.setActiveTool(nullptr);
+
+    // Rename on all sheets
+    QStringList renameItems;
+    QString renameText;
+    handleNextDialog([&](QDialog* dialog)
+    {
+        QInputDialog* itemDialog = qobject_cast<QInputDialog*>(dialog);
+        renameItems = itemDialog ? itemDialog->comboBoxItems() : QStringList();
+        handleNextDialog([&](QDialog* textDialog)
+        {
+            QInputDialog* inputDialog = qobject_cast<QInputDialog*>(textDialog);
+            renameText = inputDialog ? inputDialog->textValue() : QString();
+            if (inputDialog)
+            {
+                inputDialog->setTextValue("Phase 1");
+            }
+            textDialog->accept();
+        });
+        dialog->accept();
+    });
+    fixture.action("lighting_RenameSpaceAction")->trigger();
+    QCOMPARE(renameItems, QStringList({ "Lot A" }));
+    QCOMPARE(renameText, QString("Lot A"));
+    QCOMPARE(fixture.modificationCount, 3);
+    QCOMPARE(PDFSpaces::getSpaceNames(PDFSpaces::collect(fixture.document.data())), QStringList({ "Phase 1" }));
 }
 
 void LightingToolsTest::footcandleDialog()

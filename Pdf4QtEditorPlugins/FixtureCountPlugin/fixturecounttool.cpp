@@ -89,7 +89,7 @@ void FixtureCountTool::drawPage(QPainter* painter,
     }
 
     const QRectF rect(m_hoverPagePoint.x() - m_markerSize * 0.5, m_hoverPagePoint.y() - m_markerSize * 0.5, m_markerSize, m_markerSize);
-    const QPolygonF polygon = pagePointToDevicePointMatrix.map(FixtureType::getShapePolygon(m_currentType.shape, rect));
+    const QPolygonF polygon = pagePointToDevicePointMatrix.map(FixtureType::getShapePolygon(m_currentType.shape, rect, FixtureCountEditor::getPageRotation(getDocument(), pageIndex)));
 
     QColor color = convertor.convert(m_currentType.color, false, false);
     QColor fillColor = color;

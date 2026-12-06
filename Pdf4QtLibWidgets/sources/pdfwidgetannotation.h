@@ -37,6 +37,7 @@
 #include <optional>
 #include <functional>
 
+class QMenu;
 class QMimeData;
 
 namespace pdf
@@ -211,6 +212,12 @@ public:
     /// Returns references of the selected annotations
     std::vector<PDFObjectReference> getSelectedAnnotations() const;
 
+    /// Function called before the context menu of the annotations is shown, so the
+    /// application can add its own commands for the annotations (the selected
+    /// annotations, or a hidden annotation chosen in the sidebar).
+    using ContextMenuExtender = std::function<void(QMenu*, const std::vector<PDFObjectReference>&)>;
+    void setContextMenuExtender(ContextMenuExtender extender) { m_contextMenuExtender = std::move(extender); }
+
     /// Returns true, if the annotation is selected
     bool isAnnotationSelected(PDFObjectReference annotation) const;
 
@@ -325,6 +332,19 @@ public:
     /// \returns true, if the annotation has been modified
     bool removeAnnotationCalloutLine(PDFObjectReference annotation);
 
+    /// Fits the text box of a free text annotation to its text: the width to the
+    /// longest line (at most up to the right edge of the page, longer lines are wrapped),
+    /// the height to the lines. The left and the upper edge of the text box stay.
+    /// \returns true, if the annotation has been modified
+    bool fitAnnotationTextToContents(PDFObjectReference annotation);
+
+    /// Selects the next (or the previous) of the annotations, which overlap at the given
+    /// position, after the selected one (Tab / Shift + Tab, the same as Alt + click).
+    /// \param widgetPos Position in the widget (usually the position of the cursor)
+    /// \param next Next or previous annotation
+    /// \returns true, if an annotation has been selected
+    bool cycleSelectionAt(QPoint widgetPos, bool next);
+
     /// Removes a part of the annotation (a marked region of a text markup, a stroke of an ink)
     /// \returns true, if the annotation has been modified
     bool removeAnnotationPart(PDFObjectReference annotation, size_t index);
@@ -412,6 +432,16 @@ signals:
     void actionTriggered(const PDFAction* action);
     void documentModified(PDFModifiedDocument document);
     void selectionChanged();
+
+    /// Emitted, when the user asks for copies of the selected annotations at a spacing
+    /// (Multiply in the context menu of the selection). The menu item is shown only
+    /// when something is connected to this signal.
+    void multiplySelectionRequested();
+
+    /// Emitted, when the context menu of the selection is created, so a plugin can add
+    /// its commands for the selected markups (Offset, Round Corners, Convert To)
+    /// \param menu Context menu
+    void selectionContextMenuCreated(QMenu* menu);
 
 private:
     /// Selected annotation
@@ -821,6 +851,7 @@ private:
     PDFObjectReference m_pendingDeselection;    ///< Selected annotation clicked with a modifier, it is deselected on release (if it is not dragged)
 
     std::vector<SelectedAnnotation> m_selection;
+    ContextMenuExtender m_contextMenuExtender;
     int m_activePoint = -1;                 ///< Point of the selected annotation, which is edited from the keyboard
     PDFSnapper m_snapper;                   ///< Snapping of the dragged point
     mutable std::optional<QCursor> m_rotationCursor;
