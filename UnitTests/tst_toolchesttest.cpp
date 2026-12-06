@@ -34,6 +34,7 @@
 #include "pdfwidgettool.h"
 #include "pdfplacemarkuptool.h"
 #include "pdfcms.h"
+#include "pdfutils.h"
 #include "pdfprogress.h"
 #include "pdftoolchestwidget.h"
 #include "pdfcustomstampdialog.h"
@@ -682,6 +683,22 @@ void ToolChestTest::widgetPlacesStamp()
 
     actions.front()->trigger();
     QCOMPARE(fixture.tools.getActiveTool(), toolChest->getPlaceTool());
+
+    // The preview of a stamp stays upright on a page rotated by 90 degrees (the stamp is
+    // placed upright), it is not stretched to the rotated rectangle
+    const QSizeF stampSize = PDFCustomStampLibrary::getSize(createStamp(), PDFAuthorSettings::getAuthorName(), QDateTime::currentDateTime());
+    QTransform rotatedPage;
+    rotatedPage.rotate(90);
+    rotatedPage.scale(2.0, -2.0);
+    const QRectF uprightOutline = toolChest->getPlaceTool()->getPreviewOutline(rotatedPage).boundingRect();
+    QVERIFY(qAbs(uprightOutline.width() - stampSize.width() * 2.0) < 0.01);
+    QVERIFY(qAbs(uprightOutline.height() - stampSize.height() * 2.0) < 0.01);
+
+    // Markups of the tool chest are rotated together with the page
+    toolChest->getPlaceTool()->setMarkup("Rotated", toolChest->getPlaceTool()->getCreator(), QImage(), stampSize, false);
+    const QRectF rotatedOutline = toolChest->getPlaceTool()->getPreviewOutline(rotatedPage).boundingRect();
+    QVERIFY(qAbs(rotatedOutline.width() - stampSize.height() * 2.0) < 0.01);
+    QVERIFY(qAbs(rotatedOutline.height() - stampSize.width() * 2.0) < 0.01);
     const std::vector<PDFObjectReference> placed = toolChest->getPlaceTool()->placeMarkup(0, QPointF(600, 100));
     QCOMPARE(placed.size(), size_t(1));
 

@@ -31,6 +31,8 @@
 #include <QMouseEvent>
 #include <QGuiApplication>
 
+#include <cmath>
+
 namespace pdf
 {
 
@@ -47,8 +49,9 @@ PDFPlaceMarkupTool::PDFPlaceMarkupTool(PDFDrawWidgetProxy* proxy, PDFToolManager
     updateActions();
 }
 
-void PDFPlaceMarkupTool::setMarkup(const QString& name, Creator creator, QImage preview, QSizeF size)
+void PDFPlaceMarkupTool::setMarkup(const QString& name, Creator creator, QImage preview, QSizeF size, bool upright)
 {
+    m_upright = upright;
     m_name = name;
     m_creator = std::move(creator);
     m_preview = std::move(preview);
@@ -71,23 +74,60 @@ void PDFPlaceMarkupTool::drawPage(QPainter* painter,
         return;
     }
 
-    const QRectF pageRect(m_pagePoint.x() - m_size.width() * 0.5, m_pagePoint.y() - m_size.height() * 0.5, m_size.width(), m_size.height());
-    const QRectF deviceRect = pagePointToDevicePointMatrix.mapRect(pageRect);
+    const QPolygonF outline = getPreviewOutline(pagePointToDevicePointMatrix);
 
     painter->save();
     painter->setRenderHint(QPainter::SmoothPixmapTransform);
     painter->setOpacity(0.7);
-    if (!m_preview.isNull())
+    if (!m_preview.isNull() && outline.size() == 4)
     {
-        painter->drawImage(deviceRect, m_preview);
+        // The preview image (y axis down) is mapped onto the outline: top left corner
+        // of the image to the first point, top right to the second, bottom left to the fourth
+        const QPointF origin = outline[0];
+        const QPointF xAxis = (outline[1] - outline[0]) / qMax(m_preview.width(), 1);
+        const QPointF yAxis = (outline[3] - outline[0]) / qMax(m_preview.height(), 1);
+        painter->setWorldTransform(QTransform(xAxis.x(), xAxis.y(), yAxis.x(), yAxis.y(), origin.x(), origin.y()), true);
+        painter->drawImage(QPointF(0, 0), m_preview);
     }
-    painter->setOpacity(1.0);
+    painter->restore();
+
+    painter->save();
     QPen pen(QColor(0, 120, 215), 1.0, Qt::DashLine);
     pen.setCosmetic(true);
     painter->setPen(pen);
     painter->setBrush(Qt::NoBrush);
-    painter->drawRect(deviceRect);
+    painter->drawPolygon(outline);
     painter->restore();
+}
+
+QPolygonF PDFPlaceMarkupTool::getPreviewOutline(const QTransform& pagePointToDevicePointMatrix) const
+{
+    QPolygonF outline;
+    if (!m_size.isValid())
+    {
+        return outline;
+    }
+
+    if (m_upright)
+    {
+        // Upright on the screen, the size is scaled by the zoom only
+        const QPointF center = pagePointToDevicePointMatrix.map(m_pagePoint);
+        const PDFReal scale = std::sqrt(std::abs(pagePointToDevicePointMatrix.determinant()));
+        const QSizeF size = m_size * scale;
+        const QRectF rect(center.x() - size.width() * 0.5, center.y() - size.height() * 0.5, size.width(), size.height());
+        outline << rect.topLeft() << rect.topRight() << rect.bottomRight() << rect.bottomLeft();
+    }
+    else
+    {
+        // Rotated with the page, the top of the preview is the top of the page (greater y)
+        const QRectF pageRect(m_pagePoint.x() - m_size.width() * 0.5, m_pagePoint.y() - m_size.height() * 0.5, m_size.width(), m_size.height());
+        outline << pagePointToDevicePointMatrix.map(QPointF(pageRect.left(), pageRect.bottom()))
+                << pagePointToDevicePointMatrix.map(QPointF(pageRect.right(), pageRect.bottom()))
+                << pagePointToDevicePointMatrix.map(QPointF(pageRect.right(), pageRect.top()))
+                << pagePointToDevicePointMatrix.map(QPointF(pageRect.left(), pageRect.top()));
+    }
+
+    return outline;
 }
 
 void PDFPlaceMarkupTool::mouseMoveEvent(QWidget* widget, QMouseEvent* event)

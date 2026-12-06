@@ -505,7 +505,7 @@ bool PDFToolChestWidget::activateStamp(int index)
         return annotation.isValid() ? std::vector<pdf::PDFObjectReference>{ annotation } : std::vector<pdf::PDFObjectReference>();
     };
 
-    m_placeTool->setMarkup(stamp.name, creator, renderStampPreview(stamp, 2.0), size);
+    m_placeTool->setMarkup(stamp.name, creator, renderStampPreview(stamp, 2.0), size, true);
     m_toolManager->setActiveTool(nullptr);
     m_toolManager->setActiveTool(m_placeTool);
     return true;
