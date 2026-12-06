@@ -29,6 +29,8 @@
 #include "pdfdrawwidget.h"
 #include "pdfprogramcontroller.h"
 #include "pdfcms.h"
+#include "pdfbatchprocessor.h"
+#include "pdfdocumentwriter.h"
 
 #include <QtTest>
 #include <QLabel>
@@ -64,6 +66,7 @@ private slots:
     void printActualSizeToPdf();
     void printTilesToPdf();
     void drawPageForPrintingFitsPaper();
+    void batchPrintsSetAtHalfSize();
 
     void dialogSheetsAndPreview();
     void dialogPageRangeErrors();
@@ -507,6 +510,71 @@ void PrintTest::drawPageForPrintingFitsPaper()
 
     QCOMPARE(image.pixelColor(150 + 136, 300 - 136).rgb(), QColor(Qt::black).rgb());
     QCOMPARE(image.pixelColor(136, 300 - 136).rgb(), QColor(Qt::white).rgb());
+}
+
+void PrintTest::batchPrintsSetAtHalfSize()
+{
+    // A set of two ARCH D sheets printed by the batch at half size into PDF files on ARCH B
+    // paper (12 x 18 in): each sheet fills the paper, the 1 x 1 in comment becomes 1/2 x 1/2 in
+    QDir input(m_directory.filePath("batch-input"));
+    QDir output(m_directory.filePath("batch-output"));
+    QVERIFY(QDir().mkpath(input.path()));
+    for (const char* name : { "E-101.pdf", "E-102.pdf" })
+    {
+        PDFDocument document = createDocument(QSizeF(ARCH_D_WIDTH, ARCH_D_HEIGHT), 2);
+        PDFDocumentWriter writer(nullptr);
+        QVERIFY(writer.write(input.filePath(QString::fromLatin1(name)), &document, false));
+    }
+
+    PDFBatchAction print = PDFBatchAction::create(PDFBatchAction::Type::Print);
+    print.printToPdfFile = true;
+    print.printPaper = QPageSize(QPageSize::ArchB).key();
+    print.printPaperSize = QSizeF(864, 1296);
+    print.printSettings.scaleMode = PDFPrintSettings::ScaleMode::CustomScale;
+    print.printSettings.customScale = 0.5;
+    print.pages = QStringLiteral("2");
+
+    PDFBatchSettings settings;
+    settings.actions = { print };
+    settings.outputDirectory = output.path();
+    settings.suffix.clear();
+
+    PDFBatchProcessor processor(settings);
+    processor.setPrintHandler(&pdfviewer::PDFBatchPrinter::print);
+    QVERIFY(processor.validate().isEmpty());
+
+    for (const QString& name : { QStringLiteral("E-101"), QStringLiteral("E-102") })
+    {
+        const PDFBatchProcessor::FileResult result = processor.processFile(input.filePath(name + ".pdf"), PDFBatchProcessor::ProgressCallback(), nullptr);
+        QVERIFY2(result.isSuccess(), qPrintable(result.message));
+        QCOMPARE(result.outputFiles, QStringList({ output.filePath(name + "-print.pdf") }));
+
+        PDFDocument printed = readDocument(output.filePath(name + "-print.pdf"));
+        QCOMPARE(printed.getCatalog()->getPageCount(), size_t(1));
+        const QRectF mediaBox = printed.getCatalog()->getPage(0)->getRotatedMediaBox();
+        QVERIFY(qAbs(mediaBox.width() - 864) < 1.0);
+        QVERIFY(qAbs(mediaBox.height() - 1296) < 1.0);
+
+        // Comment at x 50..86, y 50..86 of the paper (y going up)
+        const QImage image = drawPage(&printed, 0);
+        QCOMPARE(image.pixelColor(68, 1296 - 68).rgb(), QColor(Qt::black).rgb());
+        QCOMPARE(image.pixelColor(54, 1296 - 54).rgb(), QColor(Qt::black).rgb());
+        QCOMPARE(image.pixelColor(82, 1296 - 82).rgb(), QColor(Qt::black).rgb());
+        QCOMPARE(image.pixelColor(46, 1296 - 68).rgb(), QColor(Qt::white).rgb());
+        QCOMPARE(image.pixelColor(90, 1296 - 68).rgb(), QColor(Qt::white).rgb());
+        QCOMPARE(image.pixelColor(68, 1296 - 90).rgb(), QColor(Qt::white).rgb());
+        QCOMPARE(image.pixelColor(136, 1296 - 136).rgb(), QColor(Qt::white).rgb());
+    }
+
+    // A printer, which is not installed, fails the file and is named in the message
+    print.printToPdfFile = false;
+    print.printerName = QStringLiteral("No Such Plotter 9000");
+    settings.actions = { print };
+    PDFBatchProcessor missingPrinter(settings);
+    missingPrinter.setPrintHandler(&pdfviewer::PDFBatchPrinter::print);
+    const PDFBatchProcessor::FileResult result = missingPrinter.processFile(input.filePath("E-101.pdf"), PDFBatchProcessor::ProgressCallback(), nullptr);
+    QCOMPARE(result.status, PDFBatchProcessor::FileResult::Status::Failed);
+    QVERIFY2(result.message.contains("No Such Plotter 9000"), qPrintable(result.message));
 }
 
 void PrintTest::dialogSheetsAndPreview()
