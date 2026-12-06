@@ -1539,6 +1539,8 @@ QMenu* PDFEditorMainWindow::addPluginUserInterface(pdf::PDFPlugin* plugin,
                              { "dimensiontool_CalibrateAction", "dimensiontool_ScaleAction", "dimensiontool_ScaleRegionAction" },
                              { "dimensiontool_ScalePerSheetAction", "dimensiontool_SnapToDrawingAction", "dimensiontool_ShowScaleRegionsAction" }, texts);
         Helper::placeActions(m_ribbon->getGroup("measure", "measure", tr("Measure")), remainingActions, measureTools.mid(0, 3), measureTools.mid(3), texts);
+        Helper::placeActions(m_ribbon->getGroup("measure", "multiply", tr("Copies")), remainingActions, { "dimensiontool_MultiplyAction" }, { },
+                             { { "dimensiontool_MultiplyAction", tr("Multiply") } });
         Helper::placeActions(m_ribbon->getGroup("measure", "results", tr("Measurements")), remainingActions,
                              { "dimensiontool_ShowDimensionsAction", "dimensiontool_ExportAction" },
                              { "dimensiontool_ConvertToAnnotationsAction", "dimensiontool_ClearDimensionsAction", "dimensiontool_SettingsAction" }, texts);

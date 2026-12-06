@@ -32,6 +32,8 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfannotationflattener.h
     sources/pdfannotationmanipulator.cpp
     sources/pdfannotationmanipulator.h
+    sources/pdfmarkupmultiplier.cpp
+    sources/pdfmarkupmultiplier.h
     sources/pdfblendfunction.cpp
     sources/pdfblendfunction.h
     sources/pdfccittfaxcodes.h

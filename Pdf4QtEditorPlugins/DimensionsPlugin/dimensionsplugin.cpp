@@ -309,6 +309,7 @@ void DimensionsPlugin::setWidget(pdf::PDFWidget* widget)
         {
             tool->setSnapToDrawing(checked);
         }
+        m_multiplyController->setSnapToDrawing(checked);
     });
 
     m_showScaleRegionsAction = new QAction(QIcon(":/pdfplugins/dimensiontool/show-scale-regions.svg"), tr("Show Scale &Regions"), this);
@@ -321,6 +322,23 @@ void DimensionsPlugin::setWidget(pdf::PDFWidget* widget)
         m_settingsStorage.save();
         updateGraphics();
     });
+
+    // Copies of the selected markups at a spacing, converted by the scale of the sheet
+    m_multiplyController = new MultiplyController(widget, [this](pdf::PDFInteger pageIndex, const QPointF& point)
+    {
+        MultiplyController::ScaleInfo info;
+        const DimensionsPluginSettings& settings = getSettings();
+        ScaleSource source = ScaleSource::Default;
+        const DimensionScale scale = getScaleForPoint(pageIndex, point, &source);
+        info.realPerPageUnit = getUserUnit(pageIndex) * scale.getScaleFactor() * settings.lengthUnit.scale;
+        info.unitSymbol = settings.lengthUnit.isFeetAndInches() ? tr("ft") : settings.lengthUnit.symbol;
+        info.scaleText = getScaleForDisplay(scale).getRatioText();
+        if (source == ScaleSource::Default)
+        {
+            info.scaleText = tr("%1 (the sheet is not calibrated)").arg(info.scaleText);
+        }
+        return info;
+    }, this);
 
     connect(m_showDimensionsAction, &QAction::triggered, this, &DimensionsPlugin::onShowDimensionsTriggered);
     connect(m_clearDimensionsAction, &QAction::triggered, this, &DimensionsPlugin::onClearDimensionsTriggered);
@@ -343,6 +361,7 @@ void DimensionsPlugin::setWidget(pdf::PDFWidget* widget)
     {
         tool->setSnapToDrawing(getSettings().isSnapToDrawing);
     }
+    m_multiplyController->setSnapToDrawing(getSettings().isSnapToDrawing);
 
     m_widget->getDrawWidgetProxy()->registerDrawInterface(this);
     connect(m_widget->getDrawWidgetProxy(), &pdf::PDFDrawWidgetProxy::drawSpaceChanged, this, &DimensionsPlugin::onDrawSpaceChanged);
@@ -590,6 +609,11 @@ void DimensionsPlugin::setDocument(const pdf::PDFModifiedDocument& document)
 {
     BaseClass::setDocument(document);
 
+    if (m_multiplyController)
+    {
+        m_multiplyController->setDocument(document);
+    }
+
     // Keys of the sheets with their own scales, the page content may change now
     std::map<pdf::PDFObjectReference, QString> previousKeys;
     if (document.hasReset() || document.hasPageContentsChanged())
@@ -718,6 +742,12 @@ std::vector<QAction*> DimensionsPlugin::getActions() const
         result.push_back(m_convertToAnnotationsAction);
         result.push_back(m_exportAction);
         result.push_back(m_settingsAction);
+
+        if (m_multiplyController)
+        {
+            result.push_back(nullptr);
+            result.push_back(m_multiplyController->getAction());
+        }
     }
 
     return result;
