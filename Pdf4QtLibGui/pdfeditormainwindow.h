@@ -212,6 +212,7 @@ private:
     QAction* m_compareDocumentsAction = nullptr;
     QAction* m_sheetLinksAction = nullptr;
     QAction* m_removeSheetLinksAction = nullptr;
+    QAction* m_nameSheetsAction = nullptr;
     QAction* m_collapseRibbonAction;
     QAction* m_splitViewAction = nullptr;
     QAction* m_createDocumentAction = nullptr;
