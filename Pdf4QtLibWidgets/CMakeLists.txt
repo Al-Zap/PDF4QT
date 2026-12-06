@@ -25,6 +25,8 @@ add_library(Pdf4QtLibWidgets SHARED
     sources/pdfadvancedtools.h
     sources/pdfplacemarkuptool.cpp
     sources/pdfplacemarkuptool.h
+    sources/pdfedittexttool.cpp
+    sources/pdfedittexttool.h
     sources/pdfannotationstyle.cpp
     sources/pdfannotationstyle.h
     sources/pdfwidgettool.cpp

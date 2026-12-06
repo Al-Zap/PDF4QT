@@ -444,6 +444,7 @@ public:
     const encoding::EncodingTable* getEncoding() const { return &m_encoding; }
     const GlyphIndices* getGlyphIndices() const { return &m_glyphIndices; }
     const GlyphNames* getGlyphNames() const { return &m_glyphNames; }
+    const QByteArray& getBaseFont() const { return m_baseFont; }
     QChar getUnicode(CID cid) const;
 
     /// Returns the glyph advance (or zero, if glyph advance is invalid)
