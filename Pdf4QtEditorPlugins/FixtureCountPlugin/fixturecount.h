@@ -25,6 +25,7 @@
 
 #include "pdfglobal.h"
 #include "pdfobject.h"
+#include "pdfspaces.h"
 
 #include <QColor>
 #include <QPolygonF>
@@ -100,6 +101,7 @@ struct FixtureMarker
     pdf::PDFObjectReference annotation;
     QString typeName;
     QRectF rect;
+    QString space;      ///< Name of the space (named area of the sheet), in which the marker lies, or empty
 
     /// Size of the marker, as it was created (the rectangle of the annotation
     /// can be larger, because it includes the border)
@@ -154,6 +156,20 @@ public:
     /// Returns the sorted page indices of the pages with at least one marker
     std::vector<pdf::PDFInteger> getPagesWithMarkers() const;
 
+    /// Returns the spaces (named areas) of the document
+    const pdf::PDFSpaceList& getSpaces() const { return m_spaces; }
+
+    /// Returns the names of the spaces in the natural order
+    QStringList getSpaceNames() const { return pdf::PDFSpaces::getSpaceNames(m_spaces); }
+
+    /// Returns true, if at least one marker lies in a space
+    bool hasMarkersInSpaces() const;
+
+    /// Returns the count of fixtures in the space
+    /// \param typeName Fixture type, empty string for all types
+    /// \param space Name of the space, empty string for the markers outside of all spaces
+    int getSpaceCount(const QString& typeName, const QString& space) const;
+
     /// Returns the markers of the given type
     FixtureMarkers getMarkersOfType(const QString& typeName) const;
 
@@ -167,6 +183,7 @@ public:
 private:
     FixtureMarkers m_markers;
     FixtureTypes m_types;
+    pdf::PDFSpaceList m_spaces;
 
     /// Counts, key is the type name, then the page index
     std::map<QString, std::map<pdf::PDFInteger, int>> m_counts;
@@ -234,6 +251,15 @@ public:
     static std::vector<QStringList> createTable(const FixtureTypes& types,
                                                 const FixtureCountData& data,
                                                 const QStringList& sheetNames);
+
+    /// Creates the table of the count in the spaces (named areas). The first row is
+    /// the header, then there is one row per type and the last row holds the totals.
+    /// Columns are type, description, one column for each space, a column for the
+    /// fixtures outside of all spaces (if there are any) and the total. Returns
+    /// an empty table, if no marker lies in a space.
+    /// \param types Types in the order of the rows (types without fixtures are included)
+    /// \param data Count data
+    static std::vector<QStringList> createSpaceTable(const FixtureTypes& types, const FixtureCountData& data);
 
     /// Creates the CSV text from the table (fields are quoted when needed)
     /// \param table Table

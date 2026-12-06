@@ -85,6 +85,16 @@ public:
         SheetLastColumn
     };
 
+    /// Column of the table of the spaces
+    enum SpaceTableColumn
+    {
+        SpaceNameColumn,
+        SpaceTypeColumn,
+        SpaceTotalColumn,
+        SpaceAreaColumn,
+        SpaceLastColumn
+    };
+
     /// Shows the progress of the search of the similar symbols
     /// \param searchedPages Number of the searched sheets, -1 hides the progress
     /// \param pageCount Number of all searched sheets
@@ -111,11 +121,16 @@ private:
     void onCellDoubleClicked(int row, int column);
     void onSheetCellDoubleClicked(int row, int column);
 
+    /// Fills the table of the spaces (hidden, if the document has no spaces)
+    void updateSpaceTable(const FixtureCountData& countData, const QString& currentTypeName, const QStringList& sheetNames);
+
     QLabel* m_sheetLabel;
     QLabel* m_lastSearchLabel;
     QTableWidget* m_table;
     QLabel* m_sheetsLabel;
     QTableWidget* m_sheetTable;
+    QLabel* m_spacesLabel;
+    QTableWidget* m_spaceTable;
     QWidget* m_searchWidget;
     QProgressBar* m_searchProgressBar;
     QPushButton* m_searchCancelButton;
