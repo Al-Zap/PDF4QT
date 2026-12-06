@@ -1048,8 +1048,9 @@ PDFOperationResult PDFDocumentCreator::convertByLibreOffice(const QString& fileN
         return tr("LibreOffice was not found.");
     }
 
-    // Own profile, so a running LibreOffice of the user does not take over the conversion
-    const QString profile = QUrl::fromLocalFile(QDir(outputDirectory).absoluteFilePath(QStringLiteral("profile"))).toString();
+    // Own profile, so a running LibreOffice of the user does not take over the conversion. The URL must be
+    // encoded: LibreOffice waits forever on a profile path with spaces (temporary directory "PDF4QT Editor-...")
+    const QString profile = QUrl::fromLocalFile(QDir(outputDirectory).absoluteFilePath(QStringLiteral("profile"))).toString(QUrl::FullyEncoded);
     const QStringList arguments = { QStringLiteral("-env:UserInstallation=") + profile,
                                     QStringLiteral("--headless"), QStringLiteral("--norestore"), QStringLiteral("--nologo"),
                                     QStringLiteral("--nolockcheck"), QStringLiteral("--nodefault"),

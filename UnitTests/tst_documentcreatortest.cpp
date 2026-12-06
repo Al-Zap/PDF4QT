@@ -46,6 +46,8 @@
 #include <QListWidget>
 #include <QPushButton>
 #include <QComboBox>
+#include <QSettings>
+#include <QStandardPaths>
 
 using namespace pdf;
 
@@ -88,6 +90,10 @@ private:
 
 void DocumentCreatorTest::initTestCase()
 {
+    // Without the names, QSettings of Windows does not store the settings of the dialog
+    QStandardPaths::setTestModeEnabled(true);
+    QCoreApplication::setOrganizationName("PDF4QT-UnitTests");
+    QCoreApplication::setApplicationName("PDF4QT Document Creator Test");
     QVERIFY(m_directory.isValid());
 }
 
