@@ -246,6 +246,34 @@ private:
     QLabel* m_lengthLabel;
 };
 
+/// Name and color of a new space (named area of the sheet: lot, building, phase).
+/// Names of the existing spaces are offered, a space of the same name on another
+/// sheet is the same space of the takeoff.
+class LightingSpaceDialog : public QDialog
+{
+    Q_OBJECT
+
+public:
+    /// \param names Names of the existing spaces
+    /// \param name Default name
+    /// \param color Default color
+    /// \param areaText Area of the drawn space (empty, if the sheet has no scale)
+    /// \param parent Parent widget
+    explicit LightingSpaceDialog(const QStringList& names, const QString& name, const QColor& color, const QString& areaText, QWidget* parent);
+
+    QString getName() const;
+    QColor getColor() const { return m_color; }
+
+    virtual void accept() override;
+
+private:
+    void updateColorButton();
+
+    QColor m_color;
+    QComboBox* m_nameComboBox;
+    QPushButton* m_colorButton;
+};
+
 /// Wire and conduit takeoff by circuit
 class WireTakeoffDialog : public QDialog
 {

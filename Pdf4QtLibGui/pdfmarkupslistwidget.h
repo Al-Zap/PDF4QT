@@ -126,6 +126,12 @@ public:
     QComboBox* getKindFilter() const { return m_kindComboBox; }
     QComboBox* getStatusFilter() const { return m_statusComboBox; }
     QComboBox* getSheetFilter() const { return m_sheetComboBox; }
+    QComboBox* getSpaceFilter() const { return m_spaceComboBox; }
+    QToolButton* getBySpaceButton() const { return m_bySpaceButton; }
+
+    /// Returns true, if the takeoff summary and the estimate are grouped by the spaces
+    /// (the markups lie in spaces and the By Space button is checked)
+    bool isGroupedBySpace() const;
     QTableView* getEstimateView() const { return m_estimateView; }
     QToolButton* getEstimateButton() const { return m_estimateButton; }
     QLabel* getEstimateTotalLabel() const { return m_estimateTotalLabel; }
@@ -164,10 +170,12 @@ private:
 
     QLineEdit* m_searchEdit;
     QComboBox* m_sheetComboBox;
+    QComboBox* m_spaceComboBox;
     QComboBox* m_kindComboBox;
     QComboBox* m_statusComboBox;
     QToolButton* m_statusButton;
     QToolButton* m_summaryButton;
+    QToolButton* m_bySpaceButton;
     QToolButton* m_exportButton;
     QLabel* m_countLabel;
     QStackedWidget* m_stackedWidget;

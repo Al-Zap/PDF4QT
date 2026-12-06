@@ -116,6 +116,8 @@ private:
     void onCodeCheckAreaPicked(pdf::PDFInteger pageIndex, QPolygonF points);
     void onScheduleAreaPicked(pdf::PDFInteger pageIndex, QPolygonF points);
     void onWireRunPicked(pdf::PDFInteger pageIndex, QPolygonF points);
+    void onSpacePicked(pdf::PDFInteger pageIndex, QPolygonF points);
+    void onRenameSpaceTriggered();
 
     /// Shows the code check of the areas and places its table next to the area
     /// \param pageIndex Index of the page
@@ -164,6 +166,8 @@ private:
     QAction* m_scheduleAction;
     QAction* m_wireRunAction;
     QAction* m_wireTakeoffAction;
+    QAction* m_spaceAction;
+    QAction* m_renameSpaceAction;
     QAction* m_placeAction;
 
     LightingShapeTool* m_placeTool;
@@ -171,6 +175,7 @@ private:
     LightingShapeTool* m_codeCheckTool;
     LightingShapeTool* m_scheduleTool;
     LightingShapeTool* m_wireRunTool;
+    LightingShapeTool* m_spaceTool;
 
     Placement m_placement;
     LightingTable m_pendingTable;

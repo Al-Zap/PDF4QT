@@ -30,6 +30,7 @@
 #include "pdfmeasure.h"
 #include "pdfocrpagepreparer.h"
 #include "pdfoutline.h"
+#include "pdfspaces.h"
 
 #include <QFile>
 #include <QPainter>
@@ -290,6 +291,7 @@ PDFMarkupsListItems PDFMarkupsList::collect(const PDFDocument* document)
     const PDFObjectStorage* storage = &document->getStorage();
     const PDFCatalog* catalog = document->getCatalog();
     const QStringList sheetNames = getSheetNames(document);
+    const PDFSpaceList spaces = PDFSpaces::collect(document);
     PDFDocumentDataLoaderDecorator loader(document);
 
     // Index of the item of each listed annotation (replies can be on another page,
@@ -335,6 +337,12 @@ PDFMarkupsListItems PDFMarkupsList::collect(const PDFDocument* document)
 
             const PDFDictionary* dictionary = storage->getDictionaryFromObject(storage->getObject(annotationReference));
 
+            // Spaces are the areas, into which the markups are grouped, not markups
+            if (PDFSpaces::isSpace(dictionary))
+            {
+                continue;
+            }
+
             // Measured values
             const PDFMeasure measure = PDFMeasure::parse(storage, dictionary ? dictionary->get("Measure") : PDFObject());
             const bool isMeasureValid = measure.isRectilinear() && measure.getUnitsPerUserSpaceUnit() > 0.0;
@@ -352,6 +360,7 @@ PDFMarkupsListItems PDFMarkupsList::collect(const PDFDocument* document)
             item.modified = annotation->getLastModifiedDateTime().isValid() ? annotation->getLastModifiedDateTime() : markupAnnotation->getCreationDate();
             item.color = PDFAnnotation::getFillColorFromAnnotationColor(annotation->getColor(), 1.0);
             item.rectangle = annotation->getRectangle();
+            item.space = PDFSpaces::findSpaceName(spaces, item.pageIndex, PDFSpaces::getReferencePoints(annotation.data()));
 
             if (item.kind == PDFMarkupKind::Count)
             {
@@ -451,16 +460,23 @@ PDFMarkupsListItems PDFMarkupsList::collect(const PDFDocument* document)
     return items;
 }
 
-PDFMarkupsSummaryItems PDFMarkupsList::summarize(const PDFMarkupsListItems& items)
+bool PDFMarkupsList::hasSpaces(const PDFMarkupsListItems& items)
+{
+    return std::any_of(items.cbegin(), items.cend(), [](const PDFMarkupsListItem& item) { return !item.space.isEmpty(); });
+}
+
+PDFMarkupsSummaryItems PDFMarkupsList::summarize(const PDFMarkupsListItems& items, bool bySpace)
 {
     PDFMarkupsSummaryItems summary;
 
     for (const PDFMarkupsListItem& item : items)
     {
         const QString label = item.getLabel();
+        const QString space = bySpace ? item.space : QString();
         auto it = std::find_if(summary.begin(), summary.end(), [&](const PDFMarkupsSummaryItem& summaryItem)
         {
             return summaryItem.label == label &&
+                   summaryItem.space == space &&
                    summaryItem.kind == item.kind &&
                    (!item.hasLength() || !summaryItem.hasLength || summaryItem.lengthUnit == item.lengthUnit) &&
                    (!item.hasArea() || !summaryItem.hasArea || summaryItem.areaUnit == item.areaUnit);
@@ -469,6 +485,7 @@ PDFMarkupsSummaryItems PDFMarkupsList::summarize(const PDFMarkupsListItems& item
         if (it == summary.end())
         {
             PDFMarkupsSummaryItem summaryItem;
+            summaryItem.space = space;
             summaryItem.label = label;
             summaryItem.kind = item.kind;
             summary.push_back(summaryItem);
@@ -495,6 +512,11 @@ PDFMarkupsSummaryItems PDFMarkupsList::summarize(const PDFMarkupsListItems& item
 
     std::stable_sort(summary.begin(), summary.end(), [](const PDFMarkupsSummaryItem& left, const PDFMarkupsSummaryItem& right)
     {
+        if (left.space != right.space)
+        {
+            return PDFSpaces::compareNames(left.space, right.space) < 0;
+        }
+
         const int leftOrder = PDFMarkupsListHelper::getKindOrder(left.kind);
         const int rightOrder = PDFMarkupsListHelper::getKindOrder(right.kind);
         if (leftOrder != rightOrder)
@@ -694,6 +716,8 @@ QString PDFMarkupsList::getColumnTitle(Column column)
     {
         case ColumnSheet:
             return PDFTranslationContext::tr("Sheet");
+        case ColumnSpace:
+            return PDFTranslationContext::tr("Space");
         case ColumnKind:
             return PDFTranslationContext::tr("Type");
         case ColumnSubject:
@@ -766,6 +790,8 @@ QString PDFMarkupsList::getCellText(const PDFMarkupsListItem& item, Column colum
     {
         case ColumnSheet:
             return item.sheet;
+        case ColumnSpace:
+            return item.space;
         case ColumnKind:
             return getKindName(item.kind);
         case ColumnSubject:
@@ -796,6 +822,7 @@ std::vector<QStringList> PDFMarkupsList::createTable(const PDFMarkupsListItems& 
     QStringList header;
     header << getColumnTitle(ColumnSheet)
            << PDFTranslationContext::tr("Page")
+           << getColumnTitle(ColumnSpace)
            << getColumnTitle(ColumnKind)
            << getColumnTitle(ColumnSubject)
            << getColumnTitle(ColumnContents)
@@ -818,6 +845,7 @@ std::vector<QStringList> PDFMarkupsList::createTable(const PDFMarkupsListItems& 
         QStringList row;
         row << item.sheet
             << QString::number(item.pageIndex + 1)
+            << item.space
             << getKindName(item.kind)
             << item.subject
             << item.contents
@@ -842,8 +870,13 @@ std::vector<QStringList> PDFMarkupsList::createTable(const PDFMarkupsListItems& 
 std::vector<QStringList> PDFMarkupsList::createSummaryTable(const PDFMarkupsSummaryItems& items)
 {
     std::vector<QStringList> table;
+    const bool bySpace = std::any_of(items.cbegin(), items.cend(), [](const PDFMarkupsSummaryItem& item) { return !item.space.isEmpty(); });
 
     QStringList header;
+    if (bySpace)
+    {
+        header << getColumnTitle(ColumnSpace);
+    }
     header << PDFTranslationContext::tr("Item")
            << getColumnTitle(ColumnKind)
            << PDFTranslationContext::tr("Count")
@@ -858,6 +891,10 @@ std::vector<QStringList> PDFMarkupsList::createSummaryTable(const PDFMarkupsSumm
     for (const PDFMarkupsSummaryItem& item : items)
     {
         QStringList row;
+        if (bySpace)
+        {
+            row << PDFSpaces::getDisplayName(item.space);
+        }
         row << item.label
             << getKindName(item.kind)
             << QString::number(item.count)
@@ -1080,22 +1117,37 @@ bool PDFMarkupsList::writePdfReport(const QString& fileName, const QString& titl
     // Takeoff summary
     drawLine(PDFTranslationContext::tr("Takeoff Summary"), headingFont, gap * 0.25);
     painter.setFont(textFont);
-    y = PDFMarkupsListHelper::drawTable(&writer, &painter, createSummaryTable(summarize(items)), { 3.0, 1.2, 0.8, 1.5, 1.5, 0.8, 0.8, 0.8, 0.8, 0.8 }, y, pageRect);
+    const bool bySpace = hasSpaces(items);
+    std::vector<qreal> summaryWeights = { 3.0, 1.2, 0.8, 1.5, 1.5, 0.8, 0.8, 0.8, 0.8, 0.8 };
+    if (bySpace)
+    {
+        summaryWeights.insert(summaryWeights.begin(), 2.0);
+    }
+    y = PDFMarkupsListHelper::drawTable(&writer, &painter, createSummaryTable(summarize(items, bySpace)), summaryWeights, y, pageRect);
     y += gap;
 
-    // List of the markups
+    // List of the markups (with the space, if the markups lie in spaces)
+    std::vector<Column> columns = { ColumnSheet, ColumnKind, ColumnSubject, ColumnContents, ColumnMeasurement, ColumnStatus, ColumnAuthor, ColumnDate };
+    std::vector<qreal> columnWeights = { 1.2, 1.0, 1.4, 3.0, 1.6, 0.8, 1.0, 1.2, 2.0 };
+    if (bySpace)
+    {
+        columns.insert(columns.begin() + 1, ColumnSpace);
+        columnWeights.insert(columnWeights.begin() + 1, 1.2);
+    }
+
     std::vector<QStringList> table;
     QStringList header;
-    for (Column column : { ColumnSheet, ColumnKind, ColumnSubject, ColumnContents, ColumnMeasurement, ColumnStatus, ColumnAuthor, ColumnDate, ColumnReplies })
+    for (Column column : columns)
     {
         header << getColumnTitle(column);
     }
+    header << getColumnTitle(ColumnReplies);
     table.push_back(header);
 
     for (const PDFMarkupsListItem& item : items)
     {
         QStringList row;
-        for (Column column : { ColumnSheet, ColumnKind, ColumnSubject, ColumnContents, ColumnMeasurement, ColumnStatus, ColumnAuthor, ColumnDate })
+        for (Column column : columns)
         {
             row << getCellText(item, column);
         }
@@ -1111,7 +1163,7 @@ bool PDFMarkupsList::writePdfReport(const QString& fileName, const QString& titl
     }
     drawLine(PDFTranslationContext::tr("Markups"), headingFont, gap * 0.25);
     painter.setFont(textFont);
-    PDFMarkupsListHelper::drawTable(&writer, &painter, table, { 1.2, 1.0, 1.4, 3.0, 1.6, 0.8, 1.0, 1.2, 2.0 }, y, pageRect);
+    PDFMarkupsListHelper::drawTable(&writer, &painter, table, columnWeights, y, pageRect);
 
     if (!painter.end())
     {

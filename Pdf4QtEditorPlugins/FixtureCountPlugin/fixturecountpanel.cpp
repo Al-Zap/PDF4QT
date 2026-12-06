@@ -37,6 +37,7 @@
 #include <QPainter>
 #include <QPixmap>
 #include <QProgressBar>
+#include <QLocale>
 #include <QPushButton>
 #include <QTableWidget>
 #include <QToolBar>
@@ -52,6 +53,8 @@ FixtureCountPanel::FixtureCountPanel(const std::vector<QAction*>& actions, QWidg
     m_table(nullptr),
     m_sheetsLabel(nullptr),
     m_sheetTable(nullptr),
+    m_spacesLabel(nullptr),
+    m_spaceTable(nullptr),
     m_searchWidget(nullptr),
     m_searchProgressBar(nullptr),
     m_searchCancelButton(nullptr),
@@ -147,6 +150,29 @@ FixtureCountPanel::FixtureCountPanel(const std::vector<QAction*>& actions, QWidg
     m_sheetTable->setToolTip(tr("Fixtures counted on each sheet: the selected type and all types. Double click shows the sheet."));
     layout->addWidget(m_sheetTable, 1);
 
+    // Count of each space (named area drawn on the sheets: lot, building, phase)
+    m_spacesLabel = new QLabel(tr("Spaces"), widget);
+    m_spacesLabel->setObjectName("fixturecount_SpacesLabel");
+    layout->addWidget(m_spacesLabel);
+    m_spaceTable = new QTableWidget(widget);
+    m_spaceTable->setObjectName("fixturecount_SpaceTable");
+    m_spaceTable->setColumnCount(SpaceLastColumn);
+    m_spaceTable->setHorizontalHeaderLabels({ tr("Space"), tr("Type"), tr("All Types"), tr("Area") });
+    m_spaceTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_spaceTable->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_spaceTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_spaceTable->setWordWrap(false);
+    m_spaceTable->setTextElideMode(Qt::ElideRight);
+    m_spaceTable->verticalHeader()->setVisible(false);
+    m_spaceTable->horizontalHeader()->setSectionResizeMode(SpaceNameColumn, QHeaderView::Stretch);
+    m_spaceTable->horizontalHeader()->setSectionResizeMode(SpaceTypeColumn, QHeaderView::ResizeToContents);
+    m_spaceTable->horizontalHeader()->setSectionResizeMode(SpaceTotalColumn, QHeaderView::ResizeToContents);
+    m_spaceTable->horizontalHeader()->setSectionResizeMode(SpaceAreaColumn, QHeaderView::ResizeToContents);
+    m_spaceTable->setToolTip(tr("Fixtures counted in each space: the selected type and all types, and the area of the space. Double click shows the space."));
+    layout->addWidget(m_spaceTable, 1);
+    m_spacesLabel->setVisible(false);
+    m_spaceTable->setVisible(false);
+
     QHBoxLayout* sizeLayout = new QHBoxLayout();
     QLabel* sizeLabel = new QLabel(tr("Marker size"), widget);
     m_markerSizeSpinBox = new QDoubleSpinBox(widget);
@@ -166,6 +192,17 @@ FixtureCountPanel::FixtureCountPanel(const std::vector<QAction*>& actions, QWidg
     connect(m_table, &QTableWidget::itemSelectionChanged, this, &FixtureCountPanel::onSelectionChanged);
     connect(m_table, &QTableWidget::cellDoubleClicked, this, &FixtureCountPanel::onCellDoubleClicked);
     connect(m_sheetTable, &QTableWidget::cellDoubleClicked, this, &FixtureCountPanel::onSheetCellDoubleClicked);
+    connect(m_spaceTable, &QTableWidget::cellDoubleClicked, this, [this](int row, int column)
+    {
+        if (QTableWidgetItem* item = m_spaceTable->item(row, column))
+        {
+            const pdf::PDFInteger pageIndex = item->data(Qt::UserRole).toLongLong();
+            if (pageIndex >= 0)
+            {
+                Q_EMIT sheetRequested(pageIndex);
+            }
+        }
+    });
     connect(m_searchCancelButton, &QPushButton::clicked, this, &FixtureCountPanel::searchCancelRequested);
     connect(m_markerSizeSpinBox, &QDoubleSpinBox::valueChanged, this, [this](double value)
     {
@@ -283,7 +320,75 @@ void FixtureCountPanel::setData(const FixtureTypes& types,
     }
     m_sheetsLabel->setText(pages.empty() ? tr("Sheets: nothing counted yet") : tr("Sheets with fixtures: %1").arg(pages.size()));
 
+    updateSpaceTable(countData, currentTypeName, sheetNames);
+
     m_updating = false;
+}
+
+void FixtureCountPanel::updateSpaceTable(const FixtureCountData& countData, const QString& currentTypeName, const QStringList& sheetNames)
+{
+    const pdf::PDFSpaceTotals totals = pdf::PDFSpaces::getTotals(countData.getSpaces(), sheetNames);
+    const bool hasSpaces = !totals.empty();
+    m_spacesLabel->setVisible(hasSpaces);
+    m_spaceTable->setVisible(hasSpaces);
+
+    if (!hasSpaces)
+    {
+        m_spaceTable->setRowCount(0);
+        return;
+    }
+
+    // Spaces in the natural order, then the fixtures outside of all spaces
+    const int outsideCount = countData.getSpaceCount(QString(), QString());
+    const int rowCount = int(totals.size()) + (outsideCount > 0 ? 1 : 0);
+    m_spaceTable->horizontalHeaderItem(SpaceTypeColumn)->setText(currentTypeName.isEmpty() ? tr("Type") : currentTypeName);
+    m_spaceTable->setRowCount(rowCount);
+
+    for (int row = 0; row < rowCount; ++row)
+    {
+        const bool isOutside = row >= int(totals.size());
+        const QString spaceName = isOutside ? QString() : totals[row].name;
+        pdf::PDFInteger pageIndex = -1;
+        for (const pdf::PDFSpace& space : countData.getSpaces())
+        {
+            if (!isOutside && space.name == spaceName)
+            {
+                pageIndex = space.pageIndex;
+                break;
+            }
+        }
+
+        QString areaText;
+        if (!isOutside && totals[row].hasArea)
+        {
+            areaText = QString("%1 %2").arg(QLocale().toString(totals[row].area, 'f', 0), totals[row].areaUnit).trimmed();
+        }
+
+        const QStringList texts = { pdf::PDFSpaces::getDisplayName(spaceName),
+                                    currentTypeName.isEmpty() ? QString() : QString::number(countData.getSpaceCount(currentTypeName, spaceName)),
+                                    QString::number(countData.getSpaceCount(QString(), spaceName)),
+                                    areaText };
+        const QString toolTip = isOutside ? tr("Fixtures outside of all spaces") : tr("%1\nSheets: %2").arg(spaceName, totals[row].sheets.join(QStringLiteral(", ")));
+
+        for (int column = 0; column < SpaceLastColumn; ++column)
+        {
+            QTableWidgetItem* item = m_spaceTable->item(row, column);
+            if (!item)
+            {
+                item = new QTableWidgetItem();
+                m_spaceTable->setItem(row, column, item);
+            }
+            item->setText(texts[column]);
+            item->setData(Qt::UserRole, qlonglong(pageIndex));
+            item->setToolTip(toolTip);
+            item->setTextAlignment(column == SpaceNameColumn ? Qt::AlignLeft | Qt::AlignVCenter : Qt::AlignRight | Qt::AlignVCenter);
+            QFont font = m_spaceTable->font();
+            font.setItalic(isOutside);
+            item->setFont(font);
+        }
+    }
+
+    m_spacesLabel->setText(tr("Spaces: %1").arg(totals.size()));
 }
 
 void FixtureCountPanel::setSearchProgress(int searchedPages, int pageCount)

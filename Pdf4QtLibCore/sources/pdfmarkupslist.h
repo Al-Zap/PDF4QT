@@ -88,6 +88,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFMarkupsListItem
     PDFObjectReference annotation;
     PDFInteger pageIndex = -1;
     QString sheet;              ///< Name of the sheet (page label, bookmark), or "Page N"
+    QString space;              ///< Name of the space (named area of the sheet), in which the markup lies, or empty
     PDFMarkupKind kind = PDFMarkupKind::Other;
     QString subject;            ///< Subject of the annotation (Subj), fixture type of a count marker
     QString contents;           ///< Text of the comment (Contents)
@@ -125,6 +126,7 @@ using PDFMarkupsListItems = std::vector<PDFMarkupsListItem>;
 /// with the subject "Conduit").
 struct PDF4QTLIBCORESHARED_EXPORT PDFMarkupsSummaryItem
 {
+    QString space;              ///< Space of the row, if the summary is grouped by the spaces
     QString label;
     PDFMarkupKind kind = PDFMarkupKind::Other;
     int count = 0;
@@ -151,6 +153,7 @@ public:
     enum Column
     {
         ColumnSheet,
+        ColumnSpace,
         ColumnKind,
         ColumnSubject,
         ColumnContents,
@@ -164,15 +167,21 @@ public:
 
     /// Collects the markups of all pages of the document. Popup annotations,
     /// replies, links, form fields and other non-markup annotations are not
-    /// listed. The items are ordered by the page and by the order of the
-    /// annotations on the page.
+    /// listed. Spaces (named areas, see PDFSpaces) are not markups, each markup
+    /// gets the name of the space, in which it lies. The items are ordered by
+    /// the page and by the order of the annotations on the page.
     /// \param document Document (can be nullptr)
     static PDFMarkupsListItems collect(const PDFDocument* document);
 
     /// Creates the takeoff summary of the markups. Rows are ordered by the kind
     /// (counts first, then measurements, then the others) and by the label.
     /// \param items Markups
-    static PDFMarkupsSummaryItems summarize(const PDFMarkupsListItems& items);
+    /// \param bySpace Rows are made for each space (markups of the same label in
+    ///        different spaces are summed separately), ordered by the space first
+    static PDFMarkupsSummaryItems summarize(const PDFMarkupsListItems& items, bool bySpace = false);
+
+    /// Returns true, if any of the markups lies in a space
+    static bool hasSpaces(const PDFMarkupsListItems& items);
 
     /// Returns the name of each page. Sheet number is taken from the page label
     /// (plan sets are labelled by the sheet numbers, AutoCAD writes "[1] Name") or
@@ -217,7 +226,8 @@ public:
     /// table can be summed up in a spreadsheet.
     static std::vector<QStringList> createTable(const PDFMarkupsListItems& items);
 
-    /// Creates the table of the takeoff summary (header + one row for each summary row)
+    /// Creates the table of the takeoff summary (header + one row for each summary row).
+    /// If the rows are grouped by the spaces, the first column is the space.
     static std::vector<QStringList> createSummaryTable(const PDFMarkupsSummaryItems& items);
 
     /// Escapes the field of a CSV file. Fields starting with a character, which
@@ -227,7 +237,8 @@ public:
     /// Creates CSV text of the table (fields separated by the separator, rows by CRLF)
     static QString createCsv(const std::vector<QStringList>& table, QChar separator = QChar(','));
 
-    /// Writes a PDF report: title, takeoff summary and the list of the markups.
+    /// Writes a PDF report: title, takeoff summary (by the spaces, if the markups
+    /// lie in spaces) and the list of the markups.
     /// \param fileName Name of the written file
     /// \param title Title of the report (name of the document)
     /// \param items Markups

@@ -32,6 +32,7 @@
 #include "pdffont.h"
 #include "pdfplugin.h"
 #include "pdfsecurityhandler.h"
+#include "pdfspaces.h"
 #include "pdftextlayoutgenerator.h"
 #include "pdfutils.h"
 #include "pdfwidgettool.h"
@@ -42,6 +43,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QInputDialog>
 #include <QMessageBox>
 #include <QSettings>
 
@@ -61,12 +63,15 @@ LightingTools::LightingTools(QObject* parent) :
     m_scheduleAction(nullptr),
     m_wireRunAction(nullptr),
     m_wireTakeoffAction(nullptr),
+    m_spaceAction(nullptr),
+    m_renameSpaceAction(nullptr),
     m_placeAction(nullptr),
     m_placeTool(nullptr),
     m_footcandleTool(nullptr),
     m_codeCheckTool(nullptr),
     m_scheduleTool(nullptr),
     m_wireRunTool(nullptr),
+    m_spaceTool(nullptr),
     m_placement(Placement::None),
     m_lastConductors(3),
     m_manualPaperInches(1.0),
@@ -89,6 +94,8 @@ void LightingTools::initialize(pdf::PDFWidget* widget, pdf::IPluginDataExchange*
     m_scheduleAction = new QAction(QIcon(":/pdfplugins/fixturecount/schedule.svg"), tr("Read Fixture &Schedule"), this);
     m_wireRunAction = new QAction(QIcon(":/pdfplugins/fixturecount/wire-run.svg"), tr("&Wire Run"), this);
     m_wireTakeoffAction = new QAction(QIcon(":/pdfplugins/fixturecount/takeoff.svg"), tr("Wire &Takeoff..."), this);
+    m_spaceAction = new QAction(QIcon(":/pdfplugins/fixturecount/space.svg"), tr("S&pace"), this);
+    m_renameSpaceAction = new QAction(QIcon(":/pdfplugins/fixturecount/edit-type.svg"), tr("&Rename Space..."), this);
     m_placeAction = new QAction(tr("Place Table"), this);
 
     m_placeSheetLegendAction->setObjectName("lighting_PlaceSheetLegendAction");
@@ -99,6 +106,8 @@ void LightingTools::initialize(pdf::PDFWidget* widget, pdf::IPluginDataExchange*
     m_scheduleAction->setObjectName("lighting_ReadScheduleAction");
     m_wireRunAction->setObjectName("lighting_WireRunAction");
     m_wireTakeoffAction->setObjectName("lighting_WireTakeoffAction");
+    m_spaceAction->setObjectName("lighting_SpaceAction");
+    m_renameSpaceAction->setObjectName("lighting_RenameSpaceAction");
     m_placeAction->setObjectName("lighting_PlaceTableAction");
 
     m_placeSheetLegendAction->setToolTip(tr("Place a legend of the fixture types counted on this sheet: click where its top left corner goes. It updates itself with the count."));
@@ -110,7 +119,11 @@ void LightingTools::initialize(pdf::PDFWidget* widget, pdf::IPluginDataExchange*
     m_wireRunAction->setToolTip(tr("Wire run: click the points of a conduit run between the fixtures of a circuit, double click or Enter to finish"));
     m_wireTakeoffAction->setToolTip(tr("Wire and conduit takeoff by circuit with the drops per fixture and the waste, export to Excel or place on the sheet"));
 
+    m_spaceAction->setToolTip(tr("Space: drag a box or click the corners of a named area (lot, building, phase). Fixtures, measurements and markups inside of it are counted and totalled per space."));
+    m_renameSpaceAction->setToolTip(tr("Rename a space on all sheets"));
+
     m_footcandleAction->setCheckable(true);
+    m_spaceAction->setCheckable(true);
     m_codeCheckAction->setCheckable(true);
     m_scheduleAction->setCheckable(true);
     m_wireRunAction->setCheckable(true);
@@ -122,6 +135,9 @@ void LightingTools::initialize(pdf::PDFWidget* widget, pdf::IPluginDataExchange*
     m_codeCheckTool = new LightingShapeTool(proxy, LightingShapeTool::Mode::Area, m_codeCheckAction, this);
     m_scheduleTool = new LightingShapeTool(proxy, LightingShapeTool::Mode::Area, m_scheduleAction, this);
     m_wireRunTool = new LightingShapeTool(proxy, LightingShapeTool::Mode::Polyline, m_wireRunAction, this);
+    m_spaceTool = new LightingShapeTool(proxy, LightingShapeTool::Mode::Area, m_spaceAction, this);
+    m_spaceTool->setColor(pdf::PDFSpaces::getDefaultColor(0));
+    m_spaceTool->setHelpMessage(tr("Drag a box over the space, or click its corners and double click to finish. Backspace removes the last corner, Esc cancels."));
 
     m_footcandleTool->setColor(QColor(230, 161, 0));
     m_footcandleTool->setHelpMessage(tr("Drag a box over the calculation points, or click the corners of the area and double click to finish. Backspace removes the last corner, Esc cancels."));
@@ -172,6 +188,7 @@ void LightingTools::initialize(pdf::PDFWidget* widget, pdf::IPluginDataExchange*
     toolManager->addTool(m_codeCheckTool);
     toolManager->addTool(m_scheduleTool);
     toolManager->addTool(m_wireRunTool);
+    toolManager->addTool(m_spaceTool);
 
     connect(m_placeSheetLegendAction, &QAction::triggered, this, &LightingTools::onPlaceSheetLegendTriggered);
     connect(m_placeSetLegendAction, &QAction::triggered, this, &LightingTools::onPlaceSetLegendTriggered);
@@ -182,6 +199,8 @@ void LightingTools::initialize(pdf::PDFWidget* widget, pdf::IPluginDataExchange*
     connect(m_codeCheckTool, &LightingShapeTool::shapePicked, this, &LightingTools::onCodeCheckAreaPicked);
     connect(m_scheduleTool, &LightingShapeTool::shapePicked, this, &LightingTools::onScheduleAreaPicked);
     connect(m_wireRunTool, &LightingShapeTool::shapePicked, this, &LightingTools::onWireRunPicked);
+    connect(m_spaceTool, &LightingShapeTool::shapePicked, this, &LightingTools::onSpacePicked);
+    connect(m_renameSpaceAction, &QAction::triggered, this, &LightingTools::onRenameSpaceTriggered);
     connect(m_placeTool, &LightingShapeTool::toolActivityChanged, this, [this](bool active)
     {
         if (!active)
@@ -207,7 +226,103 @@ std::vector<QAction*> LightingTools::getActions() const
     return { m_placeSheetLegendAction, m_placeSetLegendAction, m_updateTablesAction,
              m_footcandleAction, m_codeCheckAction,
              m_scheduleAction,
-             m_wireRunAction, m_wireTakeoffAction };
+             m_wireRunAction, m_wireTakeoffAction,
+             m_spaceAction, m_renameSpaceAction };
+}
+
+void LightingTools::onSpacePicked(pdf::PDFInteger pageIndex, QPolygonF points)
+{
+    if (points.size() < 3 || !canModifyDocument())
+    {
+        return;
+    }
+
+    const pdf::PDFPage* page = m_document->getCatalog()->getPage(pageIndex);
+    if (!page)
+    {
+        return;
+    }
+
+    const pdf::PDFSpaceList spaces = pdf::PDFSpaces::collect(m_document);
+    const QStringList names = pdf::PDFSpaces::getSpaceNames(spaces);
+
+    // Default name continues the numbering of the spaces
+    QString defaultName = tr("Space %1").arg(names.size() + 1);
+    for (int index = int(names.size()) + 1; names.contains(defaultName); ++index)
+    {
+        defaultName = tr("Space %1").arg(index + 1);
+    }
+
+    // Area of the drawn space in the scale of the sheet (computed the same way, as it is listed)
+    QString areaText;
+    pdf::PDFSpace drawnSpace;
+    drawnSpace.pageIndex = pageIndex;
+    drawnSpace.polygon = points;
+    pdf::PDFSpaces::measureSpace(m_document, drawnSpace);
+    if (drawnSpace.hasArea())
+    {
+        areaText = QString("%1 %2").arg(QLocale().toString(drawnSpace.area, 'f', 0), drawnSpace.areaUnit).trimmed();
+    }
+
+    LightingSpaceDialog dialog(names, defaultName, pdf::PDFSpaces::getDefaultColor(int(names.size())), areaText, m_widget);
+    if (dialog.exec() != QDialog::Accepted)
+    {
+        return;
+    }
+
+    // Space of an existing name keeps the color of that space
+    QColor color = dialog.getColor();
+    for (const pdf::PDFSpace& space : spaces)
+    {
+        if (space.name == dialog.getName() && space.color.isValid() && color == pdf::PDFSpaces::getDefaultColor(int(names.size())))
+        {
+            color = space.color;
+            break;
+        }
+    }
+
+    pdf::PDFDocumentModifier modifier(m_document);
+    pdf::PDFSpaces::createSpace(modifier.getBuilder(), page->getPageReference(), points, dialog.getName(), color, pdf::PDFAuthorSettings::getAuthorName());
+    finishModification(modifier);
+    m_spaceTool->setColor(pdf::PDFSpaces::getDefaultColor(int(names.size()) + 1));
+    showMessage(tr("Space '%1' created.").arg(dialog.getName()), 4000);
+}
+
+void LightingTools::onRenameSpaceTriggered()
+{
+    if (!m_document)
+    {
+        return;
+    }
+
+    const pdf::PDFSpaceList spaces = pdf::PDFSpaces::collect(m_document);
+    const QStringList names = pdf::PDFSpaces::getSpaceNames(spaces);
+    if (names.isEmpty())
+    {
+        QMessageBox::information(m_widget, tr("Rename Space"), tr("The document has no spaces. Draw a space by the Space tool first."));
+        return;
+    }
+
+    bool ok = false;
+    const QString oldName = QInputDialog::getItem(m_widget, tr("Rename Space"), tr("Space:"), names, 0, false, &ok);
+    if (!ok || oldName.isEmpty())
+    {
+        return;
+    }
+
+    const QString newName = QInputDialog::getText(m_widget, tr("Rename Space"), tr("New name of '%1' (on all sheets):").arg(oldName), QLineEdit::Normal, oldName, &ok).simplified();
+    if (!ok || newName.isEmpty() || newName == oldName || !canModifyDocument())
+    {
+        return;
+    }
+
+    pdf::PDFDocumentModifier modifier(m_document);
+    const int count = pdf::PDFSpaces::renameSpaces(modifier.getBuilder(), spaces, oldName, newName);
+    if (count > 0)
+    {
+        finishModification(modifier);
+        showMessage(tr("Space '%1' renamed to '%2' (%3 areas).").arg(oldName, newName).arg(count), 4000);
+    }
 }
 
 int LightingTools::updateTables(pdf::PDFDocumentBuilder* builder, const FixtureTypes& types, const WireTakeoffSettings& takeoffSettings)

@@ -1070,6 +1070,7 @@ void PDFEditorMainWindow::createRibbon()
 
     // Lighting: tools made for the lighting plans (fixture count plugin)
     m_ribbon->getGroup("lighting", "count", tr("Fixture Count"));
+    m_ribbon->getGroup("lighting", "spaces", tr("Spaces"));
     m_ribbon->getGroup("lighting", "legend", tr("Legend"));
     m_ribbon->getGroup("lighting", "footcandles", tr("Footcandles"));
     m_ribbon->getGroup("lighting", "schedule", tr("Schedule"));
@@ -1506,6 +1507,9 @@ QMenu* PDFEditorMainWindow::addPluginUserInterface(pdf::PDFPlugin* plugin,
                                { "fixturecount_FindAllSheetsAction", tr("All Sheets") }, { "fixturecount_SameTagAction", tr("Same Tag") } });
 
         // Lighting tools of the same plugin have their own groups on the Lighting tab
+        Helper::placeActions(m_ribbon->getGroup("lighting", "spaces", tr("Spaces")), remainingActions,
+                             { "lighting_SpaceAction" }, { "lighting_RenameSpaceAction" },
+                             { { "lighting_SpaceAction", tr("Space") }, { "lighting_RenameSpaceAction", tr("Rename") } });
         Helper::placeActions(m_ribbon->getGroup("lighting", "legend", tr("Legend")), remainingActions,
                              { "lighting_PlaceSheetLegendAction", "lighting_PlaceSetLegendAction" }, { "lighting_UpdateTablesAction" },
                              { { "lighting_PlaceSheetLegendAction", tr("Sheet Legend") }, { "lighting_PlaceSetLegendAction", tr("Set Legend") },

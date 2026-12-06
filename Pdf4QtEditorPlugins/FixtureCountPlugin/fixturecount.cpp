@@ -182,6 +182,7 @@ FixtureCountData FixtureCountData::scan(const pdf::PDFDocument* document)
     pdf::PDFDocumentDataLoaderDecorator loader(document);
     const pdf::PDFCatalog* catalog = document->getCatalog();
     const size_t pageCount = catalog->getPageCount();
+    data.m_spaces = pdf::PDFSpaces::collect(document);
 
     for (size_t pageIndex = 0; pageIndex < pageCount; ++pageIndex)
     {
@@ -206,6 +207,10 @@ FixtureCountData FixtureCountData::scan(const pdf::PDFDocument* document)
             marker.typeName = typeName;
             marker.rect = loader.readRectangle(dictionary->get("Rect"), QRectF()).normalized();
             marker.size = loader.readNumberFromDictionary(dictionary, FIXTURE_SIZE_KEY, qMin(marker.rect.width(), marker.rect.height()));
+            if (const pdf::PDFSpace* space = pdf::PDFSpaces::findSpace(data.m_spaces, marker.pageIndex, marker.getCenter()))
+            {
+                marker.space = space->name;
+            }
             data.m_markers.push_back(marker);
             data.m_counts[typeName][marker.pageIndex] += 1;
 
@@ -233,6 +238,19 @@ FixtureCountData FixtureCountData::scan(const pdf::PDFDocument* document)
     }
 
     return data;
+}
+
+bool FixtureCountData::hasMarkersInSpaces() const
+{
+    return std::any_of(m_markers.cbegin(), m_markers.cend(), [](const FixtureMarker& marker) { return !marker.space.isEmpty(); });
+}
+
+int FixtureCountData::getSpaceCount(const QString& typeName, const QString& space) const
+{
+    return int(std::count_if(m_markers.cbegin(), m_markers.cend(), [&](const FixtureMarker& marker)
+    {
+        return marker.space == space && (typeName.isEmpty() || marker.typeName == typeName);
+    }));
 }
 
 int FixtureCountData::getCount(const QString& typeName, pdf::PDFInteger pageIndex) const
@@ -601,6 +619,72 @@ std::vector<QStringList> FixtureCountReport::createTable(const FixtureTypes& typ
     for (pdf::PDFInteger pageIndex : pages)
     {
         totals << QString::number(data.getTotalCount(pageIndex));
+    }
+    totals << QString::number(data.getTotalCount());
+    table.push_back(totals);
+
+    return table;
+}
+
+std::vector<QStringList> FixtureCountReport::createSpaceTable(const FixtureTypes& types, const FixtureCountData& data)
+{
+    std::vector<QStringList> table;
+    if (!data.hasMarkersInSpaces())
+    {
+        return table;
+    }
+
+    // Spaces with at least one marker, then the markers outside of all spaces
+    QStringList spaces;
+    for (const QString& space : data.getSpaceNames())
+    {
+        if (data.getSpaceCount(QString(), space) > 0)
+        {
+            spaces << space;
+        }
+    }
+    if (data.getSpaceCount(QString(), QString()) > 0)
+    {
+        spaces << QString();
+    }
+
+    QStringList header;
+    header << QCoreApplication::translate("pdfplugin::FixtureCountReport", "Type");
+    header << QCoreApplication::translate("pdfplugin::FixtureCountReport", "Description");
+    for (const QString& space : spaces)
+    {
+        header << pdf::PDFSpaces::getDisplayName(space);
+    }
+    header << QCoreApplication::translate("pdfplugin::FixtureCountReport", "Total");
+    table.push_back(header);
+
+    FixtureTypes allTypes = types;
+    for (const FixtureType& type : data.getTypes())
+    {
+        auto it = std::find_if(allTypes.cbegin(), allTypes.cend(), [&type](const FixtureType& item) { return item.name == type.name; });
+        if (it == allTypes.cend())
+        {
+            allTypes.push_back(type);
+        }
+    }
+
+    for (const FixtureType& type : allTypes)
+    {
+        QStringList row;
+        row << type.name << type.description;
+        for (const QString& space : spaces)
+        {
+            row << QString::number(data.getSpaceCount(type.name, space));
+        }
+        row << QString::number(data.getCount(type.name));
+        table.push_back(row);
+    }
+
+    QStringList totals;
+    totals << QCoreApplication::translate("pdfplugin::FixtureCountReport", "Total") << QString();
+    for (const QString& space : spaces)
+    {
+        totals << QString::number(data.getSpaceCount(QString(), space));
     }
     totals << QString::number(data.getTotalCount());
     table.push_back(totals);

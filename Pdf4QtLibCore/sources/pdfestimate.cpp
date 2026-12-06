@@ -22,6 +22,7 @@
 
 #include "pdfestimate.h"
 #include "pdfdocxexporter.h"
+#include "pdfspaces.h"
 
 #include <QDir>
 #include <QFile>
@@ -810,6 +811,7 @@ PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDF
     auto addUnpricedLine = [&estimate](const PDFMarkupsSummaryItem& row, const PDFAssembly* assembly, PDFReal quantity, const QString& unit, const QString& note)
     {
         PDFEstimateLine line;
+        line.space = row.space;
         line.takeoffLabel = row.label;
         line.kind = row.kind;
         line.takeoffQuantity = quantity;
@@ -908,6 +910,7 @@ PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDF
                 }
 
                 PDFEstimateLine line;
+                line.space = row.space;
                 line.takeoffLabel = row.label;
                 line.kind = row.kind;
                 line.takeoffQuantity = quantity;
@@ -933,15 +936,31 @@ PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDF
         estimate.subtotal += categoryTotal;
     }
 
+    // Subtotals of the spaces, if the takeoff is grouped by them
+    const bool bySpace = std::any_of(takeoff.cbegin(), takeoff.cend(), [](const PDFMarkupsSummaryItem& row) { return !row.space.isEmpty(); });
+    if (bySpace)
+    {
+        for (const PDFEstimateLine& line : estimate.lines)
+        {
+            auto it = std::find_if(estimate.spaceSubtotals.begin(), estimate.spaceSubtotals.end(), [&line](const auto& subtotal) { return subtotal.first == line.space; });
+            if (it == estimate.spaceSubtotals.end())
+            {
+                estimate.spaceSubtotals.emplace_back(line.space, 0.0);
+                it = std::prev(estimate.spaceSubtotals.end());
+            }
+            it->second += line.priced ? line.total : 0.0;
+        }
+    }
+
     estimate.tax = estimate.categoryTotals[size_t(PDFCostCategory::Material)] * estimate.materialTaxPercent / 100.0;
     estimate.markup = (estimate.subtotal + estimate.tax) * estimate.markupPercent / 100.0;
     estimate.total = estimate.subtotal + estimate.tax + estimate.markup;
     return estimate;
 }
 
-PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDFMarkupsListItems& markups)
+PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDFMarkupsListItems& markups, bool bySpace)
 {
-    return calculate(library, PDFMarkupsList::summarize(markups));
+    return calculate(library, PDFMarkupsList::summarize(markups, bySpace));
 }
 
 bool PDFEstimator::convertLength(PDFReal value, const QString& fromUnit, const QString& toUnit, PDFReal& result)
@@ -1102,6 +1121,10 @@ std::vector<QStringList> PDFEstimator::createTable(const PDFEstimate& estimate)
                                   << PDFTranslationContext::tr("Unit")
                                   << PDFTranslationContext::tr("Unit Cost")
                                   << PDFTranslationContext::tr("Total"));
+    if (estimate.hasSpaces())
+    {
+        table.front() << PDFTranslationContext::tr("Space");
+    }
 
     for (const PDFEstimateLine& line : estimate.lines)
     {
@@ -1124,6 +1147,11 @@ std::vector<QStringList> PDFEstimator::createTable(const PDFEstimate& estimate)
             row << line.note << QString() << QString() << QString() << QString() << QString();
         }
 
+        if (estimate.hasSpaces())
+        {
+            row << PDFSpaces::getDisplayName(line.space);
+        }
+
         table.push_back(row);
     }
 
@@ -1139,6 +1167,10 @@ std::vector<QStringList> PDFEstimator::createTable(const PDFEstimate& estimate)
     };
 
     table.push_back(QStringList());
+    for (const auto& [space, subtotal] : estimate.spaceSubtotals)
+    {
+        addTotalRow(PDFTranslationContext::tr("Space: %1").arg(PDFSpaces::getDisplayName(space)), subtotal);
+    }
     for (size_t i = 0; i < estimate.categoryTotals.size(); ++i)
     {
         if (!qFuzzyIsNull(estimate.categoryTotals[i]))
@@ -1220,6 +1252,12 @@ QByteArray PDFEstimator::createXlsx(const PDFEstimate& estimate, const QString& 
             row.push_back(Cell::createText(line.note));
         }
 
+        if (estimate.hasSpaces())
+        {
+            row.resize(9);
+            row.push_back(Cell::createText(PDFSpaces::getDisplayName(line.space)));
+        }
+
         rows.push_back(row);
     }
     const int lastLineRow = qMax(firstLineRow, int(rows.size()));
@@ -1240,6 +1278,20 @@ QByteArray PDFEstimator::createXlsx(const PDFEstimate& estimate, const QString& 
     };
     const QString categoryRange = getLinesRange(QStringLiteral("E"));
     const QString totalRange = getLinesRange(QStringLiteral("I"));
+    const QString spaceRange = getLinesRange(QStringLiteral("J"));
+
+    // Subtotals of the spaces (formulas over the column of the space)
+    for (const auto& [space, subtotal] : estimate.spaceSubtotals)
+    {
+        const QString spaceName = PDFSpaces::getDisplayName(space);
+        rows.push_back(createTotalRow(PDFTranslationContext::tr("Space: %1").arg(spaceName), PDFEstimatorHelper::StyleDefault, Cell(),
+                                      Cell::createFormula(QString("SUMIF(%1,%2,%3)").arg(spaceRange, PDFEstimatorHelper::quoteFormulaText(spaceName), totalRange),
+                                                          subtotal, PDFEstimatorHelper::StyleCurrency)));
+    }
+    if (estimate.hasSpaces())
+    {
+        rows.push_back({ });
+    }
 
     int materialRow = 0;
     for (size_t i = 0; i < estimate.categoryTotals.size(); ++i)
@@ -1271,7 +1323,12 @@ QByteArray PDFEstimator::createXlsx(const PDFEstimate& estimate, const QString& 
     rows.push_back(createTotalRow(PDFTranslationContext::tr("Total"), PDFEstimatorHelper::StyleBold, Cell(),
                                   Cell::createFormula(QString("I%1+I%2+I%3").arg(subtotalRow).arg(taxRow).arg(markupRow), estimate.total, PDFEstimatorHelper::StyleBoldCurrency)));
 
-    const QByteArray estimateSheet = PDFEstimatorHelper::createSheet(rows, { 18, 12, 12, 36, 13, 12, 8, 22, 14 });
+    std::vector<int> columnWidths = { 18, 12, 12, 36, 13, 12, 8, 22, 14 };
+    if (estimate.hasSpaces())
+    {
+        columnWidths.push_back(18);
+    }
+    const QByteArray estimateSheet = PDFEstimatorHelper::createSheet(rows, columnWidths);
 
     // Sheet of the material list
     std::vector<Row> itemRows;
