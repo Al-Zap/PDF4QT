@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "pdfmarkupslistwidget.h"
+#include "pdfmarkupattachmentui.h"
 #include "pdfspaces.h"
 #include "pdfestimatelibrarydialog.h"
 #include "pdfmarkupcolumnsdialog.h"
@@ -54,6 +55,8 @@
 #include <QStyledItemDelegate>
 #include <QInputDialog>
 #include <QSaveFile>
+#include <QStyle>
+#include <QCursor>
 
 #include <algorithm>
 
@@ -449,6 +452,7 @@ PDFMarkupsListWidget::PDFMarkupsListWidget(pdf::PDFDrawWidgetProxy* proxy, QWidg
     m_tableView->setColumnWidth(pdf::PDFMarkupsList::ColumnAuthor, characterWidth * 14);
     m_tableView->setColumnWidth(pdf::PDFMarkupsList::ColumnDate, characterWidth * 19);
     m_tableView->setColumnWidth(pdf::PDFMarkupsList::ColumnReplies, characterWidth * 8);
+    m_tableView->setColumnWidth(pdf::PDFMarkupsList::ColumnAttachments, characterWidth * 18);
     m_tableView->setColumnWidth(pdf::PDFMarkupsList::ColumnLayer, characterWidth * 16);
 
     connect(m_searchEdit, &QLineEdit::textChanged, this, &PDFMarkupsListWidget::applyFilter);
@@ -633,6 +637,23 @@ void PDFMarkupsListWidget::rebuild()
                 case pdf::PDFMarkupsList::ColumnReplies:
                     cell->setData(item.replyCount, PDFMarkupsListWidgetHelper::SortRole);
                     break;
+
+                case pdf::PDFMarkupsList::ColumnAttachments:
+                {
+                    cell->setData(int(item.attachments.size()), PDFMarkupsListWidgetHelper::SortRole);
+                    if (!item.attachments.empty())
+                    {
+                        QStringList lines;
+                        for (const pdf::PDFMarkupAttachment& attachment : item.attachments)
+                        {
+                            lines << pdf::PDFMarkupAttachmentUI::getDescription(attachment);
+                        }
+                        lines << QString() << tr("Double-click to open the attached file");
+                        cell->setToolTip(lines.join(QChar('\n')));
+                        cell->setIcon(style()->standardIcon(QStyle::SP_FileIcon));
+                    }
+                    break;
+                }
 
                 default:
                     break;
@@ -1705,7 +1726,27 @@ void PDFMarkupsListWidget::onTableDoubleClicked(const QModelIndex& index)
     const int itemIndex = index.data(PDFMarkupsListWidgetHelper::ItemIndexRole).toInt();
     if (index.isValid() && itemIndex >= 0 && itemIndex < int(m_items.size()))
     {
-        showItem(m_items[itemIndex]);
+        // Double-click on the attached files opens them (a menu of the files, if there are more of them)
+        const pdf::PDFMarkupsListItem& item = m_items[itemIndex];
+        if (index.column() == pdf::PDFMarkupsList::ColumnAttachments && !item.attachments.empty())
+        {
+            if (item.attachments.size() == 1)
+            {
+                pdf::PDFMarkupAttachmentUI::openAttachment(this, m_document, item.attachments.front().annotation);
+                return;
+            }
+
+            QMenu menu(this);
+            for (const pdf::PDFMarkupAttachment& attachment : item.attachments)
+            {
+                const pdf::PDFObjectReference reference = attachment.annotation;
+                menu.addAction(pdf::PDFMarkupAttachmentUI::getDescription(attachment), this, [this, reference]() { pdf::PDFMarkupAttachmentUI::openAttachment(this, m_document, reference); });
+            }
+            menu.exec(QCursor::pos());
+            return;
+        }
+
+        showItem(item);
     }
 }
 
@@ -1728,6 +1769,11 @@ void PDFMarkupsListWidget::onTableContextMenuRequested(const QPoint& pos)
     QMenu* statusMenu = createStatusMenu(&menu);
     statusMenu->setTitle(tr("Set Status"));
     menu.addMenu(statusMenu);
+
+    // Photos and files attached to the markup
+    menu.addSeparator();
+    pdf::PDFMarkupAttachmentUI::addMenuActions(&menu, this, m_document, m_items[itemIndex].annotation, true,
+                                               [this](const pdf::PDFModifiedDocument& document) { Q_EMIT documentModified(document); });
     menu.addSeparator();
     menu.addAction(tr("Show Only This Type"), this, [this, itemIndex]()
     {

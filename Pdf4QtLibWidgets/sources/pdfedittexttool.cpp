@@ -36,6 +36,8 @@
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPlainTextEdit>
+#include <QTextBlock>
 #include <QToolButton>
 
 namespace pdf
@@ -103,7 +105,8 @@ void PDFEditPageTextTool::drawPage(QPainter* painter,
         }
 
         const PDFPageTextLine& line = lines[lineIndex];
-        QPolygonF polygon = pagePointToDevicePointMatrix.map(line.boundingPolygon);
+        PDFInteger paragraphIndex = -1;
+        QPolygonF polygon = pagePointToDevicePointMatrix.map(getEditedPolygon(lineIndex, &paragraphIndex));
 
         painter->save();
         painter->setRenderHint(QPainter::Antialiasing);
@@ -128,17 +131,44 @@ void PDFEditPageTextTool::drawPage(QPainter* painter,
         drawLine(m_editLineIndex, true);
     }
 
-    if (m_hoverPageIndex == pageIndex && m_hoverLineIndex != m_editLineIndex)
+    const bool isHoverEdited = m_hoverLineIndex == m_editLineIndex ||
+                               (m_editParagraphIndex >= 0 && m_hoverLineIndex >= 0 && m_editor->getParagraphOfLine(size_t(m_hoverLineIndex)) == m_editParagraphIndex);
+    if (m_hoverPageIndex == pageIndex && !isHoverEdited)
     {
         drawLine(m_hoverLineIndex, false);
     }
+}
+
+QPolygonF PDFEditPageTextTool::getEditedPolygon(PDFInteger lineIndex, PDFInteger* paragraphIndex) const
+{
+    *paragraphIndex = -1;
+    const PDFPageTextLine& line = m_editor->getLines()[lineIndex];
+
+    // Paragraph is highlighted as a whole, unless a single line of it is being edited
+    if (lineIndex == m_editLineIndex && m_editParagraphIndex < 0)
+    {
+        return line.boundingPolygon;
+    }
+
+    const PDFInteger index = m_editor->getParagraphOfLine(size_t(lineIndex));
+    if (index >= 0)
+    {
+        const PDFPageTextEditor::Paragraph& paragraph = m_editor->getParagraphs()[index];
+        if (paragraph.lineIndices.size() > 1 && paragraph.isEditable && !(QApplication::keyboardModifiers() & Qt::AltModifier && lineIndex != m_editLineIndex))
+        {
+            *paragraphIndex = index;
+            return paragraph.boundingPolygon;
+        }
+    }
+
+    return line.boundingPolygon;
 }
 
 void PDFEditPageTextTool::shortcutOverrideEvent(QWidget* widget, QKeyEvent* event)
 {
     Q_UNUSED(widget);
 
-    if (event->key() == Qt::Key_Escape && m_lineEdit)
+    if (event->key() == Qt::Key_Escape && isEditing())
     {
         event->accept();
     }
@@ -150,7 +180,7 @@ void PDFEditPageTextTool::keyPressEvent(QWidget* widget, QKeyEvent* event)
 
     if (event->key() == Qt::Key_Escape)
     {
-        if (m_lineEdit)
+        if (isEditing())
         {
             cancelEdit();
         }
@@ -175,7 +205,7 @@ void PDFEditPageTextTool::mousePressEvent(QWidget* widget, QMouseEvent* event)
         return;
     }
 
-    if (m_lineEdit)
+    if (isEditing())
     {
         commitEdit();
     }
@@ -189,7 +219,20 @@ void PDFEditPageTextTool::mousePressEvent(QWidget* widget, QMouseEvent* event)
             const PDFInteger lineIndex = editor->findLine(pagePoint, 1.0);
             if (lineIndex >= 0)
             {
-                beginEdit(pageIndex, lineIndex);
+                // Paragraph is edited as a whole, Alt + click edits a single line
+                const PDFInteger paragraphIndex = editor->getParagraphOfLine(size_t(lineIndex));
+                const bool isParagraph = paragraphIndex >= 0 &&
+                                         editor->getParagraphs()[paragraphIndex].lineIndices.size() > 1 &&
+                                         editor->getParagraphs()[paragraphIndex].isEditable &&
+                                         !(event->modifiers() & Qt::AltModifier);
+                if (isParagraph)
+                {
+                    beginParagraphEdit(pageIndex, paragraphIndex);
+                }
+                else
+                {
+                    beginEdit(pageIndex, lineIndex);
+                }
                 event->accept();
                 return;
             }
@@ -254,9 +297,65 @@ void PDFEditPageTextTool::setHover(PDFInteger pageIndex, PDFInteger lineIndex)
     }
 }
 
+bool PDFEditPageTextTool::isEditing() const
+{
+    return m_lineEdit || m_paragraphEdit;
+}
+
+void PDFEditPageTextTool::createEditorFrame(QWidget* editWidget, const QString& toolTip)
+{
+    QHBoxLayout* layout = new QHBoxLayout(m_editorFrame);
+    layout->setContentsMargins(1, 1, 1, 1);
+    layout->setSpacing(1);
+
+    editWidget->setToolTip(toolTip);
+    layout->addWidget(editWidget, 1);
+
+    QVBoxLayout* buttonsLayout = new QVBoxLayout();
+    buttonsLayout->setContentsMargins(0, 0, 0, 0);
+    buttonsLayout->setSpacing(1);
+    QHBoxLayout* rowLayout = new QHBoxLayout();
+    rowLayout->setContentsMargins(0, 0, 0, 0);
+    rowLayout->setSpacing(1);
+    buttonsLayout->addLayout(rowLayout);
+    buttonsLayout->addStretch(1);
+    layout->addLayout(buttonsLayout);
+
+    auto createButton = [this, rowLayout](const QString& iconPath, const QString& text, const QString& buttonToolTip, PDFPageTextEditor::Alignment alignment)
+    {
+        QToolButton* button = new QToolButton(m_editorFrame);
+        if (QFile::exists(iconPath))
+        {
+            button->setIcon(QIcon(iconPath));
+        }
+        else
+        {
+            button->setText(text);
+        }
+        button->setToolTip(buttonToolTip);
+        button->setCheckable(true);
+        button->setAutoRaise(true);
+        button->setFocusPolicy(Qt::NoFocus);
+        connect(button, &QToolButton::clicked, this, [this, alignment]() { setAlignment(alignment); });
+        rowLayout->addWidget(button);
+        return button;
+    };
+
+    const bool isParagraph = m_paragraphEdit != nullptr;
+    m_alignLeftButton = createButton(":/resources/pce-align-left.svg", tr("L"), isParagraph ? tr("Align the lines to the left") : tr("Keep the start of the line in place"), PDFPageTextEditor::Alignment::Left);
+    m_alignCenterButton = createButton(":/resources/pce-align-h-center.svg", tr("C"), isParagraph ? tr("Center the lines") : tr("Keep the center of the line in place"), PDFPageTextEditor::Alignment::Center);
+    m_alignRightButton = createButton(":/resources/pce-align-right.svg", tr("R"), isParagraph ? tr("Align the lines to the right") : tr("Keep the end of the line in place"), PDFPageTextEditor::Alignment::Right);
+    m_alignLeftButton->setObjectName("pdfEditPageTextAlignLeft");
+    m_alignCenterButton->setObjectName("pdfEditPageTextAlignCenter");
+    m_alignRightButton->setObjectName("pdfEditPageTextAlignRight");
+    updateAlignmentButtons();
+
+    editWidget->installEventFilter(this);
+}
+
 bool PDFEditPageTextTool::beginEdit(PDFInteger pageIndex, PDFInteger lineIndex)
 {
-    if (m_lineEdit)
+    if (isEditing())
     {
         commitEdit();
     }
@@ -278,51 +377,17 @@ bool PDFEditPageTextTool::beginEdit(PDFInteger pageIndex, PDFInteger lineIndex)
 
     m_editPageIndex = pageIndex;
     m_editLineIndex = lineIndex;
+    m_editParagraphIndex = -1;
 
     m_editorFrame = new QFrame(parentWidget);
     m_editorFrame->setObjectName("pdfEditPageTextFrame");
     m_editorFrame->setFrameShape(QFrame::StyledPanel);
     m_editorFrame->setAutoFillBackground(true);
 
-    QHBoxLayout* layout = new QHBoxLayout(m_editorFrame);
-    layout->setContentsMargins(1, 1, 1, 1);
-    layout->setSpacing(1);
-
     m_lineEdit = new QLineEdit(m_editorFrame);
     m_lineEdit->setObjectName("pdfEditPageTextLineEdit");
     m_lineEdit->setText(line.text);
-    m_lineEdit->setToolTip(tr("Font: %1. Enter writes the text into the page, Escape cancels the change.").arg(line.fontName));
-    layout->addWidget(m_lineEdit, 1);
-
-    auto createButton = [this, layout](const QString& iconPath, const QString& text, const QString& toolTip, PDFPageTextEditor::Alignment alignment)
-    {
-        QToolButton* button = new QToolButton(m_editorFrame);
-        if (QFile::exists(iconPath))
-        {
-            button->setIcon(QIcon(iconPath));
-        }
-        else
-        {
-            button->setText(text);
-        }
-        button->setToolTip(toolTip);
-        button->setCheckable(true);
-        button->setAutoRaise(true);
-        button->setFocusPolicy(Qt::NoFocus);
-        connect(button, &QToolButton::clicked, this, [this, alignment]() { setAlignment(alignment); });
-        layout->addWidget(button);
-        return button;
-    };
-
-    m_alignLeftButton = createButton(":/resources/pce-align-left.svg", tr("L"), tr("Keep the start of the line in place"), PDFPageTextEditor::Alignment::Left);
-    m_alignCenterButton = createButton(":/resources/pce-align-h-center.svg", tr("C"), tr("Keep the center of the line in place"), PDFPageTextEditor::Alignment::Center);
-    m_alignRightButton = createButton(":/resources/pce-align-right.svg", tr("R"), tr("Keep the end of the line in place"), PDFPageTextEditor::Alignment::Right);
-    m_alignLeftButton->setObjectName("pdfEditPageTextAlignLeft");
-    m_alignCenterButton->setObjectName("pdfEditPageTextAlignCenter");
-    m_alignRightButton->setObjectName("pdfEditPageTextAlignRight");
-    updateAlignmentButtons();
-
-    m_lineEdit->installEventFilter(this);
+    createEditorFrame(m_lineEdit, tr("Font: %1. Enter writes the text into the page, Escape cancels the change.").arg(line.fontName));
     connect(m_lineEdit, &QLineEdit::returnPressed, this, [this]() { commitEdit(); });
 
     updateEditorGeometry();
@@ -334,9 +399,60 @@ bool PDFEditPageTextTool::beginEdit(PDFInteger pageIndex, PDFInteger lineIndex)
     return true;
 }
 
+bool PDFEditPageTextTool::beginParagraphEdit(PDFInteger pageIndex, PDFInteger paragraphIndex)
+{
+    if (isEditing())
+    {
+        commitEdit();
+    }
+
+    const PDFPageTextEditor* editor = getPageTextEditor(pageIndex);
+    if (!editor || paragraphIndex < 0 || paragraphIndex >= PDFInteger(editor->getParagraphs().size()))
+    {
+        return false;
+    }
+
+    const PDFPageTextEditor::Paragraph& paragraph = editor->getParagraphs()[paragraphIndex];
+    if (!paragraph.isEditable)
+    {
+        Q_EMIT messageDisplayRequest(tr("This text can't be edited: %1").arg(paragraph.notEditableReason), 5000);
+        return false;
+    }
+
+    const PDFPageTextLine& firstLine = editor->getLines()[paragraph.lineIndices.front()];
+    QWidget* parentWidget = getProxy()->getWidget()->getDrawWidget()->getWidget();
+
+    m_editPageIndex = pageIndex;
+    m_editLineIndex = PDFInteger(paragraph.lineIndices.front());
+    m_editParagraphIndex = paragraphIndex;
+    m_alignment = paragraph.alignment;
+
+    m_editorFrame = new QFrame(parentWidget);
+    m_editorFrame->setObjectName("pdfEditPageTextFrame");
+    m_editorFrame->setFrameShape(QFrame::StyledPanel);
+    m_editorFrame->setAutoFillBackground(true);
+
+    m_paragraphEdit = new QPlainTextEdit(m_editorFrame);
+    m_paragraphEdit->setObjectName("pdfEditPageTextParagraphEdit");
+    m_paragraphEdit->setPlainText(paragraph.text);
+    m_paragraphEdit->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+    m_paragraphEdit->setTabChangesFocus(true);
+    createEditorFrame(m_paragraphEdit, tr("Font: %1. The text is wrapped in the width of the paragraph. Enter starts a new line, Ctrl + Enter or a click outside writes the text into the page, Escape cancels the change.").arg(firstLine.fontName));
+
+    updateEditorGeometry();
+    m_editorFrame->show();
+    m_paragraphEdit->setFocus(Qt::MouseFocusReason);
+    m_paragraphEdit->selectAll();
+
+    Q_EMIT messageDisplayRequest(tr("Editing a paragraph of %1 lines. Ctrl + Enter writes the text, Escape cancels. Alt + click edits a single line.").arg(paragraph.lineIndices.size()), 6000);
+    Q_EMIT getProxy()->repaintNeeded();
+    return true;
+}
+
 void PDFEditPageTextTool::updateEditorGeometry()
 {
-    if (!m_editorFrame || !m_lineEdit || !m_editor || m_editor->getPageIndex() != m_editPageIndex)
+    QWidget* editWidget = m_lineEdit ? static_cast<QWidget*>(m_lineEdit.data()) : static_cast<QWidget*>(m_paragraphEdit.data());
+    if (!m_editorFrame || !editWidget || !m_editor || m_editor->getPageIndex() != m_editPageIndex)
     {
         return;
     }
@@ -350,11 +466,17 @@ void PDFEditPageTextTool::updateEditorGeometry()
     }
 
     const PDFPageTextLine& line = m_editor->getLines()[m_editLineIndex];
-    const QRectF rect = item->pageToDeviceMatrix.map(line.boundingPolygon).boundingRect();
+    QPolygonF polygon = line.boundingPolygon;
+    if (m_paragraphEdit && m_editParagraphIndex >= 0 && m_editParagraphIndex < PDFInteger(m_editor->getParagraphs().size()))
+    {
+        polygon = m_editor->getParagraphs()[m_editParagraphIndex].boundingPolygon;
+    }
+
+    const QRectF rect = item->pageToDeviceMatrix.map(polygon).boundingRect();
     const QLineF heightLine = item->pageToDeviceMatrix.map(QLineF(line.baselineStart, line.baselineStart + QPointF(0.0, line.fontHeight)));
     const PDFReal pixelHeight = heightLine.length();
 
-    QFont font = m_lineEdit->font();
+    QFont font = editWidget->font();
     if (line.isFixedPitch)
     {
         font.setFamilies({ "Courier New", "Courier", "DejaVu Sans Mono" });
@@ -373,21 +495,40 @@ void PDFEditPageTextTool::updateEditorGeometry()
     font.setBold(line.isBold);
     font.setItalic(line.isItalic);
     font.setPixelSize(qBound(8, qRound(pixelHeight * 0.85), 200));
-    m_lineEdit->setFont(font);
+    editWidget->setFont(font);
 
-    QPalette palette = m_lineEdit->palette();
+    QPalette palette = editWidget->palette();
     palette.setColor(QPalette::Text, line.color.isValid() ? line.color : QColor(Qt::black));
     palette.setColor(QPalette::Base, QColor(Qt::white));
-    m_lineEdit->setPalette(palette);
+    editWidget->setPalette(palette);
 
     const int buttonsWidth = m_alignLeftButton ? (m_alignLeftButton->sizeHint().width() + 1) * 3 : 0;
     const QFontMetrics metrics(font);
-    const int textWidth = metrics.horizontalAdvance(m_lineEdit->text() + QStringLiteral("MM"));
-    const int width = qMax(qMax(int(rect.width()) + 16, textWidth + 12), 120) + buttonsWidth;
-    const int height = qMax(int(rect.height()) + 6, m_lineEdit->sizeHint().height());
-
     QWidget* parentWidget = m_editorFrame->parentWidget();
-    QRect geometry(int(rect.left()) - 4, int(rect.center().y() - height * 0.5), width, height);
+    QRect geometry;
+
+    if (m_lineEdit)
+    {
+        const int textWidth = metrics.horizontalAdvance(m_lineEdit->text() + QStringLiteral("MM"));
+        const int width = qMax(qMax(int(rect.width()) + 16, textWidth + 12), 120) + buttonsWidth;
+        const int height = qMax(int(rect.height()) + 6, m_lineEdit->sizeHint().height());
+        geometry = QRect(int(rect.left()) - 4, int(rect.center().y() - height * 0.5), width, height);
+    }
+    else
+    {
+        // Editor of the paragraph covers the paragraph, it is at least
+        // as high as the lines of the text (the text can be longer)
+        const int width = qMax(int(rect.width()) + 16, 160) + buttonsWidth;
+        const int lineCount = qMax(1, m_paragraphEdit->document()->blockCount()) + 1;
+        const int textHeight = metrics.lineSpacing() * lineCount + 12;
+        int height = qMax(int(rect.height()) + 12, qMin(textHeight, 600));
+        if (parentWidget)
+        {
+            height = qMin(height, parentWidget->height());
+        }
+        geometry = QRect(int(rect.left()) - 6, int(rect.top()) - 6, width, height);
+    }
+
     if (parentWidget)
     {
         // Keep the editor in the widget
@@ -399,6 +540,14 @@ void PDFEditPageTextTool::updateEditorGeometry()
         if (geometry.left() < parentRect.left())
         {
             geometry.moveLeft(parentRect.left());
+        }
+        if (geometry.bottom() > parentRect.bottom())
+        {
+            geometry.moveBottom(parentRect.bottom());
+        }
+        if (geometry.top() < parentRect.top())
+        {
+            geometry.moveTop(parentRect.top());
         }
     }
     m_editorFrame->setGeometry(geometry);
@@ -413,6 +562,10 @@ void PDFEditPageTextTool::setAlignment(PDFPageTextEditor::Alignment alignment)
     if (m_lineEdit)
     {
         m_lineEdit->setFocus();
+    }
+    if (m_paragraphEdit)
+    {
+        m_paragraphEdit->setFocus();
     }
 }
 
@@ -434,7 +587,7 @@ void PDFEditPageTextTool::updateAlignmentButtons()
 
 bool PDFEditPageTextTool::eventFilter(QObject* watched, QEvent* event)
 {
-    if (watched == m_lineEdit)
+    if (watched && (watched == m_lineEdit || watched == m_paragraphEdit))
     {
         if (event->type() == QEvent::KeyPress)
         {
@@ -442,6 +595,13 @@ bool PDFEditPageTextTool::eventFilter(QObject* watched, QEvent* event)
             if (keyEvent->key() == Qt::Key_Escape)
             {
                 cancelEdit();
+                return true;
+            }
+
+            const bool isEnter = keyEvent->key() == Qt::Key_Return || keyEvent->key() == Qt::Key_Enter;
+            if (watched == m_paragraphEdit && isEnter && (keyEvent->modifiers() & Qt::ControlModifier))
+            {
+                commitEdit();
                 return true;
             }
         }
@@ -461,7 +621,15 @@ bool PDFEditPageTextTool::eventFilter(QObject* watched, QEvent* event)
             if (!isPopup && !isInsideEditor && !m_isCommitting)
             {
                 // Clicked elsewhere - write the text (asynchronously, the focus change is in progress)
-                QMetaObject::invokeMethod(this, [this]() { if (m_lineEdit && !m_lineEdit->hasFocus()) { commitEdit(); } }, Qt::QueuedConnection);
+                QMetaObject::invokeMethod(this, [this]()
+                {
+                    QWidget* focusWidget = QApplication::focusWidget();
+                    const bool hasFocus = focusWidget && m_editorFrame && (focusWidget == m_editorFrame || m_editorFrame->isAncestorOf(focusWidget));
+                    if (isEditing() && !hasFocus)
+                    {
+                        commitEdit();
+                    }
+                }, Qt::QueuedConnection);
             }
         }
     }
@@ -479,8 +647,10 @@ void PDFEditPageTextTool::cancelEdit()
 
     m_editorFrame = nullptr;
     m_lineEdit = nullptr;
+    m_paragraphEdit = nullptr;
     m_editPageIndex = -1;
     m_editLineIndex = -1;
+    m_editParagraphIndex = -1;
 
     if (PDFWidget* widget = getProxy()->getWidget())
     {
@@ -492,16 +662,18 @@ void PDFEditPageTextTool::cancelEdit()
 
 bool PDFEditPageTextTool::commitEdit()
 {
-    if (!m_lineEdit || m_isCommitting)
+    if (!isEditing() || m_isCommitting)
     {
         return false;
     }
 
     PDFTemporaryValueChange guard(&m_isCommitting, true);
 
-    const QString text = m_lineEdit->text();
+    const bool isParagraph = m_paragraphEdit != nullptr;
+    const QString text = isParagraph ? m_paragraphEdit->toPlainText() : m_lineEdit->text();
     const PDFInteger pageIndex = m_editPageIndex;
     const PDFInteger lineIndex = m_editLineIndex;
+    const PDFInteger paragraphIndex = m_editParagraphIndex;
     const PDFPageTextEditor::Alignment alignment = m_alignment;
     cancelEdit();
 
@@ -511,12 +683,32 @@ bool PDFEditPageTextTool::commitEdit()
         return false;
     }
 
-    if (editor->getLines()[lineIndex].text == text)
+    PDFPageTextEditor::Result result;
+    if (isParagraph)
     {
-        return false;
-    }
+        if (paragraphIndex < 0 || paragraphIndex >= PDFInteger(editor->getParagraphs().size()))
+        {
+            return false;
+        }
 
-    PDFPageTextEditor::Result result = editor->replaceLineText(size_t(lineIndex), text, alignment);
+        const PDFPageTextEditor::Paragraph& paragraph = editor->getParagraphs()[paragraphIndex];
+        if (paragraph.text == text && paragraph.alignment == alignment)
+        {
+            return false;
+        }
+
+        // Alignment changed without a change of the text - the lines are reflowed
+        result = editor->replaceParagraphText(size_t(paragraphIndex), text, alignment, paragraph.text == text ? paragraph.width : 0.0);
+    }
+    else
+    {
+        if (editor->getLines()[lineIndex].text == text)
+        {
+            return false;
+        }
+
+        result = editor->replaceLineText(size_t(lineIndex), text, alignment);
+    }
     if (!result.success)
     {
         QMessageBox::warning(getProxy()->getWidget(), tr("Edit Text"), result.errorMessage);
@@ -530,7 +722,8 @@ bool PDFEditPageTextTool::commitEdit()
 
     if (!result.fallbackLines.empty())
     {
-        Q_EMIT messageDisplayRequest(tr("The embedded font of the text doesn't contain the characters '%1', the line is written by the font %2.").arg(result.missingCharacters, result.fallbackFontName), 8000);
+        Q_EMIT messageDisplayRequest(isParagraph ? tr("The embedded font of the text doesn't contain the characters '%1', the paragraph is written by the font %2.").arg(result.missingCharacters, result.fallbackFontName)
+                                                 : tr("The embedded font of the text doesn't contain the characters '%1', the line is written by the font %2.").arg(result.missingCharacters, result.fallbackFontName), 8000);
     }
 
     m_hoverPageIndex = -1;
@@ -544,13 +737,18 @@ QLineEdit* PDFEditPageTextTool::getLineEdit() const
     return m_lineEdit;
 }
 
+QPlainTextEdit* PDFEditPageTextTool::getParagraphEdit() const
+{
+    return m_paragraphEdit;
+}
+
 void PDFEditPageTextTool::setActiveImpl(bool active)
 {
     BaseClass::setActiveImpl(active);
 
     if (!active)
     {
-        if (m_lineEdit)
+        if (isEditing())
         {
             commitEdit();
         }
@@ -563,7 +761,7 @@ void PDFEditPageTextTool::setActiveImpl(bool active)
     }
     else
     {
-        Q_EMIT messageDisplayRequest(tr("Click a line of text to change it. Enter writes the text, Escape cancels."), 6000);
+        Q_EMIT messageDisplayRequest(tr("Click a line or a paragraph of text to change it. Enter (Ctrl + Enter in a paragraph) writes the text, Escape cancels, Alt + click edits a single line of a paragraph."), 6000);
     }
 }
 

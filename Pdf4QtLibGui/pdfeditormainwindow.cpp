@@ -459,6 +459,13 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     ui->menuFile->addAction(m_createDocumentAction);
     m_actionManager->setAction(PDFActionManager::CreateDocument, m_createDocumentAction);
 
+    // New PDF document from the vector snapshot of the clipboard
+    QAction* createDocumentFromSnapshotAction = new QAction(QIcon(":/resources/screenshot-tool.svg"), tr("New PDF from &Snapshot..."), this);
+    createDocumentFromSnapshotAction->setObjectName("actionCreateDocumentFromSnapshot");
+    createDocumentFromSnapshotAction->setToolTip(tr("Save the region copied by Snapshot as a new PDF document (vectors, scalable) and open it"));
+    ui->menuFile->addAction(createDocumentFromSnapshotAction);
+    m_actionManager->setAction(PDFActionManager::CreateDocumentFromSnapshot, createDocumentFromSnapshotAction);
+
     // Sheets replaced by a new revision, the markups stay on them
     m_replaceSheetsAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-replace-sheets")), tr("&Replace Sheets..."), this);
     m_replaceSheetsAction->setObjectName("actionReplaceSheets");
@@ -549,6 +556,7 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     addAction(zoomBoxAction);
     m_actionManager->setAction(PDFActionManager::ToolZoomBox, zoomBoxAction);
     m_actionManager->setAction(PDFActionManager::ToolScreenshot, ui->actionScreenshot);
+    ui->actionScreenshot->setToolTip(tr("Snapshot: drag a rectangle to copy the region as vectors - Ctrl+V pastes it onto any page as a stamp, which can be moved and resized - and as an image for other applications"));
     m_actionManager->setAction(PDFActionManager::ToolExtractImage, ui->actionExtractImage);
     m_actionManager->setAction(PDFActionManager::BookmarkPage, ui->actionBookmarkPage);
     m_actionManager->setAction(PDFActionManager::BookmarkGoToNext, ui->actionGotoNextBookmark);
@@ -1220,6 +1228,7 @@ void PDFEditorMainWindow::createRibbon()
     // Scanner (plugin) is in front of the optimization
     group = m_ribbon->getGroup("convert", "create", tr("Create"));
     group->addLargeAction(m_createDocumentAction, tr("From Files"));
+    group->addLargeAction(m_actionManager->getAction(PDFActionManager::CreateDocumentFromSnapshot), tr("From Snapshot"));
 
     group = m_ribbon->getGroup("convert", "batch", tr("Batch"));
     group->addLargeAction(ui->actionBatchProcessing, tr("Batch Process"));
