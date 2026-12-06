@@ -23,8 +23,11 @@
 #include "pdfeditortabwindow.h"
 #include "pdfeditormainwindow.h"
 #include "pdfprogramcontroller.h"
+#include "pdfdocumentcreator.h"
 
 #include <QDir>
+#include <QTimer>
+#include <QPointer>
 #include <QAction>
 #include <QScreen>
 #include <QMimeData>
@@ -273,11 +276,32 @@ void PDFEditorTabWindow::dropEvent(QDropEvent* event)
     if (event->mimeData()->hasUrls())
     {
         const QList<QUrl> urls = event->mimeData()->urls();
+        QStringList convertibleFiles;
         for (const QUrl& url : urls)
         {
-            if (url.isLocalFile())
+            if (!url.isLocalFile())
+            {
+                continue;
+            }
+
+            if (pdf::PDFDocumentCreator::isConvertibleFile(url.toLocalFile()))
+            {
+                convertibleFiles << url.toLocalFile();
+            }
+            else
             {
                 openDocument(url.toLocalFile());
+            }
+        }
+
+        // Images and Office files dropped together become one new PDF document. The dialog
+        // is shown after the drop, so the source of the drag is not blocked by it.
+        if (!convertibleFiles.isEmpty())
+        {
+            if (PDFEditorMainWindow* editor = getCurrentEditor())
+            {
+                QPointer<PDFProgramController> programController(editor->getProgramController());
+                QTimer::singleShot(0, this, [programController, convertibleFiles]() { if (programController) { programController->createDocumentFromFiles(convertibleFiles); } });
             }
         }
         event->acceptProposedAction();

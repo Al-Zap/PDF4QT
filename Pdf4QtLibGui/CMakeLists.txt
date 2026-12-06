@@ -96,6 +96,12 @@ add_library(Pdf4QtLibGui SHARED
     pdfestimatelibrarydialog.h
     pdfmarkupslistwidget.cpp
     pdfmarkupslistwidget.h
+    pdfmarkuplayerscontroller.cpp
+    pdfmarkuplayerscontroller.h
+    pdfmarkuplayersdialog.cpp
+    pdfmarkuplayersdialog.h
+    pdfmarkupcaptiondialog.cpp
+    pdfmarkupcaptiondialog.h
     pdfcustomstampdialog.cpp
     pdfcustomstampdialog.h
     pdftoolchestwidget.cpp
@@ -120,6 +126,8 @@ add_library(Pdf4QtLibGui SHARED
     pdfocrcompressionpreviewdialog.h
     pdfocrbatchdialog.cpp
     pdfocrbatchdialog.h
+    pdfcreatedocumentdialog.cpp
+    pdfcreatedocumentdialog.h
     pdfbatchprocessingdialog.cpp
     pdfflattendialog.cpp
     pdfflattendialog.h

@@ -174,6 +174,8 @@ public:
 
     /// Result code of the button, which checks the plan against the schedule
     static constexpr int CheckPlanResult = 3;
+    /// Result code of the button, which builds a submittal package of the types
+    static constexpr int SubmittalPackageResult = 4;
 
     /// Returns the table (wrapped rows are joined, if requested)
     FixtureScheduleTable getTable() const;

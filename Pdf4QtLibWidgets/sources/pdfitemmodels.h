@@ -113,6 +113,10 @@ public:
     virtual void update() = 0;
 
 protected:
+    /// Returns true, if the model must be rebuilt for the modified document.
+    /// Default implementation rebuilds the model only, when the document is reset.
+    virtual bool isUpdateNeeded(const PDFModifiedDocument& document) const;
+
     const PDFDocument* m_document;
     std::unique_ptr<PDFTreeItem> m_rootItem;
 };
@@ -158,8 +162,17 @@ public:
     virtual Qt::ItemFlags flags(const QModelIndex& index) const override;
     virtual bool setData(const QModelIndex& index, const QVariant& value, int role) override;
 
+protected:
+    /// The model is rebuilt also, when the layers of the document are changed
+    /// (markup layers created, renamed or removed)
+    virtual bool isUpdateNeeded(const PDFModifiedDocument& document) const override;
+
 private:
+    /// Returns the layers of the document and their order as a list of strings
+    static QStringList getLayersSignature(const PDFDocument* document);
+
     PDFOptionalContentActivity* m_activity;
+    QStringList m_layersSignature;
 };
 
 class PDFOutlineTreeItem : public PDFTreeItem

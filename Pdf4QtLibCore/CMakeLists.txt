@@ -47,6 +47,8 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfdiff.h
     sources/pdfdocumentbuilder.cpp
     sources/pdfdocumentbuilder.h
+    sources/pdfdocumentcreator.cpp
+    sources/pdfdocumentcreator.h
     sources/pdfdocumentmanipulator.cpp
     sources/pdfdocumentmanipulator.h
     sources/pdfdocumentsigner.cpp
@@ -83,6 +85,10 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfmeasure.h
     sources/pdfestimate.cpp
     sources/pdfestimate.h
+    sources/pdfmarkuplayers.cpp
+    sources/pdfmarkuplayers.h
+    sources/pdfmarkupcaption.cpp
+    sources/pdfmarkupcaption.h
     sources/pdfmarkupslist.cpp
     sources/pdfmarkupslist.h
     sources/pdfcustomstamp.cpp
@@ -141,6 +147,8 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfredact.h
     sources/pdfsheetlinks.cpp
     sources/pdfsheetlinks.h
+    sources/pdfsubmittalpackage.cpp
+    sources/pdfsubmittalpackage.h
     sources/pdfsheetnames.cpp
     sources/pdfsheetnames.h
     sources/pdfsecurityhandler.cpp

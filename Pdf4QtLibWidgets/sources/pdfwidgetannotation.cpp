@@ -2355,6 +2355,12 @@ void PDFWidgetAnnotationManager::showUnselectableAnnotationMenu(const PageAnnota
     deleteAction->setEnabled(canModifyAnnotation(annotation));
     connect(deleteAction, &QAction::triggered, this, &PDFWidgetAnnotationManager::onDeleteAnnotation);
 
+    // Commands of the application (for example the markup layers, show the hidden markup)
+    if (m_contextMenuExtender)
+    {
+        m_contextMenuExtender(&menu, { annotation.annotation->getSelfReference() });
+    }
+
     menu.exec(globalPosition);
 }
 
@@ -2715,6 +2721,12 @@ void PDFWidgetAnnotationManager::showSelectionMenu(QPoint globalPosition, std::o
                 }
             });
         }
+    }
+
+    // Commands of the application (for example the markup layers, captions)
+    if (m_contextMenuExtender)
+    {
+        m_contextMenuExtender(&menu, getSelectedAnnotations());
     }
 
     QAction* selectAllAction = menu.addAction(tr("Select All on Displayed Pages"));

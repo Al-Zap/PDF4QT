@@ -30,6 +30,8 @@
 
 #include <QWidget>
 
+#include <functional>
+
 class QMenu;
 class QLabel;
 class QComboBox;
@@ -130,6 +132,11 @@ public:
     QToolButton* getEstimateButton() const { return m_estimateButton; }
     QLabel* getEstimateTotalLabel() const { return m_estimateTotalLabel; }
 
+    /// Function called before the context menu of the list is shown, so the
+    /// application can add its commands for the selected markups
+    using ContextMenuExtender = std::function<void(QMenu*, const std::vector<pdf::PDFObjectReference>&)>;
+    void setContextMenuExtender(ContextMenuExtender extender) { m_contextMenuExtender = std::move(extender); }
+
 signals:
     void documentModified(pdf::PDFModifiedDocument document);
 
@@ -185,6 +192,7 @@ private:
     pdf::PDFEstimate m_estimate;
     bool m_selectionChangeInProgress = false;
     bool m_rebuildPending = false;
+    ContextMenuExtender m_contextMenuExtender;
 };
 
 }   // namespace pdfviewer
