@@ -362,7 +362,7 @@ public:
     explicit PDFAssistantClient(QObject* parent);
     virtual ~PDFAssistantClient() override;
 
-    struct Usage
+    struct PDF4QTLIBCORESHARED_EXPORT Usage
     {
         qint64 inputTokens = 0;
         qint64 outputTokens = 0;
