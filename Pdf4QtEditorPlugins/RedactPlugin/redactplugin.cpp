@@ -31,6 +31,7 @@
 #include "pdfdocumentwriter.h"
 #include "pdfselectpagesdialog.h"
 #include "pdfcompiler.h"
+#include "pdflongoperation.h"
 
 #include <QAction>
 #include <QFileInfo>
@@ -225,9 +226,15 @@ void RedactPlugin::onCreateRedactedDocumentTriggered()
         options.setFlag(pdf::PDFRedact::CopyMetadata, dialog.isCopyingMetadata());
         options.setFlag(pdf::PDFRedact::CopyOutline, dialog.isCopyingOutline());
 
-        QGuiApplication::setOverrideCursor(QCursor(Qt::WaitCursor));
-        pdf::PDFDocument redactedDocument = redactProcessor.perform(options);
-        QGuiApplication::restoreOverrideCursor();
+        // Redaction runs on a worker thread with a progress and Cancel
+        pdf::PDFDocument redactedDocument;
+        pdf::PDFLongOperation operation(m_widget, tr("Create Redacted Document"), tr("Applying the redaction marks..."));
+        redactProcessor.setOperationControl(&operation);
+        redactProcessor.setProgressCallback([&operation](size_t processed, size_t total) { operation.setProgress(qint64(processed), qint64(total)); });
+        if (!operation.run([&]() { redactedDocument = redactProcessor.perform(options); }))
+        {
+            return;
+        }
 
         pdf::PDFDocumentWriter writer(m_widget->getDrawWidgetProxy()->getProgress());
         pdf::PDFOperationResult result = writer.write(dialog.getFileName(), &redactedDocument, false);
@@ -297,9 +304,16 @@ void RedactPlugin::onApplyRedactionsTriggered()
                                    &m_widget->getDrawWidgetProxy()->getMeshQualitySettings(),
                                    QColor());
 
-    QGuiApplication::setOverrideCursor(QCursor(Qt::WaitCursor));
-    pdf::PDFDocument redactedDocument = redactProcessor.perform(pdf::PDFRedact::KeepDocumentData);
-    QGuiApplication::restoreOverrideCursor();
+    // Redaction runs on a worker thread with a progress and Cancel (thousands
+    // of marks on a large sheet take minutes)
+    pdf::PDFDocument redactedDocument;
+    pdf::PDFLongOperation operation(m_widget, tr("Apply Redactions"), tr("Applying %1 redaction mark(s)...").arg(markCount));
+    redactProcessor.setOperationControl(&operation);
+    redactProcessor.setProgressCallback([&operation](size_t processed, size_t total) { operation.setProgress(qint64(processed), qint64(total)); });
+    if (!operation.run([&]() { redactedDocument = redactProcessor.perform(pdf::PDFRedact::KeepDocumentData); }))
+    {
+        return;
+    }
 
     pdf::PDFDocumentPointer pointer(new pdf::PDFDocument(std::move(redactedDocument)));
     // The redaction can be undone until the document is saved (the confirmation says so),
@@ -334,21 +348,14 @@ void RedactPlugin::onApplyRedactionsTriggered()
 
 const pdf::PDFTextLayoutStorage* RedactPlugin::getTextLayouts()
 {
-    if (const pdf::PDFTextLayoutStorage* storage = m_widget->getDrawWidgetProxy()->getTextLayoutCompiler()->getTextLayoutStorage())
+    if (m_textLayouts)
     {
-        return storage;
+        return &m_textLayouts.value();
     }
 
-    if (!m_textLayouts)
-    {
-        pdf::PDFCMSPointer cms = m_widget->getCMSManager()->getCurrentCMS();
-        pdf::PDFDrawWidgetProxy* proxy = m_widget->getDrawWidgetProxy();
-        proxy->getFontCache()->setCacheShrinkEnabled(this, false);
-        m_textLayouts = pdf::PDFRedactSearch::createTextLayouts(m_document, proxy->getFontCache(), proxy->getIccProfileCache(), cms.data(), proxy->getOptionalContentActivity(), proxy->getMeshQualitySettings());
-        proxy->getFontCache()->setCacheShrinkEnabled(this, true);
-    }
-
-    return &m_textLayouts.value();
+    // Text of the search (Find) is used, it is created only once and the window is
+    // not frozen meanwhile. Returns nullptr, if the user cancelled the waiting.
+    return pdf::PDFLongOperation::getTextLayouts(m_widget->getDrawWidgetProxy(), m_widget, m_textLayouts);
 }
 
 QString RedactPlugin::getRedactedFileName() const

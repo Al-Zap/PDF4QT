@@ -705,13 +705,13 @@ void DeferredImageTest::test_deferred_image_conditions()
         QVERIFY(!pdf::PDFDeferredImage::create(&document, getImageStream(document), &gray, grayTable, QTransform(), &reporter));
     }
 
-    // Preview resolution: 1200 px over 4 in is 300 ppi, so the preview is a half
+    // Preview resolution: 1200 px over 4 in is 300 ppi, so the preview of 75 ppi is a quarter
     {
         pdf::PDFDocument document = createDocument(options);
         auto image = pdf::PDFDeferredImage::create(&document, getImageStream(document), &rgb, rgbTable, QTransform(288, 0, 0, 216, 0, 0), &reporter);
         QVERIFY(image);
         QCOMPARE(image->getSize(), QSize(1200, 900));
-        QCOMPARE(image->getPreviewScaleDenominator(), 2u);
+        QCOMPARE(image->getPreviewScaleDenominator(), 4u);
         QCOMPARE(image->getScaledSize(8), QSize(150, 113));
         QCOMPARE(image->getScaleDenominator(150, 112), 8u);
         QCOMPARE(image->getScaleDenominator(151, 112), 4u);
@@ -910,7 +910,7 @@ void DeferredImageTest::test_heavy_image_sheet()
     const qint64 compileTime = timer.elapsed();
     QVERIFY(page.getErrors().isEmpty());
 
-    // All 49 images are deferred (the compiled page holds the previews at 150 ppi only)
+    // All 49 images are deferred (the compiled page holds the previews at 75 ppi only)
     QVERIFY2(page.getMemoryConsumptionEstimate() < 128 * 1024 * 1024, qPrintable(QString("Memory %1 MB").arg(page.getMemoryConsumptionEstimate() / 1048576)));
     qInfo("Compile time %lld ms, compiled page %lld MB", compileTime, page.getMemoryConsumptionEstimate() / 1048576);
 

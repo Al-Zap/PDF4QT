@@ -28,7 +28,13 @@
 #include "pdfdocument.h"
 #include "pdfdrawspacecontroller.h"
 
+#include "pdfocrpagepreparer.h"
+
+#include <QApplication>
 #include <QMessageBox>
+#include <QSignalBlocker>
+
+#include <map>
 
 #include "pdfdbgheap.h"
 
@@ -47,7 +53,7 @@ PDFAdvancedFindWidget::PDFAdvancedFindWidget(pdf::PDFDrawWidgetProxy* proxy, QWi
 
     connect(ui->regularExpressionsCheckbox, &QCheckBox::clicked, this, &PDFAdvancedFindWidget::onRegularExpressionsCheckboxClicked);
     connect(ui->wildcardsCheckbox, &QCheckBox::clicked, this, &PDFAdvancedFindWidget::onWildcardsCheckboxClicked);
-    connect(ui->searchPhraseEdit, &QLineEdit::returnPressed, this, &PDFAdvancedFindWidget::on_searchButton_clicked);
+    connect(ui->searchPhraseEdit, &QLineEdit::returnPressed, this, &PDFAdvancedFindWidget::onPhraseReturnPressed);
     connect(m_proxy, &pdf::PDFDrawWidgetProxy::textLayoutChanged, this, &PDFAdvancedFindWidget::performSearch);
     connect(ui->resultsTableWidget, &QTableWidget::cellDoubleClicked, this, &PDFAdvancedFindWidget::onResultItemDoubleClicked);
     connect(ui->resultsTableWidget, &QTableWidget::itemSelectionChanged, this, &PDFAdvancedFindWidget::onSelectionChanged);
@@ -98,6 +104,101 @@ pdf::PDFTextSelection PDFAdvancedFindWidget::getSelectedText() const
     result.build();
 
     return result;
+}
+
+void PDFAdvancedFindWidget::search(const QString& phrase, bool caseSensitive, bool wholeWords)
+{
+    ui->searchPhraseEdit->setText(phrase);
+    ui->caseSensitiveCheckBox->setChecked(caseSensitive);
+    ui->wholeWordsOnlyCheckBox->setChecked(wholeWords);
+    ui->regularExpressionsCheckbox->setChecked(false);
+    ui->wildcardsCheckbox->setChecked(false);
+    updateUI();
+    on_searchButton_clicked();
+}
+
+void PDFAdvancedFindWidget::onPhraseReturnPressed()
+{
+    // Enter with the same phrase goes to the next result (as in the other PDF programs)
+    const bool isSameSearch = m_parameters.isSearchFinished &&
+                              !m_findResults.empty() &&
+                              m_parameters.phrase == ui->searchPhraseEdit->text() &&
+                              m_parameters.isCaseSensitive == ui->caseSensitiveCheckBox->isChecked() &&
+                              m_parameters.isWholeWordsOnly == ui->wholeWordsOnlyCheckBox->isChecked() &&
+                              m_parameters.isRegularExpression == ui->regularExpressionsCheckbox->isChecked() &&
+                              m_parameters.isWildcard == ui->wildcardsCheckbox->isChecked();
+    if (isSameSearch)
+    {
+        const int currentRow = ui->resultsTableWidget->currentRow();
+        const bool backwards = QApplication::keyboardModifiers().testFlag(Qt::ShiftModifier);
+        const int rowCount = int(m_findResults.size());
+        int row = 0;
+        if (currentRow >= 0)
+        {
+            row = backwards ? (currentRow + rowCount - 1) % rowCount : (currentRow + 1) % rowCount;
+        }
+        selectResult(row);
+        return;
+    }
+
+    on_searchButton_clicked();
+}
+
+void PDFAdvancedFindWidget::selectResult(int row)
+{
+    if (row < 0 || row >= int(m_findResults.size()))
+    {
+        return;
+    }
+
+    ui->tabWidget->setCurrentWidget(ui->resultsTab);
+    ui->resultsTableWidget->selectRow(row);
+    ui->resultsTableWidget->setCurrentCell(row, 0);
+    ui->resultsTableWidget->scrollToItem(ui->resultsTableWidget->item(row, 0));
+    goToResult(row);
+}
+
+void PDFAdvancedFindWidget::goToResult(int row)
+{
+    if (row < 0 || row >= int(m_findResults.size()) || m_findResults[row].textSelectionItems.empty())
+    {
+        return;
+    }
+
+    // The view zooms nowhere, it only scrolls, so the found text is visible
+    pdf::PDFTextSelection textSelection;
+    textSelection.addItems(m_findResults[row].textSelectionItems, Qt::transparent);
+    textSelection.build();
+
+    const pdf::PDFInteger pageIndex = m_findResults[row].textSelectionItems.front().first.pageIndex;
+    pdf::PDFTextLayoutGetter textLayoutGetter = m_proxy->getTextLayoutCompiler()->getTextLayoutLazy(pageIndex);
+    pdf::PDFTextSelectionPainter textSelectionPainter(&textSelection);
+    QPainterPath painterPath = textSelectionPainter.prepareGeometry(pageIndex, textLayoutGetter, QTransform(), nullptr);
+
+    if (!painterPath.isEmpty())
+    {
+        m_proxy->goToPageAndEnsureVisible(pageIndex, painterPath.boundingRect());
+    }
+    else
+    {
+        m_proxy->goToPage(pageIndex);
+    }
+}
+
+QString PDFAdvancedFindWidget::getPageText(pdf::PDFInteger pageIndex) const
+{
+    // Sheet number of the plan sets (page label), if it differs from the page number
+    const QString pageNumber = QString::number(pageIndex + 1);
+    if (m_document)
+    {
+        const QString label = pdf::PDFOCRPagePreparer::getPageLabel(m_document, pageIndex);
+        if (!label.isEmpty() && label != pageNumber)
+        {
+            return tr("%1 (%2)").arg(pageNumber, label);
+        }
+    }
+
+    return pageNumber;
 }
 
 void PDFAdvancedFindWidget::on_searchButton_clicked()
@@ -159,6 +260,13 @@ void PDFAdvancedFindWidget::onSelectionChanged()
 {
     m_textSelection.dirty();
     m_proxy->repaintNeeded();
+
+    // A single selected result is shown in the view (keyboard and mouse)
+    const QModelIndexList selectedRows = ui->resultsTableWidget->selectionModel()->selectedRows();
+    if (selectedRows.size() == 1)
+    {
+        goToResult(selectedRows.front().row());
+    }
 }
 
 void PDFAdvancedFindWidget::onResultItemDoubleClicked(int row, int column)
@@ -167,9 +275,7 @@ void PDFAdvancedFindWidget::onResultItemDoubleClicked(int row, int column)
 
     if (row >= 0 && row < m_findResults.size())
     {
-        const pdf::PDFFindResult& findResult = m_findResults[row];
-        const pdf::PDFInteger pageIndex = findResult.textSelectionItems.front().first.pageIndex;
-        m_proxy->goToPage(pageIndex);
+        goToResult(row);
     }
 }
 
@@ -201,18 +307,30 @@ void PDFAdvancedFindWidget::updateUI()
 
 void PDFAdvancedFindWidget::updateResultsUI()
 {
-    ui->tabWidget->setTabText(ui->tabWidget->indexOf(ui->resultsTab), !m_findResults.empty() ? tr("Results (%1)").arg(m_findResults.size()) : tr("Results"));
+    const bool isFinishedSearch = m_parameters.isSearchFinished && !m_parameters.phrase.isEmpty();
+    ui->tabWidget->setTabText(ui->tabWidget->indexOf(ui->resultsTab), (!m_findResults.empty() || isFinishedSearch) ? tr("Results (%1)").arg(m_findResults.size()) : tr("Results"));
+
+    QSignalBlocker blocker(ui->resultsTableWidget);
+    ui->resultsTableWidget->clearSelection();
     ui->resultsTableWidget->setRowCount(static_cast<int>(m_findResults.size()));
 
+    std::map<pdf::PDFInteger, QString> pageTexts;
     for (int i = 0, rowCount = int(m_findResults.size()); i < rowCount; ++i)
     {
         const pdf::PDFFindResult& findResult = m_findResults[i];
-        ui->resultsTableWidget->setItem(i, 0, new QTableWidgetItem(QString::number(findResult.textSelectionItems.front().first.pageIndex + 1)));
+        const pdf::PDFInteger pageIndex = findResult.textSelectionItems.front().first.pageIndex;
+        auto it = pageTexts.find(pageIndex);
+        if (it == pageTexts.end())
+        {
+            it = pageTexts.emplace(pageIndex, getPageText(pageIndex)).first;
+        }
+
+        ui->resultsTableWidget->setItem(i, 0, new QTableWidgetItem(it->second));
         ui->resultsTableWidget->setItem(i, 1, new QTableWidgetItem(findResult.matched));
-        ui->resultsTableWidget->setItem(i, 2, new QTableWidgetItem(findResult.context));
+        ui->resultsTableWidget->setItem(i, 2, new QTableWidgetItem(findResult.context.simplified()));
     }
 
-    if (!m_findResults.empty())
+    if (!m_findResults.empty() || isFinishedSearch)
     {
         ui->tabWidget->setCurrentWidget(ui->resultsTab);
     }
@@ -312,10 +430,19 @@ void PDFAdvancedFindWidget::performSearch()
         m_findResults = textLayoutStorage->find(regularExpression, flowFlags);
     }
 
+    // Results in the order of the pages
+    std::sort(m_findResults.begin(), m_findResults.end());
+
     m_textSelection.dirty();
     m_proxy->repaintNeeded();
 
     updateResultsUI();
+
+    // The first result is shown at once
+    if (!m_findResults.empty())
+    {
+        selectResult(0);
+    }
 }
 
 pdf::PDFTextSelection PDFAdvancedFindWidget::getTextSelectionImpl() const
