@@ -667,6 +667,16 @@ if(NOT PDF4QT_BUILD_ONLY_CORE_LIBRARY)
     add_test(UnitTestsToolChest "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsToolChest")
     set_tests_properties(UnitTestsToolChest PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+    add_executable(UnitTestsBluebeam tst_bluebeamtest.cpp)
+    target_link_libraries(UnitTestsBluebeam PRIVATE Pdf4QtLibCore Qt6::Gui Qt6::Test)
+    set_target_properties(UnitTestsBluebeam PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE OFF
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}
+    )
+    add_test(UnitTestsBluebeam "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsBluebeam")
+    set_tests_properties(UnitTestsBluebeam PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
     add_executable(UnitTestsThumbnailsDragDrop tst_thumbnailsdragdroptest.cpp)
     target_link_libraries(UnitTestsThumbnailsDragDrop PRIVATE Pdf4QtLibGui Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)
     set_target_properties(UnitTestsThumbnailsDragDrop PROPERTIES
