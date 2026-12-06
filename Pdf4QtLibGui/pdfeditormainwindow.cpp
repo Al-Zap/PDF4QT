@@ -52,6 +52,7 @@
 #include "pdfwidgetutils.h"
 #include "pdfactioncombobox.h"
 #include "pdfsplitviewwidget.h"
+#include "pdfrevisionoverlaywidget.h"
 
 #include <QPainter>
 #include <QFileDialog>
@@ -83,6 +84,7 @@
 #include <QSlider>
 #include <QStatusBar>
 #include <QSplitter>
+#include <QToolBar>
 
 #include <algorithm>
 #include <cmath>
@@ -451,6 +453,15 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     m_splitViewAction->setToolTip(tr("Show a second pane next to the document: another page of the document, or another file (for example the previous revision of a sheet)"));
     connect(m_splitViewAction, &QAction::toggled, this, &PDFEditorMainWindow::setSplitViewVisible);
     ui->menuView->addAction(m_splitViewAction);
+
+    // Live overlay of another revision in the view (it needs an open document)
+    m_revisionOverlayAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-overlay-revision")), tr("&Overlay Revision"), this);
+    m_revisionOverlayAction->setObjectName("actionOverlayRevision");
+    m_revisionOverlayAction->setCheckable(true);
+    m_revisionOverlayAction->setEnabled(false);
+    m_revisionOverlayAction->setToolTip(tr("Show an older revision of the sheet over the page in the view: drawing only in the old revision is red, only in the current revision green, aligned automatically"));
+    connect(m_revisionOverlayAction, &QAction::toggled, this, &PDFEditorMainWindow::setRevisionOverlayVisible);
+    ui->menuView->addAction(m_revisionOverlayAction);
     m_actionManager->setAction(PDFActionManager::Optimize, ui->actionOptimize);
     m_actionManager->setAction(PDFActionManager::OptimizeImages, ui->actionOptimizeImages);
     m_actionManager->setAction(PDFActionManager::Sanitize, ui->actionSanitize);
@@ -787,6 +798,12 @@ PDFEditorMainWindow::~PDFEditorMainWindow()
     m_splitViewWidget = nullptr;
     delete splitViewWidget;
 
+    // The revision overlay is a draw interface of the draw widget
+    QToolBar* revisionOverlayToolBar = m_revisionOverlayToolBar;
+    m_revisionOverlayToolBar = nullptr;
+    m_revisionOverlayWidget = nullptr;
+    delete revisionOverlayToolBar;
+
 
     delete m_programController;
     m_programController = nullptr;
@@ -1062,6 +1079,7 @@ void PDFEditorMainWindow::createRibbon()
 
     group = m_ribbon->getGroup("comment", "compare", tr("Compare"));
     group->addLargeAction(m_compareDocumentsAction, tr("Compare Documents"));
+    group->addLargeAction(m_revisionOverlayAction, tr("Overlay Revision"));
 
     // Measure: filled by the measuring plugin (scale, lengths, areas, angles)
     m_ribbon->getGroup("measure", "scale", tr("Scale"));
@@ -1839,6 +1857,21 @@ void PDFEditorMainWindow::setDocument(const pdf::PDFModifiedDocument& document)
         m_splitViewWidget->setMainDocument(document, m_programController->getOriginalFileName());
     }
 
+    if (m_revisionOverlayWidget)
+    {
+        m_revisionOverlayWidget->setDocumentFileName(m_programController->getOriginalFileName());
+        m_revisionOverlayWidget->setDocument(document);
+        if (!document.getDocument())
+        {
+            setRevisionOverlayVisible(false);
+        }
+    }
+
+    if (m_revisionOverlayAction)
+    {
+        m_revisionOverlayAction->setEnabled(document.getDocument() != nullptr);
+    }
+
     if (m_markupsListWidget)
     {
         m_markupsListWidget->setDocument(document);
@@ -2015,5 +2048,43 @@ void PDFEditorMainWindow::setSplitViewVisible(bool visible)
     m_splitViewAction->setChecked(visible);
 }
 
+
+void PDFEditorMainWindow::setRevisionOverlayVisible(bool visible)
+{
+    pdf::PDFDocument* document = m_programController->getDocument();
+    if (visible && !document)
+    {
+        visible = false;
+    }
+
+    if (visible && !m_revisionOverlayWidget)
+    {
+        m_revisionOverlayToolBar = new QToolBar(tr("Overlay Revision"), this);
+        m_revisionOverlayToolBar->setObjectName("revisionOverlayToolBar");
+        m_revisionOverlayToolBar->setMovable(false);
+        m_revisionOverlayToolBar->setFloatable(false);
+        m_revisionOverlayWidget = new PDFRevisionOverlayWidget(m_programController->getPdfWidget(), m_revisionOverlayToolBar);
+        m_revisionOverlayToolBar->addWidget(m_revisionOverlayWidget);
+        addToolBar(Qt::TopToolBarArea, m_revisionOverlayToolBar);
+        connect(m_revisionOverlayWidget, &PDFRevisionOverlayWidget::closeRequested, this, [this]() { setRevisionOverlayVisible(false); });
+
+        m_revisionOverlayWidget->setDocumentFileName(m_programController->getOriginalFileName());
+        m_revisionOverlayWidget->setDocument(pdf::PDFModifiedDocument(document, m_programController->getOptionalContentActivity()));
+    }
+
+    if (visible && !m_revisionOverlayWidget->hasOldDocument() && !m_revisionOverlayWidget->chooseFile())
+    {
+        visible = false;
+    }
+
+    if (m_revisionOverlayWidget)
+    {
+        m_revisionOverlayWidget->setOverlayActive(visible);
+        m_revisionOverlayToolBar->setVisible(visible);
+    }
+
+    QSignalBlocker blocker(m_revisionOverlayAction);
+    m_revisionOverlayAction->setChecked(visible);
+}
 
 }   // namespace pdfviewer
