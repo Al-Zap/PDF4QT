@@ -910,10 +910,14 @@ void RibbonTest::editorRibbonFitsNarrowWindow()
     const QString currentPageId = ribbon->getCurrentPageId();
 
     // Windows about 1000 px wide (and narrower) show all groups of every page without
-    // scrolling, the groups are reduced instead
+    // scrolling, the groups are reduced instead. The widths are given for a font 14 pixels
+    // high with characters 6 pixels wide, platforms with a larger font (the offscreen
+    // platform of Windows has no real fonts) get a wider window.
+    const QFontMetrics ribbonFontMetrics(ribbon->font());
+    const double fontScale = qMax(1.0, qMax(ribbonFontMetrics.height() / 14.0, ribbonFontMetrics.averageCharWidth() / 6.0));
     for (const int width : { 1400, 1000, 900, 800 })
     {
-        m_window->resize(width, 800);
+        m_window->resize(qRound(width * fontScale), 800);
         QCoreApplication::processEvents();
 
         int reducedGroups = 0;
