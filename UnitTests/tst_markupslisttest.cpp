@@ -506,7 +506,7 @@ void MarkupsListTest::csvExport()
     const std::vector<QStringList> table = PDFMarkupsList::createTable(items);
 
     QCOMPARE(table.size(), items.size() + 1);
-    QCOMPARE(table.front().size(), 17);
+    QCOMPARE(table.front().size(), 18);
     const int scaleColumn = int(table.front().indexOf(QString("Scale")));
     QVERIFY(scaleColumn > 0);
     for (size_t i = 0; i < items.size(); ++i)

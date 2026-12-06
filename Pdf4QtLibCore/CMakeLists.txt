@@ -81,6 +81,10 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfmeasure.h
     sources/pdfestimate.cpp
     sources/pdfestimate.h
+    sources/pdfmarkuplayers.cpp
+    sources/pdfmarkuplayers.h
+    sources/pdfmarkupcaption.cpp
+    sources/pdfmarkupcaption.h
     sources/pdfmarkupslist.cpp
     sources/pdfmarkupslist.h
     sources/pdfcustomstamp.cpp
