@@ -35,6 +35,8 @@
 #include "pdfpainter.h"
 #include "pdftextlayout.h"
 #include "pdfmarkupslist.h"
+#include "pdfannotation.h"
+#include "pdfannotationmanipulator.h"
 
 #include <QtTest>
 #include <QBuffer>
@@ -62,6 +64,8 @@ private slots:
     void layoutWithoutMutualReferences();
     void stitchedDocument();
     void threeSheetsInLoop();
+    void clipPolyline();
+    void writeBack();
     void realDocument();
 
 private:
@@ -96,6 +100,18 @@ private:
     static SheetSpec getSecondSheet(PDFReal scale, bool refersBack);
 
     /// Checks, that the model points are at the same position in the stitched page through both sheets
+    /// Markup written back to a sheet
+    struct WrittenMarkup
+    {
+        AnnotationType type = AnnotationType::Invalid;
+        QRectF rectangle;
+        std::vector<QPointF> points;
+        QString contents;
+        PDFReal unitsPerPoint = 0.0;
+    };
+
+    static std::vector<WrittenMarkup> getWrittenMarkups(const PDFDocument& document, PDFInteger pageIndex);
+
     static void checkModelPoints(const PDFSheetStitchLayout& layout, size_t sheetA, const QTransform& modelToPageA, size_t sheetB, const QTransform& modelToPageB);
 };
 
@@ -790,6 +806,185 @@ void SheetStitchTest::threeSheetsInLoop()
     QVERIFY(std::abs(layout.sheets[2].region.boundingRect().top() - 100) < 0.5);
 }
 
+void SheetStitchTest::clipPolyline()
+{
+    const QPolygonF region(QRectF(0, 0, 100, 100));
+
+    // Polyline entering the region and leaving it
+    std::vector<std::vector<QPointF>> parts = PDFSheetStitch::clipPolyline({ QPointF(-50, 50), QPointF(50, 50), QPointF(50, 150), QPointF(150, 150) }, region, false);
+    QCOMPARE(parts.size(), size_t(1));
+    QCOMPARE(parts[0].size(), size_t(3));
+    QVERIFY(QLineF(parts[0][0], QPointF(0, 50)).length() < 1e-6);
+    QVERIFY(QLineF(parts[0][1], QPointF(50, 50)).length() < 1e-6);
+    QVERIFY(QLineF(parts[0][2], QPointF(50, 100)).length() < 1e-6);
+
+    // Polyline crossing the region twice gives two parts
+    parts = PDFSheetStitch::clipPolyline({ QPointF(-10, 10), QPointF(110, 10), QPointF(110, 90), QPointF(-10, 90) }, region, false);
+    QCOMPARE(parts.size(), size_t(2));
+    QVERIFY(QLineF(parts[0].front(), QPointF(0, 10)).length() < 1e-6 && QLineF(parts[0].back(), QPointF(100, 10)).length() < 1e-6);
+    QVERIFY(QLineF(parts[1].front(), QPointF(100, 90)).length() < 1e-6 && QLineF(parts[1].back(), QPointF(0, 90)).length() < 1e-6);
+
+    // Polyline inside is kept, polyline outside gives nothing
+    parts = PDFSheetStitch::clipPolyline({ QPointF(10, 10), QPointF(20, 30), QPointF(40, 30) }, region, false);
+    QCOMPARE(parts.size(), size_t(1));
+    QCOMPARE(parts[0].size(), size_t(3));
+    QVERIFY(PDFSheetStitch::clipPolyline({ QPointF(200, 10), QPointF(300, 30) }, region, false).empty());
+
+    // Closed polyline starting inside: the part across the start is one part
+    parts = PDFSheetStitch::clipPolyline({ QPointF(50, 50), QPointF(150, 50), QPointF(150, 80), QPointF(50, 80) }, region, true);
+    QCOMPARE(parts.size(), size_t(1));
+    QVERIFY(QLineF(parts[0].front(), QPointF(100, 80)).length() < 1e-6);
+    QVERIFY(QLineF(parts[0].back(), QPointF(100, 50)).length() < 1e-6);
+}
+
+std::vector<SheetStitchTest::WrittenMarkup> SheetStitchTest::getWrittenMarkups(const PDFDocument& document, PDFInteger pageIndex)
+{
+    std::vector<WrittenMarkup> markups;
+    const PDFPage* page = document.getCatalog()->getPage(pageIndex);
+    PDFDocumentDataLoaderDecorator loader(&document);
+    for (const PDFObjectReference& reference : page->getAnnotations())
+    {
+        const PDFDictionary* dictionary = document.getDictionaryFromObject(document.getObjectByReference(reference));
+        PDFAnnotationPtr annotation = PDFAnnotation::parse(&document.getStorage(), reference);
+        if (!dictionary || !annotation || !dictionary->hasKey(PDFSheetStitch::STITCH_ORIGIN_KEY))
+        {
+            continue;
+        }
+
+        WrittenMarkup markup;
+        markup.type = annotation->getType();
+        markup.rectangle = annotation->getRectangle();
+        markup.points = PDFAnnotationManipulator::getEditablePoints(annotation.get()).points;
+        markup.contents = annotation->getContents();
+        if (const PDFDictionary* measure = document.getDictionaryFromObject(dictionary->get("Measure")))
+        {
+            const PDFObject& formats = document.getObject(measure->get("X"));
+            if (formats.isArray() && formats.getArray()->getCount() > 0)
+            {
+                markup.unitsPerPoint = loader.readNumberFromDictionary(document.getDictionaryFromObject(formats.getArray()->getItem(0)), "C", 0.0);
+            }
+        }
+        markups.push_back(std::move(markup));
+    }
+    return markups;
+}
+
+void SheetStitchTest::writeBack()
+{
+    // Second sheet drawn at a half size and turned by 90 degrees
+    const PDFDocument document = createTwoSheets(0.5);
+    const PDFTextLayoutStorage storage = getTextLayouts(document);
+    const std::map<PDFInteger, PDFSheetStitchGeometry> geometries = getGeometries(document);
+    const std::vector<PDFSheetStitchMatchline> matchlines = PDFSheetStitch::findMatchlines(PDFSheetStitch::findNotes(storage), geometries);
+    const PDFSheetStitchLayout layout = PDFSheetStitch::createLayout(&document, { 0, 1 }, { "C1", "C2" }, matchlines, geometries);
+    QVERIFY(layout.isValid());
+
+    const PDFDocument stitched = writeAndRead(PDFSheetStitch::createDocument(&document, layout, QStringLiteral("site.pdf"), QStringLiteral("Stitched")));
+    const PDFSheetStitchInfo info = PDFSheetStitch::getStitchInfo(&stitched);
+    QVERIFY(info.isValid());
+    QCOMPARE(info.sourceFileName, QString("site.pdf"));
+    QVERIFY(!info.id.isEmpty());
+    QCOMPARE(info.sheets.size(), size_t(2));
+    QCOMPARE(info.sheets[1].pageIndex, PDFInteger(1));
+    QVERIFY(std::abs(info.sheets[1].scale - 2.0) < 1e-6);
+    QVERIFY(!PDFSheetStitch::getStitchInfo(&document).isValid());
+    QVERIFY_THROWS_EXCEPTION(PDFException, PDFSheetStitch::writeBack(&document, &document));
+
+    const QTransform modelToStitchedA = getFirstSheet().modelToPage * layout.sheets[0].matrix;
+    const QTransform modelToStitchedB = getSecondSheet(0.5, true).modelToPage * layout.sheets[1].matrix;
+
+    // Markups of the stitched page: a measured polyline across the matchline (model 900 400 - 1100 400 -
+    // 1100 300), a count marker on the second sheet (model 1200 300) and a note outside of the sheets
+    PDFDocumentModifier modifier(&stitched);
+    PDFDocumentBuilder* builder = modifier.getBuilder();
+    const PDFObjectReference stitchedPage = stitched.getCatalog()->getPage(0)->getPageReference();
+    QPolygonF polyline;
+    polyline << modelToStitchedA.map(QPointF(900, 400)) << modelToStitchedB.map(QPointF(1100, 400)) << modelToStitchedB.map(QPointF(1100, 300));
+    const PDFObjectReference length = builder->createAnnotationPolyline(stitchedPage, polyline, 1.0, Qt::transparent, Qt::red, QStringLiteral("Estimator"), QStringLiteral("Trench"), QStringLiteral("150 ft"),
+                                                                        AnnotationLineEnding::None, AnnotationLineEnding::None);
+    builder->mergeTo(length, createDictionary({ { "IT", PDFObject::createName("PolyLineDimension") },
+                                                { PDFPolygonalGeometryAnnotation::MEASURED_QUANTITY_KEY, PDFObject::createName(PDFPolygonalGeometryAnnotation::MEASURED_LENGTH) },
+                                                { "Measure", createMeasure(0.5) } }));
+
+    // Measured area across the matchline (model 950 500 - 1050 600)
+    QPolygonF area;
+    area << modelToStitchedA.map(QPointF(950, 500)) << modelToStitchedB.map(QPointF(1050, 500)) << modelToStitchedB.map(QPointF(1050, 600)) << modelToStitchedA.map(QPointF(950, 600));
+    const PDFObjectReference areaReference = builder->createAnnotationPolygon(stitchedPage, area, 1.0, Qt::green, Qt::green, QStringLiteral("Estimator"), QStringLiteral("Paving"), QStringLiteral("2500 sq ft"));
+    builder->mergeTo(areaReference, createDictionary({ { "IT", PDFObject::createName("PolygonDimension") }, { "Measure", createMeasure(0.5) } }));
+
+    const QPointF markerCenter = modelToStitchedB.map(QPointF(1200, 300));
+    builder->createAnnotationSquare(stitchedPage, QRectF(markerCenter - QPointF(5, 5), QSizeF(10, 10)), 1.0, Qt::blue, Qt::blue, QStringLiteral("Estimator"), QStringLiteral("A1"), QString());
+    builder->createAnnotationSquare(stitchedPage, QRectF(layout.bounds.topLeft() - QPointF(500, 500), QSizeF(10, 10)), 1.0, Qt::blue, Qt::blue, QStringLiteral("Estimator"), QStringLiteral("Outside"), QString());
+    modifier.markAnnotationsChanged();
+    QVERIFY(modifier.finalize());
+    const PDFDocument marked = writeAndRead(*modifier.getDocument());
+
+    const PDFSheetStitchWriteBack result = PDFSheetStitch::writeBack(&marked, &document);
+    QVERIFY(result.document);
+    QCOMPARE(result.markupCount, 3);
+    QCOMPARE(result.createdCount, 5);
+    QCOMPARE(result.splitCount, 2);
+    QCOMPARE(result.skippedCount, 1);
+    QCOMPARE(result.removedCount, 0);
+    QCOMPARE(result.pageIndices, std::vector<PDFInteger>({ 0, 1 }));
+
+    const PDFDocument written = writeAndRead(*result.document);
+    const QTransform modelToPageA = getFirstSheet().modelToPage;
+    const QTransform modelToPageB = getSecondSheet(0.5, true).modelToPage;
+    auto isNear = [](QPointF a, QPointF b) { return QLineF(a, b).length() < 1.0; };
+
+    // First sheet: the part of the polyline up to the matchline, measure of the first sheet
+    std::vector<WrittenMarkup> markupsA = getWrittenMarkups(written, 0);
+    QCOMPARE(markupsA.size(), size_t(2));
+    std::sort(markupsA.begin(), markupsA.end(), [](const WrittenMarkup& l, const WrittenMarkup& r) { return l.type == AnnotationType::Polyline && r.type != AnnotationType::Polyline; });
+    QCOMPARE(markupsA[0].type, AnnotationType::Polyline);
+    QCOMPARE(markupsA[0].points.size(), size_t(2));
+    QVERIFY(isNear(markupsA[0].points[0], modelToPageA.map(QPointF(900, 400))));
+    QVERIFY(isNear(markupsA[0].points[1], modelToPageA.map(QPointF(1000, 400))));
+    QVERIFY(std::abs(markupsA[0].unitsPerPoint - 0.5) < 1e-6);
+    QVERIFY(markupsA[0].contents.startsWith(QStringLiteral("50")));
+
+    // Half of the area on the first sheet: 50 x 100 points at 0.5 ft per point
+    QCOMPARE(markupsA[1].type, AnnotationType::Polygon);
+    QCOMPARE(markupsA[1].points.size(), size_t(4));
+    QVERIFY(std::abs(QPolygonF(markupsA[1].points.begin(), markupsA[1].points.end()).boundingRect().width() - 50.0) < 1.0);
+    QVERIFY(markupsA[1].contents.startsWith(QStringLiteral("1250")));
+
+    // Second sheet: the rest of the polyline with the measure of the second sheet (1 ft per point,
+    // the sheet is drawn at a half size) and the count marker
+    const std::vector<WrittenMarkup> markupsB = getWrittenMarkups(written, 1);
+    QCOMPARE(markupsB.size(), size_t(3));
+    const auto lengthB = std::find_if(markupsB.begin(), markupsB.end(), [](const WrittenMarkup& markup) { return markup.type == AnnotationType::Polyline; });
+    const auto markerB = std::find_if(markupsB.begin(), markupsB.end(), [](const WrittenMarkup& markup) { return markup.type == AnnotationType::Square; });
+    QVERIFY(lengthB != markupsB.end() && markerB != markupsB.end());
+    QCOMPARE(lengthB->points.size(), size_t(3));
+    QVERIFY(isNear(lengthB->points[0], modelToPageB.map(QPointF(1000, 400))));
+    QVERIFY(isNear(lengthB->points[1], modelToPageB.map(QPointF(1100, 400))));
+    QVERIFY(isNear(lengthB->points[2], modelToPageB.map(QPointF(1100, 300))));
+    QVERIFY(std::abs(lengthB->unitsPerPoint - 1.0) < 1e-6);
+    QVERIFY(lengthB->contents.startsWith(QStringLiteral("100")));
+    QVERIFY(isNear(markerB->rectangle.center(), modelToPageB.map(QPointF(1200, 300))));
+    const auto areaB = std::find_if(markupsB.begin(), markupsB.end(), [](const WrittenMarkup& markup) { return markup.type == AnnotationType::Polygon; });
+    QVERIFY(areaB != markupsB.end());
+    QVERIFY(areaB->contents.startsWith(QStringLiteral("1250")));
+
+    // Repeated write back replaces the markups written before
+    const PDFSheetStitchWriteBack repeated = PDFSheetStitch::writeBack(&marked, &written);
+    QVERIFY(repeated.document);
+    QCOMPARE(repeated.removedCount, 5);
+    QCOMPARE(repeated.createdCount, 5);
+    QCOMPARE(getWrittenMarkups(*repeated.document, 0).size(), size_t(2));
+    QCOMPARE(getWrittenMarkups(*repeated.document, 1).size(), size_t(3));
+
+    // Markups removed from the stitched page are removed from the sheets
+    const PDFSheetStitchWriteBack emptied = PDFSheetStitch::writeBack(&stitched, &written);
+    QVERIFY(emptied.document);
+    QCOMPARE(emptied.removedCount, 5);
+    QCOMPARE(emptied.createdCount, 0);
+    QVERIFY(getWrittenMarkups(*emptied.document, 0).empty());
+    QVERIFY(getWrittenMarkups(*emptied.document, 1).empty());
+}
+
 void SheetStitchTest::realDocument()
 {
     const QString fileName = qEnvironmentVariable("PDF4QT_SHEET_STITCH_TEST_FILE");
@@ -867,10 +1062,86 @@ void SheetStitchTest::realDocument()
     const QString outputFileName = qEnvironmentVariable("PDF4QT_SHEET_STITCH_TEST_OUTPUT");
     if (!outputFileName.isEmpty() && layout.isValid())
     {
-        const PDFDocument stitched = PDFSheetStitch::createDocument(&document, layout, fileName, QStringLiteral("Stitched sheets"));
+        const PDFDocument stitched = writeAndRead(PDFSheetStitch::createDocument(&document, layout, fileName, QStringLiteral("Stitched sheets")));
+        qInfo() << "Stitched page created in" << timer.restart() << "ms";
+
+        // Markups across each join: measured polyline across the matchline (150 points to each side and 100 points
+        // along it) and a count marker, measure of the viewport of the stitched page at the matchline
+        const PDFPage* stitchedPage = stitched.getCatalog()->getPage(0);
+        const PDFDictionary* stitchedPageDictionary = stitched.getDictionaryFromObject(PDFObject::createReference(stitchedPage->getPageReference()));
+        const PDFObject& viewportsObject = stitched.getObject(stitchedPageDictionary->get("VP"));
+        PDFDocumentModifier modifier(&stitched);
+        PDFDocumentBuilder* builder = modifier.getBuilder();
+        for (const PDFSheetStitchJoin& join : layout.joins)
+        {
+            if (!join.isUsed)
+            {
+                continue;
+            }
+
+            const QTransform& matrix = layout.sheets[join.sheetA].matrix;
+            const QLineF line(matrix.map(join.lineA.p1()), matrix.map(join.lineA.p2()));
+            const QPointF center = line.center();
+            const QPointF direction = (line.p2() - line.p1()) / line.length();
+            const QPointF normal(-direction.y(), direction.x());
+
+            PDFObject measure;
+            for (size_t i = 0; viewportsObject.isArray() && i < viewportsObject.getArray()->getCount(); ++i)
+            {
+                const PDFDictionary* viewport = stitched.getDictionaryFromObject(viewportsObject.getArray()->getItem(i));
+                const std::vector<PDFReal> box = PDFDocumentDataLoaderDecorator(&stitched).readNumberArrayFromDictionary(viewport, "BBox");
+                if (box.size() == 4 && QRectF(QPointF(box[0], box[1]), QPointF(box[2], box[3])).normalized().contains(center))
+                {
+                    measure = stitched.getObject(viewport->get("Measure"));
+                }
+            }
+
+            QPolygonF polyline;
+            polyline << center - 150.0 * normal << center + 150.0 * normal << center + 150.0 * normal + 100.0 * direction;
+            const PDFObjectReference length = builder->createAnnotationPolyline(stitchedPage->getPageReference(), polyline, 1.0, Qt::transparent, Qt::red, QStringLiteral("Test"), QStringLiteral("Trench"),
+                                                                                QStringLiteral("0 ft"), AnnotationLineEnding::None, AnnotationLineEnding::None);
+            builder->mergeTo(length, createDictionary({ { "IT", PDFObject::createName("PolyLineDimension") },
+                                                        { PDFPolygonalGeometryAnnotation::MEASURED_QUANTITY_KEY, PDFObject::createName(PDFPolygonalGeometryAnnotation::MEASURED_LENGTH) },
+                                                        { "Measure", measure } }));
+            PDFAnnotationManipulator::setEditablePoints(builder, length, { polyline[0], polyline[1], polyline[2] });
+            const QPointF marker = center - 80.0 * normal;
+            builder->createAnnotationSquare(stitchedPage->getPageReference(), QRectF(marker - QPointF(4, 4), QSizeF(8, 8)), 1.0, Qt::blue, Qt::blue, QStringLiteral("Test"), QStringLiteral("A1"), QString());
+        }
+        modifier.markAnnotationsChanged();
+        QVERIFY(modifier.finalize());
+        const PDFDocument marked = writeAndRead(*modifier.getDocument());
+        for (const PDFMarkupsListItem& item : PDFMarkupsList::collect(&marked))
+        {
+            if (item.kind == PDFMarkupKind::Length)
+            {
+                qInfo().noquote() << "Stitched length" << item.length << item.lengthUnit;
+            }
+        }
+
         PDFDocumentWriter writer(nullptr);
-        QVERIFY(writer.write(outputFileName, &stitched, false));
+        QVERIFY(writer.write(outputFileName, &marked, false));
         qInfo() << "Written" << outputFileName << "in" << timer.restart() << "ms";
+
+        const PDFSheetStitchWriteBack writeBack = PDFSheetStitch::writeBack(&marked, &document);
+        qInfo() << "Write back" << timer.restart() << "ms:" << writeBack.markupCount << "markups," << writeBack.createdCount << "created," << writeBack.splitCount << "split," << writeBack.skippedCount << "skipped";
+        QVERIFY(writeBack.document);
+        const PDFDocument written = writeAndRead(*writeBack.document);
+        for (const PDFMarkupsListItem& item : PDFMarkupsList::collect(&written))
+        {
+            const PDFDictionary* dictionary = written.getDictionaryFromObject(written.getObjectByReference(item.annotation));
+            if (dictionary && dictionary->hasKey(PDFSheetStitch::STITCH_ORIGIN_KEY))
+            {
+                qInfo().noquote() << QString("Sheet %1: %2 %3 %4 at (%5, %6)").arg(item.sheet, PDFMarkupsList::getKindName(item.kind), item.subject)
+                                     .arg(item.length, 0, 'f', 1).arg(item.rectangle.center().x(), 0, 'f', 1).arg(item.rectangle.center().y(), 0, 'f', 1);
+            }
+        }
+
+        const QString writeBackFileName = qEnvironmentVariable("PDF4QT_SHEET_STITCH_TEST_WRITE_BACK");
+        if (!writeBackFileName.isEmpty())
+        {
+            QVERIFY(QFileInfo(writeBackFileName).canonicalFilePath() != QFileInfo(fileName).canonicalFilePath());
+            QVERIFY(writer.write(writeBackFileName, &written, false));
+        }
     }
 }
 

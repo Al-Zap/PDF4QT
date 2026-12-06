@@ -29,13 +29,18 @@
 #include "pdfdocumentbuilder.h"
 #include "pdfstreamfilters.h"
 #include "pdftextlayout.h"
+#include "pdfannotation.h"
+#include "pdfannotationmanipulator.h"
+#include "pdfmarkupslist.h"
 
 #include <QPainterPath>
+#include <QUuid>
 
 #include <algorithm>
 #include <cmath>
 #include <deque>
 #include <numeric>
+#include <set>
 
 namespace pdf
 {
@@ -760,6 +765,57 @@ public:
         }
 
         return PDFObject::createDictionary(std::move(builder));
+    }
+
+    /// Returns the parts of the polygon lying inside of the region
+    static std::vector<std::vector<QPointF>> clipPolygon(const std::vector<QPointF>& points, const QPolygonF& region)
+    {
+        std::vector<std::vector<QPointF>> result;
+
+        QPainterPath path;
+        path.addPolygon(QPolygonF(points.begin(), points.end()));
+        path.closeSubpath();
+        QPainterPath clip;
+        clip.addPolygon(region);
+        clip.closeSubpath();
+
+        const QList<QPolygonF> polygons = path.intersected(clip).toSubpathPolygons();
+        for (const QPolygonF& polygon : polygons)
+        {
+            std::vector<QPointF> part;
+            for (const QPointF& point : polygon)
+            {
+                if (part.empty() || QLineF(part.back(), point).length() > 1e-6)
+                {
+                    part.push_back(point);
+                }
+            }
+            while (part.size() > 1 && QLineF(part.back(), part.front()).length() <= 1e-6)
+            {
+                part.pop_back();
+            }
+
+            const QRectF bounds = QPolygonF(part.begin(), part.end()).boundingRect();
+            if (part.size() >= 3 && bounds.width() > 1e-3 && bounds.height() > 1e-3)
+            {
+                result.push_back(std::move(part));
+            }
+        }
+
+        return result;
+    }
+
+    /// Returns index of the sheet, whose region contains the point, or -1
+    static int findSheet(const std::vector<PDFSheetStitchSource>& sheets, const QPointF& point)
+    {
+        for (size_t i = 0; i < sheets.size(); ++i)
+        {
+            if (sheets[i].region.containsPoint(point, Qt::OddEvenFill))
+            {
+                return int(i);
+            }
+        }
+        return -1;
     }
 
     /// Returns the decoded content streams of the page joined into one stream
@@ -1871,6 +1927,9 @@ PDFDocument PDFSheetStitch::createDocument(const PDFDocument* document,
     stitchFactory.beginDictionaryItem("Source");
     stitchFactory << sourceFileName;
     stitchFactory.endDictionaryItem();
+    stitchFactory.beginDictionaryItem("ID");
+    stitchFactory << QUuid::createUuid().toString(QUuid::WithoutBraces);
+    stitchFactory.endDictionaryItem();
     stitchFactory.beginDictionaryItem("Sheets");
     stitchFactory << sheetsFactory.takeObject();
     stitchFactory.endDictionaryItem();
@@ -1912,6 +1971,377 @@ PDFSheetStitchGeometry PDFSheetStitch::createGeometry(const PDFDocument* documen
     PDFPrecompiledPage compiledPage;
     renderer.compile(&compiledPage, size_t(pageIndex));
     return PDFSheetStitchGeometry::create(&compiledPage);
+}
+
+PDFSheetStitchInfo PDFSheetStitch::getStitchInfo(const PDFDocument* stitchedDocument)
+{
+    PDFSheetStitchInfo info;
+    if (!stitchedDocument || stitchedDocument->getCatalog()->getPageCount() == 0)
+    {
+        return info;
+    }
+
+    const PDFPage* page = stitchedDocument->getCatalog()->getPage(0);
+    const PDFDictionary* pageDictionary = stitchedDocument->getDictionaryFromObject(PDFObject::createReference(page->getPageReference()));
+    const PDFDictionary* stitch = pageDictionary ? stitchedDocument->getDictionaryFromObject(pageDictionary->get(STITCH_KEY)) : nullptr;
+    if (!stitch)
+    {
+        return info;
+    }
+
+    PDFDocumentDataLoaderDecorator loader(stitchedDocument);
+    info.sourceFileName = loader.readTextStringFromDictionary(stitch, "Source", QString());
+    info.id = loader.readTextStringFromDictionary(stitch, "ID", QString());
+    if (info.id.isEmpty())
+    {
+        // Stitched pages of the first version have no identifier
+        info.id = info.sourceFileName;
+    }
+
+    const PDFObject& sheetsObject = stitchedDocument->getObject(stitch->get("Sheets"));
+    if (!sheetsObject.isArray())
+    {
+        return info;
+    }
+
+    for (const PDFObject& sheetObject : *sheetsObject.getArray())
+    {
+        const PDFDictionary* sheetDictionary = stitchedDocument->getDictionaryFromObject(sheetObject);
+        if (!sheetDictionary)
+        {
+            continue;
+        }
+
+        PDFSheetStitchSource sheet;
+        sheet.pageIndex = loader.readIntegerFromDictionary(sheetDictionary, "Page", -1);
+        sheet.name = loader.readTextStringFromDictionary(sheetDictionary, "Name", QString());
+        sheet.scale = loader.readNumberFromDictionary(sheetDictionary, "Scale", 1.0);
+
+        const std::vector<PDFReal> matrix = loader.readNumberArrayFromDictionary(sheetDictionary, "Matrix");
+        if (matrix.size() == 6)
+        {
+            sheet.matrix = QTransform(matrix[0], matrix[1], matrix[2], matrix[3], matrix[4], matrix[5]);
+        }
+
+        const std::vector<PDFReal> region = loader.readNumberArrayFromDictionary(sheetDictionary, "Region");
+        for (size_t i = 0; i + 1 < region.size(); i += 2)
+        {
+            sheet.region << QPointF(region[i], region[i + 1]);
+        }
+
+        if (sheet.pageIndex >= 0 && sheet.region.size() >= 3 && matrix.size() == 6 && sheet.matrix.isInvertible() && sheet.scale > 0.0)
+        {
+            info.sheets.push_back(std::move(sheet));
+        }
+    }
+
+    return info;
+}
+
+std::vector<std::vector<QPointF>> PDFSheetStitch::clipPolyline(const std::vector<QPointF>& points, const QPolygonF& region, bool closed)
+{
+    std::vector<std::vector<QPointF>> result;
+    if (points.size() < 2 || region.size() < 3)
+    {
+        return result;
+    }
+
+    constexpr PDFReal EPSILON = 1e-6;
+    std::vector<QPointF> current;
+    auto flush = [&]()
+    {
+        if (current.size() >= 2)
+        {
+            result.push_back(std::move(current));
+        }
+        current.clear();
+    };
+
+    const size_t pointCount = points.size();
+    const size_t segmentCount = closed ? pointCount : pointCount - 1;
+    for (size_t i = 0; i < segmentCount; ++i)
+    {
+        const QPointF a = points[i];
+        const QPointF b = points[(i + 1) % pointCount];
+        const QLineF segment(a, b);
+        const PDFReal lengthSquared = QPointF::dotProduct(b - a, b - a);
+        if (lengthSquared < EPSILON * EPSILON)
+        {
+            continue;
+        }
+
+        // Parameters of the crossings of the segment with the edges of the region
+        std::vector<PDFReal> parameters = { 0.0, 1.0 };
+        for (qsizetype j = 0; j < region.size(); ++j)
+        {
+            const QLineF edge(region[j], region[(j + 1) % region.size()]);
+            QPointF intersection;
+            if (segment.intersects(edge, &intersection) == QLineF::BoundedIntersection)
+            {
+                parameters.push_back(std::clamp(QPointF::dotProduct(intersection - a, b - a) / lengthSquared, 0.0, 1.0));
+            }
+        }
+        std::sort(parameters.begin(), parameters.end());
+
+        for (size_t k = 0; k + 1 < parameters.size(); ++k)
+        {
+            const PDFReal t0 = parameters[k];
+            const PDFReal t1 = parameters[k + 1];
+            if (t1 - t0 < 1e-9)
+            {
+                continue;
+            }
+
+            const QPointF middle = segment.pointAt(0.5 * (t0 + t1));
+            if (region.containsPoint(middle, Qt::OddEvenFill))
+            {
+                const QPointF start = segment.pointAt(t0);
+                if (!current.empty() && QLineF(current.back(), start).length() > EPSILON)
+                {
+                    flush();
+                }
+                if (current.empty())
+                {
+                    current.push_back(start);
+                }
+                current.push_back(segment.pointAt(t1));
+            }
+            else
+            {
+                flush();
+            }
+        }
+    }
+    flush();
+
+    // A closed polyline crossing the region: the last part continues by the first one
+    if (closed && result.size() >= 2 && QLineF(result.back().back(), result.front().front()).length() <= EPSILON)
+    {
+        std::vector<QPointF> joined = std::move(result.back());
+        joined.insert(joined.end(), std::next(result.front().begin()), result.front().end());
+        result.pop_back();
+        result.front() = std::move(joined);
+    }
+
+    return result;
+}
+
+PDFSheetStitchWriteBack PDFSheetStitch::writeBack(const PDFDocument* stitchedDocument, const PDFDocument* sourceDocument)
+{
+    const PDFSheetStitchInfo info = getStitchInfo(stitchedDocument);
+    if (!info.isValid())
+    {
+        throw PDFException(PDFTranslationContext::tr("The document is not a page of stitched sheets."));
+    }
+
+    if (!sourceDocument)
+    {
+        throw PDFException(PDFTranslationContext::tr("The document with the sheets is not available."));
+    }
+
+    const PDFCatalog* sourceCatalog = sourceDocument->getCatalog();
+    const PDFInteger pageCount = PDFInteger(sourceCatalog->getPageCount());
+    for (const PDFSheetStitchSource& sheet : info.sheets)
+    {
+        if (sheet.pageIndex >= pageCount)
+        {
+            throw PDFException(PDFTranslationContext::tr("Sheet %1 (page %2) is not in the document with the sheets.").arg(sheet.name).arg(sheet.pageIndex + 1));
+        }
+    }
+
+    PDFSheetStitchWriteBack result;
+    PDFDocumentModifier modifier(sourceDocument);
+    PDFDocumentBuilder* builder = modifier.getBuilder();
+
+    // 1) Markups of an earlier write back of the same stitched page are removed
+    std::set<PDFInteger> sheetPages;
+    for (const PDFSheetStitchSource& sheet : info.sheets)
+    {
+        sheetPages.insert(sheet.pageIndex);
+    }
+
+    PDFDocumentDataLoaderDecorator sourceLoader(sourceDocument);
+    for (const PDFInteger pageIndex : sheetPages)
+    {
+        const PDFPage* page = sourceCatalog->getPage(pageIndex);
+        for (const PDFObjectReference& annotation : page->getAnnotations())
+        {
+            const PDFDictionary* dictionary = sourceDocument->getDictionaryFromObject(sourceDocument->getObjectByReference(annotation));
+            if (dictionary && dictionary->hasKey(STITCH_ORIGIN_KEY) && sourceLoader.readTextStringFromDictionary(dictionary, STITCH_ORIGIN_KEY, QString()) == info.id)
+            {
+                builder->removeAnnotation(page->getPageReference(), annotation);
+                ++result.removedCount;
+            }
+        }
+    }
+
+    // 2) Markups of the stitched page are copied to the sheets
+    std::set<PDFInteger> changedPages;
+    const PDFMarkupsListItems items = PDFMarkupsList::collect(stitchedDocument);
+    for (const PDFMarkupsListItem& item : items)
+    {
+        if (item.pageIndex != 0)
+        {
+            continue;
+        }
+
+        PDFAnnotationPtr annotation = PDFAnnotation::parse(&stitchedDocument->getStorage(), item.annotation);
+        if (!annotation)
+        {
+            ++result.skippedCount;
+            continue;
+        }
+
+        struct Piece
+        {
+            size_t sheet = 0;
+            std::vector<QPointF> points;    ///< Points of the part in the stitched page (empty = whole markup)
+        };
+        std::vector<Piece> pieces;
+
+        const AnnotationType type = annotation->getType();
+        const bool isPolygon = type == AnnotationType::Polygon && item.kind != PDFMarkupKind::Cloud;
+        const bool isSplittable = (type == AnnotationType::Line || type == AnnotationType::Polyline || isPolygon) &&
+                                  !PDFAnnotationManipulator::isAngularMeasurement(annotation.get());
+        const PDFPolygonalGeometryAnnotation* polygonalAnnotation = dynamic_cast<const PDFPolygonalGeometryAnnotation*>(annotation.get());
+        const bool isLengthPolyline = type == AnnotationType::Polyline && polygonalAnnotation && polygonalAnnotation->getIntent() == PDFPolygonalGeometryAnnotation::Intent::Dimension;
+        const PDFAnnotationManipulator::EditablePoints editablePoints = isSplittable ? PDFAnnotationManipulator::getEditablePoints(annotation.get()) : PDFAnnotationManipulator::EditablePoints();
+
+        if (editablePoints.isValid() && !editablePoints.isStrokePoints())
+        {
+            const std::vector<QPointF>& points = editablePoints.points;
+            int commonSheet = PDFSheetStitchHelper::findSheet(info.sheets, points.front());
+            for (const QPointF& point : points)
+            {
+                if (commonSheet != -1 && !info.sheets[commonSheet].region.containsPoint(point, Qt::OddEvenFill))
+                {
+                    commonSheet = -1;
+                }
+            }
+
+            if (commonSheet != -1)
+            {
+                pieces.push_back(Piece{ size_t(commonSheet), std::vector<QPointF>() });
+            }
+            else
+            {
+                for (size_t i = 0; i < info.sheets.size(); ++i)
+                {
+                    std::vector<std::vector<QPointF>> parts = isPolygon ? PDFSheetStitchHelper::clipPolygon(points, info.sheets[i].region)
+                                                                        : clipPolyline(points, info.sheets[i].region, false);
+                    for (std::vector<QPointF>& part : parts)
+                    {
+                        if (type == AnnotationType::Line && part.size() > 2)
+                        {
+                            part = { part.front(), part.back() };
+                        }
+                        pieces.push_back(Piece{ i, std::move(part) });
+                    }
+                }
+            }
+        }
+        else
+        {
+            const int sheet = PDFSheetStitchHelper::findSheet(info.sheets, item.rectangle.center());
+            if (sheet != -1)
+            {
+                pieces.push_back(Piece{ size_t(sheet), std::vector<QPointF>() });
+            }
+        }
+
+        if (pieces.empty())
+        {
+            ++result.skippedCount;
+            continue;
+        }
+
+        const PDFAnnotationManipulator::SerializedAnnotations serialized = PDFAnnotationManipulator::deserializeAnnotations(PDFAnnotationManipulator::serializeAnnotations(stitchedDocument, { item.annotation }));
+        if (!serialized.isValid())
+        {
+            ++result.skippedCount;
+            continue;
+        }
+
+        for (const Piece& piece : pieces)
+        {
+            const PDFSheetStitchSource& sheet = info.sheets[piece.sheet];
+            const PDFObjectReference targetPage = sourceCatalog->getPage(sheet.pageIndex)->getPageReference();
+            const std::vector<PDFObjectReference> inserted = PDFAnnotationManipulator::insertAnnotations(builder, targetPage, serialized, QPointF());
+            if (inserted.empty())
+            {
+                continue;
+            }
+
+            const PDFObjectReference copy = inserted.front();
+
+            // Measure of the stitched page is the measure of the sheet divided by the scale of the sheet
+            PDFObjectFactory factory;
+            factory.beginDictionary();
+            factory.beginDictionaryItem(STITCH_ORIGIN_KEY);
+            factory << info.id;
+            factory.endDictionaryItem();
+            factory.endDictionary();
+            builder->mergeTo(copy, factory.takeObject());
+
+            if (!qFuzzyCompare(sheet.scale, 1.0))
+            {
+                const PDFObjectStorage* storage = builder->getStorage();
+                const PDFDictionary* dictionary = storage->getDictionaryFromObject(storage->getObjectByReference(copy));
+                if (dictionary && dictionary->hasKey("Measure"))
+                {
+                    PDFDictionaryBuilder dictionaryBuilder(*dictionary);
+                    dictionaryBuilder.setEntry(PDFInplaceOrMemoryString("Measure"), PDFSheetStitchHelper::scaleMeasure(storage, dictionary->get("Measure"), 1.0 / sheet.scale));
+                    builder->setObject(copy, PDFObject::createDictionary(std::move(dictionaryBuilder)));
+                }
+            }
+
+            const QTransform toSheet = sheet.matrix.inverted();
+            PDFAnnotationManipulator::transformAnnotation(builder, copy, toSheet);
+            if (!piece.points.empty())
+            {
+                // A part of three points of a measured polyline is still a length, not an angle
+                if (isLengthPolyline && piece.points.size() == 3)
+                {
+                    PDFObjectFactory lengthFactory;
+                    lengthFactory.beginDictionary();
+                    lengthFactory.beginDictionaryItem(PDFPolygonalGeometryAnnotation::MEASURED_QUANTITY_KEY);
+                    lengthFactory << WrapName(PDFPolygonalGeometryAnnotation::MEASURED_LENGTH);
+                    lengthFactory.endDictionaryItem();
+                    lengthFactory.endDictionary();
+                    builder->mergeTo(copy, lengthFactory.takeObject());
+                }
+
+                std::vector<QPointF> sheetPoints;
+                sheetPoints.reserve(piece.points.size());
+                for (const QPointF& point : piece.points)
+                {
+                    sheetPoints.push_back(toSheet.map(point));
+                }
+                PDFAnnotationManipulator::setEditablePoints(builder, copy, sheetPoints);
+            }
+
+            changedPages.insert(sheet.pageIndex);
+            ++result.createdCount;
+        }
+
+        ++result.markupCount;
+        if (pieces.size() > 1)
+        {
+            ++result.splitCount;
+        }
+    }
+
+    result.pageIndices.assign(changedPages.begin(), changedPages.end());
+    if (result.createdCount > 0 || result.removedCount > 0)
+    {
+        modifier.markAnnotationsChanged();
+        if (modifier.finalize())
+        {
+            result.document = modifier.getDocument();
+        }
+    }
+
+    return result;
 }
 
 }   // namespace pdf
