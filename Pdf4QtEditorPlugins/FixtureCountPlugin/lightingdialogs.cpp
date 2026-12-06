@@ -758,6 +758,10 @@ FixtureScheduleDialog::FixtureScheduleDialog(const FixtureScheduleTable& table, 
     exportButton->setObjectName("exportButton");
     m_createTypesButton = buttonBox->addButton(tr("Create Count Types"), QDialogButtonBox::AcceptRole);
     m_createTypesButton->setObjectName("createTypesButton");
+    QPushButton* checkPlanButton = buttonBox->addButton(tr("Check Plan..."), QDialogButtonBox::ActionRole);
+    checkPlanButton->setObjectName("checkPlanButton");
+    checkPlanButton->setToolTip(tr("Compare the schedule with the fixtures counted and tagged on the sheets"));
+    connect(checkPlanButton, &QPushButton::clicked, this, [this]() { done(CheckPlanResult); });
     connect(exportButton, &QPushButton::clicked, this, [this]() { Q_EMIT exportRequested(getTable()); });
     connect(m_createTypesButton, &QPushButton::clicked, this, [this]() { done(CreateTypesResult); });
     connect(buttonBox, &QDialogButtonBox::rejected, this, &QDialog::reject);
@@ -795,6 +799,11 @@ int FixtureScheduleDialog::getTypeColumn() const
 int FixtureScheduleDialog::getDescriptionColumn() const
 {
     return m_descriptionColumnComboBox->currentData().toInt();
+}
+
+bool FixtureScheduleDialog::isJoinWrappedRows() const
+{
+    return m_joinWrappedRowsCheckBox->isChecked();
 }
 
 void FixtureScheduleDialog::updateColumns()
@@ -845,6 +854,231 @@ void FixtureScheduleDialog::updatePreview()
     m_createTypesButton->setEnabled(!types.empty());
     m_typesLabel->setText(types.empty() ? tr("No fixture types were found in the selected column.")
                                         : tr("Fixture types: %1").arg(names.join(QStringLiteral(", "))));
+}
+
+FixtureScheduleCheckDialog::FixtureScheduleCheckDialog(const FixtureScheduleTable& table,
+                                                       const FixtureCountData& data,
+                                                       const std::map<pdf::PDFInteger, FixtureTag::Tags>& pageTags,
+                                                       const QStringList& sheetNames,
+                                                       QWidget* parent) :
+    QDialog(parent),
+    m_table(table),
+    m_data(data),
+    m_pageTags(pageTags),
+    m_sheetNames(sheetNames),
+    m_joinWrappedRows(true)
+{
+    setWindowTitle(tr("Check Plan Against Schedule"));
+
+    QVBoxLayout* layout = new QVBoxLayout(this);
+    QFormLayout* formLayout = new QFormLayout();
+
+    m_headerRowSpinBox = new QSpinBox(this);
+    m_headerRowSpinBox->setObjectName("headerRowSpinBox");
+    m_headerRowSpinBox->setRange(0, qMax(int(table.size()), 1));
+    m_headerRowSpinBox->setSpecialValueText(tr("None"));
+    m_headerRowSpinBox->setValue(FixtureSchedule::findHeaderRow(table) + 1);
+    formLayout->addRow(tr("Header row:"), m_headerRowSpinBox);
+
+    m_typeColumnComboBox = new QComboBox(this);
+    m_typeColumnComboBox->setObjectName("typeColumnComboBox");
+    formLayout->addRow(tr("Fixture type column:"), m_typeColumnComboBox);
+
+    m_descriptionColumnComboBox = new QComboBox(this);
+    m_descriptionColumnComboBox->setObjectName("descriptionColumnComboBox");
+    formLayout->addRow(tr("Description column:"), m_descriptionColumnComboBox);
+
+    m_quantityColumnComboBox = new QComboBox(this);
+    m_quantityColumnComboBox->setObjectName("quantityColumnComboBox");
+    m_quantityColumnComboBox->setToolTip(tr("Column with the quantity of each type, compared with the count. Choose None, if the schedule has no quantities."));
+    formLayout->addRow(tr("Quantity column:"), m_quantityColumnComboBox);
+    layout->addLayout(formLayout);
+
+    m_summaryLabel = new QLabel(this);
+    m_summaryLabel->setObjectName("summaryLabel");
+    m_summaryLabel->setWordWrap(true);
+    QFont summaryFont = m_summaryLabel->font();
+    summaryFont.setBold(true);
+    m_summaryLabel->setFont(summaryFont);
+    layout->addWidget(m_summaryLabel);
+
+    m_issuesOnlyCheckBox = new QCheckBox(tr("Show only the problems"), this);
+    m_issuesOnlyCheckBox->setObjectName("issuesOnlyCheckBox");
+    layout->addWidget(m_issuesOnlyCheckBox);
+
+    m_resultsTable = new QTableWidget(this);
+    m_resultsTable->setObjectName("resultsTable");
+    m_resultsTable->setMinimumSize(pdf::PDFWidgetUtils::scaleDPI(this, QSize(760, 300)));
+    m_resultsTable->horizontalHeader()->setStretchLastSection(true);
+    m_resultsTable->verticalHeader()->setVisible(false);
+    m_resultsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_resultsTable->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_resultsTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_resultsTable->setToolTip(tr("Double click a row to show the first sheet, where the type is counted or tagged"));
+    layout->addWidget(m_resultsTable, 1);
+
+    QLabel* noteLabel = new QLabel(tr("Counted = markers of the fixture count. Tags = labels of the type found in the text of the sheets (outside of the schedule); "
+                                      "a tag of an unknown type is listed when it has the form of a scheduled type (B4 next to B1)."), this);
+    noteLabel->setWordWrap(true);
+    layout->addWidget(noteLabel);
+
+    QDialogButtonBox* buttonBox = new QDialogButtonBox(QDialogButtonBox::Close, this);
+    QPushButton* exportButton = buttonBox->addButton(tr("Export to CSV..."), QDialogButtonBox::ActionRole);
+    exportButton->setObjectName("exportButton");
+    connect(exportButton, &QPushButton::clicked, this, [this]() { Q_EMIT exportRequested(FixtureScheduleCheck::createTable(m_result, m_sheetNames)); });
+    connect(buttonBox, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    layout->addWidget(buttonBox);
+
+    connect(m_headerRowSpinBox, &QSpinBox::valueChanged, this, &FixtureScheduleCheckDialog::updateColumns);
+    connect(m_typeColumnComboBox, &QComboBox::currentIndexChanged, this, &FixtureScheduleCheckDialog::updateResult);
+    connect(m_descriptionColumnComboBox, &QComboBox::currentIndexChanged, this, &FixtureScheduleCheckDialog::updateResult);
+    connect(m_quantityColumnComboBox, &QComboBox::currentIndexChanged, this, &FixtureScheduleCheckDialog::updateResult);
+    connect(m_issuesOnlyCheckBox, &QCheckBox::toggled, this, &FixtureScheduleCheckDialog::fillResults);
+    connect(m_resultsTable, &QTableWidget::cellDoubleClicked, this, [this](int row, int)
+    {
+        QTableWidgetItem* item = m_resultsTable->item(row, 0);
+        const pdf::PDFInteger pageIndex = item ? item->data(Qt::UserRole).toLongLong() : -1;
+        if (pageIndex >= 0)
+        {
+            Q_EMIT sheetRequested(pageIndex);
+        }
+    });
+
+    updateColumns();
+    pdf::PDFWidgetUtils::style(this);
+}
+
+void FixtureScheduleCheckDialog::setColumns(int headerRow, int typeColumn, int descriptionColumn, bool joinWrappedRows)
+{
+    m_joinWrappedRows = joinWrappedRows;
+    {
+        QSignalBlocker blocker(m_headerRowSpinBox);
+        m_headerRowSpinBox->setValue(headerRow + 1);
+    }
+    updateColumns();
+
+    QSignalBlocker typeBlocker(m_typeColumnComboBox);
+    QSignalBlocker descriptionBlocker(m_descriptionColumnComboBox);
+    m_typeColumnComboBox->setCurrentIndex(qMax(0, m_typeColumnComboBox->findData(typeColumn)));
+    m_descriptionColumnComboBox->setCurrentIndex(qMax(0, m_descriptionColumnComboBox->findData(descriptionColumn)));
+    updateResult();
+}
+
+int FixtureScheduleCheckDialog::getHeaderRow() const
+{
+    return m_headerRowSpinBox->value() - 1;
+}
+
+int FixtureScheduleCheckDialog::getColumn(QComboBox* comboBox) const
+{
+    return comboBox->currentIndex() >= 0 ? comboBox->currentData().toInt() : -1;
+}
+
+void FixtureScheduleCheckDialog::updateColumns()
+{
+    const int headerRow = getHeaderRow();
+    int columnCount = 0;
+    for (const QStringList& row : m_table)
+    {
+        columnCount = qMax(columnCount, int(row.size()));
+    }
+
+    QSignalBlocker typeBlocker(m_typeColumnComboBox);
+    QSignalBlocker descriptionBlocker(m_descriptionColumnComboBox);
+    QSignalBlocker quantityBlocker(m_quantityColumnComboBox);
+    m_typeColumnComboBox->clear();
+    m_descriptionColumnComboBox->clear();
+    m_quantityColumnComboBox->clear();
+    m_descriptionColumnComboBox->addItem(tr("None"), -1);
+    m_quantityColumnComboBox->addItem(tr("None"), -1);
+
+    for (int i = 0; i < columnCount; ++i)
+    {
+        QString name = tr("Column %1").arg(i + 1);
+        if (headerRow >= 0 && headerRow < int(m_table.size()) && i < m_table[headerRow].size() && !m_table[headerRow][i].isEmpty())
+        {
+            name = QString("%1: %2").arg(name, m_table[headerRow][i]);
+        }
+        m_typeColumnComboBox->addItem(name, i);
+        m_descriptionColumnComboBox->addItem(name, i);
+        m_quantityColumnComboBox->addItem(name, i);
+    }
+
+    const int typeColumn = FixtureSchedule::findTypeColumn(m_table, headerRow);
+    m_typeColumnComboBox->setCurrentIndex(qMax(0, m_typeColumnComboBox->findData(typeColumn)));
+    m_descriptionColumnComboBox->setCurrentIndex(qMax(0, m_descriptionColumnComboBox->findData(FixtureSchedule::findDescriptionColumn(m_table, headerRow, typeColumn))));
+    m_quantityColumnComboBox->setCurrentIndex(qMax(0, m_quantityColumnComboBox->findData(FixtureScheduleCheck::findQuantityColumn(m_table, headerRow, typeColumn))));
+
+    updateResult();
+}
+
+void FixtureScheduleCheckDialog::updateResult()
+{
+    const int headerRow = getHeaderRow();
+    const int typeColumn = getColumn(m_typeColumnComboBox);
+    const FixtureScheduleTable table = m_joinWrappedRows ? FixtureSchedule::joinWrappedRows(m_table, headerRow, typeColumn) : m_table;
+    const FixtureScheduleEntries entries = FixtureScheduleCheck::readEntries(table, headerRow, typeColumn, getColumn(m_descriptionColumnComboBox), getColumn(m_quantityColumnComboBox));
+    m_result = FixtureScheduleCheck::check(entries, m_data, m_pageTags);
+
+    if (entries.empty())
+    {
+        m_summaryLabel->setText(tr("No fixture types were found in the selected column of the schedule."));
+    }
+    else
+    {
+        QString summary = FixtureScheduleCheck::getSummary(m_result);
+        if (!m_result.hasCount)
+        {
+            summary += QStringLiteral(" ") + tr("Nothing is counted yet, so only the tags on the sheets are compared.");
+        }
+        m_summaryLabel->setText(summary);
+    }
+
+    fillResults();
+}
+
+void FixtureScheduleCheckDialog::fillResults()
+{
+    const std::vector<QStringList> table = FixtureScheduleCheck::createTable(m_result, m_sheetNames);
+    const bool issuesOnly = m_issuesOnlyCheckBox->isChecked();
+    const QStringList& header = table.front();
+
+    m_resultsTable->clear();
+    m_resultsTable->setColumnCount(int(header.size()));
+    m_resultsTable->setHorizontalHeaderLabels(header);
+    m_resultsTable->setRowCount(0);
+
+    for (size_t i = 0; i < m_result.rows.size(); ++i)
+    {
+        const FixtureScheduleCheckRow& row = m_result.rows[i];
+        if (issuesOnly && !row.isIssue())
+        {
+            continue;
+        }
+
+        const int tableRow = m_resultsTable->rowCount();
+        m_resultsTable->insertRow(tableRow);
+        const QStringList& cells = table[i + 1];
+        for (int column = 0; column < cells.size(); ++column)
+        {
+            QTableWidgetItem* item = new QTableWidgetItem(cells[column]);
+            item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+            if (column == 0)
+            {
+                item->setData(Qt::UserRole, qlonglong(row.getFirstPage()));
+            }
+            if (column == 5)
+            {
+                item->setForeground(FixtureScheduleCheck::getStatusColor(row.status));
+                QFont font = item->font();
+                font.setBold(row.isIssue());
+                item->setFont(font);
+            }
+            m_resultsTable->setItem(tableRow, column, item);
+        }
+    }
+
+    m_resultsTable->resizeColumnsToContents();
 }
 
 WireRunDialog::WireRunDialog(const QStringList& circuits,
