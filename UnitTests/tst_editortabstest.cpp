@@ -35,6 +35,7 @@
 #include <QtTest>
 #include <QAction>
 #include <QCheckBox>
+#include <QFileInfo>
 #include <QLabel>
 #include <QSplitter>
 #include <QScrollBar>
@@ -604,7 +605,7 @@ void EditorTabsTest::recentFilesArePinned()
     QCOMPARE(manager.getRecentFiles(), QStringList({ m_fileB }));
 
     // Text of an action: mnemonic, name with escaped ampersands, folder
-    QCOMPARE(pdfviewer::PDFRecentFileManager::getActionText(0, "/plans/A&B.pdf", false), QString("&1  A&&B.pdf\t") + QDir::toNativeSeparators("/plans"));
+    QCOMPARE(pdfviewer::PDFRecentFileManager::getActionText(0, "/plans/A&B.pdf", false), QString("&1  A&&B.pdf\t") + QDir::toNativeSeparators(QFileInfo("/plans/A&B.pdf").absolutePath()));
     QVERIFY(pdfviewer::PDFRecentFileManager::getActionText(10, "/x.pdf", true).startsWith("    x.pdf"));
     const QString longFolder = "/" + QString(80, 'f');
     QVERIFY(pdfviewer::PDFRecentFileManager::getActionText(0, longFolder + "/y.pdf", false).contains("..."));
