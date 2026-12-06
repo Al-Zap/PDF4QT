@@ -50,6 +50,7 @@
 #include <QPlainTextEdit>
 #include <QStandardPaths>
 #include <QDoubleSpinBox>
+#include <QPageSize>
 
 #include <functional>
 #include <memory>
@@ -486,6 +487,50 @@ void BatchProcessingDialogTest::actionDialogWidgets()
         child<QSpinBox>(&dialog, "imageResolutionSpinBox")->setValue(72);
         QCOMPARE(dialog.getAction().imageFormat, format->currentData().toString());
         QCOMPARE(dialog.getAction().imageResolution, 72);
+    }
+
+    {
+        // Print: one print setting for all files, here half size into a PDF file on ARCH B paper
+        pdfviewer::PDFBatchActionDialog dialog(pdf::PDFBatchAction::create(pdf::PDFBatchAction::Type::Print), nullptr);
+        QComboBox* printer = child<QComboBox>(&dialog, "printerComboBox");
+        QComboBox* paper = child<QComboBox>(&dialog, "paperComboBox");
+        QComboBox* scale = child<QComboBox>(&dialog, "scaleComboBox");
+        QCOMPARE(printer->currentIndex(), 0);
+        QVERIFY(!child<QDoubleSpinBox>(&dialog, "customScaleSpinBox")->isEnabled());
+        QVERIFY(!child<QCheckBox>(&dialog, "tilingCheckBox")->isEnabled());
+
+        printer->setCurrentIndex(printer->count() - 1);
+        QVERIFY(!child<QSpinBox>(&dialog, "copiesSpinBox")->isEnabled());
+        const QString archB = QPageSize(QPageSize::ArchB).key();
+        QVERIFY(paper->findData(archB) > 0);
+        paper->setCurrentIndex(paper->findData(archB));
+        scale->setCurrentIndex(scale->findData(int(pdf::PDFPrintSettings::ScaleMode::CustomScale)));
+        QVERIFY(child<QDoubleSpinBox>(&dialog, "customScaleSpinBox")->isEnabled());
+        child<QDoubleSpinBox>(&dialog, "customScaleSpinBox")->setValue(25.0);
+        QVERIFY(child<QCheckBox>(&dialog, "tilingCheckBox")->isEnabled());
+        child<QCheckBox>(&dialog, "autoRotateCheckBox")->setChecked(false);
+        child<QLineEdit>(&dialog, "pagesEdit")->setText("1-2");
+
+        const pdf::PDFBatchAction action = dialog.getAction();
+        QVERIFY(action.printToPdfFile);
+        QVERIFY(action.printerName.isEmpty());
+        QCOMPARE(action.printPaper, archB);
+        QCOMPARE(action.printPaperSize, QSizeF(864, 1296));
+        QCOMPARE(action.printSettings.scaleMode, pdf::PDFPrintSettings::ScaleMode::CustomScale);
+        QCOMPARE(action.printSettings.customScale, 0.25);
+        QVERIFY(!action.printSettings.autoRotate);
+        QCOMPARE(action.pages, QStringLiteral("1-2"));
+        QVERIFY(action.validate().isEmpty());
+
+        // The settings are shown again; a printer of a loaded sequence, which is not
+        // installed here, stays selected
+        pdf::PDFBatchAction loaded = action;
+        loaded.printToPdfFile = false;
+        loaded.printerName = QStringLiteral("Plotter in another office");
+        pdfviewer::PDFBatchActionDialog loadedDialog(loaded, nullptr);
+        QVERIFY(child<QComboBox>(&loadedDialog, "printerComboBox")->currentText().contains("Plotter in another office"));
+        QCOMPARE(child<QComboBox>(&loadedDialog, "paperComboBox")->currentData().toString(), archB);
+        QCOMPARE(loadedDialog.getAction().toJson(), loaded.toJson());
     }
 
     {
