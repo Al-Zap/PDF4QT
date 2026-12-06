@@ -29,6 +29,8 @@
 
 #include <QDialog>
 
+#include <functional>
+
 class QLabel;
 class QTimer;
 class QSpinBox;
@@ -83,6 +85,10 @@ public:
 
     /// Applies the settings to the document (the result of PDFPageStamper)
     pdf::PDFPageStamper::Result apply() const;
+
+    /// Returns a function, which applies the stamps of the dialog to the document. The settings
+    /// are read from the widgets now, the function can be called from a worker thread.
+    std::function<pdf::PDFPageStamper::Result(void)> createApplyFunction() const;
 
     /// Returns the image of the current preview
     QImage getPreviewImage() const { return m_previewImage; }

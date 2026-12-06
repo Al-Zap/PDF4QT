@@ -124,6 +124,7 @@ private:
     QProgressBar* m_progressBarOnStatusBar;
     QLabel* m_progressBarLeftLabelOnStatusBar;
     bool m_isChangingProgressStep;
+    bool m_isBackgroundProgress = false;
 };
 
 }   // namespace pdfviewer
