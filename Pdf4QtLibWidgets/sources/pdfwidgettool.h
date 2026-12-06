@@ -594,6 +594,29 @@ private:
     PDFPickTool* m_pickTool;
 };
 
+/// Zoom box: the user drags a rectangle (or clicks its two corners) and the
+/// view is zoomed, so the rectangle fills it. The tool is deactivated after
+/// the zoom (hold Shift to keep it active for another zoom).
+class PDF4QTLIBWIDGETSSHARED_EXPORT PDFZoomBoxTool : public PDFWidgetTool
+{
+    Q_OBJECT
+
+private:
+    using BaseClass = PDFWidgetTool;
+
+public:
+    /// Constructs new zoom box tool
+    /// \param proxy Draw widget proxy
+    /// \param action Tool activation action
+    /// \param parent Parent object
+    explicit PDFZoomBoxTool(PDFDrawWidgetProxy* proxy, QAction* action, QObject* parent);
+
+private:
+    void onRectanglePicked(PDFInteger pageIndex, QRectF pageRectangle);
+
+    PDFPickTool* m_pickTool;
+};
+
 /// Tool that extracts image from page and copies it to the clipboard,
 /// using image original size (not zoomed size from widget area)
 class PDF4QTLIBWIDGETSSHARED_EXPORT PDFExtractImageTool : public PDFWidgetTool
@@ -642,6 +665,7 @@ public:
         QAction* magnifierAction = nullptr;
         QAction* screenshotToolAction = nullptr;
         QAction* extractImageAction = nullptr;
+        QAction* zoomBoxAction = nullptr;
     };
 
     /// Construct new text search tool
@@ -665,6 +689,7 @@ public:
         MagnifierTool,
         ScreenshotTool,
         ExtractImageTool,
+        ZoomBoxTool,
         ToolEnd
     };
 

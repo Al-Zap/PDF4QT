@@ -1093,6 +1093,9 @@ public:
     /// Returns the cutouts (holes) of a polygon, see \p CUTOUTS_KEY. Each cutout
     /// has at least three points, the closing point is not repeated.
     const std::vector<std::vector<QPointF>>& getCutouts() const { return m_cutouts; }
+    /// Returns true, if the polygon is a space of the takeoff (named area,
+    /// see PDFSpaces). The name of the space is drawn inside of it.
+    bool isSpace() const { return m_isSpace; }
 
 protected:
     virtual QColor getFillColor() const override;
@@ -1102,6 +1105,10 @@ private:
 
     /// Returns the outline of the polygon with the cutouts as further subpaths
     QPainterPath getPathWithCutouts(const QPainterPath& outline) const;
+    /// Draws the name of the space in the middle of the polygon. The size of
+    /// the text follows the size of the space, so the name is readable on large
+    /// site plans and fits into small spaces.
+    void drawSpaceName(QPainter& painter, const QPolygonF& polygon, QPainterPath& boundingPath) const;
 
     AnnotationType m_type;
     std::vector<QPointF> m_vertices;
@@ -1114,6 +1121,7 @@ private:
     QPainterPath m_path;
     bool m_isLengthMeasurement = false;
     std::vector<std::vector<QPointF>> m_cutouts;
+    bool m_isSpace = false;
 };
 
 /// Annotation for text highlighting. Can highlight, underline, strikeout,

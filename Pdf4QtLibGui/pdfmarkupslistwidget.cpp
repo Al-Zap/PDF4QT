@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "pdfmarkupslistwidget.h"
+#include "pdfspaces.h"
 #include "pdfestimatelibrarydialog.h"
 #include "pdfdrawspacecontroller.h"
 #include "pdfdocumentbuilder.h"
@@ -41,6 +42,7 @@
 #include <QHeaderView>
 #include <QToolButton>
 #include <QMessageBox>
+#include <QPushButton>
 #include <QFileDialog>
 #include <QHBoxLayout>
 #include <QVBoxLayout>
@@ -141,10 +143,12 @@ PDFMarkupsListWidget::PDFMarkupsListWidget(pdf::PDFDrawWidgetProxy* proxy, QWidg
     m_proxy(proxy),
     m_searchEdit(new QLineEdit(this)),
     m_sheetComboBox(new QComboBox(this)),
+    m_spaceComboBox(new QComboBox(this)),
     m_kindComboBox(new QComboBox(this)),
     m_statusComboBox(new QComboBox(this)),
     m_statusButton(new QToolButton(this)),
     m_summaryButton(new QToolButton(this)),
+    m_bySpaceButton(new QToolButton(this)),
     m_exportButton(new QToolButton(this)),
     m_countLabel(new QLabel(this)),
     m_stackedWidget(new QStackedWidget(this)),
@@ -166,6 +170,8 @@ PDFMarkupsListWidget::PDFMarkupsListWidget(pdf::PDFDrawWidgetProxy* proxy, QWidg
     m_searchEdit->setClearButtonEnabled(true);
     m_sheetComboBox->setObjectName("markupsSheetFilter");
     m_sheetComboBox->setToolTip(tr("Show the markups of a single sheet"));
+    m_spaceComboBox->setObjectName("markupsSpaceFilter");
+    m_spaceComboBox->setToolTip(tr("Show the markups of a single space (named area of the sheets)"));
     m_kindComboBox->setObjectName("markupsKindFilter");
     m_kindComboBox->setToolTip(tr("Show the markups of a single type"));
     m_statusComboBox->setObjectName("markupsStatusFilter");
@@ -182,6 +188,12 @@ PDFMarkupsListWidget::PDFMarkupsListWidget(pdf::PDFDrawWidgetProxy* proxy, QWidg
     m_summaryButton->setToolTip(tr("Show the counts, total lengths and areas of the listed markups grouped by subject"));
     m_summaryButton->setCheckable(true);
 
+    m_bySpaceButton->setObjectName("markupsBySpaceButton");
+    m_bySpaceButton->setText(tr("By Space"));
+    m_bySpaceButton->setToolTip(tr("Sum up the takeoff summary and the estimate for each space separately"));
+    m_bySpaceButton->setCheckable(true);
+    m_bySpaceButton->setChecked(true);
+
     m_estimateButton->setObjectName("markupsEstimateButton");
     m_estimateButton->setText(tr("Estimate"));
     m_estimateButton->setToolTip(tr("Price the counts and the measured lengths and areas by the assemblies of the price library"));
@@ -192,6 +204,7 @@ PDFMarkupsListWidget::PDFMarkupsListWidget(pdf::PDFDrawWidgetProxy* proxy, QWidg
     m_exportButton->setToolTip(tr("Export the listed markups"));
     m_exportButton->setPopupMode(QToolButton::InstantPopup);
     QMenu* exportMenu = new QMenu(m_exportButton);
+    exportMenu->addAction(tr("Takeoff to Excel..."), this, &PDFMarkupsListWidget::onExportTakeoffXlsxTriggered)->setObjectName("actionMarkupsExportTakeoffXlsx");
     exportMenu->addAction(tr("Markups to CSV..."), this, &PDFMarkupsListWidget::onExportCsvTriggered)->setObjectName("actionMarkupsExportCsv");
     exportMenu->addAction(tr("Takeoff Summary to CSV..."), this, &PDFMarkupsListWidget::onExportSummaryCsvTriggered)->setObjectName("actionMarkupsExportSummaryCsv");
     exportMenu->addAction(tr("Summary Report to PDF..."), this, &PDFMarkupsListWidget::onExportPdfTriggered)->setObjectName("actionMarkupsExportPdf");
@@ -204,7 +217,7 @@ PDFMarkupsListWidget::PDFMarkupsListWidget(pdf::PDFDrawWidgetProxy* proxy, QWidg
 
     // Long sheet names must not make the panel (and with it the whole window) wide:
     // the filters are shrunk to a few characters and show the full text in their popups
-    for (QComboBox* comboBox : { m_sheetComboBox, m_kindComboBox, m_statusComboBox })
+    for (QComboBox* comboBox : { m_sheetComboBox, m_spaceComboBox, m_kindComboBox, m_statusComboBox })
     {
         comboBox->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
         comboBox->setMinimumContentsLength(6);
@@ -216,10 +229,12 @@ PDFMarkupsListWidget::PDFMarkupsListWidget(pdf::PDFDrawWidgetProxy* proxy, QWidg
     toolbarLayout->setContentsMargins(0, 0, 0, 0);
     toolbarLayout->addWidget(m_searchEdit, 2);
     toolbarLayout->addWidget(m_sheetComboBox, 1);
+    toolbarLayout->addWidget(m_spaceComboBox, 1);
     toolbarLayout->addWidget(m_kindComboBox, 1);
     toolbarLayout->addWidget(m_statusComboBox, 1);
     toolbarLayout->addWidget(m_statusButton);
     toolbarLayout->addWidget(m_summaryButton);
+    toolbarLayout->addWidget(m_bySpaceButton);
     toolbarLayout->addWidget(m_estimateButton);
     toolbarLayout->addWidget(m_exportButton);
     toolbarLayout->addWidget(m_countLabel);
@@ -294,6 +309,7 @@ PDFMarkupsListWidget::PDFMarkupsListWidget(pdf::PDFDrawWidgetProxy* proxy, QWidg
 
     const int characterWidth = m_tableView->fontMetrics().averageCharWidth();
     m_tableView->setColumnWidth(pdf::PDFMarkupsList::ColumnSheet, characterWidth * 18);
+    m_tableView->setColumnWidth(pdf::PDFMarkupsList::ColumnSpace, characterWidth * 16);
     m_tableView->setColumnWidth(pdf::PDFMarkupsList::ColumnKind, characterWidth * 14);
     m_tableView->setColumnWidth(pdf::PDFMarkupsList::ColumnSubject, characterWidth * 18);
     m_tableView->setColumnWidth(pdf::PDFMarkupsList::ColumnContents, characterWidth * 40);
@@ -306,6 +322,8 @@ PDFMarkupsListWidget::PDFMarkupsListWidget(pdf::PDFDrawWidgetProxy* proxy, QWidg
 
     connect(m_searchEdit, &QLineEdit::textChanged, this, &PDFMarkupsListWidget::applyFilter);
     connect(m_sheetComboBox, &QComboBox::currentIndexChanged, this, &PDFMarkupsListWidget::applyFilter);
+    connect(m_spaceComboBox, &QComboBox::currentIndexChanged, this, &PDFMarkupsListWidget::applyFilter);
+    connect(m_bySpaceButton, &QToolButton::toggled, this, &PDFMarkupsListWidget::applyFilter);
     connect(m_kindComboBox, &QComboBox::currentIndexChanged, this, &PDFMarkupsListWidget::applyFilter);
     connect(m_statusComboBox, &QComboBox::currentIndexChanged, this, &PDFMarkupsListWidget::applyFilter);
     connect(m_summaryButton, &QToolButton::toggled, this, &PDFMarkupsListWidget::setSummaryVisible);
@@ -495,10 +513,12 @@ void PDFMarkupsListWidget::updateFilterItems()
 {
     // Current choices are kept, if they are still available
     const QVariant sheet = m_sheetComboBox->currentData();
+    const QVariant space = m_spaceComboBox->currentData();
     const QVariant kind = m_kindComboBox->currentData();
     const QVariant status = m_statusComboBox->currentData();
 
     QSignalBlocker sheetBlocker(m_sheetComboBox);
+    QSignalBlocker spaceBlocker(m_spaceComboBox);
     QSignalBlocker kindBlocker(m_kindComboBox);
     QSignalBlocker statusBlocker(m_statusComboBox);
 
@@ -513,6 +533,38 @@ void PDFMarkupsListWidget::updateFilterItems()
             m_sheetComboBox->addItem(item.sheet, QVariant::fromValue(item.pageIndex));
         }
     }
+
+    // Spaces: the filter, the column and the grouping are shown only, when the markups lie in spaces
+    QStringList spaceNames;
+    bool hasNoSpace = false;
+    for (const pdf::PDFMarkupsListItem& item : m_items)
+    {
+        if (item.space.isEmpty())
+        {
+            hasNoSpace = true;
+        }
+        else if (!spaceNames.contains(item.space))
+        {
+            spaceNames << item.space;
+        }
+    }
+    std::stable_sort(spaceNames.begin(), spaceNames.end(), [](const QString& left, const QString& right) { return pdf::PDFSpaces::compareNames(left, right) < 0; });
+
+    m_spaceComboBox->clear();
+    m_spaceComboBox->addItem(tr("All Spaces"), QVariant());
+    for (const QString& spaceName : spaceNames)
+    {
+        m_spaceComboBox->addItem(spaceName, spaceName);
+    }
+    if (hasNoSpace)
+    {
+        m_spaceComboBox->addItem(pdf::PDFSpaces::getNoSpaceText(), QString(""));
+    }
+
+    const bool hasSpaces = !spaceNames.isEmpty();
+    m_spaceComboBox->setVisible(hasSpaces);
+    m_bySpaceButton->setVisible(hasSpaces);
+    m_tableView->setColumnHidden(pdf::PDFMarkupsList::ColumnSpace, !hasSpaces);
 
     m_kindComboBox->clear();
     m_kindComboBox->addItem(tr("All Types"), QVariant());
@@ -543,6 +595,7 @@ void PDFMarkupsListWidget::updateFilterItems()
         comboBox->setCurrentIndex(qMax(index, 0));
     };
     restore(m_sheetComboBox, sheet);
+    restore(m_spaceComboBox, space);
     restore(m_kindComboBox, kind);
     restore(m_statusComboBox, status);
 }
@@ -551,6 +604,12 @@ bool PDFMarkupsListWidget::isAccepted(const pdf::PDFMarkupsListItem& item) const
 {
     const QVariant sheet = m_sheetComboBox->currentData();
     if (sheet.isValid() && sheet.value<pdf::PDFInteger>() != item.pageIndex)
+    {
+        return false;
+    }
+
+    const QVariant space = m_spaceComboBox->currentData();
+    if (space.isValid() && space.toString() != item.space)
     {
         return false;
     }
@@ -635,7 +694,7 @@ pdf::PDFMarkupsListItems PDFMarkupsListWidget::getSelectedItems() const
 
 void PDFMarkupsListWidget::updateSummary()
 {
-    const pdf::PDFMarkupsSummaryItems summary = pdf::PDFMarkupsList::summarize(getFilteredItems());
+    const pdf::PDFMarkupsSummaryItems summary = pdf::PDFMarkupsList::summarize(getFilteredItems(), isGroupedBySpace());
     const std::vector<QStringList> table = pdf::PDFMarkupsList::createSummaryTable(summary);
 
     m_summaryModel->clear();
@@ -753,7 +812,7 @@ QString PDFMarkupsListWidget::getEstimateLibraryFileName() const
 void PDFMarkupsListWidget::updateEstimate()
 {
     const pdf::PDFEstimateLibrary library = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName);
-    m_estimate = pdf::PDFEstimator::calculate(library, getFilteredItems());
+    m_estimate = pdf::PDFEstimator::calculate(library, getFilteredItems(), isGroupedBySpace());
 
     const std::vector<QStringList> table = pdf::PDFEstimator::createTable(m_estimate);
     m_estimateModel->clear();
@@ -779,7 +838,7 @@ void PDFMarkupsListWidget::updateEstimate()
 
             QStandardItem* cell = new QStandardItem(text);
             cell->setData(int(i), PDFMarkupsListWidgetHelper::ItemIndexRole);
-            if (column == 1 || column >= 5)
+            if (column == 1 || (column >= 5 && column <= TotalColumn))
             {
                 cell->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
             }
@@ -898,7 +957,7 @@ void PDFMarkupsListWidget::onEstimateDoubleClicked(const QModelIndex& index)
 
 bool PDFMarkupsListWidget::exportEstimate(const QString& fileName, QString* errorMessage) const
 {
-    const pdf::PDFEstimate estimate = pdf::PDFEstimator::calculate(pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName), getFilteredItems());
+    const pdf::PDFEstimate estimate = pdf::PDFEstimator::calculate(pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName), getFilteredItems(), isGroupedBySpace());
     QString title;
     if (m_document)
     {
@@ -930,6 +989,11 @@ void PDFMarkupsListWidget::onExportEstimateTriggered(bool excel)
     }
 }
 
+bool PDFMarkupsListWidget::isGroupedBySpace() const
+{
+    return m_bySpaceButton->isChecked() && pdf::PDFMarkupsList::hasSpaces(m_items);
+}
+
 bool PDFMarkupsListWidget::isSummaryVisible() const
 {
     return m_stackedWidget->currentWidget() == m_summaryView;
@@ -938,7 +1002,7 @@ bool PDFMarkupsListWidget::isSummaryVisible() const
 bool PDFMarkupsListWidget::exportCsv(const QString& fileName, bool summary, QString* errorMessage) const
 {
     const pdf::PDFMarkupsListItems items = getFilteredItems();
-    const std::vector<QStringList> table = summary ? pdf::PDFMarkupsList::createSummaryTable(pdf::PDFMarkupsList::summarize(items))
+    const std::vector<QStringList> table = summary ? pdf::PDFMarkupsList::createSummaryTable(pdf::PDFMarkupsList::summarize(items, isGroupedBySpace()))
                                                    : pdf::PDFMarkupsList::createTable(items);
 
     // Spreadsheets in the locales with the decimal comma expect a semicolon
@@ -969,6 +1033,67 @@ bool PDFMarkupsListWidget::exportPdf(const QString& fileName, QString* errorMess
         title = QFileInfo(fileName).completeBaseName();
     }
     return pdf::PDFMarkupsList::writePdfReport(fileName, title, getFilteredItems(), errorMessage);
+}
+
+bool PDFMarkupsListWidget::exportTakeoffXlsx(const QString& fileName, bool updateExisting, QString* errorMessage)
+{
+    QString title = m_document ? m_document->getInfo()->title : QString();
+    if (title.trimmed().isEmpty())
+    {
+        title = QFileInfo(fileName).completeBaseName();
+    }
+
+    const pdf::PDFXlsxWorkbook workbook = pdf::PDFMarkupsList::createTakeoffWorkbook(getFilteredItems(), title);
+    if (!workbook.writeFile(fileName, updateExisting, errorMessage))
+    {
+        return false;
+    }
+
+    m_lastTakeoffWorkbookFileName = fileName;
+    return true;
+}
+
+void PDFMarkupsListWidget::onExportTakeoffXlsxTriggered()
+{
+    const QString suffix = QStringLiteral(".xlsx");
+    const QString defaultFileName = !m_lastTakeoffWorkbookFileName.isEmpty() ? m_lastTakeoffWorkbookFileName : getDefaultExportFileName(tr(" Takeoff") + suffix);
+    QString fileName = QFileDialog::getSaveFileName(this, tr("Export Takeoff to Excel"), defaultFileName, tr("Excel workbooks (*.xlsx)"), nullptr, QFileDialog::DontConfirmOverwrite);
+    if (fileName.isEmpty())
+    {
+        return;
+    }
+
+    if (!fileName.endsWith(suffix, Qt::CaseInsensitive))
+    {
+        fileName += suffix;
+    }
+
+    bool updateExisting = false;
+    if (QFileInfo::exists(fileName))
+    {
+        QMessageBox messageBox(QMessageBox::Question, tr("Export Takeoff to Excel"),
+                               tr("The workbook '%1' already exists.").arg(QFileInfo(fileName).fileName()), QMessageBox::Cancel, this);
+        messageBox.setInformativeText(tr("Update refreshes the takeoff sheets in the workbook and keeps your own sheets and formulas. Replace writes a new workbook."));
+        QPushButton* updateButton = messageBox.addButton(tr("Update Workbook"), QMessageBox::AcceptRole);
+        QPushButton* replaceButton = messageBox.addButton(tr("Replace"), QMessageBox::DestructiveRole);
+        messageBox.setDefaultButton(updateButton);
+        messageBox.exec();
+
+        if (messageBox.clickedButton() == updateButton)
+        {
+            updateExisting = true;
+        }
+        else if (messageBox.clickedButton() != replaceButton)
+        {
+            return;
+        }
+    }
+
+    QString errorMessage;
+    if (!exportTakeoffXlsx(fileName, updateExisting, &errorMessage))
+    {
+        QMessageBox::critical(this, tr("Export Takeoff to Excel"), errorMessage);
+    }
 }
 
 QString PDFMarkupsListWidget::getDefaultExportFileName(const QString& suffix) const

@@ -94,6 +94,12 @@ public:
     /// Writes the PDF report of the filtered markups
     bool exportPdf(const QString& fileName, QString* errorMessage) const;
 
+    /// Writes the takeoff workbook of the filtered markups (summary per sheet,
+    /// all markups, one sheet for each sheet of the plan set) to an Excel file.
+    /// If \p updateExisting is true and the file exists, the takeoff sheets of
+    /// the workbook are refreshed in place and other sheets are kept.
+    bool exportTakeoffXlsx(const QString& fileName, bool updateExisting, QString* errorMessage);
+
     /// Shows the priced estimate of the takeoff instead of the list (or the list)
     void setEstimateVisible(bool visible);
     bool isEstimateVisible() const;
@@ -128,6 +134,12 @@ public:
     QComboBox* getKindFilter() const { return m_kindComboBox; }
     QComboBox* getStatusFilter() const { return m_statusComboBox; }
     QComboBox* getSheetFilter() const { return m_sheetComboBox; }
+    QComboBox* getSpaceFilter() const { return m_spaceComboBox; }
+    QToolButton* getBySpaceButton() const { return m_bySpaceButton; }
+
+    /// Returns true, if the takeoff summary and the estimate are grouped by the spaces
+    /// (the markups lie in spaces and the By Space button is checked)
+    bool isGroupedBySpace() const;
     QTableView* getEstimateView() const { return m_estimateView; }
     QToolButton* getEstimateButton() const { return m_estimateButton; }
     QLabel* getEstimateTotalLabel() const { return m_estimateTotalLabel; }
@@ -156,6 +168,7 @@ private:
     void onExportCsvTriggered();
     void onExportSummaryCsvTriggered();
     void onExportPdfTriggered();
+    void onExportTakeoffXlsxTriggered();
     void onExportEstimateTriggered(bool excel);
     void onEstimateDoubleClicked(const QModelIndex& index);
     void showPage(QWidget* page);
@@ -171,10 +184,12 @@ private:
 
     QLineEdit* m_searchEdit;
     QComboBox* m_sheetComboBox;
+    QComboBox* m_spaceComboBox;
     QComboBox* m_kindComboBox;
     QComboBox* m_statusComboBox;
     QToolButton* m_statusButton;
     QToolButton* m_summaryButton;
+    QToolButton* m_bySpaceButton;
     QToolButton* m_exportButton;
     QLabel* m_countLabel;
     QStackedWidget* m_stackedWidget;
@@ -189,6 +204,7 @@ private:
     QStandardItemModel* m_estimateModel;
     QLabel* m_estimateTotalLabel;
     QString m_estimateLibraryFileName;
+    QString m_lastTakeoffWorkbookFileName;
     pdf::PDFEstimate m_estimate;
     bool m_selectionChangeInProgress = false;
     bool m_rebuildPending = false;

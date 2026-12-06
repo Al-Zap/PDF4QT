@@ -68,6 +68,7 @@ private slots:
     void savedAndReopened();
     void sheetNamesFromBookmarks();
     void tableAndCsv();
+    void countsInSpaces();
     void csvEscaping();
     void defaultTypesDiffer();
     void shapePolygons();
@@ -458,6 +459,63 @@ void FixtureCountTest::sheetNamesFromBookmarks()
     const QStringList names = FixtureCountReport::getSheetNames(&document);
     QCOMPARE(names, (QStringList{ "E-101 Lighting Plan - Level 1", "Page 2", "E-102 Lighting Plan - Level 2" }));
     QVERIFY(FixtureCountReport::getSheetNames(nullptr).isEmpty());
+}
+
+void FixtureCountTest::countsInSpaces()
+{
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page1 = builder.appendPage(QRectF(0, 0, 2592, 1728));
+    const PDFObjectReference page2 = builder.appendPage(QRectF(0, 0, 2592, 1728));
+
+    const FixtureType a1 = type("A1", FixtureMarkerShape::Circle, Qt::red, "Pole light");
+    const FixtureType b2 = type("B2", FixtureMarkerShape::Square, Qt::blue, "Wall pack");
+
+    // Lot 2 on both sheets, Lot 10 with a building inside of it on sheet 1
+    PDFSpaces::createSpace(&builder, page1, QPolygonF(QRectF(0, 0, 1000, 1000)), "Lot 10", Qt::blue, QString());
+    PDFSpaces::createSpace(&builder, page1, QPolygonF(QRectF(400, 400, 200, 200)), "Building", Qt::red, QString());
+    PDFSpaces::createSpace(&builder, page1, QPolygonF(QRectF(1000, 0, 1000, 1000)), "Lot 2", Qt::green, QString());
+    PDFSpaces::createSpace(&builder, page2, QPolygonF(QRectF(0, 0, 1000, 1000)), "Lot 2", Qt::green, QString());
+
+    FixtureCountEditor::createMarker(&builder, page1, QPointF(100, 100), 12.0, a1);
+    FixtureCountEditor::createMarker(&builder, page1, QPointF(200, 100), 12.0, a1);
+    FixtureCountEditor::createMarker(&builder, page1, QPointF(500, 500), 12.0, b2);
+    FixtureCountEditor::createMarker(&builder, page1, QPointF(1500, 500), 12.0, a1);
+    FixtureCountEditor::createMarker(&builder, page2, QPointF(500, 500), 12.0, a1);
+    FixtureCountEditor::createMarker(&builder, page2, QPointF(500, 1500), 12.0, b2);
+
+    const PDFDocument document = builder.build();
+    const FixtureCountData data = FixtureCountData::scan(&document);
+
+    // Spaces are not markers
+    QCOMPARE(data.getMarkers().size(), size_t(6));
+    QCOMPARE(data.getSpaces().size(), size_t(4));
+    QCOMPARE(data.getSpaceNames(), QStringList({ "Building", "Lot 2", "Lot 10" }));
+    QVERIFY(data.hasMarkersInSpaces());
+
+    QCOMPARE(data.getSpaceCount("A1", "Lot 10"), 2);
+    QCOMPARE(data.getSpaceCount("B2", "Lot 10"), 0);
+    QCOMPARE(data.getSpaceCount("B2", "Building"), 1);
+    QCOMPARE(data.getSpaceCount("A1", "Lot 2"), 2);
+    QCOMPARE(data.getSpaceCount(QString(), "Lot 2"), 2);
+    QCOMPARE(data.getSpaceCount("B2", QString()), 1);
+    QCOMPARE(data.getSpaceCount(QString(), QString()), 1);
+
+    // Table: types, one column for each space and the markers outside of all spaces
+    const std::vector<QStringList> table = FixtureCountReport::createSpaceTable({ a1, b2 }, data);
+    QCOMPARE(table.size(), size_t(4));
+    QCOMPARE(table[0], QStringList({ "Type", "Description", "Building", "Lot 2", "Lot 10", PDFSpaces::getNoSpaceText(), "Total" }));
+    QCOMPARE(table[1], QStringList({ "A1", "Pole light", "0", "2", "2", "0", "4" }));
+    QCOMPARE(table[2], QStringList({ "B2", "Wall pack", "1", "0", "0", "1", "2" }));
+    QCOMPARE(table[3], QStringList({ "Total", "", "1", "2", "2", "1", "6" }));
+
+    // Without spaces there is no table
+    PDFDocumentBuilder plainBuilder;
+    const PDFObjectReference plainPage = plainBuilder.appendPage(QRectF(0, 0, 100, 100));
+    FixtureCountEditor::createMarker(&plainBuilder, plainPage, QPointF(50, 50), 12.0, a1);
+    const PDFDocument plainDocument = plainBuilder.build();
+    const FixtureCountData plainData = FixtureCountData::scan(&plainDocument);
+    QVERIFY(!plainData.hasMarkersInSpaces());
+    QVERIFY(FixtureCountReport::createSpaceTable({ a1 }, plainData).empty());
 }
 
 void FixtureCountTest::tableAndCsv()
