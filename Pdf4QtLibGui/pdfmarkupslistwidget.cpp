@@ -41,6 +41,7 @@
 #include <QHeaderView>
 #include <QToolButton>
 #include <QMessageBox>
+#include <QPushButton>
 #include <QFileDialog>
 #include <QHBoxLayout>
 #include <QVBoxLayout>
@@ -190,6 +191,7 @@ PDFMarkupsListWidget::PDFMarkupsListWidget(pdf::PDFDrawWidgetProxy* proxy, QWidg
     m_exportButton->setToolTip(tr("Export the listed markups"));
     m_exportButton->setPopupMode(QToolButton::InstantPopup);
     QMenu* exportMenu = new QMenu(m_exportButton);
+    exportMenu->addAction(tr("Takeoff to Excel..."), this, &PDFMarkupsListWidget::onExportTakeoffXlsxTriggered)->setObjectName("actionMarkupsExportTakeoffXlsx");
     exportMenu->addAction(tr("Markups to CSV..."), this, &PDFMarkupsListWidget::onExportCsvTriggered)->setObjectName("actionMarkupsExportCsv");
     exportMenu->addAction(tr("Takeoff Summary to CSV..."), this, &PDFMarkupsListWidget::onExportSummaryCsvTriggered)->setObjectName("actionMarkupsExportSummaryCsv");
     exportMenu->addAction(tr("Summary Report to PDF..."), this, &PDFMarkupsListWidget::onExportPdfTriggered)->setObjectName("actionMarkupsExportPdf");
@@ -966,6 +968,67 @@ bool PDFMarkupsListWidget::exportPdf(const QString& fileName, QString* errorMess
         title = QFileInfo(fileName).completeBaseName();
     }
     return pdf::PDFMarkupsList::writePdfReport(fileName, title, getFilteredItems(), errorMessage);
+}
+
+bool PDFMarkupsListWidget::exportTakeoffXlsx(const QString& fileName, bool updateExisting, QString* errorMessage)
+{
+    QString title = m_document ? m_document->getInfo()->title : QString();
+    if (title.trimmed().isEmpty())
+    {
+        title = QFileInfo(fileName).completeBaseName();
+    }
+
+    const pdf::PDFXlsxWorkbook workbook = pdf::PDFMarkupsList::createTakeoffWorkbook(getFilteredItems(), title);
+    if (!workbook.writeFile(fileName, updateExisting, errorMessage))
+    {
+        return false;
+    }
+
+    m_lastTakeoffWorkbookFileName = fileName;
+    return true;
+}
+
+void PDFMarkupsListWidget::onExportTakeoffXlsxTriggered()
+{
+    const QString suffix = QStringLiteral(".xlsx");
+    const QString defaultFileName = !m_lastTakeoffWorkbookFileName.isEmpty() ? m_lastTakeoffWorkbookFileName : getDefaultExportFileName(tr(" Takeoff") + suffix);
+    QString fileName = QFileDialog::getSaveFileName(this, tr("Export Takeoff to Excel"), defaultFileName, tr("Excel workbooks (*.xlsx)"), nullptr, QFileDialog::DontConfirmOverwrite);
+    if (fileName.isEmpty())
+    {
+        return;
+    }
+
+    if (!fileName.endsWith(suffix, Qt::CaseInsensitive))
+    {
+        fileName += suffix;
+    }
+
+    bool updateExisting = false;
+    if (QFileInfo::exists(fileName))
+    {
+        QMessageBox messageBox(QMessageBox::Question, tr("Export Takeoff to Excel"),
+                               tr("The workbook '%1' already exists.").arg(QFileInfo(fileName).fileName()), QMessageBox::Cancel, this);
+        messageBox.setInformativeText(tr("Update refreshes the takeoff sheets in the workbook and keeps your own sheets and formulas. Replace writes a new workbook."));
+        QPushButton* updateButton = messageBox.addButton(tr("Update Workbook"), QMessageBox::AcceptRole);
+        QPushButton* replaceButton = messageBox.addButton(tr("Replace"), QMessageBox::DestructiveRole);
+        messageBox.setDefaultButton(updateButton);
+        messageBox.exec();
+
+        if (messageBox.clickedButton() == updateButton)
+        {
+            updateExisting = true;
+        }
+        else if (messageBox.clickedButton() != replaceButton)
+        {
+            return;
+        }
+    }
+
+    QString errorMessage;
+    if (!exportTakeoffXlsx(fileName, updateExisting, &errorMessage))
+    {
+        QMessageBox::critical(this, tr("Export Takeoff to Excel"), errorMessage);
+    }
 }
 
 QString PDFMarkupsListWidget::getDefaultExportFileName(const QString& suffix) const

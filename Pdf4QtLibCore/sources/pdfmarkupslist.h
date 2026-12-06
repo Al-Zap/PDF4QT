@@ -25,6 +25,7 @@
 
 #include "pdfglobal.h"
 #include "pdfobject.h"
+#include "pdfxlsxwriter.h"
 
 #include <QColor>
 #include <QRectF>
@@ -234,6 +235,30 @@ public:
     /// \param errorMessage Error message, if the report can't be written
     /// \returns true, if the report has been written
     static bool writePdfReport(const QString& fileName, const QString& title, const PDFMarkupsListItems& items, QString* errorMessage);
+
+    /// Quantity of a row of the takeoff workbook
+    enum class TakeoffQuantity
+    {
+        Count,
+        Length,
+        Area
+    };
+
+    /// Creates the takeoff workbook (Excel):
+    ///  - sheet "Takeoff Summary": one row for each item (label, kind, quantity
+    ///    and unit), one column for each sheet of the plan set with markups and
+    ///    a total column,
+    ///  - sheet "All Markups": all markups with the measured values in numeric columns,
+    ///  - one sheet for each sheet of the plan set with its summary and its markups.
+    /// Quantities are formulas (COUNTIFS / SUMIFS over the sheet "All Markups"
+    /// and SUM of the totals) with cached values, so the workbook stays consistent,
+    /// when the markups are edited in the spreadsheet. The workbook can be written
+    /// as a new file or it can refresh an existing workbook in place
+    /// (PDFXlsxWorkbook::update), keeping the user's own sheets.
+    /// \param items Markups
+    /// \param title Title (name of the document)
+    /// \param sheetTabs Create one sheet for each sheet of the plan set
+    static PDFXlsxWorkbook createTakeoffWorkbook(const PDFMarkupsListItems& items, const QString& title, bool sheetTabs = true);
 };
 
 }   // namespace pdf

@@ -303,7 +303,7 @@ pdf::PDFBatchAction PDFBatchActionDialog::getAction() const
         pdf::PDFPageStamper::StampKinds kinds = pdf::PDFPageStamper::None;
         if (m_removeHeaderFooterCheckBox->isChecked())
         {
-            kinds |= pdf::PDFPageStamper::HeaderFooter;
+            kinds |= pdf::PDFPageStamper::HeaderFooterAndBates;
         }
         if (m_removeWatermarkCheckBox->isChecked())
         {

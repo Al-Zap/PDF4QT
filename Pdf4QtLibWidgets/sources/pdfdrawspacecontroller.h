@@ -300,6 +300,12 @@ public:
     /// \param ensureVisibleRect Rectangle on page, which should be visible
     void goToPageAndEnsureVisible(PDFInteger pageIndex, QRectF ensureVisibleRect);
 
+    /// Zooms the view, so the rectangle of the page fills the view, and centers
+    /// it (zoom box). Rotation of the page is taken into account.
+    /// \param pageIndex Page
+    /// \param rectangle Rectangle in the page coordinates
+    void zoomToPageRectangle(PDFInteger pageIndex, const QRectF& rectangle);
+
     /// Returns current zoom from widget space to device space. So, for example 2.00 corresponds to 200% zoom,
     /// and each 1 cm of widget area corresponds to 0.5 cm of the device space area.
     PDFReal getZoom() const { return m_zoom; }

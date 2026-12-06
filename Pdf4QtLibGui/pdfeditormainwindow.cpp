@@ -494,6 +494,12 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     m_actionManager->setAction(PDFActionManager::ToolSelectText, ui->actionSelectText);
     m_actionManager->setAction(PDFActionManager::ToolSelectTable, ui->actionSelectTable);
     m_actionManager->setAction(PDFActionManager::ToolMagnifier, ui->actionMagnifier);
+    QAction* zoomBoxAction = new QAction(QIcon(":/resources/zoom-box.svg"), tr("Zoom &Box"), this);
+    zoomBoxAction->setObjectName("actionZoomBox");
+    zoomBoxAction->setCheckable(true);
+    zoomBoxAction->setToolTip(tr("Zoom Box (Z): drag a rectangle around a detail to zoom into it"));
+    addAction(zoomBoxAction);
+    m_actionManager->setAction(PDFActionManager::ToolZoomBox, zoomBoxAction);
     m_actionManager->setAction(PDFActionManager::ToolScreenshot, ui->actionScreenshot);
     m_actionManager->setAction(PDFActionManager::ToolExtractImage, ui->actionExtractImage);
     m_actionManager->setAction(PDFActionManager::BookmarkPage, ui->actionBookmarkPage);
@@ -509,6 +515,7 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
         ui->menuFile->insertAction(ui->actionClearRecentFileHistory, action);
     }
     m_programController->getRecentFileManager()->setClearRecentFileHistoryAction(ui->actionClearRecentFileHistory);
+    m_programController->getRecentFileManager()->installMenu(ui->menuFile);
     ui->menuFile->insertSeparator(ui->actionQuit);
 
     connect(ui->actionQuit, &QAction::triggered, this, &PDFEditorMainWindow::onActionQuitTriggered);
@@ -987,6 +994,7 @@ void PDFEditorMainWindow::createRibbon()
     group->addLargeAction(ui->actionFitPage);
     group->addLargeAction(ui->actionFitWidth);
     group->addSmallAction(ui->actionFitHeight);
+    group->addSmallAction(m_actionManager->getAction(PDFActionManager::ToolZoomBox));
     group->addSmallAction(ui->actionRotateLeft, tr("Rotate View Left"));
     group->addSmallAction(ui->actionRotateRight, tr("Rotate View Right"));
 

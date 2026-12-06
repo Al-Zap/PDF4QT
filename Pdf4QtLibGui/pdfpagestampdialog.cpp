@@ -740,9 +740,23 @@ QWidget* PDFPageStampDialog::createPagesWidgets()
     buttonGroup->addButton(m_currentPageRadioButton);
     buttonGroup->addButton(m_pageRangeRadioButton);
 
-    const pdf::PDFPageStamper::StampKind kind = m_mode == Mode::Watermark ? pdf::PDFPageStamper::Watermark : pdf::PDFPageStamper::HeaderFooter;
+    // Bates numbers and other headers and footers are separate stamps
+    pdf::PDFPageStamper::StampKind kind = pdf::PDFPageStamper::HeaderFooter;
+    QString replaceText = tr("Replace existing headers and footers");
+    switch (m_mode)
+    {
+        case Mode::Watermark:
+            kind = pdf::PDFPageStamper::Watermark;
+            replaceText = tr("Replace existing watermarks");
+            break;
+        case Mode::Bates:
+            kind = pdf::PDFPageStamper::Bates;
+            replaceText = tr("Replace existing Bates numbers");
+            break;
+        default:
+            break;
+    }
     const pdf::PDFInteger stampedPageCount = pdf::PDFPageStamper::getStampedPageCount(m_document, kind);
-    QString replaceText = m_mode == Mode::Watermark ? tr("Replace existing watermarks") : tr("Replace existing headers, footers and Bates numbers");
     if (stampedPageCount > 0)
     {
         replaceText += tr(" (on %1 pages)").arg(stampedPageCount);

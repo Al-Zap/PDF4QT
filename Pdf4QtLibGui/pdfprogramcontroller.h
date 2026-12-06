@@ -256,6 +256,7 @@ public:
         ToolMagnifier,
         ToolScreenshot,
         ToolExtractImage,
+        ToolZoomBox,
         BookmarkPage,
         BookmarkGoToNext,
         BookmarkGoToPrevious,

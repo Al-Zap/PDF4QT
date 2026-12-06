@@ -1034,7 +1034,7 @@ PDFBatchAction PDFBatchAction::fromJson(const QJsonObject& object, QString* erro
             PDFPageStamper::StampKinds kinds = PDFPageStamper::None;
             if (object.value(QStringLiteral("headerFooter")).toBool(true))
             {
-                kinds |= PDFPageStamper::HeaderFooter;
+                kinds |= PDFPageStamper::HeaderFooterAndBates;
             }
             if (object.value(QStringLiteral("watermark")).toBool(true))
             {

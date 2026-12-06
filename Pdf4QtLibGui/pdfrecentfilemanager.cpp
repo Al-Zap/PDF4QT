@@ -21,13 +21,55 @@
 // SOFTWARE.
 
 #include "pdfrecentfilemanager.h"
-#include "pdfdbgheap.h"
 
-#include <QFontMetrics>
+#include <QDir>
+#include <QMenu>
+#include <QEvent>
 #include <QAction>
+#include <QPainter>
+#include <QProcess>
+#include <QSettings>
+#include <QFileInfo>
+#include <QContextMenuEvent>
+#include <QDesktopServices>
+#include <QCoreApplication>
+#include <QFontMetrics>
+#include <QPainterPath>
+#include <QUrl>
+
+#include "pdfdbgheap.h"
 
 namespace pdfviewer
 {
+
+class PDFRecentFileManagerHelper
+{
+public:
+    PDFRecentFileManagerHelper() = delete;
+
+    static QSettings createSettings()
+    {
+        return QSettings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName());
+    }
+
+    /// Icon of a pinned file (a small pin drawn in the color of the text)
+    static QIcon createPinIcon()
+    {
+        QPixmap pixmap(32, 32);
+        pixmap.fill(Qt::transparent);
+        QPainter painter(&pixmap);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.translate(16, 16);
+        painter.rotate(45);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(200, 40, 40));
+        painter.drawEllipse(QPointF(0, -7), 6.5, 6.5);
+        painter.setBrush(QColor(90, 90, 90));
+        painter.drawRect(QRectF(-1.25, -2, 2.5, 14));
+        painter.end();
+        return QIcon(pixmap);
+    }
+};
 
 PDFRecentFileManager::PDFRecentFileManager(QObject* parent) :
     BaseClass(parent),
@@ -50,9 +92,21 @@ PDFRecentFileManager::PDFRecentFileManager(QObject* parent) :
 
 void PDFRecentFileManager::addRecentFile(QString fileName)
 {
-    m_recentFiles.removeAll(fileName);
-    m_recentFiles.push_front(fileName);
+    if (fileName.isEmpty())
+    {
+        return;
+    }
+
+    // Other windows could have changed the list
+    load();
+
+    if (!m_pinnedFiles.contains(fileName))
+    {
+        m_recentFiles.removeAll(fileName);
+        m_recentFiles.push_front(fileName);
+    }
     update();
+    save();
 }
 
 void PDFRecentFileManager::setRecentFiles(QStringList recentFiles)
@@ -64,6 +118,46 @@ void PDFRecentFileManager::setRecentFiles(QStringList recentFiles)
     }
 }
 
+void PDFRecentFileManager::setPinned(const QString& fileName, bool pinned)
+{
+    load();
+
+    if (pinned)
+    {
+        if (!m_pinnedFiles.contains(fileName))
+        {
+            m_recentFiles.removeAll(fileName);
+            m_pinnedFiles.push_back(fileName);
+            while (m_pinnedFiles.size() > MAXIMUM_PINNED_FILES)
+            {
+                m_pinnedFiles.pop_front();
+            }
+        }
+    }
+    else if (m_pinnedFiles.removeAll(fileName) > 0)
+    {
+        m_recentFiles.removeAll(fileName);
+        m_recentFiles.push_front(fileName);
+    }
+
+    update();
+    save();
+}
+
+bool PDFRecentFileManager::isPinned(const QString& fileName) const
+{
+    return m_pinnedFiles.contains(fileName);
+}
+
+void PDFRecentFileManager::removeFile(const QString& fileName)
+{
+    load();
+    m_recentFiles.removeAll(fileName);
+    m_pinnedFiles.removeAll(fileName);
+    update();
+    save();
+}
+
 void PDFRecentFileManager::setRecentFilesLimit(int recentFilesLimit)
 {
     recentFilesLimit = qBound(getMinimumRecentFiles(), recentFilesLimit, getMaximumRecentFiles());
@@ -72,6 +166,7 @@ void PDFRecentFileManager::setRecentFilesLimit(int recentFilesLimit)
     {
         m_recentFilesLimit = recentFilesLimit;
         update();
+        save();
     }
 }
 
@@ -79,18 +174,73 @@ void PDFRecentFileManager::clearRecentFiles()
 {
     m_recentFiles.clear();
     update();
+    save();
 }
 
-const std::array<QAction*, PDFRecentFileManager::MAXIMUM_RECENT_FILES>& PDFRecentFileManager::getActions() const
+void PDFRecentFileManager::load()
+{
+    QSettings settings = PDFRecentFileManagerHelper::createSettings();
+    settings.beginGroup("RecentFiles");
+    m_recentFilesLimit = qBound(getMinimumRecentFiles(), settings.value("MaximumRecentFilesCount", m_recentFilesLimit).toInt(), getMaximumRecentFiles());
+    QStringList pinnedFiles = settings.value("PinnedFileList", QStringList()).toStringList();
+    QStringList recentFiles = settings.value("RecentFileList", QStringList()).toStringList();
+    settings.endGroup();
+
+    pinnedFiles.removeDuplicates();
+    pinnedFiles.removeAll(QString());
+    recentFiles.removeDuplicates();
+    recentFiles.removeAll(QString());
+    for (const QString& fileName : std::as_const(pinnedFiles))
+    {
+        recentFiles.removeAll(fileName);
+    }
+
+    m_pinnedFiles = std::move(pinnedFiles);
+    m_recentFiles = std::move(recentFiles);
+    update();
+}
+
+void PDFRecentFileManager::save() const
+{
+    QSettings settings = PDFRecentFileManagerHelper::createSettings();
+    settings.beginGroup("RecentFiles");
+    settings.setValue("MaximumRecentFilesCount", m_recentFilesLimit);
+    settings.setValue("RecentFileList", m_recentFiles);
+    settings.setValue("PinnedFileList", m_pinnedFiles);
+    settings.endGroup();
+    settings.sync();
+}
+
+const std::array<QAction*, PDFRecentFileManager::ACTION_COUNT>& PDFRecentFileManager::getActions() const
 {
     return m_actions;
 }
 
-static QString elideText(const QString& text, const QFont& font)
+QString PDFRecentFileManager::getActionText(int index, const QString& fileName, bool pinned)
 {
-    QFontMetrics metrics(font);
-    int maxWidth = metrics.horizontalAdvance(QString(32, QChar('x')));
-    return metrics.elidedText(text, Qt::ElideMiddle, maxWidth);
+    Q_UNUSED(pinned);
+
+    const QFileInfo fileInfo(fileName);
+    QString name = fileInfo.fileName();
+    if (name.isEmpty())
+    {
+        name = fileName;
+    }
+    name.replace(QChar('&'), QStringLiteral("&&"));
+
+    // Folder is shown in the second column of the menu (text after the tab),
+    // shortened in the middle, the full path is in the tool tip
+    QString folder = QDir::toNativeSeparators(fileInfo.absolutePath());
+    constexpr int MAXIMUM_FOLDER_LENGTH = 48;
+    if (folder.size() > MAXIMUM_FOLDER_LENGTH)
+    {
+        const int half = MAXIMUM_FOLDER_LENGTH / 2 - 1;
+        folder = folder.left(half) + QStringLiteral("...") + folder.right(half);
+    }
+    folder.replace(QChar('&'), QStringLiteral("&&"));
+
+    const QString mnemonic = index < 9 ? QString("&%1  ").arg(index + 1) : QString("    ");
+    return mnemonic + name + QChar('\t') + folder;
 }
 
 void PDFRecentFileManager::update()
@@ -100,20 +250,30 @@ void PDFRecentFileManager::update()
         m_recentFiles.pop_back();
     }
 
+    QStringList files = m_pinnedFiles;
+    files << m_recentFiles;
+
+    static const QIcon pinIcon = PDFRecentFileManagerHelper::createPinIcon();
+
     for (int i = 0; i < static_cast<int>(m_actions.size()); ++i)
     {
         QAction* recentFileAction = m_actions[i];
-        if (i < m_recentFiles.size())
+        if (i < files.size())
         {
-            recentFileAction->setData(m_recentFiles[i]);
-            QString elidedText = elideText(m_recentFiles[i], recentFileAction->font());
-            recentFileAction->setText(tr("(&%1) %2").arg(i + 1).arg(elidedText));
+            const bool pinned = i < m_pinnedFiles.size();
+            recentFileAction->setData(files[i]);
+            recentFileAction->setText(getActionText(i, files[i], pinned));
+            recentFileAction->setToolTip(QDir::toNativeSeparators(files[i]));
+            recentFileAction->setStatusTip(pinned ? tr("Pinned: %1 (right click to unpin)").arg(QDir::toNativeSeparators(files[i]))
+                                                  : tr("%1 (right click to pin, open the folder or remove)").arg(QDir::toNativeSeparators(files[i])));
+            recentFileAction->setIcon(pinned ? pinIcon : QIcon());
             recentFileAction->setVisible(true);
         }
         else
         {
             recentFileAction->setData(QVariant());
             recentFileAction->setText(tr("Recent file dummy &%1").arg(i + 1));
+            recentFileAction->setIcon(QIcon());
             recentFileAction->setVisible(false);
         }
     }
@@ -138,6 +298,75 @@ void PDFRecentFileManager::onRecentFileActionTriggered()
     if (data.typeId() == QMetaType::QString)
     {
         Q_EMIT fileOpenRequest(data.toString());
+    }
+}
+
+void PDFRecentFileManager::installMenu(QMenu* menu)
+{
+    if (!menu)
+    {
+        return;
+    }
+
+    menu->setToolTipsVisible(true);
+    menu->installEventFilter(this);
+    connect(menu, &QMenu::aboutToShow, this, &PDFRecentFileManager::load);
+}
+
+bool PDFRecentFileManager::eventFilter(QObject* watched, QEvent* event)
+{
+    if (event->type() == QEvent::ContextMenu)
+    {
+        QMenu* menu = qobject_cast<QMenu*>(watched);
+        QContextMenuEvent* contextMenuEvent = static_cast<QContextMenuEvent*>(event);
+        QAction* action = menu ? menu->actionAt(contextMenuEvent->pos()) : nullptr;
+        if (action && std::find(m_actions.cbegin(), m_actions.cend(), action) != m_actions.cend() && action->data().typeId() == QMetaType::QString)
+        {
+            showContextMenu(menu, action, contextMenuEvent->globalPos());
+            return true;
+        }
+    }
+
+    return BaseClass::eventFilter(watched, event);
+}
+
+void PDFRecentFileManager::showContextMenu(QMenu* menu, QAction* action, const QPoint& globalPosition)
+{
+    const QString fileName = action->data().toString();
+    const bool pinned = isPinned(fileName);
+
+    QMenu contextMenu(menu);
+    QAction* openAction = contextMenu.addAction(tr("Open"));
+    QAction* pinAction = contextMenu.addAction(pinned ? tr("Unpin from the List") : tr("Pin to the List"));
+    QAction* folderAction = contextMenu.addAction(tr("Open Containing Folder"));
+    contextMenu.addSeparator();
+    QAction* removeAction = contextMenu.addAction(tr("Remove from the List"));
+    folderAction->setEnabled(QFileInfo(fileName).absoluteDir().exists());
+
+    QAction* selectedAction = contextMenu.exec(globalPosition);
+    if (selectedAction == openAction)
+    {
+        menu->close();
+        Q_EMIT fileOpenRequest(fileName);
+    }
+    else if (selectedAction == pinAction)
+    {
+        setPinned(fileName, !pinned);
+    }
+    else if (selectedAction == folderAction)
+    {
+        const QString nativeFileName = QDir::toNativeSeparators(QFileInfo(fileName).absoluteFilePath());
+#ifdef Q_OS_WIN
+        if (!QFileInfo::exists(fileName) || !QProcess::startDetached(QStringLiteral("explorer.exe"), { QStringLiteral("/select,"), nativeFileName }))
+#endif
+        {
+            QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(fileName).absolutePath()));
+        }
+        Q_UNUSED(nativeFileName);
+    }
+    else if (selectedAction == removeAction)
+    {
+        removeFile(fileName);
     }
 }
 
