@@ -513,7 +513,8 @@ QString DimensionTool::getHintText() const
             else
             {
                 hints << tr("Pick a cutout, double click or Enter to close it");
-                hints << tr("Enter (or a double click) without a cutout finishes the area, Backspace removes a point or a cutout");
+                hints << tr("Enter without a cutout finishes the area");
+                hints << tr("Backspace removes a point or a cutout");
             }
             break;
 

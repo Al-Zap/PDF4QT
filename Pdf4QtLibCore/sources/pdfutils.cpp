@@ -997,7 +997,7 @@ bool PDFGeometryUtils::getCircleThroughPoints(const QPointF& p1, const QPointF& 
     const QPointF b = p2 - p1;
     const QPointF c = p3 - p1;
     const double d = 2.0 * (b.x() * c.y() - b.y() * c.x());
-    const double scale = std::max({ std::abs(b.x()), std::abs(b.y()), std::abs(c.x()), std::abs(c.y()) });
+    const double scale = (std::max)({ std::abs(b.x()), std::abs(b.y()), std::abs(c.x()), std::abs(c.y()) });
 
     // Points on a line (relative to the size of the triangle)
     if (scale <= 0.0 || std::abs(d) <= 1e-9 * scale * scale)
@@ -1051,7 +1051,7 @@ QPainterPath PDFGeometryUtils::createArcPath(const QPointF& center, double radiu
     QPainterPath path;
     path.moveTo(pointAt(startAngle));
 
-    const int segmentCount = std::max(1, int(std::ceil(std::abs(sweepAngle) / maximalSegmentAngle - 1e-9)));
+    const int segmentCount = (std::max)(1, int(std::ceil(std::abs(sweepAngle) / maximalSegmentAngle - 1e-9)));
     const double segmentAngle = sweepAngle / segmentCount;
 
     // Distance of the control points from the ends of the curve, which is the best
