@@ -26,6 +26,7 @@
 #include "dimensionunits.h"
 
 #include "pdfwidgettool.h"
+#include "pdflengthentry.h"
 
 #include <QAction>
 #include <QPolygonF>
@@ -132,6 +133,18 @@ public:
     /// placed freely.
     void setSnapToDrawing(bool snapToDrawing);
 
+    /// Sets the function, which returns the scale of the sheet at a place. A length
+    /// typed while the line, polyline, perimeter or area is being picked places the
+    /// next point at this scale (see \ref pdf::PDFLengthEntry).
+    void setLengthScaleProvider(pdf::PDFLengthEntry::ScaleProvider scaleProvider) { m_lengthEntry.setScaleProvider(qMove(scaleProvider)); }
+
+    /// Returns the length and the angle typed by the user
+    const pdf::PDFLengthEntry& getLengthEntry() const { return m_lengthEntry; }
+
+    /// Returns true, if the direction of the next point is locked to multiples of 45 degrees (Shift is held)
+    bool isAngleLocked() const { return m_isAngleLocked; }
+
+    virtual void shortcutOverrideEvent(QWidget* widget, QKeyEvent* event) override;
     virtual void keyPressEvent(QWidget* widget, QKeyEvent* event) override;
     virtual void keyReleaseEvent(QWidget* widget, QKeyEvent* event) override;
     virtual void mousePressEvent(QWidget* widget, QMouseEvent* event) override;
@@ -180,6 +193,27 @@ private:
     /// Suppresses snapping to the drawing, while the Ctrl key is held
     void updateSnapSuppression(Qt::KeyboardModifiers modifiers);
 
+    /// Locks the direction of the next point to multiples of 45 degrees, while the Shift key is held
+    void updateAngleLock(Qt::KeyboardModifiers modifiers);
+
+    /// Returns true, if the next point can be placed by a typed length
+    bool isLengthEntryStyle() const;
+
+    /// Returns true, if the length entry can process the key now
+    bool isLengthEntryKey(const QKeyEvent* event) const;
+
+    /// Returns the rotation of the page of the picked points on the screen
+    pdf::PageRotation getScreenRotation() const;
+
+    /// Returns the next point for the point under the cursor - adjusted by the style,
+    /// placed by the typed length and angle, or locked to the angle
+    /// \param cursorPoint Point under the cursor in the page coordinates
+    /// \param previousPoint Previous picked point
+    QPointF getNextPoint(const QPointF& cursorPoint, const QPointF& previousPoint) const;
+
+    /// Places the point given by the typed length and angle. Returns true, if it was placed.
+    bool placeTypedPoint();
+
     /// Returns true, if the dimension is defined by an arbitrary count of points
     bool isMultiPointStyle() const;
     Dimension::Type getDimensionType() const;
@@ -190,7 +224,9 @@ private:
     pdf::PDFPickTool* m_pickTool;
     bool m_isSnapToDrawing = false;
     bool m_isSnapSuppressed = false;
+    bool m_isAngleLocked = false;
     ValueFormatter m_valueFormatter;
+    pdf::PDFLengthEntry m_lengthEntry;
 };
 
 #endif // DIMENSIONTOOL_H

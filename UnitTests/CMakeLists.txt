@@ -509,6 +509,22 @@ if(NOT PDF4QT_BUILD_ONLY_CORE_LIBRARY)
     add_test(UnitTestsMarkupShapes "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsMarkupShapes")
     set_tests_properties(UnitTestsMarkupShapes PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+    add_executable(UnitTestsLengthEntry
+        tst_lengthentrytest.cpp
+        ../Pdf4QtEditorPlugins/DimensionsPlugin/dimensiontool.cpp
+        ../Pdf4QtEditorPlugins/DimensionsPlugin/dimensionunits.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/lightingshapetool.cpp
+    )
+    target_include_directories(UnitTestsLengthEntry PRIVATE ${CMAKE_SOURCE_DIR}/Pdf4QtEditorPlugins/DimensionsPlugin ${CMAKE_SOURCE_DIR}/Pdf4QtEditorPlugins/FixtureCountPlugin)
+    target_link_libraries(UnitTestsLengthEntry PRIVATE Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)
+    set_target_properties(UnitTestsLengthEntry PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE OFF
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}
+    )
+    add_test(UnitTestsLengthEntry "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsLengthEntry")
+    set_tests_properties(UnitTestsLengthEntry PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
     add_executable(UnitTestsAnnotationIntegration tst_annotationintegrationtest.cpp)
     target_link_libraries(UnitTestsAnnotationIntegration PRIVATE Pdf4QtLibGui Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)
     set_target_properties(UnitTestsAnnotationIntegration PROPERTIES

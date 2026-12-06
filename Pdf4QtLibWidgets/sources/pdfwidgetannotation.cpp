@@ -5170,6 +5170,8 @@ void PDFWidgetAnnotationManager::onEditGeometry()
     const PDFAnnotationManipulator::EditablePoints points = PDFAnnotationManipulator::getEditablePoints(pageAnnotation->annotation.data());
 
     PDFAnnotationGeometryDialog dialog(rectangle, points, capabilities, m_proxy->getWidget());
+    // Lengths of a measurement are typed in its units at the scale of the drawing
+    dialog.setMeasureUnitOfAnnotation(m_document ? &m_document->getStorage() : nullptr, annotation);
     if (dialog.exec() != QDialog::Accepted)
     {
         return;

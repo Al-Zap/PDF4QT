@@ -162,7 +162,19 @@ void LightingTools::initialize(pdf::PDFWidget* widget, pdf::IPluginDataExchange*
     m_scheduleTool->setHelpMessage(tr("Drag a box around the fixture schedule (include its header row)."));
     m_scheduleCheckTool->setColor(QColor(200, 0, 0));
     m_scheduleCheckTool->setHelpMessage(tr("Drag a box around the fixture schedule (include its header row) to check the plan against it. Esc cancels."));
-    m_wireRunTool->setHelpMessage(tr("Click the points of the run from fixture to fixture, double click, Enter or right click to finish. Backspace removes the last point, Esc cancels."));
+    m_wireRunTool->setHelpMessage(tr("Click the points of the run from fixture to fixture, double click, Enter or right click to finish. Type a length (120') and Enter to place the next point, Tab for an angle, Shift locks to 45 degrees. Backspace removes the last point, Esc cancels."));
+    m_wireRunTool->setLengthScaleProvider([this](pdf::PDFInteger pageIndex, const QPointF& point)
+    {
+        // Typed lengths are in the unit of the scale of the run
+        const WireScale scale = WireTakeoff::findScale(m_document, pageIndex, point);
+        pdf::PDFLengthEntry::Scale result;
+        if (scale.isValid())
+        {
+            result.unitsPerPagePoint = scale.unitsPerUserSpaceUnit;
+            result.unit = scale.unit;
+        }
+        return result;
+    });
 
     m_footcandleTool->setLabelProvider([this](pdf::PDFInteger pageIndex, const QPolygonF& shape) -> QString
     {
