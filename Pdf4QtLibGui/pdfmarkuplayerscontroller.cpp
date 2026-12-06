@@ -22,6 +22,7 @@
 
 #include "pdfmarkuplayerscontroller.h"
 #include "pdfmarkupcaptiondialog.h"
+#include "pdfmarkuplegend.h"
 #include "pdfprogramcontroller.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfoptionalcontent.h"
@@ -182,6 +183,17 @@ bool PDFMarkupLayersController::applyLayerAndCaptions(const pdf::PDFDocument* ol
     {
         pdf::PDFDocumentBuilder builder(&document);
         if (!pdf::PDFMarkupCaption::updateCaptions(&builder, &document).empty())
+        {
+            document = builder.build();
+            changed = true;
+        }
+    }
+
+    // Legends list the markups, they follow each change of the markups
+    if (pdf::PDFMarkupLegend::hasLegends(&document))
+    {
+        pdf::PDFDocumentBuilder builder(&document);
+        if (pdf::PDFMarkupLegend::updateLegends(&builder, &document) > 0)
         {
             document = builder.build();
             changed = true;
