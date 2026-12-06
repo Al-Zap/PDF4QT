@@ -25,6 +25,7 @@
 #define LIGHTINGTOOLS_H
 
 #include "lightingdialogs.h"
+#include "pdfsubmittalpackage.h"
 
 #include <QObject>
 
@@ -111,6 +112,10 @@ private:
     void onPlaceSetLegendTriggered();
     void onUpdateTablesTriggered();
     void onWireTakeoffTriggered();
+    void onSubmittalPackageTriggered();
+
+    /// Shows the dialog of the submittal package with the items
+    void showSubmittalPackage(const pdf::PDFSubmittalItems& items);
     void onPlacePointPicked(pdf::PDFInteger pageIndex, QPolygonF points);
     void onFootcandleAreaPicked(pdf::PDFInteger pageIndex, QPolygonF points);
     void onCodeCheckAreaPicked(pdf::PDFInteger pageIndex, QPolygonF points);
@@ -176,6 +181,7 @@ private:
     QAction* m_footcandleAction;
     QAction* m_codeCheckAction;
     QAction* m_scheduleAction;
+    QAction* m_submittalAction;
     QAction* m_scheduleCheckAction;
     QAction* m_wireRunAction;
     QAction* m_wireTakeoffAction;

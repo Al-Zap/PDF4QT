@@ -31,6 +31,9 @@ add_library(DimensionsPlugin SHARED
     scalepresetsdialog.ui
     settingsdialog.cpp
     settingsdialog.ui
+    multiplycontroller.cpp
+    multiplydialog.cpp
+    multiplytool.cpp
     icons.qrc
 )
 

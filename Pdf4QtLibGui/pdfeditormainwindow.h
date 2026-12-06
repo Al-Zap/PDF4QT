@@ -219,6 +219,7 @@ private:
     QAction* m_nameSheetsAction = nullptr;
     QAction* m_collapseRibbonAction;
     QAction* m_splitViewAction = nullptr;
+    QAction* m_createDocumentAction = nullptr;
     QSplitter* m_splitter = nullptr;
     PDFSplitViewWidget* m_splitViewWidget = nullptr;
     std::function<bool(const QString&)> m_openDocumentElsewhereHandler;
