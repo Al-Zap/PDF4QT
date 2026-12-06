@@ -156,12 +156,14 @@ public:
         RenderToImages,
         ExportToWord,
         CompareDocuments,
+        ReplaceSheets,
         Optimize,
         OptimizeImages,
         Sanitize,
         RemoveExternalLinks,
         SheetLinks,
         RemoveSheetLinks,
+        NameSheets,
         HeaderFooter,
         BatesNumbering,
         Watermark,
@@ -469,12 +471,14 @@ private:
     void onActionRenderToImagesTriggered();
     void onActionExportToWordTriggered();
     void onActionCompareDocumentsTriggered();
+    void onActionReplaceSheetsTriggered();
     void onActionOptimizeTriggered();
     void onActionOptimizeImagesTriggered();
     void onActionSanitizeTriggered();
     void onActionRemoveExternalLinksTriggered();
     void onActionSheetLinksTriggered();
     void onActionRemoveSheetLinksTriggered();
+    void onActionNameSheetsTriggered();
     void onActionHeaderFooterTriggered();
     void onActionBatesNumberingTriggered();
     void onActionWatermarkTriggered();

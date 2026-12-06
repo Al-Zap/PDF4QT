@@ -444,6 +444,13 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     ui->menuTools->addAction(m_compareDocumentsAction);
     m_actionManager->setAction(PDFActionManager::CompareDocuments, m_compareDocumentsAction);
 
+    // Sheets replaced by a new revision, the markups stay on them
+    m_replaceSheetsAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-replace-sheets")), tr("&Replace Sheets..."), this);
+    m_replaceSheetsAction->setObjectName("actionReplaceSheets");
+    m_replaceSheetsAction->setToolTip(tr("Replace sheets by a new revision and keep the markups, counts, measurements and scales"));
+    ui->menuTools->addAction(m_replaceSheetsAction);
+    m_actionManager->setAction(PDFActionManager::ReplaceSheets, m_replaceSheetsAction);
+
     // Second pane next to the document (another place of the document, or another file)
     m_splitViewAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-split-view")), tr("S&plit View"), this);
     m_splitViewAction->setObjectName("actionSplitView");
@@ -468,6 +475,11 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     ui->menuInsert->addAction(m_removeSheetLinksAction);
     m_actionManager->setAction(PDFActionManager::SheetLinks, m_sheetLinksAction);
     m_actionManager->setAction(PDFActionManager::RemoveSheetLinks, m_removeSheetLinksAction);
+    m_nameSheetsAction = new QAction(PDFEditorMainWindowHelper::getThemedIcon(QStringLiteral("outline")), tr("&Name Sheets..."), this);
+    m_nameSheetsAction->setObjectName("actionNameSheets");
+    m_nameSheetsAction->setToolTip(tr("Read the sheet numbers and titles from the title blocks and write them as page labels and bookmarks"));
+    ui->menuInsert->addAction(m_nameSheetsAction);
+    m_actionManager->setAction(PDFActionManager::NameSheets, m_nameSheetsAction);
     m_actionManager->setAction(PDFActionManager::HeaderFooter, ui->actionHeaderFooter);
     m_actionManager->setAction(PDFActionManager::BatesNumbering, ui->actionBatesNumbering);
     m_actionManager->setAction(PDFActionManager::Watermark, ui->actionWatermark);
@@ -1071,6 +1083,7 @@ void PDFEditorMainWindow::createRibbon()
 
     group = m_ribbon->getGroup("comment", "compare", tr("Compare"));
     group->addLargeAction(m_compareDocumentsAction, tr("Compare Documents"));
+    group->addLargeAction(m_replaceSheetsAction, tr("Replace Sheets"));
 
     // Measure: filled by the measuring plugin (scale, lengths, areas, angles)
     m_ribbon->getGroup("measure", "scale", tr("Scale"));
@@ -1091,6 +1104,7 @@ void PDFEditorMainWindow::createRibbon()
     group = m_ribbon->getGroup("pages", "setup", tr("Page Setup"));
     group->addLargeAction(ui->actionPageGeometry);
     group->addLargeAction(ui->actionPrepareScannedPages, tr("Crop, Split and Deskew"));
+    group->addLargeAction(m_nameSheetsAction, tr("Name Sheets"));
 
     group = m_ribbon->getGroup("pages", "design", tr("Page Design"));
     group->addLargeAction(ui->actionHeaderFooter, tr("Header/Footer"));
