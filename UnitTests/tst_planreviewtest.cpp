@@ -659,10 +659,11 @@ void PlanReviewTest::dialog()
     QVERIFY(!dialog.findChild<QPushButton*>("cloudsButton")->isEnabled());
 
     // Export
-    QSignalSpy exportSpy(&dialog, &PlanReviewDialog::exportRequested);
+    std::vector<QStringList> exported;
+    int exportCount = 0;
+    QObject::connect(&dialog, &PlanReviewDialog::exportRequested, &dialog, [&](const std::vector<QStringList>& table) { exported = table; ++exportCount; });
     dialog.findChild<QPushButton*>("exportButton")->click();
-    QCOMPARE(exportSpy.count(), 1);
-    const std::vector<QStringList> exported = exportSpy.front().at(0).value<std::vector<QStringList>>();
+    QCOMPARE(exportCount, 1);
     QCOMPARE(exported.size(), size_t(3));
     QCOMPARE(exported[0], QStringList({ "Sheet", "Check", "Item", "Problem" }));
 
