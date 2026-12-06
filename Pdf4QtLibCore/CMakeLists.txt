@@ -28,6 +28,8 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfalgorithmlcs.h
     sources/pdfannotation.cpp
     sources/pdfannotation.h
+    sources/pdfannotationflattener.cpp
+    sources/pdfannotationflattener.h
     sources/pdfannotationmanipulator.cpp
     sources/pdfannotationmanipulator.h
     sources/pdfmarkupmultiplier.cpp
