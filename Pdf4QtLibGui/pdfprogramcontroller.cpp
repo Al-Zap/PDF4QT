@@ -54,6 +54,7 @@
 #include "pdfocrlanguagesdialog.h"
 #include "pdfocrbatchdialog.h"
 #include "pdfbatchprocessingdialog.h"
+#include "pdfflattendialog.h"
 #include "pdfocrmakesearchable.h"
 
 #ifdef PDF4QT_OCR_TESSERACT
@@ -1372,10 +1373,22 @@ void PDFProgramController::performSaveAs()
 
 void PDFProgramController::performSaveFlattenedCopy()
 {
-    if (!m_pdfDocument || !m_formManager || !askForWriteUnwrittenChanges())
+    if (!m_pdfDocument || !askForWriteUnwrittenChanges())
     {
         return;
     }
+
+    // Choice of the markups and of the form fields
+    const pdf::PDFAnnotationFlattener::KindCounts counts = pdf::PDFAnnotationFlattener::countMarkups(m_pdfDocument.data());
+    const int formWidgetCount = (m_formManager && m_formManager->hasAcroForm()) ? int(m_formManager->getWidgets().size()) : 0;
+    PDFFlattenDialog flattenDialog(counts, formWidgetCount, m_mainWindow);
+    if (flattenDialog.exec() != QDialog::Accepted)
+    {
+        return;
+    }
+
+    const pdf::PDFAnnotationFlattener::Kinds kinds = flattenDialog.getKinds();
+    const bool flattenForms = flattenDialog.isFlattenFormsChecked();
 
     // Suggest "<name> (flattened).pdf" next to the original file
     QFileInfo fileInfo(m_fileInfo.originalFileName);
@@ -1392,13 +1405,32 @@ void PDFProgramController::performSaveFlattenedCopy()
         return;
     }
 
-    pdf::PDFDocument flattenedDocument;
+    pdf::PDFDocument flattenedDocument = *m_pdfDocument;
+    int flattenedMarkupCount = 0;
     try
     {
-        flattenedDocument = m_formManager->createFlattenedDocument();
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+
+        if (flattenForms && m_formManager)
+        {
+            flattenedDocument = m_formManager->createFlattenedDocument();
+        }
+
+        if (kinds != pdf::PDFAnnotationFlattener::None)
+        {
+            pdf::PDFAnnotationFlattener::Result flattenResult = pdf::PDFAnnotationFlattener::flatten(&flattenedDocument, kinds);
+            flattenedMarkupCount = flattenResult.flattenedCount;
+            if (flattenResult.isChanged())
+            {
+                flattenedDocument = std::move(flattenResult.document);
+            }
+        }
+
+        QApplication::restoreOverrideCursor();
     }
     catch (const pdf::PDFException& exception)
     {
+        QApplication::restoreOverrideCursor();
         QMessageBox::critical(m_mainWindow, tr("Error"), exception.getMessage());
         return;
     }
@@ -1412,7 +1444,7 @@ void PDFProgramController::performSaveFlattenedCopy()
     }
     else
     {
-        m_mainWindow->statusBar()->showMessage(tr("Flattened copy saved to %1").arg(QDir::toNativeSeparators(saveFileName)), 5000);
+        m_mainWindow->statusBar()->showMessage(tr("Flattened copy saved to %1 (%n markup(s) flattened)", nullptr, flattenedMarkupCount).arg(QDir::toNativeSeparators(saveFileName)), 5000);
     }
 }
 
@@ -2889,7 +2921,7 @@ void PDFProgramController::updateActionsAvailability()
     m_actionManager->setEnabled(PDFActionManager::Encryption, hasValidDocument);
     m_actionManager->setEnabled(PDFActionManager::Save, hasValidDocument);
     m_actionManager->setEnabled(PDFActionManager::SaveAs, hasValidDocument);
-    m_actionManager->setEnabled(PDFActionManager::SaveFlattenedCopy, hasValidDocument && m_formManager && m_formManager->hasAcroForm());
+    m_actionManager->setEnabled(PDFActionManager::SaveFlattenedCopy, hasValidDocument);
     m_actionManager->setEnabled(PDFActionManager::Properties, hasDocument);
     m_actionManager->setEnabled(PDFActionManager::SendByMail, hasDocument);
     m_actionManager->setEnabled(PDFActionManager::FullscreenMode, hasValidDocument);

@@ -71,6 +71,7 @@ private slots:
     void headerFooterAndWatermark();
     void removeStamps();
     void flattenForms();
+    void flattenMarkups();
     void rotatePages();
     void optimizeAndSanitize();
     void setPassword();
@@ -385,6 +386,7 @@ void BatchProcessorTest::actionJsonRoundTrip()
     action.watermark.offset = QPointF(5, -7);
     action.watermark.behindContent = true;
     action.removedStamps = PDFPageStamper::Watermark;
+    action.flattenedMarkups = PDFAnnotationFlattener::Clouds | PDFAnnotationFlattener::Counts;
     action.rotation = 270;
     action.ocrConfiguration.languages = QStringList({ QStringLiteral("deu"), QStringLiteral("eng") });
     action.ocrConfiguration.profile = PDFOCRModelProfile::Best;
@@ -454,6 +456,11 @@ void BatchProcessorTest::actionJsonRoundTrip()
 
         case PDFBatchAction::Type::RemoveStamps:
             QCOMPARE(restored.removedStamps, PDFPageStamper::StampKinds(PDFPageStamper::Watermark));
+            break;
+
+        case PDFBatchAction::Type::FlattenMarkups:
+            QCOMPARE(restored.flattenedMarkups, PDFAnnotationFlattener::Clouds | PDFAnnotationFlattener::Counts);
+            QCOMPARE(restored.pages, QStringLiteral("2-3"));
             break;
 
         case PDFBatchAction::Type::RotatePages:
@@ -1026,6 +1033,57 @@ void BatchProcessorTest::flattenForms()
     result = processor.processFile(inputPath("plain.pdf"), PDFBatchProcessor::ProgressCallback(), nullptr);
     QVERIFY(result.isSuccess());
     QVERIFY(result.details.join(' ').contains("no form fields"));
+}
+
+void BatchProcessorTest::flattenMarkups()
+{
+    // Two pages, each with a cloud, page 1 also with a sticky note
+    const PDFDocument plain = createDocument(2, "Plan");
+    PDFDocumentBuilder builder(&plain);
+    const PDFObjectReference page1 = plain.getCatalog()->getPage(0)->getPageReference();
+    const PDFObjectReference page2 = plain.getCatalog()->getPage(1)->getPageReference();
+    const PDFObjectReference note = builder.createAnnotationText(page1, QRectF(100, 100, 20, 20), TextAnnotationIcon::Comment, "Alice", QString(), "Note", false);
+    for (PDFObjectReference page : { page1, page2 })
+    {
+        const PDFObjectReference cloud = builder.createAnnotationSquare(page, QRectF(200, 200, 100, 60), 1.0, QColor(), Qt::red, "Bob", "Revision", "Changed");
+        PDFObjectFactory factory;
+        factory.beginDictionary();
+        factory.beginDictionaryItem("BE");
+        factory.beginDictionary();
+        factory.beginDictionaryItem("S");
+        factory << WrapName("C");
+        factory.endDictionaryItem();
+        factory.endDictionary();
+        factory.endDictionaryItem();
+        factory.endDictionary();
+        builder.mergeTo(cloud, factory.takeObject());
+    }
+    QVERIFY(writeDocument(inputPath("markups.pdf"), builder.build()).isEmpty());
+
+    // Clouds of page 2 only
+    PDFBatchAction flatten = PDFBatchAction::create(PDFBatchAction::Type::FlattenMarkups);
+    QCOMPARE(flatten.flattenedMarkups, PDFAnnotationFlattener::Kinds(PDFAnnotationFlattener::AllKinds));
+    QVERIFY(PDFBatchAction::hasPages(PDFBatchAction::Type::FlattenMarkups));
+    flatten.flattenedMarkups = PDFAnnotationFlattener::Clouds;
+    flatten.pages = QStringLiteral("2");
+    QVERIFY(flatten.validate().isEmpty());
+    QVERIFY(flatten.getSummary().startsWith(QStringLiteral("Clouds")));
+
+    PDFBatchProcessor processor(folderSettings(m_output.path(), { flatten }));
+    PDFBatchProcessor::FileResult result = processor.processFile(inputPath("markups.pdf"), PDFBatchProcessor::ProgressCallback(), nullptr);
+    QVERIFY2(result.isSuccess(), qPrintable(result.message));
+    QVERIFY(result.details.join(' ').contains("1 markup"));
+
+    const PDFDocument output = readDocument(outputPath("markups.pdf"));
+    const PDFDocument input = readDocument(inputPath("markups.pdf"));
+    QCOMPARE(output.getCatalog()->getPage(0)->getAnnotations().size(), input.getCatalog()->getPage(0)->getAnnotations().size());
+    QVERIFY(output.getCatalog()->getPage(1)->getAnnotations().empty());
+    QVERIFY(pageText(output, 1).contains("Plan 2"));
+    Q_UNUSED(note);
+
+    // Nothing selected is an error of the step
+    flatten.flattenedMarkups = PDFAnnotationFlattener::None;
+    QVERIFY(!flatten.validate().isEmpty());
 }
 
 void BatchProcessorTest::rotatePages()
