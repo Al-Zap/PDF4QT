@@ -23,6 +23,7 @@
 #ifndef PDFADVANCEDFINDWIDGET_H
 #define PDFADVANCEDFINDWIDGET_H
 
+#include "pdfviewerglobal.h"
 #include "pdfglobal.h"
 #include "pdfdrawspacecontroller.h"
 #include "pdftextlayout.h"
@@ -43,7 +44,7 @@ class PDFDrawWidgetProxy;
 namespace pdfviewer
 {
 
-class PDFAdvancedFindWidget : public QWidget, public pdf::IDocumentDrawInterface
+class PDF4QTLIBGUILIBSHARED_EXPORT PDFAdvancedFindWidget : public QWidget, public pdf::IDocumentDrawInterface
 {
     Q_OBJECT
 
@@ -68,6 +69,16 @@ public:
     /// but those, which are selected rows in the result table)
     pdf::PDFTextSelection getSelectedText() const;
 
+    /// Searches the phrase (plain text, the settings of the regular expressions
+    /// and wildcards are switched off) and shows the results
+    void search(const QString& phrase, bool caseSensitive, bool wholeWords);
+
+    /// Returns number of results of the last search
+    size_t getResultCount() const { return m_findResults.size(); }
+
+    /// Selects the result and shows it in the view
+    void selectResult(int row);
+
 protected:
     virtual void showEvent(QShowEvent* event) override;
     virtual void hideEvent(QHideEvent* event) override;
@@ -82,6 +93,9 @@ private slots:
     void on_clearButton_clicked();
 
 private:
+    void onPhraseReturnPressed();
+    void goToResult(int row);
+    QString getPageText(pdf::PDFInteger pageIndex) const;
     void updateUI();
     void updateResultsUI();
     void performSearch();

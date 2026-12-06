@@ -698,6 +698,21 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
         m_ribbon->getGroup("home", "find", tr("Find"))->addSmallAction(toggleAdvancedFindAction, tr("Advanced Find"));
     }
 
+    // List All Results of the Find box shows the results in the Advanced Find panel
+    if (pdf::PDFToolManager* toolManager = m_programController->getToolManager())
+    {
+        if (pdf::PDFFindTextTool* findTextTool = toolManager->getFindTextTool())
+        {
+            connect(findTextTool, &pdf::PDFFindTextTool::showAllResultsRequested, this, [this, findTextTool](QString phrase, bool caseSensitive, bool wholeWords)
+            {
+                findTextTool->setActive(false);
+                m_advancedFindDockWidget->show();
+                m_advancedFindDockWidget->raise();
+                m_advancedFindWidget->search(phrase, caseSensitive, wholeWords);
+            });
+        }
+    }
+
     // Markups list: table of all markups below the pages
     m_markupsListWidget = new PDFMarkupsListWidget(m_programController->getPdfWidget()->getDrawWidgetProxy(), this);
     m_markupsListDockWidget = new QDockWidget(tr("Markups List"), this);
@@ -1653,8 +1668,13 @@ void PDFEditorMainWindow::onProgressStarted(pdf::ProgressStartupInfo info)
     m_progressTaskbarIndicator->reset();
     m_progressTaskbarIndicator->show();
 
-    m_programController->setIsBusy(true);
-    m_programController->updateActionsAvailability();
+    // Background tasks (indexing of the text for Find) do not disable the window
+    m_isBackgroundProgress = info.backgroundTask;
+    if (!info.backgroundTask)
+    {
+        m_programController->setIsBusy(true);
+        m_programController->updateActionsAvailability();
+    }
 }
 
 void PDFEditorMainWindow::onProgressStep(int percentage)
@@ -1675,8 +1695,12 @@ void PDFEditorMainWindow::onProgressFinished()
     m_progressBarOnStatusBar->hide();
     m_progressTaskbarIndicator->hide();
 
-    m_programController->setIsBusy(false);
-    m_programController->updateActionsAvailability();
+    if (!m_isBackgroundProgress)
+    {
+        m_programController->setIsBusy(false);
+        m_programController->updateActionsAvailability();
+    }
+    m_isBackgroundProgress = false;
 }
 
 void PDFEditorMainWindow::updateDeveloperMenu()
