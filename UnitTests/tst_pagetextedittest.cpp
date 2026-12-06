@@ -35,6 +35,7 @@
 #include <QtTest>
 #include <QAction>
 #include <QBuffer>
+#include <QFontDatabase>
 #include <QLineEdit>
 #include <QPainter>
 #include <QPdfWriter>
@@ -153,7 +154,11 @@ PDFDocument PageTextEditTest::createSubsetFontDocument(const QString& text)
         writer.setPageSize(QPageSize(QPageSize::Letter));
         writer.setResolution(72);
         QPainter painter(&writer);
-        QFont font(QStringLiteral("Arial"));
+        // The font is taken from the resources of Pdf4QtLibCore, because the offscreen
+        // platform of Windows has no fonts of the system (Qt no longer ships fonts)
+        static const int fontId = QFontDatabase::addApplicationFont(QStringLiteral(":/fonts/liberation-fonts-ttf/LiberationSans-Regular.ttf"));
+        const QStringList families = QFontDatabase::applicationFontFamilies(fontId);
+        QFont font(!families.isEmpty() ? families.front() : QStringLiteral("Arial"));
         font.setStyleHint(QFont::SansSerif);
         font.setPixelSize(14);
         painter.setFont(font);
