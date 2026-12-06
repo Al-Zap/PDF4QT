@@ -240,6 +240,7 @@ private:
     QPushButton* m_addFilesButton = nullptr;
     QPushButton* m_addFolderButton = nullptr;
     QCheckBox* m_includeSubfoldersCheckBox = nullptr;
+    QCheckBox* m_includeConvertibleCheckBox = nullptr;
     QPushButton* m_removeFilesButton = nullptr;
     QPushButton* m_clearFilesButton = nullptr;
 
@@ -261,6 +262,8 @@ private:
     QLineEdit* m_suffixEdit = nullptr;
     QComboBox* m_existingFilesComboBox = nullptr;
     QLineEdit* m_passwordEdit = nullptr;
+    QPushButton* m_conversionButton = nullptr;
+    pdf::PDFDocumentCreatorSettings m_creationSettings;
 
     // Progress
     QProgressBar* m_progressBar = nullptr;

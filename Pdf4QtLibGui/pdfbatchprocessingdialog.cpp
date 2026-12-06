@@ -26,6 +26,7 @@
 #include "pdfpagestampdialog.h"
 #include "pdfocrmodelmanager.h"
 #include "pdfwidgetutils.h"
+#include "pdfcreatedocumentdialog.h"
 
 #include <QDir>
 #include <QMenu>
@@ -448,6 +449,9 @@ void PDFBatchProcessingDialog::createUi()
     m_addFolderButton->setObjectName("addFolderButton");
     m_includeSubfoldersCheckBox = new QCheckBox(tr("Include subfolders"), filesGroupBox);
     m_includeSubfoldersCheckBox->setObjectName("includeSubfoldersCheckBox");
+    m_includeConvertibleCheckBox = new QCheckBox(tr("Images and Office files"), filesGroupBox);
+    m_includeConvertibleCheckBox->setObjectName("includeConvertibleCheckBox");
+    m_includeConvertibleCheckBox->setToolTip(tr("Folders add also the images and the Office files, which are converted into PDF documents."));
     m_removeFilesButton = new QPushButton(tr("Remove"), filesGroupBox);
     m_removeFilesButton->setObjectName("removeFilesButton");
     m_clearFilesButton = new QPushButton(tr("Clear"), filesGroupBox);
@@ -455,11 +459,12 @@ void PDFBatchProcessingDialog::createUi()
     filesButtonsLayout->addWidget(m_addFilesButton);
     filesButtonsLayout->addWidget(m_addFolderButton);
     filesButtonsLayout->addWidget(m_includeSubfoldersCheckBox);
+    filesButtonsLayout->addWidget(m_includeConvertibleCheckBox);
     filesButtonsLayout->addStretch(1);
     filesButtonsLayout->addWidget(m_removeFilesButton);
     filesButtonsLayout->addWidget(m_clearFilesButton);
     filesLayout->addLayout(filesButtonsLayout);
-    filesLayout->addWidget(new QLabel(tr("Drop PDF files or folders here. The original files are never changed."), filesGroupBox));
+    filesLayout->addWidget(new QLabel(tr("Drop PDF files, images, Office files or folders here. The original files are never changed."), filesGroupBox));
     topLayout->addWidget(filesGroupBox, 3);
 
     // Sequence
@@ -557,6 +562,10 @@ void PDFBatchProcessingDialog::createUi()
     outputLayout->addWidget(m_existingFilesComboBox, 1, 4);
     outputLayout->addWidget(new QLabel(tr("Password of the files:"), outputGroupBox), 2, 3);
     outputLayout->addWidget(m_passwordEdit, 2, 4);
+    m_conversionButton = new QPushButton(tr("Images and Office Files..."), outputGroupBox);
+    m_conversionButton->setObjectName("conversionButton");
+    m_conversionButton->setToolTip(tr("Page size and orientation of the images, converter of the Office files"));
+    outputLayout->addWidget(m_conversionButton, 2, 0, 1, 3, Qt::AlignLeft);
     outputLayout->setColumnStretch(1, 2);
     outputLayout->setColumnStretch(4, 1);
     mainLayout->addWidget(outputGroupBox);
@@ -588,6 +597,14 @@ void PDFBatchProcessingDialog::createUi()
 
     connect(m_addFilesButton, &QPushButton::clicked, this, &PDFBatchProcessingDialog::onAddFiles);
     connect(m_addFolderButton, &QPushButton::clicked, this, &PDFBatchProcessingDialog::onAddFolder);
+    connect(m_conversionButton, &QPushButton::clicked, this, [this]()
+    {
+        PDFDocumentCreatorSettingsDialog dialog(m_creationSettings, this);
+        if (dialog.exec() == QDialog::Accepted)
+        {
+            m_creationSettings = dialog.getSettings();
+        }
+    });
     connect(m_removeFilesButton, &QPushButton::clicked, this, &PDFBatchProcessingDialog::onRemoveFiles);
     connect(m_clearFilesButton, &QPushButton::clicked, this, &PDFBatchProcessingDialog::onClearFiles);
     connect(m_editActionButton, &QPushButton::clicked, this, &PDFBatchProcessingDialog::onEditAction);
@@ -625,6 +642,7 @@ void PDFBatchProcessingDialog::loadSettings()
     setSettings(batchSettings);
 
     m_includeSubfoldersCheckBox->setChecked(settings.value(QStringLiteral("includeSubfolders"), false).toBool());
+    m_includeConvertibleCheckBox->setChecked(settings.value(QStringLiteral("includeConvertible"), false).toBool());
     settings.endGroup();
 }
 
@@ -634,6 +652,7 @@ void PDFBatchProcessingDialog::saveSettings() const
     settings.beginGroup(QStringLiteral("BatchProcessing"));
     settings.setValue(QStringLiteral("sequence"), QJsonDocument(getSettings().toJson()).toJson(QJsonDocument::Compact));
     settings.setValue(QStringLiteral("includeSubfolders"), m_includeSubfoldersCheckBox->isChecked());
+    settings.setValue(QStringLiteral("includeConvertible"), m_includeConvertibleCheckBox->isChecked());
     settings.endGroup();
 }
 
@@ -646,6 +665,7 @@ pdf::PDFBatchSettings PDFBatchProcessingDialog::getSettings() const
     settings.suffix = m_suffixEdit->text();
     settings.existingFilePolicy = pdf::PDFBatchSettings::ExistingFilePolicy(m_existingFilesComboBox->currentData().toInt());
     settings.password = m_passwordEdit->text();
+    settings.creation = m_creationSettings;
     return settings;
 }
 
@@ -658,6 +678,7 @@ void PDFBatchProcessingDialog::setSettings(const pdf::PDFBatchSettings& settings
     m_suffixEdit->setText(settings.suffix);
     m_existingFilesComboBox->setCurrentIndex(qMax(0, m_existingFilesComboBox->findData(int(settings.existingFilePolicy))));
     m_passwordEdit->setText(settings.password);
+    m_creationSettings = settings.creation;
     updateActionList();
     updateUi();
 }
@@ -709,6 +730,8 @@ void PDFBatchProcessingDialog::updateUi()
     m_addFilesButton->setEnabled(!running);
     m_addFolderButton->setEnabled(!running);
     m_includeSubfoldersCheckBox->setEnabled(!running);
+    m_includeConvertibleCheckBox->setEnabled(!running);
+    m_conversionButton->setEnabled(!running);
     m_removeFilesButton->setEnabled(!running && !m_filesTable->selectionModel()->selectedRows().isEmpty());
     m_clearFilesButton->setEnabled(!running && m_filesTable->rowCount() > 0);
 
@@ -750,9 +773,9 @@ void PDFBatchProcessingDialog::addFiles(const QStringList& files)
         const QFileInfo fileInfo(file);
         if (fileInfo.isDir())
         {
-            pdfFiles << pdf::PDFBatchProcessor::findPdfFiles(fileInfo.absoluteFilePath(), m_includeSubfoldersCheckBox->isChecked());
+            pdfFiles << pdf::PDFBatchProcessor::findPdfFiles(fileInfo.absoluteFilePath(), m_includeSubfoldersCheckBox->isChecked(), m_includeConvertibleCheckBox->isChecked());
         }
-        else if (fileInfo.isFile())
+        else if (fileInfo.isFile() && pdf::PDFDocumentCreator::isSupportedFile(fileInfo.fileName()))
         {
             pdfFiles << QDir::cleanPath(fileInfo.absoluteFilePath());
         }
@@ -795,7 +818,7 @@ QStringList PDFBatchProcessingDialog::getFiles() const
 
 void PDFBatchProcessingDialog::onAddFiles()
 {
-    const QStringList files = QFileDialog::getOpenFileNames(this, tr("Add Files"), QString(), tr("PDF documents (*.pdf)"));
+    const QStringList files = QFileDialog::getOpenFileNames(this, tr("Add Files"), QString(), pdf::PDFDocumentCreator::getFileDialogFilter(true));
     addFiles(files);
 }
 

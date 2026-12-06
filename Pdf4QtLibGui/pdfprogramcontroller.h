@@ -173,6 +173,7 @@ public:
         PrepareScannedPages,
         BatchRecognizeText,
         BatchProcessing,
+        CreateDocument,
         MakeSearchable,
         Encryption,
         FitPage,
@@ -359,6 +360,10 @@ public:
     /// elsewhere (in another tab), otherwise it replaces the current document.
     void requestOpenDocument(const QString& fileName);
 
+    /// Shows the dialog, which creates a PDF document from images, Office files and PDF
+    /// files, the created document is opened (the files are added to the list of the dialog)
+    void createDocumentFromFiles(const QStringList& files);
+
     void setDocument(pdf::PDFModifiedDocument document, std::vector<pdf::PDFSignatureVerificationResult> signatureVerificationResult, bool isCurrentSaved);
     void closeDocument();
 
@@ -485,6 +490,7 @@ private:
     void onActionPrepareScannedPagesTriggered();
     void onActionBatchRecognizeTextTriggered();
     void onActionBatchProcessingTriggered();
+    void onActionCreateDocumentTriggered();
     void onActionManageOCRLanguagesTriggered();
     void onActionMakeSearchableTriggered();
     void onActionEncryptionTriggered();
