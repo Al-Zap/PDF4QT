@@ -1076,6 +1076,7 @@ void PDFEditorMainWindow::createRibbon()
     group->addLargeAction(m_markupsListAction);
     group->addLargeAction(m_commentsListAction);
     group->addLargeAction(ui->actionDeleteAnnotation, tr("Delete Comments"));
+    group->addLargeAction(ui->actionSaveFlattenedCopy, tr("Flatten"));
 
     group = m_ribbon->getGroup("comment", "compare", tr("Compare"));
     group->addLargeAction(m_compareDocumentsAction, tr("Compare Documents"));
