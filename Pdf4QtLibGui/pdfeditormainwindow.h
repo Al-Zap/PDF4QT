@@ -215,6 +215,7 @@ private:
     QAction* m_removeSheetLinksAction = nullptr;
     QAction* m_checkForUpdatesAction = nullptr;
     PDFUpdateNotifier* m_updateNotifier = nullptr;
+    QAction* m_nameSheetsAction = nullptr;
     QAction* m_collapseRibbonAction;
     QAction* m_splitViewAction = nullptr;
     QSplitter* m_splitter = nullptr;
