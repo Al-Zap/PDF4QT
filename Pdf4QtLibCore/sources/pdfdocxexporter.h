@@ -104,6 +104,14 @@ public:
     /// \param compress Compress the files (deflate), or store them
     static QByteArray createZipArchive(const std::vector<std::pair<QString, QByteArray>>& files, bool compress);
 
+    /// Reads a ZIP archive (DOCX, XLSX package). Stored and deflated files are
+    /// supported (not ZIP64 and not encrypted archives), the checksums of the
+    /// files are verified.
+    /// \param archive Data of the archive
+    /// \param[out] files Pairs of the name of the file in the archive and of its data, in the order of the central directory
+    /// \returns true, if the archive has been read
+    static bool readZipArchive(const QByteArray& archive, std::vector<std::pair<QString, QByteArray>>& files);
+
 private:
     PDFDocxExportSettings m_settings;
     const PDFOperationControl* m_operationControl = nullptr;

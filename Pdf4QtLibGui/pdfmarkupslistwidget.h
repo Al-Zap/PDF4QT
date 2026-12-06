@@ -94,6 +94,12 @@ public:
     /// Writes the PDF report of the filtered markups
     bool exportPdf(const QString& fileName, QString* errorMessage) const;
 
+    /// Writes the takeoff workbook of the filtered markups (summary per sheet,
+    /// all markups, one sheet for each sheet of the plan set) to an Excel file.
+    /// If \p updateExisting is true and the file exists, the takeoff sheets of
+    /// the workbook are refreshed in place and other sheets are kept.
+    bool exportTakeoffXlsx(const QString& fileName, bool updateExisting, QString* errorMessage);
+
     /// Shows the priced estimate of the takeoff instead of the list (or the list)
     void setEstimateVisible(bool visible);
     bool isEstimateVisible() const;
@@ -162,6 +168,7 @@ private:
     void onExportCsvTriggered();
     void onExportSummaryCsvTriggered();
     void onExportPdfTriggered();
+    void onExportTakeoffXlsxTriggered();
     void onExportEstimateTriggered(bool excel);
     void onEstimateDoubleClicked(const QModelIndex& index);
     void showPage(QWidget* page);
@@ -197,6 +204,7 @@ private:
     QStandardItemModel* m_estimateModel;
     QLabel* m_estimateTotalLabel;
     QString m_estimateLibraryFileName;
+    QString m_lastTakeoffWorkbookFileName;
     pdf::PDFEstimate m_estimate;
     bool m_selectionChangeInProgress = false;
     bool m_rebuildPending = false;
