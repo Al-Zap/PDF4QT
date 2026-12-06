@@ -28,7 +28,12 @@
 #include "pdfcms.h"
 #include "pdfutils.h"
 #include "pdfwidgetutils.h"
+#include "pdfbatchprocessor.h"
+#include "pdfoptionalcontent.h"
+#include "pdffont.h"
+#include "pdfconstants.h"
 
+#include <QDir>
 #include <QLabel>
 #include <QLocale>
 #include <QPainter>
@@ -97,6 +102,20 @@ public:
 // PDFPrintRenderer
 // -------------------------------------------------------------------------
 
+PDFPrintRenderResources PDFPrintRenderResources::fromProxy(const pdf::PDFDrawWidgetProxy* proxy)
+{
+    PDFPrintRenderResources resources;
+    if (proxy)
+    {
+        resources.fontCache = proxy->getFontCache();
+        resources.iccProfileCache = proxy->getIccProfileCache();
+        resources.cmsManager = proxy->getCMSManager();
+        resources.features = proxy->getFeatures();
+        resources.meshQualitySettings = proxy->getMeshQualitySettings();
+    }
+    return resources;
+}
+
 void PDFPrintRenderer::drawSheet(QPainter* painter,
                                  const pdf::PDFPrintSheet& sheet,
                                  const QTransform& paperToDevice,
@@ -104,7 +123,22 @@ void PDFPrintRenderer::drawSheet(QPainter* painter,
                                  const pdf::PDFDrawWidgetProxy* proxy,
                                  bool tileMarks)
 {
-    if (!document || !proxy)
+    if (!proxy)
+    {
+        return;
+    }
+
+    drawSheet(painter, sheet, paperToDevice, document, PDFPrintRenderResources::fromProxy(proxy), tileMarks);
+}
+
+void PDFPrintRenderer::drawSheet(QPainter* painter,
+                                 const pdf::PDFPrintSheet& sheet,
+                                 const QTransform& paperToDevice,
+                                 const pdf::PDFDocument* document,
+                                 const PDFPrintRenderResources& resources,
+                                 bool tileMarks)
+{
+    if (!document || !resources.isValid())
     {
         return;
     }
@@ -123,19 +157,19 @@ void PDFPrintRenderer::drawSheet(QPainter* painter,
 
     // Paper gets the colors of the document, not the colors of the screen (inverted
     // colors of the dark mode, high contrast etc.), and the comments are printed too.
-    const pdf::PDFRenderer::Features printFeatures = (proxy->getFeatures() & ~pdf::PDFRenderer::getColorFeatures()) | pdf::PDFRenderer::DisplayAnnotations;
+    const pdf::PDFRenderer::Features printFeatures = (resources.features & ~pdf::PDFRenderer::getColorFeatures()) | pdf::PDFRenderer::DisplayAnnotations;
 
     // The document is only read, the annotation manager wants a modifiable document
     pdf::PDFDocument* printedDocument = const_cast<pdf::PDFDocument*>(document);
     pdf::PDFOptionalContentActivity optionalContentActivity(printedDocument, pdf::OCUsage::Print, nullptr);
-    pdf::PDFCMSPointer cms = proxy->getCMSManager()->getCurrentCMS();
-    pdf::PDFRenderer renderer(document, proxy->getFontCache(), proxy->getIccProfileCache(), cms.data(), &optionalContentActivity, printFeatures, proxy->getMeshQualitySettings());
+    pdf::PDFCMSPointer cms = resources.cmsManager->getCurrentCMS();
+    pdf::PDFRenderer renderer(document, resources.fontCache, resources.iccProfileCache, cms.data(), &optionalContentActivity, printFeatures, resources.meshQualitySettings);
     renderer.render(painter, pagePointToDevicePointMatrix, sheet.pageIndex);
 
     // Annotations (comments, clouds, measurements, fixture count markers, stamps,
     // filled form fields) are not a part of the page content, they are drawn over it.
     // Annotations marked as not printed are skipped by the print target.
-    pdf::PDFAnnotationManager annotationManager(proxy->getFontCache(), proxy->getIccProfileCache(), proxy->getCMSManager(), &optionalContentActivity, proxy->getMeshQualitySettings(), printFeatures, pdf::PDFAnnotationManager::Target::Print, nullptr);
+    pdf::PDFAnnotationManager annotationManager(resources.fontCache, resources.iccProfileCache, resources.cmsManager, &optionalContentActivity, resources.meshQualitySettings, printFeatures, pdf::PDFAnnotationManager::Target::Print, nullptr);
     annotationManager.setDocument(pdf::PDFModifiedDocument(printedDocument, &optionalContentActivity));
 
     QList<pdf::PDFRenderError> errors;
@@ -197,7 +231,17 @@ bool PDFPrintRenderer::print(QPrinter* printer,
                              bool tileMarks,
                              const std::function<bool(void)>& progress)
 {
-    if (sheets.empty())
+    return print(printer, sheets, document, PDFPrintRenderResources::fromProxy(proxy), tileMarks, progress);
+}
+
+bool PDFPrintRenderer::print(QPrinter* printer,
+                             const std::vector<pdf::PDFPrintSheet>& sheets,
+                             const pdf::PDFDocument* document,
+                             const PDFPrintRenderResources& resources,
+                             bool tileMarks,
+                             const std::function<bool(void)>& progress)
+{
+    if (sheets.empty() || !resources.isValid())
     {
         return false;
     }
@@ -223,7 +267,7 @@ bool PDFPrintRenderer::print(QPrinter* printer,
             break;
         }
 
-        drawSheet(&painter, sheets[i], paperToDevice, document, proxy, tileMarks);
+        drawSheet(&painter, sheets[i], paperToDevice, document, resources, tileMarks);
 
         if (progress && !progress())
         {
@@ -245,6 +289,164 @@ QString PDFPrintRenderer::getSheetDescription(const pdf::PDFPrintSheet& sheet)
     }
 
     return PDFPrintDialog::tr("Page %1, %2").arg(sheet.pageIndex + 1).arg(scale);
+}
+
+// -------------------------------------------------------------------------
+// PDFBatchPrinter
+// -------------------------------------------------------------------------
+
+QString PDFBatchPrinter::print(const pdf::PDFDocument* document,
+                               const std::vector<pdf::PDFInteger>& pageIndices,
+                               const pdf::PDFBatchAction& action,
+                               const QString& jobName,
+                               const QString& outputFileName,
+                               const pdf::PDFOperationControl* operationControl)
+{
+    if (!document || pageIndices.empty())
+    {
+        return PDFPrintDialog::tr("No pages are selected.");
+    }
+
+    QPrinter printer(QPrinter::HighResolution);
+    if (action.printToPdfFile)
+    {
+        if (outputFileName.isEmpty())
+        {
+            return PDFPrintDialog::tr("The PDF file of the printed sheets has no name.");
+        }
+        printer.setOutputFormat(QPrinter::PdfFormat);
+        printer.setOutputFileName(outputFileName);
+    }
+    else
+    {
+        if (action.printerName.isEmpty())
+        {
+            if (QPrinterInfo::defaultPrinter().isNull())
+            {
+                return PDFPrintDialog::tr("There is no default printer. Select a printer in the settings of the step.");
+            }
+        }
+        else
+        {
+            if (QPrinterInfo::printerInfo(action.printerName).isNull())
+            {
+                return PDFPrintDialog::tr("The printer '%1' is not available.").arg(action.printerName);
+            }
+            printer.setPrinterName(action.printerName);
+        }
+    }
+
+    if (!action.printPaper.isEmpty())
+    {
+        const QPageSize pageSize = getPageSize(action.printToPdfFile ? QString() : printer.printerName(), action.printPaper, action.printPaperSize);
+        if (!pageSize.isValid())
+        {
+            return PDFPrintDialog::tr("The paper '%1' is not known.").arg(action.printPaper);
+        }
+        printer.setPageSize(pageSize);
+    }
+
+    // The pages are rotated to the paper by the layout, the paper stays upright
+    printer.setPageOrientation(QPageLayout::Portrait);
+    printer.setCopyCount(qMax(1, action.printCopies));
+    printer.setDocName(jobName);
+    printer.setFullPage(true);
+
+    const std::vector<pdf::PDFPrintSheet> sheets = pdf::PDFPrintLayout::layoutDocument(document, pageIndices, PDFPrintDialog::getPaperSize(&printer), PDFPrintDialog::getPrintableRect(&printer), action.printSettings);
+    if (sheets.empty())
+    {
+        return PDFPrintDialog::tr("No pages are selected.");
+    }
+
+    // Own caches of the document (the caches of the editor belong to its own document)
+    pdf::PDFDocument* printedDocument = const_cast<pdf::PDFDocument*>(document);
+    pdf::PDFOptionalContentActivity optionalContentActivity(printedDocument, pdf::OCUsage::Print, nullptr);
+    pdf::PDFModifiedDocument modifiedDocument(printedDocument, &optionalContentActivity);
+    pdf::PDFFontCache fontCache(pdf::DEFAULT_FONT_CACHE_LIMIT, pdf::DEFAULT_REALIZED_FONT_CACHE_LIMIT);
+    pdf::PDFICCProfileCache iccProfileCache;
+    fontCache.setDocument(modifiedDocument);
+    iccProfileCache.setDocument(modifiedDocument);
+    pdf::PDFCMSManager cmsManager(nullptr);
+    cmsManager.setDocument(document);
+
+    PDFPrintRenderResources resources;
+    resources.fontCache = &fontCache;
+    resources.iccProfileCache = &iccProfileCache;
+    resources.cmsManager = &cmsManager;
+    resources.features = pdf::PDFRenderer::getDefaultFeatures();
+
+    bool cancelled = false;
+    auto progress = [operationControl, &cancelled]()
+    {
+        cancelled = operationControl && operationControl->isOperationCancelled();
+        return !cancelled;
+    };
+
+    if (!PDFPrintRenderer::print(&printer, sheets, document, resources, action.printSettings.tileMarks, progress))
+    {
+        if (cancelled)
+        {
+            // The printing is stopped, the sheets already sent to the printer stay printed
+            printer.abort();
+            return PDFPrintDialog::tr("The printing was stopped.");
+        }
+
+        return action.printToPdfFile ? PDFPrintDialog::tr("The file '%1' cannot be written.").arg(QDir::toNativeSeparators(outputFileName))
+                                     : PDFPrintDialog::tr("The printer '%1' failed to print.").arg(printer.printerName());
+    }
+
+    return QString();
+}
+
+QPageSize PDFBatchPrinter::getPageSize(const QString& printerName, const QString& key, const QSizeF& size)
+{
+    QList<QPageSize> pageSizes = getPageSizes(printerName, printerName.isEmpty() && QPrinterInfo::defaultPrinter().isNull());
+    pageSizes.append(PDFPrintDialogHelper::getStandardPageSizes());
+
+    for (const QPageSize& pageSize : std::as_const(pageSizes))
+    {
+        if (pageSize.key() == key)
+        {
+            return pageSize;
+        }
+    }
+
+    // Not a paper of the printer: a standard paper of the same key, or the stored size
+    for (int i = 0; i <= int(QPageSize::LastPageSize); ++i)
+    {
+        const QPageSize pageSize(static_cast<QPageSize::PageSizeId>(i));
+        if (pageSize.isValid() && pageSize.key() == key)
+        {
+            return pageSize;
+        }
+    }
+
+    if (size.isValid() && !size.isEmpty())
+    {
+        return QPageSize(size, QPageSize::Point, key, QPageSize::ExactMatch);
+    }
+
+    return QPageSize();
+}
+
+QList<QPageSize> PDFBatchPrinter::getPageSizes(const QString& printerName, bool pdfFile)
+{
+    QList<QPageSize> pageSizes;
+    if (!pdfFile)
+    {
+        const QPrinterInfo printerInfo = printerName.isEmpty() ? QPrinterInfo::defaultPrinter() : QPrinterInfo::printerInfo(printerName);
+        if (!printerInfo.isNull())
+        {
+            pageSizes = printerInfo.supportedPageSizes();
+        }
+    }
+
+    if (pageSizes.isEmpty())
+    {
+        pageSizes = PDFPrintDialogHelper::getStandardPageSizes();
+    }
+
+    return pageSizes;
 }
 
 // -------------------------------------------------------------------------
