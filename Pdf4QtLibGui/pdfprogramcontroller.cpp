@@ -81,6 +81,7 @@
 #include "pdfpagegeometry.h"
 #include "pdfdocxexporter.h"
 #include "pdfoperationcontrol.h"
+#include "pdfvectorsnapshot.h"
 
 #include <QSet>
 #include <QMenu>
@@ -106,6 +107,9 @@
 #include <QProgressDialog>
 #include <QEventLoop>
 #include <QTimer>
+#include <QClipboard>
+#include <QFile>
+#include <QMimeData>
 
 #include <atomic>
 #include <numeric>
@@ -700,6 +704,10 @@ void PDFProgramController::initialize(Features features,
     if (QAction* action = m_actionManager->getAction(PDFActionManager::CreateDocument))
     {
         connect(action, &QAction::triggered, this, &PDFProgramController::onActionCreateDocumentTriggered);
+    }
+    if (QAction* action = m_actionManager->getAction(PDFActionManager::CreateDocumentFromSnapshot))
+    {
+        connect(action, &QAction::triggered, this, &PDFProgramController::onActionCreateDocumentFromSnapshotTriggered);
     }
     if (QAction* action = m_actionManager->getAction(PDFActionManager::MakeSearchable))
     {
@@ -2808,6 +2816,50 @@ void PDFProgramController::onActionBatchProcessingTriggered()
 void PDFProgramController::onActionCreateDocumentTriggered()
 {
     createDocumentFromFiles(QStringList());
+}
+
+void PDFProgramController::onActionCreateDocumentFromSnapshotTriggered()
+{
+    const QMimeData* mimeData = QApplication::clipboard()->mimeData(QClipboard::Clipboard);
+    if (!mimeData || !mimeData->hasFormat(pdf::PDFVectorSnapshot::getMimeType()))
+    {
+        createDocumentFromSnapshot(QString());
+        return;
+    }
+
+    QString directory = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+    if (!m_fileInfo.originalFileName.isEmpty())
+    {
+        directory = QFileInfo(m_fileInfo.originalFileName).absolutePath();
+    }
+
+    const QString fileName = QFileDialog::getSaveFileName(m_mainWindow, tr("New PDF from Snapshot"), QDir(directory).absoluteFilePath(tr("Snapshot.pdf")), tr("Portable Document (*.pdf);;All files (*.*)"));
+    if (!fileName.isEmpty())
+    {
+        createDocumentFromSnapshot(fileName);
+    }
+}
+
+bool PDFProgramController::createDocumentFromSnapshot(const QString& fileName)
+{
+    const QMimeData* mimeData = QApplication::clipboard()->mimeData(QClipboard::Clipboard);
+    const QByteArray data = mimeData ? mimeData->data(pdf::PDFVectorSnapshot::getMimeType()) : QByteArray();
+    if (!pdf::PDFVectorSnapshot::isValid(pdf::PDFVectorSnapshot::deserialize(data)))
+    {
+        QMessageBox::information(m_mainWindow, tr("New PDF from Snapshot"), tr("The clipboard holds no snapshot. Choose Snapshot on the Home tab and drag a rectangle around a region of a page first."));
+        return false;
+    }
+
+    QFile file(fileName);
+    if (!file.open(QFile::WriteOnly | QFile::Truncate) || file.write(data) != data.size())
+    {
+        QMessageBox::critical(m_mainWindow, tr("New PDF from Snapshot"), tr("Can't write the file '%1': %2").arg(QDir::toNativeSeparators(fileName), file.errorString()));
+        return false;
+    }
+    file.close();
+
+    requestOpenDocument(fileName);
+    return true;
 }
 
 void PDFProgramController::createDocumentFromFiles(const QStringList& files)

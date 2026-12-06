@@ -161,6 +161,8 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfsheetreplace.h
     sources/pdfsheetstitch.cpp
     sources/pdfsheetstitch.h
+    sources/pdfvectorsnapshot.cpp
+    sources/pdfvectorsnapshot.h
     sources/pdfredact.cpp
     sources/pdfredact.h
     sources/pdfsheetlinks.cpp
