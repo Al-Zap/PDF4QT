@@ -53,6 +53,41 @@ void PDFPlaceMarkupTool::setMarkup(const QString& name, Creator creator, QImage 
     m_creator = std::move(creator);
     m_preview = std::move(preview);
     m_size = size;
+    m_previewProvider = nullptr;
+    m_repeated = false;
+    m_previewPageIndex = -1;
+    Q_EMIT getProxy()->repaintNeeded();
+}
+
+void PDFPlaceMarkupTool::setRepeatedMarkup(const QString& name, Creator creator, PreviewProvider previewProvider)
+{
+    m_name = name;
+    m_creator = std::move(creator);
+    m_previewProvider = std::move(previewProvider);
+    m_repeated = true;
+    m_previewPageIndex = -1;
+    m_preview = QImage();
+    m_size = QSizeF();
+    updatePreview();
+}
+
+void PDFPlaceMarkupTool::updatePreview()
+{
+    if (m_previewProvider)
+    {
+        // Before the mouse is over a page, the preview of the first page is used
+        // (the name of the next markup is displayed in the status bar)
+        const PDFInteger pageIndex = qMax(m_pageIndex, PDFInteger(0));
+        Preview preview = m_previewProvider(pageIndex);
+        m_previewPageIndex = pageIndex;
+        m_preview = std::move(preview.image);
+        m_size = preview.size;
+        if (!preview.name.isEmpty())
+        {
+            m_name = std::move(preview.name);
+        }
+    }
+
     Q_EMIT getProxy()->repaintNeeded();
 }
 
@@ -100,6 +135,12 @@ void PDFPlaceMarkupTool::mouseMoveEvent(QWidget* widget, QMouseEvent* event)
     {
         m_pageIndex = pageIndex;
         m_pagePoint = pagePoint;
+
+        if (m_previewProvider && pageIndex >= 0 && pageIndex != m_previewPageIndex)
+        {
+            updatePreview();
+        }
+
         Q_EMIT getProxy()->repaintNeeded();
     }
 }
@@ -108,7 +149,11 @@ void PDFPlaceMarkupTool::setActiveImpl(bool active)
 {
     BaseClass::setActiveImpl(active);
 
-    if (active)
+    if (active && m_repeated)
+    {
+        Q_EMIT messageDisplayRequest(tr("Click on the page to place '%1'. Each click places the next number, press Esc to stop.").arg(m_name), 10000);
+    }
+    else if (active)
     {
         Q_EMIT messageDisplayRequest(tr("Click on the page to place '%1'. Hold Shift to place more copies, press Esc to stop.").arg(m_name), 10000);
     }
@@ -152,6 +197,13 @@ std::vector<PDFObjectReference> PDFPlaceMarkupTool::placeMarkup(PDFInteger pageI
     }
 
     Q_EMIT markupPlaced();
+
+    // Next markup can be different (next number of a tag)
+    if (m_previewProvider)
+    {
+        updatePreview();
+    }
+
     return annotations;
 }
 
@@ -159,7 +211,7 @@ void PDFPlaceMarkupTool::onPointPicked(PDFInteger pageIndex, QPointF pagePoint)
 {
     placeMarkup(pageIndex, pagePoint);
 
-    if (!QGuiApplication::keyboardModifiers().testFlag(Qt::ShiftModifier))
+    if (!m_repeated && !QGuiApplication::keyboardModifiers().testFlag(Qt::ShiftModifier))
     {
         setActive(false);
     }
