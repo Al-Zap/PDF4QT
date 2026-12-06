@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "pdfwidgetannotation.h"
+#include "pdfmarkupattachmentui.h"
 #include "pdfdrawwidget.h"
 #include "pdfwidgetutils.h"
 #include "pdfwidgetformmanager.h"
@@ -35,6 +36,7 @@
 #include "pdfrenderer.h"
 #include "pdfcompiler.h"
 #include "pdftextlayout.h"
+#include "pdfvectorsnapshot.h"
 
 #include <algorithm>
 #include <cmath>
@@ -54,6 +56,7 @@
 #include <QScrollArea>
 #include <QTextEdit>
 #include <QVBoxLayout>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QStyleOptionButton>
 #include <QDrag>
@@ -2571,6 +2574,9 @@ void PDFWidgetAnnotationManager::showSelectionMenu(QPoint globalPosition, std::o
             multiplyAction->setEnabled(isModificationAllowed());
             connect(multiplyAction, &QAction::triggered, this, &PDFWidgetAnnotationManager::multiplySelectionRequested);
         }
+
+        // Commands of the plugins for the selected markups
+        Q_EMIT selectionContextMenuCreated(&menu);
     }
 
     menu.addSeparator();
@@ -2676,6 +2682,14 @@ void PDFWidgetAnnotationManager::showSelectionMenu(QPoint globalPosition, std::o
                 setSelectedAnnotationsBorderWidth(width);
             }
         });
+    }
+
+    // Files attached to the markup (site photos, cut sheets)
+    if (singleAnnotation && singleAnnotation->annotation->asMarkupAnnotation() && singleAnnotation->annotation->getType() != AnnotationType::FileAttachment)
+    {
+        menu.addSeparator();
+        PDFMarkupAttachmentUI::addMenuActions(&menu, m_proxy->getWidget(), m_document, m_selection.front().annotation, canModifyAnnotation(*singleAnnotation),
+                                              [this](const PDFModifiedDocument& document) { Q_EMIT documentModified(document); });
     }
 
     // Content of a file attachment
@@ -4644,7 +4658,98 @@ bool PDFWidgetAnnotationManager::canPasteAnnotations() const
     }
 
     const QMimeData* mimeData = QApplication::clipboard()->mimeData(QClipboard::Clipboard);
-    return mimeData && mimeData->hasFormat(PDFAnnotationManipulator::getMimeType());
+    return mimeData && (mimeData->hasFormat(PDFAnnotationManipulator::getMimeType()) || mimeData->hasFormat(PDFVectorSnapshot::getMimeType()));
+}
+
+bool PDFWidgetAnnotationManager::pasteVectorSnapshot(const QByteArray& data, std::optional<QPoint> widgetPosition)
+{
+    const PDFDocument snapshot = PDFVectorSnapshot::deserialize(data);
+    if (!m_document || !PDFVectorSnapshot::isValid(snapshot))
+    {
+        return false;
+    }
+
+    // Target page and position (center of the visible part of the page, when the
+    // snapshot is not pasted at the mouse cursor)
+    PDFInteger pageIndex = -1;
+    QPointF pagePoint;
+    if (widgetPosition)
+    {
+        pageIndex = m_proxy->getPageUnderPoint(*widgetPosition, &pagePoint);
+    }
+
+    if (pageIndex == -1)
+    {
+        const std::vector<PDFInteger> currentPages = m_proxy->getWidget()->getDrawWidget()->getCurrentPages();
+        if (currentPages.empty())
+        {
+            return false;
+        }
+        pageIndex = currentPages.front();
+        pagePoint = QPointF();
+
+        const PDFWidgetSnapshot widgetSnapshot = m_proxy->getSnapshot();
+        if (const PDFWidgetSnapshot::SnapshotItem* item = widgetSnapshot.getPageSnapshot(pageIndex))
+        {
+            bool invertible = false;
+            const QTransform deviceToPage = item->pageToDeviceMatrix.inverted(&invertible);
+            const QRectF visibleRect = item->rect.intersected(QRectF(m_proxy->getWidget()->getDrawWidget()->getWidget()->rect()));
+            if (invertible && visibleRect.isValid())
+            {
+                pagePoint = deviceToPage.map(visibleRect.center());
+            }
+        }
+    }
+
+    const PDFPage* page = m_document->getCatalog()->getPage(pageIndex);
+    if (!page || !page->getPageReference().isValid())
+    {
+        return false;
+    }
+
+    const QRectF cropBox = page->getCropBox().normalized();
+    if (pagePoint.isNull() || !cropBox.contains(pagePoint))
+    {
+        pagePoint = cropBox.center();
+    }
+
+    // Snapshot is pasted in its size (scale 1:1), a larger one is shrunk to the page
+    const int rotation = PDFVectorSnapshot::getRotationDegrees(page->getPageRotation());
+    const QSizeF displayedPageSize = page->getRotatedCropBox().size();
+    const QSizeF snapshotSize = PDFVectorSnapshot::getSize(snapshot);
+    const PDFReal scale = PDFVectorSnapshot::getFitScale(snapshotSize, displayedPageSize);
+    const QSizeF stampSize = (rotation % 180 == 0) ? snapshotSize * scale : snapshotSize.transposed() * scale;
+
+    // Keep the stamp inside the page
+    QRectF stampRect(pagePoint.x() - stampSize.width() * 0.5, pagePoint.y() - stampSize.height() * 0.5, stampSize.width(), stampSize.height());
+    if (stampRect.right() > cropBox.right())
+    {
+        stampRect.moveRight(cropBox.right());
+    }
+    if (stampRect.left() < cropBox.left())
+    {
+        stampRect.moveLeft(cropBox.left());
+    }
+    if (stampRect.bottom() > cropBox.bottom())
+    {
+        stampRect.moveBottom(cropBox.bottom());
+    }
+    if (stampRect.top() < cropBox.top())
+    {
+        stampRect.moveTop(cropBox.top());
+    }
+
+    PDFDocumentModifier modifier(m_document);
+    modifier.markAnnotationsChanged();
+    const PDFObjectReference annotation = PDFVectorSnapshot::insertSnapshot(modifier.getBuilder(), page->getPageReference(), snapshot, stampRect.center(), rotation, scale, PDFAuthorSettings::getAuthorName());
+    if (!annotation.isValid() || !modifier.finalize())
+    {
+        return false;
+    }
+
+    Q_EMIT documentModified(PDFModifiedDocument(modifier.getDocument(), nullptr, modifier.getFlags()));
+    setSelectedAnnotations({ annotation });
+    return true;
 }
 
 void PDFWidgetAnnotationManager::pasteAnnotations(std::optional<QPoint> widgetPosition, bool keepPosition)
@@ -4655,6 +4760,13 @@ void PDFWidgetAnnotationManager::pasteAnnotations(std::optional<QPoint> widgetPo
     }
 
     const QMimeData* mimeData = QApplication::clipboard()->mimeData(QClipboard::Clipboard);
+    if (!mimeData->hasFormat(PDFAnnotationManipulator::getMimeType()))
+    {
+        // Vector snapshot of a region of a page is pasted as a stamp
+        pasteVectorSnapshot(mimeData->data(PDFVectorSnapshot::getMimeType()), widgetPosition);
+        return;
+    }
+
     const PDFAnnotationManipulator::SerializedAnnotations serializedAnnotations = PDFAnnotationManipulator::deserializeAnnotations(mimeData->data(PDFAnnotationManipulator::getMimeType()));
     if (!serializedAnnotations.isValid())
     {
@@ -5298,6 +5410,81 @@ void PDFWidgetAnnotationManager::createWidgetsForMarkupAnnotations(QWidget* pare
         groupBox->setTitle(title);
         QVBoxLayout* groupBoxLayout = new QVBoxLayout(groupBox);
 
+        // File attached to the markup - a thumbnail of a photo, the name of the file
+        // and the buttons to open and save it
+        PDFMarkupAttachment attachment;
+        if (annotation != &pageAnnotation && PDFMarkupAttachmentsManager::getAttachment(&m_document->getStorage(), markupAnnotation->getSelfReference(), &attachment))
+        {
+            groupBox->setObjectName("attachmentGroupBox");
+            groupBox->setTitle(tr("File attached by %1").arg(title));
+            const PDFObjectReference attachmentReference = attachment.annotation;
+
+            const QImage thumbnail = PDFMarkupAttachmentUI::getThumbnail(m_document, attachment, PDFWidgetUtils::scaleDPI_x(groupBox, 180));
+            if (!thumbnail.isNull())
+            {
+                QPushButton* thumbnailButton = new QPushButton(groupBox);
+                thumbnailButton->setObjectName("attachmentThumbnailButton");
+                thumbnailButton->setFlat(true);
+                thumbnailButton->setIcon(QIcon(QPixmap::fromImage(thumbnail)));
+                thumbnailButton->setIconSize(thumbnail.size());
+                thumbnailButton->setCursor(Qt::PointingHandCursor);
+                thumbnailButton->setToolTip(tr("Click to open the picture"));
+                groupBoxLayout->addWidget(thumbnailButton, 0, Qt::AlignHCenter);
+                connect(thumbnailButton, &QPushButton::clicked, this, [this, parentWidget, attachmentReference]()
+                {
+                    parentWidget->close();
+                    PDFMarkupAttachmentUI::openAttachment(m_proxy->getWidget(), m_document, attachmentReference);
+                });
+            }
+
+            QLabel* fileLabel = new QLabel(groupBox);
+            fileLabel->setObjectName("attachmentFileLabel");
+            fileLabel->setWordWrap(true);
+            QString fileText = PDFMarkupAttachmentUI::getDescription(attachment);
+            if (!attachment.description.isEmpty() && attachment.description != attachment.fileName)
+            {
+                fileText += QChar('\n') + attachment.description;
+            }
+            fileLabel->setText(fileText);
+            fileLabel->setFixedWidth(PDFWidgetUtils::scaleDPI_x(fileLabel, 250));
+            groupBoxLayout->addWidget(fileLabel);
+
+            QHBoxLayout* buttonsLayout = new QHBoxLayout();
+            QPushButton* openButton = new QPushButton(tr("Open"), groupBox);
+            openButton->setObjectName("attachmentOpenButton");
+            QPushButton* saveButton = new QPushButton(tr("Save As..."), groupBox);
+            saveButton->setObjectName("attachmentSaveButton");
+            buttonsLayout->addWidget(openButton);
+            buttonsLayout->addWidget(saveButton);
+            connect(openButton, &QPushButton::clicked, this, [this, parentWidget, attachmentReference]()
+            {
+                parentWidget->close();
+                PDFMarkupAttachmentUI::openAttachment(m_proxy->getWidget(), m_document, attachmentReference);
+            });
+            connect(saveButton, &QPushButton::clicked, this, [this, parentWidget, attachmentReference]()
+            {
+                parentWidget->close();
+                PDFMarkupAttachmentUI::saveAttachment(m_proxy->getWidget(), m_document, attachmentReference);
+            });
+            if (isModificationAllowed())
+            {
+                QPushButton* removeButton = new QPushButton(tr("Remove"), groupBox);
+                removeButton->setObjectName("attachmentRemoveButton");
+                buttonsLayout->addWidget(removeButton);
+                connect(removeButton, &QPushButton::clicked, this, [this, parentWidget, attachmentReference]()
+                {
+                    parentWidget->close();
+                    PDFModifiedDocument result;
+                    if (PDFMarkupAttachmentUI::removeAttachment(m_document, attachmentReference, &result))
+                    {
+                        Q_EMIT documentModified(result);
+                    }
+                });
+            }
+            groupBoxLayout->addLayout(buttonsLayout);
+            continue;
+        }
+
         QLabel* label = new QLabel(groupBox);
         label->setTextInteractionFlags(Qt::TextBrowserInteraction);
         label->setWordWrap(true);
@@ -5324,6 +5511,21 @@ void PDFWidgetAnnotationManager::createWidgetsForMarkupAnnotations(QWidget* pare
         replyButton->setObjectName("replyButton");
         replyButton->setEnabled(false);
         frameLayout->addWidget(replyButton);
+
+        // Photos and files are attached to the markup from the popup window too
+        QPushButton* attachButton = new QPushButton(tr("Attach File..."), frameWidget);
+        attachButton->setObjectName("attachFileButton");
+        attachButton->setToolTip(tr("Attach a photo or a file (a cut sheet, a report) to the markup. It is saved in the PDF file."));
+        frameLayout->addWidget(attachButton);
+        connect(attachButton, &QPushButton::clicked, this, [this, parentWidget, annotationReference]()
+        {
+            parentWidget->close();
+            PDFModifiedDocument result;
+            if (PDFMarkupAttachmentUI::attachFiles(m_proxy->getWidget(), m_document, annotationReference, &result))
+            {
+                Q_EMIT documentModified(result);
+            }
+        });
 
         connect(replyEdit, &QTextEdit::textChanged, replyButton, [replyEdit, replyButton]() { replyButton->setEnabled(!replyEdit->toPlainText().trimmed().isEmpty()); });
         connect(replyButton, &QPushButton::clicked, this, [this, parentWidget, replyEdit, annotationReference]()

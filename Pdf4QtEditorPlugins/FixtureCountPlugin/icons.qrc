@@ -18,6 +18,7 @@
         <file>schedule.svg</file>
         <file>submittal.svg</file>
         <file>schedule-check.svg</file>
+        <file>plan-review.svg</file>
         <file>wire-run.svg</file>
         <file>takeoff.svg</file>
     </qresource>

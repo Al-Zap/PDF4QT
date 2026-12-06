@@ -458,6 +458,13 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     ui->menuFile->addAction(m_createDocumentAction);
     m_actionManager->setAction(PDFActionManager::CreateDocument, m_createDocumentAction);
 
+    // New PDF document from the vector snapshot of the clipboard
+    QAction* createDocumentFromSnapshotAction = new QAction(QIcon(":/resources/screenshot-tool.svg"), tr("New PDF from &Snapshot..."), this);
+    createDocumentFromSnapshotAction->setObjectName("actionCreateDocumentFromSnapshot");
+    createDocumentFromSnapshotAction->setToolTip(tr("Save the region copied by Snapshot as a new PDF document (vectors, scalable) and open it"));
+    ui->menuFile->addAction(createDocumentFromSnapshotAction);
+    m_actionManager->setAction(PDFActionManager::CreateDocumentFromSnapshot, createDocumentFromSnapshotAction);
+
     // Sheets replaced by a new revision, the markups stay on them
     m_replaceSheetsAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-replace-sheets")), tr("&Replace Sheets..."), this);
     m_replaceSheetsAction->setObjectName("actionReplaceSheets");
@@ -472,6 +479,14 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     m_splitViewAction->setToolTip(tr("Show a second pane next to the document: another page of the document, or another file (for example the previous revision of a sheet)"));
     connect(m_splitViewAction, &QAction::toggled, this, &PDFEditorMainWindow::setSplitViewVisible);
     ui->menuView->addAction(m_splitViewAction);
+
+    // Several files as one plan set (the panel belongs to the window with the tabs)
+    m_planSetAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-plan-set")), tr("Plan &Set"), this);
+    m_planSetAction->setObjectName("actionPlanSet");
+    m_planSetAction->setCheckable(true);
+    m_planSetAction->setEnabled(false);
+    m_planSetAction->setToolTip(tr("Open several PDF files as one plan set: one sheet list, one markups list, one count, one takeoff and Find in all files"));
+    ui->menuView->addAction(m_planSetAction);
     m_actionManager->setAction(PDFActionManager::Optimize, ui->actionOptimize);
     m_actionManager->setAction(PDFActionManager::OptimizeImages, ui->actionOptimizeImages);
     m_actionManager->setAction(PDFActionManager::Sanitize, ui->actionSanitize);
@@ -540,6 +555,7 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     addAction(zoomBoxAction);
     m_actionManager->setAction(PDFActionManager::ToolZoomBox, zoomBoxAction);
     m_actionManager->setAction(PDFActionManager::ToolScreenshot, ui->actionScreenshot);
+    ui->actionScreenshot->setToolTip(tr("Snapshot: drag a rectangle to copy the region as vectors - Ctrl+V pastes it onto any page as a stamp, which can be moved and resized - and as an image for other applications"));
     m_actionManager->setAction(PDFActionManager::ToolExtractImage, ui->actionExtractImage);
     m_actionManager->setAction(PDFActionManager::BookmarkPage, ui->actionBookmarkPage);
     m_actionManager->setAction(PDFActionManager::BookmarkGoToNext, ui->actionGotoNextBookmark);
@@ -1205,6 +1221,7 @@ void PDFEditorMainWindow::createRibbon()
     // Scanner (plugin) is in front of the optimization
     group = m_ribbon->getGroup("convert", "create", tr("Create"));
     group->addLargeAction(m_createDocumentAction, tr("From Files"));
+    group->addLargeAction(m_actionManager->getAction(PDFActionManager::CreateDocumentFromSnapshot), tr("From Snapshot"));
 
     group = m_ribbon->getGroup("convert", "batch", tr("Batch"));
     group->addLargeAction(ui->actionBatchProcessing, tr("Batch Process"));
@@ -1225,6 +1242,7 @@ void PDFEditorMainWindow::createRibbon()
     group->addLargeAction(m_navigationPaneAction);
     group->addLargeAction(ui->actionFullscreenMode, tr("Full Screen"));
     group->addLargeAction(m_splitViewAction, tr("Split View"));
+    group->addLargeAction(m_planSetAction, tr("Plan Set"));
 
     group = m_ribbon->getGroup("view", "layout", tr("Page Layout"));
     group->addSmallAction(ui->actionPageLayoutSinglePage);
@@ -1575,8 +1593,14 @@ QMenu* PDFEditorMainWindow::addPluginUserInterface(pdf::PDFPlugin* plugin,
                              { "dimensiontool_CalibrateAction", "dimensiontool_ScaleAction", "dimensiontool_ScaleRegionAction" },
                              { "dimensiontool_ScalePerSheetAction", "dimensiontool_SnapToDrawingAction", "dimensiontool_ShowScaleRegionsAction" }, texts);
         Helper::placeActions(m_ribbon->getGroup("measure", "measure", tr("Measure")), remainingActions, measureTools.mid(0, 3), measureTools.mid(3), texts);
-        Helper::placeActions(m_ribbon->getGroup("measure", "multiply", tr("Copies")), remainingActions, { "dimensiontool_MultiplyAction" }, { },
-                             { { "dimensiontool_MultiplyAction", tr("Multiply") } });
+        Helper::placeActions(m_ribbon->getGroup("measure", "multiply", tr("Shapes")), remainingActions,
+                             { "dimensiontool_MultiplyAction", "dimensiontool_DrawingLineAction" },
+                             { "dimensiontool_OffsetAction", "dimensiontool_RoundCornersAction", "dimensiontool_ConvertMarkupAction" },
+                             { { "dimensiontool_MultiplyAction", tr("Multiply") },
+                               { "dimensiontool_DrawingLineAction", tr("Pick Line") },
+                               { "dimensiontool_OffsetAction", tr("Offset") },
+                               { "dimensiontool_RoundCornersAction", tr("Round Corners") },
+                               { "dimensiontool_ConvertMarkupAction", tr("Convert To") } });
         Helper::placeActions(m_ribbon->getGroup("measure", "results", tr("Measurements")), remainingActions,
                              { "dimensiontool_ShowDimensionsAction", "dimensiontool_ExportAction" },
                              { "dimensiontool_ConvertToAnnotationsAction", "dimensiontool_ClearDimensionsAction", "dimensiontool_SettingsAction" }, texts);
@@ -1617,8 +1641,9 @@ QMenu* PDFEditorMainWindow::addPluginUserInterface(pdf::PDFPlugin* plugin,
                              { "lighting_FootcandleStatsAction", "lighting_CodeCheckAction" }, { },
                              { { "lighting_FootcandleStatsAction", tr("Grid Stats") }, { "lighting_CodeCheckAction", tr("Code Check") } });
         Helper::placeActions(m_ribbon->getGroup("lighting", "schedule", tr("Schedule")), remainingActions,
-                             { "lighting_ReadScheduleAction", "lighting_ScheduleCheckAction", "lighting_SubmittalPackageAction" }, { },
-                             { { "lighting_ReadScheduleAction", tr("Read Schedule") }, { "lighting_ScheduleCheckAction", tr("Check Plan") }, { "lighting_SubmittalPackageAction", tr("Submittal") } });
+                             { "lighting_ReadScheduleAction", "lighting_ScheduleCheckAction", "lighting_PlanReviewAction", "lighting_SubmittalPackageAction" }, { },
+                             { { "lighting_ReadScheduleAction", tr("Read Schedule") }, { "lighting_ScheduleCheckAction", tr("Check Plan") }, { "lighting_SubmittalPackageAction", tr("Submittal") },
+                               { "lighting_PlanReviewAction", tr("Review Checks") } });
         Helper::placeActions(m_ribbon->getGroup("lighting", "wire", tr("Wire Takeoff")), remainingActions,
                              { "lighting_WireRunAction", "lighting_WireTakeoffAction" }, { },
                              { { "lighting_WireRunAction", tr("Wire Run") }, { "lighting_WireTakeoffAction", tr("Takeoff") } });
@@ -1628,8 +1653,8 @@ QMenu* PDFEditorMainWindow::addPluginUserInterface(pdf::PDFPlugin* plugin,
     {
         std::vector<QAction*> remainingActions = actions;
         PDFRibbonGroup* group = m_ribbon->getGroup("edit", "content", tr("Page Content"));
-        Helper::placeActions(group, remainingActions, { "editortool_editPageTextAction", "editortool_activateAction", "editortool_createTextAction" }, { "editortool_replacePageTextAction" },
-                             { { "editortool_editPageTextAction", tr("Edit Text") }, { "editortool_replacePageTextAction", tr("Replace Text") } });
+        Helper::placeActions(group, remainingActions, { "editortool_editPageTextAction", "editortool_activateAction", "editortool_createTextAction" }, { "editortool_addPageTextAction", "editortool_replacePageTextAction" },
+                             { { "editortool_editPageTextAction", tr("Edit Text") }, { "editortool_addPageTextAction", tr("Add Text") }, { "editortool_replacePageTextAction", tr("Replace Text") } });
         Helper::placeRemainingActions(group, remainingActions, tr("Insert"), Helper::getThemedIcon(QStringLiteral("annot-polygon")), { "editortool_undoAction", "editortool_redoAction", "editortool_clearAction" });
         Helper::placeActions(group, remainingActions, { }, { "editortool_undoAction", "editortool_redoAction", "editortool_clearAction" });
     }

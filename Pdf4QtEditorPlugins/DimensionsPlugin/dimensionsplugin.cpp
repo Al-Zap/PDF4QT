@@ -379,6 +379,8 @@ void DimensionsPlugin::setWidget(pdf::PDFWidget* widget)
         return info;
     }, this);
 
+    createMarkupShapeController();
+
     connect(m_showDimensionsAction, &QAction::triggered, this, &DimensionsPlugin::onShowDimensionsTriggered);
     connect(m_clearDimensionsAction, &QAction::triggered, this, &DimensionsPlugin::onClearDimensionsTriggered);
     connect(m_convertToAnnotationsAction, &QAction::triggered, this, &DimensionsPlugin::onConvertToAnnotationsTriggered);
@@ -667,6 +669,11 @@ void DimensionsPlugin::setDocument(const pdf::PDFModifiedDocument& document)
         m_multiplyController->setDocument(document);
     }
 
+    if (m_markupShapeController)
+    {
+        m_markupShapeController->setDocument(document);
+    }
+
     // Keys of the sheets with their own scales, the page content may change now
     std::map<pdf::PDFObjectReference, QString> previousKeys;
     if (document.hasReset() || document.hasPageContentsChanged())
@@ -822,6 +829,14 @@ std::vector<QAction*> DimensionsPlugin::getActions() const
         {
             result.push_back(nullptr);
             result.push_back(m_multiplyController->getAction());
+        }
+
+        if (m_markupShapeController)
+        {
+            result.push_back(m_markupShapeController->getOffsetAction());
+            result.push_back(m_markupShapeController->getRoundCornersAction());
+            result.push_back(m_markupShapeController->getConvertAction());
+            result.push_back(m_markupShapeController->getDrawingLineAction());
         }
     }
 
@@ -1743,6 +1758,84 @@ std::vector<QStringList> DimensionsPlugin::getAnnotationExportRows() const
     }
 
     return rows;
+}
+
+void DimensionsPlugin::createMarkupShapeController()
+{
+    auto scaleFunction = [this](pdf::PDFInteger pageIndex, const QPointF& point)
+    {
+        MarkupShapeController::ScaleInfo info;
+        const DimensionsPluginSettings& settings = getSettings();
+        ScaleSource source = ScaleSource::Default;
+        const DimensionScale scale = getScaleForPoint(pageIndex, point, &source);
+        info.realPerPageUnit = getUserUnit(pageIndex) * scale.getScaleFactor() * settings.lengthUnit.scale;
+        info.unitSymbol = settings.lengthUnit.isFeetAndInches() ? tr("ft") : settings.lengthUnit.symbol;
+        info.scaleText = getScaleForDisplay(scale).getRatioText();
+        if (source == ScaleSource::Default)
+        {
+            info.scaleText = tr("%1 (the sheet is not calibrated)").arg(info.scaleText);
+        }
+        return info;
+    };
+
+    auto measurementFunction = [this](pdf::PDFInteger pageIndex, pdf::PDFMarkupShapes::Target target, const std::vector<QPointF>& points)
+    {
+        return createShapeMeasurement(pageIndex, target, points);
+    };
+
+    // Subjects given to the markups by default, they are replaced by the subject of the measurement
+    QStringList genericSubjects = { "Line", "Arrow", "Polyline", "PolyLine", "Polygon", "Square", "Rectangle", "Cloud",
+                                    "Length", "Perimeter", "Area", "Polyline Length", "Polygon Area", "Rectangle Area", "Distance" };
+    for (Dimension::Type type : { Dimension::Linear, Dimension::Perimeter, Dimension::Area, Dimension::Angular, Dimension::Polyline })
+    {
+        genericSubjects << getDimensionTypeName(type);
+    }
+
+    m_markupShapeController = new MarkupShapeController(m_widget, scaleFunction, measurementFunction, genericSubjects, this);
+    m_markupShapeController->setLineFunctions([this](pdf::PDFInteger pageIndex, const std::vector<QPointF>& points, bool isArea)
+    {
+        const Dimension dimension = createShapeDimension(pageIndex, points, isArea);
+        if (dimension.getPolygon().empty())
+        {
+            return false;
+        }
+
+        onDimensionCreated(dimension);
+        return true;
+    },
+    [this](pdf::PDFInteger pageIndex, const std::vector<QPointF>& points, bool isArea)
+    {
+        return getDimensionText(createShapeDimension(pageIndex, points, isArea));
+    });
+}
+
+Dimension DimensionsPlugin::createShapeDimension(pdf::PDFInteger pageIndex, const std::vector<QPointF>& points, bool isArea) const
+{
+    if (points.size() < (isArea ? 3 : 2))
+    {
+        return Dimension();
+    }
+
+    const Dimension::Type type = isArea ? Dimension::Area : (points.size() == 2 ? Dimension::Linear : Dimension::Polyline);
+    const std::vector<QPointF> polygon = isArea ? getClosedPolygon(points) : points;
+    Dimension dimension(type, pageIndex, Dimension::computeMeasuredValue(type, polygon, getUserUnit(pageIndex)), polygon);
+    dimension.setScale(getScaleFromViewport(pageIndex, polygon.front()));
+    return dimension;
+}
+
+pdf::PDFMarkupShapes::Measurement DimensionsPlugin::createShapeMeasurement(pdf::PDFInteger pageIndex, pdf::PDFMarkupShapes::Target target, const std::vector<QPointF>& points) const
+{
+    pdf::PDFMarkupShapes::Measurement measurement;
+    const Dimension dimension = createShapeDimension(pageIndex, points, target == pdf::PDFMarkupShapes::Target::AreaMeasurement);
+    if (dimension.getPolygon().empty())
+    {
+        return measurement;
+    }
+
+    measurement.measure = createMeasureDictionary(dimension);
+    measurement.contents = getDimensionText(dimension);
+    measurement.subject = getDimensionTypeName(dimension.getType());
+    return measurement;
 }
 
 void DimensionsPlugin::onDimensionCreated(Dimension dimension)

@@ -202,6 +202,17 @@ public:
     /// \param tolerance Maximal distance in page coordinates
     Result find(QPointF point, PDFReal tolerance) const;
 
+    /// Returns the line of the drawing under the point - the segment nearest to
+    /// the point and the segments connected to it end to end, as long as the line
+    /// does not branch (a property line, a curb or an edge of pavement drawn by CAD
+    /// as a polyline or as separate segments). Repeated segments (a line drawn
+    /// twice) do not count as a branch. Returns an empty vector, if no segment
+    /// lies within the tolerance.
+    /// \param point Point in page coordinates
+    /// \param tolerance Maximal distance of the picked segment from the point
+    /// \param[out] isClosed Set to true, if the line returns to its start
+    std::vector<QPointF> traceLine(QPointF point, PDFReal tolerance, bool* isClosed = nullptr) const;
+
     /// Returns count of the indexed segments
     size_t getSegmentCount() const { return m_segments.size(); }
 
@@ -234,6 +245,9 @@ private:
     /// Calls the function for each cell, through which the segment passes
     template<typename Function>
     void forEachSegmentCell(const Segment& segment, Function function) const;
+
+    /// Returns the indices of the segments in the cells around the rectangle (sorted, unique)
+    std::vector<uint32_t> getCandidates(const QRectF& rectangle) const;
 
     int getCellColumn(PDFReal x) const;
     int getCellRow(PDFReal y) const;

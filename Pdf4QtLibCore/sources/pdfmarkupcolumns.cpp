@@ -25,6 +25,7 @@
 #include "pdfdocument.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfestimate.h"
+#include "pdfbluebeam.h"
 
 #include <QDir>
 #include <QDate>
@@ -59,11 +60,58 @@ public:
     static QJsonObject pdfToJson(const PDFObjectStorage* storage, const PDFDictionary* dictionary);
 
     static int findColumn(const PDFMarkupColumns& columns, const QString& name);
+
+    /// Converts a value of a Bluebeam custom column to the form of the column
+    /// (checks Yes / empty, numbers without the currency, dates yyyy-MM-dd)
+    static QString normalizeBluebeamValue(const PDFMarkupColumn& column, const QString& value);
     static QString normalizeName(const QString& name) { return name.simplified().toLower(); }
     static PDFMarkupColumn createColumn(const QString& name, PDFMarkupColumnType type, const QString& unit, int decimals,
                                         PDFMarkupColumnTotal total, const QString& defaultValue, std::vector<PDFMarkupKind> kinds,
                                         const QString& formula = QString());
 };
+
+QString PDFMarkupColumnSetHelper::normalizeBluebeamValue(const PDFMarkupColumn& column, const QString& value)
+{
+    QString text = value.trimmed();
+    switch (column.type)
+    {
+        case PDFMarkupColumnType::Check:
+        {
+            const QString key = text.toLower();
+            return (key.isEmpty() || key == "no" || key == "false" || key == "0" || key == "off") ? QString() : QStringLiteral("Yes");
+        }
+
+        case PDFMarkupColumnType::Number:
+        {
+            text.remove(QChar('$')).remove(QChar(',')).remove(QChar(0x20AC)).remove(QChar(0x00A3));
+            text = text.trimmed();
+            break;
+        }
+
+        case PDFMarkupColumnType::Date:
+        {
+            for (const char* format : { "yyyy-MM-dd", "M/d/yyyy", "M/d/yy", "d.M.yyyy" })
+            {
+                const QDate date = QDate::fromString(text.section(QChar(' '), 0, 0), QLatin1String(format));
+                if (date.isValid())
+                {
+                    return date.toString(Qt::ISODate);
+                }
+            }
+            break;
+        }
+
+        default:
+            break;
+    }
+
+    QString normalized;
+    if (PDFMarkupColumnSet::normalizeValue(column, text, normalized))
+    {
+        return normalized;
+    }
+    return text;
+}
 
 QString PDFMarkupColumnSetHelper::getTypeKey(PDFMarkupColumnType type)
 {
@@ -375,14 +423,9 @@ PDFMarkupColumns PDFMarkupColumnSet::getColumns(const PDFDocument* document)
     }
 
     const PDFObject& columnsObject = storage->getObject(catalogDictionary->get(COLUMNS_KEY));
-    if (!columnsObject.isArray())
-    {
-        return columns;
-    }
-
     std::set<QString> ids;
-    const PDFArray* array = columnsObject.getArray();
-    for (size_t i = 0, count = array->getCount(); i < count; ++i)
+    const PDFArray* array = columnsObject.isArray() ? columnsObject.getArray() : nullptr;
+    for (size_t i = 0, count = array ? array->getCount() : 0; i < count; ++i)
     {
         PDFMarkupColumn column = PDFMarkupColumn::fromJson(PDFMarkupColumnSetHelper::pdfToJson(storage, storage->getDictionaryFromObject(array->getItem(i))));
         if (column.name.isEmpty())
@@ -397,6 +440,7 @@ PDFMarkupColumns PDFMarkupColumnSet::getColumns(const PDFDocument* document)
         columns.push_back(std::move(column));
     }
 
+    PDFBluebeam::addMarkupColumns(document, columns);
     return columns;
 }
 
@@ -696,6 +740,15 @@ void PDFMarkupColumnSet::evaluate(const PDFMarkupColumnsPtr& columns, PDFMarkups
 
         auto it = values.find(column.id);
         columnValue.raw = it != values.cend() ? it->second : QString();
+        if (columnValue.raw.isEmpty() && column.bluebeamIndex >= 0)
+        {
+            // Value of the Bluebeam custom column
+            auto bluebeamIt = values.find(QString::fromLatin1(PDFBluebeam::VALUE_KEY_PREFIX) + QString::number(column.bluebeamIndex));
+            if (bluebeamIt != values.cend())
+            {
+                columnValue.raw = PDFMarkupColumnSetHelper::normalizeBluebeamValue(column, bluebeamIt->second);
+            }
+        }
         states[i] = 2;
 
         if (!columnValue.applies)

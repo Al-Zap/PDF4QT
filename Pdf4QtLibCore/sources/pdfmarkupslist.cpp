@@ -23,6 +23,7 @@
 #include "pdfmarkupslist.h"
 #include "pdfmarkuplayers.h"
 #include "pdfmarkupcolumns.h"
+#include "pdfbluebeam.h"
 #include "pdfaction.h"
 #include "pdfannotation.h"
 #include "pdfannotationmanipulator.h"
@@ -478,6 +479,14 @@ PDFMarkupsListItems PDFMarkupsList::collect(const PDFDocument* document)
 
         PDFMarkupsListItem& item = items[it->second];
         const PDFMarkupAnnotation* markupAnnotation = reply.annotation->asMarkupAnnotation();
+
+        // Files attached to the markup (or to its replies) are not the discussion
+        PDFMarkupAttachment attachment;
+        if (PDFMarkupAttachmentsManager::getAttachment(storage, reply.annotation->getSelfReference(), &attachment))
+        {
+            item.attachments.push_back(std::move(attachment));
+            continue;
+        }
         const PDFTextAnnotation* textAnnotation = dynamic_cast<const PDFTextAnnotation*>(reply.annotation.data());
 
         // Jakub Melka: the parser of the text annotation fills in the default state
@@ -506,7 +515,9 @@ PDFMarkupsListItems PDFMarkupsList::collect(const PDFDocument* document)
     {
         for (PDFMarkupsListItem& item : items)
         {
-            PDFMarkupColumnSet::evaluate(columns, item, PDFMarkupColumnSet::getValues(storage, item.annotation));
+            PDFMarkupColumnSet::Values values = PDFMarkupColumnSet::getValues(storage, item.annotation);
+            PDFBluebeam::addColumnValues(storage, item.annotation, values);
+            PDFMarkupColumnSet::evaluate(columns, item, values);
         }
     }
 
@@ -870,6 +881,8 @@ QString PDFMarkupsList::getColumnTitle(Column column)
             return PDFTranslationContext::tr("Date");
         case ColumnReplies:
             return PDFTranslationContext::tr("Replies");
+        case ColumnAttachments:
+            return PDFTranslationContext::tr("Attachments");
         case ColumnLayer:
             return PDFTranslationContext::tr("Layer");
         default:
@@ -946,6 +959,15 @@ QString PDFMarkupsList::getCellText(const PDFMarkupsListItem& item, Column colum
             return item.modified.isValid() ? item.modified.toLocalTime().toString("yyyy-MM-dd HH:mm") : QString();
         case ColumnReplies:
             return item.replyCount > 0 ? QString::number(item.replyCount) : QString();
+        case ColumnAttachments:
+        {
+            QStringList fileNames;
+            for (const PDFMarkupAttachment& attachment : item.attachments)
+            {
+                fileNames << attachment.fileName;
+            }
+            return fileNames.join(QStringLiteral(", "));
+        }
         case ColumnLayer:
             return item.hidden ? (item.layer.isEmpty() ? PDFTranslationContext::tr("(hidden)") : PDFTranslationContext::tr("%1 (hidden)").arg(item.layer)) : item.layer;
         default:
@@ -978,6 +1000,7 @@ std::vector<QStringList> PDFMarkupsList::createTable(const PDFMarkupsListItems& 
            << getColumnTitle(ColumnDate)
            << PDFTranslationContext::tr("Color")
            << getColumnTitle(ColumnReplies)
+           << getColumnTitle(ColumnAttachments)
            << getColumnTitle(ColumnLayer);
 
     // Custom columns - numbers without the unit (the unit is in the header), so they can be summed
@@ -1012,6 +1035,7 @@ std::vector<QStringList> PDFMarkupsList::createTable(const PDFMarkupsListItems& 
             << getCellText(item, ColumnDate)
             << (item.color.isValid() ? item.color.name() : QString())
             << item.replies.join(QStringLiteral(" | "))
+            << getCellText(item, ColumnAttachments).replace(QStringLiteral(", "), QStringLiteral(" | "))
             << getCellText(item, ColumnLayer);
         if (columns)
         {
