@@ -93,6 +93,8 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfcustomstamp.h
     sources/pdftoolchest.cpp
     sources/pdftoolchest.h
+    sources/pdfsequence.cpp
+    sources/pdfsequence.h
     sources/pdfmultimedia.cpp
     sources/pdfmultimedia.h
     sources/pdfobject.cpp
