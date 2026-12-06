@@ -23,6 +23,7 @@
 #include "pdfmarkupslist.h"
 #include "pdfmarkuplayers.h"
 #include "pdfmarkupcolumns.h"
+#include "pdfbluebeam.h"
 #include "pdfaction.h"
 #include "pdfannotation.h"
 #include "pdfannotationmanipulator.h"
@@ -506,7 +507,9 @@ PDFMarkupsListItems PDFMarkupsList::collect(const PDFDocument* document)
     {
         for (PDFMarkupsListItem& item : items)
         {
-            PDFMarkupColumnSet::evaluate(columns, item, PDFMarkupColumnSet::getValues(storage, item.annotation));
+            PDFMarkupColumnSet::Values values = PDFMarkupColumnSet::getValues(storage, item.annotation);
+            PDFBluebeam::addColumnValues(storage, item.annotation, values);
+            PDFMarkupColumnSet::evaluate(columns, item, values);
         }
     }
 

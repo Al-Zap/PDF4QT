@@ -110,6 +110,8 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfcustomstamp.cpp
     sources/pdfcustomstamp.h
     sources/pdftoolchest.cpp
+    sources/pdfbluebeam.cpp
+    sources/pdfbluebeam.h
     sources/pdftoolchest.h
     sources/pdfsequence.cpp
     sources/pdfsequence.h
