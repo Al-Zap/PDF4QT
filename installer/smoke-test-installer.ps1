@@ -70,13 +70,13 @@ Write-Host 'Update started by the editor'
 $process = Start-Process -FilePath $Installer -ArgumentList @('/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/RELAUNCH', "/LOG=`"$(Join-Path $logDir 'relaunch.log')`"") -Wait -PassThru
 Check ($process.ExitCode -eq 0) "update installer exit code is 0 (was $($process.ExitCode))"
 Check-Installed
-$editor = $null
-$deadline = (Get-Date).AddSeconds(60)
-while (($null -eq $editor) -and ((Get-Date) -lt $deadline)) {
-    $editor = Get-Process -Name 'Pdf4QtEditor' -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$appDir\*" } | Select-Object -First 1
-    if ($null -eq $editor) { Start-Sleep -Seconds 1 }
-}
-Check ($null -ne $editor) 'editor started again after the update (/RELAUNCH)'
+# The installer logs the start of the editor (a [Run] entry); the process itself may end at once (the dummy
+# files of installer-check.yml) or keep running (a real build), so the log is checked, not the process
+$relaunchLog = Get-Content (Join-Path $logDir 'relaunch.log') -Raw
+Check ($relaunchLog -match '-- Run entry --[\s\S]*?Filename: .*\\Pdf4QtEditor\.exe') 'editor started again after the update (/RELAUNCH)'
+$normalLog = Get-Content (Join-Path $logDir 'update.log') -Raw
+Check (-not ($normalLog -match '-- Run entry --')) 'editor not started by a silent install without /RELAUNCH'
+Start-Sleep -Seconds 2
 Get-Process -Name 'Pdf4QtEditor' -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Seconds 2
 
