@@ -829,7 +829,7 @@
     <string>Save &amp;Flattened Copy...</string>
    </property>
    <property name="toolTip">
-    <string>Save a copy with the form values burned into the pages, so they can't be changed</string>
+    <string>Save a copy with the markups and the form values burned into the pages, so they can't be moved, changed or deleted</string>
    </property>
   </action>
   <action name="actionSave_As">
