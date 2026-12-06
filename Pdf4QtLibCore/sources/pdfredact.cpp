@@ -716,6 +716,16 @@ PDFDocument PDFRedact::perform(Options options)
 
     for (size_t pageIndex = 0; pageIndex < catalog->getPageCount(); ++pageIndex)
     {
+        if (PDFOperationControl::isOperationCancelled(m_operationControl))
+        {
+            return PDFDocument();
+        }
+
+        if (m_progressCallback)
+        {
+            m_progressCallback(pageIndex, catalog->getPageCount());
+        }
+
         const PDFPage* page = catalog->getPage(pageIndex);
         const PDFObjectReference pageReference = page->getPageReference();
 
