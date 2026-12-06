@@ -25,6 +25,7 @@
 #define LIGHTINGTOOLS_H
 
 #include "lightingdialogs.h"
+#include "pdfsubmittalpackage.h"
 
 #include <QObject>
 
@@ -111,10 +112,15 @@ private:
     void onPlaceSetLegendTriggered();
     void onUpdateTablesTriggered();
     void onWireTakeoffTriggered();
+    void onSubmittalPackageTriggered();
+
+    /// Shows the dialog of the submittal package with the items
+    void showSubmittalPackage(const pdf::PDFSubmittalItems& items);
     void onPlacePointPicked(pdf::PDFInteger pageIndex, QPolygonF points);
     void onFootcandleAreaPicked(pdf::PDFInteger pageIndex, QPolygonF points);
     void onCodeCheckAreaPicked(pdf::PDFInteger pageIndex, QPolygonF points);
     void onScheduleAreaPicked(pdf::PDFInteger pageIndex, QPolygonF points);
+    void onScheduleCheckAreaPicked(pdf::PDFInteger pageIndex, QPolygonF points);
     void onWireRunPicked(pdf::PDFInteger pageIndex, QPolygonF points);
 
     /// Shows the code check of the areas and places its table next to the area
@@ -123,6 +129,17 @@ private:
     /// \param areas Calculation areas
     /// \param sourceText Text describing, where the values come from
     void showCodeCheck(pdf::PDFInteger pageIndex, const QPolygonF& points, const LightingCalcAreas& areas, const QString& sourceText);
+
+    /// Checks the plan against the schedule read from the area and shows the result
+    /// \param pageIndex Index of the page of the schedule
+    /// \param points Area of the schedule
+    /// \param table Table of the schedule
+    /// \param scheduleDialog Dialog, in which the columns were chosen, or nullptr
+    void showScheduleCheck(pdf::PDFInteger pageIndex, const QPolygonF& points, const FixtureScheduleTable& table, const FixtureScheduleDialog* scheduleDialog);
+
+    /// Returns the tags of all sheets (words, which can be fixture tags), the
+    /// sheets are read with a progress dialog. Returns false, if cancelled.
+    bool collectPageTags(std::map<pdf::PDFInteger, FixtureTag::Tags>& pageTags);
 
     /// Starts the placement of a table by a click on the sheet
     void startPlacement(Placement placement);
@@ -162,6 +179,8 @@ private:
     QAction* m_footcandleAction;
     QAction* m_codeCheckAction;
     QAction* m_scheduleAction;
+    QAction* m_submittalAction;
+    QAction* m_scheduleCheckAction;
     QAction* m_wireRunAction;
     QAction* m_wireTakeoffAction;
     QAction* m_placeAction;
@@ -170,6 +189,7 @@ private:
     LightingShapeTool* m_footcandleTool;
     LightingShapeTool* m_codeCheckTool;
     LightingShapeTool* m_scheduleTool;
+    LightingShapeTool* m_scheduleCheckTool;
     LightingShapeTool* m_wireRunTool;
 
     Placement m_placement;

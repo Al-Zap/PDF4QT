@@ -24,6 +24,7 @@
 #define PDFTOOLABSTRACTAPPLICATION_H
 
 #include "pdfglobal.h"
+#include "pdfdocumentcreator.h"
 #include "pdfoutputformatter.h"
 #include "pdfdocument.h"
 #include "pdfdocumenttextflow.h"
@@ -181,6 +182,21 @@ struct PDFToolVisualCompareOptions
     /// Page ranges of the old and new document (empty = all pages)
     QString oldPages;
     QString newPages;
+
+    /// Description of the first invalid value of an option (empty = all options are valid)
+    QString invalidArgument;
+};
+
+/// Options of the command 'create'
+struct PDFToolCreateOptions
+{
+    pdf::PDFDocumentCreatorSettings settings;
+
+    /// Files, which can't be converted, are skipped (otherwise they fail the document)
+    bool skipFailedFiles = false;
+
+    /// An existing output file is replaced
+    bool overwrite = false;
 
     /// Description of the first invalid value of an option (empty = all options are valid)
     QString invalidArgument;
@@ -367,6 +383,9 @@ struct PDFToolOptions
 
     // For option 'Batch'
     PDFToolBatchOptions batch;
+
+    // For option 'Unite' of the command 'create'
+    PDFToolCreateOptions create;
 
     // For option 'Encrypt'
     pdf::PDFSecurityHandlerFactory::Algorithm encryptionAlgorithm = pdf::PDFSecurityHandlerFactory::Algorithm::AES_256;

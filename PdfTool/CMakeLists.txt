@@ -56,6 +56,8 @@ add_executable(PdfTool
     pdftoolbatch.h
     pdftoolseparate.cpp 
     pdftoolstatistics.cpp 
+    pdftoolcreate.cpp
+    pdftoolcreate.h
     pdftoolunite.cpp 
     pdftoolverifysignatures.cpp 
     pdftoolxml.cpp

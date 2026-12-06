@@ -24,6 +24,8 @@
 #include "lightingtools.h"
 #include "countlegend.h"
 #include "lightingshapetool.h"
+#include "submittalpackagedialog.h"
+#include "pdfcompiler.h"
 
 #include "pdfcms.h"
 #include "pdfdocumentbuilder.h"
@@ -38,11 +40,14 @@
 
 #include <QAction>
 #include <QCoreApplication>
+#include <QDesktopServices>
+#include <QUrl>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QMessageBox>
+#include <QProgressDialog>
 #include <QSettings>
 
 namespace pdfplugin
@@ -59,6 +64,8 @@ LightingTools::LightingTools(QObject* parent) :
     m_footcandleAction(nullptr),
     m_codeCheckAction(nullptr),
     m_scheduleAction(nullptr),
+    m_submittalAction(nullptr),
+    m_scheduleCheckAction(nullptr),
     m_wireRunAction(nullptr),
     m_wireTakeoffAction(nullptr),
     m_placeAction(nullptr),
@@ -66,6 +73,7 @@ LightingTools::LightingTools(QObject* parent) :
     m_footcandleTool(nullptr),
     m_codeCheckTool(nullptr),
     m_scheduleTool(nullptr),
+    m_scheduleCheckTool(nullptr),
     m_wireRunTool(nullptr),
     m_placement(Placement::None),
     m_lastConductors(3),
@@ -87,6 +95,8 @@ void LightingTools::initialize(pdf::PDFWidget* widget, pdf::IPluginDataExchange*
     m_footcandleAction = new QAction(QIcon(":/pdfplugins/fixturecount/footcandle.svg"), tr("&Footcandle Grid Stats"), this);
     m_codeCheckAction = new QAction(QIcon(":/pdfplugins/fixturecount/code-check.svg"), tr("Lighting &Code Check"), this);
     m_scheduleAction = new QAction(QIcon(":/pdfplugins/fixturecount/schedule.svg"), tr("Read Fixture &Schedule"), this);
+    m_submittalAction = new QAction(QIcon(":/pdfplugins/fixturecount/submittal.svg"), tr("Submittal &Package..."), this);
+    m_scheduleCheckAction = new QAction(QIcon(":/pdfplugins/fixturecount/schedule-check.svg"), tr("Check Plan Against Sc&hedule"), this);
     m_wireRunAction = new QAction(QIcon(":/pdfplugins/fixturecount/wire-run.svg"), tr("&Wire Run"), this);
     m_wireTakeoffAction = new QAction(QIcon(":/pdfplugins/fixturecount/takeoff.svg"), tr("Wire &Takeoff..."), this);
     m_placeAction = new QAction(tr("Place Table"), this);
@@ -97,6 +107,8 @@ void LightingTools::initialize(pdf::PDFWidget* widget, pdf::IPluginDataExchange*
     m_footcandleAction->setObjectName("lighting_FootcandleStatsAction");
     m_codeCheckAction->setObjectName("lighting_CodeCheckAction");
     m_scheduleAction->setObjectName("lighting_ReadScheduleAction");
+    m_submittalAction->setObjectName("lighting_SubmittalPackageAction");
+    m_scheduleCheckAction->setObjectName("lighting_ScheduleCheckAction");
     m_wireRunAction->setObjectName("lighting_WireRunAction");
     m_wireTakeoffAction->setObjectName("lighting_WireTakeoffAction");
     m_placeAction->setObjectName("lighting_PlaceTableAction");
@@ -107,12 +119,15 @@ void LightingTools::initialize(pdf::PDFWidget* widget, pdf::IPluginDataExchange*
     m_footcandleAction->setToolTip(tr("Footcandle grid statistics: drag a box or click the corners of an area over the calculation points to get Avg, Max, Min, Avg:Min and Max:Min"));
     m_codeCheckAction->setToolTip(tr("Lighting code check: drag a box around the statistics table of the plan (or over the calculation points of an area) to compare Avg, Max, Min, Avg:Min and Max:Min with the targets of a code and show pass or fail"));
     m_scheduleAction->setToolTip(tr("Read a fixture schedule: drag a box around the schedule on the sheet to export it to Excel or to create the fixture types of the count"));
+    m_submittalAction->setToolTip(tr("Submittal package: the cut sheets of the fixture types in one PDF with a cover page, the type stamped on each page, page numbers and bookmarks"));
+    m_scheduleCheckAction->setToolTip(tr("Check the plan against the fixture schedule: drag a box around the schedule to list the types on the plan missing from the schedule, scheduled types never placed and quantities, which differ from the count"));
     m_wireRunAction->setToolTip(tr("Wire run: click the points of a conduit run between the fixtures of a circuit, double click or Enter to finish"));
     m_wireTakeoffAction->setToolTip(tr("Wire and conduit takeoff by circuit with the drops per fixture and the waste, export to Excel or place on the sheet"));
 
     m_footcandleAction->setCheckable(true);
     m_codeCheckAction->setCheckable(true);
     m_scheduleAction->setCheckable(true);
+    m_scheduleCheckAction->setCheckable(true);
     m_wireRunAction->setCheckable(true);
     m_placeAction->setCheckable(true);
 
@@ -121,6 +136,7 @@ void LightingTools::initialize(pdf::PDFWidget* widget, pdf::IPluginDataExchange*
     m_footcandleTool = new LightingShapeTool(proxy, LightingShapeTool::Mode::Area, m_footcandleAction, this);
     m_codeCheckTool = new LightingShapeTool(proxy, LightingShapeTool::Mode::Area, m_codeCheckAction, this);
     m_scheduleTool = new LightingShapeTool(proxy, LightingShapeTool::Mode::Area, m_scheduleAction, this);
+    m_scheduleCheckTool = new LightingShapeTool(proxy, LightingShapeTool::Mode::Area, m_scheduleCheckAction, this);
     m_wireRunTool = new LightingShapeTool(proxy, LightingShapeTool::Mode::Polyline, m_wireRunAction, this);
 
     m_footcandleTool->setColor(QColor(230, 161, 0));
@@ -128,6 +144,8 @@ void LightingTools::initialize(pdf::PDFWidget* widget, pdf::IPluginDataExchange*
     m_codeCheckTool->setColor(QColor(0, 128, 0));
     m_codeCheckTool->setHelpMessage(tr("Drag a box around the statistics table of the plan (calculation summary), or over the calculation points of an area. Esc cancels."));
     m_scheduleTool->setHelpMessage(tr("Drag a box around the fixture schedule (include its header row)."));
+    m_scheduleCheckTool->setColor(QColor(200, 0, 0));
+    m_scheduleCheckTool->setHelpMessage(tr("Drag a box around the fixture schedule (include its header row) to check the plan against it. Esc cancels."));
     m_wireRunTool->setHelpMessage(tr("Click the points of the run from fixture to fixture, double click, Enter or right click to finish. Backspace removes the last point, Esc cancels."));
 
     m_footcandleTool->setLabelProvider([this](pdf::PDFInteger pageIndex, const QPolygonF& shape) -> QString
@@ -171,16 +189,19 @@ void LightingTools::initialize(pdf::PDFWidget* widget, pdf::IPluginDataExchange*
     toolManager->addTool(m_footcandleTool);
     toolManager->addTool(m_codeCheckTool);
     toolManager->addTool(m_scheduleTool);
+    toolManager->addTool(m_scheduleCheckTool);
     toolManager->addTool(m_wireRunTool);
 
     connect(m_placeSheetLegendAction, &QAction::triggered, this, &LightingTools::onPlaceSheetLegendTriggered);
     connect(m_placeSetLegendAction, &QAction::triggered, this, &LightingTools::onPlaceSetLegendTriggered);
     connect(m_updateTablesAction, &QAction::triggered, this, &LightingTools::onUpdateTablesTriggered);
     connect(m_wireTakeoffAction, &QAction::triggered, this, &LightingTools::onWireTakeoffTriggered);
+    connect(m_submittalAction, &QAction::triggered, this, &LightingTools::onSubmittalPackageTriggered);
     connect(m_placeTool, &LightingShapeTool::shapePicked, this, &LightingTools::onPlacePointPicked);
     connect(m_footcandleTool, &LightingShapeTool::shapePicked, this, &LightingTools::onFootcandleAreaPicked);
     connect(m_codeCheckTool, &LightingShapeTool::shapePicked, this, &LightingTools::onCodeCheckAreaPicked);
     connect(m_scheduleTool, &LightingShapeTool::shapePicked, this, &LightingTools::onScheduleAreaPicked);
+    connect(m_scheduleCheckTool, &LightingShapeTool::shapePicked, this, &LightingTools::onScheduleCheckAreaPicked);
     connect(m_wireRunTool, &LightingShapeTool::shapePicked, this, &LightingTools::onWireRunPicked);
     connect(m_placeTool, &LightingShapeTool::toolActivityChanged, this, [this](bool active)
     {
@@ -206,7 +227,7 @@ std::vector<QAction*> LightingTools::getActions() const
 {
     return { m_placeSheetLegendAction, m_placeSetLegendAction, m_updateTablesAction,
              m_footcandleAction, m_codeCheckAction,
-             m_scheduleAction,
+             m_scheduleAction, m_scheduleCheckAction, m_submittalAction,
              m_wireRunAction, m_wireTakeoffAction };
 }
 
@@ -558,7 +579,15 @@ void LightingTools::onScheduleAreaPicked(pdf::PDFInteger pageIndex, QPolygonF po
         exportCsv(exportedTable, tr(" - fixture schedule"), tr("Export Fixture Schedule"));
     });
 
-    if (dialog.exec() == FixtureScheduleDialog::CreateTypesResult)
+    const int result = dialog.exec();
+    if (result == FixtureScheduleDialog::CheckPlanResult)
+    {
+        m_widget->getToolManager()->setActiveTool(nullptr);
+        showScheduleCheck(pageIndex, points, table, &dialog);
+        return;
+    }
+
+    if (result == FixtureScheduleDialog::CreateTypesResult)
     {
         const FixtureTypes existingTypes = m_typesProvider ? m_typesProvider() : FixtureTypes();
         const FixtureTypes types = FixtureSchedule::createTypes(dialog.getTable(), dialog.getHeaderRow(), dialog.getTypeColumn(), dialog.getDescriptionColumn(), existingTypes);
@@ -572,8 +601,140 @@ void LightingTools::onScheduleAreaPicked(pdf::PDFInteger pageIndex, QPolygonF po
             showMessage(tr("%n fixture type(s) created from the schedule.", nullptr, int(types.size())), 5000);
         }
     }
+    else if (dialog.result() == FixtureScheduleDialog::SubmittalPackageResult)
+    {
+        const FixtureTypes types = FixtureSchedule::createTypes(dialog.getTable(), dialog.getHeaderRow(), dialog.getTypeColumn(), dialog.getDescriptionColumn(), FixtureTypes());
+        m_widget->getToolManager()->setActiveTool(nullptr);
+        showSubmittalPackage(SubmittalPackageDialog::createItems(types));
+        return;
+    }
 
     m_widget->getToolManager()->setActiveTool(nullptr);
+}
+
+void LightingTools::onSubmittalPackageTriggered()
+{
+    showSubmittalPackage(SubmittalPackageDialog::createItems(m_typesProvider ? m_typesProvider() : FixtureTypes()));
+}
+
+void LightingTools::showSubmittalPackage(const pdf::PDFSubmittalItems& items)
+{
+    const QString originalFileName = m_dataExchange ? m_dataExchange->getOriginalFileName() : QString();
+    const QString directory = originalFileName.isEmpty() ? QString() : QFileInfo(originalFileName).absolutePath();
+
+    SubmittalPackageDialog dialog(items, directory, m_widget);
+    if (m_document)
+    {
+        const QString title = m_document->getInfo()->title.simplified();
+        dialog.setProjectName(!title.isEmpty() ? title : QFileInfo(originalFileName).completeBaseName());
+    }
+    dialog.setOpenFunction([this](const QString& fileName)
+    {
+        if (m_dataExchange && m_dataExchange->openDocumentFromPlugin(fileName))
+        {
+            return;
+        }
+        QDesktopServices::openUrl(QUrl::fromLocalFile(fileName));
+    });
+    dialog.exec();
+}
+
+void LightingTools::onScheduleCheckAreaPicked(pdf::PDFInteger pageIndex, QPolygonF points)
+{
+    m_widget->getToolManager()->setActiveTool(nullptr);
+    if (!m_document)
+    {
+        return;
+    }
+
+    const FixtureScheduleTable table = FixtureSchedule::readTable(getTextLayout(pageIndex), points);
+    if (table.empty())
+    {
+        showMessage(tr("No text was found in the box. The schedule must be text, not a scanned image."), 8000);
+        return;
+    }
+
+    showScheduleCheck(pageIndex, points, table, nullptr);
+}
+
+void LightingTools::showScheduleCheck(pdf::PDFInteger pageIndex, const QPolygonF& points, const FixtureScheduleTable& table, const FixtureScheduleDialog* scheduleDialog)
+{
+    std::map<pdf::PDFInteger, FixtureTag::Tags> pageTags;
+    if (!collectPageTags(pageTags))
+    {
+        return;
+    }
+
+    // The schedule itself lists all the types, its tags are not the plan
+    pageTags[pageIndex] = FixtureScheduleCheck::removeTagsInArea(pageTags[pageIndex], points);
+
+    FixtureScheduleCheckDialog dialog(table, FixtureCountData::scan(m_document), pageTags, FixtureCountReport::getSheetNames(m_document), m_widget);
+    if (scheduleDialog)
+    {
+        dialog.setColumns(scheduleDialog->getHeaderRow(), scheduleDialog->getTypeColumn(), scheduleDialog->getDescriptionColumn(), scheduleDialog->isJoinWrappedRows());
+    }
+
+    connect(&dialog, &FixtureScheduleCheckDialog::exportRequested, this, [this](const std::vector<QStringList>& rows)
+    {
+        exportCsv(rows, tr(" - schedule check"), tr("Export Schedule Check"));
+    });
+    connect(&dialog, &FixtureScheduleCheckDialog::sheetRequested, this, [this](pdf::PDFInteger sheetIndex)
+    {
+        m_widget->getDrawWidgetProxy()->goToPage(sheetIndex);
+    });
+    dialog.exec();
+}
+
+bool LightingTools::collectPageTags(std::map<pdf::PDFInteger, FixtureTag::Tags>& pageTags)
+{
+    const size_t pageCount = m_document->getCatalog()->getPageCount();
+    pdf::PDFAsynchronousTextLayoutCompiler* compiler = m_widget->getDrawWidgetProxy()->getTextLayoutCompiler();
+    const bool useCompiler = compiler && compiler->isTextLayoutReady();
+
+    QProgressDialog progress(tr("Reading the tags of the sheets..."), tr("Cancel"), 0, int(pageCount), m_widget);
+    progress.setWindowTitle(tr("Check Plan Against Schedule"));
+    progress.setWindowModality(Qt::WindowModal);
+    progress.setMinimumDuration(500);
+
+    for (size_t i = 0; i < pageCount; ++i)
+    {
+        progress.setValue(int(i));
+        if (progress.wasCanceled())
+        {
+            return false;
+        }
+
+        const pdf::PDFInteger pageIndex = pdf::PDFInteger(i);
+        auto it = m_textLayouts.find(pageIndex);
+        if (it != m_textLayouts.end())
+        {
+            pageTags[pageIndex] = FixtureTag::getTags(it->second);
+        }
+        else if (useCompiler)
+        {
+            pageTags[pageIndex] = FixtureTag::getTags(compiler->getTextLayout(pageIndex));
+        }
+        else
+        {
+            // Layouts of the other sheets are not kept, only their tags
+            pdf::PDFTextLayout layout;
+            const pdf::PDFPage* page = m_document->getCatalog()->getPage(pageIndex);
+            if (page)
+            {
+                pdf::PDFDrawWidgetProxy* proxy = m_widget->getDrawWidgetProxy();
+                pdf::PDFFontCacheShrinkGuard guard(proxy->getFontCache(), this);
+                pdf::PDFCMSPointer cms = proxy->getCMSManager()->getCurrentCMS();
+                pdf::PDFTextLayoutGenerator generator(proxy->getFeatures(), page, m_document, proxy->getFontCache(), proxy->getIccProfileCache(), cms.data(),
+                                                      proxy->getOptionalContentActivity(), QTransform(), proxy->getMeshQualitySettings());
+                generator.processContents();
+                layout = generator.createTextLayout();
+            }
+            pageTags[pageIndex] = FixtureTag::getTags(layout);
+        }
+    }
+
+    progress.setValue(int(pageCount));
+    return true;
 }
 
 void LightingTools::onWireRunPicked(pdf::PDFInteger pageIndex, QPolygonF points)
@@ -725,7 +886,8 @@ void LightingTools::updateActions()
     const bool hasDocument = m_document != nullptr;
     for (QAction* action : getActions())
     {
-        action->setEnabled(hasDocument);
+        // The submittal package does not need the document
+        action->setEnabled(hasDocument || action == m_submittalAction);
     }
 }
 

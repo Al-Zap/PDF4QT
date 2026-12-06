@@ -23,5 +23,6 @@
         <file>circle-diameter.svg</file>
         <file>arc.svg</file>
         <file>dynamic-fill.svg</file>
+        <file>multiply.svg</file>
     </qresource>
 </RCC>

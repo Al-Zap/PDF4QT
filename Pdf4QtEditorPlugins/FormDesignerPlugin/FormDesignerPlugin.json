@@ -1,0 +1,7 @@
+{
+    "Name" : "FormDesigner",
+    "Author" : "Jakub Melka and Contributors",
+    "Version" : "1.0.0",
+    "License" : "MIT",
+    "Description" : "Create and edit form fields - text fields, check boxes, radio buttons, dropdowns, list boxes, signature fields and buttons. Detect fields of flat forms."
+}

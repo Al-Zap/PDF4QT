@@ -25,6 +25,8 @@
 #include "pdfexception.h"
 #include "pdfdbgheap.h"
 
+#include <algorithm>
+
 namespace pdf
 {
 
@@ -386,6 +388,34 @@ void PDFOptionalContentActivity::setDocument(const PDFDocument* document)
         Q_ASSERT(document);
         m_document = document;
         m_properties = document->getCatalog()->getOptionalContentProperties();
+
+        // Optional content groups added by the modification of the document (for
+        // example a new markup layer) get the state of the default configuration,
+        // states of the existing groups (changed by the user) are kept.
+        if (m_properties->isValid())
+        {
+            const PDFOptionalContentConfiguration& configuration = m_properties->getDefaultConfiguration();
+            for (const PDFObjectReference& reference : m_properties->getAllOptionalContentGroups())
+            {
+                if (m_states.count(reference))
+                {
+                    continue;
+                }
+
+                const std::vector<PDFObjectReference>& onArray = configuration.getOnArray();
+                const std::vector<PDFObjectReference>& offArray = configuration.getOffArray();
+                OCState state = (configuration.getBaseState() == PDFOptionalContentConfiguration::BaseState::OFF) ? OCState::OFF : OCState::ON;
+                if (std::find(onArray.cbegin(), onArray.cend(), reference) != onArray.cend())
+                {
+                    state = OCState::ON;
+                }
+                if (std::find(offArray.cbegin(), offArray.cend(), reference) != offArray.cend())
+                {
+                    state = OCState::OFF;
+                }
+                m_states[reference] = state;
+            }
+        }
     }
 }
 

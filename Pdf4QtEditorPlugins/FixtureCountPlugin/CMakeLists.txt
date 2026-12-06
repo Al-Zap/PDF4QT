@@ -29,6 +29,7 @@ add_library(FixtureCountPlugin SHARED
     fixturesimilarsearch.cpp
     fixturetag.cpp
     fixtureschedule.cpp
+    fixtureschedulecheck.cpp
     fixturesymbolfinder.cpp
     footcandlestats.cpp
     lightingcodecheck.cpp
@@ -37,6 +38,7 @@ add_library(FixtureCountPlugin SHARED
     lightingtable.cpp
     lightingtext.cpp
     lightingtools.cpp
+    submittalpackagedialog.cpp
     wiretakeoff.cpp
     icons.qrc
 )

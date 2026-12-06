@@ -145,6 +145,7 @@
         <file>resources/ribbon-watermark.svg</file>
         <file>resources/ribbon-stamp-remove.svg</file>
         <file>resources/ribbon-compare.svg</file>
+        <file>resources/ribbon-create-pdf.svg</file>
         <file>resources/ribbon-replace-sheets.svg</file>
         <file>resources/ribbon-split-view.svg</file>
         <file>resources/ribbon-page-extract.svg</file>
@@ -155,6 +156,8 @@
         <file>resources/ribbon-text-blocks.svg</file>
         <file>resources/ribbon-comments-list.svg</file>
         <file>resources/ribbon-markups-list.svg</file>
+        <file>resources/ribbon-markup-layers.svg</file>
+        <file>resources/ribbon-caption.svg</file>
         <file>resources/ribbon-tool-chest.svg</file>
         <file>resources/ribbon-tool-chest-add.svg</file>
         <file>resources/ribbon-stamp-custom.svg</file>

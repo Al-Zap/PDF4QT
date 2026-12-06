@@ -40,6 +40,8 @@
 #include <QFuture>
 #include <QTimer>
 
+#include <functional>
+
 #include <array>
 
 class QMainWindow;
@@ -175,6 +177,7 @@ public:
         PrepareScannedPages,
         BatchRecognizeText,
         BatchProcessing,
+        CreateDocument,
         MakeSearchable,
         Encryption,
         FitPage,
@@ -361,6 +364,10 @@ public:
     /// elsewhere (in another tab), otherwise it replaces the current document.
     void requestOpenDocument(const QString& fileName);
 
+    /// Shows the dialog, which creates a PDF document from images, Office files and PDF
+    /// files, the created document is opened (the files are added to the list of the dialog)
+    void createDocumentFromFiles(const QStringList& files);
+
     void setDocument(pdf::PDFModifiedDocument document, std::vector<pdf::PDFSignatureVerificationResult> signatureVerificationResult, bool isCurrentSaved);
     void closeDocument();
 
@@ -370,6 +377,14 @@ public:
     PDFViewerSettings* getSettings() const { return m_settings; }
     pdf::PDFDocument* getDocument() const { return m_pdfDocument.data(); }
     pdf::PDFOptionalContentActivity* getOptionalContentActivity() const { return m_optionalContentActivity; }
+    pdf::PDFWidgetAnnotationManager* getAnnotationManager() const { return m_annotationManager; }
+
+    /// Filter of the modifications of the document. It gets the document before
+    /// the modification and the modified document, and returns the document, which
+    /// is used instead (for example new markups placed on the current markup layer).
+    /// The result is one step of undo/redo.
+    using DocumentModifiedFilter = std::function<pdf::PDFModifiedDocument(const pdf::PDFDocument*, pdf::PDFModifiedDocument)>;
+    void setDocumentModifiedFilter(DocumentModifiedFilter filter) { m_documentModifiedFilter = std::move(filter); }
 
     pdf::PDFCertificateStore* getCertificateStore() const { return const_cast<pdf::PDFCertificateStore*>(&m_certificateStore); }
     PDFBookmarkManager* getBookmarkManager() const { return m_bookmarkManager; }
@@ -425,6 +440,7 @@ public:
     virtual pdf::PDFTextSelection getSelectedText() const override;
     virtual QMainWindow* getMainWindow() const override;
     virtual VoiceSettings getVoiceSettings() const override;
+    virtual bool openDocumentFromPlugin(const QString& fileName) override;
 
     bool isFactorySettingsBeingRestored() const;
 
@@ -489,6 +505,7 @@ private:
     void onActionPrepareScannedPagesTriggered();
     void onActionBatchRecognizeTextTriggered();
     void onActionBatchProcessingTriggered();
+    void onActionCreateDocumentTriggered();
     void onActionManageOCRLanguagesTriggered();
     void onActionMakeSearchableTriggered();
     void onActionEncryptionTriggered();
@@ -612,6 +629,7 @@ private:
     pdf::PDFCMSManager* m_CMSManager;
     pdf::PDFToolManager* m_toolManager;
     pdf::PDFWidgetAnnotationManager* m_annotationManager;
+    DocumentModifiedFilter m_documentModifiedFilter;
     pdf::PDFWidgetFormManager* m_formManager;
     PDFBookmarkManager* m_bookmarkManager;
     PDFActionComboBox* m_actionComboBox;

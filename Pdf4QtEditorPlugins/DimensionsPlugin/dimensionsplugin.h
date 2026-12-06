@@ -26,6 +26,7 @@
 #include "dimensionsettings.h"
 #include "dimensiontool.h"
 #include "dynamicfilltool.h"
+#include "multiplycontroller.h"
 
 #include "pdfplugin.h"
 
@@ -373,6 +374,7 @@ private:
 
     std::array<DimensionTool*, DimensionTool::LastStyle> m_dimensionTools;
     DynamicFillTool* m_dynamicFillTool = nullptr;
+    MultiplyController* m_multiplyController = nullptr;
     std::vector<Dimension> m_dimensions;
 
     QAction* m_showDimensionsAction;
