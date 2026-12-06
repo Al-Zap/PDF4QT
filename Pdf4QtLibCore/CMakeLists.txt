@@ -137,6 +137,8 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfsheetlinks.h
     sources/pdfsubmittalpackage.cpp
     sources/pdfsubmittalpackage.h
+    sources/pdfsheetnames.cpp
+    sources/pdfsheetnames.h
     sources/pdfsecurityhandler.cpp
     sources/pdfsecurityhandler.h
     sources/pdfsignaturehandler.cpp
