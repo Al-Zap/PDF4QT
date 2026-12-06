@@ -171,6 +171,9 @@ public:
     /// Result code of the button, which creates the fixture types
     static constexpr int CreateTypesResult = 2;
 
+    /// Result code of the button, which builds a submittal package of the types
+    static constexpr int SubmittalPackageResult = 3;
+
     /// Returns the table (wrapped rows are joined, if requested)
     FixtureScheduleTable getTable() const;
 

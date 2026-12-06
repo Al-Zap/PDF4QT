@@ -37,6 +37,7 @@ add_library(FixtureCountPlugin SHARED
     lightingtable.cpp
     lightingtext.cpp
     lightingtools.cpp
+    submittalpackagedialog.cpp
     wiretakeoff.cpp
     icons.qrc
 )

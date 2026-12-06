@@ -759,7 +759,11 @@ FixtureScheduleDialog::FixtureScheduleDialog(const FixtureScheduleTable& table, 
     m_createTypesButton = buttonBox->addButton(tr("Create Count Types"), QDialogButtonBox::AcceptRole);
     m_createTypesButton->setObjectName("createTypesButton");
     connect(exportButton, &QPushButton::clicked, this, [this]() { Q_EMIT exportRequested(getTable()); });
+    QPushButton* submittalButton = buttonBox->addButton(tr("Submittal Package..."), QDialogButtonBox::ActionRole);
+    submittalButton->setObjectName("submittalButton");
+    submittalButton->setToolTip(tr("Build a submittal package of the types of the schedule: their cut sheets with a cover page, stamps and bookmarks in one PDF"));
     connect(m_createTypesButton, &QPushButton::clicked, this, [this]() { done(CreateTypesResult); });
+    connect(submittalButton, &QPushButton::clicked, this, [this]() { done(SubmittalPackageResult); });
     connect(buttonBox, &QDialogButtonBox::rejected, this, &QDialog::reject);
     layout->addWidget(buttonBox);
 
