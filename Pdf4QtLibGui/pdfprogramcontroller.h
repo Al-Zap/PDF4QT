@@ -162,6 +162,7 @@ public:
         RemoveExternalLinks,
         SheetLinks,
         RemoveSheetLinks,
+        NameSheets,
         HeaderFooter,
         BatesNumbering,
         Watermark,
@@ -485,6 +486,7 @@ private:
     void onActionRemoveExternalLinksTriggered();
     void onActionSheetLinksTriggered();
     void onActionRemoveSheetLinksTriggered();
+    void onActionNameSheetsTriggered();
     void onActionHeaderFooterTriggered();
     void onActionBatesNumberingTriggered();
     void onActionWatermarkTriggered();

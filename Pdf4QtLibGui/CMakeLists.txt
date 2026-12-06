@@ -86,6 +86,8 @@ add_library(Pdf4QtLibGui SHARED
     pdfvisualcomparedialog.h
     pdfsheetlinksdialog.cpp
     pdfsheetlinksdialog.h
+    pdfsheetnamesdialog.cpp
+    pdfsheetnamesdialog.h
     pdfestimatelibrarydialog.cpp
     pdfestimatelibrarydialog.h
     pdfassistantwidget.cpp
