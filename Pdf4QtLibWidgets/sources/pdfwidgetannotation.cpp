@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "pdfwidgetannotation.h"
+#include "pdfmarkupattachmentui.h"
 #include "pdfdrawwidget.h"
 #include "pdfwidgetutils.h"
 #include "pdfwidgetformmanager.h"
@@ -54,6 +55,7 @@
 #include <QScrollArea>
 #include <QTextEdit>
 #include <QVBoxLayout>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QStyleOptionButton>
 #include <QDrag>
@@ -2681,6 +2683,14 @@ void PDFWidgetAnnotationManager::showSelectionMenu(QPoint globalPosition, std::o
         });
     }
 
+    // Files attached to the markup (site photos, cut sheets)
+    if (singleAnnotation && singleAnnotation->annotation->asMarkupAnnotation() && singleAnnotation->annotation->getType() != AnnotationType::FileAttachment)
+    {
+        menu.addSeparator();
+        PDFMarkupAttachmentUI::addMenuActions(&menu, m_proxy->getWidget(), m_document, m_selection.front().annotation, canModifyAnnotation(*singleAnnotation),
+                                              [this](const PDFModifiedDocument& document) { Q_EMIT documentModified(document); });
+    }
+
     // Content of a file attachment
     if (singleAnnotation && singleAnnotation->annotation->getType() == AnnotationType::FileAttachment && canModifyAnnotation(*singleAnnotation))
     {
@@ -5301,6 +5311,81 @@ void PDFWidgetAnnotationManager::createWidgetsForMarkupAnnotations(QWidget* pare
         groupBox->setTitle(title);
         QVBoxLayout* groupBoxLayout = new QVBoxLayout(groupBox);
 
+        // File attached to the markup - a thumbnail of a photo, the name of the file
+        // and the buttons to open and save it
+        PDFMarkupAttachment attachment;
+        if (annotation != &pageAnnotation && PDFMarkupAttachmentsManager::getAttachment(&m_document->getStorage(), markupAnnotation->getSelfReference(), &attachment))
+        {
+            groupBox->setObjectName("attachmentGroupBox");
+            groupBox->setTitle(tr("File attached by %1").arg(title));
+            const PDFObjectReference attachmentReference = attachment.annotation;
+
+            const QImage thumbnail = PDFMarkupAttachmentUI::getThumbnail(m_document, attachment, PDFWidgetUtils::scaleDPI_x(groupBox, 180));
+            if (!thumbnail.isNull())
+            {
+                QPushButton* thumbnailButton = new QPushButton(groupBox);
+                thumbnailButton->setObjectName("attachmentThumbnailButton");
+                thumbnailButton->setFlat(true);
+                thumbnailButton->setIcon(QIcon(QPixmap::fromImage(thumbnail)));
+                thumbnailButton->setIconSize(thumbnail.size());
+                thumbnailButton->setCursor(Qt::PointingHandCursor);
+                thumbnailButton->setToolTip(tr("Click to open the picture"));
+                groupBoxLayout->addWidget(thumbnailButton, 0, Qt::AlignHCenter);
+                connect(thumbnailButton, &QPushButton::clicked, this, [this, parentWidget, attachmentReference]()
+                {
+                    parentWidget->close();
+                    PDFMarkupAttachmentUI::openAttachment(m_proxy->getWidget(), m_document, attachmentReference);
+                });
+            }
+
+            QLabel* fileLabel = new QLabel(groupBox);
+            fileLabel->setObjectName("attachmentFileLabel");
+            fileLabel->setWordWrap(true);
+            QString fileText = PDFMarkupAttachmentUI::getDescription(attachment);
+            if (!attachment.description.isEmpty() && attachment.description != attachment.fileName)
+            {
+                fileText += QChar('\n') + attachment.description;
+            }
+            fileLabel->setText(fileText);
+            fileLabel->setFixedWidth(PDFWidgetUtils::scaleDPI_x(fileLabel, 250));
+            groupBoxLayout->addWidget(fileLabel);
+
+            QHBoxLayout* buttonsLayout = new QHBoxLayout();
+            QPushButton* openButton = new QPushButton(tr("Open"), groupBox);
+            openButton->setObjectName("attachmentOpenButton");
+            QPushButton* saveButton = new QPushButton(tr("Save As..."), groupBox);
+            saveButton->setObjectName("attachmentSaveButton");
+            buttonsLayout->addWidget(openButton);
+            buttonsLayout->addWidget(saveButton);
+            connect(openButton, &QPushButton::clicked, this, [this, parentWidget, attachmentReference]()
+            {
+                parentWidget->close();
+                PDFMarkupAttachmentUI::openAttachment(m_proxy->getWidget(), m_document, attachmentReference);
+            });
+            connect(saveButton, &QPushButton::clicked, this, [this, parentWidget, attachmentReference]()
+            {
+                parentWidget->close();
+                PDFMarkupAttachmentUI::saveAttachment(m_proxy->getWidget(), m_document, attachmentReference);
+            });
+            if (isModificationAllowed())
+            {
+                QPushButton* removeButton = new QPushButton(tr("Remove"), groupBox);
+                removeButton->setObjectName("attachmentRemoveButton");
+                buttonsLayout->addWidget(removeButton);
+                connect(removeButton, &QPushButton::clicked, this, [this, parentWidget, attachmentReference]()
+                {
+                    parentWidget->close();
+                    PDFModifiedDocument result;
+                    if (PDFMarkupAttachmentUI::removeAttachment(m_document, attachmentReference, &result))
+                    {
+                        Q_EMIT documentModified(result);
+                    }
+                });
+            }
+            groupBoxLayout->addLayout(buttonsLayout);
+            continue;
+        }
+
         QLabel* label = new QLabel(groupBox);
         label->setTextInteractionFlags(Qt::TextBrowserInteraction);
         label->setWordWrap(true);
@@ -5327,6 +5412,21 @@ void PDFWidgetAnnotationManager::createWidgetsForMarkupAnnotations(QWidget* pare
         replyButton->setObjectName("replyButton");
         replyButton->setEnabled(false);
         frameLayout->addWidget(replyButton);
+
+        // Photos and files are attached to the markup from the popup window too
+        QPushButton* attachButton = new QPushButton(tr("Attach File..."), frameWidget);
+        attachButton->setObjectName("attachFileButton");
+        attachButton->setToolTip(tr("Attach a photo or a file (a cut sheet, a report) to the markup. It is saved in the PDF file."));
+        frameLayout->addWidget(attachButton);
+        connect(attachButton, &QPushButton::clicked, this, [this, parentWidget, annotationReference]()
+        {
+            parentWidget->close();
+            PDFModifiedDocument result;
+            if (PDFMarkupAttachmentUI::attachFiles(m_proxy->getWidget(), m_document, annotationReference, &result))
+            {
+                Q_EMIT documentModified(result);
+            }
+        });
 
         connect(replyEdit, &QTextEdit::textChanged, replyButton, [replyEdit, replyButton]() { replyButton->setEnabled(!replyEdit->toPlainText().trimmed().isEmpty()); });
         connect(replyButton, &QPushButton::clicked, this, [this, parentWidget, replyEdit, annotationReference]()
