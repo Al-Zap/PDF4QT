@@ -28,6 +28,7 @@
 #include "pdfglobal.h"
 #include "pdfdocument.h"
 #include "pdfpagestamper.h"
+#include "pdfannotationflattener.h"
 #include "pdfoptimizer.h"
 #include "pdfimageoptimizer.h"
 #include "pdfdocumentsanitizer.h"
@@ -65,6 +66,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFBatchAction
         Watermark,          ///< Watermark (PDFPageStamper::addWatermark)
         RemoveStamps,       ///< Removal of the stamps added by PDF4QT
         FlattenForms,       ///< Values of the form fields become a part of the page content
+        FlattenMarkups,     ///< Markups (comments, clouds, measurements, counts) become a part of the page content
         RotatePages,        ///< Rotation of the pages by a multiple of 90 degrees
         RecognizeText,      ///< Invisible text layer of the scanned pages (OCR)
         Optimize,           ///< Reduction of the file size (objects, streams, images)
@@ -94,6 +96,9 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFBatchAction
 
     // RemoveStamps
     PDFPageStamper::StampKinds removedStamps = PDFPageStamper::AllKinds;
+
+    // FlattenMarkups
+    PDFAnnotationFlattener::Kinds flattenedMarkups = PDFAnnotationFlattener::AllKinds;
 
     // RotatePages: angle of the rotation, clockwise (90, 180 or 270)
     int rotation = 90;

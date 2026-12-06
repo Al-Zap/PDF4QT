@@ -115,6 +115,8 @@ add_library(Pdf4QtLibGui SHARED
     pdfcreatedocumentdialog.cpp
     pdfcreatedocumentdialog.h
     pdfbatchprocessingdialog.cpp
+    pdfflattendialog.cpp
+    pdfflattendialog.h
     pdfbatchprocessingdialog.h
     pdfocrbackgroundtask.cpp
     pdfocrbackgroundtask.h

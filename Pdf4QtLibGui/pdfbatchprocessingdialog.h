@@ -121,6 +121,9 @@ private:
     QCheckBox* m_removeHeaderFooterCheckBox = nullptr;
     QCheckBox* m_removeWatermarkCheckBox = nullptr;
 
+    // FlattenMarkups
+    std::vector<std::pair<QCheckBox*, pdf::PDFAnnotationFlattener::Kind>> m_flattenCheckBoxes;
+
     // Print
     QComboBox* m_printerComboBox = nullptr;
     QComboBox* m_paperComboBox = nullptr;

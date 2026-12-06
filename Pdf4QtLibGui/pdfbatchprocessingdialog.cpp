@@ -100,6 +100,25 @@ PDFBatchActionDialog::PDFBatchActionDialog(const pdf::PDFBatchAction& action, QW
             formLayout->addRow(new QLabel(tr("Only the stamps added by this application are removed."), this));
             break;
 
+        case Type::FlattenMarkups:
+        {
+            bool isFirst = true;
+            for (pdf::PDFAnnotationFlattener::Kind kind : pdf::PDFAnnotationFlattener::getKinds())
+            {
+                QCheckBox* checkBox = new QCheckBox(pdf::PDFAnnotationFlattener::getKindName(kind), this);
+                checkBox->setToolTip(pdf::PDFAnnotationFlattener::getKindDescription(kind));
+                checkBox->setObjectName(QStringLiteral("flattenCheckBox_") + pdf::PDFAnnotationFlattener::getKindId(kind));
+                checkBox->setChecked(action.flattenedMarkups.testFlag(kind));
+                formLayout->addRow(isFirst ? tr("Flatten:") : QString(), checkBox);
+                m_flattenCheckBoxes.emplace_back(checkBox, kind);
+                isFirst = false;
+            }
+            QLabel* label = new QLabel(tr("Flattened markups become a part of the page and can't be moved or deleted. Links and form fields are kept."), this);
+            label->setWordWrap(true);
+            formLayout->addRow(label);
+            break;
+        }
+
         case Type::RotatePages:
             m_rotationComboBox = new QComboBox(this);
             m_rotationComboBox->setObjectName("rotationComboBox");
@@ -433,6 +452,19 @@ pdf::PDFBatchAction PDFBatchActionDialog::getAction() const
         action.removedStamps = kinds;
     }
 
+    if (!m_flattenCheckBoxes.empty())
+    {
+        pdf::PDFAnnotationFlattener::Kinds kinds = pdf::PDFAnnotationFlattener::None;
+        for (const auto& item : m_flattenCheckBoxes)
+        {
+            if (item.first->isChecked())
+            {
+                kinds |= item.second;
+            }
+        }
+        action.flattenedMarkups = kinds;
+    }
+
     if (m_rotationComboBox)
     {
         action.rotation = m_rotationComboBox->currentData().toInt();
@@ -667,7 +699,7 @@ void PDFBatchProcessingDialog::createUi()
     addMenu->setObjectName("addActionMenu");
     const std::vector<std::vector<pdf::PDFBatchAction::Type>> groups = {
         { pdf::PDFBatchAction::Type::HeaderFooter, pdf::PDFBatchAction::Type::BatesNumbering, pdf::PDFBatchAction::Type::Watermark, pdf::PDFBatchAction::Type::RemoveStamps },
-        { pdf::PDFBatchAction::Type::FlattenForms, pdf::PDFBatchAction::Type::RotatePages, pdf::PDFBatchAction::Type::RecognizeText },
+        { pdf::PDFBatchAction::Type::FlattenForms, pdf::PDFBatchAction::Type::FlattenMarkups, pdf::PDFBatchAction::Type::RotatePages, pdf::PDFBatchAction::Type::RecognizeText },
         { pdf::PDFBatchAction::Type::Optimize, pdf::PDFBatchAction::Type::Sanitize, pdf::PDFBatchAction::Type::SetPassword },
         { pdf::PDFBatchAction::Type::ExportWord, pdf::PDFBatchAction::Type::ExportText, pdf::PDFBatchAction::Type::ExportImages },
         { pdf::PDFBatchAction::Type::Print }
