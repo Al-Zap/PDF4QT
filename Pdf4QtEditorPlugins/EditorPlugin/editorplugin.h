@@ -34,6 +34,7 @@
 namespace pdf
 {
 class PDFPageContentEditorWidget;
+class PDFEditPageTextTool;
 }
 
 namespace pdfplugin
@@ -88,6 +89,9 @@ private:
     void onFontChanged(const QFont& font);
     void onAlignmentChanged(Qt::Alignment alignment);
     void onTextAngleChanged(pdf::PDFReal angle);
+
+    /// Finds a text in the lines of the pages and replaces it in place
+    void onReplacePageTextTriggered();
 
     /// Turns on/off the creation of multiple elements by all the creation tools
     /// and stores the setting, so it is restored in the next session.
@@ -190,6 +194,9 @@ private:
     std::array<QAction*, LastAction> m_actions;
     std::array<pdf::PDFWidgetTool*, LastTool> m_tools;
     pdf::PDFPageContentEditorWidget* m_editorWidget;
+    QAction* m_editPageTextAction = nullptr;
+    QAction* m_replacePageTextAction = nullptr;
+    pdf::PDFEditPageTextTool* m_editPageTextTool = nullptr;
 
     pdf::PDFPageContentScene m_scene;
     std::map<pdf::PDFInteger, pdf::PDFEditedPageContent> m_editedPageContent;
