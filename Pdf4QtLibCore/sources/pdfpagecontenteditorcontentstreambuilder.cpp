@@ -606,6 +606,7 @@ void PDFPageContentEditorContentStreamBuilder::writeStateDifference(QTextStream&
 void PDFPageContentEditorContentStreamBuilder::writeEditedElement(const PDFEditedPageContentElement* element)
 {
     updateTransparencyGroups(element);
+    updateOptionalContent(element->getOptionalContent());
 
     PDFPageContentProcessorState state = element->getState();
     state.setCurrentTransformationMatrix(element->getTransform());
@@ -740,8 +741,71 @@ void PDFPageContentEditorContentStreamBuilder::writeEditedElement(const PDFEdite
 
 const QByteArray& PDFPageContentEditorContentStreamBuilder::getOutputContent()
 {
-    finishTransparencyGroups();
+    finishOptionalContent();
     return m_outputContent;
+}
+
+void PDFPageContentEditorContentStreamBuilder::finishOptionalContent()
+{
+    finishTransparencyGroups();
+    updateOptionalContent({ });
+}
+
+void PDFPageContentEditorContentStreamBuilder::setPropertiesDictionary(PDFDictionaryBuilder newPropertiesDictionary)
+{
+    m_propertiesDictionary = std::move(newPropertiesDictionary);
+}
+
+void PDFPageContentEditorContentStreamBuilder::updateOptionalContent(const std::vector<PDFObjectReference>& optionalContent)
+{
+    size_t commonCount = 0;
+    while (commonCount < optionalContent.size() &&
+           commonCount < m_currentOptionalContent.size() &&
+           m_currentOptionalContent[commonCount] == optionalContent[commonCount])
+    {
+        ++commonCount;
+    }
+
+    if (commonCount == optionalContent.size() && commonCount == m_currentOptionalContent.size())
+    {
+        return;
+    }
+
+    QTextStream stream(&m_outputContent, QDataStream::WriteOnly | QDataStream::Append);
+    while (m_currentOptionalContent.size() > commonCount)
+    {
+        stream << "EMC" << Qt::endl;
+        m_currentOptionalContent.pop_back();
+    }
+
+    for (size_t i = commonCount; i < optionalContent.size(); ++i)
+    {
+        const PDFObjectReference reference = optionalContent[i];
+
+        // The name, under which the optional content is in the property lists
+        QByteArray key;
+        for (size_t j = 0, count = m_propertiesDictionary.getCount(); j < count; ++j)
+        {
+            const PDFObject& value = m_propertiesDictionary.getValue(j);
+            if (value.isReference() && value.getReference() == reference)
+            {
+                key = m_propertiesDictionary.getKey(j).getString();
+                break;
+            }
+        }
+
+        if (key.isEmpty())
+        {
+            for (int index = 1; key.isEmpty() || m_propertiesDictionary.hasKey(key); ++index)
+            {
+                key = "oc" + QByteArray::number(index);
+            }
+            m_propertiesDictionary.addEntry(PDFInplaceOrMemoryString(key), PDFObject::createReference(reference));
+        }
+
+        stream << "/OC /" << key << " BDC" << Qt::endl;
+        m_currentOptionalContent.push_back(reference);
+    }
 }
 
 void PDFPageContentEditorContentStreamBuilder::finishTransparencyGroups()
@@ -846,6 +910,8 @@ void PDFPageContentEditorContentStreamBuilder::beginTransparencyGroup(const PDFE
     openGroup.outputContent = std::move(m_outputContent);
     openGroup.state = m_currentState;
     openGroup.state.setStateFlags(PDFPageContentProcessorState::StateFlags());
+    openGroup.optionalContent = std::move(m_currentOptionalContent);
+    m_currentOptionalContent.clear();
     m_transparencyGroups.push_back(std::move(openGroup));
 
     m_outputContent.clear();
@@ -864,12 +930,16 @@ void PDFPageContentEditorContentStreamBuilder::endTransparencyGroup()
 {
     Q_ASSERT(!m_transparencyGroups.empty());
 
+    // Marked content sequences of the optional content must be closed in the content of the group
+    updateOptionalContent({ });
+
     OpenTransparencyGroup openGroup = std::move(m_transparencyGroups.back());
     m_transparencyGroups.pop_back();
 
     QByteArray groupContent = std::move(m_outputContent);
     m_outputContent = std::move(openGroup.outputContent);
     m_currentState = openGroup.state;
+    m_currentOptionalContent = std::move(openGroup.optionalContent);
 
     const PDFEditedPageContentTransparencyGroup* group = openGroup.group.get();
 
@@ -1826,7 +1896,7 @@ void PDFPageContentEditorContentStreamBuilder::writeStyledPath(const QPainterPat
                                                                bool isStroking,
                                                                bool isFilling)
 {
-    finishTransparencyGroups();
+    finishOptionalContent();
 
     PDFPageContentProcessorState newState = m_currentState;
     newState.setCurrentTransformationMatrix(QTransform());
@@ -1858,7 +1928,7 @@ void PDFPageContentEditorContentStreamBuilder::writeStyledPath(const QPainterPat
                                                                bool isFilling,
                                                                const QPainterPath& clipPath)
 {
-    finishTransparencyGroups();
+    finishOptionalContent();
 
     QTextStream stream(&m_outputContent, QDataStream::WriteOnly | QDataStream::Append);
     writeStateDifference(stream, state);
@@ -1894,7 +1964,7 @@ void PDFPageContentEditorContentStreamBuilder::writeStyledPath(const QPainterPat
 void PDFPageContentEditorContentStreamBuilder::writeImage(const QImage& image,
                                                           const QRectF& rectangle)
 {
-    finishTransparencyGroups();
+    finishOptionalContent();
 
     QTextStream stream(&m_outputContent, QDataStream::WriteOnly | QDataStream::Append);
 
@@ -1942,7 +2012,7 @@ void PDFPageContentEditorContentStreamBuilder::writeImage(const QImage& image,
 
 void PDFPageContentEditorContentStreamBuilder::writeImage(const QImage& image, QTransform transform, const QRectF& rectangle, const QPainterPath& clipPath)
 {
-    finishTransparencyGroups();
+    finishOptionalContent();
 
     QTransform oldTransform = m_currentState.getCurrentTransformationMatrix();
     m_currentState.setCurrentTransformationMatrix(transform);
