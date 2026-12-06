@@ -83,9 +83,9 @@ private:
     void onCurrentTypeChanged(int index);
     void onMarkerSizeChanged(pdf::PDFReal markerSize);
     void onDrawSpaceChanged();
-    void onSampleSelected(pdf::PDFInteger pageIndex, QRectF sampleRect);
+    void onSampleSelected(pdf::PDFInteger pageIndex, QList<QRectF> sampleRects);
     void onFindSimilarTriggered();
-    void onFindAllSheetsToggled(bool checked);
+    void onSearchOptionToggled(bool checked);
     void onTypesImported(const FixtureTypes& types);
     void onSearchProgress(int searchedPages, int pageCount);
     void onSearchFinished();
@@ -97,7 +97,11 @@ private:
     /// the sample first). Markers are added, when the search finishes.
     /// \param pageIndex Page index of the sample
     /// \param sampleRect Rectangle around the sample in the page coordinate system
-    void startSimilarSearch(pdf::PDFInteger pageIndex, const QRectF& sampleRect);
+    void startSimilarSearch(pdf::PDFInteger pageIndex, const QList<QRectF>& sampleRects);
+
+    /// Returns the index of the type for the tag of a group of the samples
+    /// (an existing type of the same name, or a new type)
+    int getTypeForTag(const QString& tag);
 
     /// Edits the type with the given index, if the user confirms the dialog,
     /// then the markers of the type are changed too
@@ -140,6 +144,7 @@ private:
     QAction* m_showPanelAction;
     QAction* m_findSimilarAction;
     QAction* m_findAllSheetsAction;
+    QAction* m_sameTagAction;
 
     /// Search of the similar symbols running in the worker thread
     FixtureSimilarSearch* m_search;

@@ -104,7 +104,18 @@ public:
         /// The found symbol is the mirror image of the sample (mirrored
         /// horizontally, then rotated by the angle)
         bool mirrored = false;
+
+        /// Similarity of the edges of the symbol and of the sample
+        /// (\ref findOnPage only, otherwise the same as the score)
+        double edgeScore = 0.0;
     };
+
+    /// Returns true, if the match is similar enough to the sample for the threshold
+    /// (both the similarity and the similarity of the edges are checked, as when
+    /// the symbols are confirmed by the search)
+    /// \param match Match
+    /// \param threshold Threshold
+    static bool isSimilar(const Match& match, double threshold);
 
     /// Finds the symbols. The sample itself is one of the found symbols.
     /// \param image Image of the sheet (any format, it is converted to grayscale)

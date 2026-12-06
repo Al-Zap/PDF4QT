@@ -1997,7 +1997,7 @@ std::vector<FixtureSymbolFinder::Match> FixtureSymbolFinder::find(const QImage& 
 
     for (const FixtureSymbolFinderHelper::Candidate& candidate : confirmed)
     {
-        matches.push_back({ candidate.center, candidate.score, candidate.angle, candidate.scale, candidate.mirrored });
+        matches.push_back({ candidate.center, candidate.score, candidate.angle, candidate.scale, candidate.mirrored, candidate.score });
     }
 
     return matches;
@@ -2324,10 +2324,15 @@ std::vector<FixtureSymbolFinder::Match> FixtureSymbolFinder::findOnPage(const Sa
     const QTransform imagePointToPagePoint = pagePointToImagePoint.inverted();
     for (const FixtureSymbolFinderHelper::Candidate& candidate : confirmed)
     {
-        result.push_back({ imagePointToPagePoint.map(candidate.center), candidate.score, candidate.angle, candidate.scale, candidate.mirrored });
+        result.push_back({ imagePointToPagePoint.map(candidate.center), candidate.score, candidate.angle, candidate.scale, candidate.mirrored, candidate.edgeScore });
     }
 
     return result;
+}
+
+bool FixtureSymbolFinder::isSimilar(const Match& match, double threshold)
+{
+    return match.score >= threshold && match.edgeScore >= threshold - FixtureSymbolFinderHelper::EDGE_THRESHOLD_TOLERANCE;
 }
 
 }   // namespace pdfplugin
