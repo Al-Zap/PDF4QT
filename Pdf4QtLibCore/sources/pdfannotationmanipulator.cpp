@@ -1346,7 +1346,7 @@ std::vector<PDFAnnotationManipulator::MeasuredValue> PDFAnnotationManipulator::g
     std::vector<MeasuredValue> values;
     std::vector<QPointF> points;
     QPainterPath shape;
-    const std::vector<std::vector<QPointF>>* cutouts = nullptr;
+    std::vector<std::vector<QPointF>> cutouts;
     bool isClosed = false;
 
     if (const PDFLineAnnotation* lineAnnotation = dynamic_cast<const PDFLineAnnotation*>(annotation))
@@ -1376,7 +1376,7 @@ std::vector<PDFAnnotationManipulator::MeasuredValue> PDFAnnotationManipulator::g
             }
 
             isClosed = annotation->getType() == AnnotationType::Polygon;
-            cutouts = &polygonalAnnotation->getCutouts();
+            cutouts = polygonalAnnotation->getCutouts();
         }
     }
 
@@ -1438,11 +1438,11 @@ std::vector<PDFAnnotationManipulator::MeasuredValue> PDFAnnotationManipulator::g
     PDFReal length = PDFGeometryUtils::getPathLength(scaledShape);
     PDFReal area = std::abs(PDFGeometryUtils::getPathArea(scaledShape));
 
-    if (isClosed && cutouts)
+    if (isClosed)
     {
         // Jakub Melka: the cutouts (holes) of the area are subtracted from it, their
         // edges are a part of the perimeter (curbs around the islands of a parking lot)
-        for (const std::vector<QPointF>& cutout : *cutouts)
+        for (const std::vector<QPointF>& cutout : cutouts)
         {
             QPainterPath cutoutPath;
             cutoutPath.addPolygon(QPolygonF(cutout.cbegin(), cutout.cend()));
