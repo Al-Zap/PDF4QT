@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "pdfmarkupslist.h"
+#include "pdfmarkuplegend.h"
 #include "pdfmarkuplayers.h"
 #include "pdfmarkupcolumns.h"
 #include "pdfbluebeam.h"
@@ -382,6 +383,12 @@ PDFMarkupsListItems PDFMarkupsList::collect(const PDFDocument* document)
 
             // Spaces are the areas, into which the markups are grouped, not markups
             if (PDFSpaces::isSpace(dictionary))
+            {
+                continue;
+            }
+
+            // Legends and other tables placed on the sheet are not markups
+            if (PDFMarkupLegend::isTable(dictionary))
             {
                 continue;
             }
