@@ -72,6 +72,8 @@ add_library(Pdf4QtLibWidgets SHARED
     sources/pdfwidgetannotation.cpp
     sources/pdfannotationgeometrydialog.h
     sources/pdfannotationgeometrydialog.cpp
+    sources/pdflengthentry.h
+    sources/pdflengthentry.cpp
     sources/pdfpagecontentelements.cpp
     sources/pdfpagecontentelements.h
     sources/pdfitemmodels.cpp
