@@ -224,7 +224,8 @@ public:
     /// Corrects a frequent error of the recognition of the sheet numbers of a drawing: the
     /// digit zero after the letters of the discipline is read as the letter O (C09.1 is
     /// read as CO9.1). In a word of one or two letters followed by digits, dots and dashes,
-    /// the letters O among the digits are replaced by zeros. Other words are not changed.
+    /// the letters O among the digits are replaced by zeros, a zero read twice (CO09.2) is
+    /// read once. Other words are not changed.
     static QString normalizeDrawingWord(const QString& text);
 
     /// Removes the words, which overlap the existing text of the page (the text rectangles

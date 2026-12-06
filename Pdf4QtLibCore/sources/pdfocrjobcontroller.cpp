@@ -1227,8 +1227,17 @@ PDFOCRError PDFOCRJobController::recognizeDrawing(Job& job,
         double score = 0.0;
     };
 
-    const std::array<int, 3> rotations = { 0, 90, 270 };
-    const size_t stepCount = tiles.size() * rotations.size();
+    // Passes of a tile: three directions in the full resolution, and the same in the half
+    // resolution for the large text (titles, sheet numbers), which the engine reads better
+    // with less pixels; the passes are merged by the confidence of the words
+    struct PassSpecification
+    {
+        int rotation = 0;
+        int reduction = 1;
+    };
+    const std::array<PassSpecification, 6> passSpecifications = { PassSpecification{ 0, 1 }, PassSpecification{ 90, 1 }, PassSpecification{ 270, 1 },
+                                                                  PassSpecification{ 0, 2 }, PassSpecification{ 90, 2 }, PassSpecification{ 270, 2 } };
+    const size_t stepCount = tiles.size() * passSpecifications.size();
     size_t currentStep = 0;
     int skippedTiles = 0;
 
@@ -1269,12 +1278,13 @@ PDFOCRError PDFOCRJobController::recognizeDrawing(Job& job,
         if (inkPixels < MinimumInkPixels)
         {
             ++skippedTiles;
-            currentStep += rotations.size();
+            currentStep += passSpecifications.size();
             continue;
         }
 
         std::vector<Pass> passes;
-        for (const int rotation : rotations)
+        QImage reducedTileImage;
+        for (const PassSpecification& specification : passSpecifications)
         {
             if (PDFOperationControl::isOperationCancelled(operationControl))
             {
@@ -1285,26 +1295,40 @@ PDFOCRError PDFOCRJobController::recognizeDrawing(Job& job,
                 return timeoutError();
             }
 
+            const int rotation = specification.rotation;
             Pass pass;
             pass.rotation = rotation;
 
-            QImage inputImage = tileImage;
+            QImage sourceImage = tileImage;
+            QTransform sourceToTile;
+            if (specification.reduction > 1)
+            {
+                if (reducedTileImage.isNull())
+                {
+                    reducedTileImage = tileImage.scaled(qMax(1, tileImage.width() / specification.reduction), qMax(1, tileImage.height() / specification.reduction), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+                }
+                sourceImage = reducedTileImage;
+                sourceToTile = QTransform::fromScale(double(tileImage.width()) / sourceImage.width(), double(tileImage.height()) / sourceImage.height());
+            }
+
+            const QTransform tileToEngine = sourceToTile * QTransform::fromTranslate(tile.rect.left(), tile.rect.top());
+            QImage inputImage = sourceImage;
             if (rotation == 0)
             {
-                pass.outputToEngine = QTransform::fromTranslate(tile.rect.left(), tile.rect.top());
+                pass.outputToEngine = tileToEngine;
             }
             else
             {
                 QTransform rotationMatrix;
                 rotationMatrix.rotate(rotation);
-                const QTransform trueMatrix = QImage::trueMatrix(rotationMatrix, tileImage.width(), tileImage.height());
-                inputImage = tileImage.transformed(rotationMatrix, Qt::FastTransformation);
-                pass.outputToEngine = trueMatrix.inverted() * QTransform::fromTranslate(tile.rect.left(), tile.rect.top());
+                const QTransform trueMatrix = QImage::trueMatrix(rotationMatrix, sourceImage.width(), sourceImage.height());
+                inputImage = sourceImage.transformed(rotationMatrix, Qt::FastTransformation);
+                pass.outputToEngine = trueMatrix.inverted() * tileToEngine;
             }
 
             PDFOCRRecognitionInput input;
             input.image = inputImage;
-            input.dpi = dpi;
+            input.dpi = dpi / specification.reduction;
             input.region = inputImage.rect();
             input.configuration = configuration;
             input.models = job.description.models;

@@ -1387,7 +1387,12 @@ QString PDFOCRPagePreparer::normalizeDrawingWord(const QString& text)
         return text;
     }
 
+    // The zero is also read twice, as the letter and as the digit (C09.2 as CO09.2)
     QString number = match.captured(2);
+    if (number.startsWith(QStringLiteral("O0")))
+    {
+        number.remove(0, 1);
+    }
     number.replace(QChar('O'), QChar('0'));
     return match.captured(1) + number;
 }

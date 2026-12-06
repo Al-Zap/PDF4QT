@@ -252,7 +252,8 @@ private:
 
     /// Recognizes the page in the drawing mode (PDFOCRConfiguration::cadDrawing): the page
     /// compiled without the digital text and the large vector paths is rasterized in tiles,
-    /// each tile is recognized horizontally and rotated by 90 and 270 degrees, and the words
+    /// each tile is recognized horizontally and rotated by 90 and 270 degrees, in the full and
+    /// in the half resolution (large text), and the words
     /// of the tiles are merged into the result.
     /// \param job Job
     /// \param task Task of the page

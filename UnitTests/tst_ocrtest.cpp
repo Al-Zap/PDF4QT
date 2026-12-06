@@ -8406,6 +8406,7 @@ void OCRTest::cadDrawingTilesAndFilters()
     // Sheet numbers: the zero after the discipline letters is not the letter O
     QCOMPARE(PDFOCRPagePreparer::normalizeDrawingWord(QStringLiteral("CO9.1")), QStringLiteral("C09.1"));
     QCOMPARE(PDFOCRPagePreparer::normalizeDrawingWord(QStringLiteral("LTO1")), QStringLiteral("LT01"));
+    QCOMPARE(PDFOCRPagePreparer::normalizeDrawingWord(QStringLiteral("CO09.2")), QStringLiteral("C09.2"));
     QCOMPARE(PDFOCRPagePreparer::normalizeDrawingWord(QStringLiteral("EO1-2O")), QStringLiteral("E01-20"));
     QCOMPARE(PDFOCRPagePreparer::normalizeDrawingWord(QStringLiteral("C09.2")), QStringLiteral("C09.2"));
     QCOMPARE(PDFOCRPagePreparer::normalizeDrawingWord(QStringLiteral("POLE")), QStringLiteral("POLE"));
