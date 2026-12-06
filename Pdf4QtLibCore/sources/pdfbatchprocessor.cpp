@@ -394,6 +394,7 @@ bool PDFBatchAction::hasPages(Type type)
         case Type::BatesNumbering:
         case Type::Watermark:
         case Type::RemoveStamps:
+        case Type::FlattenMarkups:
         case Type::RotatePages:
         case Type::RecognizeText:
         case Type::ExportWord:
@@ -420,6 +421,8 @@ QString PDFBatchAction::getTypeName(Type type)
             return PDFTranslationContext::tr("Remove Headers, Footers and Watermarks");
         case Type::FlattenForms:
             return PDFTranslationContext::tr("Flatten Form Fields");
+        case Type::FlattenMarkups:
+            return PDFTranslationContext::tr("Flatten Markups");
         case Type::RotatePages:
             return PDFTranslationContext::tr("Rotate Pages");
         case Type::RecognizeText:
@@ -458,6 +461,8 @@ QString PDFBatchAction::getTypeId(Type type)
             return QStringLiteral("remove-stamps");
         case Type::FlattenForms:
             return QStringLiteral("flatten-forms");
+        case Type::FlattenMarkups:
+            return QStringLiteral("flatten-markups");
         case Type::RotatePages:
             return QStringLiteral("rotate");
         case Type::RecognizeText:
@@ -555,6 +560,10 @@ QString PDFBatchAction::getSummary() const
 
         case Type::FlattenForms:
             summary = PDFTranslationContext::tr("Values of the form fields become a part of the pages");
+            break;
+
+        case Type::FlattenMarkups:
+            summary = PDFAnnotationFlattener::getKindsSummary(flattenedMarkups);
             break;
 
         case Type::RotatePages:
@@ -781,6 +790,13 @@ QStringList PDFBatchAction::validate() const
             }
             break;
 
+        case Type::FlattenMarkups:
+            if (!(flattenedMarkups & PDFAnnotationFlattener::AllKinds))
+            {
+                addError(PDFTranslationContext::tr("select the markups to flatten."));
+            }
+            break;
+
         case Type::RotatePages:
             if (rotation != 90 && rotation != 180 && rotation != 270)
             {
@@ -925,6 +941,10 @@ QJsonObject PDFBatchAction::toJson() const
             object[QStringLiteral("watermark")] = removedStamps.testFlag(PDFPageStamper::Watermark);
             break;
 
+        case Type::FlattenMarkups:
+            object[QStringLiteral("markups")] = QJsonArray::fromStringList(PDFAnnotationFlattener::toIds(flattenedMarkups));
+            break;
+
         case Type::RotatePages:
             object[QStringLiteral("rotation")] = rotation;
             break;
@@ -1043,6 +1063,18 @@ PDFBatchAction PDFBatchAction::fromJson(const QJsonObject& object, QString* erro
             action.removedStamps = kinds;
             break;
         }
+
+        case Type::FlattenMarkups:
+            if (object.contains(QStringLiteral("markups")))
+            {
+                QStringList ids;
+                for (const QJsonValue& value : object.value(QStringLiteral("markups")).toArray())
+                {
+                    ids << value.toString();
+                }
+                action.flattenedMarkups = PDFAnnotationFlattener::fromIds(ids);
+            }
+            break;
 
         case Type::RotatePages:
             action.rotation = object.value(QStringLiteral("rotation")).toInt(action.rotation);
@@ -1788,6 +1820,17 @@ QString PDFBatchProcessor::applyStep(size_t index, const PDFBatchAction& action,
             formManager.setDocument(PDFModifiedDocument());
             document = std::move(flattened);
             context.details << PDFTranslationContext::tr("%n form field widget(s) flattened.", nullptr, int(widgetCount));
+            return QString();
+        }
+
+        case PDFBatchAction::Type::FlattenMarkups:
+        {
+            PDFAnnotationFlattener::Result flattenResult = PDFAnnotationFlattener::flatten(&document, action.flattenedMarkups, pageIndices);
+            if (flattenResult.isChanged())
+            {
+                document = std::move(flattenResult.document);
+            }
+            context.details << PDFTranslationContext::tr("%n markup(s) flattened.", nullptr, flattenResult.flattenedCount);
             return QString();
         }
 

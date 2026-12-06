@@ -114,6 +114,9 @@ private:
     // RemoveStamps
     QCheckBox* m_removeHeaderFooterCheckBox = nullptr;
     QCheckBox* m_removeWatermarkCheckBox = nullptr;
+
+    // FlattenMarkups
+    std::vector<std::pair<QCheckBox*, pdf::PDFAnnotationFlattener::Kind>> m_flattenCheckBoxes;
 };
 
 /// Batch processing of many PDF files (Kofax Power PDF style), Convert > Batch Process.
