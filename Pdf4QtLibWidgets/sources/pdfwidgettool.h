@@ -33,6 +33,8 @@
 
 class QCheckBox;
 class QLineEdit;
+class QLabel;
+class QTimer;
 
 namespace pdf
 {
@@ -170,8 +172,8 @@ public:
     virtual bool event(QEvent* event) override;
 
 signals:
-    void goToFirstResult();
-    void goToLastResult();
+    /// Enter (next result) or Shift + Enter (previous result) was pressed
+    void enterPressed(bool backwards);
 
 protected:
     virtual void paintEvent(QPaintEvent* event) override;
@@ -181,8 +183,10 @@ private:
 };
 
 /// Simple tool for find text in PDF document. It is much simpler than advanced
-/// search and can't search using regular expressions.
-class PDFFindTextTool : public PDFWidgetTool
+/// search and can't search using regular expressions. The text is searched while
+/// it is typed, the view goes to the first result at or after the current page,
+/// Enter goes to the next result and Shift + Enter to the previous one.
+class PDF4QTLIBWIDGETSSHARED_EXPORT PDFFindTextTool : public PDFWidgetTool
 {
     Q_OBJECT
 
@@ -206,17 +210,34 @@ public:
                           const PDFColorConvertor& convertor,
                           QList<PDFRenderError>& errors) const override;
 
+    /// Returns the current search phrase (empty, if the tool is not active)
+    QString getPhrase() const { return m_parameters.phrase; }
+
+    /// Returns number of results of the current search
+    size_t getResultCount() const { return m_findResults.size(); }
+
+    /// Returns index of the selected result
+    size_t getSelectedResultIndex() const { return m_selectedResultIndex; }
+
+signals:
+    /// User wants to see all results in a list (advanced find)
+    void showAllResultsRequested(QString phrase, bool caseSensitive, bool wholeWords);
+
 protected:
     virtual void setActiveImpl(bool active) override;
     virtual void updateActions() override;
 
 private:
     void onSearchText();
+    void onEnterPressed(bool backwards);
     void onActionFirst();
     void onActionLast();
     void onActionPrevious();
     void onActionNext();
     void onDialogRejected();
+    void onProgressStep(int percentage);
+    void updateStatus();
+    bool isSearchChanged() const;
 
     void setCurrentResultIndex(size_t index);
     void performSearch();
@@ -235,6 +256,10 @@ private:
     QLineEdit* m_findTextEdit;
     QPushButton* m_previousButton;
     QPushButton* m_nextButton;
+    QPushButton* m_showAllButton = nullptr;
+    QLabel* m_statusLabel = nullptr;
+    QTimer* m_searchTimer = nullptr;
+    int m_indexingPercentage = 0;
 
     QString m_savedText;
     bool m_savedIsCaseSensitive = false;
