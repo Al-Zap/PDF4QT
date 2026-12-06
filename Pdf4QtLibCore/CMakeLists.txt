@@ -89,6 +89,8 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfcustomstamp.h
     sources/pdftoolchest.cpp
     sources/pdftoolchest.h
+    sources/pdfsequence.cpp
+    sources/pdfsequence.h
     sources/pdfmultimedia.cpp
     sources/pdfmultimedia.h
     sources/pdfobject.cpp
@@ -133,6 +135,8 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfvisualcompare.h
     sources/pdfrevisionoverlay.cpp
     sources/pdfrevisionoverlay.h
+    sources/pdfsheetreplace.cpp
+    sources/pdfsheetreplace.h
     sources/pdfredact.cpp
     sources/pdfredact.h
     sources/pdfsheetlinks.cpp

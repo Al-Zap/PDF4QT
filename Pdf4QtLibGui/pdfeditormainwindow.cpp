@@ -446,6 +446,13 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     ui->menuTools->addAction(m_compareDocumentsAction);
     m_actionManager->setAction(PDFActionManager::CompareDocuments, m_compareDocumentsAction);
 
+    // Sheets replaced by a new revision, the markups stay on them
+    m_replaceSheetsAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-replace-sheets")), tr("&Replace Sheets..."), this);
+    m_replaceSheetsAction->setObjectName("actionReplaceSheets");
+    m_replaceSheetsAction->setToolTip(tr("Replace sheets by a new revision and keep the markups, counts, measurements and scales"));
+    ui->menuTools->addAction(m_replaceSheetsAction);
+    m_actionManager->setAction(PDFActionManager::ReplaceSheets, m_replaceSheetsAction);
+
     // Second pane next to the document (another place of the document, or another file)
     m_splitViewAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-split-view")), tr("S&plit View"), this);
     m_splitViewAction->setObjectName("actionSplitView");
@@ -1086,6 +1093,7 @@ void PDFEditorMainWindow::createRibbon()
     group = m_ribbon->getGroup("comment", "compare", tr("Compare"));
     group->addLargeAction(m_compareDocumentsAction, tr("Compare Documents"));
     group->addLargeAction(m_revisionOverlayAction, tr("Overlay Revision"));
+    group->addLargeAction(m_replaceSheetsAction, tr("Replace Sheets"));
 
     // Measure: filled by the measuring plugin (scale, lengths, areas, angles)
     m_ribbon->getGroup("measure", "scale", tr("Scale"));
