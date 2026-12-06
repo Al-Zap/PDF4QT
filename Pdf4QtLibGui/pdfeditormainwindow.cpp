@@ -523,6 +523,11 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     m_nameSheetsAction->setToolTip(tr("Read the sheet numbers and titles from the title blocks and write them as page labels and bookmarks"));
     ui->menuInsert->addAction(m_nameSheetsAction);
     m_actionManager->setAction(PDFActionManager::NameSheets, m_nameSheetsAction);
+    m_stitchSheetsAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-stitch-sheets")), tr("S&titch Sheets..."), this);
+    m_stitchSheetsAction->setObjectName("actionStitchSheets");
+    m_stitchSheetsAction->setToolTip(tr("Place the sheets of a site split by matchlines side by side into one page for counting and measuring"));
+    ui->menuInsert->addAction(m_stitchSheetsAction);
+    m_actionManager->setAction(PDFActionManager::StitchSheets, m_stitchSheetsAction);
     m_actionManager->setAction(PDFActionManager::HeaderFooter, ui->actionHeaderFooter);
     m_actionManager->setAction(PDFActionManager::BatesNumbering, ui->actionBatesNumbering);
     m_actionManager->setAction(PDFActionManager::Watermark, ui->actionWatermark);
@@ -1192,6 +1197,7 @@ void PDFEditorMainWindow::createRibbon()
     group->addLargeAction(ui->actionPageGeometry);
     group->addLargeAction(ui->actionPrepareScannedPages, tr("Crop, Split and Deskew"));
     group->addLargeAction(m_nameSheetsAction, tr("Name Sheets"));
+    group->addLargeAction(m_stitchSheetsAction, tr("Stitch Sheets"));
 
     group = m_ribbon->getGroup("pages", "design", tr("Page Design"));
     group->addLargeAction(ui->actionHeaderFooter, tr("Header/Footer"));

@@ -226,6 +226,7 @@ private:
     QAction* m_checkForUpdatesAction = nullptr;
     PDFUpdateNotifier* m_updateNotifier = nullptr;
     QAction* m_nameSheetsAction = nullptr;
+    QAction* m_stitchSheetsAction = nullptr;
     QAction* m_collapseRibbonAction;
     QAction* m_splitViewAction = nullptr;
     QAction* m_planSetAction = nullptr;
