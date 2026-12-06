@@ -57,7 +57,8 @@ namespace pdfplugin
 
 SubmittalPackageDialog::SubmittalPackageDialog(const pdf::PDFSubmittalItems& items, const QString& defaultDirectory, QWidget* parent) :
     QDialog(parent),
-    m_defaultDirectory(defaultDirectory)
+    m_defaultDirectory(defaultDirectory),
+    m_saveDirectory(defaultDirectory)
 {
     setWindowTitle(tr("Submittal Package"));
 
@@ -532,7 +533,12 @@ void SubmittalPackageDialog::onBuild()
     static const QRegularExpression invalidCharacters(QStringLiteral("[\\\\/:*?\"<>|]"));
     baseName.replace(invalidCharacters, QStringLiteral("_"));
 
-    const QString directory = m_packageFileName.isEmpty() ? m_defaultDirectory : QFileInfo(m_packageFileName).absolutePath();
+    // The package goes next to the plan (not into the folder of the cut sheets)
+    QString directory = m_packageFileName.isEmpty() ? m_saveDirectory : QFileInfo(m_packageFileName).absolutePath();
+    if (directory.isEmpty())
+    {
+        directory = m_defaultDirectory;
+    }
     const QString fileName = QFileDialog::getSaveFileName(this, tr("Save Submittal Package"), QDir(directory).filePath(baseName + QStringLiteral(".pdf")), tr("Portable Document (*.pdf)"));
     if (!fileName.isEmpty())
     {
@@ -545,6 +551,7 @@ void SubmittalPackageDialog::onOpen()
     if (m_openFunction && !m_packageFileName.isEmpty())
     {
         m_openFunction(m_packageFileName);
+        accept();
     }
 }
 

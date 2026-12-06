@@ -30,6 +30,7 @@
 #include "lightingtable.h"
 #include "lightingtext.h"
 #include "lightingtools.h"
+#include "submittalpackagedialog.h"
 #include "wiretakeoff.h"
 
 #include "pdfannotation.h"
@@ -120,6 +121,7 @@ private slots:
     void codeCheckToolReadsTable();
     void codeCheckToolOfCalculationPoints();
     void scheduleToolCreatesTypes();
+    void scheduleToolOpensSubmittalPackage();
     void wireRunToolCreatesRun();
 
     void footcandleDialog();
@@ -2000,7 +2002,10 @@ void LightingToolsTest::placeLegendByClick()
     // Actions are disabled without a document
     fixture.lighting.setDocument(nullptr);
     QVERIFY(!fixture.action("lighting_PlaceSheetLegendAction")->isEnabled());
-    QCOMPARE(fixture.lighting.getActions().size(), size_t(8));
+    QCOMPARE(fixture.lighting.getActions().size(), size_t(9));
+
+    // The submittal package does not need a document
+    QVERIFY(fixture.action("lighting_SubmittalPackageAction")->isEnabled());
 }
 
 void LightingToolsTest::footcandleToolPlacesTable()
@@ -2247,6 +2252,57 @@ void LightingToolsTest::scheduleToolCreatesTypes()
     QCOMPARE(fixture.importedTypes.front().description, QString("WALL PACK"));
     QVERIFY(!fixture.tools.getActiveTool());
     QCOMPARE(fixture.modificationCount, 0);
+}
+
+void LightingToolsTest::scheduleToolOpensSubmittalPackage()
+{
+    QByteArray content;
+    content += "BT /F1 8 Tf 100 680 Td (TYPE) Tj ET\n";
+    content += "BT /F1 8 Tf 150 680 Td (DESCRIPTION) Tj ET\n";
+    content += "BT /F1 8 Tf 100 665 Td (SA) Tj ET\n";
+    content += "BT /F1 8 Tf 150 665 Td (LED AREA LIGHT) Tj ET\n";
+    content += "BT /F1 8 Tf 100 650 Td (WP) Tj ET\n";
+    content += "BT /F1 8 Tf 150 650 Td (WALL PACK) Tj ET\n";
+    LightingFixture fixture(readPdf(createPdf(content, QSizeF(800, 800))));
+
+    // Types of the schedule go to the submittal package (also types, which exist in the count)
+    fixture.types = { type("SA", FixtureMarkerShape::Circle, Qt::red) };
+    fixture.action("lighting_ReadScheduleAction")->trigger();
+    LightingShapeTool* tool = fixture.activeTool();
+    QVERIFY(tool);
+
+    QStringList rows;
+    std::function<void(QDialog*)> handleSubmittal = [&rows, &handleSubmittal](QDialog* dialog)
+    {
+        SubmittalPackageDialog* submittalDialog = qobject_cast<SubmittalPackageDialog*>(dialog);
+        if (!submittalDialog)
+        {
+            handleNextDialog(handleSubmittal);
+            return;
+        }
+        for (const pdf::PDFSubmittalItem& item : submittalDialog->getItems())
+        {
+            rows << item.type + ": " + item.description;
+        }
+        submittalDialog->reject();
+    };
+    handleNextDialog([&handleSubmittal](QDialog* dialog)
+    {
+        dialog->findChild<QPushButton*>("submittalButton")->click();
+        handleNextDialog(handleSubmittal);
+    });
+    fixture.drag(tool, QPointF(90, 690), QPointF(400, 640));
+
+    QCOMPARE(rows, QStringList({ "SA: LED AREA LIGHT", "WP: WALL PACK" }));
+    QVERIFY(fixture.importedTypes.empty());
+    QVERIFY(!fixture.tools.getActiveTool());
+    QCOMPARE(fixture.modificationCount, 0);
+
+    // The ribbon button starts with the types of the count
+    rows.clear();
+    handleNextDialog(handleSubmittal);
+    fixture.action("lighting_SubmittalPackageAction")->trigger();
+    QCOMPARE(rows, QStringList({ "SA: " }));
 }
 
 void LightingToolsTest::wireRunToolCreatesRun()

@@ -611,6 +611,7 @@ void SubmittalPackageTest::test_dialog()
     QVERIFY(dialog.findChild<QPlainTextEdit*>("resultEdit")->toPlainText().contains("6 pages"));
     openButton->click();
     QCOMPARE(openedFile, packageFile);
+    QCOMPARE(dialog.result(), int(QDialog::Accepted));
 
     // Rows can be removed
     table->selectRow(2);

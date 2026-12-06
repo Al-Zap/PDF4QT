@@ -136,6 +136,7 @@ private:
     QPushButton* m_openButton;
 
     QString m_defaultDirectory;
+    QString m_saveDirectory;
     QString m_packageFileName;
     pdf::PDFSubmittalPackage::Result m_lastResult;
     std::function<void(const QString&)> m_openFunction;
