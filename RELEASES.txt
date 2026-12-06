@@ -1,4 +1,11 @@
 CURRENT:
+ - OCR: CAD drawing mode reads the text of AutoCAD sheets drawn as lines (tiles, vertical text, large titles)
+ - Name Sheets reads sheet numbers from matchline references and gives shared titles their drawing headings; Find Similar skips halves of double heads and finds poles crossed by lines
+ - Offset, round corners and convert markups; measure a line of the drawing by a click
+ - Custom columns with formulas in the Markups List (text, number, choice, date, check, formula), volume and trench quantities (presets), in the summary, exports, captions and estimate
+ - Plan sets: several PDF files as one set (sheet list, markups, counts, takeoff and Excel export, Find and Replace Sheets across files)
+ - Plan review checks (Lighting > Schedule > Review Checks): sheets referenced but not in the set, duplicate and skipped pole / circuit tags, fixture tags without a count marker, with links and revision clouds
+ - Draw to a typed length and angle: type a length (120', 12'-6", 10 m) and Tab an angle while drawing a measurement or wire run, Shift locks to 45 degrees; lengths of measurements are edited in feet at the drawing scale
  - Update notice (Help > Updates, also checked once a day after the start): a newer daily build of PDF4QT is offered with its build number, date and the list of changes; Install Now downloads the installer, checks its size and SHA-256 digest, closes the editor (changed documents are saved or kept open on Cancel), installs it silently and starts the editor again; Later and Skip This Build; About shows the build number; every green build of master is published as a GitHub release
  - Filled text fields share the standard font of the form instead of embedding a font copy in each field, so a filled form stays small (a form with many fields grew by a font for every field)
  - A custom stamp placed right after an undo no longer shows the text of the undone stamp on the screen (the font of the undone stamp was kept in the font cache under the same object number)
