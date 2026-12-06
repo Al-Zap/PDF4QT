@@ -127,6 +127,11 @@ struct DesignerFixture
         QObject::connect(&tools, &PDFToolManager::documentModified, &tools, [this](PDFModifiedDocument modified)
         {
             ++modificationCount;
+
+            // The old document is kept during the update as in the application,
+            // the widgets hold raw pointers to it until they get the new one
+            PDFDocumentPointer oldDocument = document;
+            Q_UNUSED(oldDocument);
             document = modified;
             apply(PDFModifiedDocument(document, nullptr, modified.getFlags()));
         });
