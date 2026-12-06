@@ -40,6 +40,7 @@
 #include <atomic>
 #include <memory>
 #include <deque>
+#include <functional>
 
 #include <QElapsedTimer>
 #include <QDeadlineTimer>
@@ -248,6 +249,23 @@ private:
 
     void workerMain(std::shared_ptr<Job> job);
     PDFOCRPageResult processPage(Job& job, const PDFOCRPageTask& task, PDFOCREngine* engine, const PDFOperationControl* operationControl);
+
+    /// Recognizes the page in the drawing mode (PDFOCRConfiguration::cadDrawing): the page
+    /// compiled without the digital text and the large vector paths is rasterized in tiles,
+    /// each tile is recognized horizontally and rotated by 90 and 270 degrees, and the words
+    /// of the tiles are merged into the result.
+    /// \param job Job
+    /// \param task Task of the page
+    /// \param engine Engine of the worker
+    /// \param operationControl Operation control
+    /// \param remainingMilliseconds Returns the remaining time of the page (-1 = no limit)
+    /// \param result Result of the page (geometry and words are filled)
+    PDFOCRError recognizeDrawing(Job& job,
+                                 const PDFOCRPageTask& task,
+                                 PDFOCREngine* engine,
+                                 const PDFOperationControl* operationControl,
+                                 const std::function<qint64()>& remainingMilliseconds,
+                                 PDFOCRPageResult& result);
     void finishPage(Job& job, PDFOCRPageResult result);
     void finishJob(Job& job);
 

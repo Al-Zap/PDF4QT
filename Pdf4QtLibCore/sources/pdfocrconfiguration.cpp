@@ -491,6 +491,7 @@ QJsonObject PDFOCRConfiguration::toJson() const
     object[QStringLiteral("reviewThreshold")] = reviewThreshold;
     object[QStringLiteral("reviewOutsideDictionary")] = reviewOutsideDictionary;
     object[QStringLiteral("detectBlankPages")] = detectBlankPages;
+    object[QStringLiteral("cadDrawing")] = cadDrawing;
     object[QStringLiteral("existingTextPolicy")] = static_cast<int>(existingTextPolicy);
     object[QStringLiteral("keepReviewDataInDocument")] = keepReviewDataInDocument;
     object[QStringLiteral("compression")] = compression.toJson();
@@ -525,6 +526,7 @@ PDFOCRConfiguration PDFOCRConfiguration::fromJson(const QJsonObject& object)
     result.reviewThreshold = object.value(QStringLiteral("reviewThreshold")).toDouble(result.reviewThreshold);
     result.reviewOutsideDictionary = object.value(QStringLiteral("reviewOutsideDictionary")).toBool(result.reviewOutsideDictionary);
     result.detectBlankPages = object.value(QStringLiteral("detectBlankPages")).toBool(result.detectBlankPages);
+    result.cadDrawing = object.value(QStringLiteral("cadDrawing")).toBool(result.cadDrawing);
 
     const int policy = object.value(QStringLiteral("existingTextPolicy")).toInt(static_cast<int>(result.existingTextPolicy));
     if (policy >= static_cast<int>(PDFOCRExistingTextPolicy::OnlyPagesWithoutText) && policy <= static_cast<int>(PDFOCRExistingTextPolicy::ReviewOnly))

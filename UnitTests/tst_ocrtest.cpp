@@ -51,6 +51,7 @@
 #include "pdfmeshqualitysettings.h"
 #include "pdfstreamfilters.h"
 #include "pdfexception.h"
+#include "pdfpainter.h"
 
 #ifdef PDF4QT_OCR_TESSERACT
 #include "pdftesseractocrengine.h"
@@ -59,6 +60,7 @@
 #include <QtTest>
 #include <QBuffer>
 #include <QPainter>
+#include <QRawFont>
 
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
@@ -216,6 +218,12 @@ public:
     /// Directory with the built-in OCR data of the build tree (the language models are
     /// extracted there from the archives of the repository by CMake)
     static QString getSourceOcrDirectory();
+
+    /// Returns the content stream operators, which fill the outlines of the text in
+    /// Liberation Sans (shipped with the library) - a text drawn as vector graphics,
+    /// as AutoCAD exports it. The baseline starts at the origin, the text is rotated
+    /// counterclockwise by the angle in degrees.
+    static QByteArray getTextAsPathContent(const QString& text, double fontSize, QPointF origin, double angle);
 
 #ifdef PDF4QT_OCR_TESSERACT
     static size_t getLevenshteinDistance(const QStringList& first, const QStringList& second);
@@ -379,6 +387,9 @@ private slots:
     void tesseractAfterDeskew();
     void perspectiveCorrection();
     void documentRunner();
+    void cadDrawingTilesAndFilters();
+    void cadDrawingRaster();
+    void cadDrawingTesseract();
     void qualityAndPerformanceBenchmark();
 
 private:
@@ -2762,6 +2773,73 @@ void OCRTest::invalidEngineOutput()
 // -------------------------------------------------------------------------
 // AT-02 / AT-22: built-in models
 // -------------------------------------------------------------------------
+
+QByteArray OCRTestHelper::getTextAsPathContent(const QString& text, double fontSize, QPointF origin, double angle)
+{
+    QFile fontFile(QStringLiteral(":/fonts/liberation-fonts-ttf/LiberationSans-Regular.ttf"));
+    if (!fontFile.open(QFile::ReadOnly))
+    {
+        return QByteArray();
+    }
+
+    // Outlines in a large size (the font file has its own units), scaled to the font size
+    constexpr double OutlineSize = 100.0;
+    const QRawFont rawFont(fontFile.readAll(), OutlineSize);
+    if (!rawFont.isValid())
+    {
+        return QByteArray();
+    }
+
+    const QList<quint32> glyphs = rawFont.glyphIndexesForString(text);
+    const QList<QPointF> advances = rawFont.advancesForGlyphIndexes(glyphs);
+
+    // The glyph paths have the y axis downwards, the page has it upwards
+    QTransform matrix;
+    matrix.translate(origin.x(), origin.y());
+    matrix.rotate(angle);
+    matrix.scale(fontSize / OutlineSize, -fontSize / OutlineSize);
+
+    QByteArray content = "0 0 0 rg ";
+    double x = 0.0;
+    for (qsizetype i = 0; i < glyphs.size(); ++i)
+    {
+        const QPainterPath glyphPath = QTransform::fromTranslate(x, 0.0).map(rawFont.pathForGlyph(glyphs[i]));
+        const QPainterPath path = matrix.map(glyphPath);
+        x += advances.value(i).x();
+
+        if (path.isEmpty())
+        {
+            continue;
+        }
+
+        for (int j = 0; j < path.elementCount(); ++j)
+        {
+            const QPainterPath::Element element = path.elementAt(j);
+            switch (element.type)
+            {
+                case QPainterPath::MoveToElement:
+                    content += QStringLiteral("%1 %2 m ").arg(element.x, 0, 'f', 3).arg(element.y, 0, 'f', 3).toLatin1();
+                    break;
+                case QPainterPath::LineToElement:
+                    content += QStringLiteral("%1 %2 l ").arg(element.x, 0, 'f', 3).arg(element.y, 0, 'f', 3).toLatin1();
+                    break;
+                case QPainterPath::CurveToElement:
+                {
+                    const QPainterPath::Element c2 = path.elementAt(j + 1);
+                    const QPainterPath::Element end = path.elementAt(j + 2);
+                    content += QStringLiteral("%1 %2 %3 %4 %5 %6 c ").arg(element.x, 0, 'f', 3).arg(element.y, 0, 'f', 3).arg(c2.x, 0, 'f', 3).arg(c2.y, 0, 'f', 3).arg(end.x, 0, 'f', 3).arg(end.y, 0, 'f', 3).toLatin1();
+                    j += 2;
+                    break;
+                }
+                default:
+                    break;
+            }
+        }
+        content += "f ";
+    }
+
+    return content;
+}
 
 QString OCRTestHelper::getSourceOcrDirectory()
 {
@@ -8280,6 +8358,256 @@ void OCRTest::perspectiveCorrection()
 // -------------------------------------------------------------------------
 // Phase 7 of OCR_PLAN.md: recognition of a document without a user interface
 // -------------------------------------------------------------------------
+
+void OCRTest::cadDrawingTilesAndFilters()
+{
+    // Tiles: the cores cover the raster exactly once, the tiles contain their cores
+    // with the half of the overlap around them and are limited by the tile size
+    for (const QSize size : { QSize(10800, 7200), QSize(500, 300), QSize(2400, 2400), QSize(2401, 17) })
+    {
+        const std::vector<PDFOCRPagePreparer::DrawingTile> tiles = PDFOCRPagePreparer::getDrawingTiles(size, 2400, 450);
+        QVERIFY(!tiles.empty());
+
+        qint64 coreArea = 0;
+        for (size_t i = 0; i < tiles.size(); ++i)
+        {
+            const PDFOCRPagePreparer::DrawingTile& tile = tiles[i];
+            QVERIFY(tile.rect.contains(tile.core));
+            QVERIFY(QRect(QPoint(0, 0), size).contains(tile.rect));
+            QVERIFY(tile.rect.width() <= 2400 + 450 && tile.rect.height() <= 2400 + 450);
+            QVERIFY(tile.core.width() <= 2400 - 450 + 1 || tiles.size() == 1);
+            coreArea += qint64(tile.core.width()) * tile.core.height();
+
+            for (size_t j = i + 1; j < tiles.size(); ++j)
+            {
+                QVERIFY(!tile.core.intersects(tiles[j].core));
+            }
+        }
+        QCOMPARE(coreArea, qint64(size.width()) * size.height());
+    }
+    QVERIFY(PDFOCRPagePreparer::getDrawingTiles(QSize(), 2400, 450).empty());
+
+    // ARCH D at 300 DPI: 6 x 4 tiles of at most 8 x 8 inches
+    QCOMPARE(PDFOCRPagePreparer::getDrawingTiles(QSize(10800, 7200), 2400, 450).size(), size_t(24));
+
+    // Words of a drawing
+    QVERIFY(PDFOCRPagePreparer::isAcceptedDrawingWord(QStringLiteral("LIGHTING"), 50.0, false));
+    QVERIFY(!PDFOCRPagePreparer::isAcceptedDrawingWord(QStringLiteral("LIGHTING"), 50.0, true));
+    QVERIFY(PDFOCRPagePreparer::isAcceptedDrawingWord(QStringLiteral("LIGHTING"), 65.0, true));
+    QVERIFY(PDFOCRPagePreparer::isAcceptedDrawingWord(QStringLiteral("A1"), 80.0, false));
+    QVERIFY(!PDFOCRPagePreparer::isAcceptedDrawingWord(QStringLiteral("A1"), 70.0, false));
+    QVERIFY(!PDFOCRPagePreparer::isAcceptedDrawingWord(QStringLiteral("ts"), 80.0, false));
+    QVERIFY(PDFOCRPagePreparer::isAcceptedDrawingWord(QStringLiteral("ts"), 90.0, false));
+    QVERIFY(!PDFOCRPagePreparer::isAcceptedDrawingWord(QStringLiteral("---"), 99.0, false));
+    QVERIFY(!PDFOCRPagePreparer::isAcceptedDrawingWord(QStringLiteral("|/\\-A"), 99.0, false));
+    QVERIFY(PDFOCRPagePreparer::isAcceptedDrawingWord(QStringLiteral("C09.2"), 70.0, false));
+    QVERIFY(!PDFOCRPagePreparer::isAcceptedDrawingWord(QString(), 99.0, false));
+
+    // Sheet numbers: the zero after the discipline letters is not the letter O
+    QCOMPARE(PDFOCRPagePreparer::normalizeDrawingWord(QStringLiteral("CO9.1")), QStringLiteral("C09.1"));
+    QCOMPARE(PDFOCRPagePreparer::normalizeDrawingWord(QStringLiteral("LTO1")), QStringLiteral("LT01"));
+    QCOMPARE(PDFOCRPagePreparer::normalizeDrawingWord(QStringLiteral("EO1-2O")), QStringLiteral("E01-20"));
+    QCOMPARE(PDFOCRPagePreparer::normalizeDrawingWord(QStringLiteral("C09.2")), QStringLiteral("C09.2"));
+    QCOMPARE(PDFOCRPagePreparer::normalizeDrawingWord(QStringLiteral("POLE")), QStringLiteral("POLE"));
+    QCOMPARE(PDFOCRPagePreparer::normalizeDrawingWord(QStringLiteral("NO.")), QStringLiteral("NO."));
+    QCOMPARE(PDFOCRPagePreparer::normalizeDrawingWord(QStringLiteral("GO")), QStringLiteral("GO"));
+    QCOMPARE(PDFOCRPagePreparer::normalizeDrawingWord(QStringLiteral("TO10")), QStringLiteral("T010"));
+    QCOMPARE(PDFOCRPagePreparer::normalizeDrawingWord(QStringLiteral("SOLO1")), QStringLiteral("SOLO1"));
+
+    // Existing text policy of the drawing mode
+    PDFOCRPageAnalysis vectorOnly;
+    vectorOnly.contentClass = PDFOCRPageContentClass::Ambiguous;
+    PDFOCRPageAnalysis visibleText;
+    visibleText.contentClass = PDFOCRPageContentClass::VisibleText;
+    visibleText.hasVisibleText = true;
+    visibleText.visibleCharacterCount = 500;
+    PDFOCRPageAnalysis foreignLayer;
+    foreignLayer.contentClass = PDFOCRPageContentClass::InvisibleText;
+    foreignLayer.invisibleCharacterCount = 500;
+    PDFOCRPageAnalysis ownLayer;
+    ownLayer.contentClass = PDFOCRPageContentClass::VisibleText;
+    ownLayer.hasOwnOCRLayer = true;
+    PDFOCRPageAnalysis scan;
+    scan.contentClass = PDFOCRPageContentClass::Image;
+
+    using Decision = PDFOCRPagePreparer::PolicyDecision;
+    const PDFOCRExistingTextPolicy skip = PDFOCRExistingTextPolicy::OnlyPagesWithoutText;
+    const PDFOCRExistingTextPolicy replace = PDFOCRExistingTextPolicy::ReplaceOwnLayer;
+    QCOMPARE(PDFOCRPagePreparer::evaluateExistingTextPolicy(vectorOnly, skip, false, nullptr), Decision::NeedsDecision);
+    QCOMPARE(PDFOCRPagePreparer::evaluateExistingTextPolicy(vectorOnly, skip, false, nullptr, nullptr, true), Decision::Recognize);
+    QCOMPARE(PDFOCRPagePreparer::evaluateExistingTextPolicy(visibleText, skip, false, nullptr), Decision::Skip);
+    QCOMPARE(PDFOCRPagePreparer::evaluateExistingTextPolicy(visibleText, skip, false, nullptr, nullptr, true), Decision::Recognize);
+    QCOMPARE(PDFOCRPagePreparer::evaluateExistingTextPolicy(visibleText, replace, false, nullptr, nullptr, true), Decision::Recognize);
+    QCOMPARE(PDFOCRPagePreparer::evaluateExistingTextPolicy(scan, skip, false, nullptr, nullptr, true), Decision::Recognize);
+    QCOMPARE(PDFOCRPagePreparer::evaluateExistingTextPolicy(foreignLayer, skip, false, nullptr, nullptr, true), Decision::Skip);
+    QCOMPARE(PDFOCRPagePreparer::evaluateExistingTextPolicy(ownLayer, skip, false, nullptr, nullptr, true), Decision::Skip);
+    QCOMPARE(PDFOCRPagePreparer::evaluateExistingTextPolicy(ownLayer, replace, false, nullptr, nullptr, true), Decision::Recognize);
+
+    // Words over the existing text are removed, the layer would refuse them
+    PDFOCRPageResult result = createSampleResult(0, { { QStringLiteral("OVER"), QRectF(100, 100, 40, 10) },
+                                                      { QStringLiteral("FREE"), QRectF(200, 100, 40, 10) },
+                                                      { QStringLiteral("EDGE"), QRectF(100, 150, 40, 10) } });
+    result.analysis.textRectangles = { QRectF(90, 95, 60, 20), QRectF(139, 140, 30, 30) };
+    QCOMPARE(PDFOCRPagePreparer::removeWordsOverlappingExistingText(result), 1);
+    QStringList remaining;
+    for (const PDFOCRWord* word : result.getWords())
+    {
+        remaining << word->text;
+    }
+    QCOMPARE(remaining, QStringList({ QStringLiteral("FREE"), QStringLiteral("EDGE") }));
+
+    // The configuration keeps the mode
+    PDFOCRConfiguration configuration;
+    QVERIFY(!configuration.cadDrawing);
+    configuration.cadDrawing = true;
+    QVERIFY(PDFOCRConfiguration::fromJson(configuration.toJson()).cadDrawing);
+    QVERIFY(PDFOCRConfiguration::fromJson(configuration.toJson()) == configuration);
+}
+
+void OCRTest::cadDrawingRaster()
+{
+    // A sheet: border, a long line, a large hatched area, a small symbol drawn by strokes,
+    // a yellow stroke, a digital text and a text drawn as filled outlines
+    PageSpec spec;
+    spec.size = QSizeF(600, 400);
+    spec.withHelvetica = true;
+    spec.content = "0 0 0 RG 1 w 10 10 580 380 re S "
+                   "2 w 20 50 m 580 50 l S "
+                   "0.5 w 300 200 m 560 200 l 560 380 l 300 380 l h S "
+                   "1 w 100 300 m 110 320 l 120 300 l S "
+                   "1 1 0 RG 2 w 150 300 m 160 320 l S "
+                   "BT /F1 14 Tf 100 100 Td (DIGITAL NOTE) Tj ET ";
+    spec.content += OCRTestHelper::getTextAsPathContent(QStringLiteral("DRAWN TEXT"), 14.0, QPointF(100, 150), 0.0);
+    PDFDocument document = createDocument({ spec });
+
+    RenderingContext context(&document);
+    PDFOCRPagePreparer preparer = context.createPreparer(&document);
+    const PDFPage* page = document.getCatalog()->getPage(0);
+
+    PDFPrecompiledPage compiledPage;
+    QVERIFY(!preparer.compileDrawing(0, &compiledPage, 72.0, nullptr));
+
+    const PDFOCRPageGeometry geometry = PDFOCRPagePreparer::createPageGeometry(page, 150.0, 150.0);
+    QCOMPARE(geometry.rasterSize, QSize(1250, 833));
+    QVERIFY(geometry.isInvertible());
+
+    // A tile in the middle, a point of the page is checked in its pixels
+    const QRect tile(100, 50, 1000, 700);
+    const QImage image = preparer.rasterizeDrawingTile(compiledPage, page, geometry.pageToRaster, tile, { });
+    QCOMPARE(image.format(), QImage::Format_Grayscale8);
+    QCOMPARE(image.size(), tile.size());
+
+    auto darkness = [&](QRectF pageRect)
+    {
+        const QRect rect = geometry.pageToRaster.mapRect(pageRect).toAlignedRect().translated(-tile.topLeft()).intersected(image.rect());
+        int darkest = 255;
+        for (int y = rect.top(); y <= rect.bottom(); ++y)
+        {
+            for (int x = rect.left(); x <= rect.right(); ++x)
+            {
+                darkest = qMin(darkest, int(image.pixelColor(x, y).value()));
+            }
+        }
+        return 255 - darkest;
+    };
+
+    QVERIFY2(darkness(QRectF(200, 47, 100, 6)) < 30, "long line is removed");
+    QVERIFY2(darkness(QRectF(350, 197, 100, 6)) < 30, "border of a large area is removed");
+    QVERIFY2(darkness(QRectF(98, 96, 100, 16)) < 30, "digital text is removed");
+    QVERIFY2(darkness(QRectF(104, 305, 4, 4)) > 150, "small symbol stays");
+    QVERIFY2(darkness(QRectF(153, 305, 4, 4)) > 150, "yellow stroke is as dark as a black one");
+    QVERIFY2(darkness(QRectF(100, 148, 90, 12)) > 150, "text drawn as lines stays");
+
+    // Masked rectangles are white
+    const QImage masked = preparer.rasterizeDrawingTile(compiledPage, page, geometry.pageToRaster, tile, { QRectF(90, 140, 120, 30) });
+    QCOMPARE(masked.pixelColor(geometry.pageToRaster.map(QPointF(110, 152)).toPoint() - tile.topLeft()).value(), 255);
+}
+
+void OCRTest::cadDrawingTesseract()
+{
+    // Text drawn as filled outlines horizontally, vertically (title block, read from the bottom
+    // to the top) and upside down vertically, crossed by lines of the drawing, next to a
+    // digital text, on a sheet larger than one tile
+    PageSpec spec;
+    spec.size = QSizeF(1800, 1200);
+    spec.withHelvetica = true;
+    spec.content = "0 0 0 RG 1 w 10 10 1780 1180 re S 1500 10 m 1500 1190 l S "
+                   "0.6 w 50 520 m 1400 520 l S 50 300 m 1400 900 l S "
+                   "BT /F1 16 Tf 100 700 Td (DIGITAL NOTE) Tj ET ";
+    spec.content += OCRTestHelper::getTextAsPathContent(QStringLiteral("LIGHTING PLAN"), 18.0, QPointF(100, 500), 0.0);
+    spec.content += OCRTestHelper::getTextAsPathContent(QStringLiteral("PROPOSED POLE"), 12.0, QPointF(900, 1000), 0.0);
+    spec.content += OCRTestHelper::getTextAsPathContent(QStringLiteral("SHEET TITLE"), 18.0, QPointF(1600, 400), 90.0);
+    spec.content += OCRTestHelper::getTextAsPathContent(QStringLiteral("MATCHLINE"), 14.0, QPointF(1700, 900), -90.0);
+    PDFDocument document = createDocument({ spec });
+
+    PDFOCRConfiguration configuration;
+    configuration.languages = { QStringLiteral("eng") };
+    configuration.dpi = 300.0;
+    configuration.cadDrawing = true;
+
+    QString skipReason;
+    QString errorMessage;
+    QElapsedTimer timer;
+    timer.start();
+    std::optional<PDFOCRPageResult> result = recognizeWithTesseract(document, configuration, &skipReason, &errorMessage);
+    if (!skipReason.isEmpty())
+    {
+        PDF4QT_OCR_SKIP(qPrintable(skipReason));
+    }
+    QVERIFY2(result.has_value() && result->state == PDFOCRPageState::Done, qPrintable(errorMessage));
+    qInfo() << "Drawing recognized in" << timer.elapsed() << "ms," << result->getWords().size() << "words";
+
+    // The sheet of 25 x 16.7 inches is not limited to 80 megapixels, it is read in tiles
+    QCOMPARE(result->geometry.dpi, 300.0);
+    QCOMPARE(result->geometry.rasterSize, QSize(7500, 5000));
+    QVERIFY(result->geometry.pipeline.join(' ').contains(QStringLiteral("drawing(")));
+
+    QStringList words;
+    for (const PDFOCRWord* word : result->getWords())
+    {
+        words << word->text;
+    }
+    const QString text = words.join(' ');
+
+    for (const char* expected : { "LIGHTING", "PLAN", "PROPOSED", "POLE", "SHEET", "TITLE", "MATCHLINE" })
+    {
+        QVERIFY2(words.contains(QLatin1String(expected)), qPrintable(QStringLiteral("'%1' not found in: %2").arg(QLatin1String(expected), text)));
+    }
+
+    // The digital text is not recognized again
+    QVERIFY2(!words.contains(QStringLiteral("DIGITAL")), qPrintable(text));
+
+    // Words are placed where they are drawn, the vertical word has a vertical baseline
+    for (const PDFOCRWord* word : result->getWords())
+    {
+        const QRectF rect = word->quad.boundingRect();
+        if (word->text == QStringLiteral("LIGHTING"))
+        {
+            QVERIFY2(rect.left() > 90 && rect.left() < 110 && rect.bottom() > 505 && rect.top() < 505, qPrintable(QStringLiteral("%1 %2 %3 %4").arg(rect.left()).arg(rect.top()).arg(rect.right()).arg(rect.bottom())));
+        }
+        if (word->text == QStringLiteral("SHEET"))
+        {
+            const QLineF baseline(word->quad.points[0], word->quad.points[1]);
+            QVERIFY2(rect.height() > rect.width() && qAbs(baseline.dx()) < qAbs(baseline.dy()) && baseline.dy() > 0, qPrintable(QStringLiteral("%1 %2 %3 %4").arg(baseline.x1()).arg(baseline.y1()).arg(baseline.x2()).arg(baseline.y2())));
+            QVERIFY(rect.left() > 1570 && rect.right() < 1610 && rect.top() > 390);
+        }
+        if (word->text == QStringLiteral("MATCHLINE"))
+        {
+            const QLineF baseline(word->quad.points[0], word->quad.points[1]);
+            QVERIFY(qAbs(baseline.dx()) < qAbs(baseline.dy()) && baseline.dy() < 0);
+        }
+    }
+
+    // The layer is written and read by the text layout (Find, sheet names, tags)
+    PDFOCRTextLayerWriter::Report report;
+    PDFDocumentPointer written = applyResults(document, { *result }, PDFOCRTextLayerWriter::Options(), &report);
+    QVERIFY2(written, qPrintable(report.error.message));
+    const QString writtenText = extractText(*written, 0);
+    for (const char* expected : { "DIGITAL NOTE", "LIGHTING PLAN", "SHEET TITLE", "MATCHLINE" })
+    {
+        QVERIFY2(writtenText.contains(QLatin1String(expected)), qPrintable(writtenText));
+    }
+}
 
 void OCRTest::documentRunner()
 {

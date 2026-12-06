@@ -39,6 +39,7 @@
 #include "pdfutils.h"
 
 #include <QPainter>
+#include <QRegularExpression>
 #include <QCryptographicHash>
 #include <QtMath>
 
@@ -330,7 +331,8 @@ PDFOCRPagePreparer::PolicyDecision PDFOCRPagePreparer::evaluateExistingTextPolic
                                                                                  PDFOCRExistingTextPolicy policy,
                                                                                  bool hasInclusiveRegions,
                                                                                  QString* reason,
-                                                                                 const std::vector<PDFOCRRegion>* regions)
+                                                                                 const std::vector<PDFOCRRegion>* regions,
+                                                                                 bool cadDrawing)
 {
     auto decide = [reason](PolicyDecision decision, const QString& text)
     {
@@ -355,6 +357,33 @@ PDFOCRPagePreparer::PolicyDecision PDFOCRPagePreparer::evaluateExistingTextPolic
             }
             return decide(PolicyDecision::NeedsDecision, PDFTranslationContext::tr("Region(s) %1 overlap the existing text of the page. Move the regions, or recognize the page for the review only.").arg(names.join(QStringLiteral(", "))));
         }
+    }
+
+    // Drawing mode: the text drawn as lines is added to the digital text of the sheet, the
+    // words over the existing text are left out. A foreign invisible text (the sheet was
+    // made searchable by another program) and the own layer are handled as usual.
+    if (cadDrawing && policy != PDFOCRExistingTextPolicy::AddInRegions && policy != PDFOCRExistingTextPolicy::ReviewOnly)
+    {
+        if (analysis.hasOwnOCRLayer)
+        {
+            if (policy == PDFOCRExistingTextPolicy::ReplaceOwnLayer)
+            {
+                return decide(PolicyDecision::Recognize, QString());
+            }
+            return decide(PolicyDecision::Skip, PDFTranslationContext::tr("Page already has an own OCR layer. Use the mode replacing the own layer."));
+        }
+
+        if (analysis.contentClass == PDFOCRPageContentClass::InvisibleText)
+        {
+            return decide(PolicyDecision::Skip, PDFTranslationContext::tr("Page contains invisible text of foreign origin (%n character(s)). Use the review-only mode or the regions.", nullptr, analysis.invisibleCharacterCount));
+        }
+
+        if (analysis.contentClass == PDFOCRPageContentClass::Unknown)
+        {
+            return decide(PolicyDecision::NeedsDecision, PDFTranslationContext::tr("Page was not analyzed."));
+        }
+
+        return decide(PolicyDecision::Recognize, QString());
     }
 
     switch (policy)
@@ -1148,6 +1177,249 @@ PDFOCRPagePreparer::RasterResult PDFOCRPagePreparer::rasterize(PDFInteger pageIn
     result.image.setDotsPerMeterY(qRound(geometry.dpi / 0.0254));
 
     return result;
+}
+
+PDFOCRPageGeometry PDFOCRPagePreparer::createPageGeometry(const PDFPage* page, double requestedDpi, double dpi)
+{
+    PDFOCRPageGeometry geometry;
+    geometry.mediaBox = page->getMediaBox();
+    geometry.cropBox = page->getCropBox();
+    geometry.rotation = int(page->getPageRotation()) * 90;
+    geometry.userUnit = page->getUserUnit();
+    geometry.requestedDpi = requestedDpi;
+    geometry.dpi = dpi;
+
+    const QSize size = getRasterSize(page, dpi);
+    if (size.isEmpty())
+    {
+        return geometry;
+    }
+
+    geometry.rasterSize = size;
+    geometry.pageToRaster = getPageToRasterMatrix(page, size);
+    geometry.rasterToEngine = QTransform();
+    geometry.engineImageSize = size;
+    return geometry;
+}
+
+PDFOCRError PDFOCRPagePreparer::compileDrawing(PDFInteger pageIndex, PDFPrecompiledPage* compiledPage, PDFReal maximalPathSize, const PDFOperationControl* operationControl) const
+{
+    const PDFCatalog* catalog = m_document->getCatalog();
+    if (pageIndex < 0 || size_t(pageIndex) >= catalog->getPageCount())
+    {
+        return PDFOCRError::create(PDFOCRErrorCode::RasterizationFailed, PDFTranslationContext::tr("Page %1 does not exist.").arg(pageIndex + 1), PDFTranslationContext::tr("Rasterization"));
+    }
+
+    const PDFRenderer::Features features = getRasterizationFeatures();
+    PDFRenderer renderer(m_document, m_fontCache, m_iccProfileCache, m_cms, m_optionalContentActivity, features, m_meshQualitySettings);
+    renderer.setOperationControl(operationControl);
+    renderer.compile(compiledPage, size_t(pageIndex));
+
+    if (PDFOperationControl::isOperationCancelled(operationControl))
+    {
+        return PDFOCRError::create(PDFOCRErrorCode::Cancelled, PDFTranslationContext::tr("Operation was cancelled."), PDFTranslationContext::tr("Rasterization"));
+    }
+
+    for (const PDFRenderError& error : compiledPage->getErrors())
+    {
+        if (error.type == RenderErrorType::Error)
+        {
+            return PDFOCRError::create(PDFOCRErrorCode::RasterizationFailed, PDFTranslationContext::tr("Page %1 cannot be rendered: %2").arg(pageIndex + 1).arg(error.message), PDFTranslationContext::tr("Rasterization"));
+        }
+    }
+
+    compiledPage->removeText();
+    if (maximalPathSize > 0.0)
+    {
+        compiledPage->removeLargePaths(maximalPathSize);
+    }
+
+    return PDFOCRError::none();
+}
+
+QImage PDFOCRPagePreparer::rasterizeDrawingTile(const PDFPrecompiledPage& compiledPage,
+                                                const PDFPage* page,
+                                                const QTransform& pageToRaster,
+                                                const QRect& tile,
+                                                const std::vector<QRectF>& maskedRectangles) const
+{
+    QImage image(tile.size(), QImage::Format_ARGB32_Premultiplied);
+    if (image.isNull())
+    {
+        return QImage();
+    }
+    image.fill(Qt::transparent);
+
+    const QTransform pageToTile = pageToRaster * QTransform::fromTranslate(-tile.left(), -tile.top());
+    const PDFRenderer::Features features = getRasterizationFeatures();
+
+    if (m_rendererEngine == RendererEngine::Blend2D_MultiThread || m_rendererEngine == RendererEngine::Blend2D_SingleThread)
+    {
+        PDFBLPaintDevice paintDevice(image, false);
+        QPainter painter(&paintDevice);
+        compiledPage.draw(&painter, page->getCropBox(), pageToTile, features, 1.0);
+        painter.end();
+    }
+    else
+    {
+        QPainter painter(&image);
+        compiledPage.draw(&painter, page->getCropBox(), pageToTile, features, 1.0);
+        painter.end();
+    }
+
+    // Composited onto white, the darkness is given by the darkest channel and amplified
+    QImage gray(tile.size(), QImage::Format_Grayscale8);
+    if (gray.isNull())
+    {
+        return QImage();
+    }
+
+    constexpr int InkAmplification = 3;
+    for (int y = 0; y < image.height(); ++y)
+    {
+        const QRgb* source = reinterpret_cast<const QRgb*>(image.constScanLine(y));
+        uchar* target = gray.scanLine(y);
+        for (int x = 0; x < image.width(); ++x)
+        {
+            const QRgb pixel = source[x];
+            const int background = 255 - qAlpha(pixel);
+            const int darkest = qMin(qMin(qRed(pixel), qGreen(pixel)), qBlue(pixel)) + background;
+            const int ink = qMin(255, (255 - qMin(255, darkest)) * InkAmplification);
+            target[x] = uchar(255 - ink);
+        }
+    }
+
+    if (!maskedRectangles.empty())
+    {
+        QPainter painter(&gray);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(Qt::white);
+        painter.setRenderHint(QPainter::Antialiasing, false);
+        for (const QRectF& rect : maskedRectangles)
+        {
+            painter.drawRect(pageToTile.mapRect(rect).adjusted(-1, -1, 1, 1));
+        }
+        painter.end();
+    }
+
+    return gray;
+}
+
+std::vector<PDFOCRPagePreparer::DrawingTile> PDFOCRPagePreparer::getDrawingTiles(QSize size, int tileSize, int overlap)
+{
+    std::vector<DrawingTile> tiles;
+    if (size.isEmpty() || tileSize <= 0)
+    {
+        return tiles;
+    }
+
+    overlap = qBound(0, overlap, tileSize / 2);
+    const int step = tileSize - overlap;
+
+    // Boundaries of the cores along one axis: equal parts of at most the step
+    auto getCores = [step](int length)
+    {
+        const int count = qMax(1, (length + step - 1) / step);
+        std::vector<std::pair<int, int>> cores;
+        for (int i = 0; i < count; ++i)
+        {
+            const int start = int(qint64(length) * i / count);
+            const int end = int(qint64(length) * (i + 1) / count);
+            cores.emplace_back(start, end);
+        }
+        return cores;
+    };
+
+    const std::vector<std::pair<int, int>> columns = getCores(size.width());
+    const std::vector<std::pair<int, int>> rows = getCores(size.height());
+    const int margin = overlap / 2;
+
+    for (const auto& row : rows)
+    {
+        for (const auto& column : columns)
+        {
+            DrawingTile tile;
+            tile.core = QRect(QPoint(column.first, row.first), QPoint(column.second - 1, row.second - 1));
+            tile.rect = tile.core.adjusted(-margin, -margin, margin, margin).intersected(QRect(QPoint(0, 0), size));
+            tiles.push_back(tile);
+        }
+    }
+
+    return tiles;
+}
+
+bool PDFOCRPagePreparer::isAcceptedDrawingWord(const QString& text, double confidence, bool rotated)
+{
+    const QString trimmed = text.trimmed();
+    int letterOrDigitCount = 0;
+    bool hasLowercase = false;
+    for (const QChar character : trimmed)
+    {
+        if (character.isLetterOrNumber())
+        {
+            ++letterOrDigitCount;
+        }
+        hasLowercase = hasLowercase || character.isLower();
+    }
+
+    // At least a half of the characters are letters or digits
+    if (letterOrDigitCount == 0 || 2 * letterOrDigitCount < trimmed.size())
+    {
+        return false;
+    }
+
+    double minimumConfidence = rotated ? 60.0 : 45.0;
+    if (trimmed.size() <= 3)
+    {
+        minimumConfidence = qMax(minimumConfidence, hasLowercase ? 88.0 : 75.0);
+    }
+
+    return confidence >= minimumConfidence;
+}
+
+QString PDFOCRPagePreparer::normalizeDrawingWord(const QString& text)
+{
+    // Discipline letters, then the number with the letters O (at least one real digit)
+    static const QRegularExpression sheetNumber(QStringLiteral("^([A-Z]{1,2}?)(O[O0-9]*[0-9][O0-9]*(?:[.\\-][O0-9]+)*)$"));
+    const QRegularExpressionMatch match = sheetNumber.match(text);
+    if (!match.hasMatch())
+    {
+        return text;
+    }
+
+    QString number = match.captured(2);
+    number.replace(QChar('O'), QChar('0'));
+    return match.captured(1) + number;
+}
+
+int PDFOCRPagePreparer::removeWordsOverlappingExistingText(PDFOCRPageResult& result)
+{
+    if (result.analysis.textRectangles.empty())
+    {
+        return 0;
+    }
+
+    int removed = 0;
+    for (PDFOCRBlock& block : result.blocks)
+    {
+        for (PDFOCRLine& line : block.lines)
+        {
+            auto it = std::remove_if(line.words.begin(), line.words.end(), [&result](const PDFOCRWord& word)
+            {
+                QRectF wordRect = word.quad.boundingRect();
+                const double inset = qMin(wordRect.width(), wordRect.height()) * 0.1;
+                wordRect.adjust(inset, inset, -inset, -inset);
+                return intersectsAny(wordRect, result.analysis.textRectangles);
+            });
+            removed += int(std::distance(it, line.words.end()));
+            line.words.erase(it, line.words.end());
+        }
+
+        block.lines.erase(std::remove_if(block.lines.begin(), block.lines.end(), [](const PDFOCRLine& line) { return line.words.empty(); }), block.lines.end());
+    }
+
+    result.blocks.erase(std::remove_if(result.blocks.begin(), result.blocks.end(), [](const PDFOCRBlock& block) { return block.lines.empty(); }), result.blocks.end());
+    return removed;
 }
 
 PDFOCRPagePreparer::PreprocessResult PDFOCRPagePreparer::preprocess(const QImage& raster,
