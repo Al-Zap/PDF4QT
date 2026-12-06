@@ -607,6 +607,20 @@ void DimensionsPlugin::onWindowTitleChanged()
 
 void DimensionsPlugin::setDocument(const pdf::PDFModifiedDocument& document)
 {
+    // Pages of the temporary measurements: pages can be rotated, moved, inserted
+    // or deleted (the document is reset), the measurements follow their pages
+    std::vector<pdf::PDFObjectReference> dimensionPages;
+    if (document.hasReset() && m_document)
+    {
+        const pdf::PDFCatalog* catalog = m_document->getCatalog();
+        for (const Dimension& dimension : m_dimensions)
+        {
+            const pdf::PDFInteger pageIndex = dimension.getPageIndex();
+            const bool isValid = pageIndex >= 0 && size_t(pageIndex) < catalog->getPageCount();
+            dimensionPages.push_back(isValid ? catalog->getPage(size_t(pageIndex))->getPageReference() : pdf::PDFObjectReference());
+        }
+    }
+
     BaseClass::setDocument(document);
 
     if (m_multiplyController)
@@ -635,11 +649,33 @@ void DimensionsPlugin::setDocument(const pdf::PDFModifiedDocument& document)
 
     if (document.hasReset())
     {
+        std::vector<Dimension> previousDimensions = std::move(m_dimensions);
         m_dimensions.clear();
         m_statusBarPageIndex = -1;
 
         const QString fileName = m_dataExchangeInterface ? m_dataExchangeInterface->getOriginalFileName() : QString();
         const DocumentIdentity documentIdentity = DocumentIdentity::create(m_document, fileName);
+
+        // The same document (pages organized, an undo): measurements of the pages,
+        // which still exist, are kept on their pages
+        if (m_document && documentIdentity.isValid() && documentIdentity == m_documentIdentity && previousDimensions.size() == dimensionPages.size())
+        {
+            const pdf::PDFCatalog* catalog = m_document->getCatalog();
+            for (size_t i = 0; i < previousDimensions.size(); ++i)
+            {
+                if (!dimensionPages[i].isValid())
+                {
+                    continue;
+                }
+
+                const size_t pageIndex = catalog->getPageIndexFromPageReference(dimensionPages[i]);
+                if (pageIndex < catalog->getPageCount())
+                {
+                    previousDimensions[i].setPageIndex(pdf::PDFInteger(pageIndex));
+                    m_dimensions.push_back(std::move(previousDimensions[i]));
+                }
+            }
+        }
 
         if (documentIdentity != m_documentIdentity || !documentIdentity.isValid())
         {

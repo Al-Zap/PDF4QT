@@ -273,7 +273,7 @@ void FixtureCountPlugin::onMarkerRequested(pdf::PDFInteger pageIndex, QPointF pa
     else
     {
         const pdf::PDFPage* page = m_document->getCatalog()->getPage(pageIndex);
-        FixtureCountEditor::createMarker(modifier.getBuilder(), page->getPageReference(), pagePoint, m_markerSize, type);
+        FixtureCountEditor::createMarker(modifier.getBuilder(), page->getPageReference(), pagePoint, m_markerSize, type, FixtureCountEditor::getPageRotation(m_document, pageIndex));
     }
 
     finishModification(modifier);
@@ -716,7 +716,7 @@ void FixtureCountPlugin::onSearchFinished()
                 continue;
             }
 
-            FixtureCountEditor::createMarker(modifier.getBuilder(), page->getPageReference(), center, m_markerSize, groupTypes[group]);
+            FixtureCountEditor::createMarker(modifier.getBuilder(), page->getPageReference(), center, m_markerSize, groupTypes[group], FixtureCountEditor::getPageRotation(m_document, pageIndex));
             ++groupAddedCounts[group];
             ++addedCount;
         }

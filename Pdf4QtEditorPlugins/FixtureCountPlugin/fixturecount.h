@@ -83,7 +83,9 @@ struct FixtureType
     /// the y axis of the page points up, so the triangle points up on the page.
     /// \param shape Shape
     /// \param rect Rectangle
-    static QPolygonF getShapePolygon(FixtureMarkerShape shape, const QRectF& rect);
+    /// \param pageRotation Rotation of the page in degrees (clockwise, /Rotate), the shape
+    ///        is rotated against it, so the triangle points up on the screen
+    static QPolygonF getShapePolygon(FixtureMarkerShape shape, const QRectF& rect, int pageRotation = 0);
 
     /// Returns a default type for a new type with the given index. The colors
     /// and shapes of consecutive types differ, so the default markers are easy
@@ -201,11 +203,16 @@ public:
     /// \param center Center of the marker in the page coordinate system
     /// \param size Size of the marker in the page coordinate system
     /// \param type Fixture type
+    /// \param pageRotation Rotation of the page in degrees (the marker is upright on the screen)
     static pdf::PDFObjectReference createMarker(pdf::PDFDocumentBuilder* builder,
                                                 pdf::PDFObjectReference pageReference,
                                                 const QPointF& center,
                                                 pdf::PDFReal size,
-                                                const FixtureType& type);
+                                                const FixtureType& type,
+                                                int pageRotation = 0);
+
+    /// Returns the rotation of the page in degrees (clockwise, /Rotate)
+    static int getPageRotation(const pdf::PDFDocument* document, pdf::PDFInteger pageIndex);
 
     /// Removes the marker from its page
     /// \param builder Document builder
