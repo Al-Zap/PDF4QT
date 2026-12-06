@@ -34,6 +34,7 @@
 
 #include <array>
 #include <cmath>
+#include <memory>
 #include <vector>
 
 namespace pdf
@@ -83,6 +84,23 @@ enum class PDFMarkupKind
     Other
 };
 
+struct PDFMarkupColumn;
+
+/// Custom columns of the markups list (see PDFMarkupColumns), shared by the items
+using PDFMarkupColumnsPtr = std::shared_ptr<const std::vector<PDFMarkupColumn>>;
+
+/// Value of a custom column of a markup
+struct PDF4QTLIBCORESHARED_EXPORT PDFMarkupColumnValue
+{
+    QString raw;                ///< Stored value (input columns), empty for formulas
+    QString text;               ///< Displayed text (formatted number, Yes/No of a check, ...)
+    PDFReal number = qQNaN();   ///< Numeric value, NaN if the value is not a number
+    QString error;              ///< Error of the formula
+    bool applies = true;        ///< False, if the column is not used for the markup (kinds / types of the column)
+
+    bool hasNumber() const { return !std::isnan(number); }
+};
+
 /// Single markup of the document (a row of the markups list)
 struct PDF4QTLIBCORESHARED_EXPORT PDFMarkupsListItem
 {
@@ -114,6 +132,12 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFMarkupsListItem
     QString layer;              ///< Name of the layer of the markup (entry OC), empty if it is on no layer
     bool hidden = false;        ///< Markup is hidden (flag Hidden)
 
+    /// Custom columns of the document (the same object for all items of a document,
+    /// nullptr if the document has no custom columns) and the values of this markup
+    /// in the order of the columns
+    PDFMarkupColumnsPtr columns;
+    std::vector<PDFMarkupColumnValue> columnValues;
+
     bool hasLength() const { return !std::isnan(length); }
     bool hasArea() const { return !std::isnan(area); }
     bool hasAngle() const { return !std::isnan(angle); }
@@ -140,6 +164,16 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFMarkupsSummaryItem
     bool hasLength = false;
     bool hasArea = false;
     std::array<int, size_t(PDFMarkupStatus::LastStatus)> statusCounts = { };
+
+    /// Totals of the custom columns (sum or average, see PDFMarkupColumn::total),
+    /// in the order of the columns; NaN for the columns without a total or without
+    /// a numeric value in the row
+    PDFMarkupColumnsPtr columns;
+    std::vector<PDFReal> columnTotals;
+    std::vector<int> columnValueCounts;     ///< Number of markups with a numeric value of the column
+
+    /// Returns the total of the column with the name (case insensitive), NaN if there is none
+    PDFReal getColumnTotal(const QString& columnName) const;
 };
 
 using PDFMarkupsSummaryItems = std::vector<PDFMarkupsSummaryItem>;
@@ -183,6 +217,16 @@ public:
     /// \param bySpace Rows are made for each space (markups of the same label in
     ///        different spaces are summed separately), ordered by the space first
     static PDFMarkupsSummaryItems summarize(const PDFMarkupsListItems& items, bool bySpace = false);
+
+    /// Returns the custom columns of the markups (nullptr, if there are none)
+    static PDFMarkupColumnsPtr getColumns(const PDFMarkupsListItems& items);
+
+    /// Returns the text of the custom column of the item (empty, if the column
+    /// doesn't apply to the markup), errors of the formulas are shown as #ERROR
+    static QString getColumnCellText(const PDFMarkupsListItem& item, size_t columnIndex);
+
+    /// Returns the text of the total of the custom column of the summary row
+    static QString getColumnTotalText(const PDFMarkupsSummaryItem& item, size_t columnIndex);
 
     /// Returns true, if any of the markups lies in a space
     static bool hasSpaces(const PDFMarkupsListItems& items);
@@ -255,14 +299,16 @@ public:
     {
         Count,
         Length,
-        Area
+        Area,
+        Column      ///< Sum of a custom column (see PDFMarkupColumn::total)
     };
 
     /// Creates the takeoff workbook (Excel):
     ///  - sheet "Takeoff Summary": one row for each item (label, kind, quantity
     ///    and unit), one column for each sheet of the plan set with markups and
     ///    a total column,
-    ///  - sheet "All Markups": all markups with the measured values in numeric columns,
+    ///  - sheet "All Markups": all markups with the measured values in numeric columns
+    ///    and the custom columns (summed custom columns are rows of the summary too),
     ///  - one sheet for each sheet of the plan set with its summary and its markups.
     /// Quantities are formulas (COUNTIFS / SUMIFS over the sheet "All Markups"
     /// and SUM of the totals) with cached values, so the workbook stays consistent,

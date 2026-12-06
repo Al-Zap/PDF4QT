@@ -44,7 +44,8 @@ class PDFObjectStorage;
 /// example "{name} {length} @ {circuit}" or "{type}: A = {area:0}". Fields are
 /// the data of the markup (measured values, subject, sheet, layer, author, count
 /// of the markups of the same type on the sheet...) and own fields of the
-/// markup, which the user fills in (name, circuit, wire size...). The template
+/// markup, which the user fills in (name, circuit, wire size...), and the custom
+/// columns of the markups list ({trench volume:1}, see PDFMarkupColumn). The template
 /// is stored in the annotation (entry PDF4QT_Caption, own fields in the entry
 /// PDF4QT_CaptionFields) and the evaluated text is written into the entry
 /// Contents, so other PDF applications display the caption too. Captions are
@@ -82,8 +83,10 @@ public:
     static QStringList getTemplateFieldNames(const QString& captionTemplate);
 
     /// Returns names of the fields of the template, which are not standard
-    /// fields - own fields filled in by the user ("name" is always an own field)
-    static QStringList getOwnFieldNames(const QString& captionTemplate);
+    /// fields - own fields filled in by the user ("name" is always an own field).
+    /// Fields named as the custom columns of the markups list (\p columnNames)
+    /// show the values of the columns, they are not own fields.
+    static QStringList getOwnFieldNames(const QString& captionTemplate, const QStringList& columnNames = QStringList());
 
     /// Evaluates the template. Fields are written in braces, an optional number
     /// of decimals after a colon ({length:1}), double braces are written as
