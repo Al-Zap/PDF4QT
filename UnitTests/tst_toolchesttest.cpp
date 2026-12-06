@@ -34,6 +34,8 @@
 #include "pdfwidgettool.h"
 #include "pdfplacemarkuptool.h"
 #include "pdfcms.h"
+#include "pdffont.h"
+#include "pdfconstants.h"
 #include "pdfutils.h"
 #include "pdfprogress.h"
 #include "pdftoolchestwidget.h"
@@ -75,6 +77,7 @@ private slots:
     void stampLoadAndSave();
     void stampAnnotation();
     void stampAnnotationOnRotatedPage();
+    void stampFontAfterUndo();
     void customStampNames();
     void toolChestItemWithoutReplies();
     void toolChestPlaceItem();
@@ -374,6 +377,95 @@ void ToolChestTest::stampAnnotationOnRotatedPage()
     QVERIFY(qAbs(annotation->getRectangle().height() - size.width()) < 0.01);
     QVERIFY(qAbs(annotation->getRectangle().center().x() - 400) < 0.01);
     QVERIFY(qAbs(annotation->getRectangle().center().y() - 300) < 0.01);
+}
+
+void ToolChestTest::stampFontAfterUndo()
+{
+    // A stamp placed after the undo of another stamp gets the same object numbers
+    // (both are created from the same document), so the font of its appearance stream
+    // has the reference of the font of the undone stamp
+    PDFDocumentBuilder baseBuilder;
+    const PDFObjectReference page = baseBuilder.appendPage(QRectF(0, 0, 612, 792));
+    const PDFDocument baseDocument = baseBuilder.build();
+
+    auto placeStamp = [&](const QString& title, PDFObjectReference* fontReference)
+    {
+        PDFCustomStamp stamp = createStamp();
+        stamp.title = title;
+        stamp.logo.clear();
+        PDFDocumentBuilder builder(&baseDocument);
+        const PDFObjectReference annotation = PDFCustomStampLibrary::createAnnotation(&builder, page, QPointF(300, 400), stamp, "Author", QDateTime(QDate(2026, 1, 2), QTime(10, 0)), 0);
+        PDFDocument document = builder.build();
+
+        // The first font of the normal appearance stream
+        const PDFDictionary* annotationDictionary = document.getDictionaryFromObject(document.getObjectByReference(annotation));
+        const PDFDictionary* appearanceDictionary = annotationDictionary ? document.getDictionaryFromObject(annotationDictionary->get("AP")) : nullptr;
+        const PDFObject& normalAppearance = appearanceDictionary ? document.getObject(appearanceDictionary->get("N")) : PDFObject();
+        std::vector<const PDFDictionary*> resources;
+        if (normalAppearance.isStream())
+        {
+            resources.push_back(document.getDictionaryFromObject(normalAppearance.getStream()->getDictionary()->get("Resources")));
+        }
+        for (size_t i = 0; i < resources.size() && !fontReference->isValid(); ++i)
+        {
+            if (!resources[i])
+            {
+                continue;
+            }
+            if (const PDFDictionary* fonts = document.getDictionaryFromObject(resources[i]->get("Font")))
+            {
+                for (size_t j = 0; j < fonts->getCount() && !fontReference->isValid(); ++j)
+                {
+                    if (fonts->getValue(j).isReference())
+                    {
+                        *fontReference = fonts->getValue(j).getReference();
+                    }
+                }
+            }
+            // Fonts of the forms painted by the appearance stream
+            if (const PDFDictionary* xobjects = document.getDictionaryFromObject(resources[i]->get("XObject")))
+            {
+                for (size_t j = 0; j < xobjects->getCount(); ++j)
+                {
+                    const PDFObject& xobject = document.getObject(xobjects->getValue(j));
+                    if (xobject.isStream())
+                    {
+                        resources.push_back(document.getDictionaryFromObject(xobject.getStream()->getDictionary()->get("Resources")));
+                    }
+                }
+            }
+        }
+        return document;
+    };
+
+    PDFObjectReference firstFont;
+    PDFObjectReference secondFont;
+    PDFDocument firstDocument = placeStamp("APPROVED", &firstFont);
+    PDFDocument secondDocument = placeStamp("REJECTED WITH COMMENTS", &secondFont);
+    QVERIFY(firstFont.isValid());
+    QCOMPARE(secondFont, firstFont);
+
+    // The font cache keeps the fonts over the changes of the annotations, but not the font,
+    // whose objects were replaced (the stamp showed the text of the undone stamp)
+    PDFFontCache fontCache(DEFAULT_FONT_CACHE_LIMIT, DEFAULT_REALIZED_FONT_CACHE_LIMIT);
+    fontCache.setDocument(PDFModifiedDocument(&firstDocument, nullptr, PDFModifiedDocument::Reset));
+    const PDFFontPointer first = fontCache.getFont(PDFObject::createReference(firstFont), "F1");
+    QVERIFY(first);
+    QCOMPARE(fontCache.getFont(PDFObject::createReference(firstFont), "F1"), first);
+
+    PDFDocument undoneDocument = baseDocument;
+    fontCache.setDocument(PDFModifiedDocument(&undoneDocument, nullptr, PDFModifiedDocument::Annotation));
+    fontCache.setDocument(PDFModifiedDocument(&secondDocument, nullptr, PDFModifiedDocument::Annotation));
+    const PDFFontPointer second = fontCache.getFont(PDFObject::createReference(secondFont), "F1");
+    QVERIFY(second);
+    QVERIFY(second != first);
+
+    // A change, which keeps the objects of the font, keeps the font in the cache
+    PDFDocumentBuilder noteBuilder(&secondDocument);
+    noteBuilder.createAnnotationText(page, QRectF(10, 10, 20, 20), TextAnnotationIcon::Note, "Author", QString(), "Note", false);
+    PDFDocument noteDocument = noteBuilder.build();
+    fontCache.setDocument(PDFModifiedDocument(&noteDocument, nullptr, PDFModifiedDocument::Annotation));
+    QCOMPARE(fontCache.getFont(PDFObject::createReference(secondFont), "F1"), second);
 }
 
 void ToolChestTest::customStampNames()
