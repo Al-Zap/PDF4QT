@@ -44,6 +44,7 @@
 #include "pdfcustomstampdialog.h"
 
 #include <QtTest>
+#include <QFontDatabase>
 #include <QBuffer>
 #include <QLabel>
 #include <QLineEdit>
@@ -407,6 +408,16 @@ void ToolChestTest::stampFontAfterUndo()
     // A stamp placed after the undo of another stamp gets the same object numbers
     // (both are created from the same document), so the font of its appearance stream
     // has the reference of the font of the undone stamp
+
+    // The offscreen platform of Windows has no fonts of the system (Qt no longer ships fonts),
+    // so the text of the stamp would be drawn without a font. The font of the resources of
+    // Pdf4QtLibCore is used for the Helvetica of the stamps.
+    static const int fontId = QFontDatabase::addApplicationFont(QStringLiteral(":/fonts/liberation-fonts-ttf/LiberationSans-Regular.ttf"));
+    const QStringList families = QFontDatabase::applicationFontFamilies(fontId);
+    if (!families.isEmpty())
+    {
+        QFont::insertSubstitution(QStringLiteral("Helvetica"), families.front());
+    }
     PDFDocumentBuilder baseBuilder;
     const PDFObjectReference page = baseBuilder.appendPage(QRectF(0, 0, 612, 792));
     const PDFDocument baseDocument = baseBuilder.build();
