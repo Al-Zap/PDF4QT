@@ -732,6 +732,35 @@ PDFAnnotationPtr PDFAnnotation::parse(const PDFObjectStorage* storage, PDFObject
         annotation->m_measure = storage->getObject(dictionary->get("Measure"));
         annotation->m_path = parsePath(storage, dictionary, subtype == "Polygon");
         annotation->m_isLengthMeasurement = loader.readNameFromDictionary(dictionary, PDFPolygonalGeometryAnnotation::MEASURED_QUANTITY_KEY) == PDFPolygonalGeometryAnnotation::MEASURED_LENGTH;
+
+        if (subtype == "Polygon")
+        {
+            const PDFObject cutoutsObject = storage->getObject(dictionary->get(PDFPolygonalGeometryAnnotation::CUTOUTS_KEY));
+            if (cutoutsObject.isArray())
+            {
+                for (const PDFObject& cutoutObject : *cutoutsObject.getArray())
+                {
+                    const std::vector<PDFReal> coordinates = loader.readNumberArray(cutoutObject);
+                    std::vector<QPointF> cutout;
+                    cutout.reserve(coordinates.size() / 2);
+                    for (size_t i = 0; i + 1 < coordinates.size(); i += 2)
+                    {
+                        cutout.emplace_back(coordinates[i], coordinates[i + 1]);
+                    }
+
+                    if (cutout.size() > 1 && cutout.front() == cutout.back())
+                    {
+                        cutout.pop_back();
+                    }
+
+                    // A hole needs an area
+                    if (cutout.size() >= 3)
+                    {
+                        annotation->m_cutouts.push_back(std::move(cutout));
+                    }
+                }
+            }
+        }
         annotation->m_isSpace = subtype == "Polygon" && PDFSpaces::isSpace(dictionary);
     }
     else if (subtype == "Highlight" ||
@@ -2477,13 +2506,22 @@ void PDFPolygonalGeometryAnnotation::draw(AnnotationDrawParameters& parameters) 
                     break;
                 }
 
-                painter.drawPolygon(polygon, Qt::OddEvenFill);
+                if (m_cutouts.empty())
+                {
+                    painter.drawPolygon(polygon, Qt::OddEvenFill);
+                }
+                else
+                {
+                    QPainterPath outline;
+                    outline.addPolygon(polygon);
+                    painter.drawPath(getPathWithCutouts(outline));
+                }
                 parameters.boundingRectangle = polygon.boundingRect();
                 parameters.boundingRectangle.adjust(-penWidth, -penWidth, penWidth, penWidth);
             }
             else
             {
-                painter.drawPath(m_path);
+                painter.drawPath(getPathWithCutouts(m_path));
                 parameters.boundingRectangle = m_path.boundingRect();
                 parameters.boundingRectangle.adjust(-penWidth, -penWidth, penWidth, penWidth);
             }
@@ -2648,6 +2686,28 @@ void PDFPolygonalGeometryAnnotation::draw(AnnotationDrawParameters& parameters) 
             parameters.boundingRectangle = parameters.boundingRectangle.united(captionPath.boundingRect());
         }
     }
+}
+
+QPainterPath PDFPolygonalGeometryAnnotation::getPathWithCutouts(const QPainterPath& outline) const
+{
+    if (m_cutouts.empty())
+    {
+        return outline;
+    }
+
+    // Jakub Melka: the holes are subpaths of the path, the even-odd rule leaves
+    // them unfilled regardless of the orientation of their points
+    QPainterPath path = outline;
+    path.setFillRule(Qt::OddEvenFill);
+    for (const std::vector<QPointF>& cutout : m_cutouts)
+    {
+        QPolygonF polygon(cutout.cbegin(), cutout.cend());
+        polygon << cutout.front();
+        path.addPolygon(polygon);
+        path.closeSubpath();
+    }
+
+    return path;
 }
 
 void PDFPolygonalGeometryAnnotation::drawSpaceName(QPainter& painter, const QPolygonF& polygon, QPainterPath& boundingPath) const

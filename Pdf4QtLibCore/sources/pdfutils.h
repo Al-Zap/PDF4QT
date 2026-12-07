@@ -32,6 +32,7 @@
 #include <QByteArray>
 #include <QDataStream>
 #include <QLocale>
+#include <QPainterPath>
 
 #include <set>
 #include <vector>
@@ -963,6 +964,45 @@ public:
     /// \param rect Rectangle in pixels
     /// \param size Size of the image
     static QRect getPixelRect(const QRectF& rect, QSize size);
+
+    /// Returns the signed area enclosed by the path, each subpath is closed
+    /// implicitly. Curves are integrated exactly (Green's theorem), they are not
+    /// approximated by lines. The area is positive for a counterclockwise path
+    /// in a coordinate system with the y axis going up.
+    /// \param path Path
+    static double getPathArea(const QPainterPath& path);
+
+    /// Returns the length of the path. Unlike QPainterPath::length, the curves are
+    /// measured precisely enough for a takeoff (relative error below 1e-9 for arcs).
+    /// \param path Path
+    static double getPathLength(const QPainterPath& path);
+
+    /// Computes the circle passing through three points. Returns false, if
+    /// the points lie on a line (or two of them are the same).
+    /// \param p1 First point
+    /// \param p2 Second point
+    /// \param p3 Third point
+    /// \param[out] center Center of the circle
+    /// \param[out] radius Radius of the circle
+    static bool getCircleThroughPoints(const QPointF& p1, const QPointF& p2, const QPointF& p3, QPointF& center, double& radius);
+
+    /// Returns the signed sweep angle (in radians, positive in the direction from the x axis
+    /// to the y axis) of the arc of a circle, which goes from \p start to \p end and passes
+    /// through \p throughPoint. All points are expected to lie on the circle.
+    /// \param center Center of the circle
+    /// \param start Start point of the arc
+    /// \param end End point of the arc
+    /// \param throughPoint Point of the arc between the start and the end
+    static double getArcSweep(const QPointF& center, const QPointF& start, const QPointF& end, const QPointF& throughPoint);
+
+    /// Creates the path of an arc of a circle made of cubic curves, each of them
+    /// spans at most 22.5 degrees, so the curves deviate from the circle by less
+    /// than 1e-7 of the radius. The path starts with a move to the start point.
+    /// \param center Center of the circle
+    /// \param radius Radius of the circle
+    /// \param startAngle Angle of the start point (radians, from the x axis to the y axis)
+    /// \param sweepAngle Signed sweep angle (radians), full circle is 2 pi
+    static QPainterPath createArcPath(const QPointF& center, double radius, double startAngle, double sweepAngle);
 };
 
 /// Conversion of the values of an enumeration to names and back by a table of names

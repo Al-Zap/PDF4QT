@@ -37,7 +37,10 @@
 #include <openssl/opensslv.h>
 #include <zlib.h>
 
+#include <algorithm>
+#include <array>
 #include <atomic>
+#include <cmath>
 #include <limits>
 
 #if defined(__GLIBC__)
@@ -857,6 +860,214 @@ QRect PDFGeometryUtils::getPixelRect(const QRectF& rect, QSize size)
     const int right = qBound(0, int(std::ceil(rect.right())), size.width());
     const int bottom = qBound(0, int(std::ceil(rect.bottom())), size.height());
     return QRect(QPoint(left, top), QPoint(right - 1, bottom - 1));
+}
+
+double PDFGeometryUtils::getPathArea(const QPainterPath& path)
+{
+    // Jakub Melka: the area is the half of the integral of x dy - y dx over the boundary.
+    // Line segment from p to q contributes p x q, cubic curve with the control points
+    // P0..P3 contributes (6 P0xP1 + 3 P0xP2 + P0xP3 + 3 P1xP2 + 3 P1xP3 + 6 P2xP3) / 10.
+    auto cross = [](const QPointF& p, const QPointF& q) { return p.x() * q.y() - p.y() * q.x(); };
+
+    double doubleArea = 0.0;
+    QPointF subpathStart;
+    QPointF current;
+
+    const int count = path.elementCount();
+    for (int i = 0; i < count; ++i)
+    {
+        const QPainterPath::Element element = path.elementAt(i);
+        const QPointF point(element.x, element.y);
+
+        switch (element.type)
+        {
+            case QPainterPath::MoveToElement:
+                // Previous subpath is closed implicitly
+                doubleArea += cross(current, subpathStart);
+                subpathStart = point;
+                current = point;
+                break;
+
+            case QPainterPath::LineToElement:
+                doubleArea += cross(current, point);
+                current = point;
+                break;
+
+            case QPainterPath::CurveToElement:
+            {
+                if (i + 2 >= count)
+                {
+                    // Incomplete curve (cannot be created by the QPainterPath interface)
+                    i = count;
+                    break;
+                }
+
+                const QPointF p0 = current;
+                const QPointF p1 = point;
+                const QPointF p2(path.elementAt(i + 1).x, path.elementAt(i + 1).y);
+                const QPointF p3(path.elementAt(i + 2).x, path.elementAt(i + 2).y);
+                doubleArea += (6.0 * cross(p0, p1) + 3.0 * cross(p0, p2) + cross(p0, p3) +
+                               3.0 * cross(p1, p2) + 3.0 * cross(p1, p3) + 6.0 * cross(p2, p3)) / 10.0;
+                current = p3;
+                i += 2;
+                break;
+            }
+
+            case QPainterPath::CurveToDataElement:
+                break;
+        }
+    }
+
+    doubleArea += cross(current, subpathStart);
+    return doubleArea * 0.5;
+}
+
+double PDFGeometryUtils::getPathLength(const QPainterPath& path)
+{
+    // Jakub Melka: the length of a curve is the integral of its speed, which is computed
+    // by the Gauss-Legendre quadrature of five points on each of sixteen parts of the curve.
+    // The speed is smooth, the relative error for the arcs is far below 1e-9.
+    constexpr int CURVE_PARTS = 16;
+    constexpr std::array<double, 5> GAUSS_NODES = { -0.9061798459386640, -0.5384693101056831, 0.0, 0.5384693101056831, 0.9061798459386640 };
+    constexpr std::array<double, 5> GAUSS_WEIGHTS = { 0.2369268850561891, 0.4786286704993665, 0.5688888888888889, 0.4786286704993665, 0.2369268850561891 };
+
+    double length = 0.0;
+    QPointF current;
+
+    const int count = path.elementCount();
+    for (int i = 0; i < count; ++i)
+    {
+        const QPainterPath::Element element = path.elementAt(i);
+        const QPointF point(element.x, element.y);
+
+        switch (element.type)
+        {
+            case QPainterPath::MoveToElement:
+                current = point;
+                break;
+
+            case QPainterPath::LineToElement:
+                length += std::hypot(point.x() - current.x(), point.y() - current.y());
+                current = point;
+                break;
+
+            case QPainterPath::CurveToElement:
+            {
+                if (i + 2 >= count)
+                {
+                    i = count;
+                    break;
+                }
+
+                const QPointF p0 = current;
+                const QPointF p1 = point;
+                const QPointF p2(path.elementAt(i + 1).x, path.elementAt(i + 1).y);
+                const QPointF p3(path.elementAt(i + 2).x, path.elementAt(i + 2).y);
+
+                const QPointF d0 = (p1 - p0) * 3.0;
+                const QPointF d1 = (p2 - p1) * 3.0;
+                const QPointF d2 = (p3 - p2) * 3.0;
+                for (int part = 0; part < CURVE_PARTS; ++part)
+                {
+                    for (size_t node = 0; node < GAUSS_NODES.size(); ++node)
+                    {
+                        const double t = (part + 0.5 + 0.5 * GAUSS_NODES[node]) / CURVE_PARTS;
+                        const double s = 1.0 - t;
+                        const QPointF derivative = d0 * (s * s) + d1 * (2.0 * s * t) + d2 * (t * t);
+                        length += GAUSS_WEIGHTS[node] * 0.5 / CURVE_PARTS * std::hypot(derivative.x(), derivative.y());
+                    }
+                }
+
+                current = p3;
+                i += 2;
+                break;
+            }
+
+            case QPainterPath::CurveToDataElement:
+                break;
+        }
+    }
+
+    return length;
+}
+
+bool PDFGeometryUtils::getCircleThroughPoints(const QPointF& p1, const QPointF& p2, const QPointF& p3, QPointF& center, double& radius)
+{
+    // Jakub Melka: the center is computed relative to the first point for better precision
+    const QPointF b = p2 - p1;
+    const QPointF c = p3 - p1;
+    const double d = 2.0 * (b.x() * c.y() - b.y() * c.x());
+    const double scale = (std::max)({ std::abs(b.x()), std::abs(b.y()), std::abs(c.x()), std::abs(c.y()) });
+
+    // Points on a line (relative to the size of the triangle)
+    if (scale <= 0.0 || std::abs(d) <= 1e-9 * scale * scale)
+    {
+        return false;
+    }
+
+    const double bb = b.x() * b.x() + b.y() * b.y();
+    const double cc = c.x() * c.x() + c.y() * c.y();
+    const QPointF relativeCenter((c.y() * bb - b.y() * cc) / d, (b.x() * cc - c.x() * bb) / d);
+    center = p1 + relativeCenter;
+    radius = std::hypot(relativeCenter.x(), relativeCenter.y());
+    return true;
+}
+
+double PDFGeometryUtils::getArcSweep(const QPointF& center, const QPointF& start, const QPointF& end, const QPointF& throughPoint)
+{
+    constexpr double fullAngle = 2.0 * M_PI;
+
+    // Angle from the start in the positive direction, in the range [0, 2 pi)
+    auto getAngleFromStart = [&](const QPointF& point)
+    {
+        const double startAngle = std::atan2(start.y() - center.y(), start.x() - center.x());
+        double angle = std::atan2(point.y() - center.y(), point.x() - center.x()) - startAngle;
+        while (angle < 0.0)
+        {
+            angle += fullAngle;
+        }
+        while (angle >= fullAngle)
+        {
+            angle -= fullAngle;
+        }
+        return angle;
+    };
+
+    const double endAngle = getAngleFromStart(end);
+    const double throughAngle = getAngleFromStart(throughPoint);
+
+    // The arc goes in the positive direction, if the point lies between the start
+    // and the end in this direction, otherwise it goes the other way
+    return (throughAngle < endAngle) ? endAngle : endAngle - fullAngle;
+}
+
+QPainterPath PDFGeometryUtils::createArcPath(const QPointF& center, double radius, double startAngle, double sweepAngle)
+{
+    constexpr double maximalSegmentAngle = M_PI / 8.0;
+
+    auto pointAt = [&](double angle) { return center + QPointF(std::cos(angle), std::sin(angle)) * radius; };
+    auto tangentAt = [](double angle) { return QPointF(-std::sin(angle), std::cos(angle)); };
+
+    QPainterPath path;
+    path.moveTo(pointAt(startAngle));
+
+    const int segmentCount = (std::max)(1, int(std::ceil(std::abs(sweepAngle) / maximalSegmentAngle - 1e-9)));
+    const double segmentAngle = sweepAngle / segmentCount;
+
+    // Distance of the control points from the ends of the curve, which is the best
+    // cubic approximation of the arc (the curve touches the arc in its middle)
+    const double controlDistance = 4.0 / 3.0 * std::tan(segmentAngle / 4.0) * radius;
+
+    for (int i = 0; i < segmentCount; ++i)
+    {
+        const double angle1 = startAngle + segmentAngle * i;
+        const double angle2 = (i + 1 == segmentCount) ? startAngle + sweepAngle : angle1 + segmentAngle;
+        path.cubicTo(pointAt(angle1) + tangentAt(angle1) * controlDistance,
+                     pointAt(angle2) - tangentAt(angle2) * controlDistance,
+                     pointAt(angle2));
+    }
+
+    return path;
 }
 
 }   // namespace pdf

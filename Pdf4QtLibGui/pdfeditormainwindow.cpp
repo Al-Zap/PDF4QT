@@ -1623,7 +1623,9 @@ QMenu* PDFEditorMainWindow::addPluginUserInterface(pdf::PDFPlugin* plugin,
 
         const QStringList measureTools = { "dimensiontool_LinearAction", "dimensiontool_PolylineAction", "dimensiontool_AreaAction",
                                            "dimensiontool_LinearHorizontalAction", "dimensiontool_LinearVerticalAction", "dimensiontool_AngleAction",
-                                           "dimensiontool_PerimeterAction", "dimensiontool_RectanglePerimeterAction", "dimensiontool_RectangleAreaAction" };
+                                           "dimensiontool_PerimeterAction", "dimensiontool_RectanglePerimeterAction", "dimensiontool_RectangleAreaAction",
+                                           "dimensiontool_AreaWithCutoutsAction", "dimensiontool_CircleRadiusAction", "dimensiontool_CircleDiameterAction",
+                                           "dimensiontool_ArcAction" };
 
         std::vector<QAction*> remainingActions = actions;
         const QHash<QString, QString> texts = { { "dimensiontool_CalibrateAction", tr("Calibrate") },
@@ -1637,6 +1639,10 @@ QMenu* PDFEditorMainWindow::addPluginUserInterface(pdf::PDFPlugin* plugin,
                                                 { "dimensiontool_LinearVerticalAction", tr("Vertical") },
                                                 { "dimensiontool_RectanglePerimeterAction", tr("Rect. Perimeter") },
                                                 { "dimensiontool_RectangleAreaAction", tr("Rect. Area") },
+                                                { "dimensiontool_AreaWithCutoutsAction", tr("Cutout Area") },
+                                                { "dimensiontool_CircleRadiusAction", tr("Circle (R)") },
+                                                { "dimensiontool_CircleDiameterAction", tr("Circle (D)") },
+                                                { "dimensiontool_ArcAction", tr("Arc") },
                                                 { "dimensiontool_ShowDimensionsAction", tr("Show") },
                                                 { "dimensiontool_ExportAction", tr("Export") },
                                                 { "dimensiontool_ConvertToAnnotationsAction", tr("Save as Markups") },

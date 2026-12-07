@@ -24,13 +24,16 @@
 #include "pdfwidgetutils.h"
 #include "pdfdrawwidget.h"
 #include "pdfcms.h"
+#include "pdfutils.h"
 
 #include <QFontMetricsF>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QtMath>
 
 #include <algorithm>
+#include <cmath>
 
 DimensionTool::DimensionTool(Style style, pdf::PDFDrawWidgetProxy* proxy, QAction* action, QObject* parent) :
     BaseClass(proxy, action, parent),
@@ -215,7 +218,84 @@ void DimensionTool::mouseMoveEvent(QWidget* widget, QMouseEvent* event)
 
 bool DimensionTool::isMultiPointStyle() const
 {
-    return m_style == Polyline || m_style == Perimeter || m_style == Area;
+    return m_style == Polyline || m_style == Perimeter || m_style == Area || m_style == AreaWithCutouts;
+}
+
+void DimensionTool::setActiveImpl(bool active)
+{
+    // Contours of an unfinished area with cutouts are dropped with the tool
+    resetContours();
+    BaseClass::setActiveImpl(active);
+}
+
+void DimensionTool::resetContours()
+{
+    m_contours.clear();
+    m_contoursPageIndex = -1;
+    m_isCutoutOutside = false;
+}
+
+bool DimensionTool::finishContour()
+{
+    std::vector<QPointF> points = m_pickTool->getPickedPoints();
+    points.erase(std::unique(points.begin(), points.end()), points.end());
+
+    if (points.size() > 1 && points.front() == points.back())
+    {
+        points.pop_back();
+    }
+
+    if (points.size() < 3)
+    {
+        if (m_contours.empty())
+        {
+            return false;
+        }
+
+        // Nothing is being picked (or just a single point by the first click of
+        // a double click), the area is finished with the cutouts picked so far
+        std::vector<QPointF> outline = m_contours.front();
+        std::vector<std::vector<QPointF>> cutouts(std::next(m_contours.begin()), m_contours.end());
+        const pdf::PDFInteger pageIndex = m_contoursPageIndex;
+        const pdf::PDFReal userUnit = getDocument()->getCatalog()->getPage(pageIndex)->getUserUnit();
+        const pdf::PDFReal area = Dimension::computeMeasuredValue(Dimension::Area, outline, userUnit) - Dimension::computeCutoutsArea(cutouts, userUnit);
+
+        Dimension dimension(Dimension::Area, pageIndex, qMax(area, 0.0), qMove(outline));
+        dimension.setCutouts(qMove(cutouts));
+
+        resetContours();
+        m_pickTool->resetTool();
+        Q_EMIT dimensionCreated(qMove(dimension));
+        return true;
+    }
+
+    const pdf::PDFInteger pageIndex = m_pickTool->getPageIndex();
+    if (!m_contours.empty() && pageIndex != m_contoursPageIndex)
+    {
+        // A contour on another page starts a new area
+        resetContours();
+    }
+
+    points.push_back(points.front());
+    m_isCutoutOutside = false;
+
+    if (m_contours.empty())
+    {
+        m_contours.push_back(qMove(points));
+        m_contoursPageIndex = pageIndex;
+    }
+    else if (Dimension::isInside(points, m_contours.front()))
+    {
+        m_contours.push_back(qMove(points));
+    }
+    else
+    {
+        // The cutout would not be subtracted correctly, it is left out
+        m_isCutoutOutside = true;
+    }
+
+    m_pickTool->resetTool();
+    return true;
 }
 
 void DimensionTool::keyPressEvent(QWidget* widget, QKeyEvent* event)
@@ -249,7 +329,7 @@ void DimensionTool::keyPressEvent(QWidget* widget, QKeyEvent* event)
         {
             case Qt::Key_Return:
             case Qt::Key_Enter:
-                if (finishPicking())
+                if (m_style == AreaWithCutouts ? finishContour() : finishPicking())
                 {
                     event->accept();
                     return;
@@ -260,6 +340,20 @@ void DimensionTool::keyPressEvent(QWidget* widget, QKeyEvent* event)
                 if (!m_pickTool->getPickedPoints().empty())
                 {
                     m_pickTool->removeLastPickedPoint();
+                    event->accept();
+                    return;
+                }
+
+                if (m_style == AreaWithCutouts && !m_contours.empty())
+                {
+                    // The last closed contour is removed
+                    m_contours.pop_back();
+                    m_isCutoutOutside = false;
+                    if (m_contours.empty())
+                    {
+                        resetContours();
+                    }
+                    Q_EMIT getProxy()->repaintNeeded();
                     event->accept();
                     return;
                 }
@@ -282,7 +376,7 @@ void DimensionTool::keyPressEvent(QWidget* widget, QKeyEvent* event)
 void DimensionTool::mouseDoubleClickEvent(QWidget* widget, QMouseEvent* event)
 {
     // The first click of the double click has already picked the last point
-    if (isMultiPointStyle() && event->button() == Qt::LeftButton && finishPicking())
+    if (isMultiPointStyle() && event->button() == Qt::LeftButton && (m_style == AreaWithCutouts ? finishContour() : finishPicking()))
     {
         event->accept();
         return;
@@ -331,6 +425,35 @@ void DimensionTool::createDimension(pdf::PDFInteger pageIndex, std::vector<QPoin
         point = adjustPagePoint(point);
     }
 
+    bool isDiameterShown = false;
+    if (m_style == CircleDiameter && points.size() == 2)
+    {
+        // The circle is stored by its center and a point on it
+        points = { (points.front() + points.back()) * 0.5, points.back() };
+        isDiameterShown = true;
+    }
+
+    if (m_style == Arc)
+    {
+        QPointF center;
+        pdf::PDFReal radius = 0.0;
+        pdf::PDFReal startAngle = 0.0;
+        pdf::PDFReal sweepAngle = 0.0;
+        if (!Dimension::getArcGeometry(points, center, radius, startAngle, sweepAngle))
+        {
+            // Points on a line do not define an arc, the last point is picked again
+            m_pickTool->removeLastPickedPoint();
+            return;
+        }
+    }
+
+    if ((m_style == CircleRadius || m_style == CircleDiameter) && points.front() == points.back())
+    {
+        // Circle without a radius
+        m_pickTool->removeLastPickedPoint();
+        return;
+    }
+
     pdf::PDFReal measuredValue = getMeasuredValue(pageIndex, points);
 
     if (m_style == Calibrate)
@@ -341,7 +464,9 @@ void DimensionTool::createDimension(pdf::PDFInteger pageIndex, std::vector<QPoin
     }
     else
     {
-        Q_EMIT dimensionCreated(Dimension(getDimensionType(), pageIndex, measuredValue, qMove(points)));
+        Dimension dimension(getDimensionType(), pageIndex, measuredValue, qMove(points));
+        dimension.setDiameterShown(isDiameterShown);
+        Q_EMIT dimensionCreated(qMove(dimension));
     }
 
     m_pickTool->resetTool();
@@ -359,6 +484,11 @@ void DimensionTool::drawPage(QPainter* painter,
     Q_UNUSED(layoutGetter);
     Q_UNUSED(errors);
 
+    if (m_style == AreaWithCutouts && m_contoursPageIndex == pageIndex)
+    {
+        drawContoursPreview(painter, pageIndex, pagePointToDevicePointMatrix, convertor);
+    }
+
     if (m_pickTool->getPageIndex() != pageIndex)
     {
         // Other page, nothing to draw
@@ -370,6 +500,9 @@ void DimensionTool::drawPage(QPainter* painter,
         // Nothing to draw, picking tool is already drawing picked rectangle
         return;
     }
+
+    const bool isCircle = m_style == CircleRadius || m_style == CircleDiameter;
+    const bool isArc = m_style == Arc;
 
     painter->setPen(convertor.convert(QColor(Qt::black), false, true));
     const std::vector<QPointF>& points = m_pickTool->getPickedPoints();
@@ -384,11 +517,45 @@ void DimensionTool::drawPage(QPainter* painter,
     {
         QTransform inverted = pagePointToDevicePointMatrix.inverted();
         QPointF adjustedPoint = getNextPoint(inverted.map(m_pickTool->getSnappedPoint()), points.back());
-        painter->drawLine(pagePointToDevicePointMatrix.map(points.back()), pagePointToDevicePointMatrix.map(adjustedPoint));
         previewPoints.push_back(adjustedPoint);
 
         const Dimension::Type type = getDimensionType();
         const bool isClosed = type == Dimension::Perimeter || type == Dimension::Area;
+
+        if (isCircle)
+        {
+            // Circle as it would be created now, with its radius or diameter
+            std::vector<QPointF> circlePoints = { points.front(), adjustedPoint };
+            if (m_style == CircleDiameter)
+            {
+                circlePoints.front() = (points.front() + adjustedPoint) * 0.5;
+            }
+            painter->drawLine(pagePointToDevicePointMatrix.map(points.front()), pagePointToDevicePointMatrix.map(adjustedPoint));
+            painter->save();
+            painter->setBrush(Qt::NoBrush);
+            painter->drawPath(pagePointToDevicePointMatrix.map(Dimension::createCurvePath(Dimension::Circle, circlePoints)));
+            painter->restore();
+            previewPoints = qMove(circlePoints);
+        }
+        else if (isArc && previewPoints.size() == 3)
+        {
+            const QPainterPath arcPath = Dimension::createCurvePath(Dimension::Arc, previewPoints);
+            painter->save();
+            painter->setBrush(Qt::NoBrush);
+            if (arcPath.isEmpty())
+            {
+                painter->drawLine(pagePointToDevicePointMatrix.map(points.front()), pagePointToDevicePointMatrix.map(points.back()));
+            }
+            else
+            {
+                painter->drawPath(pagePointToDevicePointMatrix.map(arcPath));
+            }
+            painter->restore();
+        }
+        else
+        {
+            painter->drawLine(pagePointToDevicePointMatrix.map(points.back()), pagePointToDevicePointMatrix.map(adjustedPoint));
+        }
 
         if (isClosed && previewPoints.size() > 2)
         {
@@ -404,10 +571,36 @@ void DimensionTool::drawPage(QPainter* painter,
 
         // The measured value is displayed next to the cursor, so the user sees
         // the result before the point is picked
-        const bool isValueDefined = (type == Dimension::Angular) ? previewPoints.size() == 3 : previewPoints.size() >= 2;
+        bool isValueDefined = previewPoints.size() >= 2;
+        if (type == Dimension::Angular)
+        {
+            isValueDefined = previewPoints.size() == 3;
+        }
+        else if (type == Dimension::Arc)
+        {
+            QPointF center;
+            pdf::PDFReal radius = 0.0;
+            pdf::PDFReal startAngle = 0.0;
+            pdf::PDFReal sweepAngle = 0.0;
+            isValueDefined = previewPoints.size() == 3 && Dimension::getArcGeometry(previewPoints, center, radius, startAngle, sweepAngle);
+        }
+
         if (m_valueFormatter && m_style != Calibrate && isValueDefined)
         {
             Dimension previewDimension(type, pageIndex, getMeasuredValue(pageIndex, previewPoints), previewPoints);
+            previewDimension.setDiameterShown(m_style == CircleDiameter);
+
+            if (m_style == AreaWithCutouts && !m_contours.empty() && m_contoursPageIndex == pageIndex)
+            {
+                // A cutout is being picked, the area without it and without the other cutouts is displayed
+                const pdf::PDFReal userUnit = getDocument()->getCatalog()->getPage(pageIndex)->getUserUnit();
+                std::vector<std::vector<QPointF>> cutouts(std::next(m_contours.begin()), m_contours.end());
+                cutouts.push_back(previewPoints);
+                const pdf::PDFReal area = Dimension::computeMeasuredValue(Dimension::Area, m_contours.front(), userUnit) - Dimension::computeCutoutsArea(cutouts, userUnit);
+                previewDimension = Dimension(Dimension::Area, pageIndex, qMax(area, 0.0), m_contours.front());
+                previewDimension.setCutouts(qMove(cutouts));
+            }
+
             QString text = m_valueFormatter(previewDimension);
 
             if (type == Dimension::Polyline || type == Dimension::Perimeter)
@@ -417,10 +610,11 @@ void DimensionTool::drawPage(QPainter* painter,
                 text = tr("%1  (segment %2)").arg(text, m_valueFormatter(segmentDimension));
             }
 
-            if (isMultiPointStyle())
+            const QString hintText = getHintText();
+            if (!hintText.isEmpty())
             {
                 text += QChar('\n');
-                text += tr("Double click or Enter to finish, Backspace to undo a point");
+                text += hintText;
             }
 
             if (isLengthEntryStyle())
@@ -442,26 +636,11 @@ void DimensionTool::drawPage(QPainter* painter,
                 }
             }
 
-            if (m_isSnapToDrawing)
-            {
-                text += QChar('\n');
-                text += m_isSnapSuppressed ? tr("Snapping to the drawing is off while Ctrl is held") : tr("Hold Ctrl to place a point freely");
-            }
-
-            const QPointF cursorPoint = m_pickTool->getSnappedPoint();
-            const qreal offset = pdf::PDFWidgetUtils::scaleDPI_x(painter->device(), 16);
-
-            painter->save();
-            QFontMetricsF fontMetrics(painter->font());
-            QRectF textRect = fontMetrics.boundingRect(QRectF(0, 0, 10000, 10000), Qt::AlignLeft | Qt::AlignTop, text);
-            textRect.moveTopLeft(cursorPoint + QPointF(offset, offset));
-            const QRectF backgroundRect = textRect.adjusted(-4, -2, 4, 2);
-            painter->setPen(Qt::NoPen);
-            painter->setBrush(QColor(255, 255, 225, 235));
-            painter->drawRect(backgroundRect);
-            painter->setPen(QColor(Qt::black));
-            painter->drawText(textRect, Qt::AlignLeft | Qt::AlignTop, text);
-            painter->restore();
+            drawCursorText(painter, text);
+        }
+        else if (isArc && previewPoints.size() == 2)
+        {
+            drawCursorText(painter, getHintText());
         }
     }
 
@@ -473,6 +652,105 @@ void DimensionTool::drawPage(QPainter* painter,
     for (size_t i = 0; i < points.size(); ++i)
     {
         painter->drawPoint(pagePointToDevicePointMatrix.map(points[i]));
+    }
+}
+
+QString DimensionTool::getHintText() const
+{
+    QStringList hints;
+
+    switch (m_style)
+    {
+        case AreaWithCutouts:
+            if (m_isCutoutOutside)
+            {
+                hints << tr("The cutout was left out, it must lie inside of the area");
+            }
+
+            if (m_contours.empty())
+            {
+                hints << tr("Pick the outline of the area, double click or Enter to close it");
+            }
+            else
+            {
+                hints << tr("Pick a cutout, double click or Enter to close it");
+                hints << tr("Enter without a cutout finishes the area");
+                hints << tr("Backspace removes a point or a cutout");
+            }
+            break;
+
+        case Arc:
+            hints << (m_pickTool->getPickedPoints().size() < 2 ? tr("Pick the start and the end of the arc, then a point on the arc")
+                                                               : tr("Pick a point on the arc"));
+            break;
+
+        default:
+            if (isMultiPointStyle())
+            {
+                hints << tr("Double click or Enter to finish, Backspace to undo a point");
+            }
+            break;
+    }
+
+    if (m_isSnapToDrawing)
+    {
+        hints << (m_isSnapSuppressed ? tr("Snapping to the drawing is off while Ctrl is held") : tr("Hold Ctrl to place a point freely"));
+    }
+
+    return hints.join(QChar('\n'));
+}
+
+void DimensionTool::drawCursorText(QPainter* painter, const QString& text) const
+{
+    const QPointF cursorPoint = m_pickTool->getSnappedPoint();
+    const qreal offset = pdf::PDFWidgetUtils::scaleDPI_x(painter->device(), 16);
+
+    painter->save();
+    QFontMetricsF fontMetrics(painter->font());
+    QRectF textRect = fontMetrics.boundingRect(QRectF(0, 0, 10000, 10000), Qt::AlignLeft | Qt::AlignTop, text);
+    textRect.moveTopLeft(cursorPoint + QPointF(offset, offset));
+    const QRectF backgroundRect = textRect.adjusted(-4, -2, 4, 2);
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(QColor(255, 255, 225, 235));
+    painter->drawRect(backgroundRect);
+    painter->setPen(QColor(Qt::black));
+    painter->drawText(textRect, Qt::AlignLeft | Qt::AlignTop, text);
+    painter->restore();
+}
+
+void DimensionTool::drawContoursPreview(QPainter* painter, pdf::PDFInteger pageIndex, const QTransform& pagePointToDevicePointMatrix, const pdf::PDFColorConvertor& convertor) const
+{
+    if (m_contours.empty())
+    {
+        return;
+    }
+
+    QPainterPath path;
+    path.setFillRule(Qt::OddEvenFill);
+    for (const std::vector<QPointF>& contour : m_contours)
+    {
+        path.addPolygon(QPolygonF(contour.cbegin(), contour.cend()));
+        path.closeSubpath();
+    }
+
+    painter->save();
+    QPen pen(convertor.convert(QColor(Qt::black), false, true));
+    pen.setCosmetic(true);
+    painter->setPen(pen);
+    painter->setBrush(convertor.convert(QColor(64, 128, 255, 64), true, false));
+    painter->drawPath(pagePointToDevicePointMatrix.map(path));
+    painter->restore();
+
+    if (m_pickTool->getPickedPoints().empty() && m_valueFormatter)
+    {
+        // The cursor is not tied to a contour being picked, the area so far
+        // and the hints are displayed
+        const pdf::PDFReal userUnit = getDocument()->getCatalog()->getPage(pageIndex)->getUserUnit();
+        std::vector<std::vector<QPointF>> cutouts(std::next(m_contours.begin()), m_contours.end());
+        const pdf::PDFReal area = Dimension::computeMeasuredValue(Dimension::Area, m_contours.front(), userUnit) - Dimension::computeCutoutsArea(cutouts, userUnit);
+        Dimension dimension(Dimension::Area, pageIndex, qMax(area, 0.0), m_contours.front());
+        dimension.setCutouts(qMove(cutouts));
+        drawCursorText(painter, m_valueFormatter(dimension) + QChar('\n') + getHintText());
     }
 }
 
@@ -491,12 +769,14 @@ void DimensionTool::onPointPicked(pdf::PDFInteger pageIndex, QPointF pagePoint)
     }
     m_lengthEntry.clear();
 
+    m_isCutoutOutside = false;
+
     if (Dimension::isComplete(getDimensionType(), m_pickTool->getPickedPoints()))
     {
         createDimension(pageIndex, m_pickTool->getPickedPoints());
     }
 
-    if ((m_style == Perimeter || m_style == Area) && m_pickTool->getPickedPoints().size() == 1)
+    if ((m_style == Perimeter || m_style == Area || m_style == AreaWithCutouts) && m_pickTool->getPickedPoints().size() == 1)
     {
         m_pickTool->setCustomSnapPoints(pageIndex, m_pickTool->getPickedPoints());
     }
@@ -594,7 +874,15 @@ Dimension::Type DimensionTool::getDimensionType() const
         case DimensionTool::Area:
         case DimensionTool::RectangleArea:
         case DimensionTool::ScaleRegion:
+        case DimensionTool::AreaWithCutouts:
             return Dimension::Type::Area;
+
+        case DimensionTool::CircleRadius:
+        case DimensionTool::CircleDiameter:
+            return Dimension::Type::Circle;
+
+        case DimensionTool::Arc:
+            return Dimension::Type::Arc;
 
         case DimensionTool::Angle:
             return Dimension::Type::Angular;
@@ -667,6 +955,31 @@ pdf::PDFReal Dimension::computeMeasuredValue(Type type, const std::vector<QPoint
             return line1.angleTo(line2);
         }
 
+        case Dimension::Circle:
+        {
+            if (pickedPoints.size() != 2)
+            {
+                return 0.0;
+            }
+
+            // Radius
+            return QLineF(pickedPoints.front(), pickedPoints.back()).length() * userUnit;
+        }
+
+        case Dimension::Arc:
+        {
+            QPointF center;
+            pdf::PDFReal radius = 0.0;
+            pdf::PDFReal startAngle = 0.0;
+            pdf::PDFReal sweepAngle = 0.0;
+            if (!getArcGeometry(pickedPoints, center, radius, startAngle, sweepAngle))
+            {
+                return 0.0;
+            }
+
+            return radius * qAbs(sweepAngle) * userUnit;
+        }
+
         default:
             Q_ASSERT(false);
             break;
@@ -687,7 +1000,11 @@ bool Dimension::isComplete(Type type, const std::vector<QPointF>& polygon)
             return polygon.size() > 2 && polygon.front() == polygon.back();
 
         case Dimension::Angular:
+        case Dimension::Arc:
             return polygon.size() == 3;
+
+        case Dimension::Circle:
+            return polygon.size() == 2;
 
         case Dimension::Polyline:
             return false;
@@ -714,4 +1031,102 @@ bool Dimension::canBeFinished(Type type, const std::vector<QPointF>& polygon)
         default:
             return isComplete(type, polygon);
     }
+}
+
+pdf::PDFReal Dimension::computeCutoutsArea(const std::vector<std::vector<QPointF>>& cutouts, pdf::PDFReal userUnit)
+{
+    pdf::PDFReal area = 0.0;
+    for (const std::vector<QPointF>& cutout : cutouts)
+    {
+        area += computeMeasuredValue(Area, cutout, userUnit);
+    }
+    return area;
+}
+
+pdf::PDFReal Dimension::computeCutoutsPerimeter(const std::vector<std::vector<QPointF>>& cutouts, pdf::PDFReal userUnit)
+{
+    pdf::PDFReal perimeter = 0.0;
+    for (const std::vector<QPointF>& cutout : cutouts)
+    {
+        perimeter += computeMeasuredValue(Perimeter, cutout, userUnit);
+    }
+    return perimeter;
+}
+
+bool Dimension::getArcGeometry(const std::vector<QPointF>& points, QPointF& center, pdf::PDFReal& radius, pdf::PDFReal& startAngle, pdf::PDFReal& sweepAngle)
+{
+    if (points.size() != 3)
+    {
+        return false;
+    }
+
+    // Points: start, end, point on the arc
+    const QPointF& start = points[0];
+    const QPointF& end = points[1];
+    const QPointF& throughPoint = points[2];
+
+    if (!pdf::PDFGeometryUtils::getCircleThroughPoints(start, throughPoint, end, center, radius))
+    {
+        return false;
+    }
+
+    startAngle = std::atan2(start.y() - center.y(), start.x() - center.x());
+    sweepAngle = pdf::PDFGeometryUtils::getArcSweep(center, start, end, throughPoint);
+    return true;
+}
+
+QPainterPath Dimension::createCurvePath(Type type, const std::vector<QPointF>& points)
+{
+    switch (type)
+    {
+        case Circle:
+        {
+            if (points.size() != 2)
+            {
+                break;
+            }
+
+            const pdf::PDFReal radius = QLineF(points.front(), points.back()).length();
+            if (qFuzzyIsNull(radius))
+            {
+                break;
+            }
+
+            QPainterPath path = pdf::PDFGeometryUtils::createArcPath(points.front(), radius, 0.0, 2.0 * M_PI);
+            path.closeSubpath();
+            return path;
+        }
+
+        case Arc:
+        {
+            QPointF center;
+            pdf::PDFReal radius = 0.0;
+            pdf::PDFReal startAngle = 0.0;
+            pdf::PDFReal sweepAngle = 0.0;
+            if (getArcGeometry(points, center, radius, startAngle, sweepAngle))
+            {
+                return pdf::PDFGeometryUtils::createArcPath(center, radius, startAngle, sweepAngle);
+            }
+            break;
+        }
+
+        default:
+            break;
+    }
+
+    return QPainterPath();
+}
+
+bool Dimension::isInside(const std::vector<QPointF>& polygon, const std::vector<QPointF>& outline)
+{
+    const QPolygonF outlinePolygon(outline.cbegin(), outline.cend());
+    for (const QPointF& point : polygon)
+    {
+        if (!outlinePolygon.containsPoint(point, Qt::OddEvenFill))
+        {
+            return false;
+        }
+    }
+
+    return !polygon.empty();
 }

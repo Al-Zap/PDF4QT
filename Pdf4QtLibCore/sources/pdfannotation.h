@@ -1083,6 +1083,16 @@ public:
     /// it has three points (which would be an angular measurement otherwise)
     bool isLengthMeasurement() const { return m_isLengthMeasurement; }
 
+    /// Name of the private entry of a polygon, which holds the cutouts (holes) of the
+    /// polygon - an array of arrays of coordinates (x1 y1 x2 y2 ...), one array for each
+    /// cutout. An area measured with cutouts (a parking lot minus the islands) is stored
+    /// in this way. The holes are a part of the appearance stream, so other viewers
+    /// display them too.
+    static constexpr const char* CUTOUTS_KEY = "PDF4QT_Cutouts";
+
+    /// Returns the cutouts (holes) of a polygon, see \p CUTOUTS_KEY. Each cutout
+    /// has at least three points, the closing point is not repeated.
+    const std::vector<std::vector<QPointF>>& getCutouts() const { return m_cutouts; }
     /// Returns true, if the polygon is a space of the takeoff (named area,
     /// see PDFSpaces). The name of the space is drawn inside of it.
     bool isSpace() const { return m_isSpace; }
@@ -1093,6 +1103,8 @@ protected:
 private:
     friend PDFAnnotationPtr PDFAnnotation::parse(const PDFObjectStorage* storage, PDFObjectReference reference);
 
+    /// Returns the outline of the polygon with the cutouts as further subpaths
+    QPainterPath getPathWithCutouts(const QPainterPath& outline) const;
     /// Draws the name of the space in the middle of the polygon. The size of
     /// the text follows the size of the space, so the name is readable on large
     /// site plans and fits into small spaces.
@@ -1108,6 +1120,7 @@ private:
     PDFObject m_measure;
     QPainterPath m_path;
     bool m_isLengthMeasurement = false;
+    std::vector<std::vector<QPointF>> m_cutouts;
     bool m_isSpace = false;
 };
 

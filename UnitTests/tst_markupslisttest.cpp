@@ -31,6 +31,7 @@
 #include "pdfwidgetannotation.h"
 #include "pdfcms.h"
 #include "pdfprogress.h"
+#include "pdfutils.h"
 #include "pdfmarkupslistwidget.h"
 #include "pdfestimatelibrarydialog.h"
 #include "pdfdocxexporter.h"
@@ -68,6 +69,7 @@ private slots:
     void initTestCase();
     void collectsMarkupsOfAllPages();
     void measurementsAndCounts();
+    void circlesArcsAndCutouts();
     void repliesAndStatus();
     void statusIsWrittenAndRead();
     void statusRepliesAreNotListedAsComments();
@@ -381,6 +383,107 @@ void MarkupsListTest::measurementsAndCounts()
     QVERIFY(!count->hasLength());
     QVERIFY(PDFMarkupsList::getMeasurementText(*count).isEmpty());
     QVERIFY(count->scale.isEmpty());
+}
+
+void MarkupsListTest::circlesArcsAndCutouts()
+{
+    auto pathObject = [](const QPainterPath& path)
+    {
+        PDFObjectFactory factory;
+        factory.beginArray();
+        for (int i = 0; i < path.elementCount(); ++i)
+        {
+            const QPainterPath::Element element = path.elementAt(i);
+            if (element.isCurveTo())
+            {
+                factory << std::vector<PDFReal>{ element.x, element.y, path.elementAt(i + 1).x, path.elementAt(i + 1).y, path.elementAt(i + 2).x, path.elementAt(i + 2).y };
+                i += 2;
+            }
+            else
+            {
+                factory << std::vector<PDFReal>{ element.x, element.y };
+            }
+        }
+        factory.endArray();
+        return factory.takeObject();
+    };
+
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 612, 792));
+    const QPolygonF square({ QPointF(100, 100), QPointF(244, 100), QPointF(244, 244), QPointF(100, 244) });
+
+    // Circle of the radius 72 pt = 1 ft, made of curves (the vertices are only a fallback)
+    QPainterPath circlePath = PDFGeometryUtils::createArcPath(QPointF(300, 300), 72.0, 0.0, 2.0 * M_PI);
+    circlePath.closeSubpath();
+    const PDFObjectReference circle = builder.createAnnotationPolygon(page, square, 1.0, QColor(), Qt::blue, "Alice", "Circle", "R = 1 ft");
+    setEntry(builder, circle, "IT", PDFObject::createName("PolygonDimension"));
+    setEntry(builder, circle, "Path", pathObject(circlePath));
+    setEntry(builder, circle, "Measure", createMeasure(1.0 / 72.0));
+
+    // Quarter arc of the radius 1 ft
+    const PDFObjectReference arc = builder.createAnnotationPolyline(page, square, 1.0, QColor(), Qt::blue, "Alice", "Arc Length", "L = 1.57 ft",
+                                                                    AnnotationLineEnding::None, AnnotationLineEnding::None);
+    setEntry(builder, arc, "IT", PDFObject::createName("PolyLineDimension"));
+    setEntry(builder, arc, "Path", pathObject(PDFGeometryUtils::createArcPath(QPointF(300, 300), 72.0, 0.0, M_PI_2)));
+    setEntry(builder, arc, "Measure", createMeasure(1.0 / 72.0));
+
+    // Two areas 2 x 2 ft with a cutout 1 x 1 ft (3 sq ft each, perimeter 8 + 4 ft)
+    std::vector<PDFObjectReference> parking;
+    for (int i = 0; i < 2; ++i)
+    {
+        const PDFObjectReference area = builder.createAnnotationPolygon(page, square, 1.0, QColor(), Qt::green, "Alice", "Paving", "A = 3 sq ft");
+        setEntry(builder, area, "IT", PDFObject::createName("PolygonDimension"));
+        setEntry(builder, area, "Measure", createMeasure(1.0 / 72.0));
+        PDFObjectFactory cutouts;
+        cutouts.beginArray();
+        cutouts << std::vector<PDFReal>{ 136, 136, 208, 136, 208, 208, 136, 208 };
+        cutouts.endArray();
+        setEntry(builder, area, PDFPolygonalGeometryAnnotation::CUTOUTS_KEY, cutouts.takeObject());
+        parking.push_back(area);
+    }
+    const PDFDocument document = builder.build();
+    const PDFMarkupsListItems items = PDFMarkupsList::collect(&document);
+
+    const PDFMarkupsListItem* circleItem = findItem(items, circle);
+    QVERIFY(circleItem);
+    QCOMPARE(circleItem->kind, PDFMarkupKind::Area);
+    QVERIFY(qAbs(circleItem->area - M_PI) < 1e-6);
+    QVERIFY(qAbs(circleItem->length - 2.0 * M_PI) < 1e-6);
+
+    const PDFMarkupsListItem* arcItem = findItem(items, arc);
+    QVERIFY(arcItem);
+    QCOMPARE(arcItem->kind, PDFMarkupKind::Length);
+    QVERIFY(!arcItem->hasArea());
+    QVERIFY(qAbs(arcItem->length - M_PI_2) < 1e-6);
+
+    const PDFMarkupsListItem* pavingItem = findItem(items, parking.front());
+    QVERIFY(pavingItem);
+    QCOMPARE(pavingItem->kind, PDFMarkupKind::Area);
+    QVERIFY(qAbs(pavingItem->area - 3.0) < 1e-9);
+    QVERIFY(qAbs(pavingItem->length - 12.0) < 1e-9);
+
+    // Takeoff summary sums the areas without the cutouts
+    const PDFMarkupsSummaryItems summary = PDFMarkupsList::summarize(items);
+    auto findSummary = [&summary](const QString& label) -> const PDFMarkupsSummaryItem*
+    {
+        auto it = std::find_if(summary.cbegin(), summary.cend(), [&label](const PDFMarkupsSummaryItem& item) { return item.label == label; });
+        return it != summary.cend() ? &*it : nullptr;
+    };
+
+    const PDFMarkupsSummaryItem* pavingSummary = findSummary("Paving");
+    QVERIFY(pavingSummary);
+    QCOMPARE(pavingSummary->count, 2);
+    QVERIFY(qAbs(pavingSummary->area - 6.0) < 1e-9);
+    QCOMPARE(pavingSummary->areaUnit, QString("sq ft"));
+
+    const PDFMarkupsSummaryItem* circleSummary = findSummary("Circle");
+    QVERIFY(circleSummary);
+    QVERIFY(qAbs(circleSummary->area - M_PI) < 1e-6);
+
+    const PDFMarkupsSummaryItem* arcSummary = findSummary("Arc Length");
+    QVERIFY(arcSummary);
+    QCOMPARE(arcSummary->kind, PDFMarkupKind::Length);
+    QVERIFY(qAbs(arcSummary->length - M_PI_2) < 1e-6);
 }
 
 void MarkupsListTest::repliesAndStatus()

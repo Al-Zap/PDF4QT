@@ -212,6 +212,16 @@ private:
     /// Returns the polygon closed by its first point
     static std::vector<QPointF> getClosedPolygon(std::vector<QPointF> polygon);
 
+    /// Returns the path of an area with its cutouts as further subpaths (even-odd rule)
+    static QPainterPath getAreaPath(const Dimension& dimension);
+
+    /// Returns the vertices of a polygon (polyline) approximating the path of a circle
+    /// (an arc) for the viewers, which do not know the Path entry of the annotations
+    static QPolygonF getCurveVertices(const QPainterPath& path);
+
+    /// Returns the Path entry of an annotation (PDF 2.0) describing the path
+    static pdf::PDFObject createPathObject(const QPainterPath& path);
+
     /// Returns the text describing the scale of the sheet without the scale regions
     QString getSheetScaleText(pdf::PDFInteger pageIndex) const;
 
