@@ -22,6 +22,7 @@
         <file>circle-radius.svg</file>
         <file>circle-diameter.svg</file>
         <file>arc.svg</file>
+        <file>dynamic-fill.svg</file>
         <file>multiply.svg</file>
         <file>offset.svg</file>
         <file>round-corners.svg</file>

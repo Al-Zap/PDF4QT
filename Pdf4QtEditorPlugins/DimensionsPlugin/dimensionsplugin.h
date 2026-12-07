@@ -25,6 +25,7 @@
 
 #include "dimensionsettings.h"
 #include "dimensiontool.h"
+#include "dynamicfilltool.h"
 #include "markupshapecontroller.h"
 #include "multiplycontroller.h"
 
@@ -117,6 +118,10 @@ private:
     void onScaleRegionPicked(pdf::PDFInteger pageIndex, QRectF rectangle);
     void onWindowTitleChanged();
     void onDimensionCreated(Dimension dimension);
+    void onDynamicFillDimensionCreated(Dimension dimension, QPointF scalePoint);
+
+    /// Stores the measurement (its scale is already set) as an annotation or as a temporary measurement
+    void storeDimension(Dimension dimension);
 
     /// Creates the controller of Offset, Round Corners, Convert To and Measure Drawing Line
     void createMarkupShapeController();
@@ -378,6 +383,7 @@ private:
     std::vector<QStringList> getAnnotationExportRows() const;
 
     std::array<DimensionTool*, DimensionTool::LastStyle> m_dimensionTools;
+    DynamicFillTool* m_dynamicFillTool = nullptr;
     MultiplyController* m_multiplyController = nullptr;
     MarkupShapeController* m_markupShapeController = nullptr;
     std::vector<Dimension> m_dimensions;

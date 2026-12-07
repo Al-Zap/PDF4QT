@@ -257,7 +257,24 @@ void DimensionsPlugin::setWidget(pdf::PDFWidget* widget)
     m_dimensionTools[DimensionTool::CircleDiameter] = new DimensionTool(DimensionTool::CircleDiameter, widget->getDrawWidgetProxy(), circleDiameterAction, this);
     m_dimensionTools[DimensionTool::Arc] = new DimensionTool(DimensionTool::Arc, widget->getDrawWidgetProxy(), arcAction, this);
 
+    QAction* dynamicFillAction = new QAction(QIcon(":/pdfplugins/dimensiontool/dynamic-fill.svg"), tr("&Dynamic Fill"), this);
+    dynamicFillAction->setObjectName("dimensiontool_DynamicFillAction");
+    dynamicFillAction->setCheckable(true);
+    dynamicFillAction->setToolTip(tr("Click inside of an area enclosed by the lines of the drawing (a parking lot, a lawn) to measure its area and perimeter. "
+                                     "Islands inside of it are cut out. Click more areas to add them, Ctrl + click removes an area, "
+                                     "Shift + click draws a boundary line across an opening. Double click or press Enter to create the measurement."));
+    m_dynamicFillTool = new DynamicFillTool(widget->getDrawWidgetProxy(), dynamicFillAction, this);
+
     pdf::PDFToolManager* toolManager = widget->getToolManager();
+    toolManager->addTool(m_dynamicFillTool);
+    connect(m_dynamicFillTool, &DynamicFillTool::dimensionCreated, this, &DimensionsPlugin::onDynamicFillDimensionCreated);
+    m_dynamicFillTool->setValueFormatter([this](const Dimension& dimension, QPointF scalePoint)
+    {
+        Dimension previewDimension = dimension;
+        previewDimension.setScale(getScaleFromViewport(dimension.getPageIndex(), scalePoint));
+        return getDimensionText(previewDimension);
+    });
+
     for (DimensionTool* tool : m_dimensionTools)
     {
         toolManager->addTool(tool);
@@ -800,6 +817,11 @@ std::vector<QAction*> DimensionsPlugin::getActions() const
         }
     }
 
+    if (m_dynamicFillTool)
+    {
+        result.push_back(m_dynamicFillTool->getAction());
+    }
+
     if (!result.empty())
     {
         result.push_back(nullptr);
@@ -866,6 +888,11 @@ std::vector<QAction*> DimensionsPlugin::getToolbarActions() const
         {
             result.push_back(m_dimensionTools[i]->getAction());
         }
+    }
+
+    if (m_dynamicFillTool)
+    {
+        result.push_back(m_dynamicFillTool->getAction());
     }
 
     if (DimensionTool* calibrateTool = m_dimensionTools[DimensionTool::Calibrate])
@@ -1849,6 +1876,19 @@ void DimensionsPlugin::onDimensionCreated(Dimension dimension)
         dimension.setScale(getScaleFromViewport(dimension.getPageIndex(), dimension.getPolygon().front()));
     }
 
+    storeDimension(qMove(dimension));
+}
+
+void DimensionsPlugin::onDynamicFillDimensionCreated(Dimension dimension, QPointF scalePoint)
+{
+    // The boundary of a filled area can lie on the border of a viewport, so the
+    // scale is taken at the point clicked inside of the area
+    dimension.setScale(getScaleFromViewport(dimension.getPageIndex(), scalePoint));
+    storeDimension(qMove(dimension));
+}
+
+void DimensionsPlugin::storeDimension(Dimension dimension)
+{
     if (getSettings().storageMode == DimensionsPluginSettings::StorageMode::Annotations)
     {
         if (createDimensionAnnotations({ dimension }))

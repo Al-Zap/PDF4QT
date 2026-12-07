@@ -25,6 +25,7 @@ add_library(DimensionsPlugin SHARED
     dimensionsplugin.cpp
     dimensiontool.cpp
     dimensionunits.cpp
+    dynamicfilltool.cpp
     scaledialog.cpp
     scaledialog.ui
     scalepresetsdialog.cpp
