@@ -26,6 +26,7 @@
 #include "dimensionsettings.h"
 #include "dimensiontool.h"
 #include "dynamicfilltool.h"
+#include "markupshapecontroller.h"
 #include "multiplycontroller.h"
 
 #include "pdfplugin.h"
@@ -121,6 +122,15 @@ private:
 
     /// Stores the measurement (its scale is already set) as an annotation or as a temporary measurement
     void storeDimension(Dimension dimension);
+
+    /// Creates the controller of Offset, Round Corners, Convert To and Measure Drawing Line
+    void createMarkupShapeController();
+
+    /// Returns the measurement of a markup converted to a measurement, or of a line of the drawing
+    pdf::PDFMarkupShapes::Measurement createShapeMeasurement(pdf::PDFInteger pageIndex, pdf::PDFMarkupShapes::Target target, const std::vector<QPointF>& points) const;
+
+    /// Returns the dimension of the points (a closed area, or a length)
+    Dimension createShapeDimension(pdf::PDFInteger pageIndex, const std::vector<QPointF>& points, bool isArea) const;
 
     void updateActions();
     void updateGraphics();
@@ -375,6 +385,7 @@ private:
     std::array<DimensionTool*, DimensionTool::LastStyle> m_dimensionTools;
     DynamicFillTool* m_dynamicFillTool = nullptr;
     MultiplyController* m_multiplyController = nullptr;
+    MarkupShapeController* m_markupShapeController = nullptr;
     std::vector<Dimension> m_dimensions;
 
     QAction* m_showDimensionsAction;

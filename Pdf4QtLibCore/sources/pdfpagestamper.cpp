@@ -331,6 +331,8 @@ QByteArray PDFPageStamperHelper::kindToName(PDFPageStamper::StampKind kind)
             return "HeaderFooter";
         case PDFPageStamper::Watermark:
             return "Watermark";
+        case PDFPageStamper::Bates:
+            return "Bates";
         default:
             break;
     }
@@ -347,6 +349,10 @@ PDFPageStamper::StampKind PDFPageStamperHelper::nameToKind(const QByteArray& nam
     if (name == "Watermark")
     {
         return PDFPageStamper::Watermark;
+    }
+    if (name == "Bates")
+    {
+        return PDFPageStamper::Bates;
     }
     return PDFPageStamper::None;
 }
@@ -1217,6 +1223,7 @@ PDFPageStamper::Result PDFPageStamper::addHeaderFooter(const PDFDocument* docume
     }
 
     const bool hasBates = std::any_of(settings.texts.cbegin(), settings.texts.cend(), [](const QString& text) { return text.contains(QLatin1String("{bates}")); });
+    const StampKind kind = hasBates ? Bates : HeaderFooter;
     const QString title = document->getInfo()->title;
     const PDFInteger count = PDFInteger(pageIndices.size());
 
@@ -1237,7 +1244,7 @@ PDFPageStamper::Result PDFPageStamper::addHeaderFooter(const PDFDocument* docume
 
             PDFPageStampFormResources resources;
             const QByteArray content = PDFPageStampContentBuilder::createHeaderFooterContent(getStampSpaceSize(page), settings, texts, &resources);
-            result.removedStampCount += writer.updatePage(pageIndex, replaceExisting ? HeaderFooter : None, HeaderFooter, content, resources, false);
+            result.removedStampCount += writer.updatePage(pageIndex, replaceExisting ? kind : None, kind, content, resources, false);
             ++result.pageCount;
         }
 

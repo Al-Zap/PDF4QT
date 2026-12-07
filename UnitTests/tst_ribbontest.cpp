@@ -910,10 +910,14 @@ void RibbonTest::editorRibbonFitsNarrowWindow()
     const QString currentPageId = ribbon->getCurrentPageId();
 
     // Windows about 1000 px wide (and narrower) show all groups of every page without
-    // scrolling, the groups are reduced instead
+    // scrolling, the groups are reduced instead. The widths are given for a font 14 pixels
+    // high with characters 6 pixels wide, platforms with a larger font (the offscreen
+    // platform of Windows has no real fonts) get a wider window.
+    const QFontMetrics ribbonFontMetrics(ribbon->font());
+    const double fontScale = qMax(1.0, qMax(ribbonFontMetrics.height() / 14.0, ribbonFontMetrics.averageCharWidth() / 6.0));
     for (const int width : { 1400, 1000, 900, 800 })
     {
-        m_window->resize(width, 800);
+        m_window->resize(qRound(width * fontScale), 800);
         QCoreApplication::processEvents();
 
         int reducedGroups = 0;
@@ -923,7 +927,17 @@ void RibbonTest::editorRibbonFitsNarrowWindow()
             QCoreApplication::processEvents();
 
             pdfviewer::PDFRibbonPage* page = ribbon->getPage(pageId);
-            QVERIFY2(page->sizeHint().width() <= ribbon->width(), qPrintable(QString("Width %1: page '%2' needs %3 px of %4 px").arg(width).arg(pageId).arg(page->sizeHint().width()).arg(ribbon->width())));
+            // The groups are described only for a failure, the cached widths are computed by a reduction of the group
+            QString groupsDescription;
+            for (pdfviewer::PDFRibbonGroup* group : page->getGroups())
+            {
+                if (page->sizeHint().width() > ribbon->width() && !group->isEmpty() && !group->isHidden())
+                {
+                    groupsDescription += QString(" [%1: reduction %2, %3 px, cached %4 / %5 / %6 / %7]").arg(group->getTitle()).arg(int(group->getReduction())).arg(group->sizeHint().width())
+                                         .arg(group->getReducedWidth(Reduction::None)).arg(group->getReducedWidth(Reduction::SmallButtons)).arg(group->getReducedWidth(Reduction::IconButtons)).arg(group->getReducedWidth(Reduction::Collapsed));
+                }
+            }
+            QVERIFY2(page->sizeHint().width() <= ribbon->width(), qPrintable(QString("Width %1: page '%2' needs %3 px of %4 px:%5").arg(width).arg(pageId).arg(page->sizeHint().width()).arg(ribbon->width()).arg(groupsDescription)));
             QVERIFY2(scrollArea->horizontalScrollBar()->maximum() == 0, qPrintable(QString("Width %1: page '%2' scrolls").arg(width).arg(pageId)));
 
             for (pdfviewer::PDFRibbonGroup* group : page->getGroups())
@@ -1051,13 +1065,26 @@ void RibbonTest::statusBarMessageIsNotCutOff()
 
     const QString longMessage = "Click to add the next point of the polyline, double click or press Enter to finish it.";
 
+    // Width of all permanent widgets. They don't keep the window wide: in a narrower status bar
+    // the less important widgets are hidden also without a message (the fonts of Linux need
+    // about 900 px, the fonts of Windows less than 800 px).
+    m_window->resize(1400, 800);
+    QCoreApplication::processEvents();
+    statusBar->clearMessage();
+    QVERIFY(slider->isVisible());
+    const int allWidgetsWidth = statusBar->layout()->totalMinimumSize().width();
+    auto checkWidgetsWithoutMessage = [&]()
+    {
+        return slider->isVisible() == (statusBar->width() >= allWidgetsWidth);
+    };
+
     // In a window about 1000 px wide, the long message of a tool was cut off by the widgets of the status bar
     for (const int width : { 1000, 900, 1200 })
     {
         m_window->resize(width, 800);
         QCoreApplication::processEvents();
         statusBar->clearMessage();
-        QVERIFY(slider->isVisible());
+        QVERIFY2(checkWidgetsWithoutMessage(), qPrintable(QString("Width %1: status bar %2 px, widgets %3 px").arg(width).arg(statusBar->width()).arg(allWidgetsWidth)));
 
         // Other messages (errors of the rendering) can replace the message, while the events are processed
         statusBar->showMessage(longMessage);
@@ -1082,7 +1109,20 @@ void RibbonTest::statusBarMessageIsNotCutOff()
 
         // The widgets are shown again, when the message disappears
         statusBar->clearMessage();
-        QVERIFY(slider->isVisible());
+        QVERIFY2(checkWidgetsWithoutMessage(), qPrintable(QString("Width %1: status bar %2 px, widgets %3 px").arg(width - 50).arg(statusBar->width()).arg(allWidgetsWidth)));
+    }
+
+    // A window narrower than the widgets: the window is not wider than requested, the
+    // page number and the zoom value stay visible
+    m_window->resize(qMin(allWidgetsWidth, 800) - 40, 700);
+    QCoreApplication::processEvents();
+    statusBar->clearMessage();
+    QVERIFY2(m_window->width() < allWidgetsWidth, qPrintable(QString("Window %1 px, widgets %2 px").arg(m_window->width()).arg(allWidgetsWidth)));
+    QVERIFY(!slider->isVisible());
+    for (QAbstractSpinBox* spinBox : statusBar->findChildren<QAbstractSpinBox*>())
+    {
+        QVERIFY(spinBox->isVisible());
+        QVERIFY(spinBox->geometry().right() <= statusBar->width());
     }
 
     // A short message does not hide anything

@@ -587,6 +587,16 @@ void PDFPageContentProcessor::performMarkedContentEnd()
 
 }
 
+void PDFPageContentProcessor::performOptionalContentBegin(PDFObjectReference ocgOrOcmd)
+{
+    Q_UNUSED(ocgOrOcmd);
+}
+
+void PDFPageContentProcessor::performOptionalContentEnd()
+{
+
+}
+
 void PDFPageContentProcessor::performSetCharWidth(PDFReal wx, PDFReal wy)
 {
     Q_UNUSED(wx);
@@ -3830,6 +3840,7 @@ void PDFPageContentProcessor::operatorPaintXObject(PDFOperandName name)
             const PDFDictionary* streamDictionary = stream->getDictionary();
 
             // According to the specification, XObjects are skipped entirely, as no operator was invoked.
+            PDFObjectReference optionalContent;
             if (streamDictionary->hasKey("OC"))
             {
                 const PDFObject& optionalContentObject = streamDictionary->get("OC");
@@ -3839,11 +3850,30 @@ void PDFPageContentProcessor::operatorPaintXObject(PDFOperandName name)
                     {
                         return;
                     }
+                    optionalContent = optionalContentObject.getReference();
                 }
                 else
                 {
                     throw PDFRendererException(RenderErrorType::Error, PDFTranslationContext::tr("Reference to optional content expected."));
                 }
+            }
+
+            // The end of the optional content is reported also, when the XObject can't be painted
+            struct OptionalContentGuard
+            {
+                PDFPageContentProcessor* processor = nullptr;
+                ~OptionalContentGuard()
+                {
+                    if (processor)
+                    {
+                        processor->performOptionalContentEnd();
+                    }
+                }
+            } optionalContentGuard;
+            if (optionalContent.isValid())
+            {
+                performOptionalContentBegin(optionalContent);
+                optionalContentGuard.processor = this;
             }
 
             PDFDocumentDataLoaderDecorator loader(m_document);
@@ -3909,6 +3939,7 @@ void PDFPageContentProcessor::operatorMarkedContentBeginWithProperties(PDFOperan
         }
 
         m_markedContentStack.emplace_back(name.name, MarkedContentKind::OptionalContent, isContentSuppressedByOC(ocg));
+        performOptionalContentBegin(ocg);
     }
     else
     {
@@ -3925,7 +3956,12 @@ void PDFPageContentProcessor::operatorMarkedContentEnd()
         throw PDFRendererException(RenderErrorType::Error, PDFTranslationContext::tr("Mismatched begin/end of marked content."));
     }
 
+    const bool isOptionalContent = m_markedContentStack.back().kind == MarkedContentKind::OptionalContent;
     m_markedContentStack.pop_back();
+    if (isOptionalContent)
+    {
+        performOptionalContentEnd();
+    }
     performMarkedContentEnd();
 }
 

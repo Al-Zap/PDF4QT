@@ -71,6 +71,11 @@ public:
     /// Returns true if drawing of the page content should be suppressed.
     /// This is used for special purposes, such as rendering edited page content.
     virtual bool isPageContentDrawSuppressed() const;
+
+    /// Returns the order of the drawing of the interfaces, interfaces with a lower
+    /// priority draw their graphics first (for example an overlay of the page, which
+    /// must be drawn under the annotations), the default is zero.
+    virtual int getDrawPriority() const;
 };
 
 /// Input interface for handling events. Implementations should react on these events,

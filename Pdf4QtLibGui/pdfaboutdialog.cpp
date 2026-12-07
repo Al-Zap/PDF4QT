@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "pdfaboutdialog.h"
+#include "pdfupdatechecker.h"
 #include "pdfocrmodelmanager.h"
 #include "pdfocrconfiguration.h"
 
@@ -52,7 +53,12 @@ PDFAboutDialog::PDFAboutDialog(QWidget* parent) :
     ui->setupUi(this);
 
     QString html = ui->copyrightLabel->text();
-    html.replace("PdfForQtViewer", QString("%1 %2").arg(QApplication::applicationDisplayName(), QApplication::applicationVersion()));
+    QString version = QApplication::applicationVersion();
+    if (const int buildNumber = PDFUpdateChecker::getApplicationBuildNumber(); buildNumber > 0)
+    {
+        version = tr("%1 (build %2)").arg(version).arg(buildNumber);
+    }
+    html.replace("PdfForQtViewer", QString("%1 %2").arg(QApplication::applicationDisplayName(), version));
     ui->copyrightLabel->setText(html);
 
     std::vector<pdf::PDFDependentLibraryInfo> infos = pdf::PDFDependentLibraryInfo::getLibraryInfo();

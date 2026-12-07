@@ -27,6 +27,7 @@
 #include "pdfrenderer.h"
 #include "pdfaction.h"
 
+#include <QHash>
 #include <QRegularExpression>
 
 #include <algorithm>
@@ -98,7 +99,7 @@ bool PDFSheetNames::isExcludedLine(const QString& text)
     return expression.match(simplified).hasMatch();
 }
 
-std::vector<PDFSheetNames::TitleBlockLine> PDFSheetNames::getTitleBlockLines(const PDFPage* page, const PDFTextLayout& layout)
+std::vector<PDFSheetNames::TitleBlockLine> PDFSheetNames::getTitleBlockLines(const PDFPage* page, const PDFTextLayout& layout, bool isTitleBlock)
 {
     std::vector<TitleBlockLine> lines;
 
@@ -149,7 +150,10 @@ std::vector<PDFSheetNames::TitleBlockLine> PDFSheetNames::getTitleBlockLines(con
             // Right strip (also short texts aligned to its left edge) or bottom right corner of the displayed page
             const bool isInside = center.x() >= 0.0 && center.y() >= 0.0 && center.x() <= 1.0 && center.y() <= 1.0;
             const qreal right = titleBlockLine.rectangle.right() / displayedRectangle.width();
-            if (!isInside || !(right > 0.82 || (center.x() > 0.5 && center.y() > 0.8)))
+            // Lines of the drawings are all lines left of the right strip (schedules of a sheet
+            // without a drawing can be in the bottom right part of the page)
+            const bool isInTitleBlock = right > 0.82 || (center.x() > 0.5 && center.y() > 0.8);
+            if (!isInside || (isTitleBlock ? !isInTitleBlock : right > 0.82))
             {
                 continue;
             }
@@ -178,6 +182,111 @@ std::vector<PDFSheetNames::TitleBlockLine> PDFSheetNames::getTitleBlockLines(con
     }
 
     return lines;
+}
+
+QStringList PDFSheetNames::findHeadings(const PDFPage* page, const PDFTextLayout& layout)
+{
+    QStringList headings;
+    if (!page)
+    {
+        return headings;
+    }
+
+    // A heading is a short line ending by a word naming the content (Luminaire Schedule,
+    // Light Base Detail, Calculation Summary); sentences of notes are longer
+    static const QRegularExpression headingExpression(QStringLiteral("^(?:\\S+\\s+){0,4}(?:SCHEDULES?|SUMMARY|DETAILS?|NOTES|LEGEND|DIAGRAMS?|ELEVATIONS?|SECTIONS?|CALCULATIONS?|SPECIFICATIONS?)\\s*:?$"),
+                                                      QRegularExpression::CaseInsensitiveOption);
+
+    std::vector<TitleBlockLine> lines = getTitleBlockLines(page, layout, false);
+    std::stable_sort(lines.begin(), lines.end(), [](const TitleBlockLine& l, const TitleBlockLine& r)
+    {
+        if (!qFuzzyCompare(l.fontSize, r.fontSize))
+        {
+            return l.fontSize > r.fontSize;
+        }
+        return l.rectangle.top() < r.rectangle.top() || (l.rectangle.top() == r.rectangle.top() && l.rectangle.left() < r.rectangle.left());
+    });
+
+    for (const TitleBlockLine& line : lines)
+    {
+        if (line.isExcluded || !headingExpression.match(line.text).hasMatch())
+        {
+            continue;
+        }
+
+        QString heading = line.text;
+        if (heading.endsWith(QChar(':')))
+        {
+            heading.chop(1);
+        }
+        heading = heading.simplified();
+
+        const bool isDuplicate = std::any_of(headings.cbegin(), headings.cend(), [&heading](const QString& text) { return text.compare(heading, Qt::CaseInsensitive) == 0; });
+        if (!isDuplicate)
+        {
+            headings << heading;
+        }
+    }
+
+    return headings;
+}
+
+void PDFSheetNames::makeTitlesDistinct(const PDFDocument* document, const PDFTextLayoutStorage& storage, SheetNames& names)
+{
+    // Sheets with the same title in the title block (the title block of a company is
+    // the same on all sheets: Lighting Plan) get the headings of their drawings, which
+    // the other sheets of the same title do not have (Luminaire Schedule)
+    QHash<QString, std::vector<size_t>> pagesOfTitle;
+    for (size_t i = 0; i < names.size(); ++i)
+    {
+        if (names[i].titleSource == Source::TitleBlock && !names[i].title.isEmpty())
+        {
+            pagesOfTitle[names[i].title.toCaseFolded()].push_back(i);
+        }
+    }
+
+    constexpr qsizetype MAX_HEADINGS = 2;
+    for (auto it = pagesOfTitle.cbegin(); it != pagesOfTitle.cend(); ++it)
+    {
+        const std::vector<size_t>& pages = it.value();
+        if (pages.size() < 2)
+        {
+            continue;
+        }
+
+        std::vector<QStringList> headings;
+        for (size_t pageIndex : pages)
+        {
+            const PDFPage* page = document->getCatalog()->getPage(pageIndex);
+            const PDFTextLayout layout = (pageIndex < storage.getCount()) ? storage.getTextLayout(pageIndex) : PDFTextLayout();
+            headings.push_back(findHeadings(page, layout));
+        }
+
+        for (size_t i = 0; i < pages.size(); ++i)
+        {
+            QStringList distinctHeadings;
+            for (const QString& heading : headings[i])
+            {
+                bool isOnOtherSheet = false;
+                for (size_t j = 0; j < pages.size() && !isOnOtherSheet; ++j)
+                {
+                    isOnOtherSheet = j != i && headings[j].contains(heading, Qt::CaseInsensitive);
+                }
+
+                if (!isOnOtherSheet && distinctHeadings.size() < MAX_HEADINGS)
+                {
+                    distinctHeadings << heading;
+                }
+            }
+
+            if (!distinctHeadings.isEmpty())
+            {
+                SheetName& name = names[pages[i]];
+                name.title = QString("%1 - %2").arg(name.title, distinctHeadings.join(QStringLiteral(", ")));
+                name.titleSource = Source::Heading;
+            }
+        }
+    }
 }
 
 QString PDFSheetNames::findTitle(const PDFPage* page, const PDFTextLayout& layout, const QString& number)
@@ -497,7 +606,9 @@ PDFSheetNames::SheetNames PDFSheetNames::findSheetNames(const PDFDocument* docum
         // in the corner of the title block (a fixture tag in the drawing next to it)
         qreal labeledNumberSize = 0.0;
         const QString labeledNumber = page ? findLabeledNumber(page, layout, &labeledNumberSize) : QString();
-        const bool isFoundNumber = size_t(pageIndex) < sheets.size() && !sheets[pageIndex].number.isEmpty();
+        // A number deduced from the references of the sheets is used only, when the page has no other number
+        const bool isFoundNumber = size_t(pageIndex) < sheets.size() && !sheets[pageIndex].number.isEmpty() &&
+                                   (!sheets[pageIndex].fromReferences || (labelNumber.isEmpty() && labeledNumber.isEmpty()));
         const bool isLabeledNumberLarger = isFoundNumber && !sheets[pageIndex].fromPageLabel && !labeledNumber.isEmpty() &&
                                            labeledNumberSize > 1.5 * qMin(sheets[pageIndex].rectangle.width(), sheets[pageIndex].rectangle.height());
 
@@ -506,7 +617,7 @@ PDFSheetNames::SheetNames PDFSheetNames::findSheetNames(const PDFDocument* docum
         if (isFoundNumber && (sheets[pageIndex].fromPageLabel || (labelNumber.isEmpty() && !isLabeledNumberLarger)))
         {
             name.number = sheets[pageIndex].number;
-            name.numberSource = sheets[pageIndex].fromPageLabel ? Source::PageLabel : Source::TitleBlock;
+            name.numberSource = sheets[pageIndex].fromPageLabel ? Source::PageLabel : (sheets[pageIndex].fromReferences ? Source::References : Source::TitleBlock);
         }
         else if (!labelNumber.isEmpty())
         {
@@ -554,6 +665,7 @@ PDFSheetNames::SheetNames PDFSheetNames::findSheetNames(const PDFDocument* docum
         }
     }
 
+    makeTitlesDistinct(document, storage, names);
     return names;
 }
 

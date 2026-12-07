@@ -33,9 +33,16 @@
 #include "pdfobjectutils.h"
 #include "pdfoptionalcontent.h"
 #include "pdfpagestamper.h"
+#include "pdfdocumentreader.h"
 #include "pdfstreamfilters.h"
 
+#include <QBuffer>
+#include <QFontDatabase>
+#include <QGuiApplication>
 #include <QLineF>
+#include <QMutex>
+#include <QPainter>
+#include <QPdfWriter>
 #include <QRegularExpression>
 
 #include <map>
@@ -103,6 +110,9 @@ struct PDFPageTextEditSegment
     TextRenderingMode renderingMode = TextRenderingMode::Fill;
     QColor color;
     QTransform textToPage;
+    QTransform textMatrix;          ///< Text matrix at the start of the operator
+    QTransform textLineMatrix;      ///< Text line matrix at the start of the operator
+    QTransform ctm;                 ///< Current transformation matrix
     PDFInteger textObject = -1;
     PDFInteger firstOperand = -1;   ///< First operand of the TJ array written by the segment (-1 for the whole operator)
     PDFInteger lastOperand = -1;    ///< Last operand of the TJ array written by the segment
@@ -115,6 +125,64 @@ struct PDFPageTextEditLineData
 {
     std::vector<size_t> segments;
 };
+
+/// Font of the system (or a font of the application) embedded as a subset. The subset
+/// is created by QPdfWriter (text drawn into a temporary document) and the font object
+/// of the temporary document is copied into the edited document.
+struct PDFPageTextEditEmbeddedFont
+{
+    PDFDocument document;                   ///< Temporary document holding the font
+    PDFObject fontObject;                   ///< Font object (reference) of the temporary document
+    PDFFontPointer font;
+    std::map<char32_t, QByteArray> codes;   ///< Codes of the characters
+    QString familyName;
+    mutable std::map<PDFReal, PDFRealizedFontPointer> realizedFonts;
+
+    PDFRealizedFontPointer getRealizedFont(PDFReal size) const
+    {
+        auto it = realizedFonts.find(size);
+        if (it != realizedFonts.cend())
+        {
+            return it->second;
+        }
+
+        PDFRealizedFontPointer realizedFont;
+        try
+        {
+            PDFRenderErrorReporterDummy reporter;
+            realizedFont = PDFRealizedFont::createRealizedFont(font, size > 0.0 ? size : 1.0, &reporter);
+        }
+        catch (const PDFException&)
+        {
+            realizedFont.reset();
+        }
+        realizedFonts[size] = realizedFont;
+        return realizedFont;
+    }
+};
+
+using PDFPageTextEditEmbeddedFontPointer = std::shared_ptr<const PDFPageTextEditEmbeddedFont>;
+
+/// Font, which writes the text, which can't be written by the font of the page:
+/// a standard font (not embedded), or an embedded font of the system
+struct PDFPageTextEditFallback
+{
+    bool isActive = false;
+    PDFStampFont standardFont = PDFStampFont::Helvetica;
+    PDFPageTextEditEmbeddedFontPointer embeddedFont;
+
+    bool isSameFont(const PDFPageTextEditFallback& other) const
+    {
+        return embeddedFont ? embeddedFont == other.embeddedFont : (!other.embeddedFont && standardFont == other.standardFont);
+    }
+
+    QString getName() const
+    {
+        return embeddedFont ? embeddedFont->familyName : QString::fromLatin1(PDFPageStamper::getFontName(standardFont));
+    }
+};
+
+using PDFPageTextEditFallbackFonts = std::map<PDFInteger, std::map<QByteArray, PDFPageTextEditFallback>>;
 
 class PDFPageTextEditorHelper
 {
@@ -403,6 +471,269 @@ public:
     {
         return std::sqrt(dot(a, a));
     }
+
+    /// Normalized name of a font family (lower case letters and digits only)
+    static QString normalizeFamilyName(QString name)
+    {
+        QString result;
+        for (const QChar character : name)
+        {
+            if (character.isLetterOrNumber())
+            {
+                result.append(character.toLower());
+            }
+        }
+        return result;
+    }
+
+    /// Finds a family of the fonts of the system (or of the application), which matches
+    /// the PostScript name of the font of the page (ArialMT = Arial, TimesNewRomanPS-BoldMT
+    /// = Times New Roman, Calibri-Bold = Calibri). Returns an empty string, if none matches.
+    static QString findSystemFamily(const QString& fontName)
+    {
+        if (fontName.isEmpty() || !qobject_cast<QGuiApplication*>(QCoreApplication::instance()))
+        {
+            return QString();
+        }
+
+        QString baseName = fontName;
+        const qsizetype separator = baseName.indexOf(QRegularExpression("[-,]"));
+        if (separator > 0)
+        {
+            baseName = baseName.left(separator);
+        }
+
+        QString normalized = normalizeFamilyName(baseName);
+        for (const char* suffix : { "psmt", "mt", "ps" })
+        {
+            if (normalized.size() > 4 && normalized.endsWith(QLatin1String(suffix)))
+            {
+                normalized.chop(qsizetype(qstrlen(suffix)));
+                break;
+            }
+        }
+
+        if (normalized.isEmpty())
+        {
+            return QString();
+        }
+
+        const QStringList families = QFontDatabase::families();
+        for (const QString& family : families)
+        {
+            if (normalizeFamilyName(family) == normalized)
+            {
+                return family;
+            }
+        }
+
+        return QString();
+    }
+
+    /// Returns a family of the fonts of the application (Liberation fonts, metric
+    /// compatible with Arial, Times New Roman and Courier New)
+    static QString getBundledFamily(bool serif, bool fixedPitch, bool bold, bool italic)
+    {
+        static QMutex mutex;
+        static std::map<QString, QString> families;
+
+        QString style;
+        if (bold && italic)
+        {
+            style = "BoldItalic";
+        }
+        else if (bold)
+        {
+            style = "Bold";
+        }
+        else if (italic)
+        {
+            style = "Italic";
+        }
+        else
+        {
+            style = "Regular";
+        }
+
+        const QString fileName = QString(":/fonts/liberation-fonts-ttf/Liberation%1-%2.ttf").arg(fixedPitch ? "Mono" : (serif ? "Serif" : "Sans"), style);
+
+        QMutexLocker lock(&mutex);
+        auto it = families.find(fileName);
+        if (it != families.cend())
+        {
+            return it->second;
+        }
+
+        QString family;
+        if (qobject_cast<QGuiApplication*>(QCoreApplication::instance()))
+        {
+            const int fontId = QFontDatabase::addApplicationFont(fileName);
+            const QStringList fontFamilies = fontId >= 0 ? QFontDatabase::applicationFontFamilies(fontId) : QStringList();
+            if (!fontFamilies.isEmpty())
+            {
+                family = fontFamilies.front();
+            }
+        }
+
+        families[fileName] = family;
+        return family;
+    }
+
+    /// Embeds the font as a subset of the characters of the text and of the printable
+    /// characters of Latin-1 (so the text can be changed later without another font).
+    /// Returns nullptr, if the font can't be embedded (the font doesn't allow embedding,
+    /// or it can't write all characters of the text).
+    static PDFPageTextEditEmbeddedFontPointer createEmbeddedFont(const QFont& font, const QString& text)
+    {
+        if (!qobject_cast<QGuiApplication*>(QCoreApplication::instance()))
+        {
+            return nullptr;
+        }
+
+        // Characters of the subset
+        QString characters;
+        std::set<char32_t> uniqueCharacters;
+        for (const uint codePoint : text.toUcs4())
+        {
+            if (codePoint >= 32 && uniqueCharacters.insert(char32_t(codePoint)).second)
+            {
+                const char32_t character = char32_t(codePoint);
+                characters.append(QString::fromUcs4(&character, 1));
+            }
+        }
+
+        if (!characters.contains(QChar(' ')))
+        {
+            characters.append(QChar(' '));
+            uniqueCharacters.insert(U' ');
+        }
+
+        // Printable characters of Latin-1 are added, they are not required
+        std::set<char32_t> optionalCharacters;
+        for (char32_t character = 0x21; character <= 0xFF; ++character)
+        {
+            if ((character < 0x7F || character > 0xA0) && !uniqueCharacters.count(character))
+            {
+                optionalCharacters.insert(character);
+                characters.append(QString::fromUcs4(&character, 1));
+            }
+        }
+
+        QBuffer buffer;
+        buffer.open(QIODevice::ReadWrite);
+        {
+            QPdfWriter writer(&buffer);
+            writer.setResolution(72);
+            writer.setPageSize(QPageSize(QSizeF(14400.0, 72.0), QPageSize::Point));
+            writer.setPageMargins(QMarginsF(0, 0, 0, 0));
+            QPainter painter(&writer);
+            QFont drawnFont = font;
+            drawnFont.setPixelSize(12);
+            painter.setFont(drawnFont);
+            painter.drawText(QPointF(4.0, 36.0), characters);
+        }
+
+        PDFDocumentReader reader(nullptr, nullptr, false, false);
+        PDFDocument document = reader.readFromBuffer(buffer.data());
+        if (reader.getReadingResult() != PDFDocumentReader::Result::OK || document.getCatalog()->getPageCount() == 0)
+        {
+            return nullptr;
+        }
+
+        const PDFPage* page = document.getCatalog()->getPage(0);
+        const PDFObjectStorage& storage = document.getStorage();
+        const PDFDictionary* resources = storage.getDictionaryFromObject(page->getResources());
+        const PDFDictionary* fonts = resources ? storage.getDictionaryFromObject(resources->get("Font")) : nullptr;
+        if (!fonts)
+        {
+            // The font was drawn by paths (it doesn't allow embedding)
+            return nullptr;
+        }
+
+        for (size_t i = 0; i < fonts->getCount(); ++i)
+        {
+            const PDFObject fontObject = fonts->getValue(i);
+            const QByteArray fontKey = fonts->getKey(i).getString();
+            if (!fontObject.isReference())
+            {
+                continue;
+            }
+
+            PDFFontPointer pdfFont;
+            try
+            {
+                pdfFont = PDFFont::createFont(fontObject, fontKey, &document);
+            }
+            catch (const PDFException&)
+            {
+                continue;
+            }
+
+            if (!pdfFont)
+            {
+                continue;
+            }
+
+            // Does the font write all characters? (spaces can be written as gaps,
+            // Qt maps the space glyph to the tabulator)
+            std::map<char32_t, QByteArray> codes;
+            bool isValid = true;
+            for (const char32_t character : uniqueCharacters)
+            {
+                QByteArray code = pdfFont->encodeCharacter(character);
+                if (code.isEmpty() && character == U' ')
+                {
+                    code = pdfFont->encodeCharacter(U'\t');
+                }
+
+                if (!code.isEmpty())
+                {
+                    codes[character] = code;
+                }
+                else if (character != U' ' && character != U' ')
+                {
+                    isValid = false;
+                    break;
+                }
+            }
+
+            if (!isValid)
+            {
+                continue;
+            }
+
+            for (const char32_t character : optionalCharacters)
+            {
+                QByteArray code = pdfFont->encodeCharacter(character);
+                if (!code.isEmpty())
+                {
+                    codes[character] = code;
+                }
+            }
+
+            auto embeddedFont = std::make_shared<PDFPageTextEditEmbeddedFont>();
+            embeddedFont->fontObject = fontObject;
+            embeddedFont->font = pdfFont;
+            embeddedFont->codes = std::move(codes);
+            embeddedFont->familyName = font.family();
+            embeddedFont->document = std::move(document);
+
+            // Font was created with the temporary document, which has moved - create
+            // it again from the document at its final place
+            try
+            {
+                embeddedFont->font = PDFFont::createFont(embeddedFont->fontObject, fontKey, &embeddedFont->document);
+            }
+            catch (const PDFException&)
+            {
+                return nullptr;
+            }
+
+            return embeddedFont;
+        }
+
+        return nullptr;
+    }
 };
 
 /// Processes the page and collects the text showing operators with their geometry
@@ -533,6 +864,9 @@ protected:
         segment.renderingMode = state->getTextRenderingMode();
         segment.color = state->getFillColor();
         segment.textToPage = state->getTextMatrix() * state->getCurrentTransformationMatrix();
+        segment.textMatrix = state->getTextMatrix();
+        segment.textLineMatrix = state->getTextLineMatrix();
+        segment.ctm = state->getCurrentTransformationMatrix();
 
         const PDFPageTextEditOperation* operation = nullptr;
         if (info.operation >= 0)
@@ -987,19 +1321,70 @@ public:
         PDFInteger spliceStart = 0;
         PDFInteger spliceEnd = 0;
         QByteArray operatorText;
-        bool fallback = false;
-        PDFStampFont fallbackFont = PDFStampFont::Helvetica;
+        PDFPageTextEditFallback fallback;
     };
 
+    /// Element of a TJ array: a string, or a number (gap for a space,
+    /// which can't be written by the font)
+    struct Element
+    {
+        QByteArray bytes;
+        PDFReal number = 0.0;
+        bool isNumber = false;
+    };
+
+    /// Text encoded by the font of a segment (or by a standard font)
+    struct EncodedRun
+    {
+        std::vector<Element> elements;
+        PDFReal width = 0.0;    ///< Width in the text space
+        PDFPageTextEditFallback fallback;
+    };
+
+    PDFRealizedFontPointer getRealizedFont(const PDFPageTextEditSegment& segment) const;
+    bool encodeRun(const PDFPageTextEditSegment& segment, const PDFRealizedFontPointer& realizedFont,
+                   const QString& text, const PDFPageTextEditFallback* forcedFallback, EncodedRun& run,
+                   QString& errorMessage, QString& missingCharacters) const;
+
+    /// Encodes the text by the font of the segment, returns the characters, which can't be written
+    QString encodeWithFont(const PDFPageTextEditSegment& segment, const PDFRealizedFontPointer& realizedFont,
+                           const QString& text, EncodedRun& run) const;
+    bool chooseFallback(const PDFPageTextEditSegment& segment, const QString& text, const QString& missing,
+                        PDFPageTextEditFallback& fallback, QString& errorMessage) const;
+    static QByteArray formatArrayElements(const std::vector<Element>& elements, PDFReal leadingNumber);
+    static QByteArray formatShowText(const std::vector<Element>& elements);
+    static QByteArray formatMatrix(const QTransform& matrix);
+    static QByteArray getOperatorPrefix(const PDFPageTextEditSource& source, const PDFPageTextEditOperation& operation);
+
     bool encodeLine(size_t lineIndex, const QString& text, Alignment alignment,
-                    std::map<PDFInteger, std::map<QByteArray, PDFStampFont>>& fallbackFontsBySource,
+                    PDFPageTextEditFallbackFonts& fallbackFontsBySource,
                     EncodedLine& encodedLine, QString& errorMessage, QString& missingCharacters) const;
+
+    /// Paragraphs - lines of a block of text, which wrap onto the next line
+    std::vector<Paragraph> paragraphs;
+    std::vector<PDFInteger> lineParagraphs;     ///< Paragraph of each line
+
+    void createParagraphs();
+    bool canJoinParagraph(const Paragraph& paragraph, size_t previousLine, size_t nextLine, int* alignments, PDFReal* spacing) const;
+    void finishParagraph(Paragraph& paragraph, int alignments, PDFReal spacing) const;
+
+    /// Frame of the paragraph in the page space: origin at the start of the baseline
+    /// of the first line, unit vector along the baseline and unit vector up
+    void getParagraphFrame(const Paragraph& paragraph, QPointF& origin, QPointF& along, QPointF& up) const;
+
+    /// Splits the text into the lines, which fit into the width (in the page space)
+    QStringList wrapText(const PDFPageTextEditSegment& segment, const PDFRealizedFontPointer& realizedFont,
+                         const QString& text, const PDFPageTextEditFallback& fallback, PDFReal width, PDFReal pageScale) const;
+
+    Result writeSplices(std::map<PDFInteger, std::vector<Splice>>& splices,
+                        const PDFPageTextEditFallbackFonts& fallbackFontsBySource,
+                        Result result) const;
 
     static PDFReal getTextSpaceToNumber(const PDFPageTextEditSegment& segment);
     void getRemovalSplice(const PDFPageTextEditSegment& segment, Splice& splice) const;
 
-    QByteArray getFallbackFontResourceName(PDFInteger sourceIndex, PDFStampFont font,
-                                           std::map<PDFInteger, std::map<QByteArray, PDFStampFont>>& fallbackFontsBySource) const;
+    QByteArray getFallbackFontResourceName(PDFInteger sourceIndex, const PDFPageTextEditFallback& font,
+                                           PDFPageTextEditFallbackFonts& fallbackFontsBySource) const;
 };
 
 void PDFPageTextEditor::Implementation::analyze(const PDFICCProfileCache* iccProfileCache, const PDFCMS* cms, const PDFOptionalContentActivity* optionalContentActivity)
@@ -1099,6 +1484,7 @@ void PDFPageTextEditor::Implementation::analyze(const PDFICCProfileCache* iccPro
     processor.processContents();
 
     createLines();
+    createParagraphs();
 }
 
 bool PDFPageTextEditor::Implementation::canJoin(const PDFPageTextEditSegment& previous, const PDFPageTextEditSegment& next, bool* insertSpace) const
@@ -1275,14 +1661,351 @@ void PDFPageTextEditor::Implementation::createLines()
     }
 }
 
-QByteArray PDFPageTextEditor::Implementation::getFallbackFontResourceName(PDFInteger sourceIndex,
-                                                                          PDFStampFont font,
-                                                                          std::map<PDFInteger, std::map<QByteArray, PDFStampFont>>& fallbackFontsBySource) const
+void PDFPageTextEditor::Implementation::getParagraphFrame(const Paragraph& paragraph, QPointF& origin, QPointF& along, QPointF& up) const
 {
-    std::map<QByteArray, PDFStampFont>& fonts = fallbackFontsBySource[sourceIndex];
+    const PDFPageTextLine& line = lines[paragraph.lineIndices.front()];
+    const QPolygonF& polygon = line.boundingPolygon;
+    origin = line.baselineStart;
+    up = QPointF(0.0, 1.0);
+    along = QPointF(1.0, 0.0);
+
+    if (polygon.size() == 4)
+    {
+        const QPointF upVector = polygon[3] - polygon[0];
+        const PDFReal upLength = PDFPageTextEditorHelper::length(upVector);
+        if (upLength > 0.0)
+        {
+            up = upVector / upLength;
+            along = QPointF(up.y(), -up.x());
+        }
+
+        const QPointF alongVector = polygon[1] - polygon[0];
+        const PDFReal alongLength = PDFPageTextEditorHelper::length(alongVector);
+        if (alongLength > 0.0)
+        {
+            along = alongVector / alongLength;
+        }
+    }
+}
+
+bool PDFPageTextEditor::Implementation::canJoinParagraph(const Paragraph& paragraph, size_t previousLine, size_t nextLine, int* alignments, PDFReal* spacing) const
+{
+    const PDFPageTextLine& previous = lines[previousLine];
+    const PDFPageTextLine& next = lines[nextLine];
+    if (!previous.isEditable || !next.isEditable)
+    {
+        return false;
+    }
+
+    const PDFPageTextEditSegment& previousSegment = segments[lineData[previousLine].segments.front()];
+    const PDFPageTextEditSegment& nextSegment = segments[lineData[nextLine].segments.front()];
+    if (previousSegment.source != nextSegment.source ||
+        previousSegment.font != nextSegment.font ||
+        !qFuzzyCompare(previousSegment.fontSize, nextSegment.fontSize) ||
+        previousSegment.color != nextSegment.color ||
+        previousSegment.renderingMode != nextSegment.renderingMode ||
+        !qFuzzyCompare(previousSegment.horizontalScaling, nextSegment.horizontalScaling) ||
+        qAbs(previousSegment.characterSpacing - nextSegment.characterSpacing) > 1e-6)
+    {
+        return false;
+    }
+
+    const PDFReal height = previous.fontHeight;
+    if (height <= 0.0 || qAbs(next.fontHeight - height) > 0.05 * height)
+    {
+        return false;
+    }
+
+    Paragraph previousParagraph;
+    previousParagraph.lineIndices = { previousLine };
+    Paragraph nextParagraph;
+    nextParagraph.lineIndices = { nextLine };
+    QPointF origin, along, up;
+    QPointF nextOrigin, nextAlong, nextUp;
+    getParagraphFrame(previousParagraph, origin, along, up);
+    getParagraphFrame(nextParagraph, nextOrigin, nextAlong, nextUp);
+
+    // Same direction of the text
+    if (PDFPageTextEditorHelper::dot(along, nextAlong) < 0.9998 || PDFPageTextEditorHelper::dot(up, nextUp) < 0.9998)
+    {
+        return false;
+    }
+
+    // Next line is below the previous one
+    const PDFReal distance = -PDFPageTextEditorHelper::dot(next.baselineStart - origin, up);
+    if (distance < 0.8 * height || distance > 2.5 * height)
+    {
+        return false;
+    }
+
+    if (paragraph.lineIndices.size() >= 2 && qAbs(distance - *spacing) > 0.15 * *spacing)
+    {
+        return false;
+    }
+
+    // Lines are aligned to the left, to the center or to the right
+    auto getExtent = [&](size_t lineIndex, PDFReal& start, PDFReal& end)
+    {
+        start = PDFPageTextEditorHelper::dot(lines[lineIndex].baselineStart - origin, along);
+        end = PDFPageTextEditorHelper::dot(lines[lineIndex].baselineEnd - origin, along);
+    };
+
+    PDFReal previousStart = 0.0, previousEnd = 0.0, nextStart = 0.0, nextEnd = 0.0;
+    getExtent(previousLine, previousStart, previousEnd);
+    getExtent(nextLine, nextStart, nextEnd);
+
+    const PDFReal tolerance = 0.6 * height;
+    int mask = 0;
+    if (qAbs(nextStart - previousStart) < tolerance)
+    {
+        mask |= 1;
+    }
+    if (qAbs((nextStart + nextEnd) - (previousStart + previousEnd)) * 0.5 < tolerance)
+    {
+        mask |= 2;
+    }
+    if (qAbs(nextEnd - previousEnd) < tolerance)
+    {
+        mask |= 4;
+    }
+    mask &= *alignments;
+
+    if (!mask || qMin(previousEnd, nextEnd) - qMax(previousStart, nextStart) <= 0.0)
+    {
+        return false;
+    }
+
+    // Previous line is wrapped - it is a sentence, and the first word of the next
+    // line wouldn't fit onto it. Lines of a table, of an address or of a list
+    // are not joined.
+    const QStringList previousWords = previous.text.split(QChar(' '), Qt::SkipEmptyParts);
+    const QStringList nextWords = next.text.split(QChar(' '), Qt::SkipEmptyParts);
+    if (previousWords.size() < 3 || nextWords.isEmpty())
+    {
+        return false;
+    }
+
+    PDFReal left = qMin(previousStart, nextStart);
+    PDFReal right = qMax(previousEnd, nextEnd);
+    for (size_t lineIndex : paragraph.lineIndices)
+    {
+        PDFReal start = 0.0, end = 0.0;
+        getExtent(lineIndex, start, end);
+        left = qMin(left, start);
+        right = qMax(right, end);
+    }
+
+    const PDFReal wordWidth = (nextEnd - nextStart) * PDFReal(nextWords.front().size()) / PDFReal(qMax(1, int(next.text.size())));
+    const PDFReal freeSpace = (right - left) - (previousEnd - previousStart);
+    if (wordWidth + 0.25 * height < freeSpace - 0.1 * height)
+    {
+        return false;
+    }
+
+    *alignments = mask;
+    if (paragraph.lineIndices.size() < 2)
+    {
+        *spacing = distance;
+    }
+    return true;
+}
+
+void PDFPageTextEditor::Implementation::finishParagraph(Paragraph& paragraph, int alignments, PDFReal spacing) const
+{
+    paragraph.text.clear();
+    for (size_t lineIndex : paragraph.lineIndices)
+    {
+        const QString& text = lines[lineIndex].text;
+        if (!paragraph.text.isEmpty() && !paragraph.text.endsWith(QChar(' ')) && !paragraph.text.endsWith(QChar('-')))
+        {
+            paragraph.text.append(QChar(' '));
+        }
+        paragraph.text.append(text);
+    }
+
+    QPointF origin, along, up;
+    getParagraphFrame(paragraph, origin, along, up);
+
+    PDFReal minimumAlong = 0.0, maximumAlong = 0.0, minimumUp = 0.0, maximumUp = 0.0;
+    PDFReal start = 0.0, end = 0.0;
+    bool first = true;
+    for (size_t lineIndex : paragraph.lineIndices)
+    {
+        const PDFPageTextLine& line = lines[lineIndex];
+        for (const QPointF& point : line.boundingPolygon)
+        {
+            const PDFReal x = PDFPageTextEditorHelper::dot(point - origin, along);
+            const PDFReal y = PDFPageTextEditorHelper::dot(point - origin, up);
+            minimumAlong = first ? x : qMin(minimumAlong, x);
+            maximumAlong = first ? x : qMax(maximumAlong, x);
+            minimumUp = first ? y : qMin(minimumUp, y);
+            maximumUp = first ? y : qMax(maximumUp, y);
+            first = false;
+        }
+
+        const PDFReal lineStart = PDFPageTextEditorHelper::dot(line.baselineStart - origin, along);
+        const PDFReal lineEnd = PDFPageTextEditorHelper::dot(line.baselineEnd - origin, along);
+        start = qMin(start, lineStart);
+        end = qMax(end, lineEnd);
+    }
+
+    paragraph.boundingPolygon = QPolygonF({ origin + along * minimumAlong + up * minimumUp,
+                                            origin + along * maximumAlong + up * minimumUp,
+                                            origin + along * maximumAlong + up * maximumUp,
+                                            origin + along * minimumAlong + up * maximumUp });
+    paragraph.width = end - start;
+    paragraph.lineSpacing = paragraph.lineIndices.size() > 1 ? spacing : 0.0;
+    paragraph.alignment = Alignment::Left;
+    if (paragraph.lineIndices.size() > 1 && !(alignments & 1))
+    {
+        paragraph.alignment = (alignments & 2) ? Alignment::Center : Alignment::Right;
+    }
+
+    // Can the paragraph be reflowed? The lines are written in place of the first
+    // line by absolute text matrices, and the text matrix and the text line matrix
+    // are restored afterwards, so the following operators stay at their place.
+    paragraph.isEditable = true;
+    for (size_t lineIndex : paragraph.lineIndices)
+    {
+        if (!lines[lineIndex].isEditable)
+        {
+            paragraph.isEditable = false;
+            paragraph.notEditableReason = lines[lineIndex].notEditableReason;
+            return;
+        }
+    }
+
+    const PDFPageTextEditSegment& segment = segments[lineData[paragraph.lineIndices.front()].segments.front()];
+    const QTransform relative = segment.textMatrix * segment.textLineMatrix.inverted();
+    const bool isTranslation = qAbs(relative.m11() - 1.0) < 1e-4 && qAbs(relative.m12()) < 1e-4 && qAbs(relative.m21()) < 1e-4 && qAbs(relative.m22() - 1.0) < 1e-4;
+
+    if (segment.fontSize <= 0.0 ||
+        segment.horizontalScaling <= 0.0 ||
+        !segment.ctm.isInvertible() ||
+        !segment.textLineMatrix.isInvertible() ||
+        !isTranslation ||
+        qAbs(relative.dy()) > 1e-3 ||
+        (segment.firstOperand >= 0 && segment.firstOperand != 1) ||
+        !segment.font ||
+        !getRealizedFont(segment) ||
+        !getRealizedFont(segment)->isHorizontalWritingSystem())
+    {
+        paragraph.isEditable = false;
+        paragraph.notEditableReason = PDFTranslationContext::tr("The text state of the paragraph doesn't allow to write more lines in its place.");
+    }
+}
+
+void PDFPageTextEditor::Implementation::createParagraphs()
+{
+    lineParagraphs.assign(lines.size(), -1);
+
+    size_t i = 0;
+    while (i < lines.size())
+    {
+        Paragraph paragraph;
+        paragraph.lineIndices.push_back(i);
+        int alignments = 1 | 2 | 4;
+        PDFReal spacing = 0.0;
+
+        size_t next = i + 1;
+        while (next < lines.size() && canJoinParagraph(paragraph, paragraph.lineIndices.back(), next, &alignments, &spacing))
+        {
+            paragraph.lineIndices.push_back(next);
+            ++next;
+        }
+
+        finishParagraph(paragraph, alignments, spacing);
+        if (paragraph.lineIndices.size() > 1 && !paragraph.isEditable)
+        {
+            // Lines can't be reflowed, each of them is a paragraph of its own
+            for (size_t lineIndex : paragraph.lineIndices)
+            {
+                Paragraph single;
+                single.lineIndices.push_back(lineIndex);
+                finishParagraph(single, 1, 0.0);
+                lineParagraphs[lineIndex] = PDFInteger(paragraphs.size());
+                paragraphs.push_back(std::move(single));
+            }
+        }
+        else
+        {
+            for (size_t lineIndex : paragraph.lineIndices)
+            {
+                lineParagraphs[lineIndex] = PDFInteger(paragraphs.size());
+            }
+            paragraphs.push_back(std::move(paragraph));
+        }
+
+        i = next;
+    }
+}
+
+QStringList PDFPageTextEditor::Implementation::wrapText(const PDFPageTextEditSegment& segment,
+                                                        const PDFRealizedFontPointer& realizedFont,
+                                                        const QString& text,
+                                                        const PDFPageTextEditFallback& fallback,
+                                                        PDFReal width,
+                                                        PDFReal pageScale) const
+{
+    auto measure = [&](const QString& lineText)
+    {
+        EncodedRun run;
+        QString errorMessage;
+        QString missingCharacters;
+        encodeRun(segment, realizedFont, lineText, &fallback, run, errorMessage, missingCharacters);
+        return run.width * pageScale;
+    };
+
+    QStringList result;
+    QString normalizedText = text;
+    normalizedText.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    normalizedText.replace(QChar('\r'), QChar('\n'));
+    normalizedText.replace(QChar('\t'), QChar(' '));
+
+    const QStringList hardLines = normalizedText.split(QChar('\n'));
+    for (const QString& hardLine : hardLines)
+    {
+        const QStringList words = hardLine.split(QChar(' '), Qt::SkipEmptyParts);
+        if (words.isEmpty())
+        {
+            result << QString();
+            continue;
+        }
+
+        QString current = words.front();
+        for (int i = 1; i < words.size(); ++i)
+        {
+            const QString candidate = current + QChar(' ') + words[i];
+            if (measure(candidate) <= width * 1.0001 + 1e-6)
+            {
+                current = candidate;
+            }
+            else
+            {
+                result << current;
+                current = words[i];
+            }
+        }
+        result << current;
+    }
+
+    // Empty lines at the end are not written
+    while (!result.isEmpty() && result.back().isEmpty())
+    {
+        result.removeLast();
+    }
+
+    return result;
+}
+
+QByteArray PDFPageTextEditor::Implementation::getFallbackFontResourceName(PDFInteger sourceIndex,
+                                                                          const PDFPageTextEditFallback& font,
+                                                                          PDFPageTextEditFallbackFonts& fallbackFontsBySource) const
+{
+    std::map<QByteArray, PDFPageTextEditFallback>& fonts = fallbackFontsBySource[sourceIndex];
     for (const auto& item : fonts)
     {
-        if (item.second == font)
+        if (item.second.isSameFont(font))
         {
             return item.first;
         }
@@ -1304,71 +2027,54 @@ QByteArray PDFPageTextEditor::Implementation::getFallbackFontResourceName(PDFInt
     }
 }
 
-bool PDFPageTextEditor::Implementation::encodeLine(size_t lineIndex,
-                                                   const QString& text,
-                                                   Alignment alignment,
-                                                   std::map<PDFInteger, std::map<QByteArray, PDFStampFont>>& fallbackFontsBySource,
-                                                   EncodedLine& encodedLine,
-                                                   QString& errorMessage,
-                                                   QString& missingCharacters) const
+PDFRealizedFontPointer PDFPageTextEditor::Implementation::getRealizedFont(const PDFPageTextEditSegment& segment) const
 {
-    const PDFPageTextLine& line = lines[lineIndex];
-    const PDFPageTextEditLineData& data = lineData[lineIndex];
-    const PDFPageTextEditSegment& segment = segments[data.segments.front()];
-    const PDFPageTextEditSource& source = sources[segment.source];
-    const PDFPageTextEditOperation& operation = source.operations[segment.operation];
-    const PDFFontPointer& font = segment.font;
-
-    const PDFReal fontSize = segment.fontSize;
-    const PDFReal absoluteFontSize = qAbs(fontSize);
-    const PDFReal horizontalScaling = segment.horizontalScaling * 0.01;
-
-    // Elements of the TJ array: strings, and numbers (gaps for the spaces, which
-    // can't be written by the font)
-    struct Element
-    {
-        QByteArray bytes;
-        PDFReal number = 0.0;
-        bool isNumber = false;
-    };
-    std::vector<Element> elements;
-    PDFReal newWidth = 0.0;
-    bool isFallback = false;
-    PDFStampFont fallbackFont = PDFStampFont::Helvetica;
-
     PDFRenderErrorReporterDummy reporter;
-    PDFRealizedFontPointer realizedFont;
     try
     {
-        realizedFont = fontCache->getRealizedFont(font, absoluteFontSize > 0.0 ? absoluteFontSize : 1.0, &reporter);
+        const PDFReal absoluteFontSize = qAbs(segment.fontSize);
+        return fontCache->getRealizedFont(segment.font, absoluteFontSize > 0.0 ? absoluteFontSize : 1.0, &reporter);
     }
     catch (const PDFException&)
     {
-        realizedFont.reset();
+        return PDFRealizedFontPointer();
     }
+}
 
-    auto appendBytes = [&elements](const QByteArray& bytes)
+QString PDFPageTextEditor::Implementation::encodeWithFont(const PDFPageTextEditSegment& segment,
+                                                          const PDFRealizedFontPointer& realizedFont,
+                                                          const QString& text,
+                                                          EncodedRun& run) const
+{
+    const PDFFontPointer& font = segment.font;
+    const PDFReal absoluteFontSize = qAbs(segment.fontSize);
+    const PDFReal horizontalScaling = segment.horizontalScaling * 0.01;
+
+    run = EncodedRun();
+    PDFRenderErrorReporterDummy reporter;
+
+    auto appendBytes = [&run](const QByteArray& bytes)
     {
-        if (elements.empty() || elements.back().isNumber)
+        if (run.elements.empty() || run.elements.back().isNumber)
         {
-            elements.push_back(Element());
+            run.elements.push_back(Element());
         }
-        elements.back().bytes.append(bytes);
+        run.elements.back().bytes.append(bytes);
     };
 
-    auto appendNumber = [&elements](PDFReal number)
+    auto appendNumber = [&run](PDFReal number)
     {
         Element element;
         element.number = number;
         element.isNumber = true;
-        elements.push_back(element);
+        run.elements.push_back(element);
     };
 
     QString missing;
-    const QList<uint> codePoints = text.toUcs4();
     QByteArray allBytes;
     PDFReal gapWidth = 0.0;
 
+    const QList<uint> codePoints = text.toUcs4();
     for (const uint codePoint : codePoints)
     {
         const char32_t character = char32_t(codePoint);
@@ -1440,42 +2146,12 @@ bool PDFPageTextEditor::Implementation::encodeLine(size_t lineIndex,
         allBytes.append(code);
     }
 
-    if (!missing.isEmpty() || !realizedFont)
+    if (!realizedFont && missing.isEmpty())
     {
-        // Fallback to the standard font
-        if (segment.fontResourceName.isEmpty())
-        {
-            errorMessage = PDFTranslationContext::tr("The font of the text can't write the characters '%1' and the text can't be written by another font.").arg(missing);
-            return false;
-        }
-
-        const QString representableText = PDFPageStamper::getRepresentableText(text);
-        if (representableText != text)
-        {
-            QString notRepresentable;
-            for (int i = 0; i < text.size(); ++i)
-            {
-                if (i < representableText.size() && representableText[i] != text[i] && !notRepresentable.contains(text[i]))
-                {
-                    notRepresentable.append(text[i]);
-                }
-            }
-            errorMessage = PDFTranslationContext::tr("The characters '%1' can't be written by the font of the text nor by a standard font.").arg(notRepresentable.isEmpty() ? missing : notRepresentable);
-            return false;
-        }
-
-        missingCharacters.append(missing);
-        isFallback = true;
-        fallbackFont = PDFPageTextEditorHelper::getFallbackFont(font.get());
-        elements.clear();
-        Element element;
-        element.bytes = PDFEncoding::convertToEncoding(text, PDFEncoding::Encoding::WinAnsi);
-        elements.push_back(element);
-
-        const PDFInteger spaces = text.count(QChar(' '));
-        newWidth = (PDFPageStamper::getTextWidth(fallbackFont, text, absoluteFontSize) + segment.characterSpacing * text.size() + segment.wordSpacing * spaces) * horizontalScaling;
+        missing = text;
     }
-    else
+
+    if (missing.isEmpty())
     {
         // Width of the new text in the text space
         TextSequence sequence;
@@ -1485,16 +2161,264 @@ bool PDFPageTextEditor::Implementation::encodeLine(size_t lineIndex,
         }
 
         PDFReal width = 0.0;
-
         for (const TextSequenceItem& item : sequence.items)
         {
             if (item.isCharacter())
             {
-                width += item.advance + segment.characterSpacing + (item.character == QChar(QChar::Space) ? segment.wordSpacing : 0.0);
+                width += item.advance + segment.characterSpacing + (item.character == QChar(QChar::Space) || item.character == QChar('\t') ? segment.wordSpacing : 0.0);
             }
         }
-        newWidth = width * horizontalScaling + gapWidth;
+        run.width = width * horizontalScaling + gapWidth;
     }
+
+    return missing;
+}
+
+bool PDFPageTextEditor::Implementation::chooseFallback(const PDFPageTextEditSegment& segment,
+                                                       const QString& text,
+                                                       const QString& missing,
+                                                       PDFPageTextEditFallback& fallback,
+                                                       QString& errorMessage) const
+{
+    fallback = PDFPageTextEditFallback();
+    const PDFFont* font = segment.font.get();
+
+    if (segment.fontResourceName.isEmpty())
+    {
+        errorMessage = PDFTranslationContext::tr("The font of the text can't write the characters '%1' and the text can't be written by another font.").arg(missing);
+        return false;
+    }
+
+    const bool bold = font && PDFPageTextEditorHelper::isBold(font);
+    const bool italic = font && PDFPageTextEditorHelper::isItalic(font);
+    const bool serif = font && PDFPageTextEditorHelper::isSerif(font);
+    const bool fixedPitch = font && PDFPageTextEditorHelper::isFixedPitch(font);
+
+    // 1. The same font installed in the system, embedded as a subset
+    const QString systemFamily = PDFPageTextEditorHelper::findSystemFamily(PDFPageTextEditorHelper::getFontName(font));
+    if (!systemFamily.isEmpty())
+    {
+        QFont systemFont(systemFamily);
+        systemFont.setBold(bold);
+        systemFont.setItalic(italic);
+        if (PDFPageTextEditEmbeddedFontPointer embeddedFont = PDFPageTextEditorHelper::createEmbeddedFont(systemFont, text))
+        {
+            fallback.isActive = true;
+            fallback.embeddedFont = embeddedFont;
+            return true;
+        }
+    }
+
+    // 2. Standard font (not embedded), if the text can be written by it
+    if (PDFPageStamper::getRepresentableText(text) == text)
+    {
+        fallback.isActive = true;
+        fallback.standardFont = PDFPageTextEditorHelper::getFallbackFont(font);
+        return true;
+    }
+
+    // 3. Font of the application (metric compatible with Arial, Times New Roman
+    //    and Courier New), embedded as a subset
+    const QString bundledFamily = PDFPageTextEditorHelper::getBundledFamily(serif, fixedPitch, bold, italic);
+    if (!bundledFamily.isEmpty())
+    {
+        QFont bundledFont(bundledFamily);
+        if (PDFPageTextEditEmbeddedFontPointer embeddedFont = PDFPageTextEditorHelper::createEmbeddedFont(bundledFont, text))
+        {
+            fallback.isActive = true;
+            fallback.embeddedFont = embeddedFont;
+            return true;
+        }
+    }
+
+    const QString representableText = PDFPageStamper::getRepresentableText(text);
+    QString notRepresentable;
+    for (int i = 0; i < text.size(); ++i)
+    {
+        if (i < representableText.size() && representableText[i] != text[i] && !notRepresentable.contains(text[i]))
+        {
+            notRepresentable.append(text[i]);
+        }
+    }
+    errorMessage = PDFTranslationContext::tr("The characters '%1' can't be written by the font of the text nor by another font.").arg(notRepresentable.isEmpty() ? missing : notRepresentable);
+    return false;
+}
+
+bool PDFPageTextEditor::Implementation::encodeRun(const PDFPageTextEditSegment& segment,
+                                                  const PDFRealizedFontPointer& realizedFont,
+                                                  const QString& text,
+                                                  const PDFPageTextEditFallback* forcedFallback,
+                                                  EncodedRun& run,
+                                                  QString& errorMessage,
+                                                  QString& missingCharacters) const
+{
+    PDFPageTextEditFallback fallback;
+    if (forcedFallback && forcedFallback->isActive)
+    {
+        fallback = *forcedFallback;
+    }
+    else
+    {
+        const QString missing = encodeWithFont(segment, realizedFont, text, run);
+        if (missing.isEmpty())
+        {
+            return true;
+        }
+
+        if (!chooseFallback(segment, text, missing, fallback, errorMessage))
+        {
+            return false;
+        }
+        missingCharacters.append(missing);
+    }
+
+    const PDFReal absoluteFontSize = qAbs(segment.fontSize);
+    const PDFReal horizontalScaling = segment.horizontalScaling * 0.01;
+
+    if (fallback.embeddedFont)
+    {
+        // Embedded font of the system - the text is encoded by its codes
+        PDFPageTextEditSegment embeddedSegment = segment;
+        embeddedSegment.font = fallback.embeddedFont->font;
+        embeddedSegment.codes = fallback.embeddedFont->codes;
+
+        const QString missing = encodeWithFont(embeddedSegment, fallback.embeddedFont->getRealizedFont(absoluteFontSize), text, run);
+        if (!missing.isEmpty())
+        {
+            errorMessage = PDFTranslationContext::tr("The characters '%1' can't be written by the font of the text nor by another font.").arg(missing);
+            return false;
+        }
+    }
+    else
+    {
+        // Standard font
+        if (PDFPageStamper::getRepresentableText(text) != text)
+        {
+            errorMessage = PDFTranslationContext::tr("The characters '%1' can't be written by the font of the text nor by another font.").arg(text);
+            return false;
+        }
+
+        run = EncodedRun();
+        if (!text.isEmpty())
+        {
+            Element element;
+            element.bytes = PDFEncoding::convertToEncoding(text, PDFEncoding::Encoding::WinAnsi);
+            run.elements.push_back(element);
+        }
+
+        const PDFInteger spaces = text.count(QChar(' '));
+        run.width = (PDFPageStamper::getTextWidth(fallback.standardFont, text, absoluteFontSize) + segment.characterSpacing * text.size() + segment.wordSpacing * spaces) * horizontalScaling;
+    }
+
+    run.fallback = fallback;
+    return true;
+}
+
+QByteArray PDFPageTextEditor::Implementation::formatArrayElements(const std::vector<Element>& elements, PDFReal leadingNumber)
+{
+    QByteArray arrayElements;
+    auto appendNumberElement = [&arrayElements](PDFReal number)
+    {
+        if (qAbs(number) > 0.01)
+        {
+            if (!arrayElements.isEmpty() && !arrayElements.endsWith(' ') && !arrayElements.endsWith(')'))
+            {
+                arrayElements.append(' ');
+            }
+            arrayElements.append(PDFPageTextEditorHelper::formatNumber(number));
+            arrayElements.append(' ');
+        }
+    };
+
+    appendNumberElement(leadingNumber);
+    for (const Element& element : elements)
+    {
+        if (element.isNumber)
+        {
+            appendNumberElement(element.number);
+        }
+        else
+        {
+            arrayElements.append(PDFPageTextEditorHelper::formatLiteralString(element.bytes));
+        }
+    }
+    return arrayElements;
+}
+
+QByteArray PDFPageTextEditor::Implementation::formatShowText(const std::vector<Element>& elements)
+{
+    if (elements.empty())
+    {
+        return QByteArray();
+    }
+
+    if (elements.size() == 1 && !elements.front().isNumber)
+    {
+        return PDFPageTextEditorHelper::formatLiteralString(elements.front().bytes) + " Tj";
+    }
+
+    return "[" + formatArrayElements(elements, 0.0) + "] TJ";
+}
+
+QByteArray PDFPageTextEditor::Implementation::formatMatrix(const QTransform& matrix)
+{
+    QByteArray result;
+    for (const PDFReal value : { matrix.m11(), matrix.m12(), matrix.m21(), matrix.m22(), matrix.dx(), matrix.dy() })
+    {
+        result.append(PDFPageTextEditorHelper::formatNumber(value));
+        result.append(' ');
+    }
+    return result;
+}
+
+QByteArray PDFPageTextEditor::Implementation::getOperatorPrefix(const PDFPageTextEditSource& source, const PDFPageTextEditOperation& operation)
+{
+    QByteArray result;
+    if (operation.command == "'")
+    {
+        result.append("T* ");
+    }
+    else if (operation.command == "\"")
+    {
+        if (operation.operands.size() >= 3)
+        {
+            const PDFPageTextEditOperand& aw = operation.operands[operation.operands.size() - 3];
+            const PDFPageTextEditOperand& ac = operation.operands[operation.operands.size() - 2];
+            result.append(source.content.mid(aw.start, aw.end - aw.start));
+            result.append(" Tw ");
+            result.append(source.content.mid(ac.start, ac.end - ac.start));
+            result.append(" Tc ");
+        }
+        result.append("T* ");
+    }
+    return result;
+}
+
+bool PDFPageTextEditor::Implementation::encodeLine(size_t lineIndex,
+                                                   const QString& text,
+                                                   Alignment alignment,
+                                                   PDFPageTextEditFallbackFonts& fallbackFontsBySource,
+                                                   EncodedLine& encodedLine,
+                                                   QString& errorMessage,
+                                                   QString& missingCharacters) const
+{
+    const PDFPageTextLine& line = lines[lineIndex];
+    const PDFPageTextEditLineData& data = lineData[lineIndex];
+    const PDFPageTextEditSegment& segment = segments[data.segments.front()];
+    const PDFPageTextEditSource& source = sources[segment.source];
+    const PDFPageTextEditOperation& operation = source.operations[segment.operation];
+    const PDFReal fontSize = segment.fontSize;
+
+    EncodedRun run;
+    if (!encodeRun(segment, getRealizedFont(segment), text, nullptr, run, errorMessage, missingCharacters))
+    {
+        return false;
+    }
+
+    const std::vector<Element>& elements = run.elements;
+    const PDFReal newWidth = run.width;
+    const bool isFallback = run.fallback.isActive;
+    const PDFPageTextEditFallback& fallbackFont = run.fallback;
 
     // Shift for the alignment. Original width of a single segment is known exactly,
     // width of more segments is measured along the baseline in the page space and
@@ -1521,32 +2445,7 @@ bool PDFPageTextEditor::Implementation::encodeLine(size_t lineIndex,
     const PDFReal shiftNumber = -shift * toNumber;
 
     // Elements of the TJ array (without the brackets)
-    QByteArray arrayElements;
-    auto appendNumberElement = [&arrayElements](PDFReal number)
-    {
-        if (qAbs(number) > 0.01)
-        {
-            if (!arrayElements.isEmpty() && !arrayElements.endsWith(' ') && !arrayElements.endsWith(')'))
-            {
-                arrayElements.append(' ');
-            }
-            arrayElements.append(PDFPageTextEditorHelper::formatNumber(number));
-            arrayElements.append(' ');
-        }
-    };
-
-    appendNumberElement(shiftNumber);
-    for (const Element& element : elements)
-    {
-        if (element.isNumber)
-        {
-            appendNumberElement(element.number);
-        }
-        else
-        {
-            arrayElements.append(PDFPageTextEditorHelper::formatLiteralString(element.bytes));
-        }
-    }
+    QByteArray arrayElements = formatArrayElements(elements, shiftNumber);
 
     QByteArray fallbackFontSelection;
     QByteArray originalFontSelection;
@@ -1561,7 +2460,15 @@ bool PDFPageTextEditor::Implementation::encodeLine(size_t lineIndex,
     {
         // Part of a TJ array - elements following the part stay at their place
         const PDFReal compensationNumber = (shift + newWidth - segment.width) * toNumber;
-        appendNumberElement(compensationNumber);
+        if (qAbs(compensationNumber) > 0.01)
+        {
+            if (!arrayElements.isEmpty() && !arrayElements.endsWith(' ') && !arrayElements.endsWith(')'))
+            {
+                arrayElements.append(' ');
+            }
+            arrayElements.append(PDFPageTextEditorHelper::formatNumber(compensationNumber));
+            arrayElements.append(' ');
+        }
 
         if (isFallback && !elements.empty())
         {
@@ -1579,23 +2486,7 @@ bool PDFPageTextEditor::Implementation::encodeLine(size_t lineIndex,
     else
     {
         // Prefix of the operator (moves to the next line)
-        if (operation.command == "'")
-        {
-            result.append("T* ");
-        }
-        else if (operation.command == "\"")
-        {
-            if (operation.operands.size() >= 3)
-            {
-                const PDFPageTextEditOperand& aw = operation.operands[operation.operands.size() - 3];
-                const PDFPageTextEditOperand& ac = operation.operands[operation.operands.size() - 2];
-                result.append(source.content.mid(aw.start, aw.end - aw.start));
-                result.append(" Tw ");
-                result.append(source.content.mid(ac.start, ac.end - ac.start));
-                result.append(" Tc ");
-            }
-            result.append("T* ");
-        }
+        result.append(getOperatorPrefix(source, operation));
 
         if (!elements.empty())
         {
@@ -1630,8 +2521,7 @@ bool PDFPageTextEditor::Implementation::encodeLine(size_t lineIndex,
     }
 
     encodedLine.operatorText = result;
-    encodedLine.fallback = isFallback;
-    encodedLine.fallbackFont = fallbackFont;
+    encodedLine.fallback = fallbackFont;
     return true;
 }
 
@@ -1655,9 +2545,15 @@ void PDFPageTextEditor::Implementation::getRemovalSplice(const PDFPageTextEditSe
     }
     else
     {
+        // Operators ' and " move to the next line, the move is kept,
+        // so the following text stays at its place
         splice.start = operation.start;
         splice.end = operation.end;
-        splice.replacement = " ";
+        splice.replacement = getOperatorPrefix(sources[segment.source], operation);
+        if (splice.replacement.isEmpty())
+        {
+            splice.replacement = " ";
+        }
     }
 }
 
@@ -1736,6 +2632,232 @@ PDFInteger PDFPageTextEditor::findLine(QPointF point, PDFReal tolerance) const
     return result;
 }
 
+const std::vector<PDFPageTextEditor::Paragraph>& PDFPageTextEditor::getParagraphs() const
+{
+    return m_impl->paragraphs;
+}
+
+PDFInteger PDFPageTextEditor::getParagraphOfLine(size_t lineIndex) const
+{
+    return lineIndex < m_impl->lineParagraphs.size() ? m_impl->lineParagraphs[lineIndex] : -1;
+}
+
+PDFPageTextEditor::Result PDFPageTextEditor::replaceParagraphText(size_t paragraphIndex, const QString& text, Alignment alignment, PDFReal width) const
+{
+    Result result;
+
+    const PDFDocument* document = m_impl->document;
+    const PDFPage* page = document ? document->getCatalog()->getPage(m_impl->pageIndex) : nullptr;
+    if (!page)
+    {
+        result.errorMessage = PDFTranslationContext::tr("Invalid page.");
+        return result;
+    }
+
+    if (paragraphIndex >= m_impl->paragraphs.size())
+    {
+        result.errorMessage = PDFTranslationContext::tr("Invalid paragraph.");
+        return result;
+    }
+
+    const Paragraph& paragraph = m_impl->paragraphs[paragraphIndex];
+    const size_t firstLineIndex = paragraph.lineIndices.front();
+    const bool isMultiline = text.contains(QChar('\n')) || text.contains(QChar('\r'));
+
+    if (!paragraph.isEditable)
+    {
+        if (paragraph.lineIndices.size() == 1 && !isMultiline && width <= 0.0)
+        {
+            // Single line, which can't be reflowed, but its text can be replaced
+            return replaceLineText(firstLineIndex, text, alignment);
+        }
+
+        result.errorMessage = PDFTranslationContext::tr("Text '%1' can't be changed. %2").arg(paragraph.text, paragraph.notEditableReason);
+        return result;
+    }
+
+    if (width <= 0.0 && paragraph.text == text)
+    {
+        // Nothing has changed
+        result.success = true;
+        return result;
+    }
+
+    const PDFPageTextEditSegment& firstSegment = m_impl->segments[m_impl->lineData[firstLineIndex].segments.front()];
+    const PDFPageTextEditSource& source = m_impl->sources[firstSegment.source];
+    const PDFPageTextEditOperation& operation = source.operations[firstSegment.operation];
+    const PDFRealizedFontPointer realizedFont = m_impl->getRealizedFont(firstSegment);
+
+    // Lines are written without the word spacing (justified text has a different
+    // word spacing on each line)
+    PDFPageTextEditSegment layoutSegment = firstSegment;
+    layoutSegment.wordSpacing = 0.0;
+
+    QString plainText = text;
+    plainText.replace(QChar('\r'), QChar(' '));
+    plainText.replace(QChar('\n'), QChar(' '));
+    plainText.replace(QChar('\t'), QChar(' '));
+
+    Implementation::EncodedRun probe;
+    QString errorMessage;
+    if (!m_impl->encodeRun(layoutSegment, realizedFont, plainText, nullptr, probe, errorMessage, result.missingCharacters))
+    {
+        result.errorMessage = errorMessage;
+        return result;
+    }
+    const bool isFallback = probe.fallback.isActive;
+
+    QPointF origin, along, up;
+    m_impl->getParagraphFrame(paragraph, origin, along, up);
+
+    const PDFReal pageScale = QLineF(firstSegment.textToPage.map(QLineF(0.0, 0.0, 1.0, 0.0))).length();
+    bool isCtmInvertible = false;
+    const QTransform inverseCtm = firstSegment.ctm.inverted(&isCtmInvertible);
+    if (pageScale <= 0.0 || !isCtmInvertible)
+    {
+        result.errorMessage = PDFTranslationContext::tr("The text state of the paragraph doesn't allow to write more lines in its place.");
+        return result;
+    }
+
+    PDFReal left = 0.0;
+    PDFReal right = 0.0;
+    for (size_t lineIndex : paragraph.lineIndices)
+    {
+        const PDFPageTextLine& line = m_impl->lines[lineIndex];
+        left = qMin(left, PDFPageTextEditorHelper::dot(line.baselineStart - origin, along));
+        right = qMax(right, PDFPageTextEditorHelper::dot(line.baselineEnd - origin, along));
+    }
+
+    const PDFReal boxWidth = width > 0.0 ? width : right - left;
+    const PDFReal lineSpacing = paragraph.lineSpacing > 0.0 ? paragraph.lineSpacing : 1.2 * m_impl->lines[firstLineIndex].fontHeight;
+    const QStringList wrappedLines = m_impl->wrapText(layoutSegment, realizedFont, text, probe.fallback, boxWidth, pageScale);
+
+    PDFPageTextEditFallbackFonts fallbackFontsBySource;
+    const PDFReal fontSize = firstSegment.fontSize;
+    const PDFPageTextEditFallback& fallbackFont = probe.fallback;
+
+    QByteArray body;
+    if (firstSegment.firstOperand < 0)
+    {
+        body.append(Implementation::getOperatorPrefix(source, operation));
+    }
+
+    if (!qFuzzyIsNull(firstSegment.wordSpacing))
+    {
+        body.append("0 Tw ");
+    }
+
+    if (isFallback && !wrappedLines.isEmpty())
+    {
+        body.append("/" + m_impl->getFallbackFontResourceName(firstSegment.source, fallbackFont, fallbackFontsBySource) + " " + PDFPageTextEditorHelper::formatNumber(fontSize) + " Tf ");
+    }
+
+    for (int i = 0; i < wrappedLines.size(); ++i)
+    {
+        const QString& lineText = wrappedLines[i];
+        if (lineText.isEmpty())
+        {
+            continue;
+        }
+
+        Implementation::EncodedRun run;
+        QString missingCharacters;
+        if (!m_impl->encodeRun(layoutSegment, realizedFont, lineText, &probe.fallback, run, errorMessage, missingCharacters))
+        {
+            result.errorMessage = errorMessage;
+            return result;
+        }
+
+        const PDFReal lineWidth = run.width * pageScale;
+        PDFReal x = left;
+        switch (alignment)
+        {
+            case Alignment::Left:
+                break;
+
+            case Alignment::Center:
+                x = left + (boxWidth - lineWidth) * 0.5;
+                break;
+
+            case Alignment::Right:
+                x = left + boxWidth - lineWidth;
+                break;
+        }
+
+        const QPointF pagePoint = origin + along * x - up * (lineSpacing * i);
+        const QPointF userPoint = inverseCtm.map(pagePoint);
+        const QTransform& textMatrix = firstSegment.textMatrix;
+        const QTransform lineMatrix(textMatrix.m11(), textMatrix.m12(), textMatrix.m21(), textMatrix.m22(), userPoint.x(), userPoint.y());
+
+        body.append(Implementation::formatMatrix(lineMatrix));
+        body.append("Tm ");
+        body.append(Implementation::formatShowText(run.elements));
+        body.append(" ");
+    }
+
+    if (isFallback && !wrappedLines.isEmpty())
+    {
+        body.append("/" + firstSegment.fontResourceName + " " + PDFPageTextEditorHelper::formatNumber(fontSize) + " Tf ");
+    }
+
+    if (!qFuzzyIsNull(firstSegment.wordSpacing))
+    {
+        body.append(PDFPageTextEditorHelper::formatNumber(firstSegment.wordSpacing) + " Tw ");
+    }
+
+    // Text line matrix and the text matrix after the original operator are restored,
+    // so the following operators of the text object stay at their place
+    body.append(Implementation::formatMatrix(firstSegment.textLineMatrix));
+    body.append("Tm");
+    const QTransform relative = firstSegment.textMatrix * firstSegment.textLineMatrix.inverted();
+    const PDFReal restoreNumber = -(relative.dx() + firstSegment.width) * Implementation::getTextSpaceToNumber(firstSegment);
+    if (qAbs(restoreNumber) > 0.01)
+    {
+        body.append(" [" + PDFPageTextEditorHelper::formatNumber(restoreNumber) + "] TJ");
+    }
+
+    std::map<PDFInteger, std::vector<Implementation::Splice>> splices;
+    Implementation::Splice firstSplice;
+    if (firstSegment.firstOperand >= 0)
+    {
+        // First part of a TJ array - the array is split
+        firstSplice.start = operation.operands[firstSegment.firstOperand].start;
+        firstSplice.end = operation.operands[firstSegment.lastOperand].end;
+        firstSplice.replacement = "0] TJ " + body + " [";
+    }
+    else
+    {
+        firstSplice.start = operation.start;
+        firstSplice.end = operation.end;
+        firstSplice.replacement = body;
+    }
+    splices[firstSegment.source].push_back(std::move(firstSplice));
+
+    for (size_t lineIndex : paragraph.lineIndices)
+    {
+        for (size_t segmentIndex : m_impl->lineData[lineIndex].segments)
+        {
+            const PDFPageTextEditSegment& segment = m_impl->segments[segmentIndex];
+            if (&segment == &firstSegment)
+            {
+                continue;
+            }
+
+            Implementation::Splice splice;
+            m_impl->getRemovalSplice(segment, splice);
+            splices[segment.source].push_back(std::move(splice));
+        }
+    }
+
+    if (isFallback)
+    {
+        result.fallbackLines = paragraph.lineIndices;
+        result.fallbackFontName = fallbackFont.getName();
+    }
+
+    return m_impl->writeSplices(splices, fallbackFontsBySource, std::move(result));
+}
+
 PDFPageTextEditor::Result PDFPageTextEditor::replaceLineText(size_t lineIndex, const QString& text, Alignment alignment) const
 {
     Edit edit;
@@ -1758,7 +2880,7 @@ PDFPageTextEditor::Result PDFPageTextEditor::replaceText(const std::vector<Edit>
     }
 
     std::map<PDFInteger, std::vector<Implementation::Splice>> splices;
-    std::map<PDFInteger, std::map<QByteArray, PDFStampFont>> fallbackFontsBySource;
+    PDFPageTextEditFallbackFonts fallbackFontsBySource;
     std::set<size_t> editedLines;
 
     for (const Edit& edit : edits)
@@ -1795,10 +2917,10 @@ PDFPageTextEditor::Result PDFPageTextEditor::replaceText(const std::vector<Edit>
             return result;
         }
 
-        if (encodedLine.fallback)
+        if (encodedLine.fallback.isActive)
         {
             result.fallbackLines.push_back(edit.lineIndex);
-            result.fallbackFontName = QString::fromLatin1(PDFPageStamper::getFontName(encodedLine.fallbackFont));
+            result.fallbackFontName = encodedLine.fallback.getName();
         }
 
         const PDFPageTextEditLineData& data = m_impl->lineData[edit.lineIndex];
@@ -1821,6 +2943,20 @@ PDFPageTextEditor::Result PDFPageTextEditor::replaceText(const std::vector<Edit>
         }
     }
 
+    return m_impl->writeSplices(splices, fallbackFontsBySource, std::move(result));
+}
+
+PDFPageTextEditor::Result PDFPageTextEditor::Implementation::writeSplices(std::map<PDFInteger, std::vector<Splice>>& splices,
+                                                                        const PDFPageTextEditFallbackFonts& fallbackFontsBySource,
+                                                                        Result result) const
+{
+    const PDFPage* page = document->getCatalog()->getPage(pageIndex);
+    if (!page)
+    {
+        result.errorMessage = PDFTranslationContext::tr("Invalid page.");
+        return result;
+    }
+
     if (splices.empty())
     {
         // Nothing has changed
@@ -1834,9 +2970,24 @@ PDFPageTextEditor::Result PDFPageTextEditor::replaceText(const std::vector<Edit>
 
     // Fonts used as the fallback (one object for each font)
     std::map<PDFStampFont, PDFObjectReference> fallbackFontReferences;
-    auto getFallbackFontReference = [&](PDFStampFont font)
+    std::map<const PDFPageTextEditEmbeddedFont*, PDFObjectReference> embeddedFontReferences;
+    auto getFallbackFontReference = [&](const PDFPageTextEditFallback& font)
     {
-        auto it = fallbackFontReferences.find(font);
+        if (font.embeddedFont)
+        {
+            auto it = embeddedFontReferences.find(font.embeddedFont.get());
+            if (it != embeddedFontReferences.cend())
+            {
+                return it->second;
+            }
+
+            std::vector<PDFObject> copiedObjects = builder->copyFrom({ font.embeddedFont->fontObject }, font.embeddedFont->document.getStorage(), true);
+            const PDFObjectReference reference = !copiedObjects.empty() && copiedObjects.front().isReference() ? copiedObjects.front().getReference() : PDFObjectReference();
+            embeddedFontReferences[font.embeddedFont.get()] = reference;
+            return reference;
+        }
+
+        auto it = fallbackFontReferences.find(font.standardFont);
         if (it != fallbackFontReferences.cend())
         {
             return it->second;
@@ -1845,10 +2996,10 @@ PDFPageTextEditor::Result PDFPageTextEditor::replaceText(const std::vector<Edit>
         PDFDictionaryBuilder fontDictionary;
         fontDictionary.setEntry(PDFInplaceOrMemoryString("Type"), PDFObject::createName("Font"));
         fontDictionary.setEntry(PDFInplaceOrMemoryString("Subtype"), PDFObject::createName("Type1"));
-        fontDictionary.setEntry(PDFInplaceOrMemoryString("BaseFont"), PDFObject::createName(PDFPageStamper::getFontName(font)));
+        fontDictionary.setEntry(PDFInplaceOrMemoryString("BaseFont"), PDFObject::createName(PDFPageStamper::getFontName(font.standardFont)));
         fontDictionary.setEntry(PDFInplaceOrMemoryString("Encoding"), PDFObject::createName("WinAnsiEncoding"));
         const PDFObjectReference reference = builder->addObject(PDFObject::createDictionary(std::move(fontDictionary)));
-        fallbackFontReferences[font] = reference;
+        fallbackFontReferences[font.standardFont] = reference;
         return reference;
     };
 
@@ -1858,8 +3009,8 @@ PDFPageTextEditor::Result PDFPageTextEditor::replaceText(const std::vector<Edit>
     {
         std::sort(sourceSplices.begin(), sourceSplices.end(), [](const auto& l, const auto& r) { return l.start > r.start; });
 
-        QByteArray content = m_impl->sources[sourceIndex].content;
-        for (const Implementation::Splice& splice : sourceSplices)
+        QByteArray content = sources[sourceIndex].content;
+        for (const Splice& splice : sourceSplices)
         {
             QByteArray replacement = splice.replacement;
             if (replacement.isEmpty())
@@ -1888,9 +3039,9 @@ PDFPageTextEditor::Result PDFPageTextEditor::replaceText(const std::vector<Edit>
     auto getDepth = [this](PDFInteger sourceIndex)
     {
         PDFInteger depth = 0;
-        while (m_impl->sources[sourceIndex].parent >= 0)
+        while (sources[sourceIndex].parent >= 0)
         {
-            sourceIndex = m_impl->sources[sourceIndex].parent;
+            sourceIndex = sources[sourceIndex].parent;
             ++depth;
         }
         return depth;
@@ -1945,7 +3096,7 @@ PDFPageTextEditor::Result PDFPageTextEditor::replaceText(const std::vector<Edit>
         const PDFInteger sourceIndex = *deepestIt;
         changedSources.erase(deepestIt);
 
-        const PDFPageTextEditSource& source = m_impl->sources[sourceIndex];
+        const PDFPageTextEditSource& source = sources[sourceIndex];
         auto contentIt = newContents.find(sourceIndex);
         const QByteArray& content = (contentIt != newContents.cend()) ? contentIt->second : source.content;
 
@@ -2002,13 +3153,13 @@ PDFPageTextEditor::Result PDFPageTextEditor::replaceText(const std::vector<Edit>
     if (!newContentStreams.empty())
     {
         std::vector<PDFObject> contents;
-        for (size_t i = 0; i < m_impl->contentReferences.size(); ++i)
+        for (size_t i = 0; i < contentReferences.size(); ++i)
         {
             auto it = newContentStreams.find(PDFInteger(i));
-            contents.push_back(PDFObject::createReference(it != newContentStreams.cend() ? it->second : m_impl->contentReferences[i]));
+            contents.push_back(PDFObject::createReference(it != newContentStreams.cend() ? it->second : contentReferences[i]));
         }
 
-        if (contents.size() == 1 && !m_impl->isContentsArray)
+        if (contents.size() == 1 && !isContentsArray)
         {
             newPageDictionary.setEntry(PDFInplaceOrMemoryString("Contents"), contents.front());
         }
@@ -2032,6 +3183,325 @@ PDFPageTextEditor::Result PDFPageTextEditor::replaceText(const std::vector<Edit>
         result.flags = modifier.getFlags();
     }
 
+    result.success = true;
+    return result;
+}
+
+PDFPageTextEditor::Result PDFPageTextEditor::addTextBox(const PDFDocument* document, PDFInteger pageIndex, const TextBox& textBox)
+{
+    Result result;
+
+    const PDFPage* page = document ? document->getCatalog()->getPage(pageIndex) : nullptr;
+    if (!page)
+    {
+        result.errorMessage = PDFTranslationContext::tr("Invalid page.");
+        return result;
+    }
+
+    if (textBox.fontSize <= 0.0)
+    {
+        result.errorMessage = PDFTranslationContext::tr("Invalid font size.");
+        return result;
+    }
+
+    QString text = textBox.text;
+    text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    text.replace(QChar('\r'), QChar('\n'));
+    text.replace(QChar('\t'), QChar(' '));
+    while (text.endsWith(QChar('\n')) || text.endsWith(QChar(' ')))
+    {
+        text.chop(1);
+    }
+
+    if (text.trimmed().isEmpty())
+    {
+        // Nothing to write
+        result.success = true;
+        return result;
+    }
+
+    // Font - the font of the system, or the font of the application
+    QFont font(textBox.fontFamily.isEmpty() ? PDFPageTextEditorHelper::getBundledFamily(false, false, textBox.bold, textBox.italic) : textBox.fontFamily);
+    font.setBold(textBox.bold);
+    font.setItalic(textBox.italic);
+    PDFPageTextEditEmbeddedFontPointer embeddedFont = PDFPageTextEditorHelper::createEmbeddedFont(font, text);
+    if (!embeddedFont)
+    {
+        QFont bundledFont(PDFPageTextEditorHelper::getBundledFamily(false, false, textBox.bold, textBox.italic));
+        embeddedFont = PDFPageTextEditorHelper::createEmbeddedFont(bundledFont, text);
+    }
+
+    if (!embeddedFont)
+    {
+        result.errorMessage = PDFTranslationContext::tr("The text can't be written by the font '%1' nor by a font of the application.").arg(font.family());
+        return result;
+    }
+
+    const PDFRealizedFontPointer realizedFont = embeddedFont->getRealizedFont(textBox.fontSize);
+    if (!realizedFont)
+    {
+        result.errorMessage = PDFTranslationContext::tr("Invalid font.");
+        return result;
+    }
+
+    PDFRenderErrorReporterDummy reporter;
+    auto encode = [&](const QString& lineText, QByteArray& bytes, PDFReal& width)
+    {
+        bytes.clear();
+        width = 0.0;
+        for (const uint codePoint : lineText.toUcs4())
+        {
+            auto it = embeddedFont->codes.find(char32_t(codePoint));
+            if (it != embeddedFont->codes.cend())
+            {
+                bytes.append(it->second);
+            }
+        }
+
+        TextSequence sequence;
+        if (!bytes.isEmpty())
+        {
+            realizedFont->fillTextSequence(bytes, sequence, &reporter);
+        }
+        for (const TextSequenceItem& item : sequence.items)
+        {
+            if (item.isCharacter())
+            {
+                width += item.advance;
+            }
+        }
+    };
+
+    // Lines of the text (wrapped in the width)
+    QStringList lines;
+    for (const QString& hardLine : text.split(QChar('\n')))
+    {
+        const QStringList words = hardLine.split(QChar(' '), Qt::SkipEmptyParts);
+        if (words.isEmpty() || textBox.width <= 0.0)
+        {
+            lines << hardLine;
+            continue;
+        }
+
+        QString current = words.front();
+        for (int i = 1; i < words.size(); ++i)
+        {
+            const QString candidate = current + QChar(' ') + words[i];
+            QByteArray bytes;
+            PDFReal width = 0.0;
+            encode(candidate, bytes, width);
+            if (width <= textBox.width * 1.0001 + 1e-6)
+            {
+                current = candidate;
+            }
+            else
+            {
+                lines << current;
+                current = words[i];
+            }
+        }
+        lines << current;
+    }
+
+    // Content stream - the text is drawn upright in the displayed page
+    const QTransform stampToPage = PDFPageStamper::getStampSpaceToPageMatrix(page);
+    bool isInvertible = false;
+    const QTransform pageToStamp = stampToPage.inverted(&isInvertible);
+    if (!isInvertible)
+    {
+        result.errorMessage = PDFTranslationContext::tr("Invalid page.");
+        return result;
+    }
+
+    const QPointF topLeft = pageToStamp.map(textBox.position);
+    const PDFReal ascent = PDFPageTextEditorHelper::getAscent(embeddedFont->font.get());
+    const PDFReal lineSpacing = textBox.fontSize * (textBox.lineSpacing > 0.0 ? textBox.lineSpacing : 1.2);
+    PDFReal boxWidth = textBox.width;
+    if (boxWidth <= 0.0)
+    {
+        for (const QString& line : lines)
+        {
+            QByteArray bytes;
+            PDFReal width = 0.0;
+            encode(line, bytes, width);
+            boxWidth = qMax(boxWidth, width);
+        }
+    }
+
+    // Name of the font in the resources of the page
+    const PDFObjectStorage& storage = document->getStorage();
+    PDFDictionaryBuilder pageResources = PDFObjectUtils::copyDictionary(&storage, page->getResources());
+    PDFDictionaryBuilder fonts = PDFObjectUtils::copyDictionary(&storage, pageResources.get("Font"));
+    QByteArray fontName;
+    for (int i = 1;; ++i)
+    {
+        fontName = "PDF4QT_TextFont" + QByteArray::number(i);
+        if (!fonts.hasKey(fontName))
+        {
+            break;
+        }
+    }
+
+    const QColor color = textBox.color.isValid() ? textBox.color : QColor(Qt::black);
+    QByteArray content;
+    content.append("q ");
+    content.append(Implementation::formatMatrix(stampToPage));
+    content.append("cm BT /" + fontName + " " + PDFPageTextEditorHelper::formatNumber(textBox.fontSize) + " Tf ");
+    content.append(PDFPageTextEditorHelper::formatNumber(color.redF()) + " " + PDFPageTextEditorHelper::formatNumber(color.greenF()) + " " + PDFPageTextEditorHelper::formatNumber(color.blueF()) + " rg\n");
+
+    for (int i = 0; i < lines.size(); ++i)
+    {
+        QByteArray bytes;
+        PDFReal width = 0.0;
+        encode(lines[i], bytes, width);
+        if (bytes.isEmpty())
+        {
+            continue;
+        }
+
+        PDFReal x = topLeft.x();
+        switch (textBox.alignment)
+        {
+            case Alignment::Left:
+                break;
+
+            case Alignment::Center:
+                x += (boxWidth - width) * 0.5;
+                break;
+
+            case Alignment::Right:
+                x += boxWidth - width;
+                break;
+        }
+
+        const PDFReal y = topLeft.y() - ascent * textBox.fontSize - lineSpacing * i;
+        content.append("1 0 0 1 " + PDFPageTextEditorHelper::formatNumber(x) + " " + PDFPageTextEditorHelper::formatNumber(y) + " Tm ");
+        content.append(PDFPageTextEditorHelper::formatLiteralString(bytes));
+        content.append(" Tj\n");
+    }
+    content.append("ET Q\n");
+
+    // Existing content is isolated, so the new text is drawn in the page space
+    PDFInteger depth = 0;
+    PDFInteger markedContentDepth = 0;
+    bool isInsideText = false;
+    std::vector<PDFObject> contents;
+    const PDFDictionary* originalPageDictionary = storage.getDictionaryFromObject(storage.getObjectByReference(page->getPageReference()));
+    if (!originalPageDictionary)
+    {
+        result.errorMessage = PDFTranslationContext::tr("Invalid page.");
+        return result;
+    }
+
+    std::vector<PDFObject> contentItems;
+    const PDFObject& pageContents = originalPageDictionary->get("Contents");
+    const PDFObject& contentsObject = storage.getObject(pageContents);
+    if (contentsObject.isArray())
+    {
+        for (const PDFObject& item : *contentsObject.getArray())
+        {
+            contentItems.push_back(item);
+        }
+    }
+    else if (contentsObject.isStream())
+    {
+        contentItems.push_back(pageContents);
+    }
+
+    for (const PDFObject& item : contentItems)
+    {
+        const PDFObject& stream = storage.getObject(item);
+        if (!stream.isStream())
+        {
+            continue;
+        }
+
+        std::vector<PDFPageTextEditOperation> operations;
+        QString errorMessage;
+        PDFPageTextEditorHelper::readOperations(document->getDecodedStream(stream.getStream()), operations, errorMessage);
+        for (const PDFPageTextEditOperation& operation : operations)
+        {
+            if (operation.command == "q")
+            {
+                ++depth;
+            }
+            else if (operation.command == "Q")
+            {
+                depth = qMax(PDFInteger(0), depth - 1);
+            }
+            else if (operation.command == "BT")
+            {
+                isInsideText = true;
+            }
+            else if (operation.command == "ET")
+            {
+                isInsideText = false;
+            }
+            else if (operation.command == "BMC" || operation.command == "BDC")
+            {
+                ++markedContentDepth;
+            }
+            else if (operation.command == "EMC")
+            {
+                markedContentDepth = qMax(PDFInteger(0), markedContentDepth - 1);
+            }
+        }
+    }
+
+    QByteArray closing = "\n";
+    if (isInsideText)
+    {
+        closing.append("ET\n");
+    }
+    for (PDFInteger i = 0; i < markedContentDepth; ++i)
+    {
+        closing.append("EMC\n");
+    }
+    for (PDFInteger i = 0; i <= depth; ++i)
+    {
+        closing.append("Q\n");
+    }
+
+    PDFDocumentModifier modifier(document);
+    PDFDocumentBuilder* builder = modifier.getBuilder();
+
+    auto createStream = [builder](const QByteArray& data)
+    {
+        PDFDictionaryBuilder dictionary;
+        QByteArray compressed = PDFFlateDecodeFilter::compress(data);
+        dictionary.setEntry(PDFInplaceOrMemoryString("Filter"), PDFObject::createName("FlateDecode"));
+        dictionary.setEntry(PDFInplaceOrMemoryString("Length"), PDFObject::createInteger(compressed.size()));
+        return PDFObject::createReference(builder->addObject(PDFObject::createStream(PDFStream(std::move(dictionary), std::move(compressed)))));
+    };
+
+    contents.push_back(createStream("q\n"));
+    contents.insert(contents.end(), contentItems.begin(), contentItems.end());
+    contents.push_back(createStream(closing));
+    contents.push_back(createStream(content));
+
+    std::vector<PDFObject> copiedFont = builder->copyFrom({ embeddedFont->fontObject }, embeddedFont->document.getStorage(), true);
+    if (copiedFont.empty())
+    {
+        result.errorMessage = PDFTranslationContext::tr("Invalid font.");
+        return result;
+    }
+    fonts.setEntry(PDFInplaceOrMemoryString(fontName), copiedFont.front());
+    pageResources.setEntry(PDFInplaceOrMemoryString("Font"), PDFObject::createDictionary(std::move(fonts)));
+
+    const PDFObjectReference pageReference = page->getPageReference();
+    PDFDictionaryBuilder pageDictionary(*storage.getDictionaryFromObject(storage.getObjectByReference(pageReference)));
+    pageDictionary.setEntry(PDFInplaceOrMemoryString("Contents"), PDFObject::createArray(PDFArrayBuilder(std::move(contents))));
+    pageDictionary.setEntry(PDFInplaceOrMemoryString("Resources"), PDFObject::createDictionary(std::move(pageResources)));
+    builder->setObject(pageReference, PDFObject::createDictionary(std::move(pageDictionary)));
+    modifier.markPageContentsChanged();
+
+    if (modifier.finalize())
+    {
+        result.document = modifier.getDocument();
+        result.flags = modifier.getFlags();
+    }
+
+    result.fallbackFontName = embeddedFont->familyName;
     result.success = true;
     return result;
 }

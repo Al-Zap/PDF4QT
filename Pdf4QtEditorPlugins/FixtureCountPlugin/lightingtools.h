@@ -25,12 +25,14 @@
 #define LIGHTINGTOOLS_H
 
 #include "lightingdialogs.h"
+#include "fixtureplanreview.h"
 #include "pdfsubmittalpackage.h"
 
 #include <QObject>
 
 #include <functional>
 #include <map>
+#include <optional>
 
 class QAction;
 
@@ -39,6 +41,7 @@ namespace pdf
 class PDFDocument;
 class PDFDocumentModifier;
 class PDFTextLayout;
+class PDFTextLayoutStorage;
 class PDFWidget;
 class IPluginDataExchange;
 }
@@ -113,6 +116,10 @@ private:
     void onUpdateTablesTriggered();
     void onWireTakeoffTriggered();
     void onSubmittalPackageTriggered();
+    void onPlanReviewTriggered();
+
+    /// Runs the checks of the plan review, returns nothing, if the user cancelled the reading of the text
+    std::optional<PlanReviewResult> runPlanReview(const PlanReviewSettings& settings);
 
     /// Shows the dialog of the submittal package with the items
     void showSubmittalPackage(const pdf::PDFSubmittalItems& items);
@@ -122,6 +129,8 @@ private:
     void onScheduleAreaPicked(pdf::PDFInteger pageIndex, QPolygonF points);
     void onScheduleCheckAreaPicked(pdf::PDFInteger pageIndex, QPolygonF points);
     void onWireRunPicked(pdf::PDFInteger pageIndex, QPolygonF points);
+    void onSpacePicked(pdf::PDFInteger pageIndex, QPolygonF points);
+    void onRenameSpaceTriggered();
 
     /// Shows the code check of the areas and places its table next to the area
     /// \param pageIndex Index of the page
@@ -154,7 +163,9 @@ private:
     void finishModification(pdf::PDFDocumentModifier& modifier);
 
     /// Writes the table into a CSV file chosen by the user
-    void exportCsv(const std::vector<QStringList>& rows, const QString& suffix, const QString& title);
+    /// Exports the table into an Excel workbook or a CSV file (chosen in the file dialog).
+    /// \param headerRows Count of the bold header rows, -1 = the first row, if it is a header
+    void exportCsv(const std::vector<QStringList>& rows, const QString& suffix, const QString& title, int headerRows = -1);
 
     /// Displays the message in the status bar
     void showMessage(const QString& text, int timeout);
@@ -181,8 +192,11 @@ private:
     QAction* m_scheduleAction;
     QAction* m_submittalAction;
     QAction* m_scheduleCheckAction;
+    QAction* m_planReviewAction;
     QAction* m_wireRunAction;
     QAction* m_wireTakeoffAction;
+    QAction* m_spaceAction;
+    QAction* m_renameSpaceAction;
     QAction* m_placeAction;
 
     LightingShapeTool* m_placeTool;
@@ -191,12 +205,18 @@ private:
     LightingShapeTool* m_scheduleTool;
     LightingShapeTool* m_scheduleCheckTool;
     LightingShapeTool* m_wireRunTool;
+    LightingShapeTool* m_spaceTool;
 
     Placement m_placement;
     LightingTable m_pendingTable;
 
     /// Text layouts of the pages of the current document
     std::map<pdf::PDFInteger, pdf::PDFTextLayout> m_textLayouts;
+
+    /// Text layouts of all pages for the plan review, if the widget can't provide them
+    std::optional<pdf::PDFTextLayoutStorage> m_ownedTextLayouts;
+
+    PlanReviewSettings m_planReviewSettings;
 
     /// Values of the calculation points of the pages (live readout of the area)
     std::map<pdf::PDFInteger, FootcandleValues> m_pageValues;

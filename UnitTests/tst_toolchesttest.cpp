@@ -23,6 +23,7 @@
 
 #include "pdfcustomstamp.h"
 #include "pdftoolchest.h"
+#include "pdfbluebeam.h"
 #include "pdfsequence.h"
 #include "pdfsequencedialog.h"
 #include "pdfannotation.h"
@@ -36,11 +37,15 @@
 #include "pdfwidgettool.h"
 #include "pdfplacemarkuptool.h"
 #include "pdfcms.h"
+#include "pdffont.h"
+#include "pdfconstants.h"
+#include "pdfutils.h"
 #include "pdfprogress.h"
 #include "pdftoolchestwidget.h"
 #include "pdfcustomstampdialog.h"
 
 #include <QtTest>
+#include <QFontDatabase>
 #include <QBuffer>
 #include <QLabel>
 #include <QLineEdit>
@@ -82,6 +87,7 @@ private slots:
     void stampLoadAndSave();
     void stampAnnotation();
     void stampAnnotationOnRotatedPage();
+    void stampFontAfterUndo();
     void customStampNames();
     void toolChestItemWithoutReplies();
     void toolChestPlaceItem();
@@ -398,6 +404,105 @@ void ToolChestTest::stampAnnotationOnRotatedPage()
     QVERIFY(qAbs(annotation->getRectangle().center().y() - 300) < 0.01);
 }
 
+void ToolChestTest::stampFontAfterUndo()
+{
+    // A stamp placed after the undo of another stamp gets the same object numbers
+    // (both are created from the same document), so the font of its appearance stream
+    // has the reference of the font of the undone stamp
+
+    // The offscreen platform of Windows has no fonts of the system (Qt no longer ships fonts),
+    // so the text of the stamp would be drawn without a font. The font of the resources of
+    // Pdf4QtLibCore is used for the Helvetica of the stamps.
+    static const int fontId = QFontDatabase::addApplicationFont(QStringLiteral(":/fonts/liberation-fonts-ttf/LiberationSans-Regular.ttf"));
+    const QStringList families = QFontDatabase::applicationFontFamilies(fontId);
+    if (!families.isEmpty())
+    {
+        QFont::insertSubstitution(QStringLiteral("Helvetica"), families.front());
+    }
+    PDFDocumentBuilder baseBuilder;
+    const PDFObjectReference page = baseBuilder.appendPage(QRectF(0, 0, 612, 792));
+    const PDFDocument baseDocument = baseBuilder.build();
+
+    auto placeStamp = [&](const QString& title, PDFObjectReference* fontReference)
+    {
+        PDFCustomStamp stamp = createStamp();
+        stamp.title = title;
+        stamp.logo.clear();
+        PDFDocumentBuilder builder(&baseDocument);
+        const PDFObjectReference annotation = PDFCustomStampLibrary::createAnnotation(&builder, page, QPointF(300, 400), stamp, "Author", QDateTime(QDate(2026, 1, 2), QTime(10, 0)), 0);
+        PDFDocument document = builder.build();
+
+        // The first font of the normal appearance stream
+        const PDFDictionary* annotationDictionary = document.getDictionaryFromObject(document.getObjectByReference(annotation));
+        const PDFDictionary* appearanceDictionary = annotationDictionary ? document.getDictionaryFromObject(annotationDictionary->get("AP")) : nullptr;
+        const PDFObject& normalAppearance = appearanceDictionary ? document.getObject(appearanceDictionary->get("N")) : PDFObject();
+        std::vector<const PDFDictionary*> resources;
+        if (normalAppearance.isStream())
+        {
+            resources.push_back(document.getDictionaryFromObject(normalAppearance.getStream()->getDictionary()->get("Resources")));
+        }
+        for (size_t i = 0; i < resources.size() && !fontReference->isValid(); ++i)
+        {
+            if (!resources[i])
+            {
+                continue;
+            }
+            if (const PDFDictionary* fonts = document.getDictionaryFromObject(resources[i]->get("Font")))
+            {
+                for (size_t j = 0; j < fonts->getCount() && !fontReference->isValid(); ++j)
+                {
+                    if (fonts->getValue(j).isReference())
+                    {
+                        *fontReference = fonts->getValue(j).getReference();
+                    }
+                }
+            }
+            // Fonts of the forms painted by the appearance stream
+            if (const PDFDictionary* xobjects = document.getDictionaryFromObject(resources[i]->get("XObject")))
+            {
+                for (size_t j = 0; j < xobjects->getCount(); ++j)
+                {
+                    const PDFObject& xobject = document.getObject(xobjects->getValue(j));
+                    if (xobject.isStream())
+                    {
+                        resources.push_back(document.getDictionaryFromObject(xobject.getStream()->getDictionary()->get("Resources")));
+                    }
+                }
+            }
+        }
+        return document;
+    };
+
+    PDFObjectReference firstFont;
+    PDFObjectReference secondFont;
+    PDFDocument firstDocument = placeStamp("APPROVED", &firstFont);
+    PDFDocument secondDocument = placeStamp("REJECTED WITH COMMENTS", &secondFont);
+    QVERIFY(firstFont.isValid());
+    QCOMPARE(secondFont, firstFont);
+
+    // The font cache keeps the fonts over the changes of the annotations, but not the font,
+    // whose objects were replaced (the stamp showed the text of the undone stamp)
+    PDFFontCache fontCache(DEFAULT_FONT_CACHE_LIMIT, DEFAULT_REALIZED_FONT_CACHE_LIMIT);
+    fontCache.setDocument(PDFModifiedDocument(&firstDocument, nullptr, PDFModifiedDocument::Reset));
+    const PDFFontPointer first = fontCache.getFont(PDFObject::createReference(firstFont), "F1");
+    QVERIFY(first);
+    QCOMPARE(fontCache.getFont(PDFObject::createReference(firstFont), "F1"), first);
+
+    PDFDocument undoneDocument = baseDocument;
+    fontCache.setDocument(PDFModifiedDocument(&undoneDocument, nullptr, PDFModifiedDocument::Annotation));
+    fontCache.setDocument(PDFModifiedDocument(&secondDocument, nullptr, PDFModifiedDocument::Annotation));
+    const PDFFontPointer second = fontCache.getFont(PDFObject::createReference(secondFont), "F1");
+    QVERIFY(second);
+    QVERIFY(second != first);
+
+    // A change, which keeps the objects of the font, keeps the font in the cache
+    PDFDocumentBuilder noteBuilder(&secondDocument);
+    noteBuilder.createAnnotationText(page, QRectF(10, 10, 20, 20), TextAnnotationIcon::Note, "Author", QString(), "Note", false);
+    PDFDocument noteDocument = noteBuilder.build();
+    fontCache.setDocument(PDFModifiedDocument(&noteDocument, nullptr, PDFModifiedDocument::Annotation));
+    QCOMPARE(fontCache.getFont(PDFObject::createReference(secondFont), "F1"), second);
+}
+
 void ToolChestTest::customStampNames()
 {
     QVERIFY(PDFCustomStampLibrary::isCustomStampName("PDF4QT_Reviewed"));
@@ -706,6 +811,22 @@ void ToolChestTest::widgetPlacesStamp()
 
     actions.front()->trigger();
     QCOMPARE(fixture.tools.getActiveTool(), toolChest->getPlaceTool());
+
+    // The preview of a stamp stays upright on a page rotated by 90 degrees (the stamp is
+    // placed upright), it is not stretched to the rotated rectangle
+    const QSizeF stampSize = PDFCustomStampLibrary::getSize(createStamp(), PDFAuthorSettings::getAuthorName(), QDateTime::currentDateTime());
+    QTransform rotatedPage;
+    rotatedPage.rotate(90);
+    rotatedPage.scale(2.0, -2.0);
+    const QRectF uprightOutline = toolChest->getPlaceTool()->getPreviewOutline(rotatedPage).boundingRect();
+    QVERIFY(qAbs(uprightOutline.width() - stampSize.width() * 2.0) < 0.01);
+    QVERIFY(qAbs(uprightOutline.height() - stampSize.height() * 2.0) < 0.01);
+
+    // Markups of the tool chest are rotated together with the page
+    toolChest->getPlaceTool()->setMarkup("Rotated", toolChest->getPlaceTool()->getCreator(), QImage(), stampSize, false);
+    const QRectF rotatedOutline = toolChest->getPlaceTool()->getPreviewOutline(rotatedPage).boundingRect();
+    QVERIFY(qAbs(rotatedOutline.width() - stampSize.height() * 2.0) < 0.01);
+    QVERIFY(qAbs(rotatedOutline.height() - stampSize.width() * 2.0) < 0.01);
     const std::vector<PDFObjectReference> placed = toolChest->getPlaceTool()->placeMarkup(0, QPointF(600, 100));
     QCOMPARE(placed.size(), size_t(1));
 
@@ -754,6 +875,26 @@ void ToolChestTest::widgetEditsItems()
     QCOMPARE(toolChest->getItems().size(), size_t(2));
     QCOMPARE(toolChest->importItems(exportFileName), 0);
     QCOMPARE(toolChest->importItems(QDir(directory.path()).filePath("missing.json")), -1);
+
+    // Bluebeam tool set: readable tools are added (once), the others are reported
+    const QString toolSetFileName = QDir(directory.path()).filePath("lighting.btx");
+    {
+        QFile toolSetFile(toolSetFileName);
+        QVERIFY(toolSetFile.open(QFile::WriteOnly));
+        toolSetFile.write("<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<BluebeamRevuToolSet Version=\"1\"><Title>Lighting</Title>"
+                          "<ToolChestItem Version=\"1\"><Name>Pole Cloud</Name><Type>Bluebeam.PDF.Annotations.AnnotationPolygon</Type><Raw>");
+        toolSetFile.write(PDFBluebeam::encodeData("<</IT/PolygonCloud/Vertices[0 0 50 0 50 50 0 50]/C[1 0 0]>>"));
+        toolSetFile.write("</Raw></ToolChestItem><ToolChestItem Version=\"1\"><Name>Broken</Name><Type>Bluebeam.PDF.Annotations.AnnotationPolygon</Type><Raw>00</Raw></ToolChestItem>"
+                          "</BluebeamRevuToolSet>");
+    }
+    const size_t countBeforeToolSet = toolChest->getItems().size();
+    QCOMPARE(toolChest->importItems(toolSetFileName), 1);
+    QCOMPARE(toolChest->getLastSkippedTools(), QStringList({ "Broken" }));
+    QCOMPARE(toolChest->getItems().size(), countBeforeToolSet + 1);
+    QCOMPARE(toolChest->getItems().back().name, QString("Pole Cloud"));
+    QCOMPARE(toolChest->importItems(toolSetFileName), 0);
+    toolChest->removeItem(int(toolChest->getItems().size()) - 1);
+    QCOMPARE(toolChest->getItems().size(), countBeforeToolSet);
     QCOMPARE(PDFToolChest::load(QDir(directory.path()).filePath("toolchest.json")).size(), size_t(2));
 
     // Second panel (another tab of the editor) shares the files: its changes start from

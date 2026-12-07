@@ -32,6 +32,7 @@
 #include "pdfprogress.h"
 #include "pdfobjecteditormodel.h"
 #include "pdffile.h"
+#include "pdfmarkupattachments.h"
 
 #include <QtTest>
 #include <QAction>
@@ -43,6 +44,8 @@
 #include <QDoubleSpinBox>
 #include <QTextEdit>
 #include <QLabel>
+#include <QGroupBox>
+#include <QBuffer>
 
 #include <map>
 #include <set>
@@ -118,6 +121,8 @@ private slots:
     void previewIsResultOfOperation();
     void thinShapeDoesNotBlockAnnotationsInside();
     void altClickCyclesOverlappingAnnotations();
+    void tabCyclesOverlappingAnnotations();
+    void textBoxIsFittedToText();
     void textBoxOfCalloutIsResizedAlone();
     void calloutLineCanBeAddedAndRemoved();
     void markedLineEndsAndParts();
@@ -126,6 +131,7 @@ private slots:
     void handlesOfLongMarkupAreNearCursor();
     void replyIsWrittenInPopup();
     void attachedFileIsReplaced();
+    void markupAttachmentsInPopupAndMenu();
     void pointSnapsToOtherAnnotation();
     void alignAndDistribute();
     void keyboardEditsPoints();
@@ -1613,6 +1619,82 @@ void AnnotationSelectionTest::altClickCyclesOverlappingAnnotations()
     QCOMPARE(fixture.modificationCount, 0);
 }
 
+void AnnotationSelectionTest::tabCyclesOverlappingAnnotations()
+{
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 300, 300));
+    const PDFObjectReference bottom = builder.createAnnotationSquare(page, QRectF(50, 50, 100, 100), 1.0, Qt::yellow, Qt::black, "Title", "Subject", "Contents");
+    const PDFObjectReference middle = builder.createAnnotationSquare(page, QRectF(60, 60, 100, 100), 1.0, Qt::green, Qt::black, "Title", "Subject", "Contents");
+    const PDFObjectReference top = builder.createAnnotationSquare(page, QRectF(70, 70, 100, 100), 1.0, Qt::red, Qt::black, "Title", "Subject", "Contents");
+    const PDFObjectReference alone = builder.createAnnotationSquare(page, QRectF(200, 200, 50, 50), 1.0, Qt::red, Qt::black, "Title", "Subject", "Contents");
+    SelectionFixture fixture(builder.build());
+    const QPoint position = fixture.device(QPointF(100, 100));
+
+    // Without a selection, Tab selects the top one, Shift + Tab the bottom one
+    QVERIFY(fixture.annotations.cycleSelectionAt(position, true));
+    QVERIFY(fixture.annotations.getSelectedAnnotations() == std::vector<PDFObjectReference>{ top });
+    QVERIFY(fixture.annotations.cycleSelectionAt(position, true));
+    QVERIFY(fixture.annotations.getSelectedAnnotations() == std::vector<PDFObjectReference>{ middle });
+    QVERIFY(fixture.annotations.cycleSelectionAt(position, true));
+    QVERIFY(fixture.annotations.getSelectedAnnotations() == std::vector<PDFObjectReference>{ bottom });
+    QVERIFY(fixture.annotations.cycleSelectionAt(position, true));
+    QVERIFY(fixture.annotations.getSelectedAnnotations() == std::vector<PDFObjectReference>{ top });
+    QVERIFY(fixture.annotations.cycleSelectionAt(position, false));
+    QVERIFY(fixture.annotations.getSelectedAnnotations() == std::vector<PDFObjectReference>{ bottom });
+    QVERIFY(fixture.annotations.cycleSelectionAt(position, false));
+    QVERIFY(fixture.annotations.getSelectedAnnotations() == std::vector<PDFObjectReference>{ middle });
+
+    // A single selected annotation under the cursor and an empty place are not handled,
+    // so Tab moves the focus as usual
+    const QPoint alonePosition = fixture.device(QPointF(225, 225));
+    QVERIFY(fixture.annotations.cycleSelectionAt(alonePosition, true));
+    QVERIFY(fixture.annotations.getSelectedAnnotations() == std::vector<PDFObjectReference>{ alone });
+    QVERIFY(!fixture.annotations.cycleSelectionAt(alonePosition, true));
+    QVERIFY(!fixture.annotations.cycleSelectionAt(fixture.device(QPointF(20, 280)), true));
+    QCOMPARE(fixture.modificationCount, 0);
+}
+
+void AnnotationSelectionTest::textBoxIsFittedToText()
+{
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 300, 300));
+    PDFFreeTextStyle style;
+    style.fontFamily = QFont().family();
+    style.fontSize = 10.0;
+    const PDFObjectReference freeText = builder.createAnnotationFreeText(page, QRectF(50, 100, 200, 150), "Title", QString(), "Short\nText", style, false);
+    const PDFObjectReference longText = builder.createAnnotationFreeText(page, QRectF(200, 20, 20, 20), "Title", QString(), "A long line of the text, which does not fit to the page", style, false);
+    SelectionFixture fixture(builder.build());
+    fixture.annotations.setSelectedAnnotations({ freeText });
+
+    const std::map<QString, bool> actions = SelectionFixture::menuActions([&]() { fixture.press(fixture.device(QPointF(100, 200)), Qt::NoModifier, Qt::RightButton); });
+    QVERIFY(actions.count("Fit Box to Text"));
+
+    // The box shrinks to the two lines, its upper left corner stays
+    QVERIFY(fixture.annotations.fitAnnotationTextToContents(freeText));
+    QCOMPARE(fixture.modificationCount, 1);
+    const QRectF fitted = PDFAnnotationManipulator::getFreeTextRectangle(&fixture.document->getStorage(), freeText).normalized();
+    QVERIFY(std::abs(fitted.left() - 50.0) < 0.01);
+    QVERIFY(std::abs(fitted.bottom() - 250.0) < 0.01);
+    QVERIFY2(fitted.width() > 15.0 && fitted.width() < 60.0, qPrintable(QString::number(fitted.width())));
+    QVERIFY2(fitted.height() > 20.0 && fitted.height() < 40.0, qPrintable(QString::number(fitted.height())));
+
+    // Fitted box is not changed again
+    QVERIFY(!fixture.annotations.fitAnnotationTextToContents(freeText));
+    QCOMPARE(fixture.modificationCount, 1);
+
+    // A long line grows the box up to the right edge of the page and wraps,
+    // the box becomes higher
+    QVERIFY(fixture.annotations.fitAnnotationTextToContents(longText));
+    const QRectF wrapped = PDFAnnotationManipulator::getFreeTextRectangle(&fixture.document->getStorage(), longText).normalized();
+    QVERIFY(std::abs(wrapped.left() - 200.0) < 0.01);
+    QVERIFY(std::abs(wrapped.bottom() - 40.0) < 0.01);
+    QVERIFY(wrapped.right() <= 300.01);
+    QVERIFY(wrapped.width() > 90.0);
+    QVERIFY(wrapped.height() > 25.0);
+
+    QVERIFY(!fixture.annotations.fitAnnotationTextToContents(PDFObjectReference()));
+}
+
 void AnnotationSelectionTest::textBoxOfCalloutIsResizedAlone()
 {
     PDFDocumentBuilder builder;
@@ -2626,6 +2708,57 @@ void AnnotationSelectionTest::replyIsWrittenInPopup()
     QVERIFY(!fixture.annotations.addAnnotationReply(PDFObjectReference(), "Text"));
     QVERIFY(fixture.annotations.addAnnotationReply(replies.front(), "Why?"));
     QCOMPARE(PDFAnnotationManipulator::getReplies(&fixture.document->getStorage(), page, square).size(), size_t(2));
+}
+
+void AnnotationSelectionTest::markupAttachmentsInPopupAndMenu()
+{
+    QImage image(120, 80, QImage::Format_RGB32);
+    image.fill(Qt::darkGreen);
+    QByteArray photo;
+    QBuffer buffer(&photo);
+    buffer.open(QBuffer::WriteOnly);
+    image.save(&buffer, "PNG");
+
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 300, 300));
+    const PDFObjectReference square = builder.createAnnotationSquare(page, QRectF(50, 50, 60, 40), 1.0, Qt::yellow, Qt::black, "Title", "Subject", "Contents");
+    const PDFObjectReference attachment = PDFMarkupAttachmentsManager::attachFile(&builder, square, "pole-photo.png", photo, "Crew");
+    QVERIFY(attachment.isValid());
+    SelectionFixture fixture(builder.build());
+    fixture.annotations.setSelectedAnnotations({ square });
+
+    auto showMenu = [&]() { fixture.press(fixture.device(QPointF(80, 70)), Qt::NoModifier, Qt::RightButton); };
+
+    // Context menu of the markup attaches files and lists the attached files
+    const std::map<QString, bool> actions = SelectionFixture::menuActions(showMenu);
+    QVERIFY(actions.count("Attach File..."));
+    QVERIFY(actions.count("Attached Files (1)"));
+
+    // The file is not a separate selectable annotation
+    QVERIFY(!fixture.annotations.isAnnotationSelected(attachment));
+
+    // Popup window shows the photo and removes it
+    bool isDisplayed = false;
+    QVERIFY(SelectionFixture::triggerMenuAction(showMenu, "Show Popup Window", [&isDisplayed](QDialog* dialog)
+    {
+        QGroupBox* groupBox = dialog->findChild<QGroupBox*>("attachmentGroupBox");
+        QLabel* fileLabel = dialog->findChild<QLabel*>("attachmentFileLabel");
+        QPushButton* thumbnailButton = dialog->findChild<QPushButton*>("attachmentThumbnailButton");
+        QPushButton* removeButton = dialog->findChild<QPushButton*>("attachmentRemoveButton");
+        isDisplayed = groupBox && groupBox->title().startsWith("File attached by Crew") && fileLabel && fileLabel->text().startsWith("pole-photo.png") &&
+                      thumbnailButton && !thumbnailButton->icon().isNull() && dialog->findChild<QPushButton*>("attachmentOpenButton") &&
+                      dialog->findChild<QPushButton*>("attachmentSaveButton") && dialog->findChild<QPushButton*>("attachFileButton") && removeButton;
+        if (!isDisplayed || !removeButton)
+        {
+            dialog->reject();
+            return;
+        }
+        removeButton->click();
+    }));
+    QVERIFY(isDisplayed);
+    QCOMPARE(fixture.modificationCount, 1);
+    QVERIFY(PDFMarkupAttachmentsManager::getAttachments(&fixture.document->getStorage(), square).empty());
+    QVERIFY(PDFAnnotation::parse(&fixture.document->getStorage(), square));
 }
 
 void AnnotationSelectionTest::attachedFileIsReplaced()

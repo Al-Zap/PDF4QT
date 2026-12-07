@@ -28,7 +28,10 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QClipboard>
+#include <QColorDialog>
 #include <QComboBox>
+#include <QPainter>
+#include <QPixmap>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QFormLayout>
@@ -754,7 +757,7 @@ FixtureScheduleDialog::FixtureScheduleDialog(const FixtureScheduleTable& table, 
     layout->addWidget(m_typesLabel);
 
     QDialogButtonBox* buttonBox = new QDialogButtonBox(QDialogButtonBox::Close, this);
-    QPushButton* exportButton = buttonBox->addButton(tr("Export to CSV..."), QDialogButtonBox::ActionRole);
+    QPushButton* exportButton = buttonBox->addButton(tr("Export to Excel..."), QDialogButtonBox::ActionRole);
     exportButton->setObjectName("exportButton");
     m_createTypesButton = buttonBox->addButton(tr("Create Count Types"), QDialogButtonBox::AcceptRole);
     m_createTypesButton->setObjectName("createTypesButton");
@@ -927,7 +930,7 @@ FixtureScheduleCheckDialog::FixtureScheduleCheckDialog(const FixtureScheduleTabl
     layout->addWidget(noteLabel);
 
     QDialogButtonBox* buttonBox = new QDialogButtonBox(QDialogButtonBox::Close, this);
-    QPushButton* exportButton = buttonBox->addButton(tr("Export to CSV..."), QDialogButtonBox::ActionRole);
+    QPushButton* exportButton = buttonBox->addButton(tr("Export to Excel..."), QDialogButtonBox::ActionRole);
     exportButton->setObjectName("exportButton");
     connect(exportButton, &QPushButton::clicked, this, [this]() { Q_EMIT exportRequested(FixtureScheduleCheck::createTable(m_result, m_sheetNames)); });
     connect(buttonBox, &QDialogButtonBox::rejected, this, &QDialog::reject);
@@ -1083,6 +1086,87 @@ void FixtureScheduleCheckDialog::fillResults()
     }
 
     m_resultsTable->resizeColumnsToContents();
+}
+
+LightingSpaceDialog::LightingSpaceDialog(const QStringList& names, const QString& name, const QColor& color, const QString& areaText, QWidget* parent) :
+    QDialog(parent),
+    m_color(color),
+    m_nameComboBox(nullptr),
+    m_colorButton(nullptr)
+{
+    setWindowTitle(tr("Space"));
+
+    QVBoxLayout* layout = new QVBoxLayout(this);
+    QFormLayout* formLayout = new QFormLayout();
+
+    m_nameComboBox = new QComboBox(this);
+    m_nameComboBox->setObjectName("spaceNameComboBox");
+    m_nameComboBox->setEditable(true);
+    m_nameComboBox->setInsertPolicy(QComboBox::NoInsert);
+    m_nameComboBox->addItems(names);
+    m_nameComboBox->setCurrentText(name);
+    m_nameComboBox->setToolTip(tr("Name of the space (Lot A, Building 2, Phase 1). Spaces of the same name on other sheets are summed up together."));
+    m_nameComboBox->lineEdit()->selectAll();
+    formLayout->addRow(tr("Name:"), m_nameComboBox);
+
+    m_colorButton = new QPushButton(this);
+    m_colorButton->setObjectName("spaceColorButton");
+    formLayout->addRow(tr("Color:"), m_colorButton);
+
+    if (!areaText.isEmpty())
+    {
+        QLabel* areaLabel = new QLabel(areaText, this);
+        areaLabel->setObjectName("spaceAreaLabel");
+        formLayout->addRow(tr("Area:"), areaLabel);
+    }
+
+    layout->addLayout(formLayout);
+
+    QLabel* infoLabel = new QLabel(tr("Fixtures, measurements and markups inside of the space are grouped under its name in the count panel, the markups list, the takeoff summary and the estimate."), this);
+    infoLabel->setWordWrap(true);
+    layout->addWidget(infoLabel);
+
+    QDialogButtonBox* buttonBox = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
+    layout->addWidget(buttonBox);
+
+    connect(buttonBox, &QDialogButtonBox::accepted, this, &LightingSpaceDialog::accept);
+    connect(buttonBox, &QDialogButtonBox::rejected, this, &LightingSpaceDialog::reject);
+    connect(m_colorButton, &QPushButton::clicked, this, [this]()
+    {
+        const QColor newColor = QColorDialog::getColor(m_color, this, tr("Color of the Space"));
+        if (newColor.isValid())
+        {
+            m_color = newColor;
+            updateColorButton();
+        }
+    });
+
+    updateColorButton();
+    setMinimumWidth(pdf::PDFWidgetUtils::scaleDPI_x(this, 360));
+}
+
+QString LightingSpaceDialog::getName() const
+{
+    return m_nameComboBox->currentText().simplified();
+}
+
+void LightingSpaceDialog::accept()
+{
+    if (getName().isEmpty())
+    {
+        QMessageBox::warning(this, tr("Space"), tr("Enter the name of the space."));
+        return;
+    }
+
+    QDialog::accept();
+}
+
+void LightingSpaceDialog::updateColorButton()
+{
+    QPixmap pixmap(16, 16);
+    pixmap.fill(m_color);
+    m_colorButton->setIcon(QIcon(pixmap));
+    m_colorButton->setText(m_color.name());
 }
 
 WireRunDialog::WireRunDialog(const QStringList& circuits,
@@ -1302,7 +1386,7 @@ WireTakeoffDialog::WireTakeoffDialog(const WireRuns& runs, const WireTakeoffSett
     layout->addWidget(m_infoLabel);
 
     QDialogButtonBox* buttonBox = new QDialogButtonBox(QDialogButtonBox::Close, this);
-    QPushButton* exportButton = buttonBox->addButton(tr("Export to CSV..."), QDialogButtonBox::ActionRole);
+    QPushButton* exportButton = buttonBox->addButton(tr("Export to Excel..."), QDialogButtonBox::ActionRole);
     exportButton->setObjectName("exportButton");
     QPushButton* placeButton = buttonBox->addButton(tr("Place Table on Sheet"), QDialogButtonBox::AcceptRole);
     placeButton->setObjectName("placeButton");

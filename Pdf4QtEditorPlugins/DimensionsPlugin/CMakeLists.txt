@@ -35,6 +35,8 @@ add_library(DimensionsPlugin SHARED
     multiplycontroller.cpp
     multiplydialog.cpp
     multiplytool.cpp
+    markupshapecontroller.cpp
+    drawinglinetool.cpp
     icons.qrc
 )
 

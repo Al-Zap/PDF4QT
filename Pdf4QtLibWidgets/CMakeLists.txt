@@ -23,6 +23,8 @@
 add_library(Pdf4QtLibWidgets SHARED
     sources/pdfadvancedtools.cpp
     sources/pdfadvancedtools.h
+    sources/pdfmarkupattachmentui.cpp
+    sources/pdfmarkupattachmentui.h
     sources/pdfplacemarkuptool.cpp
     sources/pdfplacemarkuptool.h
     sources/pdfedittexttool.cpp
@@ -72,6 +74,8 @@ add_library(Pdf4QtLibWidgets SHARED
     sources/pdfwidgetannotation.cpp
     sources/pdfannotationgeometrydialog.h
     sources/pdfannotationgeometrydialog.cpp
+    sources/pdflengthentry.h
+    sources/pdflengthentry.cpp
     sources/pdfpagecontentelements.cpp
     sources/pdfpagecontentelements.h
     sources/pdfitemmodels.cpp

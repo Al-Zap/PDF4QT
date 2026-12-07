@@ -189,6 +189,10 @@ PDFEstimateLibraryDialog::PDFEstimateLibraryDialog(pdf::PDFEstimateLibrary libra
     m_unitComboBox = new QComboBox(m_assemblyEditor);
     m_unitComboBox->setObjectName("assemblyUnitComboBox");
     m_unitComboBox->setEditable(true);
+    m_columnComboBox = new QComboBox(m_assemblyEditor);
+    m_columnComboBox->setObjectName("assemblyColumnComboBox");
+    m_columnComboBox->setEditable(true);
+    m_columnComboBox->setToolTip(tr("Custom column of the Markups List, whose total is the quantity (for example Trench Volume)"));
 
     QLabel* assemblyHintLabel = new QLabel(tr("The name is matched with the fixture type of the counted fixtures or with the subject of the measurements in the takeoff."), m_assemblyEditor);
     assemblyHintLabel->setWordWrap(true);
@@ -196,6 +200,7 @@ PDFEstimateLibraryDialog::PDFEstimateLibraryDialog(pdf::PDFEstimateLibrary libra
     QFormLayout* assemblyFormLayout = new QFormLayout();
     assemblyFormLayout->addRow(tr("Name:"), m_assemblyNameEdit);
     assemblyFormLayout->addRow(tr("Priced:"), m_basisComboBox);
+    assemblyFormLayout->addRow(tr("Column:"), m_columnComboBox);
     assemblyFormLayout->addRow(tr("Unit:"), m_unitComboBox);
 
     m_componentsTable = new QTableWidget(m_assemblyEditor);
@@ -307,6 +312,7 @@ PDFEstimateLibraryDialog::PDFEstimateLibraryDialog(pdf::PDFEstimateLibrary libra
     connect(m_assemblyNameEdit, &QLineEdit::textEdited, this, &PDFEstimateLibraryDialog::onAssemblyNameEdited);
     connect(m_basisComboBox, &QComboBox::currentIndexChanged, this, &PDFEstimateLibraryDialog::onBasisChanged);
     connect(m_unitComboBox, &QComboBox::currentTextChanged, this, &PDFEstimateLibraryDialog::onUnitEdited);
+    connect(m_columnComboBox, &QComboBox::currentTextChanged, this, &PDFEstimateLibraryDialog::onColumnEdited);
     connect(m_taxSpinBox, &QDoubleSpinBox::valueChanged, this, [this](double value) { m_library.materialTaxPercent = value; });
     connect(m_markupSpinBox, &QDoubleSpinBox::valueChanged, this, [this](double value) { m_library.markupPercent = value; });
 
@@ -566,6 +572,45 @@ void PDFEstimateLibraryDialog::updateUnitComboBox()
     m_unitComboBox->addItems(PDFEstimateLibraryDialogHelper::getUnits(basis));
     m_unitComboBox->setEnabled(basis != pdf::PDFAssemblyBasis::Count);
     m_unitComboBox->setEditText(assembly ? pdf::PDFEstimator::getAssemblyUnit(*assembly) : QString());
+
+    m_columnComboBox->clear();
+    for (const auto& [name, unit] : m_columns)
+    {
+        m_columnComboBox->addItem(name);
+    }
+    m_columnComboBox->setEnabled(basis == pdf::PDFAssemblyBasis::Column);
+    m_columnComboBox->setEditText(assembly && basis == pdf::PDFAssemblyBasis::Column ? assembly->column : QString());
+}
+
+void PDFEstimateLibraryDialog::setColumns(const std::vector<std::pair<QString, QString>>& columns)
+{
+    m_columns = columns;
+    updateUnitComboBox();
+}
+
+void PDFEstimateLibraryDialog::onColumnEdited(const QString& text)
+{
+    pdf::PDFAssembly* assembly = getSelectedAssemblyMutable();
+    if (m_updating || !assembly || assembly->basis != pdf::PDFAssemblyBasis::Column)
+    {
+        return;
+    }
+
+    assembly->column = text.trimmed();
+
+    // The unit of the column is the unit of the assembly
+    for (const auto& [name, unit] : m_columns)
+    {
+        if (name.compare(assembly->column, Qt::CaseInsensitive) == 0 && !unit.isEmpty())
+        {
+            assembly->unit = unit;
+            pdf::PDFTemporaryValueChange<bool> guard(&m_updating, true);
+            m_unitComboBox->setEditText(unit);
+            break;
+        }
+    }
+
+    updateUnitPrice();
 }
 
 void PDFEstimateLibraryDialog::updateComponentsTable()
@@ -715,6 +760,11 @@ void PDFEstimateLibraryDialog::onBasisChanged(int index)
 
     assembly->basis = pdf::PDFAssemblyBasis(m_basisComboBox->itemData(index).toInt());
     assembly->unit = (assembly->basis == pdf::PDFAssemblyBasis::Count) ? QString() : pdf::PDFEstimator::getDefaultUnit(assembly->basis);
+    if (assembly->basis == pdf::PDFAssemblyBasis::Column && assembly->column.isEmpty() && !m_columns.empty())
+    {
+        assembly->column = m_columns.front().first;
+        assembly->unit = m_columns.front().second;
+    }
     updateUnitComboBox();
     updateUnitPrice();
 }

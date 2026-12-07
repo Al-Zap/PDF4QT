@@ -297,6 +297,7 @@ if(NOT PDF4QT_BUILD_ONLY_CORE_LIBRARY)
         ../Pdf4QtEditorPlugins/FixtureCountPlugin/fixturecount.cpp
         ../Pdf4QtEditorPlugins/FixtureCountPlugin/fixtureschedule.cpp
         ../Pdf4QtEditorPlugins/FixtureCountPlugin/fixtureschedulecheck.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/fixtureplanreview.cpp
         ../Pdf4QtEditorPlugins/FixtureCountPlugin/fixturetag.cpp
         ../Pdf4QtEditorPlugins/FixtureCountPlugin/footcandlestats.cpp
         ../Pdf4QtEditorPlugins/FixtureCountPlugin/lightingcodecheck.cpp
@@ -318,6 +319,37 @@ if(NOT PDF4QT_BUILD_ONLY_CORE_LIBRARY)
     )
     add_test(UnitTestsLightingTools "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsLightingTools")
     set_tests_properties(UnitTestsLightingTools PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()
+
+if(NOT PDF4QT_BUILD_ONLY_CORE_LIBRARY)
+    add_executable(UnitTestsPlanReview
+        tst_planreviewtest.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/countlegend.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/fixturecount.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/fixtureplanreview.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/fixtureschedule.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/fixtureschedulecheck.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/fixturetag.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/footcandlestats.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/lightingcodecheck.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/lightingdialogs.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/lightingshapetool.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/lightingtable.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/lightingtext.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/lightingtools.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/submittalpackagedialog.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/wiretakeoff.cpp
+    )
+    target_include_directories(UnitTestsPlanReview PRIVATE ${CMAKE_SOURCE_DIR}/Pdf4QtEditorPlugins/FixtureCountPlugin)
+    target_link_libraries(UnitTestsPlanReview PRIVATE Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)
+    set_target_properties(UnitTestsPlanReview PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE OFF
+        LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_LIB_DIR}
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}
+    )
+    add_test(UnitTestsPlanReview "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsPlanReview")
+    set_tests_properties(UnitTestsPlanReview PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
 
 if(NOT PDF4QT_BUILD_ONLY_CORE_LIBRARY)
@@ -384,6 +416,28 @@ set_target_properties(UnitTestsSheetNames PROPERTIES
 add_test(UnitTestsSheetNames  "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsSheetNames")
 set_tests_properties(UnitTestsSheetNames PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+add_executable(UnitTestsSheetStitch
+	tst_sheetstitchtest.cpp
+)
+
+target_link_libraries(UnitTestsSheetStitch PRIVATE Pdf4QtLibCore Qt6::Core Qt6::Gui Qt6::Test)
+
+# Dialog of the matchlines picked by the user is tested, when the application shell is built
+if(TARGET Pdf4QtLibGui)
+    target_link_libraries(UnitTestsSheetStitch PRIVATE Pdf4QtLibGui Pdf4QtLibWidgets Qt6::Widgets)
+    target_compile_definitions(UnitTestsSheetStitch PRIVATE PDF4QT_SHEET_STITCH_DIALOG_TESTS)
+endif()
+
+set_target_properties(UnitTestsSheetStitch PROPERTIES
+    WIN32_EXECUTABLE OFF
+    MACOSX_BUNDLE OFF
+    LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_LIB_DIR}
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}
+)
+
+add_test(UnitTestsSheetStitch  "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsSheetStitch")
+set_tests_properties(UnitTestsSheetStitch PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 add_executable(UnitTestsFormFieldFormat
 	tst_formfieldformattest.cpp
 )
@@ -416,6 +470,16 @@ set_target_properties(UnitTestsDocxExporter PROPERTIES
 )
 add_test(UnitTestsDocxExporter "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsDocxExporter")
 set_tests_properties(UnitTestsDocxExporter PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+add_executable(UnitTestsOfficeExporter tst_officeexportertest.cpp)
+target_link_libraries(UnitTestsOfficeExporter PRIVATE Pdf4QtLibCore Qt6::Core Qt6::Gui Qt6::Test)
+set_target_properties(UnitTestsOfficeExporter PROPERTIES
+    WIN32_EXECUTABLE OFF
+    MACOSX_BUNDLE OFF
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}
+)
+add_test(UnitTestsOfficeExporter "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsOfficeExporter")
+set_tests_properties(UnitTestsOfficeExporter PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 if(NOT PDF4QT_BUILD_ONLY_CORE_LIBRARY)
     add_executable(UnitTestsAnnotationTools tst_annotationtoolstest.cpp)
@@ -509,6 +573,37 @@ if(NOT PDF4QT_BUILD_ONLY_CORE_LIBRARY)
     add_test(UnitTestsMarkupMultiplier "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsMarkupMultiplier")
     set_tests_properties(UnitTestsMarkupMultiplier PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+    add_executable(UnitTestsMarkupShapes
+        tst_markupshapestest.cpp
+        ../Pdf4QtEditorPlugins/DimensionsPlugin/markupshapecontroller.cpp
+        ../Pdf4QtEditorPlugins/DimensionsPlugin/drawinglinetool.cpp
+    )
+    target_include_directories(UnitTestsMarkupShapes PRIVATE ${CMAKE_SOURCE_DIR}/Pdf4QtEditorPlugins/DimensionsPlugin)
+    target_link_libraries(UnitTestsMarkupShapes PRIVATE Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)
+    set_target_properties(UnitTestsMarkupShapes PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE OFF
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}
+    )
+    add_test(UnitTestsMarkupShapes "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsMarkupShapes")
+    set_tests_properties(UnitTestsMarkupShapes PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    add_executable(UnitTestsLengthEntry
+        tst_lengthentrytest.cpp
+        ../Pdf4QtEditorPlugins/DimensionsPlugin/dimensiontool.cpp
+        ../Pdf4QtEditorPlugins/DimensionsPlugin/dimensionunits.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/lightingshapetool.cpp
+    )
+    target_include_directories(UnitTestsLengthEntry PRIVATE ${CMAKE_SOURCE_DIR}/Pdf4QtEditorPlugins/DimensionsPlugin ${CMAKE_SOURCE_DIR}/Pdf4QtEditorPlugins/FixtureCountPlugin)
+    target_link_libraries(UnitTestsLengthEntry PRIVATE Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)
+    set_target_properties(UnitTestsLengthEntry PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE OFF
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}
+    )
+    add_test(UnitTestsLengthEntry "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsLengthEntry")
+    set_tests_properties(UnitTestsLengthEntry PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
     add_executable(UnitTestsAnnotationIntegration tst_annotationintegrationtest.cpp)
     target_link_libraries(UnitTestsAnnotationIntegration PRIVATE Pdf4QtLibGui Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)
     set_target_properties(UnitTestsAnnotationIntegration PROPERTIES
@@ -529,6 +624,46 @@ if(NOT PDF4QT_BUILD_ONLY_CORE_LIBRARY)
     add_test(UnitTestsMarkupsList "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsMarkupsList")
     set_tests_properties(UnitTestsMarkupsList PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+    add_executable(UnitTestsMarkupAttachments tst_markupattachmentstest.cpp)
+    target_link_libraries(UnitTestsMarkupAttachments PRIVATE Pdf4QtLibGui Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)
+    set_target_properties(UnitTestsMarkupAttachments PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE OFF
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}
+    )
+    add_test(UnitTestsMarkupAttachments "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsMarkupAttachments")
+    set_tests_properties(UnitTestsMarkupAttachments PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    add_executable(UnitTestsPlanSet tst_plansettest.cpp)
+    target_link_libraries(UnitTestsPlanSet PRIVATE Pdf4QtLibGui Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)
+    set_target_properties(UnitTestsPlanSet PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE OFF
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}
+    )
+    add_test(UnitTestsPlanSet "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsPlanSet")
+    set_tests_properties(UnitTestsPlanSet PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    add_executable(UnitTestsMarkupColumns tst_markupcolumnstest.cpp)
+    target_link_libraries(UnitTestsMarkupColumns PRIVATE Pdf4QtLibGui Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)
+    set_target_properties(UnitTestsMarkupColumns PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE OFF
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}
+    )
+    add_test(UnitTestsMarkupColumns "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsMarkupColumns")
+    set_tests_properties(UnitTestsMarkupColumns PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    add_executable(UnitTestsSpaces tst_spacestest.cpp)
+    target_link_libraries(UnitTestsSpaces PRIVATE Pdf4QtLibGui Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)
+    set_target_properties(UnitTestsSpaces PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE OFF
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}
+    )
+    add_test(UnitTestsSpaces "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsSpaces")
+    set_tests_properties(UnitTestsSpaces PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
     add_executable(UnitTestsMarkupLayers tst_markuplayerstest.cpp)
     target_link_libraries(UnitTestsMarkupLayers PRIVATE Pdf4QtLibGui Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)
     set_target_properties(UnitTestsMarkupLayers PROPERTIES
@@ -539,6 +674,16 @@ if(NOT PDF4QT_BUILD_ONLY_CORE_LIBRARY)
     add_test(UnitTestsMarkupLayers "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsMarkupLayers")
     set_tests_properties(UnitTestsMarkupLayers PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+    add_executable(UnitTestsMarkupLegend tst_markuplegendtest.cpp)
+    target_link_libraries(UnitTestsMarkupLegend PRIVATE Pdf4QtLibGui Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)
+    set_target_properties(UnitTestsMarkupLegend PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE OFF
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}
+    )
+    add_test(UnitTestsMarkupLegend "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsMarkupLegend")
+    set_tests_properties(UnitTestsMarkupLegend PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
     add_executable(UnitTestsAnnotationFlattener tst_annotationflattenertest.cpp)
     target_link_libraries(UnitTestsAnnotationFlattener PRIVATE Pdf4QtLibGui Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)
     set_target_properties(UnitTestsAnnotationFlattener PROPERTIES
@@ -548,6 +693,16 @@ if(NOT PDF4QT_BUILD_ONLY_CORE_LIBRARY)
     )
     add_test(UnitTestsAnnotationFlattener "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsAnnotationFlattener")
     set_tests_properties(UnitTestsAnnotationFlattener PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    add_executable(UnitTestsVectorSnapshot tst_vectorsnapshottest.cpp)
+    target_link_libraries(UnitTestsVectorSnapshot PRIVATE Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)
+    set_target_properties(UnitTestsVectorSnapshot PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE OFF
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}
+    )
+    add_test(UnitTestsVectorSnapshot "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsVectorSnapshot")
+    set_tests_properties(UnitTestsVectorSnapshot PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
     add_executable(UnitTestsEstimate tst_estimatetest.cpp)
     target_link_libraries(UnitTestsEstimate PRIVATE Pdf4QtLibGui Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test ZLIB::ZLIB)
@@ -569,6 +724,16 @@ if(NOT PDF4QT_BUILD_ONLY_CORE_LIBRARY)
     add_test(UnitTestsToolChest "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsToolChest")
     set_tests_properties(UnitTestsToolChest PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+    add_executable(UnitTestsBluebeam tst_bluebeamtest.cpp)
+    target_link_libraries(UnitTestsBluebeam PRIVATE Pdf4QtLibCore Qt6::Gui Qt6::Test)
+    set_target_properties(UnitTestsBluebeam PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE OFF
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}
+    )
+    add_test(UnitTestsBluebeam "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsBluebeam")
+    set_tests_properties(UnitTestsBluebeam PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
     add_executable(UnitTestsThumbnailsDragDrop tst_thumbnailsdragdroptest.cpp)
     target_link_libraries(UnitTestsThumbnailsDragDrop PRIVATE Pdf4QtLibGui Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)
     set_target_properties(UnitTestsThumbnailsDragDrop PROPERTIES
@@ -589,6 +754,16 @@ if(NOT PDF4QT_BUILD_ONLY_CORE_LIBRARY)
     add_test(UnitTestsEditorTabs "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsEditorTabs")
     set_tests_properties(UnitTestsEditorTabs PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+    add_executable(UnitTestsUpdateChecker tst_updatecheckertest.cpp)
+    target_link_libraries(UnitTestsUpdateChecker PRIVATE Pdf4QtLibGui Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Network Qt6::Test)
+    set_target_properties(UnitTestsUpdateChecker PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE OFF
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}
+    )
+    add_test(UnitTestsUpdateChecker "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsUpdateChecker")
+    set_tests_properties(UnitTestsUpdateChecker PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
     add_executable(UnitTestsRibbon tst_ribbontest.cpp)
     target_link_libraries(UnitTestsRibbon PRIVATE Pdf4QtLibGui Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)
     set_target_properties(UnitTestsRibbon PROPERTIES
@@ -598,6 +773,16 @@ if(NOT PDF4QT_BUILD_ONLY_CORE_LIBRARY)
     )
     add_test(UnitTestsRibbon "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsRibbon")
     set_tests_properties(UnitTestsRibbon PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    add_executable(UnitTestsWorkspace tst_workspacetest.cpp)
+    target_link_libraries(UnitTestsWorkspace PRIVATE Pdf4QtLibGui Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)
+    set_target_properties(UnitTestsWorkspace PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE OFF
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}
+    )
+    add_test(UnitTestsWorkspace "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsWorkspace")
+    set_tests_properties(UnitTestsWorkspace PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
     add_executable(UnitTestsPrint tst_printtest.cpp)
     target_link_libraries(UnitTestsPrint PRIVATE Pdf4QtLibGui Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::PrintSupport Qt6::Test)
@@ -685,6 +870,16 @@ if(NOT PDF4QT_BUILD_ONLY_CORE_LIBRARY)
     )
     add_test(UnitTestsDynamicFillTool "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsDynamicFillTool")
     set_tests_properties(UnitTestsDynamicFillTool PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    add_executable(UnitTestsRevisionOverlay tst_revisionoverlaytest.cpp)
+    target_link_libraries(UnitTestsRevisionOverlay PRIVATE Pdf4QtLibGui Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)
+    set_target_properties(UnitTestsRevisionOverlay PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE OFF
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}
+    )
+    add_test(UnitTestsRevisionOverlay "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsRevisionOverlay")
+    set_tests_properties(UnitTestsRevisionOverlay PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
     add_executable(UnitTestsPageTextEdit tst_pagetextedittest.cpp)
     target_link_libraries(UnitTestsPageTextEdit PRIVATE Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)

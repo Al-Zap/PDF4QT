@@ -883,7 +883,7 @@ PDFAnnotationManipulator::EditablePoints PDFAnnotationManipulator::getEditablePo
         size_t minimalCount = isPolygon ? 3 : 2;
         size_t maximalCount = std::numeric_limits<size_t>::max();
 
-        if (!isPolygon && polygonalAnnotation->getIntent() == PDFPolygonalGeometryAnnotation::Intent::Dimension)
+        if (!isPolygon && polygonalAnnotation->getIntent() == PDFPolygonalGeometryAnnotation::Intent::Dimension && !polygonalAnnotation->isLengthMeasurement())
         {
             // Three points of a measurement are an angle (the second point is its vertex),
             // any other number of points is a measured length. Inserting or removing of

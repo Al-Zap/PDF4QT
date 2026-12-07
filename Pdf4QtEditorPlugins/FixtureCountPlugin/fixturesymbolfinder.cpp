@@ -34,6 +34,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <numeric>
@@ -266,6 +267,14 @@ public:
     /// larger filled rectangle, but their edges do not overlap).
     static QImage getEdges(const QImage& image);
 
+    /// Removes the confirmed symbols, whose ink overlaps the ink of another confirmed
+    /// symbol: both are parts of a larger symbol (two single heads back to back are
+    /// a double head, which is another fixture type)
+    /// \param candidates Confirmed symbols
+    /// \param sample Sample (without the margin) in the resolution of the confirmation
+    /// \param fineScale Scale of the image of the confirmation
+    static std::vector<Candidate> removeSharedInk(std::vector<Candidate> candidates, const QImage& sample, double fineScale);
+
     /// Adds a white margin around the sample. The symbol is expected to be isolated,
     /// so parts of larger shapes (ends of thick lines, filled rectangles), which
     /// look like the symbol only inside its bounding rectangle, are not found.
@@ -416,6 +425,16 @@ public:
 
     /// Minimal part of the edges of the template, which are not covered
     static constexpr double MIN_VISIBLE_EDGE_FRACTION = 0.75;
+
+    /// Pixel of a template darker than this level is the ink of the symbol (\ref removeSharedInk)
+    static constexpr float SHARED_INK_LEVEL = 128.0f;
+
+    /// Part of the ink of a symbol shared with another found symbol, by which
+    /// both are parts of a larger symbol (\ref removeSharedInk)
+    static constexpr double MIN_SHARED_INK_FRACTION = 0.03;
+
+    /// Part of the ink shared with another found symbol, above which it is the same symbol found twice
+    static constexpr double MAX_SHARED_INK_FRACTION = 0.5;
 
     /// Size of the cells, by which the candidates are grouped into the areas drawn
     /// for the confirmation, in pixels of the image of the confirmation
@@ -1906,13 +1925,91 @@ std::vector<FixtureSymbolFinderHelper::Candidate> FixtureSymbolFinderHelper::con
 
     for (const Candidate& candidate : refined)
     {
-        if (candidate.score >= settings.threshold && candidate.edgeScore >= settings.threshold - EDGE_THRESHOLD_TOLERANCE)
+        // The ink of a symbol crossed by a thin line matches very well, but the line
+        // disturbs its edges, then the edges can be lower by a larger tolerance
+        const bool isInkVerySimilar = candidate.score >= settings.threshold + EDGE_THRESHOLD_TOLERANCE;
+        const double edgeThreshold = settings.threshold - (isInkVerySimilar ? 2.0 : 1.0) * EDGE_THRESHOLD_TOLERANCE;
+        if (candidate.score >= settings.threshold && candidate.edgeScore >= edgeThreshold)
         {
             confirmed.push_back(candidate);
         }
     }
 
-    return confirmed;
+    return removeSharedInk(std::move(confirmed), sample, fineScale);
+}
+
+std::vector<FixtureSymbolFinderHelper::Candidate> FixtureSymbolFinderHelper::removeSharedInk(std::vector<Candidate> candidates, const QImage& sample, double fineScale)
+{
+    if (candidates.size() < 2 || sample.isNull())
+    {
+        return candidates;
+    }
+
+    // Pixels of the ink of each symbol in the image of the confirmation
+    std::vector<std::vector<QPoint>> inkPixels(candidates.size());
+    std::vector<QPoint> centers(candidates.size());
+    int maxRadius = 0;
+    for (size_t i = 0; i < candidates.size(); ++i)
+    {
+        const Candidate& candidate = candidates[i];
+        const RotatedTemplate tmpl = createTemplate(sample, candidate.angle, candidate.scale, candidate.mirrored);
+        centers[i] = QPoint(qFloor(candidate.center.x() * fineScale), qFloor(candidate.center.y() * fineScale));
+        maxRadius = std::max(maxRadius, tmpl.radius);
+        for (size_t j = 0; j < tmpl.values.size(); ++j)
+        {
+            if (tmpl.values[j] + tmpl.mean < SHARED_INK_LEVEL)
+            {
+                inkPixels[i].emplace_back(centers[i].x() + tmpl.offsetsX[j], centers[i].y() + tmpl.offsetsY[j]);
+            }
+        }
+        std::sort(inkPixels[i].begin(), inkPixels[i].end(), [](const QPoint& l, const QPoint& r) { return std::make_pair(l.y(), l.x()) < std::make_pair(r.y(), r.x()); });
+    }
+
+    // Two symbols of the drawing do not share their ink. Symbols, whose ink overlaps
+    // (two single heads back to back sharing the pole), are parts of a larger symbol
+    // (a double head), which is another fixture type.
+    const double sameSymbolDistance = 0.5 * std::min(sample.width(), sample.height());
+    std::vector<bool> isShared(candidates.size(), false);
+    std::vector<size_t> order(candidates.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::sort(order.begin(), order.end(), [&centers](size_t l, size_t r) { return centers[l].x() < centers[r].x(); });
+    for (size_t a = 0; a < order.size(); ++a)
+    {
+        const size_t i = order[a];
+        for (size_t b = a + 1; b < order.size() && centers[order[b]].x() - centers[i].x() <= 2 * maxRadius; ++b)
+        {
+            const size_t j = order[b];
+            // Matches of the same symbol (they are suppressed later) are not parts of a larger symbol
+            const QPoint delta = centers[j] - centers[i];
+            if (std::abs(delta.y()) > 2 * maxRadius || std::hypot(delta.x(), delta.y()) < sameSymbolDistance)
+            {
+                continue;
+            }
+
+            std::vector<QPoint> sharedPixels;
+            std::set_intersection(inkPixels[i].cbegin(), inkPixels[i].cend(), inkPixels[j].cbegin(), inkPixels[j].cend(), std::back_inserter(sharedPixels),
+                                  [](const QPoint& l, const QPoint& r) { return std::make_pair(l.y(), l.x()) < std::make_pair(r.y(), r.x()); });
+            const size_t minimalInk = std::min(inkPixels[i].size(), inkPixels[j].size());
+            // Most of the ink shared means the same symbol found twice (it is suppressed later)
+            const double sharedFraction = minimalInk > 0 ? double(sharedPixels.size()) / minimalInk : 0.0;
+            if (!sharedPixels.empty() && sharedFraction >= MIN_SHARED_INK_FRACTION && sharedFraction <= MAX_SHARED_INK_FRACTION)
+            {
+                isShared[i] = true;
+                isShared[j] = true;
+            }
+        }
+    }
+
+    std::vector<Candidate> result;
+    result.reserve(candidates.size());
+    for (size_t i = 0; i < candidates.size(); ++i)
+    {
+        if (!isShared[i])
+        {
+            result.push_back(candidates[i]);
+        }
+    }
+    return result;
 }
 
 QRect FixtureSymbolFinder::getInkBoundingRect(const QImage& image, const QRect& rect)

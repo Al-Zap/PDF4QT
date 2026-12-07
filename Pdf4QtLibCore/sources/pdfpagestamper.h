@@ -195,9 +195,11 @@ public:
     enum StampKind
     {
         None = 0x0000,
-        HeaderFooter = 0x0001,      ///< Headers and footers (also Bates numbers)
+        HeaderFooter = 0x0001,      ///< Headers and footers (without the variable {bates})
         Watermark = 0x0002,         ///< Watermarks
-        AllKinds = HeaderFooter | Watermark
+        Bates = 0x0004,             ///< Bates numbers (headers and footers with the variable {bates})
+        HeaderFooterAndBates = HeaderFooter | Bates,
+        AllKinds = HeaderFooter | Watermark | Bates
     };
     Q_DECLARE_FLAGS(StampKinds, StampKind)
 
@@ -231,10 +233,13 @@ public:
     };
 
     /// Adds headers and footers to the pages. Bates numbers increase over the stamped pages.
+    /// Headers and footers with the variable {bates} are Bates numbers, they are a stamp
+    /// of their own kind (\p Bates), so Bates numbers and other headers and footers are
+    /// replaced independently.
     /// \param document Document
     /// \param settings Settings of headers and footers
     /// \param pageIndices Indices of the pages (zero based), empty vector means all pages
-    /// \param replaceExisting Removes the headers and footers previously added by this class
+    /// \param replaceExisting Removes the headers and footers (or the Bates numbers) previously added by this class
     static Result addHeaderFooter(const PDFDocument* document,
                                   const PDFHeaderFooterSettings& settings,
                                   std::vector<PDFInteger> pageIndices,

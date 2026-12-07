@@ -1,0 +1,149 @@
+// MIT License
+//
+// Copyright (c) 2018-2026 Jakub Melka and Contributors
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+#ifndef PDFXLSXWRITER_H
+#define PDFXLSXWRITER_H
+
+#include "pdfglobal.h"
+
+#include <QString>
+#include <QByteArray>
+
+#include <vector>
+
+namespace pdf
+{
+
+/// Writer of simple Excel workbooks (XLSX, Office Open XML spreadsheets).
+/// The workbook is a set of sheets with texts, numbers and formulas (with
+/// cached values, the spreadsheet calculates them again when the file is
+/// opened) and a fixed set of cell styles. Texts are written as inline strings,
+/// so a text starting with '=' is never evaluated as a formula.
+///
+/// An existing workbook can be updated in place (\ref update): the sheets of
+/// this workbook replace the sheets with the same names, missing sheets are
+/// added and all other sheets of the existing workbook (with their formulas,
+/// styles, charts, ...) are kept, so the user's own sheets referring to the
+/// written sheets are refreshed by the new values.
+class PDF4QTLIBCORESHARED_EXPORT PDFXlsxWorkbook
+{
+public:
+    /// Styles of the cells
+    enum Style
+    {
+        StyleDefault = 0,
+        StyleBold = 1,
+        StyleNumber = 2,        ///< #,##0.00
+        StyleCurrency = 3,      ///< currency of the locale, two decimals
+        StyleBoldCurrency = 4,
+        StylePercent = 5,       ///< 0.00%
+        StyleTitle = 6,         ///< bold, larger font
+        StyleInteger = 7,       ///< #,##0
+        StyleBoldNumber = 8,    ///< bold #,##0.00
+        StyleOneDecimal = 9,    ///< 0.0 (values of the calculation points of the photometric plans)
+        StyleCount
+    };
+
+    /// Cell of a sheet
+    struct Cell
+    {
+        enum class Type
+        {
+            Empty,
+            Text,
+            Number,
+            Formula
+        };
+
+        Type type = Type::Empty;
+        QString text;           ///< Text, or the formula (without the leading '=')
+        double value = 0.0;     ///< Number, or the cached value of the formula
+        int style = StyleDefault;
+
+        static Cell createText(QString text, int style = StyleDefault) { return Cell{ Type::Text, std::move(text), 0.0, style }; }
+        static Cell createNumber(double value, int style = StyleDefault) { return Cell{ Type::Number, QString(), value, style }; }
+        static Cell createFormula(QString formula, double value, int style = StyleDefault) { return Cell{ Type::Formula, std::move(formula), value, style }; }
+    };
+
+    using Row = std::vector<Cell>;
+
+    struct Sheet
+    {
+        QString name;
+        std::vector<Row> rows;
+        std::vector<int> columnWidths;  ///< Widths of the columns in characters (0 = default)
+        int frozenRows = 0;             ///< Count of the rows frozen at the top (header)
+    };
+
+    /// Adds a sheet. The name is sanitized (characters not allowed in the sheet
+    /// names are removed, at most 31 characters) and made unique within the workbook.
+    /// Returns the final name of the sheet, which is used in the formulas.
+    QString addSheet(const QString& name, std::vector<Row> rows, std::vector<int> columnWidths = { }, int frozenRows = 0);
+
+    const std::vector<Sheet>& getSheets() const { return m_sheets; }
+
+    /// Creates a new workbook (XLSX data)
+    QByteArray create(bool compress = true) const;
+
+    /// Updates the existing workbook. The sheets of this workbook replace the
+    /// sheets of the existing workbook with the same names (case insensitive),
+    /// missing sheets are appended. Other sheets, defined names, shared strings
+    /// and styles of the existing workbook are kept. Cached values of all
+    /// formulas are recalculated when the workbook is opened.
+    /// \param existingData Data of the existing workbook
+    /// \param[out] data Updated workbook
+    /// \param errorMessage Error message, if the existing workbook can't be read
+    /// \returns true, if the workbook has been updated
+    bool update(const QByteArray& existingData, QByteArray& data, QString* errorMessage, bool compress = true) const;
+
+    /// Writes the workbook to the file. If \p updateExisting is true and the file
+    /// exists, it is updated (\ref update), otherwise a new workbook is written.
+    bool writeFile(const QString& fileName, bool updateExisting, QString* errorMessage) const;
+
+    /// Returns the name of the column (0 = A, 26 = AA)
+    static QString getColumnName(int column);
+
+    /// Returns the reference of a cell ("C5", row and column are zero based)
+    static QString getCellReference(int row, int column, bool absolute = false);
+
+    /// Returns a formula string literal ("text" with doubled quotes)
+    static QString quoteFormulaText(const QString& text);
+
+    /// Returns a criterion of COUNTIFS / SUMIFS matching exactly the text
+    /// (wildcards and comparison operators of the text are escaped)
+    static QString getExactCriterion(const QString& text);
+
+    /// Returns the sheet name for the formulas ('Sheet Name' with doubled apostrophes)
+    static QString quoteSheetName(const QString& name);
+
+    /// Removes the characters, which are not allowed in a sheet name, and shortens it to 31 characters
+    static QString sanitizeSheetName(const QString& name);
+
+private:
+    QByteArray createSheet(const Sheet& sheet, int styleOffset) const;
+
+    std::vector<Sheet> m_sheets;
+};
+
+}   // namespace pdf
+
+#endif // PDFXLSXWRITER_H

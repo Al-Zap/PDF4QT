@@ -35,6 +35,7 @@
 #include "pdffont.h"
 #include "pdfconstants.h"
 #include "pdfoptionalcontent.h"
+#include "pdfwidgettool.h"
 
 #include <QtTest>
 #include <QBuffer>
@@ -63,6 +64,8 @@ private slots:
     void documentDoesNotHoldSourceData();
     void thinLinesOfThumbnailsAreLight();
     void textLayoutIsCancelledByDocumentChange();
+    void zoomBoxFitsAndCentersRectangle();
+    void zoomBoxToolZoomsByDrag();
 };
 
 struct DrawSpaceFixture
@@ -1239,6 +1242,96 @@ void DrawSpaceTest::textLayoutIsCancelledByDocumentChange()
     {
         QVERIFY2(stopTime < fullTime / 2, qPrintable(QString("Stopped in %1 ms, whole text layout in %2 ms").arg(stopTime).arg(fullTime)));
     }
+}
+
+void DrawSpaceTest::zoomBoxFitsAndCentersRectangle()
+{
+    pdf::PDFDocumentBuilder builder;
+    builder.appendPage(QRectF(0, 0, 2592, 1728));      // 36 x 24 in sheet
+    const pdf::PDFObjectReference rotatedPage = builder.appendPage(QRectF(0, 0, 2592, 1728));
+    builder.setPageRotation(rotatedPage, pdf::PageRotation::Rotate90);
+    builder.appendPage(QRectF(0, 0, 2592, 1728));
+
+    for (pdf::PageLayout layout : { pdf::PageLayout::OneColumn, pdf::PageLayout::SinglePage })
+    {
+        DrawSpaceFixture fixture(builder.build(), layout, QSize(1000, 700));
+        fixture.performOperation(pdf::PDFDrawWidgetProxy::ZoomFit);
+        pdf::PDFDrawWidgetProxy* proxy = fixture.widget.getDrawWidgetProxy();
+        const QRect view = fixture.widget.getDrawWidget()->getWidget()->rect();
+
+        for (pdf::PDFInteger pageIndex : { 0, 1, 2 })
+        {
+            // A detail of the sheet, wider than high on the page (higher than wide on the rotated page)
+            const QRectF detail(1800, 300, 240, 120);
+            const pdf::PDFReal zoomBefore = proxy->getZoom();
+            proxy->zoomToPageRectangle(pageIndex, detail);
+            fixture.settle();
+
+            const pdf::PDFWidgetSnapshot snapshot = proxy->getSnapshot();
+            const pdf::PDFWidgetSnapshot::SnapshotItem* item = snapshot.getPageSnapshot(pageIndex);
+            QVERIFY(item);
+            const QRectF mapped = item->pageToDeviceMatrix.mapRect(detail);
+
+            // The detail fills the view in one direction, it fits in the other one, and it is centered
+            QVERIFY2(proxy->getZoom() > zoomBefore, qPrintable(QString("page %1").arg(pageIndex)));
+            QVERIFY2(mapped.width() <= view.width() + 1 && mapped.height() <= view.height() + 1, qPrintable(QString("page %1: %2 x %3").arg(pageIndex).arg(mapped.width()).arg(mapped.height())));
+            QVERIFY2(qMax(mapped.width() / view.width(), mapped.height() / view.height()) > 0.9, qPrintable(QString("page %1: %2 x %3").arg(pageIndex).arg(mapped.width()).arg(mapped.height())));
+            QVERIFY2(QLineF(mapped.center(), QRectF(view).center()).length() < 3.0, qPrintable(QString("page %1: center %2 %3").arg(pageIndex).arg(mapped.center().x()).arg(mapped.center().y())));
+
+            fixture.performOperation(pdf::PDFDrawWidgetProxy::ZoomFit);
+        }
+
+        // Invalid input does nothing
+        const pdf::PDFReal zoom = proxy->getZoom();
+        proxy->zoomToPageRectangle(7, QRectF(0, 0, 10, 10));
+        proxy->zoomToPageRectangle(0, QRectF());
+        QCOMPARE(proxy->getZoom(), zoom);
+    }
+}
+
+void DrawSpaceTest::zoomBoxToolZoomsByDrag()
+{
+    DrawSpaceFixture fixture(createDocument(2), pdf::PageLayout::OneColumn, QSize(800, 600));
+    fixture.performOperation(pdf::PDFDrawWidgetProxy::ZoomFitWidth);
+    pdf::PDFDrawWidgetProxy* proxy = fixture.widget.getDrawWidgetProxy();
+
+    QAction zoomBoxAction;
+    zoomBoxAction.setCheckable(true);
+    // The predefined tools need all their actions
+    std::array<QAction, 10> otherActions;
+    pdf::PDFToolManager::Actions actions{ &otherActions[0], &otherActions[1], &otherActions[2], &otherActions[3], &otherActions[4],
+                                          &otherActions[5], &otherActions[6], &otherActions[7], &otherActions[8], &otherActions[9], &zoomBoxAction };
+    pdf::PDFToolManager tools(proxy, actions, nullptr, &fixture.widget);
+    tools.setDocument(pdf::PDFModifiedDocument(&fixture.document, nullptr));
+    fixture.widget.setToolManager(&tools);
+
+    QVERIFY(zoomBoxAction.isEnabled());
+    zoomBoxAction.trigger();
+    QVERIFY(tools.getActiveTool());
+    QVERIFY(zoomBoxAction.isChecked());
+
+    // Drag a rectangle of 100 x 50 pixels: it becomes about 8 times larger
+    QWidget* drawWidget = fixture.widget.getDrawWidget()->getWidget();
+    const pdf::PDFReal zoomBefore = proxy->getZoom();
+    auto sendMouseEvent = [drawWidget](QEvent::Type type, QPoint position, Qt::MouseButtons buttons)
+    {
+        const Qt::MouseButton button = type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton;
+        QMouseEvent event(type, position, drawWidget->mapToGlobal(position), button, buttons, Qt::NoModifier);
+        QApplication::sendEvent(drawWidget, &event);
+    };
+    sendMouseEvent(QEvent::MouseMove, QPoint(200, 150), Qt::NoButton);
+    sendMouseEvent(QEvent::MouseButtonPress, QPoint(200, 150), Qt::LeftButton);
+    sendMouseEvent(QEvent::MouseMove, QPoint(300, 200), Qt::LeftButton);
+    sendMouseEvent(QEvent::MouseButtonRelease, QPoint(300, 200), Qt::NoButton);
+    fixture.settle();
+
+    QVERIFY2(proxy->getZoom() > zoomBefore * 6.0, qPrintable(QString("%1 -> %2").arg(zoomBefore).arg(proxy->getZoom())));
+
+    // The tool is used for one zoom
+    QTRY_VERIFY(!tools.getActiveTool());
+    QVERIFY(!zoomBoxAction.isChecked());
+
+    fixture.widget.setToolManager(nullptr);
 }
 
 QTEST_MAIN(DrawSpaceTest)

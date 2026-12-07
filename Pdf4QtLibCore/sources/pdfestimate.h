@@ -49,12 +49,14 @@ enum class PDFCostCategory
 
 /// What quantity of the takeoff drives an assembly: the number of the markups
 /// (fixtures of a type, pole bases), their total length (trench, conduit, wire)
-/// or their total area (concrete, restoration)
+/// or their total area (concrete, restoration), or the total of a custom column
+/// of the markups list (trench volume in cu yd, labor hours)
 enum class PDFAssemblyBasis
 {
     Count,
     Length,
     Area,
+    Column,
     LastBasis
 };
 
@@ -94,6 +96,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFAssembly
     PDFAssemblyBasis basis = PDFAssemblyBasis::Count;
     QString unit;               ///< Unit of the length (ft, m, ...) or of the area (sq ft, sq m); empty for counts
     std::vector<PDFAssemblyComponent> components;
+    QString column;             ///< Name of the custom column of PDFAssemblyBasis::Column (its total is the quantity)
 
     bool operator==(const PDFAssembly&) const = default;
 
@@ -154,6 +157,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateLibrary
 /// row without a price (no assembly, or its quantity can't be converted)
 struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateLine
 {
+    QString space;                  ///< Space of the takeoff row (empty, if the takeoff is not grouped by the spaces)
     QString takeoffLabel;           ///< Label of the takeoff (fixture type, subject)
     PDFMarkupKind kind = PDFMarkupKind::Other;
     PDFReal takeoffQuantity = 0.0;  ///< Quantity of the takeoff in the unit of the assembly
@@ -196,6 +200,14 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimate
     PDFReal total = 0.0;
     int unpricedCount = 0;          ///< Number of takeoff rows without a price
 
+    /// Subtotals of the spaces (before the tax and the markup), in the order of the
+    /// lines. Empty, if the takeoff is not grouped by the spaces. The markups
+    /// outside of all spaces have an empty name.
+    std::vector<std::pair<QString, PDFReal>> spaceSubtotals;
+
+    /// Returns true, if the lines are grouped by the spaces
+    bool hasSpaces() const { return !spaceSubtotals.empty(); }
+
     /// Totals of the cost items, ordered by the category and by the name
     std::vector<PDFEstimateItemTotal> getItemTotals() const;
 };
@@ -209,12 +221,17 @@ public:
 
     /// Prices the takeoff summary. Each summary row is priced by each assembly
     /// with the same name, whose basis the row has (a count is always there,
-    /// a length and an area only for the measurements). Lengths and areas are
-    /// converted to the unit of the assembly.
+    /// a length and an area only for the measurements, a column total only when
+    /// the markups have values of the column, see PDFMarkupColumn). Lengths and
+    /// areas are converted to the unit of the assembly.
     static PDFEstimate calculate(const PDFEstimateLibrary& library, const PDFMarkupsSummaryItems& takeoff);
 
     /// Prices the markups (takeoff summary of the markups)
-    static PDFEstimate calculate(const PDFEstimateLibrary& library, const PDFMarkupsListItems& markups);
+    /// \param library Price library
+    /// \param markups Markups
+    /// \param bySpace Takeoff is priced for each space separately (see PDFMarkupsList::summarize),
+    ///        the estimate has the subtotals of the spaces
+    static PDFEstimate calculate(const PDFEstimateLibrary& library, const PDFMarkupsListItems& markups, bool bySpace = false);
 
     /// Converts a length between the units (ft, in, yd, mi, mm, cm, m, km).
     /// Returns false, if a unit is not known. Equal units need no conversion.
@@ -244,7 +261,9 @@ public:
     /// the dollar is used)
     static QString formatCurrency(PDFReal value);
 
-    /// Creates the table of the estimate: header, lines, empty row and the totals
+    /// Creates the table of the estimate: header, lines, empty row and the totals.
+    /// If the estimate is grouped by the spaces, the last column is the space
+    /// and the subtotals of the spaces precede the totals.
     static std::vector<QStringList> createTable(const PDFEstimate& estimate);
 
     /// Creates the material list (totals of the cost items) with a header

@@ -34,6 +34,8 @@
 #include "pdfutils.h"
 #include "pdfmarkupslistwidget.h"
 #include "pdfestimatelibrarydialog.h"
+#include "pdfdocxexporter.h"
+#include "pdfxlsxwriter.h"
 
 #include <QtTest>
 #include <QBuffer>
@@ -45,6 +47,7 @@
 #include <QListWidget>
 #include <QTemporaryDir>
 #include <QItemSelectionModel>
+#include <QXmlStreamReader>
 
 using namespace pdf;
 
@@ -77,8 +80,32 @@ private slots:
     void widgetSetsStatus();
     void widgetSelectionIsSynchronized();
     void widgetEstimate();
+    void takeoffWorkbook();
+    void takeoffWorkbookUpdatesExistingWorkbook();
+    void takeoffWorkbookUpdateErrors();
+    void widgetExportsTakeoffWorkbook();
 
 private:
+    /// Cell of a read workbook
+    struct XlsxCell
+    {
+        QString value;      ///< Text or the (cached) value
+        QString formula;
+        int style = 0;
+    };
+
+    using XlsxSheet = std::map<QString, XlsxCell>;
+
+    /// Reads the sheets of a workbook (name of the sheet -> cells), the order of
+    /// the sheets is returned in \p sheetNames
+    static std::map<QString, XlsxSheet> readWorkbook(const QByteArray& data, QStringList* sheetNames = nullptr);
+
+    /// Returns a file of the ZIP archive
+    static QByteArray getZipFile(const QByteArray& archive, const QString& name);
+
+    /// Finds the row of the sheet with the text in the column A, returns the row number (1 based) or 0
+    static int findRow(const XlsxSheet& sheet, const QString& text, const QString& secondColumnText = QString());
+
     /// Test document: two pages with labels, various markups
     struct TestDocument
     {
@@ -609,7 +636,7 @@ void MarkupsListTest::csvExport()
     const std::vector<QStringList> table = PDFMarkupsList::createTable(items);
 
     QCOMPARE(table.size(), items.size() + 1);
-    QCOMPARE(table.front().size(), 18);
+    QCOMPARE(table.front().size(), 20);
     const int scaleColumn = int(table.front().indexOf(QString("Scale")));
     QVERIFY(scaleColumn > 0);
     for (size_t i = 0; i < items.size(); ++i)
@@ -822,6 +849,19 @@ void MarkupsListTest::widgetSetsStatus()
     // Status column shows the status
     const QModelIndex statusIndex = table->model()->index(1, PDFMarkupsList::ColumnStatus);
     QCOMPARE(statusIndex.data().toString(), PDFMarkupsList::getStatusName(PDFMarkupStatus::Done));
+
+    // Keys 1 - 5 in the list set the status of the selected rows
+    QAction* rejectAction = table->findChild<QAction*>("actionMarkupStatusKey3");
+    QVERIFY(rejectAction);
+    QCOMPARE(rejectAction->shortcut(), QKeySequence(Qt::Key_3));
+    QCOMPARE(rejectAction->shortcutContext(), Qt::WidgetShortcut);
+    QVERIFY(table->actions().contains(rejectAction));
+    rejectAction->trigger();
+    QCOMPARE(spy.count(), 3);
+    QCOMPARE(findItem(list->getItems(), selected)->status, PDFMarkupStatus::Rejected);
+    QVERIFY(table->findChild<QAction*>("actionMarkupStatusKey1"));
+    QVERIFY(table->findChild<QAction*>("actionMarkupStatusKey5"));
+    QVERIFY(!table->findChild<QAction*>("actionMarkupStatusKey6"));
 }
 
 void MarkupsListTest::widgetSelectionIsSynchronized()
@@ -957,6 +997,450 @@ void MarkupsListTest::widgetEstimate()
     dialog.reset(list->createPriceLibraryDialog(&lengthLine));
     QCOMPARE(dialog->getSelectedAssembly()->basis, PDFAssemblyBasis::Length);
     QCOMPARE(dialog->getSelectedAssembly()->unit, QString("m"));
+}
+
+QByteArray MarkupsListTest::getZipFile(const QByteArray& archive, const QString& name)
+{
+    std::vector<std::pair<QString, QByteArray>> files;
+    if (!PDFDocxExporter::readZipArchive(archive, files))
+    {
+        return QByteArray();
+    }
+
+    for (const auto& file : files)
+    {
+        if (file.first == name)
+        {
+            return file.second;
+        }
+    }
+    return QByteArray();
+}
+
+std::map<QString, MarkupsListTest::XlsxSheet> MarkupsListTest::readWorkbook(const QByteArray& data, QStringList* sheetNames)
+{
+    std::map<QString, XlsxSheet> result;
+
+    // Relationships of the workbook: id -> target
+    std::map<QString, QString> targets;
+    QXmlStreamReader relationshipsReader(getZipFile(data, "xl/_rels/workbook.xml.rels"));
+    while (!relationshipsReader.atEnd())
+    {
+        if (relationshipsReader.readNext() == QXmlStreamReader::StartElement && relationshipsReader.name() == QLatin1String("Relationship"))
+        {
+            targets[relationshipsReader.attributes().value("Id").toString()] = relationshipsReader.attributes().value("Target").toString();
+        }
+    }
+
+    QXmlStreamReader workbookReader(getZipFile(data, "xl/workbook.xml"));
+    while (!workbookReader.atEnd())
+    {
+        if (workbookReader.readNext() == QXmlStreamReader::StartElement && workbookReader.name() == QLatin1String("sheet"))
+        {
+            const QString name = workbookReader.attributes().value("name").toString();
+            const QString id = workbookReader.attributes().value("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id").toString();
+            if (sheetNames)
+            {
+                *sheetNames << name;
+            }
+
+            XlsxSheet& sheet = result[name];
+            const QString target = targets[id];
+            QXmlStreamReader reader(getZipFile(data, target.startsWith('/') ? target.mid(1) : "xl/" + target));
+            QString reference;
+            while (!reader.atEnd())
+            {
+                reader.readNext();
+                if (!reader.isStartElement())
+                {
+                    continue;
+                }
+
+                if (reader.name() == QLatin1String("c"))
+                {
+                    reference = reader.attributes().value("r").toString();
+                    sheet[reference].style = reader.attributes().value("s").toInt();
+                }
+                else if (reader.name() == QLatin1String("f"))
+                {
+                    sheet[reference].formula = reader.readElementText();
+                }
+                else if (reader.name() == QLatin1String("v") || reader.name() == QLatin1String("t"))
+                {
+                    sheet[reference].value = reader.readElementText();
+                }
+            }
+        }
+    }
+
+    return result;
+}
+
+int MarkupsListTest::findRow(const XlsxSheet& sheet, const QString& text, const QString& secondColumnText)
+{
+    for (const auto& [reference, cell] : sheet)
+    {
+        if (reference.startsWith('A') && reference.at(1).isDigit() && cell.value == text)
+        {
+            const int row = reference.mid(1).toInt();
+            if (secondColumnText.isEmpty())
+            {
+                return row;
+            }
+
+            auto it = sheet.find(QString("C%1").arg(row));
+            if (it != sheet.cend() && it->second.value == secondColumnText)
+            {
+                return row;
+            }
+        }
+    }
+    return 0;
+}
+
+void MarkupsListTest::takeoffWorkbook()
+{
+    const TestDocument test = createTestDocument();
+    const PDFMarkupsListItems items = PDFMarkupsList::collect(&test.document);
+    const PDFXlsxWorkbook workbook = PDFMarkupsList::createTakeoffWorkbook(items, "Site Lighting");
+
+    QStringList sheetNames;
+    const std::map<QString, XlsxSheet> sheets = readWorkbook(workbook.create(), &sheetNames);
+    QCOMPARE(sheetNames, QStringList({ "Takeoff Summary", "All Markups", "LT-1", "LT-2" }));
+
+    // Summary: items in the rows, sheets in the columns, total of the row as a formula
+    const XlsxSheet& summary = sheets.at("Takeoff Summary");
+    QCOMPARE(summary.at("A1").value, QString("Takeoff Summary - Site Lighting"));
+    QCOMPARE(summary.at("A3").value, QString("Item"));
+    QCOMPARE(summary.at("E3").value, QString("LT-1"));
+    QCOMPARE(summary.at("F3").value, QString("LT-2"));
+    QCOMPARE(summary.at("G3").value, QString("Total"));
+
+    // Fixture A1 is on both sheets, B2 only on the second one
+    QCOMPARE(summary.at("A4").value, QString("A1"));
+    QCOMPARE(summary.at("C4").value, QString("Count"));
+    QCOMPARE(summary.at("D4").value, QString("ea"));
+    QCOMPARE(summary.at("E4").value, QString("1"));
+    QCOMPARE(summary.at("E4").formula, QString("COUNTIFS('All Markups'!$B:$B,1,'All Markups'!$C:$C,\"=Count\",'All Markups'!$D:$D,\"=A1\")"));
+    QCOMPARE(summary.at("F4").value, QString("1"));
+    QCOMPARE(summary.at("G4").formula, QString("SUM(E4:F4)"));
+    QCOMPARE(summary.at("G4").value, QString("2"));
+    QCOMPARE(summary.at("A5").value, QString("B2"));
+    QVERIFY(!summary.count("E5"));
+    QCOMPARE(summary.at("G5").value, QString("1"));
+
+    // Measured length is summed by its unit
+    const int conduitRow = findRow(summary, "Conduit", "Length");
+    QVERIFY(conduitRow > 0);
+    QCOMPARE(summary.at(QString("D%1").arg(conduitRow)).value, QString("ft"));
+    QCOMPARE(summary.at(QString("E%1").arg(conduitRow)).value.toDouble(), 1.75);
+    QVERIFY(summary.at(QString("E%1").arg(conduitRow)).formula.startsWith("SUMIFS('All Markups'!$G:$G,"));
+    QVERIFY(summary.at(QString("E%1").arg(conduitRow)).formula.endsWith(",'All Markups'!$H:$H,\"=ft\")"));
+    QCOMPARE(summary.at(QString("G%1").arg(conduitRow)).value.toDouble(), 1.75);
+
+    const int parkingRow = findRow(summary, "Parking", "Area");
+    QVERIFY(parkingRow > 0);
+    QCOMPARE(summary.at(QString("F%1").arg(parkingRow)).value.toDouble(), 1.0);
+    QCOMPARE(summary.at(QString("D%1").arg(parkingRow)).value, QString("sq ft"));
+
+    // All markups: numeric page and measured values, a text starting with '=' is not a formula
+    const XlsxSheet& markups = sheets.at("All Markups");
+    QCOMPARE(markups.at("B1").value, QString("Page"));
+    QCOMPARE(markups.at("D1").value, QString("Item"));
+    QCOMPARE(markups.at("G1").value, QString("Length"));
+    int formulaTexts = 0;
+    for (const auto& [reference, cell] : markups)
+    {
+        QVERIFY(cell.formula.isEmpty());
+        if (cell.value == "=SUM(A1:A2)")
+        {
+            ++formulaTexts;
+        }
+    }
+    QCOMPARE(formulaTexts, 1);
+    QCOMPARE(markups.size() > items.size() * 5, true);
+
+    // Sheet of the plan set: its summary and its markups
+    const XlsxSheet& sheet2 = sheets.at("LT-2");
+    QCOMPARE(sheet2.at("A1").value, QString("LT-2"));
+    QCOMPARE(findRow(sheet2, "A1", "Count"), 4);
+    QCOMPARE(sheet2.at("E4").value, QString("1"));
+    QVERIFY(sheet2.at("E4").formula.startsWith("COUNTIFS('All Markups'!$B:$B,2,"));
+    QVERIFY(findRow(sheet2, "Conduit") == 0);
+    QVERIFY(findRow(sheet2, "Sheet") > 4);
+
+    // Without the sheet tabs, wildcards in the labels are escaped
+    PDFMarkupsListItems wildcardItems = items;
+    for (PDFMarkupsListItem& item : wildcardItems)
+    {
+        if (item.subject == "B2")
+        {
+            item.subject = "B*?~";
+        }
+    }
+    QStringList wildcardSheetNames;
+    const std::map<QString, XlsxSheet> wildcardSheets = readWorkbook(PDFMarkupsList::createTakeoffWorkbook(wildcardItems, QString(), false).create(), &wildcardSheetNames);
+    QCOMPARE(wildcardSheetNames, QStringList({ "Takeoff Summary", "All Markups" }));
+    const XlsxSheet& wildcardSummary = wildcardSheets.at("Takeoff Summary");
+    QCOMPARE(wildcardSummary.at("A1").value, QString("Takeoff Summary"));
+    const int wildcardRow = findRow(wildcardSummary, "B*?~");
+    QVERIFY(wildcardRow > 0);
+    QVERIFY(wildcardSummary.at(QString("F%1").arg(wildcardRow)).formula.endsWith("\"=B~*~?~~\")"));
+
+    // Empty takeoff is still a valid workbook
+    const std::map<QString, XlsxSheet> empty = readWorkbook(PDFMarkupsList::createTakeoffWorkbook({ }, QString()).create());
+    QCOMPARE(empty.size(), size_t(2));
+}
+
+void MarkupsListTest::takeoffWorkbookUpdatesExistingWorkbook()
+{
+    // A workbook saved by a spreadsheet: shared strings, calculation chain, own
+    // styles, an old takeoff sheet with a comment and the user's own sheet
+    // referring to the takeoff
+    const QByteArray contentTypes =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
+        "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
+        "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
+        "<Default Extension=\"xml\" ContentType=\"application/xml\"/>"
+        "<Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>"
+        "<Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>"
+        "<Override PartName=\"/xl/worksheets/sheet2.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>"
+        "<Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>"
+        "<Override PartName=\"/xl/sharedStrings.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml\"/>"
+        "<Override PartName=\"/xl/calcChain.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.calcChain+xml\"/>"
+        "<Override PartName=\"/xl/comments1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml\"/>"
+        "</Types>";
+    const QByteArray packageRelationships =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+        "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/>"
+        "</Relationships>";
+    const QByteArray workbook =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
+        "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">"
+        "<bookViews><workbookView activeTab=\"1\"/></bookViews>"
+        "<sheets><sheet name=\"Bid\" sheetId=\"3\" r:id=\"rId2\"/><sheet name=\"takeoff summary\" sheetId=\"7\" r:id=\"rId1\"/></sheets>"
+        "<definedNames><definedName name=\"Fixtures\">'Takeoff Summary'!$G$4</definedName></definedNames>"
+        "<calcPr calcId=\"191029\"/>"
+        "</workbook>";
+    const QByteArray workbookRelationships =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+        "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/>"
+        "<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"/xl/worksheets/sheet2.xml\"/>"
+        "<Relationship Id=\"rId3\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>"
+        "<Relationship Id=\"rId4\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings\" Target=\"sharedStrings.xml\"/>"
+        "<Relationship Id=\"rId5\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/calcChain\" Target=\"calcChain.xml\"/>"
+        "</Relationships>";
+    const QByteArray styles =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
+        "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
+        "<numFmts count=\"1\"><numFmt numFmtId=\"170\" formatCode=\"0.0\"/></numFmts>"
+        "<fonts count=\"2\"><font><sz val=\"11\"/><name val=\"Aptos\"/></font><font><i/><sz val=\"11\"/><name val=\"Aptos\"/></font></fonts>"
+        "<fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills>"
+        "<borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders>"
+        "<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>"
+        "<cellXfs count=\"2\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/><xf numFmtId=\"170\" fontId=\"1\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/></cellXfs>"
+        "</styleSheet>";
+    const QByteArray sharedStrings =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
+        "<sst xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" count=\"2\" uniqueCount=\"2\"><si><t>Fixtures A1</t></si><si><t xml:space=\"preserve\"> Unit price </t></si></sst>";
+    const QByteArray oldTakeoff =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
+        "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData><row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>Old takeoff</t></is></c></row></sheetData></worksheet>";
+    const QByteArray oldTakeoffRelationships =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+        "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments\" Target=\"../comments1.xml\"/>"
+        "</Relationships>";
+    const QByteArray bid =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
+        "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>"
+        "<row r=\"1\"><c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"B1\" s=\"1\"><f>'Takeoff Summary'!G4</f><v>5</v></c></row>"
+        "<row r=\"2\"><c r=\"A2\" t=\"s\"><v>1</v></c><c r=\"B2\"><v>120</v></c></row>"
+        "</sheetData></worksheet>";
+    const QByteArray calculationChain =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
+        "<calcChain xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><c r=\"B1\" i=\"3\"/></calcChain>";
+    const QByteArray comments =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
+        "<comments xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"/>";
+
+    std::vector<std::pair<QString, QByteArray>> files = {
+        { "[Content_Types].xml", contentTypes },
+        { "_rels/.rels", packageRelationships },
+        { "xl/workbook.xml", workbook },
+        { "xl/_rels/workbook.xml.rels", workbookRelationships },
+        { "xl/styles.xml", styles },
+        { "xl/sharedStrings.xml", sharedStrings },
+        { "xl/worksheets/sheet1.xml", oldTakeoff },
+        { "xl/worksheets/_rels/sheet1.xml.rels", oldTakeoffRelationships },
+        { "xl/worksheets/sheet2.xml", bid },
+        { "xl/calcChain.xml", calculationChain },
+        { "xl/comments1.xml", comments },
+    };
+    const QByteArray existing = PDFDocxExporter::createZipArchive(files, true);
+
+    const TestDocument test = createTestDocument();
+    const PDFXlsxWorkbook takeoff = PDFMarkupsList::createTakeoffWorkbook(PDFMarkupsList::collect(&test.document), "Site Lighting");
+
+    QByteArray updated;
+    QString errorMessage;
+    QVERIFY2(takeoff.update(existing, updated, &errorMessage), qPrintable(errorMessage));
+
+    std::vector<std::pair<QString, QByteArray>> updatedFiles;
+    QVERIFY(PDFDocxExporter::readZipArchive(updated, updatedFiles));
+    QCOMPARE(updatedFiles.front().first, QString("[Content_Types].xml"));
+    std::map<QString, QByteArray> updatedMap(updatedFiles.cbegin(), updatedFiles.cend());
+
+    // The user's sheet and the shared strings are untouched
+    QCOMPARE(updatedMap.at("xl/worksheets/sheet2.xml"), bid);
+    QCOMPARE(updatedMap.at("xl/sharedStrings.xml"), sharedStrings);
+
+    // Calculation chain is removed, the old takeoff sheet doesn't keep its comments relationship
+    QVERIFY(!updatedMap.count("xl/calcChain.xml"));
+    QVERIFY(!updatedMap.count("xl/worksheets/_rels/sheet1.xml.rels"));
+    QVERIFY(!updatedMap.at("[Content_Types].xml").contains("calcChain"));
+    QVERIFY(!updatedMap.at("xl/_rels/workbook.xml.rels").contains("calcChain"));
+    QVERIFY(updatedMap.at("xl/workbook.xml").contains("fullCalcOnLoad=\"1\""));
+    QVERIFY(updatedMap.at("xl/workbook.xml").contains("calcId=\"191029\""));
+    QVERIFY(updatedMap.at("xl/workbook.xml").contains("<definedName name=\"Fixtures\">'Takeoff Summary'!$G$4</definedName>"));
+
+    // Sheets: the old takeoff is replaced in place (its name and position are
+    // kept), the other sheets are appended
+    QStringList sheetNames;
+    const std::map<QString, XlsxSheet> sheets = readWorkbook(updated, &sheetNames);
+    QCOMPARE(sheetNames, QStringList({ "Bid", "takeoff summary", "All Markups", "LT-1", "LT-2" }));
+    QCOMPARE(sheets.at("takeoff summary").at("A1").value, QString("Takeoff Summary - Site Lighting"));
+    QCOMPARE(sheets.at("takeoff summary").at("G4").value, QString("2"));
+    QCOMPARE(sheets.at("Bid").at("B1").formula, QString("'Takeoff Summary'!G4"));
+    QVERIFY(updatedMap.at("[Content_Types].xml").contains("/xl/worksheets/sheet5.xml"));
+    QVERIFY(updatedMap.at("xl/workbook.xml").contains("sheetId=\"10\""));
+
+    // Styles of the takeoff are appended to the styles of the workbook
+    const QByteArray updatedStyles = updatedMap.at("xl/styles.xml");
+    QVERIFY(updatedStyles.contains("<cellXfs count=\"12\">"));
+    QVERIFY(updatedStyles.contains("<fonts count=\"5\">"));
+    QVERIFY(updatedStyles.contains("<numFmts count=\"6\">"));
+    QVERIFY(updatedStyles.contains("numFmtId=\"171\""));
+    QVERIFY(updatedStyles.contains("<font><i/><sz val=\"11\"/><name val=\"Aptos\"/></font>"));
+    QCOMPARE(sheets.at("takeoff summary").at("A1").style, 2 + PDFXlsxWorkbook::StyleTitle);
+    QCOMPARE(sheets.at("takeoff summary").at("C4").style, 2);
+
+    // Updated again: the same sheets are replaced, nothing is added
+    QByteArray updatedTwice;
+    QVERIFY(takeoff.update(updated, updatedTwice, &errorMessage));
+    QStringList sheetNamesTwice;
+    readWorkbook(updatedTwice, &sheetNamesTwice);
+    QCOMPARE(sheetNamesTwice, sheetNames);
+
+    // A workbook without styles gets the own styles
+    files.erase(std::remove_if(files.begin(), files.end(), [](const auto& file) { return file.first == "xl/styles.xml"; }), files.end());
+    for (auto& file : files)
+    {
+        if (file.first == "xl/_rels/workbook.xml.rels")
+        {
+            file.second.replace("<Relationship Id=\"rId3\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>", "");
+        }
+    }
+    QByteArray withoutStyles;
+    QVERIFY(takeoff.update(PDFDocxExporter::createZipArchive(files, false), withoutStyles, &errorMessage));
+    QVERIFY(getZipFile(withoutStyles, "xl/styles.xml").contains("<cellXfs count=\"10\">"));
+    QVERIFY(getZipFile(withoutStyles, "xl/_rels/workbook.xml.rels").contains("relationships/styles"));
+}
+
+void MarkupsListTest::takeoffWorkbookUpdateErrors()
+{
+    PDFXlsxWorkbook workbook;
+    workbook.addSheet("Takeoff Summary", { { PDFXlsxWorkbook::Cell::createText("x") } });
+
+    QByteArray data;
+    QString errorMessage;
+    QVERIFY(!workbook.update("not a zip archive", data, &errorMessage));
+    QVERIFY(!errorMessage.isEmpty());
+
+    // An archive, but not a workbook
+    errorMessage.clear();
+    QVERIFY(!workbook.update(PDFDocxExporter::createZipArchive({ { "readme.txt", "text" } }, true), data, &errorMessage));
+    QVERIFY(!errorMessage.isEmpty());
+
+    // A sheet with the same name, which is a chart sheet, is not overwritten
+    PDFXlsxWorkbook chart;
+    chart.addSheet("Takeoff Summary", { });
+    QByteArray chartData = chart.create(false);
+    std::vector<std::pair<QString, QByteArray>> files;
+    QVERIFY(PDFDocxExporter::readZipArchive(chartData, files));
+    for (auto& file : files)
+    {
+        if (file.first == "xl/_rels/workbook.xml.rels")
+        {
+            file.second.replace("relationships/worksheet\"", "relationships/chartsheet\"");
+        }
+    }
+    errorMessage.clear();
+    QVERIFY(!workbook.update(PDFDocxExporter::createZipArchive(files, false), data, &errorMessage));
+    QVERIFY(errorMessage.contains("Takeoff Summary"));
+
+    // Names of the sheets: forbidden characters, length, uniqueness
+    PDFXlsxWorkbook names;
+    QCOMPARE(names.addSheet("A/B:C*D?[E]\\F", { }), QString("ABCDEF"));
+    QCOMPARE(names.addSheet("abcdef", { }), QString("abcdef (2)"));
+    QCOMPARE(names.addSheet(QString(40, 'x'), { }).size(), 31);
+    QCOMPARE(names.addSheet(QString(40, 'x'), { }), QString(27, 'x') + " (2)");
+    QCOMPARE(names.addSheet("'Quoted'", { }), QString("Quoted"));
+    QCOMPARE(names.addSheet("", { }), QString("Sheet"));
+    QCOMPARE(PDFXlsxWorkbook::quoteSheetName("Bob's"), QString("'Bob''s'"));
+    QCOMPARE(PDFXlsxWorkbook::getColumnName(27), QString("AB"));
+    QCOMPARE(PDFXlsxWorkbook::getCellReference(3, 2, true), QString("$C$4"));
+    QCOMPARE(PDFXlsxWorkbook::getExactCriterion("<5 \"x\""), QString("\"=<5 \"\"x\"\"\""));
+}
+
+void MarkupsListTest::widgetExportsTakeoffWorkbook()
+{
+    TestDocument test = createTestDocument();
+    MarkupsListFixture fixture(std::move(test.document));
+    pdfviewer::PDFMarkupsListWidget* list = fixture.list.get();
+    QVERIFY(list->findChild<QAction*>("actionMarkupsExportTakeoffXlsx"));
+
+    QTemporaryDir directory;
+    const QString fileName = QDir(directory.path()).filePath("Takeoff.xlsx");
+    QString errorMessage;
+    QVERIFY2(list->exportTakeoffXlsx(fileName, true, &errorMessage), qPrintable(errorMessage));
+
+    QFile file(fileName);
+    QVERIFY(file.open(QFile::ReadOnly));
+    QByteArray data = file.readAll();
+    file.close();
+    QStringList sheetNames;
+    readWorkbook(data, &sheetNames);
+    QCOMPARE(sheetNames, QStringList({ "Takeoff Summary", "All Markups", "LT-1", "LT-2" }));
+
+    // The user adds an own sheet, the takeoff is refreshed and the own sheet is kept
+    PDFXlsxWorkbook own;
+    own.addSheet("Bid", { { PDFXlsxWorkbook::Cell::createFormula("'Takeoff Summary'!G4*120", 240.0) } });
+    QByteArray withOwnSheet;
+    QVERIFY(own.update(data, withOwnSheet, &errorMessage));
+    QVERIFY(file.open(QFile::WriteOnly | QFile::Truncate));
+    file.write(withOwnSheet);
+    file.close();
+
+    list->getKindFilter()->setCurrentIndex(list->getKindFilter()->findData(int(PDFMarkupKind::Count)));
+    QVERIFY2(list->exportTakeoffXlsx(fileName, true, &errorMessage), qPrintable(errorMessage));
+    QVERIFY(file.open(QFile::ReadOnly));
+    data = file.readAll();
+    file.close();
+    sheetNames.clear();
+    const std::map<QString, XlsxSheet> sheets = readWorkbook(data, &sheetNames);
+    QCOMPARE(sheetNames, QStringList({ "Takeoff Summary", "All Markups", "LT-1", "LT-2", "Bid" }));
+    QCOMPARE(sheets.at("Bid").at("A1").formula, QString("'Takeoff Summary'!G4*120"));
+    QVERIFY(findRow(sheets.at("Takeoff Summary"), "Conduit") == 0);
+
+    // Replace writes a new workbook
+    QVERIFY(list->exportTakeoffXlsx(fileName, false, &errorMessage));
+    QVERIFY(file.open(QFile::ReadOnly));
+    sheetNames.clear();
+    readWorkbook(file.readAll(), &sheetNames);
+    QCOMPARE(sheetNames, QStringList({ "Takeoff Summary", "All Markups", "LT-1", "LT-2" }));
 }
 
 QTEST_MAIN(MarkupsListTest)

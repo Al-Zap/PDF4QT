@@ -60,6 +60,7 @@ private slots:
     void rotatedPageHeaderAtDisplayedTop();
     void unbalancedContentIsIsolated();
     void replaceAndRemoveStamps();
+    void batesAndHeaderFooterAreIndependent();
     void removeRestoresOriginalContent();
     void watermarkText();
     void watermarkImageOverAndBehindContent();
@@ -537,9 +538,9 @@ void PageStamperTest::batesNumberingOfSelectedPages()
     QCOMPARE(result.lastBatesNumber, QString("P002"));
 
     QCOMPARE(PDFPageStamper::getStampKinds(result.document.data(), 0), PDFPageStamper::StampKinds(PDFPageStamper::None));
-    QCOMPARE(PDFPageStamper::getStampKinds(result.document.data(), 1), PDFPageStamper::StampKinds(PDFPageStamper::HeaderFooter));
+    QCOMPARE(PDFPageStamper::getStampKinds(result.document.data(), 1), PDFPageStamper::StampKinds(PDFPageStamper::Bates));
     QCOMPARE(PDFPageStamper::getStampKinds(result.document.data(), 2), PDFPageStamper::StampKinds(PDFPageStamper::None));
-    QCOMPARE(PDFPageStamper::getStampKinds(result.document.data(), 3), PDFPageStamper::StampKinds(PDFPageStamper::HeaderFooter));
+    QCOMPARE(PDFPageStamper::getStampKinds(result.document.data(), 3), PDFPageStamper::StampKinds(PDFPageStamper::Bates));
     QCOMPARE(PDFPageStamper::getStampedPageCount(result.document.data(), PDFPageStamper::AllKinds), PDFInteger(2));
 
     QVERIFY(findText(*result.document, 1, "P001 / 1").isValid());
@@ -667,7 +668,7 @@ void PageStamperTest::replaceAndRemoveStamps()
     PDFPageStamper::Result watermarked = PDFPageStamper::addWatermark(replaced.document.data(), watermark, {}, false);
     QVERIFY(watermarked.isSuccess());
     PDFPageStamper::Result headerReplaced = PDFPageStamper::addHeaderFooter(watermarked.document.data(), settings, {}, true);
-    QCOMPARE(PDFPageStamper::getStampKinds(headerReplaced.document.data(), 0), PDFPageStamper::StampKinds(PDFPageStamper::AllKinds));
+    QCOMPARE(PDFPageStamper::getStampKinds(headerReplaced.document.data(), 0), PDFPageStamper::StampKinds(PDFPageStamper::HeaderFooter | PDFPageStamper::Watermark));
     QVERIFY(findText(*headerReplaced.document, 0, "DRAFT").isValid());
 
     // Removal of the watermarks only
@@ -684,6 +685,52 @@ void PageStamperTest::replaceAndRemoveStamps()
     QVERIFY(nothing.isSuccess());
     QVERIFY(!nothing.document);
     QCOMPARE(nothing.removedStampCount, 0);
+}
+
+void PageStamperTest::batesAndHeaderFooterAreIndependent()
+{
+    const PDFDocument document = createDocument(2);
+
+    PDFHeaderFooterSettings header;
+    header.texts[PDFHeaderFooterSettings::HeaderCenter] = "PROJECT X";
+    PDFPageStamper::Result withHeader = PDFPageStamper::addHeaderFooter(&document, header, {}, false);
+    QVERIFY(withHeader.isSuccess());
+
+    // Bates numbers replaced with "replace existing" keep the header
+    PDFHeaderFooterSettings bates;
+    bates.texts[PDFHeaderFooterSettings::FooterRight] = "{bates}";
+    bates.variables.batesPrefix = "B";
+    PDFPageStamper::Result withBates = PDFPageStamper::addHeaderFooter(withHeader.document.data(), bates, {}, true);
+    QVERIFY(withBates.isSuccess());
+    QCOMPARE(withBates.removedStampCount, 0);
+    QCOMPARE(PDFPageStamper::getStampKinds(withBates.document.data(), 0), PDFPageStamper::StampKinds(PDFPageStamper::HeaderFooter | PDFPageStamper::Bates));
+    QVERIFY(findText(*withBates.document, 0, "PROJECT X").isValid());
+    QVERIFY(findText(*withBates.document, 1, "B000002").isValid());
+
+    // Bates numbers renumbered: the old numbers are replaced, the header stays
+    bates.variables.batesStart = 100;
+    PDFPageStamper::Result renumbered = PDFPageStamper::addHeaderFooter(withBates.document.data(), bates, {}, true);
+    QCOMPARE(renumbered.removedStampCount, 2);
+    QVERIFY(!findText(*renumbered.document, 1, "B000002").isValid());
+    QVERIFY(findText(*renumbered.document, 1, "B000101").isValid());
+    QVERIFY(findText(*renumbered.document, 1, "PROJECT X").isValid());
+
+    // Header replaced: the Bates numbers stay
+    header.texts[PDFHeaderFooterSettings::HeaderCenter] = "PROJECT Y";
+    PDFPageStamper::Result newHeader = PDFPageStamper::addHeaderFooter(renumbered.document.data(), header, {}, true);
+    QCOMPARE(newHeader.removedStampCount, 2);
+    QVERIFY(!findText(*newHeader.document, 0, "PROJECT X").isValid());
+    QVERIFY(findText(*newHeader.document, 0, "PROJECT Y").isValid());
+    QVERIFY(findText(*newHeader.document, 0, "B000100").isValid());
+
+    // Removal of the Bates numbers only, and the stamps survive writing
+    const PDFDocument reread = read(write(*newHeader.document));
+    QCOMPARE(PDFPageStamper::getStampedPageCount(&reread, PDFPageStamper::Bates), PDFInteger(2));
+    PDFPageStamper::Result withoutBates = PDFPageStamper::removeStamps(&reread, PDFPageStamper::Bates, {});
+    QCOMPARE(withoutBates.removedStampCount, 2);
+    QCOMPARE(PDFPageStamper::getStampKinds(withoutBates.document.data(), 0), PDFPageStamper::StampKinds(PDFPageStamper::HeaderFooter));
+    QVERIFY(findText(*withoutBates.document, 0, "PROJECT Y").isValid());
+    QVERIFY(!findText(*withoutBates.document, 0, "B000100").isValid());
 }
 
 void PageStamperTest::removeRestoresOriginalContent()
@@ -1048,7 +1095,7 @@ void PageStamperTest::stampsSurviveWriteAndRead()
     QVERIFY(result.isSuccess());
 
     const PDFDocument reread = read(write(*result.document));
-    QCOMPARE(PDFPageStamper::getStampedPageCount(&reread, PDFPageStamper::HeaderFooter), PDFInteger(3));
+    QCOMPARE(PDFPageStamper::getStampedPageCount(&reread, PDFPageStamper::Bates), PDFInteger(3));
     QVERIFY(findText(reread, 2, "LEGAL000003").isValid());
 
     // Stamp content streams changed by another tool are foreign content, not stamps
@@ -1063,7 +1110,7 @@ void PageStamperTest::stampsSurviveWriteAndRead()
     builder.mergeTo(page->getPageReference(), factory.takeObject());
     const PDFDocument changed = builder.build();
     QCOMPARE(PDFPageStamper::getStampKinds(&changed, 0), PDFPageStamper::StampKinds(PDFPageStamper::None));
-    QCOMPARE(PDFPageStamper::getStampKinds(&changed, 1), PDFPageStamper::StampKinds(PDFPageStamper::HeaderFooter));
+    QCOMPARE(PDFPageStamper::getStampKinds(&changed, 1), PDFPageStamper::StampKinds(PDFPageStamper::Bates));
 }
 
 void PageStamperTest::invalidInput()

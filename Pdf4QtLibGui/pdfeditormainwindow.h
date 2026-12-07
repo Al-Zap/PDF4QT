@@ -42,6 +42,7 @@
 #include "pdfprogramcontroller.h"
 #include "pdfwintaskbarprogress.h"
 #include "pdfribbon.h"
+#include "pdfworkspace.h"
 
 #include <QFuture>
 #include <QTreeView>
@@ -80,9 +81,12 @@ namespace pdfviewer
 class PDFSidebarWidget;
 class PDFAdvancedFindWidget;
 class PDFSplitViewWidget;
+class PDFRevisionOverlayWidget;
 class PDFMarkupsListWidget;
 class PDFMarkupLayersController;
+class PDFMarkupLegendController;
 class PDFToolChestWidget;
+class PDFUpdateNotifier;
 
 class PDF4QTLIBGUILIBSHARED_EXPORT PDFEditorMainWindow : public QMainWindow, public IMainWindow
 {
@@ -126,9 +130,25 @@ public:
 
     QAction* getSplitViewAction() const { return m_splitViewAction; }
 
+    /// Turns the live overlay of another revision on or off. When it is turned on
+    /// for the first time, the user chooses the file of the old revision.
+    void setRevisionOverlayVisible(bool visible);
+
+    /// Returns the bar of the revision overlay, or nullptr, if it has not been created yet
+    PDFRevisionOverlayWidget* getRevisionOverlayWidget() const { return m_revisionOverlayWidget; }
+
+    QAction* getRevisionOverlayAction() const { return m_revisionOverlayAction; }
+    /// Action, which shows the panel of the plan set (several files as one set). It is
+    /// enabled by the window with the tabs, which owns the panel.
+    QAction* getPlanSetAction() const { return m_planSetAction; }
+
     /// Returns the ribbon, on which the features place their actions (see
     /// PDFRibbon::getGroup). Returns nullptr, if the classic layout is used.
     PDFRibbon* getRibbon() const { return m_ribbon; }
+
+    /// Returns the quick access toolbar, shortcuts and profiles of the window,
+    /// or nullptr, if the classic layout is used
+    PDFWorkspaceController* getWorkspaceController() const { return m_workspaceController; }
 
     /// Returns true, if the classic layout (all toolbars and menus of PDF4QT)
     /// is used instead of the ribbon. The setting takes effect after
@@ -162,6 +182,7 @@ private:
     void createToolChest();
     void updateToolChestActions();
     void finishRibbon();
+    void createWorkspace();
     void setRibbonShortcuts();
     void onNavigationCollapsedChanged(bool collapsed);
     void onCommentsListTriggered();
@@ -183,6 +204,8 @@ private:
     QDockWidget* m_advancedFindDockWidget;
     PDFMarkupsListWidget* m_markupsListWidget = nullptr;
     PDFMarkupLayersController* m_markupLayersController = nullptr;
+    PDFWorkspaceController* m_workspaceController = nullptr;
+    PDFMarkupLegendController* m_markupLegendController = nullptr;
     QDockWidget* m_markupsListDockWidget = nullptr;
     QAction* m_markupsListAction = nullptr;
     PDFToolChestWidget* m_toolChestWidget = nullptr;
@@ -213,15 +236,25 @@ private:
     QAction* m_navigationPaneAction;
     QAction* m_commentsListAction = nullptr;
     QAction* m_compareDocumentsAction = nullptr;
+    QAction* m_exportToExcelAction = nullptr;
+    QAction* m_exportToPowerPointAction = nullptr;
     QAction* m_replaceSheetsAction = nullptr;
     QAction* m_sheetLinksAction = nullptr;
     QAction* m_removeSheetLinksAction = nullptr;
+    QAction* m_checkForUpdatesAction = nullptr;
+    PDFUpdateNotifier* m_updateNotifier = nullptr;
     QAction* m_nameSheetsAction = nullptr;
+    QAction* m_stitchSheetsAction = nullptr;
+    QAction* m_writeBackToSheetsAction = nullptr;
     QAction* m_collapseRibbonAction;
     QAction* m_splitViewAction = nullptr;
+    QAction* m_planSetAction = nullptr;
     QAction* m_createDocumentAction = nullptr;
     QSplitter* m_splitter = nullptr;
     PDFSplitViewWidget* m_splitViewWidget = nullptr;
+    QAction* m_revisionOverlayAction = nullptr;
+    QToolBar* m_revisionOverlayToolBar = nullptr;
+    PDFRevisionOverlayWidget* m_revisionOverlayWidget = nullptr;
     std::function<bool(const QString&)> m_openDocumentElsewhereHandler;
 
     QPointer<QAction> m_lastMeasureAction;

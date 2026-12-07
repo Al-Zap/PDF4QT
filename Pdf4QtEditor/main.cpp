@@ -28,6 +28,7 @@
 #include "pdfviewersettings.h"
 #include "pdfapplicationtranslator.h"
 #include "pdfsettings.h"
+#include "pdfupdatechecker.h"
 
 #include <QSettings>
 #include <QApplication>
@@ -112,6 +113,10 @@ int main(int argc, char *argv[])
     {
         mainWindow.openDocument(fileName);
     }
+
+    // Once a day, a newer daily build is offered (only in builds of the CI)
+    pdfviewer::PDFUpdateNotifier updateNotifier(&mainWindow);
+    updateNotifier.checkOnStartup();
 
 
     return application.exec();

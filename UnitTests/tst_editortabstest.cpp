@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "pdfeditortabwindow.h"
+#include "pdfrecentfilemanager.h"
 #include "pdfeditormainwindow.h"
 #include "pdfprogramcontroller.h"
 #include "pdfsplitviewwidget.h"
@@ -34,6 +35,7 @@
 #include <QtTest>
 #include <QAction>
 #include <QCheckBox>
+#include <QFileInfo>
 #include <QLabel>
 #include <QSplitter>
 #include <QScrollBar>
@@ -75,6 +77,8 @@ private slots:
     void splitViewFollowsEdits();
     void splitViewSynchronizesOtherFile();
     void splitViewIsClosed();
+    void recentFilesAreSavedAtOnce();
+    void recentFilesArePinned();
 
 private:
     void createWindow();
@@ -512,6 +516,99 @@ void EditorTabsTest::splitViewIsClosed()
     QVERIFY(second->getSplitViewWidget());
     QVERIFY(!editor->getSplitViewWidget());
     QCOMPARE(second->getSplitViewWidget()->getPdfWidget()->getDrawWidgetProxy()->getDocument(), second->getProgramController()->getDocument());
+}
+
+void EditorTabsTest::recentFilesAreSavedAtOnce()
+{
+    QSettings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName()).remove("RecentFiles");
+
+    createWindow();
+    openAndWait(m_fileA);
+    openAndWait(m_fileC);
+
+    // The list is in the settings when the document is opened, not when the application quits
+    auto readSettings = []()
+    {
+        QSettings settings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName());
+        return settings.value("RecentFiles/RecentFileList").toStringList();
+    };
+    QStringList saved = readSettings();
+    QVERIFY(saved.size() >= 2);
+    QCOMPARE(QFileInfo(saved.at(0)).fileName(), QString("c.pdf"));
+    QCOMPARE(QFileInfo(saved.at(1)).fileName(), QString("a.pdf"));
+
+    // The tabs share the list: the first tab shows the file opened in the second one
+    pdfviewer::PDFRecentFileManager* first = m_window->getEditor(0)->getProgramController()->getRecentFileManager();
+    first->load();
+    QCOMPARE(QFileInfo(first->getRecentFiles().value(0)).fileName(), QString("c.pdf"));
+
+    // Actions show the file name, the folder is in the second column and in the tool tip
+    QAction* action = first->getActions().front();
+    QVERIFY(action->isVisible());
+    QVERIFY(action->text().startsWith("&1  c.pdf\t"));
+    QVERIFY(action->text().contains(QDir::toNativeSeparators(QFileInfo(m_fileC).absolutePath()).right(10)));
+    QCOMPARE(action->toolTip(), QDir::toNativeSeparators(saved.at(0)));
+
+    // Closing of the window does not write an old copy of the list
+    pdfviewer::PDFRecentFileManager other(nullptr);
+    other.load();
+    other.addRecentFile(m_fileB);
+    cleanup();
+    saved = readSettings();
+    QCOMPARE(QFileInfo(saved.value(0)).fileName(), QString("b.pdf"));
+}
+
+void EditorTabsTest::recentFilesArePinned()
+{
+    QSettings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName()).remove("RecentFiles");
+
+    pdfviewer::PDFRecentFileManager manager(nullptr);
+    manager.load();
+    manager.setRecentFilesLimit(2);
+    manager.addRecentFile(m_fileA);
+    manager.addRecentFile(m_fileB);
+    manager.setPinned(m_fileA, true);
+    QCOMPARE(manager.getPinnedFiles(), QStringList({ m_fileA }));
+    QCOMPARE(manager.getRecentFiles(), QStringList({ m_fileB }));
+
+    // Pinned files are not removed by the limit and they stay at the top
+    manager.addRecentFile(m_fileC);
+    manager.addRecentFile("/somewhere/else.pdf");
+    manager.addRecentFile(m_fileA);
+    QCOMPARE(manager.getPinnedFiles(), QStringList({ m_fileA }));
+    QCOMPARE(manager.getRecentFiles(), QStringList({ "/somewhere/else.pdf", m_fileC }));
+    QCOMPARE(manager.getActions()[0]->data().toString(), m_fileA);
+    QVERIFY(!manager.getActions()[0]->icon().isNull());
+    QCOMPARE(manager.getActions()[1]->data().toString(), QString("/somewhere/else.pdf"));
+    QVERIFY(manager.getActions()[1]->icon().isNull());
+    QVERIFY(!manager.getActions()[3]->isVisible());
+
+    // Clearing the history keeps the pinned files
+    manager.clearRecentFiles();
+    QCOMPARE(manager.getPinnedFiles(), QStringList({ m_fileA }));
+    QVERIFY(manager.getRecentFiles().isEmpty());
+
+    // Another manager (window) reads the same list
+    pdfviewer::PDFRecentFileManager other(nullptr);
+    other.load();
+    QCOMPARE(other.getPinnedFiles(), QStringList({ m_fileA }));
+    QCOMPARE(other.getRecentFilesLimit(), 2);
+
+    // Unpinned file becomes the first recent file, a removed file is gone
+    other.addRecentFile(m_fileB);
+    other.setPinned(m_fileA, false);
+    QVERIFY(other.getPinnedFiles().isEmpty());
+    QCOMPARE(other.getRecentFiles(), QStringList({ m_fileA, m_fileB }));
+    other.removeFile(m_fileA);
+    QCOMPARE(other.getRecentFiles(), QStringList({ m_fileB }));
+    manager.load();
+    QCOMPARE(manager.getRecentFiles(), QStringList({ m_fileB }));
+
+    // Text of an action: mnemonic, name with escaped ampersands, folder
+    QCOMPARE(pdfviewer::PDFRecentFileManager::getActionText(0, "/plans/A&B.pdf", false), QString("&1  A&&B.pdf\t") + QDir::toNativeSeparators(QFileInfo("/plans/A&B.pdf").absolutePath()));
+    QVERIFY(pdfviewer::PDFRecentFileManager::getActionText(10, "/x.pdf", true).startsWith("    x.pdf"));
+    const QString longFolder = "/" + QString(80, 'f');
+    QVERIFY(pdfviewer::PDFRecentFileManager::getActionText(0, longFolder + "/y.pdf", false).contains("..."));
 }
 
 QTEST_MAIN(EditorTabsTest)

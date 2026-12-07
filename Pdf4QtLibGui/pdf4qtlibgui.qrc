@@ -41,6 +41,7 @@
         <file>resources/stop.svg</file>
         <file>resources/magnifier.svg</file>
         <file>resources/screenshot-tool.svg</file>
+        <file>resources/zoom-box.svg</file>
         <file>resources/extract-image.svg</file>
         <file>resources/form-settings.svg</file>
         <file>resources/undo.svg</file>
@@ -126,6 +127,8 @@
         <file>resources/ribbon-layout-first-page-right.svg</file>
         <file>resources/ribbon-fullscreen.svg</file>
         <file>resources/ribbon-export-word.svg</file>
+        <file>resources/ribbon-export-excel.svg</file>
+        <file>resources/ribbon-export-powerpoint.svg</file>
         <file>resources/ribbon-export-images.svg</file>
         <file>resources/ribbon-stamp.svg</file>
         <file>resources/ribbon-ocr-batch.svg</file>
@@ -137,6 +140,7 @@
         <file>resources/ribbon-link-remove.svg</file>
         <file>resources/ribbon-navigation-pane.svg</file>
         <file>resources/ribbon-auto-refresh.svg</file>
+        <file>resources/ribbon-update.svg</file>
         <file>resources/ribbon-reset-settings.svg</file>
         <file>resources/ribbon-page-insert-file.svg</file>
         <file>resources/ribbon-page-blank.svg</file>
@@ -147,17 +151,26 @@
         <file>resources/ribbon-compare.svg</file>
         <file>resources/ribbon-create-pdf.svg</file>
         <file>resources/ribbon-replace-sheets.svg</file>
+        <file>resources/ribbon-stitch-sheets.svg</file>
+        <file>resources/ribbon-write-back-sheets.svg</file>
         <file>resources/ribbon-split-view.svg</file>
+        <file>resources/ribbon-overlay-revision.svg</file>
+        <file>resources/ribbon-plan-set.svg</file>
         <file>resources/ribbon-page-extract.svg</file>
         <file>resources/ribbon-snap.svg</file>
         <file>resources/ribbon-scale-sheet.svg</file>
         <file>resources/ribbon-ribbon-collapse.svg</file>
+        <file>resources/ribbon-quick-access.svg</file>
+        <file>resources/ribbon-quick-access-menu.svg</file>
+        <file>resources/ribbon-shortcuts.svg</file>
+        <file>resources/ribbon-profiles.svg</file>
         <file>resources/ribbon-ribbon-expand.svg</file>
         <file>resources/ribbon-text-blocks.svg</file>
         <file>resources/ribbon-comments-list.svg</file>
         <file>resources/ribbon-markups-list.svg</file>
         <file>resources/ribbon-markup-layers.svg</file>
         <file>resources/ribbon-caption.svg</file>
+        <file>resources/ribbon-markup-legend.svg</file>
         <file>resources/ribbon-tool-chest.svg</file>
         <file>resources/ribbon-tool-chest-add.svg</file>
         <file>resources/ribbon-stamp-custom.svg</file>

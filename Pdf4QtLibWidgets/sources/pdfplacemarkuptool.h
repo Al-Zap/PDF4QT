@@ -74,7 +74,13 @@ public:
     /// \param creator Function creating the markup
     /// \param preview Preview image
     /// \param size Size of the markup in the page coordinates (size of the preview)
-    void setMarkup(const QString& name, Creator creator, QImage preview, QSizeF size);
+    /// \param upright The markup is upright on the screen also on a rotated page (custom
+    ///        stamps), otherwise it is rotated together with the page
+    void setMarkup(const QString& name, Creator creator, QImage preview, QSizeF size, bool upright = false);
+
+    /// Returns the outline of the preview in the device coordinates
+    /// \param pagePointToDevicePointMatrix Matrix of the page
+    QPolygonF getPreviewOutline(const QTransform& pagePointToDevicePointMatrix) const;
 
     /// Sets the markup, which is placed repeatedly by each click (until the tool is
     /// stopped), its preview depends on the page and on the document (numbered tags).
@@ -96,6 +102,8 @@ public:
     std::vector<PDFObjectReference> placeMarkup(PDFInteger pageIndex, QPointF pagePoint);
 
     const QString& getName() const { return m_name; }
+    const Creator& getCreator() const { return m_creator; }
+    bool isUpright() const { return m_upright; }
 
     virtual void drawPage(QPainter* painter, PDFInteger pageIndex,
                           const PDFPrecompiledPage* compiledPage,
@@ -125,6 +133,7 @@ private:
     PreviewProvider m_previewProvider;
     bool m_repeated = false;
     PDFInteger m_previewPageIndex = -1;
+    bool m_upright = false;
     PDFInteger m_pageIndex = -1;
     QPointF m_pagePoint;
 };

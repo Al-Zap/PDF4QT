@@ -132,9 +132,14 @@ public:
     /// Moves the item of the tool chest up (-1) or down (+1)
     void moveItem(int index, int direction);
 
-    /// Adds the items of the file. Returns the number of the added items, or -1,
-    /// if the file is not a tool chest.
+    /// Adds the items of the file - a tool chest (JSON) or a Bluebeam tool set
+    /// (.btx). Returns the number of the added items, or -1, if the file is
+    /// neither of them. Tools of a tool set, which can't be read, are listed
+    /// by \ref getLastSkippedTools.
     int importItems(const QString& fileName);
+
+    /// Names of the tools of the last imported Bluebeam tool set, which could not be read
+    const QStringList& getLastSkippedTools() const { return m_lastSkippedTools; }
 
     /// Writes the items of the tool chest to the file
     bool exportItems(const QString& fileName) const;
@@ -194,6 +199,8 @@ private:
     void onRenameClicked();
     void onRemoveClicked();
     void onImportClicked();
+    void onImportBluebeamClicked();
+    void importWithMessages(const QString& fileName);
     void onExportClicked();
     QImage renderStampPreview(const pdf::PDFCustomStamp& stamp, pdf::PDFReal scale) const;
 
@@ -210,6 +217,7 @@ private:
     pdf::PDFEstimateLibrary m_estimateLibrary;
     pdf::PDFCustomStamps m_stamps;
     pdf::PDFToolChestItems m_items;
+    QStringList m_lastSkippedTools;
 
     QListWidget* m_stampsListWidget = nullptr;
     QListWidget* m_sequencesListWidget = nullptr;

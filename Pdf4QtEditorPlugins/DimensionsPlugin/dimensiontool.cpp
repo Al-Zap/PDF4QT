@@ -51,6 +51,9 @@ DimensionTool::DimensionTool(Style style, pdf::PDFDrawWidgetProxy* proxy, QActio
 
     // Measuring on a plan is exact only when the points lie exactly on the drawing
     setSnapToDrawing(true);
+
+    // Horizontal and vertical lines have their direction, only the length is typed
+    m_lengthEntry.setAngleEnabled(style != LinearHorizontal && style != LinearVertical);
 }
 
 void DimensionTool::setSnapToDrawing(bool snapToDrawing)
@@ -70,11 +73,123 @@ void DimensionTool::updateSnapSuppression(Qt::KeyboardModifiers modifiers)
     }
 }
 
+void DimensionTool::updateAngleLock(Qt::KeyboardModifiers modifiers)
+{
+    const bool isAngleLocked = modifiers.testFlag(Qt::ShiftModifier) && isLengthEntryStyle() && m_lengthEntry.isAngleEnabled();
+
+    if (m_isAngleLocked != isAngleLocked)
+    {
+        m_isAngleLocked = isAngleLocked;
+        Q_EMIT getProxy()->repaintNeeded();
+    }
+}
+
+bool DimensionTool::isLengthEntryStyle() const
+{
+    switch (m_style)
+    {
+        case LinearHorizontal:
+        case LinearVertical:
+        case Linear:
+        case Polyline:
+        case Perimeter:
+        case Area:
+            return true;
+
+        default:
+            return false;
+    }
+}
+
+bool DimensionTool::isLengthEntryKey(const QKeyEvent* event) const
+{
+    // A length can be typed only after the first point is picked
+    return isLengthEntryStyle() && !m_pickTool->getPickedPoints().empty() && m_lengthEntry.isKeyUsed(event);
+}
+
+pdf::PageRotation DimensionTool::getScreenRotation() const
+{
+    const pdf::PDFPage* page = getDocument() ? getDocument()->getCatalog()->getPage(m_pickTool->getPageIndex()) : nullptr;
+    if (!page)
+    {
+        return getProxy()->getPageRotation();
+    }
+
+    return pdf::getPageRotationCombined(page->getPageRotation(), getProxy()->getPageRotation());
+}
+
+QPointF DimensionTool::getNextPoint(const QPointF& cursorPoint, const QPointF& previousPoint) const
+{
+    const QPointF adjustedPoint = adjustPagePoint(cursorPoint);
+
+    if (!isLengthEntryStyle() || (m_lengthEntry.isEmpty() && !m_isAngleLocked))
+    {
+        return adjustedPoint;
+    }
+
+    // A polygon is closed by its first point, the lock must not move it away
+    const std::vector<QPointF>& points = m_pickTool->getPickedPoints();
+    const bool isClosed = getDimensionType() == Dimension::Perimeter || getDimensionType() == Dimension::Area;
+    if (m_lengthEntry.isEmpty() && isClosed && !points.empty() && adjustedPoint == points.front())
+    {
+        return adjustedPoint;
+    }
+
+    return m_lengthEntry.getNextPoint(m_pickTool->getPageIndex(), previousPoint, adjustedPoint, getScreenRotation(), m_isAngleLocked);
+}
+
+bool DimensionTool::placeTypedPoint()
+{
+    const std::vector<QPointF>& points = m_pickTool->getPickedPoints();
+    const pdf::PDFInteger pageIndex = m_pickTool->getPageIndex();
+    if (points.empty() || pageIndex < 0)
+    {
+        return false;
+    }
+
+    const QPointF previousPoint = points.back();
+    if (!m_lengthEntry.isValid(pageIndex, previousPoint))
+    {
+        Q_EMIT messageDisplayRequest(tr("'%1' is not a length, or the scale of the sheet is not known.").arg(m_lengthEntry.getLengthText()), 4000);
+        return false;
+    }
+
+    // Without a typed angle, the point lies in the direction of the cursor
+    QPointF cursorPoint = previousPoint + QPointF(1.0, 0.0);
+    QPointF cursorPagePoint;
+    if (getProxy()->getPageUnderPoint(m_pickTool->getSnappedPoint().toPoint(), &cursorPagePoint) == pageIndex)
+    {
+        cursorPoint = cursorPagePoint;
+    }
+
+    const QPointF point = getNextPoint(cursorPoint, previousPoint);
+    m_lengthEntry.clear();
+    m_pickTool->pickPoint(pageIndex, point);
+    Q_EMIT getProxy()->repaintNeeded();
+    return true;
+}
+
+void DimensionTool::shortcutOverrideEvent(QWidget* widget, QKeyEvent* event)
+{
+    // Keys of the typed length must not trigger the shortcuts
+    if (isLengthEntryKey(event))
+    {
+        event->accept();
+        return;
+    }
+
+    BaseClass::shortcutOverrideEvent(widget, event);
+}
+
 void DimensionTool::keyReleaseEvent(QWidget* widget, QKeyEvent* event)
 {
     if (event->key() == Qt::Key_Control)
     {
         updateSnapSuppression(event->modifiers() & ~Qt::ControlModifier);
+    }
+    if (event->key() == Qt::Key_Shift)
+    {
+        updateAngleLock(event->modifiers() & ~Qt::ShiftModifier);
     }
 
     BaseClass::keyReleaseEvent(widget, event);
@@ -83,12 +198,21 @@ void DimensionTool::keyReleaseEvent(QWidget* widget, QKeyEvent* event)
 void DimensionTool::mousePressEvent(QWidget* widget, QMouseEvent* event)
 {
     updateSnapSuppression(event->modifiers());
+    updateAngleLock(event->modifiers());
+
+    if (event->button() == Qt::RightButton)
+    {
+        // Right button resets the picking, the typed length too
+        m_lengthEntry.clear();
+    }
+
     BaseClass::mousePressEvent(widget, event);
 }
 
 void DimensionTool::mouseMoveEvent(QWidget* widget, QMouseEvent* event)
 {
     updateSnapSuppression(event->modifiers());
+    updateAngleLock(event->modifiers());
     BaseClass::mouseMoveEvent(widget, event);
 }
 
@@ -179,6 +303,24 @@ void DimensionTool::keyPressEvent(QWidget* widget, QKeyEvent* event)
     if (event->key() == Qt::Key_Control)
     {
         updateSnapSuppression(event->modifiers() | Qt::ControlModifier);
+    }
+    if (event->key() == Qt::Key_Shift)
+    {
+        updateAngleLock(event->modifiers() | Qt::ShiftModifier);
+    }
+
+    // Typed length and angle of the next point (Enter places the point,
+    // Esc clears the typed text, Backspace removes the last character)
+    if (isLengthEntryKey(event))
+    {
+        if (m_lengthEntry.keyPressEvent(event) == pdf::PDFLengthEntry::KeyResult::Commit)
+        {
+            placeTypedPoint();
+        }
+
+        event->accept();
+        Q_EMIT getProxy()->repaintNeeded();
+        return;
     }
 
     if (isMultiPointStyle())
@@ -374,7 +516,7 @@ void DimensionTool::drawPage(QPainter* painter,
     if (!points.empty())
     {
         QTransform inverted = pagePointToDevicePointMatrix.inverted();
-        QPointF adjustedPoint = adjustPagePoint(inverted.map(m_pickTool->getSnappedPoint()));
+        QPointF adjustedPoint = getNextPoint(inverted.map(m_pickTool->getSnappedPoint()), points.back());
         previewPoints.push_back(adjustedPoint);
 
         const Dimension::Type type = getDimensionType();
@@ -473,6 +615,25 @@ void DimensionTool::drawPage(QPainter* painter,
             {
                 text += QChar('\n');
                 text += hintText;
+            }
+
+            if (isLengthEntryStyle())
+            {
+                text += QChar('\n');
+                if (m_lengthEntry.isEmpty())
+                {
+                    text += pdf::PDFLengthEntry::getHelpText(m_lengthEntry.isAngleEnabled());
+                }
+                else
+                {
+                    text += m_lengthEntry.getText();
+                    if (!m_lengthEntry.isValid(pageIndex, points.back()))
+                    {
+                        text += tr("  (not a length)");
+                    }
+                    text += QChar('\n');
+                    text += tr("Enter places the point, Backspace corrects the typed text");
+                }
             }
 
             drawCursorText(painter, text);
@@ -595,7 +756,18 @@ void DimensionTool::drawContoursPreview(QPainter* painter, pdf::PDFInteger pageI
 
 void DimensionTool::onPointPicked(pdf::PDFInteger pageIndex, QPointF pagePoint)
 {
-    Q_UNUSED(pagePoint);
+    const std::vector<QPointF>& pickedPoints = m_pickTool->getPickedPoints();
+    if (isLengthEntryStyle() && pickedPoints.size() >= 2)
+    {
+        // A clicked point gets the typed length (in the direction of the click),
+        // or it is locked to the angle
+        const QPointF point = getNextPoint(pagePoint, pickedPoints[pickedPoints.size() - 2]);
+        if (point != pagePoint)
+        {
+            m_pickTool->replaceLastPickedPoint(point);
+        }
+    }
+    m_lengthEntry.clear();
 
     m_isCutoutOutside = false;
 

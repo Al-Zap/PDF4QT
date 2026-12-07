@@ -47,6 +47,7 @@
 class QMainWindow;
 class QComboBox;
 class QToolBar;
+class QSettings;
 
 namespace pdf
 {
@@ -157,6 +158,8 @@ public:
         SendByMail,
         RenderToImages,
         ExportToWord,
+        ExportToExcel,
+        ExportToPowerPoint,
         CompareDocuments,
         ReplaceSheets,
         Optimize,
@@ -166,6 +169,8 @@ public:
         SheetLinks,
         RemoveSheetLinks,
         NameSheets,
+        StitchSheets,
+        WriteBackToSheets,
         HeaderFooter,
         BatesNumbering,
         Watermark,
@@ -178,6 +183,7 @@ public:
         BatchRecognizeText,
         BatchProcessing,
         CreateDocument,
+        CreateDocumentFromSnapshot,
         MakeSearchable,
         Encryption,
         FitPage,
@@ -261,6 +267,7 @@ public:
         ToolMagnifier,
         ToolScreenshot,
         ToolExtractImage,
+        ToolZoomBox,
         BookmarkPage,
         BookmarkGoToNext,
         BookmarkGoToPrevious,
@@ -325,6 +332,23 @@ public:
     void initActions(QSize iconSize, bool initializeStampActions);
     void styleActions();
 
+    /// Remembers the current shortcuts of all actions as their default shortcuts
+    /// (call it before the shortcuts of the user are read from the settings)
+    void recordDefaultShortcuts();
+
+    /// Returns the default shortcuts of the action (see recordDefaultShortcuts)
+    static QList<QKeySequence> getDefaultShortcuts(const QAction* action);
+
+    /// Parses shortcuts in the portable text ("Ctrl+2; W"), empty shortcuts are skipped
+    static QList<QKeySequence> parseShortcuts(const QString& text);
+
+    /// Reads the shortcuts of the user from the settings (group "Actions")
+    static void readShortcuts(QSettings& settings, const std::vector<QAction*>& actions);
+
+    /// Writes the shortcuts into the settings (group "Actions"), all shortcuts of an action
+    /// are written ("Ctrl+2; W")
+    static void writeShortcuts(QSettings& settings, const std::vector<QAction*>& actions);
+
 private:
     bool hasActions(const std::initializer_list<Action>& actionTypes) const;
     std::vector<QAction*> getActionList(const std::initializer_list<Action>& actionTypes) const;
@@ -367,6 +391,11 @@ public:
     /// Shows the dialog, which creates a PDF document from images, Office files and PDF
     /// files, the created document is opened (the files are added to the list of the dialog)
     void createDocumentFromFiles(const QStringList& files);
+
+    /// Writes the vector snapshot of the clipboard (Snapshot tool) into a new PDF file
+    /// and opens it. Returns false (and tells the user), when the clipboard holds no
+    /// snapshot or the file can't be written.
+    bool createDocumentFromSnapshot(const QString& fileName);
 
     void setDocument(pdf::PDFModifiedDocument document, std::vector<pdf::PDFSignatureVerificationResult> signatureVerificationResult, bool isCurrentSaved);
     void closeDocument();
@@ -453,6 +482,9 @@ signals:
     /// The user has closed the document by the Close action
     void documentClosedByUser();
 
+    /// Document has been changed (opened, modified, closed)
+    void documentChanged();
+
 
 private:
 
@@ -485,6 +517,19 @@ private:
     void onActionSendByEMailTriggered();
     void onActionRenderToImagesTriggered();
     void onActionExportToWordTriggered();
+    void onActionExportToExcelTriggered();
+    void onActionExportToPowerPointTriggered();
+
+    /// Kind of the export into an office format
+    enum class OfficeExportFormat
+    {
+        Word,
+        Excel,
+        PowerPoint
+    };
+
+    /// Exports the document into Word, Excel or PowerPoint with a progress dialog
+    void exportToOfficeFormat(OfficeExportFormat format);
     void onActionCompareDocumentsTriggered();
     void onActionReplaceSheetsTriggered();
     void onActionOptimizeTriggered();
@@ -494,6 +539,8 @@ private:
     void onActionSheetLinksTriggered();
     void onActionRemoveSheetLinksTriggered();
     void onActionNameSheetsTriggered();
+    void onActionStitchSheetsTriggered();
+    void onActionWriteBackToSheetsTriggered();
     void onActionHeaderFooterTriggered();
     void onActionBatesNumberingTriggered();
     void onActionWatermarkTriggered();
@@ -506,6 +553,7 @@ private:
     void onActionBatchRecognizeTextTriggered();
     void onActionBatchProcessingTriggered();
     void onActionCreateDocumentTriggered();
+    void onActionCreateDocumentFromSnapshotTriggered();
     void onActionManageOCRLanguagesTriggered();
     void onActionMakeSearchableTriggered();
     void onActionEncryptionTriggered();

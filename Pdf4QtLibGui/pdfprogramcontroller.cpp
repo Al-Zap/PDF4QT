@@ -46,6 +46,13 @@
 #include "pdfsheetlinksdialog.h"
 #include "pdfsheetlinks.h"
 #include "pdfsheetnamesdialog.h"
+#include "pdfsheetstitchdialog.h"
+#include "pdfsheetstitchpickdialog.h"
+#include "pdfrenderer.h"
+#include "pdfsheetstitch.h"
+#include "pdfeditortabwindow.h"
+#include "pdfeditormainwindow.h"
+#include "pdfmarkupslist.h"
 #include "pdfcompiler.h"
 #include "pdfredact.h"
 #include "pdfocrpagepreparer.h"
@@ -77,7 +84,9 @@
 #include "pdffullscreenwidget.h"
 #include "pdfpagegeometry.h"
 #include "pdfdocxexporter.h"
+#include "pdfofficeexporter.h"
 #include "pdfoperationcontrol.h"
+#include "pdfvectorsnapshot.h"
 
 #include <QSet>
 #include <QMenu>
@@ -88,6 +97,7 @@
 #include <QDesktopServices>
 #include <QApplication>
 #include <QFileDialog>
+#include <QPainter>
 #include <QtConcurrent/QtConcurrent>
 #include <QInputDialog>
 #include <QMainWindow>
@@ -103,6 +113,9 @@
 #include <QProgressDialog>
 #include <QEventLoop>
 #include <QTimer>
+#include <QClipboard>
+#include <QFile>
+#include <QMimeData>
 
 #include <atomic>
 #include <numeric>
@@ -234,6 +247,69 @@ void PDFActionManager::addAdditionalAction(QAction* action)
     m_additionalActions.push_back(action);
 }
 
+void PDFActionManager::recordDefaultShortcuts()
+{
+    for (QAction* action : getActions())
+    {
+        if (action && !action->property("pdf4qtDefaultShortcuts").isValid())
+        {
+            action->setProperty("pdf4qtDefaultShortcuts", QKeySequence::listToString(action->shortcuts(), QKeySequence::PortableText));
+        }
+    }
+}
+
+QList<QKeySequence> PDFActionManager::getDefaultShortcuts(const QAction* action)
+{
+    if (!action)
+    {
+        return { };
+    }
+
+    const QVariant defaultShortcuts = action->property("pdf4qtDefaultShortcuts");
+    if (!defaultShortcuts.isValid())
+    {
+        return action->shortcuts();
+    }
+
+    return parseShortcuts(defaultShortcuts.toString());
+}
+
+QList<QKeySequence> PDFActionManager::parseShortcuts(const QString& text)
+{
+    QList<QKeySequence> shortcuts = QKeySequence::listFromString(text, QKeySequence::PortableText);
+    shortcuts.removeIf([](const QKeySequence& sequence) { return sequence.isEmpty(); });
+    return shortcuts;
+}
+
+void PDFActionManager::readShortcuts(QSettings& settings, const std::vector<QAction*>& actions)
+{
+    settings.beginGroup("Actions");
+    for (QAction* action : actions)
+    {
+        const QString name = action ? action->objectName() : QString();
+        if (!name.isEmpty() && settings.contains(name))
+        {
+            // All shortcuts of the action are stored, separated by "; " (one shortcut in older versions)
+            action->setShortcuts(parseShortcuts(settings.value(name).toString()));
+        }
+    }
+    settings.endGroup();
+}
+
+void PDFActionManager::writeShortcuts(QSettings& settings, const std::vector<QAction*>& actions)
+{
+    settings.beginGroup("Actions");
+    for (QAction* action : actions)
+    {
+        const QString name = action ? action->objectName() : QString();
+        if (!name.isEmpty())
+        {
+            settings.setValue(name, QKeySequence::listToString(action->shortcuts(), QKeySequence::PortableText));
+        }
+    }
+    settings.endGroup();
+}
+
 void PDFActionManager::initActions(QSize iconSize, bool initializeStampActions)
 {
     setShortcut(Open, QKeySequence::Open);
@@ -270,6 +346,7 @@ void PDFActionManager::initActions(QSize iconSize, bool initializeStampActions)
     setShortcut(BookmarkGoToPrevious, QKeySequence("Ctrl+,"));
     setShortcut(FullscreenMode, QKeySequence("Ctrl+L"));
     setShortcut(PageGeometry, QKeySequence("Ctrl+Shift+R"));
+    setShortcut(ToolZoomBox, QKeySequence(Qt::Key_Z));
 
     if (hasActions({ CreateStickyNoteComment, CreateStickyNoteHelp, CreateStickyNoteInsert, CreateStickyNoteKey, CreateStickyNoteNewParagraph, CreateStickyNoteNote, CreateStickyNoteParagraph }))
     {
@@ -609,6 +686,14 @@ void PDFProgramController::initialize(Features features,
     {
         connect(action, &QAction::triggered, this, &PDFProgramController::onActionExportToWordTriggered);
     }
+    if (QAction* action = m_actionManager->getAction(PDFActionManager::ExportToExcel))
+    {
+        connect(action, &QAction::triggered, this, &PDFProgramController::onActionExportToExcelTriggered);
+    }
+    if (QAction* action = m_actionManager->getAction(PDFActionManager::ExportToPowerPoint))
+    {
+        connect(action, &QAction::triggered, this, &PDFProgramController::onActionExportToPowerPointTriggered);
+    }
     if (QAction* action = m_actionManager->getAction(PDFActionManager::CompareDocuments))
     {
         connect(action, &QAction::triggered, this, &PDFProgramController::onActionCompareDocumentsTriggered);
@@ -644,6 +729,14 @@ void PDFProgramController::initialize(Features features,
     if (QAction* action = m_actionManager->getAction(PDFActionManager::NameSheets))
     {
         connect(action, &QAction::triggered, this, &PDFProgramController::onActionNameSheetsTriggered);
+    }
+    if (QAction* action = m_actionManager->getAction(PDFActionManager::StitchSheets))
+    {
+        connect(action, &QAction::triggered, this, &PDFProgramController::onActionStitchSheetsTriggered);
+    }
+    if (QAction* action = m_actionManager->getAction(PDFActionManager::WriteBackToSheets))
+    {
+        connect(action, &QAction::triggered, this, &PDFProgramController::onActionWriteBackToSheetsTriggered);
     }
     if (QAction* action = m_actionManager->getAction(PDFActionManager::HeaderFooter))
     {
@@ -692,6 +785,10 @@ void PDFProgramController::initialize(Features features,
     if (QAction* action = m_actionManager->getAction(PDFActionManager::CreateDocument))
     {
         connect(action, &QAction::triggered, this, &PDFProgramController::onActionCreateDocumentTriggered);
+    }
+    if (QAction* action = m_actionManager->getAction(PDFActionManager::CreateDocumentFromSnapshot))
+    {
+        connect(action, &QAction::triggered, this, &PDFProgramController::onActionCreateDocumentFromSnapshotTriggered);
     }
     if (QAction* action = m_actionManager->getAction(PDFActionManager::MakeSearchable))
     {
@@ -1227,6 +1324,7 @@ void PDFProgramController::initializeToolManager()
     actions.magnifierAction = m_actionManager->getAction(PDFActionManager::ToolMagnifier);
     actions.screenshotToolAction = m_actionManager->getAction(PDFActionManager::ToolScreenshot);
     actions.extractImageAction = m_actionManager->getAction(PDFActionManager::ToolExtractImage);
+    actions.zoomBoxAction = m_actionManager->getAction(PDFActionManager::ToolZoomBox);
     m_toolManager = new pdf::PDFToolManager(m_pdfWidget->getDrawWidgetProxy(), actions, this, m_mainWindow);
     m_pdfWidget->setToolManager(m_toolManager);
     updateMagnifierToolSettings();
@@ -1997,35 +2095,78 @@ private:
 
 void PDFProgramController::onActionExportToWordTriggered()
 {
+    exportToOfficeFormat(OfficeExportFormat::Word);
+}
+
+void PDFProgramController::onActionExportToExcelTriggered()
+{
+    exportToOfficeFormat(OfficeExportFormat::Excel);
+}
+
+void PDFProgramController::onActionExportToPowerPointTriggered()
+{
+    exportToOfficeFormat(OfficeExportFormat::PowerPoint);
+}
+
+void PDFProgramController::exportToOfficeFormat(OfficeExportFormat format)
+{
     if (!m_pdfDocument)
     {
         return;
     }
 
+    QString title;
+    QString extension;
+    QString filter;
+    QString progressText;
+    switch (format)
+    {
+        case OfficeExportFormat::Word:
+            title = tr("Export to Word");
+            extension = QStringLiteral(".docx");
+            filter = tr("Word Document (*.docx)");
+            progressText = tr("Exporting to Word...");
+            break;
+
+        case OfficeExportFormat::Excel:
+            title = tr("Export to Excel");
+            extension = QStringLiteral(".xlsx");
+            filter = tr("Excel Workbook (*.xlsx)");
+            progressText = tr("Exporting to Excel...");
+            break;
+
+        case OfficeExportFormat::PowerPoint:
+            title = tr("Export to PowerPoint");
+            extension = QStringLiteral(".pptx");
+            filter = tr("PowerPoint Presentation (*.pptx)");
+            progressText = tr("Exporting to PowerPoint...");
+            break;
+    }
+
     const pdf::PDFSecurityHandler* securityHandler = m_pdfDocument->getStorage().getSecurityHandler();
     if (securityHandler && !securityHandler->isAllowed(pdf::PDFSecurityHandler::Permission::CopyContent))
     {
-        QMessageBox::critical(m_mainWindow, tr("Export to Word"), tr("The document doesn't allow copying of its content."));
+        QMessageBox::critical(m_mainWindow, title, tr("The document doesn't allow copying of its content."));
         return;
     }
 
     // Default file: the same name as the PDF, in the same folder
-    QString defaultFileName = tr("Document.docx");
+    QString defaultFileName = tr("Document") + extension;
     if (!m_fileInfo.originalFileName.isEmpty())
     {
         QFileInfo fileInfo(m_fileInfo.originalFileName);
-        defaultFileName = fileInfo.dir().filePath(fileInfo.completeBaseName() + QStringLiteral(".docx"));
+        defaultFileName = fileInfo.dir().filePath(fileInfo.completeBaseName() + extension);
     }
 
-    QString fileName = QFileDialog::getSaveFileName(m_mainWindow, tr("Export to Word"), defaultFileName, tr("Word Document (*.docx)"));
+    QString fileName = QFileDialog::getSaveFileName(m_mainWindow, title, defaultFileName, filter);
     if (fileName.isEmpty())
     {
         return;
     }
 
-    if (!fileName.endsWith(QStringLiteral(".docx"), Qt::CaseInsensitive))
+    if (!fileName.endsWith(extension, Qt::CaseInsensitive))
     {
-        fileName += QStringLiteral(".docx");
+        fileName += extension;
     }
 
     // The document is held by the shared pointer, so it stays valid during the export
@@ -2036,13 +2177,44 @@ void PDFProgramController::onActionExportToWordTriggered()
 
     PDFExportToWordOperationControl operationControl;
     std::atomic<size_t> processedPages = 0;
+    auto progressCallback = [&processedPages](size_t processed, size_t total) { Q_UNUSED(total); processedPages.store(processed); };
 
-    pdf::PDFDocxExporter exporter;
-    exporter.setOperationControl(&operationControl);
-    exporter.setProgressCallback([&processedPages](size_t processed, size_t total) { Q_UNUSED(total); processedPages.store(processed); });
+    std::function<pdf::PDFOperationResult()> exportFunction;
+    switch (format)
+    {
+        case OfficeExportFormat::Word:
+            exportFunction = [&operationControl, progressCallback, document, pageIndices, fileName]()
+            {
+                pdf::PDFDocxExporter exporter;
+                exporter.setOperationControl(&operationControl);
+                exporter.setProgressCallback(progressCallback);
+                return exporter.exportDocument(document.data(), pageIndices, fileName);
+            };
+            break;
 
-    QProgressDialog progressDialog(tr("Exporting to Word..."), tr("Cancel"), 0, int(pageCount), m_mainWindow);
-    progressDialog.setWindowTitle(tr("Export to Word"));
+        case OfficeExportFormat::Excel:
+            exportFunction = [&operationControl, progressCallback, document, pageIndices, fileName]()
+            {
+                pdf::PDFXlsxExporter exporter;
+                exporter.setOperationControl(&operationControl);
+                exporter.setProgressCallback(progressCallback);
+                return exporter.exportDocument(document.data(), pageIndices, fileName);
+            };
+            break;
+
+        case OfficeExportFormat::PowerPoint:
+            exportFunction = [&operationControl, progressCallback, document, pageIndices, fileName]()
+            {
+                pdf::PDFPptxExporter exporter;
+                exporter.setOperationControl(&operationControl);
+                exporter.setProgressCallback(progressCallback);
+                return exporter.exportDocument(document.data(), pageIndices, fileName);
+            };
+            break;
+    }
+
+    QProgressDialog progressDialog(progressText, tr("Cancel"), 0, int(pageCount), m_mainWindow);
+    progressDialog.setWindowTitle(title);
     progressDialog.setWindowModality(Qt::WindowModal);
     progressDialog.setMinimumDuration(500);
     progressDialog.setValue(0);
@@ -2056,9 +2228,9 @@ void PDFProgramController::onActionExportToWordTriggered()
     connect(&progressDialog, &QProgressDialog::canceled, &progressDialog, [&operationControl]() { operationControl.cancel(); });
     connect(&timer, &QTimer::timeout, &progressDialog, [&progressDialog, &processedPages]() { progressDialog.setValue(int(processedPages.load())); });
 
-    watcher.setFuture(QtConcurrent::run([&exporter, document, pageIndices, fileName]() -> QString
+    watcher.setFuture(QtConcurrent::run([&exportFunction]() -> QString
     {
-        pdf::PDFOperationResult result = exporter.exportDocument(document.data(), pageIndices, fileName);
+        pdf::PDFOperationResult result = exportFunction();
         return result ? QString() : result.getErrorMessage();
     }));
 
@@ -2078,11 +2250,11 @@ void PDFProgramController::onActionExportToWordTriggered()
 
     if (!errorMessage.isEmpty())
     {
-        QMessageBox::critical(m_mainWindow, tr("Export to Word"), tr("The document can't be exported: %1").arg(errorMessage));
+        QMessageBox::critical(m_mainWindow, title, tr("The document can't be exported: %1").arg(errorMessage));
         return;
     }
 
-    if (QMessageBox::question(m_mainWindow, tr("Export to Word"), tr("The document was exported to %1.\n\nDo you want to open it now?").arg(QDir::toNativeSeparators(fileName))) == QMessageBox::Yes)
+    if (QMessageBox::question(m_mainWindow, title, tr("The document was exported to %1.\n\nDo you want to open it now?").arg(QDir::toNativeSeparators(fileName))) == QMessageBox::Yes)
     {
         QDesktopServices::openUrl(QUrl::fromLocalFile(fileName));
     }
@@ -2320,6 +2492,340 @@ void PDFProgramController::onActionNameSheetsTriggered()
     m_mainWindowInterface->setStatusBarMessage(tr("Sheets named: %1.").arg(count), 4000);
 }
 
+void PDFProgramController::onActionStitchSheetsTriggered()
+{
+    if (!m_pdfDocument || m_pdfDocument->getCatalog()->getPageCount() < 2)
+    {
+        return;
+    }
+
+    commitPendingFormChanges();
+
+    // Matchline notes and sheet numbers are read from the text of the search
+    pdf::PDFDrawWidgetProxy* proxy = m_pdfWidget->getDrawWidgetProxy();
+    std::optional<pdf::PDFTextLayoutStorage> createdStorage;
+    const pdf::PDFTextLayoutStorage* storage = pdf::PDFLongOperation::getTextLayouts(proxy, m_mainWindow, createdStorage);
+    if (!storage)
+    {
+        return;
+    }
+
+    std::vector<pdf::PDFSheetStitchNote> notes;
+    pdf::PDFSheetLinks::Sheets sheets;
+    pdf::PDFLongOperation findOperation(m_mainWindow, tr("Stitch Sheets"), tr("Finding the matchlines..."));
+    if (!findOperation.run([&]() { notes = pdf::PDFSheetStitch::findNotes(*storage); sheets = pdf::PDFSheetLinks::findSheets(m_pdfDocument.data(), *storage); }))
+    {
+        return;
+    }
+
+    const pdf::PDFInteger pageCount = pdf::PDFInteger(m_pdfDocument->getCatalog()->getPageCount());
+    QStringList sheetNames = pdf::PDFMarkupsList::getSheetNames(m_pdfDocument.data());
+    QStringList sheetNumbers;
+    std::vector<QStringList> pageNotes(pageCount);
+    for (pdf::PDFInteger i = 0; i < pageCount; ++i)
+    {
+        sheetNumbers << (i < pdf::PDFInteger(sheets.size()) ? sheets[i].number : QString());
+
+        // Pages without a sheet name are shown by the sheet number found on them
+        const QString defaultName = pdf::PDFTranslationContext::tr("Page %1").arg(i + 1);
+        if (i < sheetNames.size() && (sheetNames[i].isEmpty() || sheetNames[i] == defaultName) && !sheetNumbers.back().isEmpty())
+        {
+            sheetNames[i] = QStringLiteral("%1 (%2)").arg(sheetNumbers.back(), defaultName);
+        }
+    }
+    for (const pdf::PDFSheetStitchNote& note : notes)
+    {
+        if (note.pageIndex >= 0 && note.pageIndex < pageCount && !pageNotes[note.pageIndex].contains(note.referencedSheet))
+        {
+            pageNotes[note.pageIndex] << note.referencedSheet;
+        }
+    }
+
+    if (notes.empty())
+    {
+        QMessageBox::information(m_mainWindow, tr("Stitch Sheets"), tr("No matchline notes (MATCHLINE - SEE SHEET C09.2) were found in the text of the sheets. "
+                                                                       "Pick the matchlines in the sheets by Pick Matchlines. "
+                                                                       "Sheets drawn by AutoCAD with the text as lines can get their notes by Recognize Text (drawing mode)."));
+    }
+
+    // Pages for the matchlines picked by the user: images of the pages and their geometry (created once for each page)
+    pdf::PDFDocumentPointer document = m_pdfDocument;
+    auto pickGeometries = std::make_shared<std::map<pdf::PDFInteger, pdf::PDFSheetStitchGeometry>>();
+    PDFSheetStitchPickDialog::Provider provider;
+    provider.renderPage = [document, proxy](pdf::PDFInteger pageIndex, int width, QTransform* pageToImage) -> QImage
+    {
+        const pdf::PDFPage* page = document->getCatalog()->getPage(pageIndex);
+        if (!page)
+        {
+            return QImage();
+        }
+
+        const QSizeF pageSize = page->getRotatedMediaBox().size();
+        const QSize imageSize(width, qMax(1, qRound(width * pageSize.height() / qMax(pageSize.width(), 1.0))));
+        QImage image(imageSize, QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::white);
+
+        pdf::PDFCMSPointer cms = proxy->getCMSManager()->getCurrentCMS();
+        pdf::PDFRenderer renderer(document.data(), proxy->getFontCache(), proxy->getIccProfileCache(), cms.data(), proxy->getOptionalContentActivity(),
+                                  pdf::PDFRenderer::getDefaultFeatures(), proxy->getMeshQualitySettings());
+        const QTransform matrix = pdf::PDFRenderer::createPagePointToDevicePointMatrix(page, QRectF(QPointF(0, 0), QSizeF(imageSize)));
+        {
+            QPainter painter(&image);
+            renderer.render(&painter, matrix, size_t(pageIndex));
+        }
+
+        if (pageToImage)
+        {
+            *pageToImage = matrix;
+        }
+        return image;
+    };
+    provider.findLine = [document, proxy, pickGeometries](pdf::PDFInteger pageIndex, QPointF point, pdf::PDFReal tolerance) -> std::optional<QLineF>
+    {
+        auto it = pickGeometries->find(pageIndex);
+        if (it == pickGeometries->end())
+        {
+            pdf::PDFCMSPointer cms = proxy->getCMSManager()->getCurrentCMS();
+            it = pickGeometries->emplace(pageIndex, pdf::PDFSheetStitch::createGeometry(document.data(), pageIndex, proxy->getFontCache(), proxy->getIccProfileCache(),
+                                                                                        cms.data(), proxy->getOptionalContentActivity(), proxy->getMeshQualitySettings())).first;
+        }
+        return pdf::PDFSheetStitch::findLineAt(it->second, point, tolerance);
+    };
+
+    std::vector<pdf::PDFInteger> currentPages = m_pdfWidget->getDrawWidget()->getCurrentPages();
+    const pdf::PDFInteger currentPageIndex = !currentPages.empty() ? currentPages.front() : 0;
+    const QFileInfo sourceFileInfo(m_fileInfo.originalFileName);
+    const QString defaultFileName = !m_fileInfo.originalFileName.isEmpty() ? sourceFileInfo.dir().filePath(tr("%1 - Stitched.pdf").arg(sourceFileInfo.completeBaseName())) : QString();
+
+    proxy->getFontCache()->setCacheShrinkEnabled(this, false);
+    PDFSheetStitchDialog dialog(sheetNumbers, sheetNames, pageNotes, currentPageIndex, defaultFileName, m_fileInfo.originalFileName, provider, m_mainWindow);
+    const int dialogResult = dialog.exec();
+    proxy->getFontCache()->setCacheShrinkEnabled(this, true);
+    if (dialogResult != QDialog::Accepted)
+    {
+        return;
+    }
+
+    const std::vector<pdf::PDFSheetStitch::LineJoin> pickedJoins = dialog.getPickedJoins();
+
+    const std::vector<pdf::PDFInteger> pages = dialog.getPages();
+    const QStringList numbers = dialog.getSheetNumbers();
+    const QString fileName = dialog.getFileName();
+
+    QStringList names;
+    for (const pdf::PDFInteger pageIndex : pages)
+    {
+        names << (pageIndex < sheetNames.size() ? sheetNames[pageIndex] : QString());
+    }
+
+    // Geometry of the sheets is needed to find the matchlines and the lines crossing them
+    pdf::PDFSheetStitchLayout layout;
+    std::optional<pdf::PDFDocument> stitchedDocument;
+    QString errorMessage;
+    pdf::PDFLongOperation operation(m_mainWindow, tr("Stitch Sheets"), tr("Stitching the sheets..."));
+    proxy->getFontCache()->setCacheShrinkEnabled(this, false);
+    const bool finished = operation.run([&]()
+    {
+        pdf::PDFCMSPointer cms = proxy->getCMSManager()->getCurrentCMS();
+        std::map<pdf::PDFInteger, pdf::PDFSheetStitchGeometry> geometries;
+        operation.setMaximum(pdf::PDFInteger(pages.size()) + 1);
+        for (const pdf::PDFInteger pageIndex : pages)
+        {
+            if (operation.isOperationCancelled())
+            {
+                return;
+            }
+            geometries[pageIndex] = pdf::PDFSheetStitch::createGeometry(m_pdfDocument.data(), pageIndex, proxy->getFontCache(), proxy->getIccProfileCache(),
+                                                                        cms.data(), proxy->getOptionalContentActivity(), proxy->getMeshQualitySettings());
+            operation.step();
+        }
+
+        const std::vector<pdf::PDFSheetStitchMatchline> matchlines = pdf::PDFSheetStitch::findMatchlines(notes, geometries);
+        const std::vector<pdf::PDFSheetStitch::LineJoin> joins = pdf::PDFSheetStitch::mergeLineJoins(pdf::PDFSheetStitch::getLineJoins(pages, numbers, matchlines), pickedJoins);
+        layout = pdf::PDFSheetStitch::createLayoutFromLines(m_pdfDocument.data(), pages, numbers, joins, geometries);
+        for (size_t i = 0; i < layout.sheets.size() && i < size_t(names.size()); ++i)
+        {
+            if (!names[int(i)].isEmpty())
+            {
+                layout.sheets[i].name = names[int(i)];
+            }
+        }
+
+        if (layout.isValid())
+        {
+            try
+            {
+                QStringList placedNames;
+                for (const pdf::PDFSheetStitchSheet& sheet : layout.sheets)
+                {
+                    if (sheet.isPlaced)
+                    {
+                        placedNames << sheet.name;
+                    }
+                }
+                stitchedDocument = pdf::PDFSheetStitch::createDocument(m_pdfDocument.data(), layout, m_fileInfo.originalFileName, tr("Stitched sheets %1").arg(placedNames.join(QStringLiteral(", "))));
+            }
+            catch (const pdf::PDFException& exception)
+            {
+                errorMessage = exception.getMessage();
+            }
+        }
+        operation.step();
+    });
+    proxy->getFontCache()->setCacheShrinkEnabled(this, true);
+
+    if (!finished)
+    {
+        return;
+    }
+
+    if (!errorMessage.isEmpty())
+    {
+        QMessageBox::critical(m_mainWindow, tr("Stitch Sheets"), errorMessage);
+        return;
+    }
+
+    // Summary of the joins and of the sheets, which were not joined
+    QStringList summary;
+    for (const pdf::PDFSheetStitchJoin& join : layout.joins)
+    {
+        const QString nameA = layout.sheets[join.sheetA].name;
+        const QString nameB = layout.sheets[join.sheetB].name;
+        if (join.isUsed)
+        {
+            summary << (join.isAlignedByCrossings ? tr("%1 joined to %2 (aligned by %3 crossing lines)").arg(nameB, nameA).arg(join.crossingCount)
+                                                  : tr("%1 joined to %2 (centers of the matchlines)").arg(nameB, nameA));
+        }
+        else if (layout.sheets[join.sheetA].isPlaced && layout.sheets[join.sheetB].isPlaced)
+        {
+            summary << tr("%1 and %2 checked, difference %3 mm").arg(nameA, nameB).arg(pdf::convertPDFPointToMM(join.misfit), 0, 'f', 1);
+        }
+    }
+    for (const pdf::PDFSheetStitchSheet& sheet : layout.sheets)
+    {
+        if (!sheet.isPlaced)
+        {
+            summary << tr("%1 is not joined (no mutual matchline notes found)").arg(sheet.name);
+        }
+    }
+
+    if (!stitchedDocument)
+    {
+        QMessageBox::warning(m_mainWindow, tr("Stitch Sheets"), tr("The sheets could not be joined by their matchlines.") + QStringLiteral("\n\n") + summary.join(QChar('\n')));
+        return;
+    }
+
+    pdf::PDFDocumentWriter writer(nullptr);
+    pdf::PDFOperationResult result = writer.write(fileName, &stitchedDocument.value(), true);
+    if (!result)
+    {
+        QMessageBox::critical(m_mainWindow, tr("Stitch Sheets"), result.getErrorMessage());
+        return;
+    }
+
+    m_mainWindowInterface->setStatusBarMessage(tr("Sheets stitched: %1 of %2. %3").arg(layout.getPlacedCount()).arg(layout.sheets.size()).arg(summary.join(QStringLiteral("; "))), 15000);
+    requestOpenDocument(fileName);
+}
+
+void PDFProgramController::onActionWriteBackToSheetsTriggered()
+{
+    if (!m_pdfDocument)
+    {
+        return;
+    }
+
+    commitPendingFormChanges();
+
+    const pdf::PDFSheetStitchInfo info = pdf::PDFSheetStitch::getStitchInfo(m_pdfDocument.data());
+    if (!info.isValid())
+    {
+        QMessageBox::information(m_mainWindow, tr("Write Back to Sheets"), tr("The document is not a page of stitched sheets. Create it by Stitch Sheets first."));
+        return;
+    }
+
+    // The markups go to the document of the sheets in its tab (undo is possible, the user saves it)
+    PDFEditorTabWindow* tabWindow = nullptr;
+    for (QWidget* widget = m_mainWindow; widget && !tabWindow; widget = widget->parentWidget())
+    {
+        tabWindow = qobject_cast<PDFEditorTabWindow*>(widget);
+    }
+
+    if (!tabWindow)
+    {
+        QMessageBox::information(m_mainWindow, tr("Write Back to Sheets"), tr("The markups can be written back to the sheets only in the editor."));
+        return;
+    }
+
+    QString sourceFileName = info.sourceFileName;
+    if (sourceFileName.isEmpty() || !QFileInfo::exists(sourceFileName))
+    {
+        const QString directory = QFileInfo(m_fileInfo.originalFileName).absolutePath();
+        sourceFileName = QFileDialog::getOpenFileName(m_mainWindow, tr("Document with the Sheets"), directory, tr("Portable Document (*.pdf)"));
+        if (sourceFileName.isEmpty())
+        {
+            return;
+        }
+    }
+
+    const pdf::PDFDocumentPointer stitchedDocument = m_pdfDocument;
+    const QString stitchedFileName = QFileInfo(m_fileInfo.originalFileName).fileName();
+    tabWindow->openDocument(sourceFileName, [stitchedDocument, stitchedFileName](PDFEditorMainWindow* editor)
+    {
+        PDFProgramController* programController = editor->getProgramController();
+        pdf::PDFDocument* document = programController->getDocument();
+        if (!document)
+        {
+            return;
+        }
+
+        pdf::PDFSheetStitchWriteBack result;
+        QString errorMessage;
+        pdf::PDFLongOperation operation(editor, tr("Write Back to Sheets"), tr("Writing the markups to the sheets..."));
+        if (!operation.run([&]()
+        {
+            try
+            {
+                result = pdf::PDFSheetStitch::writeBack(stitchedDocument.data(), document);
+            }
+            catch (const pdf::PDFException& exception)
+            {
+                errorMessage = exception.getMessage();
+            }
+        }))
+        {
+            return;
+        }
+
+        if (!errorMessage.isEmpty())
+        {
+            QMessageBox::critical(editor, tr("Write Back to Sheets"), errorMessage);
+            return;
+        }
+
+        if (result.document)
+        {
+            programController->onDocumentModified(pdf::PDFModifiedDocument(result.document, programController->getOptionalContentActivity(), pdf::PDFModifiedDocument::Annotation));
+        }
+
+        QStringList lines;
+        lines << tr("%1 markups of %2 written to %3 sheets.").arg(result.markupCount).arg(stitchedFileName).arg(result.pageIndices.size());
+        if (result.splitCount > 0)
+        {
+            lines << tr("%1 markups crossing a matchline were split into the parts of the sheets.").arg(result.splitCount);
+        }
+        if (result.removedCount > 0)
+        {
+            lines << tr("%1 markups of the previous write back were replaced.").arg(result.removedCount);
+        }
+        if (result.skippedCount > 0)
+        {
+            lines << tr("%1 markups outside of the sheets were left out.").arg(result.skippedCount);
+        }
+        lines << tr("Save the document to keep the markups.");
+        QMessageBox::information(editor, tr("Write Back to Sheets"), lines.join(QChar('\n')));
+    });
+}
+
 void PDFProgramController::onActionCompareDocumentsTriggered()
 {
     // Unsaved changes of the open document are compared as they are (the document
@@ -2434,18 +2940,20 @@ void PDFProgramController::onActionRemoveStampsTriggered()
     }
 
     const pdf::PDFInteger headerFooterPages = pdf::PDFPageStamper::getStampedPageCount(m_pdfDocument.data(), pdf::PDFPageStamper::HeaderFooter);
+    const pdf::PDFInteger batesPages = pdf::PDFPageStamper::getStampedPageCount(m_pdfDocument.data(), pdf::PDFPageStamper::Bates);
     const pdf::PDFInteger watermarkPages = pdf::PDFPageStamper::getStampedPageCount(m_pdfDocument.data(), pdf::PDFPageStamper::Watermark);
-    if (headerFooterPages == 0 && watermarkPages == 0)
+    if (headerFooterPages == 0 && batesPages == 0 && watermarkPages == 0)
     {
         QMessageBox::information(m_mainWindow, QApplication::applicationDisplayName(), tr("The document has no headers, footers, Bates numbers or watermarks added by this application."));
         return;
     }
 
     QMessageBox messageBox(QMessageBox::Question, tr("Remove Headers, Footers and Watermarks"),
-                           tr("Headers, footers and Bates numbers are on %1 pages, watermarks on %2 pages. Which of them do you want to remove?").arg(headerFooterPages).arg(watermarkPages),
+                           tr("Headers and footers are on %1 pages, Bates numbers on %2 pages, watermarks on %3 pages. Which of them do you want to remove?").arg(headerFooterPages).arg(batesPages).arg(watermarkPages),
                            QMessageBox::NoButton, m_mainWindow);
     QPushButton* allButton = messageBox.addButton(tr("All"), QMessageBox::AcceptRole);
     QPushButton* headerFooterButton = headerFooterPages > 0 ? messageBox.addButton(tr("Headers and Footers"), QMessageBox::AcceptRole) : nullptr;
+    QPushButton* batesButton = batesPages > 0 ? messageBox.addButton(tr("Bates Numbers"), QMessageBox::AcceptRole) : nullptr;
     QPushButton* watermarkButton = watermarkPages > 0 ? messageBox.addButton(tr("Watermarks"), QMessageBox::AcceptRole) : nullptr;
     messageBox.addButton(QMessageBox::Cancel);
     messageBox.setDefaultButton(allButton);
@@ -2459,6 +2967,10 @@ void PDFProgramController::onActionRemoveStampsTriggered()
     else if (headerFooterButton && messageBox.clickedButton() == headerFooterButton)
     {
         kinds = pdf::PDFPageStamper::HeaderFooter;
+    }
+    else if (batesButton && messageBox.clickedButton() == batesButton)
+    {
+        kinds = pdf::PDFPageStamper::Bates;
     }
     else if (watermarkButton && messageBox.clickedButton() == watermarkButton)
     {
@@ -2608,6 +3120,50 @@ void PDFProgramController::onActionBatchProcessingTriggered()
 void PDFProgramController::onActionCreateDocumentTriggered()
 {
     createDocumentFromFiles(QStringList());
+}
+
+void PDFProgramController::onActionCreateDocumentFromSnapshotTriggered()
+{
+    const QMimeData* mimeData = QApplication::clipboard()->mimeData(QClipboard::Clipboard);
+    if (!mimeData || !mimeData->hasFormat(pdf::PDFVectorSnapshot::getMimeType()))
+    {
+        createDocumentFromSnapshot(QString());
+        return;
+    }
+
+    QString directory = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+    if (!m_fileInfo.originalFileName.isEmpty())
+    {
+        directory = QFileInfo(m_fileInfo.originalFileName).absolutePath();
+    }
+
+    const QString fileName = QFileDialog::getSaveFileName(m_mainWindow, tr("New PDF from Snapshot"), QDir(directory).absoluteFilePath(tr("Snapshot.pdf")), tr("Portable Document (*.pdf);;All files (*.*)"));
+    if (!fileName.isEmpty())
+    {
+        createDocumentFromSnapshot(fileName);
+    }
+}
+
+bool PDFProgramController::createDocumentFromSnapshot(const QString& fileName)
+{
+    const QMimeData* mimeData = QApplication::clipboard()->mimeData(QClipboard::Clipboard);
+    const QByteArray data = mimeData ? mimeData->data(pdf::PDFVectorSnapshot::getMimeType()) : QByteArray();
+    if (!pdf::PDFVectorSnapshot::isValid(pdf::PDFVectorSnapshot::deserialize(data)))
+    {
+        QMessageBox::information(m_mainWindow, tr("New PDF from Snapshot"), tr("The clipboard holds no snapshot. Choose Snapshot on the Home tab and drag a rectangle around a region of a page first."));
+        return false;
+    }
+
+    QFile file(fileName);
+    if (!file.open(QFile::WriteOnly | QFile::Truncate) || file.write(data) != data.size())
+    {
+        QMessageBox::critical(m_mainWindow, tr("New PDF from Snapshot"), tr("Can't write the file '%1': %2").arg(QDir::toNativeSeparators(fileName), file.errorString()));
+        return false;
+    }
+    file.close();
+
+    requestOpenDocument(fileName);
+    return true;
 }
 
 void PDFProgramController::createDocumentFromFiles(const QStringList& files)
@@ -2958,26 +3514,15 @@ void PDFProgramController::readSettings(Settings settingsFlags)
     // Load action shortcuts
     if (settingsFlags.testFlag(ActionSettings))
     {
-        settings.beginGroup("Actions");
-        for (QAction* action : m_actionManager->getActions())
-        {
-            QString name = action->objectName();
-            if (!name.isEmpty() && settings.contains(name))
-            {
-                QKeySequence sequence = QKeySequence::fromString(settings.value(name, action->shortcut().toString(QKeySequence::PortableText)).toString(), QKeySequence::PortableText);
-                action->setShortcut(sequence);
-            }
-        }
-        settings.endGroup();
+        // Defaults of the shortcut editor are the shortcuts before the settings of the user
+        m_actionManager->recordDefaultShortcuts();
+        PDFActionManager::readShortcuts(settings, m_actionManager->getActions());
     }
 
     if (settingsFlags.testFlag(RecentFileSettings) && m_recentFileManager)
     {
         // Load recent files
-        settings.beginGroup("RecentFiles");
-        m_recentFileManager->setRecentFilesLimit(settings.value("MaximumRecentFilesCount", PDFRecentFileManager::getDefaultRecentFiles()).toInt());
-        m_recentFileManager->setRecentFiles(settings.value("RecentFileList", QStringList()).toStringList());
-        settings.endGroup();
+        m_recentFileManager->load();
     }
 
     if (settingsFlags.testFlag(CertificateSettings))
@@ -3023,6 +3568,8 @@ void PDFProgramController::updateActionsAvailability()
     m_actionManager->setEnabled(PDFActionManager::Print, hasValidDocument && canPrint);
     m_actionManager->setEnabled(PDFActionManager::RenderToImages, hasValidDocument && canPrint);
     m_actionManager->setEnabled(PDFActionManager::ExportToWord, hasValidDocument);
+    m_actionManager->setEnabled(PDFActionManager::ExportToExcel, hasValidDocument);
+    m_actionManager->setEnabled(PDFActionManager::ExportToPowerPoint, hasValidDocument);
     m_actionManager->setEnabled(PDFActionManager::CompareDocuments, true);
     m_actionManager->setEnabled(PDFActionManager::ReplaceSheets, hasValidDocument && canModify);
     m_actionManager->setEnabled(PDFActionManager::Optimize, hasValidDocument);
@@ -3032,6 +3579,8 @@ void PDFProgramController::updateActionsAvailability()
     m_actionManager->setEnabled(PDFActionManager::SheetLinks, hasValidDocument);
     m_actionManager->setEnabled(PDFActionManager::RemoveSheetLinks, hasValidDocument);
     m_actionManager->setEnabled(PDFActionManager::NameSheets, hasValidDocument && canModify);
+    m_actionManager->setEnabled(PDFActionManager::StitchSheets, hasValidDocument);
+    m_actionManager->setEnabled(PDFActionManager::WriteBackToSheets, hasValidDocument && pdf::PDFSheetStitch::getStitchInfo(m_pdfDocument.data()).isValid());
     m_actionManager->setEnabled(PDFActionManager::HeaderFooter, hasValidDocument && canModify);
     m_actionManager->setEnabled(PDFActionManager::BatesNumbering, hasValidDocument && canModify);
     m_actionManager->setEnabled(PDFActionManager::Watermark, hasValidDocument && canModify);
@@ -3494,6 +4043,7 @@ void PDFProgramController::setDocument(pdf::PDFModifiedDocument document, std::v
     }
 
     updateActionsAvailability();
+    Q_EMIT documentChanged();
 }
 
 void PDFProgramController::closeDocument()
@@ -3892,23 +4442,10 @@ void PDFProgramController::writeSettings()
     m_settings->writeSettings(settings);
 
     // Save action shortcuts
-    settings.beginGroup("Actions");
-    for (QAction* action : m_actionManager->getActions())
-    {
-        QString name = action->objectName();
-        if (!name.isEmpty())
-        {
-            QString accelerator = action->shortcut().toString(QKeySequence::PortableText);
-            settings.setValue(name, accelerator);
-        }
-    }
-    settings.endGroup();
+    PDFActionManager::writeShortcuts(settings, m_actionManager->getActions());
 
-    // Save recent files
-    settings.beginGroup("RecentFiles");
-    settings.setValue("MaximumRecentFilesCount", m_recentFileManager->getRecentFilesLimit());
-    settings.setValue("RecentFileList", m_recentFileManager->getRecentFiles());
-    settings.endGroup();
+    // Recent files are saved by the recent file manager, when they change
+    // (the list is shared by all windows, a window must not write its old copy)
 
     // Save allowed plugins
     settings.beginGroup("Plugins");

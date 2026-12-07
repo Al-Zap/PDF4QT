@@ -166,6 +166,15 @@ void EditorPlugin::setWidget(pdf::PDFWidget* widget)
     createSvgImageAction->setShortcut(QKeySequence("I"));
     createMultipleElementsAction->setShortcut(QKeySequence("M"));
 
+    // The shortcuts of the tools work only while the page content is edited, so the
+    // shortcut editor doesn't take them away, when a command of the application gets them
+    for (QAction* action : { createTextAction, createFreehandCurveAction, createAcceptMarkAction, createRejectMarkAction,
+                             createRectangleAction, createRoundedRectangleAction, createHorizontalLineAction, createVerticalLineAction,
+                             createLineAction, createDotAction, createSvgImageAction, createMultipleElementsAction, undoAction, redoAction })
+    {
+        action->setProperty("pdf4qtShortcutScope", QStringLiteral("pageContentEditor"));
+    }
+
     QFile acceptMarkFile(":/pdfplugins/editorplugin/accept-mark.svg");
     QByteArray acceptMarkContent;
     if (acceptMarkFile.open(QFile::ReadOnly))
@@ -198,12 +207,18 @@ void EditorPlugin::setWidget(pdf::PDFWidget* widget)
     m_editPageTextAction = new QAction(QIcon(":/pdfplugins/editorplugin/edit-page-text.svg"), tr("Edit &Text"), this);
     m_editPageTextAction->setObjectName("editortool_editPageTextAction");
     m_editPageTextAction->setCheckable(true);
-    m_editPageTextAction->setToolTip(tr("Edit Text\n\nClick a line of text of the page and change it in place. The text keeps its font, size and position."));
+    m_editPageTextAction->setToolTip(tr("Edit Text\n\nClick a line or a paragraph of text of the page and change it in place. The text keeps its font, size and position, the lines of a paragraph are wrapped again in its width. Alt + click edits a single line of a paragraph."));
     m_replacePageTextAction = new QAction(QIcon(":/pdfplugins/editorplugin/replace-page-text.svg"), tr("&Replace Text..."), this);
     m_replacePageTextAction->setObjectName("editortool_replacePageTextAction");
     m_replacePageTextAction->setToolTip(tr("Find a word or a phrase in the text of the pages and replace it in place"));
     m_editPageTextTool = new pdf::PDFEditPageTextTool(widget->getDrawWidgetProxy(), widget->getToolManager(), m_editPageTextAction, this);
     widget->getToolManager()->addTool(m_editPageTextTool);
+    m_addPageTextAction = new QAction(QIcon(":/pdfplugins/editorplugin/add-page-text.svg"), tr("&Add Text"), this);
+    m_addPageTextAction->setObjectName("editortool_addPageTextAction");
+    m_addPageTextAction->setCheckable(true);
+    m_addPageTextAction->setToolTip(tr("Add Text\n\nClick the page to add a new text into the page content, or drag to set the width, in which the lines are wrapped. The font is embedded as a subset, so the text can be edited later."));
+    m_addPageTextTool = new pdf::PDFAddPageTextTool(widget->getDrawWidgetProxy(), widget->getToolManager(), m_addPageTextAction, this);
+    widget->getToolManager()->addTool(m_addPageTextTool);
     connect(m_replacePageTextAction, &QAction::triggered, this, &EditorPlugin::onReplacePageTextTriggered);
 
     pdf::PDFToolManager* toolManager = widget->getToolManager();
@@ -253,6 +268,7 @@ std::vector<QAction*> EditorPlugin::getActions() const
     std::vector<QAction*> result;
 
     result.push_back(m_editPageTextAction);
+    result.push_back(m_addPageTextAction);
     result.push_back(m_replacePageTextAction);
     result.push_back(nullptr);
     result.push_back(m_actions[Activate]);
@@ -314,6 +330,17 @@ bool EditorPlugin::updatePageContent(pdf::PDFInteger pageIndex,
     contentStreamBuilder.setXObjectDictionary(editedPageContent.getXObjectDictionary());
     contentStreamBuilder.setGraphicStateDictionary(editedPageContent.getGraphicStateDictionary());
     contentStreamBuilder.setShadingDictionary(editedPageContent.getShadingDictionary());
+
+    // Edited elements stay in their layers, the layers refer to the property lists of the page
+    pdf::PDFDictionaryBuilder pagePropertiesDictionary;
+    if (const pdf::PDFDictionary* pageResourcesDictionary = m_document->getDictionaryFromObject(page->getResources()))
+    {
+        if (const pdf::PDFDictionary* propertiesDictionary = m_document->getDictionaryFromObject(pageResourcesDictionary->get("Properties")))
+        {
+            pagePropertiesDictionary = pdf::PDFDictionaryBuilder(*propertiesDictionary);
+        }
+    }
+    contentStreamBuilder.setPropertiesDictionary(std::move(pagePropertiesDictionary));
 
     for (const pdf::PDFPageContentElement* element : elements)
     {
@@ -425,6 +452,7 @@ bool EditorPlugin::updatePageContent(pdf::PDFInteger pageIndex,
         }
     }
 
+    pdf::PDFDictionaryBuilder propertiesDictionary = contentStreamBuilder.getPropertiesDictionary();
     pdf::PDFDictionaryBuilder fontDictionary = contentStreamBuilder.getFontDictionary();
     pdf::PDFDictionaryBuilder xobjectDictionary = contentStreamBuilder.getXObjectDictionary();
     pdf::PDFDictionaryBuilder graphicStateDictionary = contentStreamBuilder.getGraphicStateDictionary();
@@ -472,6 +500,7 @@ bool EditorPlugin::updatePageContent(pdf::PDFInteger pageIndex,
     setResources("XObject", xobjectDictionary);
     setResources("ExtGState", graphicStateDictionary);
     setResources("Shading", shadingDictionary);
+    setResources("Properties", propertiesDictionary);
 
     pdf::PDFObjectFactory factory;
     factory.beginDictionary();
@@ -922,7 +951,12 @@ void EditorPlugin::updateActions()
         {
             m_editPageTextTool->setActive(false);
         }
+        if (!canEditText && m_addPageTextTool && m_addPageTextTool->isActive())
+        {
+            m_addPageTextTool->setActive(false);
+        }
         m_editPageTextAction->setEnabled(canEditText);
+        m_addPageTextAction->setEnabled(canEditText);
     }
 
     m_actions[Activate]->setEnabled(m_document);

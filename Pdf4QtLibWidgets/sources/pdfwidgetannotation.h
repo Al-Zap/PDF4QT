@@ -258,6 +258,14 @@ public:
     /// \param keepPosition Paste the annotations at their original position (the widget position selects just the page)
     void pasteAnnotations(std::optional<QPoint> widgetPosition, bool keepPosition = false);
 
+    /// Pastes the vector snapshot of a region of a page (\ref PDFVectorSnapshot) as a stamp,
+    /// centered at the widget position (or in the visible part of the first displayed page).
+    /// The stamp has the size of the snapshot, a snapshot larger than the page is shrunk.
+    /// \param data Snapshot document (a PDF file)
+    /// \param widgetPosition Position in the widget (optional)
+    /// \returns true, if the snapshot was pasted
+    bool pasteVectorSnapshot(const QByteArray& data, std::optional<QPoint> widgetPosition);
+
     /// Copies the selected annotations (with their popup windows and replies)
     /// onto the pages. An annotation is not copied onto its own page.
     /// \param pageIndices Indices of the target pages
@@ -331,6 +339,19 @@ public:
     /// Removes the callout line of a free text annotation
     /// \returns true, if the annotation has been modified
     bool removeAnnotationCalloutLine(PDFObjectReference annotation);
+
+    /// Fits the text box of a free text annotation to its text: the width to the
+    /// longest line (at most up to the right edge of the page, longer lines are wrapped),
+    /// the height to the lines. The left and the upper edge of the text box stay.
+    /// \returns true, if the annotation has been modified
+    bool fitAnnotationTextToContents(PDFObjectReference annotation);
+
+    /// Selects the next (or the previous) of the annotations, which overlap at the given
+    /// position, after the selected one (Tab / Shift + Tab, the same as Alt + click).
+    /// \param widgetPos Position in the widget (usually the position of the cursor)
+    /// \param next Next or previous annotation
+    /// \returns true, if an annotation has been selected
+    bool cycleSelectionAt(QPoint widgetPos, bool next);
 
     /// Removes a part of the annotation (a marked region of a text markup, a stroke of an ink)
     /// \returns true, if the annotation has been modified
@@ -424,6 +445,11 @@ signals:
     /// (Multiply in the context menu of the selection). The menu item is shown only
     /// when something is connected to this signal.
     void multiplySelectionRequested();
+
+    /// Emitted, when the context menu of the selection is created, so a plugin can add
+    /// its commands for the selected markups (Offset, Round Corners, Convert To)
+    /// \param menu Context menu
+    void selectionContextMenuCreated(QMenu* menu);
 
 private:
     /// Selected annotation

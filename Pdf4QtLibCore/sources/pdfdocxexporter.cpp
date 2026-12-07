@@ -233,6 +233,25 @@ public:
     /// Returns true, if all pixels of the image are white
     static bool isWhiteImage(const QImage& image);
 
+    /// Converts the lines into the lines of the office formats (segments of the columns)
+    static std::vector<PDFOfficeTextLine> createOfficeLines(const std::vector<PDFDocxLine>& lines, const std::vector<PDFDocxTextStyle>& styles, PDFReal columnGap);
+
+    /// Collects the text lines of the page and renders its graphics (background picture).
+    /// The page is scaled down uniformly to fit into the maximal size (points).
+    static void processPage(const PDFDocument* document,
+                            const PDFPage* page,
+                            const PDFDocxExportSettings& settings,
+                            const PDFOperationControl* operationControl,
+                            const PDFFontCache* fontCache,
+                            const PDFICCProfileCache* iccProfileCache,
+                            const PDFCMS* cms,
+                            const PDFOptionalContentActivity* optionalContentActivity,
+                            const PDFMeshQualitySettings& meshQualitySettings,
+                            PDFReal maximalSize,
+                            PDFDocxPage& docxPage,
+                            std::vector<PDFDocxLine>& lines,
+                            bool& isScannedPage);
+
     static QByteArray createContentTypes(const std::vector<PDFDocxPage>& pages);
     static QByteArray createRootRelationships();
     static QByteArray createDocumentRelationships(const std::vector<PDFDocxPage>& pages);
@@ -1541,10 +1560,335 @@ QByteArray PDFDocxExporterHelper::createDocument(const std::vector<PDFDocxPage>&
     return data;
 }
 
+std::vector<PDFOfficeTextLine> PDFDocxExporterHelper::createOfficeLines(const std::vector<PDFDocxLine>& lines, const std::vector<PDFDocxTextStyle>& styles, PDFReal columnGap)
+{
+    std::vector<PDFOfficeTextLine> result;
+    result.reserve(lines.size());
+
+    for (const PDFDocxLine& line : lines)
+    {
+        if (line.characters.empty())
+        {
+            continue;
+        }
+
+        PDFOfficeTextLine officeLine;
+        officeLine.baseline = line.baseline;
+        officeLine.fontSize = line.fontSize;
+
+        // Segments are separated by the gaps of the columns
+        size_t segmentStart = 0;
+        for (size_t i = 1; i <= line.characters.size(); ++i)
+        {
+            bool isEnd = i == line.characters.size();
+            if (!isEnd)
+            {
+                const PDFDocxCharacter& previous = line.characters[i - 1];
+                const PDFDocxCharacter& current = line.characters[i];
+                const PDFReal gap = current.position.x() - (previous.position.x() + previous.advance);
+                isEnd = gap > columnGap * qMax(previous.fontSize, current.fontSize);
+            }
+
+            if (!isEnd)
+            {
+                continue;
+            }
+
+            PDFDocxParagraph paragraph;
+            appendRuns(paragraph, line.characters.data() + segmentStart, line.characters.data() + i, false);
+
+            PDFOfficeTextSegment segment;
+            for (const PDFDocxRun& run : paragraph.runs)
+            {
+                segment.text += run.text;
+            }
+
+            // Style of the most characters of the segment
+            std::map<int, size_t> styleCounts;
+            PDFReal left = line.characters[segmentStart].position.x();
+            PDFReal right = left;
+            PDFReal fontSize = 0.0;
+            for (size_t j = segmentStart; j < i; ++j)
+            {
+                const PDFDocxCharacter& character = line.characters[j];
+                styleCounts[character.style] += 1;
+                right = qMax(right, character.position.x() + character.advance);
+                fontSize = qMax(fontSize, character.fontSize);
+            }
+
+            const int style = std::max_element(styleCounts.cbegin(), styleCounts.cend(), [](const auto& l, const auto& r) { return l.second < r.second; })->first;
+            if (style >= 0 && size_t(style) < styles.size())
+            {
+                const PDFDocxTextStyle& textStyle = styles[size_t(style)];
+                segment.fontFamily = textStyle.fontFamily;
+                segment.bold = textStyle.bold;
+                segment.italic = textStyle.italic;
+                segment.color = textStyle.color;
+            }
+
+            segment.baseline = line.baseline;
+            segment.fontSize = fontSize;
+            segment.rect = QRectF(left, line.baseline - fontSize, qMax(right - left, 0.1 * fontSize), fontSize * 1.25);
+
+            segment.text = segment.text.trimmed();
+            if (!segment.text.isEmpty())
+            {
+                officeLine.segments.emplace_back(std::move(segment));
+            }
+
+            segmentStart = i;
+        }
+
+        if (!officeLine.segments.empty())
+        {
+            result.emplace_back(std::move(officeLine));
+        }
+    }
+
+    return result;
+}
+
+void PDFDocxExporterHelper::processPage(const PDFDocument* document,
+                                        const PDFPage* page,
+                                        const PDFDocxExportSettings& settings,
+                                        const PDFOperationControl* operationControl,
+                                        const PDFFontCache* fontCache,
+                                        const PDFICCProfileCache* iccProfileCache,
+                                        const PDFCMS* cms,
+                                        const PDFOptionalContentActivity* optionalContentActivity,
+                                        const PDFMeshQualitySettings& meshQualitySettings,
+                                        PDFReal maximalSize,
+                                        PDFDocxPage& docxPage,
+                                        std::vector<PDFDocxLine>& lines,
+                                        bool& isScannedPage)
+{
+    const PageRotation rotation = page->getPageRotation();
+    const QRectF cropBox = page->getCropBox().isValid() ? page->getCropBox() : page->getMediaBox();
+    const QRectF rotatedBox = PDFPage::getRotatedBox(cropBox, rotation);
+
+    // Word supports pages up to 22 inches, larger pages (plans) are scaled down
+    // uniformly (text, positions and the picture together)
+    const PDFReal pageScale = qMin(1.0, qMin(maximalSize / qMax(rotatedBox.width(), 1.0), maximalSize / qMax(rotatedBox.height(), 1.0)));
+    docxPage.width = qBound(36.0, rotatedBox.width() * pageScale, maximalSize);
+    docxPage.height = qBound(36.0, rotatedBox.height() * pageScale, maximalSize);
+
+    // Page coordinates: points, the origin is the top left corner of the visible page
+    const QTransform pageMatrix = PDFRenderer::createMediaBoxToDevicePointMatrix(rotatedBox, QRectF(0.0, 0.0, docxPage.width, docxPage.height), rotation);
+    const QRectF pageRect(0.0, 0.0, docxPage.width, docxPage.height);
+
+    // 1) Text
+    PDFDocxCharacters characters;
+    {
+        PDFDocxTextCollector collector(page, document, fontCache, iccProfileCache, cms, optionalContentActivity, pageMatrix, meshQualitySettings, &characters, &docxPage.styles);
+        collector.setOperationControl(operationControl);
+        collector.processContents();
+    }
+
+    if (settings.includeAnnotations)
+    {
+        auto factory = [&]() -> std::unique_ptr<PDFPageContentProcessor>
+        {
+            auto processor = std::make_unique<PDFDocxTextCollector>(page, document, fontCache, iccProfileCache, cms, optionalContentActivity, pageMatrix, meshQualitySettings, &characters, &docxPage.styles);
+            processor->setOperationControl(operationControl);
+            return processor;
+        };
+        PDFDocxExporterHelper::processAnnotations(document, page, factory);
+    }
+
+    // Characters outside of the visible page are not exported
+    characters.erase(std::remove_if(characters.begin(), characters.end(), [&pageRect](const PDFDocxCharacter& character) { return !pageRect.contains(character.position); }), characters.end());
+
+    const size_t invisibleCount = size_t(std::count_if(characters.cbegin(), characters.cend(), [](const PDFDocxCharacter& character) { return character.invisible; }));
+    const bool isScanned = !characters.empty() && invisibleCount * 2 > characters.size();
+
+    if (docxPage.styles.empty())
+    {
+        docxPage.styles.push_back(PDFDocxTextStyle());
+    }
+
+    isScannedPage = isScanned;
+    lines = PDFDocxExporterHelper::createLines(std::move(characters));
+
+    // Text of the scanned pages is a part of the picture, so the picture is not
+    // exported (the text would be doubled)
+    if (settings.includeGraphics && (!isScanned || settings.pictureOfScannedPages) && !PDFOperationControl::isOperationCancelled(operationControl))
+    {
+        const PDFReal scale = qBound(36, settings.graphicsResolution, 600) / 72.0;
+        const QSize imageSize(qMax(1, qCeil(docxPage.width * scale - 0.01)), qMax(1, qCeil(docxPage.height * scale - 0.01)));
+
+        QImage image(imageSize, QImage::Format_RGB32);
+        image.fill(Qt::white);
+
+        const QTransform imageMatrix = PDFRenderer::createMediaBoxToDevicePointMatrix(rotatedBox, QRectF(QPointF(0.0, 0.0), QSizeF(imageSize)), rotation);
+        const PDFRenderer::Features features(PDFRenderer::Antialiasing | PDFRenderer::SmoothImages | PDFRenderer::ClipToCropBox);
+
+        {
+            QPainter painter(&image);
+            painter.setRenderHint(QPainter::Antialiasing, true);
+            painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+
+            {
+                PDFDocxGraphicsPainter graphicsPainter(&painter, features, imageMatrix, page, document, fontCache, iccProfileCache, cms, optionalContentActivity, meshQualitySettings);
+                graphicsPainter.setOperationControl(operationControl);
+                graphicsPainter.processContents();
+            }
+
+            if (settings.includeAnnotations)
+            {
+                auto factory = [&]() -> std::unique_ptr<PDFPageContentProcessor>
+                {
+                    auto processor = std::make_unique<PDFDocxGraphicsPainter>(&painter, features, imageMatrix, page, document, fontCache, iccProfileCache, cms, optionalContentActivity, meshQualitySettings);
+                    processor->setOperationControl(operationControl);
+                    return processor;
+                };
+
+                painter.save();
+                PDFDocxExporterHelper::processAnnotations(document, page, factory);
+                painter.restore();
+            }
+        }
+
+        if (!PDFDocxExporterHelper::isWhiteImage(image))
+        {
+            QBuffer buffer(&docxPage.backgroundPng);
+            buffer.open(QIODevice::WriteOnly);
+            image.save(&buffer, "PNG");
+        }
+    }
+}
+
 PDFDocxExporter::PDFDocxExporter(PDFDocxExportSettings settings) :
     m_settings(settings)
 {
 
+}
+
+bool PDFDocxExporter::readZipArchive(const QByteArray& archive, std::vector<std::pair<QString, QByteArray>>& files)
+{
+    files.clear();
+
+    const qsizetype archiveSize = archive.size();
+    auto readUInt16 = [&archive](qsizetype offset) -> quint32
+    {
+        return quint32(quint8(archive[offset])) | (quint32(quint8(archive[offset + 1])) << 8);
+    };
+    auto readUInt32 = [&readUInt16](qsizetype offset) -> quint32
+    {
+        return readUInt16(offset) | (readUInt16(offset + 2) << 16);
+    };
+    auto isInside = [archiveSize](qsizetype offset, qsizetype size)
+    {
+        return offset >= 0 && size >= 0 && offset <= archiveSize && size <= archiveSize - offset;
+    };
+
+    // End of the central directory record - it is followed by a comment of at most 65535 bytes
+    qsizetype endOffset = -1;
+    for (qsizetype offset = archiveSize - 22; offset >= 0 && offset >= archiveSize - 22 - 65535; --offset)
+    {
+        if (readUInt32(offset) == 0x06054b50)
+        {
+            endOffset = offset;
+            break;
+        }
+    }
+
+    if (endOffset < 0)
+    {
+        return false;
+    }
+
+    const quint32 count = readUInt16(endOffset + 10);
+    qsizetype offset = qsizetype(readUInt32(endOffset + 16));
+
+    // Limit of the total size of the decompressed files (protection against zip bombs)
+    constexpr qsizetype MAXIMAL_TOTAL_SIZE = qsizetype(512) * 1024 * 1024;
+    qsizetype totalSize = 0;
+
+    for (quint32 i = 0; i < count; ++i)
+    {
+        if (!isInside(offset, 46) || readUInt32(offset) != 0x02014b50)
+        {
+            return false;
+        }
+
+        const quint32 flags = readUInt16(offset + 8);
+        const quint32 method = readUInt16(offset + 10);
+        const quint32 crc = readUInt32(offset + 16);
+        const quint32 compressedSize = readUInt32(offset + 20);
+        const quint32 size = readUInt32(offset + 24);
+        const quint32 nameLength = readUInt16(offset + 28);
+        const quint32 extraLength = readUInt16(offset + 30);
+        const quint32 commentLength = readUInt16(offset + 32);
+        const qsizetype localOffset = qsizetype(readUInt32(offset + 42));
+        if (!isInside(offset + 46, nameLength) || (flags & 0x0001) || size == 0xFFFFFFFF || compressedSize == 0xFFFFFFFF)
+        {
+            return false;
+        }
+
+        const QString name = QString::fromUtf8(archive.mid(offset + 46, nameLength));
+        offset += 46 + nameLength + extraLength + commentLength;
+
+        if (!isInside(localOffset, 30) || readUInt32(localOffset) != 0x04034b50)
+        {
+            return false;
+        }
+
+        const qsizetype dataOffset = localOffset + 30 + readUInt16(localOffset + 26) + readUInt16(localOffset + 28);
+        if (!isInside(dataOffset, compressedSize))
+        {
+            return false;
+        }
+
+        totalSize += size;
+        if (totalSize > MAXIMAL_TOTAL_SIZE)
+        {
+            return false;
+        }
+
+        const QByteArray storedData = archive.mid(dataOffset, compressedSize);
+        QByteArray data;
+        if (method == 0)
+        {
+            data = storedData;
+        }
+        else if (method == 8)
+        {
+            data.resize(qsizetype(size));
+            z_stream stream = { };
+            if (inflateInit2(&stream, -MAX_WBITS) != Z_OK)
+            {
+                return false;
+            }
+            stream.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(storedData.constData()));
+            stream.avail_in = uInt(storedData.size());
+            stream.next_out = reinterpret_cast<Bytef*>(data.data());
+            stream.avail_out = uInt(data.size());
+            const int result = inflate(&stream, Z_FINISH);
+            const bool complete = (result == Z_STREAM_END) && (stream.total_out == uLong(size));
+            inflateEnd(&stream);
+            if (!complete)
+            {
+                return false;
+            }
+        }
+        else
+        {
+            return false;
+        }
+
+        if (data.size() != qsizetype(size) || quint32(crc32(crc32(0L, Z_NULL, 0), reinterpret_cast<const Bytef*>(data.constData()), uInt(data.size()))) != crc)
+        {
+            return false;
+        }
+
+        // Directories are not files
+        if (!name.endsWith(QChar('/')))
+        {
+            files.emplace_back(name, std::move(data));
+        }
+    }
+
+    return true;
 }
 
 QByteArray PDFDocxExporter::createZipArchive(const std::vector<std::pair<QString, QByteArray>>& files, bool compress)
@@ -1715,52 +2059,12 @@ PDFOperationResult PDFDocxExporter::exportDocument(const PDFDocument* document, 
             const PDFPage* page = catalog->getPage(size_t(pageIndices[index]));
             PDFDocxPage& docxPage = pages[index];
 
-            const PageRotation rotation = page->getPageRotation();
-            const QRectF cropBox = page->getCropBox().isValid() ? page->getCropBox() : page->getMediaBox();
-            const QRectF rotatedBox = PDFPage::getRotatedBox(cropBox, rotation);
-
             // Word supports pages up to 22 inches, larger pages (plans) are scaled down
-            // uniformly (text, positions and the picture together)
-            const PDFReal maximalSize = 22.0 * 72.0;
-            const PDFReal pageScale = qMin(1.0, qMin(maximalSize / qMax(rotatedBox.width(), 1.0), maximalSize / qMax(rotatedBox.height(), 1.0)));
-            docxPage.width = qBound(36.0, rotatedBox.width() * pageScale, maximalSize);
-            docxPage.height = qBound(36.0, rotatedBox.height() * pageScale, maximalSize);
+            std::vector<PDFDocxLine> lines;
+            bool isScannedPage = false;
+            PDFDocxExporterHelper::processPage(document, page, m_settings, m_operationControl, &fontCache, &iccProfileCache, &cms, &optionalContentActivity, meshQualitySettings, 22.0 * 72.0, docxPage, lines, isScannedPage);
+            Q_UNUSED(isScannedPage);
 
-            // Page coordinates: points, the origin is the top left corner of the visible page
-            const QTransform pageMatrix = PDFRenderer::createMediaBoxToDevicePointMatrix(rotatedBox, QRectF(0.0, 0.0, docxPage.width, docxPage.height), rotation);
-            const QRectF pageRect(0.0, 0.0, docxPage.width, docxPage.height);
-
-            // 1) Text
-            PDFDocxCharacters characters;
-            {
-                PDFDocxTextCollector collector(page, document, &fontCache, &iccProfileCache, &cms, &optionalContentActivity, pageMatrix, meshQualitySettings, &characters, &docxPage.styles);
-                collector.setOperationControl(m_operationControl);
-                collector.processContents();
-            }
-
-            if (m_settings.includeAnnotations)
-            {
-                auto factory = [&]() -> std::unique_ptr<PDFPageContentProcessor>
-                {
-                    auto processor = std::make_unique<PDFDocxTextCollector>(page, document, &fontCache, &iccProfileCache, &cms, &optionalContentActivity, pageMatrix, meshQualitySettings, &characters, &docxPage.styles);
-                    processor->setOperationControl(m_operationControl);
-                    return processor;
-                };
-                PDFDocxExporterHelper::processAnnotations(document, page, factory);
-            }
-
-            // Characters outside of the visible page are not exported
-            characters.erase(std::remove_if(characters.begin(), characters.end(), [&pageRect](const PDFDocxCharacter& character) { return !pageRect.contains(character.position); }), characters.end());
-
-            const size_t invisibleCount = size_t(std::count_if(characters.cbegin(), characters.cend(), [](const PDFDocxCharacter& character) { return character.invisible; }));
-            const bool isScannedPage = !characters.empty() && invisibleCount * 2 > characters.size();
-
-            if (docxPage.styles.empty())
-            {
-                docxPage.styles.push_back(PDFDocxTextStyle());
-            }
-
-            std::vector<PDFDocxLine> lines = PDFDocxExporterHelper::createLines(std::move(characters));
             docxPage.paragraphs = PDFDocxExporterHelper::createParagraphs(lines, m_settings.reflowParagraphs);
 
             // Margins: at most half an inch, but the text must fit into the margins
@@ -1787,53 +2091,6 @@ PDFOperationResult PDFDocxExporter::exportDocument(const PDFDocument* document, 
                 docxPage.marginRight = 36.0;
                 docxPage.marginTop = 36.0;
                 docxPage.marginBottom = 36.0;
-            }
-
-            // Text of the scanned pages is a part of the picture, so the picture is not
-            // exported (the text would be doubled)
-            if (m_settings.includeGraphics && !isScannedPage && !PDFOperationControl::isOperationCancelled(m_operationControl))
-            {
-                const PDFReal scale = qBound(36, m_settings.graphicsResolution, 600) / 72.0;
-                const QSize imageSize(qMax(1, qCeil(docxPage.width * scale - 0.01)), qMax(1, qCeil(docxPage.height * scale - 0.01)));
-
-                QImage image(imageSize, QImage::Format_RGB32);
-                image.fill(Qt::white);
-
-                const QTransform imageMatrix = PDFRenderer::createMediaBoxToDevicePointMatrix(rotatedBox, QRectF(QPointF(0.0, 0.0), QSizeF(imageSize)), rotation);
-                const PDFRenderer::Features features(PDFRenderer::Antialiasing | PDFRenderer::SmoothImages | PDFRenderer::ClipToCropBox);
-
-                {
-                    QPainter painter(&image);
-                    painter.setRenderHint(QPainter::Antialiasing, true);
-                    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-
-                    {
-                        PDFDocxGraphicsPainter graphicsPainter(&painter, features, imageMatrix, page, document, &fontCache, &iccProfileCache, &cms, &optionalContentActivity, meshQualitySettings);
-                        graphicsPainter.setOperationControl(m_operationControl);
-                        graphicsPainter.processContents();
-                    }
-
-                    if (m_settings.includeAnnotations)
-                    {
-                        auto factory = [&]() -> std::unique_ptr<PDFPageContentProcessor>
-                        {
-                            auto processor = std::make_unique<PDFDocxGraphicsPainter>(&painter, features, imageMatrix, page, document, &fontCache, &iccProfileCache, &cms, &optionalContentActivity, meshQualitySettings);
-                            processor->setOperationControl(m_operationControl);
-                            return processor;
-                        };
-
-                        painter.save();
-                        PDFDocxExporterHelper::processAnnotations(document, page, factory);
-                        painter.restore();
-                    }
-                }
-
-                if (!PDFDocxExporterHelper::isWhiteImage(image))
-                {
-                    QBuffer buffer(&docxPage.backgroundPng);
-                    buffer.open(QIODevice::WriteOnly);
-                    image.save(&buffer, "PNG");
-                }
             }
         }
         catch (const PDFException& exception)
@@ -1885,6 +2142,104 @@ PDFOperationResult PDFDocxExporter::exportDocument(const PDFDocument* document, 
     }
 
     data = createZipArchive(files, m_settings.compress);
+    return true;
+}
+
+PDFOperationResult PDFDocxExporter::extractPages(const PDFDocument* document, const std::vector<PDFInteger>& pageIndices, PDFReal maximalSize, PDFReal columnGap, std::vector<PDFOfficePage>& pages) const
+{
+    pages.clear();
+
+    if (!document)
+    {
+        return PDFTranslationContext::tr("No document to export.");
+    }
+
+    const PDFCatalog* catalog = document->getCatalog();
+    for (PDFInteger pageIndex : pageIndices)
+    {
+        if (pageIndex < 0 || size_t(pageIndex) >= catalog->getPageCount() || !catalog->getPage(size_t(pageIndex)))
+        {
+            return PDFTranslationContext::tr("Page %1 doesn't exist.").arg(pageIndex + 1);
+        }
+    }
+
+    if (pageIndices.empty())
+    {
+        return PDFTranslationContext::tr("No pages to export.");
+    }
+
+    PDFFontCache fontCache(DEFAULT_FONT_CACHE_LIMIT, DEFAULT_REALIZED_FONT_CACHE_LIMIT);
+    PDFICCProfileCache iccProfileCache;
+    PDFCMSGeneric cms;
+    PDFMeshQualitySettings meshQualitySettings;
+    PDFOptionalContentActivity optionalContentActivity(document, OCUsage::Export, nullptr);
+    PDFModifiedDocument modifiedDocument(const_cast<PDFDocument*>(document), &optionalContentActivity);
+    fontCache.setDocument(modifiedDocument);
+    iccProfileCache.setDocument(modifiedDocument);
+    fontCache.setCacheShrinkEnabled(nullptr, false);
+
+    pages.resize(pageIndices.size());
+    std::vector<size_t> indices(pageIndices.size());
+    std::iota(indices.begin(), indices.end(), size_t(0));
+    std::atomic<size_t> processedPages = 0;
+    QMutex errorMutex;
+    QString errorMessage;
+
+    auto processPage = [&](size_t index)
+    {
+        if (PDFOperationControl::isOperationCancelled(m_operationControl))
+        {
+            return;
+        }
+
+        try
+        {
+            const PDFPage* page = catalog->getPage(size_t(pageIndices[index]));
+
+            PDFDocxPage docxPage;
+            std::vector<PDFDocxLine> lines;
+            bool isScannedPage = false;
+            PDFDocxExporterHelper::processPage(document, page, m_settings, m_operationControl, &fontCache, &iccProfileCache, &cms, &optionalContentActivity, meshQualitySettings, maximalSize, docxPage, lines, isScannedPage);
+
+            PDFOfficePage& officePage = pages[index];
+            officePage.width = docxPage.width;
+            officePage.height = docxPage.height;
+            officePage.isScanned = isScannedPage;
+            officePage.backgroundPng = std::move(docxPage.backgroundPng);
+            officePage.lines = PDFDocxExporterHelper::createOfficeLines(lines, docxPage.styles, columnGap);
+        }
+        catch (const PDFException& exception)
+        {
+            QMutexLocker lock(&errorMutex);
+            if (errorMessage.isEmpty())
+            {
+                errorMessage = PDFTranslationContext::tr("Page %1: %2").arg(pageIndices[index] + 1).arg(exception.getMessage());
+            }
+        }
+
+        const size_t processed = ++processedPages;
+        if (m_progressCallback)
+        {
+            m_progressCallback(processed, pageIndices.size());
+        }
+    };
+
+    PDFExecutionPolicy::execute(PDFExecutionPolicy::Scope::Page, indices.begin(), indices.end(), processPage);
+
+    fontCache.setCacheShrinkEnabled(nullptr, true);
+
+    if (PDFOperationControl::isOperationCancelled(m_operationControl))
+    {
+        pages.clear();
+        return PDFTranslationContext::tr("Export was cancelled.");
+    }
+
+    if (!errorMessage.isEmpty())
+    {
+        pages.clear();
+        return errorMessage;
+    }
+
     return true;
 }
 

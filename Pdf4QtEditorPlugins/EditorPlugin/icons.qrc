@@ -17,6 +17,7 @@
         <file>create-vertical-line.svg</file>
         <file>create-yes-mark.svg</file>
         <file>edit-page-text.svg</file>
+        <file>add-page-text.svg</file>
         <file>replace-page-text.svg</file>
     </qresource>
 </RCC>

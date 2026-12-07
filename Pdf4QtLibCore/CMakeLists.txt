@@ -34,6 +34,8 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfannotationmanipulator.h
     sources/pdfmarkupmultiplier.cpp
     sources/pdfmarkupmultiplier.h
+    sources/pdfmarkupshapes.cpp
+    sources/pdfmarkupshapes.h
     sources/pdfblendfunction.cpp
     sources/pdfblendfunction.h
     sources/pdfccittfaxcodes.h
@@ -92,16 +94,30 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfmeasure.cpp
     sources/pdfmeasure.h
     sources/pdfestimate.cpp
+    sources/pdfxlsxwriter.cpp
+    sources/pdfxlsxwriter.h
     sources/pdfestimate.h
     sources/pdfmarkuplayers.cpp
     sources/pdfmarkuplayers.h
     sources/pdfmarkupcaption.cpp
+    sources/pdfmarkuplegend.cpp
+    sources/pdfmarkupcolumns.cpp
+    sources/pdfmarkupcolumns.h
+    sources/pdfexpression.cpp
+    sources/pdfexpression.h
     sources/pdfmarkupcaption.h
+    sources/pdfmarkuplegend.h
+    sources/pdfmarkupattachments.cpp
+    sources/pdfmarkupattachments.h
     sources/pdfmarkupslist.cpp
     sources/pdfmarkupslist.h
+    sources/pdfspaces.cpp
+    sources/pdfspaces.h
     sources/pdfcustomstamp.cpp
     sources/pdfcustomstamp.h
     sources/pdftoolchest.cpp
+    sources/pdfbluebeam.cpp
+    sources/pdfbluebeam.h
     sources/pdftoolchest.h
     sources/pdfsequence.cpp
     sources/pdfsequence.h
@@ -149,16 +165,26 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfpagetextedit.h
     sources/pdfvisualcompare.cpp
     sources/pdfvisualcompare.h
+    sources/pdfrevisionoverlay.cpp
+    sources/pdfrevisionoverlay.h
     sources/pdfsheetreplace.cpp
     sources/pdfsheetreplace.h
+    sources/pdfsheetstitch.cpp
+    sources/pdfsheetstitch.h
+    sources/pdfvectorsnapshot.cpp
+    sources/pdfvectorsnapshot.h
     sources/pdfredact.cpp
     sources/pdfredact.h
     sources/pdfsheetlinks.cpp
     sources/pdfsheetlinks.h
+    sources/pdfplanreview.cpp
+    sources/pdfplanreview.h
     sources/pdfsubmittalpackage.cpp
     sources/pdfsubmittalpackage.h
     sources/pdfsheetnames.cpp
     sources/pdfsheetnames.h
+    sources/pdfplanset.cpp
+    sources/pdfplanset.h
     sources/pdfsecurityhandler.cpp
     sources/pdfsecurityhandler.h
     sources/pdfsignaturehandler.cpp
@@ -253,6 +279,8 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfocrexport.cpp
     sources/pdfdocxexporter.h
     sources/pdfdocxexporter.cpp
+    sources/pdfofficeexporter.h
+    sources/pdfofficeexporter.cpp
     sources/pdfocrcompression.h
     sources/pdfocrcompression.cpp
     sources/pdfocrapplyprocessor.h

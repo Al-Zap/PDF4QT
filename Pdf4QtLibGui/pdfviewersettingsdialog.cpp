@@ -924,7 +924,8 @@ void PDFViewerSettingsDialog::loadActionShortcutsTable()
         ui->shortcutsTableWidget->setItem(i, 0, actionItem);
 
         // Action shortcut
-        QTableWidgetItem* shortcutItem = new QTableWidgetItem(action->shortcut().toString(QKeySequence::NativeText));
+        // All shortcuts of the action (alternatives are separated by "; ")
+        QTableWidgetItem* shortcutItem = new QTableWidgetItem(QKeySequence::listToString(action->shortcuts(), QKeySequence::NativeText));
         ui->shortcutsTableWidget->setItem(i, 1, shortcutItem);
     }
 }
@@ -937,8 +938,8 @@ bool PDFViewerSettingsDialog::saveActionShortcutsTable()
         QString shortcut = ui->shortcutsTableWidget->item(i, 1)->data(Qt::DisplayRole).toString();
         if (!shortcut.isEmpty())
         {
-            QKeySequence sequence = QKeySequence::fromString(shortcut, QKeySequence::NativeText);
-            if (sequence.toString(QKeySequence::PortableText).isEmpty())
+            const QList<QKeySequence> sequences = QKeySequence::listFromString(shortcut, QKeySequence::NativeText);
+            if (sequences.isEmpty() || std::any_of(sequences.cbegin(), sequences.cend(), [](const QKeySequence& sequence) { return sequence.toString(QKeySequence::PortableText).isEmpty(); }))
             {
                 QMessageBox::critical(this, tr("Error"), tr("Shortcut '%1' is invalid for action %2.").arg(shortcut, getActionShortcutDisplayText(m_actions[i])));
                 return false;
@@ -952,8 +953,7 @@ bool PDFViewerSettingsDialog::saveActionShortcutsTable()
 
         // Set shortcut to the action
         QString shortcut = ui->shortcutsTableWidget->item(i, 1)->data(Qt::DisplayRole).toString();
-        QKeySequence sequence = QKeySequence::fromString(shortcut, QKeySequence::NativeText);
-        action->setShortcut(sequence);
+        action->setShortcuts(QKeySequence::listFromString(shortcut, QKeySequence::NativeText));
     }
 
     return true;

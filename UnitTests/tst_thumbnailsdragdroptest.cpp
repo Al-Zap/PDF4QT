@@ -24,6 +24,7 @@
 #include "pdfdrawwidget.h"
 #include "pdfitemmodels.h"
 #include "pdfcms.h"
+#include "pdfdrawspacecontroller.h"
 
 #include "pdfpageorganizerui.h"
 #include "pdfthumbnailslistview.h"
@@ -31,7 +32,13 @@
 #include <QtTest>
 #include <QMimeData>
 #include <QItemSelectionModel>
+#include <QDialog>
+#include <QPushButton>
+#include <QRadioButton>
+#include <QSpinBox>
+#include <QTimer>
 
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -57,6 +64,8 @@ public:
 private slots:
     void dragPages_data();
     void dragPages();
+    void viewFollowsMovedPages();
+    void insertPositionDialog();
 
 private:
     /// Where the dragged thumbnails are dropped
@@ -264,6 +273,100 @@ void ThumbnailsDragDropTest::dragPages()
 
     QTRY_COMPARE(fixture.results.size(), size_t(1));
     QVERIFY(fixture.results.front() == expected);
+}
+
+void ThumbnailsDragDropTest::viewFollowsMovedPages()
+{
+    ThumbnailsFixture fixture;
+    PDFDocumentPointer current;
+    QObject::connect(fixture.organizer.get(), &pdfviewer::PDFPageOrganizerUI::documentModified, fixture.organizer.get(), [&](PDFModifiedDocument modified)
+    {
+        current = modified;
+        fixture.widget.setDocument(modified, {});
+        fixture.model.setDocument(modified);
+        fixture.organizer->setDocument(modified);
+    });
+
+    PDFDrawWidgetProxy* proxy = fixture.widget.getDrawWidgetProxy();
+    auto getVisiblePages = [proxy]()
+    {
+        std::vector<PDFInteger> pages;
+        for (const PDFWidgetSnapshot::SnapshotItem& item : proxy->getSnapshot().items)
+        {
+            pages.push_back(item.pageIndex);
+        }
+        return pages;
+    };
+
+    proxy->goToPage(5);
+    std::vector<PDFInteger> visiblePages = getVisiblePages();
+    QVERIFY(std::find(visiblePages.cbegin(), visiblePages.cend(), PDFInteger(0)) == visiblePages.cend());
+
+    // The last page moved to the beginning is shown, the view does not stay at the end
+    fixture.organizer->movePages({ 5 }, 0);
+    QVERIFY(current);
+    visiblePages = getVisiblePages();
+    QVERIFY(std::find(visiblePages.cbegin(), visiblePages.cend(), PDFInteger(0)) != visiblePages.cend());
+
+    fixture.organizer->setDocument(PDFModifiedDocument());
+    fixture.model.setDocument(PDFModifiedDocument());
+    fixture.widget.setDocument(PDFModifiedDocument(), {});
+}
+
+void ThumbnailsDragDropTest::insertPositionDialog()
+{
+    // The dialog is answered by a timer, it returns the page, before which the pages go
+    auto answer = [](std::function<void(QDialog*)> action)
+    {
+        QTimer::singleShot(0, [action]()
+        {
+            QDialog* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dialog)
+            {
+                return;
+            }
+            action(dialog);
+        });
+    };
+
+    // After the offered page by default
+    answer([](QDialog* dialog)
+    {
+        QCOMPARE(dialog->findChild<QSpinBox*>("insertPositionPage")->value(), 3);
+        QVERIFY(dialog->findChild<QRadioButton*>("insertPositionAfter")->isChecked());
+        dialog->accept();
+    });
+    QCOMPARE(pdfviewer::PDFPageOrganizerUI::askInsertPosition(nullptr, 6, 2), PDFInteger(3));
+
+    // Before page 5
+    answer([](QDialog* dialog)
+    {
+        dialog->findChild<QRadioButton*>("insertPositionBefore")->setChecked(true);
+        dialog->findChild<QSpinBox*>("insertPositionPage")->setValue(5);
+        dialog->accept();
+    });
+    QCOMPARE(pdfviewer::PDFPageOrganizerUI::askInsertPosition(nullptr, 6, 2), PDFInteger(4));
+
+    // First and last
+    answer([](QDialog* dialog)
+    {
+        dialog->findChild<QPushButton*>("insertPositionFirst")->click();
+        dialog->accept();
+    });
+    QCOMPARE(pdfviewer::PDFPageOrganizerUI::askInsertPosition(nullptr, 6, 2), PDFInteger(0));
+    answer([](QDialog* dialog)
+    {
+        dialog->findChild<QPushButton*>("insertPositionLast")->click();
+        dialog->accept();
+    });
+    QCOMPARE(pdfviewer::PDFPageOrganizerUI::askInsertPosition(nullptr, 6, 2), PDFInteger(6));
+
+    // Cancelled
+    answer([](QDialog* dialog) { dialog->reject(); });
+    QCOMPARE(pdfviewer::PDFPageOrganizerUI::askInsertPosition(nullptr, 6, 2), PDFInteger(-1));
+
+    // An empty document needs no question
+    QCOMPARE(pdfviewer::PDFPageOrganizerUI::askInsertPosition(nullptr, 0, 0), PDFInteger(0));
 }
 
 QTEST_MAIN(ThumbnailsDragDropTest)

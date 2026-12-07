@@ -22,6 +22,7 @@
 
 
 #include "pdftoolchestwidget.h"
+#include "pdfbluebeam.h"
 #include "pdfcustomstampdialog.h"
 #include "pdfsequencedialog.h"
 #include "pdfdocumentbuilder.h"
@@ -138,6 +139,7 @@ PDFToolChestWidget::PDFToolChestWidget(pdf::PDFDrawWidgetProxy* proxy,
     moreMenu->addAction(tr("Move Down"), this, [this]() { moveItem(m_itemsListWidget->currentRow(), +1); });
     moreMenu->addSeparator();
     moreMenu->addAction(tr("Import Tool Chest..."), this, &PDFToolChestWidget::onImportClicked);
+    moreMenu->addAction(tr("Import Bluebeam Tool Set..."), this, &PDFToolChestWidget::onImportBluebeamClicked);
     moreMenu->addAction(tr("Export Tool Chest..."), this, &PDFToolChestWidget::onExportClicked);
     m_moreButton->setMenu(moreMenu);
 
@@ -794,8 +796,22 @@ int PDFToolChestWidget::importItems(const QString& fileName)
         return -1;
     }
 
+    m_lastSkippedTools.clear();
+    const QByteArray data = file.readAll();
+
     bool ok = false;
-    pdf::PDFToolChestItems items = pdf::PDFToolChest::fromJson(file.readAll(), &ok);
+    pdf::PDFToolChestItems items;
+    if (pdf::PDFBluebeam::isToolSet(data))
+    {
+        pdf::PDFBluebeam::ToolSet toolSet = pdf::PDFBluebeam::readToolSet(data, &ok);
+        items = std::move(toolSet.items);
+        m_lastSkippedTools = toolSet.skippedTools;
+    }
+    else
+    {
+        items = pdf::PDFToolChest::fromJson(data, &ok);
+    }
+
     if (!ok)
     {
         return -1;
@@ -851,7 +867,7 @@ bool PDFToolChestWidget::activateStamp(int index)
     };
 
     m_activeSequenceId.clear();
-    m_placeTool->setMarkup(stamp.name, creator, renderStampPreview(stamp, 2.0), size);
+    m_placeTool->setMarkup(stamp.name, creator, renderStampPreview(stamp, 2.0), size, true);
     m_toolManager->setActiveTool(nullptr);
     m_toolManager->setActiveTool(m_placeTool);
     return true;
@@ -1067,10 +1083,39 @@ void PDFToolChestWidget::onRemoveClicked()
 
 void PDFToolChestWidget::onImportClicked()
 {
-    const QString fileName = QFileDialog::getOpenFileName(this, tr("Import Tool Chest"), QString(), tr("Tool chest (*.json)"));
-    if (!fileName.isEmpty() && importItems(fileName) < 0)
+    const QString fileName = QFileDialog::getOpenFileName(this, tr("Import Tool Chest"), QString(), tr("Tool chests (*.json *.btx);;Tool chest (*.json);;Bluebeam tool set (*.btx)"));
+    importWithMessages(fileName);
+}
+
+void PDFToolChestWidget::onImportBluebeamClicked()
+{
+    const QString fileName = QFileDialog::getOpenFileName(this, tr("Import Bluebeam Tool Set"), QString(), tr("Bluebeam tool set (*.btx)"));
+    importWithMessages(fileName);
+}
+
+void PDFToolChestWidget::importWithMessages(const QString& fileName)
+{
+    if (fileName.isEmpty())
     {
-        QMessageBox::critical(this, tr("Error"), tr("The file '%1' is not a tool chest.").arg(fileName));
+        return;
+    }
+
+    const int count = importItems(fileName);
+    if (count < 0)
+    {
+        QMessageBox::critical(this, tr("Error"), tr("The file '%1' is neither a tool chest nor a Bluebeam tool set.").arg(fileName));
+        return;
+    }
+
+    if (!m_lastSkippedTools.isEmpty())
+    {
+        const int maximumNames = 10;
+        QStringList names = m_lastSkippedTools.mid(0, maximumNames);
+        if (m_lastSkippedTools.size() > maximumNames)
+        {
+            names << tr("... and %1 more").arg(m_lastSkippedTools.size() - maximumNames);
+        }
+        QMessageBox::warning(this, tr("Import Bluebeam Tool Set"), tr("%1 tools were added to the tool chest. These tools could not be read:\n\n%2").arg(count).arg(names.join(QChar('\n'))));
     }
 }
 

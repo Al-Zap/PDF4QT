@@ -106,6 +106,7 @@ void PDFPageContentEditorProcessor::performInterceptInstruction(Operator current
             m_contentElementText.reset(new PDFEditedPageContentElementText(state, getGraphicState()->getCurrentTransformationMatrix()));
             m_contentElementText->setClipPath(getCurrentClipPathInElementSpace(m_contentElementText->getTransform()));
             m_contentElementText->setTransparencyGroup(getCurrentTransparencyGroup());
+            m_contentElementText->setOptionalContent(getCurrentOptionalContent());
         }
 
         if (currentOperator == Operator::TextSetFontAndFontSize)
@@ -225,6 +226,7 @@ void PDFPageContentEditorProcessor::performPathPainting(const QPainterPath& path
         {
             backElement->setClipPath(getCurrentClipPathInElementSpace(backElement->getTransform()));
             backElement->setTransparencyGroup(getCurrentTransparencyGroup());
+            backElement->setOptionalContent(getCurrentOptionalContent());
         }
     }
 }
@@ -267,6 +269,7 @@ bool PDFPageContentEditorProcessor::performOriginalImagePainting(const PDFImage&
     {
         backElement->setClipPath(getCurrentClipPathInElementSpace(backElement->getTransform()));
         backElement->setTransparencyGroup(getCurrentTransparencyGroup());
+        backElement->setOptionalContent(getCurrentOptionalContent());
     }
 
     return false;
@@ -420,6 +423,7 @@ bool PDFPageContentEditorProcessor::performPathPaintingUsingShading(const QPaint
     auto element = std::make_unique<PDFEditedPageContentElementShading>(m_shadingState, m_shadingObject, std::move(area), std::make_shared<const PDFMesh>(std::move(mesh)), transform);
     element->setClipPath(getCurrentClipPathInElementSpace(transform));
     element->setTransparencyGroup(getCurrentTransparencyGroup());
+    element->setOptionalContent(getCurrentOptionalContent());
     m_content.addContentElement(std::move(element));
 
     return true;
@@ -660,6 +664,34 @@ static PDFObject resolveColorSpaceResourceNames(const PDFObject& colorSpaceObjec
 
     *isChanged = true;
     return PDFObject::createArray(std::move(resolvedArray));
+}
+
+void PDFPageContentEditorProcessor::performOptionalContentBegin(PDFObjectReference ocgOrOcmd)
+{
+    BaseClass::performOptionalContentBegin(ocgOrOcmd);
+    m_optionalContentStack.push_back(ocgOrOcmd);
+}
+
+void PDFPageContentEditorProcessor::performOptionalContentEnd()
+{
+    BaseClass::performOptionalContentEnd();
+    if (!m_optionalContentStack.empty())
+    {
+        m_optionalContentStack.pop_back();
+    }
+}
+
+std::vector<PDFObjectReference> PDFPageContentEditorProcessor::getCurrentOptionalContent() const
+{
+    std::vector<PDFObjectReference> optionalContent;
+    for (const PDFObjectReference& reference : m_optionalContentStack)
+    {
+        if (reference.isValid())
+        {
+            optionalContent.push_back(reference);
+        }
+    }
+    return optionalContent;
 }
 
 PDFEditedPageContentTransparencyGroupPointer PDFPageContentEditorProcessor::getCurrentTransparencyGroup() const
@@ -1081,6 +1113,16 @@ void PDFEditedPageContentElement::setTransparencyGroup(const PDFEditedPageConten
     m_transparencyGroup = transparencyGroup;
 }
 
+const std::vector<PDFObjectReference>& PDFEditedPageContentElement::getOptionalContent() const
+{
+    return m_optionalContent;
+}
+
+void PDFEditedPageContentElement::setOptionalContent(std::vector<PDFObjectReference> optionalContent)
+{
+    m_optionalContent = std::move(optionalContent);
+}
+
 PDFEditedPageContentElementPath::PDFEditedPageContentElementPath(PDFPageContentProcessorState state, QPainterPath path, bool strokePath, bool fillPath, QTransform transform) :
     PDFEditedPageContentElement(std::move(state), transform),
     m_path(std::move(path)),
@@ -1100,6 +1142,7 @@ PDFEditedPageContentElementPath* PDFEditedPageContentElementPath::clone() const
     PDFEditedPageContentElementPath* copy = new PDFEditedPageContentElementPath(getState(), getPath(), getStrokePath(), getFillPath(), getTransform());
     copy->setClipPath(getClipPath());
     copy->setTransparencyGroup(getTransparencyGroup());
+    copy->setOptionalContent(getOptionalContent());
     return copy;
 }
 
@@ -1164,6 +1207,7 @@ PDFEditedPageContentElementImage* PDFEditedPageContentElementImage::clone() cons
     PDFEditedPageContentElementImage* copy = new PDFEditedPageContentElementImage(getState(), getImageObject(), getImage(), getTransform());
     copy->setClipPath(getClipPath());
     copy->setTransparencyGroup(getTransparencyGroup());
+    copy->setOptionalContent(getOptionalContent());
     return copy;
 }
 
@@ -1222,6 +1266,7 @@ PDFEditedPageContentElementShading* PDFEditedPageContentElementShading::clone() 
     PDFEditedPageContentElementShading* copy = new PDFEditedPageContentElementShading(getState(), getShadingObject(), getArea(), m_mesh, getTransform());
     copy->setClipPath(getClipPath());
     copy->setTransparencyGroup(getTransparencyGroup());
+    copy->setOptionalContent(getOptionalContent());
     return copy;
 }
 
@@ -1295,6 +1340,7 @@ PDFEditedPageContentElementText* PDFEditedPageContentElementText::clone() const
     PDFEditedPageContentElementText* copy = new PDFEditedPageContentElementText(getState(), getItems(), getTextPath(), getTransform(), getItemsAsText());
     copy->setClipPath(getClipPath());
     copy->setTransparencyGroup(getTransparencyGroup());
+    copy->setOptionalContent(getOptionalContent());
     copy->setFontResources(getFontResources());
     return copy;
 }
