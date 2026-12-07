@@ -835,7 +835,9 @@ void PDFDrawWidgetProxy::draw(QPainter* painter, QRect rect)
 
 std::vector<IDocumentDrawInterface*> PDFDrawWidgetProxy::getDrawInterfaces() const
 {
-    return std::vector<IDocumentDrawInterface*>(m_drawInterfaces.cbegin(), m_drawInterfaces.cend());
+    std::vector<IDocumentDrawInterface*> drawInterfaces(m_drawInterfaces.cbegin(), m_drawInterfaces.cend());
+    std::stable_sort(drawInterfaces.begin(), drawInterfaces.end(), [](const IDocumentDrawInterface* left, const IDocumentDrawInterface* right) { return left->getDrawPriority() < right->getDrawPriority(); });
+    return drawInterfaces;
 }
 
 QColor PDFDrawWidgetProxy::getPaperColor()
@@ -2423,6 +2425,11 @@ void IDocumentDrawInterface::drawPostRendering(QPainter* painter, QRect rect) co
 bool IDocumentDrawInterface::isPageContentDrawSuppressed() const
 {
     return false;
+}
+
+int IDocumentDrawInterface::getDrawPriority() const
+{
+    return 0;
 }
 
 }   // namespace pdf

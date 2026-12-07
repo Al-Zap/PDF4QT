@@ -81,6 +81,7 @@ namespace pdfviewer
 class PDFSidebarWidget;
 class PDFAdvancedFindWidget;
 class PDFSplitViewWidget;
+class PDFRevisionOverlayWidget;
 class PDFMarkupsListWidget;
 class PDFMarkupLayersController;
 class PDFMarkupLegendController;
@@ -129,6 +130,14 @@ public:
 
     QAction* getSplitViewAction() const { return m_splitViewAction; }
 
+    /// Turns the live overlay of another revision on or off. When it is turned on
+    /// for the first time, the user chooses the file of the old revision.
+    void setRevisionOverlayVisible(bool visible);
+
+    /// Returns the bar of the revision overlay, or nullptr, if it has not been created yet
+    PDFRevisionOverlayWidget* getRevisionOverlayWidget() const { return m_revisionOverlayWidget; }
+
+    QAction* getRevisionOverlayAction() const { return m_revisionOverlayAction; }
     /// Action, which shows the panel of the plan set (several files as one set). It is
     /// enabled by the window with the tabs, which owns the panel.
     QAction* getPlanSetAction() const { return m_planSetAction; }
@@ -243,6 +252,9 @@ private:
     QAction* m_createDocumentAction = nullptr;
     QSplitter* m_splitter = nullptr;
     PDFSplitViewWidget* m_splitViewWidget = nullptr;
+    QAction* m_revisionOverlayAction = nullptr;
+    QToolBar* m_revisionOverlayToolBar = nullptr;
+    PDFRevisionOverlayWidget* m_revisionOverlayWidget = nullptr;
     std::function<bool(const QString&)> m_openDocumentElsewhereHandler;
 
     QPointer<QAction> m_lastMeasureAction;
