@@ -100,4 +100,9 @@ PDFPluginInfo PDFPluginInfo::loadFromJson(const QJsonObject* json)
     return result;
 }
 
+PDFAssistantTools PDFPlugin::getAssistantTools() const
+{
+    return PDFAssistantTools();
+}
+
 }   // namespace pdf

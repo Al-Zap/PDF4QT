@@ -415,6 +415,17 @@ public:
     using DocumentModifiedFilter = std::function<pdf::PDFModifiedDocument(const pdf::PDFDocument*, pdf::PDFModifiedDocument)>;
     void setDocumentModifiedFilter(DocumentModifiedFilter filter) { m_documentModifiedFilter = std::move(filter); }
 
+    /// Returns the plugins loaded for this window
+    std::vector<pdf::PDFPlugin*> getPlugins() const
+    {
+        std::vector<pdf::PDFPlugin*> plugins;
+        for (const auto& plugin : m_loadedPlugins)
+        {
+            plugins.push_back(plugin.second);
+        }
+        return plugins;
+    }
+
     pdf::PDFCertificateStore* getCertificateStore() const { return const_cast<pdf::PDFCertificateStore*>(&m_certificateStore); }
     PDFBookmarkManager* getBookmarkManager() const { return m_bookmarkManager; }
     PDFTextToSpeech* getTextToSpeech() const { return m_textToSpeech; }

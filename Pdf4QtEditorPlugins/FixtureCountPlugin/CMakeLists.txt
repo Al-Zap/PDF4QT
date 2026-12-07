@@ -23,6 +23,7 @@
 add_library(FixtureCountPlugin SHARED
     countlegend.cpp
     fixturecount.cpp
+    fixturecountassistant.cpp
     fixturecountpanel.cpp
     fixturecountplugin.cpp
     fixturecounttool.cpp

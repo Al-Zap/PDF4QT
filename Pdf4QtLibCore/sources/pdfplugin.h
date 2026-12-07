@@ -25,6 +25,7 @@
 
 #include "pdfdocument.h"
 #include "pdftextlayout.h"
+#include "pdfassistant.h"
 
 #include <QObject>
 #include <QJsonObject>
@@ -129,6 +130,10 @@ public:
     /// before the document is saved, when the user confirms it.
     /// \returns False, if the changes were not written into the document
     virtual bool writeUnwrittenChanges();
+
+    /// Returns the tools, which the AI assistant can use (they must only read
+    /// the document, the context of the tools holds its own copy of it)
+    virtual PDFAssistantTools getAssistantTools() const;
 
 protected:
     IPluginDataExchange* m_dataExchangeInterface;
