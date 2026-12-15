@@ -52,6 +52,7 @@ class PDFDrawWidgetProxy;
 namespace pdfviewer
 {
 class PDFEstimateLibraryDialog;
+class PDFReportDialog;
 class PDFEstimateWorksheetDialog;
 class PDFMarkupColumnsDialog;
 
@@ -156,6 +157,16 @@ public:
     /// Updates the estimate (the price library has been changed)
     void updateEstimate();
 
+    /// Sets the file of the report templates (empty means the default file of the user)
+    void setReportLibraryFileName(const QString& fileName) { m_reportLibraryFileName = fileName; }
+
+    /// Creates the dialog of the reports of the filtered markups (templates of the
+    /// material list, labor summary, quantities by sheet / space / phase, estimate).
+    /// The dialog is owned by the caller.
+    PDFReportDialog* createReportDialog();
+
+    /// Shows the dialog of the reports
+    void showReportDialog();
     /// Creates the estimate worksheet of the document (all markups, grouped by the spaces).
     /// The dialog is owned by the caller, nullptr without a document.
     PDFEstimateWorksheetDialog* createEstimateWorksheetDialog();
@@ -250,6 +261,7 @@ private:
     QStandardItemModel* m_estimateModel;
     QLabel* m_estimateTotalLabel;
     QString m_estimateLibraryFileName;
+    QString m_reportLibraryFileName;
     QString m_lastTakeoffWorkbookFileName;
     pdf::PDFEstimate m_estimate;
     bool m_selectionChangeInProgress = false;
