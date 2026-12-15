@@ -206,7 +206,7 @@ int PDFTypicalMultipliers::getMultiplier(PDFInteger pageIndex, const QString& sp
     {
         multiplier *= getItemMultiplier(itemId);
     }
-    return int(qBound(qint64(1), multiplier, qint64(MAX_MULTIPLIER) * qint64(MAX_MULTIPLIER)));
+    return int(qBound(qint64(1), multiplier, qint64(MAX_MULTIPLIER)));
 }
 
 QString PDFTypicalMultipliers::formatMultiplier(int multiplier)
@@ -313,18 +313,28 @@ bool PDFTypicalMultipliers::write(PDFDocumentBuilder* builder, const PDFDocument
         }
     }
 
-    // Spaces - every space of the name gets the multiplier (also the ones, whose
-    // multiplier differs from the first space of the name)
+    // Spaces - a changed multiplier goes to every space of the name (a space of the
+    // name drawn later, without a multiplier, gets it too); unchanged names are not touched
     for (const QString& name : PDFSpaces::getSpaceNames(spaces))
     {
-        if (setSpaceMultiplier(builder, spaces, name, multipliers.getSpaceMultiplier(name)) > 0)
+        const int multiplier = multipliers.getSpaceMultiplier(name);
+        if (multiplier != current.getSpaceMultiplier(name) && setSpaceMultiplier(builder, spaces, name, multiplier) > 0)
         {
             changed = true;
         }
     }
 
-    // Takeoff items
-    if (current.m_items != multipliers.m_items)
+    // Takeoff items - compared by the id and the multiplier (order and names don't matter)
+    auto getItemMap = [](const std::vector<ItemMultiplier>& items)
+    {
+        std::map<QString, int> map;
+        for (const ItemMultiplier& item : items)
+        {
+            map[item.id] = item.multiplier;
+        }
+        return map;
+    };
+    if (getItemMap(current.m_items) != getItemMap(multipliers.m_items))
     {
         PDFTypicalMultipliersHelper::writeItems(builder, multipliers.m_items);
         changed = true;

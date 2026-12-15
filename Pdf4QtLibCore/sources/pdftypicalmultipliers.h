@@ -44,7 +44,8 @@ class PDFObjectStorage;
 /// the markups are multiplied by the multiplier of their sheet, of their space and of
 /// their takeoff item (the multipliers are multiplied together, a pole of item x2
 /// in a space x3 on a sheet x4 counts 24 times) in the takeoff summary, the estimate
-/// and the exports. The markups themselves are not copied.
+/// and the exports. Only the takeoff (counts, lengths and areas) is multiplied,
+/// comments and clouds count once. The markups themselves are not copied.
 ///
 /// The multipliers are stored where their target is, so they follow it:
 ///  - sheet - entry PDF4QT_Multiplier of the page dictionary (the page can be moved,
@@ -98,8 +99,8 @@ public:
     int getItemMultiplier(const QString& itemId) const;
 
     /// Returns the multiplier of a markup: the product of the multipliers of its
-    /// sheet, its space and its takeoff item (limited to MAX_MULTIPLIER squared,
-    /// so the quantities stay reasonable)
+    /// sheet, its space and its takeoff item (limited to MAX_MULTIPLIER, so the
+    /// summed quantities stay reasonable)
     /// \param pageIndex Page of the markup
     /// \param spaceName Space of the markup (empty, if it is outside of the spaces)
     /// \param itemId Takeoff item of the markup (empty, if it has none)

@@ -442,7 +442,11 @@ PDFMarkupsListItems PDFMarkupsList::collect(const PDFDocument* document)
                 item.takeoffAssemblyId = takeoffItem.assemblyId;
             }
 
-            item.multiplier = multipliers.getMultiplier(item.pageIndex, item.space, item.takeoffItemId);
+            // Only the takeoff is multiplied, comments and clouds of a typical sheet count once
+            if (item.kind == PDFMarkupKind::Count || item.kind == PDFMarkupKind::Length || item.kind == PDFMarkupKind::Area)
+            {
+                item.multiplier = multipliers.getMultiplier(item.pageIndex, item.space, item.takeoffItemId);
+            }
 
             if (isMeasureValid && !values.empty())
             {
@@ -1486,6 +1490,14 @@ bool PDFMarkupsList::writePdfReport(const QString& fileName, const QString& titl
             columnWeights.push_back(1.1);
         }
     }
+
+    // Typical multipliers
+    const bool hasMultiplier = hasMultipliers(items);
+    if (hasMultiplier)
+    {
+        header << PDFTranslationContext::tr("Multiplier");
+        columnWeights.push_back(0.8);
+    }
     table.push_back(header);
 
     for (const PDFMarkupsListItem& item : items)
@@ -1502,6 +1514,10 @@ bool PDFMarkupsList::writePdfReport(const QString& fileName, const QString& titl
             {
                 row << getColumnCellText(item, i);
             }
+        }
+        if (hasMultiplier)
+        {
+            row << PDFTypicalMultipliers::formatMultiplier(item.multiplier);
         }
         table.push_back(row);
     }

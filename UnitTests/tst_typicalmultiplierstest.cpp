@@ -84,6 +84,7 @@ private:
         PDFObjectReference countOutside;
         PDFObjectReference countPage2;
         PDFObjectReference length;      ///< Measured polyline of 2 ft, takeoff item "Conduit"
+        PDFObjectReference cloud;       ///< Revision cloud on the second sheet (not a takeoff)
         PDFTakeoffItem conduit;
     };
 
@@ -180,6 +181,7 @@ TypicalMultipliersTest::TestDocument TypicalMultipliersTest::createTestDocument(
     result.countInSpace = createCount(result.page1, QRectF(100, 100, 10, 10));
     result.countOutside = createCount(result.page1, QRectF(500, 500, 10, 10));
     result.countPage2 = createCount(result.page2, QRectF(100, 100, 10, 10));
+    result.cloud = builder.createAnnotationSquare(result.page2, QRectF(200, 400, 100, 60), 1.0, QColor(), Qt::red, "Bob", "Revision", "Move the pole");
 
     // Polyline of four points, 72 + 36 + 36 = 144 pt = 2 ft, outside of the space
     const QPointF start(450, 300);
@@ -269,9 +271,13 @@ void TypicalMultipliersTest::storage()
     QCOMPARE(multipliers.getItemMultiplier(test.conduit.id), 3);
     QCOMPARE(multipliers.getItemMultipliers().front().name, QString("Conduit"));
 
-    // Multipliers are multiplied together
+    // Multipliers are multiplied together, the product is limited
     QCOMPARE(multipliers.getMultiplier(1, "Building A", test.conduit.id), 24);
     QCOMPARE(multipliers.getMultiplier(1, QString(), QString()), 4);
+    PDFTypicalMultipliers large;
+    large.setSheet(0, PDFTypicalMultipliers::MAX_MULTIPLIER);
+    large.setSpace("Building A", PDFTypicalMultipliers::MAX_MULTIPLIER);
+    QCOMPARE(large.getMultiplier(0, "Building A", QString()), PDFTypicalMultipliers::MAX_MULTIPLIER);
 
     // Stored where their targets are
     const PDFObjectStorage* storage = &document.getStorage();
@@ -279,9 +285,20 @@ void TypicalMultipliersTest::storage()
     QCOMPARE(PDFTypicalMultipliers::readMultiplier(storage, storage->getDictionaryFromObject(storage->getObject(test.space))), 2);
     QVERIFY(!storage->getDictionaryFromObject(storage->getObject(test.page1))->hasKey(PDFTypicalMultipliers::MULTIPLIER_KEY));
 
-    // Nothing changed - nothing written
+    // Nothing changed - nothing written, also with the items in another order and with other names
     PDFDocumentBuilder sameBuilder(&document);
     QVERIFY(!PDFTypicalMultipliers::write(&sameBuilder, &document, multipliers));
+    {
+        PDFDocumentBuilder twoItemsBuilder(&document);
+        PDFTypicalMultipliers::setItemMultiplier(&twoItemsBuilder, "other-item", "Other", 2);
+        const PDFDocument twoItems = twoItemsBuilder.build();
+        PDFTypicalMultipliers reordered = PDFTypicalMultipliers::read(&twoItems);
+        reordered.setItem(test.conduit.id, "Renamed Conduit", 1);
+        reordered.setItem(test.conduit.id, "Renamed Conduit", 3);
+        QCOMPARE(reordered.getItemMultipliers().back().id, test.conduit.id);
+        PDFDocumentBuilder reorderedBuilder(&twoItems);
+        QVERIFY(!PDFTypicalMultipliers::write(&reorderedBuilder, &twoItems, reordered));
+    }
 
     // Limits
     QCOMPARE(PDFTypicalMultipliers::normalize(0), 1);
@@ -304,6 +321,25 @@ void TypicalMultipliersTest::storage()
     QCOMPARE(PDFSpaces::renameSpaces(&renameBuilder, PDFSpaces::collect(&document), "Building A", "Building A-1"), 1);
     document = renameBuilder.build();
     QCOMPARE(PDFTypicalMultipliers::read(&document).getSpaceMultiplier("Building A-1"), 2);
+
+    // A new space of the name without a multiplier: an unchanged write does not touch it,
+    // a changed multiplier goes to all spaces of the name
+    {
+        PDFDocumentBuilder spaceBuilder(&document);
+        const PDFObjectReference secondSpace = PDFSpaces::createSpace(&spaceBuilder, test.page2, QPolygonF({ QPointF(50, 50), QPointF(90, 50), QPointF(90, 90) }), "Building A-1", Qt::green, "Alice");
+        PDFDocument twoSpaces = spaceBuilder.build();
+        PDFTypicalMultipliers current = PDFTypicalMultipliers::read(&twoSpaces);
+        QCOMPARE(current.getSpaceMultiplier("Building A-1"), 2);
+        PDFDocumentBuilder unchangedBuilder(&twoSpaces);
+        QVERIFY(!PDFTypicalMultipliers::write(&unchangedBuilder, &twoSpaces, current));
+        current.setSpace("Building A-1", 5);
+        PDFDocumentBuilder changedBuilder(&twoSpaces);
+        QVERIFY(PDFTypicalMultipliers::write(&changedBuilder, &twoSpaces, current));
+        twoSpaces = changedBuilder.build();
+        const PDFObjectStorage* spaceStorage = &twoSpaces.getStorage();
+        QCOMPARE(PDFTypicalMultipliers::readMultiplier(spaceStorage, spaceStorage->getDictionaryFromObject(spaceStorage->getObject(secondSpace))), 5);
+        QCOMPARE(PDFTypicalMultipliers::readMultiplier(spaceStorage, spaceStorage->getDictionaryFromObject(spaceStorage->getObject(test.space))), 5);
+    }
 
     // Invalid values in the document are limited
     PDFDocumentBuilder invalidBuilder(&document);
@@ -353,6 +389,9 @@ void TypicalMultipliersTest::summary()
     QCOMPARE(getMultiplier(test.countOutside), 1);
     QCOMPARE(getMultiplier(test.countPage2), 4);
     QCOMPARE(getMultiplier(test.length), 3);
+
+    // A cloud on the x4 sheet is not a takeoff, it counts once
+    QCOMPARE(getMultiplier(test.cloud), 1);
 
     // A1: 2 (in the space) + 1 + 4 (second sheet) = 7 of 3 markups, conduit 2 ft x 3
     summary = PDFMarkupsList::summarize(items);
@@ -413,7 +452,7 @@ void TypicalMultipliersTest::tables()
         multipliers << table[i].back();
     }
     multipliers.sort();
-    QCOMPARE(multipliers, QStringList({ "1", "2", "3", "4" }));
+    QCOMPARE(multipliers, QStringList({ "1", "1", "2", "3", "4" }));
 
     // PDF report with the extra column
     const QString fileName = m_temporaryDirectory.filePath("report.pdf");
@@ -483,14 +522,14 @@ void TypicalMultipliersTest::workbook()
     QVERIFY(a1);
     QCOMPARE(a1->size(), size_t(7));    // Item, kind, quantity, unit, 2 sheets, total
     QCOMPARE((*a1)[4].type, PDFXlsxWorkbook::Cell::Type::Formula);
-    QVERIFY((*a1)[4].text.startsWith("SUMPRODUCT(('All Markups'!$B$2:$B$5=1)*"));
+    QVERIFY((*a1)[4].text.startsWith("SUMPRODUCT(('All Markups'!$B$2:$B$6=1)*"));
     QCOMPARE((*a1)[4].value, 3.0);
     QCOMPARE((*a1)[5].value, 4.0);
     QCOMPARE((*a1)[6].value, 7.0);
 
     const PDFXlsxWorkbook::Row* conduit = findRow("Conduit");
     QVERIFY(conduit);
-    QVERIFY((*conduit)[4].text.contains("'All Markups'!$G$2:$G$5"));
+    QVERIFY((*conduit)[4].text.contains("'All Markups'!$G$2:$G$6"));
     QVERIFY(qAbs((*conduit)[4].value - 6.0) < 1e-6);
 
     // Without multipliers the formulas stay COUNTIFS / SUMIFS

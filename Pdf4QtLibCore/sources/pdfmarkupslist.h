@@ -142,7 +142,8 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFMarkupsListItem
     QString takeoffAssemblyId;  ///< Assembly of the price library linked to the takeoff item
 
     /// Typical multiplier of the markup (see PDFTypicalMultipliers): the product of
-    /// the multipliers of its sheet, its space and its takeoff item. The quantities
+    /// the multipliers of its sheet, its space and its takeoff item, 1 for markups,
+    /// which are not a takeoff (comments, clouds, arrows). The quantities
     /// of the markup count so many times in the takeoff summary, the estimate and
     /// the exports.
     int multiplier = 1;
@@ -189,7 +190,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFMarkupsSummaryItem
     /// a numeric value in the row
     PDFMarkupColumnsPtr columns;
     std::vector<PDFReal> columnTotals;
-    std::vector<int> columnValueCounts;     ///< Number of markups with a numeric value of the column
+    std::vector<int> columnValueCounts;     ///< Number of markups with a numeric value of the column, weighted by their typical multipliers
 
     /// Returns the total of the column with the name (case insensitive), NaN if there is none
     PDFReal getColumnTotal(const QString& columnName) const;
