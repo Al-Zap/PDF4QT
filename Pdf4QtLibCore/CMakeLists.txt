@@ -97,6 +97,8 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfxlsxwriter.cpp
     sources/pdfxlsxwriter.h
     sources/pdfestimate.h
+    sources/pdfreporttemplate.cpp
+    sources/pdfreporttemplate.h
     sources/pdfassistant.cpp
     sources/pdfassistant.h
     sources/pdfagentserver.cpp
