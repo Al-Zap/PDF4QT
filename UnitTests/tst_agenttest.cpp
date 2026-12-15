@@ -756,8 +756,9 @@ bool AgentTest::runAgent(const QStringList& arguments, QByteArray* output, QByte
         return false;
     }
 
-    *output = process.readAllStandardOutput();
-    *errorOutput = process.readAllStandardError();
+    // The text output of Windows has CR LF line ends
+    *output = process.readAllStandardOutput().replace("\r\n", "\n");
+    *errorOutput = process.readAllStandardError().replace("\r\n", "\n");
     *exitCode = process.exitCode();
     return process.exitStatus() == QProcess::NormalExit;
 }
@@ -987,7 +988,10 @@ void AgentTest::editorTools()
         QVERIFY(getText(callTool(server, QStringLiteral("get_fixture_counts"), QJsonObject())).contains("7"));
 
         // Another type, removal of a type
-        response = callTool(server, QStringLiteral("add_count_markers"), QJsonObject({ { "type", "B" }, { "page", 1 }, { "points", QJsonArray({ QJsonArray({ 0.05, 0.05 }) }) } }));
+        // A list of one point is built by append, QJsonArray({ QJsonArray(...) }) is a copy of the inner array for MSVC
+        QJsonArray onePoint;
+        onePoint.append(QJsonArray({ 0.05, 0.05 }));
+        response = callTool(server, QStringLiteral("add_count_markers"), QJsonObject({ { "type", "B" }, { "page", 1 }, { "points", onePoint } }));
         QVERIFY2(getText(response).contains("1 marker(s) of B added"), qPrintable(getText(response)));
         response = callTool(server, QStringLiteral("remove_count_markers"), QJsonObject({ { "type", "A1" } }));
         QVERIFY2(getText(response).contains("7 count marker(s) removed"), qPrintable(getText(response)));
@@ -1010,7 +1014,9 @@ void AgentTest::editorTools()
 
         response = callTool(server, QStringLiteral("add_measurement"), QJsonObject({ { "page", 1 }, { "kind", "area" }, { "points", QJsonArray({ QJsonArray({ 0.1, 0.1 }), QJsonArray({ 0.2, 0.1 }), QJsonArray({ 0.2, 0.2 }) }) } }));
         QVERIFY2(!response.value("result").toObject().value("isError").toBool(), qPrintable(getText(response)));
-        QVERIFY(callTool(server, QStringLiteral("add_measurement"), QJsonObject({ { "page", 1 }, { "kind", "length" }, { "points", QJsonArray({ QJsonArray({ 0.1, 0.5 }) }) } })).value("result").toObject().value("isError").toBool());
+        QJsonArray singlePoint;
+        singlePoint.append(QJsonArray({ 0.1, 0.5 }));
+        QVERIFY(callTool(server, QStringLiteral("add_measurement"), QJsonObject({ { "page", 1 }, { "kind", "length" }, { "points", singlePoint } })).value("result").toObject().value("isError").toBool());
     }
     else
     {
