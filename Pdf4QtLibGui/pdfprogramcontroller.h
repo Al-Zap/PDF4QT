@@ -39,6 +39,7 @@
 #include <QFileSystemWatcher>
 #include <QFuture>
 #include <QTimer>
+#include <QPointer>
 
 #include <functional>
 
@@ -66,6 +67,7 @@ class PDFViewerSettings;
 class PDFUndoRedoManager;
 class PDFRecentFileManager;
 class PDFTextToSpeech;
+class PDFRevisionChangesDialog;
 class PDFActionComboBox;
 class PDFFullscreenWidget;
 class PDFOCRMakeSearchable;
@@ -162,6 +164,7 @@ public:
         ExportToPowerPoint,
         CompareDocuments,
         ReplaceSheets,
+        RevisionChanges,
         Optimize,
         OptimizeImages,
         Sanitize,
@@ -552,6 +555,7 @@ private:
     void exportToOfficeFormat(OfficeExportFormat format);
     void onActionCompareDocumentsTriggered();
     void onActionReplaceSheetsTriggered();
+    void onActionRevisionChangesTriggered();
     void onActionOptimizeTriggered();
     void onActionOptimizeImagesTriggered();
     void onActionSanitizeTriggered();
@@ -689,6 +693,7 @@ private:
     pdf::PDFOptionalContentActivity* m_optionalContentActivity;
     pdf::PDFDocumentPointer m_pdfDocument;
     PDFTextToSpeech* m_textToSpeech;
+    QPointer<PDFRevisionChangesDialog> m_revisionChangesDialog;
     bool m_isDocumentSetInProgress;
 
     QFuture<AsyncReadingResult> m_future;
