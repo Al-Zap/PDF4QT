@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "pdfeditortabwindow.h"
+#include "pdfagentconnection.h"
 #include "pdfeditormainwindow.h"
 #include "pdfprogramcontroller.h"
 #include "pdfdocumentcreator.h"
@@ -51,7 +52,8 @@ PDFEditorTabWindow::PDFEditorTabWindow(QWidget* parent) :
     m_tabWidget(new QTabWidget(this)),
     m_newTabButton(new QToolButton(m_tabWidget)),
     m_planSetDock(new QDockWidget(tr("Plan Set"), this)),
-    m_planSetWidget(nullptr)
+    m_planSetWidget(nullptr),
+    m_agentController(nullptr)
 {
     setObjectName("PDFEditorTabWindow");
     setAcceptDrops(true);
@@ -120,10 +122,29 @@ PDFEditorTabWindow::PDFEditorTabWindow(QWidget* parent) :
 
     readGeometry();
     addEditor();
+
+    // AI agents (Grok Bot, Claude Desktop...) use the editor of the current tab
+    m_agentController = new PDFAgentController(this);
+    m_agentController->setEditorFunctions([this]()
+    {
+        std::vector<PDFEditorMainWindow*> editors;
+        for (int i = 0; i < getEditorCount(); ++i)
+        {
+            editors.push_back(getEditor(i));
+        }
+        return editors;
+    },
+    [this]() { return getCurrentEditor(); },
+    [this](const QString& fileName, std::function<void(PDFEditorMainWindow*)> onOpened) { openDocument(fileName, std::move(onOpened)); });
+    m_agentController->applySettings(PDFAgentConnectionSettings::load(), nullptr);
 }
 
 PDFEditorTabWindow::~PDFEditorTabWindow()
 {
+    // No agent uses the editors, while they are destroyed
+    delete m_agentController;
+    m_agentController = nullptr;
+
     // The editors are destroyed before the window, each of them destroys
     // its program controller and its plugins.
     while (m_tabWidget->count() > 0)

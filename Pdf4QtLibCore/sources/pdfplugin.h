@@ -135,6 +135,13 @@ public:
     /// the document, the context of the tools holds its own copy of it)
     virtual PDFAssistantTools getAssistantTools() const;
 
+    /// Returns the tools, which an AI agent connected to the editor (agent connection,
+    /// \ref PDFAgentServer) can use in addition to the tools of the assistant. These
+    /// tools can change the document of the plugin (count markers, measurements),
+    /// such tools run in the main thread (\p PDFAssistantTool::mainThread) and each
+    /// change is a single step of the undo history.
+    virtual PDFAssistantTools getAgentTools();
+
 protected:
     IPluginDataExchange* m_dataExchangeInterface;
     PDFWidget* m_widget;
