@@ -314,6 +314,7 @@ private:
     QString m_libraryFileName;
     QString m_estimateLibraryFileName;
     pdf::PDFTakeoffItemLibrary m_library;
+    bool m_isLibraryFileValid = true;  ///< False, when the file of the library exists and can't be read
     pdf::PDFTakeoffItemList m_documentItems;   ///< Items used by the document, which the library does not have
     const pdf::PDFDocument* m_document = nullptr;
 
