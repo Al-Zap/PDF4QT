@@ -29,6 +29,7 @@
 #include <QLocale>
 #include <QSaveFile>
 #include <QDomDocument>
+#include <QRegularExpression>
 #include <QXmlStreamWriter>
 
 #include <array>
@@ -441,6 +442,67 @@ QString PDFXlsxWorkbook::sanitizeSheetName(const QString& name)
     return result;
 }
 
+void PDFXlsxWorkbook::addDefinedName(const QString& name, const QString& sheet, int row, int column)
+{
+    DefinedName definedName{ sanitizeDefinedName(name), sheet, row, column };
+    auto it = std::find_if(m_definedNames.begin(), m_definedNames.end(), [&definedName](const DefinedName& item) { return item.name.compare(definedName.name, Qt::CaseInsensitive) == 0; });
+    if (it != m_definedNames.end())
+    {
+        *it = std::move(definedName);
+    }
+    else
+    {
+        m_definedNames.push_back(std::move(definedName));
+    }
+}
+
+QString PDFXlsxWorkbook::sanitizeDefinedName(const QString& name)
+{
+    QString result;
+    for (QChar character : name.trimmed())
+    {
+        if (character.isLetterOrNumber() || character == QChar('_') || character == QChar('.'))
+        {
+            result += character;
+        }
+        else if (!result.endsWith(QChar('_')))
+        {
+            result += QChar('_');
+        }
+    }
+
+    while (result.size() > 1 && result.endsWith(QChar('_')))
+    {
+        result.chop(1);
+    }
+
+    if (result.isEmpty())
+    {
+        return QStringLiteral("_");
+    }
+
+    // A name starts with a letter or an underscore, and it must not be a cell
+    // reference (A1, XFD100, R1C1, R, C) or a logical value
+    static const QRegularExpression cellReference(QStringLiteral("^([A-Za-z]{1,3}[0-9]+|[Rr][0-9]*([Cc][0-9]*)?|[Cc][0-9]*)$"));
+    if (!result.front().isLetter() && result.front() != QChar('_'))
+    {
+        result.prepend(QChar('_'));
+    }
+    else if (cellReference.match(result).hasMatch() ||
+             result.compare(QStringLiteral("TRUE"), Qt::CaseInsensitive) == 0 ||
+             result.compare(QStringLiteral("FALSE"), Qt::CaseInsensitive) == 0)
+    {
+        result.prepend(QChar('_'));
+    }
+
+    return result.left(255);
+}
+
+QString PDFXlsxWorkbook::getDefinedNameReference(const DefinedName& definedName) const
+{
+    return quoteSheetName(definedName.sheet) + QChar('!') + getCellReference(definedName.row, definedName.column, true);
+}
+
 QByteArray PDFXlsxWorkbook::createSheet(const Sheet& sheet, int styleOffset) const
 {
     QByteArray data;
@@ -573,6 +635,19 @@ QByteArray PDFXlsxWorkbook::create(bool compress) const
             writer.writeAttribute(QString::fromLatin1(PDFXlsxWorkbookHelper::RELATIONSHIPS_NAMESPACE), QStringLiteral("id"), QString("rId%1").arg(i + 1));
         }
         writer.writeEndElement();
+        if (!m_definedNames.empty())
+        {
+            writer.writeStartElement(QStringLiteral("definedNames"));
+            for (const DefinedName& definedName : m_definedNames)
+            {
+                writer.writeStartElement(QStringLiteral("definedName"));
+                writer.writeAttribute(QStringLiteral("name"), definedName.name);
+                writer.writeAttribute(QStringLiteral("comment"), QString::fromLatin1(DEFINED_NAME_COMMENT));
+                writer.writeCharacters(getDefinedNameReference(definedName));
+                writer.writeEndElement();
+            }
+            writer.writeEndElement();
+        }
         // Formulas are calculated again by the spreadsheet, the stored values are only a cache
         writer.writeEmptyElement(QStringLiteral("calcPr"));
         writer.writeAttribute(QStringLiteral("fullCalcOnLoad"), QStringLiteral("1"));
@@ -929,6 +1004,62 @@ bool PDFXlsxWorkbook::update(const QByteArray& existingData, QByteArray& data, Q
             sheetElement.setAttribute(QStringLiteral("sheetId"), QString::number(++maximalSheetId));
             sheetElement.setAttribute(relationshipIdAttributeName, id);
             sheetsElement.appendChild(sheetElement);
+        }
+    }
+
+    // Defined names - own names replace the global names of the same name, own
+    // names of the earlier updates, which are not written now, are set to 0
+    QDomElement definedNamesElement = Helper::getChild(workbookElement, QStringLiteral("definedNames"));
+    if (definedNamesElement.isNull() && !m_definedNames.empty())
+    {
+        definedNamesElement = Helper::createElement(workbookDocument, workbookElement, QStringLiteral("definedNames"));
+        QDomElement previousElement = sheetsElement;
+        for (const QString& name : { QStringLiteral("functionGroups"), QStringLiteral("externalReferences") })
+        {
+            QDomElement element = Helper::getChild(workbookElement, name);
+            if (!element.isNull())
+            {
+                previousElement = element;
+            }
+        }
+        workbookElement.insertAfter(definedNamesElement, previousElement);
+    }
+
+    if (!definedNamesElement.isNull())
+    {
+        auto isOwnName = [this](const QString& name)
+        {
+            return std::any_of(m_definedNames.cbegin(), m_definedNames.cend(), [&name](const DefinedName& definedName) { return definedName.name.compare(name, Qt::CaseInsensitive) == 0; });
+        };
+
+        for (QDomElement element : Helper::getChildren(definedNamesElement, QStringLiteral("definedName")))
+        {
+            if (element.hasAttribute(QStringLiteral("localSheetId")))
+            {
+                continue;
+            }
+
+            if (isOwnName(element.attribute(QStringLiteral("name"))))
+            {
+                definedNamesElement.removeChild(element);
+            }
+            else if (element.attribute(QStringLiteral("comment")) == QString::fromLatin1(DEFINED_NAME_COMMENT))
+            {
+                while (element.hasChildNodes())
+                {
+                    element.removeChild(element.firstChild());
+                }
+                element.appendChild(workbookDocument.createTextNode(QStringLiteral("0")));
+            }
+        }
+
+        for (const DefinedName& definedName : m_definedNames)
+        {
+            QDomElement element = Helper::createElement(workbookDocument, definedNamesElement, QStringLiteral("definedName"));
+            element.setAttribute(QStringLiteral("name"), definedName.name);
+            element.setAttribute(QStringLiteral("comment"), QString::fromLatin1(DEFINED_NAME_COMMENT));
+            element.appendChild(workbookDocument.createTextNode(getDefinedNameReference(definedName)));
+            definedNamesElement.appendChild(element);
         }
     }
 
