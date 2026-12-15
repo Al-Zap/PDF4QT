@@ -153,9 +153,14 @@ void PDFTakeoffItemsHelper::writeItem(PDFDocumentBuilder* builder, const PDFDict
         factory.beginDictionaryItem(FIXTURE_TYPE_KEY);
         factory << item.name.trimmed();
         factory.endDictionaryItem();
-        factory.beginDictionaryItem(FIXTURE_DESCRIPTION_KEY);
-        factory << item.description;
-        factory.endDictionaryItem();
+
+        // The description of the marker stays, when the item has none
+        if (!item.description.isEmpty())
+        {
+            factory.beginDictionaryItem(FIXTURE_DESCRIPTION_KEY);
+            factory << item.description;
+            factory.endDictionaryItem();
+        }
     }
 
     if (restyle && item.color.isValid())
@@ -490,15 +495,20 @@ QString PDFTakeoffItemLibrary::getDefaultFileName()
     return QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).filePath(QStringLiteral("takeoff-items.json"));
 }
 
-PDFTakeoffItemLibrary PDFTakeoffItemLibrary::load(const QString& fileName)
+PDFTakeoffItemLibrary PDFTakeoffItemLibrary::load(const QString& fileName, bool* ok)
 {
     QFile file(fileName.isEmpty() ? getDefaultFileName() : fileName);
+    if (ok)
+    {
+        *ok = !file.exists();
+    }
+
     if (!file.open(QFile::ReadOnly))
     {
         return PDFTakeoffItemLibrary();
     }
 
-    return fromJson(file.readAll());
+    return fromJson(file.readAll(), ok);
 }
 
 bool PDFTakeoffItemLibrary::save(const PDFTakeoffItemLibrary& library, const QString& fileName)
@@ -531,14 +541,7 @@ PDFTakeoffItemLibrary PDFTakeoffItemLibrary::createExample(const PDFEstimateLibr
         item.shape = shape;
         item.description = description;
 
-        if (estimateLibrary)
-        {
-            const std::vector<const PDFAssembly*> assemblies = estimateLibrary->findAssembliesByName(name);
-            if (!assemblies.empty())
-            {
-                item.assemblyId = assemblies.front()->id;
-            }
-        }
+        item.assemblyId = PDFTakeoffItems::findAssemblyForItem(estimateLibrary, name, kind);
 
         library.items.push_back(std::move(item));
     };
@@ -849,6 +852,13 @@ std::vector<PDFObjectReference> PDFTakeoffItems::assignToNewMarkups(PDFDocumentB
             continue;
         }
 
+        // Only the markups of the tool of the item (measurements of its kind, count markers),
+        // not pasted markups, clouds of the plan review, spaces or tables
+        if (getItemKind(PDFMarkupsList::getMarkupKind(storage, annotation, true)) != item.kind)
+        {
+            continue;
+        }
+
         candidates.push_back(annotation);
     }
 
@@ -955,14 +965,7 @@ PDFTakeoffItemList PDFTakeoffItems::createItemsFromMarkups(const PDFMarkupsListI
             item.color = markup.color;
         }
 
-        if (estimateLibrary)
-        {
-            const std::vector<const PDFAssembly*> assemblies = estimateLibrary->findAssembliesByName(name);
-            if (!assemblies.empty())
-            {
-                item.assemblyId = assemblies.front()->id;
-            }
-        }
+        item.assemblyId = PDFTakeoffItems::findAssemblyForItem(estimateLibrary, name, kind);
 
         result.push_back(std::move(item));
     }
@@ -1106,6 +1109,26 @@ PDFTakeoffMarkerShape PDFTakeoffItems::getShapeFromKey(const QString& key)
     }
 
     return PDFTakeoffMarkerShape::Circle;
+}
+
+QString PDFTakeoffItems::findAssemblyForItem(const PDFEstimateLibrary* estimateLibrary, const QString& name, PDFTakeoffItemKind kind)
+{
+    if (!estimateLibrary)
+    {
+        return QString();
+    }
+
+    const std::vector<const PDFAssembly*> assemblies = estimateLibrary->findAssembliesByName(name);
+    if (assemblies.size() != 1)
+    {
+        return QString();
+    }
+
+    const PDFAssembly* assembly = assemblies.front();
+    const bool basisMatches = (kind == PDFTakeoffItemKind::Count && assembly->basis == PDFAssemblyBasis::Count) ||
+                              (kind == PDFTakeoffItemKind::Length && assembly->basis == PDFAssemblyBasis::Length) ||
+                              (kind == PDFTakeoffItemKind::Area && assembly->basis == PDFAssemblyBasis::Area);
+    return basisMatches ? assembly->id : QString();
 }
 
 QJsonObject PDFTakeoffItems::createLibraryDescription(const PDFTakeoffItemLibrary& library, const PDFEstimateLibrary* estimateLibrary)

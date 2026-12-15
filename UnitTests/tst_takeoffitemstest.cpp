@@ -24,6 +24,7 @@
 #include "pdftakeoffitemswidget.h"
 #include "pdfmarkupslist.h"
 #include "pdfestimate.h"
+#include "pdfspaces.h"
 #include "pdfannotation.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfdocumentreader.h"
@@ -77,6 +78,7 @@ private slots:
     void clearAndUpdateItem();
     void estimateUsesLinkedAssembly();
     void newMarkupsGetItem();
+    void keptDataAndSafeLinks();
     void createItemsFromMarkups();
     void documentItems();
     void libraryDescription();
@@ -702,6 +704,90 @@ void TakeoffItemsTest::newMarkupsGetItem()
     PDFDocumentBuilder secondBuilder(&filteredDocument);
     QVERIFY(PDFTakeoffItems::assignToNewMarkups(&secondBuilder, &test.document, &filteredDocument, createItem("Conduit", PDFTakeoffItemKind::Length)).empty());
     QVERIFY(PDFTakeoffItems::findNewAnnotations(nullptr, &newDocument).empty());
+}
+
+void TakeoffItemsTest::keptDataAndSafeLinks()
+{
+    TestDocument test = createTestDocument();
+
+    // The fixture description of a marker stays, when the item has no description
+    PDFDocument document;
+    {
+        PDFDocumentBuilder builder(&test.document);
+        PDFObjectFactory factory;
+        factory << QString("Pole light 20 ft");
+        setEntry(builder, test.count, "PDF4QT_FixtureDescription", factory.takeObject());
+        const PDFDocument describedDocument = builder.build();
+        PDFDocumentBuilder assignBuilder(&describedDocument);
+        PDFTakeoffItems::assignItem(&assignBuilder, &describedDocument, { test.count }, createItem("SL1", PDFTakeoffItemKind::Count));
+        document = assignBuilder.build();
+    }
+    PDFDocumentDataLoaderDecorator loader(&document);
+    const PDFDictionary* countDictionary = document.getDictionaryFromObject(document.getObjectByReference(test.count));
+    QCOMPARE(loader.readTextStringFromDictionary(countDictionary, "PDF4QT_FixtureDescription", QString()), QString("Pole light 20 ft"));
+    QCOMPARE(loader.readTextStringFromDictionary(countDictionary, "PDF4QT_FixtureType", QString()), QString("SL1"));
+
+    // A new item is linked only to the single assembly of its name and kind
+    PDFEstimateLibrary estimateLibrary;
+    PDFAssembly lengthAssembly;
+    lengthAssembly.id = "trench-length";
+    lengthAssembly.name = "Trench";
+    lengthAssembly.basis = PDFAssemblyBasis::Length;
+    estimateLibrary.assemblies.push_back(lengthAssembly);
+    QCOMPARE(PDFTakeoffItems::findAssemblyForItem(&estimateLibrary, "trench", PDFTakeoffItemKind::Length), QString("trench-length"));
+    QVERIFY(PDFTakeoffItems::findAssemblyForItem(&estimateLibrary, "Trench", PDFTakeoffItemKind::Count).isEmpty());
+    QVERIFY(PDFTakeoffItems::findAssemblyForItem(nullptr, "Trench", PDFTakeoffItemKind::Length).isEmpty());
+    PDFAssembly countAssembly = lengthAssembly;
+    countAssembly.id = "trench-mobilization";
+    countAssembly.basis = PDFAssemblyBasis::Count;
+    estimateLibrary.assemblies.push_back(countAssembly);
+    QVERIFY(PDFTakeoffItems::findAssemblyForItem(&estimateLibrary, "Trench", PDFTakeoffItemKind::Length).isEmpty());
+
+    // A summary row of markups linked to different assemblies is priced by its label
+    PDFMarkupsListItems items = PDFMarkupsList::collect(&test.document);
+    PDFMarkupsListItem linked = *findItem(items, test.length);
+    linked.takeoffItemId = "item";
+    linked.takeoffAssemblyId = "assembly";
+    PDFMarkupsListItem unlinked = *findItem(items, test.length);
+    QCOMPARE(PDFMarkupsList::summarize({ linked, linked }).front().assemblyId, QString("assembly"));
+    const PDFMarkupsSummaryItems mixed = PDFMarkupsList::summarize({ linked, unlinked });
+    QCOMPARE(mixed.size(), size_t(1));
+    QVERIFY(mixed.front().assemblyId.isEmpty());
+    QCOMPARE(mixed.front().takeoffItemId, QString("item"));
+
+    // Spaces are not markups, they never get an item
+    PDFDocumentBuilder spaceBuilder(&test.document);
+    const PDFObjectReference space = PDFSpaces::createSpace(&spaceBuilder, test.page, QPolygonF({ QPointF(0, 0), QPointF(300, 0), QPointF(300, 300) }), "Lot 1", Qt::green, "Alice");
+    const PDFObjectReference newArea = spaceBuilder.createAnnotationPolygon(test.page, QPolygonF({ QPointF(10, 10), QPointF(50, 10), QPointF(50, 50) }), 1.0, QColor(), Qt::red, "Alice", "Polygon", QString());
+    setEntry(spaceBuilder, newArea, "IT", PDFObject::createName("PolygonDimension"));
+    setEntry(spaceBuilder, newArea, "Measure", createMeasure(1.0 / 72.0));
+    const PDFDocument spaceDocument = spaceBuilder.build();
+    QCOMPARE(PDFMarkupsList::getMarkupKind(&spaceDocument.getStorage(), space), PDFMarkupKind::Other);
+    PDFDocumentBuilder filterBuilder(&spaceDocument);
+    QCOMPARE(PDFTakeoffItems::assignToNewMarkups(&filterBuilder, &test.document, &spaceDocument, createItem("Paving", PDFTakeoffItemKind::Area)), std::vector<PDFObjectReference>({ newArea }));
+
+    // A damaged library file is reported, a missing one is an empty library
+    QTemporaryDir directory;
+    const QString fileName = directory.filePath("takeoff-items.json");
+    bool ok = false;
+    QVERIFY(PDFTakeoffItemLibrary::load(fileName, &ok).items.empty());
+    QVERIFY(ok);
+    {
+        QFile file(fileName);
+        QVERIFY(file.open(QFile::WriteOnly));
+        file.write("{ \"items\": [ ,");
+    }
+    QVERIFY(PDFTakeoffItemLibrary::load(fileName, &ok).items.empty());
+    QVERIFY(!ok);
+
+    // The panel keeps the damaged file as a backup, when it saves the library
+    pdfviewer::PDFTakeoffItemsWidget widget(nullptr, nullptr, fileName, directory.filePath("estimate-library.json"));
+    PDFTakeoffItemLibrary library;
+    library.items.push_back(createItem("SL1", PDFTakeoffItemKind::Count));
+    widget.setLibrary(library);
+    QVERIFY(QFile::exists(fileName + ".bak"));
+    QVERIFY(PDFTakeoffItemLibrary::load(fileName, &ok).findItemByName("SL1"));
+    QVERIFY(ok);
 }
 
 void TakeoffItemsTest::createItemsFromMarkups()

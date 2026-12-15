@@ -134,8 +134,9 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFTakeoffItemLibrary
     /// Returns the path of the file of the takeoff items of the user
     static QString getDefaultFileName();
 
-    /// Loads the library (empty file name means the default file)
-    static PDFTakeoffItemLibrary load(const QString& fileName = QString());
+    /// Loads the library (empty file name means the default file). A missing file is an empty
+    /// library, ok is false only for a file, which exists and can't be read or parsed.
+    static PDFTakeoffItemLibrary load(const QString& fileName = QString(), bool* ok = nullptr);
 
     /// Saves the library (empty file name means the default file)
     static bool save(const PDFTakeoffItemLibrary& library, const QString& fileName = QString());
@@ -292,6 +293,11 @@ public:
     /// Returns the library as a JSON object for an outside program or an assistant:
     /// the items with their paths, kinds and assemblies
     static QJsonObject createLibraryDescription(const PDFTakeoffItemLibrary& library, const PDFEstimateLibrary* estimateLibrary);
+
+    /// Returns the id of the assembly linked to a new item of the name and kind: the only
+    /// assembly of the name, if its basis is the kind of the item. Otherwise an empty id,
+    /// so the estimate keeps pricing the item by all assemblies of its name.
+    static QString findAssemblyForItem(const PDFEstimateLibrary* estimateLibrary, const QString& name, PDFTakeoffItemKind kind);
 };
 
 }   // namespace pdf

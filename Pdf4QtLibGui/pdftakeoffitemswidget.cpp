@@ -1204,14 +1204,16 @@ bool PDFTakeoffItemsWidget::editItem(const QString& itemId)
         return false;
     }
 
-    PDFTakeoffItemDialog dialog(*item, m_library.getAllFolders(), loadEstimateLibrary(), !isItemUsed(itemId), this);
+    // The library can be reloaded from the file while the dialog is open, keep a copy
+    const pdf::PDFTakeoffItem originalItem = *item;
+    PDFTakeoffItemDialog dialog(originalItem, m_library.getAllFolders(), loadEstimateLibrary(), !isItemUsed(itemId), this);
     if (dialog.exec() != QDialog::Accepted)
     {
         return false;
     }
 
     const pdf::PDFTakeoffItem newItem = dialog.getItem();
-    if (newItem == *item)
+    if (newItem == originalItem)
     {
         return false;
     }
@@ -1341,14 +1343,23 @@ void PDFTakeoffItemsWidget::setCurrentItemId(const QString& itemId)
 
 void PDFTakeoffItemsWidget::reloadLibrary()
 {
-    m_library = pdf::PDFTakeoffItemLibrary::load(m_libraryFileName);
+    m_library = pdf::PDFTakeoffItemLibrary::load(m_libraryFileName, &m_isLibraryFileValid);
 }
 
 pdf::PDFTakeoffItemLibrary PDFTakeoffItemsWidget::loadCurrentLibrary()
 {
     // Each tab of the editor has its own panel, all of them share the file, so a change
     // starts from the current content of the file and never overwrites a change of another tab
-    pdf::PDFTakeoffItemLibrary library = pdf::PDFTakeoffItemLibrary::load(m_libraryFileName);
+    bool ok = false;
+    pdf::PDFTakeoffItemLibrary library = pdf::PDFTakeoffItemLibrary::load(m_libraryFileName, &ok);
+    if (!ok)
+    {
+        // A damaged file (edited by hand, cut by a synchronization) is not taken as an empty library
+        m_isLibraryFileValid = false;
+        return m_library;
+    }
+
+    m_isLibraryFileValid = true;
     if (library != m_library)
     {
         m_library = library;
@@ -1358,8 +1369,10 @@ pdf::PDFTakeoffItemLibrary PDFTakeoffItemsWidget::loadCurrentLibrary()
 
 void PDFTakeoffItemsWidget::reloadFromFiles()
 {
-    pdf::PDFTakeoffItemLibrary library = pdf::PDFTakeoffItemLibrary::load(m_libraryFileName);
-    if (library != m_library)
+    bool ok = false;
+    pdf::PDFTakeoffItemLibrary library = pdf::PDFTakeoffItemLibrary::load(m_libraryFileName, &ok);
+    m_isLibraryFileValid = ok;
+    if (ok && library != m_library)
     {
         m_library = std::move(library);
         std::erase_if(m_documentItems, [this](const pdf::PDFTakeoffItem& item) { return m_library.findItem(item.id) != nullptr; });
@@ -1371,6 +1384,16 @@ void PDFTakeoffItemsWidget::reloadFromFiles()
 
 void PDFTakeoffItemsWidget::saveLibrary()
 {
+    const QString fileName = m_libraryFileName.isEmpty() ? pdf::PDFTakeoffItemLibrary::getDefaultFileName() : m_libraryFileName;
+    if (!m_isLibraryFileValid && QFile::exists(fileName))
+    {
+        // Keep the damaged file next to the new one, so the items in it can be restored by hand
+        const QString backupFileName = fileName + QStringLiteral(".bak");
+        QFile::remove(backupFileName);
+        QFile::copy(fileName, backupFileName);
+        m_isLibraryFileValid = true;
+    }
+
     if (!pdf::PDFTakeoffItemLibrary::save(m_library, m_libraryFileName))
     {
         QMessageBox::warning(this, tr("Takeoff Items"), tr("The takeoff items can't be saved."));
