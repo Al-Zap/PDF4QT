@@ -1894,10 +1894,40 @@ PDFXlsxWorkbook PDFMarkupsList::createTakeoffWorkbook(const PDFMarkupsListItems&
             header.push_back(Cell::createText(sheetNames[pageIndex], PDFXlsxWorkbook::StyleBold));
         }
         header.push_back(Cell::createText(PDFTranslationContext::tr("Total"), PDFXlsxWorkbook::StyleBold));
+        header.push_back(Cell::createText(PDFTranslationContext::tr("Named Cell"), PDFXlsxWorkbook::StyleBold));
         rows.push_back(std::move(header));
+
+        // Each total is a named cell (LT_1_Count), the user's own sheets use the
+        // names, so their formulas stay valid, when the rows of the summary move.
+        QStringList usedNames;
+        auto createDefinedName = [&usedNames](const TakeoffRow& takeoffRow, const QString& quantityName)
+        {
+            const QStringList candidates = { takeoffRow.label + QChar('_') + quantityName,
+                                             takeoffRow.label + QChar('_') + quantityName + QChar('_') + takeoffRow.unit,
+                                             takeoffRow.label + QChar('_') + getKindName(takeoffRow.kind) + QChar('_') + quantityName + QChar('_') + takeoffRow.unit };
+            QString name;
+            for (const QString& candidate : candidates)
+            {
+                name = PDFXlsxWorkbook::sanitizeDefinedName(candidate);
+                if (!usedNames.contains(name, Qt::CaseInsensitive))
+                {
+                    usedNames << name;
+                    return name;
+                }
+            }
+
+            const QString baseName = name;
+            for (int i = 2; usedNames.contains(name, Qt::CaseInsensitive); ++i)
+            {
+                name = PDFXlsxWorkbook::sanitizeDefinedName(QString("%1_%2").arg(baseName).arg(i));
+            }
+            usedNames << name;
+            return name;
+        };
 
         const int firstSheetColumn = 4;
         const int lastSheetColumn = firstSheetColumn + int(pageIndices.size()) - 1;
+        const int totalColumn = lastSheetColumn + 1;
         for (const TakeoffRow& takeoffRow : takeoffRows)
         {
             Row row = { Cell::createText(takeoffRow.label),
@@ -1919,12 +1949,17 @@ PDFXlsxWorkbook PDFMarkupsList::createTakeoffWorkbook(const PDFMarkupsListItems&
                                                              : QString("SUM(%1:%2)").arg(PDFXlsxWorkbook::getCellReference(rowIndex, firstSheetColumn),
                                                                                          PDFXlsxWorkbook::getCellReference(rowIndex, lastSheetColumn));
             row.push_back(Cell::createFormula(totalFormula, total, totalStyle));
+
+            const QString definedName = createDefinedName(takeoffRow, getQuantityName(takeoffRow));
+            row.push_back(Cell::createText(definedName));
+            workbook.addDefinedName(definedName, summarySheetName, rowIndex, totalColumn);
             rows.push_back(std::move(row));
         }
 
         std::vector<int> widths = { 24, 12, 10, 8 };
         widths.insert(widths.end(), pageIndices.size(), 14);
         widths.push_back(12);
+        widths.push_back(24);
         workbook.addSheet(summarySheetName, std::move(rows), std::move(widths), 3);
     }
 

@@ -117,11 +117,13 @@ add_library(Pdf4QtLibGui SHARED
     pdfmarkupcaptiondialog.cpp
     pdfmarkuplegenddialog.cpp
     pdfmarkuplegendcontroller.cpp
+    pdflinkedworkbookdialog.cpp
     pdfmarkupcolumnsdialog.cpp
     pdfmarkupcolumnsdialog.h
     pdfmarkupcaptiondialog.h
     pdfmarkuplegenddialog.h
     pdfmarkuplegendcontroller.h
+    pdflinkedworkbookdialog.h
     pdfcustomstampdialog.cpp
     pdfcustomstampdialog.h
     pdftoolchestwidget.cpp

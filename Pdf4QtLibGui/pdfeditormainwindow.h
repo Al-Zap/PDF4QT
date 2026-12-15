@@ -85,6 +85,7 @@ class PDFRevisionOverlayWidget;
 class PDFMarkupsListWidget;
 class PDFMarkupLayersController;
 class PDFMarkupLegendController;
+class PDFLinkedWorkbookController;
 class PDFToolChestWidget;
 class PDFTakeoffItemsWidget;
 class PDFAssistantWidget;
@@ -212,6 +213,7 @@ private:
     PDFMarkupLayersController* m_markupLayersController = nullptr;
     PDFWorkspaceController* m_workspaceController = nullptr;
     PDFMarkupLegendController* m_markupLegendController = nullptr;
+    PDFLinkedWorkbookController* m_linkedWorkbookController = nullptr;
     QDockWidget* m_markupsListDockWidget = nullptr;
     QAction* m_markupsListAction = nullptr;
     PDFAssistantWidget* m_assistantWidget = nullptr;
