@@ -660,6 +660,13 @@ PDFMarkupLegendTable PDFMarkupLegend::createTable(const PDFDocument* document,
         }
 
         legendItems.push_back(item);
+
+        // The legend of a sheet counts the markups drawn on it, the legend of all
+        // sheets is the takeoff of the job with the typical multipliers
+        if (settings.scope == PDFMarkupLegendScope::Sheet)
+        {
+            legendItems.back().multiplier = 1;
+        }
     }
 
     // Perimeters of the areas are not lengths of the takeoff (they would be summed

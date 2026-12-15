@@ -36,6 +36,7 @@
 #include "pdfmarkuplegendcontroller.h"
 #include "pdftoolchestwidget.h"
 #include "pdftakeoffitemswidget.h"
+#include "pdftypicalmultipliersdialog.h"
 #include "pdfassistantwidget.h"
 #include "pdfplacemarkuptool.h"
 #include "pdfwidgetannotation.h"
@@ -2110,11 +2111,20 @@ void PDFEditorMainWindow::createTakeoffItems()
     QAction* assignAction = m_takeoffItemsWidget->getAssignAction();
     m_actionManager->addAdditionalAction(assignAction);
 
+    // Typical multipliers of the sheets, spaces and takeoff items
+    m_typicalMultipliersAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-typical-multipliers")), tr("Typical &Multipliers..."), this);
+    m_typicalMultipliersAction->setObjectName("actionTypicalMultipliers");
+    m_typicalMultipliersAction->setToolTip(tr("Count a typical sheet, space or takeoff item several times (Building A x4) in the takeoff summary, the estimate and the exports"));
+    m_typicalMultipliersAction->setEnabled(false);
+    connect(m_typicalMultipliersAction, &QAction::triggered, this, &PDFEditorMainWindow::onTypicalMultipliersTriggered);
+    m_actionManager->addAdditionalAction(m_typicalMultipliersAction);
+
     if (m_ribbon)
     {
         PDFRibbonGroup* group = m_ribbon->getGroup("measure", "takeoff", tr("Takeoff"));
         group->addLargeAction(m_takeoffItemsAction, tr("Takeoff Items"));
         group->addSmallAction(assignAction, tr("Change Item"));
+        group->addSmallAction(m_typicalMultipliersAction, tr("Multipliers"));
     }
     else
     {
@@ -2122,6 +2132,28 @@ void PDFEditorMainWindow::createTakeoffItems()
     }
 
     updateTakeoffMeasureActions();
+}
+
+void PDFEditorMainWindow::onTypicalMultipliersTriggered()
+{
+    const pdf::PDFDocument* document = m_programController->getDocument();
+    if (!document)
+    {
+        return;
+    }
+
+    PDFTypicalMultipliersDialog dialog(document, this);
+    if (dialog.exec() != QDialog::Accepted)
+    {
+        return;
+    }
+
+    pdf::PDFDocumentPointer modifiedDocument = PDFTypicalMultipliersDialog::apply(document, dialog.getMultipliers());
+    if (modifiedDocument)
+    {
+        m_programController->onDocumentModified(pdf::PDFModifiedDocument(std::move(modifiedDocument), m_programController->getOptionalContentActivity(), pdf::PDFModifiedDocument::Annotation));
+        setStatusBarMessage(tr("Typical multipliers changed - the takeoff summary, the estimate and the exports use them."), 5000);
+    }
 }
 
 void PDFEditorMainWindow::updateTakeoffMeasureActions()
@@ -2200,6 +2232,11 @@ void PDFEditorMainWindow::setDocument(const pdf::PDFModifiedDocument& document)
     if (m_takeoffItemsWidget)
     {
         m_takeoffItemsWidget->setDocument(document);
+    }
+
+    if (m_typicalMultipliersAction)
+    {
+        m_typicalMultipliersAction->setEnabled(document.getDocument() != nullptr);
     }
 
     if (m_sidebarWidget && m_ribbon)

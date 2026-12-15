@@ -141,6 +141,12 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFMarkupsListItem
     QString takeoffItemPath;    ///< Folder and name of the takeoff item ("Site Lighting/Poles/SL1")
     QString takeoffAssemblyId;  ///< Assembly of the price library linked to the takeoff item
 
+    /// Typical multiplier of the markup (see PDFTypicalMultipliers): the product of
+    /// the multipliers of its sheet, its space and its takeoff item. The quantities
+    /// of the markup count so many times in the takeoff summary, the estimate and
+    /// the exports.
+    int multiplier = 1;
+
     /// Custom columns of the document (the same object for all items of a document,
     /// nullptr if the document has no custom columns) and the values of this markup
     /// in the order of the columns
@@ -165,10 +171,12 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFMarkupsSummaryItem
     QString space;              ///< Space of the row, if the summary is grouped by the spaces
     QString label;
     PDFMarkupKind kind = PDFMarkupKind::Other;
-    int count = 0;
-    PDFReal length = 0.0;
+    int count = 0;              ///< Count of the markups multiplied by their typical multipliers
+    int markupCount = 0;        ///< Count of the markups (without the multipliers)
+    bool hasMultiplier = false; ///< A markup of the row has a typical multiplier other than 1
+    PDFReal length = 0.0;       ///< Total length (multiplied by the typical multipliers)
     QString lengthUnit;
-    PDFReal area = 0.0;
+    PDFReal area = 0.0;         ///< Total area (multiplied by the typical multipliers)
     QString areaUnit;
     bool hasLength = false;
     bool hasArea = false;
@@ -249,6 +257,9 @@ public:
 
     /// Returns true, if any of the markups lies in a space
     static bool hasSpaces(const PDFMarkupsListItems& items);
+
+    /// Returns true, if any markup has a typical multiplier other than 1
+    static bool hasMultipliers(const PDFMarkupsListItems& items);
 
     /// Returns the name of each page. Sheet number is taken from the page label
     /// (plan sets are labelled by the sheet numbers, AutoCAD writes "[1] Name") or
