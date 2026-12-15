@@ -30,6 +30,7 @@
 #include "pdfoperationcontrol.h"
 #include "pdfoptionalcontent.h"
 #include "pdfprogress.h"
+#include "pdfrevisionchanges.h"
 
 #include <QHash>
 
@@ -249,6 +250,16 @@ bool PDFSheetReplace::isDrawingAnnotation(const PDFObjectStorage* storage, const
     return loader.readTextStringFromDictionary(annotationDictionary, "T", QString()) == QLatin1String("AutoCAD SHX Text");
 }
 
+int PDFSheetReplaceResult::getChangedAreaCount() const
+{
+    int count = 0;
+    for (const PDFSheetReplacePageResult& page : pages)
+    {
+        count += page.isSuccess() ? int(page.changedAreas.size()) : 0;
+    }
+    return count;
+}
+
 int PDFSheetReplaceResult::getReplacedCount() const
 {
     return int(std::count_if(pages.cbegin(), pages.cend(), [](const PDFSheetReplacePageResult& page) { return page.isSuccess(); }));
@@ -390,7 +401,7 @@ QTransform PDFSheetReplace::createTransform(const PDFPage* page, const PDFPage* 
     return oldMatrix * QTransform::fromTranslate(shift.x(), shift.y()) * newMatrixInverted;
 }
 
-QPointF PDFSheetReplace::findShift(const PDFSheetReplacePair& pair, QString* errorMessage) const
+QPointF PDFSheetReplace::findShift(const PDFSheetReplacePair& pair, QString* errorMessage, std::vector<QRectF>* changedAreas) const
 {
     const QSizeF pageSize = PDFVisualCompare::getPageSize(m_document, pair.pageIndex);
     const QSizeF revisionPageSize = PDFVisualCompare::getPageSize(m_revision, pair.revisionPageIndex);
@@ -405,22 +416,30 @@ QPointF PDFSheetReplace::findShift(const PDFSheetReplacePair& pair, QString* err
 
     const QPointF centerShift((revisionPageSize.width() - pageSize.width()) * 0.5, (revisionPageSize.height() - pageSize.height()) * 0.5);
 
+    QPointF shift;
     switch (m_settings.alignment)
     {
         case PDFVisualCompareSettings::Alignment::PageOrigin:
-            return QPointF();
+            break;
 
         case PDFVisualCompareSettings::Alignment::PageCenter:
-            return centerShift;
+            shift = centerShift;
+            break;
 
         case PDFVisualCompareSettings::Alignment::Automatic:
             break;
     }
 
+    // Without the comparison of the drawings, only the automatic alignment needs the images
+    if (!changedAreas && m_settings.alignment != PDFVisualCompareSettings::Alignment::Automatic)
+    {
+        return shift;
+    }
+
     PDFVisualCompareSettings settings;
     settings.resolution = m_settings.resolution;
     settings.maximumShiftMM = m_settings.maximumShiftMM;
-    settings.alignment = PDFVisualCompareSettings::Alignment::Automatic;
+    settings.alignment = m_settings.alignment;
 
     PDFVisualCompare compare(m_document, m_revision, settings);
     compare.setOperationControl(m_operationControl);
@@ -430,22 +449,43 @@ QPointF PDFSheetReplace::findShift(const PDFSheetReplacePair& pair, QString* err
     const QImage revisionImage = image.isNull() ? QImage() : compare.renderPage(m_revision, pair.revisionPageIndex, 1.0, &renderError);
     if (image.isNull() || revisionImage.isNull())
     {
-        if (errorMessage)
+        if (errorMessage && m_settings.alignment == PDFVisualCompareSettings::Alignment::Automatic)
         {
             *errorMessage = renderError;
         }
-        return QPointF();
+        return shift;
     }
 
-    const QPoint offset = PDFVisualCompare::findOffset(image, revisionImage, settings);
     const PDFReal pointsPerPixel = 72.0 / settings.resolution;
-    return QPointF(offset.x() * pointsPerPixel, offset.y() * pointsPerPixel);
+    if (!changedAreas)
+    {
+        const QPoint offset = PDFVisualCompare::findOffset(image, revisionImage, settings);
+        return QPointF(offset.x() * pointsPerPixel, offset.y() * pointsPerPixel);
+    }
+
+    // The comparison aligns the drawings in the same way and finds the changes
+    const PDFVisualComparePageResult comparison = PDFVisualCompare::compareImages(image, revisionImage, settings, revisionPageSize);
+    for (const PDFVisualCompareChange& change : comparison.changes)
+    {
+        const QRectF area = PDFRevisionChanges::getChangedArea(m_revision, pair.revisionPageIndex, change.pageRect);
+        if (area.isValid())
+        {
+            changedAreas->push_back(area);
+        }
+    }
+
+    if (m_settings.alignment == PDFVisualCompareSettings::Alignment::Automatic)
+    {
+        shift = QPointF(comparison.offset.x() * pointsPerPixel, comparison.offset.y() * pointsPerPixel);
+    }
+    return shift;
 }
 
 PDFSheetReplaceResult PDFSheetReplace::replace(const PDFSheetReplacePairs& pairs) const
 {
     std::vector<QPointF> shifts(pairs.size());
     std::vector<QString> errors(pairs.size());
+    std::vector<std::vector<QRectF>> changedAreas(pairs.size());
 
     if (m_progress)
     {
@@ -469,7 +509,7 @@ PDFSheetReplaceResult PDFSheetReplace::replace(const PDFSheetReplacePairs& pairs
         std::iota(indices.begin(), indices.end(), batchStart);
         auto align = [&](size_t index)
         {
-            shifts[index] = findShift(pairs[index], &errors[index]);
+            shifts[index] = findShift(pairs[index], &errors[index], m_settings.recordBaseline ? &changedAreas[index] : nullptr);
             if (m_progress)
             {
                 m_progress->step();
@@ -490,7 +530,7 @@ PDFSheetReplaceResult PDFSheetReplace::replace(const PDFSheetReplacePairs& pairs
         return result;
     }
 
-    PDFSheetReplaceResult result = replace(pairs, shifts);
+    PDFSheetReplaceResult result = replaceImpl(pairs, shifts, changedAreas);
     for (size_t i = 0; i < result.pages.size() && i < errors.size(); ++i)
     {
         result.pages[i].alignmentError = errors[i];
@@ -499,6 +539,11 @@ PDFSheetReplaceResult PDFSheetReplace::replace(const PDFSheetReplacePairs& pairs
 }
 
 PDFSheetReplaceResult PDFSheetReplace::replace(const PDFSheetReplacePairs& pairs, const std::vector<QPointF>& shifts) const
+{
+    return replaceImpl(pairs, shifts, std::vector<std::vector<QRectF>>());
+}
+
+PDFSheetReplaceResult PDFSheetReplace::replaceImpl(const PDFSheetReplacePairs& pairs, const std::vector<QPointF>& shifts, const std::vector<std::vector<QRectF>>& changedAreas) const
 {
     PDFSheetReplaceResult result;
 
@@ -545,6 +590,10 @@ PDFSheetReplaceResult PDFSheetReplace::replace(const PDFSheetReplacePairs& pairs
         else
         {
             validPairs.push_back(i);
+            if (i < changedAreas.size())
+            {
+                pageResult.changedAreas = changedAreas[i];
+            }
         }
 
         result.pages.push_back(std::move(pageResult));
@@ -868,6 +917,34 @@ PDFSheetReplaceResult PDFSheetReplace::replace(const PDFSheetReplacePairs& pairs
     {
         result.errorMessage = tr("No sheet was replaced.");
         return result;
+    }
+
+    // 5) Takeoff before the replacement, so the quantity changes can be reported
+    if (m_settings.recordBaseline)
+    {
+        const QString name = !m_settings.revisionName.isEmpty() ? tr("Before %1").arg(m_settings.revisionName) : QString();
+        PDFTakeoffBaseline baseline = PDFRevisionChanges::createBaseline(m_document, name);
+        baseline.revision = m_settings.revisionName;
+
+        const QStringList sheetNames = PDFMarkupsList::getSheetNames(m_document);
+        const QStringList revisionSheetNames = PDFMarkupsList::getSheetNames(m_revision);
+        for (const PDFSheetReplacePageResult& pageResult : result.pages)
+        {
+            if (!pageResult.isSuccess())
+            {
+                continue;
+            }
+
+            PDFRevisionChangedSheet sheet;
+            sheet.page = catalog->getPage(pageResult.pageIndex)->getPageReference();
+            sheet.sheet = sheetNames.value(pageResult.pageIndex);
+            sheet.revisionSheet = revisionSheetNames.value(pageResult.revisionPageIndex);
+            sheet.changedAreas = pageResult.changedAreas;
+            baseline.sheets.push_back(std::move(sheet));
+        }
+
+        PDFRevisionChanges::addBaseline(builder, baseline);
+        result.baselineId = baseline.id;
     }
 
     modifier.markReset();
