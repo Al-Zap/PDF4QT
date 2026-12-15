@@ -32,6 +32,7 @@
 #include "pdfdrawspacecontroller.h"
 #include "pdfredact.h"
 #include "pdfexecutionpolicy.h"
+#include "pdfestimateworksheetdialog.h"
 
 #include <QtTest>
 #include <QAction>
@@ -40,6 +41,8 @@
 #include <QTreeWidget>
 #include <QTabWidget>
 #include <QLineEdit>
+
+#include <numbers>
 
 /// Tests of the plan sets (PDFPlanSet, PDFPlanSetIndex, PDFPlanSetWidget): several PDF files
 /// handled as one set - the set file (relative paths, unknown entries kept), sheets of all
@@ -79,6 +82,8 @@ private slots:
     void panelFindsInAllFiles();
     void panelReplacesSheetsAcrossFiles();
     void panelExportsAndSaves();
+    void jobOfTheSet();
+    void panelJob();
     void realDocuments();
 
 private:
@@ -96,6 +101,9 @@ private:
     static void setEntry(pdf::PDFDocumentBuilder& builder, pdf::PDFObjectReference reference, const char* key, pdf::PDFObject value);
     static pdf::PDFPlanSetFileContents readContents(const pdf::PDFPlanSet& set);
     static pdf::PDFObjectReference addCount(pdf::PDFDocumentBuilder& builder, pdf::PDFObjectReference page, QRectF rect, const QString& type);
+    static QString writeJobDocument(const QString& fileName, const QString& label, int count, const pdf::PDFTakeoffItem& item,
+                                    const pdf::PDFTakeoffPropertyList& firstMarkupInputs, const pdf::PDFEstimateWorksheet& worksheet);
+    void createJobFiles();
     void createWindow();
 
     QTemporaryDir m_directory;
@@ -104,6 +112,10 @@ private:
     QString m_landscape;    ///< L-1.pdf, one page without a label
     QString m_notes;        ///< notes.pdf, one page without a label
     QString m_extra;        ///< extra.pdf, one page without a label
+    QString m_job1;         ///< job/E-201, two SL1 poles of the library item, worksheet with a permit
+    QString m_job2;         ///< job/E-202, three SL1 poles of an older SL1 (base depth 6 ft, one pole with own depth 10 ft), worksheet with a permit, a lift and an alternate
+    pdf::PDFEstimateLibrary m_estimateLibrary;
+    pdf::PDFTakeoffItemLibrary m_itemLibrary;
     std::unique_ptr<pdfviewer::PDFEditorTabWindow> m_window;
 };
 
@@ -276,6 +288,277 @@ pdf::PDFPlanSetFileContents PlanSetTest::readContents(const pdf::PDFPlanSet& set
         contents.push_back(pdf::PDFPlanSetIndex::readFile(file.fileName));
     }
     return contents;
+}
+
+QString PlanSetTest::writeJobDocument(const QString& fileName, const QString& label, int count, const pdf::PDFTakeoffItem& item,
+                                      const pdf::PDFTakeoffPropertyList& firstMarkupInputs, const pdf::PDFEstimateWorksheet& worksheet)
+{
+    QStringList counts;
+    for (int i = 0; i < count; ++i)
+    {
+        counts << item.name;
+    }
+
+    pdf::PDFDocument document = createDocument({ { label, "LIGHTING PLAN", counts } });
+    const std::vector<pdf::PDFObjectReference> annotations = document.getCatalog()->getPage(0)->getAnnotations();
+
+    pdf::PDFDocumentBuilder builder(&document);
+    if (pdf::PDFTakeoffItems::assignItem(&builder, &document, annotations, item).size() != annotations.size())
+    {
+        return QString();
+    }
+    pdf::PDFEstimateWorksheet::store(&builder, worksheet);
+    document = builder.build();
+
+    if (!firstMarkupInputs.empty())
+    {
+        pdf::PDFDocumentBuilder inputBuilder(&document);
+        pdf::PDFTakeoffItems::setInputs(&inputBuilder, &document, { annotations.front() }, firstMarkupInputs);
+        document = inputBuilder.build();
+    }
+
+    pdf::PDFDocumentWriter writer(nullptr);
+    if (!writer.write(fileName, &document, false))
+    {
+        return QString();
+    }
+    return QFileInfo(fileName).canonicalFilePath();
+}
+
+void PlanSetTest::createJobFiles()
+{
+    if (!m_job1.isEmpty())
+    {
+        return;
+    }
+
+    m_estimateLibrary = pdf::PDFEstimateLibrary::createExample();
+    m_itemLibrary = pdf::PDFTakeoffItemLibrary::createExample(&m_estimateLibrary);
+    const pdf::PDFTakeoffItem* sl1 = m_itemLibrary.findItemByName("SL1");
+    QVERIFY(sl1);
+
+    // The second file was marked up with an older version of the item
+    pdf::PDFTakeoffItem oldSl1 = *sl1;
+    oldSl1.properties = { { "Base Diameter", "24", "in" }, { "Base Depth", "6", "ft" }, { "Concrete", "= Pi * ([Base Diameter] / 24) ^ 2 * [Base Depth] / 27", "CY" } };
+
+    pdf::PDFEstimateWorksheet worksheet1;
+    worksheet1.job.projectName = "Devon Park";
+    worksheet1.extraLines.push_back({ "permit", "Electrical permit", pdf::PDFCostCategory::Other, 1.0, "ls", 500.0, QString(), QString(), QString(), QString() });
+
+    pdf::PDFEstimateWorksheet worksheet2;
+    worksheet2.job.projectName = "Devon Park Phase 2";
+    worksheet2.job.client = "Devon Builders";
+    worksheet2.extraLines.push_back({ "permit", "Permit again", pdf::PDFCostCategory::Other, 1.0, "ls", 999.0, QString(), QString(), QString(), QString() });
+    worksheet2.extraLines.push_back({ "lift", "Lift rental", pdf::PDFCostCategory::Equipment, 2.0, "day", 300.0, QString(), QString(), QString(), QString() });
+    worksheet2.alternates.push_back({ "led", "LED upgrade", false, false });
+
+    QDir(m_directory.path()).mkpath("job");
+    m_job1 = writeJobDocument(m_directory.filePath("job/lighting-1.pdf"), "E-201", 2, *sl1, { }, worksheet1);
+    m_job2 = writeJobDocument(m_directory.filePath("job/lighting-2.pdf"), "E-202", 3, oldSl1, { { "Base Depth", "10", QString() } }, worksheet2);
+    QVERIFY(!m_job1.isEmpty() && !m_job2.isEmpty());
+}
+
+void PlanSetTest::jobOfTheSet()
+{
+    createJobFiles();
+    const pdf::PDFTakeoffItem sl1 = *m_itemLibrary.findItemByName("SL1");
+
+    pdf::PDFPlanSet set;
+    set.setName("Devon Park");
+    set.addFile(m_job1);
+    set.addFile(m_job2);
+    QVERIFY(set.getJob().isEmpty());
+
+    const pdf::PDFPlanSetFileContents contents = readContents(set);
+    QVERIFY(!contents[0].worksheet.isEmpty());
+    QVERIFY(!contents[1].worksheet.isEmpty());
+    const pdf::PDFPlanSetSheets sheets = pdf::PDFPlanSetIndex::createSheets(set, contents);
+    std::vector<int> fileIndices;
+    const pdf::PDFMarkupsListItems markups = pdf::PDFPlanSetIndex::collectMarkups(sheets, contents, &fileIndices);
+    QCOMPARE(markups.size(), size_t(5));
+
+    auto concreteOf = [](const pdf::PDFMarkupsListItems& items)
+    {
+        for (const pdf::PDFMarkupsSummaryItem& row : pdf::PDFMarkupsList::summarize(items))
+        {
+            for (const auto& total : row.propertyTotals)
+            {
+                if (total.name == "Concrete")
+                {
+                    return total.total;
+                }
+            }
+        }
+        return -1.0;
+    };
+    const double pole = std::numbers::pi / 27.0; // concrete of a pole base 24 in wide and 1 ft deep (CY)
+
+    // Without a job each file uses its own copy of the item: 2 x 8 ft, 2 x 6 ft, 10 ft
+    QVERIFY(qAbs(concreteOf(markups) - pole * (16.0 + 12.0 + 10.0)) < 1e-9);
+
+    // Items of the markups: the library item, if the library has it
+    const pdf::PDFTakeoffItemList markupItems = pdf::PDFPlanSetJob::getMarkupItems(markups, &m_itemLibrary);
+    QCOMPARE(markupItems.size(), size_t(1));
+    QCOMPARE(markupItems.front(), sl1);
+    const pdf::PDFTakeoffItemList rawItems = pdf::PDFPlanSetJob::getMarkupItems(markups, nullptr);
+    QCOMPARE(rawItems.size(), size_t(1));
+    QCOMPARE(rawItems.front().id, sl1.id);
+    QCOMPARE(rawItems.front().kind, pdf::PDFTakeoffItemKind::Count);
+    QCOMPARE(rawItems.front().getPath(), sl1.getPath());
+
+    // The item of the job wins over the old copy in the second file, own values of a markup stay
+    pdf::PDFPlanSetJob job;
+    QCOMPARE(job.addItems(markupItems), 1);
+    QCOMPARE(job.addItems(markupItems), 0);
+    pdf::PDFMarkupsListItems jobMarkups = markups;
+    job.apply(jobMarkups);
+    for (const pdf::PDFMarkupsListItem& markup : jobMarkups)
+    {
+        QCOMPARE(markup.takeoffProperties, sl1.properties);
+        QCOMPARE(markup.takeoffAssemblyId, sl1.assemblyId);
+        QCOMPARE(markup.takeoffItemPath, sl1.getPath());
+    }
+    QVERIFY(qAbs(concreteOf(jobMarkups) - pole * (4 * 8.0 + 10.0)) < 1e-9);
+
+    // Job value of the base depth for all files of the job
+    job.setInputs(sl1.id, { { "base depth", "9", QString() }, { "Base Diameter", "", QString() } });
+    QCOMPARE(job.getInputs(sl1.id).size(), size_t(1));
+    jobMarkups = markups;
+    job.apply(jobMarkups);
+    QVERIFY(qAbs(concreteOf(jobMarkups) - pole * (4 * 9.0 + 10.0)) < 1e-9);
+    QCOMPARE(job.getJobProperties(sl1.id, sl1.properties)[1].value, QString("9"));
+
+    // One estimate of all files, every line priced by the assembly of the job item
+    const pdf::PDFEstimate estimate = pdf::PDFEstimator::calculate(m_estimateLibrary, jobMarkups, true);
+    QVERIFY(estimate.total > 0.0);
+    QCOMPARE(estimate.unpricedCount, 0);
+
+    // Worksheets of the files merged into the worksheet of the job
+    job.worksheet = pdf::PDFPlanSetJob::mergeWorksheets({ pdf::PDFEstimateWorksheet(), contents[0].worksheet, contents[1].worksheet });
+    QCOMPARE(job.worksheet.extraLines.size(), size_t(2));
+    QCOMPARE(job.worksheet.extraLines[0].unitCost, 500.0);
+    QCOMPARE(job.worksheet.alternates.size(), size_t(1));
+    QCOMPARE(job.worksheet.job.projectName, QString("Devon Park"));
+    QCOMPARE(job.worksheet.job.client, QString("Devon Builders"));
+    const pdf::PDFWorksheetResult bid = job.worksheet.calculate(estimate);
+    QVERIFY(bid.base.cost > estimate.subtotal + 500.0 + 600.0 - 0.01);
+
+    // Stored in the set file, unknown entries of the job kept
+    job.extraData.insert("phases", QJsonArray({ "Rough-in", "Trim" }));
+    set.setJob(job);
+    QCOMPARE(set.getJob(), job);
+    const QString setFileName = m_directory.filePath("job/job." + pdf::PDFPlanSet::getFileSuffix());
+    QString errorMessage;
+    QVERIFY2(set.save(setFileName, &errorMessage), qPrintable(errorMessage));
+    std::optional<pdf::PDFPlanSet> loaded = pdf::PDFPlanSet::load(setFileName, &errorMessage);
+    QVERIFY2(loaded, qPrintable(errorMessage));
+    QCOMPARE(loaded->getJob(), job);
+    QCOMPARE(loaded->getJob().extraData.value("phases").toArray().size(), 2);
+
+    // Removed item takes its job values with it, an empty job removes the entry
+    job.removeItem(sl1.id);
+    QVERIFY(job.getInputs(sl1.id).empty());
+    set.setJob(pdf::PDFPlanSetJob());
+    QVERIFY(!set.getExtraData().contains("job"));
+
+    // Library update of the items of the job
+    pdf::PDFPlanSetJob oldJob;
+    pdf::PDFTakeoffItem oldItem = sl1;
+    oldItem.properties.pop_back();
+    oldJob.setItem(oldItem);
+    QCOMPARE(oldJob.updateItemsFromLibrary(m_itemLibrary), 1);
+    QCOMPARE(*oldJob.findItem(sl1.id), sl1);
+    QCOMPARE(oldJob.updateItemsFromLibrary(m_itemLibrary), 0);
+}
+
+void PlanSetTest::panelJob()
+{
+    createJobFiles();
+    const pdf::PDFTakeoffItem sl1 = *m_itemLibrary.findItemByName("SL1");
+    const QString estimateLibraryFileName = m_directory.filePath("job/estimate-library.json");
+    const QString itemLibraryFileName = m_directory.filePath("job/takeoff-items.json");
+    QVERIFY(pdf::PDFEstimateLibrary::save(m_estimateLibrary, estimateLibraryFileName));
+    QVERIFY(pdf::PDFTakeoffItemLibrary::save(m_itemLibrary, itemLibraryFileName));
+
+    createWindow();
+    pdfviewer::PDFPlanSetWidget* widget = m_window->getPlanSetWidget();
+    widget->setEstimateLibraryFileName(estimateLibraryFileName);
+    widget->setTakeoffItemLibraryFileName(itemLibraryFileName);
+    widget->addFiles({ m_job1, m_job2 });
+    widget->waitForBackgroundWork();
+    widget->getTabWidget()->setCurrentIndex(pdfviewer::PDFPlanSetWidget::JobPage);
+    QCOMPARE(widget->getTabWidget()->tabText(pdfviewer::PDFPlanSetWidget::JobPage), QString("Job"));
+
+    // The item of the markups is listed, but it is not in the job yet
+    QTreeWidget* tree = widget->getJobTree();
+    QCOMPARE(tree->topLevelItemCount(), 1);
+    QVERIFY(tree->topLevelItem(0)->font(0).italic());
+    QCOMPARE(tree->topLevelItem(0)->text(2), QString("5 ea"));
+    QCOMPARE(tree->topLevelItem(0)->text(3), QString("2"));
+    QVERIFY(widget->getEstimateLabel()->text().contains("Estimate of 2 file(s)"));
+    QVERIFY(!widget->getEstimateLabel()->text().contains("Bid:"));
+
+    QCOMPARE(widget->addSetItemsToJob(), 1);
+    QVERIFY(widget->isModified());
+    QCOMPARE(tree->topLevelItemCount(), 1);
+    QVERIFY(!tree->topLevelItem(0)->font(0).italic());
+    QCOMPARE(tree->topLevelItem(0)->data(0, pdfviewer::PDFPlanSetWidget::JobItemIdRole).toString(), sl1.id);
+
+    // Job value shown in the tree and used by the takeoff of the set
+    widget->setJobInputs(sl1.id, { { "Base Depth", "9", QString() } });
+    QCOMPARE(tree->topLevelItem(0)->text(4), QString("Base Depth = 9"));
+    const pdf::PDFMarkupsListItems& markups = widget->getMarkups();
+    QVERIFY(std::all_of(markups.cbegin(), markups.cend(), [](const pdf::PDFMarkupsListItem& markup) { return markup.takeoffProperties[1].value == "9"; }));
+
+    // Worksheets of the files become the worksheet of the job, the bid is shown
+    QCOMPARE(widget->importFileWorksheets(), 2);
+    QVERIFY(widget->getEstimateLabel()->text().contains("Bid:"));
+    const pdf::PDFWorksheetResult bid = widget->calculateBid();
+    QVERIFY(bid.total > widget->calculateEstimate().subtotal);
+
+    // Worksheet dialog of the job: a line added there is stored in the set
+    {
+        std::unique_ptr<pdfviewer::PDFEstimateWorksheetDialog> dialog(widget->createWorksheetDialog());
+        QCOMPARE(dialog->getWorksheet(), widget->getJob().worksheet);
+        pdf::PDFWorksheetExtraLine line;
+        line.description = "Mobilization";
+        line.quantity = 1.0;
+        line.unit = "ls";
+        line.unitCost = 1200.0;
+        dialog->addExtraLine(line);
+        pdf::PDFPlanSetJob job = widget->getJob();
+        job.worksheet = dialog->getWorksheet();
+        widget->setJob(job);
+    }
+    QCOMPARE(widget->getJob().worksheet.extraLines.size(), size_t(3));
+    QVERIFY(qAbs(widget->calculateBid().base.cost - bid.base.cost - 1200.0) < 0.01);
+
+    // Bid workbook and proposal of the job
+    QString errorMessage;
+    const QString xlsx = m_directory.filePath("job/bid.xlsx");
+    const QString proposal = m_directory.filePath("job/proposal.pdf");
+    QVERIFY2(widget->exportBidXlsx(xlsx, &errorMessage), qPrintable(errorMessage));
+    QVERIFY2(widget->exportProposal(proposal, &errorMessage), qPrintable(errorMessage));
+    QVERIFY(QFileInfo(xlsx).size() > 0);
+    QVERIFY(QFileInfo(proposal).size() > 0);
+
+    // Saved and opened again
+    const pdf::PDFPlanSetJob job = widget->getJob();
+    const QString setFileName = m_directory.filePath("job/panel-job." + pdf::PDFPlanSet::getFileSuffix());
+    QVERIFY2(widget->savePlanSet(setFileName, &errorMessage), qPrintable(errorMessage));
+    widget->setPlanSet(pdf::PDFPlanSet());
+    widget->waitForBackgroundWork();
+    QCOMPARE(tree->topLevelItemCount(), 0);
+    QVERIFY(widget->openPlanSet(setFileName));
+    widget->waitForBackgroundWork();
+    QCOMPARE(widget->getJob(), job);
+    QCOMPARE(tree->topLevelItem(0)->text(4), QString("Base Depth = 9"));
+
+    // Removed from the job - the markups keep their own copies
+    tree->setCurrentItem(tree->topLevelItem(0));
+    widget->removeJobItem(sl1.id);
+    QVERIFY(tree->topLevelItem(0)->font(0).italic());
+    QVERIFY(widget->getJob().items.empty());
 }
 
 void PlanSetTest::createWindow()

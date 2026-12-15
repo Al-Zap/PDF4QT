@@ -42,6 +42,7 @@
 #include <QSaveFile>
 #include <QRegularExpression>
 
+#include <algorithm>
 #include <map>
 #include <set>
 
@@ -179,6 +180,379 @@ QString PDFPlanSet::normalizePath(const QString& fileName)
         path = fileInfo.absoluteFilePath();
     }
     return QDir::cleanPath(path);
+}
+
+class PDFPlanSetJobHelper
+{
+public:
+    PDFPlanSetJobHelper() = delete;
+
+    /// Returns the key of a name of a property (case and spaces ignored)
+    static QString getNameKey(const QString& name) { return name.simplified().remove(QChar(' ')).toCaseFolded(); }
+
+    /// Returns the property of the list with the name, or nullptr
+    static PDFTakeoffProperty* findProperty(PDFTakeoffPropertyList& properties, const QString& name)
+    {
+        const QString key = getNameKey(name);
+        auto it = std::find_if(properties.begin(), properties.end(), [&key](const PDFTakeoffProperty& property) { return getNameKey(property.name) == key; });
+        return it != properties.end() ? &*it : nullptr;
+    }
+};
+
+bool PDFPlanSetJob::isEmpty() const
+{
+    return items.empty() && inputs.empty() && worksheet.isEmpty() && extraData.isEmpty();
+}
+
+const PDFTakeoffItem* PDFPlanSetJob::findItem(const QString& id) const
+{
+    auto it = std::find_if(items.cbegin(), items.cend(), [&id](const PDFTakeoffItem& item) { return item.id == id; });
+    return it != items.cend() ? &*it : nullptr;
+}
+
+void PDFPlanSetJob::setItem(const PDFTakeoffItem& item)
+{
+    auto it = std::find_if(items.begin(), items.end(), [&item](const PDFTakeoffItem& existingItem) { return existingItem.id == item.id; });
+    if (it != items.end())
+    {
+        *it = item;
+    }
+    else
+    {
+        items.push_back(item);
+    }
+}
+
+void PDFPlanSetJob::removeItem(const QString& id)
+{
+    items.erase(std::remove_if(items.begin(), items.end(), [&id](const PDFTakeoffItem& item) { return item.id == id; }), items.end());
+    inputs.erase(id);
+}
+
+PDFTakeoffPropertyList PDFPlanSetJob::getInputs(const QString& itemId) const
+{
+    auto it = inputs.find(itemId);
+    return it != inputs.cend() ? it->second : PDFTakeoffPropertyList();
+}
+
+void PDFPlanSetJob::setInputs(const QString& itemId, const PDFTakeoffPropertyList& newInputs)
+{
+    PDFTakeoffPropertyList result;
+    for (const PDFTakeoffProperty& input : newInputs)
+    {
+        if (input.name.trimmed().isEmpty() || input.value.trimmed().isEmpty())
+        {
+            continue;
+        }
+
+        PDFTakeoffProperty property;
+        property.name = input.name.trimmed();
+        property.value = input.value.trimmed();
+        if (PDFTakeoffProperty* existing = PDFPlanSetJobHelper::findProperty(result, property.name))
+        {
+            *existing = std::move(property);
+        }
+        else
+        {
+            result.push_back(std::move(property));
+        }
+    }
+
+    if (result.empty())
+    {
+        inputs.erase(itemId);
+    }
+    else
+    {
+        inputs[itemId] = std::move(result);
+    }
+}
+
+PDFTakeoffPropertyList PDFPlanSetJob::getJobProperties(const QString& itemId, const PDFTakeoffPropertyList& itemProperties) const
+{
+    PDFTakeoffPropertyList properties = itemProperties;
+    auto it = inputs.find(itemId);
+    if (it == inputs.cend())
+    {
+        return properties;
+    }
+
+    for (const PDFTakeoffProperty& input : it->second)
+    {
+        if (PDFTakeoffProperty* property = PDFPlanSetJobHelper::findProperty(properties, input.name))
+        {
+            property->value = property->hasChoices() ? property->getChoice(input.value) : input.value;
+        }
+    }
+    return properties;
+}
+
+void PDFPlanSetJob::apply(PDFMarkupsListItems& markups) const
+{
+    if (items.empty() && inputs.empty())
+    {
+        return;
+    }
+
+    for (PDFMarkupsListItem& markup : markups)
+    {
+        if (markup.takeoffItemId.isEmpty())
+        {
+            continue;
+        }
+
+        if (const PDFTakeoffItem* item = findItem(markup.takeoffItemId))
+        {
+            markup.subject = item->name.trimmed();
+            markup.takeoffItemPath = item->getPath();
+            markup.takeoffAssemblyId = item->assemblyId;
+            markup.takeoffProperties = item->properties;
+        }
+
+        markup.takeoffProperties = getJobProperties(markup.takeoffItemId, markup.takeoffProperties);
+    }
+}
+
+PDFTakeoffItemList PDFPlanSetJob::getMarkupItems(const PDFMarkupsListItems& markups, const PDFTakeoffItemLibrary* library)
+{
+    PDFTakeoffItemList result;
+    std::set<QString> ids;
+    for (const PDFMarkupsListItem& markup : markups)
+    {
+        if (markup.takeoffItemId.isEmpty() || !ids.insert(markup.takeoffItemId).second)
+        {
+            continue;
+        }
+
+        if (const PDFTakeoffItem* libraryItem = library ? library->findItem(markup.takeoffItemId) : nullptr)
+        {
+            result.push_back(*libraryItem);
+            continue;
+        }
+
+        PDFTakeoffItem item;
+        item.id = markup.takeoffItemId;
+        item.name = markup.subject.trimmed();
+        const int slash = markup.takeoffItemPath.lastIndexOf(QChar('/'));
+        item.folder = slash > 0 ? PDFTakeoffItemLibrary::normalizeFolder(markup.takeoffItemPath.left(slash)) : QString();
+        item.kind = PDFTakeoffItems::getItemKind(markup.kind);
+        if (item.kind == PDFTakeoffItemKind::LastKind)
+        {
+            item.kind = PDFTakeoffItemKind::Count;
+        }
+        if (markup.color.isValid())
+        {
+            item.color = markup.color;
+        }
+        item.assemblyId = markup.takeoffAssemblyId;
+        item.properties = markup.takeoffProperties;
+        item.run = markup.takeoffRun;
+        if (item.isValid())
+        {
+            result.push_back(std::move(item));
+        }
+    }
+
+    std::stable_sort(result.begin(), result.end(), [](const PDFTakeoffItem& left, const PDFTakeoffItem& right)
+    {
+        return QString::compare(left.getPath(), right.getPath(), Qt::CaseInsensitive) < 0;
+    });
+    return result;
+}
+
+int PDFPlanSetJob::addItems(const PDFTakeoffItemList& newItems)
+{
+    int count = 0;
+    for (const PDFTakeoffItem& item : newItems)
+    {
+        if (item.isValid() && !findItem(item.id))
+        {
+            items.push_back(item);
+            ++count;
+        }
+    }
+    return count;
+}
+
+int PDFPlanSetJob::updateItemsFromLibrary(const PDFTakeoffItemLibrary& library)
+{
+    int count = 0;
+    for (PDFTakeoffItem& item : items)
+    {
+        const PDFTakeoffItem* libraryItem = library.findItem(item.id);
+        if (libraryItem && !(*libraryItem == item))
+        {
+            item = *libraryItem;
+            ++count;
+        }
+    }
+    return count;
+}
+
+PDFEstimateWorksheet PDFPlanSetJob::mergeWorksheets(const std::vector<PDFEstimateWorksheet>& worksheets)
+{
+    PDFEstimateWorksheet result;
+    bool first = true;
+    for (const PDFEstimateWorksheet& worksheet : worksheets)
+    {
+        if (worksheet.isEmpty())
+        {
+            continue;
+        }
+
+        if (first)
+        {
+            result = worksheet;
+            first = false;
+            continue;
+        }
+
+        for (const PDFWorksheetExtraLine& line : worksheet.extraLines)
+        {
+            auto it = std::find_if(result.extraLines.cbegin(), result.extraLines.cend(), [&line](const PDFWorksheetExtraLine& existing) { return existing.id == line.id; });
+            if (it == result.extraLines.cend())
+            {
+                result.extraLines.push_back(line);
+            }
+        }
+
+        for (const PDFWorksheetOverride& worksheetOverride : worksheet.overrides)
+        {
+            if (!result.findOverride(worksheetOverride.key))
+            {
+                result.overrides.push_back(worksheetOverride);
+            }
+        }
+
+        for (const PDFWorksheetAlternate& alternate : worksheet.alternates)
+        {
+            if (!result.findAlternate(alternate.id))
+            {
+                result.alternates.push_back(alternate);
+            }
+        }
+
+        // Header of the job from the first worksheet, missing parts from the others
+        PDFWorksheetJob& job = result.job;
+        auto fill = [](QString& target, const QString& source) { if (target.trimmed().isEmpty()) { target = source; } };
+        fill(job.projectName, worksheet.job.projectName);
+        fill(job.projectAddress, worksheet.job.projectAddress);
+        fill(job.client, worksheet.job.client);
+        fill(job.clientAddress, worksheet.job.clientAddress);
+        fill(job.attention, worksheet.job.attention);
+        fill(job.company, worksheet.job.company);
+        fill(job.companyAddress, worksheet.job.companyAddress);
+        fill(job.estimator, worksheet.job.estimator);
+        fill(job.bidDate, worksheet.job.bidDate);
+        fill(job.scope, worksheet.job.scope);
+        fill(job.inclusions, worksheet.job.inclusions);
+        fill(job.exclusions, worksheet.job.exclusions);
+    }
+
+    return result;
+}
+
+QJsonObject PDFPlanSetJob::toJson() const
+{
+    QJsonObject object = extraData;
+
+    QJsonArray itemsArray;
+    for (const PDFTakeoffItem& item : items)
+    {
+        itemsArray.append(item.toJson());
+    }
+    if (!itemsArray.isEmpty())
+    {
+        object.insert(QStringLiteral("items"), itemsArray);
+    }
+    else
+    {
+        object.remove(QStringLiteral("items"));
+    }
+
+    QJsonObject inputsObject;
+    for (const auto& [itemId, itemInputs] : inputs)
+    {
+        QJsonArray inputsArray;
+        for (const PDFTakeoffProperty& input : itemInputs)
+        {
+            inputsArray.append(input.toJson());
+        }
+        inputsObject.insert(itemId, inputsArray);
+    }
+    if (!inputsObject.isEmpty())
+    {
+        object.insert(QStringLiteral("inputs"), inputsObject);
+    }
+    else
+    {
+        object.remove(QStringLiteral("inputs"));
+    }
+
+    if (!worksheet.isEmpty())
+    {
+        object.insert(QStringLiteral("worksheet"), QJsonDocument::fromJson(worksheet.toJson()).object());
+    }
+    else
+    {
+        object.remove(QStringLiteral("worksheet"));
+    }
+
+    return object;
+}
+
+PDFPlanSetJob PDFPlanSetJob::fromJson(const QJsonObject& object)
+{
+    PDFPlanSetJob job;
+
+    for (const QJsonValue& value : object.value(QStringLiteral("items")).toArray())
+    {
+        PDFTakeoffItem item = PDFTakeoffItem::fromJson(value.toObject());
+        if (item.isValid() && !job.findItem(item.id))
+        {
+            job.items.push_back(std::move(item));
+        }
+    }
+
+    const QJsonObject inputsObject = object.value(QStringLiteral("inputs")).toObject();
+    for (auto it = inputsObject.constBegin(); it != inputsObject.constEnd(); ++it)
+    {
+        PDFTakeoffPropertyList itemInputs;
+        for (const QJsonValue& value : it.value().toArray())
+        {
+            itemInputs.push_back(PDFTakeoffProperty::fromJson(value.toObject()));
+        }
+        job.setInputs(it.key(), itemInputs);
+    }
+
+    const QJsonValue worksheetValue = object.value(QStringLiteral("worksheet"));
+    if (worksheetValue.isObject())
+    {
+        job.worksheet = PDFEstimateWorksheet::fromJson(QJsonDocument(worksheetValue.toObject()).toJson(QJsonDocument::Compact));
+    }
+
+    job.extraData = object;
+    job.extraData.remove(QStringLiteral("items"));
+    job.extraData.remove(QStringLiteral("inputs"));
+    job.extraData.remove(QStringLiteral("worksheet"));
+    return job;
+}
+
+PDFPlanSetJob PDFPlanSet::getJob() const
+{
+    return PDFPlanSetJob::fromJson(m_extraData.value(QStringLiteral("job")).toObject());
+}
+
+void PDFPlanSet::setJob(const PDFPlanSetJob& job)
+{
+    if (job.isEmpty())
+    {
+        m_extraData.remove(QStringLiteral("job"));
+    }
+    else
+    {
+        m_extraData.insert(QStringLiteral("job"), job.toJson());
+    }
 }
 
 QJsonObject PDFPlanSet::toJson(const QString& baseDirectory) const
@@ -381,6 +755,7 @@ PDFPlanSetFileContent PDFPlanSetIndex::readContent(const PDFDocument* document, 
         return PDFSheetReplace::isDrawingAnnotation(storage, storage->getDictionaryFromObject(storage->getObjectByReference(item.annotation)));
     }), markups.end());
     content.markups = std::move(markups);
+    content.worksheet = PDFEstimateWorksheet::load(document);
 
     // Sheets without a sheet number in the page label get it from the title block
     if (detectSheetNames)
