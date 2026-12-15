@@ -189,6 +189,8 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfvisualcompare.h
     sources/pdfrevisionoverlay.cpp
     sources/pdfrevisionoverlay.h
+    sources/pdfpagetransform.cpp
+    sources/pdfpagetransform.h
     sources/pdfrevisionchanges.cpp
     sources/pdfrevisionchanges.h
     sources/pdfsheetreplace.cpp

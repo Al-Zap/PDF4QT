@@ -974,6 +974,7 @@ PDFOCRTextLayerWriter::ContentBalance PDFOCRTextLayerWriter::computeContentBalan
             else if (command == "Q")
             {
                 --balance.graphicStateDepth;
+                balance.minimumGraphicStateDepth = qMin(balance.minimumGraphicStateDepth, balance.graphicStateDepth);
             }
             else if (command == "BT")
             {
