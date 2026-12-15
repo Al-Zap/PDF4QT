@@ -85,6 +85,7 @@ class PDFRevisionOverlayWidget;
 class PDFMarkupsListWidget;
 class PDFMarkupLayersController;
 class PDFMarkupLegendController;
+class PDFLinkedWorkbookController;
 class PDFToolChestWidget;
 class PDFTakeoffItemsWidget;
 class PDFAssistantWidget;
@@ -186,6 +187,7 @@ private:
     void updateToolChestActions();
     void createTakeoffItems();
     void updateTakeoffMeasureActions();
+    void onTypicalMultipliersTriggered();
     void finishRibbon();
     void createWorkspace();
     void setRibbonShortcuts();
@@ -211,6 +213,7 @@ private:
     PDFMarkupLayersController* m_markupLayersController = nullptr;
     PDFWorkspaceController* m_workspaceController = nullptr;
     PDFMarkupLegendController* m_markupLegendController = nullptr;
+    PDFLinkedWorkbookController* m_linkedWorkbookController = nullptr;
     QDockWidget* m_markupsListDockWidget = nullptr;
     QAction* m_markupsListAction = nullptr;
     PDFAssistantWidget* m_assistantWidget = nullptr;
@@ -224,6 +227,8 @@ private:
     PDFTakeoffItemsWidget* m_takeoffItemsWidget = nullptr;
     QDockWidget* m_takeoffItemsDockWidget = nullptr;
     QAction* m_takeoffItemsAction = nullptr;
+    QAction* m_typicalMultipliersAction = nullptr;
+    QAction* m_estimateWorksheetAction = nullptr;
     QPointer<QAction> m_takeoffLengthAction;
     QPointer<QAction> m_takeoffAreaAction;
     QAction* m_customStampsAction = nullptr;

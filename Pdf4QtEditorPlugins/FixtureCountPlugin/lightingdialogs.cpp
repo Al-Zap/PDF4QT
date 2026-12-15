@@ -1202,6 +1202,11 @@ WireRunDialog::WireRunDialog(const QStringList& circuits,
     m_fixturesSpinBox->setValue(1);
     m_fixturesSpinBox->setToolTip(tr("Count of the fixtures fed by this run, each of them adds a drop to the wire length"));
     formLayout->addRow(tr("Fixtures fed by the run:"), m_fixturesSpinBox);
+    m_touchedLabel = new QLabel(this);
+    m_touchedLabel->setObjectName("touchedLabel");
+    m_touchedLabel->setWordWrap(true);
+    m_touchedLabel->setVisible(false);
+    formLayout->addRow(QString(), m_touchedLabel);
 
     m_conductorsSpinBox = new QSpinBox(this);
     m_conductorsSpinBox->setObjectName("conductorsSpinBox");
@@ -1258,6 +1263,20 @@ WireRunDialog::WireRunDialog(const QStringList& circuits,
 QString WireRunDialog::getCircuit() const
 {
     return m_circuitComboBox->currentText().trimmed();
+}
+
+void WireRunDialog::setTouchedFixtures(int fixtures)
+{
+    if (fixtures > 0)
+    {
+        m_fixturesSpinBox->setValue(fixtures);
+        m_touchedLabel->setText(tr("The run touches %n fixture marker(s), each of them is a drop. Fixtures without a marker are added as extra drops.", nullptr, fixtures));
+    }
+    else
+    {
+        m_touchedLabel->setText(tr("The run touches no fixture marker. Fixtures fed by the run are added as extra drops."));
+    }
+    m_touchedLabel->setVisible(true);
 }
 
 int WireRunDialog::getFixtures() const

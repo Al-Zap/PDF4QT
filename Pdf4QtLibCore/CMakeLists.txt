@@ -36,6 +36,8 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfmarkupmultiplier.h
     sources/pdfmarkupshapes.cpp
     sources/pdfmarkupshapes.h
+    sources/pdfautotakeoff.cpp
+    sources/pdfautotakeoff.h
     sources/pdfblendfunction.cpp
     sources/pdfblendfunction.h
     sources/pdfccittfaxcodes.h
@@ -94,10 +96,16 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfmeasure.cpp
     sources/pdfmeasure.h
     sources/pdfestimate.cpp
+    sources/pdfestimateworksheet.cpp
     sources/pdfpricelist.cpp
     sources/pdfxlsxwriter.cpp
     sources/pdfxlsxwriter.h
+    sources/pdflinkedworkbook.cpp
+    sources/pdflinkedworkbook.h
     sources/pdfestimate.h
+    sources/pdfreporttemplate.cpp
+    sources/pdfreporttemplate.h
+    sources/pdfestimateworksheet.h
     sources/pdfpricelist.h
     sources/pdfassistant.cpp
     sources/pdfassistant.h
@@ -123,6 +131,12 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfspaces.h
     sources/pdftakeoffitems.cpp
     sources/pdftakeoffitems.h
+    sources/pdftakeofftemplate.cpp
+    sources/pdftakeofftemplate.h
+    sources/pdftypicalmultipliers.cpp
+    sources/pdftypicalmultipliers.h
+    sources/pdftakeoffruns.cpp
+    sources/pdftakeoffruns.h
     sources/pdfcustomstamp.cpp
     sources/pdfcustomstamp.h
     sources/pdftoolchest.cpp
@@ -177,6 +191,8 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfvisualcompare.h
     sources/pdfrevisionoverlay.cpp
     sources/pdfrevisionoverlay.h
+    sources/pdfpagetransform.cpp
+    sources/pdfpagetransform.h
     sources/pdfrevisionchanges.cpp
     sources/pdfrevisionchanges.h
     sources/pdfsheetreplace.cpp
@@ -195,6 +211,8 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfsubmittalpackage.h
     sources/pdfsheetnames.cpp
     sources/pdfsheetnames.h
+    sources/pdfsheetscale.cpp
+    sources/pdfsheetscale.h
     sources/pdfplanset.cpp
     sources/pdfplanset.h
     sources/pdfsecurityhandler.cpp
@@ -263,6 +281,7 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfwidgetsnapshot.h
     cmaps.qrc
     aatl.qrc
+    takeofftemplates.qrc
     sources/pdfcertificatestore.h
     sources/pdfcertificatestore.cpp
     sources/pdfblpainter.h

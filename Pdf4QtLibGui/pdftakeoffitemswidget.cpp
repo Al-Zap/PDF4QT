@@ -21,10 +21,12 @@
 // SOFTWARE.
 
 #include "pdftakeoffitemswidget.h"
+#include "pdftakeofftemplatedialog.h"
 #include "pdfprogramcontroller.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfestimate.h"
 #include "pdfmarkupslist.h"
+#include "pdftakeoffruns.h"
 #include "pdfplacemarkuptool.h"
 #include "pdfdrawwidget.h"
 #include "pdfdrawspacecontroller.h"
@@ -36,6 +38,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QBoxLayout>
+#include <QCheckBox>
 #include <QColorDialog>
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -480,6 +483,12 @@ PDFTakeoffItemDialog::PDFTakeoffItemDialog(const pdf::PDFTakeoffItem& item,
     m_assemblyComboBox->setCurrentIndex(qMax(0, m_assemblyComboBox->findData(item.assemblyId)));
     m_assemblyComboBox->setToolTip(tr("Assembly of the price library, which prices the takeoff of the item in the estimate"));
 
+    m_runCheckBox = new QCheckBox(tr("Conduit / wire run with drops"), this);
+    m_runCheckBox->setObjectName("runCheckBox");
+    m_runCheckBox->setChecked(item.isRun());
+    m_runCheckBox->setToolTip(tr("Each fixture touched by a markup of the item gives a drop. The run has a panel, a circuit, a conduit size, "
+                                 "conductors, a drop length, a waste and a homerun; formulas give the conduit, drop and wire lengths."));
+
     m_descriptionEdit = new QLineEdit(item.description, this);
     m_descriptionEdit->setObjectName("descriptionEdit");
 
@@ -492,6 +501,7 @@ PDFTakeoffItemDialog::PDFTakeoffItemDialog(const pdf::PDFTakeoffItem& item,
     formLayout->addRow(tr("Marker shape:"), m_shapeComboBox);
     formLayout->addRow(tr("Marker size:"), m_markerSizeSpinBox);
     formLayout->addRow(tr("Assembly:"), m_assemblyComboBox);
+    formLayout->addRow(QString(), m_runCheckBox);
     formLayout->addRow(tr("Description:"), m_descriptionEdit);
 
     // Properties and formulas
@@ -531,7 +541,7 @@ PDFTakeoffItemDialog::PDFTakeoffItemDialog(const pdf::PDFTakeoffItem& item,
 
     QLabel* propertiesHintLabel = new QLabel(tr("Inputs of the item (Depth = 3, Width = 2, Conductors = 3) and formulas starting with = "
                                                 "(= [Length] * [Width] * [Depth] / 27). Formulas can use Length, Area, Perimeter, Count, LengthFt, AreaSqFt, "
-                                                "the other properties and the custom columns; functions Ceil, Floor, Round, Min, Max, If. "
+                                                "Drops (fixtures touched by a run), the other properties and the custom columns; functions Ceil, Floor, Round, Min, Max, If. "
                                                 "A markup can have its own values (Takeoff Inputs in its context menu). "
                                                 "The property Labor Factor multiplies the labor (1.25, or names of the labor factors of the price library: Night Work, Hand Dig)."), propertiesGroupBox);
     propertiesHintLabel->setWordWrap(true);
@@ -556,6 +566,20 @@ PDFTakeoffItemDialog::PDFTakeoffItemDialog(const pdf::PDFTakeoffItem& item,
     layout->addWidget(buttonBox);
 
     connect(m_kindComboBox, &QComboBox::currentIndexChanged, this, &PDFTakeoffItemDialog::updateWidgets);
+    connect(m_runCheckBox, &QCheckBox::toggled, this, [this](bool checked)
+    {
+        // A new run gets the properties of the runs, which it does not have yet
+        if (checked)
+        {
+            pdf::PDFTakeoffPropertyList properties = getProperties();
+            const size_t count = properties.size();
+            pdf::PDFTakeoffRuns::addMissingRunProperties(properties);
+            for (size_t i = count; i < properties.size(); ++i)
+            {
+                addProperty(properties[i]);
+            }
+        }
+    });
     updateColorButton();
     updateWidgets();
 
@@ -610,6 +634,7 @@ pdf::PDFTakeoffItem PDFTakeoffItemDialog::getItem() const
     item.assemblyId = m_assemblyComboBox->currentData().toString();
     item.description = m_descriptionEdit->text().trimmed();
     item.properties = getProperties();
+    item.run = item.kind == pdf::PDFTakeoffItemKind::Length && m_runCheckBox->isChecked();
     return item;
 }
 
@@ -749,6 +774,7 @@ void PDFTakeoffItemDialog::updateWidgets()
     m_shapeComboBox->setEnabled(isCount);
     m_markerSizeSpinBox->setEnabled(isCount);
     m_lineWidthSpinBox->setEnabled(!isCount);
+    m_runCheckBox->setEnabled(pdf::PDFTakeoffItemKind(m_kindComboBox->currentData().toInt()) == pdf::PDFTakeoffItemKind::Length);
 }
 
 void PDFTakeoffItemDialog::updateColorButton()
@@ -924,6 +950,13 @@ PDFTakeoffItemsWidget::PDFTakeoffItemsWidget(PDFProgramController* programContro
     moreMenu->addAction(tr("Import Items..."), this, &PDFTakeoffItemsWidget::importLibrary)->setObjectName("takeoffImportLibraryAction");
     moreMenu->addAction(tr("Export Items..."), this, &PDFTakeoffItemsWidget::exportLibrary)->setObjectName("takeoffExportLibraryAction");
     moreMenu->addAction(tr("Add Example Items"), this, &PDFTakeoffItemsWidget::loadExample)->setObjectName("takeoffExampleAction");
+    moreMenu->addSeparator();
+    QAction* templatesAction = moreMenu->addAction(tr("Starter Libraries and Templates..."), this, &PDFTakeoffItemsWidget::showTemplates);
+    templatesAction->setObjectName("takeoffTemplatesAction");
+    templatesAction->setToolTip(tr("Load the site lighting and electrical starter library or one of your job templates into your libraries"));
+    QAction* saveTemplateAction = moreMenu->addAction(tr("Save as Template..."), this, &PDFTakeoffItemsWidget::saveAsTemplate);
+    saveTemplateAction->setObjectName("takeoffSaveTemplateAction");
+    saveTemplateAction->setToolTip(tr("Save the takeoff items of the chosen folders with their assemblies and prices as a job template"));
     m_moreButton->setMenu(moreMenu);
 
     connect(m_drawButton, &QToolButton::clicked, this, [this]() { activateItem(getCurrentItemId()); });
@@ -2013,6 +2046,50 @@ QString PDFTakeoffItemsWidget::getCurrentFolder() const
 {
     QTreeWidgetItem* item = m_treeWidget->currentItem();
     return item ? item->data(0, PDFTakeoffItemsWidgetHelper::FolderRole).toString() : QString();
+}
+
+QString PDFTakeoffItemsWidget::getTemplateDirectory() const
+{
+    if (m_libraryFileName.isEmpty())
+    {
+        return pdf::PDFTakeoffTemplateManager::getUserTemplateDirectory();
+    }
+
+    return QFileInfo(m_libraryFileName).dir().filePath(QStringLiteral("takeoff-templates"));
+}
+
+pdf::PDFTakeoffTemplateApplyResult PDFTakeoffItemsWidget::loadTemplate(const pdf::PDFTakeoffTemplate& takeoffTemplate, bool update)
+{
+    pdf::PDFEstimateLibrary estimateLibrary = loadEstimateLibrary();
+    pdf::PDFTakeoffItemLibrary library = loadCurrentLibrary();
+    const pdf::PDFTakeoffTemplateApplyResult result = pdf::PDFTakeoffTemplateManager::apply(takeoffTemplate, library, estimateLibrary, update);
+
+    if (!pdf::PDFEstimateLibrary::save(estimateLibrary, m_estimateLibraryFileName))
+    {
+        QMessageBox::warning(this, tr("Takeoff Templates"), tr("The price library can't be saved, the template has not been loaded."));
+        return pdf::PDFTakeoffTemplateApplyResult();
+    }
+
+    setLibrary(std::move(library));
+    return result;
+}
+
+void PDFTakeoffItemsWidget::showTemplates()
+{
+    PDFTakeoffTemplatesDialog dialog(loadCurrentLibrary(), loadEstimateLibrary(), getTemplateDirectory(), this);
+    if (dialog.exec() != QDialog::Accepted)
+    {
+        return;
+    }
+
+    const pdf::PDFTakeoffTemplateApplyResult result = loadTemplate(dialog.getSelectedTemplate(), dialog.isUpdate());
+    QMessageBox::information(this, tr("Takeoff Templates"), tr("Template '%1' has been loaded.\n\n%2").arg(dialog.getSelectedTemplate().name, result.getSummary()));
+}
+
+bool PDFTakeoffItemsWidget::saveAsTemplate()
+{
+    PDFTakeoffTemplatesDialog dialog(loadCurrentLibrary(), loadEstimateLibrary(), getTemplateDirectory(), this);
+    return dialog.saveLibraryAsTemplate();
 }
 
 pdf::PDFEstimateLibrary PDFTakeoffItemsWidget::loadEstimateLibrary() const

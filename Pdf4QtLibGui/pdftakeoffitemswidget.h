@@ -26,6 +26,7 @@
 #include "pdfviewerglobal.h"
 #include "pdfdocument.h"
 #include "pdftakeoffitems.h"
+#include "pdftakeofftemplate.h"
 
 #include <QDialog>
 #include <QWidget>
@@ -33,6 +34,7 @@
 #include <functional>
 
 class QAction;
+class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
@@ -85,6 +87,7 @@ public:
     void addProperty(const pdf::PDFTakeoffProperty& property);
 
     QTableWidget* getPropertiesTable() const { return m_propertiesTable; }
+    QCheckBox* getRunCheckBox() const { return m_runCheckBox; }
 
 private:
     void updateWidgets();
@@ -100,6 +103,7 @@ private:
     QComboBox* m_shapeComboBox;
     QDoubleSpinBox* m_markerSizeSpinBox;
     QComboBox* m_assemblyComboBox;
+    QCheckBox* m_runCheckBox;
     QLineEdit* m_descriptionEdit;
     QTableWidget* m_propertiesTable;
     QColor m_color;
@@ -276,6 +280,21 @@ public:
 
     /// Makes the row of the item current
     void setCurrentItemId(const QString& itemId);
+
+    /// Returns the directory of the takeoff templates of the user (next to the file of the takeoff items)
+    QString getTemplateDirectory() const;
+
+    /// Loads the template into the takeoff items and into the price library of the
+    /// user and saves both (see PDFTakeoffTemplateManager::apply)
+    /// \param takeoffTemplate Template
+    /// \param update Things already in the libraries get the values of the template
+    pdf::PDFTakeoffTemplateApplyResult loadTemplate(const pdf::PDFTakeoffTemplate& takeoffTemplate, bool update);
+
+    /// Shows the starter libraries and the job templates; the chosen template is loaded
+    void showTemplates();
+
+    /// Saves the libraries of the user as a job template (the dialog of the name and the folders is shown)
+    bool saveAsTemplate();
 
     /// Returns the tree of the items (used by the tests)
     QTreeWidget* getTreeWidget() const { return m_treeWidget; }

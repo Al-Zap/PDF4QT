@@ -21,6 +21,7 @@
 # SOFTWARE.
 
 add_library(DimensionsPlugin SHARED
+    autoscaledialog.cpp
     dimensionsettings.cpp
     dimensionsplugin.cpp
     dimensiontool.cpp
@@ -37,6 +38,7 @@ add_library(DimensionsPlugin SHARED
     multiplytool.cpp
     markupshapecontroller.cpp
     drawinglinetool.cpp
+    autotakeoffcontroller.cpp
     icons.qrc
 )
 

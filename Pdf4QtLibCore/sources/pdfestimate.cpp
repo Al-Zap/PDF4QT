@@ -24,6 +24,7 @@
 #include "pdfdocxexporter.h"
 #include "pdfspaces.h"
 #include "pdftakeoffitems.h"
+#include "pdftakeoffruns.h"
 #include "pdfmarkupcolumns.h"
 #include "pdfxlsxwriter.h"
 
@@ -234,13 +235,16 @@ PDFReal PDFEstimatorHelper::getRowLaborFactor(const PDFEstimateLibrary& library,
     PDFReal weightedSum = 0.0;
     PDFReal weightSum = 0.0;
     PDFReal plainSum = 0.0;
+    PDFReal plainCount = 0.0;
     for (size_t index : row.markupIndices)
     {
         const PDFMarkupsListItem& markup = (*markups)[index];
+        const PDFReal multiplier = PDFReal(markup.multiplier);
+        plainCount += multiplier;
         if (markup.takeoffProperties.empty() && markup.takeoffInputs.empty())
         {
-            plainSum += 1.0;
-            const PDFReal weight = getMarkupQuantity(assembly, markup);
+            plainSum += multiplier;
+            const PDFReal weight = getMarkupQuantity(assembly, markup) * multiplier;
             if (std::isfinite(weight) && weight > 0.0)
             {
                 weightedSum += weight;
@@ -251,8 +255,8 @@ PDFReal PDFEstimatorHelper::getRowLaborFactor(const PDFEstimateLibrary& library,
 
         PDFTakeoffFormulaContext context(markup);
         const PDFReal factor = getMarkupLaborFactor(library, context);
-        plainSum += factor;
-        const PDFReal weight = getMarkupQuantity(assembly, markup);
+        plainSum += factor * multiplier;
+        const PDFReal weight = getMarkupQuantity(assembly, markup) * multiplier;
         if (std::isfinite(weight) && weight > 0.0)
         {
             weightedSum += weight * factor;
@@ -264,7 +268,7 @@ PDFReal PDFEstimatorHelper::getRowLaborFactor(const PDFEstimateLibrary& library,
     {
         return weightedSum / weightSum;
     }
-    return plainSum / PDFReal(row.markupIndices.size());
+    return plainSum / plainCount;
 }
 
 PDFReal PDFEstimatorHelper::getMarkupQuantity(const PDFAssembly& assembly, const PDFMarkupsListItem& markup)
@@ -323,13 +327,13 @@ PDFReal PDFEstimatorHelper::evaluateFormula(const QString& formula,
                                             QString& error)
 {
     PDFReal total = 0.0;
-    auto addValue = [&](const PDFExpression::Value& value)
+    auto addValue = [&](const PDFExpression::Value& value, PDFReal multiplier)
     {
         ++evaluatedCount;
         PDFReal number = 0.0;
         if (value.isNumber())
         {
-            total += value.number;
+            total += value.number * multiplier;
         }
         else if (value.isError())
         {
@@ -342,7 +346,7 @@ PDFReal PDFEstimatorHelper::evaluateFormula(const QString& formula,
         {
             if (value.toNumber(number))
             {
-                total += number;
+                total += number * multiplier;
             }
             else if (errorCount++ == 0)
             {
@@ -360,14 +364,16 @@ PDFReal PDFEstimatorHelper::evaluateFormula(const QString& formula,
             const PDFMarkupsListItem& markup = (*markups)[index];
             PDFTakeoffFormulaContext context(markup);
             context.setQuantity(getMarkupQuantity(assembly, markup));
-            addValue(context.evaluate(formula));
+
+            // A markup of a typical sheet, space or item stands for more built copies
+            addValue(context.evaluate(formula), PDFReal(markup.multiplier));
         }
     }
     else
     {
         PDFTakeoffFormulaContext context(row);
         context.setQuantity(rowQuantity);
-        addValue(context.evaluate(formula));
+        addValue(context.evaluate(formula), 1.0);
     }
 
     return total;
@@ -1254,6 +1260,21 @@ PDFEstimateLibrary PDFEstimateLibrary::createExample()
     PDFAssemblyComponent couplingComponent{ coupling, 1.0 };
     couplingComponent.formula = QStringLiteral("Ceil([LengthFt] / 10)");
     addAssembly(PDFTranslationContext::tr("Trench"), PDFAssemblyBasis::Length, QStringLiteral("ft"), { { trenching, 1.0 }, { conduit, 1.0 }, wireComponent, couplingComponent });
+
+    // Conduit run with drops (see PDFTakeoffRuns): the conduit of the run and of
+    // the homerun, the wire by the formula of the run item, a sweep elbow for each drop
+    auto runProperty = [](PDFTakeoffRuns::Property property) { return PDFTakeoffRuns::getPropertyName(property); };
+    const QString elbow = addItem(PDFTranslationContext::tr("PVC sweep elbow, 1 in"), PDFCostCategory::Material, PDFTranslationContext::tr("ea"), 4.5, 0.1);
+    PDFAssemblyComponent runConduit{ conduit, 1.0 };
+    PDFAssemblyComponent homerunConduit{ conduit, 0.0 };
+    homerunConduit.formula = QString("If([%1] > 0, [%2], 0)").arg(runProperty(PDFTakeoffRuns::Property::Homerun), runProperty(PDFTakeoffRuns::Property::HomerunLength));
+    PDFAssemblyComponent runWire{ wire, 3.0 };
+    runWire.formula = QString("[%1]").arg(runProperty(PDFTakeoffRuns::Property::WireLength));
+    PDFAssemblyComponent runCoupling{ coupling, 0.1 };
+    runCoupling.formula = QString("Ceil([%1] / 10)").arg(runProperty(PDFTakeoffRuns::Property::ConduitLength));
+    PDFAssemblyComponent runElbow{ elbow, 0.0 };
+    runElbow.formula = QString("Max([Drops] + [%1], 0)").arg(runProperty(PDFTakeoffRuns::Property::ExtraDrops));
+    addAssembly(PDFTranslationContext::tr("Conduit Run"), PDFAssemblyBasis::Length, QStringLiteral("ft"), { runConduit, homerunConduit, runWire, runCoupling, runElbow });
 
     return library;
 }

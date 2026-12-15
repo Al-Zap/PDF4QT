@@ -35,8 +35,10 @@
 #include "pdfmarkupslistwidget.h"
 #include "pdfmarkuplayerscontroller.h"
 #include "pdfmarkuplegendcontroller.h"
+#include "pdflinkedworkbookdialog.h"
 #include "pdftoolchestwidget.h"
 #include "pdftakeoffitemswidget.h"
+#include "pdftypicalmultipliersdialog.h"
 #include "pdfassistantwidget.h"
 #include "pdfplacemarkuptool.h"
 #include "pdfwidgetannotation.h"
@@ -569,6 +571,28 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     m_writeBackToSheetsAction->setToolTip(tr("Write the counts and measurements of the stitched page back to the source sheets (markups crossing a matchline are split)"));
     ui->menuInsert->addAction(m_writeBackToSheetsAction);
     m_actionManager->setAction(PDFActionManager::WriteBackToSheets, m_writeBackToSheetsAction);
+    QAction* levelPageAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-page-level")), tr("&Level Page"), this);
+    levelPageAction->setObjectName("actionLevelPage");
+    levelPageAction->setCheckable(true);
+    levelPageAction->setToolTip(tr("Level: click two points of a line of the drawing, which should be horizontal or vertical - the drawing and its markups are turned to straighten it"));
+    ui->menuInsert->addAction(levelPageAction);
+    m_actionManager->setAction(PDFActionManager::LevelPage, levelPageAction);
+    QAction* cropAsNewPageAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-page-crop")), tr("&Crop as New Page"), this);
+    cropAsNewPageAction->setObjectName("actionCropAsNewPage");
+    cropAsNewPageAction->setCheckable(true);
+    cropAsNewPageAction->setToolTip(tr("Crop as New Page: drag a rectangle over an area of the sheet - a new page after the sheet shows only the area, as vectors at the same scale"));
+    ui->menuInsert->addAction(cropAsNewPageAction);
+    m_actionManager->setAction(PDFActionManager::CropAsNewPage, cropAsNewPageAction);
+    QAction* flipPageHorizontallyAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-page-flip-horizontal")), tr("Flip Page &Horizontally"), this);
+    flipPageHorizontallyAction->setObjectName("actionFlipPageHorizontally");
+    flipPageHorizontallyAction->setToolTip(tr("Mirror the drawing of the current page and its markups left to right"));
+    ui->menuInsert->addAction(flipPageHorizontallyAction);
+    m_actionManager->setAction(PDFActionManager::FlipPageHorizontally, flipPageHorizontallyAction);
+    QAction* flipPageVerticallyAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-page-flip-vertical")), tr("Flip Page &Vertically"), this);
+    flipPageVerticallyAction->setObjectName("actionFlipPageVertically");
+    flipPageVerticallyAction->setToolTip(tr("Mirror the drawing of the current page and its markups top to bottom"));
+    ui->menuInsert->addAction(flipPageVerticallyAction);
+    m_actionManager->setAction(PDFActionManager::FlipPageVertically, flipPageVerticallyAction);
     m_actionManager->setAction(PDFActionManager::HeaderFooter, ui->actionHeaderFooter);
     m_actionManager->setAction(PDFActionManager::BatesNumbering, ui->actionBatesNumbering);
     m_actionManager->setAction(PDFActionManager::Watermark, ui->actionWatermark);
@@ -876,6 +900,10 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     createTakeoffItems();
     m_markupLayersController = new PDFMarkupLayersController(m_programController, this, this);
     m_markupLegendController = new PDFMarkupLegendController(m_programController, this, this);
+    m_linkedWorkbookController = new PDFLinkedWorkbookController(m_programController, this, this);
+    connect(m_linkedWorkbookController, &PDFLinkedWorkbookController::statusMessageRequested, this, &PDFEditorMainWindow::setStatusBarMessage);
+    m_actionManager->addAdditionalAction(m_linkedWorkbookController->getLinkAction());
+    m_actionManager->addAdditionalAction(m_linkedWorkbookController->getUpdateAction());
     auto extendContextMenu = [this](QMenu* menu, const std::vector<pdf::PDFObjectReference>& annotations)
     {
         m_markupLayersController->fillContextMenu(menu, annotations);
@@ -896,6 +924,14 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
         m_ribbon->getGroup("comment", "manage", tr("Manage"))->addMenu(PDFRibbonButton::Size::Large, tr("Markup Layers"), PDFEditorMainWindowHelper::getThemedIcon(QStringLiteral("ribbon-markup-layers")), m_markupLayersController->getLayersMenu());
         m_ribbon->getGroup("measure", "results", tr("Measurements"))->addLargeAction(m_markupLayersController->getCaptionAction(), tr("Caption"));
         m_ribbon->getGroup("measure", "results", tr("Measurements"))->addLargeAction(m_markupLegendController->getPlaceAction(), tr("Legend"));
+
+        PDFRibbonGroup* takeoffGroup = m_ribbon->getGroup("measure", "takeoff", tr("Takeoff"));
+        takeoffGroup->addSmallAction(m_linkedWorkbookController->getLinkAction(), tr("Linked Workbook"));
+        takeoffGroup->addSmallAction(m_linkedWorkbookController->getUpdateAction(), tr("Update Workbook"));
+    }
+    else
+    {
+        ui->menuView->addAction(m_linkedWorkbookController->getLinkAction());
     }
 
     createToolChest();
@@ -1303,6 +1339,12 @@ void PDFEditorMainWindow::createRibbon()
     // Pages: organizing actions are added, when the navigation pane is created
     m_ribbon->getGroup("pages", "organize", tr("Organize"));
     m_ribbon->getGroup("pages", "rotate", tr("Rotate"));
+
+    group = m_ribbon->getGroup("pages", "drawing", tr("Drawing"));
+    group->addLargeAction(m_actionManager->getAction(PDFActionManager::LevelPage), tr("Level"));
+    group->addLargeAction(m_actionManager->getAction(PDFActionManager::CropAsNewPage), tr("Crop as New Page"));
+    group->addSmallAction(m_actionManager->getAction(PDFActionManager::FlipPageHorizontally), tr("Flip Horizontal"));
+    group->addSmallAction(m_actionManager->getAction(PDFActionManager::FlipPageVertically), tr("Flip Vertical"));
 
     group = m_ribbon->getGroup("pages", "setup", tr("Page Setup"));
     group->addLargeAction(ui->actionPageGeometry);
@@ -1725,6 +1767,7 @@ QMenu* PDFEditorMainWindow::addPluginUserInterface(pdf::PDFPlugin* plugin,
                                                 { "dimensiontool_ScaleRegionAction", tr("Scale Region") },
                                                 { "dimensiontool_ShowScaleRegionsAction", tr("Show Regions") },
                                                 { "dimensiontool_ScaleAction", tr("Drawing Scale") },
+                                                { "dimensiontool_AutoScaleAction", tr("Auto Scale") },
                                                 { "dimensiontool_ScalePerSheetAction", tr("This Sheet Only") },
                                                 { "dimensiontool_LinearAction", tr("Length") },
                                                 { "dimensiontool_PolylineAction", tr("Polyline") },
@@ -1744,7 +1787,7 @@ QMenu* PDFEditorMainWindow::addPluginUserInterface(pdf::PDFPlugin* plugin,
 
         Helper::placeActions(m_ribbon->getGroup("measure", "scale", tr("Scale")), remainingActions,
                              { "dimensiontool_CalibrateAction", "dimensiontool_ScaleAction", "dimensiontool_ScaleRegionAction" },
-                             { "dimensiontool_ScalePerSheetAction", "dimensiontool_SnapToDrawingAction", "dimensiontool_ShowScaleRegionsAction" }, texts);
+                             { "dimensiontool_AutoScaleAction", "dimensiontool_ScalePerSheetAction", "dimensiontool_SnapToDrawingAction", "dimensiontool_ShowScaleRegionsAction" }, texts);
         Helper::placeActions(m_ribbon->getGroup("measure", "measure", tr("Measure")), remainingActions, measureTools.mid(0, 4), measureTools.mid(4), texts);
         Helper::placeActions(m_ribbon->getGroup("measure", "multiply", tr("Shapes")), remainingActions,
                              { "dimensiontool_MultiplyAction", "dimensiontool_DrawingLineAction" },
@@ -1754,6 +1797,8 @@ QMenu* PDFEditorMainWindow::addPluginUserInterface(pdf::PDFPlugin* plugin,
                                { "dimensiontool_OffsetAction", tr("Offset") },
                                { "dimensiontool_RoundCornersAction", tr("Round Corners") },
                                { "dimensiontool_ConvertMarkupAction", tr("Convert To") } });
+        Helper::placeActions(m_ribbon->getGroup("measure", "takeoff", tr("Takeoff")), remainingActions,
+                             { "dimensiontool_AutoTakeoffAction" }, { }, { { "dimensiontool_AutoTakeoffAction", tr("Auto Takeoff") } });
         Helper::placeActions(m_ribbon->getGroup("measure", "results", tr("Measurements")), remainingActions,
                              { "dimensiontool_ShowDimensionsAction", "dimensiontool_ExportAction" },
                              { "dimensiontool_ConvertToAnnotationsAction", "dimensiontool_ClearDimensionsAction", "dimensiontool_SettingsAction" }, texts);
@@ -2136,11 +2181,40 @@ void PDFEditorMainWindow::createTakeoffItems()
     QAction* assignAction = m_takeoffItemsWidget->getAssignAction();
     m_actionManager->addAdditionalAction(assignAction);
 
+    QAction* reportsAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-takeoff-reports")), tr("Takeoff &Reports..."), this);
+    reportsAction->setObjectName("actionTakeoffReports");
+    reportsAction->setToolTip(tr("Reports of the takeoff from templates - material list, labor summary, quantities by sheet, space or phase - with the company logo and the job, as PDF or Excel"));
+    connect(reportsAction, &QAction::triggered, this, [this]()
+    {
+        if (m_markupsListWidget)
+        {
+            m_markupsListWidget->showReportDialog();
+        }
+    });
+    m_actionManager->addAdditionalAction(reportsAction);
+    // Typical multipliers of the sheets, spaces and takeoff items
+    m_typicalMultipliersAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-typical-multipliers")), tr("Typical &Multipliers..."), this);
+    m_typicalMultipliersAction->setObjectName("actionTypicalMultipliers");
+    m_typicalMultipliersAction->setToolTip(tr("Count a typical sheet, space or takeoff item several times (Building A x4) in the takeoff summary, the estimate and the exports"));
+    m_typicalMultipliersAction->setEnabled(false);
+    connect(m_typicalMultipliersAction, &QAction::triggered, this, &PDFEditorMainWindow::onTypicalMultipliersTriggered);
+    m_actionManager->addAdditionalAction(m_typicalMultipliersAction);
+
+    m_estimateWorksheetAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-estimate-worksheet")), tr("Estimate &Worksheet..."), this);
+    m_estimateWorksheetAction->setObjectName("actionEstimateWorksheet");
+    m_estimateWorksheetAction->setToolTip(tr("Estimate worksheet of the job: lines not on the plan, quantities and prices of this job, alternates, markups by category, bond, contingency, bid summary and proposal letter"));
+    m_estimateWorksheetAction->setEnabled(false);
+    connect(m_estimateWorksheetAction, &QAction::triggered, m_markupsListWidget, &PDFMarkupsListWidget::editEstimateWorksheet);
+    m_actionManager->addAdditionalAction(m_estimateWorksheetAction);
+
     if (m_ribbon)
     {
         PDFRibbonGroup* group = m_ribbon->getGroup("measure", "takeoff", tr("Takeoff"));
         group->addLargeAction(m_takeoffItemsAction, tr("Takeoff Items"));
         group->addSmallAction(assignAction, tr("Change Item"));
+        group->addSmallAction(reportsAction, tr("Reports"));
+        group->addSmallAction(m_typicalMultipliersAction, tr("Multipliers"));
+        group->addLargeAction(m_estimateWorksheetAction, tr("Estimate Worksheet"));
     }
     else
     {
@@ -2148,6 +2222,28 @@ void PDFEditorMainWindow::createTakeoffItems()
     }
 
     updateTakeoffMeasureActions();
+}
+
+void PDFEditorMainWindow::onTypicalMultipliersTriggered()
+{
+    const pdf::PDFDocument* document = m_programController->getDocument();
+    if (!document)
+    {
+        return;
+    }
+
+    PDFTypicalMultipliersDialog dialog(document, this);
+    if (dialog.exec() != QDialog::Accepted)
+    {
+        return;
+    }
+
+    pdf::PDFDocumentPointer modifiedDocument = PDFTypicalMultipliersDialog::apply(document, dialog.getMultipliers());
+    if (modifiedDocument)
+    {
+        m_programController->onDocumentModified(pdf::PDFModifiedDocument(std::move(modifiedDocument), m_programController->getOptionalContentActivity(), pdf::PDFModifiedDocument::Annotation));
+        setStatusBarMessage(tr("Typical multipliers changed - the takeoff summary, the estimate and the exports use them."), 5000);
+    }
 }
 
 void PDFEditorMainWindow::updateTakeoffMeasureActions()
@@ -2226,6 +2322,15 @@ void PDFEditorMainWindow::setDocument(const pdf::PDFModifiedDocument& document)
     if (m_takeoffItemsWidget)
     {
         m_takeoffItemsWidget->setDocument(document);
+    }
+
+    if (m_typicalMultipliersAction)
+    {
+        m_typicalMultipliersAction->setEnabled(document.getDocument() != nullptr);
+    }
+    if (m_estimateWorksheetAction)
+    {
+        m_estimateWorksheetAction->setEnabled(document.getDocument() != nullptr);
     }
 
     if (m_sidebarWidget && m_ribbon)

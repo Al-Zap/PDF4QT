@@ -29,6 +29,7 @@
 #include "pdfmarkupattachments.h"
 
 #include <QColor>
+#include <QPolygonF>
 #include <QRectF>
 #include <QDateTime>
 #include <QJsonObject>
@@ -172,6 +173,18 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFMarkupsListItem
     PDFTakeoffPropertyList takeoffProperties;   ///< Properties of the takeoff item (as written into the markup)
     PDFTakeoffPropertyList takeoffInputs;       ///< Own values of the properties of this markup (name and value)
 
+    /// Typical multiplier of the markup (see PDFTypicalMultipliers): the product of
+    /// the multipliers of its sheet, its space and its takeoff item, 1 for markups,
+    /// which are not a takeoff (comments, clouds, arrows). The quantities
+    /// of the markup count so many times in the takeoff summary, the estimate and
+    /// the exports.
+    int multiplier = 1;
+    /// Conduit / wire run with drops (the takeoff item is a run, see PDFTakeoffRuns)
+    bool takeoffRun = false;
+    QPolygonF runPoints;                        ///< Points of the run in the page coordinates
+    int drops = 0;                              ///< Count of the fixtures, to which the run drops
+    std::vector<PDFObjectReference> dropFixtures;   ///< Fixtures (count markers), to which the run drops
+
     /// Custom columns of the document (the same object for all items of a document,
     /// nullptr if the document has no custom columns) and the values of this markup
     /// in the order of the columns
@@ -196,10 +209,12 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFMarkupsSummaryItem
     QString space;              ///< Space of the row, if the summary is grouped by the spaces
     QString label;
     PDFMarkupKind kind = PDFMarkupKind::Other;
-    int count = 0;
-    PDFReal length = 0.0;
+    int count = 0;              ///< Count of the markups multiplied by their typical multipliers
+    int markupCount = 0;        ///< Count of the markups (without the multipliers)
+    bool hasMultiplier = false; ///< A markup of the row has a typical multiplier other than 1
+    PDFReal length = 0.0;       ///< Total length (multiplied by the typical multipliers)
     QString lengthUnit;
-    PDFReal area = 0.0;
+    PDFReal area = 0.0;         ///< Total area (multiplied by the typical multipliers)
     QString areaUnit;
     bool hasLength = false;
     bool hasArea = false;
@@ -207,6 +222,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFMarkupsSummaryItem
     QString takeoffItemId;      ///< Takeoff item of the markups of the row (of the first markup with an item)
     QString assemblyId;         ///< Assembly linked to the takeoff item, which prices the row (empty = assemblies of the same name)
     PDFTakeoffPropertyList takeoffProperties;   ///< Properties of the takeoff item of the row (of the first markup with an item)
+    int drops = 0;                              ///< Drops of the runs of the row (see PDFTakeoffRuns)
     std::vector<size_t> markupIndices;          ///< Indices of the markups of the row in the summarized list
 
     /// Totals of the numeric properties of the takeoff item over the markups of
@@ -226,7 +242,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFMarkupsSummaryItem
     /// a numeric value in the row
     PDFMarkupColumnsPtr columns;
     std::vector<PDFReal> columnTotals;
-    std::vector<int> columnValueCounts;     ///< Number of markups with a numeric value of the column
+    std::vector<int> columnValueCounts;     ///< Number of markups with a numeric value of the column, weighted by their typical multipliers
 
     /// Returns the total of the column with the name (case insensitive), NaN if there is none
     PDFReal getColumnTotal(const QString& columnName) const;
@@ -294,6 +310,9 @@ public:
 
     /// Returns true, if any of the markups lies in a space
     static bool hasSpaces(const PDFMarkupsListItems& items);
+
+    /// Returns true, if any markup has a typical multiplier other than 1
+    static bool hasMultipliers(const PDFMarkupsListItems& items);
 
     /// Returns the name of each page. Sheet number is taken from the page label
     /// (plan sets are labelled by the sheet numbers, AutoCAD writes "[1] Name") or
@@ -384,7 +403,8 @@ public:
     /// Creates the takeoff workbook (Excel):
     ///  - sheet "Takeoff Summary": one row for each item (label, kind, quantity
     ///    and unit), one column for each sheet of the plan set with markups and
-    ///    a total column,
+    ///    a total column; each total is a defined name of the workbook (LT_1_Count,
+    ///    Conduit_Length), listed in the last column, which the user's own formulas use,
     ///  - sheet "All Markups": all markups with the measured values in numeric columns
     ///    and the custom columns (summed custom columns are rows of the summary too),
     ///  - one sheet for each sheet of the plan set with its summary and its markups.

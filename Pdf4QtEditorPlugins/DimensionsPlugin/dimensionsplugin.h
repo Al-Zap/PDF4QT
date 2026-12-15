@@ -23,6 +23,7 @@
 #ifndef DIMENSIONSPLUGIN_H
 #define DIMENSIONSPLUGIN_H
 
+#include "autotakeoffcontroller.h"
 #include "dimensionsettings.h"
 #include "dimensiontool.h"
 #include "dynamicfilltool.h"
@@ -113,6 +114,15 @@ private:
     void onExportTriggered();
     void onManagePresetsTriggered();
     void onCustomScaleTriggered();
+
+    /// Reads the scales of the sheets from their text (scale notes, scale bars) and lets
+    /// the user apply them to the sheets
+    void onAutoScaleTriggered();
+
+    /// Sets the scales of the sheets in one step (Auto Scale). A sheet, whose drawing
+    /// defines its scale by viewports, gets the correction of the drawing scales.
+    /// \param scales Pairs of the page index and the scale of the sheet
+    void applySheetScales(const std::vector<std::pair<pdf::PDFInteger, DimensionScale>>& scales);
     void onScaleMenuAboutToShow();
     void onDrawSpaceChanged();
     void onCalibrationLinePicked(pdf::PDFInteger pageIndex, std::vector<QPointF> points, pdf::PDFReal measuredLength);
@@ -126,6 +136,13 @@ private:
 
     /// Creates the controller of Offset, Round Corners, Convert To and Measure Drawing Line
     void createMarkupShapeController();
+
+    /// Creates the controller of Auto Takeoff (proposals of runs and areas of the drawing)
+    void createAutoTakeoffController();
+
+    /// Creates the measured markups of the accepted proposals of Auto Takeoff in one
+    /// modification of the document and assigns their takeoff items
+    std::vector<pdf::PDFObjectReference> createAutoTakeoffMarkups(const std::vector<AutoTakeoffController::Markup>& markups, const pdf::PDFTakeoffItemLibrary& library);
 
     /// Returns the measurement of a markup converted to a measurement, or of a line of the drawing
     pdf::PDFMarkupShapes::Measurement createShapeMeasurement(pdf::PDFInteger pageIndex, pdf::PDFMarkupShapes::Target target, const std::vector<QPointF>& points) const;
@@ -398,6 +415,7 @@ private:
     DynamicFillTool* m_dynamicFillTool = nullptr;
     MultiplyController* m_multiplyController = nullptr;
     MarkupShapeController* m_markupShapeController = nullptr;
+    AutoTakeoffController* m_autoTakeoffController = nullptr;
     std::vector<Dimension> m_dimensions;
 
     QAction* m_showDimensionsAction;
@@ -405,6 +423,7 @@ private:
     QAction* m_convertToAnnotationsAction;
     QAction* m_exportAction;
     QAction* m_scaleAction;
+    QAction* m_autoScaleAction = nullptr;
     QAction* m_settingsAction;
     QMenu* m_scaleMenu;
     QAction* m_scalePerSheetAction;

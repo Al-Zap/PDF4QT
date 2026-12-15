@@ -635,6 +635,63 @@ private:
     PDFPickTool* m_pickTool;
 };
 
+/// Tool of Level (Page tools of the takeoff): the user clicks two points of a line
+/// of the drawing, which should be horizontal or vertical. The tool only picks the
+/// line, the program levels the page (see PDFPageTransform::level).
+class PDF4QTLIBWIDGETSSHARED_EXPORT PDFLevelPageTool : public PDFWidgetTool
+{
+    Q_OBJECT
+
+private:
+    using BaseClass = PDFWidgetTool;
+
+public:
+    explicit PDFLevelPageTool(PDFDrawWidgetProxy* proxy, QAction* action, QObject* parent);
+
+    virtual void drawPage(QPainter* painter,
+                          PDFInteger pageIndex,
+                          const PDFPrecompiledPage* compiledPage,
+                          PDFTextLayoutGetter& layoutGetter,
+                          const QTransform& pagePointToDevicePointMatrix,
+                          const PDFColorConvertor& convertor,
+                          QList<PDFRenderError>& errors) const override;
+
+signals:
+    /// The line was picked (page space)
+    void lineLevelRequested(pdf::PDFInteger pageIndex, QPointF first, QPointF second);
+
+protected:
+    virtual void setActiveImpl(bool active) override;
+
+private:
+    void onPointPicked(PDFInteger pageIndex, QPointF pagePoint);
+
+    PDFPickTool* m_pickTool;
+};
+
+/// Tool of Crop as New Page (Page tools of the takeoff): the user drags a rectangle
+/// over an area of a sheet. The tool only picks the area, the program adds the page
+/// (see PDFPageTransform::cropAsNewPage).
+class PDF4QTLIBWIDGETSSHARED_EXPORT PDFCropAsNewPageTool : public PDFWidgetTool
+{
+    Q_OBJECT
+
+private:
+    using BaseClass = PDFWidgetTool;
+
+public:
+    explicit PDFCropAsNewPageTool(PDFDrawWidgetProxy* proxy, QAction* action, QObject* parent);
+
+signals:
+    /// The area was picked (page space)
+    void cropRequested(pdf::PDFInteger pageIndex, QRectF pageRectangle);
+
+private:
+    void onRectanglePicked(PDFInteger pageIndex, QRectF pageRectangle);
+
+    PDFPickTool* m_pickTool;
+};
+
 /// Tool that extracts image from page and copies it to the clipboard,
 /// using image original size (not zoomed size from widget area)
 class PDF4QTLIBWIDGETSSHARED_EXPORT PDFExtractImageTool : public PDFWidgetTool

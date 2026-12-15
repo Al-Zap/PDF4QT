@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "dimensionsplugin.h"
+#include "autoscaledialog.h"
 #include "scaledialog.h"
 #include "scalepresetsdialog.h"
 #include "settingsdialog.h"
@@ -29,7 +30,11 @@
 #include "pdfannotation.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfdrawwidget.h"
+#include "pdflongoperation.h"
+#include "pdfmarkupslist.h"
+#include "pdfsheetscale.h"
 #include "pdfmeasure.h"
+#include "pdftakeoffitems.h"
 #include "pdfutils.h"
 #include "pdfwidgetutils.h"
 
@@ -328,6 +333,11 @@ void DimensionsPlugin::setWidget(pdf::PDFWidget* widget)
     m_scaleAction->setObjectName("dimensiontool_ScaleAction");
     m_settingsAction->setObjectName("dimensiontool_SettingsAction");
 
+    m_autoScaleAction = new QAction(QIcon(":/pdfplugins/dimensiontool/scale.svg"), tr("&Auto Scale..."), this);
+    m_autoScaleAction->setObjectName("dimensiontool_AutoScaleAction");
+    m_autoScaleAction->setToolTip(tr("Read the scales of the sheets from their text (SCALE: 1\" = 30'-0\", scale bars) and apply them to the sheets"));
+    connect(m_autoScaleAction, &QAction::triggered, this, &DimensionsPlugin::onAutoScaleTriggered);
+
     m_showDimensionsAction->setCheckable(true);
     m_showDimensionsAction->setChecked(true);
 
@@ -400,6 +410,7 @@ void DimensionsPlugin::setWidget(pdf::PDFWidget* widget)
     }, this);
 
     createMarkupShapeController();
+    createAutoTakeoffController();
 
     connect(m_showDimensionsAction, &QAction::triggered, this, &DimensionsPlugin::onShowDimensionsTriggered);
     connect(m_clearDimensionsAction, &QAction::triggered, this, &DimensionsPlugin::onClearDimensionsTriggered);
@@ -694,6 +705,11 @@ void DimensionsPlugin::setDocument(const pdf::PDFModifiedDocument& document)
         m_markupShapeController->setDocument(document);
     }
 
+    if (m_autoTakeoffController)
+    {
+        m_autoTakeoffController->setDocument(document);
+    }
+
     // Keys of the sheets with their own scales, the page content may change now
     std::map<pdf::PDFObjectReference, QString> previousKeys;
     if (document.hasReset() || document.hasPageContentsChanged())
@@ -829,6 +845,7 @@ std::vector<QAction*> DimensionsPlugin::getActions() const
     {
         result.push_back(nullptr);
         result.push_back(m_scaleAction);
+        result.push_back(m_autoScaleAction);
 
         if (DimensionTool* calibrateTool = m_dimensionTools[DimensionTool::Calibrate])
         {
@@ -862,6 +879,11 @@ std::vector<QAction*> DimensionsPlugin::getActions() const
             result.push_back(m_markupShapeController->getRoundCornersAction());
             result.push_back(m_markupShapeController->getConvertAction());
             result.push_back(m_markupShapeController->getDrawingLineAction());
+        }
+
+        if (m_autoTakeoffController)
+        {
+            result.push_back(m_autoTakeoffController->getAction());
         }
     }
 
@@ -1640,6 +1662,109 @@ void DimensionsPlugin::onCustomScaleTriggered()
     execScaleDialog(dialog, pageIndex, drawingScale, false);
 }
 
+void DimensionsPlugin::onAutoScaleTriggered()
+{
+    if (!m_document || !m_widget)
+    {
+        return;
+    }
+
+    // Text layouts of Find are used, they are created only once
+    std::optional<pdf::PDFTextLayoutStorage> createdStorage;
+    const pdf::PDFTextLayoutStorage* storage = pdf::PDFLongOperation::getTextLayouts(m_widget->getDrawWidgetProxy(), m_widget, createdStorage);
+    if (!storage)
+    {
+        return;
+    }
+
+    const pdf::PDFSheetScale::SheetScales sheetScales = pdf::PDFSheetScale::findSheetScales(m_document, *storage);
+    const QStringList sheetNames = pdf::PDFMarkupsList::getSheetNames(m_document);
+
+    std::vector<AutoScaleDialog::Sheet> sheets;
+    for (size_t i = 0; i < sheetScales.size(); ++i)
+    {
+        const pdf::PDFInteger pageIndex = pdf::PDFInteger(i);
+
+        AutoScaleDialog::Sheet sheet;
+        sheet.pageIndex = pageIndex;
+        sheet.name = (i < size_t(sheetNames.size())) ? sheetNames[i] : QString();
+        sheet.scale = sheetScales[i];
+
+        const DimensionScale drawingScale = getSingleRawViewportScale(pageIndex);
+        sheet.hasDrawingScale = drawingScale.isValid();
+        if (sheet.hasDrawingScale)
+        {
+            sheet.currentScale = applyDrawingCorrection(drawingScale, getDrawingCorrection(pageIndex)).getReadable();
+            sheet.isCurrentScaleSet = true;
+        }
+        else
+        {
+            ScaleSource source = ScaleSource::Default;
+            sheet.currentScale = getScaleForDisplay(getScaleForPage(pageIndex, &source));
+            sheet.isCurrentScaleSet = source != ScaleSource::Default;
+        }
+
+        if (sheet.name == QString::number(i + 1))
+        {
+            sheet.name.clear();
+        }
+        sheets.push_back(std::move(sheet));
+    }
+
+    AutoScaleDialog dialog(m_widget, std::move(sheets));
+    pdf::PDFDrawWidgetProxy* proxy = m_widget->getDrawWidgetProxy();
+    connect(&dialog, &AutoScaleDialog::pageSelected, this, [proxy](pdf::PDFInteger pageIndex) { proxy->goToPage(pageIndex); });
+    if (dialog.exec() == QDialog::Accepted)
+    {
+        applySheetScales(dialog.getChosenScales());
+    }
+}
+
+void DimensionsPlugin::applySheetScales(const std::vector<std::pair<pdf::PDFInteger, DimensionScale>>& scales)
+{
+    if (scales.empty())
+    {
+        return;
+    }
+
+    const std::vector<MeasurementAnnotation> annotations = getMeasurementAnnotations();
+
+    for (const auto& [pageIndex, scale] : scales)
+    {
+        const QString pageKey = getPageKey(pageIndex);
+        if (pageKey.isEmpty() || !scale.isValid())
+        {
+            continue;
+        }
+
+        SheetScale& pageScale = m_pageScales[pageKey];
+        pageScale.scale = scale;
+
+        // The scale of the note overrides the scale of the drawing (a sheet printed at another size)
+        const DimensionScale drawingScale = getSingleRawViewportScale(pageIndex);
+        if (drawingScale.isValid() && drawingScale.getScaleFactor() > 0.0)
+        {
+            pageScale.drawingCorrection = scale.getScaleFactor() / drawingScale.getScaleFactor();
+            if (qAbs(pageScale.drawingCorrection - 1.0) < 1e-9)
+            {
+                pageScale.drawingCorrection = 1.0;
+            }
+        }
+
+        if (getSettings().isScaleStoredPerDocument)
+        {
+            m_settingsStorage.setPageScale(m_documentIdentity, pageKey, pageScale);
+        }
+    }
+
+    m_settingsStorage.save();
+
+    updateScaleAction();
+    updateGraphics();
+
+    offerMeasurementAnnotationsUpdate(annotations);
+}
+
 void DimensionsPlugin::execScaleDialog(ScaleDialog& dialog, pdf::PDFInteger pageIndex, const DimensionScale& drawingScale, bool isCalibration)
 {
     if (m_document && m_document->getCatalog()->getPageCount() > 1 && pageIndex >= 0)
@@ -1816,6 +1941,8 @@ void DimensionsPlugin::onScaleMenuAboutToShow()
         QAction* removeAction = regionMenu->addAction(tr("Remove"));
         connect(removeAction, &QAction::triggered, this, [this, pageIndex, region]() { removeScaleRegion(pageIndex, region.index); });
     }
+
+    m_scaleMenu->addAction(m_autoScaleAction);
 
     QAction* customScaleAction = m_scaleMenu->addAction(tr("&Custom Scale..."));
     connect(customScaleAction, &QAction::triggered, this, &DimensionsPlugin::onCustomScaleTriggered);
@@ -2070,6 +2197,116 @@ void DimensionsPlugin::createMarkupShapeController()
     {
         return getDimensionText(createShapeDimension(pageIndex, points, isArea));
     });
+}
+
+void DimensionsPlugin::createAutoTakeoffController()
+{
+    auto scaleFunction = [this](pdf::PDFInteger pageIndex, const QPointF& point)
+    {
+        AutoTakeoffController::ScaleInfo info;
+        const DimensionsPluginSettings& settings = getSettings();
+        ScaleSource source = ScaleSource::Default;
+        const DimensionScale scale = getScaleForPoint(pageIndex, point, &source);
+        const pdf::PDFReal userUnit = getUserUnit(pageIndex);
+        const pdf::PDFReal scaleFactor = scale.getScaleFactor();
+        info.realPerPageUnit = userUnit * scaleFactor * settings.lengthUnit.scale;
+        info.areaPerPageUnit = userUnit * userUnit * scaleFactor * scaleFactor * settings.areaUnit.scale;
+        info.lengthSymbol = settings.lengthUnit.isFeetAndInches() ? tr("ft") : settings.lengthUnit.symbol;
+        info.areaSymbol = settings.areaUnit.symbol;
+        info.isCalibrated = source != ScaleSource::Default;
+        return info;
+    };
+
+    auto createFunction = [this](const std::vector<AutoTakeoffController::Markup>& markups, const pdf::PDFTakeoffItemLibrary& library)
+    {
+        return createAutoTakeoffMarkups(markups, library);
+    };
+
+    m_autoTakeoffController = new AutoTakeoffController(m_widget, scaleFunction, createFunction, [this]() { return getCurrentPageIndex(); }, this);
+}
+
+std::vector<pdf::PDFObjectReference> DimensionsPlugin::createAutoTakeoffMarkups(const std::vector<AutoTakeoffController::Markup>& markups, const pdf::PDFTakeoffItemLibrary& library)
+{
+    std::vector<pdf::PDFObjectReference> result;
+    if (markups.empty() || !canCreateAnnotations())
+    {
+        return result;
+    }
+
+    const pdf::PDFCatalog* catalog = m_document->getCatalog();
+
+    // All the markups are created in a single modification, so they are a single
+    // step in the undo history of the document
+    pdf::PDFDocumentModifier modifier(m_document);
+    pdf::PDFDocumentBuilder* builder = modifier.getBuilder();
+
+    std::map<QString, std::vector<pdf::PDFObjectReference>> annotationsOfItems;
+    for (const AutoTakeoffController::Markup& markup : markups)
+    {
+        const pdf::PDFInteger pageIndex = markup.pageIndex;
+        if (pageIndex < 0 || size_t(pageIndex) >= catalog->getPageCount() || markup.points.size() < (markup.isArea ? 3 : 2))
+        {
+            continue;
+        }
+
+        const pdf::PDFReal userUnit = getUserUnit(pageIndex);
+        Dimension dimension;
+        if (markup.isArea)
+        {
+            const std::vector<QPointF> outline = getClosedPolygon(markup.points);
+            std::vector<std::vector<QPointF>> cutouts;
+            for (const std::vector<QPointF>& hole : markup.holes)
+            {
+                if (hole.size() >= 3)
+                {
+                    cutouts.push_back(getClosedPolygon(hole));
+                }
+            }
+
+            const pdf::PDFReal area = Dimension::computeMeasuredValue(Dimension::Area, outline, userUnit) - Dimension::computeCutoutsArea(cutouts, userUnit);
+            dimension = Dimension(Dimension::Area, pageIndex, qMax(area, 0.0), outline);
+            dimension.setCutouts(qMove(cutouts));
+        }
+        else
+        {
+            const Dimension::Type type = markup.points.size() == 2 ? Dimension::Linear : Dimension::Polyline;
+            dimension = Dimension(type, pageIndex, Dimension::computeMeasuredValue(type, markup.points, userUnit), markup.points);
+        }
+
+        dimension.setScale(getScaleFromViewport(pageIndex, dimension.getPolygon().front()));
+
+        m_lastCreatedAnnotation = pdf::PDFObjectReference();
+        if (createDimensionAnnotation(builder, dimension) && m_lastCreatedAnnotation.isValid())
+        {
+            result.push_back(m_lastCreatedAnnotation);
+            annotationsOfItems[markup.itemId].push_back(m_lastCreatedAnnotation);
+        }
+    }
+
+    if (result.empty())
+    {
+        return result;
+    }
+
+    // The takeoff items read the annotations from the document, so they are
+    // assigned in the document with the created annotations
+    pdf::PDFDocument createdDocument = builder->build();
+    for (const auto& [itemId, annotations] : annotationsOfItems)
+    {
+        if (const pdf::PDFTakeoffItem* item = library.findItem(itemId))
+        {
+            pdf::PDFTakeoffItems::assignItem(builder, &createdDocument, annotations, *item);
+        }
+    }
+
+    modifier.markAnnotationsChanged();
+    if (!modifier.finalize())
+    {
+        return {};
+    }
+
+    Q_EMIT m_widget->getToolManager()->documentModified(pdf::PDFModifiedDocument(modifier.getDocument(), nullptr, modifier.getFlags()));
+    return result;
 }
 
 Dimension DimensionsPlugin::createShapeDimension(pdf::PDFInteger pageIndex, const std::vector<QPointF>& points, bool isArea) const

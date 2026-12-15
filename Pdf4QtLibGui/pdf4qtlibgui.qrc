@@ -34,6 +34,10 @@
         <file>resources/ui.svg</file>
         <file>resources/rotate-left.svg</file>
         <file>resources/rotate-right.svg</file>
+        <file>resources/ribbon-page-level.svg</file>
+        <file>resources/ribbon-page-crop.svg</file>
+        <file>resources/ribbon-page-flip-horizontal.svg</file>
+        <file>resources/ribbon-page-flip-vertical.svg</file>
         <file>resources/print.svg</file>
         <file>resources/speech.svg</file>
         <file>resources/pause.svg</file>
@@ -175,7 +179,10 @@
         <file>resources/ribbon-caption.svg</file>
         <file>resources/ribbon-markup-legend.svg</file>
         <file>resources/ribbon-takeoff-items.svg</file>
+        <file>resources/ribbon-takeoff-reports.svg</file>
         <file>resources/ribbon-takeoff-assign.svg</file>
+        <file>resources/ribbon-typical-multipliers.svg</file>
+        <file>resources/ribbon-estimate-worksheet.svg</file>
         <file>resources/ribbon-tool-chest.svg</file>
         <file>resources/ribbon-tool-chest-add.svg</file>
         <file>resources/ribbon-stamp-custom.svg</file>
