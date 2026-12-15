@@ -155,6 +155,7 @@
         <file>resources/ribbon-compare.svg</file>
         <file>resources/ribbon-create-pdf.svg</file>
         <file>resources/ribbon-replace-sheets.svg</file>
+        <file>resources/ribbon-revision-changes.svg</file>
         <file>resources/ribbon-stitch-sheets.svg</file>
         <file>resources/ribbon-write-back-sheets.svg</file>
         <file>resources/ribbon-split-view.svg</file>

@@ -493,6 +493,13 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     ui->menuTools->addAction(m_replaceSheetsAction);
     m_actionManager->setAction(PDFActionManager::ReplaceSheets, m_replaceSheetsAction);
 
+    // Quantities of the takeoff compared with the takeoff before the revision
+    m_revisionChangesAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-revision-changes")), tr("Re&vision Changes..."), this);
+    m_revisionChangesAction->setObjectName("actionRevisionChanges");
+    m_revisionChangesAction->setToolTip(tr("Quantities, which changed since the takeoff before the revision (counts, lengths, areas, cost), markups in the changed areas of the drawings and a change order report"));
+    ui->menuTools->addAction(m_revisionChangesAction);
+    m_actionManager->setAction(PDFActionManager::RevisionChanges, m_revisionChangesAction);
+
     // Second pane next to the document (another place of the document, or another file)
     m_splitViewAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-split-view")), tr("S&plit View"), this);
     m_splitViewAction->setObjectName("actionSplitView");
@@ -1300,6 +1307,7 @@ void PDFEditorMainWindow::createRibbon()
     group->addLargeAction(m_compareDocumentsAction, tr("Compare Documents"));
     group->addLargeAction(m_revisionOverlayAction, tr("Overlay Revision"));
     group->addLargeAction(m_replaceSheetsAction, tr("Replace Sheets"));
+    group->addLargeAction(m_revisionChangesAction, tr("Revision Changes"));
 
     // Measure: filled by the measuring plugin (scale, lengths, areas, angles)
     m_ribbon->getGroup("measure", "scale", tr("Scale"));
