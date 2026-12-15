@@ -405,6 +405,7 @@ public:
     PDFRecentFileManager* getRecentFileManager() const { return m_recentFileManager; }
     PDFViewerSettings* getSettings() const { return m_settings; }
     pdf::PDFDocument* getDocument() const { return m_pdfDocument.data(); }
+    pdf::PDFDocumentPointer getDocumentPointer() const { return m_pdfDocument; }
     pdf::PDFOptionalContentActivity* getOptionalContentActivity() const { return m_optionalContentActivity; }
     pdf::PDFWidgetAnnotationManager* getAnnotationManager() const { return m_annotationManager; }
 
@@ -463,6 +464,14 @@ public:
                                     pdf::PDFInteger pageIndex,
                                     const pdf::PDFDrawWidgetProxy* proxy);
     void performSave();
+
+    /// Saves the document into the file (save as, when the file is another one).
+    /// The user is asked about the changes of the plugins not written yet.
+    /// \returns true, if the document has been saved
+    bool saveDocumentTo(const QString& fileName);
+
+    /// Returns true, if the document has changes, which are not saved
+    bool hasUnsavedChanges() const;
     void performSaveAs();
     void performSaveFlattenedCopy();
 
@@ -633,7 +642,7 @@ private:
     void loadPlugins();
     void readSettings(Settings settings);
 
-    void saveDocument(const QString& fileName);
+    bool saveDocument(const QString& fileName);
     void savePageLayoutPerDocument();
 
     /// Asks the user, if the changes, which are held by the plugins and are not

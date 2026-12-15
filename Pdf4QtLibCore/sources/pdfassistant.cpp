@@ -537,7 +537,7 @@ PDFAssistantTools PDFAssistantDocumentTools::createTools()
         PDFAssistantTool tool;
         tool.name = QStringLiteral("list_markups");
         tool.description = QStringLiteral("Lists the markups of the document (comments, clouds, count markers of the fixture count with their fixture type, "
-                                          "length and area measurements with values and scale, stamps) with their page, sheet, status, author and region. "
+                                          "length and area measurements with values and scale, stamps) with their id, page, sheet, status, author and region. "
                                           "Count markers placed by the fixture count are the takeoff of the user.");
         tool.inputSchema = Helper::createSchema(properties);
         tool.handler = &Helper::listMarkups;
@@ -609,6 +609,65 @@ bool PDFAssistantDocumentTools::getRegion(const QJsonObject& input, QRectF* regi
 
     *region = rect;
     return true;
+}
+
+bool PDFAssistantDocumentTools::getPoints(const QJsonObject& input, std::vector<QPointF>* points, int minimalCount, QString* errorMessage, const QString& key)
+{
+    points->clear();
+
+    const QJsonArray array = input.value(key).toArray();
+    for (const QJsonValue& value : array)
+    {
+        const QJsonArray pointArray = value.toArray();
+        if (pointArray.size() != 2 || !pointArray[0].isDouble() || !pointArray[1].isDouble())
+        {
+            if (errorMessage)
+            {
+                *errorMessage = PDFAssistantHelper::tr("Each point must be an array [x, y] of fractions of the page from 0 to 1.");
+            }
+            points->clear();
+            return false;
+        }
+
+        points->emplace_back(qBound(0.0, pointArray[0].toDouble(), 1.0), qBound(0.0, pointArray[1].toDouble(), 1.0));
+    }
+
+    if (int(points->size()) < minimalCount)
+    {
+        if (errorMessage)
+        {
+            *errorMessage = PDFAssistantHelper::tr("At least %1 points are needed.").arg(minimalCount);
+        }
+        points->clear();
+        return false;
+    }
+
+    return true;
+}
+
+QJsonObject PDFAssistantDocumentTools::getPointsSchema(const QString& description)
+{
+    QJsonObject point;
+    point["type"] = "array";
+    point["items"] = QJsonObject({ { "type", "number" } });
+    point["minItems"] = 2;
+    point["maxItems"] = 2;
+
+    QJsonObject schema;
+    schema["type"] = "array";
+    schema["items"] = point;
+    schema["description"] = description;
+    return schema;
+}
+
+QJsonObject PDFAssistantDocumentTools::createSchema(const QJsonObject& properties, const QStringList& required)
+{
+    return PDFAssistantHelper::createSchema(properties, required);
+}
+
+QJsonObject PDFAssistantDocumentTools::createProperty(const QString& type, const QString& description)
+{
+    return PDFAssistantHelper::createProperty(type, description);
 }
 
 QJsonObject PDFAssistantDocumentTools::getPageSchema(const QString& description)
@@ -971,8 +1030,9 @@ PDFAssistantToolResult PDFAssistantHelper::listMarkups(PDFAssistantToolContext& 
         }
 
         QStringList cells;
-        cells << QString::number(item.pageIndex + 1) << item.sheet << kindName << item.subject << QString(item.contents).replace('\n', ' ').replace('\r', ' ').left(300)
-              << PDFMarkupsList::getMeasurementText(item) << item.scale << PDFMarkupsList::getStatusName(item.status) << item.author;
+        cells << QString::number(item.annotation.objectNumber) << QString::number(item.pageIndex + 1) << item.sheet << kindName << item.subject << QString(item.contents).replace('\n', ' ').replace('\r', ' ').left(300)
+              << PDFMarkupsList::getMeasurementText(item) << item.scale << PDFMarkupsList::getStatusName(item.status) << item.author
+              << PDFAssistantDocumentTools::formatRegion(context.toView(item.pageIndex, item.rectangle));
         if (item.replyCount > 0)
         {
             cells << item.replies.join(QStringLiteral(" / ")).left(500);
@@ -990,7 +1050,7 @@ PDFAssistantToolResult PDFAssistantHelper::listMarkups(PDFAssistantToolContext& 
     {
         header << QStringLiteral("Only the first %1 are listed, filter by page, kind or text.").arg(maximalListed);
     }
-    header << QStringLiteral("page | sheet | kind | subject (fixture type) | comment | measurement | scale | status | author | replies");
+    header << QStringLiteral("id | page | sheet | kind | subject (fixture type) | comment | measurement | scale | status | author | region | replies");
 
     PDFAssistantToolResult result;
     result.text = limitText((header + outputLines).join('\n'));

@@ -70,6 +70,7 @@ public:
     virtual PluginMenuLocation getPluginMenuLocation() const override;
     virtual QString getToolbarSection() const override;
     virtual pdf::PDFAssistantTools getAssistantTools() const override;
+    virtual pdf::PDFAssistantTools getAgentTools() override;
 
 private:
     void onCountToolActivityChanged(bool active);
@@ -129,6 +130,17 @@ private:
     /// Finalizes the modification of the document and sends it to the application
     /// (it becomes one step of the undo history)
     void finishModification(pdf::PDFDocumentModifier& modifier);
+
+    /// Returns the index of the type of the name (case is ignored), a new type
+    /// is created, if there is no such type
+    /// \param name Name of the type
+    /// \param description Description of a new type (or of an existing type without a description)
+    int getOrCreateType(const QString& name, const QString& description);
+
+    /// Tools of the agent connection (count of the fixtures by an AI agent)
+    pdf::PDFAssistantToolResult agentAddCountMarkers(const QJsonObject& input);
+    pdf::PDFAssistantToolResult agentRemoveCountMarkers(const QJsonObject& input);
+    void agentCountSimilar(const QJsonObject& input, std::function<void(pdf::PDFAssistantToolResult)> finished);
 
     void loadSettings();
     void saveSettings() const;
