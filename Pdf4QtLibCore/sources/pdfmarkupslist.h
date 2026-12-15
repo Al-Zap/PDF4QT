@@ -29,6 +29,7 @@
 #include "pdfmarkupattachments.h"
 
 #include <QColor>
+#include <QPolygonF>
 #include <QRectF>
 #include <QDateTime>
 #include <QJsonObject>
@@ -178,6 +179,11 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFMarkupsListItem
     /// of the markup count so many times in the takeoff summary, the estimate and
     /// the exports.
     int multiplier = 1;
+    /// Conduit / wire run with drops (the takeoff item is a run, see PDFTakeoffRuns)
+    bool takeoffRun = false;
+    QPolygonF runPoints;                        ///< Points of the run in the page coordinates
+    int drops = 0;                              ///< Count of the fixtures, to which the run drops
+    std::vector<PDFObjectReference> dropFixtures;   ///< Fixtures (count markers), to which the run drops
 
     /// Custom columns of the document (the same object for all items of a document,
     /// nullptr if the document has no custom columns) and the values of this markup
@@ -216,6 +222,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFMarkupsSummaryItem
     QString takeoffItemId;      ///< Takeoff item of the markups of the row (of the first markup with an item)
     QString assemblyId;         ///< Assembly linked to the takeoff item, which prices the row (empty = assemblies of the same name)
     PDFTakeoffPropertyList takeoffProperties;   ///< Properties of the takeoff item of the row (of the first markup with an item)
+    int drops = 0;                              ///< Drops of the runs of the row (see PDFTakeoffRuns)
     std::vector<size_t> markupIndices;          ///< Indices of the markups of the row in the summarized list
 
     /// Totals of the numeric properties of the takeoff item over the markups of

@@ -287,6 +287,9 @@ public:
     /// Sets the scale entered by the user last time (used, when the drawing has no scale)
     void setManualScale(pdf::PDFReal paperInches, pdf::PDFReal realLength, const QString& unit);
 
+    /// Sets the count of the fixtures touched by the run (the default count of the fed fixtures)
+    void setTouchedFixtures(int fixtures);
+
     pdf::PDFReal getPaperInches() const;
     pdf::PDFReal getRealLength() const;
     QString getRealUnit() const;
@@ -301,6 +304,7 @@ private:
     pdf::PDFReal m_userUnit;
     QComboBox* m_circuitComboBox;
     QSpinBox* m_fixturesSpinBox;
+    QLabel* m_touchedLabel = nullptr;
     QSpinBox* m_conductorsSpinBox;
     QDoubleSpinBox* m_paperInchesSpinBox;
     QDoubleSpinBox* m_realLengthSpinBox;

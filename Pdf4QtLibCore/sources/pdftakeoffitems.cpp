@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "pdftakeoffitems.h"
+#include "pdftakeoffruns.h"
 #include "pdfannotation.h"
 #include "pdfdocument.h"
 #include "pdfdocumentbuilder.h"
@@ -212,6 +213,16 @@ void PDFTakeoffItemsHelper::writeItem(PDFDocumentBuilder* builder, const PDFDict
         writeProperties(factory, item.properties, true);
     }
     factory.endDictionaryItem();
+    factory.beginDictionaryItem("Run");
+    if (item.isRun())
+    {
+        factory << true;
+    }
+    else
+    {
+        factory << nullptr;
+    }
+    factory.endDictionaryItem();
 
     // An indirect item entry is replaced by the direct one, its own values of the markup are kept
     if (dictionary->get(PDFTakeoffItems::TAKEOFF_ITEM_KEY).isReference())
@@ -350,6 +361,10 @@ QJsonObject PDFTakeoffItem::toJson() const
     {
         object["assembly"] = assemblyId;
     }
+    if (isRun())
+    {
+        object["run"] = true;
+    }
     if (!properties.empty())
     {
         QJsonArray propertiesArray;
@@ -368,6 +383,7 @@ PDFTakeoffItem PDFTakeoffItem::fromJson(const QJsonObject& object)
     item.id = object["id"].toString();
     item.name = object["name"].toString().trimmed();
     item.kind = PDFTakeoffItems::getKindFromKey(object["kind"].toString());
+    item.run = item.kind == PDFTakeoffItemKind::Length && object["run"].toBool(false);
     item.folder = PDFTakeoffItemLibrary::normalizeFolder(object["folder"].toString());
     item.description = object["description"].toString();
 
@@ -709,6 +725,9 @@ PDFTakeoffItemLibrary PDFTakeoffItemLibrary::createExample(const PDFEstimateLibr
             { { PDFTranslationContext::tr("Width"), QStringLiteral("12"), PDFTranslationContext::tr("in") },
               { PDFTranslationContext::tr("Depth"), QStringLiteral("24"), PDFTranslationContext::tr("in") },
               { PDFTranslationContext::tr("Spoil"), QString("= [LengthFt] * [%1] / 12 * [%2] / 12 / 27").arg(PDFTranslationContext::tr("Width"), PDFTranslationContext::tr("Depth")), PDFTranslationContext::tr("CY") } });
+    PDFTakeoffItem run = PDFTakeoffRuns::createRunItem(PDFTranslationContext::tr("Conduit Run"), siteLighting + QStringLiteral("/") + PDFTranslationContext::tr("Runs"));
+    run.assemblyId = PDFTakeoffItems::findAssemblyForItem(estimateLibrary, run.name, run.kind);
+    library.items.push_back(std::move(run));
     addItem(PDFTranslationContext::tr("Asphalt Restoration"), siteWork + QStringLiteral("/") + PDFTranslationContext::tr("Restoration"), PDFTakeoffItemKind::Area, QColor(90, 90, 90), PDFTakeoffMarkerShape::Circle,
             QString(),
             { { PDFTranslationContext::tr("Thickness"), QStringLiteral("3"), PDFTranslationContext::tr("in") },
@@ -753,6 +772,7 @@ PDFTakeoffItemAssignment PDFTakeoffItems::getAssignment(const PDFObjectStorage* 
     assignment.kind = getKindFromKey(QString::fromLatin1(loader.readNameFromDictionary(dictionary, "Kind")));
     assignment.properties = PDFTakeoffItemsHelper::readProperties(storage, dictionary->get("Properties"));
     assignment.inputs = PDFTakeoffItemsHelper::readProperties(storage, dictionary->get("Inputs"));
+    assignment.run = assignment.kind == PDFTakeoffItemKind::Length && loader.readBooleanFromDictionary(dictionary, "Run", false);
     return assignment;
 }
 
@@ -1197,6 +1217,7 @@ PDFTakeoffItemList PDFTakeoffItems::getDocumentItems(const PDFDocument* document
             item.kind = assignment.kind;
             item.assemblyId = assignment.assemblyId;
             item.properties = assignment.properties;
+            item.run = assignment.run;
 
             PDFDocumentDataLoaderDecorator loader(storage);
             const std::vector<PDFReal> color = loader.readNumberArrayFromDictionary(dictionary, "C");
@@ -1600,6 +1621,7 @@ PDFTakeoffFormulaContext::Value PDFTakeoffFormulaContext::getQuantityValue(const
     if (key == QLatin1String("perimeter")) { return number(row.hasArea && row.hasLength, row.length); }
     if (key == QLatin1String("area")) { return number(row.hasArea, row.area); }
     if (key == QLatin1String("count")) { return Value::createNumber(PDFReal(row.count)); }
+    if (key == QLatin1String("drops")) { return Value::createNumber(PDFReal(row.drops)); }
     if (key == QLatin1String("lengthft")) { return length(QStringLiteral("ft")); }
     if (key == QLatin1String("perimeterft")) { return perimeter(QStringLiteral("ft")); }
     if (key == QLatin1String("areasqft")) { return area(QStringLiteral("sq ft")); }

@@ -23,6 +23,7 @@
 #include "pdfmarkupslist.h"
 #include "pdftakeoffitems.h"
 #include "pdftypicalmultipliers.h"
+#include "pdftakeoffruns.h"
 #include "pdfmarkuplegend.h"
 #include "pdfmarkuplayers.h"
 #include "pdfmarkupcolumns.h"
@@ -442,6 +443,11 @@ PDFMarkupsListItems PDFMarkupsList::collect(const PDFDocument* document)
                 item.takeoffAssemblyId = takeoffItem.assemblyId;
                 item.takeoffProperties = takeoffItem.properties;
                 item.takeoffInputs = takeoffItem.inputs;
+                item.takeoffRun = takeoffItem.run;
+                if (item.takeoffRun)
+                {
+                    item.runPoints = PDFTakeoffRuns::getRunPoints(storage, dictionary);
+                }
             }
 
             // Only the takeoff is multiplied, comments and clouds of a typical sheet count once
@@ -477,6 +483,9 @@ PDFMarkupsListItems PDFMarkupsList::collect(const PDFDocument* document)
             items.push_back(std::move(item));
         }
     }
+
+    // Drops of the conduit / wire runs at the fixtures they touch
+    PDFTakeoffRuns::detectDrops(items);
 
     // Replies: state replies define the status, the others are the discussion
     std::stable_sort(replies.begin(), replies.end(), [](const Reply& left, const Reply& right)
@@ -684,6 +693,7 @@ PDFMarkupsSummaryItems PDFMarkupsList::summarize(const PDFMarkupsListItems& item
         it->count += multiplier;
         ++it->markupCount;
         it->hasMultiplier = it->hasMultiplier || multiplier != 1;
+        it->drops += item.drops * multiplier;
         ++it->statusCounts[size_t(item.status)];
         it->markupIndices.push_back(itemIndex);
 
