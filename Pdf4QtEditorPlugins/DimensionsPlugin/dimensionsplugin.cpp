@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "dimensionsplugin.h"
+#include "autoscaledialog.h"
 #include "scaledialog.h"
 #include "scalepresetsdialog.h"
 #include "settingsdialog.h"
@@ -29,6 +30,9 @@
 #include "pdfannotation.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfdrawwidget.h"
+#include "pdflongoperation.h"
+#include "pdfmarkupslist.h"
+#include "pdfsheetscale.h"
 #include "pdfmeasure.h"
 #include "pdftakeoffitems.h"
 #include "pdfutils.h"
@@ -328,6 +332,11 @@ void DimensionsPlugin::setWidget(pdf::PDFWidget* widget)
     m_exportAction->setObjectName("dimensiontool_ExportAction");
     m_scaleAction->setObjectName("dimensiontool_ScaleAction");
     m_settingsAction->setObjectName("dimensiontool_SettingsAction");
+
+    m_autoScaleAction = new QAction(QIcon(":/pdfplugins/dimensiontool/scale.svg"), tr("&Auto Scale..."), this);
+    m_autoScaleAction->setObjectName("dimensiontool_AutoScaleAction");
+    m_autoScaleAction->setToolTip(tr("Read the scales of the sheets from their text (SCALE: 1\" = 30'-0\", scale bars) and apply them to the sheets"));
+    connect(m_autoScaleAction, &QAction::triggered, this, &DimensionsPlugin::onAutoScaleTriggered);
 
     m_showDimensionsAction->setCheckable(true);
     m_showDimensionsAction->setChecked(true);
@@ -836,6 +845,7 @@ std::vector<QAction*> DimensionsPlugin::getActions() const
     {
         result.push_back(nullptr);
         result.push_back(m_scaleAction);
+        result.push_back(m_autoScaleAction);
 
         if (DimensionTool* calibrateTool = m_dimensionTools[DimensionTool::Calibrate])
         {
@@ -1652,6 +1662,109 @@ void DimensionsPlugin::onCustomScaleTriggered()
     execScaleDialog(dialog, pageIndex, drawingScale, false);
 }
 
+void DimensionsPlugin::onAutoScaleTriggered()
+{
+    if (!m_document || !m_widget)
+    {
+        return;
+    }
+
+    // Text layouts of Find are used, they are created only once
+    std::optional<pdf::PDFTextLayoutStorage> createdStorage;
+    const pdf::PDFTextLayoutStorage* storage = pdf::PDFLongOperation::getTextLayouts(m_widget->getDrawWidgetProxy(), m_widget, createdStorage);
+    if (!storage)
+    {
+        return;
+    }
+
+    const pdf::PDFSheetScale::SheetScales sheetScales = pdf::PDFSheetScale::findSheetScales(m_document, *storage);
+    const QStringList sheetNames = pdf::PDFMarkupsList::getSheetNames(m_document);
+
+    std::vector<AutoScaleDialog::Sheet> sheets;
+    for (size_t i = 0; i < sheetScales.size(); ++i)
+    {
+        const pdf::PDFInteger pageIndex = pdf::PDFInteger(i);
+
+        AutoScaleDialog::Sheet sheet;
+        sheet.pageIndex = pageIndex;
+        sheet.name = (i < size_t(sheetNames.size())) ? sheetNames[i] : QString();
+        sheet.scale = sheetScales[i];
+
+        const DimensionScale drawingScale = getSingleRawViewportScale(pageIndex);
+        sheet.hasDrawingScale = drawingScale.isValid();
+        if (sheet.hasDrawingScale)
+        {
+            sheet.currentScale = applyDrawingCorrection(drawingScale, getDrawingCorrection(pageIndex)).getReadable();
+            sheet.isCurrentScaleSet = true;
+        }
+        else
+        {
+            ScaleSource source = ScaleSource::Default;
+            sheet.currentScale = getScaleForDisplay(getScaleForPage(pageIndex, &source));
+            sheet.isCurrentScaleSet = source != ScaleSource::Default;
+        }
+
+        if (sheet.name == QString::number(i + 1))
+        {
+            sheet.name.clear();
+        }
+        sheets.push_back(std::move(sheet));
+    }
+
+    AutoScaleDialog dialog(m_widget, std::move(sheets));
+    pdf::PDFDrawWidgetProxy* proxy = m_widget->getDrawWidgetProxy();
+    connect(&dialog, &AutoScaleDialog::pageSelected, this, [proxy](pdf::PDFInteger pageIndex) { proxy->goToPage(pageIndex); });
+    if (dialog.exec() == QDialog::Accepted)
+    {
+        applySheetScales(dialog.getChosenScales());
+    }
+}
+
+void DimensionsPlugin::applySheetScales(const std::vector<std::pair<pdf::PDFInteger, DimensionScale>>& scales)
+{
+    if (scales.empty())
+    {
+        return;
+    }
+
+    const std::vector<MeasurementAnnotation> annotations = getMeasurementAnnotations();
+
+    for (const auto& [pageIndex, scale] : scales)
+    {
+        const QString pageKey = getPageKey(pageIndex);
+        if (pageKey.isEmpty() || !scale.isValid())
+        {
+            continue;
+        }
+
+        SheetScale& pageScale = m_pageScales[pageKey];
+        pageScale.scale = scale;
+
+        // The scale of the note overrides the scale of the drawing (a sheet printed at another size)
+        const DimensionScale drawingScale = getSingleRawViewportScale(pageIndex);
+        if (drawingScale.isValid() && drawingScale.getScaleFactor() > 0.0)
+        {
+            pageScale.drawingCorrection = scale.getScaleFactor() / drawingScale.getScaleFactor();
+            if (qAbs(pageScale.drawingCorrection - 1.0) < 1e-9)
+            {
+                pageScale.drawingCorrection = 1.0;
+            }
+        }
+
+        if (getSettings().isScaleStoredPerDocument)
+        {
+            m_settingsStorage.setPageScale(m_documentIdentity, pageKey, pageScale);
+        }
+    }
+
+    m_settingsStorage.save();
+
+    updateScaleAction();
+    updateGraphics();
+
+    offerMeasurementAnnotationsUpdate(annotations);
+}
+
 void DimensionsPlugin::execScaleDialog(ScaleDialog& dialog, pdf::PDFInteger pageIndex, const DimensionScale& drawingScale, bool isCalibration)
 {
     if (m_document && m_document->getCatalog()->getPageCount() > 1 && pageIndex >= 0)
@@ -1828,6 +1941,8 @@ void DimensionsPlugin::onScaleMenuAboutToShow()
         QAction* removeAction = regionMenu->addAction(tr("Remove"));
         connect(removeAction, &QAction::triggered, this, [this, pageIndex, region]() { removeScaleRegion(pageIndex, region.index); });
     }
+
+    m_scaleMenu->addAction(m_autoScaleAction);
 
     QAction* customScaleAction = m_scaleMenu->addAction(tr("&Custom Scale..."));
     connect(customScaleAction, &QAction::triggered, this, &DimensionsPlugin::onCustomScaleTriggered);

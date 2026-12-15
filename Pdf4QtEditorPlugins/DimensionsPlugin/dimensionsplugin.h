@@ -114,6 +114,15 @@ private:
     void onExportTriggered();
     void onManagePresetsTriggered();
     void onCustomScaleTriggered();
+
+    /// Reads the scales of the sheets from their text (scale notes, scale bars) and lets
+    /// the user apply them to the sheets
+    void onAutoScaleTriggered();
+
+    /// Sets the scales of the sheets in one step (Auto Scale). A sheet, whose drawing
+    /// defines its scale by viewports, gets the correction of the drawing scales.
+    /// \param scales Pairs of the page index and the scale of the sheet
+    void applySheetScales(const std::vector<std::pair<pdf::PDFInteger, DimensionScale>>& scales);
     void onScaleMenuAboutToShow();
     void onDrawSpaceChanged();
     void onCalibrationLinePicked(pdf::PDFInteger pageIndex, std::vector<QPointF> points, pdf::PDFReal measuredLength);
@@ -414,6 +423,7 @@ private:
     QAction* m_convertToAnnotationsAction;
     QAction* m_exportAction;
     QAction* m_scaleAction;
+    QAction* m_autoScaleAction = nullptr;
     QAction* m_settingsAction;
     QMenu* m_scaleMenu;
     QAction* m_scalePerSheetAction;
