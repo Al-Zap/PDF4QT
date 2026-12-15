@@ -126,6 +126,10 @@ PDFSheetReplaceDialog::PDFSheetReplaceDialog(const pdf::PDFDocument* document, p
     m_keepScaleRegionsCheckBox = new QCheckBox(tr("Keep the scale regions drawn on the sheets"), settingsGroupBox);
     m_keepScaleRegionsCheckBox->setObjectName("keepScaleRegionsCheckBox");
     settingsLayout->addRow(QString(), m_keepScaleRegionsCheckBox);
+    m_recordBaselineCheckBox = new QCheckBox(tr("Record the takeoff and the changed areas for Revision Changes"), settingsGroupBox);
+    m_recordBaselineCheckBox->setObjectName("recordBaselineCheckBox");
+    m_recordBaselineCheckBox->setToolTip(tr("The counts and measurements before the replacement are kept in the document, so Revision Changes can report the quantities, which changed, and the markups in the changed areas of the drawings"));
+    settingsLayout->addRow(QString(), m_recordBaselineCheckBox);
     mainLayout->addWidget(settingsGroupBox);
 
     m_progressBar = new QProgressBar(this);
@@ -188,6 +192,8 @@ pdf::PDFSheetReplaceSettings PDFSheetReplaceDialog::getSettings() const
     settings.alignment = static_cast<pdf::PDFVisualCompareSettings::Alignment>(m_alignmentComboBox->currentData().toInt());
     settings.moveMarkups = m_moveMarkupsCheckBox->isChecked();
     settings.keepScaleRegions = m_keepScaleRegionsCheckBox->isChecked();
+    settings.recordBaseline = m_recordBaselineCheckBox->isChecked();
+    settings.revisionName = QFileInfo(m_revisionFileName).fileName();
     return settings;
 }
 
@@ -396,6 +402,7 @@ void PDFSheetReplaceDialog::loadSettings()
     m_alignmentComboBox->setCurrentIndex(qMax(0, m_alignmentComboBox->findData(settings.value("alignment", int(defaults.alignment)).toInt())));
     m_moveMarkupsCheckBox->setChecked(settings.value("moveMarkups", defaults.moveMarkups).toBool());
     m_keepScaleRegionsCheckBox->setChecked(settings.value("keepScaleRegions", defaults.keepScaleRegions).toBool());
+    m_recordBaselineCheckBox->setChecked(settings.value("recordBaseline", defaults.recordBaseline).toBool());
     settings.endGroup();
 }
 
@@ -407,6 +414,7 @@ void PDFSheetReplaceDialog::saveSettings()
     settings.setValue("alignment", int(current.alignment));
     settings.setValue("moveMarkups", current.moveMarkups);
     settings.setValue("keepScaleRegions", current.keepScaleRegions);
+    settings.setValue("recordBaseline", current.recordBaseline);
     settings.endGroup();
 }
 
@@ -512,6 +520,10 @@ QString PDFSheetReplaceDialog::getResultSummary() const
     if (notAligned > 0)
     {
         summary += QStringLiteral(" ") + tr("%1 sheets could not be aligned and were placed at the page corner.").arg(notAligned);
+    }
+    if (!m_result.baselineId.isEmpty())
+    {
+        summary += QStringLiteral(" ") + tr("%1 changed areas found. Update the takeoff on the new sheets, then Revision Changes shows what changed.").arg(m_result.getChangedAreaCount());
     }
     return summary;
 }

@@ -40,6 +40,9 @@
 #include <memory>
 #include <vector>
 
+class QPdfWriter;
+class QPainter;
+
 namespace pdf
 {
 class PDFDocument;
@@ -366,6 +369,16 @@ public:
     /// \param errorMessage Error message, if the report can't be written
     /// \returns true, if the report has been written
     static bool writePdfReport(const QString& fileName, const QString& title, const PDFMarkupsListItems& items, QString* errorMessage);
+
+    /// Draws a table of a report (the first row is the header, it is repeated on
+    /// each page). Returns the y coordinate below the table. New pages are started,
+    /// when the table doesn't fit.
+    static qreal drawReportTable(QPdfWriter* writer,
+                                 QPainter* painter,
+                                 const std::vector<QStringList>& table,
+                                 const std::vector<qreal>& columnWeights,
+                                 qreal y,
+                                 const QRectF& pageRect);
 
     /// Quantity of a row of the takeoff workbook
     enum class TakeoffQuantity
