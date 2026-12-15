@@ -237,7 +237,7 @@ PDFCostItem PDFCostItem::fromJson(const QJsonObject& object)
     }
     if (item.priceHistory.size() > MAX_PRICE_HISTORY)
     {
-        item.priceHistory.erase(item.priceHistory.begin(), std::next(item.priceHistory.begin(), item.priceHistory.size() - MAX_PRICE_HISTORY));
+        item.priceHistory.erase(item.priceHistory.begin(), std::next(item.priceHistory.begin(), std::ptrdiff_t(item.priceHistory.size() - MAX_PRICE_HISTORY)));
     }
     return item;
 }

@@ -367,8 +367,8 @@ PDFEstimateLibraryDialog::PDFEstimateLibraryDialog(pdf::PDFEstimateLibrary libra
     connect(m_oldPricesCheckBox, &QCheckBox::toggled, this, &PDFEstimateLibraryDialog::updateOldPrices);
     connect(m_oldPricesDaysSpinBox, &QSpinBox::valueChanged, this, [this](int days)
     {
-        QSettings settings;
-        settings.setValue("PriceListImport/oldPriceDays", days);
+        QSettings daysSettings;
+        daysSettings.setValue("PriceListImport/oldPriceDays", days);
         updateOldPrices();
     });
     connect(addAssemblyButton, &QPushButton::clicked, this, [this]()

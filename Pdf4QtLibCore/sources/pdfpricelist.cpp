@@ -196,7 +196,7 @@ int PDFPriceListImportHelper::getColumnIndex(QStringView reference)
     for (const QChar c : reference)
     {
         const QChar upper = c.toUpper();
-        if (upper < 'A' || upper > 'Z')
+        if (upper < 'A' || upper > 'Z' || column > 16384)
         {
             break;
         }

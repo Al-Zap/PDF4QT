@@ -228,10 +228,10 @@ PDFPriceListImportDialog::PDFPriceListImportDialog(const pdf::PDFEstimateLibrary
     connect(m_categoryComboBox, &QComboBox::currentIndexChanged, this, [this]() { readSettings(); });
     connect(buttonBox, &QDialogButtonBox::accepted, this, [this]()
     {
-        QSettings settings;
-        settings.beginGroup("PriceListImport");
-        settings.setValue("supplier", m_supplierEdit->text().trimmed());
-        settings.setValue("addNewItems", m_addNewItemsCheckBox->isChecked());
+        QSettings lastSettings;
+        lastSettings.beginGroup("PriceListImport");
+        lastSettings.setValue("supplier", m_supplierEdit->text().trimmed());
+        lastSettings.setValue("addNewItems", m_addNewItemsCheckBox->isChecked());
         accept();
     });
     connect(buttonBox, &QDialogButtonBox::rejected, this, &PDFPriceListImportDialog::reject);
