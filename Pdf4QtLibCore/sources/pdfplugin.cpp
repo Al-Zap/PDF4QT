@@ -105,4 +105,9 @@ PDFAssistantTools PDFPlugin::getAssistantTools() const
     return PDFAssistantTools();
 }
 
+PDFAssistantTools PDFPlugin::getAgentTools()
+{
+    return PDFAssistantTools();
+}
+
 }   // namespace pdf

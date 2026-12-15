@@ -615,6 +615,13 @@ PDFMarkupKind PDFMarkupsList::getMarkupKind(const PDFObjectStorage* storage, PDF
     }
 
     const PDFDictionary* dictionary = storage->getDictionaryFromObject(storage->getObject(annotationReference));
+
+    // Spaces, legends and tables are not markups (as in collect)
+    if (PDFSpaces::isSpace(dictionary) || PDFMarkupLegend::isTable(dictionary))
+    {
+        return PDFMarkupKind::Other;
+    }
+
     const PDFMeasure measure = PDFMeasure::parse(storage, dictionary ? dictionary->get("Measure") : PDFObject());
     const bool isMeasureValid = measure.isRectilinear() && measure.getUnitsPerUserSpaceUnit() > 0.0;
     const std::vector<PDFAnnotationManipulator::MeasuredValue> values = PDFAnnotationManipulator::getMeasuredValues(annotation.data(), isMeasureValid ? measure : PDFMeasure());
@@ -625,6 +632,9 @@ PDFMarkupKind PDFMarkupsList::getMarkupKind(const PDFObjectStorage* storage, PDF
 PDFMarkupsSummaryItems PDFMarkupsList::summarize(const PDFMarkupsListItems& items, bool bySpace)
 {
     PDFMarkupsSummaryItems summary;
+
+    // Rows whose markups link to different assemblies (or partly to none) are priced by the label
+    std::vector<bool> isAssemblyMixed;
 
     for (const PDFMarkupsListItem& item : items)
     {
@@ -645,17 +655,24 @@ PDFMarkupsSummaryItems PDFMarkupsList::summarize(const PDFMarkupsListItems& item
             summaryItem.space = space;
             summaryItem.label = label;
             summaryItem.kind = item.kind;
+            summaryItem.takeoffItemId = item.takeoffItemId;
+            summaryItem.assemblyId = item.takeoffAssemblyId;
             summary.push_back(summaryItem);
+            isAssemblyMixed.push_back(false);
             it = std::prev(summary.end());
         }
 
         ++it->count;
         ++it->statusCounts[size_t(item.status)];
 
-        if (it->takeoffItemId.isEmpty() && !item.takeoffItemId.isEmpty())
+        if (it->takeoffItemId.isEmpty())
         {
             it->takeoffItemId = item.takeoffItemId;
-            it->assemblyId = item.takeoffAssemblyId;
+        }
+
+        if (it->assemblyId != item.takeoffAssemblyId)
+        {
+            isAssemblyMixed[std::distance(summary.begin(), it)] = true;
         }
 
         if (item.columns)
@@ -693,6 +710,14 @@ PDFMarkupsSummaryItems PDFMarkupsList::summarize(const PDFMarkupsListItems& item
             it->area += item.area;
             it->areaUnit = item.areaUnit;
             it->hasArea = true;
+        }
+    }
+
+    for (size_t i = 0; i < summary.size(); ++i)
+    {
+        if (isAssemblyMixed[i])
+        {
+            summary[i].assemblyId.clear();
         }
     }
 

@@ -220,11 +220,24 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFAssistantTool
 {
     using Handler = std::function<PDFAssistantToolResult(PDFAssistantToolContext& context, const QJsonObject& input)>;
 
+    /// Handler of a tool, which finishes later (for example opening of a document).
+    /// It is called in the main thread, the result is given to \p finished (exactly once).
+    using AsyncHandler = std::function<void(PDFAssistantToolContext& context, const QJsonObject& input, std::function<void(PDFAssistantToolResult)> finished)>;
+
     QString name;
     QString description;
     QJsonObject inputSchema;
     bool mainThread = false;
     Handler handler;
+
+    /// Used instead of \p handler, when it is set (tools of the agent connection only)
+    AsyncHandler asyncHandler;
+
+    /// The tool needs an open document (tools opening or listing the documents don't)
+    bool needsDocument = true;
+
+    /// The tool writes files (the agent connection does not mark it as read only)
+    bool writesFiles = false;
 
     /// Returns the definition of the tool for the request of the Messages API
     QJsonObject toJson() const;
@@ -256,6 +269,23 @@ public:
 
     /// Returns the JSON schema of a region
     static QJsonObject getRegionSchema(const QString& description);
+
+    /// Reads the points of the input (array of [x, y] fractions of the displayed page)
+    /// \param input Input of the tool
+    /// \param points Points (fractions of the displayed page)
+    /// \param minimalCount Minimal count of the points
+    /// \param errorMessage Error message, if the points are not valid
+    /// \param key Key of the points in the input
+    static bool getPoints(const QJsonObject& input, std::vector<QPointF>* points, int minimalCount, QString* errorMessage, const QString& key = QStringLiteral("points"));
+
+    /// Returns the JSON schema of the points
+    static QJsonObject getPointsSchema(const QString& description);
+
+    /// Returns the JSON schema of an object with the properties
+    static QJsonObject createSchema(const QJsonObject& properties, const QStringList& required = QStringList());
+
+    /// Returns the JSON schema of a property of the type (string, number, integer, boolean)
+    static QJsonObject createProperty(const QString& type, const QString& description);
 
     /// Formats the rectangle in the fractions of the displayed page "[0.120, 0.300, 0.250, 0.320]"
     static QString formatRegion(const QRectF& region);
