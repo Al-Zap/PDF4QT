@@ -95,6 +95,17 @@ void PDFTakeoffItemsHelper::writeProperties(PDFObjectFactory& factory, const PDF
             factory << property.unit.trimmed();
             factory.endDictionaryItem();
         }
+        if (withUnits && property.hasChoices())
+        {
+            factory.beginDictionaryItem("C");
+            factory.beginArray();
+            for (const QString& choice : property.choices)
+            {
+                factory << choice;
+            }
+            factory.endArray();
+            factory.endDictionaryItem();
+        }
         factory.endDictionary();
     }
     factory.endArray();
@@ -123,6 +134,7 @@ PDFTakeoffPropertyList PDFTakeoffItemsHelper::readProperties(const PDFObjectStor
         property.name = loader.readTextStringFromDictionary(dictionary, "N", QString()).trimmed();
         property.value = loader.readTextStringFromDictionary(dictionary, "V", QString()).trimmed();
         property.unit = loader.readTextStringFromDictionary(dictionary, "U", QString()).trimmed();
+        property.choices = PDFTakeoffProperty::parseChoices(loader.readTextStringList(dictionary->get("C")).join(QChar('\n')));
         if (!property.name.isEmpty())
         {
             properties.push_back(std::move(property));
@@ -310,6 +322,10 @@ QJsonObject PDFTakeoffProperty::toJson() const
     {
         object["unit"] = unit.trimmed();
     }
+    if (hasChoices())
+    {
+        object["choices"] = QJsonArray::fromStringList(choices);
+    }
     return object;
 }
 
@@ -320,7 +336,54 @@ PDFTakeoffProperty PDFTakeoffProperty::fromJson(const QJsonObject& object)
     const QJsonValue value = object["value"];
     property.value = value.isDouble() ? QString::number(value.toDouble(), 'g', 12) : value.toString().trimmed();
     property.unit = object["unit"].toString().trimmed();
+    QStringList choices;
+    for (const QJsonValue& choiceValue : object["choices"].toArray())
+    {
+        choices << (choiceValue.isDouble() ? QString::number(choiceValue.toDouble(), 'g', 12) : choiceValue.toString());
+    }
+    property.choices = parseChoices(choices.join(QChar('\n')));
     return property;
+}
+
+bool PDFTakeoffProperty::isAllowedValue(const QString& value) const
+{
+    const QString trimmedValue = value.trimmed();
+    return !hasChoices() || trimmedValue.isEmpty() || choices.contains(trimmedValue, Qt::CaseInsensitive);
+}
+
+QString PDFTakeoffProperty::getChoice(const QString& value) const
+{
+    const QString trimmedValue = value.trimmed();
+    for (const QString& choice : choices)
+    {
+        if (choice.compare(trimmedValue, Qt::CaseInsensitive) == 0)
+        {
+            return choice;
+        }
+    }
+    return trimmedValue;
+}
+
+QString PDFTakeoffProperty::getChoicesText() const
+{
+    return choices.join(QStringLiteral("; "));
+}
+
+QStringList PDFTakeoffProperty::parseChoices(const QString& text)
+{
+    QStringList result;
+    QString normalized = text;
+    normalized.replace(QChar('\r'), QChar('\n'));
+    normalized.replace(QChar(';'), QChar('\n'));
+    for (const QString& part : normalized.split(QChar('\n'), Qt::SkipEmptyParts))
+    {
+        const QString choice = part.simplified();
+        if (!choice.isEmpty() && !result.contains(choice, Qt::CaseInsensitive))
+        {
+            result << choice;
+        }
+    }
+    return result;
 }
 
 const PDFTakeoffProperty* PDFTakeoffItem::findProperty(const QString& propertyName) const
@@ -1014,6 +1077,28 @@ QString PDFTakeoffItems::validateProperties(const PDFTakeoffPropertyList& proper
             if (!expression.isValid())
             {
                 return PDFTranslationContext::tr("Formula of the property '%1': %2").arg(property.name.trimmed(), expression.getError());
+            }
+        }
+
+        // A pick list is a list of values, a formula has no place in it
+        if (property.hasChoices())
+        {
+            if (property.isFormula())
+            {
+                return PDFTranslationContext::tr("Property '%1' has a pick list, its value can't be a formula.").arg(property.name.trimmed());
+            }
+
+            for (const QString& choice : property.choices)
+            {
+                if (choice.startsWith(QChar('=')))
+                {
+                    return PDFTranslationContext::tr("Pick list of the property '%1' contains the formula '%2'.").arg(property.name.trimmed(), choice);
+                }
+            }
+
+            if (!property.isAllowedValue(property.value))
+            {
+                return PDFTranslationContext::tr("Value '%1' of the property '%2' is not in its pick list (%3).").arg(property.value.trimmed(), property.name.trimmed(), property.getChoicesText());
             }
         }
     }

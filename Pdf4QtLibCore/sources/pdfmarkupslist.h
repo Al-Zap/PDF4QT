@@ -118,11 +118,30 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFTakeoffProperty
     QString name;
     QString value;              ///< Value, or a formula starting with '='
     QString unit;               ///< Unit shown with the value (ft, in, CY, ...)
+    QStringList choices;        ///< Pick list - the only values allowed for the property (empty = any value)
 
     bool operator==(const PDFTakeoffProperty&) const = default;
 
     /// Returns true, if the value is a formula (starts with '=')
     bool isFormula() const;
+
+    /// Returns true, if the property has a pick list (a fixed list of values)
+    bool hasChoices() const { return !choices.isEmpty(); }
+
+    /// Returns true, if the value can be used for the property: any value without
+    /// a pick list, an empty value or a value of the pick list (case is ignored)
+    bool isAllowedValue(const QString& value) const;
+
+    /// Returns the value of the pick list written as the value (the case of the
+    /// pick list), or the value itself, if it is not in the pick list
+    QString getChoice(const QString& value) const;
+
+    /// Returns the pick list as a text, values separated by "; "
+    QString getChoicesText() const;
+
+    /// Parses the pick list from a text, values are separated by semicolons or new
+    /// lines; empty values and repeated values (case ignored) are removed
+    static QStringList parseChoices(const QString& text);
 
     /// Returns the formula without the leading '=' (empty, if the value is not a formula)
     QString getFormula() const;

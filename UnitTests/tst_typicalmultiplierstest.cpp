@@ -567,7 +567,7 @@ void TypicalMultipliersTest::workbook()
 
     const PDFXlsxWorkbook::Row* a1 = findRow("A1");
     QVERIFY(a1);
-    QCOMPARE(a1->size(), size_t(8));    // Item, kind, quantity, unit, 2 sheets, total, named cell
+    QCOMPARE(a1->size(), size_t(8));    // Item, kind, quantity, unit, 2 sheets, total, named cell of the linked workbook
     QCOMPARE((*a1)[4].type, PDFXlsxWorkbook::Cell::Type::Formula);
     QVERIFY((*a1)[4].text.startsWith("SUMPRODUCT(('All Markups'!$B$2:$B$6=1)*"));
     QCOMPARE((*a1)[4].value, 3.0);

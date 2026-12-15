@@ -92,6 +92,7 @@ private slots:
     void formulaContext();
     void estimateFormulas();
     void propertiesDialogs();
+    void pickLists();
     void editorWindow();
     void screenshot();
 
@@ -1405,6 +1406,131 @@ void TakeoffItemsTest::propertiesDialogs()
     QCOMPARE(libraryDialog.getLibrary().findAssembliesByName("Trench").front()->components.front().formula, QString("Ceil(Qty)"));
     qobject_cast<QDoubleSpinBox*>(components->cellWidget(1, 5))->setValue(15.0);
     QCOMPARE(libraryDialog.getLibrary().findAssembliesByName("Trench").front()->components[1].wastePercent, 15.0);
+}
+
+void TakeoffItemsTest::pickLists()
+{
+    // Parsing: semicolons and new lines, empty and repeated values removed
+    QCOMPARE(PDFTakeoffProperty::parseChoices(" Asphalt; Concrete ;;\nGrass\r\nasphalt; "), QStringList({ "Asphalt", "Concrete", "Grass" }));
+    QVERIFY(PDFTakeoffProperty::parseChoices(" ; ").isEmpty());
+
+    PDFTakeoffProperty surface{ "Surface", "Asphalt", QString(), { "Asphalt", "Concrete", "Grass" } };
+    QVERIFY(surface.hasChoices());
+    QVERIFY(surface.isAllowedValue("concrete"));
+    QVERIFY(surface.isAllowedValue(""));
+    QVERIFY(!surface.isAllowedValue("Gravel"));
+    QCOMPARE(surface.getChoice(" grass "), QString("Grass"));
+    QCOMPARE(surface.getChoicesText(), QString("Asphalt; Concrete; Grass"));
+    const PDFTakeoffProperty anyValue{ "Depth", "anything", QString(), { } };
+    QVERIFY(anyValue.isAllowedValue("x"));
+
+    // JSON round trip, a property without a pick list writes no choices
+    QCOMPARE(PDFTakeoffProperty::fromJson(surface.toJson()), surface);
+    const PDFTakeoffProperty depth{ "Depth", "24", "in", { } };
+    QVERIFY(!depth.toJson().contains("choices"));
+    QJsonObject object = surface.toJson();
+    object["choices"] = QJsonArray({ "A", 2, "a", " " });
+    QCOMPARE(PDFTakeoffProperty::fromJson(object).choices, QStringList({ "A", "2" }));
+
+    // Validation: the value of the item must be in the list, no formulas
+    QVERIFY(PDFTakeoffItems::validateProperties({ surface }).isEmpty());
+    QVERIFY(PDFTakeoffItems::validateProperties({ { "Surface", "", QString(), { "Asphalt" } } }).isEmpty());
+    QVERIFY(!PDFTakeoffItems::validateProperties({ { "Surface", "Gravel", QString(), { "Asphalt", "Concrete" } } }).isEmpty());
+    QVERIFY(!PDFTakeoffItems::validateProperties({ { "Surface", "= 1 + 2", QString(), { "Asphalt" } } }).isEmpty());
+    QVERIFY(!PDFTakeoffItems::validateProperties({ { "Surface", "", QString(), { "Asphalt", "= [Length]" } } }).isEmpty());
+
+    // The pick list is written into the markups and read back
+    TestDocument test = createTestDocument();
+    PDFTakeoffItem restoration = createItem("Restoration", PDFTakeoffItemKind::Length);
+    restoration.properties = { surface, { "Depth", "4", "in", { } } };
+    PDFDocument document = test.document;
+    {
+        PDFDocumentBuilder builder(&document);
+        QCOMPARE(PDFTakeoffItems::assignItem(&builder, &document, { test.length }, restoration).size(), size_t(1));
+        document = builder.build();
+    }
+    {
+        PDFDocumentBuilder builder(&document);
+        QCOMPARE(PDFTakeoffItems::setInputs(&builder, &document, { test.length }, { { "Surface", "Grass", QString(), { } } }), 1);
+        document = builder.build();
+    }
+    document = writeAndRead(document);
+    const PDFTakeoffItemAssignment assignment = PDFTakeoffItems::getAssignment(&document, test.length);
+    QCOMPARE(assignment.properties, restoration.properties);
+    QCOMPARE(assignment.inputs.size(), size_t(1));
+    QVERIFY(assignment.inputs.front().choices.isEmpty());
+    const PDFMarkupsListItems items = PDFMarkupsList::collect(&document);
+    const PDFMarkupsListItem* markup = findItem(items, test.length);
+    QVERIFY(markup);
+    QCOMPARE(markup->takeoffProperties.front().choices, surface.choices);
+    bool found = false;
+    QCOMPARE(PDFTakeoffFormulaContext(*markup).getPropertyValue("Surface", found).text, QString("Grass"));
+    QVERIFY(found);
+
+    // Item dialog: pick list column, the value gets the case of the pick list
+    const PDFEstimateLibrary estimateLibrary = PDFEstimateLibrary::createExample();
+    pdfviewer::PDFTakeoffItemDialog dialog(restoration, { }, estimateLibrary, true, nullptr);
+    QTableWidget* table = dialog.getPropertiesTable();
+    QCOMPARE(table->columnCount(), 4);
+    QCOMPARE(table->item(0, 3)->text(), QString("Asphalt; Concrete; Grass"));
+    QVERIFY(table->item(1, 3)->text().isEmpty());
+    QCOMPARE(dialog.getItem(), restoration);
+    table->item(0, 1)->setText("concrete");
+    table->item(1, 3)->setText("4; 6;8");
+    table->item(1, 1)->setText("6");
+    const PDFTakeoffItem edited = dialog.getItem();
+    QCOMPARE(edited.properties[0].value, QString("Concrete"));
+    QCOMPARE(edited.properties[1].choices, QStringList({ "4", "6", "8" }));
+
+    // A value outside of the pick list keeps the dialog open
+    table->item(1, 1)->setText("5");
+    QTimer::singleShot(0, []() { if (QWidget* box = QApplication::activeModalWidget()) { box->close(); } });
+    dialog.accept();
+    QVERIFY(dialog.result() != QDialog::Accepted);
+
+    // Inputs dialog: a combo box with the pick list edits the own value
+    pdfviewer::PDFTakeoffInputsDialog inputsDialog("Restoration", restoration.properties, { }, { }, 1, nullptr);
+    QTableWidget* inputsTable = inputsDialog.getTable();
+    QCOMPARE(inputsTable->item(0, 2)->data(pdfviewer::PDFTakeoffPickListDelegate::ChoicesRole).toStringList(), surface.choices);
+    QVERIFY(inputsTable->item(1, 2)->data(pdfviewer::PDFTakeoffPickListDelegate::ChoicesRole).toStringList().isEmpty());
+    QAbstractItemDelegate* delegate = inputsTable->itemDelegateForColumn(2);
+    QVERIFY(delegate);
+    const QModelIndex surfaceIndex = inputsTable->model()->index(0, 2);
+    std::unique_ptr<QWidget> editor(delegate->createEditor(inputsTable->viewport(), QStyleOptionViewItem(), surfaceIndex));
+    QComboBox* comboBox = qobject_cast<QComboBox*>(editor.get());
+    QVERIFY(comboBox);
+    QCOMPARE(comboBox->count(), 4);
+    QCOMPARE(comboBox->itemText(0), QString());
+    delegate->setEditorData(comboBox, surfaceIndex);
+    QCOMPARE(comboBox->currentIndex(), 0);
+    comboBox->setCurrentText("Concrete");
+    delegate->setModelData(comboBox, inputsTable->model(), surfaceIndex);
+    QCOMPARE(inputsTable->item(0, 2)->text(), QString("Concrete"));
+    std::unique_ptr<QWidget> textEditor(delegate->createEditor(inputsTable->viewport(), QStyleOptionViewItem(), inputsTable->model()->index(1, 2)));
+    QVERIFY(!qobject_cast<QComboBox*>(textEditor.get()));
+
+    PDFTakeoffPropertyList changed = inputsDialog.getChangedInputs();
+    QCOMPARE(changed.size(), size_t(1));
+    QCOMPARE(changed.front().value, QString("Concrete"));
+
+    // A value typed in another case gets the case of the pick list, a value outside of it is refused
+    inputsTable->item(0, 2)->setText("grass");
+    QCOMPARE(inputsDialog.getChangedInputs().front().value, QString("Grass"));
+    inputsTable->item(0, 2)->setText("Gravel");
+    QTimer::singleShot(0, []() { if (QWidget* box = QApplication::activeModalWidget()) { box->close(); } });
+    inputsDialog.accept();
+    QVERIFY(inputsDialog.result() != QDialog::Accepted);
+
+    // Different values of more markups stay unless a value is chosen
+    pdfviewer::PDFTakeoffInputsDialog differentDialog("Restoration", restoration.properties, { }, { "Surface" }, 2, nullptr);
+    QTableWidget* differentTable = differentDialog.getTable();
+    const QModelIndex differentIndex = differentTable->model()->index(0, 2);
+    std::unique_ptr<QWidget> differentEditor(differentTable->itemDelegateForColumn(2)->createEditor(differentTable->viewport(), QStyleOptionViewItem(), differentIndex));
+    QComboBox* differentComboBox = qobject_cast<QComboBox*>(differentEditor.get());
+    differentTable->itemDelegateForColumn(2)->setEditorData(differentComboBox, differentIndex);
+    QCOMPARE(differentComboBox->currentText(), differentTable->item(0, 2)->text());
+    differentTable->itemDelegateForColumn(2)->setModelData(differentComboBox, differentTable->model(), differentIndex);
+    QVERIFY(differentDialog.getChangedInputs().empty());
 }
 
 void TakeoffItemsTest::editorWindow()

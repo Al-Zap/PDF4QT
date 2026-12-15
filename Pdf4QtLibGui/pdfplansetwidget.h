@@ -47,6 +47,7 @@ namespace pdfviewer
 {
 class PDFEditorTabWindow;
 class PDFEditorMainWindow;
+class PDFEstimateWorksheetDialog;
 
 /// Panel of a plan set in the window with the tabs: several PDF files handled as one set.
 /// It shows the sheets of all files, the markups, the fixture counts and the takeoff summary
@@ -54,7 +55,10 @@ class PDFEditorMainWindow;
 /// in all files and replaces the sheets of the set by the sheets of revisions. Files of the
 /// set are opened in the tabs of the window, when the user goes to a sheet or to a markup.
 /// Content of the files open in the tabs is taken from the tabs (with the unsaved changes),
-/// the other files are read from the disk on a worker thread.
+/// the other files are read from the disk on a worker thread. The Job tab holds one job
+/// of all files (see pdf::PDFPlanSetJob): the takeoff items of the job, job values of their
+/// properties, the estimate of all files and the estimate worksheet with the bid, stored
+/// in the set file.
 class PDF4QTLIBGUILIBSHARED_EXPORT PDFPlanSetWidget : public QWidget
 {
     Q_OBJECT
@@ -73,7 +77,8 @@ public:
         MarkupsPage,
         CountsPage,
         TakeoffPage,
-        FindPage
+        FindPage,
+        JobPage
     };
 
     const pdf::PDFPlanSet& getPlanSet() const { return m_planSet; }
@@ -141,6 +146,54 @@ public:
 
     QTabWidget* getTabWidget() const { return m_tabWidget; }
 
+    /// Returns the job of the set (takeoff items, job values, estimate worksheet)
+    pdf::PDFPlanSetJob getJob() const { return m_planSet.getJob(); }
+
+    /// Sets the job of the set (the set is modified, the takeoff is computed again)
+    void setJob(const pdf::PDFPlanSetJob& job);
+
+    /// Price library and takeoff item library (empty = the default files of the user)
+    void setEstimateLibraryFileName(const QString& fileName) { m_estimateLibraryFileName = fileName; }
+    void setTakeoffItemLibraryFileName(const QString& fileName) { m_takeoffItemLibraryFileName = fileName; }
+
+    /// Estimate of all files of the set (by spaces, the same as the estimate worksheet uses)
+    pdf::PDFEstimate calculateEstimate() const;
+
+    /// Bid of the estimate worksheet of the job
+    pdf::PDFWorksheetResult calculateBid() const;
+
+    /// Adds the takeoff items used by the markups of all files to the job. Returns count of the added items.
+    int addSetItemsToJob();
+
+    /// Replaces the items of the job by the items of the library with the same id. Returns count of the changed items.
+    int updateJobItemsFromLibrary();
+
+    /// Removes the item from the job (the markups keep it)
+    void removeJobItem(const QString& itemId);
+
+    /// Sets the job values of the properties of the item (empty value = value of the item)
+    void setJobInputs(const QString& itemId, const pdf::PDFTakeoffPropertyList& inputs);
+
+    /// Merges the estimate worksheets stored in the files into the worksheet of the job.
+    /// Returns count of the files with a worksheet.
+    int importFileWorksheets();
+
+    /// Creates the dialog of the estimate worksheet of the job (the caller owns it)
+    PDFEstimateWorksheetDialog* createWorksheetDialog();
+
+    /// Writes the bid of the job into an Excel workbook
+    bool exportBidXlsx(const QString& fileName, QString* errorMessage) const;
+
+    /// Writes the proposal letter of the job as a PDF file
+    bool exportProposal(const QString& fileName, QString* errorMessage) const;
+
+    QTreeWidget* getJobTree() const { return m_jobTree; }
+    QLabel* getJobStatusLabel() const { return m_jobStatusLabel; }
+    QLabel* getEstimateLabel() const { return m_estimateLabel; }
+
+    /// Role of the id of the takeoff item of a row of the job tree
+    static constexpr int JobItemIdRole = Qt::UserRole + 10;
+
 signals:
     /// Content of the set (files, sheets, markups) has been changed
     void contentChanged();
@@ -176,7 +229,14 @@ private:
     void rebuildCounts();
     void rebuildTakeoff();
     void rebuildFindResults();
+    void rebuildJob();
     void updateStatus();
+    void onEditWorksheetTriggered();
+    void onEditJobValuesTriggered();
+    void onExportBidXlsxTriggered();
+    void onExportProposalTriggered();
+    QString getSelectedJobItemId() const;
+    pdf::PDFTakeoffPropertyList getJobItemProperties(const QString& itemId) const;
     void stopFind();
     QString getDefaultExportFileName(const QString& suffix) const;
     pdf::PDFDocument* getOpenDocument(const QString& fileName) const;
@@ -184,6 +244,8 @@ private:
     PDFEditorTabWindow* m_tabWindow;
     pdf::PDFPlanSet m_planSet;
     bool m_modified = false;
+    QString m_estimateLibraryFileName;
+    QString m_takeoffItemLibraryFileName;
 
     pdf::PDFPlanSetFileContents m_contents;
     std::vector<QString> m_contentFileNames;    ///< File name of each content (parallel to m_contents)
@@ -217,6 +279,9 @@ private:
     QPushButton* m_findButton;
     QLabel* m_findStatusLabel;
     QTreeWidget* m_findTree;
+    QTreeWidget* m_jobTree = nullptr;
+    QLabel* m_jobStatusLabel = nullptr;
+    QLabel* m_estimateLabel = nullptr;
     QAction* m_saveAction;
     QAction* m_removeAction;
 };
