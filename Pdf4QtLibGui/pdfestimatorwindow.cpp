@@ -1,0 +1,661 @@
+// MIT License
+//
+// Copyright (c) 2018-2026 Jakub Melka and Contributors
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+
+#include "pdfestimatorwindow.h"
+#include "pdfplansetwidget.h"
+#include "pdfmarkupslistwidget.h"
+#include "pdfestimatelibrarydialog.h"
+#include "pdfestimateworksheetdialog.h"
+#include "pdfreportdialog.h"
+#include "pdfsettings.h"
+#include "pdfwidgetutils.h"
+
+#include <QDir>
+#include <QMenu>
+#include <QLabel>
+#include <QTimer>
+#include <QAction>
+#include <QMenuBar>
+#include <QToolBar>
+#include <QProcess>
+#include <QSettings>
+#include <QFileInfo>
+#include <QStatusBar>
+#include <QTableView>
+#include <QTabWidget>
+#include <QHeaderView>
+#include <QToolButton>
+#include <QBoxLayout>
+#include <QCloseEvent>
+#include <QFileDialog>
+#include <QMessageBox>
+#include <QApplication>
+#include <QStandardPaths>
+#include <QStandardItemModel>
+#include <QFileSystemWatcher>
+
+#include <algorithm>
+
+namespace pdfviewer
+{
+
+class PDFEstimatorLauncherHelper
+{
+public:
+    PDFEstimatorLauncherHelper() = delete;
+
+    static PDFEstimatorLauncher::StartFunction& getStartFunction()
+    {
+        static PDFEstimatorLauncher::StartFunction function;
+        return function;
+    }
+};
+
+QString PDFEstimatorLauncher::getProgramPath(const QString& program)
+{
+    return QDir(QCoreApplication::applicationDirPath()).filePath(program);
+}
+
+bool PDFEstimatorLauncher::startProgram(const QString& program, const QStringList& fileNames, QString* errorMessage)
+{
+    QStringList arguments;
+    const QString settingsPath = pdf::PDFSettings::getSettingsPath();
+    if (!settingsPath.isEmpty())
+    {
+        arguments << QString("--config=%1").arg(settingsPath);
+    }
+    for (const QString& fileName : fileNames)
+    {
+        arguments << QDir::toNativeSeparators(QFileInfo(fileName).absoluteFilePath());
+    }
+
+    const QString programPath = getProgramPath(program);
+    if (const StartFunction& function = PDFEstimatorLauncherHelper::getStartFunction())
+    {
+        return function(programPath, arguments);
+    }
+
+#if defined(Q_OS_WIN)
+    const QString executablePath = programPath + QStringLiteral(".exe");
+#else
+    const QString executablePath = programPath;
+#endif
+
+    if (!QFileInfo::exists(executablePath))
+    {
+        if (errorMessage)
+        {
+            *errorMessage = QApplication::translate("PDFEstimatorLauncher", "The program '%1' is not installed next to this program.").arg(QDir::toNativeSeparators(executablePath));
+        }
+        return false;
+    }
+
+    if (!QProcess::startDetached(executablePath, arguments, QFileInfo(executablePath).absolutePath()))
+    {
+        if (errorMessage)
+        {
+            *errorMessage = QApplication::translate("PDFEstimatorLauncher", "The program '%1' can't be started.").arg(QDir::toNativeSeparators(executablePath));
+        }
+        return false;
+    }
+
+    return true;
+}
+
+bool PDFEstimatorLauncher::startEstimator(const QStringList& fileNames, QString* errorMessage)
+{
+    return startProgram(QString::fromLatin1(ESTIMATOR_PROGRAM), fileNames, errorMessage);
+}
+
+bool PDFEstimatorLauncher::startEditor(const QStringList& fileNames, QString* errorMessage)
+{
+    return startProgram(QString::fromLatin1(EDITOR_PROGRAM), fileNames, errorMessage);
+}
+
+void PDFEstimatorLauncher::setStartFunction(StartFunction function)
+{
+    PDFEstimatorLauncherHelper::getStartFunction() = std::move(function);
+}
+
+PDFEstimatorMainWindow::PDFEstimatorMainWindow(QWidget* parent) :
+    BaseClass(parent),
+    m_planSetWidget(new PDFPlanSetWidget(nullptr, this)),
+    m_tabWidget(new QTabWidget(this)),
+    m_estimateView(new QTableView(this)),
+    m_estimateModel(new QStandardItemModel(this)),
+    m_totalLabel(new QLabel(this)),
+    m_fileSystemWatcher(new QFileSystemWatcher(this)),
+    m_reloadTimer(new QTimer(this))
+{
+    setObjectName("PDFEstimatorMainWindow");
+    setAttribute(Qt::WA_DeleteOnClose, false);
+
+    m_planSetWidget->setObjectName("estimatorPlanSetWidget");
+    m_tabWidget->setObjectName("estimatorTabWidget");
+
+    m_estimateView->setObjectName("estimatorEstimateView");
+    m_estimateView->setModel(m_estimateModel);
+    m_estimateView->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_estimateView->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_estimateView->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_estimateView->setWordWrap(false);
+    m_estimateView->verticalHeader()->hide();
+    m_estimateView->verticalHeader()->setDefaultSectionSize(pdf::PDFWidgetUtils::scaleDPI_y(this, 22));
+
+    m_totalLabel->setObjectName("estimatorTotalLabel");
+    m_totalLabel->setWordWrap(true);
+    m_totalLabel->setMinimumWidth(1);
+
+    QWidget* estimatePage = new QWidget(m_tabWidget);
+    QVBoxLayout* estimateLayout = new QVBoxLayout(estimatePage);
+    estimateLayout->addWidget(m_estimateView, 1);
+    estimateLayout->addWidget(m_totalLabel);
+    m_tabWidget->addTab(estimatePage, tr("Estimate"));
+    m_tabWidget->addTab(m_planSetWidget, tr("Job and Takeoff"));
+    setCentralWidget(m_tabWidget);
+
+    m_reloadTimer->setSingleShot(true);
+    m_reloadTimer->setInterval(1000);
+
+    createActions();
+
+    connect(m_planSetWidget, &PDFPlanSetWidget::contentChanged, this, &PDFEstimatorMainWindow::onContentChanged);
+    connect(m_planSetWidget, &PDFPlanSetWidget::titleChanged, this, &PDFEstimatorMainWindow::updateTitle);
+    connect(m_planSetWidget, &PDFPlanSetWidget::openFileRequested, this, [this](QString fileName, pdf::PDFInteger)
+    {
+        QString errorMessage;
+        if (!PDFEstimatorLauncher::startEditor({ fileName }, &errorMessage))
+        {
+            QMessageBox::critical(this, tr("Open in Editor"), errorMessage);
+        }
+    });
+    connect(m_estimateView, &QTableView::doubleClicked, this, [this](const QModelIndex& index)
+    {
+        const int lineIndex = index.data(PDFMarkupsListWidget::EstimateLineIndexRole).toInt();
+        if (lineIndex >= 0 && size_t(lineIndex) < m_estimate.lines.size())
+        {
+            // The estimate is computed again by the edit, so the line is copied
+            const pdf::PDFEstimateLine line = m_estimate.lines[lineIndex];
+            editPriceLibrary(&line);
+        }
+    });
+    connect(m_fileSystemWatcher, &QFileSystemWatcher::fileChanged, this, &PDFEstimatorMainWindow::onFileChanged);
+    connect(m_reloadTimer, &QTimer::timeout, this, [this]()
+    {
+        updateWatchedFiles();
+        m_planSetWidget->refresh();
+    });
+
+    QSettings settings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName());
+    restoreGeometry(settings.value("Estimator/Geometry").toByteArray());
+    if (!settings.contains("Estimator/Geometry"))
+    {
+        resize(pdf::PDFWidgetUtils::scaleDPI(this, QSize(1200, 800)));
+    }
+
+    updateEstimate();
+    updateTitle();
+}
+
+PDFEstimatorMainWindow::~PDFEstimatorMainWindow()
+{
+
+}
+
+void PDFEstimatorMainWindow::createActions()
+{
+    QMenu* fileMenu = menuBar()->addMenu(tr("&File"));
+    QAction* openAction = fileMenu->addAction(tr("&Open..."), this, &PDFEstimatorMainWindow::onOpenTriggered);
+    openAction->setObjectName("actionEstimatorOpen");
+    openAction->setShortcut(QKeySequence::Open);
+    openAction->setToolTip(tr("Open a job (plan set) or a PDF file with the takeoff"));
+    QAction* saveAction = fileMenu->addAction(tr("&Save Job"), this, [this]() { saveJob(false); });
+    saveAction->setObjectName("actionEstimatorSave");
+    saveAction->setShortcut(QKeySequence::Save);
+    saveAction->setToolTip(tr("Save the job (files, takeoff items, job values and the estimate worksheet) into the set file"));
+    fileMenu->addAction(tr("Save Job &As..."), this, [this]() { saveJob(true); })->setObjectName("actionEstimatorSaveAs");
+    fileMenu->addSeparator();
+    QAction* reloadAction = fileMenu->addAction(tr("&Reload Takeoff"), m_planSetWidget, &PDFPlanSetWidget::refresh);
+    reloadAction->setObjectName("actionEstimatorReload");
+    reloadAction->setShortcut(QKeySequence::Refresh);
+    reloadAction->setToolTip(tr("Read the takeoff of the PDF files again (files saved by the editor are read again automatically)"));
+    QAction* editorAction = fileMenu->addAction(tr("Open in &Editor"), this, &PDFEstimatorMainWindow::openInEditor);
+    editorAction->setObjectName("actionEstimatorOpenInEditor");
+    editorAction->setToolTip(tr("Open the PDF files of the job in PDF4QT Editor to draw and measure the takeoff"));
+    fileMenu->addSeparator();
+    fileMenu->addAction(tr("E&xit"), this, &QWidget::close)->setShortcut(QKeySequence::Quit);
+
+    QMenu* estimateMenu = menuBar()->addMenu(tr("&Estimate"));
+    QAction* priceLibraryAction = estimateMenu->addAction(tr("&Price Library..."), this, [this]() { editPriceLibrary(); });
+    priceLibraryAction->setObjectName("actionEstimatorPriceLibrary");
+    priceLibraryAction->setToolTip(tr("Cost items (material, labor, equipment), assemblies, crews and labor factors; import of the price lists of the suppliers"));
+    QAction* worksheetAction = estimateMenu->addAction(tr("Estimate &Worksheet..."), m_planSetWidget, &PDFPlanSetWidget::onEditWorksheetTriggered);
+    worksheetAction->setObjectName("actionEstimatorWorksheet");
+    worksheetAction->setToolTip(tr("Estimate worksheet of the job: lines not on the plan, quantities and prices of this job, alternates, markups, bond, contingency and the bid"));
+    QAction* reportsAction = estimateMenu->addAction(tr("&Reports..."), this, &PDFEstimatorMainWindow::showReports);
+    reportsAction->setObjectName("actionEstimatorReports");
+    reportsAction->setToolTip(tr("Reports from templates - material list, labor summary, quantities by sheet, space or phase, estimate - as PDF or Excel"));
+    estimateMenu->addSeparator();
+    estimateMenu->addAction(tr("Estimate to E&xcel..."), this, [this]() { onExportEstimateTriggered(true); })->setObjectName("actionEstimatorExportXlsx");
+    estimateMenu->addAction(tr("Estimate to &CSV..."), this, [this]() { onExportEstimateTriggered(false); })->setObjectName("actionEstimatorExportCsv");
+    estimateMenu->addSeparator();
+    estimateMenu->addAction(tr("&Bid to Excel..."), m_planSetWidget, &PDFPlanSetWidget::onExportBidXlsxTriggered)->setObjectName("actionEstimatorBidXlsx");
+    estimateMenu->addAction(tr("Pr&oposal (PDF)..."), m_planSetWidget, &PDFPlanSetWidget::onExportProposalTriggered)->setObjectName("actionEstimatorProposal");
+
+    QToolBar* toolBar = addToolBar(tr("Estimate"));
+    toolBar->setObjectName("estimatorToolBar");
+    toolBar->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    toolBar->setMovable(false);
+    toolBar->addAction(openAction);
+    toolBar->addAction(saveAction);
+    toolBar->addAction(reloadAction);
+    toolBar->addSeparator();
+    toolBar->addAction(priceLibraryAction);
+    toolBar->addAction(worksheetAction);
+    toolBar->addAction(reportsAction);
+
+    QToolButton* exportButton = new QToolButton(toolBar);
+    exportButton->setText(tr("Export"));
+    exportButton->setPopupMode(QToolButton::InstantPopup);
+    QMenu* exportMenu = new QMenu(exportButton);
+    for (QAction* action : estimateMenu->actions())
+    {
+        if (action->objectName().startsWith(QLatin1String("actionEstimatorExport")) ||
+            action->objectName() == QLatin1String("actionEstimatorBidXlsx") ||
+            action->objectName() == QLatin1String("actionEstimatorProposal"))
+        {
+            exportMenu->addAction(action);
+        }
+    }
+    exportButton->setMenu(exportMenu);
+    toolBar->addWidget(exportButton);
+    toolBar->addSeparator();
+    toolBar->addAction(editorAction);
+}
+
+bool PDFEstimatorMainWindow::openFile(const QString& fileName)
+{
+    const QFileInfo fileInfo(fileName);
+    if (!fileInfo.exists())
+    {
+        QMessageBox::critical(this, tr("Open"), tr("The file '%1' does not exist.").arg(QDir::toNativeSeparators(fileName)));
+        return false;
+    }
+
+    if (!askToSaveChanges())
+    {
+        return false;
+    }
+
+    m_importWorksheetsPending = false;
+    if (fileInfo.suffix().compare(pdf::PDFPlanSet::getFileSuffix(), Qt::CaseInsensitive) == 0)
+    {
+        return m_planSetWidget->openPlanSet(fileInfo.absoluteFilePath());
+    }
+
+    const QString jobFileName = findJobFile(fileInfo.absoluteFilePath());
+    if (!jobFileName.isEmpty())
+    {
+        return m_planSetWidget->openPlanSet(jobFileName);
+    }
+
+    // A new job of the file, the estimate worksheet stored in the file is taken
+    pdf::PDFPlanSet planSet;
+    planSet.addFile(fileInfo.absoluteFilePath());
+    m_importWorksheetsPending = true;
+    m_planSetWidget->setPlanSet(planSet);
+    return true;
+}
+
+QString PDFEstimatorMainWindow::findJobFile(const QString& pdfFileName)
+{
+    const QFileInfo fileInfo(pdfFileName);
+    const QDir directory = fileInfo.absoluteDir();
+    const QString suffix = pdf::PDFPlanSet::getFileSuffix();
+
+    QStringList candidates;
+    const QString sameName = directory.filePath(fileInfo.completeBaseName() + QStringLiteral(".") + suffix);
+    if (QFileInfo::exists(sameName))
+    {
+        candidates << sameName;
+    }
+    for (const QString& entry : directory.entryList({ QStringLiteral("*.") + suffix }, QDir::Files, QDir::Name))
+    {
+        const QString candidate = directory.filePath(entry);
+        if (!pdf::PDFPlanSet::isSameFile(candidate, sameName))
+        {
+            candidates << candidate;
+        }
+    }
+
+    for (const QString& candidate : candidates)
+    {
+        std::optional<pdf::PDFPlanSet> planSet = pdf::PDFPlanSet::load(candidate, nullptr);
+        if (planSet && planSet->indexOf(fileInfo.absoluteFilePath()) >= 0)
+        {
+            return candidate;
+        }
+    }
+
+    return QString();
+}
+
+bool PDFEstimatorMainWindow::saveJob(bool saveAs)
+{
+    const pdf::PDFPlanSet& planSet = m_planSetWidget->getPlanSet();
+    if (planSet.isEmpty())
+    {
+        QMessageBox::information(this, tr("Save Job"), tr("Open a PDF file with the takeoff or a plan set first."));
+        return false;
+    }
+
+    QString fileName = planSet.getFileName();
+    if (saveAs || fileName.isEmpty())
+    {
+        QString defaultFileName = fileName;
+        if (defaultFileName.isEmpty())
+        {
+            const QFileInfo firstFile(planSet.getFiles().front().fileName);
+            defaultFileName = firstFile.dir().filePath(firstFile.completeBaseName() + QStringLiteral(".") + pdf::PDFPlanSet::getFileSuffix());
+        }
+
+        fileName = QFileDialog::getSaveFileName(this, tr("Save Job"), defaultFileName, tr("Jobs (plan sets) (*.%1)").arg(pdf::PDFPlanSet::getFileSuffix()));
+        if (fileName.isEmpty())
+        {
+            return false;
+        }
+
+        if (QFileInfo(fileName).suffix().isEmpty())
+        {
+            fileName += QStringLiteral(".") + pdf::PDFPlanSet::getFileSuffix();
+        }
+    }
+
+    QString errorMessage;
+    if (!m_planSetWidget->savePlanSet(fileName, &errorMessage))
+    {
+        QMessageBox::critical(this, tr("Save Job"), errorMessage);
+        return false;
+    }
+
+    return true;
+}
+
+bool PDFEstimatorMainWindow::askToSaveChanges()
+{
+    const pdf::PDFPlanSet& planSet = m_planSetWidget->getPlanSet();
+    if (!m_planSetWidget->isModified() || planSet.isEmpty())
+    {
+        return true;
+    }
+
+    const QMessageBox::StandardButton button = QMessageBox::question(this, tr("Save Job"),
+                                                                     tr("The job '%1' has been changed. Do you want to save it?").arg(planSet.getDisplayName()),
+                                                                     QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
+    switch (button)
+    {
+        case QMessageBox::Save:
+            return saveJob(false);
+
+        case QMessageBox::Discard:
+            return true;
+
+        default:
+            return false;
+    }
+}
+
+void PDFEstimatorMainWindow::updateEstimate()
+{
+    m_estimate = m_planSetWidget->calculateEstimate();
+    PDFMarkupsListWidget::fillEstimateModel(m_estimateModel, m_estimate);
+    m_estimateView->resizeColumnsToContents();
+    updateTotal();
+}
+
+void PDFEstimatorMainWindow::updateTotal()
+{
+    const pdf::PDFPlanSet& planSet = m_planSetWidget->getPlanSet();
+    QString text;
+    if (planSet.isEmpty())
+    {
+        text = tr("Open a PDF file with the takeoff (drawn and measured in PDF4QT Editor) or a job, which lists the PDF files of the plan set.");
+    }
+    else if (pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName).isEmpty())
+    {
+        text = tr("The price library is empty. Click Price Library to add cost items and assemblies (or load the starter library in the Takeoff Items of the editor).");
+    }
+    else
+    {
+        text = tr("Total: %1").arg(pdf::PDFEstimator::formatCurrency(m_estimate.total));
+        if (m_estimate.laborHours > 0.0)
+        {
+            text += QStringLiteral("    ") + tr("Labor: %1 hr").arg(pdf::PDFMarkupsList::formatValue(m_estimate.laborHours));
+        }
+        if (m_estimate.unpricedCount > 0)
+        {
+            text += QStringLiteral("    ") + tr("%n takeoff item(s) without a price - double-click to add an assembly", nullptr, m_estimate.unpricedCount);
+        }
+        if (m_estimate.formulaErrorCount > 0)
+        {
+            text += QStringLiteral("    ") + tr("%n formula error(s) - see the lines marked with the error", nullptr, m_estimate.formulaErrorCount);
+        }
+
+        const pdf::PDFEstimateWorksheet worksheet = planSet.getJob().worksheet;
+        if (!worksheet.isEmpty())
+        {
+            text += QStringLiteral("    ") + tr("Bid: %1").arg(pdf::PDFEstimator::formatCurrency(worksheet.calculate(m_estimate).total));
+        }
+    }
+    m_totalLabel->setText(text);
+}
+
+void PDFEstimatorMainWindow::editPriceLibrary(const pdf::PDFEstimateLine* line)
+{
+    PDFEstimateLibraryDialog dialog(pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName), this);
+    if (line)
+    {
+        dialog.showEstimateLine(*line);
+    }
+
+    if (dialog.exec() != QDialog::Accepted)
+    {
+        return;
+    }
+
+    if (!pdf::PDFEstimateLibrary::save(dialog.getLibrary(), m_estimateLibraryFileName))
+    {
+        QMessageBox::critical(this, tr("Price Library"), tr("Can't write the file '%1'.").arg(QDir::toNativeSeparators(getEstimateLibraryFileName())));
+    }
+
+    updateEstimate();
+    m_planSetWidget->updateJobView();
+}
+
+void PDFEstimatorMainWindow::showReports()
+{
+    const pdf::PDFPlanSet& planSet = m_planSetWidget->getPlanSet();
+    PDFReportDialog dialog(m_planSetWidget->getMarkups(), pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName), planSet.isEmpty() ? QString() : planSet.getDisplayName(), m_reportLibraryFileName, this);
+    dialog.exec();
+}
+
+bool PDFEstimatorMainWindow::exportEstimate(const QString& fileName, QString* errorMessage) const
+{
+    const pdf::PDFPlanSet& planSet = m_planSetWidget->getPlanSet();
+    return pdf::PDFEstimator::writeFile(fileName, m_estimate, planSet.isEmpty() ? QString() : planSet.getDisplayName(), errorMessage);
+}
+
+void PDFEstimatorMainWindow::openInEditor()
+{
+    QStringList fileNames;
+    for (const pdf::PDFPlanSetFile& file : m_planSetWidget->getPlanSet().getFiles())
+    {
+        fileNames << file.fileName;
+    }
+
+    if (fileNames.isEmpty())
+    {
+        QMessageBox::information(this, tr("Open in Editor"), tr("The job has no PDF files."));
+        return;
+    }
+
+    QString errorMessage;
+    if (!PDFEstimatorLauncher::startEditor(fileNames, &errorMessage))
+    {
+        QMessageBox::critical(this, tr("Open in Editor"), errorMessage);
+    }
+}
+
+void PDFEstimatorMainWindow::setEstimateLibraryFileName(const QString& fileName)
+{
+    m_estimateLibraryFileName = fileName;
+    m_planSetWidget->setEstimateLibraryFileName(fileName);
+    updateEstimate();
+}
+
+QString PDFEstimatorMainWindow::getEstimateLibraryFileName() const
+{
+    return m_estimateLibraryFileName.isEmpty() ? pdf::PDFEstimateLibrary::getDefaultFileName() : m_estimateLibraryFileName;
+}
+
+void PDFEstimatorMainWindow::closeEvent(QCloseEvent* event)
+{
+    if (!askToSaveChanges())
+    {
+        event->ignore();
+        return;
+    }
+
+    QSettings settings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName());
+    settings.setValue("Estimator/Geometry", saveGeometry());
+    BaseClass::closeEvent(event);
+}
+
+void PDFEstimatorMainWindow::onOpenTriggered()
+{
+    const QString directory = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+    const QString filter = tr("Jobs and PDF files (*.%1 *.pdf);;Jobs (plan sets) (*.%1);;PDF files (*.pdf)").arg(pdf::PDFPlanSet::getFileSuffix());
+    const QString fileName = QFileDialog::getOpenFileName(this, tr("Open"), directory, filter);
+    if (!fileName.isEmpty())
+    {
+        openFile(fileName);
+    }
+}
+
+void PDFEstimatorMainWindow::onExportEstimateTriggered(bool excel)
+{
+    const QString suffix = excel ? QStringLiteral(".xlsx") : QStringLiteral(".csv");
+    const QString filter = excel ? tr("Excel workbooks (*.xlsx)") : tr("CSV files (*.csv)");
+    QString fileName = QFileDialog::getSaveFileName(this, tr("Export Estimate"), getDefaultExportFileName(tr(" Estimate") + suffix), filter);
+    if (fileName.isEmpty())
+    {
+        return;
+    }
+
+    if (!fileName.endsWith(suffix, Qt::CaseInsensitive))
+    {
+        fileName += suffix;
+    }
+
+    QString errorMessage;
+    if (!exportEstimate(fileName, &errorMessage))
+    {
+        QMessageBox::critical(this, tr("Export Estimate"), errorMessage);
+    }
+}
+
+void PDFEstimatorMainWindow::onContentChanged()
+{
+    const pdf::PDFPlanSetFileContents& contents = m_planSetWidget->getContents();
+    const bool isRead = !m_planSetWidget->isRefreshing() && std::all_of(contents.cbegin(), contents.cend(), [](const pdf::PDFPlanSetFileContent& content) { return content.isValid(); });
+    if (m_importWorksheetsPending && isRead)
+    {
+        // The worksheet of a single file (stored in the file by older versions) becomes the worksheet of the new job
+        m_importWorksheetsPending = false;
+        if (m_planSetWidget->getJob().worksheet.isEmpty())
+        {
+            m_planSetWidget->importFileWorksheets();
+        }
+    }
+
+    updateEstimate();
+    updateWatchedFiles();
+    updateTitle();
+}
+
+void PDFEstimatorMainWindow::onFileChanged(const QString& fileName)
+{
+    Q_UNUSED(fileName);
+
+    // The editor saves the file (often by writing a new file and renaming it),
+    // the file is read again, when the saving is over
+    m_reloadTimer->start();
+}
+
+void PDFEstimatorMainWindow::updateWatchedFiles()
+{
+    const QStringList oldFiles = m_fileSystemWatcher->files();
+    if (!oldFiles.isEmpty())
+    {
+        m_fileSystemWatcher->removePaths(oldFiles);
+    }
+
+    QStringList files;
+    for (const pdf::PDFPlanSetFile& file : m_planSetWidget->getPlanSet().getFiles())
+    {
+        if (QFileInfo::exists(file.fileName))
+        {
+            files << file.fileName;
+        }
+    }
+
+    if (!files.isEmpty())
+    {
+        m_fileSystemWatcher->addPaths(files);
+    }
+}
+
+void PDFEstimatorMainWindow::updateTitle()
+{
+    const pdf::PDFPlanSet& planSet = m_planSetWidget->getPlanSet();
+    QString title = planSet.isEmpty() ? tr("No Job") : planSet.getDisplayName();
+    if (m_planSetWidget->isModified())
+    {
+        title += QStringLiteral("*");
+    }
+    setWindowTitle(title);
+}
+
+QString PDFEstimatorMainWindow::getDefaultExportFileName(const QString& suffix) const
+{
+    const pdf::PDFPlanSet& planSet = m_planSetWidget->getPlanSet();
+    if (planSet.isEmpty())
+    {
+        return QDir(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)).filePath(tr("Job") + suffix);
+    }
+
+    const QFileInfo firstFile(planSet.getFileName().isEmpty() ? planSet.getFiles().front().fileName : planSet.getFileName());
+    return firstFile.dir().filePath(planSet.getDisplayName() + suffix);
+}
+
+}   // namespace pdfviewer

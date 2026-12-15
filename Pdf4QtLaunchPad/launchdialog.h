@@ -43,6 +43,7 @@ private:
     void startViewer();
     void startPageMaster();
     void startDiff();
+    void startEstimator();
 
     void startProgram(const QString& program);
 

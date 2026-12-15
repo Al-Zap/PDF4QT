@@ -28,6 +28,9 @@
 #include <QtMath>
 #include <QMutex>
 #include <QElapsedTimer>
+#include <QCoreApplication>
+#include <QDir>
+#include <QStandardPaths>
 #include "pdfdbgheap.h"
 
 #include <jpeglib.h>
@@ -687,6 +690,30 @@ bool PDFSysUtils::releaseFreeMemory()
     malloc_trim(0);
 #endif
     return true;
+}
+
+QString PDFSysUtils::getSharedApplicationDataDirectory()
+{
+    const QStringList locations = QStandardPaths::standardLocations(QStandardPaths::AppDataLocation);
+    if (locations.isEmpty())
+    {
+        return QDir::homePath() + QStringLiteral("/.pdf4qt");
+    }
+
+    QString location = QDir::fromNativeSeparators(locations.front());
+
+    static const QString SharedApplicationName = QStringLiteral("PDF4QT Editor");
+    const QString applicationName = QCoreApplication::applicationName();
+    if (QCoreApplication::organizationName() == QLatin1String("MelkaJ") &&
+        !applicationName.isEmpty() &&
+        applicationName != SharedApplicationName &&
+        location.endsWith(QChar('/') + applicationName))
+    {
+        location.chop(applicationName.size());
+        location += SharedApplicationName;
+    }
+
+    return location;
 }
 
 QChar PDFSysUtils::getListSeparator(const QLocale& locale)

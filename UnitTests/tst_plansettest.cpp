@@ -482,6 +482,10 @@ void PlanSetTest::panelJob()
 
     createWindow();
     pdfviewer::PDFPlanSetWidget* widget = m_window->getPlanSetWidget();
+
+    // The panel of the editor leaves the estimate to the estimator, which uses the same panel with the estimating on
+    QVERIFY(!widget->isEstimatingEnabled());
+    widget->setEstimatingEnabled(true);
     widget->setEstimateLibraryFileName(estimateLibraryFileName);
     widget->setTakeoffItemLibraryFileName(itemLibraryFileName);
     widget->addFiles({ m_job1, m_job2 });
@@ -559,6 +563,7 @@ void PlanSetTest::panelJob()
     widget->removeJobItem(sl1.id);
     QVERIFY(tree->topLevelItem(0)->font(0).italic());
     QVERIFY(widget->getJob().items.empty());
+    widget->setEstimatingEnabled(false);
 }
 
 void PlanSetTest::createWindow()

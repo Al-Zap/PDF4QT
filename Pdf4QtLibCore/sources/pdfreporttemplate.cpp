@@ -453,7 +453,7 @@ PDFReportTemplateLibrary PDFReportTemplateLibrary::fromJson(const QByteArray& da
 
 QString PDFReportTemplateLibrary::getDefaultFileName()
 {
-    return QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).filePath(QStringLiteral("report-templates.json"));
+    return QDir(PDFSysUtils::getSharedApplicationDataDirectory()).filePath(QStringLiteral("report-templates.json"));
 }
 
 PDFReportTemplateLibrary PDFReportTemplateLibrary::load(const QString& fileName)

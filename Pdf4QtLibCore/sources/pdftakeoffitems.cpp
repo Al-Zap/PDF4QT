@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "pdftakeoffitems.h"
+#include "pdfutils.h"
 #include "pdftakeoffruns.h"
 #include "pdfannotation.h"
 #include "pdfdocument.h"
@@ -714,7 +715,7 @@ PDFTakeoffItemLibrary PDFTakeoffItemLibrary::fromJson(const QByteArray& data, bo
 
 QString PDFTakeoffItemLibrary::getDefaultFileName()
 {
-    return QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).filePath(QStringLiteral("takeoff-items.json"));
+    return QDir(PDFSysUtils::getSharedApplicationDataDirectory()).filePath(QStringLiteral("takeoff-items.json"));
 }
 
 PDFTakeoffItemLibrary PDFTakeoffItemLibrary::load(const QString& fileName, bool* ok)

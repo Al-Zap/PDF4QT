@@ -149,8 +149,8 @@ PDFToolChestWidget::PDFToolChestWidget(pdf::PDFDrawWidgetProxy* proxy,
     m_itemsListWidget->setContextMenuPolicy(Qt::CustomContextMenu);
     m_itemsListWidget->setSelectionMode(QAbstractItemView::SingleSelection);
 
-    QLabel* assembliesLabel = new QLabel(tr("Assemblies and Prices"), this);
-    assembliesLabel->setFont(boldFont);
+    m_assembliesLabel = new QLabel(tr("Assemblies and Prices"), this);
+    m_assembliesLabel->setFont(boldFont);
 
     m_estimateLibraryButton = new QToolButton(this);
     m_estimateLibraryButton->setObjectName("estimateLibraryButton");
@@ -191,7 +191,7 @@ PDFToolChestWidget::PDFToolChestWidget(pdf::PDFDrawWidgetProxy* proxy,
     itemsButtonsLayout->addWidget(m_moreButton);
 
     QHBoxLayout* assembliesHeaderLayout = new QHBoxLayout();
-    assembliesHeaderLayout->addWidget(assembliesLabel);
+    assembliesHeaderLayout->addWidget(m_assembliesLabel);
     assembliesHeaderLayout->addStretch();
     assembliesHeaderLayout->addWidget(m_estimateLibraryButton);
 
@@ -575,6 +575,14 @@ void PDFToolChestWidget::reloadEstimateLibrary()
         updateAssembliesList();
         Q_EMIT estimateLibraryChanged();
     }
+}
+
+void PDFToolChestWidget::setEstimatingEnabled(bool enabled)
+{
+    m_estimatingEnabled = enabled;
+    m_assembliesLabel->setVisible(enabled);
+    m_estimateLibraryButton->setVisible(enabled);
+    m_assembliesListWidget->setVisible(enabled);
 }
 
 void PDFToolChestWidget::updateAssembliesList()

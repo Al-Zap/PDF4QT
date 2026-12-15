@@ -104,6 +104,7 @@ PDFEditorTabWindow::PDFEditorTabWindow(QWidget* parent) :
 
     // Several files handled as one plan set
     m_planSetWidget = new PDFPlanSetWidget(this, m_planSetDock);
+    m_planSetWidget->setEstimatingEnabled(false); // the job is priced in PDF4QT Estimator
     m_planSetDock->setObjectName("planSetDock");
     m_planSetDock->setWidget(m_planSetWidget);
     m_planSetDock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);

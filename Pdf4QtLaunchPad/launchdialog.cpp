@@ -51,20 +51,28 @@ LaunchDialog::LaunchDialog(QWidget* parent)
     appPageMasterWidget->setObjectName("appPageMasterWidget");
     ui->gridLayout->addWidget(appPageMasterWidget, 1, 1);
 
+    LaunchApplicationWidget* appEstimatorWidget = new LaunchApplicationWidget(this);
+    appEstimatorWidget->setObjectName("appEstimatorWidget");
+    ui->gridLayout->addWidget(appEstimatorWidget, 2, 0);
+
     appEditorWidget->getButton()->setIcon(QIcon(":/app-editor.svg"));
     appViewerWidget->getButton()->setIcon(QIcon(":/app-viewer.svg"));
     appDiffWidget->getButton()->setIcon(QIcon(":/app-diff.svg"));
     appPageMasterWidget->getButton()->setIcon(QIcon(":/app-pagemaster.svg"));
+    appEstimatorWidget->getButton()->setIcon(QIcon(":/app-estimator.svg"));
 
     appEditorWidget->getTitleLabel()->setText(tr("Editor"));
     appViewerWidget->getTitleLabel()->setText(tr("Viewer"));
     appDiffWidget->getTitleLabel()->setText(tr("Diff"));
     appPageMasterWidget->getTitleLabel()->setText(tr("PageMaster"));
+    appEstimatorWidget->getTitleLabel()->setText(tr("Estimator"));
 
     appEditorWidget->getDescriptionLabel()->setText(tr("Go beyond basic browsing. This tool packs a punch with a host of advanced features, including encryption, document reading, digital signature verification, annotation editing, and even support for searching text using regular expressions. Turn pages into images, and enhance your PDF interactions with multiple available plugins."));
     appViewerWidget->getDescriptionLabel()->setText(tr("Simplify your viewing experience. This lightweight viewer offers essential viewing functions in a clean, user-friendly interface."));
     appDiffWidget->getDescriptionLabel()->setText(tr("Spot differences effortlessly. This tool allows users to open two documents and receive a detailed list of differences. View these differences in a page-to-page window where they are clearly marked. Save these differences into an XML file for future reference."));
     appPageMasterWidget->getDescriptionLabel()->setText(tr("Take control of your documents. Manage whole documents or individual pages with ease. Merge documents into a single file, or split them into multiple ones. You can also move, clone, or add pages with a few clicks, all within an intuitive user interface."));
+
+    appEstimatorWidget->getDescriptionLabel()->setText(tr("Price your takeoff. Open the PDF plans measured in the editor and price them by your price library of cost items, assemblies and crews. Build the estimate worksheet of the job with alternates and markups, and write the bid, the proposal letter and the reports."));
 
     appEditorWidget->getButton()->setDefault(true);
     appEditorWidget->getButton()->setFocus();
@@ -73,6 +81,7 @@ LaunchDialog::LaunchDialog(QWidget* parent)
     connect(appViewerWidget->getButton(), &QPushButton::clicked, this, &LaunchDialog::startViewer);
     connect(appDiffWidget->getButton(), &QPushButton::clicked, this, &LaunchDialog::startDiff);
     connect(appPageMasterWidget->getButton(), &QPushButton::clicked, this, &LaunchDialog::startPageMaster);
+    connect(appEstimatorWidget->getButton(), &QPushButton::clicked, this, &LaunchDialog::startEstimator);
 
     setFixedSize(minimumSizeHint());
 }
@@ -100,6 +109,11 @@ void LaunchDialog::startPageMaster()
 void LaunchDialog::startDiff()
 {
     startProgram("Pdf4QtDiff");
+}
+
+void LaunchDialog::startEstimator()
+{
+    startProgram("Pdf4QtEstimator");
 }
 
 void LaunchDialog::startProgram(const QString& program)

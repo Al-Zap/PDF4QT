@@ -569,6 +569,30 @@ void PDFEstimateLibraryDialog::removeAssembly(int row)
     updateAssemblyEditor();
 }
 
+void PDFEstimateLibraryDialog::showEstimateLine(const pdf::PDFEstimateLine& line)
+{
+    if (!line.assemblyId.isEmpty())
+    {
+        selectAssembly(line.assemblyId);
+        return;
+    }
+
+    pdf::PDFAssemblyBasis basis = pdf::PDFAssemblyBasis::Count;
+    QString unit;
+    pdf::PDFReal converted = 0.0;
+    if (line.kind == pdf::PDFMarkupKind::Length)
+    {
+        basis = pdf::PDFAssemblyBasis::Length;
+        unit = pdf::PDFEstimator::convertLength(1.0, line.takeoffUnit, QStringLiteral("m"), converted) ? line.takeoffUnit : QString();
+    }
+    else if (line.kind == pdf::PDFMarkupKind::Area)
+    {
+        basis = pdf::PDFAssemblyBasis::Area;
+        unit = pdf::PDFEstimator::convertArea(1.0, line.takeoffUnit, QStringLiteral("sq m"), converted) ? line.takeoffUnit : QString();
+    }
+    addAssembly(line.takeoffLabel, basis, unit);
+}
+
 void PDFEstimateLibraryDialog::selectAssembly(const QString& id)
 {
     auto it = std::find_if(m_library.assemblies.cbegin(), m_library.assemblies.cend(), [&id](const pdf::PDFAssembly& assembly) { return assembly.id == id; });

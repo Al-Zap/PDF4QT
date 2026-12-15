@@ -168,6 +168,11 @@ public:
     QToolButton* getAddButton() const { return m_addButton; }
     QListWidget* getAssembliesListWidget() const { return m_assembliesListWidget; }
 
+    /// Shows the assemblies of the price library (on by default). The editor turns
+    /// it off, the prices are kept by the estimator application.
+    void setEstimatingEnabled(bool enabled);
+    bool isEstimatingEnabled() const { return m_estimatingEnabled; }
+
 signals:
     void stampsChanged();
     void estimateLibraryChanged();
@@ -231,6 +236,8 @@ private:
     QToolButton* m_stampsButton = nullptr;
     QToolButton* m_estimateLibraryButton = nullptr;
     QListWidget* m_assembliesListWidget = nullptr;
+    QLabel* m_assembliesLabel = nullptr;
+    bool m_estimatingEnabled = true;
     QLabel* m_hintLabel = nullptr;
     QFileSystemWatcher* m_fileSystemWatcher = nullptr;
 };

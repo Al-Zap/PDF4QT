@@ -129,6 +129,12 @@ public:
     /// the workbook are refreshed in place and other sheets are kept.
     bool exportTakeoffXlsx(const QString& fileName, bool updateExisting, QString* errorMessage);
 
+    /// Enables the estimating of the takeoff (the Estimate view, the exports of the
+    /// estimate and the reports). The editor leaves the estimating to the estimator
+    /// application and turns it off, the estimator keeps it on (default).
+    void setEstimatingEnabled(bool enabled);
+    bool isEstimatingEnabled() const { return m_estimatingEnabled; }
+
     /// Shows the priced estimate of the takeoff instead of the list (or the list)
     void setEstimateVisible(bool visible);
     bool isEstimateVisible() const;
@@ -153,6 +159,14 @@ public:
 
     /// Shows the editor of the price library (for the line of the estimate, see createPriceLibraryDialog)
     void editPriceLibrary(const pdf::PDFEstimateLine* unpricedLine = nullptr);
+
+    /// Fills the model by the lines and the totals of the estimate (priced lines with
+    /// their currency, lines without a price highlighted, the index of the line
+    /// in the role \ref EstimateLineIndexRole, -1 for the totals)
+    static void fillEstimateModel(QStandardItemModel* model, const pdf::PDFEstimate& estimate);
+
+    /// Role of the index of the estimate line in the model of \ref fillEstimateModel
+    static constexpr int EstimateLineIndexRole = Qt::UserRole;
 
     /// Updates the estimate (the price library has been changed)
     void updateEstimate();
@@ -256,6 +270,8 @@ private:
     QSortFilterProxyModel* m_proxyModel;
     QStandardItemModel* m_summaryModel;
     QToolButton* m_estimateButton;
+    std::vector<QAction*> m_estimatingActions;
+    bool m_estimatingEnabled = true;
     QWidget* m_estimatePage;
     QTableView* m_estimateView;
     QStandardItemModel* m_estimateModel;

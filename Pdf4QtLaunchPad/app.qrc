@@ -5,5 +5,6 @@
 		<file alias="app-viewer.svg">../Pdf4QtViewer/app-icon.svg</file>
 		<file alias="app-diff.svg">../Pdf4QtDiff/app-icon.svg</file>
 		<file alias="app-pagemaster.svg">../Pdf4QtPageMaster/app-icon.svg</file>
+		<file alias="app-estimator.svg">../Pdf4QtEstimator/app-icon.svg</file>
     </qresource>
 </RCC>
