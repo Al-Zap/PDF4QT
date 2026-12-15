@@ -2153,6 +2153,17 @@ void PDFEditorMainWindow::createTakeoffItems()
     QAction* assignAction = m_takeoffItemsWidget->getAssignAction();
     m_actionManager->addAdditionalAction(assignAction);
 
+    QAction* reportsAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-takeoff-reports")), tr("Takeoff &Reports..."), this);
+    reportsAction->setObjectName("actionTakeoffReports");
+    reportsAction->setToolTip(tr("Reports of the takeoff from templates - material list, labor summary, quantities by sheet, space or phase - with the company logo and the job, as PDF or Excel"));
+    connect(reportsAction, &QAction::triggered, this, [this]()
+    {
+        if (m_markupsListWidget)
+        {
+            m_markupsListWidget->showReportDialog();
+        }
+    });
+    m_actionManager->addAdditionalAction(reportsAction);
     // Typical multipliers of the sheets, spaces and takeoff items
     m_typicalMultipliersAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-typical-multipliers")), tr("Typical &Multipliers..."), this);
     m_typicalMultipliersAction->setObjectName("actionTypicalMultipliers");
@@ -2173,6 +2184,7 @@ void PDFEditorMainWindow::createTakeoffItems()
         PDFRibbonGroup* group = m_ribbon->getGroup("measure", "takeoff", tr("Takeoff"));
         group->addLargeAction(m_takeoffItemsAction, tr("Takeoff Items"));
         group->addSmallAction(assignAction, tr("Change Item"));
+        group->addSmallAction(reportsAction, tr("Reports"));
         group->addSmallAction(m_typicalMultipliersAction, tr("Multipliers"));
         group->addLargeAction(m_estimateWorksheetAction, tr("Estimate Worksheet"));
     }
