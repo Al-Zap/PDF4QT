@@ -33,12 +33,14 @@
 #include <functional>
 
 class QAction;
+class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
 class QLineEdit;
 class QMenu;
 class QPushButton;
+class QTableWidget;
 class QToolButton;
 class QTreeWidget;
 class QTreeWidgetItem;
@@ -80,9 +82,16 @@ public:
 
     virtual void accept() override;
 
+    /// Adds a row of a property to the table of the properties
+    void addProperty(const pdf::PDFTakeoffProperty& property);
+
+    QTableWidget* getPropertiesTable() const { return m_propertiesTable; }
+    QCheckBox* getRunCheckBox() const { return m_runCheckBox; }
+
 private:
     void updateWidgets();
     void updateColorButton();
+    pdf::PDFTakeoffPropertyList getProperties() const;
 
     pdf::PDFTakeoffItem m_item;
     QLineEdit* m_nameEdit;
@@ -93,8 +102,50 @@ private:
     QComboBox* m_shapeComboBox;
     QDoubleSpinBox* m_markerSizeSpinBox;
     QComboBox* m_assemblyComboBox;
+    QCheckBox* m_runCheckBox;
     QLineEdit* m_descriptionEdit;
+    QTableWidget* m_propertiesTable;
     QColor m_color;
+};
+
+/// Dialog of the own values of the properties of the selected markups (inputs):
+/// a trench deeper than the depth of its item, a pole base of another diameter.
+/// An empty own value means the value of the item.
+class PDF4QTLIBGUILIBSHARED_EXPORT PDFTakeoffInputsDialog : public QDialog
+{
+    Q_OBJECT
+
+private:
+    using BaseClass = QDialog;
+
+public:
+    /// Creates the dialog
+    /// \param itemName Name of the takeoff item
+    /// \param properties Properties of the item
+    /// \param inputs Own values of the markups (of the properties, whose own
+    ///        values are the same in all markups)
+    /// \param differentNames Properties, whose own values differ between the markups
+    /// \param markupCount Number of the edited markups
+    /// \param parent Parent widget
+    explicit PDFTakeoffInputsDialog(const QString& itemName,
+                                    const pdf::PDFTakeoffPropertyList& properties,
+                                    const pdf::PDFTakeoffPropertyList& inputs,
+                                    const QStringList& differentNames,
+                                    int markupCount,
+                                    QWidget* parent);
+    virtual ~PDFTakeoffInputsDialog() override;
+
+    /// Returns the changed own values (an empty value removes the own value)
+    pdf::PDFTakeoffPropertyList getChangedInputs() const;
+
+    QTableWidget* getTable() const { return m_table; }
+
+    virtual void accept() override;
+
+private:
+    pdf::PDFTakeoffPropertyList m_properties;
+    QStringList m_originalValues;
+    QTableWidget* m_table;
 };
 
 /// Dialog choosing a takeoff item of the library (Change Takeoff Item)
@@ -180,6 +231,14 @@ public:
     /// Assigns the item of the library to the annotations of the document (one
     /// step of the undo). Returns the count of the annotations, which got the item.
     int assignItem(const std::vector<pdf::PDFObjectReference>& annotations, const QString& itemId);
+
+    /// Sets the own values of the properties of the markups (see PDFTakeoffItems::setInputs,
+    /// one step of the undo). Returns the count of the changed markups.
+    int setInputs(const std::vector<pdf::PDFObjectReference>& annotations, const pdf::PDFTakeoffPropertyList& inputs);
+
+    /// Edits the own values of the properties of the markups in a dialog. Returns
+    /// false, if the markups have no item with properties or the dialog was cancelled.
+    bool editInputs(const std::vector<pdf::PDFObjectReference>& annotations);
 
     /// Removes the takeoff item from the annotations
     int clearItem(const std::vector<pdf::PDFObjectReference>& annotations);

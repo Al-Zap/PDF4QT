@@ -730,7 +730,8 @@ void ToolChestTest::widgetShowsAssemblies()
     QCOMPARE(first->data(Qt::UserRole).toString(), library.assemblies.front().id);
     QVERIFY(first->text().startsWith("SL1 - "));
     QVERIFY(first->text().endsWith(" / ea"));
-    QVERIFY(first->toolTip().contains("Electrician"));
+    QVERIFY(first->toolTip().contains("LED area light"));
+    QVERIFY(first->toolTip().contains("Labor: 5 hr per ea"));
 
     // A change of the file made in another window is shown
     library.assemblies.pop_back();

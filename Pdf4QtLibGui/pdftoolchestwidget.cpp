@@ -595,6 +595,11 @@ void PDFToolChestWidget::updateAssembliesList()
                 toolTip << tr("%1 %2 %3 x %4").arg(pdf::PDFMarkupsList::formatValue(component.quantity), costItem->unit, costItem->name, pdf::PDFEstimator::formatCurrency(costItem->unitCost));
             }
         }
+        const pdf::PDFReal laborHours = m_estimateLibrary.getLaborHours(assembly);
+        if (laborHours > 0.0)
+        {
+            toolTip << tr("Labor: %1 hr per %2").arg(pdf::PDFMarkupsList::formatValue(laborHours), pdf::PDFEstimator::getAssemblyUnit(assembly));
+        }
         item->setToolTip(toolTip.join(QChar('\n')));
     }
 
