@@ -26,7 +26,7 @@
 #include "pdfviewerglobal.h"
 #include "pdfmarkupslist.h"
 #include "pdfmarkupcolumns.h"
-#include "pdfestimate.h"
+#include "pdfestimateworksheet.h"
 #include "pdfdocument.h"
 
 #include <QWidget>
@@ -52,6 +52,7 @@ class PDFDrawWidgetProxy;
 namespace pdfviewer
 {
 class PDFEstimateLibraryDialog;
+class PDFEstimateWorksheetDialog;
 class PDFMarkupColumnsDialog;
 
 /// Markups list - a table of all comments, markups, counts and measurements
@@ -154,6 +155,16 @@ public:
 
     /// Updates the estimate (the price library has been changed)
     void updateEstimate();
+
+    /// Creates the estimate worksheet of the document (all markups, grouped by the spaces).
+    /// The dialog is owned by the caller, nullptr without a document.
+    PDFEstimateWorksheetDialog* createEstimateWorksheetDialog();
+
+    /// Writes the worksheet into the document (one undo step), nothing if it is unchanged
+    void applyEstimateWorksheet(const pdf::PDFEstimateWorksheet& worksheet);
+
+    /// Shows the estimate worksheet of the document
+    void editEstimateWorksheet();
 
     QTableView* getTableView() const { return m_tableView; }
     QTableView* getSummaryView() const { return m_summaryView; }
