@@ -88,6 +88,8 @@ add_library(Pdf4QtLibGui SHARED
     pdfpagestampdialog.h
     pdfvisualcomparedialog.cpp
     pdfvisualcomparedialog.h
+    pdfrevisionchangesdialog.cpp
+    pdfrevisionchangesdialog.h
     pdfsheetreplacedialog.cpp
     pdfsheetreplacedialog.h
     pdfsheetlinksdialog.cpp
@@ -100,6 +102,8 @@ add_library(Pdf4QtLibGui SHARED
     pdfsheetstitchpickdialog.h
     pdfestimatelibrarydialog.cpp
     pdfestimatelibrarydialog.h
+    pdfagentconnection.cpp
+    pdfagentconnection.h
     pdfassistantwidget.cpp
     pdfassistantwidget.h
     pdfmarkupslistwidget.cpp

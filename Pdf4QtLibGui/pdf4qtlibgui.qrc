@@ -151,6 +151,7 @@
         <file>resources/ribbon-compare.svg</file>
         <file>resources/ribbon-create-pdf.svg</file>
         <file>resources/ribbon-replace-sheets.svg</file>
+        <file>resources/ribbon-revision-changes.svg</file>
         <file>resources/ribbon-stitch-sheets.svg</file>
         <file>resources/ribbon-write-back-sheets.svg</file>
         <file>resources/ribbon-split-view.svg</file>
@@ -167,6 +168,7 @@
         <file>resources/ribbon-ribbon-expand.svg</file>
         <file>resources/ribbon-text-blocks.svg</file>
         <file>resources/ribbon-assistant.svg</file>
+        <file>resources/ribbon-agent-connection.svg</file>
         <file>resources/ribbon-comments-list.svg</file>
         <file>resources/ribbon-markups-list.svg</file>
         <file>resources/ribbon-markup-layers.svg</file>

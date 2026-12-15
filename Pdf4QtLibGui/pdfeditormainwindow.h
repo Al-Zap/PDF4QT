@@ -107,6 +107,7 @@ public:
     virtual void showEvent(QShowEvent* event) override;
 
     PDFProgramController* getProgramController() const { return m_programController; }
+    PDFAssistantWidget* getAssistantWidget() const { return m_assistantWidget; }
 
     virtual void updateUI(bool fullUpdate) override;
     virtual QMenu* addToolMenu(QString name, pdf::PDFPlugin::PluginMenuLocation location) override;
@@ -215,6 +216,7 @@ private:
     PDFAssistantWidget* m_assistantWidget = nullptr;
     QDockWidget* m_assistantDockWidget = nullptr;
     QAction* m_assistantAction = nullptr;
+    QAction* m_agentConnectionAction = nullptr;
     PDFToolChestWidget* m_toolChestWidget = nullptr;
     QDockWidget* m_toolChestDockWidget = nullptr;
     QAction* m_toolChestAction = nullptr;
@@ -251,6 +253,7 @@ private:
     QAction* m_exportToExcelAction = nullptr;
     QAction* m_exportToPowerPointAction = nullptr;
     QAction* m_replaceSheetsAction = nullptr;
+    QAction* m_revisionChangesAction = nullptr;
     QAction* m_sheetLinksAction = nullptr;
     QAction* m_removeSheetLinksAction = nullptr;
     QAction* m_checkForUpdatesAction = nullptr;

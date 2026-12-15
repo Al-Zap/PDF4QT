@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "pdfeditormainwindow.h"
+#include "pdfagentconnection.h"
 #include "ui_pdfeditormainwindow.h"
 
 #include "pdfaboutdialog.h"
@@ -491,6 +492,13 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     m_replaceSheetsAction->setToolTip(tr("Replace sheets by a new revision and keep the markups, counts, measurements and scales"));
     ui->menuTools->addAction(m_replaceSheetsAction);
     m_actionManager->setAction(PDFActionManager::ReplaceSheets, m_replaceSheetsAction);
+
+    // Quantities of the takeoff compared with the takeoff before the revision
+    m_revisionChangesAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-revision-changes")), tr("Re&vision Changes..."), this);
+    m_revisionChangesAction->setObjectName("actionRevisionChanges");
+    m_revisionChangesAction->setToolTip(tr("Quantities, which changed since the takeoff before the revision (counts, lengths, areas, cost), markups in the changed areas of the drawings and a change order report"));
+    ui->menuTools->addAction(m_revisionChangesAction);
+    m_actionManager->setAction(PDFActionManager::RevisionChanges, m_revisionChangesAction);
 
     // Second pane next to the document (another place of the document, or another file)
     m_splitViewAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-split-view")), tr("S&plit View"), this);
@@ -1119,6 +1127,22 @@ void PDFEditorMainWindow::createRibbon()
                                      "Needs your own API key of the Claude API; the parts of the document it reads are sent to Anthropic."));
     m_actionManager->addAdditionalAction(m_assistantAction);
 
+    m_agentConnectionAction = new QAction(Helper::getIcon(QStringLiteral("ribbon-agent-connection")), tr("A&gent Connection..."), this);
+    m_agentConnectionAction->setObjectName("actionAgentConnection");
+    m_agentConnectionAction->setToolTip(tr("Let AI agents (Grok Bot, Claude Desktop, Claude Code...) use the editor: count fixtures, measure, add markups and export the takeoff"));
+    connect(m_agentConnectionAction, &QAction::triggered, this, [this]()
+    {
+        if (PDFAgentController* controller = PDFAgentController::getInstance(this))
+        {
+            controller->showDialog(this);
+        }
+        else
+        {
+            QMessageBox::information(this, tr("Agent Connection"), tr("The agent connection is available in the editor window with tabs."));
+        }
+    });
+    m_actionManager->addAdditionalAction(m_agentConnectionAction);
+
     m_collapseRibbonAction = new QAction(Helper::getIcon(QStringLiteral("ribbon-ribbon-collapse")), tr("&Collapse the Ribbon"), this);
     m_collapseRibbonAction->setObjectName("actionCollapseRibbon");
     m_collapseRibbonAction->setCheckable(true);
@@ -1194,6 +1218,7 @@ void PDFEditorMainWindow::createRibbon()
 
     group = m_ribbon->getGroup("home", "assistant", tr("Assistant"));
     group->addLargeAction(m_assistantAction, tr("AI Assistant"));
+    group->addLargeAction(m_agentConnectionAction, tr("Agent Connection"));
 
     // Edit
     group = m_ribbon->getGroup("edit", "undo", tr("Undo"));
@@ -1260,6 +1285,7 @@ void PDFEditorMainWindow::createRibbon()
     group->addLargeAction(m_compareDocumentsAction, tr("Compare Documents"));
     group->addLargeAction(m_revisionOverlayAction, tr("Overlay Revision"));
     group->addLargeAction(m_replaceSheetsAction, tr("Replace Sheets"));
+    group->addLargeAction(m_revisionChangesAction, tr("Revision Changes"));
 
     // Measure: filled by the measuring plugin (scale, lengths, areas, angles)
     m_ribbon->getGroup("measure", "scale", tr("Scale"));

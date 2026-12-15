@@ -681,12 +681,18 @@ PDFMarkupsSummaryItems PDFMarkupsList::summarize(const PDFMarkupsListItems& item
             isAssemblyMixed[std::distance(summary.begin(), it)] = true;
         }
 
-        // Numeric properties of the takeoff item, evaluated for the markup
+        // Quantities of the takeoff item (formula properties), evaluated for the markup; plain
+        // inputs such as Width or Depth are not quantities, their sum would mean nothing
         if (!item.takeoffProperties.empty() || !item.takeoffInputs.empty())
         {
             PDFTakeoffFormulaContext context(item);
             for (const PDFTakeoffProperty& property : context.getProperties())
             {
+                if (!property.isFormula())
+                {
+                    continue;
+                }
+
                 bool found = false;
                 const PDFExpression::Value value = context.getPropertyValue(property.name, found);
                 PDFReal number = 0.0;
@@ -1416,6 +1422,16 @@ qreal PDFMarkupsListHelper::drawTable(QPdfWriter* writer,
 
     painter->setFont(normalFont);
     return y;
+}
+
+qreal PDFMarkupsList::drawReportTable(QPdfWriter* writer,
+                                      QPainter* painter,
+                                      const std::vector<QStringList>& table,
+                                      const std::vector<qreal>& columnWeights,
+                                      qreal y,
+                                      const QRectF& pageRect)
+{
+    return PDFMarkupsListHelper::drawTable(writer, painter, table, columnWeights, y, pageRect);
 }
 
 bool PDFMarkupsList::writePdfReport(const QString& fileName, const QString& title, const PDFMarkupsListItems& items, QString* errorMessage)
