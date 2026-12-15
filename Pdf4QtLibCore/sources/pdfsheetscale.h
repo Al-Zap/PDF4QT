@@ -53,7 +53,7 @@ public:
     /// Scale note found in the text of a sheet. The scale is "paperValue paperUnit
     /// on the paper is realValue realUnit in the reality". Units are "in", "ft",
     /// "mm", "cm" and "m" (the identifiers of the length units of the measurements).
-    struct Note
+    struct PDF4QTLIBCORESHARED_EXPORT Note
     {
         Kind kind = Kind::Scale;
         QString text;                   ///< Text of the note as written on the sheet
