@@ -534,7 +534,7 @@ void PDFMarkupColumnSet::setValue(PDFDocumentBuilder* builder, PDFObjectReferenc
 QStringList PDFMarkupColumnSet::getBuiltInNames()
 {
     return { "Length", "Perimeter", "Area", "Count", "Angle",
-             "LengthFt", "PerimeterFt", "AreaSqFt", "LengthM", "PerimeterM", "AreaSqM",
+             "LengthFt", "PerimeterFt", "AreaSqFt", "LengthM", "PerimeterM", "AreaSqM", "Drops",
              "Page", "Type", "Subject", "Kind", "Sheet", "Space", "Layer", "Author", "Status", "Comment" };
 }
 
@@ -552,6 +552,7 @@ QString PDFMarkupColumnSet::getBuiltInDescription(const QString& name)
     if (key == "lengthm") { return PDFTranslationContext::tr("Length converted to meters"); }
     if (key == "perimeterm") { return PDFTranslationContext::tr("Perimeter converted to meters"); }
     if (key == "areasqm") { return PDFTranslationContext::tr("Area converted to square meters"); }
+    if (key == "drops") { return PDFTranslationContext::tr("Drops of a conduit / wire run - fixtures touched by the run"); }
     if (key == "page") { return PDFTranslationContext::tr("Page number"); }
     if (key == "type") { return PDFTranslationContext::tr("Type - fixture type of a count marker or the subject"); }
     if (key == "subject") { return PDFTranslationContext::tr("Subject of the markup"); }
@@ -595,6 +596,7 @@ PDFExpression::Value PDFMarkupColumnSet::getBuiltInValue(const PDFMarkupsListIte
     if (key == "lengthm") { return length(QStringLiteral("m")); }
     if (key == "perimeterm") { return perimeter(QStringLiteral("m")); }
     if (key == "areasqm") { return area(QStringLiteral("sq m")); }
+    if (key == "drops") { return number(item.takeoffRun, PDFReal(item.drops)); }
     if (key == "page") { return Value::createNumber(PDFReal(item.pageIndex + 1)); }
 
     auto text = [](const QString& value) { return value.isEmpty() ? Value::createBlank() : Value::createText(value); };
