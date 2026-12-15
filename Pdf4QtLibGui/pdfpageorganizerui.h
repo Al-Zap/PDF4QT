@@ -35,6 +35,7 @@
 
 class QAction;
 class QListView;
+class QMenu;
 class QWidget;
 
 namespace pdf
@@ -101,6 +102,28 @@ public:
     ///          means the end), or -1, if the user cancelled the dialog
     static pdf::PDFInteger askInsertPosition(QWidget* parent, pdf::PDFInteger pageCount, pdf::PDFInteger defaultPage);
 
+    /// Page folders (bookmarks of the sheets grouped in folders, PDFPageFolders):
+    /// moves the pages, which the actions work on, into the folder (created, if needed)
+    void moveSelectedPagesToFolder(const QString& folderName);
+
+    /// Takes the pages, which the actions work on, out of their folders
+    void removeSelectedPagesFromFolders();
+
+    /// Moves the sheets into folders by the disciplines of their sheet numbers
+    void createDisciplineFolders();
+
+    /// Renames the folder
+    void renameFolder(const QString& folderName, const QString& newName);
+
+    /// Removes the folder (its bookmarks stay at the top level)
+    void removeFolder(const QString& folderName);
+
+    /// Fills the menu with the commands of the page folders
+    void fillFolderMenu(QMenu* menu);
+
+    /// Sets the folder shown in the thumbnails (Rename / Remove Folder work on it)
+    void setCurrentFolder(const QString& folderName) { m_currentFolder = folderName; }
+
 signals:
     void documentModified(pdf::PDFModifiedDocument document);
 
@@ -154,6 +177,7 @@ private:
     bool m_thumbnailsActive = false;
     QString m_lastDirectory;
     std::function<QString()> m_fileNameProvider;
+    QString m_currentFolder;
 };
 
 }   // namespace pdfviewer

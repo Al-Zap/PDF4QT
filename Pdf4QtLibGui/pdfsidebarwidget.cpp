@@ -22,6 +22,7 @@
 
 #include "pdfsidebarwidget.h"
 #include "pdfpageorganizerui.h"
+#include "pdfpagefolders.h"
 #include "ui_pdfsidebarwidget.h"
 
 #include "pdfviewersettings.h"
@@ -42,6 +43,8 @@
 #include "pdfwidgetannotation.h"
 
 #include <QMenu>
+#include <QComboBox>
+#include <QToolButton>
 #include <QLabel>
 #include <QAction>
 #include <QFileDialog>
@@ -150,6 +153,36 @@ PDFSidebarWidget::PDFSidebarWidget(pdf::PDFDrawWidgetProxy* proxy,
     {
         m_pageOrganizer = new PDFPageOrganizerUI(proxy, ui->thumbnailsListView, m_thumbnailsModel, this);
         connect(m_pageOrganizer, &PDFPageOrganizerUI::documentModified, this, &PDFSidebarWidget::documentModified);
+
+        // Page folders: filter of the thumbnails and the commands of the folders
+        QWidget* folderWidget = new QWidget(ui->thumbnailsPage);
+        folderWidget->setObjectName("thumbnailsFolderWidget");
+        QHBoxLayout* folderLayout = new QHBoxLayout(folderWidget);
+        folderLayout->setContentsMargins(ui->thumbnailsToolbarLayout->contentsMargins().left(), 0, ui->thumbnailsToolbarLayout->contentsMargins().right(), ui->thumbnailsToolbarLayout->contentsMargins().bottom());
+        m_thumbnailsFolderComboBox = new QComboBox(folderWidget);
+        m_thumbnailsFolderComboBox->setObjectName("thumbnailsFolderComboBox");
+        m_thumbnailsFolderComboBox->setToolTip(tr("Show the pages of a folder (folders are bookmarks of the sheets)"));
+        m_thumbnailsFolderComboBox->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        m_thumbnailsFolderComboBox->setMinimumContentsLength(8);
+        m_thumbnailsFolderComboBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        QToolButton* folderButton = new QToolButton(folderWidget);
+        folderButton->setObjectName("thumbnailsFolderButton");
+        folderButton->setText(tr("Folders"));
+        folderButton->setToolTip(tr("Move the selected pages to a folder, create folders by discipline, rename or remove a folder"));
+        folderButton->setPopupMode(QToolButton::InstantPopup);
+        QMenu* folderMenu = new QMenu(folderButton);
+        folderMenu->setObjectName("thumbnailsFolderMenu");
+        folderButton->setMenu(folderMenu);
+        connect(folderMenu, &QMenu::aboutToShow, this, [this, folderMenu]()
+        {
+            folderMenu->clear();
+            m_pageOrganizer->fillFolderMenu(folderMenu);
+        });
+        folderLayout->addWidget(m_thumbnailsFolderComboBox, 1);
+        folderLayout->addWidget(folderButton);
+        ui->thumbnailsLayout->insertWidget(1, folderWidget);
+        connect(m_thumbnailsFolderComboBox, &QComboBox::currentIndexChanged, this, &PDFSidebarWidget::applyThumbnailsFolderFilter);
+        updateThumbnailsFolders();
     }
 
     // Optional content
@@ -260,6 +293,7 @@ void PDFSidebarWidget::setDocument(const pdf::PDFModifiedDocument& document, con
     {
         m_pageOrganizer->setDocument(document);
     }
+    updateThumbnailsFolders();
 
     // Update optional content
     m_optionalContentTreeModel->setDocument(document);
@@ -1274,6 +1308,79 @@ void PDFSidebarWidget::openAttachment(const pdf::PDFFileSpecification* fileSpeci
     if (!QDesktopServices::openUrl(QUrl::fromLocalFile(attachmentFileName)))
     {
         QMessageBox::warning(this, tr("Open Attachment"), tr("Opening attachment '%1' failed.").arg(fileName));
+    }
+}
+
+void PDFSidebarWidget::updateThumbnailsFolders()
+{
+    if (!m_thumbnailsFolderComboBox)
+    {
+        return;
+    }
+
+    // The folder shown before stays chosen, if it still exists
+    const QVariant current = m_thumbnailsFolderComboBox->currentData();
+    const pdf::PDFPageFolders::Folders folders = pdf::PDFPageFolders::getFolders(m_document);
+
+    QSignalBlocker blocker(m_thumbnailsFolderComboBox);
+    m_thumbnailsFolderComboBox->clear();
+    m_thumbnailsFolderComboBox->addItem(tr("All Pages"), QVariant());
+    for (const pdf::PDFPageFolders::Folder& folder : folders)
+    {
+        m_thumbnailsFolderComboBox->addItem(tr("%1 (%2)").arg(folder.name).arg(folder.pages.size()), folder.name);
+    }
+    if (!folders.empty())
+    {
+        const size_t unfiledCount = pdf::PDFPageFolders::getUnfiledPages(m_document, folders).size();
+        m_thumbnailsFolderComboBox->addItem(tr("Not in a Folder (%1)").arg(unfiledCount), QString());
+    }
+
+    const int index = current.isValid() ? m_thumbnailsFolderComboBox->findData(current) : 0;
+    m_thumbnailsFolderComboBox->setCurrentIndex(qMax(index, 0));
+    m_thumbnailsFolderComboBox->setEnabled(!folders.empty());
+    applyThumbnailsFolderFilter();
+}
+
+void PDFSidebarWidget::applyThumbnailsFolderFilter()
+{
+    if (!m_thumbnailsFolderComboBox)
+    {
+        return;
+    }
+
+    const QVariant data = m_thumbnailsFolderComboBox->currentData();
+    const pdf::PDFPageFolders::Folders folders = pdf::PDFPageFolders::getFolders(m_document);
+    const QString folderName = data.isValid() ? data.toString() : QString();
+    if (m_pageOrganizer)
+    {
+        m_pageOrganizer->setCurrentFolder(folderName);
+    }
+
+    // Pages shown: all, pages of the folder, or pages not in any folder
+    std::vector<pdf::PDFInteger> shownPages;
+    const bool showAll = !data.isValid() || folders.empty();
+    if (!showAll && folderName.isEmpty())
+    {
+        shownPages = pdf::PDFPageFolders::getUnfiledPages(m_document, folders);
+    }
+    else if (!showAll)
+    {
+        for (const pdf::PDFPageFolders::Folder& folder : folders)
+        {
+            if (folder.name == folderName)
+            {
+                shownPages = folder.pages;
+                break;
+            }
+        }
+    }
+
+    const int rowCount = m_thumbnailsModel->rowCount(QModelIndex());
+    for (int row = 0; row < rowCount; ++row)
+    {
+        const pdf::PDFInteger pageIndex = m_thumbnailsModel->getPageIndex(m_thumbnailsModel->index(row, 0, QModelIndex()));
+        const bool hidden = !showAll && !std::binary_search(shownPages.cbegin(), shownPages.cend(), pageIndex);
+        ui->thumbnailsListView->setRowHidden(row, hidden);
     }
 }
 

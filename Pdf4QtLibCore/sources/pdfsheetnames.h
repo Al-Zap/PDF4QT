@@ -126,6 +126,13 @@ public:
     /// \param settings Settings
     static void apply(PDFDocumentBuilder* builder, const PDFDocument* document, const SheetNames& names, const Settings& settings);
 
+    /// Returns index of the page, which the bookmark goes to, or -1 (bookmarks with
+    /// other actions, named destinations not found, invalid pages)
+    static PDFInteger getDestinationPageIndex(const PDFDocument* document, const PDFOutlineItem* item);
+
+    /// Returns true, if the title is a default bookmark of a CAD application (Sheets and Views, Layout1, Model)
+    static bool isGenericBookmark(const QString& title);
+
 private:
     struct TitleBlockLine;
 
@@ -135,9 +142,7 @@ private:
     static bool isExcludedLine(const QString& text);
     static bool isTitleLabel(const QString& text);
     static bool isTitleStart(const QString& text);
-    static bool isGenericBookmark(const QString& title);
     static bool isGenericOutline(const PDFOutlineItem* item);
-    static PDFInteger getDestinationPageIndex(const PDFDocument* document, const PDFOutlineItem* item);
     static void writePageLabels(PDFDocumentBuilder* builder, const SheetNames& names);
     static void writeBookmarks(PDFDocumentBuilder* builder, const PDFDocument* document, const SheetNames& names, BookmarkMode mode);
 };
