@@ -28,5 +28,6 @@
         <file>round-corners.svg</file>
         <file>convert-markup.svg</file>
         <file>drawing-line.svg</file>
+        <file>auto-takeoff.svg</file>
     </qresource>
 </RCC>
