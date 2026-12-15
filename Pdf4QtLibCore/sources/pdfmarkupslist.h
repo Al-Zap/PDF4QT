@@ -29,8 +29,10 @@
 #include "pdfmarkupattachments.h"
 
 #include <QColor>
+#include <QPolygonF>
 #include <QRectF>
 #include <QDateTime>
+#include <QJsonObject>
 #include <QStringList>
 
 #include <array>
@@ -106,6 +108,31 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFMarkupColumnValue
     bool hasNumber() const { return !std::isnan(number); }
 };
 
+/// Property of a takeoff item (see PDFTakeoffItems) - an input, which the estimate
+/// uses (Depth = 3 ft, Width = 2 ft, Conductors = 3, Waste % = 10), or a formula
+/// over the measured quantities and the other properties (a value starting with '=',
+/// for example "= [Length] * [Width] * [Depth] / 27" cubic yards of spoil).
+/// A markup can override the value of a property by its own input.
+struct PDF4QTLIBCORESHARED_EXPORT PDFTakeoffProperty
+{
+    QString name;
+    QString value;              ///< Value, or a formula starting with '='
+    QString unit;               ///< Unit shown with the value (ft, in, CY, ...)
+
+    bool operator==(const PDFTakeoffProperty&) const = default;
+
+    /// Returns true, if the value is a formula (starts with '=')
+    bool isFormula() const;
+
+    /// Returns the formula without the leading '=' (empty, if the value is not a formula)
+    QString getFormula() const;
+
+    QJsonObject toJson() const;
+    static PDFTakeoffProperty fromJson(const QJsonObject& object);
+};
+
+using PDFTakeoffPropertyList = std::vector<PDFTakeoffProperty>;
+
 /// Single markup of the document (a row of the markups list)
 struct PDF4QTLIBCORESHARED_EXPORT PDFMarkupsListItem
 {
@@ -143,6 +170,14 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFMarkupsListItem
     QString takeoffItemId;
     QString takeoffItemPath;    ///< Folder and name of the takeoff item ("Site Lighting/Poles/SL1")
     QString takeoffAssemblyId;  ///< Assembly of the price library linked to the takeoff item
+    PDFTakeoffPropertyList takeoffProperties;   ///< Properties of the takeoff item (as written into the markup)
+    PDFTakeoffPropertyList takeoffInputs;       ///< Own values of the properties of this markup (name and value)
+
+    /// Conduit / wire run with drops (the takeoff item is a run, see PDFTakeoffRuns)
+    bool takeoffRun = false;
+    QPolygonF runPoints;                        ///< Points of the run in the page coordinates
+    int drops = 0;                              ///< Count of the fixtures, to which the run drops
+    std::vector<PDFObjectReference> dropFixtures;   ///< Fixtures (count markers), to which the run drops
 
     /// Custom columns of the document (the same object for all items of a document,
     /// nullptr if the document has no custom columns) and the values of this markup
@@ -178,6 +213,21 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFMarkupsSummaryItem
     std::array<int, size_t(PDFMarkupStatus::LastStatus)> statusCounts = { };
     QString takeoffItemId;      ///< Takeoff item of the markups of the row (of the first markup with an item)
     QString assemblyId;         ///< Assembly linked to the takeoff item, which prices the row (empty = assemblies of the same name)
+    PDFTakeoffPropertyList takeoffProperties;   ///< Properties of the takeoff item of the row (of the first markup with an item)
+    int drops = 0;                              ///< Drops of the runs of the row (see PDFTakeoffRuns)
+    std::vector<size_t> markupIndices;          ///< Indices of the markups of the row in the summarized list
+
+    /// Totals of the numeric properties of the takeoff item over the markups of
+    /// the row (formulas evaluated for each markup), in the order of the properties
+    struct PropertyTotal
+    {
+        QString name;
+        QString unit;
+        PDFReal total = 0.0;
+        int errorCount = 0;     ///< Number of markups, whose formula gives an error
+        QString error;          ///< First error
+    };
+    std::vector<PropertyTotal> propertyTotals;
 
     /// Totals of the custom columns (sum or average, see PDFMarkupColumn::total),
     /// in the order of the columns; NaN for the columns without a total or without
@@ -296,8 +346,12 @@ public:
     /// table can be summed up in a spreadsheet.
     static std::vector<QStringList> createTable(const PDFMarkupsListItems& items);
 
+    /// Returns the text of the totals of the properties of the takeoff item of the row ("Spoil: 33.3 CY; ...")
+    static QString getPropertyTotalsText(const PDFMarkupsSummaryItem& item);
+
     /// Creates the table of the takeoff summary (header + one row for each summary row).
-    /// If the rows are grouped by the spaces, the first column is the space.
+    /// If the rows are grouped by the spaces, the first column is the space, the
+    /// last column has the totals of the properties of the takeoff items (if any).
     static std::vector<QStringList> createSummaryTable(const PDFMarkupsSummaryItems& items);
 
     /// Escapes the field of a CSV file. Fields starting with a character, which

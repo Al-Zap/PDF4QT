@@ -23,11 +23,13 @@
 #include "pdfestimatelibrarydialog.h"
 #include "pdfwidgetutils.h"
 #include "pdfutils.h"
+#include "pdfexpression.h"
 
 #include <QDir>
 #include <QFile>
 #include <QLabel>
 #include <QLineEdit>
+#include <QLocale>
 #include <QComboBox>
 #include <QTabWidget>
 #include <QFormLayout>
@@ -58,6 +60,8 @@ public:
         ItemColumnCategory,
         ItemColumnUnit,
         ItemColumnUnitCost,
+        ItemColumnLaborHours,
+        ItemColumnCrew,
         ItemColumnCount
     };
 
@@ -68,6 +72,9 @@ public:
         ComponentColumnUnit,
         ComponentColumnUnitCost,
         ComponentColumnExtended,
+        ComponentColumnWaste,
+        ComponentColumnFormula,
+        ComponentColumnLaborHours,
         ComponentColumnCount
     };
 
@@ -130,7 +137,7 @@ PDFEstimateLibraryDialog::PDFEstimateLibraryDialog(pdf::PDFEstimateLibrary libra
     m_itemsTable = new QTableWidget(itemsPage);
     m_itemsTable->setObjectName("costItemsTable");
     m_itemsTable->setColumnCount(PDFEstimateLibraryDialogHelper::ItemColumnCount);
-    m_itemsTable->setHorizontalHeaderLabels({ tr("Name"), tr("Category"), tr("Unit"), tr("Unit Cost") });
+    m_itemsTable->setHorizontalHeaderLabels({ tr("Name"), tr("Category"), tr("Unit"), tr("Unit Cost"), tr("Labor hr / Unit"), tr("Crew") });
     m_itemsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_itemsTable->setSelectionMode(QAbstractItemView::SingleSelection);
     m_itemsTable->verticalHeader()->hide();
@@ -139,6 +146,9 @@ PDFEstimateLibraryDialog::PDFEstimateLibraryDialog(pdf::PDFEstimateLibrary libra
     m_itemsTable->setColumnWidth(PDFEstimateLibraryDialogHelper::ItemColumnCategory, characterWidth * 16);
     m_itemsTable->setColumnWidth(PDFEstimateLibraryDialogHelper::ItemColumnUnit, characterWidth * 8);
     m_itemsTable->setColumnWidth(PDFEstimateLibraryDialogHelper::ItemColumnUnitCost, characterWidth * 14);
+    m_itemsTable->setColumnWidth(PDFEstimateLibraryDialogHelper::ItemColumnLaborHours, characterWidth * 14);
+    m_itemsTable->setColumnWidth(PDFEstimateLibraryDialogHelper::ItemColumnCrew, characterWidth * 18);
+    m_itemsTable->horizontalHeaderItem(PDFEstimateLibraryDialogHelper::ItemColumnLaborHours)->setToolTip(tr("Labor unit - hours to install one unit of the item. The estimate adds the labor of its crew."));
 
     QPushButton* addItemButton = new QPushButton(tr("Add Item"), itemsPage);
     addItemButton->setObjectName("addCostItemButton");
@@ -206,7 +216,7 @@ PDFEstimateLibraryDialog::PDFEstimateLibraryDialog(pdf::PDFEstimateLibrary libra
     m_componentsTable = new QTableWidget(m_assemblyEditor);
     m_componentsTable->setObjectName("assemblyComponentsTable");
     m_componentsTable->setColumnCount(PDFEstimateLibraryDialogHelper::ComponentColumnCount);
-    m_componentsTable->setHorizontalHeaderLabels({ tr("Item"), tr("Qty per Unit"), tr("Unit"), tr("Unit Cost"), tr("Extended") });
+    m_componentsTable->setHorizontalHeaderLabels({ tr("Item"), tr("Qty per Unit"), tr("Unit"), tr("Unit Cost"), tr("Extended"), tr("Waste %"), tr("Formula (per markup)"), tr("Labor hr") });
     m_componentsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_componentsTable->setSelectionMode(QAbstractItemView::SingleSelection);
     m_componentsTable->verticalHeader()->hide();
@@ -215,6 +225,14 @@ PDFEstimateLibraryDialog::PDFEstimateLibraryDialog(pdf::PDFEstimateLibrary libra
     m_componentsTable->setColumnWidth(PDFEstimateLibraryDialogHelper::ComponentColumnUnit, characterWidth * 6);
     m_componentsTable->setColumnWidth(PDFEstimateLibraryDialogHelper::ComponentColumnUnitCost, characterWidth * 12);
     m_componentsTable->setColumnWidth(PDFEstimateLibraryDialogHelper::ComponentColumnExtended, characterWidth * 12);
+    m_componentsTable->setColumnWidth(PDFEstimateLibraryDialogHelper::ComponentColumnWaste, characterWidth * 8);
+    m_componentsTable->setColumnWidth(PDFEstimateLibraryDialogHelper::ComponentColumnFormula, characterWidth * 28);
+    m_componentsTable->setColumnWidth(PDFEstimateLibraryDialogHelper::ComponentColumnLaborHours, characterWidth * 10);
+    m_componentsTable->horizontalHeaderItem(PDFEstimateLibraryDialogHelper::ComponentColumnLaborHours)->setToolTip(tr("Labor unit of the item in this assembly (empty = labor unit of the cost item)"));
+    m_componentsTable->horizontalHeaderItem(PDFEstimateLibraryDialogHelper::ComponentColumnFormula)->setToolTip(
+        tr("Quantity of the item for each markup instead of the quantity per unit, for example Ceil([Length] / 10) or "
+           "[Length] * [Width] * [Depth] / 27. It can use Qty (quantity of the assembly), Length, Area, Perimeter, Count, "
+           "the properties of the takeoff item and the custom columns."));
 
     m_addComponentComboBox = new QComboBox(m_assemblyEditor);
     m_addComponentComboBox->setObjectName("addComponentComboBox");
@@ -248,8 +266,100 @@ PDFEstimateLibraryDialog::PDFEstimateLibraryDialog(pdf::PDFEstimateLibrary libra
     assembliesLayout->addLayout(assemblyListLayout);
     assembliesLayout->addWidget(m_assemblyEditor, 1);
 
+    // Page of the labor: crews and difficulty factors
+    QWidget* laborPage = new QWidget(m_tabWidget);
+    m_crewsTable = new QTableWidget(laborPage);
+    m_crewsTable->setObjectName("crewsTable");
+    m_crewsTable->setColumnCount(2);
+    m_crewsTable->setHorizontalHeaderLabels({ tr("Crew"), tr("Rate per Hour") });
+    m_crewsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_crewsTable->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_crewsTable->verticalHeader()->hide();
+    m_crewsTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    m_crewsTable->setColumnWidth(1, characterWidth * 16);
+    QPushButton* addCrewButton = new QPushButton(tr("Add Crew"), laborPage);
+    addCrewButton->setObjectName("addCrewButton");
+    QPushButton* removeCrewButton = new QPushButton(tr("Delete Crew"), laborPage);
+    removeCrewButton->setObjectName("removeCrewButton");
+    m_defaultCrewComboBox = new QComboBox(laborPage);
+    m_defaultCrewComboBox->setObjectName("defaultCrewComboBox");
+    m_defaultCrewComboBox->setToolTip(tr("Crew of the cost items, which have no crew of their own"));
+
+    QHBoxLayout* crewButtonsLayout = new QHBoxLayout();
+    crewButtonsLayout->addWidget(addCrewButton);
+    crewButtonsLayout->addWidget(removeCrewButton);
+    crewButtonsLayout->addSpacing(characterWidth * 3);
+    crewButtonsLayout->addWidget(new QLabel(tr("Default crew:"), laborPage));
+    crewButtonsLayout->addWidget(m_defaultCrewComboBox, 1);
+
+    m_factorsTable = new QTableWidget(laborPage);
+    m_factorsTable->setObjectName("laborFactorsTable");
+    m_factorsTable->setColumnCount(3);
+    m_factorsTable->setHorizontalHeaderLabels({ tr("Difficulty Factor"), tr("Added Labor %"), tr("Whole Job") });
+    m_factorsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_factorsTable->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_factorsTable->verticalHeader()->hide();
+    m_factorsTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    m_factorsTable->setColumnWidth(1, characterWidth * 16);
+    m_factorsTable->setColumnWidth(2, characterWidth * 12);
+    QPushButton* addFactorButton = new QPushButton(tr("Add Factor"), laborPage);
+    addFactorButton->setObjectName("addLaborFactorButton");
+    QPushButton* removeFactorButton = new QPushButton(tr("Delete Factor"), laborPage);
+    removeFactorButton->setObjectName("removeLaborFactorButton");
+    QPushButton* importLaborButton = new QPushButton(tr("Import Labor Units..."), laborPage);
+    importLaborButton->setObjectName("importLaborUnitsButton");
+    importLaborButton->setToolTip(tr("Import labor units from a CSV file with the columns Item, Unit, Hours (optional Per, for example 100 for hours per 100 ft, and Crew)"));
+
+    QHBoxLayout* factorButtonsLayout = new QHBoxLayout();
+    factorButtonsLayout->addWidget(addFactorButton);
+    factorButtonsLayout->addWidget(removeFactorButton);
+    factorButtonsLayout->addStretch();
+    factorButtonsLayout->addWidget(importLaborButton);
+
+    QLabel* laborHintLabel = new QLabel(tr("Labor units (hours per unit) are set on the cost items or in the assemblies, the estimate adds the hours times the rate of the crew. "
+                                           "A factor of the whole job multiplies all labor (night work). Other factors are used by takeoff items and markups, "
+                                           "whose property \"Labor Factor\" names them (Hand Dig, Night Work) or gives the multiplier (1.25)."), laborPage);
+    laborHintLabel->setWordWrap(true);
+
+    QVBoxLayout* laborLayout = new QVBoxLayout(laborPage);
+    laborLayout->addWidget(laborHintLabel);
+    laborLayout->addWidget(m_crewsTable, 1);
+    laborLayout->addLayout(crewButtonsLayout);
+    laborLayout->addWidget(m_factorsTable, 1);
+    laborLayout->addLayout(factorButtonsLayout);
+
     m_tabWidget->addTab(assembliesPage, tr("Assemblies"));
     m_tabWidget->addTab(itemsPage, tr("Cost Items"));
+    m_tabWidget->addTab(laborPage, tr("Labor"));
+
+    connect(addCrewButton, &QPushButton::clicked, this, [this]()
+    {
+        addCrew(tr("New Crew"), 0.0);
+        const int row = m_crewsTable->rowCount() - 1;
+        m_crewsTable->setCurrentCell(row, 0);
+        m_crewsTable->editItem(m_crewsTable->item(row, 0));
+    });
+    connect(removeCrewButton, &QPushButton::clicked, this, [this]() { removeCrew(m_crewsTable->currentRow()); });
+    connect(addFactorButton, &QPushButton::clicked, this, [this]()
+    {
+        addLaborFactor(tr("New Factor"), 10.0);
+        const int row = m_factorsTable->rowCount() - 1;
+        m_factorsTable->setCurrentCell(row, 0);
+        m_factorsTable->editItem(m_factorsTable->item(row, 0));
+    });
+    connect(removeFactorButton, &QPushButton::clicked, this, [this]() { removeLaborFactor(m_factorsTable->currentRow()); });
+    connect(importLaborButton, &QPushButton::clicked, this, &PDFEstimateLibraryDialog::onImportLaborUnitsClicked);
+    connect(m_crewsTable, &QTableWidget::cellChanged, this, &PDFEstimateLibraryDialog::onCrewCellChanged);
+    connect(m_factorsTable, &QTableWidget::cellChanged, this, &PDFEstimateLibraryDialog::onFactorCellChanged);
+    connect(m_defaultCrewComboBox, &QComboBox::currentIndexChanged, this, [this](int)
+    {
+        if (!m_updating)
+        {
+            m_library.defaultCrewId = m_defaultCrewComboBox->currentData().toString();
+            updateComponentsTable();
+            updateAssembliesList();
+        }
+    });
 
     // Rates of the estimate
     m_taxSpinBox = new QDoubleSpinBox(this);
@@ -316,6 +426,7 @@ PDFEstimateLibraryDialog::PDFEstimateLibraryDialog(pdf::PDFEstimateLibrary libra
     connect(m_taxSpinBox, &QDoubleSpinBox::valueChanged, this, [this](double value) { m_library.materialTaxPercent = value; });
     connect(m_markupSpinBox, &QDoubleSpinBox::valueChanged, this, [this](double value) { m_library.markupPercent = value; });
 
+    updateLaborPage();
     updateItemsTable();
     updateAssembliesList();
     if (m_assembliesList->count() > 0)
@@ -396,6 +507,26 @@ void PDFEstimateLibraryDialog::selectAssembly(const QString& id)
     }
 }
 
+QString PDFEstimateLibraryDialog::getExtendedText(const pdf::PDFAssemblyComponent& component) const
+{
+    const pdf::PDFCostItem* costItem = m_library.findItem(component.itemId);
+    if (!costItem)
+    {
+        return QString();
+    }
+
+    if (component.hasFormula())
+    {
+        return tr("by formula");
+    }
+
+    const pdf::PDFReal quantity = component.quantity * component.getWasteFactor();
+    const pdf::PDFReal laborHours = component.hasLaborHours() ? component.laborHours : costItem->laborHours;
+    const pdf::PDFLaborCrew* crew = m_library.getItemCrew(*costItem);
+    const pdf::PDFReal laborCost = (laborHours > 0.0 && crew) ? quantity * laborHours * crew->rate : 0.0;
+    return pdf::PDFEstimator::formatCurrency(costItem->unitCost * quantity + laborCost);
+}
+
 void PDFEstimateLibraryDialog::addComponent(const QString& itemId, pdf::PDFReal quantity)
 {
     pdf::PDFAssembly* assembly = getSelectedAssemblyMutable();
@@ -424,6 +555,42 @@ void PDFEstimateLibraryDialog::removeComponent(int row)
 void PDFEstimateLibraryDialog::addExample()
 {
     pdf::PDFEstimateLibrary example = pdf::PDFEstimateLibrary::createExample();
+
+    // Crews of the example: a crew of the same name is used, other crews are added
+    for (const pdf::PDFLaborCrew& crew : example.crews)
+    {
+        auto it = std::find_if(m_library.crews.cbegin(), m_library.crews.cend(), [&crew](const pdf::PDFLaborCrew& existingCrew) { return existingCrew.name.compare(crew.name, Qt::CaseInsensitive) == 0; });
+        QString crewId = crew.id;
+        if (it != m_library.crews.cend())
+        {
+            crewId = it->id;
+        }
+        else
+        {
+            m_library.crews.push_back(crew);
+        }
+        for (pdf::PDFCostItem& item : example.items)
+        {
+            if (item.crewId == crew.id || (item.crewId.isEmpty() && crew.id == example.defaultCrewId && !m_library.defaultCrewId.isEmpty()))
+            {
+                item.crewId = crewId;
+            }
+        }
+    }
+    if (m_library.defaultCrewId.isEmpty() || !m_library.findCrew(m_library.defaultCrewId))
+    {
+        auto it = std::find_if(m_library.crews.cbegin(), m_library.crews.cend(), [&](const pdf::PDFLaborCrew& crew) { return crew.name == example.findCrew(example.defaultCrewId)->name; });
+        m_library.defaultCrewId = it != m_library.crews.cend() ? it->id : QString();
+    }
+    for (const pdf::PDFLaborFactor& factor : example.laborFactors)
+    {
+        if (!m_library.findLaborFactorByName(factor.name))
+        {
+            m_library.laborFactors.push_back(factor);
+        }
+    }
+    updateLaborPage();
+
     for (pdf::PDFCostItem& item : example.items)
     {
         m_library.items.push_back(std::move(item));
@@ -499,6 +666,45 @@ void PDFEstimateLibraryDialog::updateItemsTable()
             }
         });
         m_itemsTable->setCellWidget(row, PDFEstimateLibraryDialogHelper::ItemColumnUnitCost, costSpinBox);
+
+        QDoubleSpinBox* laborSpinBox = new QDoubleSpinBox(m_itemsTable);
+        laborSpinBox->setRange(0.0, 1.0e6);
+        laborSpinBox->setDecimals(4);
+        laborSpinBox->setFrame(false);
+        laborSpinBox->setButtonSymbols(QAbstractSpinBox::NoButtons);
+        laborSpinBox->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        laborSpinBox->setValue(item.laborHours);
+        connect(laborSpinBox, &QDoubleSpinBox::valueChanged, this, [this, itemId](double value)
+        {
+            auto it = std::find_if(m_library.items.begin(), m_library.items.end(), [&itemId](const pdf::PDFCostItem& costItem) { return costItem.id == itemId; });
+            if (it != m_library.items.end())
+            {
+                it->laborHours = value;
+                updateComponentsTable();
+                updateAssembliesList();
+            }
+        });
+        m_itemsTable->setCellWidget(row, PDFEstimateLibraryDialogHelper::ItemColumnLaborHours, laborSpinBox);
+
+        QComboBox* crewComboBox = new QComboBox(m_itemsTable);
+        crewComboBox->setFrame(false);
+        crewComboBox->addItem(tr("(Default crew)"), QString());
+        for (const pdf::PDFLaborCrew& crew : m_library.crews)
+        {
+            crewComboBox->addItem(crew.name, crew.id);
+        }
+        crewComboBox->setCurrentIndex(qMax(0, crewComboBox->findData(item.crewId)));
+        connect(crewComboBox, &QComboBox::currentIndexChanged, this, [this, itemId, crewComboBox](int)
+        {
+            auto it = std::find_if(m_library.items.begin(), m_library.items.end(), [&itemId](const pdf::PDFCostItem& costItem) { return costItem.id == itemId; });
+            if (it != m_library.items.end())
+            {
+                it->crewId = crewComboBox->currentData().toString();
+                updateComponentsTable();
+                updateAssembliesList();
+            }
+        });
+        m_itemsTable->setCellWidget(row, PDFEstimateLibraryDialogHelper::ItemColumnCrew, crewComboBox);
     }
 
     if (currentRow >= 0 && currentRow < m_itemsTable->rowCount())
@@ -643,7 +849,7 @@ void PDFEstimateLibraryDialog::updateComponentsTable()
                 const pdf::PDFCostItem* costItem = m_library.findItem(selectedAssembly->components[row].itemId);
                 m_componentsTable->item(row, PDFEstimateLibraryDialogHelper::ComponentColumnUnit)->setText(costItem ? costItem->unit : QString());
                 m_componentsTable->item(row, PDFEstimateLibraryDialogHelper::ComponentColumnUnitCost)->setText(costItem ? pdf::PDFEstimator::formatCurrency(costItem->unitCost) : QString());
-                m_componentsTable->item(row, PDFEstimateLibraryDialogHelper::ComponentColumnExtended)->setText(costItem ? pdf::PDFEstimator::formatCurrency(costItem->unitCost * selectedAssembly->components[row].quantity) : QString());
+                m_componentsTable->item(row, PDFEstimateLibraryDialogHelper::ComponentColumnExtended)->setText(getExtendedText(selectedAssembly->components[row]));
                 updateUnitPrice();
             }
         });
@@ -662,8 +868,7 @@ void PDFEstimateLibraryDialog::updateComponentsTable()
             if (selectedAssembly && size_t(row) < selectedAssembly->components.size())
             {
                 selectedAssembly->components[row].quantity = value;
-                const pdf::PDFCostItem* costItem = m_library.findItem(selectedAssembly->components[row].itemId);
-                m_componentsTable->item(row, PDFEstimateLibraryDialogHelper::ComponentColumnExtended)->setText(costItem ? pdf::PDFEstimator::formatCurrency(costItem->unitCost * value) : QString());
+                m_componentsTable->item(row, PDFEstimateLibraryDialogHelper::ComponentColumnExtended)->setText(getExtendedText(selectedAssembly->components[row]));
                 updateUnitPrice();
             }
         });
@@ -671,7 +876,66 @@ void PDFEstimateLibraryDialog::updateComponentsTable()
 
         m_componentsTable->setItem(row, PDFEstimateLibraryDialogHelper::ComponentColumnUnit, PDFEstimateLibraryDialogHelper::createReadOnlyCell(item ? item->unit : QString()));
         m_componentsTable->setItem(row, PDFEstimateLibraryDialogHelper::ComponentColumnUnitCost, PDFEstimateLibraryDialogHelper::createReadOnlyCell(item ? pdf::PDFEstimator::formatCurrency(item->unitCost) : QString()));
-        m_componentsTable->setItem(row, PDFEstimateLibraryDialogHelper::ComponentColumnExtended, PDFEstimateLibraryDialogHelper::createReadOnlyCell(item ? pdf::PDFEstimator::formatCurrency(item->unitCost * component.quantity) : QString()));
+        m_componentsTable->setItem(row, PDFEstimateLibraryDialogHelper::ComponentColumnExtended, PDFEstimateLibraryDialogHelper::createReadOnlyCell(getExtendedText(component)));
+
+        QDoubleSpinBox* wasteSpinBox = new QDoubleSpinBox(m_componentsTable);
+        wasteSpinBox->setFrame(false);
+        wasteSpinBox->setRange(0.0, 1000.0);
+        wasteSpinBox->setDecimals(1);
+        wasteSpinBox->setButtonSymbols(QAbstractSpinBox::NoButtons);
+        wasteSpinBox->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        wasteSpinBox->setValue(component.wastePercent);
+        connect(wasteSpinBox, &QDoubleSpinBox::valueChanged, this, [this, row](double value)
+        {
+            pdf::PDFAssembly* selectedAssembly = getSelectedAssemblyMutable();
+            if (selectedAssembly && size_t(row) < selectedAssembly->components.size())
+            {
+                selectedAssembly->components[row].wastePercent = value;
+                m_componentsTable->item(row, PDFEstimateLibraryDialogHelper::ComponentColumnExtended)->setText(getExtendedText(selectedAssembly->components[row]));
+                updateUnitPrice();
+            }
+        });
+        m_componentsTable->setCellWidget(row, PDFEstimateLibraryDialogHelper::ComponentColumnWaste, wasteSpinBox);
+
+        QLineEdit* formulaEdit = new QLineEdit(component.formula, m_componentsTable);
+        formulaEdit->setFrame(false);
+        formulaEdit->setPlaceholderText(tr("Qty x quantity per unit"));
+        connect(formulaEdit, &QLineEdit::textEdited, this, [this, row, formulaEdit, quantitySpinBox](const QString& text)
+        {
+            pdf::PDFAssembly* selectedAssembly = getSelectedAssemblyMutable();
+            if (selectedAssembly && size_t(row) < selectedAssembly->components.size())
+            {
+                pdf::PDFAssemblyComponent& editedComponent = selectedAssembly->components[row];
+                editedComponent.formula = text.trimmed();
+                const pdf::PDFExpression expression = pdf::PDFExpression::parse(editedComponent.formula);
+                formulaEdit->setToolTip(editedComponent.hasFormula() && !expression.isValid() ? expression.getError() : QString());
+                formulaEdit->setStyleSheet(editedComponent.hasFormula() && !expression.isValid() ? QStringLiteral("color: red") : QString());
+                quantitySpinBox->setEnabled(!editedComponent.hasFormula());
+                m_componentsTable->item(row, PDFEstimateLibraryDialogHelper::ComponentColumnExtended)->setText(getExtendedText(editedComponent));
+                updateUnitPrice();
+            }
+        });
+        quantitySpinBox->setEnabled(!component.hasFormula());
+        m_componentsTable->setCellWidget(row, PDFEstimateLibraryDialogHelper::ComponentColumnFormula, formulaEdit);
+
+        QLineEdit* laborEdit = new QLineEdit(component.hasLaborHours() ? QString::number(component.laborHours) : QString(), m_componentsTable);
+        laborEdit->setFrame(false);
+        laborEdit->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        laborEdit->setPlaceholderText(item && item->laborHours > 0.0 ? QString::number(item->laborHours) : QString());
+        connect(laborEdit, &QLineEdit::textEdited, this, [this, row](const QString& text)
+        {
+            pdf::PDFAssembly* selectedAssembly = getSelectedAssemblyMutable();
+            if (selectedAssembly && size_t(row) < selectedAssembly->components.size())
+            {
+                bool ok = false;
+                const double value = QLocale().toDouble(text.trimmed(), &ok);
+                const double cValue = ok ? value : text.trimmed().toDouble(&ok);
+                selectedAssembly->components[row].laborHours = (ok && cValue >= 0.0) ? cValue : qQNaN();
+                m_componentsTable->item(row, PDFEstimateLibraryDialogHelper::ComponentColumnExtended)->setText(getExtendedText(selectedAssembly->components[row]));
+                updateUnitPrice();
+            }
+        });
+        m_componentsTable->setCellWidget(row, PDFEstimateLibraryDialogHelper::ComponentColumnLaborHours, laborEdit);
     }
 
     if (currentRow >= 0 && currentRow < componentCount)
@@ -691,7 +955,13 @@ void PDFEstimateLibraryDialog::updateUnitPrice()
         return;
     }
 
-    m_unitPriceLabel->setText(tr("Price per %1: %2").arg(pdf::PDFEstimator::getAssemblyUnit(*assembly), pdf::PDFEstimator::formatCurrency(m_library.getUnitPrice(*assembly))));
+    QString text = tr("Price per %1: %2").arg(pdf::PDFEstimator::getAssemblyUnit(*assembly), pdf::PDFEstimator::formatCurrency(m_library.getUnitPrice(*assembly)));
+    const pdf::PDFReal laborHours = m_library.getLaborHours(*assembly);
+    if (laborHours > 0.0)
+    {
+        text += QStringLiteral("    ") + tr("Labor: %1 hr per %2").arg(pdf::PDFMarkupsList::formatValue(laborHours), pdf::PDFEstimator::getAssemblyUnit(*assembly));
+    }
+    m_unitPriceLabel->setText(text);
 
     const int row = m_assembliesList->currentRow();
     if (QListWidgetItem* listItem = m_assembliesList->item(row))
@@ -816,6 +1086,31 @@ void PDFEstimateLibraryDialog::onImportClicked()
             m_library.items.push_back(item);
         }
     }
+    for (const pdf::PDFLaborCrew& crew : library.crews)
+    {
+        auto it = std::find_if(m_library.crews.begin(), m_library.crews.end(), [&crew](const pdf::PDFLaborCrew& existingCrew) { return existingCrew.id == crew.id; });
+        if (it != m_library.crews.end())
+        {
+            *it = crew;
+        }
+        else
+        {
+            m_library.crews.push_back(crew);
+        }
+    }
+    if (m_library.defaultCrewId.isEmpty())
+    {
+        m_library.defaultCrewId = library.defaultCrewId;
+    }
+    for (const pdf::PDFLaborFactor& factor : library.laborFactors)
+    {
+        if (!m_library.findLaborFactorByName(factor.name))
+        {
+            m_library.laborFactors.push_back(factor);
+        }
+    }
+    updateLaborPage();
+
     for (const pdf::PDFAssembly& assembly : library.assemblies)
     {
         auto it = std::find_if(m_library.assemblies.begin(), m_library.assemblies.end(), [&assembly](const pdf::PDFAssembly& existingAssembly) { return existingAssembly.id == assembly.id; });
@@ -841,6 +1136,227 @@ void PDFEstimateLibraryDialog::onExportClicked()
     if (!fileName.isEmpty() && !pdf::PDFEstimateLibrary::save(m_library, fileName))
     {
         QMessageBox::critical(this, tr("Export Price Library"), tr("Can't write the file '%1'.").arg(QDir::toNativeSeparators(fileName)));
+    }
+}
+
+QString PDFEstimateLibraryDialog::addCrew(const QString& name, pdf::PDFReal rate)
+{
+    pdf::PDFLaborCrew crew;
+    crew.id = pdf::PDFEstimateLibrary::createId();
+    crew.name = name;
+    crew.rate = rate;
+    m_library.crews.push_back(crew);
+    if (m_library.defaultCrewId.isEmpty())
+    {
+        m_library.defaultCrewId = crew.id;
+    }
+
+    updateLaborPage();
+    updateItemsTable();
+    updateComponentsTable();
+    updateAssembliesList();
+    return crew.id;
+}
+
+void PDFEstimateLibraryDialog::removeCrew(int row)
+{
+    if (row < 0 || size_t(row) >= m_library.crews.size())
+    {
+        return;
+    }
+
+    m_library.removeCrew(m_library.crews[row].id);
+    updateLaborPage();
+    updateItemsTable();
+    updateComponentsTable();
+    updateAssembliesList();
+}
+
+QString PDFEstimateLibraryDialog::addLaborFactor(const QString& name, pdf::PDFReal percent, bool wholeJob)
+{
+    pdf::PDFLaborFactor factor;
+    factor.id = pdf::PDFEstimateLibrary::createId();
+    factor.name = name;
+    factor.percent = percent;
+    factor.wholeJob = wholeJob;
+    m_library.laborFactors.push_back(factor);
+    updateLaborPage();
+    return factor.id;
+}
+
+void PDFEstimateLibraryDialog::removeLaborFactor(int row)
+{
+    if (row < 0 || size_t(row) >= m_library.laborFactors.size())
+    {
+        return;
+    }
+
+    m_library.laborFactors.erase(std::next(m_library.laborFactors.begin(), row));
+    updateLaborPage();
+}
+
+bool PDFEstimateLibraryDialog::importLaborUnits(const QString& fileName, QString* message)
+{
+    QFile file(fileName);
+    if (!file.open(QFile::ReadOnly))
+    {
+        if (message)
+        {
+            *message = tr("Can't open the file '%1'.").arg(QDir::toNativeSeparators(fileName));
+        }
+        return false;
+    }
+
+    int updatedCount = 0;
+    int addedCount = 0;
+    QString errorMessage;
+    if (!m_library.importLaborUnits(file.readAll(), updatedCount, addedCount, &errorMessage))
+    {
+        if (message)
+        {
+            *message = errorMessage;
+        }
+        return false;
+    }
+
+    if (message)
+    {
+        *message = tr("Labor units imported: %1 cost items updated, %2 added.").arg(updatedCount).arg(addedCount);
+    }
+
+    updateItemsTable();
+    updateComponentsTable();
+    updateAssembliesList();
+    return true;
+}
+
+void PDFEstimateLibraryDialog::onImportLaborUnitsClicked()
+{
+    const QString fileName = QFileDialog::getOpenFileName(this, tr("Import Labor Units"), QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation), tr("CSV file (*.csv *.txt)"));
+    if (fileName.isEmpty())
+    {
+        return;
+    }
+
+    QString message;
+    if (importLaborUnits(fileName, &message))
+    {
+        QMessageBox::information(this, tr("Import Labor Units"), message);
+        m_tabWidget->setCurrentIndex(1);
+    }
+    else
+    {
+        QMessageBox::critical(this, tr("Import Labor Units"), message);
+    }
+}
+
+void PDFEstimateLibraryDialog::updateLaborPage()
+{
+    pdf::PDFTemporaryValueChange<bool> guard(&m_updating, true);
+
+    m_crewsTable->setRowCount(int(m_library.crews.size()));
+    for (int row = 0; row < int(m_library.crews.size()); ++row)
+    {
+        const pdf::PDFLaborCrew& crew = m_library.crews[row];
+        const QString crewId = crew.id;
+        m_crewsTable->setItem(row, 0, new QTableWidgetItem(crew.name));
+
+        QDoubleSpinBox* rateSpinBox = PDFEstimateLibraryDialogHelper::createMoneySpinBox(m_crewsTable);
+        rateSpinBox->setValue(crew.rate);
+        connect(rateSpinBox, &QDoubleSpinBox::valueChanged, this, [this, crewId](double value)
+        {
+            auto it = std::find_if(m_library.crews.begin(), m_library.crews.end(), [&crewId](const pdf::PDFLaborCrew& existingCrew) { return existingCrew.id == crewId; });
+            if (it != m_library.crews.end())
+            {
+                it->rate = value;
+                updateComponentsTable();
+                updateAssembliesList();
+            }
+        });
+        m_crewsTable->setCellWidget(row, 1, rateSpinBox);
+    }
+
+    m_defaultCrewComboBox->clear();
+    for (const pdf::PDFLaborCrew& crew : m_library.crews)
+    {
+        m_defaultCrewComboBox->addItem(crew.name, crew.id);
+    }
+    const pdf::PDFLaborCrew* defaultCrew = m_library.findCrew(m_library.defaultCrewId);
+    if (!defaultCrew && !m_library.crews.empty())
+    {
+        defaultCrew = &m_library.crews.front();
+    }
+    m_defaultCrewComboBox->setCurrentIndex(defaultCrew ? m_defaultCrewComboBox->findData(defaultCrew->id) : -1);
+    m_defaultCrewComboBox->setEnabled(!m_library.crews.empty());
+
+    m_factorsTable->setRowCount(int(m_library.laborFactors.size()));
+    for (int row = 0; row < int(m_library.laborFactors.size()); ++row)
+    {
+        const pdf::PDFLaborFactor& factor = m_library.laborFactors[row];
+        const QString factorId = factor.id;
+        m_factorsTable->setItem(row, 0, new QTableWidgetItem(factor.name));
+
+        QDoubleSpinBox* percentSpinBox = new QDoubleSpinBox(m_factorsTable);
+        percentSpinBox->setRange(-100.0, 1000.0);
+        percentSpinBox->setDecimals(1);
+        percentSpinBox->setSuffix(tr(" %"));
+        percentSpinBox->setFrame(false);
+        percentSpinBox->setButtonSymbols(QAbstractSpinBox::NoButtons);
+        percentSpinBox->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        percentSpinBox->setValue(factor.percent);
+        connect(percentSpinBox, &QDoubleSpinBox::valueChanged, this, [this, factorId](double value)
+        {
+            auto it = std::find_if(m_library.laborFactors.begin(), m_library.laborFactors.end(), [&factorId](const pdf::PDFLaborFactor& existingFactor) { return existingFactor.id == factorId; });
+            if (it != m_library.laborFactors.end())
+            {
+                it->percent = value;
+            }
+        });
+        m_factorsTable->setCellWidget(row, 1, percentSpinBox);
+
+        QTableWidgetItem* wholeJobItem = new QTableWidgetItem();
+        wholeJobItem->setFlags((wholeJobItem->flags() | Qt::ItemIsUserCheckable) & ~Qt::ItemIsEditable);
+        wholeJobItem->setCheckState(factor.wholeJob ? Qt::Checked : Qt::Unchecked);
+        m_factorsTable->setItem(row, 2, wholeJobItem);
+    }
+}
+
+void PDFEstimateLibraryDialog::onCrewCellChanged(int row, int column)
+{
+    if (m_updating || row < 0 || size_t(row) >= m_library.crews.size() || column != 0)
+    {
+        return;
+    }
+
+    const QString text = m_crewsTable->item(row, column) ? m_crewsTable->item(row, column)->text().trimmed() : QString();
+    if (!text.isEmpty())
+    {
+        m_library.crews[row].name = text;
+        updateLaborPage();
+        updateItemsTable();
+    }
+}
+
+void PDFEstimateLibraryDialog::onFactorCellChanged(int row, int column)
+{
+    if (m_updating || row < 0 || size_t(row) >= m_library.laborFactors.size())
+    {
+        return;
+    }
+
+    QTableWidgetItem* item = m_factorsTable->item(row, column);
+    if (!item)
+    {
+        return;
+    }
+
+    if (column == 0 && !item->text().trimmed().isEmpty())
+    {
+        m_library.laborFactors[row].name = item->text().trimmed();
+    }
+    else if (column == 2)
+    {
+        m_library.laborFactors[row].wholeJob = item->checkState() == Qt::Checked;
     }
 }
 

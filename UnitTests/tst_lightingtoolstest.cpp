@@ -40,6 +40,9 @@
 #include "pdfcms.h"
 #include "pdfconstants.h"
 #include "pdfdocumentbuilder.h"
+#include "pdfmarkupslist.h"
+#include "pdftakeoffitems.h"
+#include "pdftakeoffruns.h"
 #include "pdfdocumentreader.h"
 #include "pdfdocumentwriter.h"
 #include "pdfdrawspacecontroller.h"
@@ -293,6 +296,9 @@ void LightingToolsTest::initTestCase()
     QCoreApplication::setOrganizationName("PDF4QT-Tests");
     QCoreApplication::setApplicationName("LightingTools");
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_settingsDirectory.path());
+
+    // Wire runs use the run item of the takeoff library of the user, which starts empty
+    QFile::remove(PDFTakeoffItemLibrary::getDefaultFileName());
 }
 
 QByteArray LightingToolsTest::createPdf(const QByteArray& content, QSizeF size, int rotate, const QByteArray& extraPageEntries)
@@ -2735,6 +2741,26 @@ void LightingToolsTest::wireRunToolCreatesRun()
     QCOMPARE(runs.front().conductors, 4);
     QVERIFY(qAbs(runs.front().getLengthInFeet() - 40.0) < 1.0);
 
+    // The run belongs to the run item of the takeoff (default item, the library is empty):
+    // circuit and conductors are its own values, the fixtures without markers extra drops
+    QVERIFY(runs.front().takeoffRun);
+    const PDFTakeoffItemAssignment assignment = PDFTakeoffItems::getAssignment(fixture.document.data(), runs.front().annotation);
+    QVERIFY(assignment.run);
+    QCOMPARE(assignment.id, QString(PDFTakeoffRuns::DEFAULT_RUN_ITEM_ID));
+    auto findInput = [&assignment](const QString& name)
+    {
+        auto it = std::find_if(assignment.inputs.cbegin(), assignment.inputs.cend(), [&name](const PDFTakeoffProperty& property) { return property.name == name; });
+        return it != assignment.inputs.cend() ? it->value : QString();
+    };
+    QCOMPARE(findInput("Circuit"), QString("LP-3"));
+    QCOMPARE(findInput("Conductors"), QString("4"));
+    QCOMPARE(findInput("Extra Drops"), QString("2"));
+    const PDFMarkupsListItems markups = PDFMarkupsList::collect(fixture.document.data());
+    const PDFTakeoffCircuitTotals circuitTotals = PDFTakeoffRuns::createCircuitTotals(markups);
+    QCOMPARE(circuitTotals.size(), size_t(1));
+    QCOMPARE(circuitTotals.front().drops, 2);
+    QVERIFY(qAbs(runs.front().itemWireFeet - (40.0 + 2 * settings.dropLength) * (1.0 + settings.wastePercent / 100.0) * 4.0) < 1.0);
+
     // The takeoff table on the sheet was rewritten in the same step
     const LightingTableAnnotations tables = LightingTableWriter::scan(fixture.document.data(), LightingTableKind::WireTakeoff);
     QCOMPARE(tables.size(), size_t(1));
@@ -3262,6 +3288,15 @@ void LightingToolsTest::wireRunDialog()
     unknown.accept();
     QCOMPARE(unknown.result(), int(QDialog::Accepted));
     QCOMPARE(unknown.getCircuit(), QString("4"));
+
+    // Fixtures touched by the drawn run are the default count of the fed fixtures
+    QCOMPARE(unknown.getFixtures(), 1);
+    unknown.setTouchedFixtures(3);
+    QCOMPARE(unknown.getFixtures(), 3);
+    QVERIFY(unknown.findChild<QLabel*>("touchedLabel")->text().contains("3"));
+    WireRunDialog untouched({}, QString(), 2, 144.0, WireScale(), 1.0, nullptr);
+    untouched.setTouchedFixtures(0);
+    QCOMPARE(untouched.getFixtures(), 1);
 }
 
 void LightingToolsTest::wireTakeoffDialog()
