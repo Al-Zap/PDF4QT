@@ -31,6 +31,8 @@
 #include "pdfredact.h"
 #include "pdfutils.h"
 #include "pdfexecutionpolicy.h"
+#include "pdfestimateworksheetdialog.h"
+#include "pdftakeoffitemswidget.h"
 
 #include <QDir>
 #include <QFile>
@@ -53,9 +55,13 @@
 #include <QHBoxLayout>
 #include <QApplication>
 #include <QElapsedTimer>
+#include <QPixmap>
+#include <QIcon>
 #include <QtConcurrent/QtConcurrent>
 
+#include <algorithm>
 #include <map>
+#include <set>
 
 #include "pdfdbgheap.h"
 
@@ -276,6 +282,86 @@ PDFPlanSetWidget::PDFPlanSetWidget(PDFEditorTabWindow* tabWindow, QWidget* paren
     m_tabWidget->addTab(findPage, tr("Find"));
     connect(m_findButton, &QPushButton::clicked, this, &PDFPlanSetWidget::onFindTriggered);
     connect(m_findEdit, &QLineEdit::returnPressed, this, &PDFPlanSetWidget::onFindTriggered);
+
+    // Job - one takeoff and one estimate of all files
+    QWidget* jobPage = new QWidget(m_tabWidget);
+    QVBoxLayout* jobLayout = new QVBoxLayout(jobPage);
+    jobLayout->setContentsMargins(0, 2, 0, 0);
+    QToolBar* jobToolBar = new QToolBar(jobPage);
+    jobToolBar->setObjectName("planSetJobToolBar");
+    jobToolBar->setToolButtonStyle(Qt::ToolButtonTextOnly);
+
+    QToolButton* itemsButton = new QToolButton(jobToolBar);
+    itemsButton->setText(tr("Items"));
+    itemsButton->setPopupMode(QToolButton::InstantPopup);
+    QMenu* itemsMenu = new QMenu(itemsButton);
+    QAction* addItemsAction = itemsMenu->addAction(tr("Add Items of All Files"), this, [this]()
+    {
+        const int count = addSetItemsToJob();
+        m_jobStatusLabel->setText(count > 0 ? tr("%n takeoff item(s) added to the job.", nullptr, count) : tr("All takeoff items of the files are in the job already."));
+    });
+    addItemsAction->setObjectName("actionPlanSetJobAddItems");
+    addItemsAction->setToolTip(tr("The takeoff items used by the markups of all files become the items of the job, so all files are measured and priced by the same items"));
+    QAction* updateItemsAction = itemsMenu->addAction(tr("Update Items from Library"), this, [this]()
+    {
+        const int count = updateJobItemsFromLibrary();
+        m_jobStatusLabel->setText(count > 0 ? tr("%n item(s) of the job updated from the library.", nullptr, count) : tr("The items of the job are the same as in the library."));
+    });
+    updateItemsAction->setObjectName("actionPlanSetJobUpdateItems");
+    QAction* removeItemAction = itemsMenu->addAction(tr("Remove from Job"), this, [this]()
+    {
+        const QString itemId = getSelectedJobItemId();
+        if (!itemId.isEmpty())
+        {
+            removeJobItem(itemId);
+        }
+    });
+    removeItemAction->setObjectName("actionPlanSetJobRemoveItem");
+    removeItemAction->setToolTip(tr("The item of the job is removed, the markups of the files keep their own copy of the item"));
+    itemsButton->setMenu(itemsMenu);
+    jobToolBar->addWidget(itemsButton);
+
+    QAction* jobValuesAction = jobToolBar->addAction(tr("Job Values"), this, &PDFPlanSetWidget::onEditJobValuesTriggered);
+    jobValuesAction->setObjectName("actionPlanSetJobValues");
+    jobValuesAction->setToolTip(tr("Values of the properties of the selected item for the whole job (depth, labor factor...); own values of a markup still win"));
+    QAction* worksheetAction = jobToolBar->addAction(tr("Estimate Worksheet"), this, &PDFPlanSetWidget::onEditWorksheetTriggered);
+    worksheetAction->setObjectName("actionPlanSetJobWorksheet");
+    worksheetAction->setToolTip(tr("Estimate worksheet of all files of the set: extra lines, quantities and costs of the job, alternates, markups and the bid"));
+
+    QToolButton* bidButton = new QToolButton(jobToolBar);
+    bidButton->setText(tr("Bid"));
+    bidButton->setPopupMode(QToolButton::InstantPopup);
+    QMenu* bidMenu = new QMenu(bidButton);
+    QAction* importAction = bidMenu->addAction(tr("Import Worksheets of the Files"), this, [this]()
+    {
+        const int count = importFileWorksheets();
+        m_jobStatusLabel->setText(count > 0 ? tr("Worksheets of %n file(s) merged into the worksheet of the job.", nullptr, count) : tr("No file of the set has an estimate worksheet."));
+    });
+    importAction->setObjectName("actionPlanSetJobImportWorksheets");
+    importAction->setToolTip(tr("Extra lines, changes and alternates of the worksheets stored in the files are added to the worksheet of the job"));
+    bidMenu->addSeparator();
+    bidMenu->addAction(tr("Bid to Excel..."), this, &PDFPlanSetWidget::onExportBidXlsxTriggered)->setObjectName("actionPlanSetJobExportBid");
+    bidMenu->addAction(tr("Proposal (PDF)..."), this, &PDFPlanSetWidget::onExportProposalTriggered)->setObjectName("actionPlanSetJobExportProposal");
+    bidButton->setMenu(bidMenu);
+    jobToolBar->addWidget(bidButton);
+    jobLayout->addWidget(jobToolBar);
+
+    m_jobStatusLabel = new QLabel(jobPage);
+    m_jobStatusLabel->setObjectName("planSetJobStatusLabel");
+    m_jobStatusLabel->setWordWrap(true);
+    jobLayout->addWidget(m_jobStatusLabel);
+
+    m_jobTree = PDFPlanSetWidgetHelper::createTree(jobPage, "planSetJobTree", { tr("Takeoff Item"), tr("Kind"), tr("Quantity"), tr("Files"), tr("Job Values") });
+    m_jobTree->setRootIsDecorated(false);
+    m_jobTree->setSelectionMode(QAbstractItemView::SingleSelection);
+    jobLayout->addWidget(m_jobTree, 1);
+    connect(m_jobTree, &QTreeWidget::itemActivated, this, &PDFPlanSetWidget::onEditJobValuesTriggered);
+
+    m_estimateLabel = new QLabel(jobPage);
+    m_estimateLabel->setObjectName("planSetEstimateLabel");
+    m_estimateLabel->setWordWrap(true);
+    jobLayout->addWidget(m_estimateLabel);
+    m_tabWidget->addTab(jobPage, tr("Job"));
 
     for (QTreeWidget* tree : { m_sheetsTree, m_markupsTree, m_countsTree, m_findTree })
     {
@@ -568,11 +654,15 @@ void PDFPlanSetWidget::rebuildViews()
     m_sheets = pdf::PDFPlanSetIndex::createSheets(m_planSet, m_contents);
     m_markups = pdf::PDFPlanSetIndex::collectMarkups(m_sheets, m_contents, &m_markupFileIndices);
 
+    // Items and job values of the job win over the copies of the items in the markups
+    m_planSet.getJob().apply(m_markups);
+
     rebuildSheets();
     rebuildMarkups();
     rebuildCounts();
     rebuildTakeoff();
     rebuildFindResults();
+    rebuildJob();
     updateStatus();
 
     Q_EMIT contentChanged();
@@ -964,6 +1054,387 @@ void PDFPlanSetWidget::onRemoveFileTriggered()
 
     setModified(true);
     refresh();
+}
+
+void PDFPlanSetWidget::setJob(const pdf::PDFPlanSetJob& job)
+{
+    if (job == m_planSet.getJob())
+    {
+        return;
+    }
+
+    m_planSet.setJob(job);
+    setModified(true);
+    rebuildViews();
+}
+
+pdf::PDFEstimate PDFPlanSetWidget::calculateEstimate() const
+{
+    const pdf::PDFEstimateLibrary library = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName);
+    return pdf::PDFEstimator::calculate(library, m_markups, true);
+}
+
+pdf::PDFWorksheetResult PDFPlanSetWidget::calculateBid() const
+{
+    return m_planSet.getJob().worksheet.calculate(calculateEstimate());
+}
+
+int PDFPlanSetWidget::addSetItemsToJob()
+{
+    const pdf::PDFTakeoffItemLibrary library = pdf::PDFTakeoffItemLibrary::load(m_takeoffItemLibraryFileName);
+    pdf::PDFPlanSetJob job = m_planSet.getJob();
+    const int count = job.addItems(pdf::PDFPlanSetJob::getMarkupItems(m_markups, &library));
+    setJob(job);
+    return count;
+}
+
+int PDFPlanSetWidget::updateJobItemsFromLibrary()
+{
+    const pdf::PDFTakeoffItemLibrary library = pdf::PDFTakeoffItemLibrary::load(m_takeoffItemLibraryFileName);
+    pdf::PDFPlanSetJob job = m_planSet.getJob();
+    const int count = job.updateItemsFromLibrary(library);
+    setJob(job);
+    return count;
+}
+
+void PDFPlanSetWidget::removeJobItem(const QString& itemId)
+{
+    pdf::PDFPlanSetJob job = m_planSet.getJob();
+    job.removeItem(itemId);
+    setJob(job);
+}
+
+void PDFPlanSetWidget::setJobInputs(const QString& itemId, const pdf::PDFTakeoffPropertyList& inputs)
+{
+    pdf::PDFPlanSetJob job = m_planSet.getJob();
+    job.setInputs(itemId, inputs);
+    setJob(job);
+}
+
+int PDFPlanSetWidget::importFileWorksheets()
+{
+    std::vector<pdf::PDFEstimateWorksheet> worksheets;
+    pdf::PDFPlanSetJob job = m_planSet.getJob();
+    worksheets.push_back(job.worksheet);
+
+    int count = 0;
+    for (const pdf::PDFPlanSetFileContent& content : m_contents)
+    {
+        if (content.isValid() && !content.worksheet.isEmpty())
+        {
+            worksheets.push_back(content.worksheet);
+            ++count;
+        }
+    }
+
+    job.worksheet = pdf::PDFPlanSetJob::mergeWorksheets(worksheets);
+    setJob(job);
+    return count;
+}
+
+PDFEstimateWorksheetDialog* PDFPlanSetWidget::createWorksheetDialog()
+{
+    pdf::PDFEstimateLibrary library = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName);
+    pdf::PDFEstimate estimate = pdf::PDFEstimator::calculate(library, m_markups, true);
+    pdf::PDFEstimateWorksheet worksheet = m_planSet.getJob().worksheet;
+    if (worksheet.isEmpty())
+    {
+        worksheet.job.projectName = m_planSet.getDisplayName();
+    }
+
+    PDFEstimateWorksheetDialog* dialog = new PDFEstimateWorksheetDialog(std::move(estimate), std::move(worksheet), std::move(library), this);
+    dialog->setWindowTitle(tr("Estimate Worksheet - %1").arg(m_planSet.getDisplayName()));
+    return dialog;
+}
+
+void PDFPlanSetWidget::onEditWorksheetTriggered()
+{
+    if (m_planSet.isEmpty())
+    {
+        QMessageBox::information(this, tr("Estimate Worksheet"), tr("Add the PDF files of the job to the plan set first."));
+        return;
+    }
+
+    std::unique_ptr<PDFEstimateWorksheetDialog> dialog(createWorksheetDialog());
+    if (dialog->exec() == QDialog::Accepted)
+    {
+        pdf::PDFEstimateWorksheet worksheet = dialog->getWorksheet();
+        pdf::PDFPlanSetJob job = m_planSet.getJob();
+
+        // Only the default project name - the job has no worksheet yet
+        pdf::PDFEstimateWorksheet defaultWorksheet;
+        defaultWorksheet.job.projectName = m_planSet.getDisplayName();
+        if (worksheet == defaultWorksheet)
+        {
+            worksheet = pdf::PDFEstimateWorksheet();
+        }
+
+        job.worksheet = std::move(worksheet);
+        setJob(job);
+    }
+}
+
+QString PDFPlanSetWidget::getSelectedJobItemId() const
+{
+    QTreeWidgetItem* item = m_jobTree->currentItem();
+    return item ? item->data(0, JobItemIdRole).toString() : QString();
+}
+
+pdf::PDFTakeoffPropertyList PDFPlanSetWidget::getJobItemProperties(const QString& itemId) const
+{
+    const pdf::PDFPlanSetJob job = m_planSet.getJob();
+    if (const pdf::PDFTakeoffItem* item = job.findItem(itemId))
+    {
+        return item->properties;
+    }
+
+    // Item, which is not in the job yet - properties written in the markups
+    const pdf::PDFTakeoffItemList items = pdf::PDFPlanSetJob::getMarkupItems(m_markups, nullptr);
+    auto it = std::find_if(items.cbegin(), items.cend(), [&itemId](const pdf::PDFTakeoffItem& item) { return item.id == itemId; });
+    if (it == items.cend())
+    {
+        return pdf::PDFTakeoffPropertyList();
+    }
+
+    // Markups have the job values applied, the value of the item is wanted here
+    pdf::PDFTakeoffPropertyList properties = it->properties;
+    const pdf::PDFTakeoffItemLibrary library = pdf::PDFTakeoffItemLibrary::load(m_takeoffItemLibraryFileName);
+    if (const pdf::PDFTakeoffItem* libraryItem = library.findItem(itemId))
+    {
+        properties = libraryItem->properties;
+    }
+    return properties;
+}
+
+void PDFPlanSetWidget::onEditJobValuesTriggered()
+{
+    const QString itemId = getSelectedJobItemId();
+    if (itemId.isEmpty())
+    {
+        QMessageBox::information(this, tr("Job Values"), tr("Select a takeoff item of the job."));
+        return;
+    }
+
+    const pdf::PDFTakeoffPropertyList properties = getJobItemProperties(itemId);
+    if (properties.empty())
+    {
+        QMessageBox::information(this, tr("Job Values"), tr("The takeoff item has no properties. Add them in the item (Takeoff Items panel, Edit Item)."));
+        return;
+    }
+
+    const QString itemName = m_jobTree->currentItem()->text(0);
+    PDFTakeoffInputsDialog dialog(itemName, properties, m_planSet.getJob().getInputs(itemId), QStringList(), 0, this);
+    dialog.setWindowTitle(tr("Job Values"));
+    dialog.setDescription(tr("Values of the properties of the item %1 for all files of the job. An empty value means the value of the item; own values of a markup (Takeoff Inputs) win over them.").arg(itemName));
+    if (dialog.exec() == QDialog::Accepted)
+    {
+        // Changed values are merged with the unchanged job values
+        pdf::PDFTakeoffPropertyList inputs = m_planSet.getJob().getInputs(itemId);
+        for (const pdf::PDFTakeoffProperty& changed : dialog.getChangedInputs())
+        {
+            auto it = std::find_if(inputs.begin(), inputs.end(), [&changed](const pdf::PDFTakeoffProperty& input) { return input.name.compare(changed.name, Qt::CaseInsensitive) == 0; });
+            if (it != inputs.end())
+            {
+                it->value = changed.value;
+            }
+            else
+            {
+                inputs.push_back(changed);
+            }
+        }
+        setJobInputs(itemId, inputs);
+    }
+}
+
+bool PDFPlanSetWidget::exportBidXlsx(const QString& fileName, QString* errorMessage) const
+{
+    return pdf::PDFEstimateWorksheet::writeXlsx(fileName, calculateBid(), m_planSet.getJob().worksheet.job, errorMessage);
+}
+
+bool PDFPlanSetWidget::exportProposal(const QString& fileName, QString* errorMessage) const
+{
+    return pdf::PDFEstimateWorksheet::writeProposal(fileName, calculateBid(), m_planSet.getJob().worksheet.job, QDate::currentDate(), errorMessage);
+}
+
+void PDFPlanSetWidget::onExportBidXlsxTriggered()
+{
+    const QString fileName = QFileDialog::getSaveFileName(this, tr("Bid to Excel"), getDefaultExportFileName(tr(" Bid") + QStringLiteral(".xlsx")), tr("Excel workbooks (*.xlsx)"));
+    QString errorMessage;
+    if (!fileName.isEmpty() && !exportBidXlsx(fileName, &errorMessage))
+    {
+        QMessageBox::critical(this, tr("Bid to Excel"), errorMessage);
+    }
+}
+
+void PDFPlanSetWidget::onExportProposalTriggered()
+{
+    const QString fileName = QFileDialog::getSaveFileName(this, tr("Proposal"), getDefaultExportFileName(tr(" Proposal") + QStringLiteral(".pdf")), tr("PDF files (*.pdf)"));
+    QString errorMessage;
+    if (!fileName.isEmpty() && !exportProposal(fileName, &errorMessage))
+    {
+        QMessageBox::critical(this, tr("Proposal"), errorMessage);
+    }
+}
+
+void PDFPlanSetWidget::rebuildJob()
+{
+    const QString selectedId = getSelectedJobItemId();
+    const pdf::PDFPlanSetJob job = m_planSet.getJob();
+
+    // Quantities and files of each item over all files of the set
+    struct ItemTotals
+    {
+        int count = 0;
+        std::map<QString, pdf::PDFReal> lengths;
+        std::map<QString, pdf::PDFReal> areas;
+        std::set<int> files;
+    };
+    std::map<QString, ItemTotals> totals;
+    for (size_t i = 0; i < m_markups.size(); ++i)
+    {
+        const pdf::PDFMarkupsListItem& markup = m_markups[i];
+        if (markup.takeoffItemId.isEmpty() || markup.hidden)
+        {
+            continue;
+        }
+
+        ItemTotals& itemTotals = totals[markup.takeoffItemId];
+        ++itemTotals.count;
+        if (markup.hasLength() && markup.kind != pdf::PDFMarkupKind::Area)
+        {
+            itemTotals.lengths[markup.lengthUnit] += markup.length;
+        }
+        if (markup.hasArea())
+        {
+            itemTotals.areas[markup.areaUnit] += markup.area;
+        }
+        if (i < m_markupFileIndices.size())
+        {
+            itemTotals.files.insert(m_markupFileIndices[i]);
+        }
+    }
+
+    // Items of the job first, then items of the markups, which the job does not have
+    pdf::PDFTakeoffItemList items = job.items;
+    std::stable_sort(items.begin(), items.end(), [](const pdf::PDFTakeoffItem& left, const pdf::PDFTakeoffItem& right)
+    {
+        return QString::compare(left.getPath(), right.getPath(), Qt::CaseInsensitive) < 0;
+    });
+    const size_t jobItemCount = items.size();
+    for (const pdf::PDFTakeoffItem& item : pdf::PDFPlanSetJob::getMarkupItems(m_markups, nullptr))
+    {
+        if (!job.findItem(item.id))
+        {
+            items.push_back(item);
+        }
+    }
+
+    m_jobTree->clear();
+    QTreeWidgetItem* selectedItem = nullptr;
+    for (size_t i = 0; i < items.size(); ++i)
+    {
+        const pdf::PDFTakeoffItem& item = items[i];
+        const bool inJob = i < jobItemCount;
+        const ItemTotals& itemTotals = totals[item.id];
+
+        QStringList quantities;
+        if (item.kind == pdf::PDFTakeoffItemKind::Count || (itemTotals.lengths.empty() && itemTotals.areas.empty()))
+        {
+            quantities << tr("%n ea", nullptr, itemTotals.count);
+        }
+        if (item.kind == pdf::PDFTakeoffItemKind::Length)
+        {
+            for (const auto& [unit, value] : itemTotals.lengths)
+            {
+                quantities << QStringLiteral("%1 %2").arg(pdf::PDFMarkupsList::formatValue(value), unit).trimmed();
+            }
+        }
+        if (item.kind == pdf::PDFTakeoffItemKind::Area)
+        {
+            for (const auto& [unit, value] : itemTotals.areas)
+            {
+                quantities << QStringLiteral("%1 %2").arg(pdf::PDFMarkupsList::formatValue(value), unit).trimmed();
+            }
+        }
+
+        QStringList jobValues;
+        for (const pdf::PDFTakeoffProperty& input : job.getInputs(item.id))
+        {
+            jobValues << QStringLiteral("%1 = %2").arg(input.name, input.value);
+        }
+
+        QTreeWidgetItem* treeItem = new QTreeWidgetItem(m_jobTree, { item.getPath(),
+                                                                     pdf::PDFTakeoffItems::getKindName(item.kind),
+                                                                     quantities.join(QStringLiteral(", ")),
+                                                                     QString::number(itemTotals.files.size()),
+                                                                     jobValues.join(QStringLiteral("; ")) });
+        treeItem->setData(0, JobItemIdRole, item.id);
+        treeItem->setTextAlignment(2, Qt::AlignRight | Qt::AlignVCenter);
+        treeItem->setTextAlignment(3, Qt::AlignRight | Qt::AlignVCenter);
+        if (item.color.isValid())
+        {
+            QPixmap pixmap(12, 12);
+            pixmap.fill(item.color);
+            treeItem->setIcon(0, QIcon(pixmap));
+        }
+        if (!inJob)
+        {
+            QFont font = treeItem->font(0);
+            font.setItalic(true);
+            for (int column = 0; column < m_jobTree->columnCount(); ++column)
+            {
+                treeItem->setFont(column, font);
+                treeItem->setToolTip(column, tr("The item is used by the markups, but it is not an item of the job yet (Items > Add Items of All Files)."));
+            }
+        }
+        if (item.id == selectedId)
+        {
+            selectedItem = treeItem;
+        }
+    }
+    if (selectedItem)
+    {
+        m_jobTree->setCurrentItem(selectedItem);
+    }
+    for (int column = 0; column < m_jobTree->columnCount(); ++column)
+    {
+        m_jobTree->resizeColumnToContents(column);
+    }
+
+    // Estimate and bid of all files
+    const pdf::PDFEstimateLibrary library = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName);
+    QString text;
+    if (m_planSet.isEmpty())
+    {
+        text = tr("Add the PDF files of the job to the set. The takeoff items, the job values and the estimate worksheet of the job are stored in the set file, the markups stay in the PDF files.");
+    }
+    else if (library.isEmpty())
+    {
+        text = tr("The price library is empty - add cost items and assemblies in the Price Library (markups list, Estimate view) to price the job.");
+    }
+    else
+    {
+        const pdf::PDFEstimate estimate = pdf::PDFEstimator::calculate(library, m_markups, true);
+        text = tr("Estimate of %n file(s): %1", nullptr, int(m_planSet.getFileCount())).arg(pdf::PDFEstimator::formatCurrency(estimate.total));
+        if (estimate.laborHours > 0.0)
+        {
+            text += QStringLiteral("    ") + tr("Labor: %1 hr").arg(pdf::PDFMarkupsList::formatValue(estimate.laborHours));
+        }
+        if (estimate.unpricedCount > 0)
+        {
+            text += QStringLiteral("    ") + tr("%n takeoff item(s) without a price", nullptr, estimate.unpricedCount);
+        }
+        if (!job.worksheet.isEmpty())
+        {
+            const pdf::PDFWorksheetResult bid = job.worksheet.calculate(estimate);
+            text += QStringLiteral("    ") + tr("Bid: %1").arg(pdf::PDFEstimator::formatCurrency(bid.total));
+            if (!bid.staleOverrides.isEmpty())
+            {
+                text += QStringLiteral("    ") + tr("%n change(s) of lines no longer in the takeoff", nullptr, int(bid.staleOverrides.size()));
+            }
+        }
+    }
+    m_estimateLabel->setText(text);
 }
 
 QString PDFPlanSetWidget::getDefaultExportFileName(const QString& suffix) const

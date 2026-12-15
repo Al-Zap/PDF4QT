@@ -25,6 +25,8 @@
 
 #include "pdfdocument.h"
 #include "pdfmarkupslist.h"
+#include "pdfestimateworksheet.h"
+#include "pdftakeoffitems.h"
 #include "pdfsheetreplace.h"
 #include "pdftextlayout.h"
 
@@ -34,6 +36,7 @@
 #include <QRectF>
 #include <QCoreApplication>
 
+#include <map>
 #include <optional>
 #include <vector>
 
@@ -54,6 +57,79 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFPlanSetFile
 
 using PDFPlanSetFiles = std::vector<PDFPlanSetFile>;
 
+/// Job of a plan set - one takeoff and one estimate for all PDF files of the set
+/// (bid sets come as one PDF for each discipline, plus addenda). The markups stay
+/// in the PDF files, the job holds what belongs to the whole job:
+///  - takeoff items of the job: their definitions (name, folder, assembly, properties)
+///    win over the copies written into the markups of the files, so all files are
+///    measured and priced by the same items, even when a file was marked up with an
+///    older version of the item,
+///  - job values of the properties of the items (depth of the trench, labor factor
+///    of the job); the own values of a markup still win over them,
+///  - estimate worksheet of the whole job (extra lines, quantities and unit costs of
+///    the job, alternates, markups, the bid summary and the proposal).
+/// It is stored in the entry "job" of the set file. Entries of the job, which this
+/// class does not know, are kept.
+struct PDF4QTLIBCORESHARED_EXPORT PDFPlanSetJob
+{
+    PDFTakeoffItemList items;                               ///< Takeoff items of the job
+    std::map<QString, PDFTakeoffPropertyList> inputs;       ///< Job values of the properties, by the id of the item
+    PDFEstimateWorksheet worksheet;                         ///< Estimate worksheet of the job
+    QJsonObject extraData;                                  ///< Entries of the job not known to this class
+
+    bool operator==(const PDFPlanSetJob&) const = default;
+
+    /// Returns true, if the job has no data (the set file has no job entry then)
+    bool isEmpty() const;
+
+    /// Returns the item of the job with the id, or nullptr
+    const PDFTakeoffItem* findItem(const QString& id) const;
+
+    /// Adds the item or replaces the item with the same id
+    void setItem(const PDFTakeoffItem& item);
+
+    /// Removes the item and its job values
+    void removeItem(const QString& id);
+
+    /// Returns the job values of the properties of the item
+    PDFTakeoffPropertyList getInputs(const QString& itemId) const;
+
+    /// Sets the job values of the properties of the item. A property with an empty
+    /// value is removed, so the value of the item is used again.
+    void setInputs(const QString& itemId, const PDFTakeoffPropertyList& inputs);
+
+    /// Returns the properties of the item with the job values applied (value of the
+    /// item, if the job has no value of the property)
+    PDFTakeoffPropertyList getJobProperties(const QString& itemId, const PDFTakeoffPropertyList& itemProperties) const;
+
+    /// Applies the job to the markups of the set: markups of the items of the job get
+    /// the name, the folder, the assembly and the properties of the item of the job,
+    /// properties get the job values (own values of the markups stay in takeoffInputs,
+    /// so they still win).
+    void apply(PDFMarkupsListItems& markups) const;
+
+    /// Returns the takeoff items used by the markups (each item once; the item of the
+    /// library, if the library has the id, otherwise the item as written in the markups)
+    static PDFTakeoffItemList getMarkupItems(const PDFMarkupsListItems& markups, const PDFTakeoffItemLibrary* library);
+
+    /// Adds the items used by the markups, which the job doesn't have yet.
+    /// Returns count of the added items.
+    int addItems(const PDFTakeoffItemList& newItems);
+
+    /// Replaces the items of the job by the items of the library with the same id.
+    /// Returns count of the changed items.
+    int updateItemsFromLibrary(const PDFTakeoffItemLibrary& library);
+
+    /// Merges the worksheets of the files of the set into one worksheet of the job:
+    /// extra lines, overrides and alternates of all worksheets (the first worksheet
+    /// wins, when a line or an alternate is in more of them), the job header and the
+    /// rates of the first non-empty worksheet.
+    static PDFEstimateWorksheet mergeWorksheets(const std::vector<PDFEstimateWorksheet>& worksheets);
+
+    QJsonObject toJson() const;
+    static PDFPlanSetJob fromJson(const QJsonObject& object);
+};
+
 /// Plan set - several PDF files handled as one set of drawings (bid sets often
 /// arrive as one PDF for each sheet or for each discipline, plus addenda). The set
 /// is stored in a small JSON file (*.pdf4qtset) next to the drawings, the paths of the
@@ -61,9 +137,10 @@ using PDFPlanSetFiles = std::vector<PDFPlanSetFile>;
 /// counts and measurements stay in the PDF files (other viewers see them, Replace
 /// Sheets keeps them), the set only lists the files.
 ///
-/// Entries of the JSON object, which this class does not know (for example a future
-/// "job" section with the takeoff items and the estimate), are kept when the set is
-/// read and written again, so the set file can be extended into a job file.
+/// The entry "job" holds the job of the set (see PDFPlanSetJob): takeoff items, job
+/// values of their properties and the estimate worksheet of all files. Other entries
+/// of the JSON object, which this class does not know, are kept when the set is
+/// read and written again.
 class PDF4QTLIBCORESHARED_EXPORT PDFPlanSet
 {
     Q_DECLARE_TR_FUNCTIONS(pdf::PDFPlanSet)
@@ -127,6 +204,12 @@ public:
     const QJsonObject& getExtraData() const { return m_extraData; }
     void setExtraData(const QJsonObject& extraData) { m_extraData = extraData; }
 
+    /// Returns the job of the set (entry "job" of the set file)
+    PDFPlanSetJob getJob() const;
+
+    /// Sets the job of the set (an empty job removes the entry "job")
+    void setJob(const PDFPlanSetJob& job);
+
     /// Creates the JSON object of the set. Paths are written relative to the directory
     /// (and also as absolute paths, which are used, when the relative path is not found).
     QJsonObject toJson(const QString& baseDirectory) const;
@@ -162,6 +245,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFPlanSetFileContent
     PDFInteger pageCount = 0;
     QStringList sheetNames;         ///< Name of each page (see PDFMarkupsList::getSheetNames)
     PDFMarkupsListItems markups;    ///< Markups of all pages (see PDFMarkupsList::collect)
+    PDFEstimateWorksheet worksheet; ///< Estimate worksheet stored in the file (see PDFEstimateWorksheet::load)
     QDateTime lastModified;         ///< Time of the last modification of the file, when it was read
     bool fromOpenDocument = false;  ///< Content was read from the document of an open tab
 
