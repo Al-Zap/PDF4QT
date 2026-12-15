@@ -23,6 +23,7 @@
 #ifndef DIMENSIONSPLUGIN_H
 #define DIMENSIONSPLUGIN_H
 
+#include "autotakeoffcontroller.h"
 #include "dimensionsettings.h"
 #include "dimensiontool.h"
 #include "dynamicfilltool.h"
@@ -135,6 +136,13 @@ private:
 
     /// Creates the controller of Offset, Round Corners, Convert To and Measure Drawing Line
     void createMarkupShapeController();
+
+    /// Creates the controller of Auto Takeoff (proposals of runs and areas of the drawing)
+    void createAutoTakeoffController();
+
+    /// Creates the measured markups of the accepted proposals of Auto Takeoff in one
+    /// modification of the document and assigns their takeoff items
+    std::vector<pdf::PDFObjectReference> createAutoTakeoffMarkups(const std::vector<AutoTakeoffController::Markup>& markups, const pdf::PDFTakeoffItemLibrary& library);
 
     /// Returns the measurement of a markup converted to a measurement, or of a line of the drawing
     pdf::PDFMarkupShapes::Measurement createShapeMeasurement(pdf::PDFInteger pageIndex, pdf::PDFMarkupShapes::Target target, const std::vector<QPointF>& points) const;
@@ -407,6 +415,7 @@ private:
     DynamicFillTool* m_dynamicFillTool = nullptr;
     MultiplyController* m_multiplyController = nullptr;
     MarkupShapeController* m_markupShapeController = nullptr;
+    AutoTakeoffController* m_autoTakeoffController = nullptr;
     std::vector<Dimension> m_dimensions;
 
     QAction* m_showDimensionsAction;

@@ -34,6 +34,7 @@
 #include "pdfmarkupslist.h"
 #include "pdfsheetscale.h"
 #include "pdfmeasure.h"
+#include "pdftakeoffitems.h"
 #include "pdfutils.h"
 #include "pdfwidgetutils.h"
 
@@ -409,6 +410,7 @@ void DimensionsPlugin::setWidget(pdf::PDFWidget* widget)
     }, this);
 
     createMarkupShapeController();
+    createAutoTakeoffController();
 
     connect(m_showDimensionsAction, &QAction::triggered, this, &DimensionsPlugin::onShowDimensionsTriggered);
     connect(m_clearDimensionsAction, &QAction::triggered, this, &DimensionsPlugin::onClearDimensionsTriggered);
@@ -703,6 +705,11 @@ void DimensionsPlugin::setDocument(const pdf::PDFModifiedDocument& document)
         m_markupShapeController->setDocument(document);
     }
 
+    if (m_autoTakeoffController)
+    {
+        m_autoTakeoffController->setDocument(document);
+    }
+
     // Keys of the sheets with their own scales, the page content may change now
     std::map<pdf::PDFObjectReference, QString> previousKeys;
     if (document.hasReset() || document.hasPageContentsChanged())
@@ -872,6 +879,11 @@ std::vector<QAction*> DimensionsPlugin::getActions() const
             result.push_back(m_markupShapeController->getRoundCornersAction());
             result.push_back(m_markupShapeController->getConvertAction());
             result.push_back(m_markupShapeController->getDrawingLineAction());
+        }
+
+        if (m_autoTakeoffController)
+        {
+            result.push_back(m_autoTakeoffController->getAction());
         }
     }
 
@@ -2185,6 +2197,116 @@ void DimensionsPlugin::createMarkupShapeController()
     {
         return getDimensionText(createShapeDimension(pageIndex, points, isArea));
     });
+}
+
+void DimensionsPlugin::createAutoTakeoffController()
+{
+    auto scaleFunction = [this](pdf::PDFInteger pageIndex, const QPointF& point)
+    {
+        AutoTakeoffController::ScaleInfo info;
+        const DimensionsPluginSettings& settings = getSettings();
+        ScaleSource source = ScaleSource::Default;
+        const DimensionScale scale = getScaleForPoint(pageIndex, point, &source);
+        const pdf::PDFReal userUnit = getUserUnit(pageIndex);
+        const pdf::PDFReal scaleFactor = scale.getScaleFactor();
+        info.realPerPageUnit = userUnit * scaleFactor * settings.lengthUnit.scale;
+        info.areaPerPageUnit = userUnit * userUnit * scaleFactor * scaleFactor * settings.areaUnit.scale;
+        info.lengthSymbol = settings.lengthUnit.isFeetAndInches() ? tr("ft") : settings.lengthUnit.symbol;
+        info.areaSymbol = settings.areaUnit.symbol;
+        info.isCalibrated = source != ScaleSource::Default;
+        return info;
+    };
+
+    auto createFunction = [this](const std::vector<AutoTakeoffController::Markup>& markups, const pdf::PDFTakeoffItemLibrary& library)
+    {
+        return createAutoTakeoffMarkups(markups, library);
+    };
+
+    m_autoTakeoffController = new AutoTakeoffController(m_widget, scaleFunction, createFunction, [this]() { return getCurrentPageIndex(); }, this);
+}
+
+std::vector<pdf::PDFObjectReference> DimensionsPlugin::createAutoTakeoffMarkups(const std::vector<AutoTakeoffController::Markup>& markups, const pdf::PDFTakeoffItemLibrary& library)
+{
+    std::vector<pdf::PDFObjectReference> result;
+    if (markups.empty() || !canCreateAnnotations())
+    {
+        return result;
+    }
+
+    const pdf::PDFCatalog* catalog = m_document->getCatalog();
+
+    // All the markups are created in a single modification, so they are a single
+    // step in the undo history of the document
+    pdf::PDFDocumentModifier modifier(m_document);
+    pdf::PDFDocumentBuilder* builder = modifier.getBuilder();
+
+    std::map<QString, std::vector<pdf::PDFObjectReference>> annotationsOfItems;
+    for (const AutoTakeoffController::Markup& markup : markups)
+    {
+        const pdf::PDFInteger pageIndex = markup.pageIndex;
+        if (pageIndex < 0 || size_t(pageIndex) >= catalog->getPageCount() || markup.points.size() < (markup.isArea ? 3 : 2))
+        {
+            continue;
+        }
+
+        const pdf::PDFReal userUnit = getUserUnit(pageIndex);
+        Dimension dimension;
+        if (markup.isArea)
+        {
+            const std::vector<QPointF> outline = getClosedPolygon(markup.points);
+            std::vector<std::vector<QPointF>> cutouts;
+            for (const std::vector<QPointF>& hole : markup.holes)
+            {
+                if (hole.size() >= 3)
+                {
+                    cutouts.push_back(getClosedPolygon(hole));
+                }
+            }
+
+            const pdf::PDFReal area = Dimension::computeMeasuredValue(Dimension::Area, outline, userUnit) - Dimension::computeCutoutsArea(cutouts, userUnit);
+            dimension = Dimension(Dimension::Area, pageIndex, qMax(area, 0.0), outline);
+            dimension.setCutouts(qMove(cutouts));
+        }
+        else
+        {
+            const Dimension::Type type = markup.points.size() == 2 ? Dimension::Linear : Dimension::Polyline;
+            dimension = Dimension(type, pageIndex, Dimension::computeMeasuredValue(type, markup.points, userUnit), markup.points);
+        }
+
+        dimension.setScale(getScaleFromViewport(pageIndex, dimension.getPolygon().front()));
+
+        m_lastCreatedAnnotation = pdf::PDFObjectReference();
+        if (createDimensionAnnotation(builder, dimension) && m_lastCreatedAnnotation.isValid())
+        {
+            result.push_back(m_lastCreatedAnnotation);
+            annotationsOfItems[markup.itemId].push_back(m_lastCreatedAnnotation);
+        }
+    }
+
+    if (result.empty())
+    {
+        return result;
+    }
+
+    // The takeoff items read the annotations from the document, so they are
+    // assigned in the document with the created annotations
+    pdf::PDFDocument createdDocument = builder->build();
+    for (const auto& [itemId, annotations] : annotationsOfItems)
+    {
+        if (const pdf::PDFTakeoffItem* item = library.findItem(itemId))
+        {
+            pdf::PDFTakeoffItems::assignItem(builder, &createdDocument, annotations, *item);
+        }
+    }
+
+    modifier.markAnnotationsChanged();
+    if (!modifier.finalize())
+    {
+        return {};
+    }
+
+    Q_EMIT m_widget->getToolManager()->documentModified(pdf::PDFModifiedDocument(modifier.getDocument(), nullptr, modifier.getFlags()));
+    return result;
 }
 
 Dimension DimensionsPlugin::createShapeDimension(pdf::PDFInteger pageIndex, const std::vector<QPointF>& points, bool isArea) const

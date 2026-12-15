@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "pdftakeoffitemswidget.h"
+#include "pdftakeofftemplatedialog.h"
 #include "pdfprogramcontroller.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfestimate.h"
@@ -949,6 +950,13 @@ PDFTakeoffItemsWidget::PDFTakeoffItemsWidget(PDFProgramController* programContro
     moreMenu->addAction(tr("Import Items..."), this, &PDFTakeoffItemsWidget::importLibrary)->setObjectName("takeoffImportLibraryAction");
     moreMenu->addAction(tr("Export Items..."), this, &PDFTakeoffItemsWidget::exportLibrary)->setObjectName("takeoffExportLibraryAction");
     moreMenu->addAction(tr("Add Example Items"), this, &PDFTakeoffItemsWidget::loadExample)->setObjectName("takeoffExampleAction");
+    moreMenu->addSeparator();
+    QAction* templatesAction = moreMenu->addAction(tr("Starter Libraries and Templates..."), this, &PDFTakeoffItemsWidget::showTemplates);
+    templatesAction->setObjectName("takeoffTemplatesAction");
+    templatesAction->setToolTip(tr("Load the site lighting and electrical starter library or one of your job templates into your libraries"));
+    QAction* saveTemplateAction = moreMenu->addAction(tr("Save as Template..."), this, &PDFTakeoffItemsWidget::saveAsTemplate);
+    saveTemplateAction->setObjectName("takeoffSaveTemplateAction");
+    saveTemplateAction->setToolTip(tr("Save the takeoff items of the chosen folders with their assemblies and prices as a job template"));
     m_moreButton->setMenu(moreMenu);
 
     connect(m_drawButton, &QToolButton::clicked, this, [this]() { activateItem(getCurrentItemId()); });
@@ -2038,6 +2046,50 @@ QString PDFTakeoffItemsWidget::getCurrentFolder() const
 {
     QTreeWidgetItem* item = m_treeWidget->currentItem();
     return item ? item->data(0, PDFTakeoffItemsWidgetHelper::FolderRole).toString() : QString();
+}
+
+QString PDFTakeoffItemsWidget::getTemplateDirectory() const
+{
+    if (m_libraryFileName.isEmpty())
+    {
+        return pdf::PDFTakeoffTemplateManager::getUserTemplateDirectory();
+    }
+
+    return QFileInfo(m_libraryFileName).dir().filePath(QStringLiteral("takeoff-templates"));
+}
+
+pdf::PDFTakeoffTemplateApplyResult PDFTakeoffItemsWidget::loadTemplate(const pdf::PDFTakeoffTemplate& takeoffTemplate, bool update)
+{
+    pdf::PDFEstimateLibrary estimateLibrary = loadEstimateLibrary();
+    pdf::PDFTakeoffItemLibrary library = loadCurrentLibrary();
+    const pdf::PDFTakeoffTemplateApplyResult result = pdf::PDFTakeoffTemplateManager::apply(takeoffTemplate, library, estimateLibrary, update);
+
+    if (!pdf::PDFEstimateLibrary::save(estimateLibrary, m_estimateLibraryFileName))
+    {
+        QMessageBox::warning(this, tr("Takeoff Templates"), tr("The price library can't be saved, the template has not been loaded."));
+        return pdf::PDFTakeoffTemplateApplyResult();
+    }
+
+    setLibrary(std::move(library));
+    return result;
+}
+
+void PDFTakeoffItemsWidget::showTemplates()
+{
+    PDFTakeoffTemplatesDialog dialog(loadCurrentLibrary(), loadEstimateLibrary(), getTemplateDirectory(), this);
+    if (dialog.exec() != QDialog::Accepted)
+    {
+        return;
+    }
+
+    const pdf::PDFTakeoffTemplateApplyResult result = loadTemplate(dialog.getSelectedTemplate(), dialog.isUpdate());
+    QMessageBox::information(this, tr("Takeoff Templates"), tr("Template '%1' has been loaded.\n\n%2").arg(dialog.getSelectedTemplate().name, result.getSummary()));
+}
+
+bool PDFTakeoffItemsWidget::saveAsTemplate()
+{
+    PDFTakeoffTemplatesDialog dialog(loadCurrentLibrary(), loadEstimateLibrary(), getTemplateDirectory(), this);
+    return dialog.saveLibraryAsTemplate();
 }
 
 pdf::PDFEstimateLibrary PDFTakeoffItemsWidget::loadEstimateLibrary() const

@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/">
+        <file>takeoff-templates/site-lighting-electrical.pdf4qttemplate</file>
+    </qresource>
+</RCC>

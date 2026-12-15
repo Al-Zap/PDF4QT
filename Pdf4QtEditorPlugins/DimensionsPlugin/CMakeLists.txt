@@ -38,6 +38,7 @@ add_library(DimensionsPlugin SHARED
     multiplytool.cpp
     markupshapecontroller.cpp
     drawinglinetool.cpp
+    autotakeoffcontroller.cpp
     icons.qrc
 )
 
