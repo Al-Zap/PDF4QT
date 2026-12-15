@@ -981,6 +981,7 @@ void TakeoffItemsTest::propertiesJson()
     QVERIFY(!PDFTakeoffItems::validateProperties({ { "Depth", "1", "" }, { "DEPTH ", "2", "" } }).isEmpty());
     QVERIFY(!PDFTakeoffItems::validateProperties({ { "Spoil", "= [Length] *", "" } }).isEmpty());
     QVERIFY(!PDFTakeoffItems::validateProperties({ { "Spoil", "=", "" } }).isEmpty());
+    QVERIFY(!PDFTakeoffItems::validateProperties({ { "Count", "3", "" } }).isEmpty()); // built-in name
 
     // The example library has formulas for the concrete, the spoil and the asphalt
     const PDFTakeoffItemLibrary example = PDFTakeoffItemLibrary::createExample(nullptr);
@@ -1068,8 +1069,8 @@ void TakeoffItemsTest::propertiesInMarkups()
     QVERIFY(qAbs(spoil->total - 16.0 / 27.0) < 1e-3);
     QCOMPARE(spoil->unit, QString("CY"));
     QCOMPARE(spoil->errorCount, 0);
-    auto depth = std::find_if(row->propertyTotals.cbegin(), row->propertyTotals.cend(), [](const auto& total) { return total.name == "Depth"; });
-    QVERIFY(qAbs(depth->total - 60.0) < 1e-9);
+    // Plain inputs are not summed, only the quantities of the formulas
+    QVERIFY(std::none_of(row->propertyTotals.cbegin(), row->propertyTotals.cend(), [](const auto& total) { return total.name == "Depth"; }));
 
     const std::vector<QStringList> table = PDFMarkupsList::createSummaryTable(summary);
     QCOMPARE(table.front().back(), QString("Properties"));
@@ -1103,6 +1104,27 @@ void TakeoffItemsTest::propertiesInMarkups()
     QCOMPARE(assignment.properties.front().value, QString("30"));
     QCOMPARE(assignment.inputs.size(), size_t(1));
     QCOMPARE(assignment.inputs.front().name, QString("Width"));
+
+    // An indirect item entry (written by another tool) keeps the own values too
+    {
+        PDFDocumentBuilder indirectBuilder(&document);
+        const PDFDictionary* annotationDictionary = document.getStorage().getDictionaryFromObject(document.getStorage().getObject(length2));
+        PDFDictionaryBuilder annotationBuilder(*annotationDictionary);
+        annotationBuilder.setEntry(PDFInplaceOrMemoryString(PDFTakeoffItems::TAKEOFF_ITEM_KEY), PDFObject::createReference(indirectBuilder.addObject(annotationDictionary->get(PDFTakeoffItems::TAKEOFF_ITEM_KEY))));
+        indirectBuilder.setObject(length2, PDFObject::createDictionary(std::move(annotationBuilder)));
+        document = indirectBuilder.build();
+    }
+    QVERIFY(document.getStorage().getDictionaryFromObject(document.getStorage().getObject(length2))->get(PDFTakeoffItems::TAKEOFF_ITEM_KEY).isReference());
+    trench.properties[0].value = "32";
+    {
+        PDFDocumentBuilder updateBuilder(&document);
+        QCOMPARE(PDFTakeoffItems::updateItemMarkups(&updateBuilder, &document, trench), 2);
+        document = updateBuilder.build();
+    }
+    assignment = PDFTakeoffItems::getAssignment(&document, length2);
+    QCOMPARE(assignment.properties.front().value, QString("32"));
+    QCOMPARE(assignment.inputs.size(), size_t(1));
+    QCOMPARE(assignment.inputs.front().value, QString("18"));
 
     // An item without the properties removes them from the markups
     trench.properties.clear();
@@ -1279,7 +1301,7 @@ void TakeoffItemsTest::estimateFormulas()
     QVERIFY(!unpriced->priced);
     QVERIFY(unpriced->note.contains("Nothing"));
     QCOMPARE(unpriced->itemId, QString("bad"));
-    QCOMPARE(badEstimate.unpricedCount, estimate.unpricedCount + 1);
+    QCOMPARE(badEstimate.unpricedCount, estimate.unpricedCount); // the row has its assembly, the error is a formula error
     QCOMPARE(badEstimate.formulaErrorCount, 1);
 
     // Without the markups the formula uses the totals of the row: Ceil(24 / 10)
