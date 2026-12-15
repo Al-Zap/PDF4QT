@@ -1627,7 +1627,22 @@ bool PDFProgramController::askForWriteUnwrittenChanges()
     return true;
 }
 
-void PDFProgramController::saveDocument(const QString& fileName)
+bool PDFProgramController::saveDocumentTo(const QString& fileName)
+{
+    if (!m_pdfDocument || fileName.isEmpty() || !askForWriteUnwrittenChanges())
+    {
+        return false;
+    }
+
+    return saveDocument(fileName);
+}
+
+bool PDFProgramController::hasUnsavedChanges() const
+{
+    return m_undoRedoManager && !m_undoRedoManager->isCurrentSaved();
+}
+
+bool PDFProgramController::saveDocument(const QString& fileName)
 {
     updateFileWatcher(true);
 
@@ -1657,6 +1672,7 @@ void PDFProgramController::saveDocument(const QString& fileName)
     }
 
     updateFileWatcher();
+    return static_cast<bool>(result);
 }
 
 void PDFProgramController::commitPendingFormChanges()
