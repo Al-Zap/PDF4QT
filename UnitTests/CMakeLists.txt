@@ -557,6 +557,21 @@ if(NOT PDF4QT_BUILD_ONLY_CORE_LIBRARY)
     add_test(UnitTestsAnnotationSelection "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsAnnotationSelection")
     set_tests_properties(UnitTestsAnnotationSelection PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+    add_executable(UnitTestsSheetScale
+        tst_sheetscaletest.cpp
+        ../Pdf4QtEditorPlugins/DimensionsPlugin/autoscaledialog.cpp
+        ../Pdf4QtEditorPlugins/DimensionsPlugin/dimensionunits.cpp
+    )
+    target_include_directories(UnitTestsSheetScale PRIVATE ${CMAKE_SOURCE_DIR}/Pdf4QtEditorPlugins/DimensionsPlugin)
+    target_link_libraries(UnitTestsSheetScale PRIVATE Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)
+    set_target_properties(UnitTestsSheetScale PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE OFF
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}
+    )
+    add_test(UnitTestsSheetScale "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsSheetScale")
+    set_tests_properties(UnitTestsSheetScale PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
     add_executable(UnitTestsMarkupMultiplier
         tst_markupmultipliertest.cpp
         ../Pdf4QtEditorPlugins/DimensionsPlugin/multiplycontroller.cpp
