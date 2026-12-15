@@ -186,6 +186,7 @@ private:
     void updateToolChestActions();
     void createTakeoffItems();
     void updateTakeoffMeasureActions();
+    void onTypicalMultipliersTriggered();
     void finishRibbon();
     void createWorkspace();
     void setRibbonShortcuts();
@@ -224,6 +225,7 @@ private:
     PDFTakeoffItemsWidget* m_takeoffItemsWidget = nullptr;
     QDockWidget* m_takeoffItemsDockWidget = nullptr;
     QAction* m_takeoffItemsAction = nullptr;
+    QAction* m_typicalMultipliersAction = nullptr;
     QAction* m_estimateWorksheetAction = nullptr;
     QPointer<QAction> m_takeoffLengthAction;
     QPointer<QAction> m_takeoffAreaAction;

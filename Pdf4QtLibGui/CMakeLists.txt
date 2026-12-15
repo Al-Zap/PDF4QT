@@ -130,6 +130,8 @@ add_library(Pdf4QtLibGui SHARED
     pdftakeoffitemswidget.h
     pdftakeofftemplatedialog.cpp
     pdftakeofftemplatedialog.h
+    pdftypicalmultipliersdialog.cpp
+    pdftypicalmultipliersdialog.h
     pdfsequencedialog.cpp
     pdfsequencedialog.h
     pdfsanitizedocumentdialog.ui
