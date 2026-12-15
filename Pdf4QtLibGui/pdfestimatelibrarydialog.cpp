@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "pdfestimatelibrarydialog.h"
+#include "pdfpricelistimportdialog.h"
 #include "pdfwidgetutils.h"
 #include "pdfutils.h"
 
@@ -29,6 +30,9 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QComboBox>
+#include <QSpinBox>
+#include <QCheckBox>
+#include <QSettings>
 #include <QTabWidget>
 #include <QFormLayout>
 #include <QHBoxLayout>
@@ -58,6 +62,9 @@ public:
         ItemColumnCategory,
         ItemColumnUnit,
         ItemColumnUnitCost,
+        ItemColumnCatalogNumber,
+        ItemColumnSupplier,
+        ItemColumnPriceDate,
         ItemColumnCount
     };
 
@@ -79,7 +86,45 @@ public:
 
     /// Returns the units offered for the basis
     static QStringList getUnits(pdf::PDFAssemblyBasis basis);
+
+    /// Returns the tooltip of the price of the item (supplier, date and the earlier prices)
+    static QString getPriceToolTip(const pdf::PDFCostItem& item);
+
+    /// Returns the text of the date of the price
+    static QString getPriceDateText(const QDate& date);
 };
+
+QString PDFEstimateLibraryDialogHelper::getPriceDateText(const QDate& date)
+{
+    return date.isValid() ? QLocale().toString(date, QLocale::ShortFormat) : PDFEstimateLibraryDialog::tr("Unknown");
+}
+
+QString PDFEstimateLibraryDialogHelper::getPriceToolTip(const pdf::PDFCostItem& item)
+{
+    QStringList lines;
+    QString current = PDFEstimateLibraryDialog::tr("%1 since %2").arg(pdf::PDFPriceListImport::formatUnitCost(item.unitCost), getPriceDateText(item.priceDate));
+    if (!item.supplier.isEmpty())
+    {
+        current += QString(" (%1)").arg(item.supplier);
+    }
+    lines << current;
+
+    if (!item.priceHistory.empty())
+    {
+        lines << PDFEstimateLibraryDialog::tr("Earlier prices:");
+        for (auto it = item.priceHistory.crbegin(); it != item.priceHistory.crend(); ++it)
+        {
+            QString line = QString("  %1  %2").arg(getPriceDateText(it->date), pdf::PDFPriceListImport::formatUnitCost(it->unitCost));
+            if (!it->supplier.isEmpty())
+            {
+                line += QString(" (%1)").arg(it->supplier);
+            }
+            lines << line;
+        }
+    }
+
+    return lines.join('\n');
+}
 
 QDoubleSpinBox* PDFEstimateLibraryDialogHelper::createMoneySpinBox(QWidget* parent)
 {
@@ -130,7 +175,7 @@ PDFEstimateLibraryDialog::PDFEstimateLibraryDialog(pdf::PDFEstimateLibrary libra
     m_itemsTable = new QTableWidget(itemsPage);
     m_itemsTable->setObjectName("costItemsTable");
     m_itemsTable->setColumnCount(PDFEstimateLibraryDialogHelper::ItemColumnCount);
-    m_itemsTable->setHorizontalHeaderLabels({ tr("Name"), tr("Category"), tr("Unit"), tr("Unit Cost") });
+    m_itemsTable->setHorizontalHeaderLabels({ tr("Name"), tr("Category"), tr("Unit"), tr("Unit Cost"), tr("Catalog No."), tr("Supplier"), tr("Price Date") });
     m_itemsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_itemsTable->setSelectionMode(QAbstractItemView::SingleSelection);
     m_itemsTable->verticalHeader()->hide();
@@ -139,18 +184,38 @@ PDFEstimateLibraryDialog::PDFEstimateLibraryDialog(pdf::PDFEstimateLibrary libra
     m_itemsTable->setColumnWidth(PDFEstimateLibraryDialogHelper::ItemColumnCategory, characterWidth * 16);
     m_itemsTable->setColumnWidth(PDFEstimateLibraryDialogHelper::ItemColumnUnit, characterWidth * 8);
     m_itemsTable->setColumnWidth(PDFEstimateLibraryDialogHelper::ItemColumnUnitCost, characterWidth * 14);
+    m_itemsTable->setColumnWidth(PDFEstimateLibraryDialogHelper::ItemColumnCatalogNumber, characterWidth * 20);
+    m_itemsTable->setColumnWidth(PDFEstimateLibraryDialogHelper::ItemColumnSupplier, characterWidth * 14);
+    m_itemsTable->setColumnWidth(PDFEstimateLibraryDialogHelper::ItemColumnPriceDate, characterWidth * 14);
 
     QPushButton* addItemButton = new QPushButton(tr("Add Item"), itemsPage);
     addItemButton->setObjectName("addCostItemButton");
     QPushButton* removeItemButton = new QPushButton(tr("Delete Item"), itemsPage);
     removeItemButton->setObjectName("removeCostItemButton");
-    QLabel* itemsHintLabel = new QLabel(tr("Materials, labor (cost per hour), equipment and subcontracts with their unit costs. Assemblies use them."), itemsPage);
+    QPushButton* importPriceListButton = new QPushButton(tr("Import Price List..."), itemsPage);
+    importPriceListButton->setObjectName("importPriceListButton");
+    importPriceListButton->setToolTip(tr("Update the unit costs from a supplier quote or price list (Excel or CSV), matched by the catalog numbers of the items"));
+    QLabel* itemsHintLabel = new QLabel(tr("Materials, labor (cost per hour), equipment and subcontracts with their unit costs. Assemblies use them. "
+                                           "A price list of a supplier updates the items by their catalog numbers; the earlier prices are kept (hover over a price)."), itemsPage);
     itemsHintLabel->setWordWrap(true);
+
+    QSettings settings;
+    m_oldPricesCheckBox = new QCheckBox(tr("Only prices older than"), itemsPage);
+    m_oldPricesCheckBox->setObjectName("oldPricesCheckBox");
+    m_oldPricesCheckBox->setToolTip(tr("Show only the items, whose price is older than the number of days or has no date"));
+    m_oldPricesDaysSpinBox = new QSpinBox(itemsPage);
+    m_oldPricesDaysSpinBox->setObjectName("oldPricesDaysSpinBox");
+    m_oldPricesDaysSpinBox->setRange(1, 3650);
+    m_oldPricesDaysSpinBox->setSuffix(tr(" days"));
+    m_oldPricesDaysSpinBox->setValue(settings.value("PriceListImport/oldPriceDays", 90).toInt());
 
     QHBoxLayout* itemsButtonsLayout = new QHBoxLayout();
     itemsButtonsLayout->addWidget(addItemButton);
     itemsButtonsLayout->addWidget(removeItemButton);
+    itemsButtonsLayout->addWidget(importPriceListButton);
     itemsButtonsLayout->addStretch();
+    itemsButtonsLayout->addWidget(m_oldPricesCheckBox);
+    itemsButtonsLayout->addWidget(m_oldPricesDaysSpinBox);
 
     QVBoxLayout* itemsLayout = new QVBoxLayout(itemsPage);
     itemsLayout->addWidget(itemsHintLabel);
@@ -298,6 +363,14 @@ PDFEstimateLibraryDialog::PDFEstimateLibraryDialog(pdf::PDFEstimateLibrary libra
         m_itemsTable->editItem(m_itemsTable->item(row, PDFEstimateLibraryDialogHelper::ItemColumnName));
     });
     connect(removeItemButton, &QPushButton::clicked, this, [this]() { removeItem(m_itemsTable->currentRow()); });
+    connect(importPriceListButton, &QPushButton::clicked, this, &PDFEstimateLibraryDialog::onImportPriceListClicked);
+    connect(m_oldPricesCheckBox, &QCheckBox::toggled, this, &PDFEstimateLibraryDialog::updateOldPrices);
+    connect(m_oldPricesDaysSpinBox, &QSpinBox::valueChanged, this, [this](int days)
+    {
+        QSettings settings;
+        settings.setValue("PriceListImport/oldPriceDays", days);
+        updateOldPrices();
+    });
     connect(addAssemblyButton, &QPushButton::clicked, this, [this]()
     {
         addAssembly(tr("New Assembly"));
@@ -468,6 +541,11 @@ void PDFEstimateLibraryDialog::updateItemsTable()
 
         m_itemsTable->setItem(row, PDFEstimateLibraryDialogHelper::ItemColumnName, new QTableWidgetItem(item.name));
         m_itemsTable->setItem(row, PDFEstimateLibraryDialogHelper::ItemColumnUnit, new QTableWidgetItem(item.unit));
+        m_itemsTable->setItem(row, PDFEstimateLibraryDialogHelper::ItemColumnCatalogNumber, new QTableWidgetItem(item.catalogNumber));
+        m_itemsTable->setItem(row, PDFEstimateLibraryDialogHelper::ItemColumnSupplier, new QTableWidgetItem(item.supplier));
+        QTableWidgetItem* dateCell = PDFEstimateLibraryDialogHelper::createReadOnlyCell(PDFEstimateLibraryDialogHelper::getPriceDateText(item.priceDate));
+        dateCell->setToolTip(PDFEstimateLibraryDialogHelper::getPriceToolTip(item));
+        m_itemsTable->setItem(row, PDFEstimateLibraryDialogHelper::ItemColumnPriceDate, dateCell);
 
         QComboBox* categoryComboBox = new QComboBox(m_itemsTable);
         categoryComboBox->setFrame(false);
@@ -487,13 +565,25 @@ void PDFEstimateLibraryDialog::updateItemsTable()
         m_itemsTable->setCellWidget(row, PDFEstimateLibraryDialogHelper::ItemColumnCategory, categoryComboBox);
 
         QDoubleSpinBox* costSpinBox = PDFEstimateLibraryDialogHelper::createMoneySpinBox(m_itemsTable);
+        costSpinBox->setDecimals(pdf::PDFPriceListImport::getUnitCostDecimals(item.unitCost));  // wire of $0.152 per foot
         costSpinBox->setValue(item.unitCost);
+        costSpinBox->setToolTip(PDFEstimateLibraryDialogHelper::getPriceToolTip(item));
         connect(costSpinBox, &QDoubleSpinBox::valueChanged, this, [this, itemId](double value)
         {
             auto it = std::find_if(m_library.items.begin(), m_library.items.end(), [&itemId](const pdf::PDFCostItem& costItem) { return costItem.id == itemId; });
             if (it != m_library.items.end())
             {
-                it->unitCost = value;
+                // The first change of the price in the dialog keeps the earlier price in the
+                // history and dates the price today, further changes only correct it
+                if (m_pricedItemIds.insert(itemId).second)
+                {
+                    it->setPrice(value, QDate::currentDate(), it->supplier);
+                }
+                else
+                {
+                    it->unitCost = value;
+                }
+                updateItemPriceCells(int(std::distance(m_library.items.begin(), it)));
                 updateComponentsTable();
                 updateAssembliesList();
             }
@@ -506,12 +596,14 @@ void PDFEstimateLibraryDialog::updateItemsTable()
         m_itemsTable->setCurrentCell(currentRow, 0);
     }
 
+    updateOldPrices();
+
     // Items offered for the assembly
     const QString currentItemId = m_addComponentComboBox->currentData().toString();
     m_addComponentComboBox->clear();
     for (const pdf::PDFCostItem& item : m_library.items)
     {
-        m_addComponentComboBox->addItem(QString("%1 (%2 / %3)").arg(item.name, pdf::PDFEstimator::formatCurrency(item.unitCost), item.unit), item.id);
+        m_addComponentComboBox->addItem(QString("%1 (%2 / %3)").arg(item.name, pdf::PDFPriceListImport::formatUnitCost(item.unitCost), item.unit), item.id);
     }
     const int currentItemIndex = m_addComponentComboBox->findData(currentItemId);
     if (currentItemIndex >= 0)
@@ -642,7 +734,7 @@ void PDFEstimateLibraryDialog::updateComponentsTable()
                 selectedAssembly->components[row].itemId = itemComboBox->currentData().toString();
                 const pdf::PDFCostItem* costItem = m_library.findItem(selectedAssembly->components[row].itemId);
                 m_componentsTable->item(row, PDFEstimateLibraryDialogHelper::ComponentColumnUnit)->setText(costItem ? costItem->unit : QString());
-                m_componentsTable->item(row, PDFEstimateLibraryDialogHelper::ComponentColumnUnitCost)->setText(costItem ? pdf::PDFEstimator::formatCurrency(costItem->unitCost) : QString());
+                m_componentsTable->item(row, PDFEstimateLibraryDialogHelper::ComponentColumnUnitCost)->setText(costItem ? pdf::PDFPriceListImport::formatUnitCost(costItem->unitCost) : QString());
                 m_componentsTable->item(row, PDFEstimateLibraryDialogHelper::ComponentColumnExtended)->setText(costItem ? pdf::PDFEstimator::formatCurrency(costItem->unitCost * selectedAssembly->components[row].quantity) : QString());
                 updateUnitPrice();
             }
@@ -670,7 +762,7 @@ void PDFEstimateLibraryDialog::updateComponentsTable()
         m_componentsTable->setCellWidget(row, PDFEstimateLibraryDialogHelper::ComponentColumnQuantity, quantitySpinBox);
 
         m_componentsTable->setItem(row, PDFEstimateLibraryDialogHelper::ComponentColumnUnit, PDFEstimateLibraryDialogHelper::createReadOnlyCell(item ? item->unit : QString()));
-        m_componentsTable->setItem(row, PDFEstimateLibraryDialogHelper::ComponentColumnUnitCost, PDFEstimateLibraryDialogHelper::createReadOnlyCell(item ? pdf::PDFEstimator::formatCurrency(item->unitCost) : QString()));
+        m_componentsTable->setItem(row, PDFEstimateLibraryDialogHelper::ComponentColumnUnitCost, PDFEstimateLibraryDialogHelper::createReadOnlyCell(item ? pdf::PDFPriceListImport::formatUnitCost(item->unitCost) : QString()));
         m_componentsTable->setItem(row, PDFEstimateLibraryDialogHelper::ComponentColumnExtended, PDFEstimateLibraryDialogHelper::createReadOnlyCell(item ? pdf::PDFEstimator::formatCurrency(item->unitCost * component.quantity) : QString()));
     }
 
@@ -722,6 +814,15 @@ void PDFEstimateLibraryDialog::onItemCellChanged(int row, int column)
         case PDFEstimateLibraryDialogHelper::ItemColumnUnit:
             item.unit = text;
             break;
+
+        case PDFEstimateLibraryDialogHelper::ItemColumnCatalogNumber:
+            item.catalogNumber = text;
+            return;
+
+        case PDFEstimateLibraryDialogHelper::ItemColumnSupplier:
+            item.supplier = text;
+            updateItemPriceCells(row);
+            return;
 
         default:
             return;
@@ -842,6 +943,91 @@ void PDFEstimateLibraryDialog::onExportClicked()
     {
         QMessageBox::critical(this, tr("Export Price Library"), tr("Can't write the file '%1'.").arg(QDir::toNativeSeparators(fileName)));
     }
+}
+
+int PDFEstimateLibraryDialog::importPriceList(const pdf::PDFPriceListImportResult& result, const pdf::PDFPriceListImportSettings& settings)
+{
+    const int changedItems = pdf::PDFPriceListImport::apply(m_library, result, settings);
+    for (const pdf::PDFPriceListChange& change : result.changes)
+    {
+        if (change.isApplied())
+        {
+            // Imported prices are not dated again by a correction in the table
+            for (const QString& itemId : change.itemIds)
+            {
+                m_pricedItemIds.insert(itemId);
+            }
+        }
+    }
+
+    updateItemsTable();
+    updateAssembliesList();
+    updateComponentsTable();
+    updateUnitPrice();
+    return changedItems;
+}
+
+void PDFEstimateLibraryDialog::setOldPricesFilter(bool enabled, int days)
+{
+    m_oldPricesDaysSpinBox->setValue(days);
+    m_oldPricesCheckBox->setChecked(enabled);
+    updateOldPrices();
+}
+
+void PDFEstimateLibraryDialog::updateItemPriceCells(int row)
+{
+    if (row < 0 || row >= m_itemsTable->rowCount() || size_t(row) >= m_library.items.size())
+    {
+        return;
+    }
+
+    pdf::PDFTemporaryValueChange<bool> guard(&m_updating, true);
+    const pdf::PDFCostItem& item = m_library.items[row];
+    const QString toolTip = PDFEstimateLibraryDialogHelper::getPriceToolTip(item);
+    if (QTableWidgetItem* dateCell = m_itemsTable->item(row, PDFEstimateLibraryDialogHelper::ItemColumnPriceDate))
+    {
+        dateCell->setText(PDFEstimateLibraryDialogHelper::getPriceDateText(item.priceDate));
+        dateCell->setToolTip(toolTip);
+    }
+    if (QWidget* costWidget = m_itemsTable->cellWidget(row, PDFEstimateLibraryDialogHelper::ItemColumnUnitCost))
+    {
+        costWidget->setToolTip(toolTip);
+    }
+    updateOldPrices();
+}
+
+void PDFEstimateLibraryDialog::updateOldPrices()
+{
+    const QDate today = QDate::currentDate();
+    const int days = m_oldPricesDaysSpinBox->value();
+    const bool filter = m_oldPricesCheckBox->isChecked();
+
+    pdf::PDFTemporaryValueChange<bool> guard(&m_updating, true);
+    for (int row = 0; row < m_itemsTable->rowCount() && size_t(row) < m_library.items.size(); ++row)
+    {
+        const bool isOld = m_library.items[row].isPriceOlderThan(days, today);
+        m_itemsTable->setRowHidden(row, filter && !isOld);
+
+        // Old prices are marked in the column of the date
+        if (QTableWidgetItem* dateCell = m_itemsTable->item(row, PDFEstimateLibraryDialogHelper::ItemColumnPriceDate))
+        {
+            dateCell->setBackground(isOld ? QBrush(QColor(255, 224, 178)) : QBrush());
+            dateCell->setForeground(isOld ? QBrush(Qt::black) : QBrush());
+        }
+    }
+}
+
+void PDFEstimateLibraryDialog::onImportPriceListClicked()
+{
+    PDFPriceListImportDialog dialog(m_library, this);
+    if (dialog.exec() != QDialog::Accepted)
+    {
+        return;
+    }
+
+    const int changedItems = importPriceList(dialog.getResult(), dialog.getSettings());
+    m_tabWidget->setCurrentIndex(1);
+    QMessageBox::information(this, tr("Import Price List"), tr("%1 cost items were updated or added. The earlier prices are kept in the history of each item.").arg(changedItems));
 }
 
 }   // namespace pdfviewer

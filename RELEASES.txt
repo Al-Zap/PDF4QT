@@ -1,4 +1,5 @@
 CURRENT:
+ - Supplier price lists (Price Library > Cost Items > Import Price List): a quote or price list of a supplier (Excel .xlsx or .csv) updates the unit costs of the cost items by their catalog numbers (spaces, dashes and dots ignored); the columns (catalog number, description, unit, net price, date) are found from the header and can be changed, a preview shows the old and the new price of each row, prices per C and per M (wire, conduit) are divided to the price of one foot, prices per meter converted to the unit of the item; catalog numbers not in the library can be added as new items; each item keeps its supplier, the date of its price and the earlier prices (hover over the price), and Only prices older than N days lists the prices to refresh before a bid
  - OCR: CAD drawing mode reads the text of AutoCAD sheets drawn as lines (tiles, vertical text, large titles)
  - Name Sheets reads sheet numbers from matchline references and gives shared titles their drawing headings; Find Similar skips halves of double heads and finds poles crossed by lines
  - Offset, round corners and convert markups; measure a line of the drawing by a click

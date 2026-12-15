@@ -174,6 +174,37 @@ QJsonObject PDFCostItem::toJson() const
     object["category"] = PDFEstimator::getCategoryKey(category);
     object["unit"] = unit;
     object["unitCost"] = unitCost;
+    if (!catalogNumber.isEmpty())
+    {
+        object["catalogNumber"] = catalogNumber;
+    }
+    if (!supplier.isEmpty())
+    {
+        object["supplier"] = supplier;
+    }
+    if (priceDate.isValid())
+    {
+        object["priceDate"] = priceDate.toString(Qt::ISODate);
+    }
+    if (!priceHistory.empty())
+    {
+        QJsonArray historyArray;
+        for (const PDFCostItemPrice& price : priceHistory)
+        {
+            QJsonObject priceObject;
+            if (price.date.isValid())
+            {
+                priceObject["date"] = price.date.toString(Qt::ISODate);
+            }
+            priceObject["unitCost"] = price.unitCost;
+            if (!price.supplier.isEmpty())
+            {
+                priceObject["supplier"] = price.supplier;
+            }
+            historyArray.append(priceObject);
+        }
+        object["priceHistory"] = historyArray;
+    }
     return object;
 }
 
@@ -189,7 +220,54 @@ PDFCostItem PDFCostItem::fromJson(const QJsonObject& object)
     {
         item.unitCost = 0.0;
     }
+    item.catalogNumber = object["catalogNumber"].toString();
+    item.supplier = object["supplier"].toString();
+    item.priceDate = QDate::fromString(object["priceDate"].toString(), Qt::ISODate);
+    for (const QJsonValue& value : object["priceHistory"].toArray())
+    {
+        const QJsonObject priceObject = value.toObject();
+        PDFCostItemPrice price;
+        price.date = QDate::fromString(priceObject["date"].toString(), Qt::ISODate);
+        price.unitCost = priceObject["unitCost"].toDouble();
+        price.supplier = priceObject["supplier"].toString();
+        if (std::isfinite(price.unitCost))
+        {
+            item.priceHistory.push_back(std::move(price));
+        }
+    }
+    if (item.priceHistory.size() > MAX_PRICE_HISTORY)
+    {
+        item.priceHistory.erase(item.priceHistory.begin(), std::next(item.priceHistory.begin(), item.priceHistory.size() - MAX_PRICE_HISTORY));
+    }
     return item;
+}
+
+void PDFCostItem::setPrice(PDFReal newUnitCost, const QDate& newDate, const QString& newSupplier)
+{
+    if (unitCost == newUnitCost && priceDate == newDate && supplier == newSupplier)
+    {
+        return;
+    }
+
+    // Only a different price goes to the history (a newer date of the same price
+    // only confirms it); a zero price without a date and a supplier was never set
+    if (unitCost != newUnitCost && (unitCost != 0.0 || priceDate.isValid() || !supplier.isEmpty()))
+    {
+        priceHistory.push_back(PDFCostItemPrice{ priceDate, unitCost, supplier });
+        if (priceHistory.size() > MAX_PRICE_HISTORY)
+        {
+            priceHistory.erase(priceHistory.begin());
+        }
+    }
+
+    unitCost = newUnitCost;
+    priceDate = newDate;
+    supplier = newSupplier;
+}
+
+bool PDFCostItem::isPriceOlderThan(int days, const QDate& today) const
+{
+    return !priceDate.isValid() || priceDate.daysTo(today) > days;
 }
 
 QJsonObject PDFAssembly::toJson() const
