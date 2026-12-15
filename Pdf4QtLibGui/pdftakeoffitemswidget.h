@@ -28,6 +28,7 @@
 #include "pdftakeoffitems.h"
 
 #include <QDialog>
+#include <QStyledItemDelegate>
 #include <QWidget>
 
 #include <functional>
@@ -108,6 +109,28 @@ private:
     QColor m_color;
 };
 
+/// Editor of a value of a property with a pick list: the cell of the table has the
+/// values of the pick list in the role \ref ChoicesRole, the editor is a combo box
+/// with an empty value (the value of the item) and the values of the pick list.
+/// Cells without a pick list are edited as text.
+class PDF4QTLIBGUILIBSHARED_EXPORT PDFTakeoffPickListDelegate : public QStyledItemDelegate
+{
+    Q_OBJECT
+
+private:
+    using BaseClass = QStyledItemDelegate;
+
+public:
+    /// Role of the values of the pick list (QStringList)
+    static constexpr int ChoicesRole = Qt::UserRole + 10;
+
+    explicit PDFTakeoffPickListDelegate(QObject* parent);
+
+    virtual QWidget* createEditor(QWidget* parent, const QStyleOptionViewItem& option, const QModelIndex& index) const override;
+    virtual void setEditorData(QWidget* editor, const QModelIndex& index) const override;
+    virtual void setModelData(QWidget* editor, QAbstractItemModel* model, const QModelIndex& index) const override;
+};
+
 /// Dialog of the own values of the properties of the selected markups (inputs):
 /// a trench deeper than the depth of its item, a pole base of another diameter.
 /// An empty own value means the value of the item.
@@ -140,10 +163,14 @@ public:
 
     QTableWidget* getTable() const { return m_table; }
 
+    /// Replaces the text above the table (the dialog edits the job values of a plan set)
+    void setDescription(const QString& text);
+
     virtual void accept() override;
 
 private:
     pdf::PDFTakeoffPropertyList m_properties;
+    QLabel* m_label = nullptr;
     QStringList m_originalValues;
     QTableWidget* m_table;
 };

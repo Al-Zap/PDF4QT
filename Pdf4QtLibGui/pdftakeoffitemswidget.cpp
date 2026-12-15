@@ -505,12 +505,14 @@ PDFTakeoffItemDialog::PDFTakeoffItemDialog(const pdf::PDFTakeoffItem& item,
 
     // Properties and formulas
     QGroupBox* propertiesGroupBox = new QGroupBox(tr("Properties and Formulas"), this);
-    m_propertiesTable = new QTableWidget(0, 3, propertiesGroupBox);
+    m_propertiesTable = new QTableWidget(0, 4, propertiesGroupBox);
     m_propertiesTable->setObjectName("propertiesTable");
-    m_propertiesTable->setHorizontalHeaderLabels({ tr("Name"), tr("Value or =Formula"), tr("Unit") });
+    m_propertiesTable->setHorizontalHeaderLabels({ tr("Name"), tr("Value or =Formula"), tr("Unit"), tr("Pick List") });
+    m_propertiesTable->horizontalHeaderItem(3)->setToolTip(tr("Values, which can be chosen for the property, separated by semicolons (Asphalt; Concrete; Grass). Empty = any value."));
     m_propertiesTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Interactive);
     m_propertiesTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
     m_propertiesTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    m_propertiesTable->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
     m_propertiesTable->verticalHeader()->setVisible(false);
     m_propertiesTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_propertiesTable->setMinimumHeight(pdf::PDFWidgetUtils::scaleDPI_y(this, 120));
@@ -542,6 +544,7 @@ PDFTakeoffItemDialog::PDFTakeoffItemDialog(const pdf::PDFTakeoffItem& item,
                                                 "(= [Length] * [Width] * [Depth] / 27). Formulas can use Length, Area, Perimeter, Count, LengthFt, AreaSqFt, "
                                                 "Drops (fixtures touched by a run), the other properties and the custom columns; functions Ceil, Floor, Round, Min, Max, If. "
                                                 "A markup can have its own values (Takeoff Inputs in its context menu). "
+                                                "A pick list (values separated by semicolons) limits the values to a list, the inputs are then chosen from it. "
                                                 "The property Labor Factor multiplies the labor (1.25, or names of the labor factors of the price library: Night Work, Hand Dig)."), propertiesGroupBox);
     propertiesHintLabel->setWordWrap(true);
 
@@ -598,6 +601,7 @@ void PDFTakeoffItemDialog::addProperty(const pdf::PDFTakeoffProperty& property)
     m_propertiesTable->setItem(row, 0, new QTableWidgetItem(property.name));
     m_propertiesTable->setItem(row, 1, new QTableWidgetItem(property.value));
     m_propertiesTable->setItem(row, 2, new QTableWidgetItem(property.unit));
+    m_propertiesTable->setItem(row, 3, new QTableWidgetItem(property.getChoicesText()));
 }
 
 pdf::PDFTakeoffPropertyList PDFTakeoffItemDialog::getProperties() const
@@ -611,9 +615,14 @@ pdf::PDFTakeoffPropertyList PDFTakeoffItemDialog::getProperties() const
         property.name = text(0);
         property.value = text(1);
         property.unit = text(2);
-        if (property.name.isEmpty() && property.value.isEmpty() && property.unit.isEmpty())
+        property.choices = pdf::PDFTakeoffProperty::parseChoices(text(3));
+        if (property.name.isEmpty() && property.value.isEmpty() && property.unit.isEmpty() && !property.hasChoices())
         {
             continue;
+        }
+        if (property.hasChoices() && !property.isFormula())
+        {
+            property.value = property.getChoice(property.value);
         }
         properties.push_back(std::move(property));
     }
@@ -657,6 +666,59 @@ void PDFTakeoffItemDialog::accept()
     BaseClass::accept();
 }
 
+PDFTakeoffPickListDelegate::PDFTakeoffPickListDelegate(QObject* parent) :
+    BaseClass(parent)
+{
+
+}
+
+QWidget* PDFTakeoffPickListDelegate::createEditor(QWidget* parent, const QStyleOptionViewItem& option, const QModelIndex& index) const
+{
+    const QStringList choices = index.data(ChoicesRole).toStringList();
+    if (choices.isEmpty())
+    {
+        return BaseClass::createEditor(parent, option, index);
+    }
+
+    QComboBox* comboBox = new QComboBox(parent);
+    comboBox->setObjectName("pickListComboBox");
+    comboBox->addItem(QString());
+    comboBox->addItems(choices);
+    return comboBox;
+}
+
+void PDFTakeoffPickListDelegate::setEditorData(QWidget* editor, const QModelIndex& index) const
+{
+    QComboBox* comboBox = qobject_cast<QComboBox*>(editor);
+    if (!comboBox || index.data(ChoicesRole).toStringList().isEmpty())
+    {
+        BaseClass::setEditorData(editor, index);
+        return;
+    }
+
+    // A text, which is not in the pick list (different values of more markups), stays as the first value
+    const QString text = index.data(Qt::EditRole).toString();
+    int comboIndex = comboBox->findText(text, Qt::MatchFixedString);
+    if (comboIndex < 0)
+    {
+        comboBox->insertItem(0, text);
+        comboIndex = 0;
+    }
+    comboBox->setCurrentIndex(comboIndex);
+}
+
+void PDFTakeoffPickListDelegate::setModelData(QWidget* editor, QAbstractItemModel* model, const QModelIndex& index) const
+{
+    QComboBox* comboBox = qobject_cast<QComboBox*>(editor);
+    if (!comboBox || index.data(ChoicesRole).toStringList().isEmpty())
+    {
+        BaseClass::setModelData(editor, model, index);
+        return;
+    }
+
+    model->setData(index, comboBox->currentText(), Qt::EditRole);
+}
+
 PDFTakeoffInputsDialog::PDFTakeoffInputsDialog(const QString& itemName,
                                                const pdf::PDFTakeoffPropertyList& properties,
                                                const pdf::PDFTakeoffPropertyList& inputs,
@@ -670,6 +732,7 @@ PDFTakeoffInputsDialog::PDFTakeoffInputsDialog(const QString& itemName,
 
     QLabel* label = new QLabel(tr("Own values of %n markup(s) of the item %1. An empty value means the value of the item.", nullptr, markupCount).arg(itemName), this);
     label->setWordWrap(true);
+    m_label = label;
 
     m_table = new QTableWidget(int(properties.size()), 4, this);
     m_table->setObjectName("inputsTable");
@@ -677,6 +740,7 @@ PDFTakeoffInputsDialog::PDFTakeoffInputsDialog(const QString& itemName,
     m_table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     m_table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
     m_table->verticalHeader()->setVisible(false);
+    m_table->setItemDelegateForColumn(2, new PDFTakeoffPickListDelegate(m_table));
 
     for (int row = 0; row < int(properties.size()); ++row)
     {
@@ -700,6 +764,11 @@ PDFTakeoffInputsDialog::PDFTakeoffInputsDialog(const QString& itemName,
         }
 
         QTableWidgetItem* valueItem = new QTableWidgetItem(ownValue);
+        if (property.hasChoices())
+        {
+            valueItem->setData(PDFTakeoffPickListDelegate::ChoicesRole, property.choices);
+            valueItem->setToolTip(tr("Choose from the pick list: %1").arg(property.getChoicesText()));
+        }
         if (differentNames.contains(property.name, Qt::CaseInsensitive))
         {
             valueItem->setToolTip(tr("The markups have different own values, they stay unless you enter a value"));
@@ -730,6 +799,11 @@ PDFTakeoffInputsDialog::~PDFTakeoffInputsDialog()
 
 }
 
+void PDFTakeoffInputsDialog::setDescription(const QString& text)
+{
+    m_label->setText(text);
+}
+
 pdf::PDFTakeoffPropertyList PDFTakeoffInputsDialog::getChangedInputs() const
 {
     pdf::PDFTakeoffPropertyList inputs;
@@ -743,7 +817,7 @@ pdf::PDFTakeoffPropertyList PDFTakeoffInputsDialog::getChangedInputs() const
 
         pdf::PDFTakeoffProperty input;
         input.name = m_properties[row].name;
-        input.value = text;
+        input.value = m_properties[row].hasChoices() ? m_properties[row].getChoice(text) : text;
         inputs.push_back(std::move(input));
     }
     return inputs;
@@ -753,6 +827,13 @@ void PDFTakeoffInputsDialog::accept()
 {
     for (const pdf::PDFTakeoffProperty& input : getChangedInputs())
     {
+        auto it = std::find_if(m_properties.cbegin(), m_properties.cend(), [&input](const pdf::PDFTakeoffProperty& property) { return property.name == input.name; });
+        if (it != m_properties.cend() && !it->isAllowedValue(input.value))
+        {
+            QMessageBox::warning(this, tr("Takeoff Inputs"), tr("Value '%1' of the property '%2' is not in its pick list (%3).").arg(input.value, input.name, it->getChoicesText()));
+            return;
+        }
+
         if (input.isFormula())
         {
             const pdf::PDFExpression expression = pdf::PDFExpression::parse(input.getFormula());
