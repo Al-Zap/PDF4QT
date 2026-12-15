@@ -27,6 +27,7 @@
 #include "pdfdocument.h"
 #include "pdfvisualcompare.h"
 
+#include <QRectF>
 #include <QTransform>
 #include <QCoreApplication>
 
@@ -56,6 +57,14 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFSheetReplaceSettings
 
     /// Scale regions drawn by the user are kept (moved by the alignment)
     bool keepScaleRegions = true;
+
+    /// The takeoff before the replacement and the changed areas of the drawings
+    /// are recorded in the document as a baseline (see \ref PDFRevisionChanges),
+    /// so the quantity changes of the revision can be reported
+    bool recordBaseline = true;
+
+    /// Name of the revision (file name), stored in the baseline
+    QString revisionName;
 
     bool operator==(const PDFSheetReplaceSettings&) const = default;
 };
@@ -91,6 +100,10 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFSheetReplacePageResult
     int drawingAnnotationCount = 0;     ///< Annotations of the new drawing copied with it (see \ref PDFSheetReplace::isDrawingAnnotation)
     bool hasRevisionViewports = false;  ///< The new sheet has measurement viewports of its own
 
+    /// Areas of the drawing changed by the revision, in the page coordinates of the
+    /// new sheet (found, when the baseline is recorded)
+    std::vector<QRectF> changedAreas;
+
     /// Error of the automatic alignment, the sheet was replaced without a shift
     QString alignmentError;
 
@@ -115,7 +128,13 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFSheetReplaceResult
     QString errorMessage;
     bool cancelled = false;
 
+    /// Identifier of the baseline of the takeoff recorded before the replacement (empty = none)
+    QString baselineId;
+
     bool isSuccess() const { return errorMessage.isEmpty() && !cancelled; }
+
+    /// Returns count of the changed areas of the replaced sheets
+    int getChangedAreaCount() const;
 
     /// Returns count of the replaced sheets
     int getReplacedCount() const;
@@ -169,7 +188,9 @@ public:
     /// and returns the shift of the old displayed page in points.
     /// \param pair Pair of sheets
     /// \param[out] errorMessage Error message
-    QPointF findShift(const PDFSheetReplacePair& pair, QString* errorMessage) const;
+    /// \param[out] changedAreas Changed areas of the drawing in the page coordinates of
+    ///        the new sheet (nullptr = not needed, the drawings are not compared)
+    QPointF findShift(const PDFSheetReplacePair& pair, QString* errorMessage, std::vector<QRectF>* changedAreas = nullptr) const;
 
     /// Returns true, if the annotation is a part of the drawing, not a markup of the user.
     /// AutoCAD writes the text drawn by SHX fonts as invisible annotations, so it can be
@@ -184,6 +205,8 @@ public:
     PDFSheetReplaceResult replace(const PDFSheetReplacePairs& pairs, const std::vector<QPointF>& shifts) const;
 
 private:
+    PDFSheetReplaceResult replaceImpl(const PDFSheetReplacePairs& pairs, const std::vector<QPointF>& shifts, const std::vector<std::vector<QRectF>>& changedAreas) const;
+
     const PDFDocument* m_document;
     const PDFDocument* m_revision;
     PDFSheetReplaceSettings m_settings;
