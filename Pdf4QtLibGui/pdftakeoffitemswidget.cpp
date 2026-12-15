@@ -46,6 +46,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QGroupBox>
 #include <QHeaderView>
 #include <QInputDialog>
 #include <QLabel>
@@ -57,6 +58,7 @@
 #include <QPushButton>
 #include <QToolButton>
 #include <QStyle>
+#include <QTableWidget>
 #include <QTreeWidget>
 #include <QTreeWidgetItemIterator>
 
@@ -492,25 +494,107 @@ PDFTakeoffItemDialog::PDFTakeoffItemDialog(const pdf::PDFTakeoffItem& item,
     formLayout->addRow(tr("Assembly:"), m_assemblyComboBox);
     formLayout->addRow(tr("Description:"), m_descriptionEdit);
 
+    // Properties and formulas
+    QGroupBox* propertiesGroupBox = new QGroupBox(tr("Properties and Formulas"), this);
+    m_propertiesTable = new QTableWidget(0, 3, propertiesGroupBox);
+    m_propertiesTable->setObjectName("propertiesTable");
+    m_propertiesTable->setHorizontalHeaderLabels({ tr("Name"), tr("Value or =Formula"), tr("Unit") });
+    m_propertiesTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Interactive);
+    m_propertiesTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    m_propertiesTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    m_propertiesTable->verticalHeader()->setVisible(false);
+    m_propertiesTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_propertiesTable->setMinimumHeight(pdf::PDFWidgetUtils::scaleDPI_y(this, 120));
+    for (const pdf::PDFTakeoffProperty& property : item.properties)
+    {
+        addProperty(property);
+    }
+
+    QPushButton* addPropertyButton = new QPushButton(tr("Add"), propertiesGroupBox);
+    addPropertyButton->setObjectName("addPropertyButton");
+    connect(addPropertyButton, &QPushButton::clicked, this, [this]()
+    {
+        addProperty(pdf::PDFTakeoffProperty());
+        m_propertiesTable->setCurrentCell(m_propertiesTable->rowCount() - 1, 0);
+        m_propertiesTable->editItem(m_propertiesTable->item(m_propertiesTable->rowCount() - 1, 0));
+    });
+    QPushButton* removePropertyButton = new QPushButton(tr("Remove"), propertiesGroupBox);
+    removePropertyButton->setObjectName("removePropertyButton");
+    connect(removePropertyButton, &QPushButton::clicked, this, [this]()
+    {
+        const int row = m_propertiesTable->currentRow();
+        if (row >= 0)
+        {
+            m_propertiesTable->removeRow(row);
+        }
+    });
+
+    QLabel* propertiesHintLabel = new QLabel(tr("Inputs of the item (Depth = 3, Width = 2, Conductors = 3) and formulas starting with = "
+                                                "(= [Length] * [Width] * [Depth] / 27). Formulas can use Length, Area, Perimeter, Count, LengthFt, AreaSqFt, "
+                                                "the other properties and the custom columns; functions Ceil, Floor, Round, Min, Max, If. "
+                                                "A markup can have its own values (Takeoff Inputs in its context menu). "
+                                                "The property Labor Factor multiplies the labor (1.25, or names of the labor factors of the price library: Night Work, Hand Dig)."), propertiesGroupBox);
+    propertiesHintLabel->setWordWrap(true);
+
+    QHBoxLayout* propertyButtonsLayout = new QHBoxLayout();
+    propertyButtonsLayout->addWidget(addPropertyButton);
+    propertyButtonsLayout->addWidget(removePropertyButton);
+    propertyButtonsLayout->addStretch(1);
+
+    QVBoxLayout* propertiesLayout = new QVBoxLayout(propertiesGroupBox);
+    propertiesLayout->addWidget(m_propertiesTable);
+    propertiesLayout->addLayout(propertyButtonsLayout);
+    propertiesLayout->addWidget(propertiesHintLabel);
+
     QDialogButtonBox* buttonBox = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     connect(buttonBox, &QDialogButtonBox::accepted, this, &PDFTakeoffItemDialog::accept);
     connect(buttonBox, &QDialogButtonBox::rejected, this, &PDFTakeoffItemDialog::reject);
 
     QVBoxLayout* layout = new QVBoxLayout(this);
     layout->addLayout(formLayout);
+    layout->addWidget(propertiesGroupBox, 1);
     layout->addWidget(buttonBox);
 
     connect(m_kindComboBox, &QComboBox::currentIndexChanged, this, &PDFTakeoffItemDialog::updateWidgets);
     updateColorButton();
     updateWidgets();
 
-    setMinimumWidth(pdf::PDFWidgetUtils::scaleDPI_x(this, 420));
+    setMinimumWidth(pdf::PDFWidgetUtils::scaleDPI_x(this, 480));
     pdf::PDFWidgetUtils::style(this);
 }
 
 PDFTakeoffItemDialog::~PDFTakeoffItemDialog()
 {
 
+}
+
+void PDFTakeoffItemDialog::addProperty(const pdf::PDFTakeoffProperty& property)
+{
+    const int row = m_propertiesTable->rowCount();
+    m_propertiesTable->insertRow(row);
+    m_propertiesTable->setItem(row, 0, new QTableWidgetItem(property.name));
+    m_propertiesTable->setItem(row, 1, new QTableWidgetItem(property.value));
+    m_propertiesTable->setItem(row, 2, new QTableWidgetItem(property.unit));
+}
+
+pdf::PDFTakeoffPropertyList PDFTakeoffItemDialog::getProperties() const
+{
+    pdf::PDFTakeoffPropertyList properties;
+    for (int row = 0; row < m_propertiesTable->rowCount(); ++row)
+    {
+        auto text = [this, row](int column) { QTableWidgetItem* item = m_propertiesTable->item(row, column); return item ? item->text().trimmed() : QString(); };
+
+        pdf::PDFTakeoffProperty property;
+        property.name = text(0);
+        property.value = text(1);
+        property.unit = text(2);
+        if (property.name.isEmpty() && property.value.isEmpty() && property.unit.isEmpty())
+        {
+            continue;
+        }
+        properties.push_back(std::move(property));
+    }
+    return properties;
 }
 
 pdf::PDFTakeoffItem PDFTakeoffItemDialog::getItem() const
@@ -525,6 +609,7 @@ pdf::PDFTakeoffItem PDFTakeoffItemDialog::getItem() const
     item.markerSize = m_markerSizeSpinBox->value();
     item.assemblyId = m_assemblyComboBox->currentData().toString();
     item.description = m_descriptionEdit->text().trimmed();
+    item.properties = getProperties();
     return item;
 }
 
@@ -535,6 +620,124 @@ void PDFTakeoffItemDialog::accept()
         QMessageBox::warning(this, tr("Takeoff Item"), tr("Enter the name of the item."));
         m_nameEdit->setFocus();
         return;
+    }
+
+    const QString error = pdf::PDFTakeoffItems::validateProperties(getProperties());
+    if (!error.isEmpty())
+    {
+        QMessageBox::warning(this, tr("Takeoff Item"), error);
+        m_propertiesTable->setFocus();
+        return;
+    }
+
+    BaseClass::accept();
+}
+
+PDFTakeoffInputsDialog::PDFTakeoffInputsDialog(const QString& itemName,
+                                               const pdf::PDFTakeoffPropertyList& properties,
+                                               const pdf::PDFTakeoffPropertyList& inputs,
+                                               const QStringList& differentNames,
+                                               int markupCount,
+                                               QWidget* parent) :
+    BaseClass(parent),
+    m_properties(properties)
+{
+    setWindowTitle(tr("Takeoff Inputs"));
+
+    QLabel* label = new QLabel(tr("Own values of %n markup(s) of the item %1. An empty value means the value of the item.", nullptr, markupCount).arg(itemName), this);
+    label->setWordWrap(true);
+
+    m_table = new QTableWidget(int(properties.size()), 4, this);
+    m_table->setObjectName("inputsTable");
+    m_table->setHorizontalHeaderLabels({ tr("Property"), tr("Value of the Item"), tr("Own Value"), tr("Unit") });
+    m_table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    m_table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    m_table->verticalHeader()->setVisible(false);
+
+    for (int row = 0; row < int(properties.size()); ++row)
+    {
+        const pdf::PDFTakeoffProperty& property = properties[row];
+        auto addReadOnly = [this, row](int column, const QString& text)
+        {
+            QTableWidgetItem* item = new QTableWidgetItem(text);
+            item->setFlags(item->flags() & ~Qt::ItemIsEditable);
+            m_table->setItem(row, column, item);
+        };
+        addReadOnly(0, property.name);
+        addReadOnly(1, property.value);
+        addReadOnly(3, property.unit);
+
+        QString ownValue;
+        const QString key = property.name.simplified().toCaseFolded();
+        auto it = std::find_if(inputs.cbegin(), inputs.cend(), [&key](const pdf::PDFTakeoffProperty& input) { return input.name.simplified().toCaseFolded() == key; });
+        if (it != inputs.cend())
+        {
+            ownValue = it->value;
+        }
+
+        QTableWidgetItem* valueItem = new QTableWidgetItem(ownValue);
+        if (differentNames.contains(property.name, Qt::CaseInsensitive))
+        {
+            valueItem->setToolTip(tr("The markups have different own values, they stay unless you enter a value"));
+            valueItem->setData(Qt::UserRole, true);
+            valueItem->setForeground(palette().placeholderText());
+            valueItem->setText(tr("(different)"));
+            ownValue = valueItem->text();
+        }
+        m_table->setItem(row, 2, valueItem);
+        m_originalValues << ownValue;
+    }
+
+    QDialogButtonBox* buttonBox = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
+    connect(buttonBox, &QDialogButtonBox::accepted, this, &PDFTakeoffInputsDialog::accept);
+    connect(buttonBox, &QDialogButtonBox::rejected, this, &PDFTakeoffInputsDialog::reject);
+
+    QVBoxLayout* layout = new QVBoxLayout(this);
+    layout->addWidget(label);
+    layout->addWidget(m_table, 1);
+    layout->addWidget(buttonBox);
+
+    setMinimumWidth(pdf::PDFWidgetUtils::scaleDPI_x(this, 480));
+    pdf::PDFWidgetUtils::style(this);
+}
+
+PDFTakeoffInputsDialog::~PDFTakeoffInputsDialog()
+{
+
+}
+
+pdf::PDFTakeoffPropertyList PDFTakeoffInputsDialog::getChangedInputs() const
+{
+    pdf::PDFTakeoffPropertyList inputs;
+    for (int row = 0; row < m_table->rowCount() && row < int(m_properties.size()); ++row)
+    {
+        const QString text = m_table->item(row, 2) ? m_table->item(row, 2)->text().trimmed() : QString();
+        if (text == m_originalValues.value(row).trimmed())
+        {
+            continue;
+        }
+
+        pdf::PDFTakeoffProperty input;
+        input.name = m_properties[row].name;
+        input.value = text;
+        inputs.push_back(std::move(input));
+    }
+    return inputs;
+}
+
+void PDFTakeoffInputsDialog::accept()
+{
+    for (const pdf::PDFTakeoffProperty& input : getChangedInputs())
+    {
+        if (input.isFormula())
+        {
+            const pdf::PDFExpression expression = pdf::PDFExpression::parse(input.getFormula());
+            if (!expression.isValid())
+            {
+                QMessageBox::warning(this, tr("Takeoff Inputs"), tr("Formula of the property '%1': %2").arg(input.name, expression.getError()));
+                return;
+            }
+        }
     }
 
     BaseClass::accept();
@@ -1059,6 +1262,110 @@ int PDFTakeoffItemsWidget::clearItem(const std::vector<pdf::PDFObjectReference>&
     return count;
 }
 
+int PDFTakeoffItemsWidget::setInputs(const std::vector<pdf::PDFObjectReference>& annotations, const pdf::PDFTakeoffPropertyList& inputs)
+{
+    if (!m_document || annotations.empty() || inputs.empty())
+    {
+        return 0;
+    }
+
+    // The document is not changed, if no markup changes (no empty undo step)
+    pdf::PDFDocumentBuilder testBuilder(m_document);
+    if (pdf::PDFTakeoffItems::setInputs(&testBuilder, m_document, annotations, inputs) == 0)
+    {
+        return 0;
+    }
+
+    int count = 0;
+    modifyDocument([&](pdf::PDFDocumentBuilder* builder) { count = pdf::PDFTakeoffItems::setInputs(builder, m_document, annotations, inputs); });
+    return count;
+}
+
+bool PDFTakeoffItemsWidget::editInputs(const std::vector<pdf::PDFObjectReference>& annotations)
+{
+    if (!m_document)
+    {
+        return false;
+    }
+
+    // Markups of the item of the first markup with an item; the properties come from the library, if it has the item
+    std::vector<pdf::PDFObjectReference> itemAnnotations;
+    std::vector<pdf::PDFTakeoffItemAssignment> assignments;
+    for (const pdf::PDFObjectReference& annotation : annotations)
+    {
+        pdf::PDFTakeoffItemAssignment assignment = pdf::PDFTakeoffItems::getAssignment(m_document, annotation);
+        if (!assignment.isValid() || (!assignments.empty() && assignment.id != assignments.front().id))
+        {
+            continue;
+        }
+        itemAnnotations.push_back(annotation);
+        assignments.push_back(std::move(assignment));
+    }
+
+    if (assignments.empty())
+    {
+        return false;
+    }
+
+    pdf::PDFTakeoffPropertyList properties = assignments.front().properties;
+    if (const pdf::PDFTakeoffItem* item = m_library.findItem(assignments.front().id))
+    {
+        properties = item->properties;
+    }
+
+    if (properties.empty())
+    {
+        QMessageBox::information(this, tr("Takeoff Inputs"), tr("The takeoff item %1 has no properties. Add them in the takeoff item (Edit Item).").arg(assignments.front().name));
+        return false;
+    }
+
+    // Own values shared by all markups, the other ones are shown as different
+    auto getInput = [](const pdf::PDFTakeoffItemAssignment& assignment, const QString& name)
+    {
+        const QString key = name.simplified().toCaseFolded();
+        for (const pdf::PDFTakeoffProperty& input : assignment.inputs)
+        {
+            if (input.name.simplified().toCaseFolded() == key)
+            {
+                return input.value;
+            }
+        }
+        return QString();
+    };
+
+    pdf::PDFTakeoffPropertyList inputs;
+    QStringList differentNames;
+    for (const pdf::PDFTakeoffProperty& property : properties)
+    {
+        const QString value = getInput(assignments.front(), property.name);
+        const bool same = std::all_of(assignments.cbegin(), assignments.cend(), [&](const pdf::PDFTakeoffItemAssignment& assignment) { return getInput(assignment, property.name) == value; });
+        if (!same)
+        {
+            differentNames << property.name;
+        }
+        else if (!value.isEmpty())
+        {
+            pdf::PDFTakeoffProperty input;
+            input.name = property.name;
+            input.value = value;
+            inputs.push_back(std::move(input));
+        }
+    }
+
+    PDFTakeoffInputsDialog dialog(assignments.front().name, properties, inputs, differentNames, int(itemAnnotations.size()), this);
+    if (dialog.exec() != QDialog::Accepted)
+    {
+        return false;
+    }
+
+    const int count = setInputs(itemAnnotations, dialog.getChangedInputs());
+    if (count > 0)
+    {
+        Q_EMIT statusMessageRequested(tr("Takeoff inputs changed in %n markup(s).", nullptr, count), 4000);
+    }
+    return true;
+}
+
 void PDFTakeoffItemsWidget::changeItemOfSelection()
 {
     const std::vector<pdf::PDFObjectReference> annotations = getSelectedAnnotations();
@@ -1316,6 +1623,9 @@ void PDFTakeoffItemsWidget::fillContextMenu(QMenu* menu, const std::vector<pdf::
 
     if (!itemId.isEmpty())
     {
+        QAction* inputsAction = menu->addAction(tr("Takeoff Inputs..."), this, [this, annotations]() { editInputs(annotations); });
+        inputsAction->setObjectName("contextTakeoffInputsAction");
+
         QAction* removeAction = menu->addAction(tr("Remove from Takeoff Item"), this, [this, annotations]() { clearItem(annotations); });
         removeAction->setObjectName("contextClearTakeoffItemAction");
 

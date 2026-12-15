@@ -29,6 +29,8 @@
 #include <QComboBox>
 #include <QListWidget>
 #include <QTableWidget>
+#include <QPushButton>
+#include <QTabWidget>
 #include <QDoubleSpinBox>
 #include <QTemporaryDir>
 #include <QXmlStreamReader>
@@ -70,6 +72,10 @@ private slots:
     void xlsxWorkbook();
     void dialogEditsLibrary();
     void dialogAssemblies();
+    void laborJson();
+    void laborUnits();
+    void laborImport();
+    void laborDialog();
 
 private:
     /// Library: fixture, pole, labor, conduit, wire; assemblies A1 (count) and Trench (per foot)
@@ -348,7 +354,7 @@ void EstimateTest::exampleLibrary()
         QVERIFY(library.getUnitPrice(assembly) > 0.0);
     }
 
-    // The pole light: area light, pole, base, 3 h electrician, 2 h laborer, 1 h auger truck
+    // The pole light: area light, pole, base, auger truck, 3 h of the electrician and 2 h of the laborer by the labor units
     const std::vector<const PDFAssembly*> poleLight = library.findAssembliesByName("sl1");
     QCOMPARE(poleLight.size(), size_t(1));
     QCOMPARE(library.getUnitPrice(*poleLight.front()), 650.0 + 900.0 + 450.0 + 3 * 95.0 + 2 * 55.0 + 150.0);
@@ -578,17 +584,19 @@ void EstimateTest::table()
     const PDFEstimate estimate = PDFEstimator::calculate(library, PDFMarkupsSummaryItems{ createCount("A1", 2), createCount("B2", 1) });
     const std::vector<QStringList> table = PDFEstimator::createTable(estimate);
 
-    // Header, 3 lines of A1, B2 without a price, empty row, material, labor, subtotal, tax, markup, total
-    QCOMPARE(table.size(), size_t(1 + 4 + 1 + 6));
+    // Header, 3 lines of A1, B2 without a price, empty row, labor hours, material, labor, subtotal, tax, markup, total
+    QCOMPARE(table.size(), size_t(1 + 4 + 1 + 7));
     QCOMPARE(table[0].size(), 9);
     QCOMPARE(table[1], QStringList({ "A1", "2", "ea", "LED area light", "Material", "2", "ea", "650.00", "1300.00" }));
     QCOMPARE(table[4], QStringList({ "B2", "1", "ea", "No assembly", "", "", "", "", "" }));
     QVERIFY(table[5].isEmpty());
-    QCOMPARE(table[6].at(7), QString("Material"));
-    QCOMPARE(table[6].at(8), QString("3100.00"));
-    QCOMPARE(table[7].at(7), QString("Labor"));
-    QCOMPARE(table[9].at(7), QString("Sales Tax on Material (6.5 %)"));
-    QCOMPARE(table[9].at(8), QString("201.50"));
+    QCOMPARE(table[6].at(7), QString("Labor Hours"));
+    QCOMPARE(table[6].at(8), QString("6"));
+    QCOMPARE(table[7].at(7), QString("Material"));
+    QCOMPARE(table[7].at(8), QString("3100.00"));
+    QCOMPARE(table[8].at(7), QString("Labor"));
+    QCOMPARE(table[10].at(7), QString("Sales Tax on Material (6.5 %)"));
+    QCOMPARE(table[10].at(8), QString("201.50"));
     QCOMPARE(table.back().at(7), QString("Total"));
     QCOMPARE(table.back().at(8), QString::number(estimate.total, 'f', 2));
 
@@ -637,8 +645,8 @@ void EstimateTest::xlsxWorkbook()
     for (const bool compress : { false, true })
     {
         const std::map<QString, QByteArray> files = readZipArchive(PDFEstimator::createXlsx(estimate, "Site Lighting", compress));
-        QCOMPARE(files.size(), size_t(7));
-        for (const char* part : { "[Content_Types].xml", "_rels/.rels", "xl/workbook.xml", "xl/_rels/workbook.xml.rels", "xl/styles.xml", "xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml" })
+        QCOMPARE(files.size(), size_t(8));
+        for (const char* part : { "[Content_Types].xml", "_rels/.rels", "xl/workbook.xml", "xl/_rels/workbook.xml.rels", "xl/styles.xml", "xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml", "xl/worksheets/sheet3.xml" })
         {
             QVERIFY2(files.count(part), part);
 
@@ -706,7 +714,7 @@ void EstimateTest::xlsxWorkbook()
     QVERIFY(PDFEstimator::writeFile(fileName, estimate, QString(), &errorMessage));
     QFile file(fileName);
     QVERIFY(file.open(QFile::ReadOnly));
-    QCOMPARE(readZipArchive(file.readAll()).size(), size_t(7));
+    QCOMPARE(readZipArchive(file.readAll()).size(), size_t(8));
 }
 
 void EstimateTest::dialogEditsLibrary()
@@ -840,6 +848,304 @@ void EstimateTest::dialogAssemblies()
     dialog.removeAssembly(0);
     QVERIFY(!dialog.getSelectedAssembly());
     dialog.removeAssembly(0);
+}
+
+void EstimateTest::laborJson()
+{
+    PDFEstimateLibrary library = createLibrary();
+    library.items[0].laborHours = 1.5;
+    library.items[0].crewId = "crew-2";
+    library.crews = { { "crew-1", "Electrician", 95.0 }, { "crew-2", "Lineman", 120.0 } };
+    library.defaultCrewId = "crew-1";
+    library.laborFactors = { { "f1", "Night Work", 25.0, true }, { "f2", "Hand Dig", 50.0, false } };
+    library.assemblies[0].components[1].laborHours = 2.0;
+
+    bool ok = false;
+    const PDFEstimateLibrary readLibrary = PDFEstimateLibrary::fromJson(library.toJson(), &ok);
+    QVERIFY(ok);
+    QCOMPARE(readLibrary, library);
+    QVERIFY(!readLibrary.assemblies[0].components[0].hasLaborHours());
+    QCOMPARE(readLibrary.assemblies[0].components[1].laborHours, 2.0);
+
+    // Crews of the items, factors
+    QCOMPARE(library.getItemCrew(library.items[0])->name, QString("Lineman"));
+    QCOMPARE(library.getItemCrew(library.items[1])->name, QString("Electrician"));
+    library.defaultCrewId.clear();
+    QCOMPARE(library.getItemCrew(library.items[1])->name, QString("Electrician"));
+    QCOMPARE(library.findLaborFactorByName(" hand  dig ")->percent, 50.0);
+    QVERIFY(!library.findLaborFactorByName("Rain"));
+    QCOMPARE(library.getWholeJobLaborMultiplier(), 1.25);
+
+    // Removed crew: its items get the default crew
+    library.defaultCrewId = "crew-2";
+    library.removeCrew("crew-2");
+    QVERIFY(library.items[0].crewId.isEmpty());
+    QVERIFY(library.defaultCrewId.isEmpty());
+    library.removeCrew("crew-1");
+    QVERIFY(!library.getItemCrew(library.items[0]));
+
+    // Invalid values are not read
+    const QByteArray invalid = R"({ "items": [ { "id": "x", "name": "X", "laborHours": -3 } ], "crews": [ { "id": "c", "name": "C", "rate": -5 }, { "id": "", "name": "No id" } ],
+                                  "laborFactors": [ { "id": "f", "name": "F", "percent": 1e9 } ] })";
+    const PDFEstimateLibrary invalidLibrary = PDFEstimateLibrary::fromJson(invalid, &ok);
+    QVERIFY(ok);
+    QCOMPARE(invalidLibrary.items.front().laborHours, 0.0);
+    QCOMPARE(invalidLibrary.crews.size(), size_t(1));
+    QCOMPARE(invalidLibrary.crews.front().rate, 0.0);
+    QCOMPARE(invalidLibrary.laborFactors.front().percent, 0.0);
+}
+
+void EstimateTest::laborUnits()
+{
+    PDFEstimateLibrary library = createLibrary();
+    library.crews = { { "crew-1", "Electrician", 100.0 }, { "crew-2", "Laborer", 50.0 } };
+    library.items[0].laborHours = 1.5;               // fixture
+    library.items[1].laborHours = 2.0;               // pole
+    library.items[1].crewId = "crew-2";
+    library.items[3].laborHours = 0.05;              // conduit per ft
+    library.assemblies[1].components[0].wastePercent = 10.0;
+
+    // Unit price and hours: A1 = 650 + 900 + 3 x 100 + 1.5 x 100 + 2 x 50
+    const PDFAssembly& a1 = *library.findAssembly("a1");
+    QCOMPARE(library.getUnitPrice(a1), 650.0 + 900.0 + 300.0 + 150.0 + 100.0);
+    QCOMPARE(library.getLaborHours(a1), 3.0 + 1.5 + 2.0);
+    QVERIFY(qAbs(library.getLaborHours(*library.findAssembly("trench")) - 0.05) < 1e-12);
+
+    PDFEstimate estimate = PDFEstimator::calculate(library, PDFMarkupsSummaryItems{ createCount("A1", 2), createLength("Trench", 100.0, "ft") });
+    auto findLine = [&estimate](const QString& itemId)
+    {
+        auto it = std::find_if(estimate.lines.cbegin(), estimate.lines.cend(), [&itemId](const PDFEstimateLine& line) { return line.itemId == itemId; });
+        return it != estimate.lines.cend() ? &*it : nullptr;
+    };
+
+    // Labor lines follow their items, one per item
+    const PDFEstimateLine* fixtureLabor = nullptr;
+    for (size_t i = 0; i + 1 < estimate.lines.size(); ++i)
+    {
+        if (estimate.lines[i].itemId == "fixture")
+        {
+            fixtureLabor = &estimate.lines[i + 1];
+        }
+    }
+    QVERIFY(fixtureLabor);
+    QCOMPARE(fixtureLabor->itemId, QString("crew:crew-1"));
+    QCOMPARE(fixtureLabor->itemName, QString("Electrician"));
+    QCOMPARE(fixtureLabor->category, PDFCostCategory::Labor);
+    QCOMPARE(fixtureLabor->quantity, 3.0);
+    QCOMPARE(fixtureLabor->laborHours, 3.0);
+    QCOMPARE(fixtureLabor->unit, QString("hr"));
+    QCOMPARE(fixtureLabor->total, 300.0);
+    QCOMPARE(fixtureLabor->crewId, QString("crew-1"));
+    QVERIFY(fixtureLabor->note.contains("1.5 hr"));
+    QCOMPARE(findLine("crew:crew-2")->quantity, 4.0);
+    QCOMPARE(findLine("crew:crew-2")->total, 200.0);
+
+    // Labor items in hours count as labor; the conduit labor is the installed length without the waste
+    QCOMPARE(findLine("labor")->laborHours, 6.0);
+    QVERIFY(qAbs(estimate.laborHours - (6.0 + 3.0 + 4.0 + 100.0 * 0.05)) < 1e-9);
+
+    // Crew totals: labor item, electrician (fixtures + conduit), laborer
+    const std::vector<PDFEstimate::CrewTotal> crewTotals = estimate.getCrewTotals();
+    QCOMPARE(crewTotals.size(), size_t(3));
+    auto electrician = std::find_if(crewTotals.cbegin(), crewTotals.cend(), [](const auto& total) { return total.crewId == "crew-1"; });
+    QVERIFY(qAbs(electrician->hours - 8.0) < 1e-9);
+    QVERIFY(qAbs(electrician->total - 800.0) < 1e-9);
+    auto laborItem = std::find_if(crewTotals.cbegin(), crewTotals.cend(), [](const auto& total) { return total.name == "Electrician" && total.crewId.isEmpty(); });
+    QVERIFY(laborItem != crewTotals.cend());
+    QCOMPARE(laborItem->hours, 6.0);
+
+    const std::vector<QStringList> laborTable = PDFEstimator::createLaborTable(estimate);
+    QCOMPARE(laborTable.front().front(), QString("Crew / Labor Item"));
+    QCOMPARE(laborTable[4], QStringList({ "Total", "18", "", "1600.00" }));
+    QVERIFY(std::any_of(laborTable.cbegin(), laborTable.cend(), [](const QStringList& row) { return row.value(0) == "A1" && row.value(1) == "13"; }));
+    QVERIFY(std::any_of(laborTable.cbegin(), laborTable.cend(), [](const QStringList& row) { return row.value(0) == "Trench" && row.value(1) == "5"; }));
+
+    // Labor category total: labor items and crews
+    QVERIFY(qAbs(estimate.categoryTotals[size_t(PDFCostCategory::Labor)] - 1600.0) < 1e-9);
+    const std::vector<QStringList> table = PDFEstimator::createTable(estimate);
+    QVERIFY(std::any_of(table.cbegin(), table.cend(), [](const QStringList& row) { return row.value(7) == "Labor Hours" && row.value(8) == "18"; }));
+
+    // Override of the labor unit in the assembly
+    library.assemblies[0].components[0].laborHours = 0.5;
+    estimate = PDFEstimator::calculate(library, PDFMarkupsSummaryItems{ createCount("A1", 2) });
+    QCOMPARE(findLine("crew:crew-1")->quantity, 1.0);
+
+    // Factor of the whole job multiplies all labor, also the labor items in hours
+    library.laborFactors = { { "night", "Night Work", 25.0, true }, { "dig", "Hand Dig", 100.0, false } };
+    estimate = PDFEstimator::calculate(library, PDFMarkupsSummaryItems{ createCount("A1", 2) });
+    QCOMPARE(estimate.laborMultiplier, 1.25);
+    QCOMPARE(findLine("crew:crew-1")->quantity, 1.25);
+    QCOMPARE(findLine("labor")->quantity, 7.5);
+    QCOMPARE(findLine("labor")->total, 750.0);
+    QCOMPARE(findLine("fixture")->quantity, 2.0);
+    const std::vector<QStringList> factorTable = PDFEstimator::createLaborTable(estimate);
+    QVERIFY(std::any_of(factorTable.cbegin(), factorTable.cend(), [](const QStringList& row) { return row.join(QString()).contains("x 1.25"); }));
+
+    // Labor Factor property of the row: names of the factors or a number
+    PDFMarkupsSummaryItem row = createCount("A1", 2);
+    row.takeoffProperties = { { "Labor Factor", "Hand Dig, unknown", QString() } };
+    estimate = PDFEstimator::calculate(library, PDFMarkupsSummaryItems{ row });
+    QCOMPARE(findLine("crew:crew-1")->quantity, 2.5);
+    row.takeoffProperties = { { "Labor Factor", "= 1 + 0.2", QString() } };
+    estimate = PDFEstimator::calculate(library, PDFMarkupsSummaryItems{ row });
+    QCOMPARE(findLine("crew:crew-1")->quantity, 1.5);
+
+    // Without a crew the labor line has no price and says so
+    library.crews.clear();
+    estimate = PDFEstimator::calculate(library, PDFMarkupsSummaryItems{ createCount("A1", 1) });
+    QCOMPARE(findLine("crew:")->itemName, QString("Labor (no crew)"));
+    QCOMPARE(findLine("crew:")->total, 0.0);
+    QCOMPARE(findLine("crew:")->note, QString("No crew in the price library"));
+
+    // Workbook has the labor sheet
+    library = createLibrary();
+    library.crews = { { "crew-1", "Electrician", 100.0 } };
+    library.items[0].laborHours = 1.5;
+    estimate = PDFEstimator::calculate(library, PDFMarkupsSummaryItems{ createCount("A1", 2) });
+    const std::map<QString, QByteArray> files = readZipArchive(PDFEstimator::createXlsx(estimate, "Labor", false));
+    QVERIFY(files.at("xl/workbook.xml").contains("name=\"Labor\""));
+    std::map<QString, QString> cachedValues;
+    const std::map<QString, QString> laborCells = readSheet(files.at("xl/worksheets/sheet3.xml"), &cachedValues);
+    QCOMPARE(laborCells.at("A1"), QString("Crew / Labor Item"));
+    QCOMPARE(laborCells.at("D2"), QString("=B2*C2"));
+    QCOMPARE(laborCells.at("A4"), QString("Total"));
+    QCOMPARE(laborCells.at("B4"), QString("=SUM(B2:B3)"));
+    QCOMPARE(cachedValues.at("B4").toDouble(), 9.0);
+
+    // No labor - no sheet of the labor
+    PDFEstimateLibrary noLabor = createLibrary();
+    noLabor.assemblies[0].components.pop_back();
+    QCOMPARE(readZipArchive(PDFEstimator::createXlsx(PDFEstimator::calculate(noLabor, PDFMarkupsSummaryItems{ createCount("A1", 1) }), QString(), false)).size(), size_t(7));
+
+    // Example library: labor units and crews instead of the labor items, the same prices
+    const PDFEstimateLibrary example = PDFEstimateLibrary::createExample();
+    QCOMPARE(example.crews.size(), size_t(2));
+    QVERIFY(example.findCrew(example.defaultCrewId));
+    QCOMPARE(example.laborFactors.size(), size_t(3));
+    QCOMPARE(example.getLaborHours(*example.findAssembliesByName("SL1").front()), 5.0);
+}
+
+void EstimateTest::laborImport()
+{
+    PDFEstimateLibrary library = createLibrary();
+    library.crews = { { "crew-1", "Electrician", 100.0 }, { "crew-2", "Laborer", 50.0 } };
+
+    // Header in another order, per 100 ft, crews, quoted names, semicolons
+    const QByteArray csv = "\xEF\xBB\xBF" "Crew;Unit;Item;Hours;Per\r\n"
+                           "Laborer;ea;\"LED area light\";1.25;\r\n"
+                           "Electrician;ft;\"PVC conduit, 1 in\";4;100\r\n"
+                           ";ea;Photocell;0,5;\r\n"
+                           ";ea;;3;\r\n"
+                           ";ea;Broken;abc;\r\n";
+    int updated = 0;
+    int added = 0;
+    QString error;
+    QVERIFY(library.importLaborUnits(csv, updated, added, &error));
+    QCOMPARE(updated, 2);
+    QCOMPARE(added, 1);
+    QCOMPARE(library.items[0].laborHours, 1.25);
+    QCOMPARE(library.items[0].crewId, QString("crew-2"));
+    QCOMPARE(library.items[3].laborHours, 0.04);
+    QCOMPARE(library.items[3].crewId, QString("crew-1"));
+    QCOMPARE(library.items.back().name, QString("Photocell"));
+    QCOMPARE(library.items.back().laborHours, 0.5);
+    QCOMPARE(library.items.back().unit, QString("ea"));
+    QCOMPARE(library.items.back().unitCost, 0.0);
+
+    // Without a header: Item, Unit, Hours, Per
+    QVERIFY(library.importLaborUnits("pole, 20 ft,ea,3\n\"Pole, 20 ft\",ea,2.5,\n", updated, added, &error));
+    QCOMPARE(library.items[1].laborHours, 2.5);
+    QCOMPARE(updated, 1); // the unquoted name is split by its comma, so its hours are not a number
+    QCOMPARE(added, 0);
+
+    // Nothing to import
+    QVERIFY(!library.importLaborUnits("Item,Unit,Hours\n", updated, added, &error));
+    QVERIFY(!error.isEmpty());
+    QVERIFY(!library.importLaborUnits(QByteArray(), updated, added, &error));
+}
+
+void EstimateTest::laborDialog()
+{
+    PDFEstimateLibrary library = createLibrary();
+    pdfviewer::PDFEstimateLibraryDialog dialog(library, nullptr);
+    QCOMPARE(dialog.getTabWidget()->count(), 3);
+    QCOMPARE(dialog.getCrewsTable()->rowCount(), 0);
+    QVERIFY(!dialog.getDefaultCrewComboBox()->isEnabled());
+
+    // Crews: the first is the default
+    const QString electrician = dialog.addCrew("Electrician", 90.0);
+    const QString laborer = dialog.addCrew("Laborer", 50.0);
+    QCOMPARE(dialog.getLibrary().defaultCrewId, electrician);
+    QCOMPARE(dialog.getCrewsTable()->rowCount(), 2);
+    dialog.getCrewsTable()->item(0, 0)->setText("Journeyman");
+    QCOMPARE(dialog.getLibrary().crews[0].name, QString("Journeyman"));
+    qobject_cast<QDoubleSpinBox*>(dialog.getCrewsTable()->cellWidget(1, 1))->setValue(55.0);
+    QCOMPARE(dialog.getLibrary().crews[1].rate, 55.0);
+    dialog.getDefaultCrewComboBox()->setCurrentIndex(dialog.getDefaultCrewComboBox()->findData(laborer));
+    QCOMPARE(dialog.getLibrary().defaultCrewId, laborer);
+
+    // Labor units and crews of the cost items
+    QTableWidget* items = dialog.getItemsTable();
+    QCOMPARE(items->columnCount(), 6);
+    qobject_cast<QDoubleSpinBox*>(items->cellWidget(0, 4))->setValue(1.5);
+    QComboBox* crewComboBox = qobject_cast<QComboBox*>(items->cellWidget(0, 5));
+    QCOMPARE(crewComboBox->count(), 3);
+    crewComboBox->setCurrentIndex(crewComboBox->findData(electrician));
+    QCOMPARE(dialog.getLibrary().items[0].laborHours, 1.5);
+    QCOMPARE(dialog.getLibrary().items[0].crewId, electrician);
+
+    // Assembly: labor in the price and the labor hours, own labor unit of the component
+    dialog.selectAssembly("a1");
+    QVERIFY(dialog.getUnitPriceLabel()->text().contains("Labor: 4.5 hr per ea"));
+    QCOMPARE(dialog.getComponentsTable()->item(0, 4)->text(), pdf::PDFEstimator::formatCurrency(650.0 + 1.5 * 90.0));
+    QLineEdit* laborEdit = qobject_cast<QLineEdit*>(dialog.getComponentsTable()->cellWidget(0, 7));
+    QCOMPARE(laborEdit->placeholderText(), QString("1.5"));
+    laborEdit->setText("2");
+    Q_EMIT laborEdit->textEdited(laborEdit->text());
+    QCOMPARE(dialog.getLibrary().findAssembly("a1")->components[0].laborHours, 2.0);
+    laborEdit->setText(QString());
+    Q_EMIT laborEdit->textEdited(laborEdit->text());
+    QVERIFY(!dialog.getLibrary().findAssembly("a1")->components[0].hasLaborHours());
+
+    // Factors
+    dialog.addLaborFactor("Night Work", 25.0);
+    QTableWidget* factors = dialog.getLaborFactorsTable();
+    QCOMPARE(factors->rowCount(), 1);
+    factors->item(0, 2)->setCheckState(Qt::Checked);
+    QVERIFY(dialog.getLibrary().laborFactors[0].wholeJob);
+    qobject_cast<QDoubleSpinBox*>(factors->cellWidget(0, 1))->setValue(30.0);
+    QCOMPARE(dialog.getLibrary().laborFactors[0].percent, 30.0);
+    factors->item(0, 0)->setText("Night");
+    QCOMPARE(dialog.getLibrary().laborFactors[0].name, QString("Night"));
+    dialog.removeLaborFactor(0);
+    QVERIFY(dialog.getLibrary().laborFactors.empty());
+
+    // Import of the labor units
+    const QString fileName = QDir(m_temporaryDirectory.path()).filePath("labor-units.csv");
+    QFile file(fileName);
+    QVERIFY(file.open(QFile::WriteOnly));
+    file.write("Item,Unit,Hours,Per\nTHHN #10,ft,1,100\n");
+    file.close();
+    QString message;
+    QVERIFY(dialog.importLaborUnits(fileName, &message));
+    QVERIFY(message.contains("1 cost items updated"));
+    QCOMPARE(dialog.getLibrary().items[4].laborHours, 0.01);
+    QCOMPARE(qobject_cast<QDoubleSpinBox*>(items->cellWidget(4, 4))->value(), 0.01);
+    QVERIFY(!dialog.importLaborUnits(QDir(m_temporaryDirectory.path()).filePath("missing.csv"), &message));
+
+    // Removed crew
+    dialog.removeCrew(0);
+    QCOMPARE(dialog.getLibrary().crews.size(), size_t(1));
+    QVERIFY(dialog.getLibrary().items[0].crewId.isEmpty());
+
+    // The example adds its crews (Laborer is already there) and factors
+    dialog.addExample();
+    QCOMPARE(dialog.getLibrary().crews.size(), size_t(2));
+    QCOMPARE(dialog.getLibrary().laborFactors.size(), size_t(3));
+    for (const pdf::PDFCostItem& item : dialog.getLibrary().items)
+    {
+        QVERIFY(item.crewId.isEmpty() || dialog.getLibrary().findCrew(item.crewId));
+    }
 }
 
 QTEST_MAIN(EstimateTest)
