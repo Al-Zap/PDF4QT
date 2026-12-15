@@ -94,11 +94,13 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfmeasure.cpp
     sources/pdfmeasure.h
     sources/pdfestimate.cpp
+    sources/pdfestimateworksheet.cpp
     sources/pdfxlsxwriter.cpp
     sources/pdfxlsxwriter.h
     sources/pdflinkedworkbook.cpp
     sources/pdflinkedworkbook.h
     sources/pdfestimate.h
+    sources/pdfestimateworksheet.h
     sources/pdfassistant.cpp
     sources/pdfassistant.h
     sources/pdfagentserver.cpp

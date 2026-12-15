@@ -2149,11 +2149,19 @@ void PDFEditorMainWindow::createTakeoffItems()
     QAction* assignAction = m_takeoffItemsWidget->getAssignAction();
     m_actionManager->addAdditionalAction(assignAction);
 
+    m_estimateWorksheetAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-estimate-worksheet")), tr("Estimate &Worksheet..."), this);
+    m_estimateWorksheetAction->setObjectName("actionEstimateWorksheet");
+    m_estimateWorksheetAction->setToolTip(tr("Estimate worksheet of the job: lines not on the plan, quantities and prices of this job, alternates, markups by category, bond, contingency, bid summary and proposal letter"));
+    m_estimateWorksheetAction->setEnabled(false);
+    connect(m_estimateWorksheetAction, &QAction::triggered, m_markupsListWidget, &PDFMarkupsListWidget::editEstimateWorksheet);
+    m_actionManager->addAdditionalAction(m_estimateWorksheetAction);
+
     if (m_ribbon)
     {
         PDFRibbonGroup* group = m_ribbon->getGroup("measure", "takeoff", tr("Takeoff"));
         group->addLargeAction(m_takeoffItemsAction, tr("Takeoff Items"));
         group->addSmallAction(assignAction, tr("Change Item"));
+        group->addLargeAction(m_estimateWorksheetAction, tr("Estimate Worksheet"));
     }
     else
     {
@@ -2239,6 +2247,11 @@ void PDFEditorMainWindow::setDocument(const pdf::PDFModifiedDocument& document)
     if (m_takeoffItemsWidget)
     {
         m_takeoffItemsWidget->setDocument(document);
+    }
+
+    if (m_estimateWorksheetAction)
+    {
+        m_estimateWorksheetAction->setEnabled(document.getDocument() != nullptr);
     }
 
     if (m_sidebarWidget && m_ribbon)
