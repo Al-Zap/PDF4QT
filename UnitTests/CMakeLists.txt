@@ -625,6 +625,17 @@ if(NOT PDF4QT_BUILD_ONLY_CORE_LIBRARY)
     add_test(UnitTestsAssistant "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsAssistant")
     set_tests_properties(UnitTestsAssistant PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+    add_executable(UnitTestsAgent tst_agenttest.cpp)
+    target_link_libraries(UnitTestsAgent PRIVATE Pdf4QtLibGui Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Network Qt6::Test)
+    set_target_properties(UnitTestsAgent PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE OFF
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}
+    )
+    add_dependencies(UnitTestsAgent Pdf4QtAgent)
+    add_test(UnitTestsAgent "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsAgent")
+    set_tests_properties(UnitTestsAgent PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
     add_executable(UnitTestsMarkupsList tst_markupslisttest.cpp)
     target_link_libraries(UnitTestsMarkupsList PRIVATE Pdf4QtLibGui Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)
     set_target_properties(UnitTestsMarkupsList PROPERTIES
