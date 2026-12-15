@@ -68,6 +68,7 @@ public:
     virtual QString getPluginMenuName() const override;
     virtual QString getToolbarSection() const override;
     virtual std::vector<QAction*> getToolbarActions() const override;
+    virtual pdf::PDFAssistantTools getAgentTools() override;
 
     virtual void drawPage(QPainter* painter,
                           pdf::PDFInteger pageIndex,
@@ -350,6 +351,17 @@ private:
     /// Returns true, if the measurements can be stored in the document
     /// as annotations
     bool canCreateAnnotations() const;
+
+    /// Tools of the agent connection (scale and measurements by an AI agent)
+    pdf::PDFAssistantToolResult agentGetSheetScale(const QJsonObject& input) const;
+    pdf::PDFAssistantToolResult agentSetSheetScale(const QJsonObject& input);
+    pdf::PDFAssistantToolResult agentAddMeasurement(const QJsonObject& input);
+
+    /// Subject of the measurement annotations created by an agent (empty = the type of the measurement)
+    QString m_agentSubject;
+
+    /// Last measurement annotation created
+    pdf::PDFObjectReference m_lastCreatedAnnotation;
 
     /// Stores the measurements in the document as measurement annotations.
     /// All of them are written in a single modification of the document, so

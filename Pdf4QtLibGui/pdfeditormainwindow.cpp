@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "pdfeditormainwindow.h"
+#include "pdfagentconnection.h"
 #include "ui_pdfeditormainwindow.h"
 
 #include "pdfaboutdialog.h"
@@ -35,6 +36,7 @@
 #include "pdfmarkuplayerscontroller.h"
 #include "pdfmarkuplegendcontroller.h"
 #include "pdftoolchestwidget.h"
+#include "pdftakeoffitemswidget.h"
 #include "pdfassistantwidget.h"
 #include "pdfplacemarkuptool.h"
 #include "pdfwidgetannotation.h"
@@ -863,18 +865,23 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     }
     ui->menuView->addAction(m_assistantAction);
 
-    // Markup layers and custom captions
+    // Takeoff items, markup layers and custom captions
+    createTakeoffItems();
     m_markupLayersController = new PDFMarkupLayersController(m_programController, this, this);
     m_markupLegendController = new PDFMarkupLegendController(m_programController, this, this);
     auto extendContextMenu = [this](QMenu* menu, const std::vector<pdf::PDFObjectReference>& annotations)
     {
         m_markupLayersController->fillContextMenu(menu, annotations);
         m_markupLegendController->fillContextMenu(menu, annotations);
+        m_takeoffItemsWidget->fillContextMenu(menu, annotations);
     };
     m_markupsListWidget->setContextMenuExtender(extendContextMenu);
     m_programController->getAnnotationManager()->setContextMenuExtender(extendContextMenu);
     m_programController->setDocumentModifiedFilter([this](const pdf::PDFDocument* oldDocument, pdf::PDFModifiedDocument document)
     {
+        // New markups get the takeoff item being drawn first, so the layers, the captions
+        // and the legends see the item
+        document = m_takeoffItemsWidget->filterModifiedDocument(oldDocument, std::move(document));
         return m_markupLayersController->filterModifiedDocument(oldDocument, std::move(document));
     });
     if (m_ribbon)
@@ -1113,6 +1120,22 @@ void PDFEditorMainWindow::createRibbon()
                                      "Needs your own API key of the Claude API; the parts of the document it reads are sent to Anthropic."));
     m_actionManager->addAdditionalAction(m_assistantAction);
 
+    m_agentConnectionAction = new QAction(Helper::getIcon(QStringLiteral("ribbon-agent-connection")), tr("A&gent Connection..."), this);
+    m_agentConnectionAction->setObjectName("actionAgentConnection");
+    m_agentConnectionAction->setToolTip(tr("Let AI agents (Grok Bot, Claude Desktop, Claude Code...) use the editor: count fixtures, measure, add markups and export the takeoff"));
+    connect(m_agentConnectionAction, &QAction::triggered, this, [this]()
+    {
+        if (PDFAgentController* controller = PDFAgentController::getInstance(this))
+        {
+            controller->showDialog(this);
+        }
+        else
+        {
+            QMessageBox::information(this, tr("Agent Connection"), tr("The agent connection is available in the editor window with tabs."));
+        }
+    });
+    m_actionManager->addAdditionalAction(m_agentConnectionAction);
+
     m_collapseRibbonAction = new QAction(Helper::getIcon(QStringLiteral("ribbon-ribbon-collapse")), tr("&Collapse the Ribbon"), this);
     m_collapseRibbonAction->setObjectName("actionCollapseRibbon");
     m_collapseRibbonAction->setCheckable(true);
@@ -1188,6 +1211,7 @@ void PDFEditorMainWindow::createRibbon()
 
     group = m_ribbon->getGroup("home", "assistant", tr("Assistant"));
     group->addLargeAction(m_assistantAction, tr("AI Assistant"));
+    group->addLargeAction(m_agentConnectionAction, tr("Agent Connection"));
 
     // Edit
     group = m_ribbon->getGroup("edit", "undo", tr("Undo"));
@@ -1728,6 +1752,10 @@ QMenu* PDFEditorMainWindow::addPluginUserInterface(pdf::PDFPlugin* plugin,
                              { "dimensiontool_ConvertToAnnotationsAction", "dimensiontool_ClearDimensionsAction", "dimensiontool_SettingsAction" }, texts);
         Helper::placeRemainingActions(m_ribbon->getGroup("measure", "results", tr("Measurements")), remainingActions, tr("More"), moreIcon);
 
+        m_takeoffLengthAction = Helper::findAction(actions, "dimensiontool_PolylineAction");
+        m_takeoffAreaAction = Helper::findAction(actions, "dimensiontool_AreaAction");
+        updateTakeoffMeasureActions();
+
         // Measure tool used last is activated by the shortcut
         for (const QString& name : measureTools)
         {
@@ -2080,6 +2108,49 @@ void PDFEditorMainWindow::createToolChest()
     updateToolChestActions();
 }
 
+void PDFEditorMainWindow::createTakeoffItems()
+{
+    m_takeoffItemsWidget = new PDFTakeoffItemsWidget(m_programController, this);
+    connect(m_takeoffItemsWidget, &PDFTakeoffItemsWidget::statusMessageRequested, this, &PDFEditorMainWindow::setStatusBarMessage);
+
+    m_takeoffItemsDockWidget = new QDockWidget(tr("Takeoff Items"), this);
+    m_takeoffItemsDockWidget->setObjectName("TakeoffItemsDockWidget");
+    m_takeoffItemsDockWidget->setWidget(m_takeoffItemsWidget);
+    addDockWidget(Qt::RightDockWidgetArea, m_takeoffItemsDockWidget);
+    m_takeoffItemsDockWidget->hide();
+
+    m_takeoffItemsAction = m_takeoffItemsDockWidget->toggleViewAction();
+    m_takeoffItemsAction->setObjectName("actionTakeoffItems");
+    m_takeoffItemsAction->setText(tr("Takeoff &Items"));
+    m_takeoffItemsAction->setIcon(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-takeoff-items")));
+    m_takeoffItemsAction->setToolTip(tr("Show the library of the takeoff items (poles, fixtures, trench, paving...) - pick an item and draw it, its markups get its name, color and price"));
+    m_actionManager->addAdditionalAction(m_takeoffItemsAction);
+
+    QAction* assignAction = m_takeoffItemsWidget->getAssignAction();
+    m_actionManager->addAdditionalAction(assignAction);
+
+    if (m_ribbon)
+    {
+        PDFRibbonGroup* group = m_ribbon->getGroup("measure", "takeoff", tr("Takeoff"));
+        group->addLargeAction(m_takeoffItemsAction, tr("Takeoff Items"));
+        group->addSmallAction(assignAction, tr("Change Item"));
+    }
+    else
+    {
+        ui->menuView->addAction(m_takeoffItemsAction);
+    }
+
+    updateTakeoffMeasureActions();
+}
+
+void PDFEditorMainWindow::updateTakeoffMeasureActions()
+{
+    if (m_takeoffItemsWidget)
+    {
+        m_takeoffItemsWidget->setMeasureActions(m_takeoffLengthAction, m_takeoffAreaAction);
+    }
+}
+
 void PDFEditorMainWindow::updateToolChestActions()
 {
     if (!m_toolChestWidget)
@@ -2143,6 +2214,11 @@ void PDFEditorMainWindow::setDocument(const pdf::PDFModifiedDocument& document)
     {
         m_toolChestWidget->setDocument(document);
         updateToolChestActions();
+    }
+
+    if (m_takeoffItemsWidget)
+    {
+        m_takeoffItemsWidget->setDocument(document);
     }
 
     if (m_sidebarWidget && m_ribbon)

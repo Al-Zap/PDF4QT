@@ -43,6 +43,7 @@ namespace pdf
 class PDFDocument;
 class PDFDocumentBuilder;
 class PDFAnnotation;
+class PDFObjectStorage;
 
 /// Review status of a markup. The status is stored in the document the same way
 /// other PDF applications store it - as a hidden reply (text annotation with
@@ -134,6 +135,12 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFMarkupsListItem
     QString layer;              ///< Name of the layer of the markup (entry OC), empty if it is on no layer
     bool hidden = false;        ///< Markup is hidden (flag Hidden)
 
+    /// Takeoff item of the markup (see PDFTakeoffItems), empty if it has none. The
+    /// subject is the name of the item then.
+    QString takeoffItemId;
+    QString takeoffItemPath;    ///< Folder and name of the takeoff item ("Site Lighting/Poles/SL1")
+    QString takeoffAssemblyId;  ///< Assembly of the price library linked to the takeoff item
+
     /// Custom columns of the document (the same object for all items of a document,
     /// nullptr if the document has no custom columns) and the values of this markup
     /// in the order of the columns
@@ -166,6 +173,8 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFMarkupsSummaryItem
     bool hasLength = false;
     bool hasArea = false;
     std::array<int, size_t(PDFMarkupStatus::LastStatus)> statusCounts = { };
+    QString takeoffItemId;      ///< Takeoff item of the markups of the row (of the first markup with an item)
+    QString assemblyId;         ///< Assembly linked to the takeoff item, which prices the row (empty = assemblies of the same name)
 
     /// Totals of the custom columns (sum or average, see PDFMarkupColumn::total),
     /// in the order of the columns; NaN for the columns without a total or without
@@ -220,6 +229,13 @@ public:
     /// \param bySpace Rows are made for each space (markups of the same label in
     ///        different spaces are summed separately), ordered by the space first
     static PDFMarkupsSummaryItems summarize(const PDFMarkupsListItems& items, bool bySpace = false);
+
+    /// Returns the kind of the markup annotation (Other for the annotations, which are not markups)
+    /// \param storage Object storage
+    /// \param annotation Annotation
+    /// \param ignoreTakeoffItem The kind is decided without the takeoff item of the markup
+    ///        (a stamp of a count item is a count, see PDFTakeoffItems)
+    static PDFMarkupKind getMarkupKind(const PDFObjectStorage* storage, PDFObjectReference annotation, bool ignoreTakeoffItem = false);
 
     /// Returns the custom columns of the markups (nullptr, if there are none)
     static PDFMarkupColumnsPtr getColumns(const PDFMarkupsListItems& items);

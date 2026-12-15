@@ -1,0 +1,305 @@
+// MIT License
+//
+// Copyright (c) 2018-2026 Jakub Melka and Contributors
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+#ifndef PDFTAKEOFFITEMS_H
+#define PDFTAKEOFFITEMS_H
+
+#include "pdfglobal.h"
+#include "pdfobject.h"
+#include "pdfmarkupslist.h"
+
+#include <QColor>
+#include <QJsonObject>
+#include <QStringList>
+
+#include <vector>
+
+namespace pdf
+{
+class PDFDocument;
+class PDFDocumentBuilder;
+class PDFObjectStorage;
+struct PDFEstimateLibrary;
+
+/// What a takeoff item measures
+enum class PDFTakeoffItemKind
+{
+    Count,      ///< Counted markers (fixtures, poles, boxes, ...)
+    Length,     ///< Measured lengths (trench, conduit, wire, curb, ...)
+    Area,       ///< Measured areas (paving, restoration, sod, ...)
+    LastKind
+};
+
+/// Shape of the markers of a count item (the same shapes as the fixture count has)
+enum class PDFTakeoffMarkerShape
+{
+    Circle,
+    Square,
+    Diamond,
+    Triangle,
+    LastShape
+};
+
+/// Takeoff item: a named thing, which is taken off the drawings, picked before
+/// the drawing starts (for example "Site Lighting / Poles / SL1" or "Trench 24 in").
+/// Every markup drawn for the item gets its name, its style and the link to its
+/// assembly of the price library.
+struct PDF4QTLIBCORESHARED_EXPORT PDFTakeoffItem
+{
+    QString id;
+    QString name;
+    QString folder;             ///< Folder path, parts separated by '/' ("Site Lighting/Poles"), empty for the root
+    QString description;
+    PDFTakeoffItemKind kind = PDFTakeoffItemKind::Count;
+    QColor color = QColor(Qt::red);
+    PDFReal lineWidth = 1.5;    ///< Width of the lines of the markups (pt)
+    PDFTakeoffMarkerShape shape = PDFTakeoffMarkerShape::Circle;    ///< Shape of the markers of a count item
+    PDFReal markerSize = 12.0;  ///< Size of the markers of a count item (pt)
+    QString assemblyId;         ///< Assembly of the price library (PDFEstimateLibrary), which prices the item
+
+    bool operator==(const PDFTakeoffItem&) const = default;
+
+    bool isValid() const { return !id.isEmpty() && !name.trimmed().isEmpty() && kind != PDFTakeoffItemKind::LastKind; }
+
+    /// Returns the full path of the item ("Site Lighting/Poles/SL1")
+    QString getPath() const;
+
+    QJsonObject toJson() const;
+    static PDFTakeoffItem fromJson(const QJsonObject& object);
+};
+
+using PDFTakeoffItemList = std::vector<PDFTakeoffItem>;
+
+/// Library of the takeoff items of the user, kept next to the tool chest and to
+/// the price library (takeoff-items.json). Items are organized in folders.
+struct PDF4QTLIBCORESHARED_EXPORT PDFTakeoffItemLibrary
+{
+    PDFTakeoffItemList items;
+    QStringList folders;        ///< Folders created by the user (also empty ones); folders of the items are always present
+
+    bool operator==(const PDFTakeoffItemLibrary&) const = default;
+
+    bool isEmpty() const { return items.empty() && folders.isEmpty(); }
+
+    /// Returns the item with the id, or nullptr
+    const PDFTakeoffItem* findItem(const QString& id) const;
+
+    /// Returns the first item with the name (case and spaces are ignored), or nullptr
+    const PDFTakeoffItem* findItemByName(const QString& name) const;
+
+    /// Returns all folders (of the user and of the items, including the parent
+    /// folders) in the natural order
+    QStringList getAllFolders() const;
+
+    /// Returns the items of the folder (not of its subfolders), ordered naturally by the name
+    std::vector<const PDFTakeoffItem*> getItemsOfFolder(const QString& folder) const;
+
+    /// Adds the item or replaces the item with the same id
+    void setItem(const PDFTakeoffItem& item);
+
+    /// Removes the item with the id
+    void removeItem(const QString& id);
+
+    /// Renames the folder (its subfolders and its items move with it)
+    void renameFolder(const QString& folder, const QString& newFolder);
+
+    /// Removes the folder, its subfolders and all their items
+    void removeFolder(const QString& folder);
+
+    /// Adds the items, whose id is not in the library yet. Returns the count of the added items.
+    int merge(const PDFTakeoffItemList& newItems);
+
+    QByteArray toJson() const;
+    static PDFTakeoffItemLibrary fromJson(const QByteArray& data, bool* ok = nullptr);
+
+    /// Returns the path of the file of the takeoff items of the user
+    static QString getDefaultFileName();
+
+    /// Loads the library (empty file name means the default file). A missing file is an empty
+    /// library, ok is false only for a file, which exists and can't be read or parsed.
+    static PDFTakeoffItemLibrary load(const QString& fileName = QString(), bool* ok = nullptr);
+
+    /// Saves the library (empty file name means the default file)
+    static bool save(const PDFTakeoffItemLibrary& library, const QString& fileName = QString());
+
+    /// Creates the example library of a site lighting contractor (poles, wall packs,
+    /// pull boxes, trench, restoration). Items are linked to the assemblies of the
+    /// price library of the same name.
+    static PDFTakeoffItemLibrary createExample(const PDFEstimateLibrary* estimateLibrary);
+
+    /// Normalizes the folder path: parts are trimmed, empty parts and the
+    /// separators at the ends are removed ("/Site Lighting / Poles/" -> "Site Lighting/Poles")
+    static QString normalizeFolder(const QString& folder);
+};
+
+/// Takeoff item of a markup, as it is stored in the markup (the item can be
+/// missing in the library of the user, for example, when the document comes
+/// from another computer)
+struct PDF4QTLIBCORESHARED_EXPORT PDFTakeoffItemAssignment
+{
+    QString id;
+    QString name;
+    QString folder;
+    QString assemblyId;
+    PDFTakeoffItemKind kind = PDFTakeoffItemKind::LastKind;
+
+    bool isValid() const { return !id.isEmpty() && !name.isEmpty(); }
+};
+
+/// Takeoff items in the documents. The markup of an item has the entry
+/// PDF4QT_TakeoffItem in its dictionary with the id, the name, the folder, the
+/// kind and the assembly of the item; its subject is the name of the item, so
+/// the markups list, the legends, the estimate and other PDF applications show it.
+/// Markers of count items are also fixture count markers (PDF4QT_FixtureType is
+/// the name of the item), so the count panel counts them too.
+class PDF4QTLIBCORESHARED_EXPORT PDFTakeoffItems
+{
+public:
+    PDFTakeoffItems() = delete;
+
+    /// Key of the annotation dictionary with the takeoff item
+    static constexpr const char* TAKEOFF_ITEM_KEY = "PDF4QT_TakeoffItem";
+
+    /// Returns the takeoff item of the annotation (invalid, if it has none)
+    static PDFTakeoffItemAssignment getAssignment(const PDFObjectStorage* storage, const PDFDictionary* annotationDictionary);
+
+    /// Returns the takeoff item of the annotation (invalid, if it has none)
+    static PDFTakeoffItemAssignment getAssignment(const PDFDocument* document, PDFObjectReference annotation);
+
+    /// Returns true, if a markup of the kind can belong to an item of the kind:
+    /// count items - count markers, stamps, notes, circles and squares; length
+    /// items - measured lengths, lines, arrows and polylines; area items - measured
+    /// areas, polygons, rectangles and clouds
+    static bool isCompatible(PDFTakeoffItemKind itemKind, PDFMarkupKind markupKind);
+
+    /// Assigns the item to the annotations: the item entry, the subject, the color
+    /// and the line width are written, the appearance streams are updated. Count
+    /// markers of the fixture count get the item as their fixture type. Annotations
+    /// of other kinds than the kind of the item (see isCompatible) are skipped.
+    /// \param builder Builder of the document
+    /// \param document Document (the same as the builder was created from)
+    /// \param annotations Annotations
+    /// \param item Takeoff item
+    /// \param restyle The color and the line width of the item are written
+    /// \returns Annotations, to which the item was assigned
+    static std::vector<PDFObjectReference> assignItem(PDFDocumentBuilder* builder,
+                                                      const PDFDocument* document,
+                                                      const std::vector<PDFObjectReference>& annotations,
+                                                      const PDFTakeoffItem& item,
+                                                      bool restyle = true);
+
+    /// Removes the takeoff item from the annotations (the subject and the style stay).
+    /// Returns the count of the changed annotations.
+    static int clearItem(PDFDocumentBuilder* builder, const PDFDocument* document, const std::vector<PDFObjectReference>& annotations);
+
+    /// Returns the annotations of all pages, which belong to the item with the id
+    static std::vector<PDFObjectReference> getItemAnnotations(const PDFDocument* document, const QString& itemId);
+
+    /// Writes the item (changed name, folder, color, assembly, ...) into all its
+    /// markups of the document. Returns the count of the updated markups.
+    static int updateItemMarkups(PDFDocumentBuilder* builder, const PDFDocument* document, const PDFTakeoffItem& item);
+
+    /// Creates the marker of a count item on the page
+    /// \param builder Builder of the document
+    /// \param page Page
+    /// \param center Center of the marker in the page coordinates
+    /// \param item Count item
+    /// \param pageRotation Rotation of the page in degrees (the triangle points up on the screen)
+    /// \param author Author of the marker
+    static PDFObjectReference createCountMarker(PDFDocumentBuilder* builder,
+                                                PDFObjectReference page,
+                                                QPointF center,
+                                                const PDFTakeoffItem& item,
+                                                int pageRotation,
+                                                const QString& author);
+
+    /// Returns the annotations of the new document, which the old document does
+    /// not have (on any page)
+    static std::vector<PDFObjectReference> findNewAnnotations(const PDFDocument* oldDocument, const PDFDocument* newDocument);
+
+    /// Assigns the item to the new markups (markups of the new document, which
+    /// the old one does not have, have no takeoff item and are compatible with
+    /// the item). Used for the markups drawn while the item is active.
+    /// \returns Annotations, to which the item was assigned
+    static std::vector<PDFObjectReference> assignToNewMarkups(PDFDocumentBuilder* builder,
+                                                              const PDFDocument* oldDocument,
+                                                              const PDFDocument* newDocument,
+                                                              const PDFTakeoffItem& item);
+
+    /// Returns the takeoff items used by the markups of the document (each item
+    /// once, with the color of its first markup)
+    static PDFTakeoffItemList getDocumentItems(const PDFDocument* document);
+
+    /// Creates takeoff items for the takeoff of the document, which has no items
+    /// yet: each fixture type, measured length and measured area of the summary
+    /// (whose label is not an item of the library) becomes an item in the folder.
+    /// The color is taken from the first markup, the assembly of the same name
+    /// is linked.
+    /// \param markups Markups of the document
+    /// \param library Library of the takeoff items (items of the same name are not created again)
+    /// \param estimateLibrary Price library (can be nullptr)
+    /// \param folder Folder of the new items
+    static PDFTakeoffItemList createItemsFromMarkups(const PDFMarkupsListItems& markups,
+                                                     const PDFTakeoffItemLibrary& library,
+                                                     const PDFEstimateLibrary* estimateLibrary,
+                                                     const QString& folder);
+
+    /// Returns the markups of the document without a takeoff item, whose label is
+    /// the name of the item and whose kind is compatible with it (used to assign
+    /// the items created by createItemsFromMarkups)
+    static std::vector<PDFObjectReference> findMarkupsOfLabel(const PDFMarkupsListItems& markups, const PDFTakeoffItem& item);
+
+    /// Returns the kind of the takeoff of the markup kind (Count, Length, Area),
+    /// or LastKind, if the markup is not a takeoff
+    static PDFTakeoffItemKind getItemKind(PDFMarkupKind markupKind);
+
+    /// Returns the translated name of the kind
+    static QString getKindName(PDFTakeoffItemKind kind);
+
+    /// Returns the persistent key of the kind ("count", "length", "area")
+    static QString getKindKey(PDFTakeoffItemKind kind);
+
+    /// Returns the kind of the persistent key (LastKind, if the key is unknown)
+    static PDFTakeoffItemKind getKindFromKey(const QString& key);
+
+    /// Returns the translated name of the shape
+    static QString getShapeName(PDFTakeoffMarkerShape shape);
+
+    /// Returns the persistent key of the shape (the key of the fixture count: Circle, Square, ...)
+    static QString getShapeKey(PDFTakeoffMarkerShape shape);
+
+    /// Returns the shape of the persistent key (circle, if the key is unknown)
+    static PDFTakeoffMarkerShape getShapeFromKey(const QString& key);
+
+    /// Returns the library as a JSON object for an outside program or an assistant:
+    /// the items with their paths, kinds and assemblies
+    static QJsonObject createLibraryDescription(const PDFTakeoffItemLibrary& library, const PDFEstimateLibrary* estimateLibrary);
+
+    /// Returns the id of the assembly linked to a new item of the name and kind: the only
+    /// assembly of the name, if its basis is the kind of the item. Otherwise an empty id,
+    /// so the estimate keeps pricing the item by all assemblies of its name.
+    static QString findAssemblyForItem(const PDFEstimateLibrary* estimateLibrary, const QString& name, PDFTakeoffItemKind kind);
+};
+
+}   // namespace pdf
+
+#endif // PDFTAKEOFFITEMS_H

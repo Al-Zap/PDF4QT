@@ -1,0 +1,286 @@
+// MIT License
+//
+// Copyright (c) 2018-2026 Jakub Melka and Contributors
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+#ifndef PDFTAKEOFFITEMSWIDGET_H
+#define PDFTAKEOFFITEMSWIDGET_H
+
+#include "pdfviewerglobal.h"
+#include "pdfdocument.h"
+#include "pdftakeoffitems.h"
+
+#include <QDialog>
+#include <QWidget>
+
+#include <functional>
+
+class QAction;
+class QComboBox;
+class QDoubleSpinBox;
+class QLabel;
+class QLineEdit;
+class QMenu;
+class QPushButton;
+class QToolButton;
+class QTreeWidget;
+class QTreeWidgetItem;
+
+namespace pdf
+{
+class PDFPlaceMarkupTool;
+struct PDFEstimateLibrary;
+}
+
+namespace pdfviewer
+{
+class PDFProgramController;
+
+/// Editor of one takeoff item: name, folder, kind, style, assembly of the price library
+class PDF4QTLIBGUILIBSHARED_EXPORT PDFTakeoffItemDialog : public QDialog
+{
+    Q_OBJECT
+
+private:
+    using BaseClass = QDialog;
+
+public:
+    /// Creates the dialog
+    /// \param item Edited item
+    /// \param folders Existing folders (offered in the folder box)
+    /// \param estimateLibrary Price library (its assemblies are offered)
+    /// \param kindEditable The kind can be changed (not for an item used by the markups)
+    /// \param parent Parent widget
+    explicit PDFTakeoffItemDialog(const pdf::PDFTakeoffItem& item,
+                                  const QStringList& folders,
+                                  const pdf::PDFEstimateLibrary& estimateLibrary,
+                                  bool kindEditable,
+                                  QWidget* parent);
+    virtual ~PDFTakeoffItemDialog() override;
+
+    /// Returns the item edited by the user
+    pdf::PDFTakeoffItem getItem() const;
+
+    virtual void accept() override;
+
+private:
+    void updateWidgets();
+    void updateColorButton();
+
+    pdf::PDFTakeoffItem m_item;
+    QLineEdit* m_nameEdit;
+    QComboBox* m_folderComboBox;
+    QComboBox* m_kindComboBox;
+    QPushButton* m_colorButton;
+    QDoubleSpinBox* m_lineWidthSpinBox;
+    QComboBox* m_shapeComboBox;
+    QDoubleSpinBox* m_markerSizeSpinBox;
+    QComboBox* m_assemblyComboBox;
+    QLineEdit* m_descriptionEdit;
+    QColor m_color;
+};
+
+/// Dialog choosing a takeoff item of the library (Change Takeoff Item)
+class PDF4QTLIBGUILIBSHARED_EXPORT PDFTakeoffItemPickDialog : public QDialog
+{
+    Q_OBJECT
+
+private:
+    using BaseClass = QDialog;
+
+public:
+    explicit PDFTakeoffItemPickDialog(const pdf::PDFTakeoffItemLibrary& library, const QString& selectedItemId, QWidget* parent);
+    virtual ~PDFTakeoffItemPickDialog() override;
+
+    /// Returns the id of the chosen item
+    QString getItemId() const;
+
+    /// Selects the item (the search text is cleared, if the item is hidden by it)
+    void setItemId(const QString& itemId);
+
+private:
+    void updateTree();
+
+    pdf::PDFTakeoffItemLibrary m_library;
+    QLineEdit* m_searchEdit;
+    QTreeWidget* m_treeWidget;
+    QPushButton* m_okButton;
+};
+
+/// Panel of the takeoff items (ribbon Measure > Takeoff > Takeoff Items): the library
+/// of the items in folders, picking of the item, which is drawn next (count items
+/// place markers by each click, length and area items start the measuring tools
+/// and the new measurements get the item), Change Takeoff Item of the selected
+/// markups, items created from the takeoff of the document.
+class PDF4QTLIBGUILIBSHARED_EXPORT PDFTakeoffItemsWidget : public QWidget
+{
+    Q_OBJECT
+
+private:
+    using BaseClass = QWidget;
+
+public:
+    /// Creates the panel
+    /// \param programController Program controller
+    /// \param parent Parent widget
+    /// \param libraryFileName File of the takeoff items (empty means the default file of the user)
+    /// \param estimateLibraryFileName File of the price library (empty means the default file of the user)
+    explicit PDFTakeoffItemsWidget(PDFProgramController* programController,
+                                   QWidget* parent,
+                                   QString libraryFileName = QString(),
+                                   QString estimateLibraryFileName = QString());
+    virtual ~PDFTakeoffItemsWidget() override;
+
+    void setDocument(const pdf::PDFModifiedDocument& document);
+
+    /// Sets the actions of the measuring tools of length and area items (Dimensions plugin)
+    void setMeasureActions(QAction* lengthAction, QAction* areaAction);
+
+    /// Returns the library of the items
+    const pdf::PDFTakeoffItemLibrary& getLibrary() const { return m_library; }
+
+    /// Replaces the library and saves it
+    void setLibrary(pdf::PDFTakeoffItemLibrary library);
+
+    /// Returns the active item (being drawn), or nullptr
+    const pdf::PDFTakeoffItem* getActiveItem() const;
+
+    /// Starts the drawing of the item: a count item places a marker by each click,
+    /// a length or an area item starts the measuring tool, whose measurements get
+    /// the item. Returns false, if the item can't be drawn.
+    bool activateItem(const QString& itemId);
+
+    /// Stops the drawing of the active item
+    void deactivate();
+
+    /// Returns the tool placing the markers of the count items
+    pdf::PDFPlaceMarkupTool* getCountTool() const { return m_countTool; }
+
+    /// Filter of the modifications of the document: new markups drawn while
+    /// an item is active get the item
+    pdf::PDFModifiedDocument filterModifiedDocument(const pdf::PDFDocument* oldDocument, pdf::PDFModifiedDocument document) const;
+
+    /// Assigns the item of the library to the annotations of the document (one
+    /// step of the undo). Returns the count of the annotations, which got the item.
+    int assignItem(const std::vector<pdf::PDFObjectReference>& annotations, const QString& itemId);
+
+    /// Removes the takeoff item from the annotations
+    int clearItem(const std::vector<pdf::PDFObjectReference>& annotations);
+
+    /// Asks for an item and assigns it to the selected markups
+    void changeItemOfSelection();
+
+    /// Creates items of the takeoff of the document (fixture types, measured
+    /// lengths and areas without an item, items used by the document but missing in
+    /// the library) and assigns them to the markups.
+    /// \param ask A confirmation is asked
+    /// \returns Count of the new items of the library
+    int importFromDocument(bool ask);
+
+    /// Opens the editor of a new item in the folder. Returns the id of the new item, or an empty string.
+    QString newItem(const QString& folder);
+
+    /// Opens the editor of the item; the markups of the item follow the changes. Returns true, if the item was changed.
+    bool editItem(const QString& itemId);
+
+    /// Changes the item in the library and in its markups of the document (no dialog)
+    void updateItem(const pdf::PDFTakeoffItem& item);
+
+    /// Removes the item from the library (the markups keep it)
+    void removeItem(const QString& itemId);
+
+    /// Selects the markups of the item in the document. Returns their count.
+    int selectItemMarkups(const QString& itemId);
+
+    /// Adds the commands for the annotations into the context menu
+    void fillContextMenu(QMenu* menu, const std::vector<pdf::PDFObjectReference>& annotations);
+
+    /// Action, which changes the takeoff item of the selected markups
+    QAction* getAssignAction() const { return m_assignAction; }
+
+    /// Id of the item of the current row of the tree (empty for a folder)
+    QString getCurrentItemId() const;
+
+    /// Makes the row of the item current
+    void setCurrentItemId(const QString& itemId);
+
+    /// Returns the tree of the items (used by the tests)
+    QTreeWidget* getTreeWidget() const { return m_treeWidget; }
+
+signals:
+    void libraryChanged();
+    void activeItemChanged();
+    void statusMessageRequested(QString message, int time);
+
+private:
+    void reloadLibrary();
+    void reloadFromFiles();
+    pdf::PDFTakeoffItemLibrary loadCurrentLibrary();
+    void updateDocumentItems();
+    void saveLibrary();
+    void updateTree();
+    void updateActions();
+    void updateActiveLabel();
+    void onTreeContextMenu(const QPoint& pos);
+    void onItemDoubleClicked(QTreeWidgetItem* item, int column);
+    void onMeasureActionToggled(bool checked);
+    void onCountToolActionToggled(bool checked);
+    void createFolder(const QString& parentFolder);
+    void renameFolder(const QString& folder);
+    void removeFolder(const QString& folder);
+    void importLibrary();
+    void exportLibrary();
+    void loadExample();
+    QString getCurrentFolder() const;
+    pdf::PDFEstimateLibrary loadEstimateLibrary() const;
+    void modifyDocument(const std::function<void(pdf::PDFDocumentBuilder*)>& modification);
+    std::vector<pdf::PDFObjectReference> getSelectedAnnotations() const;
+    bool isItemUsed(const QString& itemId) const;
+
+    PDFProgramController* m_programController;
+    QString m_libraryFileName;
+    QString m_estimateLibraryFileName;
+    pdf::PDFTakeoffItemLibrary m_library;
+    bool m_isLibraryFileValid = true;  ///< False, when the file of the library exists and can't be read
+    pdf::PDFTakeoffItemList m_documentItems;   ///< Items used by the document, which the library does not have
+    const pdf::PDFDocument* m_document = nullptr;
+
+    QLineEdit* m_searchEdit;
+    QTreeWidget* m_treeWidget;
+    QLabel* m_activeLabel;
+    QToolButton* m_stopButton;
+    QToolButton* m_drawButton;
+    QToolButton* m_newButton;
+    QToolButton* m_editButton;
+    QToolButton* m_removeButton;
+    QToolButton* m_moreButton;
+    QAction* m_assignAction;
+    QAction* m_countToolAction;
+    QAction* m_lengthAction = nullptr;
+    QAction* m_areaAction = nullptr;
+    pdf::PDFPlaceMarkupTool* m_countTool = nullptr;
+
+    QString m_activeItemId;
+    bool m_activating = false;
+};
+
+}   // namespace pdfviewer
+
+#endif // PDFTAKEOFFITEMSWIDGET_H

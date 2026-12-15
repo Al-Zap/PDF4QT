@@ -26,6 +26,7 @@
 #include "scalepresetsdialog.h"
 #include "settingsdialog.h"
 
+#include "pdfagenttools.h"
 #include "pdfannotation.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfdrawwidget.h"
@@ -49,6 +50,8 @@
 #include <QFileDialog>
 #include <QFontMetricsF>
 #include <QInputDialog>
+#include <QJsonArray>
+#include <QPointer>
 #include <QLineEdit>
 #include <QLocale>
 #include <QMenu>
@@ -883,6 +886,239 @@ QString DimensionsPlugin::getPluginMenuName() const
 QString DimensionsPlugin::getToolbarSection() const
 {
     return QStringLiteral("measure");
+}
+
+pdf::PDFAssistantTools DimensionsPlugin::getAgentTools()
+{
+    using Tools = pdf::PDFAssistantDocumentTools;
+    pdf::PDFAssistantTools tools;
+    QPointer<DimensionsPlugin> plugin(this);
+    const QString unknownPlugin = QStringLiteral("The measurements are not available.");
+
+    QStringList unitIds;
+    for (const DimensionUnit& unit : DimensionUnit::getLengthUnits())
+    {
+        if (!unit.isFeetAndInches())
+        {
+            unitIds << QString::fromLatin1(unit.id);
+        }
+    }
+
+    {
+        QJsonObject properties;
+        properties["page"] = Tools::getPageSchema(QStringLiteral("1-based page number"));
+        properties["point"] = Tools::getPointsSchema(QStringLiteral("Optional [[x, y]] point of the drawing (sheets with more viewports have more scales), the center of the page by default"));
+
+        pdf::PDFAssistantTool tool;
+        tool.name = QStringLiteral("get_sheet_scale");
+        tool.description = QStringLiteral("Returns the scale used by the measurements on the page, where it comes from (viewport of the drawing, the sheet, "
+                                          "the document, or the default when the sheet is not calibrated) and the unit of the measured values.");
+        tool.inputSchema = Tools::createSchema(properties, { QStringLiteral("page") });
+        tool.mainThread = true;
+        tool.handler = [plugin, unknownPlugin](pdf::PDFAssistantToolContext&, const QJsonObject& input)
+        {
+            return plugin ? plugin->agentGetSheetScale(input) : pdf::PDFAssistantToolResult::createError(unknownPlugin);
+        };
+        tools.push_back(std::move(tool));
+    }
+
+    {
+        QJsonObject paperUnit = Tools::createProperty(QStringLiteral("string"), QStringLiteral("Unit of the paper distance"));
+        paperUnit["enum"] = QJsonArray::fromStringList(unitIds);
+        QJsonObject realUnit = Tools::createProperty(QStringLiteral("string"), QStringLiteral("Unit of the real distance"));
+        realUnit["enum"] = QJsonArray::fromStringList(unitIds);
+
+        QJsonObject properties;
+        properties["page"] = Tools::getPageSchema(QStringLiteral("1-based page number"));
+        properties["paper_value"] = Tools::createProperty(QStringLiteral("number"), QStringLiteral("Distance on the paper, for 1\" = 20' it is 1"));
+        properties["paper_unit"] = paperUnit;
+        properties["real_value"] = Tools::createProperty(QStringLiteral("number"), QStringLiteral("Real distance, for 1\" = 20' it is 20"));
+        properties["real_unit"] = realUnit;
+
+        pdf::PDFAssistantTool tool;
+        tool.name = QStringLiteral("set_sheet_scale");
+        tool.description = QStringLiteral("Sets the scale of the sheet (page) used by new measurements, for example 1 in = 20 ft. Read the scale printed on the sheet "
+                                          "(title block, below the drawing), the scale of a viewport of the drawing still wins inside of the viewport.");
+        tool.inputSchema = Tools::createSchema(properties, { QStringLiteral("page"), QStringLiteral("paper_value"), QStringLiteral("paper_unit"), QStringLiteral("real_value"), QStringLiteral("real_unit") });
+        tool.mainThread = true;
+        tool.handler = [plugin, unknownPlugin](pdf::PDFAssistantToolContext&, const QJsonObject& input)
+        {
+            return plugin ? plugin->agentSetSheetScale(input) : pdf::PDFAssistantToolResult::createError(unknownPlugin);
+        };
+        tools.push_back(std::move(tool));
+    }
+
+    {
+        QJsonObject kind = Tools::createProperty(QStringLiteral("string"), QStringLiteral("length (line or polyline through the points) or area (closed polygon)"));
+        kind["enum"] = QJsonArray({ QStringLiteral("length"), QStringLiteral("area") });
+
+        QJsonObject properties;
+        properties["page"] = Tools::getPageSchema(QStringLiteral("1-based page number"));
+        properties["kind"] = kind;
+        properties["points"] = Tools::getPointsSchema(QStringLiteral("Vertices, [x, y] fractions of the displayed page (at least 2 for a length, 3 for an area)"));
+        properties["subject"] = Tools::createProperty(QStringLiteral("string"), QStringLiteral("Label of the measurement in the takeoff summary (Trench, Circuit A, Parking Lot), "
+                                                                                              "the kind of the measurement by default"));
+
+        pdf::PDFAssistantTool tool;
+        tool.name = QStringLiteral("add_measurement");
+        tool.description = QStringLiteral("Adds a length or area measurement markup in the scale of the sheet (one step of the undo history) and returns the measured value. "
+                                          "Check the scale by get_sheet_scale first.");
+        tool.inputSchema = Tools::createSchema(properties, { QStringLiteral("page"), QStringLiteral("kind"), QStringLiteral("points") });
+        tool.mainThread = true;
+        tool.handler = [plugin, unknownPlugin](pdf::PDFAssistantToolContext&, const QJsonObject& input)
+        {
+            return plugin ? plugin->agentAddMeasurement(input) : pdf::PDFAssistantToolResult::createError(unknownPlugin);
+        };
+        tools.push_back(std::move(tool));
+    }
+
+    return tools;
+}
+
+pdf::PDFAssistantToolResult DimensionsPlugin::agentGetSheetScale(const QJsonObject& input) const
+{
+    const pdf::PDFInteger pageCount = m_document ? pdf::PDFInteger(m_document->getCatalog()->getPageCount()) : 0;
+    const pdf::PDFInteger pageIndex = pdf::PDFInteger(input.value("page").toDouble()) - 1;
+    if (pageIndex < 0 || pageIndex >= pageCount)
+    {
+        return pdf::PDFAssistantToolResult::createError(tr("The page must be a number from 1 to %1.").arg(pageCount));
+    }
+
+    std::vector<QPointF> points;
+    QPointF viewPoint(0.5, 0.5);
+    if (input.contains("point") && pdf::PDFAssistantDocumentTools::getPoints(input, &points, 1, nullptr, QStringLiteral("point")))
+    {
+        viewPoint = points.front();
+    }
+
+    const QPointF pagePoint = pdf::PDFAgentDocumentTools::getViewToPageMatrix(m_document, pageIndex).map(viewPoint);
+    ScaleSource source = ScaleSource::Default;
+    const DimensionScale scale = getScaleForPoint(pageIndex, pagePoint, &source);
+
+    QString sourceText;
+    switch (source)
+    {
+        case ScaleSource::Default:
+            sourceText = tr("default scale of the settings - the sheet is not calibrated, set the scale before measuring");
+            break;
+        case ScaleSource::Drawing:
+            sourceText = tr("viewport of the drawing (written by the CAD program)");
+            break;
+        case ScaleSource::Sheet:
+            sourceText = tr("scale of this sheet set by the user");
+            break;
+        case ScaleSource::Document:
+            sourceText = tr("scale of the document set by the user");
+            break;
+    }
+
+    pdf::PDFAssistantToolResult result;
+    result.text = tr("Scale of page %1: %2 (%3). Measured lengths are in %4.")
+                  .arg(pageIndex + 1).arg(getScaleForDisplay(scale).getRatioText(), sourceText, getSettings().lengthUnit.symbol);
+    return result;
+}
+
+pdf::PDFAssistantToolResult DimensionsPlugin::agentSetSheetScale(const QJsonObject& input)
+{
+    const pdf::PDFInteger pageCount = m_document ? pdf::PDFInteger(m_document->getCatalog()->getPageCount()) : 0;
+    const pdf::PDFInteger pageIndex = pdf::PDFInteger(input.value("page").toDouble()) - 1;
+    if (pageIndex < 0 || pageIndex >= pageCount)
+    {
+        return pdf::PDFAssistantToolResult::createError(tr("The page must be a number from 1 to %1.").arg(pageCount));
+    }
+
+    const QByteArray paperUnit = input.value("paper_unit").toString().trimmed().toLatin1();
+    const QByteArray realUnit = input.value("real_unit").toString().trimmed().toLatin1();
+    const DimensionUnits units = DimensionUnit::getLengthUnits();
+    auto isKnown = [&units](const QByteArray& id) { return std::any_of(units.cbegin(), units.cend(), [&id](const DimensionUnit& unit) { return unit.id == id; }); };
+    if (!isKnown(paperUnit) || !isKnown(realUnit))
+    {
+        return pdf::PDFAssistantToolResult::createError(tr("Unknown unit, use pt, in, mm, cm, m, ft, yd, km or mi."));
+    }
+
+    const DimensionScale scale(input.value("paper_value").toDouble(), paperUnit, input.value("real_value").toDouble(), realUnit);
+    if (!scale.isValid())
+    {
+        return pdf::PDFAssistantToolResult::createError(tr("The scale is not valid, both values must be positive."));
+    }
+
+    // The scale of the drawing is corrected in the same ratio (a sheet printed at the half size)
+    const QPointF pageCenter = pdf::PDFAgentDocumentTools::getViewToPageMatrix(m_document, pageIndex).map(QPointF(0.5, 0.5));
+    ScaleSource source = ScaleSource::Default;
+    const DimensionScale currentScale = getScaleForPoint(pageIndex, pageCenter, &source);
+    setScale(scale, true, pageIndex, source == ScaleSource::Drawing ? currentScale : DimensionScale());
+
+    pdf::PDFAssistantToolResult result;
+    result.text = tr("Scale of page %1 set to %2.").arg(pageIndex + 1).arg(scale.getRatioText());
+    result.activity = result.text;
+    return result;
+}
+
+pdf::PDFAssistantToolResult DimensionsPlugin::agentAddMeasurement(const QJsonObject& input)
+{
+    if (!m_document || !canCreateAnnotations())
+    {
+        return pdf::PDFAssistantToolResult::createError(tr("The measurements can't be added to this document."));
+    }
+
+    const pdf::PDFInteger pageCount = pdf::PDFInteger(m_document->getCatalog()->getPageCount());
+    const pdf::PDFInteger pageIndex = pdf::PDFInteger(input.value("page").toDouble()) - 1;
+    if (pageIndex < 0 || pageIndex >= pageCount)
+    {
+        return pdf::PDFAssistantToolResult::createError(tr("The page must be a number from 1 to %1.").arg(pageCount));
+    }
+
+    const QString kind = input.value("kind").toString().trimmed().toLower();
+    if (kind != QLatin1String("length") && kind != QLatin1String("area"))
+    {
+        return pdf::PDFAssistantToolResult::createError(tr("The kind must be length or area."));
+    }
+    const bool isArea = kind == QLatin1String("area");
+
+    std::vector<QPointF> points;
+    QString errorMessage;
+    if (!pdf::PDFAssistantDocumentTools::getPoints(input, &points, isArea ? 3 : 2, &errorMessage))
+    {
+        return pdf::PDFAssistantToolResult::createError(errorMessage);
+    }
+
+    const QTransform viewToPage = pdf::PDFAgentDocumentTools::getViewToPageMatrix(m_document, pageIndex);
+    for (QPointF& point : points)
+    {
+        point = viewToPage.map(point);
+    }
+
+    Dimension dimension = createShapeDimension(pageIndex, points, isArea);
+    if (dimension.getPolygon().empty())
+    {
+        return pdf::PDFAssistantToolResult::createError(tr("The measurement can't be created from the points."));
+    }
+
+    // The value is computed in the scale of the place, as the annotation does
+    dimension.setScale(getScaleFromViewport(pageIndex, dimension.getPolygon().front()));
+    const QString text = getDimensionText(dimension);
+
+    // Stored as an annotation (also when the settings keep the measurements only in the view)
+    m_agentSubject = input.value("subject").toString().trimmed();
+    m_lastCreatedAnnotation = pdf::PDFObjectReference();
+    const bool isCreated = createDimensionAnnotations({ dimension });
+    m_agentSubject.clear();
+    if (!isCreated)
+    {
+        return pdf::PDFAssistantToolResult::createError(tr("The measurement can't be stored in the document."));
+    }
+
+    ScaleSource source = ScaleSource::Default;
+    getScaleForPoint(pageIndex, dimension.getPolygon().front(), &source);
+
+    pdf::PDFAssistantToolResult result;
+    result.text = tr("Added the %1 measurement with id %2 on page %3: %4.").arg(kind).arg(m_lastCreatedAnnotation.objectNumber).arg(pageIndex + 1).arg(QString(text).replace('\n', ' '));
+    if (source == ScaleSource::Default)
+    {
+        result.text += tr(" Warning: the sheet is not calibrated, the value uses the default scale. Set the scale by set_sheet_scale.");
+    }
+    result.activity = tr("Measured %1 on page %2").arg(QString(text).replace('\n', ' ')).arg(pageIndex + 1);
+    return result;
 }
 
 std::vector<QAction*> DimensionsPlugin::getToolbarActions() const
@@ -2274,7 +2510,12 @@ bool DimensionsPlugin::createDimensionAnnotation(pdf::PDFDocumentBuilder* builde
     factory.endDictionary();
 
     builder->mergeTo(annotation, factory.takeObject());
+    if (!m_agentSubject.isEmpty())
+    {
+        builder->setAnnotationSubject(annotation, m_agentSubject);
+    }
     builder->updateAnnotationAppearanceStreams(annotation);
+    m_lastCreatedAnnotation = annotation;
 
     return true;
 }

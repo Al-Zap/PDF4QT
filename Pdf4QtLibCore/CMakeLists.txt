@@ -99,6 +99,10 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfestimate.h
     sources/pdfassistant.cpp
     sources/pdfassistant.h
+    sources/pdfagentserver.cpp
+    sources/pdfagentserver.h
+    sources/pdfagenttools.cpp
+    sources/pdfagenttools.h
     sources/pdfmarkuplayers.cpp
     sources/pdfmarkuplayers.h
     sources/pdfmarkupcaption.cpp
@@ -115,6 +119,8 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfmarkupslist.h
     sources/pdfspaces.cpp
     sources/pdfspaces.h
+    sources/pdftakeoffitems.cpp
+    sources/pdftakeoffitems.h
     sources/pdfcustomstamp.cpp
     sources/pdfcustomstamp.h
     sources/pdftoolchest.cpp

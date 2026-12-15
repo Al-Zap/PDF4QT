@@ -37,6 +37,7 @@ namespace pdfviewer
 {
 class PDFEditorMainWindow;
 class PDFPlanSetWidget;
+class PDFAgentController;
 
 /// Window of the editor with several documents, each of them in its own tab.
 /// Each tab is a complete editor (PDFEditorMainWindow embedded as a widget),
@@ -85,6 +86,9 @@ public:
     /// Returns the panel of the plan set (several files handled as one set)
     PDFPlanSetWidget* getPlanSetWidget() const { return m_planSetWidget; }
 
+    /// Returns the agent connection of the window (AI agents using the editor)
+    PDFAgentController* getAgentController() const { return m_agentController; }
+
     /// Shows or hides the panel of the plan set
     void setPlanSetVisible(bool visible);
 
@@ -129,6 +133,7 @@ private:
     QToolButton* m_newTabButton;
     QDockWidget* m_planSetDock;
     PDFPlanSetWidget* m_planSetWidget;
+    PDFAgentController* m_agentController;
 };
 
 }   // namespace pdfviewer

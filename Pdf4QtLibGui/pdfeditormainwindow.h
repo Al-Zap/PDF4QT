@@ -86,6 +86,7 @@ class PDFMarkupsListWidget;
 class PDFMarkupLayersController;
 class PDFMarkupLegendController;
 class PDFToolChestWidget;
+class PDFTakeoffItemsWidget;
 class PDFAssistantWidget;
 class PDFUpdateNotifier;
 
@@ -106,6 +107,7 @@ public:
     virtual void showEvent(QShowEvent* event) override;
 
     PDFProgramController* getProgramController() const { return m_programController; }
+    PDFAssistantWidget* getAssistantWidget() const { return m_assistantWidget; }
 
     virtual void updateUI(bool fullUpdate) override;
     virtual QMenu* addToolMenu(QString name, pdf::PDFPlugin::PluginMenuLocation location) override;
@@ -182,6 +184,8 @@ private:
     void createRibbonStatusBar();
     void createToolChest();
     void updateToolChestActions();
+    void createTakeoffItems();
+    void updateTakeoffMeasureActions();
     void finishRibbon();
     void createWorkspace();
     void setRibbonShortcuts();
@@ -212,10 +216,16 @@ private:
     PDFAssistantWidget* m_assistantWidget = nullptr;
     QDockWidget* m_assistantDockWidget = nullptr;
     QAction* m_assistantAction = nullptr;
+    QAction* m_agentConnectionAction = nullptr;
     PDFToolChestWidget* m_toolChestWidget = nullptr;
     QDockWidget* m_toolChestDockWidget = nullptr;
     QAction* m_toolChestAction = nullptr;
     QAction* m_addToToolChestAction = nullptr;
+    PDFTakeoffItemsWidget* m_takeoffItemsWidget = nullptr;
+    QDockWidget* m_takeoffItemsDockWidget = nullptr;
+    QAction* m_takeoffItemsAction = nullptr;
+    QPointer<QAction> m_takeoffLengthAction;
+    QPointer<QAction> m_takeoffAreaAction;
     QAction* m_customStampsAction = nullptr;
     QMenu* m_stampMenu = nullptr;
     QList<QAction*> m_customStampActions;
