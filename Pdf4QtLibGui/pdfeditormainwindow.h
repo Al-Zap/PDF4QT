@@ -255,6 +255,7 @@ private:
     QAction* m_exportToExcelAction = nullptr;
     QAction* m_exportToPowerPointAction = nullptr;
     QAction* m_replaceSheetsAction = nullptr;
+    QAction* m_revisionChangesAction = nullptr;
     QAction* m_sheetLinksAction = nullptr;
     QAction* m_removeSheetLinksAction = nullptr;
     QAction* m_checkForUpdatesAction = nullptr;

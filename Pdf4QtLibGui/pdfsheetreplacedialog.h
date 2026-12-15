@@ -128,6 +128,7 @@ private:
     QComboBox* m_alignmentComboBox = nullptr;
     QCheckBox* m_moveMarkupsCheckBox = nullptr;
     QCheckBox* m_keepScaleRegionsCheckBox = nullptr;
+    QCheckBox* m_recordBaselineCheckBox = nullptr;
     QTableWidget* m_table = nullptr;
     QPushButton* m_pairByNamesButton = nullptr;
     QPushButton* m_pairByOrderButton = nullptr;
