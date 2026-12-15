@@ -909,7 +909,7 @@ void EstimateTest::laborUnits()
     const PDFAssembly& a1 = *library.findAssembly("a1");
     QCOMPARE(library.getUnitPrice(a1), 650.0 + 900.0 + 300.0 + 150.0 + 100.0);
     QCOMPARE(library.getLaborHours(a1), 3.0 + 1.5 + 2.0);
-    QVERIFY(qAbs(library.getLaborHours(*library.findAssembly("trench")) - 0.055) < 1e-12);
+    QVERIFY(qAbs(library.getLaborHours(*library.findAssembly("trench")) - 0.05) < 1e-12);
 
     PDFEstimate estimate = PDFEstimator::calculate(library, PDFMarkupsSummaryItems{ createCount("A1", 2), createLength("Trench", 100.0, "ft") });
     auto findLine = [&estimate](const QString& itemId)
@@ -940,30 +940,30 @@ void EstimateTest::laborUnits()
     QCOMPARE(findLine("crew:crew-2")->quantity, 4.0);
     QCOMPARE(findLine("crew:crew-2")->total, 200.0);
 
-    // Labor items in hours count as labor; the conduit labor includes the waste
+    // Labor items in hours count as labor; the conduit labor is the installed length without the waste
     QCOMPARE(findLine("labor")->laborHours, 6.0);
-    QVERIFY(qAbs(estimate.laborHours - (6.0 + 3.0 + 4.0 + 110.0 * 0.05)) < 1e-9);
+    QVERIFY(qAbs(estimate.laborHours - (6.0 + 3.0 + 4.0 + 100.0 * 0.05)) < 1e-9);
 
     // Crew totals: labor item, electrician (fixtures + conduit), laborer
     const std::vector<PDFEstimate::CrewTotal> crewTotals = estimate.getCrewTotals();
     QCOMPARE(crewTotals.size(), size_t(3));
     auto electrician = std::find_if(crewTotals.cbegin(), crewTotals.cend(), [](const auto& total) { return total.crewId == "crew-1"; });
-    QVERIFY(qAbs(electrician->hours - 8.5) < 1e-9);
-    QVERIFY(qAbs(electrician->total - 850.0) < 1e-9);
+    QVERIFY(qAbs(electrician->hours - 8.0) < 1e-9);
+    QVERIFY(qAbs(electrician->total - 800.0) < 1e-9);
     auto laborItem = std::find_if(crewTotals.cbegin(), crewTotals.cend(), [](const auto& total) { return total.name == "Electrician" && total.crewId.isEmpty(); });
     QVERIFY(laborItem != crewTotals.cend());
     QCOMPARE(laborItem->hours, 6.0);
 
     const std::vector<QStringList> laborTable = PDFEstimator::createLaborTable(estimate);
     QCOMPARE(laborTable.front().front(), QString("Crew / Labor Item"));
-    QCOMPARE(laborTable[4], QStringList({ "Total", "18.5", "", "1650.00" }));
+    QCOMPARE(laborTable[4], QStringList({ "Total", "18", "", "1600.00" }));
     QVERIFY(std::any_of(laborTable.cbegin(), laborTable.cend(), [](const QStringList& row) { return row.value(0) == "A1" && row.value(1) == "13"; }));
-    QVERIFY(std::any_of(laborTable.cbegin(), laborTable.cend(), [](const QStringList& row) { return row.value(0) == "Trench" && row.value(1) == "5.5"; }));
+    QVERIFY(std::any_of(laborTable.cbegin(), laborTable.cend(), [](const QStringList& row) { return row.value(0) == "Trench" && row.value(1) == "5"; }));
 
     // Labor category total: labor items and crews
-    QVERIFY(qAbs(estimate.categoryTotals[size_t(PDFCostCategory::Labor)] - 1650.0) < 1e-9);
+    QVERIFY(qAbs(estimate.categoryTotals[size_t(PDFCostCategory::Labor)] - 1600.0) < 1e-9);
     const std::vector<QStringList> table = PDFEstimator::createTable(estimate);
-    QVERIFY(std::any_of(table.cbegin(), table.cend(), [](const QStringList& row) { return row.value(7) == "Labor Hours" && row.value(8) == "18.5"; }));
+    QVERIFY(std::any_of(table.cbegin(), table.cend(), [](const QStringList& row) { return row.value(7) == "Labor Hours" && row.value(8) == "18"; }));
 
     // Override of the labor unit in the assembly
     library.assemblies[0].components[0].laborHours = 0.5;

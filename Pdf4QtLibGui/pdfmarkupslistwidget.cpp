@@ -1105,10 +1105,12 @@ void PDFMarkupsListWidget::updateEstimate()
     for (size_t i = m_estimate.lines.size() + 2; i < table.size(); ++i)
     {
         const QStringList& texts = table[i];
+        const bool isLaborHours = texts.value(TotalColumn - 1) == pdf::PDFTranslationContext::tr("Labor Hours"); // hours, not an amount
         QList<QStandardItem*> row;
         for (int column = 0; column < texts.size(); ++column)
         {
-            QStandardItem* cell = new QStandardItem(column == TotalColumn ? pdf::PDFEstimator::formatCurrency(texts[column].toDouble()) : texts[column]);
+            const bool isAmount = column == TotalColumn && !isLaborHours;
+            QStandardItem* cell = new QStandardItem(isAmount ? pdf::PDFEstimator::formatCurrency(texts[column].toDouble()) : texts[column]);
             cell->setData(-1, PDFMarkupsListWidgetHelper::ItemIndexRole);
             if (column >= UnitCostColumn)
             {

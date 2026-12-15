@@ -709,11 +709,13 @@ PDFReal PDFEstimateLibrary::getUnitPrice(const PDFAssembly& assembly) const
             const PDFReal quantity = component.quantity * component.getWasteFactor();
             price += quantity * item->unitCost;
 
+            // Labor of the installed quantity, without the waste
+
             const PDFReal hours = component.hasLaborHours() ? component.laborHours : item->laborHours;
             const PDFLaborCrew* crew = getItemCrew(*item);
             if (hours > 0.0 && crew)
             {
-                price += quantity * hours * crew->rate;
+                price += component.quantity * hours * crew->rate;
             }
         }
     }
@@ -775,7 +777,8 @@ PDFReal PDFEstimateLibrary::getLaborHours(const PDFAssembly& assembly) const
             continue;
         }
 
-        const PDFReal quantity = component.quantity * component.getWasteFactor();
+        // Labor of the installed quantity, without the waste
+        const PDFReal quantity = component.quantity;
         const PDFReal laborUnit = component.hasLaborHours() ? component.laborHours : item->laborHours;
         hours += quantity * laborUnit;
 
@@ -855,7 +858,7 @@ bool PDFEstimateLibrary::importLaborUnits(const QByteArray& data, int& updatedCo
         nameColumn = headerName;
         hoursColumn = headerHours;
         unitColumn = findColumn({ "unit", "uom", "units" });
-        perColumn = findColumn({ "per", "per units", "per quantity", "quantity" });
+        perColumn = findColumn({ "per", "per units", "per quantity", "per qty" });
         crewColumn = findColumn({ "crew" });
         firstRow = 1;
     }
@@ -1404,9 +1407,12 @@ PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDF
                         estimate.lines.back().formula = component.formula.trimmed();
                         estimate.lines.back().formulaErrorCount = errorCount;
                         ++estimate.formulaErrorCount;
+                        --estimate.unpricedCount; // the row has its assembly, the error is counted as a formula error
                         continue;
                     }
                 }
+                // Labor is the work of the installed quantity, the waste is not installed
+                const PDFReal installedQuantity = itemQuantity;
                 itemQuantity *= component.getWasteFactor();
 
                 PDFEstimateLine line;
@@ -1453,7 +1459,7 @@ PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDF
                     laborLine.itemId = QString("%1%2").arg(QLatin1String(LABOR_LINE_PREFIX), crew ? crew->id : QString());
                     laborLine.itemName = crew ? crew->name : PDFTranslationContext::tr("Labor (no crew)");
                     laborLine.category = PDFCostCategory::Labor;
-                    laborLine.quantity = itemQuantity * laborUnit * laborMultiplier;
+                    laborLine.quantity = installedQuantity * laborUnit * laborMultiplier;
                     laborLine.unit = PDFTranslationContext::tr("hr");
                     laborLine.unitCost = crew ? crew->rate : 0.0;
                     laborLine.total = laborLine.quantity * laborLine.unitCost;
