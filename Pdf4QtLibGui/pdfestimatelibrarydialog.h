@@ -85,6 +85,22 @@ public:
     /// Adds the items and assemblies of the example library
     void addExample();
 
+    /// Adds a crew and returns its id
+    QString addCrew(const QString& name, pdf::PDFReal rate);
+
+    /// Removes the crew (its cost items get the default crew)
+    void removeCrew(int row);
+
+    /// Adds a labor factor and returns its id
+    QString addLaborFactor(const QString& name, pdf::PDFReal percent, bool wholeJob = false);
+
+    /// Removes the labor factor
+    void removeLaborFactor(int row);
+
+    /// Imports the labor units of a CSV file (see PDFEstimateLibrary::importLaborUnits).
+    /// Returns false and the error message, if the file has no labor units.
+    bool importLaborUnits(const QString& fileName, QString* message);
+
     /// Returns the selected assembly, or nullptr
     const pdf::PDFAssembly* getSelectedAssembly() const;
 
@@ -110,6 +126,9 @@ public:
     QLabel* getUnitPriceLabel() const { return m_unitPriceLabel; }
     QDoubleSpinBox* getTaxSpinBox() const { return m_taxSpinBox; }
     QDoubleSpinBox* getMarkupSpinBox() const { return m_markupSpinBox; }
+    QTableWidget* getCrewsTable() const { return m_crewsTable; }
+    QTableWidget* getLaborFactorsTable() const { return m_factorsTable; }
+    QComboBox* getDefaultCrewComboBox() const { return m_defaultCrewComboBox; }
     QCheckBox* getOldPricesCheckBox() const { return m_oldPricesCheckBox; }
     QSpinBox* getOldPricesDaysSpinBox() const { return m_oldPricesDaysSpinBox; }
 
@@ -124,6 +143,11 @@ private:
     void updateOldPrices();
     void onImportPriceListClicked();
     void updateUnitComboBox();
+    void updateLaborPage();
+    void onCrewCellChanged(int row, int column);
+    void onFactorCellChanged(int row, int column);
+    void onImportLaborUnitsClicked();
+    QString getExtendedText(const pdf::PDFAssemblyComponent& component) const;
     QString getAssemblyText(const pdf::PDFAssembly& assembly) const;
     void onItemCellChanged(int row, int column);
     void onAssemblySelectionChanged();
@@ -151,6 +175,9 @@ private:
     QLabel* m_unitPriceLabel = nullptr;
     QDoubleSpinBox* m_taxSpinBox = nullptr;
     QDoubleSpinBox* m_markupSpinBox = nullptr;
+    QTableWidget* m_crewsTable = nullptr;
+    QTableWidget* m_factorsTable = nullptr;
+    QComboBox* m_defaultCrewComboBox = nullptr;
     QCheckBox* m_oldPricesCheckBox = nullptr;
     QSpinBox* m_oldPricesDaysSpinBox = nullptr;
     std::set<QString> m_pricedItemIds;  ///< Items, whose price was set in this dialog

@@ -99,11 +99,11 @@ void PriceListTest::initTestCase()
 PDFEstimateLibrary PriceListTest::createLibrary()
 {
     PDFEstimateLibrary library;
-    library.items.push_back(PDFCostItem{ "pole", "Pole 20 ft", PDFCostCategory::Material, "ea", 850.0, "SSS-20-4C", "Old Supply", QDate(2025, 1, 10), { } });
-    library.items.push_back(PDFCostItem{ "fixture", "Fixture A1", PDFCostCategory::Material, "ea", 420.0, "DSX1 LED P5", QString(), QDate(), { } });
-    library.items.push_back(PDFCostItem{ "wire", "Wire #10", PDFCostCategory::Material, "ft", 0.50, "THHN-10", QString(), QDate(2026, 11, 1), { } });
-    library.items.push_back(PDFCostItem{ "conduit", "Conduit 2\"", PDFCostCategory::Material, "ft", 1.00, "PVC-2", QString(), QDate(2026, 11, 1), { } });
-    library.items.push_back(PDFCostItem{ "labor", "Electrician", PDFCostCategory::Labor, "hr", 95.0, QString(), QString(), QDate(), { } });
+    library.items.push_back(PDFCostItem{ "pole", "Pole 20 ft", PDFCostCategory::Material, "ea", 850.0, 0.0, QString(), "SSS-20-4C", "Old Supply", QDate(2025, 1, 10), { } });
+    library.items.push_back(PDFCostItem{ "fixture", "Fixture A1", PDFCostCategory::Material, "ea", 420.0, 0.0, QString(), "DSX1 LED P5", QString(), QDate(), { } });
+    library.items.push_back(PDFCostItem{ "wire", "Wire #10", PDFCostCategory::Material, "ft", 0.50, 0.0, QString(), "THHN-10", QString(), QDate(2026, 11, 1), { } });
+    library.items.push_back(PDFCostItem{ "conduit", "Conduit 2\"", PDFCostCategory::Material, "ft", 1.00, 0.0, QString(), "PVC-2", QString(), QDate(2026, 11, 1), { } });
+    library.items.push_back(PDFCostItem{ "labor", "Electrician", PDFCostCategory::Labor, "hr", 95.0, 0.0, QString(), QString(), QString(), QDate(), { } });
     return library;
 }
 
@@ -127,7 +127,7 @@ PDFPriceListSheet PriceListTest::createQuote()
 
 void PriceListTest::priceHistory()
 {
-    PDFCostItem item{ "pole", "Pole", PDFCostCategory::Material, "ea", 850.0, "SSS-20-4C", "Old Supply", QDate(2025, 1, 10), { } };
+    PDFCostItem item{ "pole", "Pole", PDFCostCategory::Material, "ea", 850.0, 0.0, QString(), "SSS-20-4C", "Old Supply", QDate(2025, 1, 10), { } };
 
     // A new price moves the old one into the history
     item.setPrice(910.0, QDate(2026, 12, 1), "Graybar");
@@ -815,14 +815,14 @@ void PriceListTest::libraryDialogImport()
 {
     pdfviewer::PDFEstimateLibraryDialog dialog(createLibrary(), nullptr);
     QTableWidget* items = dialog.getItemsTable();
-    QCOMPARE(items->columnCount(), 7);
-    QCOMPARE(items->item(0, 4)->text(), QString("SSS-20-4C"));
-    QCOMPARE(items->item(0, 5)->text(), QString("Old Supply"));
-    QCOMPARE(items->item(1, 6)->text(), QString("Unknown"));
+    QCOMPARE(items->columnCount(), 9);
+    QCOMPARE(items->item(0, 6)->text(), QString("SSS-20-4C"));
+    QCOMPARE(items->item(0, 7)->text(), QString("Old Supply"));
+    QCOMPARE(items->item(1, 8)->text(), QString("Unknown"));
 
     // Catalog number and supplier are edited in the table
-    items->item(4, 4)->setText("LAB-1");
-    items->item(4, 5)->setText("Local 98");
+    items->item(4, 6)->setText("LAB-1");
+    items->item(4, 7)->setText("Local 98");
     QCOMPARE(dialog.getLibrary().items[4].catalogNumber, QString("LAB-1"));
     QCOMPARE(dialog.getLibrary().items[4].supplier, QString("Local 98"));
 
@@ -837,11 +837,11 @@ void PriceListTest::libraryDialogImport()
     QCOMPARE(items->rowCount(), 6);
     QCOMPARE(dialog.getLibrary().items[0].unitCost, 910.0);
     QCOMPARE(qobject_cast<QDoubleSpinBox*>(items->cellWidget(0, 3))->value(), 910.0);
-    QCOMPARE(items->item(0, 5)->text(), QString("Graybar"));
-    QCOMPARE(items->item(0, 6)->text(), QLocale().toString(QDate(2026, 12, 15), QLocale::ShortFormat));
+    QCOMPARE(items->item(0, 7)->text(), QString("Graybar"));
+    QCOMPARE(items->item(0, 8)->text(), QLocale().toString(QDate(2026, 12, 15), QLocale::ShortFormat));
 
     // History in the tooltip of the price
-    const QString toolTip = items->item(0, 6)->toolTip();
+    const QString toolTip = items->item(0, 8)->toolTip();
     QVERIFY(toolTip.contains("$910.00"));
     QVERIFY(toolTip.contains("Earlier prices"));
     QVERIFY(toolTip.contains("$850.00 (Old Supply)"));
@@ -870,11 +870,11 @@ void PriceListTest::libraryDialogManualPrice()
     QCOMPARE(pole.supplier, QString("Old Supply"));
     QCOMPARE(pole.priceHistory.size(), size_t(1));
     QCOMPARE(pole.priceHistory[0].unitCost, 850.0);
-    QCOMPARE(items->item(0, 6)->text(), QLocale().toString(QDate::currentDate(), QLocale::ShortFormat));
+    QCOMPARE(items->item(0, 8)->text(), QLocale().toString(QDate::currentDate(), QLocale::ShortFormat));
 
     // A new supplier typed into the table is shown in the tooltip
-    items->item(0, 5)->setText("Graybar");
-    QVERIFY(items->item(0, 6)->toolTip().contains("(Graybar)"));
+    items->item(0, 7)->setText("Graybar");
+    QVERIFY(items->item(0, 8)->toolTip().contains("(Graybar)"));
 }
 
 void PriceListTest::libraryDialogOldPrices()
@@ -892,8 +892,8 @@ void PriceListTest::libraryDialogOldPrices()
     QVERIFY(items->isRowHidden(2));
     QVERIFY(items->isRowHidden(3));
     QVERIFY(!items->isRowHidden(4));
-    QVERIFY(items->item(0, 6)->background().style() != Qt::NoBrush);
-    QVERIFY(items->item(2, 6)->background().style() == Qt::NoBrush);
+    QVERIFY(items->item(0, 8)->background().style() != Qt::NoBrush);
+    QVERIFY(items->item(2, 8)->background().style() == Qt::NoBrush);
 
     dialog.getOldPricesDaysSpinBox()->setValue(30);
     QVERIFY(!items->isRowHidden(3));
