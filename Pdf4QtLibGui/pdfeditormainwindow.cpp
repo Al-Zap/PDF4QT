@@ -1119,7 +1119,7 @@ void PDFEditorMainWindow::createRibbon()
     m_agentConnectionAction->setToolTip(tr("Let AI agents (Grok Bot, Claude Desktop, Claude Code...) use the editor: count fixtures, measure, add markups and export the takeoff"));
     connect(m_agentConnectionAction, &QAction::triggered, this, [this]()
     {
-        if (PDFAgentController* controller = PDFAgentController::getInstance())
+        if (PDFAgentController* controller = PDFAgentController::getInstance(this))
         {
             controller->showDialog(this);
         }

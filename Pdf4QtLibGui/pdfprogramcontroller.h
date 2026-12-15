@@ -405,6 +405,7 @@ public:
     PDFRecentFileManager* getRecentFileManager() const { return m_recentFileManager; }
     PDFViewerSettings* getSettings() const { return m_settings; }
     pdf::PDFDocument* getDocument() const { return m_pdfDocument.data(); }
+    pdf::PDFDocumentPointer getDocumentPointer() const { return m_pdfDocument; }
     pdf::PDFOptionalContentActivity* getOptionalContentActivity() const { return m_optionalContentActivity; }
     pdf::PDFWidgetAnnotationManager* getAnnotationManager() const { return m_annotationManager; }
 

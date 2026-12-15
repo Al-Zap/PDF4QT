@@ -220,6 +220,7 @@ PDFAssistantTools PDFAgentDocumentTools::createTools(const PDFAgentEditor& edito
                                           "a CSV file of the markups, or a PDF report.");
         tool.inputSchema = PDFAssistantDocumentTools::createSchema(properties, { QStringLiteral("path") });
         tool.handler = &Helper::exportTakeoff;
+        tool.writesFiles = true;
         tools.push_back(std::move(tool));
     }
 

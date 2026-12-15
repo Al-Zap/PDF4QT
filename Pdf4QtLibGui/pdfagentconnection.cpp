@@ -59,7 +59,7 @@
 namespace pdfviewer
 {
 
-PDFAgentController* PDFAgentController::s_instance = nullptr;
+std::vector<PDFAgentController*> PDFAgentController::s_controllers;
 
 PDFAgentConnectionSettings PDFAgentConnectionSettings::load()
 {
@@ -91,28 +91,41 @@ PDFAgentController::PDFAgentController(QObject* parent) :
     m_server(new pdf::PDFAgentServer(this, this)),
     m_httpServer(new pdf::PDFAgentHttpServer(m_server, this))
 {
-    if (!s_instance)
-    {
-        s_instance = this;
-    }
+    s_controllers.push_back(this);
 
     connect(m_server, &pdf::PDFAgentServer::connectionCountChanged, this, &PDFAgentController::statusChanged);
 }
 
 PDFAgentController::~PDFAgentController()
 {
-    if (s_instance == this)
-    {
-        s_instance = nullptr;
-    }
-
+    const bool wasServing = m_server->isListening() || m_httpServer->isListening();
     m_httpServer->stop();
     m_server->stop();
+    s_controllers.erase(std::remove(s_controllers.begin(), s_controllers.end(), this), s_controllers.end());
+
+    // Another window with tabs takes over the connection of the agents
+    if (wasServing && !s_controllers.empty())
+    {
+        s_controllers.front()->applySettings(PDFAgentConnectionSettings::load(), nullptr);
+    }
 }
 
 PDFAgentController* PDFAgentController::getInstance()
 {
-    return s_instance;
+    return s_controllers.empty() ? nullptr : s_controllers.front();
+}
+
+PDFAgentController* PDFAgentController::getInstance(const QWidget* widget)
+{
+    const QWidget* window = widget ? widget->window() : nullptr;
+    for (PDFAgentController* controller : s_controllers)
+    {
+        if (controller->parent() == window)
+        {
+            return controller;
+        }
+    }
+    return getInstance();
 }
 
 void PDFAgentController::setEditorFunctions(EditorsFunction editors, CurrentEditorFunction currentEditor, OpenFunction openDocument)
@@ -221,13 +234,14 @@ QString PDFAgentController::getEditorFileName(const PDFEditorMainWindow* editor)
 std::shared_ptr<pdf::PDFAssistantToolContext> PDFAgentController::getAgentContext()
 {
     PDFEditorMainWindow* editor = getCurrentEditor();
-    const pdf::PDFDocument* document = editor ? editor->getProgramController()->getDocument() : nullptr;
-    if (!m_context || m_contextEditor != editor || m_contextDocument != document)
+    pdf::PDFDocumentPointer documentPointer = editor ? editor->getProgramController()->getDocumentPointer() : pdf::PDFDocumentPointer();
+    const pdf::PDFDocument* document = documentPointer.data();
+    if (!m_context || m_contextEditor != editor || m_contextDocument != documentPointer)
     {
         // The tools work with their own copy of the document
         m_context = std::make_shared<pdf::PDFAssistantToolContext>(document, QFileInfo(getEditorFileName(editor)).fileName());
         m_contextEditor = editor;
-        m_contextDocument = document;
+        m_contextDocument = std::move(documentPointer);
     }
 
     pdf::PDFInteger currentPage = -1;
@@ -337,6 +351,11 @@ pdf::PDFAssistantTools PDFAgentController::createApplicationTools()
             if (path.isEmpty() || fileInfo.isRelative() || !fileInfo.isFile())
             {
                 finished(pdf::PDFAssistantToolResult::createError(QStringLiteral("The file %1 doesn't exist, give its full path.").arg(QDir::toNativeSeparators(path))));
+                return;
+            }
+            if (fileInfo.suffix().compare(QStringLiteral("pdf"), Qt::CaseInsensitive) != 0)
+            {
+                finished(pdf::PDFAssistantToolResult::createError(QStringLiteral("Only PDF files can be opened by this tool.")));
                 return;
             }
 

@@ -133,6 +133,9 @@ public:
     /// Maximal length of a line (a longer message closes the connection)
     static constexpr qint64 MAXIMAL_LINE_LENGTH = 64 * 1024 * 1024;
 
+    /// Time, after which a tool finishing later is answered by an error, so the server is not blocked forever
+    static constexpr int ASYNC_TOOL_TIMEOUT = 15 * 60 * 1000;
+
 signals:
     /// Count of the connected agents has been changed
     void connectionCountChanged(int count);
@@ -156,6 +159,9 @@ private:
 
     static QJsonObject createResponse(const QJsonValue& id, const QJsonObject& result);
     static QJsonObject createError(const QJsonValue& id, int code, const QString& message);
+
+    /// Numbers and booleans given for text properties of the schema are converted to texts
+    static QJsonObject normalizeArguments(const QJsonObject& schema, QJsonObject arguments);
 
     PDFAgentHost* m_host;
     QLocalServer* m_server;

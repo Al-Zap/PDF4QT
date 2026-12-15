@@ -84,6 +84,9 @@ public:
     /// Returns the controller of the application (nullptr, if there is none)
     static PDFAgentController* getInstance();
 
+    /// Returns the controller of the window with tabs, which holds the widget
+    static PDFAgentController* getInstance(const QWidget* widget);
+
     using EditorsFunction = std::function<std::vector<PDFEditorMainWindow*>()>;
     using CurrentEditorFunction = std::function<PDFEditorMainWindow*()>;
     using OpenFunction = std::function<void(const QString&, std::function<void(PDFEditorMainWindow*)>)>;
@@ -127,7 +130,7 @@ private:
     PDFEditorMainWindow* getCurrentEditor() const;
     QString getEditorFileName(const PDFEditorMainWindow* editor) const;
 
-    static PDFAgentController* s_instance;
+    static std::vector<PDFAgentController*> s_controllers;
 
     pdf::PDFAgentServer* m_server;
     pdf::PDFAgentHttpServer* m_httpServer;
@@ -140,7 +143,7 @@ private:
     /// Context of the tools (copy of the document of the editor)
     std::shared_ptr<pdf::PDFAssistantToolContext> m_context;
     const PDFEditorMainWindow* m_contextEditor = nullptr;
-    const pdf::PDFDocument* m_contextDocument = nullptr;
+    pdf::PDFDocumentPointer m_contextDocument; ///< Held, so the address of the document is not used by another one
 };
 
 /// Settings of the agent connection with the instructions for the agents

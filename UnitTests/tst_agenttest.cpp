@@ -48,6 +48,7 @@
 #include <QSettings>
 #include <QSpinBox>
 #include <QStandardPaths>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 
 /// Host of the agent connection of the test: its own tools and document
@@ -82,6 +83,7 @@ private slots:
     void toolExecution();
     void localSocket();
     void http();
+    void argumentsAndOrder();
     void documentTools();
     void agentProgram();
     void agentProgramMcp();
@@ -200,6 +202,31 @@ pdf::PDFAssistantTools AgentTest::createTestTools()
         return result;
     };
     tools.push_back(document);
+
+    pdf::PDFAssistantTool text = echo;
+    text.name = QStringLiteral("text");
+    QJsonObject textProperties;
+    textProperties["type"] = pdf::PDFAssistantDocumentTools::createProperty(QStringLiteral("string"), QStringLiteral("Type"));
+    textProperties["count"] = pdf::PDFAssistantDocumentTools::createProperty(QStringLiteral("integer"), QStringLiteral("Count"));
+    text.inputSchema = pdf::PDFAssistantDocumentTools::createSchema(textProperties);
+    text.writesFiles = true;
+    tools.push_back(text);
+
+    pdf::PDFAssistantTool nested = echo;
+    nested.name = QStringLiteral("nested");
+    nested.mainThread = true;
+    nested.handler = [](pdf::PDFAssistantToolContext&, const QJsonObject&)
+    {
+        // As a dialog with its own event loop
+        QEventLoop loop;
+        QTimer::singleShot(200, &loop, &QEventLoop::quit);
+        loop.exec();
+
+        pdf::PDFAssistantToolResult result;
+        result.text = QStringLiteral("nested");
+        return result;
+    };
+    tools.push_back(nested);
 
     return tools;
 }
@@ -470,8 +497,74 @@ void AgentTest::http()
     QCOMPARE(send("POST", "/mcp", "Bearer " + token, "{broken", &body), 200);
     QCOMPARE(QJsonDocument::fromJson(body).object().value("error").toObject().value("code").toInt(), -32700);
 
+    // A chunked body is refused, the endpoint needs the length
+    QTcpSocket socket;
+    socket.connectToHost(QHostAddress::LocalHost, httpServer.getPort());
+    QTRY_COMPARE(socket.state(), QAbstractSocket::ConnectedState);
+    socket.write("POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer " + token + "\r\nTransfer-Encoding: chunked\r\n\r\n" +
+                 QByteArray::number(toolCall.size(), 16) + "\r\n" + toolCall + "\r\n0\r\n\r\n");
+    QByteArray rawResponse;
+    QDeadlineTimer rawDeadline(5000);
+    while (!rawResponse.contains("\r\n\r\n") && !rawDeadline.hasExpired())
+    {
+        // The server runs in this thread, the events are processed
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+        rawResponse += socket.readAll();
+    }
+    QVERIFY2(rawResponse.startsWith("HTTP/1.1 411"), rawResponse.constData());
+
     httpServer.stop();
     QVERIFY(!httpServer.isListening());
+}
+
+void AgentTest::argumentsAndOrder()
+{
+    AgentTestHost host;
+    host.tools = createTestTools();
+    pdf::PDFAgentServer server(&host);
+
+    // Numbers given for texts (a fixture type 2 typed on the command line) become texts, other values stay
+    QCOMPARE(getText(callTool(server, QStringLiteral("text"), QJsonObject({ { "type", 2 }, { "count", 3 } }))), QStringLiteral("{\"count\":3,\"type\":\"2\"} worker"));
+    QCOMPARE(getText(callTool(server, QStringLiteral("text"), QJsonObject({ { "type", true } }))), QStringLiteral("{\"type\":\"true\"} worker"));
+
+    // A tool writing files is not read only
+    const QJsonObject list = call(server, QJsonObject({ { "jsonrpc", "2.0" }, { "id", 1 }, { "method", "tools/list" } }));
+    for (const QJsonValue& value : list.value("result").toObject().value("tools").toArray())
+    {
+        const QJsonObject tool = value.toObject();
+        const QJsonObject annotations = tool.value("annotations").toObject();
+        if (tool.value("name").toString() == QLatin1String("text"))
+        {
+            QVERIFY(!annotations.value("readOnlyHint").toBool());
+            QVERIFY(annotations.value("destructiveHint").toBool());
+        }
+        else if (tool.value("name").toString() == QLatin1String("echo"))
+        {
+            QVERIFY(annotations.value("readOnlyHint").toBool());
+        }
+    }
+
+    // A request coming during the event loop of a tool (dialog) waits for its end
+    std::shared_ptr<QStringList> order = std::make_shared<QStringList>();
+    QTimer::singleShot(50, &server, [&server, order]()
+    {
+        server.handleMessage(QJsonObject({ { "jsonrpc", "2.0" }, { "id", 3 }, { "method", "tools/call" }, { "params", QJsonObject({ { "name", "main" }, { "arguments", QJsonObject() } }) } }),
+                             [order](const QJsonObject&) { order->append(QStringLiteral("main")); });
+    });
+    server.handleMessage(QJsonObject({ { "jsonrpc", "2.0" }, { "id", 2 }, { "method", "tools/call" }, { "params", QJsonObject({ { "name", "nested" }, { "arguments", QJsonObject() } }) } }),
+                         [order](const QJsonObject&) { order->append(QStringLiteral("nested")); });
+    QTRY_COMPARE(order->size(), 2);
+    QCOMPARE(*order, QStringList({ QStringLiteral("nested"), QStringLiteral("main") }));
+
+    // Requests waiting in the queue are answered, when the server stops
+    std::shared_ptr<QJsonObject> stopped = std::make_shared<QJsonObject>();
+    QTimer::singleShot(50, &server, [&server, stopped]()
+    {
+        server.handleMessage(QJsonObject({ { "jsonrpc", "2.0" }, { "id", 5 }, { "method", "tools/list" } }), [stopped](const QJsonObject& response) { *stopped = response; });
+        server.stop();
+    });
+    call(server, QJsonObject({ { "jsonrpc", "2.0" }, { "id", 4 }, { "method", "tools/call" }, { "params", QJsonObject({ { "name", "nested" }, { "arguments", QJsonObject() } }) } }));
+    QCOMPARE(stopped->value("error").toObject().value("code").toInt(), -32000);
 }
 
 std::shared_ptr<pdf::PDFDocument> AgentTest::createDocument()

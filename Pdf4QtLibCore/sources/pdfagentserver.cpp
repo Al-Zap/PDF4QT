@@ -36,6 +36,7 @@
 #include <QTcpSocket>
 #include <QRegularExpression>
 #include <QThread>
+#include <QTimer>
 
 #include "pdfdbgheap.h"
 
@@ -162,7 +163,16 @@ void PDFAgentServer::stop()
         socket->deleteLater();
     }
 
-    m_queue.clear();
+    // Requests waiting in the queue (of the HTTP endpoint) are answered
+    std::deque<Request> queue;
+    std::swap(queue, m_queue);
+    for (const Request& request : queue)
+    {
+        if (request.message.contains("id"))
+        {
+            request.respond(createError(request.message.value("id"), -32000, QStringLiteral("The editor stopped the agent connection.")));
+        }
+    }
     setConnectionCount(0);
 }
 
@@ -217,9 +227,9 @@ void PDFAgentServer::onNewConnection()
 void PDFAgentServer::onReadyRead(QLocalSocket* socket)
 {
     QPointer<QLocalSocket> socketPointer(socket);
-    while (socket->canReadLine())
+    while (socketPointer && socketPointer->canReadLine())
     {
-        const QByteArray line = socket->readLine().trimmed();
+        const QByteArray line = socketPointer->readLine().trimmed();
         if (line.isEmpty())
         {
             continue;
@@ -370,7 +380,7 @@ void PDFAgentServer::callTool(const Request& request)
     }
 
     const PDFAssistantTool tool = *it;
-    const QJsonObject input = arguments.toObject();
+    const QJsonObject input = normalizeArguments(tool.inputSchema, arguments.toObject());
     std::shared_ptr<PDFAssistantToolContext> context = m_host->getAgentContext();
     if (!context)
     {
@@ -388,7 +398,7 @@ void PDFAgentServer::callTool(const Request& request)
         m_isBusy = true;
         std::shared_ptr<bool> alive = m_alive;
         std::shared_ptr<bool> finished = std::make_shared<bool>(false);
-        tool.asyncHandler(*context, input, [this, alive, finished, request, name, context](PDFAssistantToolResult result)
+        std::function<void(PDFAssistantToolResult)> finish = [this, alive, finished, request, name, context](PDFAssistantToolResult result)
         {
             if (!*alive || *finished)
             {
@@ -400,13 +410,24 @@ void PDFAgentServer::callTool(const Request& request)
             m_isBusy = false;
             finishToolCall(request, name, result);
             processQueue();
+        };
+
+        // A tool, whose owner disappeared (closed tab), never calls back
+        QTimer::singleShot(ASYNC_TOOL_TIMEOUT, this, [finish]()
+        {
+            finish(PDFAssistantToolResult::createError(QStringLiteral("The tool did not finish in time (the document may have been closed).")));
         });
+        tool.asyncHandler(*context, input, finish);
         return;
     }
 
     if (tool.mainThread)
     {
-        finishToolCall(request, name, PDFAgentServerHelper::runHandler(tool, *context, input));
+        // A tool can show a dialog with its own event loop, other requests wait
+        m_isBusy = true;
+        const PDFAssistantToolResult result = PDFAgentServerHelper::runHandler(tool, *context, input);
+        m_isBusy = false;
+        finishToolCall(request, name, result);
         return;
     }
 
@@ -458,12 +479,13 @@ QJsonObject PDFAgentServer::createToolDefinition(const PDFAssistantTool& tool)
     definition["inputSchema"] = tool.inputSchema.isEmpty() ? QJsonObject({ { "type", "object" } }) : tool.inputSchema;
 
     // Tools reading the document only run in the worker thread
-    const bool isReadOnly = !tool.mainThread && !tool.asyncHandler;
+    const bool isReadOnly = !tool.mainThread && !tool.asyncHandler && !tool.writesFiles;
     QJsonObject annotations;
     annotations["readOnlyHint"] = isReadOnly;
     if (!isReadOnly)
     {
-        annotations["destructiveHint"] = false;
+        // A written file can replace another file
+        annotations["destructiveHint"] = tool.writesFiles;
     }
     annotations["openWorldHint"] = false;
     definition["annotations"] = annotations;
@@ -522,6 +544,20 @@ QJsonObject PDFAgentServer::createResponse(const QJsonValue& id, const QJsonObje
     response["id"] = id;
     response["result"] = result;
     return response;
+}
+
+QJsonObject PDFAgentServer::normalizeArguments(const QJsonObject& schema, QJsonObject arguments)
+{
+    const QJsonObject properties = schema.value("properties").toObject();
+    for (auto it = arguments.begin(); it != arguments.end(); ++it)
+    {
+        const QJsonValue value = it.value();
+        if (properties.value(it.key()).toObject().value("type").toString() == QLatin1String("string") && (value.isDouble() || value.isBool()))
+        {
+            it.value() = value.toVariant().toString();
+        }
+    }
+    return arguments;
 }
 
 QJsonObject PDFAgentServer::createError(const QJsonValue& id, int code, const QString& message)
@@ -656,6 +692,7 @@ void PDFAgentHttpServer::onReadyRead(QTcpSocket* socket)
 
     QByteArray authorization;
     qint64 contentLength = 0;
+    bool isChunked = false;
     for (qsizetype i = 1; i < headerLines.size(); ++i)
     {
         const QByteArray line = headerLines[i].trimmed();
@@ -675,6 +712,16 @@ void PDFAgentHttpServer::onReadyRead(QTcpSocket* socket)
         {
             authorization = value;
         }
+        else if (name == "transfer-encoding" && value.toLower() != "identity")
+        {
+            isChunked = true;
+        }
+    }
+
+    if (isChunked)
+    {
+        sendResponse(socket, 411, "Length Required", QByteArray());
+        return;
     }
 
     if (contentLength < 0 || contentLength > MAXIMAL_REQUEST_SIZE)

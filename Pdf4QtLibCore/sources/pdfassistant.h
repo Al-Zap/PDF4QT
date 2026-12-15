@@ -236,6 +236,9 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFAssistantTool
     /// The tool needs an open document (tools opening or listing the documents don't)
     bool needsDocument = true;
 
+    /// The tool writes files (the agent connection does not mark it as read only)
+    bool writesFiles = false;
+
     /// Returns the definition of the tool for the request of the Messages API
     QJsonObject toJson() const;
 };

@@ -34,6 +34,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocalSocket>
+#include <QMap>
 #include <QProcess>
 #include <QThread>
 #include <QTimer>
@@ -81,18 +82,45 @@ private:
     static QString getNotConnectedMessage(const QString& serverName);
     static void writeStdout(const QByteArray& data);
     static QString describeSchema(const QJsonObject& schema);
+    static QByteArray createErrorResponse(const QJsonValue& id, const QString& method, const QString& errorMessage);
+    static QByteArray getIdKey(const QJsonValue& id);
 
     QString m_serverName;
     bool m_startEditor = true;
     QLocalSocket m_socket;
     int m_nextId = 1;
 
-    /// Requests passed to the editor, which are not answered yet (MCP mode)
-    int m_pendingRequests = 0;
+    /// Requests passed to the editor, which are not answered yet (MCP mode): id and method
+    QMap<QByteArray, std::pair<QJsonValue, QString>> m_pendingRequests;
 
     /// The standard input has been closed, the program ends after the last answer (MCP mode)
     bool m_isInputClosed = false;
 };
+
+QByteArray PDFAgentClient::createErrorResponse(const QJsonValue& id, const QString& method, const QString& errorMessage)
+{
+    QJsonObject response;
+    response["jsonrpc"] = "2.0";
+    response["id"] = id;
+    if (method == QLatin1String("tools/call"))
+    {
+        // A tool error is shown to the model, which can tell the user
+        QJsonObject text;
+        text["type"] = "text";
+        text["text"] = errorMessage;
+        response["result"] = QJsonObject({ { "content", QJsonArray({ text }) }, { "isError", true } });
+    }
+    else
+    {
+        response["error"] = QJsonObject({ { "code", -32000 }, { "message", errorMessage } });
+    }
+    return QJsonDocument(response).toJson(QJsonDocument::Compact) + "\n";
+}
+
+QByteArray PDFAgentClient::getIdKey(const QJsonValue& id)
+{
+    return QJsonDocument(QJsonArray({ id })).toJson(QJsonDocument::Compact);
+}
 
 QString PDFAgentClient::getEditorProgramPath()
 {
@@ -371,20 +399,24 @@ int PDFAgentClient::runMcp()
             const QJsonObject message = QJsonDocument::fromJson(line).object();
             if (message.contains("id") && (message.contains("result") || message.contains("error")))
             {
-                m_pendingRequests = qMax(m_pendingRequests - 1, 0);
+                m_pendingRequests.remove(getIdKey(message.value("id")));
             }
             writeStdout(line + "\n");
         }
 
-        if (m_isInputClosed && m_pendingRequests == 0)
+        if (m_isInputClosed && m_pendingRequests.isEmpty())
         {
             QCoreApplication::quit();
         }
     });
     QObject::connect(&m_socket, &QLocalSocket::disconnected, application, [this]()
     {
-        // Requests of the closed connection are not answered
-        m_pendingRequests = 0;
+        // Requests of the closed connection are answered by an error, so the client does not wait
+        for (const auto& [id, method] : std::as_const(m_pendingRequests))
+        {
+            writeStdout(createErrorResponse(id, method, QStringLiteral("The editor closed the connection before it answered (was the editor closed?).")));
+        }
+        m_pendingRequests.clear();
         if (m_isInputClosed)
         {
             QCoreApplication::quit();
@@ -436,22 +468,7 @@ int PDFAgentClient::runMcp()
                 QString errorMessage;
                 if (!connectToEditor(&errorMessage))
                 {
-                    QJsonObject response;
-                    response["jsonrpc"] = "2.0";
-                    response["id"] = message.value("id");
-                    if (method == QLatin1String("tools/call"))
-                    {
-                        // A tool error is shown to the model, which can tell the user
-                        QJsonObject text;
-                        text["type"] = "text";
-                        text["text"] = errorMessage;
-                        response["result"] = QJsonObject({ { "content", QJsonArray({ text }) }, { "isError", true } });
-                    }
-                    else
-                    {
-                        response["error"] = QJsonObject({ { "code", -32000 }, { "message", errorMessage } });
-                    }
-                    writeStdout(QJsonDocument(response).toJson(QJsonDocument::Compact) + "\n");
+                    writeStdout(createErrorResponse(message.value("id"), method, errorMessage));
                     return;
                 }
             }
@@ -464,7 +481,7 @@ int PDFAgentClient::runMcp()
 
         if (isRequest)
         {
-            ++m_pendingRequests;
+            m_pendingRequests.insert(getIdKey(message.value("id")), std::make_pair(message.value("id"), method));
         }
         m_socket.write(line + "\n");
         m_socket.flush();
@@ -487,7 +504,7 @@ int PDFAgentClient::runMcp()
         {
             // The answers of the editor are written before the end
             m_isInputClosed = true;
-            if (m_pendingRequests == 0)
+            if (m_pendingRequests.isEmpty())
             {
                 QCoreApplication::quit();
             }

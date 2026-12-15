@@ -41,6 +41,7 @@
 
 #include <QApplication>
 #include <QCoreApplication>
+#include <QTimer>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileDialog>
@@ -459,7 +460,8 @@ pdf::PDFAssistantToolResult FixtureCountPlugin::agentRemoveCountMarkers(const QJ
     }
 
     QPolygonF pageRegion;
-    if (pageIndex >= 0)
+    const bool hasRegion = input.contains("region");
+    if (hasRegion)
     {
         pageRegion = pdf::PDFAgentDocumentTools::getViewToPageMatrix(m_document, pageIndex).map(QPolygonF(region));
     }
@@ -473,7 +475,7 @@ pdf::PDFAssistantToolResult FixtureCountPlugin::agentRemoveCountMarkers(const QJ
             continue;
         }
 
-        if (pageIndex >= 0 && (marker.pageIndex != pageIndex || !pageRegion.containsPoint(marker.getCenter(), Qt::OddEvenFill)))
+        if (pageIndex >= 0 && (marker.pageIndex != pageIndex || (hasRegion && !pageRegion.containsPoint(marker.getCenter(), Qt::OddEvenFill))))
         {
             continue;
         }
@@ -570,10 +572,17 @@ void FixtureCountPlugin::agentCountSimilar(const QJsonObject& input, std::functi
     QMetaObject::Connection messageConnection = connect(m_countTool, &FixtureCountTool::messageDisplayRequest, this, [message](const QString& text, int) { *message = text; });
     const QString countedTypeName = m_types[typeIndex].name;
 
+    // The search is destroyed with the plugin (closed tab) without the signal finished, the answer is sent later
+    QMetaObject::Connection destroyedConnection = connect(m_search, &QObject::destroyed, [finished]()
+    {
+        QTimer::singleShot(0, QCoreApplication::instance(), [finished]() { finished(pdf::PDFAssistantToolResult::createError(tr("The document was closed during the search."))); });
+    });
+
     // Connected after the slot of the plugin, so the markers are already added
-    connect(m_search, &FixtureSimilarSearch::finished, this, [this, message, messageConnection, finished, countedTypeName, pageIndex]()
+    connect(m_search, &FixtureSimilarSearch::finished, this, [this, message, messageConnection, destroyedConnection, finished, countedTypeName, pageIndex]()
     {
         disconnect(messageConnection);
+        disconnect(destroyedConnection);
 
         pdf::PDFAssistantToolResult result;
         result.text = *message;
