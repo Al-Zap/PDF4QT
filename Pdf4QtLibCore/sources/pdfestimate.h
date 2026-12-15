@@ -26,6 +26,7 @@
 #include "pdfglobal.h"
 #include "pdfmarkupslist.h"
 
+#include <QDate>
 #include <QJsonObject>
 #include <QStringList>
 
@@ -61,6 +62,16 @@ enum class PDFAssemblyBasis
     LastBasis
 };
 
+/// Earlier price of a cost item (the price, which a newer price replaced)
+struct PDF4QTLIBCORESHARED_EXPORT PDFCostItemPrice
+{
+    QDate date;                 ///< Date of the price (invalid, if not known)
+    PDFReal unitCost = 0.0;
+    QString supplier;           ///< Supplier of the price (empty, if not known)
+
+    bool operator==(const PDFCostItemPrice&) const = default;
+};
+
 /// Priced item of the library - a material (pole, fixture, conduit per foot),
 /// labor (electrician hour), equipment rental or a subcontract
 struct PDF4QTLIBCORESHARED_EXPORT PDFCostItem
@@ -73,7 +84,23 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFCostItem
     PDFReal laborHours = 0.0;   ///< Labor unit - hours to install one unit of the item (0 = no labor)
     QString crewId;             ///< Crew, which installs the item (empty = default crew of the library)
 
+    QString catalogNumber;      ///< Catalog (part) number of the supplier, matched by the price list import
+    QString supplier;           ///< Supplier of the current price
+    QDate priceDate;            ///< Date of the current price (invalid, if not known)
+    std::vector<PDFCostItemPrice> priceHistory; ///< Earlier prices, the oldest first
+
+    /// Maximal number of the earlier prices kept in the history
+    static constexpr size_t MAX_PRICE_HISTORY = 50;
+
     bool operator==(const PDFCostItem&) const = default;
+
+    /// Sets a new price, its date and supplier. The current price goes to the history,
+    /// if it is different from the new price.
+    void setPrice(PDFReal newUnitCost, const QDate& newDate, const QString& newSupplier);
+
+    /// Returns true, if the price is older than the number of days before today,
+    /// or if the date of the price is not known
+    bool isPriceOlderThan(int days, const QDate& today) const;
 
     QJsonObject toJson() const;
     static PDFCostItem fromJson(const QJsonObject& object);

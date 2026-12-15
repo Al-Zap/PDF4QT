@@ -25,10 +25,15 @@
 
 #include "pdfviewerglobal.h"
 #include "pdfestimate.h"
+#include "pdfpricelist.h"
 
 #include <QDialog>
 
+#include <set>
+
 class QLabel;
+class QSpinBox;
+class QCheckBox;
 class QLineEdit;
 class QComboBox;
 class QTabWidget;
@@ -99,6 +104,13 @@ public:
     /// Returns the selected assembly, or nullptr
     const pdf::PDFAssembly* getSelectedAssembly() const;
 
+    /// Applies the import of a price list (prices of the matched items, new items)
+    /// and returns the number of the changed or added items
+    int importPriceList(const pdf::PDFPriceListImportResult& result, const pdf::PDFPriceListImportSettings& settings);
+
+    /// Shows only the items, whose price is older than the number of days (or not dated)
+    void setOldPricesFilter(bool enabled, int days);
+
     /// Sets the custom columns of the markups list (name and unit), which can
     /// price an assembly (basis "Per column total")
     void setColumns(const std::vector<std::pair<QString, QString>>& columns);
@@ -117,6 +129,8 @@ public:
     QTableWidget* getCrewsTable() const { return m_crewsTable; }
     QTableWidget* getLaborFactorsTable() const { return m_factorsTable; }
     QComboBox* getDefaultCrewComboBox() const { return m_defaultCrewComboBox; }
+    QCheckBox* getOldPricesCheckBox() const { return m_oldPricesCheckBox; }
+    QSpinBox* getOldPricesDaysSpinBox() const { return m_oldPricesDaysSpinBox; }
 
 private:
     pdf::PDFAssembly* getSelectedAssemblyMutable();
@@ -125,6 +139,9 @@ private:
     void updateAssemblyEditor();
     void updateComponentsTable();
     void updateUnitPrice();
+    void updateItemPriceCells(int row);
+    void updateOldPrices();
+    void onImportPriceListClicked();
     void updateUnitComboBox();
     void updateLaborPage();
     void onCrewCellChanged(int row, int column);
@@ -161,6 +178,9 @@ private:
     QTableWidget* m_crewsTable = nullptr;
     QTableWidget* m_factorsTable = nullptr;
     QComboBox* m_defaultCrewComboBox = nullptr;
+    QCheckBox* m_oldPricesCheckBox = nullptr;
+    QSpinBox* m_oldPricesDaysSpinBox = nullptr;
+    std::set<QString> m_pricedItemIds;  ///< Items, whose price was set in this dialog
 };
 
 }   // namespace pdfviewer
