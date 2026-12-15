@@ -207,6 +207,7 @@ public:
     struct ContentBalance
     {
         int graphicStateDepth = 0;      ///< Unclosed "q" operators (negative = more "Q" than "q")
+        int minimumGraphicStateDepth = 0;   ///< Lowest depth reached (negative = "Q" operators without their "q" before them)
         int textObjectDepth = 0;        ///< Unclosed "BT" operators
         int markedContentDepth = 0;     ///< Unclosed "BMC" / "BDC" operators
         bool hasError = false;          ///< Lexical error, or "Q" / "ET" / "EMC" without the opening operator

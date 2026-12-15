@@ -2043,6 +2043,105 @@ void PDFZoomBoxTool::onRectanglePicked(PDFInteger pageIndex, QRectF pageRectangl
     }
 }
 
+PDFLevelPageTool::PDFLevelPageTool(PDFDrawWidgetProxy* proxy, QAction* action, QObject* parent) :
+    BaseClass(proxy, action, parent),
+    m_pickTool(nullptr)
+{
+    m_pickTool = new PDFPickTool(proxy, PDFPickTool::Mode::Points, this);
+    m_pickTool->setSnapToPageGeometry(true);
+    addTool(m_pickTool);
+    connect(m_pickTool, &PDFPickTool::pointPicked, this, &PDFLevelPageTool::onPointPicked);
+}
+
+void PDFLevelPageTool::drawPage(QPainter* painter,
+                                PDFInteger pageIndex,
+                                const PDFPrecompiledPage* compiledPage,
+                                PDFTextLayoutGetter& layoutGetter,
+                                const QTransform& pagePointToDevicePointMatrix,
+                                const PDFColorConvertor& convertor,
+                                QList<PDFRenderError>& errors) const
+{
+    BaseClass::drawPage(painter, pageIndex, compiledPage, layoutGetter, pagePointToDevicePointMatrix, convertor, errors);
+
+    if (pageIndex != m_pickTool->getPageIndex())
+    {
+        return;
+    }
+
+    const std::vector<QPointF>& points = m_pickTool->getPickedPoints();
+    if (points.empty())
+    {
+        return;
+    }
+
+    // The line, which becomes horizontal or vertical, is drawn to the mouse cursor
+    const QPointF first = pagePointToDevicePointMatrix.map(points.front());
+    const QPointF second = m_pickTool->getSnappedPoint();
+
+    painter->save();
+    painter->resetTransform();
+    painter->setRenderHint(QPainter::Antialiasing);
+    QPen pen(QColor(0, 120, 215));
+    pen.setWidthF(2.0);
+    pen.setCosmetic(true);
+    pen.setStyle(Qt::DashLine);
+    painter->setPen(pen);
+    painter->drawLine(first, second);
+    painter->restore();
+}
+
+void PDFLevelPageTool::setActiveImpl(bool active)
+{
+    BaseClass::setActiveImpl(active);
+
+    if (active)
+    {
+        m_pickTool->resetTool();
+        Q_EMIT messageDisplayRequest(tr("Level: click two points of a line of the drawing, which should be horizontal or vertical."), 8000);
+    }
+}
+
+void PDFLevelPageTool::onPointPicked(PDFInteger pageIndex, QPointF pagePoint)
+{
+    Q_UNUSED(pagePoint);
+
+    const std::vector<QPointF>& points = m_pickTool->getPickedPoints();
+    if (points.size() < 2)
+    {
+        return;
+    }
+
+    const QPointF first = points[0];
+    const QPointF second = points[1];
+
+    // The tool is used for one line. It is deactivated later, the pick tool
+    // is still processing the mouse event.
+    QMetaObject::invokeMethod(this, [this, pageIndex, first, second]()
+    {
+        setActive(false);
+        Q_EMIT lineLevelRequested(pageIndex, first, second);
+    }, Qt::QueuedConnection);
+}
+
+PDFCropAsNewPageTool::PDFCropAsNewPageTool(PDFDrawWidgetProxy* proxy, QAction* action, QObject* parent) :
+    BaseClass(proxy, action, parent),
+    m_pickTool(nullptr)
+{
+    m_pickTool = new PDFPickTool(proxy, PDFPickTool::Mode::Rectangles, this);
+    addTool(m_pickTool);
+    connect(m_pickTool, &PDFPickTool::rectanglePicked, this, &PDFCropAsNewPageTool::onRectanglePicked);
+}
+
+void PDFCropAsNewPageTool::onRectanglePicked(PDFInteger pageIndex, QRectF pageRectangle)
+{
+    QMetaObject::invokeMethod(this, [this, pageIndex, pageRectangle]()
+    {
+        setActive(false);
+        Q_EMIT cropRequested(pageIndex, pageRectangle);
+    }, Qt::QueuedConnection);
+}
+
+
 PDFExtractImageTool::PDFExtractImageTool(PDFDrawWidgetProxy* proxy, QAction* action, QObject* parent) :
     BaseClass(proxy, action, parent),
     m_pickTool(nullptr)
