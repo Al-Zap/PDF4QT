@@ -440,6 +440,8 @@ PDFMarkupsListItems PDFMarkupsList::collect(const PDFDocument* document)
                 item.takeoffItemId = takeoffItem.id;
                 item.takeoffItemPath = takeoffItem.folder.isEmpty() ? takeoffItem.name : QString("%1/%2").arg(takeoffItem.folder, takeoffItem.name);
                 item.takeoffAssemblyId = takeoffItem.assemblyId;
+                item.takeoffProperties = takeoffItem.properties;
+                item.takeoffInputs = takeoffItem.inputs;
             }
 
             // Only the takeoff is multiplied, comments and clouds of a typical sheet count once
@@ -649,8 +651,9 @@ PDFMarkupsSummaryItems PDFMarkupsList::summarize(const PDFMarkupsListItems& item
     // Rows whose markups link to different assemblies (or partly to none) are priced by the label
     std::vector<bool> isAssemblyMixed;
 
-    for (const PDFMarkupsListItem& item : items)
+    for (size_t itemIndex = 0; itemIndex < items.size(); ++itemIndex)
     {
+        const PDFMarkupsListItem& item = items[itemIndex];
         const QString label = item.getLabel();
         const QString space = bySpace ? item.space : QString();
         auto it = std::find_if(summary.begin(), summary.end(), [&](const PDFMarkupsSummaryItem& summaryItem)
@@ -670,6 +673,7 @@ PDFMarkupsSummaryItems PDFMarkupsList::summarize(const PDFMarkupsListItems& item
             summaryItem.kind = item.kind;
             summaryItem.takeoffItemId = item.takeoffItemId;
             summaryItem.assemblyId = item.takeoffAssemblyId;
+            summaryItem.takeoffProperties = item.takeoffProperties;
             summary.push_back(summaryItem);
             isAssemblyMixed.push_back(false);
             it = std::prev(summary.end());
@@ -681,15 +685,63 @@ PDFMarkupsSummaryItems PDFMarkupsList::summarize(const PDFMarkupsListItems& item
         ++it->markupCount;
         it->hasMultiplier = it->hasMultiplier || multiplier != 1;
         ++it->statusCounts[size_t(item.status)];
+        it->markupIndices.push_back(itemIndex);
 
         if (it->takeoffItemId.isEmpty())
         {
             it->takeoffItemId = item.takeoffItemId;
+            it->takeoffProperties = item.takeoffProperties;
         }
 
         if (it->assemblyId != item.takeoffAssemblyId)
         {
             isAssemblyMixed[std::distance(summary.begin(), it)] = true;
+        }
+
+        // Quantities of the takeoff item (formula properties), evaluated for the markup; plain
+        // inputs such as Width or Depth are not quantities, their sum would mean nothing
+        if (!item.takeoffProperties.empty() || !item.takeoffInputs.empty())
+        {
+            PDFTakeoffFormulaContext context(item);
+            for (const PDFTakeoffProperty& property : context.getProperties())
+            {
+                if (!property.isFormula())
+                {
+                    continue;
+                }
+
+                bool found = false;
+                const PDFExpression::Value value = context.getPropertyValue(property.name, found);
+                PDFReal number = 0.0;
+                const bool isNumber = value.isNumber() || (value.isText() && value.toNumber(number));
+                if (!isNumber && !value.isError())
+                {
+                    continue;
+                }
+
+                const QString key = property.name.simplified().toCaseFolded();
+                auto totalIt = std::find_if(it->propertyTotals.begin(), it->propertyTotals.end(), [&key](const PDFMarkupsSummaryItem::PropertyTotal& total) { return total.name.simplified().toCaseFolded() == key; });
+                if (totalIt == it->propertyTotals.end())
+                {
+                    PDFMarkupsSummaryItem::PropertyTotal total;
+                    total.name = property.name;
+                    total.unit = property.unit;
+                    it->propertyTotals.push_back(total);
+                    totalIt = std::prev(it->propertyTotals.end());
+                }
+
+                if (value.isError())
+                {
+                    if (totalIt->errorCount++ == 0)
+                    {
+                        totalIt->error = value.text;
+                    }
+                }
+                else
+                {
+                    totalIt->total += value.isNumber() ? value.number : number;
+                }
+            }
         }
 
         if (item.columns)
@@ -1204,6 +1256,12 @@ std::vector<QStringList> PDFMarkupsList::createSummaryTable(const PDFMarkupsSumm
             }
         }
     }
+    // Totals of the properties of the takeoff items
+    const bool hasProperties = std::any_of(items.cbegin(), items.cend(), [](const PDFMarkupsSummaryItem& item) { return !item.propertyTotals.empty(); });
+    if (hasProperties)
+    {
+        header << PDFTranslationContext::tr("Properties");
+    }
     table.push_back(header);
 
     for (const PDFMarkupsSummaryItem& item : items)
@@ -1230,10 +1288,31 @@ std::vector<QStringList> PDFMarkupsList::createSummaryTable(const PDFMarkupsSumm
         {
             row << getColumnTotalText(item, columnIndex);
         }
+        if (hasProperties)
+        {
+            row << getPropertyTotalsText(item);
+        }
         table.push_back(row);
     }
 
     return table;
+}
+
+QString PDFMarkupsList::getPropertyTotalsText(const PDFMarkupsSummaryItem& item)
+{
+    QStringList texts;
+    for (const PDFMarkupsSummaryItem::PropertyTotal& total : item.propertyTotals)
+    {
+        if (total.errorCount > 0)
+        {
+            texts << PDFTranslationContext::tr("%1: error (%2)").arg(total.name, total.error);
+        }
+        else
+        {
+            texts << QString("%1: %2 %3").arg(total.name, formatValue(total.total), total.unit).trimmed();
+        }
+    }
+    return texts.join(QStringLiteral("; "));
 }
 
 QString PDFMarkupsList::escapeCsvField(const QString& fieldText)
