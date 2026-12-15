@@ -222,6 +222,7 @@ private:
     PDFTakeoffItemsWidget* m_takeoffItemsWidget = nullptr;
     QDockWidget* m_takeoffItemsDockWidget = nullptr;
     QAction* m_takeoffItemsAction = nullptr;
+    QAction* m_estimateWorksheetAction = nullptr;
     QPointer<QAction> m_takeoffLengthAction;
     QPointer<QAction> m_takeoffAreaAction;
     QAction* m_customStampsAction = nullptr;

@@ -24,6 +24,7 @@
 #include "pdfmarkupattachmentui.h"
 #include "pdfspaces.h"
 #include "pdfestimatelibrarydialog.h"
+#include "pdfestimateworksheetdialog.h"
 #include "pdfmarkupcolumnsdialog.h"
 #include "pdfdrawspacecontroller.h"
 #include "pdfdocumentbuilder.h"
@@ -418,6 +419,12 @@ PDFMarkupsListWidget::PDFMarkupsListWidget(pdf::PDFDrawWidgetProxy* proxy, QWidg
     QHBoxLayout* estimateBottomLayout = new QHBoxLayout();
     estimateBottomLayout->setContentsMargins(0, 0, 0, 0);
     estimateBottomLayout->addWidget(m_estimateTotalLabel, 1);
+    QToolButton* worksheetButton = new QToolButton(m_estimatePage);
+    worksheetButton->setObjectName("markupsWorksheetButton");
+    worksheetButton->setText(tr("Worksheet..."));
+    worksheetButton->setToolTip(tr("Estimate worksheet of the job: lines not on the plan, quantities and prices of this job, alternates, markups, bid summary and proposal letter"));
+    connect(worksheetButton, &QToolButton::clicked, this, &PDFMarkupsListWidget::editEstimateWorksheet);
+    estimateBottomLayout->addWidget(worksheetButton);
     estimateBottomLayout->addWidget(priceLibraryButton);
 
     QVBoxLayout* estimateLayout = new QVBoxLayout(m_estimatePage);
@@ -1145,7 +1152,67 @@ void PDFMarkupsListWidget::updateEstimate()
             text += QStringLiteral("    ") + tr("%n formula error(s) - see the lines marked with the error", nullptr, m_estimate.formulaErrorCount);
         }
     }
+    // Bid of the worksheet of the job, if there is one
+    if (m_document && !library.isEmpty())
+    {
+        const pdf::PDFEstimateWorksheet worksheet = pdf::PDFEstimateWorksheet::load(m_document);
+        if (!worksheet.isEmpty())
+        {
+            const pdf::PDFEstimate jobEstimate = pdf::PDFEstimator::calculate(library, m_items, true);
+            text += QStringLiteral("    ") + tr("Worksheet bid: %1").arg(pdf::PDFEstimator::formatCurrency(worksheet.calculate(jobEstimate).total));
+        }
+    }
+
     m_estimateTotalLabel->setText(text);
+}
+
+PDFEstimateWorksheetDialog* PDFMarkupsListWidget::createEstimateWorksheetDialog()
+{
+    if (!m_document)
+    {
+        return nullptr;
+    }
+
+    // The worksheet is the estimate of the whole job, not of the filtered markups
+    pdf::PDFEstimateLibrary library = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName);
+    pdf::PDFEstimate estimate = pdf::PDFEstimator::calculate(library, m_items, true);
+    pdf::PDFEstimateWorksheet worksheet = pdf::PDFEstimateWorksheet::load(m_document);
+    if (worksheet.job.projectName.isEmpty() && worksheet.isEmpty())
+    {
+        worksheet.job.projectName = m_document->getInfo()->title;
+    }
+    return new PDFEstimateWorksheetDialog(std::move(estimate), std::move(worksheet), std::move(library), this);
+}
+
+void PDFMarkupsListWidget::applyEstimateWorksheet(const pdf::PDFEstimateWorksheet& worksheet)
+{
+    if (!m_document || worksheet == pdf::PDFEstimateWorksheet::load(m_document))
+    {
+        return;
+    }
+
+    pdf::PDFDocumentModifier modifier(m_document);
+    pdf::PDFEstimateWorksheet::store(modifier.getBuilder(), worksheet);
+    modifier.markAnnotationsChanged();
+    if (modifier.finalize())
+    {
+        Q_EMIT documentModified(pdf::PDFModifiedDocument(modifier.getDocument(), nullptr, modifier.getFlags()));
+    }
+}
+
+void PDFMarkupsListWidget::editEstimateWorksheet()
+{
+    std::unique_ptr<PDFEstimateWorksheetDialog> dialog(createEstimateWorksheetDialog());
+    if (!dialog)
+    {
+        QMessageBox::information(this, tr("Estimate Worksheet"), tr("Open a document with the takeoff first."));
+        return;
+    }
+
+    if (dialog->exec() == QDialog::Accepted)
+    {
+        applyEstimateWorksheet(dialog->getWorksheet());
+    }
 }
 
 PDFEstimateLibraryDialog* PDFMarkupsListWidget::createPriceLibraryDialog(const pdf::PDFEstimateLine* unpricedLine)
