@@ -86,6 +86,7 @@ class PDFMarkupsListWidget;
 class PDFMarkupLayersController;
 class PDFMarkupLegendController;
 class PDFToolChestWidget;
+class PDFTakeoffItemsWidget;
 class PDFAssistantWidget;
 class PDFUpdateNotifier;
 
@@ -182,6 +183,8 @@ private:
     void createRibbonStatusBar();
     void createToolChest();
     void updateToolChestActions();
+    void createTakeoffItems();
+    void updateTakeoffMeasureActions();
     void finishRibbon();
     void createWorkspace();
     void setRibbonShortcuts();
@@ -216,6 +219,11 @@ private:
     QDockWidget* m_toolChestDockWidget = nullptr;
     QAction* m_toolChestAction = nullptr;
     QAction* m_addToToolChestAction = nullptr;
+    PDFTakeoffItemsWidget* m_takeoffItemsWidget = nullptr;
+    QDockWidget* m_takeoffItemsDockWidget = nullptr;
+    QAction* m_takeoffItemsAction = nullptr;
+    QPointer<QAction> m_takeoffLengthAction;
+    QPointer<QAction> m_takeoffAreaAction;
     QAction* m_customStampsAction = nullptr;
     QMenu* m_stampMenu = nullptr;
     QList<QAction*> m_customStampActions;

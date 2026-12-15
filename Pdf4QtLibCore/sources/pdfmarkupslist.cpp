@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "pdfmarkupslist.h"
+#include "pdftakeoffitems.h"
 #include "pdfmarkuplegend.h"
 #include "pdfmarkuplayers.h"
 #include "pdfmarkupcolumns.h"
@@ -60,7 +61,7 @@ public:
     static constexpr const char* FIXTURE_TYPE_KEY = "PDF4QT_FixtureType";
 
     /// Determines the kind of the markup
-    static PDFMarkupKind getKind(const PDFAnnotation* annotation, const PDFDictionary* dictionary, bool isMeasurement, bool isAngle);
+    static PDFMarkupKind getKind(const PDFObjectStorage* storage, const PDFAnnotation* annotation, const PDFDictionary* dictionary, bool isMeasurement, bool isAngle, bool ignoreTakeoffItem);
 
     /// Returns the page index of the destination, or -1
     static PDFInteger getDestinationPageIndex(const PDFDocument* document, const PDFDestination& destination);
@@ -127,9 +128,15 @@ QString PDFMarkupsListItem::getLabel() const
     return PDFMarkupsList::getKindName(kind);
 }
 
-PDFMarkupKind PDFMarkupsListHelper::getKind(const PDFAnnotation* annotation, const PDFDictionary* dictionary, bool isMeasurement, bool isAngle)
+PDFMarkupKind PDFMarkupsListHelper::getKind(const PDFObjectStorage* storage, const PDFAnnotation* annotation, const PDFDictionary* dictionary, bool isMeasurement, bool isAngle, bool ignoreTakeoffItem)
 {
     if (dictionary && dictionary->hasKey(FIXTURE_TYPE_KEY))
+    {
+        return PDFMarkupKind::Count;
+    }
+
+    // Stamps, notes and shapes of a count item are counted
+    if (!ignoreTakeoffItem && PDFTakeoffItems::getAssignment(storage, dictionary).kind == PDFTakeoffItemKind::Count)
     {
         return PDFMarkupKind::Count;
     }
@@ -403,7 +410,7 @@ PDFMarkupsListItems PDFMarkupsList::collect(const PDFDocument* document)
             item.annotation = annotationReference;
             item.pageIndex = PDFInteger(pageIndex);
             item.sheet = pageIndex < size_t(sheetNames.size()) ? sheetNames[pageIndex] : PDFTranslationContext::tr("Page %1").arg(pageIndex + 1);
-            item.kind = PDFMarkupsListHelper::getKind(annotation.data(), dictionary, !values.empty(), isAngle);
+            item.kind = PDFMarkupsListHelper::getKind(storage, annotation.data(), dictionary, !values.empty(), isAngle, false);
             item.subject = markupAnnotation->getSubject().trimmed();
             item.contents = markupAnnotation->getContents().trimmed();
             item.author = markupAnnotation->getWindowTitle().trimmed();
@@ -421,6 +428,16 @@ PDFMarkupsListItems PDFMarkupsList::collect(const PDFDocument* document)
                 {
                     item.subject = fixtureType;
                 }
+            }
+
+            // Takeoff item gives the label of the markup, also if the subject was changed by another application
+            const PDFTakeoffItemAssignment takeoffItem = PDFTakeoffItems::getAssignment(storage, dictionary);
+            if (takeoffItem.isValid())
+            {
+                item.subject = takeoffItem.name;
+                item.takeoffItemId = takeoffItem.id;
+                item.takeoffItemPath = takeoffItem.folder.isEmpty() ? takeoffItem.name : QString("%1/%2").arg(takeoffItem.folder, takeoffItem.name);
+                item.takeoffAssemblyId = takeoffItem.assemblyId;
             }
 
             if (isMeasureValid && !values.empty())
@@ -584,6 +601,27 @@ bool PDFMarkupsList::hasSpaces(const PDFMarkupsListItems& items)
     return std::any_of(items.cbegin(), items.cend(), [](const PDFMarkupsListItem& item) { return !item.space.isEmpty(); });
 }
 
+PDFMarkupKind PDFMarkupsList::getMarkupKind(const PDFObjectStorage* storage, PDFObjectReference annotationReference, bool ignoreTakeoffItem)
+{
+    if (!storage)
+    {
+        return PDFMarkupKind::Other;
+    }
+
+    PDFAnnotationPtr annotation = PDFAnnotation::parse(storage, annotationReference);
+    if (!annotation || !annotation->asMarkupAnnotation())
+    {
+        return PDFMarkupKind::Other;
+    }
+
+    const PDFDictionary* dictionary = storage->getDictionaryFromObject(storage->getObject(annotationReference));
+    const PDFMeasure measure = PDFMeasure::parse(storage, dictionary ? dictionary->get("Measure") : PDFObject());
+    const bool isMeasureValid = measure.isRectilinear() && measure.getUnitsPerUserSpaceUnit() > 0.0;
+    const std::vector<PDFAnnotationManipulator::MeasuredValue> values = PDFAnnotationManipulator::getMeasuredValues(annotation.data(), isMeasureValid ? measure : PDFMeasure());
+    const bool isAngle = PDFAnnotationManipulator::isAngularMeasurement(annotation.data());
+    return PDFMarkupsListHelper::getKind(storage, annotation.data(), dictionary, !values.empty(), isAngle, ignoreTakeoffItem);
+}
+
 PDFMarkupsSummaryItems PDFMarkupsList::summarize(const PDFMarkupsListItems& items, bool bySpace)
 {
     PDFMarkupsSummaryItems summary;
@@ -613,6 +651,12 @@ PDFMarkupsSummaryItems PDFMarkupsList::summarize(const PDFMarkupsListItems& item
 
         ++it->count;
         ++it->statusCounts[size_t(item.status)];
+
+        if (it->takeoffItemId.isEmpty() && !item.takeoffItemId.isEmpty())
+        {
+            it->takeoffItemId = item.takeoffItemId;
+            it->assemblyId = item.takeoffAssemblyId;
+        }
 
         if (item.columns)
         {

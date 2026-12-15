@@ -553,7 +553,16 @@ PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDF
 
     for (const PDFMarkupsSummaryItem& row : takeoff)
     {
-        const std::vector<const PDFAssembly*> assemblies = library.findAssembliesByName(row.label);
+        // Takeoff item linked to an assembly is priced by it, other rows by the assemblies of their name
+        std::vector<const PDFAssembly*> assemblies;
+        if (const PDFAssembly* linkedAssembly = row.assemblyId.isEmpty() ? nullptr : library.findAssembly(row.assemblyId))
+        {
+            assemblies.push_back(linkedAssembly);
+        }
+        else
+        {
+            assemblies = library.findAssembliesByName(row.label);
+        }
         const bool isTakeoffKind = row.kind == PDFMarkupKind::Count || row.kind == PDFMarkupKind::Length || row.kind == PDFMarkupKind::Area;
 
         if (assemblies.empty())
