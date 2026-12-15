@@ -97,6 +97,7 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfmeasure.h
     sources/pdfestimate.cpp
     sources/pdfestimateworksheet.cpp
+    sources/pdfpricelist.cpp
     sources/pdfxlsxwriter.cpp
     sources/pdfxlsxwriter.h
     sources/pdflinkedworkbook.cpp
@@ -105,6 +106,7 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfreporttemplate.cpp
     sources/pdfreporttemplate.h
     sources/pdfestimateworksheet.h
+    sources/pdfpricelist.h
     sources/pdfassistant.cpp
     sources/pdfassistant.h
     sources/pdfagentserver.cpp

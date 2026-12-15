@@ -1086,7 +1086,7 @@ void EstimateTest::laborDialog()
 
     // Labor units and crews of the cost items
     QTableWidget* items = dialog.getItemsTable();
-    QCOMPARE(items->columnCount(), 6);
+    QCOMPARE(items->columnCount(), 9);
     qobject_cast<QDoubleSpinBox*>(items->cellWidget(0, 4))->setValue(1.5);
     QComboBox* crewComboBox = qobject_cast<QComboBox*>(items->cellWidget(0, 5));
     QCOMPARE(crewComboBox->count(), 3);
