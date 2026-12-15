@@ -22,6 +22,7 @@
 
 #include "pdfmarkupslist.h"
 #include "pdftakeoffitems.h"
+#include "pdftypicalmultipliers.h"
 #include "pdftakeoffruns.h"
 #include "pdfmarkuplegend.h"
 #include "pdfmarkuplayers.h"
@@ -340,6 +341,7 @@ PDFMarkupsListItems PDFMarkupsList::collect(const PDFDocument* document)
     const PDFCatalog* catalog = document->getCatalog();
     const QStringList sheetNames = getSheetNames(document);
     const PDFSpaceList spaces = PDFSpaces::collect(document);
+    const PDFTypicalMultipliers multipliers = PDFTypicalMultipliers::read(document, &spaces);
     PDFDocumentDataLoaderDecorator loader(document);
 
     // Custom columns, shared by all items
@@ -446,6 +448,12 @@ PDFMarkupsListItems PDFMarkupsList::collect(const PDFDocument* document)
                 {
                     item.runPoints = PDFTakeoffRuns::getRunPoints(storage, dictionary);
                 }
+            }
+
+            // Only the takeoff is multiplied, comments and clouds of a typical sheet count once
+            if (item.kind == PDFMarkupKind::Count || item.kind == PDFMarkupKind::Length || item.kind == PDFMarkupKind::Area)
+            {
+                item.multiplier = multipliers.getMultiplier(item.pageIndex, item.space, item.takeoffItemId);
             }
 
             if (isMeasureValid && !values.empty())
@@ -612,6 +620,11 @@ bool PDFMarkupsList::hasSpaces(const PDFMarkupsListItems& items)
     return std::any_of(items.cbegin(), items.cend(), [](const PDFMarkupsListItem& item) { return !item.space.isEmpty(); });
 }
 
+bool PDFMarkupsList::hasMultipliers(const PDFMarkupsListItems& items)
+{
+    return std::any_of(items.cbegin(), items.cend(), [](const PDFMarkupsListItem& item) { return item.multiplier != 1; });
+}
+
 PDFMarkupKind PDFMarkupsList::getMarkupKind(const PDFObjectStorage* storage, PDFObjectReference annotationReference, bool ignoreTakeoffItem)
 {
     if (!storage)
@@ -675,8 +688,12 @@ PDFMarkupsSummaryItems PDFMarkupsList::summarize(const PDFMarkupsListItems& item
             it = std::prev(summary.end());
         }
 
-        ++it->count;
-        it->drops += item.drops;
+        // Typical multiplier - the markup counts so many times
+        const int multiplier = std::max(item.multiplier, 1);
+        it->count += multiplier;
+        ++it->markupCount;
+        it->hasMultiplier = it->hasMultiplier || multiplier != 1;
+        it->drops += item.drops * multiplier;
         ++it->statusCounts[size_t(item.status)];
         it->markupIndices.push_back(itemIndex);
 
@@ -732,7 +749,7 @@ PDFMarkupsSummaryItems PDFMarkupsList::summarize(const PDFMarkupsListItems& item
                 }
                 else
                 {
-                    totalIt->total += value.isNumber() ? value.number : number;
+                    totalIt->total += (value.isNumber() ? value.number : number) * PDFReal(item.multiplier);
                 }
             }
         }
@@ -755,21 +772,22 @@ PDFMarkupsSummaryItems PDFMarkupsList::summarize(const PDFMarkupsListItems& item
                     continue;
                 }
 
-                it->columnTotals[i] = (it->columnValueCounts[i] == 0 ? 0.0 : it->columnTotals[i]) + value.number;
-                ++it->columnValueCounts[i];
+                // Sums are multiplied, averages are weighted by the multipliers
+                it->columnTotals[i] = (it->columnValueCounts[i] == 0 ? 0.0 : it->columnTotals[i]) + value.number * multiplier;
+                it->columnValueCounts[i] += multiplier;
             }
         }
 
         if (item.hasLength())
         {
-            it->length += item.length;
+            it->length += item.length * multiplier;
             it->lengthUnit = item.lengthUnit;
             it->hasLength = true;
         }
 
         if (item.hasArea())
         {
-            it->area += item.area;
+            it->area += item.area * multiplier;
             it->areaUnit = item.areaUnit;
             it->hasArea = true;
         }
@@ -1150,6 +1168,13 @@ std::vector<QStringList> PDFMarkupsList::createTable(const PDFMarkupsListItems& 
             header << PDFMarkupsListHelper::getColumnHeader(column);
         }
     }
+
+    // Typical multipliers (sheet x space x takeoff item)
+    const bool hasMultiplier = hasMultipliers(items);
+    if (hasMultiplier)
+    {
+        header << PDFTranslationContext::tr("Multiplier");
+    }
     table.push_back(header);
 
     for (const PDFMarkupsListItem& item : items)
@@ -1182,6 +1207,10 @@ std::vector<QStringList> PDFMarkupsList::createTable(const PDFMarkupsListItems& 
                 row << PDFMarkupsListHelper::getColumnExportText(item, i);
             }
         }
+        if (hasMultiplier)
+        {
+            row << QString::number(item.multiplier);
+        }
         table.push_back(row);
     }
 
@@ -1192,6 +1221,7 @@ std::vector<QStringList> PDFMarkupsList::createSummaryTable(const PDFMarkupsSumm
 {
     std::vector<QStringList> table;
     const bool bySpace = std::any_of(items.cbegin(), items.cend(), [](const PDFMarkupsSummaryItem& item) { return !item.space.isEmpty(); });
+    const bool hasMultiplier = std::any_of(items.cbegin(), items.cend(), [](const PDFMarkupsSummaryItem& item) { return item.hasMultiplier; });
 
     QStringList header;
     if (bySpace)
@@ -1200,8 +1230,13 @@ std::vector<QStringList> PDFMarkupsList::createSummaryTable(const PDFMarkupsSumm
     }
     header << PDFTranslationContext::tr("Item")
            << getColumnTitle(ColumnKind)
-           << PDFTranslationContext::tr("Count")
-           << PDFTranslationContext::tr("Total Length")
+           << PDFTranslationContext::tr("Count");
+    if (hasMultiplier)
+    {
+        // Count is multiplied by the typical multipliers, the markups drawn are listed too
+        header << PDFTranslationContext::tr("Markups");
+    }
+    header << PDFTranslationContext::tr("Total Length")
            << PDFTranslationContext::tr("Total Area");
     for (size_t i = 0; i < size_t(PDFMarkupStatus::LastStatus); ++i)
     {
@@ -1248,8 +1283,12 @@ std::vector<QStringList> PDFMarkupsList::createSummaryTable(const PDFMarkupsSumm
         }
         row << item.label
             << getKindName(item.kind)
-            << QString::number(item.count)
-            << (item.hasLength ? QString("%1 %2").arg(formatValue(item.length), item.lengthUnit).trimmed() : QString())
+            << QString::number(item.count);
+        if (hasMultiplier)
+        {
+            row << QString::number(item.markupCount);
+        }
+        row << (item.hasLength ? QString("%1 %2").arg(formatValue(item.length), item.lengthUnit).trimmed() : QString())
             << (item.hasArea ? QString("%1 %2").arg(formatValue(item.area), item.areaUnit).trimmed() : QString());
         for (int statusCount : item.statusCounts)
         {
@@ -1505,6 +1544,11 @@ bool PDFMarkupsList::writePdfReport(const QString& fileName, const QString& titl
     painter.setFont(textFont);
     const bool bySpace = hasSpaces(items);
     std::vector<qreal> summaryWeights = { 3.0, 1.2, 0.8, 1.5, 1.5, 0.8, 0.8, 0.8, 0.8, 0.8 };
+    if (hasMultipliers(items))
+    {
+        // Column Markups after the multiplied count
+        summaryWeights.insert(summaryWeights.begin() + 3, 0.8);
+    }
     if (bySpace)
     {
         summaryWeights.insert(summaryWeights.begin(), 2.0);
@@ -1545,6 +1589,14 @@ bool PDFMarkupsList::writePdfReport(const QString& fileName, const QString& titl
             columnWeights.push_back(1.1);
         }
     }
+
+    // Typical multipliers
+    const bool hasMultiplier = hasMultipliers(items);
+    if (hasMultiplier)
+    {
+        header << PDFTranslationContext::tr("Multiplier");
+        columnWeights.push_back(0.8);
+    }
     table.push_back(header);
 
     for (const PDFMarkupsListItem& item : items)
@@ -1561,6 +1613,10 @@ bool PDFMarkupsList::writePdfReport(const QString& fileName, const QString& titl
             {
                 row << getColumnCellText(item, i);
             }
+        }
+        if (hasMultiplier)
+        {
+            row << PDFTypicalMultipliers::formatMultiplier(item.multiplier);
         }
         table.push_back(row);
     }
@@ -1614,6 +1670,10 @@ PDFXlsxWorkbook PDFMarkupsList::createTakeoffWorkbook(const PDFMarkupsListItems&
 
     const PDFMarkupColumnsPtr customColumns = getColumns(items);
     const int customColumnCount = customColumns ? int(customColumns->size()) : 0;
+
+    // Typical multipliers - column after the custom columns of the sheet of all markups
+    const bool hasMultiplier = hasMultipliers(items);
+    const int multiplierColumn = MarkupColumnCount + customColumnCount;
 
     auto getTakeoffRows = [&customColumns](const PDFMarkupsListItem& item)
     {
@@ -1735,6 +1795,14 @@ PDFXlsxWorkbook PDFMarkupsList::createTakeoffWorkbook(const PDFMarkupsListItems&
         return QString("%1$%2:$%2").arg(markups, name);
     };
 
+    // Range of the rows of the markups (SUMPRODUCT can't take whole columns with the header)
+    const int lastMarkupRow = int(items.size()) + 1;
+    auto getRowsRange = [&markups, lastMarkupRow](int column)
+    {
+        const QString name = PDFXlsxWorkbook::getColumnName(column);
+        return QString("%1$%2$2:$%2$%3").arg(markups, name).arg(lastMarkupRow);
+    };
+
     // Formula of the quantity of the row on the page and its value
     auto createQuantityCell = [&](const TakeoffRow& row, PDFInteger pageIndex)
     {
@@ -1743,7 +1811,36 @@ PDFXlsxWorkbook PDFMarkupsList::createTakeoffWorkbook(const PDFMarkupsListItems&
                                                         .arg(getColumnRange(MarkupItem), PDFXlsxWorkbook::getExactCriterion(row.label));
         QString formula;
         int style = PDFXlsxWorkbook::StyleNumber;
-        switch (row.quantity)
+        if (hasMultiplier)
+        {
+            // Quantities of the markups multiplied by their typical multipliers:
+            // SUMPRODUCT of the conditions, the values and the multipliers
+            QString conditions = QString("(%1=%2)*(%3=%4)*(%5=%6)").arg(getRowsRange(MarkupPage)).arg(pageIndex + 1)
+                                                                 .arg(getRowsRange(MarkupKind), PDFXlsxWorkbook::quoteFormulaText(getKindName(row.kind)))
+                                                                 .arg(getRowsRange(MarkupItem), PDFXlsxWorkbook::quoteFormulaText(row.label));
+            QString values;
+            switch (row.quantity)
+            {
+                case TakeoffQuantity::Count:
+                    style = PDFXlsxWorkbook::StyleInteger;
+                    break;
+                case TakeoffQuantity::Length:
+                    conditions += QString("*(%1=%2)").arg(getRowsRange(MarkupLengthUnit), PDFXlsxWorkbook::quoteFormulaText(row.unit));
+                    values = getRowsRange(MarkupLength);
+                    break;
+                case TakeoffQuantity::Area:
+                    conditions += QString("*(%1=%2)").arg(getRowsRange(MarkupAreaUnit), PDFXlsxWorkbook::quoteFormulaText(row.unit));
+                    values = getRowsRange(MarkupArea);
+                    break;
+                case TakeoffQuantity::Column:
+                    values = getRowsRange(MarkupColumnCount + row.column);
+                    break;
+            }
+
+            formula = values.isEmpty() ? QString("SUMPRODUCT(%1,%2)").arg(conditions, getRowsRange(multiplierColumn))
+                                       : QString("SUMPRODUCT(%1,%2,%3)").arg(conditions, values, getRowsRange(multiplierColumn));
+        }
+        else switch (row.quantity)
         {
             case TakeoffQuantity::Count:
                 formula = QString("COUNTIFS(%1)").arg(criteria);
@@ -1769,7 +1866,7 @@ PDFXlsxWorkbook PDFMarkupsList::createTakeoffWorkbook(const PDFMarkupsListItems&
                 const std::vector<TakeoffRow> itemRows = getTakeoffRows(item);
                 if (std::find(itemRows.cbegin(), itemRows.cend(), row) != itemRows.cend())
                 {
-                    value += getValue(item, row);
+                    value += getValue(item, row) * std::max(item.multiplier, 1);
                     found = true;
                 }
             }
@@ -1797,10 +1894,40 @@ PDFXlsxWorkbook PDFMarkupsList::createTakeoffWorkbook(const PDFMarkupsListItems&
             header.push_back(Cell::createText(sheetNames[pageIndex], PDFXlsxWorkbook::StyleBold));
         }
         header.push_back(Cell::createText(PDFTranslationContext::tr("Total"), PDFXlsxWorkbook::StyleBold));
+        header.push_back(Cell::createText(PDFTranslationContext::tr("Named Cell"), PDFXlsxWorkbook::StyleBold));
         rows.push_back(std::move(header));
+
+        // Each total is a named cell (LT_1_Count), the user's own sheets use the
+        // names, so their formulas stay valid, when the rows of the summary move.
+        QStringList usedNames;
+        auto createDefinedName = [&usedNames](const TakeoffRow& takeoffRow, const QString& quantityName)
+        {
+            const QStringList candidates = { takeoffRow.label + QChar('_') + quantityName,
+                                             takeoffRow.label + QChar('_') + quantityName + QChar('_') + takeoffRow.unit,
+                                             takeoffRow.label + QChar('_') + getKindName(takeoffRow.kind) + QChar('_') + quantityName + QChar('_') + takeoffRow.unit };
+            QString name;
+            for (const QString& candidate : candidates)
+            {
+                name = PDFXlsxWorkbook::sanitizeDefinedName(candidate);
+                if (!usedNames.contains(name, Qt::CaseInsensitive))
+                {
+                    usedNames << name;
+                    return name;
+                }
+            }
+
+            const QString baseName = name;
+            for (int i = 2; usedNames.contains(name, Qt::CaseInsensitive); ++i)
+            {
+                name = PDFXlsxWorkbook::sanitizeDefinedName(QString("%1_%2").arg(baseName).arg(i));
+            }
+            usedNames << name;
+            return name;
+        };
 
         const int firstSheetColumn = 4;
         const int lastSheetColumn = firstSheetColumn + int(pageIndices.size()) - 1;
+        const int totalColumn = lastSheetColumn + 1;
         for (const TakeoffRow& takeoffRow : takeoffRows)
         {
             Row row = { Cell::createText(takeoffRow.label),
@@ -1822,17 +1949,22 @@ PDFXlsxWorkbook PDFMarkupsList::createTakeoffWorkbook(const PDFMarkupsListItems&
                                                              : QString("SUM(%1:%2)").arg(PDFXlsxWorkbook::getCellReference(rowIndex, firstSheetColumn),
                                                                                          PDFXlsxWorkbook::getCellReference(rowIndex, lastSheetColumn));
             row.push_back(Cell::createFormula(totalFormula, total, totalStyle));
+
+            const QString definedName = createDefinedName(takeoffRow, getQuantityName(takeoffRow));
+            row.push_back(Cell::createText(definedName));
+            workbook.addDefinedName(definedName, summarySheetName, rowIndex, totalColumn);
             rows.push_back(std::move(row));
         }
 
         std::vector<int> widths = { 24, 12, 10, 8 };
         widths.insert(widths.end(), pageIndices.size(), 14);
         widths.push_back(12);
+        widths.push_back(24);
         workbook.addSheet(summarySheetName, std::move(rows), std::move(widths), 3);
     }
 
     // All markups
-    auto createMarkupRows = [&customColumns](const PDFMarkupsListItems& markupItems)
+    auto createMarkupRows = [&customColumns, hasMultiplier](const PDFMarkupsListItems& markupItems)
     {
         std::vector<Row> rows;
         const QStringList titles = { getColumnTitle(ColumnSheet), PDFTranslationContext::tr("Page"), getColumnTitle(ColumnKind),
@@ -1855,6 +1987,10 @@ PDFXlsxWorkbook PDFMarkupsList::createTakeoffWorkbook(const PDFMarkupsListItems&
             {
                 header.push_back(Cell::createText(PDFMarkupsListHelper::getColumnHeader(column), PDFXlsxWorkbook::StyleBold));
             }
+        }
+        if (hasMultiplier)
+        {
+            header.push_back(Cell::createText(PDFTranslationContext::tr("Multiplier"), PDFXlsxWorkbook::StyleBold));
         }
         rows.push_back(std::move(header));
 
@@ -1903,11 +2039,19 @@ PDFXlsxWorkbook PDFMarkupsList::createTakeoffWorkbook(const PDFMarkupsListItems&
                     }
                 }
             }
+            if (hasMultiplier)
+            {
+                rows.back().push_back(Cell::createNumber(PDFReal(std::max(item.multiplier, 1)), PDFXlsxWorkbook::StyleInteger));
+            }
         }
         return rows;
     };
     std::vector<int> markupWidths = { 18, 6, 10, 20, 16, 30, 10, 8, 10, 8, 8, 16, 10, 12, 12, 16, 9, 30 };
     markupWidths.insert(markupWidths.end(), size_t(customColumnCount), 14);
+    if (hasMultiplier)
+    {
+        markupWidths.push_back(10);
+    }
     workbook.addSheet(markupsSheetName, createMarkupRows(items), markupWidths, 1);
 
     // One sheet for each sheet of the plan set

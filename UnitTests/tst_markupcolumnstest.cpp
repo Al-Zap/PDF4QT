@@ -1003,7 +1003,9 @@ void MarkupColumnsTest::takeoffWorkbook()
             QCOMPARE(sheetCell.type, PDFXlsxWorkbook::Cell::Type::Formula);
             QVERIFY2(sheetCell.text.startsWith(QString("SUMIFS('All Markups'!$%1:$%1,").arg(PDFXlsxWorkbook::getColumnName(20))), qPrintable(sheetCell.text));
             QVERIFY(qAbs(sheetCell.value - 300.0 / 27.0) < 1e-6);
-            QVERIFY(qAbs(row.back().value - 300.0 / 27.0) < 1e-6);
+            // Total, then the named cell of the total
+            QVERIFY(qAbs(row[row.size() - 2].value - 300.0 / 27.0) < 1e-6);
+            QCOMPARE(row.back().text, QString("Trench_Trench_Volume"));
             foundVolume = true;
         }
         if (row.size() > 2 && row[2].text == "Bored")
