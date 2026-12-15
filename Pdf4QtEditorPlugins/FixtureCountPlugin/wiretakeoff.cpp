@@ -28,6 +28,8 @@
 #include "pdfdocument.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfmeasure.h"
+#include "pdfmarkupslist.h"
+#include "pdftakeoffruns.h"
 
 #include <QCoreApplication>
 #include <QLineF>
@@ -200,13 +202,51 @@ WireRuns WireTakeoff::scan(const pdf::PDFDocument* document)
     const pdf::PDFCatalog* catalog = document->getCatalog();
     const size_t pageCount = catalog->getPageCount();
 
+    // Markups of the run items of the takeoff, with their drops
+    const pdf::PDFMarkupsListItems markups = pdf::PDFMarkupsList::collect(document);
+    std::map<pdf::PDFObjectReference, const pdf::PDFMarkupsListItem*> takeoffRuns;
+    for (const pdf::PDFMarkupsListItem& markup : markups)
+    {
+        if (markup.takeoffRun)
+        {
+            takeoffRuns[markup.annotation] = &markup;
+        }
+    }
+
     for (size_t pageIndex = 0; pageIndex < pageCount; ++pageIndex)
     {
         const pdf::PDFPage* page = catalog->getPage(pageIndex);
         for (const pdf::PDFObjectReference& annotationReference : page->getAnnotations())
         {
             const pdf::PDFDictionary* dictionary = document->getDictionaryFromObject(document->getObjectByReference(annotationReference));
-            if (!dictionary || loader.readNameFromDictionary(dictionary, "Subtype") != "PolyLine")
+            if (!dictionary)
+            {
+                continue;
+            }
+
+            auto takeoffRunIt = takeoffRuns.find(annotationReference);
+            if (takeoffRunIt != takeoffRuns.end())
+            {
+                const pdf::PDFMarkupsListItem& markup = *takeoffRunIt->second;
+                const pdf::PDFTakeoffRuns::RunValues values = pdf::PDFTakeoffRuns::getRunValues(markup);
+
+                WireRun run;
+                run.pageIndex = pdf::PDFInteger(pageIndex);
+                run.annotation = annotationReference;
+                run.points = markup.runPoints;
+                run.scale = WireTakeoffHelper::getScale(&document->getStorage(), dictionary->get("Measure"));
+                run.circuit = values.panel.isEmpty() || values.circuit.isEmpty() ? values.circuit : QString("%1-%2").arg(values.panel, values.circuit);
+                run.fixtures = values.drops;
+                run.conductors = values.conductors;
+                run.takeoffRun = true;
+                run.itemConduitFeet = values.conduitLength;
+                run.itemDropFeet = values.dropLength;
+                run.itemWireFeet = values.wireLength;
+                runs.push_back(run);
+                continue;
+            }
+
+            if (loader.readNameFromDictionary(dictionary, "Subtype") != "PolyLine")
             {
                 continue;
             }
@@ -393,7 +433,7 @@ WireCircuitTotals WireTakeoff::createTotals(const WireRuns& runs, const WireTake
 
     for (const WireRun& run : runs)
     {
-        if (!run.scale.isValid())
+        if (!run.scale.isValid() && !run.takeoffRun)
         {
             continue;
         }
@@ -402,17 +442,26 @@ WireCircuitTotals WireTakeoff::createTotals(const WireRuns& runs, const WireTake
         WireCircuitTotal& total = totalsMap[circuit];
         total.circuit = circuit;
 
-        const int conductors = run.conductors > 0 ? run.conductors : settings.defaultConductors;
-        const pdf::PDFReal runLength = run.getLengthInFeet();
-        const pdf::PDFReal dropLength = run.fixtures * qMax(settings.dropLength, 0.0);
-        const pdf::PDFReal conductorLength = (runLength + dropLength) * wasteFactor;
+        int conductors = run.conductors > 0 ? run.conductors : settings.defaultConductors;
+        pdf::PDFReal runLength = run.getLengthInFeet();
+        pdf::PDFReal dropLength = run.fixtures * qMax(settings.dropLength, 0.0);
+        pdf::PDFReal conductorLength = (runLength + dropLength) * wasteFactor;
+
+        if (run.takeoffRun)
+        {
+            // Drop length, waste and homerun of the item
+            conductors = run.conductors;
+            runLength = run.itemConduitFeet;
+            dropLength = run.itemDropFeet;
+            conductorLength = conductors > 0 ? run.itemWireFeet / conductors : 0.0;
+        }
 
         total.runs += 1;
         total.fixtures += run.fixtures;
         total.runLength += runLength;
         total.dropLength += dropLength;
         total.conductorLength += conductorLength;
-        total.wireLength += conductorLength * conductors;
+        total.wireLength += run.takeoffRun ? run.itemWireFeet : conductorLength * conductors;
         total.conductors = qMax(total.conductors, conductors);
     }
 
