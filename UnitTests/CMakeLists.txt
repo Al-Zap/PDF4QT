@@ -589,6 +589,16 @@ if(NOT PDF4QT_BUILD_ONLY_CORE_LIBRARY)
     add_test(UnitTestsMarkupShapes "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsMarkupShapes")
     set_tests_properties(UnitTestsMarkupShapes PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+    add_executable(UnitTestsAutoTakeoff tst_autotakeofftest.cpp)
+    target_link_libraries(UnitTestsAutoTakeoff PRIVATE Pdf4QtLibGui Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)
+    set_target_properties(UnitTestsAutoTakeoff PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE OFF
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}
+    )
+    add_test(UnitTestsAutoTakeoff "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsAutoTakeoff")
+    set_tests_properties(UnitTestsAutoTakeoff PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
     add_executable(UnitTestsLengthEntry
         tst_lengthentrytest.cpp
         ../Pdf4QtEditorPlugins/DimensionsPlugin/dimensiontool.cpp

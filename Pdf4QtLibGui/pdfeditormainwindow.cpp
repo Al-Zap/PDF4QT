@@ -1768,6 +1768,8 @@ QMenu* PDFEditorMainWindow::addPluginUserInterface(pdf::PDFPlugin* plugin,
                                { "dimensiontool_OffsetAction", tr("Offset") },
                                { "dimensiontool_RoundCornersAction", tr("Round Corners") },
                                { "dimensiontool_ConvertMarkupAction", tr("Convert To") } });
+        Helper::placeActions(m_ribbon->getGroup("measure", "takeoff", tr("Takeoff")), remainingActions,
+                             { "dimensiontool_AutoTakeoffAction" }, { }, { { "dimensiontool_AutoTakeoffAction", tr("Auto Takeoff") } });
         Helper::placeActions(m_ribbon->getGroup("measure", "results", tr("Measurements")), remainingActions,
                              { "dimensiontool_ShowDimensionsAction", "dimensiontool_ExportAction" },
                              { "dimensiontool_ConvertToAnnotationsAction", "dimensiontool_ClearDimensionsAction", "dimensiontool_SettingsAction" }, texts);

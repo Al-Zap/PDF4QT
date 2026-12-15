@@ -36,6 +36,8 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfmarkupmultiplier.h
     sources/pdfmarkupshapes.cpp
     sources/pdfmarkupshapes.h
+    sources/pdfautotakeoff.cpp
+    sources/pdfautotakeoff.h
     sources/pdfblendfunction.cpp
     sources/pdfblendfunction.h
     sources/pdfccittfaxcodes.h
