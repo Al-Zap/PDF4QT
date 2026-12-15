@@ -1,0 +1,197 @@
+// MIT License
+//
+// Copyright (c) 2018-2026 Jakub Melka and Contributors
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+#ifndef PDFESTIMATEWORKSHEETDIALOG_H
+#define PDFESTIMATEWORKSHEETDIALOG_H
+
+#include "pdfviewerglobal.h"
+#include "pdfestimateworksheet.h"
+
+#include <QDialog>
+
+#include <array>
+#include <set>
+
+class QLabel;
+class QLineEdit;
+class QComboBox;
+class QSpinBox;
+class QCheckBox;
+class QTreeView;
+class QTabWidget;
+class QTextEdit;
+class QPushButton;
+class QTableWidget;
+class QDoubleSpinBox;
+class QStandardItem;
+class QStandardItemModel;
+
+namespace pdfviewer
+{
+
+/// Editable estimate worksheet of a job: the lines of the estimate of the takeoff
+/// in a tree grouped by the takeoff item, space, phase, category or alternate, with
+/// quantities and unit costs of the job, excluded lines, lines not on the plan,
+/// alternates, markups, the bid summary, the proposal letter and the workbook.
+class PDF4QTLIBGUILIBSHARED_EXPORT PDFEstimateWorksheetDialog : public QDialog
+{
+    Q_OBJECT
+
+private:
+    using BaseClass = QDialog;
+
+public:
+    enum Column
+    {
+        DescriptionColumn,
+        CategoryColumn,
+        QuantityColumn,
+        UnitColumn,
+        UnitCostColumn,
+        TotalColumn,
+        PhaseColumn,
+        AlternateColumn,
+        NoteColumn,
+        ColumnCount
+    };
+
+    /// Role of the index of the row of the worksheet result (-1 for a group)
+    static constexpr int RowIndexRole = Qt::UserRole + 1;
+
+    explicit PDFEstimateWorksheetDialog(pdf::PDFEstimate estimate,
+                                        pdf::PDFEstimateWorksheet worksheet,
+                                        pdf::PDFEstimateLibrary library,
+                                        QWidget* parent);
+    virtual ~PDFEstimateWorksheetDialog() override;
+
+    /// Worksheet with the changes of the user
+    pdf::PDFEstimateWorksheet getWorksheet() const;
+
+    const pdf::PDFWorksheetResult& getResult() const { return m_result; }
+
+    QTreeView* getView() const { return m_view; }
+    QStandardItemModel* getModel() const { return m_model; }
+
+    void setGrouping(pdf::PDFWorksheetGrouping grouping);
+
+    /// Adds a line, which is not on the plan, and returns its id
+    QString addExtraLine(pdf::PDFWorksheetExtraLine line);
+
+    /// Adds a line of a cost item of the price library
+    QString addLibraryItem(const QString& itemId);
+
+    /// Removes the line, which is not on the plan
+    void removeExtraLine(const QString& id);
+
+    /// Sets the quantity of the row of the result (NaN = quantity of the takeoff)
+    void setQuantity(int rowIndex, pdf::PDFReal quantity);
+
+    /// Sets the unit cost of the row of the result (NaN = unit cost of the library)
+    void setUnitCost(int rowIndex, pdf::PDFReal unitCost);
+
+    void setExcluded(int rowIndex, bool excluded);
+    void setPhase(int rowIndex, const QString& phase);
+    void setAlternate(int rowIndex, const QString& alternateId);
+
+    /// Removes the changes of the row of the takeoff (quantity, unit cost, exclusion, phase, alternate, note)
+    void resetRow(int rowIndex);
+
+    /// Adds an alternate and returns its id
+    QString addAlternate(const QString& name, bool deduct);
+
+    /// Returns the row of the model of the row of the result
+    QModelIndex findIndex(int rowIndex, int column) const;
+
+    bool exportXlsx(const QString& fileName, QString* errorMessage) const;
+    bool exportProposal(const QString& fileName, QString* errorMessage) const;
+
+private:
+    void createWorksheetPage(QTabWidget* tabWidget);
+    void createMarkupsPage(QTabWidget* tabWidget);
+    void createJobPage(QTabWidget* tabWidget);
+    void createSummaryPage(QTabWidget* tabWidget);
+
+    void recalculate();
+    void updateView();
+    void updateAlternates();
+    void updateSummary();
+    void loadRates();
+    void saveRates();
+    void saveJob();
+
+    void onItemChanged(QStandardItem* item);
+    void onAddLine();
+    void onAddFromLibrary();
+    void onRemoveLine();
+    void onResetRows();
+    void onExportXlsx();
+    void onExportProposal();
+    void onContextMenu(const QPoint& point);
+
+    std::vector<int> getSelectedRows() const;
+    const pdf::PDFWorksheetRow* getRow(int rowIndex) const;
+    QString getAlternateName(const QString& id) const;
+    QString getAlternateId(const QString& name) const;
+
+    static bool parseNumber(const QString& text, pdf::PDFReal& value);
+
+    pdf::PDFEstimate m_estimate;
+    pdf::PDFEstimateWorksheet m_worksheet;
+    pdf::PDFEstimateLibrary m_library;
+    pdf::PDFWorksheetResult m_result;
+    pdf::PDFWorksheetGrouping m_grouping = pdf::PDFWorksheetGrouping::Item;
+    std::set<QString> m_collapsedGroups;
+    bool m_updating = false;
+
+    QComboBox* m_groupingComboBox = nullptr;
+    QTreeView* m_view = nullptr;
+    QStandardItemModel* m_model = nullptr;
+    QLabel* m_totalLabel = nullptr;
+
+    std::array<QDoubleSpinBox*, size_t(pdf::PDFCostCategory::LastCategory)> m_categoryMarkupSpinBoxes = { };
+    QDoubleSpinBox* m_taxSpinBox = nullptr;
+    QDoubleSpinBox* m_overheadSpinBox = nullptr;
+    QDoubleSpinBox* m_contingencySpinBox = nullptr;
+    QDoubleSpinBox* m_bondSpinBox = nullptr;
+    QTableWidget* m_alternatesTable = nullptr;
+
+    QLineEdit* m_projectNameEdit = nullptr;
+    QLineEdit* m_projectAddressEdit = nullptr;
+    QLineEdit* m_clientEdit = nullptr;
+    QTextEdit* m_clientAddressEdit = nullptr;
+    QLineEdit* m_attentionEdit = nullptr;
+    QLineEdit* m_companyEdit = nullptr;
+    QTextEdit* m_companyAddressEdit = nullptr;
+    QLineEdit* m_estimatorEdit = nullptr;
+    QLineEdit* m_bidDateEdit = nullptr;
+    QTextEdit* m_scopeEdit = nullptr;
+    QTextEdit* m_inclusionsEdit = nullptr;
+    QTextEdit* m_exclusionsEdit = nullptr;
+    QSpinBox* m_validitySpinBox = nullptr;
+    QCheckBox* m_itemizedCheckBox = nullptr;
+
+    QTableWidget* m_summaryTable = nullptr;
+};
+
+}   // namespace pdfviewer
+
+#endif // PDFESTIMATEWORKSHEETDIALOG_H

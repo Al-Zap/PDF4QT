@@ -1,0 +1,1336 @@
+// MIT License
+//
+// Copyright (c) 2018-2026 Jakub Melka and Contributors
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+#include "pdfestimateworksheetdialog.h"
+#include "pdfwidgetutils.h"
+#include "pdfspaces.h"
+
+#include <QDate>
+#include <QMenu>
+#include <QLabel>
+#include <QTimer>
+#include <QLocale>
+#include <QSpinBox>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QLineEdit>
+#include <QTextEdit>
+#include <QTreeView>
+#include <QTabWidget>
+#include <QFileDialog>
+#include <QFormLayout>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QVBoxLayout>
+#include <QInputDialog>
+#include <QTableWidget>
+#include <QDoubleSpinBox>
+#include <QDialogButtonBox>
+#include <QStandardItemModel>
+#include <QStyledItemDelegate>
+
+#include <map>
+#include <functional>
+
+namespace pdfviewer
+{
+
+/// Editors of the cells of the worksheet: categories and alternates are picked from a list
+class PDFEstimateWorksheetDelegate : public QStyledItemDelegate
+{
+public:
+    using GetAlternates = std::function<QStringList()>;
+
+    explicit PDFEstimateWorksheetDelegate(GetAlternates getAlternates, QObject* parent) :
+        QStyledItemDelegate(parent),
+        m_getAlternates(std::move(getAlternates))
+    {
+
+    }
+
+    virtual QWidget* createEditor(QWidget* parent, const QStyleOptionViewItem& option, const QModelIndex& index) const override
+    {
+        QStringList choices;
+        if (index.column() == PDFEstimateWorksheetDialog::CategoryColumn)
+        {
+            for (int i = 0; i < int(pdf::PDFCostCategory::LastCategory); ++i)
+            {
+                choices << pdf::PDFEstimator::getCategoryName(pdf::PDFCostCategory(i));
+            }
+        }
+        else if (index.column() == PDFEstimateWorksheetDialog::AlternateColumn)
+        {
+            choices = m_getAlternates();
+        }
+
+        if (choices.isEmpty())
+        {
+            return QStyledItemDelegate::createEditor(parent, option, index);
+        }
+
+        QComboBox* comboBox = new QComboBox(parent);
+        comboBox->addItems(choices);
+        return comboBox;
+    }
+
+    virtual void setEditorData(QWidget* editor, const QModelIndex& index) const override
+    {
+        if (QComboBox* comboBox = qobject_cast<QComboBox*>(editor))
+        {
+            comboBox->setCurrentIndex(qMax(0, comboBox->findText(index.data(Qt::DisplayRole).toString())));
+            return;
+        }
+        QStyledItemDelegate::setEditorData(editor, index);
+    }
+
+    virtual void setModelData(QWidget* editor, QAbstractItemModel* model, const QModelIndex& index) const override
+    {
+        if (QComboBox* comboBox = qobject_cast<QComboBox*>(editor))
+        {
+            model->setData(index, comboBox->currentText(), Qt::EditRole);
+            return;
+        }
+        QStyledItemDelegate::setModelData(editor, model, index);
+    }
+
+private:
+    GetAlternates m_getAlternates;
+};
+
+PDFEstimateWorksheetDialog::PDFEstimateWorksheetDialog(pdf::PDFEstimate estimate,
+                                                       pdf::PDFEstimateWorksheet worksheet,
+                                                       pdf::PDFEstimateLibrary library,
+                                                       QWidget* parent) :
+    BaseClass(parent),
+    m_estimate(std::move(estimate)),
+    m_worksheet(std::move(worksheet)),
+    m_library(std::move(library))
+{
+    setObjectName("estimateWorksheetDialog");
+    setWindowTitle(tr("Estimate Worksheet"));
+
+    QTabWidget* tabWidget = new QTabWidget(this);
+    tabWidget->setObjectName("worksheetTabWidget");
+    createWorksheetPage(tabWidget);
+    createMarkupsPage(tabWidget);
+    createJobPage(tabWidget);
+    createSummaryPage(tabWidget);
+
+    QDialogButtonBox* buttonBox = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
+    connect(buttonBox, &QDialogButtonBox::accepted, this, &PDFEstimateWorksheetDialog::accept);
+    connect(buttonBox, &QDialogButtonBox::rejected, this, &PDFEstimateWorksheetDialog::reject);
+
+    QVBoxLayout* layout = new QVBoxLayout(this);
+    layout->addWidget(tabWidget, 1);
+    layout->addWidget(buttonBox);
+
+    loadRates();
+    recalculate();
+    resize(pdf::PDFWidgetUtils::scaleDPI(this, QSize(1100, 640)));
+}
+
+PDFEstimateWorksheetDialog::~PDFEstimateWorksheetDialog()
+{
+
+}
+
+void PDFEstimateWorksheetDialog::createWorksheetPage(QTabWidget* tabWidget)
+{
+    QWidget* page = new QWidget(tabWidget);
+
+    m_groupingComboBox = new QComboBox(page);
+    m_groupingComboBox->setObjectName("worksheetGroupingComboBox");
+    for (int i = 0; i < int(pdf::PDFWorksheetGrouping::LastGrouping); ++i)
+    {
+        m_groupingComboBox->addItem(pdf::PDFEstimateWorksheet::getGroupingName(pdf::PDFWorksheetGrouping(i)), i);
+    }
+    connect(m_groupingComboBox, &QComboBox::currentIndexChanged, this, [this](int index) { setGrouping(pdf::PDFWorksheetGrouping(m_groupingComboBox->itemData(index).toInt())); });
+
+    QPushButton* addLineButton = new QPushButton(tr("Add Line"), page);
+    addLineButton->setObjectName("worksheetAddLineButton");
+    addLineButton->setToolTip(tr("Add a line, which is not on the plan (permit, lift rental, mobilization, testing...)"));
+    connect(addLineButton, &QPushButton::clicked, this, &PDFEstimateWorksheetDialog::onAddLine);
+
+    QPushButton* addFromLibraryButton = new QPushButton(tr("Add from Library..."), page);
+    addFromLibraryButton->setObjectName("worksheetAddFromLibraryButton");
+    addFromLibraryButton->setToolTip(tr("Add a line of a cost item of the price library"));
+    addFromLibraryButton->setEnabled(!m_library.items.empty());
+    connect(addFromLibraryButton, &QPushButton::clicked, this, &PDFEstimateWorksheetDialog::onAddFromLibrary);
+
+    QPushButton* removeLineButton = new QPushButton(tr("Remove Line"), page);
+    removeLineButton->setObjectName("worksheetRemoveLineButton");
+    removeLineButton->setToolTip(tr("Remove the selected lines, which are not on the plan (lines of the takeoff can be excluded by their check box)"));
+    connect(removeLineButton, &QPushButton::clicked, this, &PDFEstimateWorksheetDialog::onRemoveLine);
+
+    QPushButton* resetButton = new QPushButton(tr("Reset Changes"), page);
+    resetButton->setObjectName("worksheetResetButton");
+    resetButton->setToolTip(tr("Return the selected lines of the takeoff to the quantities and prices of the takeoff and of the price library"));
+    connect(resetButton, &QPushButton::clicked, this, &PDFEstimateWorksheetDialog::onResetRows);
+
+    QHBoxLayout* toolbarLayout = new QHBoxLayout();
+    toolbarLayout->addWidget(new QLabel(tr("Group by:"), page));
+    toolbarLayout->addWidget(m_groupingComboBox);
+    toolbarLayout->addSpacing(pdf::PDFWidgetUtils::scaleDPI_x(this, 16));
+    toolbarLayout->addWidget(addLineButton);
+    toolbarLayout->addWidget(addFromLibraryButton);
+    toolbarLayout->addWidget(removeLineButton);
+    toolbarLayout->addWidget(resetButton);
+    toolbarLayout->addStretch(1);
+
+    m_model = new QStandardItemModel(this);
+    m_view = new QTreeView(page);
+    m_view->setObjectName("worksheetView");
+    m_view->setModel(m_model);
+    m_view->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    m_view->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_view->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed | QAbstractItemView::AnyKeyPressed);
+    m_view->setAlternatingRowColors(true);
+    m_view->setContextMenuPolicy(Qt::CustomContextMenu);
+    m_view->setItemDelegate(new PDFEstimateWorksheetDelegate([this]()
+    {
+        QStringList names;
+        names << tr("Base Bid");
+        for (const pdf::PDFWorksheetAlternate& alternate : m_worksheet.alternates)
+        {
+            names << alternate.name;
+        }
+        return names;
+    }, m_view));
+    connect(m_model, &QStandardItemModel::itemChanged, this, &PDFEstimateWorksheetDialog::onItemChanged);
+    connect(m_view, &QTreeView::customContextMenuRequested, this, &PDFEstimateWorksheetDialog::onContextMenu);
+    connect(m_view, &QTreeView::collapsed, this, [this](const QModelIndex& index) { if (!m_updating) { m_collapsedGroups.insert(index.data(Qt::UserRole + 2).toString()); } });
+    connect(m_view, &QTreeView::expanded, this, [this](const QModelIndex& index) { if (!m_updating) { m_collapsedGroups.erase(index.data(Qt::UserRole + 2).toString()); } });
+
+    m_totalLabel = new QLabel(page);
+    m_totalLabel->setObjectName("worksheetTotalLabel");
+    m_totalLabel->setWordWrap(true);
+
+    QVBoxLayout* layout = new QVBoxLayout(page);
+    layout->addLayout(toolbarLayout);
+    layout->addWidget(m_view, 1);
+    layout->addWidget(m_totalLabel);
+
+    tabWidget->addTab(page, tr("Worksheet"));
+}
+
+void PDFEstimateWorksheetDialog::createMarkupsPage(QTabWidget* tabWidget)
+{
+    QWidget* page = new QWidget(tabWidget);
+
+    auto createSpinBox = [this, page](const QString& objectName)
+    {
+        QDoubleSpinBox* spinBox = new QDoubleSpinBox(page);
+        spinBox->setObjectName(objectName);
+        spinBox->setRange(0.0, 1000.0);
+        spinBox->setDecimals(2);
+        spinBox->setSuffix(QStringLiteral(" %"));
+        connect(spinBox, &QDoubleSpinBox::valueChanged, this, [this]() { if (!m_updating) { saveRates(); recalculate(); } });
+        return spinBox;
+    };
+
+    QFormLayout* ratesLayout = new QFormLayout();
+    for (size_t i = 0; i < m_categoryMarkupSpinBoxes.size(); ++i)
+    {
+        m_categoryMarkupSpinBoxes[i] = createSpinBox(QString("worksheetMarkup_%1").arg(pdf::PDFEstimator::getCategoryKey(pdf::PDFCostCategory(i))));
+        ratesLayout->addRow(tr("Markup on %1:").arg(pdf::PDFEstimator::getCategoryName(pdf::PDFCostCategory(i))), m_categoryMarkupSpinBoxes[i]);
+    }
+    m_taxSpinBox = createSpinBox("worksheetTaxSpinBox");
+    m_overheadSpinBox = createSpinBox("worksheetOverheadSpinBox");
+    m_contingencySpinBox = createSpinBox("worksheetContingencySpinBox");
+    m_bondSpinBox = createSpinBox("worksheetBondSpinBox");
+    ratesLayout->addRow(tr("Sales tax on material:"), m_taxSpinBox);
+    ratesLayout->addRow(tr("Overhead and profit:"), m_overheadSpinBox);
+    ratesLayout->addRow(tr("Contingency:"), m_contingencySpinBox);
+    ratesLayout->addRow(tr("Bond:"), m_bondSpinBox);
+
+    QLabel* ratesNote = new QLabel(tr("Order of the bid: cost + markups of the categories + tax on the material = subtotal; overhead and profit on the subtotal; "
+                                      "contingency on the subtotal with the overhead and profit; bond on all of it. Tax and overhead start from the price library."), page);
+    ratesNote->setWordWrap(true);
+
+    m_alternatesTable = new QTableWidget(0, 3, page);
+    m_alternatesTable->setObjectName("worksheetAlternatesTable");
+    m_alternatesTable->setHorizontalHeaderLabels(QStringList() << tr("Alternate") << tr("Add / Deduct") << tr("Accepted"));
+    m_alternatesTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    m_alternatesTable->verticalHeader()->hide();
+    connect(m_alternatesTable, &QTableWidget::itemChanged, this, [this](QTableWidgetItem* item)
+    {
+        if (m_updating || item->row() >= int(m_worksheet.alternates.size()))
+        {
+            return;
+        }
+
+        pdf::PDFWorksheetAlternate& alternate = m_worksheet.alternates[item->row()];
+        if (item->column() == 0 && !item->text().trimmed().isEmpty())
+        {
+            alternate.name = item->text().trimmed();
+        }
+        else if (item->column() == 2)
+        {
+            alternate.accepted = item->checkState() == Qt::Checked;
+        }
+        QTimer::singleShot(0, this, &PDFEstimateWorksheetDialog::recalculate);
+    });
+
+    QPushButton* addAlternateButton = new QPushButton(tr("Add Alternate"), page);
+    addAlternateButton->setObjectName("worksheetAddAlternateButton");
+    connect(addAlternateButton, &QPushButton::clicked, this, [this]()
+    {
+        addAlternate(tr("Alternate %1").arg(m_worksheet.alternates.size() + 1), false);
+        m_alternatesTable->editItem(m_alternatesTable->item(m_alternatesTable->rowCount() - 1, 0));
+    });
+    QPushButton* removeAlternateButton = new QPushButton(tr("Remove Alternate"), page);
+    removeAlternateButton->setObjectName("worksheetRemoveAlternateButton");
+    removeAlternateButton->setToolTip(tr("Remove the selected alternate, its lines go back to the base bid"));
+    connect(removeAlternateButton, &QPushButton::clicked, this, [this]()
+    {
+        const int row = m_alternatesTable->currentRow();
+        if (row >= 0 && row < int(m_worksheet.alternates.size()))
+        {
+            m_worksheet.removeAlternate(m_worksheet.alternates[row].id);
+            recalculate();
+        }
+    });
+
+    QHBoxLayout* alternateButtonsLayout = new QHBoxLayout();
+    alternateButtonsLayout->addWidget(addAlternateButton);
+    alternateButtonsLayout->addWidget(removeAlternateButton);
+    alternateButtonsLayout->addStretch(1);
+
+    QLabel* alternatesNote = new QLabel(tr("Put lines into an alternate in the Alternate column of the worksheet. Accepted alternates are in the bid total."), page);
+    alternatesNote->setWordWrap(true);
+
+    QVBoxLayout* leftLayout = new QVBoxLayout();
+    leftLayout->addLayout(ratesLayout);
+    leftLayout->addWidget(ratesNote);
+    leftLayout->addStretch(1);
+
+    QVBoxLayout* rightLayout = new QVBoxLayout();
+    rightLayout->addWidget(new QLabel(tr("Alternates"), page));
+    rightLayout->addWidget(m_alternatesTable, 1);
+    rightLayout->addLayout(alternateButtonsLayout);
+    rightLayout->addWidget(alternatesNote);
+
+    QHBoxLayout* layout = new QHBoxLayout(page);
+    layout->addLayout(leftLayout, 1);
+    layout->addLayout(rightLayout, 1);
+
+    tabWidget->addTab(page, tr("Markups && Alternates"));
+}
+
+void PDFEstimateWorksheetDialog::createJobPage(QTabWidget* tabWidget)
+{
+    QWidget* page = new QWidget(tabWidget);
+    const pdf::PDFWorksheetJob& job = m_worksheet.job;
+
+    auto createLineEdit = [this, page](const QString& objectName, const QString& text)
+    {
+        QLineEdit* edit = new QLineEdit(text, page);
+        edit->setObjectName(objectName);
+        connect(edit, &QLineEdit::textChanged, this, &PDFEstimateWorksheetDialog::saveJob);
+        return edit;
+    };
+    auto createTextEdit = [this, page](const QString& objectName, const QString& text, int lines)
+    {
+        QTextEdit* edit = new QTextEdit(page);
+        edit->setObjectName(objectName);
+        edit->setAcceptRichText(false);
+        edit->setPlainText(text);
+        edit->setFixedHeight(edit->fontMetrics().lineSpacing() * lines + pdf::PDFWidgetUtils::scaleDPI_y(this, 12));
+        connect(edit, &QTextEdit::textChanged, this, &PDFEstimateWorksheetDialog::saveJob);
+        return edit;
+    };
+
+    m_projectNameEdit = createLineEdit("worksheetProjectNameEdit", job.projectName);
+    m_projectAddressEdit = createLineEdit("worksheetProjectAddressEdit", job.projectAddress);
+    m_clientEdit = createLineEdit("worksheetClientEdit", job.client);
+    m_clientAddressEdit = createTextEdit("worksheetClientAddressEdit", job.clientAddress, 2);
+    m_attentionEdit = createLineEdit("worksheetAttentionEdit", job.attention);
+    m_companyEdit = createLineEdit("worksheetCompanyEdit", job.company);
+    m_companyAddressEdit = createTextEdit("worksheetCompanyAddressEdit", job.companyAddress, 2);
+    m_estimatorEdit = createLineEdit("worksheetEstimatorEdit", job.estimator);
+    m_bidDateEdit = createLineEdit("worksheetBidDateEdit", job.bidDate);
+    m_scopeEdit = createTextEdit("worksheetScopeEdit", job.scope, 4);
+    m_inclusionsEdit = createTextEdit("worksheetInclusionsEdit", job.inclusions, 4);
+    m_exclusionsEdit = createTextEdit("worksheetExclusionsEdit", job.exclusions, 4);
+    m_validitySpinBox = new QSpinBox(page);
+    m_validitySpinBox->setObjectName("worksheetValiditySpinBox");
+    m_validitySpinBox->setRange(0, 3650);
+    m_validitySpinBox->setSuffix(tr(" days"));
+    m_validitySpinBox->setValue(job.validityDays);
+    connect(m_validitySpinBox, &QSpinBox::valueChanged, this, &PDFEstimateWorksheetDialog::saveJob);
+    m_itemizedCheckBox = new QCheckBox(tr("Show the costs by category in the proposal"), page);
+    m_itemizedCheckBox->setObjectName("worksheetItemizedCheckBox");
+    m_itemizedCheckBox->setChecked(job.itemizedProposal);
+    connect(m_itemizedCheckBox, &QCheckBox::toggled, this, &PDFEstimateWorksheetDialog::saveJob);
+
+    QFormLayout* leftLayout = new QFormLayout();
+    leftLayout->addRow(tr("Project:"), m_projectNameEdit);
+    leftLayout->addRow(tr("Project address:"), m_projectAddressEdit);
+    leftLayout->addRow(tr("Client:"), m_clientEdit);
+    leftLayout->addRow(tr("Client address:"), m_clientAddressEdit);
+    leftLayout->addRow(tr("Attention:"), m_attentionEdit);
+    leftLayout->addRow(tr("Your company:"), m_companyEdit);
+    leftLayout->addRow(tr("Company address:"), m_companyAddressEdit);
+    leftLayout->addRow(tr("Estimator:"), m_estimatorEdit);
+    leftLayout->addRow(tr("Bid date:"), m_bidDateEdit);
+
+    QFormLayout* rightLayout = new QFormLayout();
+    rightLayout->addRow(tr("Scope of work:"), m_scopeEdit);
+    rightLayout->addRow(tr("Inclusions (one per line):"), m_inclusionsEdit);
+    rightLayout->addRow(tr("Exclusions (one per line):"), m_exclusionsEdit);
+    rightLayout->addRow(tr("Proposal valid for:"), m_validitySpinBox);
+    rightLayout->addRow(QString(), m_itemizedCheckBox);
+
+    QHBoxLayout* layout = new QHBoxLayout(page);
+    layout->addLayout(leftLayout, 1);
+    layout->addLayout(rightLayout, 1);
+
+    tabWidget->addTab(page, tr("Job && Proposal"));
+}
+
+void PDFEstimateWorksheetDialog::createSummaryPage(QTabWidget* tabWidget)
+{
+    QWidget* page = new QWidget(tabWidget);
+
+    m_summaryTable = new QTableWidget(0, 2, page);
+    m_summaryTable->setObjectName("worksheetSummaryTable");
+    m_summaryTable->setHorizontalHeaderLabels(QStringList() << tr("Bid Summary") << tr("Amount"));
+    m_summaryTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    m_summaryTable->verticalHeader()->hide();
+    m_summaryTable->verticalHeader()->setDefaultSectionSize(pdf::PDFWidgetUtils::scaleDPI_y(this, 22));
+    m_summaryTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+
+    QPushButton* exportXlsxButton = new QPushButton(tr("Export to Excel..."), page);
+    exportXlsxButton->setObjectName("worksheetExportXlsxButton");
+    exportXlsxButton->setToolTip(tr("Workbook with the lines of the bid and the bid summary with formulas"));
+    connect(exportXlsxButton, &QPushButton::clicked, this, &PDFEstimateWorksheetDialog::onExportXlsx);
+
+    QPushButton* proposalButton = new QPushButton(tr("Proposal Letter (PDF)..."), page);
+    proposalButton->setObjectName("worksheetProposalButton");
+    proposalButton->setToolTip(tr("Proposal letter with the base bid, the alternates, the inclusions and the exclusions"));
+    connect(proposalButton, &QPushButton::clicked, this, &PDFEstimateWorksheetDialog::onExportProposal);
+
+    QHBoxLayout* buttonsLayout = new QHBoxLayout();
+    buttonsLayout->addWidget(exportXlsxButton);
+    buttonsLayout->addWidget(proposalButton);
+    buttonsLayout->addStretch(1);
+
+    QVBoxLayout* layout = new QVBoxLayout(page);
+    layout->addWidget(m_summaryTable, 1);
+    layout->addLayout(buttonsLayout);
+
+    tabWidget->addTab(page, tr("Bid Summary"));
+}
+
+pdf::PDFEstimateWorksheet PDFEstimateWorksheetDialog::getWorksheet() const
+{
+    pdf::PDFEstimateWorksheet worksheet = m_worksheet;
+    worksheet.removeEmptyOverrides();
+    return worksheet;
+}
+
+void PDFEstimateWorksheetDialog::setGrouping(pdf::PDFWorksheetGrouping grouping)
+{
+    if (m_grouping != grouping)
+    {
+        m_grouping = grouping;
+        m_collapsedGroups.clear();
+        const int index = m_groupingComboBox->findData(int(grouping));
+        if (index != m_groupingComboBox->currentIndex())
+        {
+            QSignalBlocker blocker(m_groupingComboBox);
+            m_groupingComboBox->setCurrentIndex(index);
+        }
+        updateView();
+    }
+}
+
+QString PDFEstimateWorksheetDialog::addExtraLine(pdf::PDFWorksheetExtraLine line)
+{
+    if (line.id.isEmpty())
+    {
+        line.id = pdf::PDFEstimateLibrary::createId();
+    }
+    const QString id = line.id;
+    m_worksheet.extraLines.push_back(std::move(line));
+    recalculate();
+    return id;
+}
+
+QString PDFEstimateWorksheetDialog::addLibraryItem(const QString& itemId)
+{
+    const pdf::PDFCostItem* item = m_library.findItem(itemId);
+    if (!item)
+    {
+        return QString();
+    }
+
+    pdf::PDFWorksheetExtraLine line;
+    line.description = item->name;
+    line.category = item->category;
+    line.unit = item->unit;
+    line.unitCost = item->unitCost;
+    line.quantity = 1.0;
+    return addExtraLine(std::move(line));
+}
+
+void PDFEstimateWorksheetDialog::removeExtraLine(const QString& id)
+{
+    auto& lines = m_worksheet.extraLines;
+    lines.erase(std::remove_if(lines.begin(), lines.end(), [&id](const pdf::PDFWorksheetExtraLine& line) { return line.id == id; }), lines.end());
+    recalculate();
+}
+
+const pdf::PDFWorksheetRow* PDFEstimateWorksheetDialog::getRow(int rowIndex) const
+{
+    return (rowIndex >= 0 && rowIndex < int(m_result.rows.size())) ? &m_result.rows[rowIndex] : nullptr;
+}
+
+void PDFEstimateWorksheetDialog::setQuantity(int rowIndex, pdf::PDFReal quantity)
+{
+    const pdf::PDFWorksheetRow* row = getRow(rowIndex);
+    if (!row || !row->priced)
+    {
+        return;
+    }
+
+    if (row->isExtraLine())
+    {
+        if (pdf::PDFWorksheetExtraLine* line = m_worksheet.findExtraLine(row->extraLineId); line && std::isfinite(quantity))
+        {
+            line->quantity = quantity;
+        }
+    }
+    else
+    {
+        const bool isTakeoff = std::isnan(quantity) || qFuzzyCompare(1.0 + quantity, 1.0 + row->takeoffQuantity);
+        m_worksheet.getOverride(row->key).quantity = isTakeoff ? qQNaN() : quantity;
+        m_worksheet.removeEmptyOverrides();
+    }
+    recalculate();
+}
+
+void PDFEstimateWorksheetDialog::setUnitCost(int rowIndex, pdf::PDFReal unitCost)
+{
+    const pdf::PDFWorksheetRow* row = getRow(rowIndex);
+    if (!row || !row->priced)
+    {
+        return;
+    }
+
+    if (row->isExtraLine())
+    {
+        if (pdf::PDFWorksheetExtraLine* line = m_worksheet.findExtraLine(row->extraLineId); line && std::isfinite(unitCost))
+        {
+            line->unitCost = unitCost;
+        }
+    }
+    else
+    {
+        const bool isLibrary = std::isnan(unitCost) || qFuzzyCompare(1.0 + unitCost, 1.0 + row->libraryUnitCost);
+        m_worksheet.getOverride(row->key).unitCost = isLibrary ? qQNaN() : unitCost;
+        m_worksheet.removeEmptyOverrides();
+    }
+    recalculate();
+}
+
+void PDFEstimateWorksheetDialog::setExcluded(int rowIndex, bool excluded)
+{
+    const pdf::PDFWorksheetRow* row = getRow(rowIndex);
+    if (!row || row->isExtraLine())
+    {
+        return;
+    }
+
+    m_worksheet.getOverride(row->key).excluded = excluded;
+    m_worksheet.removeEmptyOverrides();
+    recalculate();
+}
+
+void PDFEstimateWorksheetDialog::setPhase(int rowIndex, const QString& phase)
+{
+    const pdf::PDFWorksheetRow* row = getRow(rowIndex);
+    if (!row)
+    {
+        return;
+    }
+
+    if (row->isExtraLine())
+    {
+        if (pdf::PDFWorksheetExtraLine* line = m_worksheet.findExtraLine(row->extraLineId))
+        {
+            line->phase = phase.trimmed();
+        }
+    }
+    else
+    {
+        m_worksheet.getOverride(row->key).phase = phase.trimmed();
+        m_worksheet.removeEmptyOverrides();
+    }
+    recalculate();
+}
+
+void PDFEstimateWorksheetDialog::setAlternate(int rowIndex, const QString& alternateId)
+{
+    const pdf::PDFWorksheetRow* row = getRow(rowIndex);
+    if (!row)
+    {
+        return;
+    }
+
+    const QString id = m_worksheet.findAlternate(alternateId) ? alternateId : QString();
+    if (row->isExtraLine())
+    {
+        if (pdf::PDFWorksheetExtraLine* line = m_worksheet.findExtraLine(row->extraLineId))
+        {
+            line->alternateId = id;
+        }
+    }
+    else
+    {
+        m_worksheet.getOverride(row->key).alternateId = id;
+        m_worksheet.removeEmptyOverrides();
+    }
+    recalculate();
+}
+
+void PDFEstimateWorksheetDialog::resetRow(int rowIndex)
+{
+    const pdf::PDFWorksheetRow* row = getRow(rowIndex);
+    if (row && !row->isExtraLine())
+    {
+        m_worksheet.removeOverrides(QStringList() << row->key);
+        recalculate();
+    }
+}
+
+QString PDFEstimateWorksheetDialog::addAlternate(const QString& name, bool deduct)
+{
+    pdf::PDFWorksheetAlternate alternate;
+    alternate.id = pdf::PDFEstimateLibrary::createId();
+    alternate.name = name;
+    alternate.deduct = deduct;
+    m_worksheet.alternates.push_back(alternate);
+    recalculate();
+    return alternate.id;
+}
+
+QModelIndex PDFEstimateWorksheetDialog::findIndex(int rowIndex, int column) const
+{
+    for (int groupRow = 0; groupRow < m_model->rowCount(); ++groupRow)
+    {
+        const QModelIndex groupIndex = m_model->index(groupRow, 0);
+        for (int row = 0; row < m_model->rowCount(groupIndex); ++row)
+        {
+            const QModelIndex index = m_model->index(row, column, groupIndex);
+            if (index.data(RowIndexRole).toInt() == rowIndex)
+            {
+                return index;
+            }
+        }
+    }
+
+    return QModelIndex();
+}
+
+bool PDFEstimateWorksheetDialog::exportXlsx(const QString& fileName, QString* errorMessage) const
+{
+    return pdf::PDFEstimateWorksheet::writeXlsx(fileName, m_result, m_worksheet.job, errorMessage);
+}
+
+bool PDFEstimateWorksheetDialog::exportProposal(const QString& fileName, QString* errorMessage) const
+{
+    return pdf::PDFEstimateWorksheet::writeProposal(fileName, m_result, m_worksheet.job, QDate::currentDate(), errorMessage);
+}
+
+void PDFEstimateWorksheetDialog::recalculate()
+{
+    m_result = m_worksheet.calculate(m_estimate);
+    updateView();
+    updateAlternates();
+    updateSummary();
+}
+
+QString PDFEstimateWorksheetDialog::getAlternateName(const QString& id) const
+{
+    const pdf::PDFWorksheetAlternate* alternate = m_worksheet.findAlternate(id);
+    return alternate ? alternate->name : tr("Base Bid");
+}
+
+QString PDFEstimateWorksheetDialog::getAlternateId(const QString& name) const
+{
+    for (const pdf::PDFWorksheetAlternate& alternate : m_worksheet.alternates)
+    {
+        if (alternate.name == name)
+        {
+            return alternate.id;
+        }
+    }
+    return QString();
+}
+
+bool PDFEstimateWorksheetDialog::parseNumber(const QString& text, pdf::PDFReal& value)
+{
+    QString simplified = text.trimmed();
+    simplified.remove(QLocale().currencySymbol());
+    simplified.remove(QLatin1Char('$'));
+    simplified = simplified.trimmed();
+
+    bool ok = false;
+    value = QLocale().toDouble(simplified, &ok);
+    if (!ok)
+    {
+        value = QLocale::c().toDouble(QString(simplified).remove(QLatin1Char(',')), &ok);
+    }
+    return ok && std::isfinite(value);
+}
+
+void PDFEstimateWorksheetDialog::updateView()
+{
+    m_updating = true;
+
+    // Groups in the order of their first rows
+    std::vector<QString> groupNames;
+    std::map<QString, std::vector<int>> groups;
+    for (size_t i = 0; i < m_result.rows.size(); ++i)
+    {
+        const QString name = pdf::PDFEstimateWorksheet::getGroupName(m_result, m_result.rows[i], m_grouping);
+        if (!groups.count(name))
+        {
+            groupNames.push_back(name);
+        }
+        groups[name].push_back(int(i));
+    }
+
+    const QModelIndex currentIndex = m_view->currentIndex();
+    const int currentRow = currentIndex.data(RowIndexRole).isValid() ? currentIndex.data(RowIndexRole).toInt() : -1;
+    const int currentColumn = currentIndex.column();
+
+    m_model->clear();
+    m_model->setHorizontalHeaderLabels(QStringList() << tr("Description") << tr("Category") << tr("Quantity") << tr("Unit") << tr("Unit Cost")
+                                                     << tr("Total") << tr("Phase") << tr("Alternate") << tr("Note"));
+
+    const QColor unpricedColor(230, 81, 0);
+    const QColor excludedColor(140, 140, 140);
+    const QColor changedColor(25, 118, 210);
+
+    for (const QString& groupName : groupNames)
+    {
+        QList<QStandardItem*> groupRow;
+        pdf::PDFReal groupTotal = 0.0;
+        for (int rowIndex : groups[groupName])
+        {
+            const pdf::PDFWorksheetRow& row = m_result.rows[rowIndex];
+            if (row.isInBid())
+            {
+                groupTotal += row.alternateId.isEmpty() || !m_worksheet.findAlternate(row.alternateId) || !m_worksheet.findAlternate(row.alternateId)->deduct ? row.total : -row.total;
+            }
+        }
+
+        for (int column = 0; column < ColumnCount; ++column)
+        {
+            QStandardItem* cell = new QStandardItem();
+            cell->setEditable(false);
+            cell->setData(-1, RowIndexRole);
+            cell->setData(groupName, Qt::UserRole + 2);
+            QFont font = cell->font();
+            font.setBold(true);
+            cell->setFont(font);
+            if (column == DescriptionColumn)
+            {
+                cell->setText(QString("%1 (%2)").arg(groupName).arg(groups[groupName].size()));
+            }
+            else if (column == TotalColumn)
+            {
+                cell->setText(pdf::PDFEstimator::formatCurrency(groupTotal));
+                cell->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+            }
+            groupRow << cell;
+        }
+
+        for (int rowIndex : groups[groupName])
+        {
+            const pdf::PDFWorksheetRow& row = m_result.rows[rowIndex];
+            QList<QStandardItem*> cells;
+            for (int column = 0; column < ColumnCount; ++column)
+            {
+                QStandardItem* cell = new QStandardItem();
+                cell->setData(rowIndex, RowIndexRole);
+                cell->setEditable(false);
+                switch (column)
+                {
+                    case DescriptionColumn:
+                        cell->setText(row.description);
+                        cell->setEditable(row.isExtraLine());
+                        if (!row.isExtraLine())
+                        {
+                            cell->setCheckable(true);
+                            cell->setCheckState(row.excluded ? Qt::Unchecked : Qt::Checked);
+                            cell->setToolTip(row.priced ? tr("Takeoff: %1 - uncheck to leave the line out of the bid").arg(row.takeoffLabel)
+                                                        : tr("Takeoff '%1' has no price - add an assembly in the price library, or uncheck to leave it out").arg(row.takeoffLabel));
+                        }
+                        else
+                        {
+                            cell->setToolTip(tr("Line not on the plan"));
+                        }
+                        break;
+                    case CategoryColumn:
+                        cell->setText(row.priced ? pdf::PDFEstimator::getCategoryName(row.category) : tr("Not Priced"));
+                        cell->setEditable(row.isExtraLine());
+                        break;
+                    case QuantityColumn:
+                        cell->setText(pdf::PDFMarkupsList::formatValue(row.quantity));
+                        cell->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+                        cell->setEditable(row.priced);
+                        if (row.quantityOverridden)
+                        {
+                            cell->setForeground(changedColor);
+                            cell->setToolTip(tr("Changed in this job, takeoff: %1 %2").arg(pdf::PDFMarkupsList::formatValue(row.takeoffQuantity), row.unit));
+                        }
+                        break;
+                    case UnitColumn:
+                        cell->setText(row.unit);
+                        cell->setEditable(row.isExtraLine());
+                        break;
+                    case UnitCostColumn:
+                        cell->setText(row.priced ? pdf::PDFEstimator::formatCurrency(row.unitCost) : QString());
+                        cell->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+                        cell->setEditable(row.priced);
+                        if (row.unitCostOverridden)
+                        {
+                            cell->setForeground(changedColor);
+                            cell->setToolTip(tr("Changed in this job, price library: %1").arg(pdf::PDFEstimator::formatCurrency(row.libraryUnitCost)));
+                        }
+                        break;
+                    case TotalColumn:
+                        cell->setText(row.priced ? pdf::PDFEstimator::formatCurrency(row.total) : QString());
+                        cell->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+                        break;
+                    case PhaseColumn:
+                        cell->setText(row.phase);
+                        cell->setEditable(true);
+                        break;
+                    case AlternateColumn:
+                        cell->setText(row.alternateId.isEmpty() ? QString() : getAlternateName(row.alternateId));
+                        cell->setEditable(!m_worksheet.alternates.empty());
+                        break;
+                    case NoteColumn:
+                        cell->setText(row.note);
+                        cell->setEditable(true);
+                        break;
+                    default:
+                        break;
+                }
+
+                if (!row.priced && !row.excluded)
+                {
+                    cell->setForeground(unpricedColor);
+                }
+                else if (row.excluded)
+                {
+                    cell->setForeground(excludedColor);
+                }
+                cells << cell;
+            }
+            groupRow.front()->appendRow(cells);
+        }
+
+        m_model->appendRow(groupRow);
+        const QModelIndex groupIndex = m_model->indexFromItem(groupRow.front());
+        m_view->setExpanded(groupIndex, !m_collapsedGroups.count(groupName));
+    }
+
+    for (int column = 0; column < ColumnCount; ++column)
+    {
+        m_view->resizeColumnToContents(column);
+    }
+
+    if (currentRow >= 0)
+    {
+        const QModelIndex index = findIndex(currentRow, qMax(0, currentColumn));
+        if (index.isValid())
+        {
+            m_view->setCurrentIndex(index);
+        }
+    }
+
+    QString text = tr("Base bid: %1").arg(pdf::PDFEstimator::formatCurrency(m_result.base.total));
+    if (!m_result.alternates.empty())
+    {
+        text += QStringLiteral("    ") + tr("With accepted alternates: %1").arg(pdf::PDFEstimator::formatCurrency(m_result.total));
+    }
+    if (m_result.base.laborHours > 0.0)
+    {
+        text += QStringLiteral("    ") + tr("Labor: %1 hr").arg(pdf::PDFMarkupsList::formatValue(m_result.base.laborHours));
+    }
+    if (m_result.unpricedCount > 0)
+    {
+        text += QStringLiteral("    ") + tr("%n takeoff item(s) without a price", nullptr, m_result.unpricedCount);
+    }
+    if (!m_result.staleOverrides.isEmpty())
+    {
+        text += QStringLiteral("    ") + tr("%n change(s) of lines no longer in the takeoff are kept", nullptr, int(m_result.staleOverrides.size()));
+    }
+    m_totalLabel->setText(text);
+
+    m_updating = false;
+}
+
+void PDFEstimateWorksheetDialog::updateAlternates()
+{
+    m_updating = true;
+    m_alternatesTable->setRowCount(int(m_worksheet.alternates.size()));
+    for (int i = 0; i < int(m_worksheet.alternates.size()); ++i)
+    {
+        const pdf::PDFWorksheetAlternate& alternate = m_worksheet.alternates[i];
+        m_alternatesTable->setItem(i, 0, new QTableWidgetItem(alternate.name));
+
+        QComboBox* kindComboBox = qobject_cast<QComboBox*>(m_alternatesTable->cellWidget(i, 1));
+        if (!kindComboBox)
+        {
+            kindComboBox = new QComboBox(m_alternatesTable);
+            kindComboBox->addItem(tr("Add"));
+            kindComboBox->addItem(tr("Deduct"));
+            connect(kindComboBox, &QComboBox::currentIndexChanged, this, [this, kindComboBox](int index)
+            {
+                for (int row = 0; row < m_alternatesTable->rowCount(); ++row)
+                {
+                    if (m_alternatesTable->cellWidget(row, 1) == kindComboBox && row < int(m_worksheet.alternates.size()) && !m_updating)
+                    {
+                        m_worksheet.alternates[row].deduct = index == 1;
+                        QTimer::singleShot(0, this, &PDFEstimateWorksheetDialog::recalculate);
+                    }
+                }
+            });
+            m_alternatesTable->setCellWidget(i, 1, kindComboBox);
+        }
+        kindComboBox->setCurrentIndex(alternate.deduct ? 1 : 0);
+
+        QTableWidgetItem* acceptedItem = new QTableWidgetItem();
+        acceptedItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable);
+        acceptedItem->setCheckState(alternate.accepted ? Qt::Checked : Qt::Unchecked);
+        m_alternatesTable->setItem(i, 2, acceptedItem);
+    }
+    m_updating = false;
+}
+
+void PDFEstimateWorksheetDialog::updateSummary()
+{
+    const std::vector<QStringList> table = pdf::PDFEstimateWorksheet::createSummaryTable(m_result);
+    m_summaryTable->setRowCount(int(table.size()));
+    for (int i = 0; i < int(table.size()); ++i)
+    {
+        const bool bold = table[i].value(2) == QLatin1String("total");
+        for (int column = 0; column < 2; ++column)
+        {
+            QTableWidgetItem* item = new QTableWidgetItem(table[i].value(column));
+            if (column == 1)
+            {
+                item->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+            }
+            QFont font = item->font();
+            font.setBold(bold);
+            item->setFont(font);
+            m_summaryTable->setItem(i, column, item);
+        }
+    }
+}
+
+void PDFEstimateWorksheetDialog::loadRates()
+{
+    m_updating = true;
+    for (size_t i = 0; i < m_categoryMarkupSpinBoxes.size(); ++i)
+    {
+        m_categoryMarkupSpinBoxes[i]->setValue(m_worksheet.categoryMarkupPercents[i]);
+    }
+    m_taxSpinBox->setValue(std::isnan(m_worksheet.materialTaxPercent) ? m_estimate.materialTaxPercent : m_worksheet.materialTaxPercent);
+    m_overheadSpinBox->setValue(std::isnan(m_worksheet.overheadProfitPercent) ? m_estimate.markupPercent : m_worksheet.overheadProfitPercent);
+    m_contingencySpinBox->setValue(m_worksheet.contingencyPercent);
+    m_bondSpinBox->setValue(m_worksheet.bondPercent);
+    m_updating = false;
+}
+
+void PDFEstimateWorksheetDialog::saveRates()
+{
+    for (size_t i = 0; i < m_categoryMarkupSpinBoxes.size(); ++i)
+    {
+        m_worksheet.categoryMarkupPercents[i] = m_categoryMarkupSpinBoxes[i]->value();
+    }
+
+    // Tax and overhead equal to the price library follow the price library
+    const pdf::PDFReal tax = m_taxSpinBox->value();
+    const pdf::PDFReal overhead = m_overheadSpinBox->value();
+    m_worksheet.materialTaxPercent = qFuzzyCompare(1.0 + tax, 1.0 + m_estimate.materialTaxPercent) ? qQNaN() : tax;
+    m_worksheet.overheadProfitPercent = qFuzzyCompare(1.0 + overhead, 1.0 + m_estimate.markupPercent) ? qQNaN() : overhead;
+    m_worksheet.contingencyPercent = m_contingencySpinBox->value();
+    m_worksheet.bondPercent = m_bondSpinBox->value();
+}
+
+void PDFEstimateWorksheetDialog::saveJob()
+{
+    pdf::PDFWorksheetJob& job = m_worksheet.job;
+    job.projectName = m_projectNameEdit->text();
+    job.projectAddress = m_projectAddressEdit->text();
+    job.client = m_clientEdit->text();
+    job.clientAddress = m_clientAddressEdit->toPlainText();
+    job.attention = m_attentionEdit->text();
+    job.company = m_companyEdit->text();
+    job.companyAddress = m_companyAddressEdit->toPlainText();
+    job.estimator = m_estimatorEdit->text();
+    job.bidDate = m_bidDateEdit->text();
+    job.scope = m_scopeEdit->toPlainText();
+    job.inclusions = m_inclusionsEdit->toPlainText();
+    job.exclusions = m_exclusionsEdit->toPlainText();
+    job.validityDays = m_validitySpinBox->value();
+    job.itemizedProposal = m_itemizedCheckBox->isChecked();
+}
+
+void PDFEstimateWorksheetDialog::onItemChanged(QStandardItem* item)
+{
+    if (m_updating)
+    {
+        return;
+    }
+
+    const int rowIndex = item->data(RowIndexRole).toInt();
+    if (!getRow(rowIndex))
+    {
+        return;
+    }
+
+    // The model is rebuilt after the change, so the change is applied later
+    const int column = item->column();
+    const QString text = item->text();
+    const bool checked = item->checkState() == Qt::Checked;
+    QTimer::singleShot(0, this, [this, rowIndex, column, text, checked]()
+    {
+        const pdf::PDFWorksheetRow* row = getRow(rowIndex);
+        if (!row)
+        {
+            return;
+        }
+
+        pdf::PDFWorksheetExtraLine* line = row->isExtraLine() ? m_worksheet.findExtraLine(row->extraLineId) : nullptr;
+        pdf::PDFReal value = 0.0;
+        switch (column)
+        {
+            case DescriptionColumn:
+                if (line)
+                {
+                    line->description = text.trimmed();
+                    recalculate();
+                }
+                else if (checked == row->excluded)
+                {
+                    setExcluded(rowIndex, !checked);
+                }
+                break;
+            case CategoryColumn:
+                if (line)
+                {
+                    for (int i = 0; i < int(pdf::PDFCostCategory::LastCategory); ++i)
+                    {
+                        if (pdf::PDFEstimator::getCategoryName(pdf::PDFCostCategory(i)) == text)
+                        {
+                            line->category = pdf::PDFCostCategory(i);
+                        }
+                    }
+                }
+                recalculate();
+                break;
+            case QuantityColumn:
+                if (text.trimmed().isEmpty())
+                {
+                    setQuantity(rowIndex, qQNaN());
+                }
+                else if (parseNumber(text, value))
+                {
+                    setQuantity(rowIndex, value);
+                }
+                else
+                {
+                    recalculate();
+                }
+                break;
+            case UnitColumn:
+                if (line)
+                {
+                    line->unit = text.trimmed();
+                }
+                recalculate();
+                break;
+            case UnitCostColumn:
+                if (text.trimmed().isEmpty())
+                {
+                    setUnitCost(rowIndex, qQNaN());
+                }
+                else if (parseNumber(text, value))
+                {
+                    setUnitCost(rowIndex, value);
+                }
+                else
+                {
+                    recalculate();
+                }
+                break;
+            case PhaseColumn:
+                setPhase(rowIndex, text);
+                break;
+            case AlternateColumn:
+                setAlternate(rowIndex, getAlternateId(text));
+                break;
+            case NoteColumn:
+                if (line)
+                {
+                    line->note = text.trimmed();
+                }
+                else
+                {
+                    m_worksheet.getOverride(row->key).note = text.trimmed() == m_estimate.lines[row->estimateLineIndex].note ? QString() : text.trimmed();
+                    m_worksheet.removeEmptyOverrides();
+                }
+                recalculate();
+                break;
+            default:
+                recalculate();
+                break;
+        }
+    });
+}
+
+std::vector<int> PDFEstimateWorksheetDialog::getSelectedRows() const
+{
+    std::vector<int> rows;
+    for (const QModelIndex& index : m_view->selectionModel()->selectedRows())
+    {
+        const int rowIndex = index.data(RowIndexRole).toInt();
+        if (rowIndex >= 0)
+        {
+            rows.push_back(rowIndex);
+        }
+        else
+        {
+            // A group means all of its rows
+            for (int i = 0; i < m_model->rowCount(index); ++i)
+            {
+                rows.push_back(m_model->index(i, 0, index).data(RowIndexRole).toInt());
+            }
+        }
+    }
+    std::sort(rows.begin(), rows.end());
+    rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
+    return rows;
+}
+
+void PDFEstimateWorksheetDialog::onAddLine()
+{
+    pdf::PDFWorksheetExtraLine line;
+    line.description = tr("New line");
+    line.unit = tr("ea");
+
+    // The line goes to the phase / alternate of the current row
+    const pdf::PDFWorksheetRow* current = getRow(m_view->currentIndex().data(RowIndexRole).toInt());
+    if (current)
+    {
+        line.phase = current->phase;
+        line.alternateId = current->alternateId;
+        line.space = current->space;
+    }
+
+    const QString id = addExtraLine(std::move(line));
+    for (size_t i = 0; i < m_result.rows.size(); ++i)
+    {
+        if (m_result.rows[i].extraLineId == id)
+        {
+            const QModelIndex index = findIndex(int(i), DescriptionColumn);
+            m_view->setCurrentIndex(index);
+            m_view->edit(index);
+            break;
+        }
+    }
+}
+
+void PDFEstimateWorksheetDialog::onAddFromLibrary()
+{
+    QStringList names;
+    for (const pdf::PDFCostItem& item : m_library.items)
+    {
+        names << QString("%1 (%2 / %3)").arg(item.name, pdf::PDFEstimator::formatCurrency(item.unitCost), item.unit);
+    }
+
+    bool ok = false;
+    const QString name = QInputDialog::getItem(this, tr("Add from Library"), tr("Cost item:"), names, 0, false, &ok);
+    const int index = names.indexOf(name);
+    if (ok && index >= 0)
+    {
+        addLibraryItem(m_library.items[index].id);
+    }
+}
+
+void PDFEstimateWorksheetDialog::onRemoveLine()
+{
+    bool removed = false;
+    for (int rowIndex : getSelectedRows())
+    {
+        const pdf::PDFWorksheetRow* row = getRow(rowIndex);
+        if (row && row->isExtraLine())
+        {
+            const QString id = row->extraLineId;
+            auto& lines = m_worksheet.extraLines;
+            lines.erase(std::remove_if(lines.begin(), lines.end(), [&id](const pdf::PDFWorksheetExtraLine& line) { return line.id == id; }), lines.end());
+            removed = true;
+        }
+    }
+
+    if (removed)
+    {
+        recalculate();
+    }
+    else
+    {
+        QMessageBox::information(this, tr("Remove Line"), tr("Only lines, which are not on the plan, can be removed. Uncheck a line of the takeoff to leave it out of the bid."));
+    }
+}
+
+void PDFEstimateWorksheetDialog::onResetRows()
+{
+    QStringList keys;
+    for (int rowIndex : getSelectedRows())
+    {
+        const pdf::PDFWorksheetRow* row = getRow(rowIndex);
+        if (row && !row->isExtraLine())
+        {
+            keys << row->key;
+        }
+    }
+
+    if (keys.isEmpty())
+    {
+        // Nothing selected - changes of lines no longer in the takeoff are removed
+        keys = m_result.staleOverrides;
+    }
+
+    m_worksheet.removeOverrides(keys);
+    recalculate();
+}
+
+void PDFEstimateWorksheetDialog::onContextMenu(const QPoint& point)
+{
+    const std::vector<int> rows = getSelectedRows();
+    QMenu menu(this);
+    menu.addAction(tr("Add Line"), this, &PDFEstimateWorksheetDialog::onAddLine);
+    if (!rows.empty())
+    {
+        menu.addAction(tr("Reset Changes"), this, &PDFEstimateWorksheetDialog::onResetRows);
+        menu.addAction(tr("Remove Line"), this, &PDFEstimateWorksheetDialog::onRemoveLine);
+        menu.addSeparator();
+        menu.addAction(tr("Set Phase..."), this, [this, rows]()
+        {
+            bool ok = false;
+            const QString phase = QInputDialog::getText(this, tr("Set Phase"), tr("Phase of the selected lines:"), QLineEdit::Normal, QString(), &ok);
+            if (ok)
+            {
+                for (int rowIndex : rows)
+                {
+                    const pdf::PDFWorksheetRow& row = m_result.rows[rowIndex];
+                    if (pdf::PDFWorksheetExtraLine* line = row.isExtraLine() ? m_worksheet.findExtraLine(row.extraLineId) : nullptr)
+                    {
+                        line->phase = phase.trimmed();
+                    }
+                    else if (!row.isExtraLine())
+                    {
+                        m_worksheet.getOverride(row.key).phase = phase.trimmed();
+                    }
+                }
+                m_worksheet.removeEmptyOverrides();
+                recalculate();
+            }
+        });
+
+        QMenu* alternateMenu = menu.addMenu(tr("Move to"));
+        auto addAlternateAction = [this, alternateMenu, rows](const QString& name, const QString& id)
+        {
+            alternateMenu->addAction(name, this, [this, rows, id]()
+            {
+                for (int rowIndex : rows)
+                {
+                    const pdf::PDFWorksheetRow& row = m_result.rows[rowIndex];
+                    if (pdf::PDFWorksheetExtraLine* line = row.isExtraLine() ? m_worksheet.findExtraLine(row.extraLineId) : nullptr)
+                    {
+                        line->alternateId = id;
+                    }
+                    else if (!row.isExtraLine())
+                    {
+                        m_worksheet.getOverride(row.key).alternateId = id;
+                    }
+                }
+                m_worksheet.removeEmptyOverrides();
+                recalculate();
+            });
+        };
+        addAlternateAction(tr("Base Bid"), QString());
+        for (const pdf::PDFWorksheetAlternate& alternate : m_worksheet.alternates)
+        {
+            addAlternateAction(alternate.name, alternate.id);
+        }
+        alternateMenu->addSeparator();
+        alternateMenu->addAction(tr("New Alternate..."), this, [this, rows]()
+        {
+            bool ok = false;
+            const QString name = QInputDialog::getText(this, tr("New Alternate"), tr("Name of the alternate:"), QLineEdit::Normal, tr("Alternate %1").arg(m_worksheet.alternates.size() + 1), &ok);
+            if (!ok || name.trimmed().isEmpty())
+            {
+                return;
+            }
+            const QString id = addAlternate(name.trimmed(), false);
+            for (int rowIndex : rows)
+            {
+                setAlternate(rowIndex, id);
+            }
+        });
+    }
+    menu.exec(m_view->viewport()->mapToGlobal(point));
+}
+
+void PDFEstimateWorksheetDialog::onExportXlsx()
+{
+    const QString fileName = QFileDialog::getSaveFileName(this, tr("Export Worksheet to Excel"), QString(), tr("Excel Workbook (*.xlsx)"));
+    QString errorMessage;
+    if (!fileName.isEmpty() && !exportXlsx(fileName, &errorMessage))
+    {
+        QMessageBox::critical(this, tr("Export Worksheet to Excel"), errorMessage);
+    }
+}
+
+void PDFEstimateWorksheetDialog::onExportProposal()
+{
+    const QString fileName = QFileDialog::getSaveFileName(this, tr("Proposal Letter"), QString(), tr("Portable Document Format (*.pdf)"));
+    QString errorMessage;
+    if (!fileName.isEmpty() && !exportProposal(fileName, &errorMessage))
+    {
+        QMessageBox::critical(this, tr("Proposal Letter"), errorMessage);
+    }
+}
+
+}   // namespace pdfviewer
