@@ -234,13 +234,16 @@ PDFReal PDFEstimatorHelper::getRowLaborFactor(const PDFEstimateLibrary& library,
     PDFReal weightedSum = 0.0;
     PDFReal weightSum = 0.0;
     PDFReal plainSum = 0.0;
+    PDFReal plainCount = 0.0;
     for (size_t index : row.markupIndices)
     {
         const PDFMarkupsListItem& markup = (*markups)[index];
+        const PDFReal multiplier = PDFReal(markup.multiplier);
+        plainCount += multiplier;
         if (markup.takeoffProperties.empty() && markup.takeoffInputs.empty())
         {
-            plainSum += 1.0;
-            const PDFReal weight = getMarkupQuantity(assembly, markup);
+            plainSum += multiplier;
+            const PDFReal weight = getMarkupQuantity(assembly, markup) * multiplier;
             if (std::isfinite(weight) && weight > 0.0)
             {
                 weightedSum += weight;
@@ -251,8 +254,8 @@ PDFReal PDFEstimatorHelper::getRowLaborFactor(const PDFEstimateLibrary& library,
 
         PDFTakeoffFormulaContext context(markup);
         const PDFReal factor = getMarkupLaborFactor(library, context);
-        plainSum += factor;
-        const PDFReal weight = getMarkupQuantity(assembly, markup);
+        plainSum += factor * multiplier;
+        const PDFReal weight = getMarkupQuantity(assembly, markup) * multiplier;
         if (std::isfinite(weight) && weight > 0.0)
         {
             weightedSum += weight * factor;
@@ -264,7 +267,7 @@ PDFReal PDFEstimatorHelper::getRowLaborFactor(const PDFEstimateLibrary& library,
     {
         return weightedSum / weightSum;
     }
-    return plainSum / PDFReal(row.markupIndices.size());
+    return plainSum / plainCount;
 }
 
 PDFReal PDFEstimatorHelper::getMarkupQuantity(const PDFAssembly& assembly, const PDFMarkupsListItem& markup)
@@ -323,13 +326,13 @@ PDFReal PDFEstimatorHelper::evaluateFormula(const QString& formula,
                                             QString& error)
 {
     PDFReal total = 0.0;
-    auto addValue = [&](const PDFExpression::Value& value)
+    auto addValue = [&](const PDFExpression::Value& value, PDFReal multiplier)
     {
         ++evaluatedCount;
         PDFReal number = 0.0;
         if (value.isNumber())
         {
-            total += value.number;
+            total += value.number * multiplier;
         }
         else if (value.isError())
         {
@@ -342,7 +345,7 @@ PDFReal PDFEstimatorHelper::evaluateFormula(const QString& formula,
         {
             if (value.toNumber(number))
             {
-                total += number;
+                total += number * multiplier;
             }
             else if (errorCount++ == 0)
             {
@@ -360,14 +363,16 @@ PDFReal PDFEstimatorHelper::evaluateFormula(const QString& formula,
             const PDFMarkupsListItem& markup = (*markups)[index];
             PDFTakeoffFormulaContext context(markup);
             context.setQuantity(getMarkupQuantity(assembly, markup));
-            addValue(context.evaluate(formula));
+
+            // A markup of a typical sheet, space or item stands for more built copies
+            addValue(context.evaluate(formula), PDFReal(markup.multiplier));
         }
     }
     else
     {
         PDFTakeoffFormulaContext context(row);
         context.setQuantity(rowQuantity);
-        addValue(context.evaluate(formula));
+        addValue(context.evaluate(formula), 1.0);
     }
 
     return total;

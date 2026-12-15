@@ -739,7 +739,7 @@ PDFMarkupsSummaryItems PDFMarkupsList::summarize(const PDFMarkupsListItems& item
                 }
                 else
                 {
-                    totalIt->total += value.isNumber() ? value.number : number;
+                    totalIt->total += (value.isNumber() ? value.number : number) * PDFReal(item.multiplier);
                 }
             }
         }

@@ -68,6 +68,7 @@ private slots:
     void summary();
     void tables();
     void estimate();
+    void formulaQuantities();
     void workbook();
     void legend();
     void dialog();
@@ -486,6 +487,52 @@ void TypicalMultipliersTest::estimate()
     QVERIFY(it != estimate.lines.cend());
     QVERIFY(it->priced);
     QVERIFY(qAbs(it->total - 700.0) < 1e-6);
+}
+
+void TypicalMultipliersTest::formulaQuantities()
+{
+    // Formula properties of the takeoff items and formula components of the assemblies
+    // are evaluated for each markup and multiplied by its typical multiplier
+    TestDocument test = createTestDocument();
+    const PDFDocument document = setMultipliers(test.document, createMultipliers(test));
+    PDFMarkupsListItems items = PDFMarkupsList::collect(&document);
+    auto conduitIt = std::find_if(items.begin(), items.end(), [&test](const PDFMarkupsListItem& item) { return item.annotation == test.length; });
+    QVERIFY(conduitIt != items.end());
+    QCOMPARE(conduitIt->multiplier, 3);
+    conduitIt->takeoffProperties = { { "Wire", "= LengthFt * 2", "ft" } };
+
+    // Wire: 2 ft x 2 = 4 ft of one markup, x3
+    const PDFMarkupsSummaryItems summary = PDFMarkupsList::summarize(items);
+    const PDFMarkupsSummaryItem* conduit = findRow(summary, "Conduit");
+    QVERIFY(conduit);
+    QCOMPARE(conduit->propertyTotals.size(), size_t(1));
+    QVERIFY(qAbs(conduit->propertyTotals.front().total - 12.0) < 1e-6);
+
+    PDFEstimateLibrary library;
+    PDFCostItem wire;
+    wire.id = "wire";
+    wire.name = "Wire";
+    wire.unit = "ft";
+    wire.unitCost = 1.0;
+    library.items.push_back(wire);
+
+    PDFAssemblyComponent component;
+    component.itemId = "wire";
+    component.formula = "LengthFt * 2";
+
+    PDFAssembly assembly;
+    assembly.id = "conduit";
+    assembly.name = "Conduit";
+    assembly.basis = PDFAssemblyBasis::Length;
+    assembly.unit = "ft";
+    assembly.components = { component };
+    library.assemblies.push_back(assembly);
+
+    const PDFEstimate estimate = PDFEstimator::calculate(library, items);
+    auto it = std::find_if(estimate.lines.cbegin(), estimate.lines.cend(), [](const PDFEstimateLine& line) { return line.takeoffLabel == "Conduit"; });
+    QVERIFY(it != estimate.lines.cend());
+    QVERIFY2(it->priced, qPrintable(it->note));
+    QVERIFY2(qAbs(it->total - 12.0) < 1e-6, qPrintable(QString::number(it->total)));
 }
 
 void TypicalMultipliersTest::workbook()
