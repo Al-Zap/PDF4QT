@@ -1086,9 +1086,15 @@ void PDFMarkupsListWidget::updateEstimate()
                 cell->setToolTip(line.assemblyId.isEmpty() ? tr("Double-click to create an assembly for '%1'").arg(line.takeoffLabel)
                                                            : tr("Double-click to edit the assembly '%1'").arg(line.assemblyName));
             }
+            else if (line.formulaErrorCount > 0)
+            {
+                cell->setForeground(unpricedColor);
+                cell->setToolTip(tr("%1 - double-click to edit the assembly '%2'").arg(line.note, line.assemblyName));
+            }
             else
             {
-                cell->setToolTip(tr("Assembly '%1' - double-click to edit it").arg(line.assemblyName));
+                cell->setToolTip(line.formula.isEmpty() ? tr("Assembly '%1' - double-click to edit it").arg(line.assemblyName)
+                                                        : tr("Assembly '%1', quantity = %2 for each markup - double-click to edit it").arg(line.assemblyName, line.formula));
             }
             row << cell;
         }
@@ -1129,6 +1135,10 @@ void PDFMarkupsListWidget::updateEstimate()
         if (m_estimate.unpricedCount > 0)
         {
             text += QStringLiteral("    ") + tr("%n takeoff item(s) without a price - double-click to add an assembly", nullptr, m_estimate.unpricedCount);
+        }
+        if (m_estimate.formulaErrorCount > 0)
+        {
+            text += QStringLiteral("    ") + tr("%n formula error(s) - see the lines marked with the error", nullptr, m_estimate.formulaErrorCount);
         }
     }
     m_estimateTotalLabel->setText(text);

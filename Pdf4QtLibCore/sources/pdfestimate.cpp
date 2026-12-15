@@ -23,6 +23,8 @@
 #include "pdfestimate.h"
 #include "pdfdocxexporter.h"
 #include "pdfspaces.h"
+#include "pdftakeoffitems.h"
+#include "pdfmarkupcolumns.h"
 #include "pdfxlsxwriter.h"
 
 #include <QDir>
@@ -62,7 +64,137 @@ public:
 
     /// Returns the locale used for the amounts of money
     static QLocale getCurrencyLocale();
+
+    /// Returns the quantity of the markup in the unit of the assembly (NaN, if the
+    /// markup does not have the quantity of the basis of the assembly)
+    static PDFReal getMarkupQuantity(const PDFAssembly& assembly, const PDFMarkupsListItem& markup);
+
+    /// Evaluates the formula of a component for each markup of the row and sums the
+    /// results (blank results are zero, errors are counted and not summed). Without
+    /// the markups the formula is evaluated once for the totals of the row.
+    /// \param formula Formula of the component
+    /// \param assembly Assembly
+    /// \param row Takeoff summary row
+    /// \param rowQuantity Quantity of the row in the unit of the assembly
+    /// \param markups Markups of the summary (can be nullptr)
+    /// \param evaluatedCount Number of evaluations
+    /// \param errorCount Number of evaluations with an error
+    /// \param error First error
+    static PDFReal evaluateFormula(const QString& formula,
+                                   const PDFAssembly& assembly,
+                                   const PDFMarkupsSummaryItem& row,
+                                   PDFReal rowQuantity,
+                                   const PDFMarkupsListItems* markups,
+                                   int& evaluatedCount,
+                                   int& errorCount,
+                                   QString& error);
 };
+
+PDFReal PDFEstimatorHelper::getMarkupQuantity(const PDFAssembly& assembly, const PDFMarkupsListItem& markup)
+{
+    PDFReal result = qQNaN();
+    switch (assembly.basis)
+    {
+        case PDFAssemblyBasis::Count:
+            result = 1.0;
+            break;
+
+        case PDFAssemblyBasis::Length:
+            if (!markup.hasLength() || !PDFEstimator::convertLength(markup.length, markup.lengthUnit, assembly.unit, result))
+            {
+                result = qQNaN();
+            }
+            break;
+
+        case PDFAssemblyBasis::Area:
+            if (!markup.hasArea() || !PDFEstimator::convertArea(markup.area, markup.areaUnit, assembly.unit, result))
+            {
+                result = qQNaN();
+            }
+            break;
+
+        case PDFAssemblyBasis::Column:
+        {
+            if (markup.columns)
+            {
+                for (size_t i = 0; i < markup.columns->size() && i < markup.columnValues.size(); ++i)
+                {
+                    if ((*markup.columns)[i].name.trimmed().compare(assembly.column.trimmed(), Qt::CaseInsensitive) == 0 && markup.columnValues[i].applies)
+                    {
+                        result = markup.columnValues[i].number;
+                        break;
+                    }
+                }
+            }
+            break;
+        }
+
+        default:
+            break;
+    }
+
+    return result;
+}
+
+PDFReal PDFEstimatorHelper::evaluateFormula(const QString& formula,
+                                            const PDFAssembly& assembly,
+                                            const PDFMarkupsSummaryItem& row,
+                                            PDFReal rowQuantity,
+                                            const PDFMarkupsListItems* markups,
+                                            int& evaluatedCount,
+                                            int& errorCount,
+                                            QString& error)
+{
+    PDFReal total = 0.0;
+    auto addValue = [&](const PDFExpression::Value& value)
+    {
+        ++evaluatedCount;
+        PDFReal number = 0.0;
+        if (value.isNumber())
+        {
+            total += value.number;
+        }
+        else if (value.isError())
+        {
+            if (errorCount++ == 0)
+            {
+                error = value.text;
+            }
+        }
+        else if (value.isText())
+        {
+            if (value.toNumber(number))
+            {
+                total += number;
+            }
+            else if (errorCount++ == 0)
+            {
+                error = PDFTranslationContext::tr("'%1' is not a number").arg(value.text);
+            }
+        }
+    };
+
+    const bool hasMarkups = markups && !row.markupIndices.empty() &&
+                            std::all_of(row.markupIndices.cbegin(), row.markupIndices.cend(), [markups](size_t index) { return index < markups->size(); });
+    if (hasMarkups)
+    {
+        for (size_t index : row.markupIndices)
+        {
+            const PDFMarkupsListItem& markup = (*markups)[index];
+            PDFTakeoffFormulaContext context(markup);
+            context.setQuantity(getMarkupQuantity(assembly, markup));
+            addValue(context.evaluate(formula));
+        }
+    }
+    else
+    {
+        PDFTakeoffFormulaContext context(row);
+        context.setQuantity(rowQuantity);
+        addValue(context.evaluate(formula));
+    }
+
+    return total;
+}
 
 
 QString PDFEstimatorHelper::normalizeUnit(const QString& unit)
@@ -223,6 +355,14 @@ QJsonObject PDFAssembly::toJson() const
         QJsonObject componentObject;
         componentObject["item"] = component.itemId;
         componentObject["quantity"] = component.quantity;
+        if (component.hasFormula())
+        {
+            componentObject["formula"] = component.formula.trimmed();
+        }
+        if (!qFuzzyIsNull(component.wastePercent))
+        {
+            componentObject["waste"] = component.wastePercent;
+        }
         componentsArray.append(componentObject);
     }
     object["components"] = componentsArray;
@@ -258,6 +398,12 @@ PDFAssembly PDFAssembly::fromJson(const QJsonObject& object)
         PDFAssemblyComponent component;
         component.itemId = componentObject["item"].toString();
         component.quantity = componentObject["quantity"].toDouble(1.0);
+        component.formula = componentObject["formula"].toString().trimmed();
+        component.wastePercent = componentObject["waste"].toDouble(0.0);
+        if (!std::isfinite(component.wastePercent) || component.wastePercent < -100.0 || component.wastePercent > 10000.0)
+        {
+            component.wastePercent = 0.0;
+        }
         if (!component.itemId.isEmpty() && std::isfinite(component.quantity))
         {
             assembly.components.push_back(component);
@@ -305,9 +451,10 @@ PDFReal PDFEstimateLibrary::getUnitPrice(const PDFAssembly& assembly) const
     PDFReal price = 0.0;
     for (const PDFAssemblyComponent& component : assembly.components)
     {
-        if (const PDFCostItem* item = findItem(component.itemId))
+        const PDFCostItem* item = findItem(component.itemId);
+        if (item && !component.hasFormula())
         {
-            price += component.quantity * item->unitCost;
+            price += component.quantity * component.getWasteFactor() * item->unitCost;
         }
     }
     return price;
@@ -461,6 +608,7 @@ PDFEstimateLibrary PDFEstimateLibrary::createExample()
     const QString pullBox = addItem(PDFTranslationContext::tr("Pull box"), PDFCostCategory::Material, PDFTranslationContext::tr("ea"), 85.0);
     const QString conduit = addItem(PDFTranslationContext::tr("PVC conduit, 1 in, Sch 40"), PDFCostCategory::Material, PDFTranslationContext::tr("ft"), 1.2);
     const QString wire = addItem(PDFTranslationContext::tr("THHN wire, #10"), PDFCostCategory::Material, PDFTranslationContext::tr("ft"), 0.35);
+    const QString coupling = addItem(PDFTranslationContext::tr("PVC coupling, 1 in"), PDFCostCategory::Material, PDFTranslationContext::tr("ea"), 0.9);
     const QString electrician = addItem(PDFTranslationContext::tr("Electrician"), PDFCostCategory::Labor, PDFTranslationContext::tr("hr"), 95.0);
     const QString laborer = addItem(PDFTranslationContext::tr("Laborer"), PDFCostCategory::Labor, PDFTranslationContext::tr("hr"), 55.0);
     const QString auger = addItem(PDFTranslationContext::tr("Auger truck"), PDFCostCategory::Equipment, PDFTranslationContext::tr("hr"), 150.0);
@@ -480,8 +628,13 @@ PDFEstimateLibrary PDFEstimateLibrary::createExample()
     addAssembly(QStringLiteral("SL1"), PDFAssemblyBasis::Count, QString(), { { areaLight, 1.0 }, { pole, 1.0 }, { base, 1.0 }, { electrician, 3.0 }, { laborer, 2.0 }, { auger, 1.0 } });
     addAssembly(QStringLiteral("WP1"), PDFAssemblyBasis::Count, QString(), { { wallPack, 1.0 }, { electrician, 1.5 } });
     addAssembly(PDFTranslationContext::tr("Pull Box"), PDFAssemblyBasis::Count, QString(), { { pullBox, 1.0 }, { electrician, 1.0 } });
-    // Three conductors and 10 % for the waste and the connections
-    addAssembly(PDFTranslationContext::tr("Trench"), PDFAssemblyBasis::Length, QStringLiteral("ft"), { { trenching, 1.0 }, { conduit, 1.0 }, { wire, 3.3 }, { electrician, 0.02 } });
+    // Three conductors and 10 % for the waste and the connections, a coupling
+    // for each 10 ft stick of the conduit of each run
+    PDFAssemblyComponent wireComponent{ wire, 3.0 };
+    wireComponent.wastePercent = 10.0;
+    PDFAssemblyComponent couplingComponent{ coupling, 1.0 };
+    couplingComponent.formula = QStringLiteral("Ceil([LengthFt] / 10)");
+    addAssembly(PDFTranslationContext::tr("Trench"), PDFAssemblyBasis::Length, QStringLiteral("ft"), { { trenching, 1.0 }, { conduit, 1.0 }, wireComponent, couplingComponent, { electrician, 0.02 } });
 
     return library;
 }
@@ -526,7 +679,7 @@ std::vector<PDFEstimateItemTotal> PDFEstimate::getItemTotals() const
     return totals;
 }
 
-PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDFMarkupsSummaryItems& takeoff)
+PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDFMarkupsSummaryItems& takeoff, const PDFMarkupsListItems* markups)
 {
     PDFEstimate estimate;
     estimate.materialTaxPercent = library.materialTaxPercent;
@@ -653,6 +806,27 @@ PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDF
                     continue;
                 }
 
+                // Quantity of the item: quantity per unit of the assembly, or the formula
+                PDFReal itemQuantity = quantity * component.quantity;
+                int errorCount = 0;
+                int evaluatedCount = 0;
+                QString error;
+                if (component.hasFormula())
+                {
+                    itemQuantity = PDFEstimatorHelper::evaluateFormula(component.formula, *assembly, row, quantity, markups, evaluatedCount, errorCount, error);
+                    if (evaluatedCount > 0 && errorCount == evaluatedCount)
+                    {
+                        addUnpricedLine(row, assembly, quantity, unit, PDFTranslationContext::tr("Formula error: %1").arg(error));
+                        estimate.lines.back().itemId = item->id;
+                        estimate.lines.back().itemName = item->name;
+                        estimate.lines.back().formula = component.formula.trimmed();
+                        estimate.lines.back().formulaErrorCount = errorCount;
+                        ++estimate.formulaErrorCount;
+                        continue;
+                    }
+                }
+                itemQuantity *= component.getWasteFactor();
+
                 PDFEstimateLine line;
                 line.space = row.space;
                 line.takeoffLabel = row.label;
@@ -664,11 +838,18 @@ PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDF
                 line.itemId = item->id;
                 line.itemName = item->name;
                 line.category = item->category;
-                line.quantity = quantity * component.quantity;
+                line.quantity = itemQuantity;
                 line.unit = item->unit;
                 line.unitCost = item->unitCost;
                 line.total = line.quantity * line.unitCost;
                 line.priced = true;
+                line.formula = component.formula.trimmed();
+                line.formulaErrorCount = errorCount;
+                if (errorCount > 0)
+                {
+                    line.note = PDFTranslationContext::tr("Formula error in %n markup(s): %1", nullptr, errorCount).arg(error);
+                    ++estimate.formulaErrorCount;
+                }
                 estimate.categoryTotals[size_t(line.category)] += line.total;
                 estimate.lines.push_back(std::move(line));
             }
@@ -704,7 +885,7 @@ PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDF
 
 PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDFMarkupsListItems& markups, bool bySpace)
 {
-    return calculate(library, PDFMarkupsList::summarize(markups, bySpace));
+    return calculate(library, PDFMarkupsList::summarize(markups, bySpace), &markups);
 }
 
 bool PDFEstimator::convertLength(PDFReal value, const QString& fromUnit, const QString& toUnit, PDFReal& result)
@@ -883,7 +1064,7 @@ std::vector<QStringList> PDFEstimator::createTable(const PDFEstimate& estimate)
 
         if (line.priced)
         {
-            row << line.itemName
+            row << (line.note.isEmpty() ? line.itemName : QString("%1 (%2)").arg(line.itemName, line.note))
                 << getCategoryName(line.category)
                 << PDFMarkupsList::formatValue(line.quantity)
                 << line.unit

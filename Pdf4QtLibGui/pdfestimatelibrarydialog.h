@@ -107,6 +107,7 @@ private:
     void updateComponentsTable();
     void updateUnitPrice();
     void updateUnitComboBox();
+    QString getExtendedText(const pdf::PDFAssemblyComponent& component) const;
     QString getAssemblyText(const pdf::PDFAssembly& assembly) const;
     void onItemCellChanged(int row, int column);
     void onAssemblySelectionChanged();

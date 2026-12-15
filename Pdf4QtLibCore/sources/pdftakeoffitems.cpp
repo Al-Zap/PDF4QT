@@ -26,6 +26,7 @@
 #include "pdfdocumentbuilder.h"
 #include "pdfestimate.h"
 #include "pdfspaces.h"
+#include "pdfmarkupcolumns.h"
 
 #include <QDir>
 #include <QFile>
@@ -67,7 +68,68 @@ public:
 
     /// Returns the outline of a polygonal marker shape
     static QPolygonF getShapePolygon(PDFTakeoffMarkerShape shape, const QRectF& rect, int pageRotation);
+
+    /// Writes the properties as an array of dictionaries << /N (name) /V (value) /U (unit) >>
+    static void writeProperties(PDFObjectFactory& factory, const PDFTakeoffPropertyList& properties, bool withUnits);
+
+    /// Reads the properties written by writeProperties
+    static PDFTakeoffPropertyList readProperties(const PDFObjectStorage* storage, const PDFObject& object);
 };
+
+void PDFTakeoffItemsHelper::writeProperties(PDFObjectFactory& factory, const PDFTakeoffPropertyList& properties, bool withUnits)
+{
+    factory.beginArray();
+    for (const PDFTakeoffProperty& property : properties)
+    {
+        factory.beginDictionary();
+        factory.beginDictionaryItem("N");
+        factory << property.name.trimmed();
+        factory.endDictionaryItem();
+        factory.beginDictionaryItem("V");
+        factory << property.value.trimmed();
+        factory.endDictionaryItem();
+        if (withUnits && !property.unit.trimmed().isEmpty())
+        {
+            factory.beginDictionaryItem("U");
+            factory << property.unit.trimmed();
+            factory.endDictionaryItem();
+        }
+        factory.endDictionary();
+    }
+    factory.endArray();
+}
+
+PDFTakeoffPropertyList PDFTakeoffItemsHelper::readProperties(const PDFObjectStorage* storage, const PDFObject& object)
+{
+    PDFTakeoffPropertyList properties;
+    const PDFObject& arrayObject = storage->getObject(object);
+    if (!arrayObject.isArray())
+    {
+        return properties;
+    }
+
+    PDFDocumentDataLoaderDecorator loader(storage);
+    const PDFArray* array = arrayObject.getArray();
+    for (size_t i = 0, count = array->getCount(); i < count; ++i)
+    {
+        const PDFDictionary* dictionary = storage->getDictionaryFromObject(array->getItem(i));
+        if (!dictionary)
+        {
+            continue;
+        }
+
+        PDFTakeoffProperty property;
+        property.name = loader.readTextStringFromDictionary(dictionary, "N", QString()).trimmed();
+        property.value = loader.readTextStringFromDictionary(dictionary, "V", QString()).trimmed();
+        property.unit = loader.readTextStringFromDictionary(dictionary, "U", QString()).trimmed();
+        if (!property.name.isEmpty())
+        {
+            properties.push_back(std::move(property));
+        }
+    }
+
+    return properties;
+}
 
 QString PDFTakeoffItemsHelper::getNameKey(const QString& name)
 {
@@ -140,6 +202,16 @@ void PDFTakeoffItemsHelper::writeItem(PDFDocumentBuilder* builder, const PDFDict
         factory << item.assemblyId;
     }
     factory.endDictionaryItem();
+    factory.beginDictionaryItem("Properties");
+    if (item.properties.empty())
+    {
+        factory << nullptr;
+    }
+    else
+    {
+        writeProperties(factory, item.properties, true);
+    }
+    factory.endDictionaryItem();
     factory.endDictionary();
     factory.endDictionaryItem();
 
@@ -190,6 +262,46 @@ void PDFTakeoffItemsHelper::writeItem(PDFDocumentBuilder* builder, const PDFDict
     builder->updateAnnotationAppearanceStreams(annotation);
 }
 
+bool PDFTakeoffProperty::isFormula() const
+{
+    return value.trimmed().startsWith(QChar('='));
+}
+
+QString PDFTakeoffProperty::getFormula() const
+{
+    const QString trimmedValue = value.trimmed();
+    return trimmedValue.startsWith(QChar('=')) ? trimmedValue.mid(1).trimmed() : QString();
+}
+
+QJsonObject PDFTakeoffProperty::toJson() const
+{
+    QJsonObject object;
+    object["name"] = name.trimmed();
+    object["value"] = value.trimmed();
+    if (!unit.trimmed().isEmpty())
+    {
+        object["unit"] = unit.trimmed();
+    }
+    return object;
+}
+
+PDFTakeoffProperty PDFTakeoffProperty::fromJson(const QJsonObject& object)
+{
+    PDFTakeoffProperty property;
+    property.name = object["name"].toString().trimmed();
+    const QJsonValue value = object["value"];
+    property.value = value.isDouble() ? QString::number(value.toDouble(), 'g', 12) : value.toString().trimmed();
+    property.unit = object["unit"].toString().trimmed();
+    return property;
+}
+
+const PDFTakeoffProperty* PDFTakeoffItem::findProperty(const QString& propertyName) const
+{
+    const QString key = PDFTakeoffItemsHelper::getNameKey(propertyName);
+    auto it = std::find_if(properties.cbegin(), properties.cend(), [&key](const PDFTakeoffProperty& property) { return PDFTakeoffItemsHelper::getNameKey(property.name) == key; });
+    return it != properties.cend() ? &*it : nullptr;
+}
+
 QString PDFTakeoffItem::getPath() const
 {
     const QString trimmedName = name.trimmed();
@@ -220,6 +332,15 @@ QJsonObject PDFTakeoffItem::toJson() const
     if (!assemblyId.isEmpty())
     {
         object["assembly"] = assemblyId;
+    }
+    if (!properties.empty())
+    {
+        QJsonArray propertiesArray;
+        for (const PDFTakeoffProperty& property : properties)
+        {
+            propertiesArray.append(property.toJson());
+        }
+        object["properties"] = propertiesArray;
     }
     return object;
 }
@@ -253,6 +374,16 @@ PDFTakeoffItem PDFTakeoffItem::fromJson(const QJsonObject& object)
     }
 
     item.assemblyId = object["assembly"].toString();
+
+    for (const QJsonValue& value : object["properties"].toArray())
+    {
+        PDFTakeoffProperty property = PDFTakeoffProperty::fromJson(value.toObject());
+        if (!property.name.isEmpty() && !item.findProperty(property.name))
+        {
+            item.properties.push_back(std::move(property));
+        }
+    }
+
     return item;
 }
 
@@ -520,7 +651,8 @@ PDFTakeoffItemLibrary PDFTakeoffItemLibrary::createExample(const PDFEstimateLibr
 {
     PDFTakeoffItemLibrary library;
 
-    auto addItem = [&](const QString& name, const QString& folder, PDFTakeoffItemKind kind, QColor color, PDFTakeoffMarkerShape shape, const QString& description)
+    auto addItem = [&](const QString& name, const QString& folder, PDFTakeoffItemKind kind, QColor color, PDFTakeoffMarkerShape shape, const QString& description,
+                       PDFTakeoffPropertyList properties = PDFTakeoffPropertyList())
     {
         PDFTakeoffItem item;
         item.id = PDFEstimateLibrary::createId();
@@ -530,6 +662,7 @@ PDFTakeoffItemLibrary PDFTakeoffItemLibrary::createExample(const PDFEstimateLibr
         item.color = color;
         item.shape = shape;
         item.description = description;
+        item.properties = std::move(properties);
 
         if (estimateLibrary)
         {
@@ -546,16 +679,25 @@ PDFTakeoffItemLibrary PDFTakeoffItemLibrary::createExample(const PDFEstimateLibr
     const QString siteLighting = PDFTranslationContext::tr("Site Lighting");
     const QString siteWork = PDFTranslationContext::tr("Site Work");
 
+    // Concrete of the pole base, spoil of the trench and asphalt of the patch by formulas
     addItem(QStringLiteral("SL1"), siteLighting + QStringLiteral("/") + PDFTranslationContext::tr("Poles"), PDFTakeoffItemKind::Count, QColor(220, 30, 30), PDFTakeoffMarkerShape::Circle,
-            PDFTranslationContext::tr("Pole light with the base"));
+            PDFTranslationContext::tr("Pole light with the base"),
+            { { PDFTranslationContext::tr("Base Diameter"), QStringLiteral("24"), PDFTranslationContext::tr("in") },
+              { PDFTranslationContext::tr("Base Depth"), QStringLiteral("8"), PDFTranslationContext::tr("ft") },
+              { PDFTranslationContext::tr("Concrete"), QString("= Pi * ([%1] / 24) ^ 2 * [%2] / 27").arg(PDFTranslationContext::tr("Base Diameter"), PDFTranslationContext::tr("Base Depth")), PDFTranslationContext::tr("CY") } });
     addItem(QStringLiteral("WP1"), siteLighting + QStringLiteral("/") + PDFTranslationContext::tr("Building Mounted"), PDFTakeoffItemKind::Count, QColor(30, 90, 220), PDFTakeoffMarkerShape::Triangle,
             PDFTranslationContext::tr("Wall pack"));
     addItem(PDFTranslationContext::tr("Pull Box"), siteLighting + QStringLiteral("/") + PDFTranslationContext::tr("Boxes"), PDFTakeoffItemKind::Count, QColor(140, 60, 180), PDFTakeoffMarkerShape::Square,
             QString());
     addItem(PDFTranslationContext::tr("Trench"), siteWork + QStringLiteral("/") + PDFTranslationContext::tr("Trenching"), PDFTakeoffItemKind::Length, QColor(230, 120, 0), PDFTakeoffMarkerShape::Circle,
-            PDFTranslationContext::tr("Trench with conduit and wire"));
+            PDFTranslationContext::tr("Trench with conduit and wire"),
+            { { PDFTranslationContext::tr("Width"), QStringLiteral("12"), PDFTranslationContext::tr("in") },
+              { PDFTranslationContext::tr("Depth"), QStringLiteral("24"), PDFTranslationContext::tr("in") },
+              { PDFTranslationContext::tr("Spoil"), QString("= [LengthFt] * [%1] / 12 * [%2] / 12 / 27").arg(PDFTranslationContext::tr("Width"), PDFTranslationContext::tr("Depth")), PDFTranslationContext::tr("CY") } });
     addItem(PDFTranslationContext::tr("Asphalt Restoration"), siteWork + QStringLiteral("/") + PDFTranslationContext::tr("Restoration"), PDFTakeoffItemKind::Area, QColor(90, 90, 90), PDFTakeoffMarkerShape::Circle,
-            QString());
+            QString(),
+            { { PDFTranslationContext::tr("Thickness"), QStringLiteral("3"), PDFTranslationContext::tr("in") },
+              { PDFTranslationContext::tr("Asphalt"), QString("= [AreaSqFt] * [%1] / 12 * 145 / 2000").arg(PDFTranslationContext::tr("Thickness")), PDFTranslationContext::tr("tons") } });
 
     return library;
 }
@@ -594,6 +736,8 @@ PDFTakeoffItemAssignment PDFTakeoffItems::getAssignment(const PDFObjectStorage* 
     assignment.folder = PDFTakeoffItemLibrary::normalizeFolder(loader.readTextStringFromDictionary(dictionary, "Folder", QString()));
     assignment.assemblyId = loader.readTextStringFromDictionary(dictionary, "Assembly", QString()).trimmed();
     assignment.kind = getKindFromKey(QString::fromLatin1(loader.readNameFromDictionary(dictionary, "Kind")));
+    assignment.properties = PDFTakeoffItemsHelper::readProperties(storage, dictionary->get("Properties"));
+    assignment.inputs = PDFTakeoffItemsHelper::readProperties(storage, dictionary->get("Inputs"));
     return assignment;
 }
 
@@ -693,6 +837,144 @@ int PDFTakeoffItems::clearItem(PDFDocumentBuilder* builder, const PDFDocument* d
     }
 
     return count;
+}
+
+int PDFTakeoffItems::setInputs(PDFDocumentBuilder* builder,
+                               const PDFDocument* document,
+                               const std::vector<PDFObjectReference>& annotations,
+                               const PDFTakeoffPropertyList& inputs)
+{
+    if (!builder || !document)
+    {
+        return 0;
+    }
+
+    int count = 0;
+    const PDFObjectStorage* storage = &document->getStorage();
+    for (const PDFObjectReference& annotation : annotations)
+    {
+        const PDFDictionary* dictionary = storage->getDictionaryFromObject(storage->getObject(annotation));
+        const PDFTakeoffItemAssignment assignment = getAssignment(storage, dictionary);
+        if (!assignment.isValid())
+        {
+            continue;
+        }
+
+        PDFTakeoffPropertyList newInputs = assignment.inputs;
+        for (const PDFTakeoffProperty& input : inputs)
+        {
+            const QString key = PDFTakeoffItemsHelper::getNameKey(input.name);
+            if (key.isEmpty())
+            {
+                continue;
+            }
+
+            auto it = std::find_if(newInputs.begin(), newInputs.end(), [&key](const PDFTakeoffProperty& property) { return PDFTakeoffItemsHelper::getNameKey(property.name) == key; });
+            if (input.value.trimmed().isEmpty())
+            {
+                if (it != newInputs.end())
+                {
+                    newInputs.erase(it);
+                }
+            }
+            else if (it != newInputs.end())
+            {
+                it->value = input.value.trimmed();
+            }
+            else
+            {
+                PDFTakeoffProperty newInput;
+                newInput.name = input.name.trimmed();
+                newInput.value = input.value.trimmed();
+                newInputs.push_back(std::move(newInput));
+            }
+        }
+
+        if (newInputs == assignment.inputs)
+        {
+            continue;
+        }
+
+        PDFObjectFactory factory;
+        factory.beginDictionary();
+        factory.beginDictionaryItem(TAKEOFF_ITEM_KEY);
+        factory.beginDictionary();
+        factory.beginDictionaryItem("Inputs");
+        if (newInputs.empty())
+        {
+            factory << nullptr;
+        }
+        else
+        {
+            PDFTakeoffItemsHelper::writeProperties(factory, newInputs, false);
+        }
+        factory.endDictionaryItem();
+        factory.endDictionary();
+        factory.endDictionaryItem();
+        factory.endDictionary();
+
+        // The item entry can be an indirect object, then the merge would replace the reference
+        if (dictionary->get(TAKEOFF_ITEM_KEY).isReference())
+        {
+            const PDFObjectReference itemReference = dictionary->get(TAKEOFF_ITEM_KEY).getReference();
+            PDFObjectFactory itemFactory;
+            itemFactory.beginDictionary();
+            itemFactory.beginDictionaryItem("Inputs");
+            if (newInputs.empty())
+            {
+                itemFactory << nullptr;
+            }
+            else
+            {
+                PDFTakeoffItemsHelper::writeProperties(itemFactory, newInputs, false);
+            }
+            itemFactory.endDictionaryItem();
+            itemFactory.endDictionary();
+            builder->mergeTo(itemReference, itemFactory.takeObject());
+        }
+        else
+        {
+            builder->mergeTo(annotation, factory.takeObject());
+        }
+        ++count;
+    }
+
+    return count;
+}
+
+QString PDFTakeoffItems::validateProperties(const PDFTakeoffPropertyList& properties)
+{
+    std::set<QString> names;
+    for (const PDFTakeoffProperty& property : properties)
+    {
+        const QString key = PDFTakeoffItemsHelper::getNameKey(property.name);
+        if (key.isEmpty())
+        {
+            return PDFTranslationContext::tr("A property has no name.");
+        }
+
+        if (!names.insert(key).second)
+        {
+            return PDFTranslationContext::tr("Property '%1' is defined twice.").arg(property.name.trimmed());
+        }
+
+        if (property.isFormula())
+        {
+            const QString formula = property.getFormula();
+            if (formula.isEmpty())
+            {
+                return PDFTranslationContext::tr("Formula of the property '%1' is empty.").arg(property.name.trimmed());
+            }
+
+            const PDFExpression expression = PDFExpression::parse(formula);
+            if (!expression.isValid())
+            {
+                return PDFTranslationContext::tr("Formula of the property '%1': %2").arg(property.name.trimmed(), expression.getError());
+            }
+        }
+    }
+
+    return QString();
 }
 
 std::vector<PDFObjectReference> PDFTakeoffItems::getItemAnnotations(const PDFDocument* document, const QString& itemId)
@@ -883,6 +1165,7 @@ PDFTakeoffItemList PDFTakeoffItems::getDocumentItems(const PDFDocument* document
             item.folder = assignment.folder;
             item.kind = assignment.kind;
             item.assemblyId = assignment.assemblyId;
+            item.properties = assignment.properties;
 
             PDFDocumentDataLoaderDecorator loader(storage);
             const std::vector<PDFReal> color = loader.readNumberArrayFromDictionary(dictionary, "C");
@@ -1135,6 +1418,16 @@ QJsonObject PDFTakeoffItems::createLibraryDescription(const PDFTakeoffItemLibrar
                 object["unitPrice"] = estimateLibrary->getUnitPrice(*assembly);
             }
 
+            if (!item->properties.empty())
+            {
+                QJsonArray propertiesArray;
+                for (const PDFTakeoffProperty& property : item->properties)
+                {
+                    propertiesArray.append(property.toJson());
+                }
+                object["properties"] = propertiesArray;
+            }
+
             itemsArray.append(object);
         }
     }
@@ -1142,6 +1435,253 @@ QJsonObject PDFTakeoffItems::createLibraryDescription(const PDFTakeoffItemLibrar
     QJsonObject result;
     result["items"] = itemsArray;
     return result;
+}
+
+PDFTakeoffFormulaContext::PDFTakeoffFormulaContext(const PDFMarkupsListItem& markup) :
+    m_markup(&markup),
+    m_properties(getEffectiveProperties(markup.takeoffProperties, markup.takeoffInputs))
+{
+
+}
+
+PDFTakeoffFormulaContext::PDFTakeoffFormulaContext(const PDFMarkupsSummaryItem& row) :
+    m_row(&row),
+    m_properties(row.takeoffProperties)
+{
+
+}
+
+void PDFTakeoffFormulaContext::setQuantity(PDFReal quantity)
+{
+    if (quantity != m_quantity && !(std::isnan(quantity) && std::isnan(m_quantity)))
+    {
+        m_quantity = quantity;
+        m_propertyCache.clear();
+    }
+}
+
+PDFTakeoffPropertyList PDFTakeoffFormulaContext::getEffectiveProperties(const PDFTakeoffPropertyList& properties, const PDFTakeoffPropertyList& inputs)
+{
+    PDFTakeoffPropertyList result = properties;
+    for (const PDFTakeoffProperty& input : inputs)
+    {
+        const QString key = PDFTakeoffItemsHelper::getNameKey(input.name);
+        auto it = std::find_if(result.begin(), result.end(), [&key](const PDFTakeoffProperty& property) { return PDFTakeoffItemsHelper::getNameKey(property.name) == key; });
+        if (it != result.end())
+        {
+            it->value = input.value;
+        }
+        else if (!key.isEmpty())
+        {
+            result.push_back(input);
+        }
+    }
+    return result;
+}
+
+PDFTakeoffFormulaContext::Value PDFTakeoffFormulaContext::getPlainValue(const QString& value)
+{
+    const QString trimmedValue = value.trimmed();
+    if (trimmedValue.isEmpty())
+    {
+        return Value::createBlank();
+    }
+
+    PDFReal number = 0.0;
+    const Value textValue = Value::createText(trimmedValue);
+    if (textValue.toNumber(number))
+    {
+        return Value::createNumber(number);
+    }
+
+    return textValue;
+}
+
+const PDFExpression& PDFTakeoffFormulaContext::getExpression(const QString& formula) const
+{
+    auto it = m_expressions.find(formula);
+    if (it == m_expressions.end())
+    {
+        it = m_expressions.emplace(formula, PDFExpression::parse(formula)).first;
+    }
+    return it->second;
+}
+
+PDFTakeoffFormulaContext::Value PDFTakeoffFormulaContext::evaluate(const QString& formula) const
+{
+    const QString trimmedFormula = formula.trimmed();
+    if (trimmedFormula.isEmpty())
+    {
+        return Value::createBlank();
+    }
+
+    const PDFExpression& expression = getExpression(trimmedFormula);
+    if (!expression.isValid())
+    {
+        return Value::createError(expression.getError());
+    }
+
+    return expression.evaluate([this](const QString& name) { return getVariable(name); });
+}
+
+PDFTakeoffFormulaContext::Value PDFTakeoffFormulaContext::getQuantityValue(const QString& key, bool& found) const
+{
+    found = true;
+    if (key == QLatin1String("qty") || key == QLatin1String("quantity"))
+    {
+        return std::isnan(m_quantity) ? Value::createBlank() : Value::createNumber(m_quantity);
+    }
+
+    if (m_markup)
+    {
+        return PDFMarkupColumnSet::getBuiltInValue(*m_markup, key, found);
+    }
+
+    Q_ASSERT(m_row);
+    const PDFMarkupsSummaryItem& row = *m_row;
+    auto number = [](bool hasValue, PDFReal value) { return hasValue ? Value::createNumber(value) : Value::createBlank(); };
+    auto length = [&](const QString& unit)
+    {
+        PDFReal result = 0.0;
+        return row.hasLength && PDFEstimator::convertLength(row.length, row.lengthUnit, unit, result) ? Value::createNumber(result) : Value::createBlank();
+    };
+    auto perimeter = [&](const QString& unit) { return row.hasArea ? length(unit) : Value::createBlank(); };
+    auto area = [&](const QString& unit)
+    {
+        PDFReal result = 0.0;
+        return row.hasArea && PDFEstimator::convertArea(row.area, row.areaUnit, unit, result) ? Value::createNumber(result) : Value::createBlank();
+    };
+
+    if (key == QLatin1String("length")) { return number(row.hasLength, row.length); }
+    if (key == QLatin1String("perimeter")) { return number(row.hasArea && row.hasLength, row.length); }
+    if (key == QLatin1String("area")) { return number(row.hasArea, row.area); }
+    if (key == QLatin1String("count")) { return Value::createNumber(PDFReal(row.count)); }
+    if (key == QLatin1String("lengthft")) { return length(QStringLiteral("ft")); }
+    if (key == QLatin1String("perimeterft")) { return perimeter(QStringLiteral("ft")); }
+    if (key == QLatin1String("areasqft")) { return area(QStringLiteral("sq ft")); }
+    if (key == QLatin1String("lengthm")) { return length(QStringLiteral("m")); }
+    if (key == QLatin1String("perimeterm")) { return perimeter(QStringLiteral("m")); }
+    if (key == QLatin1String("areasqm")) { return area(QStringLiteral("sq m")); }
+    if (key == QLatin1String("type")) { return row.label.isEmpty() ? Value::createBlank() : Value::createText(row.label); }
+    if (key == QLatin1String("space")) { return row.space.isEmpty() ? Value::createBlank() : Value::createText(row.space); }
+
+    found = false;
+    return Value::createBlank();
+}
+
+PDFTakeoffFormulaContext::Value PDFTakeoffFormulaContext::getColumnValue(const QString& name, bool& found) const
+{
+    found = false;
+    const PDFMarkupColumnsPtr& columns = m_markup ? m_markup->columns : m_row->columns;
+    if (!columns)
+    {
+        return Value::createBlank();
+    }
+
+    const QString key = PDFTakeoffItemsHelper::getNameKey(name);
+    for (size_t i = 0; i < columns->size(); ++i)
+    {
+        if (PDFTakeoffItemsHelper::getNameKey((*columns)[i].name) != key)
+        {
+            continue;
+        }
+
+        found = true;
+        if (m_markup)
+        {
+            if (i >= m_markup->columnValues.size() || !m_markup->columnValues[i].applies)
+            {
+                return Value::createBlank();
+            }
+
+            const PDFMarkupColumnValue& columnValue = m_markup->columnValues[i];
+            if (!columnValue.error.isEmpty())
+            {
+                return Value::createError(columnValue.error);
+            }
+            if (columnValue.hasNumber())
+            {
+                return Value::createNumber(columnValue.number);
+            }
+            return columnValue.text.isEmpty() ? Value::createBlank() : Value::createText(columnValue.text);
+        }
+
+        const PDFReal total = i < m_row->columnTotals.size() ? m_row->columnTotals[i] : qQNaN();
+        return std::isnan(total) ? Value::createBlank() : Value::createNumber(total);
+    }
+
+    return Value::createBlank();
+}
+
+PDFTakeoffFormulaContext::Value PDFTakeoffFormulaContext::getPropertyValue(const QString& propertyName, bool& found) const
+{
+    const QString key = PDFTakeoffItemsHelper::getNameKey(propertyName);
+    auto it = std::find_if(m_properties.cbegin(), m_properties.cend(), [&key](const PDFTakeoffProperty& property) { return PDFTakeoffItemsHelper::getNameKey(property.name) == key; });
+    found = it != m_properties.cend();
+    if (!found)
+    {
+        return Value::createBlank();
+    }
+
+    if (!it->isFormula())
+    {
+        return getPlainValue(it->value);
+    }
+
+    auto cacheIt = m_propertyCache.find(key);
+    if (cacheIt != m_propertyCache.cend())
+    {
+        return cacheIt->second;
+    }
+
+    if (m_evaluatingProperties.count(key))
+    {
+        return Value::createError(PDFTranslationContext::tr("Circular reference of the property '%1'").arg(it->name));
+    }
+
+    m_evaluatingProperties.insert(key);
+    Value value = evaluate(it->getFormula());
+    m_evaluatingProperties.erase(key);
+
+    if (value.isError() && !value.text.startsWith(it->name))
+    {
+        value = Value::createError(QString("%1: %2").arg(it->name, value.text));
+    }
+
+    m_propertyCache[key] = value;
+    return value;
+}
+
+PDFTakeoffFormulaContext::Value PDFTakeoffFormulaContext::getVariable(const QString& name) const
+{
+    const QString key = name.simplified().toLower();
+
+    bool found = false;
+    Value value = getQuantityValue(key, found);
+    if (found)
+    {
+        return value;
+    }
+
+    value = getPropertyValue(name, found);
+    if (found)
+    {
+        return value;
+    }
+
+    value = getColumnValue(name, found);
+    if (found)
+    {
+        return value;
+    }
+
+    // Other built-in names of the markups (sheet, layer, author, ...) are blank for a row
+    if (m_row && PDFMarkupColumnSet::getBuiltInNames().contains(name.simplified(), Qt::CaseInsensitive))
+    {
+        return Value::createBlank();
+    }
+
+    return Value::createError(PDFTranslationContext::tr("Unknown name '%1'").arg(name));
 }
 
 }   // namespace pdf

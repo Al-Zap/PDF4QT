@@ -77,11 +77,21 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFCostItem
 };
 
 /// Item of an assembly with its quantity per unit of the assembly (2 hours of labor
-/// per fixture, 1.1 ft of wire per foot of the trench, ...)
+/// per fixture, 1.1 ft of wire per foot of the trench, ...), or with a formula,
+/// which gives the quantity of the item for each markup ("Ceil([Length] / 10)"
+/// couplings, "[Length] * [Width] * [Depth] / 27" cubic yards of spoil), see
+/// PDFTakeoffFormulaContext for the names, which the formula can use.
 struct PDF4QTLIBCORESHARED_EXPORT PDFAssemblyComponent
 {
     QString itemId;
     PDFReal quantity = 1.0;
+    QString formula;            ///< Quantity of the item for each markup (empty = quantity per unit of the assembly)
+    PDFReal wastePercent = 0.0; ///< Waste added to the quantity (10 % = 1.1 times the quantity)
+
+    bool hasFormula() const { return !formula.trimmed().isEmpty(); }
+
+    /// Returns the factor of the waste (1.1 for 10 %)
+    PDFReal getWasteFactor() const { return 1.0 + wastePercent / 100.0; }
 
     bool operator==(const PDFAssemblyComponent&) const = default;
 };
@@ -126,7 +136,9 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateLibrary
     /// Returns the assemblies, whose name is the label of the takeoff
     std::vector<const PDFAssembly*> findAssembliesByName(const QString& label) const;
 
-    /// Returns the price of one unit of the assembly (sum of the components)
+    /// Returns the price of one unit of the assembly (sum of the components with
+    /// their waste; components with a formula are not included, their quantity
+    /// depends on the markups)
     PDFReal getUnitPrice(const PDFAssembly& assembly) const;
 
     /// Removes the item and its use in the assemblies
@@ -172,7 +184,9 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateLine
     PDFReal unitCost = 0.0;
     PDFReal total = 0.0;
     bool priced = false;            ///< False for a takeoff row without a price
-    QString note;                   ///< Why the row is not priced
+    QString note;                   ///< Why the row is not priced, or the error of the formula of a priced row
+    QString formula;                ///< Formula of the component, which gave the quantity (empty, if none)
+    int formulaErrorCount = 0;      ///< Number of markups, for which the formula gave an error (they are not in the quantity)
 };
 
 /// Total of one cost item over the whole estimate (material list)
@@ -199,6 +213,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimate
     PDFReal markup = 0.0;
     PDFReal total = 0.0;
     int unpricedCount = 0;          ///< Number of takeoff rows without a price
+    int formulaErrorCount = 0;      ///< Number of lines, whose formula gave an error
 
     /// Subtotals of the spaces (before the tax and the markup), in the order of the
     /// lines. Empty, if the takeoff is not grouped by the spaces. The markups
@@ -225,7 +240,13 @@ public:
     /// a length and an area only for the measurements, a column total only when
     /// the markups have values of the column, see PDFMarkupColumn). Lengths and
     /// areas are converted to the unit of the assembly.
-    static PDFEstimate calculate(const PDFEstimateLibrary& library, const PDFMarkupsSummaryItems& takeoff);
+    /// Components with a formula are evaluated for each markup of the row (when
+    /// the markups are given; PDFMarkupsSummaryItem::markupIndices are the indices
+    /// into them) and summed, otherwise once with the totals of the row.
+    /// \param library Price library
+    /// \param takeoff Takeoff summary
+    /// \param markups Markups, which have been summarized (can be nullptr)
+    static PDFEstimate calculate(const PDFEstimateLibrary& library, const PDFMarkupsSummaryItems& takeoff, const PDFMarkupsListItems* markups = nullptr);
 
     /// Prices the markups (takeoff summary of the markups)
     /// \param library Price library

@@ -23,6 +23,7 @@
 #include "pdfestimatelibrarydialog.h"
 #include "pdfwidgetutils.h"
 #include "pdfutils.h"
+#include "pdfexpression.h"
 
 #include <QDir>
 #include <QFile>
@@ -68,6 +69,8 @@ public:
         ComponentColumnUnit,
         ComponentColumnUnitCost,
         ComponentColumnExtended,
+        ComponentColumnWaste,
+        ComponentColumnFormula,
         ComponentColumnCount
     };
 
@@ -206,7 +209,7 @@ PDFEstimateLibraryDialog::PDFEstimateLibraryDialog(pdf::PDFEstimateLibrary libra
     m_componentsTable = new QTableWidget(m_assemblyEditor);
     m_componentsTable->setObjectName("assemblyComponentsTable");
     m_componentsTable->setColumnCount(PDFEstimateLibraryDialogHelper::ComponentColumnCount);
-    m_componentsTable->setHorizontalHeaderLabels({ tr("Item"), tr("Qty per Unit"), tr("Unit"), tr("Unit Cost"), tr("Extended") });
+    m_componentsTable->setHorizontalHeaderLabels({ tr("Item"), tr("Qty per Unit"), tr("Unit"), tr("Unit Cost"), tr("Extended"), tr("Waste %"), tr("Formula (per markup)") });
     m_componentsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_componentsTable->setSelectionMode(QAbstractItemView::SingleSelection);
     m_componentsTable->verticalHeader()->hide();
@@ -215,6 +218,12 @@ PDFEstimateLibraryDialog::PDFEstimateLibraryDialog(pdf::PDFEstimateLibrary libra
     m_componentsTable->setColumnWidth(PDFEstimateLibraryDialogHelper::ComponentColumnUnit, characterWidth * 6);
     m_componentsTable->setColumnWidth(PDFEstimateLibraryDialogHelper::ComponentColumnUnitCost, characterWidth * 12);
     m_componentsTable->setColumnWidth(PDFEstimateLibraryDialogHelper::ComponentColumnExtended, characterWidth * 12);
+    m_componentsTable->setColumnWidth(PDFEstimateLibraryDialogHelper::ComponentColumnWaste, characterWidth * 8);
+    m_componentsTable->setColumnWidth(PDFEstimateLibraryDialogHelper::ComponentColumnFormula, characterWidth * 28);
+    m_componentsTable->horizontalHeaderItem(PDFEstimateLibraryDialogHelper::ComponentColumnFormula)->setToolTip(
+        tr("Quantity of the item for each markup instead of the quantity per unit, for example Ceil([Length] / 10) or "
+           "[Length] * [Width] * [Depth] / 27. It can use Qty (quantity of the assembly), Length, Area, Perimeter, Count, "
+           "the properties of the takeoff item and the custom columns."));
 
     m_addComponentComboBox = new QComboBox(m_assemblyEditor);
     m_addComponentComboBox->setObjectName("addComponentComboBox");
@@ -394,6 +403,22 @@ void PDFEstimateLibraryDialog::selectAssembly(const QString& id)
         m_assembliesList->setCurrentRow(int(std::distance(m_library.assemblies.cbegin(), it)));
         updateAssemblyEditor();
     }
+}
+
+QString PDFEstimateLibraryDialog::getExtendedText(const pdf::PDFAssemblyComponent& component) const
+{
+    const pdf::PDFCostItem* costItem = m_library.findItem(component.itemId);
+    if (!costItem)
+    {
+        return QString();
+    }
+
+    if (component.hasFormula())
+    {
+        return tr("by formula");
+    }
+
+    return pdf::PDFEstimator::formatCurrency(costItem->unitCost * component.quantity * component.getWasteFactor());
 }
 
 void PDFEstimateLibraryDialog::addComponent(const QString& itemId, pdf::PDFReal quantity)
@@ -643,7 +668,7 @@ void PDFEstimateLibraryDialog::updateComponentsTable()
                 const pdf::PDFCostItem* costItem = m_library.findItem(selectedAssembly->components[row].itemId);
                 m_componentsTable->item(row, PDFEstimateLibraryDialogHelper::ComponentColumnUnit)->setText(costItem ? costItem->unit : QString());
                 m_componentsTable->item(row, PDFEstimateLibraryDialogHelper::ComponentColumnUnitCost)->setText(costItem ? pdf::PDFEstimator::formatCurrency(costItem->unitCost) : QString());
-                m_componentsTable->item(row, PDFEstimateLibraryDialogHelper::ComponentColumnExtended)->setText(costItem ? pdf::PDFEstimator::formatCurrency(costItem->unitCost * selectedAssembly->components[row].quantity) : QString());
+                m_componentsTable->item(row, PDFEstimateLibraryDialogHelper::ComponentColumnExtended)->setText(getExtendedText(selectedAssembly->components[row]));
                 updateUnitPrice();
             }
         });
@@ -662,8 +687,7 @@ void PDFEstimateLibraryDialog::updateComponentsTable()
             if (selectedAssembly && size_t(row) < selectedAssembly->components.size())
             {
                 selectedAssembly->components[row].quantity = value;
-                const pdf::PDFCostItem* costItem = m_library.findItem(selectedAssembly->components[row].itemId);
-                m_componentsTable->item(row, PDFEstimateLibraryDialogHelper::ComponentColumnExtended)->setText(costItem ? pdf::PDFEstimator::formatCurrency(costItem->unitCost * value) : QString());
+                m_componentsTable->item(row, PDFEstimateLibraryDialogHelper::ComponentColumnExtended)->setText(getExtendedText(selectedAssembly->components[row]));
                 updateUnitPrice();
             }
         });
@@ -671,7 +695,47 @@ void PDFEstimateLibraryDialog::updateComponentsTable()
 
         m_componentsTable->setItem(row, PDFEstimateLibraryDialogHelper::ComponentColumnUnit, PDFEstimateLibraryDialogHelper::createReadOnlyCell(item ? item->unit : QString()));
         m_componentsTable->setItem(row, PDFEstimateLibraryDialogHelper::ComponentColumnUnitCost, PDFEstimateLibraryDialogHelper::createReadOnlyCell(item ? pdf::PDFEstimator::formatCurrency(item->unitCost) : QString()));
-        m_componentsTable->setItem(row, PDFEstimateLibraryDialogHelper::ComponentColumnExtended, PDFEstimateLibraryDialogHelper::createReadOnlyCell(item ? pdf::PDFEstimator::formatCurrency(item->unitCost * component.quantity) : QString()));
+        m_componentsTable->setItem(row, PDFEstimateLibraryDialogHelper::ComponentColumnExtended, PDFEstimateLibraryDialogHelper::createReadOnlyCell(getExtendedText(component)));
+
+        QDoubleSpinBox* wasteSpinBox = new QDoubleSpinBox(m_componentsTable);
+        wasteSpinBox->setFrame(false);
+        wasteSpinBox->setRange(0.0, 1000.0);
+        wasteSpinBox->setDecimals(1);
+        wasteSpinBox->setButtonSymbols(QAbstractSpinBox::NoButtons);
+        wasteSpinBox->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        wasteSpinBox->setValue(component.wastePercent);
+        connect(wasteSpinBox, &QDoubleSpinBox::valueChanged, this, [this, row](double value)
+        {
+            pdf::PDFAssembly* selectedAssembly = getSelectedAssemblyMutable();
+            if (selectedAssembly && size_t(row) < selectedAssembly->components.size())
+            {
+                selectedAssembly->components[row].wastePercent = value;
+                m_componentsTable->item(row, PDFEstimateLibraryDialogHelper::ComponentColumnExtended)->setText(getExtendedText(selectedAssembly->components[row]));
+                updateUnitPrice();
+            }
+        });
+        m_componentsTable->setCellWidget(row, PDFEstimateLibraryDialogHelper::ComponentColumnWaste, wasteSpinBox);
+
+        QLineEdit* formulaEdit = new QLineEdit(component.formula, m_componentsTable);
+        formulaEdit->setFrame(false);
+        formulaEdit->setPlaceholderText(tr("Qty x quantity per unit"));
+        connect(formulaEdit, &QLineEdit::textEdited, this, [this, row, formulaEdit, quantitySpinBox](const QString& text)
+        {
+            pdf::PDFAssembly* selectedAssembly = getSelectedAssemblyMutable();
+            if (selectedAssembly && size_t(row) < selectedAssembly->components.size())
+            {
+                pdf::PDFAssemblyComponent& editedComponent = selectedAssembly->components[row];
+                editedComponent.formula = text.trimmed();
+                const pdf::PDFExpression expression = pdf::PDFExpression::parse(editedComponent.formula);
+                formulaEdit->setToolTip(editedComponent.hasFormula() && !expression.isValid() ? expression.getError() : QString());
+                formulaEdit->setStyleSheet(editedComponent.hasFormula() && !expression.isValid() ? QStringLiteral("color: red") : QString());
+                quantitySpinBox->setEnabled(!editedComponent.hasFormula());
+                m_componentsTable->item(row, PDFEstimateLibraryDialogHelper::ComponentColumnExtended)->setText(getExtendedText(editedComponent));
+                updateUnitPrice();
+            }
+        });
+        quantitySpinBox->setEnabled(!component.hasFormula());
+        m_componentsTable->setCellWidget(row, PDFEstimateLibraryDialogHelper::ComponentColumnFormula, formulaEdit);
     }
 
     if (currentRow >= 0 && currentRow < componentCount)

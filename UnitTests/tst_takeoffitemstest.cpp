@@ -22,6 +22,7 @@
 
 #include "pdftakeoffitems.h"
 #include "pdftakeoffitemswidget.h"
+#include "pdfestimatelibrarydialog.h"
 #include "pdfmarkupslist.h"
 #include "pdfestimate.h"
 #include "pdfannotation.h"
@@ -39,6 +40,9 @@
 #include <QtTest>
 #include <QBuffer>
 #include <QComboBox>
+#include <QDoubleSpinBox>
+#include <QPushButton>
+#include <QTableWidget>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLineEdit>
@@ -81,6 +85,11 @@ private slots:
     void documentItems();
     void libraryDescription();
     void dialogs();
+    void propertiesJson();
+    void propertiesInMarkups();
+    void formulaContext();
+    void estimateFormulas();
+    void propertiesDialogs();
     void editorWindow();
     void screenshot();
 
@@ -849,6 +858,445 @@ void TakeoffItemsTest::dialogs()
     QCOMPARE(pickDialog.getItemId(), library.findItemByName("WP1")->id);
     pickDialog.setItemId(trenchId);
     QCOMPARE(pickDialog.getItemId(), trenchId);
+}
+
+void TakeoffItemsTest::propertiesJson()
+{
+    PDFTakeoffItem item = createItem("Trench", PDFTakeoffItemKind::Length, "Site Work");
+    item.properties = { { "Depth", "24", "in" }, { "Width", "12", "in" }, { "Spoil", "= [LengthFt] * [Width] / 12 * [Depth] / 12 / 27", "CY" } };
+    QCOMPARE(PDFTakeoffItem::fromJson(item.toJson()), item);
+    QVERIFY(item.findProperty(" depth "));
+    QVERIFY(item.findProperty("SPOIL")->isFormula());
+    QCOMPARE(item.findProperty("Spoil")->getFormula(), QString("[LengthFt] * [Width] / 12 * [Depth] / 12 / 27"));
+    QVERIFY(!item.findProperty("Depth")->isFormula());
+    QVERIFY(!item.findProperty("Length"));
+
+    // Numbers in the JSON are accepted, duplicate names are dropped
+    QJsonObject object = item.toJson();
+    QJsonArray properties = object["properties"].toArray();
+    properties.append(QJsonObject{ { "name", "Conductors" }, { "value", 3 } });
+    properties.append(QJsonObject{ { "name", " depth" }, { "value", "36" } });
+    object["properties"] = properties;
+    const PDFTakeoffItem readItem = PDFTakeoffItem::fromJson(object);
+    QCOMPARE(readItem.properties.size(), size_t(4));
+    QCOMPARE(readItem.findProperty("Conductors")->value, QString("3"));
+    QCOMPARE(readItem.findProperty("Depth")->value, QString("24"));
+
+    // Library round trip keeps the properties
+    PDFTakeoffItemLibrary library;
+    library.items.push_back(item);
+    bool ok = false;
+    QCOMPARE(PDFTakeoffItemLibrary::fromJson(library.toJson(), &ok), library);
+    QVERIFY(ok);
+
+    // Validation
+    QVERIFY(PDFTakeoffItems::validateProperties(item.properties).isEmpty());
+    QVERIFY(!PDFTakeoffItems::validateProperties({ { "", "1", "" } }).isEmpty());
+    QVERIFY(!PDFTakeoffItems::validateProperties({ { "Depth", "1", "" }, { "DEPTH ", "2", "" } }).isEmpty());
+    QVERIFY(!PDFTakeoffItems::validateProperties({ { "Spoil", "= [Length] *", "" } }).isEmpty());
+    QVERIFY(!PDFTakeoffItems::validateProperties({ { "Spoil", "=", "" } }).isEmpty());
+
+    // The example library has formulas for the concrete, the spoil and the asphalt
+    const PDFTakeoffItemLibrary example = PDFTakeoffItemLibrary::createExample(nullptr);
+    QVERIFY(example.findItemByName("SL1")->findProperty("Concrete")->isFormula());
+    QVERIFY(example.findItemByName("Trench")->findProperty("Spoil")->isFormula());
+    QVERIFY(example.findItemByName("Asphalt Restoration")->findProperty("Asphalt")->isFormula());
+    for (const PDFTakeoffItem& exampleItem : example.items)
+    {
+        QVERIFY2(PDFTakeoffItems::validateProperties(exampleItem.properties).isEmpty(), qPrintable(exampleItem.name));
+    }
+
+    // Library description for the assistants lists the properties
+    const QJsonObject description = PDFTakeoffItems::createLibraryDescription(library, nullptr);
+    QCOMPARE(description["items"].toArray().first().toObject()["properties"].toArray().size(), 3);
+
+    // Assembly components with a formula and a waste
+    PDFAssembly assembly;
+    assembly.id = "a";
+    assembly.name = "Trench";
+    assembly.basis = PDFAssemblyBasis::Length;
+    assembly.unit = "ft";
+    PDFAssemblyComponent component{ "coupling", 1.0 };
+    component.formula = "Ceil([LengthFt] / 10)";
+    component.wastePercent = 5.0;
+    assembly.components = { component, { "wire", 3.0 } };
+    QCOMPARE(PDFAssembly::fromJson(assembly.toJson()), assembly);
+    QVERIFY(!assembly.toJson()["components"].toArray().at(1).toObject().contains("formula"));
+    QVERIFY(!assembly.toJson()["components"].toArray().at(1).toObject().contains("waste"));
+}
+
+void TakeoffItemsTest::propertiesInMarkups()
+{
+    TestDocument test = createTestDocument();
+    PDFTakeoffItem trench = createItem("Trench", PDFTakeoffItemKind::Length);
+    trench.properties = { { "Depth", "24", "in" }, { "Width", "12", "in" }, { "Spoil", "= [LengthFt] * [Width] / 12 * [Depth] / 12 / 27", "CY" } };
+
+    // Second trench of 4 ft
+    PDFDocumentBuilder builder(&test.document);
+    const PDFObjectReference length2 = addLength(builder, test.page, QPointF(100, 400), 288.0, "Conduit");
+    PDFDocument document = builder.build();
+    {
+        PDFDocumentBuilder assignBuilder(&document);
+        QCOMPARE(PDFTakeoffItems::assignItem(&assignBuilder, &document, { test.length, length2 }, trench).size(), size_t(2));
+        document = assignBuilder.build();
+    }
+
+    PDFTakeoffItemAssignment assignment = PDFTakeoffItems::getAssignment(&document, test.length);
+    QCOMPARE(assignment.properties, trench.properties);
+    QVERIFY(assignment.inputs.empty());
+
+    // Own depth of the second trench
+    {
+        PDFDocumentBuilder inputBuilder(&document);
+        QCOMPARE(PDFTakeoffItems::setInputs(&inputBuilder, &document, { length2, test.cloud }, { { "depth", "36", QString() } }), 1);
+        document = inputBuilder.build();
+    }
+    QCOMPARE(PDFTakeoffItems::getAssignment(&document, length2).inputs.size(), size_t(1));
+    QCOMPARE(PDFTakeoffItems::getAssignment(&document, length2).inputs.front().value, QString("36"));
+    QVERIFY(PDFTakeoffItems::getAssignment(&document, test.length).inputs.empty());
+
+    // The same value again changes nothing
+    {
+        PDFDocumentBuilder inputBuilder(&document);
+        QCOMPARE(PDFTakeoffItems::setInputs(&inputBuilder, &document, { length2 }, { { "Depth", "36", QString() } }), 0);
+    }
+
+    // Saved and read back, markups list and summary with the totals of the properties
+    document = writeAndRead(document);
+    PDFMarkupsListItems items = PDFMarkupsList::collect(&document);
+    const PDFMarkupsListItem* first = findItem(items, test.length);
+    const PDFMarkupsListItem* second = findItem(items, length2);
+    QVERIFY(first && second);
+    QCOMPARE(first->takeoffProperties, trench.properties);
+    QCOMPARE(second->takeoffInputs.size(), size_t(1));
+
+    PDFMarkupsSummaryItems summary = PDFMarkupsList::summarize(items);
+    auto row = std::find_if(summary.cbegin(), summary.cend(), [](const PDFMarkupsSummaryItem& item) { return item.label == "Trench"; });
+    QVERIFY(row != summary.cend());
+    QCOMPARE(row->markupIndices.size(), size_t(2));
+    QCOMPARE(row->takeoffProperties, trench.properties);
+
+    // 2 ft x 1 ft x 2 ft + 4 ft x 1 ft x 3 ft = 16 cu ft
+    auto spoil = std::find_if(row->propertyTotals.cbegin(), row->propertyTotals.cend(), [](const auto& total) { return total.name == "Spoil"; });
+    QVERIFY(spoil != row->propertyTotals.cend());
+    QVERIFY(qAbs(spoil->total - 16.0 / 27.0) < 1e-3);
+    QCOMPARE(spoil->unit, QString("CY"));
+    QCOMPARE(spoil->errorCount, 0);
+    auto depth = std::find_if(row->propertyTotals.cbegin(), row->propertyTotals.cend(), [](const auto& total) { return total.name == "Depth"; });
+    QVERIFY(qAbs(depth->total - 60.0) < 1e-9);
+
+    const std::vector<QStringList> table = PDFMarkupsList::createSummaryTable(summary);
+    QCOMPARE(table.front().back(), QString("Properties"));
+    const auto tableRow = std::find_if(table.cbegin(), table.cend(), [](const QStringList& tableRow) { return tableRow.contains("Trench"); });
+    QVERIFY(tableRow->back().contains("Spoil: 0.59 CY"));
+
+    // A summary without properties has no column of them
+    QVERIFY(!PDFMarkupsList::createSummaryTable(PDFMarkupsList::summarize(PDFMarkupsList::collect(&test.document))).front().contains("Properties"));
+
+    // Removed own value: the value of the item is used again
+    {
+        PDFDocumentBuilder inputBuilder(&document);
+        QCOMPARE(PDFTakeoffItems::setInputs(&inputBuilder, &document, { length2 }, { { "Depth", QString(), QString() } }), 1);
+        document = inputBuilder.build();
+    }
+    QVERIFY(PDFTakeoffItems::getAssignment(&document, length2).inputs.empty());
+
+    // A changed item writes its properties into the markups, the own values stay
+    {
+        PDFDocumentBuilder inputBuilder(&document);
+        PDFTakeoffItems::setInputs(&inputBuilder, &document, { length2 }, { { "Width", "18", QString() } });
+        document = inputBuilder.build();
+    }
+    trench.properties[0].value = "30";
+    {
+        PDFDocumentBuilder updateBuilder(&document);
+        QCOMPARE(PDFTakeoffItems::updateItemMarkups(&updateBuilder, &document, trench), 2);
+        document = updateBuilder.build();
+    }
+    assignment = PDFTakeoffItems::getAssignment(&document, length2);
+    QCOMPARE(assignment.properties.front().value, QString("30"));
+    QCOMPARE(assignment.inputs.size(), size_t(1));
+    QCOMPARE(assignment.inputs.front().name, QString("Width"));
+
+    // An item without the properties removes them from the markups
+    trench.properties.clear();
+    {
+        PDFDocumentBuilder updateBuilder(&document);
+        PDFTakeoffItems::updateItemMarkups(&updateBuilder, &document, trench);
+        document = updateBuilder.build();
+    }
+    QVERIFY(PDFTakeoffItems::getAssignment(&document, test.length).properties.empty());
+    QCOMPARE(PDFTakeoffItems::getDocumentItems(&document).front().properties.size(), size_t(0));
+}
+
+void TakeoffItemsTest::formulaContext()
+{
+    using Value = PDFExpression::Value;
+
+    PDFMarkupsListItem markup;
+    markup.kind = PDFMarkupKind::Length;
+    markup.length = 25.0;
+    markup.lengthUnit = "ft";
+    markup.takeoffProperties = { { "Width", "12", "in" },
+                                 { "Depth", "2", "ft" },
+                                 { "Spoil", "= [LengthFt] * [Width] / 12 * [Depth] / 27", "CY" },
+                                 { "Haul", "= Ceil([Spoil])", "loads" },
+                                 { "Loop A", "= [Loop B] + 1", "" },
+                                 { "Loop B", "= [Loop A] + 1", "" },
+                                 { "Wire", "#10", "" },
+                                 { "Broken", "= [Missing] * 2", "" },
+                                 { "Blank", "", "" } };
+    markup.takeoffInputs = { { "depth", "3", QString() }, { "Extra", "5", QString() } };
+
+    PDFTakeoffFormulaContext context(markup);
+    QCOMPARE(context.getProperties().size(), markup.takeoffProperties.size() + 1);
+
+    bool found = false;
+    Value value = context.getPropertyValue("Depth", found);
+    QVERIFY(found);
+    QCOMPARE(value.number, 3.0);
+    value = context.getPropertyValue("Spoil", found);
+    QVERIFY(value.isNumber());
+    QVERIFY(qAbs(value.number - 25.0 * 3.0 / 27.0) < 1e-9);
+    QCOMPARE(context.getPropertyValue("Haul", found).number, 3.0);
+    QVERIFY(context.getPropertyValue("Loop A", found).isError());
+    QVERIFY(context.getPropertyValue("Loop A", found).text.contains("Circular"));
+    QCOMPARE(context.getPropertyValue("Wire", found).text, QString("#10"));
+    QVERIFY(context.getPropertyValue("Broken", found).isError());
+    QVERIFY(context.getPropertyValue("Broken", found).text.startsWith("Broken"));
+    QVERIFY(context.getPropertyValue("Blank", found).isBlank());
+    QCOMPARE(context.getPropertyValue("Extra", found).number, 5.0);
+    context.getPropertyValue("Nothing", found);
+    QVERIFY(!found);
+
+    // Measured values, Qty, functions, unknown names
+    QCOMPARE(context.evaluate("Length * 2").number, 50.0);
+    QCOMPARE(context.evaluate("Count").number, 1.0);
+    QVERIFY(context.evaluate("Area * 2").isBlank());
+    QVERIFY(context.evaluate("Qty").isBlank());
+    context.setQuantity(7.5);
+    QCOMPARE(context.evaluate("Qty * 2").number, 15.0);
+    QCOMPARE(context.evaluate("Quantity").number, 7.5);
+    QCOMPARE(context.evaluate("If([Wire] = \"#10\", 3, 4)").number, 3.0);
+    QCOMPARE(context.evaluate("Ceil([LengthFt] / 10)").number, 3.0);
+    QVERIFY(context.evaluate("[Unknown Name]").isError());
+    QVERIFY(context.evaluate("1 +").isError());
+    QVERIFY(context.evaluate("   ").isBlank());
+
+    // A property using Qty follows the quantity
+    markup.takeoffProperties.push_back({ "Twice", "= Qty * 2", "" });
+    PDFTakeoffFormulaContext quantityContext(markup);
+    quantityContext.setQuantity(2.0);
+    QCOMPARE(quantityContext.getPropertyValue("Twice", found).number, 4.0);
+    quantityContext.setQuantity(3.0);
+    QCOMPARE(quantityContext.getPropertyValue("Twice", found).number, 6.0);
+
+    // Context of a summary row uses the totals of the row
+    PDFMarkupsSummaryItem row;
+    row.label = "Trench";
+    row.kind = PDFMarkupKind::Length;
+    row.count = 4;
+    row.length = 100.0;
+    row.lengthUnit = "ft";
+    row.hasLength = true;
+    row.takeoffProperties = markup.takeoffProperties;
+    PDFTakeoffFormulaContext rowContext(row);
+    QCOMPARE(rowContext.evaluate("Count").number, 4.0);
+    QCOMPARE(rowContext.evaluate("Type").text, QString("Trench"));
+    QVERIFY(rowContext.evaluate("Sheet").isBlank());
+    QVERIFY(qAbs(rowContext.getPropertyValue("Spoil", found).number - 100.0 * 2.0 / 27.0) < 1e-9);
+    QVERIFY(qAbs(rowContext.evaluate("LengthM").number - 30.48) < 1e-9);
+}
+
+void TakeoffItemsTest::estimateFormulas()
+{
+    PDFEstimateLibrary library;
+    library.items = { { "coupling", "Coupling", PDFCostCategory::Material, "ea", 1.0 },
+                      { "spoil", "Spoil haul-off", PDFCostCategory::Subcontract, "CY", 27.0 },
+                      { "wire", "Wire", PDFCostCategory::Material, "ft", 1.0 },
+                      { "bad", "Bad", PDFCostCategory::Other, "ea", 1.0 } };
+
+    PDFAssembly assembly;
+    assembly.id = "trench";
+    assembly.name = "Trench";
+    assembly.basis = PDFAssemblyBasis::Length;
+    assembly.unit = "ft";
+    PDFAssemblyComponent coupling{ "coupling", 1.0 };
+    coupling.formula = "Ceil(Qty / 10)";
+    PDFAssemblyComponent spoil{ "spoil", 1.0 };
+    spoil.formula = "[Spoil]";
+    PDFAssemblyComponent wire{ "wire", 3.0 };
+    wire.wastePercent = 10.0;
+    PDFAssemblyComponent bad{ "bad", 1.0 };
+    bad.formula = "If([Depth] > 30, 1 / 0, 1)";
+    assembly.components = { coupling, spoil, wire, bad };
+    library.assemblies.push_back(assembly);
+    QCOMPARE(library.getUnitPrice(assembly), 3.3);
+
+    TestDocument test = createTestDocument();
+    PDFTakeoffItem trench = createItem("Trench", PDFTakeoffItemKind::Length);
+    trench.assemblyId = "trench";
+    trench.properties = { { "Depth", "24", "in" }, { "Spoil", "= [LengthFt] * [Depth] / 12 / 27", "CY" } };
+
+    PDFDocumentBuilder builder(&test.document);
+    const PDFObjectReference length2 = addLength(builder, test.page, QPointF(100, 400), 1584.0, "Conduit");     // 22 ft
+    PDFDocument document = builder.build();
+    {
+        PDFDocumentBuilder assignBuilder(&document);
+        PDFTakeoffItems::assignItem(&assignBuilder, &document, { test.length, length2 }, trench);
+        document = assignBuilder.build();
+    }
+    {
+        PDFDocumentBuilder inputBuilder(&document);
+        QCOMPARE(PDFTakeoffItems::setInputs(&inputBuilder, &document, { length2 }, { { "Depth", "36", QString() } }), 1);
+        document = inputBuilder.build();
+    }
+
+    const PDFMarkupsListItems markups = PDFMarkupsList::collect(&document);
+    const PDFEstimate estimate = PDFEstimator::calculate(library, markups);
+    auto findLine = [&estimate](const QString& itemId)
+    {
+        auto it = std::find_if(estimate.lines.cbegin(), estimate.lines.cend(), [&itemId](const PDFEstimateLine& line) { return line.itemId == itemId && line.takeoffLabel == "Trench"; });
+        return it != estimate.lines.cend() ? &*it : nullptr;
+    };
+
+    // Couplings per run: Ceil(2 / 10) + Ceil(22 / 10) = 1 + 3 (not Ceil(24 / 10) = 3)
+    const PDFEstimateLine* couplingLine = findLine("coupling");
+    QVERIFY(couplingLine && couplingLine->priced);
+    QCOMPARE(couplingLine->quantity, 4.0);
+    QCOMPARE(couplingLine->formula, QString("Ceil(Qty / 10)"));
+
+    // Spoil with the own depth of the second run: (2 x 2 + 22 x 3) / 27
+    const PDFEstimateLine* spoilLine = findLine("spoil");
+    QVERIFY(qAbs(spoilLine->quantity - 70.0 / 27.0) < 1e-3);
+    QVERIFY(qAbs(spoilLine->total - 70.0) < 1e-2);
+
+    // Waste: 24 ft x 3 x 1.1
+    QVERIFY(qAbs(findLine("wire")->quantity - 79.2) < 1e-2);
+
+    // Error in one of two markups: priced by the other one, the error is shown
+    const PDFEstimateLine* badLine = findLine("bad");
+    QVERIFY(badLine->priced);
+    QCOMPARE(badLine->quantity, 1.0);
+    QCOMPARE(badLine->formulaErrorCount, 1);
+    QVERIFY(!badLine->note.isEmpty());
+    QCOMPARE(estimate.formulaErrorCount, 1);
+    const std::vector<QStringList> table = PDFEstimator::createTable(estimate);
+    QVERIFY(std::any_of(table.cbegin(), table.cend(), [](const QStringList& row) { return row.size() > 3 && row[3].startsWith("Bad (") ; }));
+
+    // Error in all markups: unpriced line with the error
+    PDFEstimateLibrary allBad = library;
+    allBad.assemblies.front().components = { bad };
+    allBad.assemblies.front().components.front().formula = "[Nothing] + 1";
+    const PDFEstimate badEstimate = PDFEstimator::calculate(allBad, markups);
+    auto unpriced = std::find_if(badEstimate.lines.cbegin(), badEstimate.lines.cend(), [](const PDFEstimateLine& line) { return line.takeoffLabel == "Trench"; });
+    QVERIFY(!unpriced->priced);
+    QVERIFY(unpriced->note.contains("Nothing"));
+    QCOMPARE(unpriced->itemId, QString("bad"));
+    QCOMPARE(badEstimate.unpricedCount, estimate.unpricedCount + 1);
+    QCOMPARE(badEstimate.formulaErrorCount, 1);
+
+    // Without the markups the formula uses the totals of the row: Ceil(24 / 10)
+    const PDFEstimate rowEstimate = PDFEstimator::calculate(library, PDFMarkupsList::summarize(markups));
+    auto rowCoupling = std::find_if(rowEstimate.lines.cbegin(), rowEstimate.lines.cend(), [](const PDFEstimateLine& line) { return line.itemId == "coupling"; });
+    QCOMPARE(rowCoupling->quantity, 3.0);
+
+    // A count assembly gives Qty 1 to each marker, a formula over Length gives nothing for them
+    PDFEstimateLibrary countLibrary;
+    countLibrary.items = { { "base", "Concrete", PDFCostCategory::Material, "CY", 150.0 } };
+    PDFAssembly countAssembly;
+    countAssembly.id = "a1";
+    countAssembly.name = "A1";
+    PDFAssemblyComponent concrete{ "base", 1.0 };
+    concrete.formula = "Qty * 0.5 + IfBlank([Length], 0)";
+    countAssembly.components = { concrete };
+    countLibrary.assemblies.push_back(countAssembly);
+    const PDFEstimate countEstimate = PDFEstimator::calculate(countLibrary, markups);
+    auto countLine = std::find_if(countEstimate.lines.cbegin(), countEstimate.lines.cend(), [](const PDFEstimateLine& line) { return line.takeoffLabel == "A1"; });
+    QVERIFY(countLine->priced);
+    QCOMPARE(countLine->quantity, 1.0);
+    QCOMPARE(countLine->total, 150.0);
+
+    // The example price library prices the couplings of the trench by a formula
+    const PDFEstimateLibrary example = PDFEstimateLibrary::createExample();
+    const PDFAssembly* exampleTrench = example.findAssembliesByName("Trench").front();
+    QVERIFY(std::any_of(exampleTrench->components.cbegin(), exampleTrench->components.cend(), [](const PDFAssemblyComponent& component) { return component.hasFormula(); }));
+}
+
+void TakeoffItemsTest::propertiesDialogs()
+{
+    const PDFEstimateLibrary estimateLibrary = PDFEstimateLibrary::createExample();
+    PDFTakeoffItem item = createItem("Trench", PDFTakeoffItemKind::Length);
+    item.properties = { { "Depth", "24", "in" } };
+
+    pdfviewer::PDFTakeoffItemDialog dialog(item, { }, estimateLibrary, true, nullptr);
+    QTableWidget* table = dialog.getPropertiesTable();
+    QCOMPARE(table->rowCount(), 1);
+    QCOMPARE(dialog.getItem(), item);
+
+    dialog.findChild<QPushButton*>("addPropertyButton")->click();
+    QCOMPARE(table->rowCount(), 2);
+    table->item(1, 0)->setText("Spoil");
+    table->item(1, 1)->setText("= [LengthFt] * [Depth] / 12 / 27");
+    table->item(1, 2)->setText("CY");
+    dialog.addProperty({ QString(), QString(), QString() });
+    PDFTakeoffItem editedItem = dialog.getItem();
+    QCOMPARE(editedItem.properties.size(), size_t(2));
+    QCOMPARE(editedItem.properties[1].name, QString("Spoil"));
+    QCOMPARE(editedItem.properties[1].unit, QString("CY"));
+
+    // Invalid formula keeps the dialog open
+    table->item(1, 1)->setText("= [Length] *");
+    QTimer::singleShot(0, []() { if (QWidget* box = QApplication::activeModalWidget()) { box->close(); } });
+    dialog.accept();
+    QCOMPARE(dialog.result(), int(QDialog::Rejected));
+    QVERIFY(!dialog.isVisible() || dialog.result() != QDialog::Accepted);
+
+    table->setCurrentCell(1, 0);
+    dialog.findChild<QPushButton*>("removePropertyButton")->click();
+    QCOMPARE(dialog.getItem().properties.size(), size_t(1));
+
+    // Inputs dialog: own value, different values, removed own value
+    const PDFTakeoffPropertyList properties = { { "Depth", "24", "in" }, { "Width", "12", "in" }, { "Conductors", "3", "" } };
+    pdfviewer::PDFTakeoffInputsDialog inputsDialog("Trench", properties, { { "Depth", "36", QString() } }, { "Width" }, 2, nullptr);
+    QTableWidget* inputsTable = inputsDialog.getTable();
+    QCOMPARE(inputsTable->rowCount(), 3);
+    QCOMPARE(inputsTable->item(0, 2)->text(), QString("36"));
+    QCOMPARE(inputsTable->item(0, 1)->text(), QString("24"));
+    QVERIFY(inputsDialog.getChangedInputs().empty());
+
+    inputsTable->item(0, 2)->setText("");
+    inputsTable->item(2, 2)->setText("4");
+    const PDFTakeoffPropertyList changed = inputsDialog.getChangedInputs();
+    QCOMPARE(changed.size(), size_t(2));
+    QCOMPARE(changed[0].name, QString("Depth"));
+    QVERIFY(changed[0].value.isEmpty());
+    QCOMPARE(changed[1].name, QString("Conductors"));
+    QCOMPARE(changed[1].value, QString("4"));
+
+    // Formula and waste columns of the price library dialog
+    pdfviewer::PDFEstimateLibraryDialog libraryDialog(PDFEstimateLibrary::createExample(), nullptr);
+    libraryDialog.selectAssembly(libraryDialog.getLibrary().findAssembliesByName("Trench").front()->id);
+    QTableWidget* components = libraryDialog.getComponentsTable();
+    QCOMPARE(components->columnCount(), 7);
+    int formulaRow = -1;
+    for (int row = 0; row < components->rowCount(); ++row)
+    {
+        if (!qobject_cast<QLineEdit*>(components->cellWidget(row, 6))->text().isEmpty())
+        {
+            formulaRow = row;
+        }
+    }
+    QVERIFY(formulaRow >= 0);
+    QCOMPARE(components->item(formulaRow, 4)->text(), QString("by formula"));
+    QVERIFY(!components->cellWidget(formulaRow, 1)->isEnabled());
+
+    QLineEdit* formulaEdit = qobject_cast<QLineEdit*>(components->cellWidget(0, 6));
+    formulaEdit->setText("Ceil(Qty)");
+    Q_EMIT formulaEdit->textEdited(formulaEdit->text());
+    QCOMPARE(libraryDialog.getLibrary().findAssembliesByName("Trench").front()->components.front().formula, QString("Ceil(Qty)"));
+    qobject_cast<QDoubleSpinBox*>(components->cellWidget(1, 5))->setValue(15.0);
+    QCOMPARE(libraryDialog.getLibrary().findAssembliesByName("Trench").front()->components[1].wastePercent, 15.0);
 }
 
 void TakeoffItemsTest::editorWindow()
