@@ -22,6 +22,9 @@
 
 #include "pdfpageorganizerui.h"
 #include "pdfpageorganizer.h"
+#include "pdfpagefolders.h"
+#include "pdflongoperation.h"
+#include "pdftextlayout.h"
 #include "pdfdocumentreader.h"
 #include "pdfdocumentwriter.h"
 #include "pdfdrawspacecontroller.h"
@@ -178,6 +181,11 @@ std::vector<pdf::PDFInteger> PDFPageOrganizerUI::getSelectedPages() const
     {
         for (const QModelIndex& index : m_thumbnailsView->selectionModel()->selectedIndexes())
         {
+            // Pages of other folders are hidden by the folder filter
+            if (m_thumbnailsView->isRowHidden(index.row()))
+            {
+                continue;
+            }
             pages.push_back(m_thumbnailsModel->getPageIndex(index));
         }
     }
@@ -359,8 +367,149 @@ void PDFPageOrganizerUI::onThumbnailsContextMenuRequested(const QPoint& pos)
     menu.addAction(m_actions[Extract]);
     menu.addAction(m_actions[Split]);
     menu.addSeparator();
+    fillFolderMenu(&menu);
+    menu.addSeparator();
     menu.addAction(m_actions[Delete]);
     menu.exec(m_thumbnailsView->viewport()->mapToGlobal(pos));
+}
+
+void PDFPageOrganizerUI::moveSelectedPagesToFolder(const QString& folderName)
+{
+    if (!m_document || !pdf::PDFPageOrganizer::canOrganizePages(m_document))
+    {
+        return;
+    }
+
+    std::vector<pdf::PDFInteger> pages = getSelectedPages();
+    applyDocument(pdf::PDFPageFolders::moveToFolder(*m_document, pages, folderName), pages);
+}
+
+void PDFPageOrganizerUI::removeSelectedPagesFromFolders()
+{
+    if (!m_document || !pdf::PDFPageOrganizer::canOrganizePages(m_document))
+    {
+        return;
+    }
+
+    std::vector<pdf::PDFInteger> pages = getSelectedPages();
+    applyDocument(pdf::PDFPageFolders::removeFromFolders(*m_document, pages), pages);
+}
+
+void PDFPageOrganizerUI::createDisciplineFolders()
+{
+    if (!m_document || !pdf::PDFPageOrganizer::canOrganizePages(m_document))
+    {
+        return;
+    }
+
+    std::vector<QString> numbers = pdf::PDFPageFolders::getSheetNumbers(m_document);
+    const bool hasMissingNumber = std::any_of(numbers.cbegin(), numbers.cend(), [](const QString& number) { return pdf::PDFPageFolders::getDiscipline(number).isEmpty(); });
+    if (hasMissingNumber)
+    {
+        // Sheet numbers of the title blocks are read from the text of the pages
+        std::optional<pdf::PDFTextLayoutStorage> ownedStorage;
+        const pdf::PDFTextLayoutStorage* storage = pdf::PDFLongOperation::getTextLayouts(m_proxy, m_dialogParent, ownedStorage);
+        if (!storage)
+        {
+            return;
+        }
+
+        PDFPageOrganizerUIWaitCursor waitCursor;
+        numbers = pdf::PDFPageFolders::getSheetNumbers(m_document, storage);
+    }
+
+    pdf::PDFDocument document = pdf::PDFPageFolders::createDisciplineFolders(*m_document, numbers);
+    if (document == *m_document)
+    {
+        QMessageBox::information(m_dialogParent, tr("Folders by Discipline"),
+                                 tr("No sheet numbers with a discipline prefix (E-101, C2.1, L-100, ...) were found in the page labels or in the title blocks."));
+        return;
+    }
+
+    applyDocument(std::move(document), {});
+}
+
+void PDFPageOrganizerUI::renameFolder(const QString& folderName, const QString& newName)
+{
+    if (m_document && pdf::PDFPageOrganizer::canOrganizePages(m_document))
+    {
+        applyDocument(pdf::PDFPageFolders::renameFolder(*m_document, folderName, newName), {});
+    }
+}
+
+void PDFPageOrganizerUI::removeFolder(const QString& folderName)
+{
+    if (m_document && pdf::PDFPageOrganizer::canOrganizePages(m_document))
+    {
+        applyDocument(pdf::PDFPageFolders::removeFolder(*m_document, folderName), {});
+    }
+}
+
+void PDFPageOrganizerUI::fillFolderMenu(QMenu* menu)
+{
+    const bool enabled = m_document && pdf::PDFPageOrganizer::canOrganizePages(m_document);
+    const pdf::PDFPageFolders::Folders folders = pdf::PDFPageFolders::getFolders(m_document);
+
+    QMenu* moveMenu = menu->addMenu(tr("&Move to Folder"));
+    moveMenu->setObjectName("menuPagesMoveToFolder");
+    moveMenu->setEnabled(enabled);
+    for (const pdf::PDFPageFolders::Folder& folder : folders)
+    {
+        const QString name = folder.name;
+        QAction* action = moveMenu->addAction(name);
+        connect(action, &QAction::triggered, this, [this, name]() { moveSelectedPagesToFolder(name); });
+    }
+    if (!folders.empty())
+    {
+        moveMenu->addSeparator();
+    }
+    QAction* newFolderAction = moveMenu->addAction(tr("&New Folder..."));
+    newFolderAction->setObjectName("actionPagesNewFolder");
+    connect(newFolderAction, &QAction::triggered, this, [this]()
+    {
+        bool ok = false;
+        const QString name = QInputDialog::getText(m_dialogParent, tr("New Folder"), tr("Folder name:"), QLineEdit::Normal, QString(), &ok).simplified();
+        if (ok && !name.isEmpty())
+        {
+            moveSelectedPagesToFolder(name);
+        }
+    });
+
+    QAction* removeFromAction = menu->addAction(tr("Remove from &Folder"));
+    removeFromAction->setObjectName("actionPagesRemoveFromFolder");
+    removeFromAction->setEnabled(enabled && !folders.empty());
+    connect(removeFromAction, &QAction::triggered, this, &PDFPageOrganizerUI::removeSelectedPagesFromFolders);
+
+    QAction* disciplineAction = menu->addAction(tr("Folders by &Discipline"));
+    disciplineAction->setObjectName("actionPagesFoldersByDiscipline");
+    disciplineAction->setToolTip(tr("Group the sheets in folders by the prefixes of their sheet numbers (E Electrical, C Civil, L Landscape, ...)"));
+    disciplineAction->setEnabled(enabled);
+    connect(disciplineAction, &QAction::triggered, this, &PDFPageOrganizerUI::createDisciplineFolders);
+
+    const QString currentFolder = m_currentFolder;
+    const bool hasCurrentFolder = !currentFolder.isEmpty() && std::any_of(folders.cbegin(), folders.cend(), [&currentFolder](const auto& folder) { return folder.name == currentFolder; });
+    if (hasCurrentFolder)
+    {
+        menu->addSeparator();
+        QAction* renameAction = menu->addAction(tr("&Rename Folder \"%1\"...").arg(currentFolder));
+        renameAction->setObjectName("actionPagesRenameFolder");
+        renameAction->setEnabled(enabled);
+        connect(renameAction, &QAction::triggered, this, [this, currentFolder]()
+        {
+            bool ok = false;
+            const QString name = QInputDialog::getText(m_dialogParent, tr("Rename Folder"), tr("Folder name:"), QLineEdit::Normal, currentFolder, &ok).simplified();
+            if (ok && !name.isEmpty())
+            {
+                renameFolder(currentFolder, name);
+            }
+        });
+
+        QAction* removeAction = menu->addAction(tr("Remo&ve Folder \"%1\"").arg(currentFolder));
+        removeAction->setObjectName("actionPagesRemoveFolder");
+        removeAction->setToolTip(tr("Remove the folder, its sheets and their bookmarks stay"));
+        removeAction->setEnabled(enabled);
+        connect(removeAction, &QAction::triggered, this, [this, currentFolder]() { removeFolder(currentFolder); });
+    }
 }
 
 void PDFPageOrganizerUI::onRotateLeft()

@@ -31,6 +31,7 @@
 #include <QAbstractItemDelegate>
 
 class QAction;
+class QComboBox;
 class QPushButton;
 class QLabel;
 class QToolButton;
@@ -176,6 +177,12 @@ private:
     void onAttachmentDoubleClicked(const QModelIndex& index);
     void onAttachmentCustomContextMenuRequested(const QPoint& pos);
     void onThumbnailClicked(const QModelIndex& index);
+
+    /// Fills the folder filter of the thumbnails (page folders of the document)
+    void updateThumbnailsFolders();
+
+    /// Hides the thumbnails of the pages outside of the folder chosen in the filter
+    void applyThumbnailsFolderFilter();
     void onSignatureCustomContextMenuRequested(const QPoint& pos);
     void onOutlineTreeViewContextMenuRequested(const QPoint& pos);
     void onNotesTreeViewContextMenuRequested(const QPoint& pos);
@@ -262,6 +269,7 @@ private:
     QSortFilterProxyModel* m_outlineSortProxyTreeModel;
     pdf::PDFThumbnailsItemModel* m_thumbnailsModel;
     PDFPageOrganizerUI* m_pageOrganizer = nullptr;
+    QComboBox* m_thumbnailsFolderComboBox = nullptr;
     pdf::PDFOptionalContentTreeItemModel* m_optionalContentTreeModel;
     PDFBookmarkItemModel* m_bookmarkItemModel;
     QStandardItemModel* m_notesTreeModel;
