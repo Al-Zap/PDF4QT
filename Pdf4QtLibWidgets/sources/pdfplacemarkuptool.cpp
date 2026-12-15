@@ -192,7 +192,7 @@ void PDFPlaceMarkupTool::setActiveImpl(bool active)
 
     if (active && m_repeated)
     {
-        Q_EMIT messageDisplayRequest(tr("Click on the page to place '%1'. Each click places the next number, press Esc to stop.").arg(m_name), 10000);
+        Q_EMIT messageDisplayRequest(tr("Click on the page to place '%1'. Each click places the next one, press Esc to stop.").arg(m_name), 10000);
     }
     else if (active)
     {

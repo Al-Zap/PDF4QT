@@ -119,6 +119,8 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfmarkupslist.h
     sources/pdfspaces.cpp
     sources/pdfspaces.h
+    sources/pdftakeoffitems.cpp
+    sources/pdftakeoffitems.h
     sources/pdfcustomstamp.cpp
     sources/pdfcustomstamp.h
     sources/pdftoolchest.cpp
