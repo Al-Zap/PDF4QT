@@ -1132,6 +1132,10 @@ void PDFMarkupsListWidget::updateEstimate()
     else
     {
         text = tr("Total: %1").arg(pdf::PDFEstimator::formatCurrency(m_estimate.total));
+        if (m_estimate.laborHours > 0.0)
+        {
+            text += QStringLiteral("    ") + tr("Labor: %1 hr").arg(pdf::PDFMarkupsList::formatValue(m_estimate.laborHours));
+        }
         if (m_estimate.unpricedCount > 0)
         {
             text += QStringLiteral("    ") + tr("%n takeoff item(s) without a price - double-click to add an assembly", nullptr, m_estimate.unpricedCount);

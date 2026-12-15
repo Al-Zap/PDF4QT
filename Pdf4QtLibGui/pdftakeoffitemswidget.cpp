@@ -532,7 +532,8 @@ PDFTakeoffItemDialog::PDFTakeoffItemDialog(const pdf::PDFTakeoffItem& item,
     QLabel* propertiesHintLabel = new QLabel(tr("Inputs of the item (Depth = 3, Width = 2, Conductors = 3) and formulas starting with = "
                                                 "(= [Length] * [Width] * [Depth] / 27). Formulas can use Length, Area, Perimeter, Count, LengthFt, AreaSqFt, "
                                                 "the other properties and the custom columns; functions Ceil, Floor, Round, Min, Max, If. "
-                                                "A markup can have its own values (Takeoff Inputs in its context menu)."), propertiesGroupBox);
+                                                "A markup can have its own values (Takeoff Inputs in its context menu). "
+                                                "The property Labor Factor multiplies the labor (1.25, or names of the labor factors of the price library: Night Work, Hand Dig)."), propertiesGroupBox);
     propertiesHintLabel->setWordWrap(true);
 
     QHBoxLayout* propertyButtonsLayout = new QHBoxLayout();

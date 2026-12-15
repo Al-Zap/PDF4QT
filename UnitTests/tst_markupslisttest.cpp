@@ -929,7 +929,7 @@ void MarkupsListTest::widgetEstimate()
     QCOMPARE(estimate.subtotal, 413.5);
     QCOMPARE(estimate.tax, 21.35);
     QVERIFY(qAbs(estimate.total - 434.85 * 1.2) < 1e-9);
-    QCOMPARE(list->getEstimateView()->model()->rowCount(), 5 + 6);
+    QCOMPARE(list->getEstimateView()->model()->rowCount(), 5 + 7); // 7 = labor hours, categories, tax, markup, total
     QVERIFY(list->getEstimateTotalLabel()->text().contains("521.82"));
     QVERIFY(list->getEstimateTotalLabel()->text().contains("1 takeoff item"));
 

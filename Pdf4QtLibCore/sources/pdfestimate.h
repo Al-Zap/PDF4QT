@@ -30,6 +30,7 @@
 #include <QStringList>
 
 #include <array>
+#include <cmath>
 #include <vector>
 
 namespace pdf
@@ -69,6 +70,8 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFCostItem
     PDFCostCategory category = PDFCostCategory::Material;
     QString unit;               ///< Unit of the item (ea, ft, hr, ...), shown only
     PDFReal unitCost = 0.0;
+    PDFReal laborHours = 0.0;   ///< Labor unit - hours to install one unit of the item (0 = no labor)
+    QString crewId;             ///< Crew, which installs the item (empty = default crew of the library)
 
     bool operator==(const PDFCostItem&) const = default;
 
@@ -87,13 +90,20 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFAssemblyComponent
     PDFReal quantity = 1.0;
     QString formula;            ///< Quantity of the item for each markup (empty = quantity per unit of the assembly)
     PDFReal wastePercent = 0.0; ///< Waste added to the quantity (10 % = 1.1 times the quantity)
+    PDFReal laborHours = qQNaN(); ///< Labor unit of the item in this assembly (NaN = labor unit of the cost item)
+
+    bool hasLaborHours() const { return !std::isnan(laborHours); }
 
     bool hasFormula() const { return !formula.trimmed().isEmpty(); }
 
     /// Returns the factor of the waste (1.1 for 10 %)
     PDFReal getWasteFactor() const { return 1.0 + wastePercent / 100.0; }
 
-    bool operator==(const PDFAssemblyComponent&) const = default;
+    bool operator==(const PDFAssemblyComponent& other) const
+    {
+        return itemId == other.itemId && quantity == other.quantity && formula == other.formula && wastePercent == other.wastePercent &&
+               (laborHours == other.laborHours || (std::isnan(laborHours) && std::isnan(other.laborHours)));
+    }
 };
 
 /// Assembly - what a takeoff item costs. The name of the assembly is matched with
@@ -114,6 +124,39 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFAssembly
     static PDFAssembly fromJson(const QJsonObject& object);
 };
 
+/// Crew of the labor - its rate is the cost of one hour of the work (a composite
+/// rate of a journeyman and an apprentice, a laborer, ...)
+struct PDF4QTLIBCORESHARED_EXPORT PDFLaborCrew
+{
+    QString id;
+    QString name;
+    PDFReal rate = 0.0;         ///< Cost of one hour
+
+    bool operator==(const PDFLaborCrew&) const = default;
+
+    QJsonObject toJson() const;
+    static PDFLaborCrew fromJson(const QJsonObject& object);
+};
+
+/// Difficulty factor of the labor (height, night work, hand dig, ...). A factor
+/// of the whole job multiplies all labor; other factors are used by the takeoff
+/// items and markups, whose property "Labor Factor" names them ("Night, Hand Dig")
+/// or which give the multiplier directly (1.25).
+struct PDF4QTLIBCORESHARED_EXPORT PDFLaborFactor
+{
+    QString id;
+    QString name;
+    PDFReal percent = 0.0;      ///< Labor added by the factor (25 % = 1.25 times the hours)
+    bool wholeJob = false;      ///< Factor of the whole job (all labor of the estimate)
+
+    bool operator==(const PDFLaborFactor&) const = default;
+
+    PDFReal getMultiplier() const { return 1.0 + percent / 100.0; }
+
+    QJsonObject toJson() const;
+    static PDFLaborFactor fromJson(const QJsonObject& object);
+};
+
 /// Price library of the user: cost items, assemblies and the rates of the estimate.
 /// It is kept with the tool chest of the user (a file next to the tool chest).
 struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateLibrary
@@ -122,8 +165,44 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateLibrary
     std::vector<PDFAssembly> assemblies;
     PDFReal materialTaxPercent = 0.0;   ///< Sales tax added to the material
     PDFReal markupPercent = 0.0;        ///< Overhead and profit added to the subtotal with the tax
+    std::vector<PDFLaborCrew> crews;
+    QString defaultCrewId;              ///< Crew of the cost items without a crew (empty = the first crew)
+    std::vector<PDFLaborFactor> laborFactors;
 
     bool operator==(const PDFEstimateLibrary&) const = default;
+
+    /// Returns the crew with the id, or nullptr
+    const PDFLaborCrew* findCrew(const QString& id) const;
+
+    /// Returns the crew of the cost item (its own crew, the default crew, or the
+    /// first crew), or nullptr, if the library has no crews
+    const PDFLaborCrew* getItemCrew(const PDFCostItem& item) const;
+
+    /// Returns the labor factor of the name (case and spaces ignored), or nullptr
+    const PDFLaborFactor* findLaborFactorByName(const QString& name) const;
+
+    /// Returns the multiplier of the factors of the whole job
+    PDFReal getWholeJobLaborMultiplier() const;
+
+    /// Returns the labor hours of one unit of the assembly (labor units of the
+    /// components without a formula, with their waste)
+    PDFReal getLaborHours(const PDFAssembly& assembly) const;
+
+    /// Imports labor units from a CSV file (comma, semicolon or tab separated):
+    /// columns Item (or Name / Description), Unit, Hours (or Labor / Hours per Unit /
+    /// Labor Units), optional Per (hours are given per 100 ft, per 1000 ft, ...) and
+    /// Crew (name of the crew). Without a header the columns are Item, Unit, Hours,
+    /// Per. A cost item of the same name (case and spaces ignored) gets the labor
+    /// unit, other names are added as new material items without a price.
+    /// \param data Data of the CSV file
+    /// \param updatedCount Number of updated items
+    /// \param addedCount Number of added items
+    /// \param errorMessage Error, if the file has no labor units
+    /// \returns True, if at least one labor unit has been imported
+    bool importLaborUnits(const QByteArray& data, int& updatedCount, int& addedCount, QString* errorMessage);
+
+    /// Removes the crew (cost items of the crew get the default crew)
+    void removeCrew(const QString& crewId);
 
     bool isEmpty() const { return items.empty() && assemblies.empty(); }
 
@@ -187,6 +266,8 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateLine
     QString note;                   ///< Why the row is not priced, or the error of the formula of a priced row
     QString formula;                ///< Formula of the component, which gave the quantity (empty, if none)
     int formulaErrorCount = 0;      ///< Number of markups, for which the formula gave an error (they are not in the quantity)
+    PDFReal laborHours = 0.0;       ///< Labor hours of the line (lines of the labor of a crew and labor items in hours)
+    QString crewId;                 ///< Crew of a labor line
 };
 
 /// Total of one cost item over the whole estimate (material list)
@@ -214,6 +295,22 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimate
     PDFReal total = 0.0;
     int unpricedCount = 0;          ///< Number of takeoff rows without a price
     int formulaErrorCount = 0;      ///< Number of lines, whose formula gave an error
+    PDFReal laborHours = 0.0;       ///< Labor hours of all lines
+    PDFReal laborMultiplier = 1.0;  ///< Multiplier of the labor factors of the whole job
+
+    /// Labor of a crew over the whole estimate
+    struct CrewTotal
+    {
+        QString crewId;
+        QString name;
+        PDFReal hours = 0.0;
+        PDFReal rate = 0.0;
+        PDFReal total = 0.0;
+    };
+
+    /// Returns the labor hours and costs of the crews (lines of the cost items in
+    /// hours of the labor category are listed under their item name)
+    std::vector<CrewTotal> getCrewTotals() const;
 
     /// Subtotals of the spaces (before the tax and the markup), in the order of the
     /// lines. Empty, if the takeoff is not grouped by the spaces. The markups
@@ -233,6 +330,13 @@ class PDF4QTLIBCORESHARED_EXPORT PDFEstimator
 {
 public:
     PDFEstimator() = delete;
+
+    /// Property of a takeoff item (or own value of a markup), which multiplies its
+    /// labor: a number (1.25) or names of the labor factors ("Night, Hand Dig")
+    static constexpr const char* LABOR_FACTOR_PROPERTY = "Labor Factor";
+
+    /// Prefix of the item id of the labor lines of a crew (followed by the id of the crew)
+    static constexpr const char* LABOR_LINE_PREFIX = "crew:";
 
     /// Prices the takeoff summary. A row of a takeoff item linked to an assembly
     /// (PDFMarkupsSummaryItem::assemblyId) is priced by that assembly, other rows
@@ -287,6 +391,10 @@ public:
     /// If the estimate is grouped by the spaces, the last column is the space
     /// and the subtotals of the spaces precede the totals.
     static std::vector<QStringList> createTable(const PDFEstimate& estimate);
+
+    /// Creates the labor summary (hours and costs of the crews, labor of the
+    /// takeoff items) with a header
+    static std::vector<QStringList> createLaborTable(const PDFEstimate& estimate);
 
     /// Creates the material list (totals of the cost items) with a header
     static std::vector<QStringList> createItemTotalsTable(const PDFEstimate& estimate);

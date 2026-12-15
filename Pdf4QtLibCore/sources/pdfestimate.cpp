@@ -35,6 +35,7 @@
 #include <QSaveFile>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QRegularExpression>
 #include <QStandardPaths>
 
 #include <algorithm>
@@ -65,6 +66,21 @@ public:
     /// Returns the locale used for the amounts of money
     static QLocale getCurrencyLocale();
 
+    /// Returns true, if the unit is an hour (hr, hrs, hour, hours, h)
+    static bool isHourUnit(const QString& unit);
+
+    /// Splits the CSV text into the rows of the fields (quotes, separator , ; or tab)
+    static std::vector<QStringList> parseCsv(const QString& text);
+
+    /// Returns the multiplier of the labor of the markup - property "Labor Factor"
+    /// of its takeoff item: a number (1.25), or names of the labor factors of the
+    /// library ("Night, Hand Dig"); 1 without the property
+    static PDFReal getMarkupLaborFactor(const PDFEstimateLibrary& library, const PDFTakeoffFormulaContext& context);
+
+    /// Returns the labor factor of the row: the factors of the markups weighted
+    /// by their quantity (without the markups the factor of the properties of the row)
+    static PDFReal getRowLaborFactor(const PDFEstimateLibrary& library, const PDFAssembly& assembly, const PDFMarkupsSummaryItem& row, const PDFMarkupsListItems* markups);
+
     /// Returns the quantity of the markup in the unit of the assembly (NaN, if the
     /// markup does not have the quantity of the basis of the assembly)
     static PDFReal getMarkupQuantity(const PDFAssembly& assembly, const PDFMarkupsListItem& markup);
@@ -89,6 +105,167 @@ public:
                                    int& errorCount,
                                    QString& error);
 };
+
+bool PDFEstimatorHelper::isHourUnit(const QString& unit)
+{
+    const QString key = normalizeUnit(unit);
+    return key == "hr" || key == "hrs" || key == "hour" || key == "hours" || key == "h" || key == "mh" || key == "man hour" || key == "man hours";
+}
+
+std::vector<QStringList> PDFEstimatorHelper::parseCsv(const QString& text)
+{
+    // Separator is the most frequent of , ; tab on the first line
+    const QString firstLine = text.section(QChar('\n'), 0, 0);
+    QChar separator = QChar(',');
+    int bestCount = int(firstLine.count(QChar(',')));
+    for (QChar candidate : { QChar(';'), QChar('\t') })
+    {
+        const int count = int(firstLine.count(candidate));
+        if (count > bestCount)
+        {
+            bestCount = count;
+            separator = candidate;
+        }
+    }
+
+    std::vector<QStringList> rows;
+    QStringList row;
+    QString field;
+    bool quoted = false;
+    bool rowHasContent = false;
+    for (int i = 0; i < text.size(); ++i)
+    {
+        const QChar character = text[i];
+        if (quoted)
+        {
+            if (character == QChar('"'))
+            {
+                if (i + 1 < text.size() && text[i + 1] == QChar('"'))
+                {
+                    field += QChar('"');
+                    ++i;
+                }
+                else
+                {
+                    quoted = false;
+                }
+            }
+            else
+            {
+                field += character;
+            }
+            continue;
+        }
+
+        if (character == QChar('"'))
+        {
+            quoted = true;
+            rowHasContent = true;
+        }
+        else if (character == separator)
+        {
+            row << field;
+            field.clear();
+            rowHasContent = true;
+        }
+        else if (character == QChar('\n') || character == QChar('\r'))
+        {
+            if (rowHasContent || !field.isEmpty())
+            {
+                row << field;
+                rows.push_back(row);
+            }
+            row.clear();
+            field.clear();
+            rowHasContent = false;
+        }
+        else
+        {
+            field += character;
+        }
+    }
+
+    if (rowHasContent || !field.isEmpty())
+    {
+        row << field;
+        rows.push_back(row);
+    }
+
+    return rows;
+}
+
+PDFReal PDFEstimatorHelper::getMarkupLaborFactor(const PDFEstimateLibrary& library, const PDFTakeoffFormulaContext& context)
+{
+    bool found = false;
+    const PDFExpression::Value value = context.getPropertyValue(PDFEstimator::LABOR_FACTOR_PROPERTY, found);
+    if (!found || value.isBlank() || value.isError())
+    {
+        return 1.0;
+    }
+
+    PDFReal number = 0.0;
+    if (value.toNumber(number))
+    {
+        return std::isfinite(number) && number >= 0.0 ? number : 1.0;
+    }
+
+    PDFReal multiplier = 1.0;
+    for (const QString& name : value.text.split(QRegularExpression("[,;+]"), Qt::SkipEmptyParts))
+    {
+        const PDFLaborFactor* factor = library.findLaborFactorByName(name);
+        if (factor && !factor->wholeJob)
+        {
+            multiplier *= factor->getMultiplier();
+        }
+    }
+    return multiplier;
+}
+
+PDFReal PDFEstimatorHelper::getRowLaborFactor(const PDFEstimateLibrary& library, const PDFAssembly& assembly, const PDFMarkupsSummaryItem& row, const PDFMarkupsListItems* markups)
+{
+    const bool hasMarkups = markups && !row.markupIndices.empty() &&
+                            std::all_of(row.markupIndices.cbegin(), row.markupIndices.cend(), [markups](size_t index) { return index < markups->size(); });
+    if (!hasMarkups)
+    {
+        PDFTakeoffFormulaContext context(row);
+        return getMarkupLaborFactor(library, context);
+    }
+
+    PDFReal weightedSum = 0.0;
+    PDFReal weightSum = 0.0;
+    PDFReal plainSum = 0.0;
+    for (size_t index : row.markupIndices)
+    {
+        const PDFMarkupsListItem& markup = (*markups)[index];
+        if (markup.takeoffProperties.empty() && markup.takeoffInputs.empty())
+        {
+            plainSum += 1.0;
+            const PDFReal weight = getMarkupQuantity(assembly, markup);
+            if (std::isfinite(weight) && weight > 0.0)
+            {
+                weightedSum += weight;
+                weightSum += weight;
+            }
+            continue;
+        }
+
+        PDFTakeoffFormulaContext context(markup);
+        const PDFReal factor = getMarkupLaborFactor(library, context);
+        plainSum += factor;
+        const PDFReal weight = getMarkupQuantity(assembly, markup);
+        if (std::isfinite(weight) && weight > 0.0)
+        {
+            weightedSum += weight * factor;
+            weightSum += weight;
+        }
+    }
+
+    if (weightSum > 0.0)
+    {
+        return weightedSum / weightSum;
+    }
+    return plainSum / PDFReal(row.markupIndices.size());
+}
 
 PDFReal PDFEstimatorHelper::getMarkupQuantity(const PDFAssembly& assembly, const PDFMarkupsListItem& markup)
 {
@@ -306,7 +483,64 @@ QJsonObject PDFCostItem::toJson() const
     object["category"] = PDFEstimator::getCategoryKey(category);
     object["unit"] = unit;
     object["unitCost"] = unitCost;
+    if (laborHours > 0.0)
+    {
+        object["laborHours"] = laborHours;
+    }
+    if (!crewId.isEmpty())
+    {
+        object["crew"] = crewId;
+    }
     return object;
+}
+
+QJsonObject PDFLaborCrew::toJson() const
+{
+    QJsonObject object;
+    object["id"] = id;
+    object["name"] = name;
+    object["rate"] = rate;
+    return object;
+}
+
+PDFLaborCrew PDFLaborCrew::fromJson(const QJsonObject& object)
+{
+    PDFLaborCrew crew;
+    crew.id = object["id"].toString();
+    crew.name = object["name"].toString().trimmed();
+    crew.rate = object["rate"].toDouble();
+    if (!std::isfinite(crew.rate) || crew.rate < 0.0)
+    {
+        crew.rate = 0.0;
+    }
+    return crew;
+}
+
+QJsonObject PDFLaborFactor::toJson() const
+{
+    QJsonObject object;
+    object["id"] = id;
+    object["name"] = name;
+    object["percent"] = percent;
+    if (wholeJob)
+    {
+        object["wholeJob"] = true;
+    }
+    return object;
+}
+
+PDFLaborFactor PDFLaborFactor::fromJson(const QJsonObject& object)
+{
+    PDFLaborFactor factor;
+    factor.id = object["id"].toString();
+    factor.name = object["name"].toString().trimmed();
+    factor.percent = object["percent"].toDouble();
+    if (!std::isfinite(factor.percent) || factor.percent < -100.0 || factor.percent > 10000.0)
+    {
+        factor.percent = 0.0;
+    }
+    factor.wholeJob = object["wholeJob"].toBool();
+    return factor;
 }
 
 PDFCostItem PDFCostItem::fromJson(const QJsonObject& object)
@@ -321,6 +555,12 @@ PDFCostItem PDFCostItem::fromJson(const QJsonObject& object)
     {
         item.unitCost = 0.0;
     }
+    item.laborHours = object["laborHours"].toDouble();
+    if (!std::isfinite(item.laborHours) || item.laborHours < 0.0)
+    {
+        item.laborHours = 0.0;
+    }
+    item.crewId = object["crew"].toString();
     return item;
 }
 
@@ -363,6 +603,10 @@ QJsonObject PDFAssembly::toJson() const
         {
             componentObject["waste"] = component.wastePercent;
         }
+        if (component.hasLaborHours())
+        {
+            componentObject["laborHours"] = component.laborHours;
+        }
         componentsArray.append(componentObject);
     }
     object["components"] = componentsArray;
@@ -403,6 +647,14 @@ PDFAssembly PDFAssembly::fromJson(const QJsonObject& object)
         if (!std::isfinite(component.wastePercent) || component.wastePercent < -100.0 || component.wastePercent > 10000.0)
         {
             component.wastePercent = 0.0;
+        }
+        if (componentObject.contains("laborHours"))
+        {
+            component.laborHours = componentObject["laborHours"].toDouble();
+            if (!std::isfinite(component.laborHours) || component.laborHours < 0.0)
+            {
+                component.laborHours = qQNaN();
+            }
         }
         if (!component.itemId.isEmpty() && std::isfinite(component.quantity))
         {
@@ -454,10 +706,244 @@ PDFReal PDFEstimateLibrary::getUnitPrice(const PDFAssembly& assembly) const
         const PDFCostItem* item = findItem(component.itemId);
         if (item && !component.hasFormula())
         {
-            price += component.quantity * component.getWasteFactor() * item->unitCost;
+            const PDFReal quantity = component.quantity * component.getWasteFactor();
+            price += quantity * item->unitCost;
+
+            const PDFReal hours = component.hasLaborHours() ? component.laborHours : item->laborHours;
+            const PDFLaborCrew* crew = getItemCrew(*item);
+            if (hours > 0.0 && crew)
+            {
+                price += quantity * hours * crew->rate;
+            }
         }
     }
     return price;
+}
+
+const PDFLaborCrew* PDFEstimateLibrary::findCrew(const QString& id) const
+{
+    auto it = std::find_if(crews.cbegin(), crews.cend(), [&id](const PDFLaborCrew& crew) { return crew.id == id; });
+    return it != crews.cend() ? &*it : nullptr;
+}
+
+const PDFLaborCrew* PDFEstimateLibrary::getItemCrew(const PDFCostItem& item) const
+{
+    if (const PDFLaborCrew* crew = findCrew(item.crewId))
+    {
+        return crew;
+    }
+    if (const PDFLaborCrew* crew = findCrew(defaultCrewId))
+    {
+        return crew;
+    }
+    return crews.empty() ? nullptr : &crews.front();
+}
+
+const PDFLaborFactor* PDFEstimateLibrary::findLaborFactorByName(const QString& name) const
+{
+    const QString key = name.simplified().remove(QChar(' ')).toCaseFolded();
+    if (key.isEmpty())
+    {
+        return nullptr;
+    }
+
+    auto it = std::find_if(laborFactors.cbegin(), laborFactors.cend(), [&key](const PDFLaborFactor& factor) { return factor.name.simplified().remove(QChar(' ')).toCaseFolded() == key; });
+    return it != laborFactors.cend() ? &*it : nullptr;
+}
+
+PDFReal PDFEstimateLibrary::getWholeJobLaborMultiplier() const
+{
+    PDFReal multiplier = 1.0;
+    for (const PDFLaborFactor& factor : laborFactors)
+    {
+        if (factor.wholeJob)
+        {
+            multiplier *= factor.getMultiplier();
+        }
+    }
+    return multiplier;
+}
+
+PDFReal PDFEstimateLibrary::getLaborHours(const PDFAssembly& assembly) const
+{
+    PDFReal hours = 0.0;
+    for (const PDFAssemblyComponent& component : assembly.components)
+    {
+        const PDFCostItem* item = findItem(component.itemId);
+        if (!item || component.hasFormula())
+        {
+            continue;
+        }
+
+        const PDFReal quantity = component.quantity * component.getWasteFactor();
+        const PDFReal laborUnit = component.hasLaborHours() ? component.laborHours : item->laborHours;
+        hours += quantity * laborUnit;
+
+        // Labor items in hours are the labor too
+        if (item->category == PDFCostCategory::Labor && PDFEstimatorHelper::isHourUnit(item->unit))
+        {
+            hours += quantity;
+        }
+    }
+    return hours;
+}
+
+void PDFEstimateLibrary::removeCrew(const QString& crewId)
+{
+    const QString id = crewId;
+    crews.erase(std::remove_if(crews.begin(), crews.end(), [&id](const PDFLaborCrew& crew) { return crew.id == id; }), crews.end());
+    for (PDFCostItem& item : items)
+    {
+        if (item.crewId == id)
+        {
+            item.crewId.clear();
+        }
+    }
+    if (defaultCrewId == id)
+    {
+        defaultCrewId.clear();
+    }
+}
+
+bool PDFEstimateLibrary::importLaborUnits(const QByteArray& data, int& updatedCount, int& addedCount, QString* errorMessage)
+{
+    updatedCount = 0;
+    addedCount = 0;
+
+    QString text = QString::fromUtf8(data);
+    if (text.startsWith(QChar(0xFEFF)))
+    {
+        text.remove(0, 1);
+    }
+
+    const std::vector<QStringList> rows = PDFEstimatorHelper::parseCsv(text);
+    if (rows.empty())
+    {
+        if (errorMessage)
+        {
+            *errorMessage = PDFTranslationContext::tr("The file is empty.");
+        }
+        return false;
+    }
+
+    // Columns by the header, or Item, Unit, Hours, Per without it
+    int nameColumn = 0;
+    int unitColumn = 1;
+    int hoursColumn = 2;
+    int perColumn = 3;
+    int crewColumn = -1;
+    size_t firstRow = 0;
+
+    const QStringList& header = rows.front();
+    auto findColumn = [&header](const QStringList& names)
+    {
+        for (int i = 0; i < header.size(); ++i)
+        {
+            const QString key = header[i].simplified().toLower();
+            if (names.contains(key))
+            {
+                return i;
+            }
+        }
+        return -1;
+    };
+
+    const int headerName = findColumn({ "item", "name", "description", "cost item", "material" });
+    const int headerHours = findColumn({ "hours", "hrs", "labor", "labor hours", "hours per unit", "labor units", "labor unit", "manhours", "man hours", "hr" });
+    if (headerName >= 0 && headerHours >= 0)
+    {
+        nameColumn = headerName;
+        hoursColumn = headerHours;
+        unitColumn = findColumn({ "unit", "uom", "units" });
+        perColumn = findColumn({ "per", "per units", "per quantity", "quantity" });
+        crewColumn = findColumn({ "crew" });
+        firstRow = 1;
+    }
+
+    auto readNumber = [](const QString& value, PDFReal& number)
+    {
+        bool ok = false;
+        QString text = value.trimmed();
+        number = text.toDouble(&ok);
+        if (!ok)
+        {
+            number = QLocale().toDouble(text, &ok);
+        }
+        if (!ok)
+        {
+            number = text.replace(QChar(','), QChar('.')).toDouble(&ok);
+        }
+        return ok && std::isfinite(number);
+    };
+
+    int importedCount = 0;
+    for (size_t rowIndex = firstRow; rowIndex < rows.size(); ++rowIndex)
+    {
+        const QStringList& row = rows[rowIndex];
+        const QString name = row.value(nameColumn).trimmed();
+        PDFReal hours = 0.0;
+        if (name.isEmpty() || !readNumber(row.value(hoursColumn), hours) || hours < 0.0)
+        {
+            continue;
+        }
+
+        PDFReal per = 1.0;
+        if (perColumn >= 0 && !row.value(perColumn).trimmed().isEmpty())
+        {
+            if (!readNumber(row.value(perColumn), per) || per <= 0.0)
+            {
+                per = 1.0;
+            }
+        }
+        hours /= per;
+
+        const QString unit = unitColumn >= 0 ? row.value(unitColumn).trimmed() : QString();
+        QString crewId;
+        if (crewColumn >= 0)
+        {
+            const QString crewName = row.value(crewColumn).trimmed();
+            auto crewIt = std::find_if(crews.cbegin(), crews.cend(), [&crewName](const PDFLaborCrew& crew) { return crew.name.compare(crewName, Qt::CaseInsensitive) == 0; });
+            if (crewIt != crews.cend())
+            {
+                crewId = crewIt->id;
+            }
+        }
+
+        const QString key = name.simplified().toCaseFolded();
+        auto it = std::find_if(items.begin(), items.end(), [&key](const PDFCostItem& item) { return item.name.simplified().toCaseFolded() == key; });
+        if (it != items.end())
+        {
+            it->laborHours = hours;
+            if (it->unit.trimmed().isEmpty())
+            {
+                it->unit = unit;
+            }
+            if (!crewId.isEmpty())
+            {
+                it->crewId = crewId;
+            }
+            ++updatedCount;
+        }
+        else
+        {
+            PDFCostItem item;
+            item.id = createId();
+            item.name = name;
+            item.category = PDFCostCategory::Material;
+            item.unit = unit;
+            item.laborHours = hours;
+            item.crewId = crewId;
+            items.push_back(std::move(item));
+            ++addedCount;
+        }
+        ++importedCount;
+    }
+
+    if (importedCount == 0 && errorMessage)
+    {
+        *errorMessage = PDFTranslationContext::tr("The file has no labor units. Expected columns: Item, Unit, Hours (and optionally Per and Crew).");
+    }
+    return importedCount > 0;
 }
 
 void PDFEstimateLibrary::removeItem(const QString& itemId)
@@ -497,6 +983,29 @@ QByteArray PDFEstimateLibrary::toJson() const
         assembliesArray.append(assembly.toJson());
     }
     object["assemblies"] = assembliesArray;
+
+    if (!crews.empty())
+    {
+        QJsonArray crewsArray;
+        for (const PDFLaborCrew& crew : crews)
+        {
+            crewsArray.append(crew.toJson());
+        }
+        object["crews"] = crewsArray;
+    }
+    if (!defaultCrewId.isEmpty())
+    {
+        object["defaultCrew"] = defaultCrewId;
+    }
+    if (!laborFactors.empty())
+    {
+        QJsonArray factorsArray;
+        for (const PDFLaborFactor& factor : laborFactors)
+        {
+            factorsArray.append(factor.toJson());
+        }
+        object["laborFactors"] = factorsArray;
+    }
 
     return QJsonDocument(object).toJson(QJsonDocument::Indented);
 }
@@ -547,6 +1056,25 @@ PDFEstimateLibrary PDFEstimateLibrary::fromJson(const QByteArray& data, bool* ok
         }
     }
 
+    for (const QJsonValue& value : object["crews"].toArray())
+    {
+        PDFLaborCrew crew = PDFLaborCrew::fromJson(value.toObject());
+        if (!crew.id.isEmpty() && !crew.name.isEmpty() && !library.findCrew(crew.id))
+        {
+            library.crews.push_back(std::move(crew));
+        }
+    }
+    library.defaultCrewId = object["defaultCrew"].toString();
+
+    for (const QJsonValue& value : object["laborFactors"].toArray())
+    {
+        PDFLaborFactor factor = PDFLaborFactor::fromJson(value.toObject());
+        if (!factor.id.isEmpty() && !factor.name.isEmpty())
+        {
+            library.laborFactors.push_back(std::move(factor));
+        }
+    }
+
     if (ok)
     {
         *ok = true;
@@ -589,7 +1117,17 @@ PDFEstimateLibrary PDFEstimateLibrary::createExample()
 {
     PDFEstimateLibrary library;
 
-    auto addItem = [&library](const QString& name, PDFCostCategory category, const QString& unit, PDFReal unitCost)
+    // Crews and the difficulty factors of the labor
+    PDFLaborCrew electricianCrew{ createId(), PDFTranslationContext::tr("Electrician"), 95.0 };
+    PDFLaborCrew laborerCrew{ createId(), PDFTranslationContext::tr("Laborer"), 55.0 };
+    library.crews = { electricianCrew, laborerCrew };
+    library.defaultCrewId = electricianCrew.id;
+    library.laborFactors = { { createId(), PDFTranslationContext::tr("Night Work"), 25.0, false },
+                             { createId(), PDFTranslationContext::tr("Height over 20 ft"), 15.0, false },
+                             { createId(), PDFTranslationContext::tr("Hand Dig"), 50.0, false } };
+
+    // Labor units are the hours to install one unit of the item
+    auto addItem = [&library](const QString& name, PDFCostCategory category, const QString& unit, PDFReal unitCost, PDFReal laborHours = 0.0, const QString& crewId = QString())
     {
         PDFCostItem item;
         item.id = createId();
@@ -597,20 +1135,20 @@ PDFEstimateLibrary PDFEstimateLibrary::createExample()
         item.category = category;
         item.unit = unit;
         item.unitCost = unitCost;
+        item.laborHours = laborHours;
+        item.crewId = crewId;
         library.items.push_back(item);
         return item.id;
     };
 
-    const QString areaLight = addItem(PDFTranslationContext::tr("LED area light, 150 W"), PDFCostCategory::Material, PDFTranslationContext::tr("ea"), 650.0);
-    const QString pole = addItem(PDFTranslationContext::tr("Square steel pole, 20 ft"), PDFCostCategory::Material, PDFTranslationContext::tr("ea"), 900.0);
-    const QString base = addItem(PDFTranslationContext::tr("Concrete pole base, 24 in x 8 ft"), PDFCostCategory::Material, PDFTranslationContext::tr("ea"), 450.0);
-    const QString wallPack = addItem(PDFTranslationContext::tr("LED wall pack, 40 W"), PDFCostCategory::Material, PDFTranslationContext::tr("ea"), 220.0);
-    const QString pullBox = addItem(PDFTranslationContext::tr("Pull box"), PDFCostCategory::Material, PDFTranslationContext::tr("ea"), 85.0);
-    const QString conduit = addItem(PDFTranslationContext::tr("PVC conduit, 1 in, Sch 40"), PDFCostCategory::Material, PDFTranslationContext::tr("ft"), 1.2);
+    const QString areaLight = addItem(PDFTranslationContext::tr("LED area light, 150 W"), PDFCostCategory::Material, PDFTranslationContext::tr("ea"), 650.0, 1.5);
+    const QString pole = addItem(PDFTranslationContext::tr("Square steel pole, 20 ft"), PDFCostCategory::Material, PDFTranslationContext::tr("ea"), 900.0, 1.5);
+    const QString base = addItem(PDFTranslationContext::tr("Concrete pole base, 24 in x 8 ft"), PDFCostCategory::Material, PDFTranslationContext::tr("ea"), 450.0, 2.0, laborerCrew.id);
+    const QString wallPack = addItem(PDFTranslationContext::tr("LED wall pack, 40 W"), PDFCostCategory::Material, PDFTranslationContext::tr("ea"), 220.0, 1.5);
+    const QString pullBox = addItem(PDFTranslationContext::tr("Pull box"), PDFCostCategory::Material, PDFTranslationContext::tr("ea"), 85.0, 1.0);
+    const QString conduit = addItem(PDFTranslationContext::tr("PVC conduit, 1 in, Sch 40"), PDFCostCategory::Material, PDFTranslationContext::tr("ft"), 1.2, 0.02);
     const QString wire = addItem(PDFTranslationContext::tr("THHN wire, #10"), PDFCostCategory::Material, PDFTranslationContext::tr("ft"), 0.35);
     const QString coupling = addItem(PDFTranslationContext::tr("PVC coupling, 1 in"), PDFCostCategory::Material, PDFTranslationContext::tr("ea"), 0.9);
-    const QString electrician = addItem(PDFTranslationContext::tr("Electrician"), PDFCostCategory::Labor, PDFTranslationContext::tr("hr"), 95.0);
-    const QString laborer = addItem(PDFTranslationContext::tr("Laborer"), PDFCostCategory::Labor, PDFTranslationContext::tr("hr"), 55.0);
     const QString auger = addItem(PDFTranslationContext::tr("Auger truck"), PDFCostCategory::Equipment, PDFTranslationContext::tr("hr"), 150.0);
     const QString trenching = addItem(PDFTranslationContext::tr("Trenching and backfill, 24 in deep"), PDFCostCategory::Subcontract, PDFTranslationContext::tr("ft"), 6.0);
 
@@ -625,18 +1163,58 @@ PDFEstimateLibrary PDFEstimateLibrary::createExample()
         library.assemblies.push_back(std::move(assembly));
     };
 
-    addAssembly(QStringLiteral("SL1"), PDFAssemblyBasis::Count, QString(), { { areaLight, 1.0 }, { pole, 1.0 }, { base, 1.0 }, { electrician, 3.0 }, { laborer, 2.0 }, { auger, 1.0 } });
-    addAssembly(QStringLiteral("WP1"), PDFAssemblyBasis::Count, QString(), { { wallPack, 1.0 }, { electrician, 1.5 } });
-    addAssembly(PDFTranslationContext::tr("Pull Box"), PDFAssemblyBasis::Count, QString(), { { pullBox, 1.0 }, { electrician, 1.0 } });
+    addAssembly(QStringLiteral("SL1"), PDFAssemblyBasis::Count, QString(), { { areaLight, 1.0 }, { pole, 1.0 }, { base, 1.0 }, { auger, 1.0 } });
+    addAssembly(QStringLiteral("WP1"), PDFAssemblyBasis::Count, QString(), { { wallPack, 1.0 } });
+    addAssembly(PDFTranslationContext::tr("Pull Box"), PDFAssemblyBasis::Count, QString(), { { pullBox, 1.0 } });
     // Three conductors and 10 % for the waste and the connections, a coupling
     // for each 10 ft stick of the conduit of each run
     PDFAssemblyComponent wireComponent{ wire, 3.0 };
     wireComponent.wastePercent = 10.0;
     PDFAssemblyComponent couplingComponent{ coupling, 1.0 };
     couplingComponent.formula = QStringLiteral("Ceil([LengthFt] / 10)");
-    addAssembly(PDFTranslationContext::tr("Trench"), PDFAssemblyBasis::Length, QStringLiteral("ft"), { { trenching, 1.0 }, { conduit, 1.0 }, wireComponent, couplingComponent, { electrician, 0.02 } });
+    addAssembly(PDFTranslationContext::tr("Trench"), PDFAssemblyBasis::Length, QStringLiteral("ft"), { { trenching, 1.0 }, { conduit, 1.0 }, wireComponent, couplingComponent });
 
     return library;
+}
+
+std::vector<PDFEstimate::CrewTotal> PDFEstimate::getCrewTotals() const
+{
+    std::vector<CrewTotal> totals;
+    for (const PDFEstimateLine& line : lines)
+    {
+        if (!line.priced || line.laborHours <= 0.0)
+        {
+            continue;
+        }
+
+        auto it = std::find_if(totals.begin(), totals.end(), [&line](const CrewTotal& total) { return total.crewId == line.itemId; });
+        if (it == totals.end())
+        {
+            CrewTotal total;
+            total.crewId = line.itemId;
+            total.name = line.itemName;
+            total.rate = line.unitCost;
+            totals.push_back(total);
+            it = std::prev(totals.end());
+        }
+
+        it->hours += line.laborHours;
+        it->total += line.total;
+    }
+
+    for (CrewTotal& total : totals)
+    {
+        if (total.crewId.startsWith(QLatin1String(PDFEstimator::LABOR_LINE_PREFIX)))
+        {
+            total.crewId = total.crewId.mid(int(qstrlen(PDFEstimator::LABOR_LINE_PREFIX)));
+        }
+        else
+        {
+            total.crewId.clear();
+        }
+    }
+
+    return totals;
 }
 
 std::vector<PDFEstimateItemTotal> PDFEstimate::getItemTotals() const
@@ -684,6 +1262,7 @@ PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDF
     PDFEstimate estimate;
     estimate.materialTaxPercent = library.materialTaxPercent;
     estimate.markupPercent = library.markupPercent;
+    estimate.laborMultiplier = library.getWholeJobLaborMultiplier();
 
     auto addUnpricedLine = [&estimate](const PDFMarkupsSummaryItem& row, const PDFAssembly* assembly, PDFReal quantity, const QString& unit, const QString& note)
     {
@@ -797,6 +1376,9 @@ PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDF
                 continue;
             }
 
+            // Difficulty of the labor of the row (labor factors of the markups and of the whole job)
+            const PDFReal laborMultiplier = PDFEstimatorHelper::getRowLaborFactor(library, *assembly, row, markups) * estimate.laborMultiplier;
+
             for (const PDFAssemblyComponent& component : assembly->components)
             {
                 const PDFCostItem* item = library.findItem(component.itemId);
@@ -841,7 +1423,6 @@ PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDF
                 line.quantity = itemQuantity;
                 line.unit = item->unit;
                 line.unitCost = item->unitCost;
-                line.total = line.quantity * line.unitCost;
                 line.priced = true;
                 line.formula = component.formula.trimmed();
                 line.formulaErrorCount = errorCount;
@@ -850,8 +1431,47 @@ PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDF
                     line.note = PDFTranslationContext::tr("Formula error in %n markup(s): %1", nullptr, errorCount).arg(error);
                     ++estimate.formulaErrorCount;
                 }
+
+                // Labor items in hours are the labor, the difficulty factors apply to them
+                if (item->category == PDFCostCategory::Labor && PDFEstimatorHelper::isHourUnit(item->unit))
+                {
+                    line.quantity *= laborMultiplier;
+                    line.laborHours = line.quantity;
+                }
+
+                line.total = line.quantity * line.unitCost;
                 estimate.categoryTotals[size_t(line.category)] += line.total;
+                estimate.laborHours += line.laborHours;
+
+                // Labor unit of the item: a line of the labor of its crew
+                const PDFReal laborUnit = component.hasLaborHours() ? component.laborHours : item->laborHours;
+                PDFEstimateLine laborLine;
+                if (laborUnit > 0.0)
+                {
+                    const PDFLaborCrew* crew = library.getItemCrew(*item);
+                    laborLine = line;
+                    laborLine.itemId = QString("%1%2").arg(QLatin1String(LABOR_LINE_PREFIX), crew ? crew->id : QString());
+                    laborLine.itemName = crew ? crew->name : PDFTranslationContext::tr("Labor (no crew)");
+                    laborLine.category = PDFCostCategory::Labor;
+                    laborLine.quantity = itemQuantity * laborUnit * laborMultiplier;
+                    laborLine.unit = PDFTranslationContext::tr("hr");
+                    laborLine.unitCost = crew ? crew->rate : 0.0;
+                    laborLine.total = laborLine.quantity * laborLine.unitCost;
+                    laborLine.laborHours = laborLine.quantity;
+                    laborLine.crewId = crew ? crew->id : QString();
+                    laborLine.formula.clear();
+                    laborLine.formulaErrorCount = 0;
+                    laborLine.note = crew ? PDFTranslationContext::tr("%1: %2 hr / %3").arg(item->name, PDFMarkupsList::formatValue(laborUnit), item->unit)
+                                          : PDFTranslationContext::tr("No crew in the price library");
+                    estimate.categoryTotals[size_t(PDFCostCategory::Labor)] += laborLine.total;
+                    estimate.laborHours += laborLine.laborHours;
+                }
+
                 estimate.lines.push_back(std::move(line));
+                if (!laborLine.itemId.isEmpty())
+                {
+                    estimate.lines.push_back(std::move(laborLine));
+                }
             }
         }
     }
@@ -1037,6 +1657,61 @@ QString PDFEstimator::formatCurrency(PDFReal value)
     return PDFEstimatorHelper::getCurrencyLocale().toCurrencyString(value, QString(), 2);
 }
 
+std::vector<QStringList> PDFEstimator::createLaborTable(const PDFEstimate& estimate)
+{
+    std::vector<QStringList> table;
+    table.push_back(QStringList() << PDFTranslationContext::tr("Crew / Labor Item")
+                                  << PDFTranslationContext::tr("Hours")
+                                  << PDFTranslationContext::tr("Rate")
+                                  << PDFTranslationContext::tr("Total"));
+
+    PDFReal hours = 0.0;
+    PDFReal total = 0.0;
+    for (const PDFEstimate::CrewTotal& crewTotal : estimate.getCrewTotals())
+    {
+        table.push_back(QStringList() << crewTotal.name
+                                      << PDFMarkupsList::formatValue(crewTotal.hours)
+                                      << PDFEstimatorHelper::formatAmount(crewTotal.rate)
+                                      << PDFEstimatorHelper::formatAmount(crewTotal.total));
+        hours += crewTotal.hours;
+        total += crewTotal.total;
+    }
+
+    table.push_back(QStringList() << PDFTranslationContext::tr("Total") << PDFMarkupsList::formatValue(hours) << QString() << PDFEstimatorHelper::formatAmount(total));
+    if (!qFuzzyCompare(estimate.laborMultiplier, 1.0))
+    {
+        table.push_back(QStringList() << PDFTranslationContext::tr("Labor factors of the whole job: x %1").arg(PDFMarkupsList::formatValue(estimate.laborMultiplier)));
+    }
+
+    // Labor hours of the takeoff items
+    table.push_back(QStringList());
+    table.push_back(QStringList() << PDFTranslationContext::tr("Takeoff Item") << PDFTranslationContext::tr("Hours") << QString() << PDFTranslationContext::tr("Total"));
+    std::vector<std::pair<QString, std::pair<PDFReal, PDFReal>>> itemHours;
+    for (const PDFEstimateLine& line : estimate.lines)
+    {
+        if (!line.priced || line.laborHours <= 0.0)
+        {
+            continue;
+        }
+
+        const QString label = line.space.isEmpty() ? line.takeoffLabel : QString("%1 (%2)").arg(line.takeoffLabel, PDFSpaces::getDisplayName(line.space));
+        auto it = std::find_if(itemHours.begin(), itemHours.end(), [&label](const auto& item) { return item.first == label; });
+        if (it == itemHours.end())
+        {
+            itemHours.emplace_back(label, std::make_pair(0.0, 0.0));
+            it = std::prev(itemHours.end());
+        }
+        it->second.first += line.laborHours;
+        it->second.second += line.total;
+    }
+    for (const auto& [label, values] : itemHours)
+    {
+        table.push_back(QStringList() << label << PDFMarkupsList::formatValue(values.first) << QString() << PDFEstimatorHelper::formatAmount(values.second));
+    }
+
+    return table;
+}
+
 std::vector<QStringList> PDFEstimator::createTable(const PDFEstimate& estimate)
 {
     std::vector<QStringList> table;
@@ -1099,6 +1774,16 @@ std::vector<QStringList> PDFEstimator::createTable(const PDFEstimate& estimate)
     for (const auto& [space, subtotal] : estimate.spaceSubtotals)
     {
         addTotalRow(PDFTranslationContext::tr("Space: %1").arg(PDFSpaces::getDisplayName(space)), subtotal);
+    }
+    if (estimate.laborHours > 0.0)
+    {
+        QStringList row;
+        for (int i = 0; i < 7; ++i)
+        {
+            row << QString();
+        }
+        row << PDFTranslationContext::tr("Labor Hours") << PDFMarkupsList::formatValue(estimate.laborHours);
+        table.push_back(row);
     }
     for (size_t i = 0; i < estimate.categoryTotals.size(); ++i)
     {
@@ -1291,6 +1976,66 @@ QByteArray PDFEstimator::createXlsx(const PDFEstimate& estimate, const QString& 
     itemRows.push_back(itemTotalRow);
 
     workbook.addSheet(PDFTranslationContext::tr("Material List"), std::move(itemRows), { 36, 13, 12, 8, 14, 14 });
+
+    // Sheet of the labor: hours and costs of the crews and the hours of the takeoff items
+    if (estimate.laborHours > 0.0)
+    {
+        std::vector<Row> laborRows;
+        laborRows.push_back({ Cell::createText(PDFTranslationContext::tr("Crew / Labor Item"), PDFXlsxWorkbook::StyleBold),
+                              Cell::createText(PDFTranslationContext::tr("Hours"), PDFXlsxWorkbook::StyleBold),
+                              Cell::createText(PDFTranslationContext::tr("Rate"), PDFXlsxWorkbook::StyleBold),
+                              Cell::createText(PDFTranslationContext::tr("Total"), PDFXlsxWorkbook::StyleBold) });
+
+        PDFReal crewHours = 0.0;
+        PDFReal crewTotal = 0.0;
+        for (const PDFEstimate::CrewTotal& total : estimate.getCrewTotals())
+        {
+            const QString rowName = QString::number(laborRows.size() + 1);
+            laborRows.push_back({ Cell::createText(total.name),
+                                  Cell::createNumber(total.hours, PDFXlsxWorkbook::StyleNumber),
+                                  Cell::createNumber(total.rate, PDFXlsxWorkbook::StyleCurrency),
+                                  Cell::createFormula(QString("B%1*C%1").arg(rowName), total.total, PDFXlsxWorkbook::StyleCurrency) });
+            crewHours += total.hours;
+            crewTotal += total.total;
+        }
+        const int lastCrewRow = qMax(2, int(laborRows.size()));
+        laborRows.push_back({ Cell::createText(PDFTranslationContext::tr("Total"), PDFXlsxWorkbook::StyleBold),
+                              Cell::createFormula(QString("SUM(B2:B%1)").arg(lastCrewRow), crewHours, PDFXlsxWorkbook::StyleNumber),
+                              Cell(),
+                              Cell::createFormula(QString("SUM(D2:D%1)").arg(lastCrewRow), crewTotal, PDFXlsxWorkbook::StyleBoldCurrency) });
+
+        // Hours of the takeoff items
+        const std::vector<QStringList> laborTable = createLaborTable(estimate);
+        auto it = std::find_if(laborTable.cbegin(), laborTable.cend(), [](const QStringList& row) { return row.isEmpty(); });
+        if (it != laborTable.cend())
+        {
+            laborRows.push_back({ });
+            for (++it; it != laborTable.cend(); ++it)
+            {
+                const bool isHeader = laborRows.back().empty();
+                PDFReal hours = 0.0;
+                Row row;
+                row.push_back(Cell::createText(it->value(0), isHeader ? PDFXlsxWorkbook::StyleBold : PDFXlsxWorkbook::StyleDefault));
+                if (isHeader)
+                {
+                    row.push_back(Cell::createText(it->value(1), PDFXlsxWorkbook::StyleBold));
+                    row.push_back(Cell());
+                    row.push_back(Cell::createText(it->value(3), PDFXlsxWorkbook::StyleBold));
+                }
+                else
+                {
+                    hours = it->value(1).toDouble();
+                    row.push_back(Cell::createNumber(hours, PDFXlsxWorkbook::StyleNumber));
+                    row.push_back(Cell());
+                    row.push_back(Cell::createNumber(it->value(3).toDouble(), PDFXlsxWorkbook::StyleCurrency));
+                }
+                laborRows.push_back(row);
+            }
+        }
+
+        workbook.addSheet(PDFTranslationContext::tr("Labor"), std::move(laborRows), { 36, 12, 14, 14 });
+    }
+
     return workbook.create(compress);
 }
 

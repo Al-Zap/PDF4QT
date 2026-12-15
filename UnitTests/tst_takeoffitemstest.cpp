@@ -1278,7 +1278,7 @@ void TakeoffItemsTest::propertiesDialogs()
     pdfviewer::PDFEstimateLibraryDialog libraryDialog(PDFEstimateLibrary::createExample(), nullptr);
     libraryDialog.selectAssembly(libraryDialog.getLibrary().findAssembliesByName("Trench").front()->id);
     QTableWidget* components = libraryDialog.getComponentsTable();
-    QCOMPARE(components->columnCount(), 7);
+    QCOMPARE(components->columnCount(), 8);
     int formulaRow = -1;
     for (int row = 0; row < components->rowCount(); ++row)
     {
