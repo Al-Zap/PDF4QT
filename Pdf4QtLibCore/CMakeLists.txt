@@ -101,6 +101,10 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfpricelist.h
     sources/pdfassistant.cpp
     sources/pdfassistant.h
+    sources/pdfagentserver.cpp
+    sources/pdfagentserver.h
+    sources/pdfagenttools.cpp
+    sources/pdfagenttools.h
     sources/pdfmarkuplayers.cpp
     sources/pdfmarkuplayers.h
     sources/pdfmarkupcaption.cpp

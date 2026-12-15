@@ -102,6 +102,8 @@ add_library(Pdf4QtLibGui SHARED
     pdfestimatelibrarydialog.h
     pdfpricelistimportdialog.cpp
     pdfpricelistimportdialog.h
+    pdfagentconnection.cpp
+    pdfagentconnection.h
     pdfassistantwidget.cpp
     pdfassistantwidget.h
     pdfmarkupslistwidget.cpp
