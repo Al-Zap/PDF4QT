@@ -245,8 +245,9 @@ class PDF4QTLIBCORESHARED_EXPORT PDFEstimator
 public:
     PDFEstimator() = delete;
 
-    /// Prices the takeoff summary. Each summary row is priced by each assembly
-    /// with the same name, whose basis the row has (a count is always there,
+    /// Prices the takeoff summary. A row of a takeoff item linked to an assembly
+    /// (PDFMarkupsSummaryItem::assemblyId) is priced by that assembly, other rows
+    /// are priced by each assembly with the same name, whose basis the row has (a count is always there,
     /// a length and an area only for the measurements, a column total only when
     /// the markups have values of the column, see PDFMarkupColumn). Lengths and
     /// areas are converted to the unit of the assembly.
