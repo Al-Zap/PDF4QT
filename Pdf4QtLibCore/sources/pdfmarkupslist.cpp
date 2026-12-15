@@ -1418,6 +1418,16 @@ qreal PDFMarkupsListHelper::drawTable(QPdfWriter* writer,
     return y;
 }
 
+qreal PDFMarkupsList::drawReportTable(QPdfWriter* writer,
+                                      QPainter* painter,
+                                      const std::vector<QStringList>& table,
+                                      const std::vector<qreal>& columnWeights,
+                                      qreal y,
+                                      const QRectF& pageRect)
+{
+    return PDFMarkupsListHelper::drawTable(writer, painter, table, columnWeights, y, pageRect);
+}
+
 bool PDFMarkupsList::writePdfReport(const QString& fileName, const QString& title, const PDFMarkupsListItems& items, QString* errorMessage)
 {
     // QPdfWriter doesn't report the reason, why the file can't be written
