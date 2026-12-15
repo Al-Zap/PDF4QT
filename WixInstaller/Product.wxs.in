@@ -77,6 +77,9 @@
       <Component Id="cmpPdfTool" Directory="INSTALLFOLDER" Guid="{E5C28C55-AC18-4E71-B84E-82745BC0360B}">
         <File Id="filPdfTool" KeyPath="yes" Source="$(var.MyInstallDir)\PdfTool.exe" />
       </Component>
+      <Component Id="cmpPdf4QtAgent" Directory="INSTALLFOLDER" Guid="{3631076F-0A18-4130-A8BD-F3993B6B108E}">
+        <File Id="filPdf4QtAgent" KeyPath="yes" Source="$(var.MyInstallDir)\Pdf4QtAgent.exe" />
+      </Component>
       <Component Id="cmpQt6Core" Directory="INSTALLFOLDER" Guid="{D8024726-7864-42BE-9E38-DFF782AC5C97}">
         <File Id="filQt6Core" KeyPath="yes" Source="$(var.MyInstallDir)\Qt6Core.dll" />
       </Component>

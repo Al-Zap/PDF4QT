@@ -28,6 +28,7 @@
 #include "fixturesymbolfinder.h"
 #include "lightingtools.h"
 
+#include "pdfagenttools.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfdrawspacecontroller.h"
 #include "pdfcompiler.h"
@@ -40,10 +41,13 @@
 
 #include <QApplication>
 #include <QCoreApplication>
+#include <QTimer>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QPointer>
 #include <QLineF>
 #include <QMainWindow>
 #include <QMessageBox>
@@ -229,6 +233,364 @@ QString FixtureCountPlugin::getToolbarSection() const
 pdf::PDFAssistantTools FixtureCountPlugin::getAssistantTools() const
 {
     return FixtureCountAssistantTools::createTools();
+}
+
+pdf::PDFAssistantTools FixtureCountPlugin::getAgentTools()
+{
+    using Tools = pdf::PDFAssistantDocumentTools;
+    pdf::PDFAssistantTools tools;
+    QPointer<FixtureCountPlugin> plugin(this);
+
+    QJsonObject typeProperty = Tools::createProperty(QStringLiteral("string"), QStringLiteral("Fixture type (the tag of the luminaire schedule, for example A1); a new type is created, if it doesn't exist"));
+    QJsonObject descriptionProperty = Tools::createProperty(QStringLiteral("string"), QStringLiteral("Description of a new fixture type (optional)"));
+
+    {
+        QJsonObject sampleRegions;
+        sampleRegions["type"] = "array";
+        sampleRegions["items"] = Tools::getRegionSchema(QStringLiteral("Region"));
+        sampleRegions["description"] = QStringLiteral("More sample regions on the same page (a symbol crossed by a line, symbols with other tags - each tag is counted as its own type)");
+
+        QJsonObject properties;
+        properties["type"] = typeProperty;
+        properties["description"] = descriptionProperty;
+        properties["page"] = Tools::getPageSchema(QStringLiteral("1-based page number of the sample symbol"));
+        properties["sample_region"] = Tools::getRegionSchema(QStringLiteral("Region drawn tightly around ONE fixture symbol (with its tag, if the symbols are tagged)"));
+        properties["sample_regions"] = sampleRegions;
+        properties["all_sheets"] = Tools::createProperty(QStringLiteral("boolean"), QStringLiteral("Search all sheets of the document, not only the page of the sample (default false)"));
+        properties["same_tag"] = Tools::createProperty(QStringLiteral("boolean"), QStringLiteral("Count only the symbols with the tag of the sample (default true)"));
+
+        pdf::PDFAssistantTool tool;
+        tool.name = QStringLiteral("count_similar_fixtures");
+        tool.description = QStringLiteral("Find Similar of the fixture count: finds the symbols similar to the sample symbol (rotated too) on the page or on all sheets "
+                                          "and adds a count marker of the fixture type to each symbol, which is not counted yet. "
+                                          "Fixtures already counted are skipped, all markers of one search are one step of the undo history. "
+                                          "Look at the page first (view_page with a region) to find a clean sample, and check the result.");
+        tool.inputSchema = Tools::createSchema(properties, { QStringLiteral("type"), QStringLiteral("page"), QStringLiteral("sample_region") });
+        tool.mainThread = true;
+        tool.asyncHandler = [plugin](pdf::PDFAssistantToolContext&, const QJsonObject& input, std::function<void(pdf::PDFAssistantToolResult)> finished)
+        {
+            if (!plugin)
+            {
+                finished(pdf::PDFAssistantToolResult::createError(QStringLiteral("The fixture count is not available.")));
+                return;
+            }
+            plugin->agentCountSimilar(input, std::move(finished));
+        };
+        tools.push_back(std::move(tool));
+    }
+
+    {
+        QJsonObject properties;
+        properties["type"] = typeProperty;
+        properties["description"] = descriptionProperty;
+        properties["page"] = Tools::getPageSchema(QStringLiteral("1-based page number"));
+        properties["points"] = Tools::getPointsSchema(QStringLiteral("Centers of the counted fixtures, [x, y] fractions of the displayed page"));
+
+        pdf::PDFAssistantTool tool;
+        tool.name = QStringLiteral("add_count_markers");
+        tool.description = QStringLiteral("Counts fixtures: adds a count marker of the fixture type at each point (one step of the undo history). "
+                                          "A point on an existing marker changes the type of that marker instead, so nothing is counted twice.");
+        tool.inputSchema = Tools::createSchema(properties, { QStringLiteral("type"), QStringLiteral("page"), QStringLiteral("points") });
+        tool.mainThread = true;
+        tool.handler = [plugin](pdf::PDFAssistantToolContext&, const QJsonObject& input)
+        {
+            return plugin ? plugin->agentAddCountMarkers(input) : pdf::PDFAssistantToolResult::createError(QStringLiteral("The fixture count is not available."));
+        };
+        tools.push_back(std::move(tool));
+    }
+
+    {
+        QJsonObject properties;
+        properties["type"] = Tools::createProperty(QStringLiteral("string"), QStringLiteral("Only the markers of this fixture type (optional)"));
+        properties["page"] = Tools::getPageSchema(QStringLiteral("1-based page number (optional, all pages when omitted)"));
+        properties["region"] = Tools::getRegionSchema(QStringLiteral("Only the markers in this region of the page (optional)"));
+
+        pdf::PDFAssistantTool tool;
+        tool.name = QStringLiteral("remove_count_markers");
+        tool.description = QStringLiteral("Removes count markers of the fixture count: of a type, on a page, in a region of a page, or their combination "
+                                          "(type or page is required). One step of the undo history.");
+        tool.inputSchema = Tools::createSchema(properties);
+        tool.mainThread = true;
+        tool.handler = [plugin](pdf::PDFAssistantToolContext&, const QJsonObject& input)
+        {
+            return plugin ? plugin->agentRemoveCountMarkers(input) : pdf::PDFAssistantToolResult::createError(QStringLiteral("The fixture count is not available."));
+        };
+        tools.push_back(std::move(tool));
+    }
+
+    return tools;
+}
+
+int FixtureCountPlugin::getOrCreateType(const QString& name, const QString& description)
+{
+    const QString trimmedName = name.trimmed();
+    auto it = std::find_if(m_types.begin(), m_types.end(), [&trimmedName](const FixtureType& type) { return type.name.compare(trimmedName, Qt::CaseInsensitive) == 0; });
+    if (it != m_types.end())
+    {
+        if (it->description.isEmpty() && !description.trimmed().isEmpty())
+        {
+            it->description = description.trimmed();
+            saveSettings();
+        }
+        return int(std::distance(m_types.begin(), it));
+    }
+
+    FixtureType type = FixtureType::createDefaultType(int(m_types.size()));
+    type.name = trimmedName;
+    type.description = description.trimmed();
+    m_types.push_back(type);
+    saveSettings();
+    updateUI();
+    return int(m_types.size()) - 1;
+}
+
+pdf::PDFAssistantToolResult FixtureCountPlugin::agentAddCountMarkers(const QJsonObject& input)
+{
+    if (!canModifyDocument())
+    {
+        return pdf::PDFAssistantToolResult::createError(tr("The document can't be changed."));
+    }
+
+    const QString typeName = input.value("type").toString().trimmed();
+    if (typeName.isEmpty())
+    {
+        return pdf::PDFAssistantToolResult::createError(tr("The fixture type is missing."));
+    }
+
+    const pdf::PDFInteger pageCount = pdf::PDFInteger(m_document->getCatalog()->getPageCount());
+    const pdf::PDFInteger pageIndex = pdf::PDFInteger(input.value("page").toDouble()) - 1;
+    if (pageIndex < 0 || pageIndex >= pageCount)
+    {
+        return pdf::PDFAssistantToolResult::createError(tr("The page must be a number from 1 to %1.").arg(pageCount));
+    }
+
+    std::vector<QPointF> points;
+    QString errorMessage;
+    if (!pdf::PDFAssistantDocumentTools::getPoints(input, &points, 1, &errorMessage))
+    {
+        return pdf::PDFAssistantToolResult::createError(errorMessage);
+    }
+
+    const FixtureType type = m_types[getOrCreateType(typeName, input.value("description").toString())];
+    const QTransform viewToPage = pdf::PDFAgentDocumentTools::getViewToPageMatrix(m_document, pageIndex);
+    const pdf::PDFPage* page = m_document->getCatalog()->getPage(pageIndex);
+    const int pageRotation = FixtureCountEditor::getPageRotation(m_document, pageIndex);
+
+    pdf::PDFDocumentModifier modifier(m_document);
+    int addedCount = 0;
+    int changedCount = 0;
+    int skippedCount = 0;
+    std::vector<QPointF> addedCenters;
+    for (const QPointF& point : points)
+    {
+        const QPointF pagePoint = viewToPage.map(point);
+        if (const FixtureMarker* marker = m_data.findMarker(pageIndex, pagePoint, 0.0))
+        {
+            if (marker->typeName == type.name)
+            {
+                ++skippedCount;
+            }
+            else
+            {
+                FixtureCountEditor::changeMarkerType(modifier.getBuilder(), m_document, *marker, type);
+                ++changedCount;
+            }
+            continue;
+        }
+
+        // Two points of one call on the same symbol count it once
+        const bool isDuplicate = std::any_of(addedCenters.cbegin(), addedCenters.cend(), [&](const QPointF& center) { return QLineF(center, pagePoint).length() < m_markerSize * 0.5; });
+        if (isDuplicate)
+        {
+            ++skippedCount;
+            continue;
+        }
+
+        FixtureCountEditor::createMarker(modifier.getBuilder(), page->getPageReference(), pagePoint, m_markerSize, type, pageRotation);
+        addedCenters.push_back(pagePoint);
+        ++addedCount;
+    }
+
+    if (addedCount + changedCount > 0)
+    {
+        finishModification(modifier);
+    }
+
+    pdf::PDFAssistantToolResult result;
+    result.text = tr("%1 marker(s) of %2 added on page %3, %4 marker(s) changed to %2, %5 point(s) already counted. %2 now has %6 on the page and %7 in the document.")
+                  .arg(addedCount).arg(type.name).arg(pageIndex + 1).arg(changedCount).arg(skippedCount)
+                  .arg(m_data.getCount(type.name, pageIndex)).arg(m_data.getCount(type.name));
+    result.activity = tr("Counted %1 fixture(s) of %2 on page %3").arg(addedCount).arg(type.name).arg(pageIndex + 1);
+    return result;
+}
+
+pdf::PDFAssistantToolResult FixtureCountPlugin::agentRemoveCountMarkers(const QJsonObject& input)
+{
+    if (!canModifyDocument())
+    {
+        return pdf::PDFAssistantToolResult::createError(tr("The document can't be changed."));
+    }
+
+    const QString typeName = input.value("type").toString().trimmed();
+    pdf::PDFInteger pageIndex = -1;
+    if (input.contains("page"))
+    {
+        const pdf::PDFInteger pageCount = pdf::PDFInteger(m_document->getCatalog()->getPageCount());
+        pageIndex = pdf::PDFInteger(input.value("page").toDouble()) - 1;
+        if (pageIndex < 0 || pageIndex >= pageCount)
+        {
+            return pdf::PDFAssistantToolResult::createError(tr("The page must be a number from 1 to %1.").arg(pageCount));
+        }
+    }
+
+    if (typeName.isEmpty() && pageIndex < 0)
+    {
+        return pdf::PDFAssistantToolResult::createError(tr("Give the fixture type or the page of the removed markers."));
+    }
+
+    QRectF region;
+    QString errorMessage;
+    if (!pdf::PDFAssistantDocumentTools::getRegion(input, &region, &errorMessage))
+    {
+        return pdf::PDFAssistantToolResult::createError(errorMessage);
+    }
+    if (input.contains("region") && pageIndex < 0)
+    {
+        return pdf::PDFAssistantToolResult::createError(tr("A region needs the page."));
+    }
+
+    QPolygonF pageRegion;
+    const bool hasRegion = input.contains("region");
+    if (hasRegion)
+    {
+        pageRegion = pdf::PDFAgentDocumentTools::getViewToPageMatrix(m_document, pageIndex).map(QPolygonF(region));
+    }
+
+    pdf::PDFDocumentModifier modifier(m_document);
+    int removedCount = 0;
+    for (const FixtureMarker& marker : m_data.getMarkers())
+    {
+        if (!typeName.isEmpty() && marker.typeName.compare(typeName, Qt::CaseInsensitive) != 0)
+        {
+            continue;
+        }
+
+        if (pageIndex >= 0 && (marker.pageIndex != pageIndex || (hasRegion && !pageRegion.containsPoint(marker.getCenter(), Qt::OddEvenFill))))
+        {
+            continue;
+        }
+
+        if (FixtureCountEditor::removeMarker(modifier.getBuilder(), m_document, marker))
+        {
+            ++removedCount;
+        }
+    }
+
+    if (removedCount > 0)
+    {
+        finishModification(modifier);
+    }
+
+    pdf::PDFAssistantToolResult result;
+    result.text = tr("%1 count marker(s) removed.").arg(removedCount);
+    result.activity = result.text;
+    return result;
+}
+
+void FixtureCountPlugin::agentCountSimilar(const QJsonObject& input, std::function<void(pdf::PDFAssistantToolResult)> finished)
+{
+    if (!canModifyDocument())
+    {
+        finished(pdf::PDFAssistantToolResult::createError(tr("The document can't be changed.")));
+        return;
+    }
+
+    if (m_search->isRunning())
+    {
+        finished(pdf::PDFAssistantToolResult::createError(tr("Find Similar is still searching. Try again, when it finishes.")));
+        return;
+    }
+
+    const QString typeName = input.value("type").toString().trimmed();
+    if (typeName.isEmpty())
+    {
+        finished(pdf::PDFAssistantToolResult::createError(tr("The fixture type is missing.")));
+        return;
+    }
+
+    const pdf::PDFInteger pageCount = pdf::PDFInteger(m_document->getCatalog()->getPageCount());
+    const pdf::PDFInteger pageIndex = pdf::PDFInteger(input.value("page").toDouble()) - 1;
+    if (pageIndex < 0 || pageIndex >= pageCount)
+    {
+        finished(pdf::PDFAssistantToolResult::createError(tr("The page must be a number from 1 to %1.").arg(pageCount)));
+        return;
+    }
+
+    QJsonArray regions = input.value("sample_regions").toArray();
+    regions.prepend(input.value("sample_region"));
+
+    const QTransform viewToPage = pdf::PDFAgentDocumentTools::getViewToPageMatrix(m_document, pageIndex);
+    QList<QRectF> sampleRects;
+    for (const QJsonValue& value : regions)
+    {
+        QJsonObject regionInput;
+        regionInput["region"] = value;
+        QRectF region;
+        QString errorMessage;
+        if (!value.isArray() || !pdf::PDFAssistantDocumentTools::getRegion(regionInput, &region, &errorMessage))
+        {
+            finished(pdf::PDFAssistantToolResult::createError(errorMessage.isEmpty() ? tr("The sample region is missing.") : errorMessage));
+            return;
+        }
+        sampleRects << viewToPage.mapRect(region);
+    }
+
+    const int typeIndex = getOrCreateType(typeName, input.value("description").toString());
+    onCurrentTypeChanged(typeIndex);
+
+    // The options of the search are the options of the panel, they are restored after the start
+    const bool isAllSheets = m_findAllSheetsAction->isChecked();
+    const bool isSameTag = m_sameTagAction->isChecked();
+    {
+        const QSignalBlocker allSheetsBlocker(m_findAllSheetsAction);
+        const QSignalBlocker sameTagBlocker(m_sameTagAction);
+        m_findAllSheetsAction->setChecked(input.value("all_sheets").toBool(false));
+        m_sameTagAction->setChecked(input.value("same_tag").toBool(true));
+        startSimilarSearch(pageIndex, sampleRects);
+        m_findAllSheetsAction->setChecked(isAllSheets);
+        m_sameTagAction->setChecked(isSameTag);
+    }
+
+    if (!m_search->isRunning())
+    {
+        finished(pdf::PDFAssistantToolResult::createError(tr("Find Similar can't be started.")));
+        return;
+    }
+
+    // The message of the search (count of the found and the added symbols) is the result
+    std::shared_ptr<QString> message = std::make_shared<QString>();
+    QMetaObject::Connection messageConnection = connect(m_countTool, &FixtureCountTool::messageDisplayRequest, this, [message](const QString& text, int) { *message = text; });
+    const QString countedTypeName = m_types[typeIndex].name;
+
+    // The search is destroyed with the plugin (closed tab) without the signal finished, the answer is sent later
+    QMetaObject::Connection destroyedConnection = connect(m_search, &QObject::destroyed, [finished]()
+    {
+        QTimer::singleShot(0, QCoreApplication::instance(), [finished]() { finished(pdf::PDFAssistantToolResult::createError(tr("The document was closed during the search."))); });
+    });
+
+    // Connected after the slot of the plugin, so the markers are already added
+    connect(m_search, &FixtureSimilarSearch::finished, this, [this, message, messageConnection, destroyedConnection, finished, countedTypeName, pageIndex]()
+    {
+        disconnect(messageConnection);
+        disconnect(destroyedConnection);
+
+        pdf::PDFAssistantToolResult result;
+        result.text = *message;
+        result.text += tr("\n%1 is counted %2 time(s) on page %3 and %4 time(s) in the document.").arg(countedTypeName).arg(m_data.getCount(countedTypeName, pageIndex)).arg(pageIndex + 1).arg(m_data.getCount(countedTypeName));
+        result.error = message->isEmpty();
+        result.activity = tr("Find Similar of %1 from page %2").arg(countedTypeName).arg(pageIndex + 1);
+        finished(result);
+    }, Qt::SingleShotConnection);
 }
 
 void FixtureCountPlugin::onCountToolActivityChanged(bool active)
