@@ -223,6 +223,18 @@ void PDFTakeoffItemsHelper::writeItem(PDFDocumentBuilder* builder, const PDFDict
         factory << nullptr;
     }
     factory.endDictionaryItem();
+
+    // An indirect item entry is replaced by the direct one, its own values of the markup are kept
+    if (dictionary->get(PDFTakeoffItems::TAKEOFF_ITEM_KEY).isReference())
+    {
+        const PDFTakeoffItemAssignment assignment = PDFTakeoffItems::getAssignment(builder->getStorage(), dictionary);
+        if (!assignment.inputs.empty())
+        {
+            factory.beginDictionaryItem("Inputs");
+            writeProperties(factory, assignment.inputs, false);
+            factory.endDictionaryItem();
+        }
+    }
     factory.endDictionary();
     factory.endDictionaryItem();
 
@@ -979,6 +991,15 @@ QString PDFTakeoffItems::validateProperties(const PDFTakeoffPropertyList& proper
         if (!names.insert(key).second)
         {
             return PDFTranslationContext::tr("Property '%1' is defined twice.").arg(property.name.trimmed());
+        }
+
+        // Built-in names win in the formulas, a property of such a name would be hidden
+        const QString name = property.name.simplified();
+        if (PDFMarkupColumnSet::getBuiltInNames().contains(name, Qt::CaseInsensitive) ||
+            name.compare(QLatin1String("Qty"), Qt::CaseInsensitive) == 0 ||
+            name.compare(QLatin1String("Quantity"), Qt::CaseInsensitive) == 0)
+        {
+            return PDFTranslationContext::tr("'%1' is a built-in name of the formulas, choose another name of the property.").arg(name);
         }
 
         if (property.isFormula())
