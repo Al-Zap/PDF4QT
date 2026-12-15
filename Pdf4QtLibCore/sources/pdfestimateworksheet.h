@@ -1,0 +1,290 @@
+// MIT License
+//
+// Copyright (c) 2018-2026 Jakub Melka and Contributors
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+#ifndef PDFESTIMATEWORKSHEET_H
+#define PDFESTIMATEWORKSHEET_H
+
+#include "pdfestimate.h"
+
+#include <QJsonObject>
+
+#include <array>
+#include <cmath>
+#include <optional>
+#include <vector>
+
+namespace pdf
+{
+
+class PDFDocument;
+class PDFDocumentBuilder;
+
+/// Line of the worksheet, which is not on the plan (permit, lift rental, mobilization, testing...)
+struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetExtraLine
+{
+    QString id;
+    QString description;
+    PDFCostCategory category = PDFCostCategory::Other;
+    PDFReal quantity = 1.0;
+    QString unit;
+    PDFReal unitCost = 0.0;
+    QString phase;              ///< Phase of the job (empty = no phase)
+    QString space;              ///< Space (empty = no space)
+    QString alternateId;        ///< Alternate, which contains the line (empty = base bid)
+    QString note;
+
+    bool operator==(const PDFWorksheetExtraLine&) const = default;
+
+    QJsonObject toJson() const;
+    static PDFWorksheetExtraLine fromJson(const QJsonObject& object);
+};
+
+/// Change of a line of the estimate of the takeoff made in this job. The line is
+/// identified by its key (\ref PDFEstimateWorksheet::getLineKey), so the change
+/// stays with the line when the takeoff changes.
+struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetOverride
+{
+    QString key;
+    PDFReal quantity = qQNaN(); ///< Quantity of the job (NaN = quantity of the takeoff)
+    PDFReal unitCost = qQNaN(); ///< Unit cost of the job (NaN = unit cost of the price library)
+    bool excluded = false;      ///< Line is not in the bid
+    QString phase;
+    QString alternateId;
+    QString note;
+
+    bool hasQuantity() const { return !std::isnan(quantity); }
+    bool hasUnitCost() const { return !std::isnan(unitCost); }
+
+    /// Returns true, if the override doesn't change anything
+    bool isEmpty() const { return !hasQuantity() && !hasUnitCost() && !excluded && phase.isEmpty() && alternateId.isEmpty() && note.isEmpty(); }
+
+    bool operator==(const PDFWorksheetOverride& other) const;
+
+    QJsonObject toJson() const;
+    static PDFWorksheetOverride fromJson(const QJsonObject& object);
+};
+
+/// Alternate of the bid (LED upgrade, add-alt poles, deduct of the restoration...)
+struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetAlternate
+{
+    QString id;
+    QString name;
+    bool deduct = false;        ///< Deduct alternate - its lines are subtracted from the bid
+    bool accepted = false;      ///< Alternate is accepted - it is in the total of the bid
+
+    bool operator==(const PDFWorksheetAlternate&) const = default;
+
+    QJsonObject toJson() const;
+    static PDFWorksheetAlternate fromJson(const QJsonObject& object);
+};
+
+/// Header of the job, used by the bid summary and the proposal letter
+struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetJob
+{
+    QString projectName;
+    QString projectAddress;
+    QString client;
+    QString clientAddress;
+    QString attention;
+    QString company;
+    QString companyAddress;
+    QString estimator;
+    QString bidDate;
+    QString scope;              ///< Scope of the work (paragraphs)
+    QString inclusions;         ///< One inclusion per line
+    QString exclusions;         ///< One exclusion per line
+    int validityDays = 30;
+    bool itemizedProposal = false; ///< Proposal shows the costs by category
+
+    bool operator==(const PDFWorksheetJob&) const = default;
+
+    QJsonObject toJson() const;
+    static PDFWorksheetJob fromJson(const QJsonObject& object);
+};
+
+/// Grouping of the rows of the worksheet
+enum class PDFWorksheetGrouping
+{
+    Item,
+    Space,
+    Phase,
+    Category,
+    Alternate,
+    LastGrouping
+};
+
+/// Row of the computed worksheet
+struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetRow
+{
+    QString key;                ///< Key of the line of the takeoff (empty for an extra line)
+    QString extraLineId;        ///< Id of the extra line (empty for a line of the takeoff)
+    int estimateLineIndex = -1; ///< Index of the line of the estimate (-1 for an extra line)
+    QString takeoffLabel;
+    QString space;
+    QString description;
+    PDFCostCategory category = PDFCostCategory::Other;
+    PDFReal quantity = 0.0;
+    PDFReal takeoffQuantity = 0.0; ///< Quantity of the takeoff (before the override)
+    QString unit;
+    PDFReal unitCost = 0.0;
+    PDFReal libraryUnitCost = 0.0; ///< Unit cost of the price library (before the override)
+    PDFReal total = 0.0;
+    PDFReal laborHours = 0.0;
+    QString phase;
+    QString alternateId;
+    QString note;
+    bool priced = true;         ///< False for a takeoff row without a price
+    bool excluded = false;
+    bool quantityOverridden = false;
+    bool unitCostOverridden = false;
+
+    bool isExtraLine() const { return !extraLineId.isEmpty(); }
+    bool isInBid() const { return priced && !excluded; }
+};
+
+/// Totals of a part of the bid (base bid, an alternate)
+struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetTotals
+{
+    std::array<PDFReal, size_t(PDFCostCategory::LastCategory)> categoryCosts = { };
+    std::array<PDFReal, size_t(PDFCostCategory::LastCategory)> categoryMarkups = { };
+    PDFReal cost = 0.0;         ///< Sum of the costs of the categories
+    PDFReal categoryMarkup = 0.0; ///< Sum of the markups of the categories
+    PDFReal tax = 0.0;          ///< Sales tax on the material
+    PDFReal overheadProfit = 0.0;
+    PDFReal contingency = 0.0;
+    PDFReal bond = 0.0;
+    PDFReal total = 0.0;
+    PDFReal laborHours = 0.0;
+    int lineCount = 0;
+};
+
+/// Computed worksheet - rows and the bid summary
+struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetResult
+{
+    struct AlternateTotal
+    {
+        PDFWorksheetAlternate alternate;
+        PDFWorksheetTotals totals;  ///< Totals of the lines (positive also for a deduct alternate)
+        PDFReal amount = 0.0;       ///< Amount of the alternate (negative for a deduct alternate)
+    };
+
+    std::vector<PDFWorksheetRow> rows;
+    PDFWorksheetTotals base;    ///< Base bid
+    std::vector<AlternateTotal> alternates;
+    PDFReal acceptedAlternates = 0.0; ///< Sum of the amounts of the accepted alternates
+    PDFReal total = 0.0;        ///< Base bid with the accepted alternates
+    PDFReal materialTaxPercent = 0.0;
+    PDFReal overheadProfitPercent = 0.0;
+    std::array<PDFReal, size_t(PDFCostCategory::LastCategory)> categoryMarkupPercents = { };
+    PDFReal contingencyPercent = 0.0;
+    PDFReal bondPercent = 0.0;
+    int unpricedCount = 0;      ///< Takeoff rows without a price
+    QStringList staleOverrides; ///< Keys of the overrides, whose lines are no longer in the takeoff
+};
+
+/// Estimate worksheet of a job: the estimate of the takeoff changed by the user -
+/// extra lines, quantities and unit costs of the job, excluded lines, phases,
+/// alternates, markups by category, tax, overhead and profit, contingency, bond,
+/// the bid summary and the proposal letter. It is stored in the document (catalog
+/// entry \ref WORKSHEET_KEY, a stream with JSON data), so it travels with the plan.
+///
+/// Bid order: cost of the categories + markups of the categories + sales tax on
+/// the material cost = subtotal; overhead and profit on the subtotal; contingency
+/// on the subtotal with the overhead and profit; bond on all of it. Alternates
+/// get the same markups as the base bid.
+struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateWorksheet
+{
+    static constexpr const char* WORKSHEET_KEY = "PDF4QT_EstimateWorksheet";
+
+    std::vector<PDFWorksheetExtraLine> extraLines;
+    std::vector<PDFWorksheetOverride> overrides;
+    std::vector<PDFWorksheetAlternate> alternates;
+    PDFWorksheetJob job;
+    PDFReal materialTaxPercent = qQNaN();       ///< Sales tax (NaN = tax of the price library)
+    PDFReal overheadProfitPercent = qQNaN();    ///< Overhead and profit (NaN = markup of the price library)
+    std::array<PDFReal, size_t(PDFCostCategory::LastCategory)> categoryMarkupPercents = { };
+    PDFReal contingencyPercent = 0.0;
+    PDFReal bondPercent = 0.0;
+
+    bool operator==(const PDFEstimateWorksheet& other) const;
+
+    /// Returns true, if the worksheet has no data (nothing is stored in the document)
+    bool isEmpty() const;
+
+    const PDFWorksheetOverride* findOverride(const QString& key) const;
+    PDFWorksheetOverride& getOverride(const QString& key);
+
+    /// Removes the overrides, which don't change anything
+    void removeEmptyOverrides();
+
+    /// Removes the overrides of the lines, which are no longer in the takeoff
+    void removeOverrides(const QStringList& keys);
+
+    PDFWorksheetExtraLine* findExtraLine(const QString& id);
+    const PDFWorksheetAlternate* findAlternate(const QString& id) const;
+
+    /// Removes the alternate, its lines go to the base bid
+    void removeAlternate(const QString& id);
+
+    /// Computes the worksheet from the estimate of the takeoff
+    PDFWorksheetResult calculate(const PDFEstimate& estimate) const;
+
+    QByteArray toJson() const;
+    static PDFEstimateWorksheet fromJson(const QByteArray& data, bool* ok = nullptr);
+
+    /// Reads the worksheet of the document (empty worksheet, if there is none)
+    static PDFEstimateWorksheet load(const PDFDocument* document);
+
+    /// Writes the worksheet into the document (an empty worksheet removes the entry)
+    static void store(PDFDocumentBuilder* builder, const PDFEstimateWorksheet& worksheet);
+
+    /// Returns the key of a line of the estimate. \p previousItemKey is the key
+    /// of the line of the cost item, which precedes a labor line of a crew.
+    static QString getLineKey(const PDFEstimateLine& line, const QString& previousItemKey);
+
+    /// Returns the name of the group of the row
+    static QString getGroupName(const PDFWorksheetResult& result, const PDFWorksheetRow& row, PDFWorksheetGrouping grouping);
+
+    static QString getGroupingName(PDFWorksheetGrouping grouping);
+
+    /// Table of the rows (header first)
+    static std::vector<QStringList> createTable(const PDFWorksheetResult& result);
+
+    /// Table of the bid summary (label, amount, "total" for the rows of the bid totals)
+    static std::vector<QStringList> createSummaryTable(const PDFWorksheetResult& result);
+
+    /// Workbook with the sheets Worksheet (lines and formulas of the bid) and Bid Summary
+    static QByteArray createXlsx(const PDFWorksheetResult& result, const PDFWorksheetJob& job, bool compress = true);
+
+    /// Text of the proposal letter as HTML
+    static QString createProposalHtml(const PDFWorksheetResult& result, const PDFWorksheetJob& job, const QDate& date);
+
+    /// Writes the proposal letter as a PDF file
+    static bool writeProposal(const QString& fileName, const PDFWorksheetResult& result, const PDFWorksheetJob& job, const QDate& date, QString* errorMessage);
+
+    /// Writes the workbook of the worksheet
+    static bool writeXlsx(const QString& fileName, const PDFWorksheetResult& result, const PDFWorksheetJob& job, QString* errorMessage);
+};
+
+}   // namespace pdf
+
+#endif // PDFESTIMATEWORKSHEET_H
