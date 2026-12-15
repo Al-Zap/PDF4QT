@@ -24,6 +24,7 @@
 #include "pdfdocxexporter.h"
 #include "pdfspaces.h"
 #include "pdftakeoffitems.h"
+#include "pdftakeoffruns.h"
 #include "pdfmarkupcolumns.h"
 #include "pdfxlsxwriter.h"
 
@@ -1173,6 +1174,21 @@ PDFEstimateLibrary PDFEstimateLibrary::createExample()
     PDFAssemblyComponent couplingComponent{ coupling, 1.0 };
     couplingComponent.formula = QStringLiteral("Ceil([LengthFt] / 10)");
     addAssembly(PDFTranslationContext::tr("Trench"), PDFAssemblyBasis::Length, QStringLiteral("ft"), { { trenching, 1.0 }, { conduit, 1.0 }, wireComponent, couplingComponent });
+
+    // Conduit run with drops (see PDFTakeoffRuns): the conduit of the run and of
+    // the homerun, the wire by the formula of the run item, a sweep elbow for each drop
+    auto runProperty = [](PDFTakeoffRuns::Property property) { return PDFTakeoffRuns::getPropertyName(property); };
+    const QString elbow = addItem(PDFTranslationContext::tr("PVC sweep elbow, 1 in"), PDFCostCategory::Material, PDFTranslationContext::tr("ea"), 4.5, 0.1);
+    PDFAssemblyComponent runConduit{ conduit, 1.0 };
+    PDFAssemblyComponent homerunConduit{ conduit, 0.0 };
+    homerunConduit.formula = QString("If([%1] > 0, [%2], 0)").arg(runProperty(PDFTakeoffRuns::Property::Homerun), runProperty(PDFTakeoffRuns::Property::HomerunLength));
+    PDFAssemblyComponent runWire{ wire, 3.0 };
+    runWire.formula = QString("[%1]").arg(runProperty(PDFTakeoffRuns::Property::WireLength));
+    PDFAssemblyComponent runCoupling{ coupling, 0.1 };
+    runCoupling.formula = QString("Ceil([%1] / 10)").arg(runProperty(PDFTakeoffRuns::Property::ConduitLength));
+    PDFAssemblyComponent runElbow{ elbow, 0.0 };
+    runElbow.formula = QString("Max([Drops] + [%1], 0)").arg(runProperty(PDFTakeoffRuns::Property::ExtraDrops));
+    addAssembly(PDFTranslationContext::tr("Conduit Run"), PDFAssemblyBasis::Length, QStringLiteral("ft"), { runConduit, homerunConduit, runWire, runCoupling, runElbow });
 
     return library;
 }
