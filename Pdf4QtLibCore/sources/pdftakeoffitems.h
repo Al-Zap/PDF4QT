@@ -79,8 +79,12 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFTakeoffItem
     PDFReal markerSize = 12.0;  ///< Size of the markers of a count item (pt)
     QString assemblyId;         ///< Assembly of the price library (PDFEstimateLibrary), which prices the item
     PDFTakeoffPropertyList properties;  ///< Inputs and formulas of the item (Depth, Width, Spoil, ...)
+    bool run = false;           ///< Conduit / wire run (length item): a drop is counted at each fixture it touches, see PDFTakeoffRuns
 
     bool operator==(const PDFTakeoffItem&) const = default;
+
+    /// Returns true, if the item is a conduit / wire run with drops
+    bool isRun() const { return run && kind == PDFTakeoffItemKind::Length; }
 
     /// Returns the property with the name (case and spaces ignored), or nullptr
     const PDFTakeoffProperty* findProperty(const QString& propertyName) const;
@@ -170,6 +174,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFTakeoffItemAssignment
     PDFTakeoffItemKind kind = PDFTakeoffItemKind::LastKind;
     PDFTakeoffPropertyList properties;  ///< Properties of the item
     PDFTakeoffPropertyList inputs;      ///< Own values of the properties of the markup (name and value)
+    bool run = false;                   ///< Item is a conduit / wire run with drops
 
     bool isValid() const { return !id.isEmpty() && !name.isEmpty(); }
 };

@@ -33,6 +33,7 @@
 #include <functional>
 
 class QAction;
+class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
@@ -85,6 +86,7 @@ public:
     void addProperty(const pdf::PDFTakeoffProperty& property);
 
     QTableWidget* getPropertiesTable() const { return m_propertiesTable; }
+    QCheckBox* getRunCheckBox() const { return m_runCheckBox; }
 
 private:
     void updateWidgets();
@@ -100,6 +102,7 @@ private:
     QComboBox* m_shapeComboBox;
     QDoubleSpinBox* m_markerSizeSpinBox;
     QComboBox* m_assemblyComboBox;
+    QCheckBox* m_runCheckBox;
     QLineEdit* m_descriptionEdit;
     QTableWidget* m_propertiesTable;
     QColor m_color;
