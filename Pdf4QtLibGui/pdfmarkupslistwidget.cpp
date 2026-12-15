@@ -1086,9 +1086,15 @@ void PDFMarkupsListWidget::updateEstimate()
                 cell->setToolTip(line.assemblyId.isEmpty() ? tr("Double-click to create an assembly for '%1'").arg(line.takeoffLabel)
                                                            : tr("Double-click to edit the assembly '%1'").arg(line.assemblyName));
             }
+            else if (line.formulaErrorCount > 0)
+            {
+                cell->setForeground(unpricedColor);
+                cell->setToolTip(tr("%1 - double-click to edit the assembly '%2'").arg(line.note, line.assemblyName));
+            }
             else
             {
-                cell->setToolTip(tr("Assembly '%1' - double-click to edit it").arg(line.assemblyName));
+                cell->setToolTip(line.formula.isEmpty() ? tr("Assembly '%1' - double-click to edit it").arg(line.assemblyName)
+                                                        : tr("Assembly '%1', quantity = %2 for each markup - double-click to edit it").arg(line.assemblyName, line.formula));
             }
             row << cell;
         }
@@ -1099,10 +1105,12 @@ void PDFMarkupsListWidget::updateEstimate()
     for (size_t i = m_estimate.lines.size() + 2; i < table.size(); ++i)
     {
         const QStringList& texts = table[i];
+        const bool isLaborHours = texts.value(TotalColumn - 1) == pdf::PDFTranslationContext::tr("Labor Hours"); // hours, not an amount
         QList<QStandardItem*> row;
         for (int column = 0; column < texts.size(); ++column)
         {
-            QStandardItem* cell = new QStandardItem(column == TotalColumn ? pdf::PDFEstimator::formatCurrency(texts[column].toDouble()) : texts[column]);
+            const bool isAmount = column == TotalColumn && !isLaborHours;
+            QStandardItem* cell = new QStandardItem(isAmount ? pdf::PDFEstimator::formatCurrency(texts[column].toDouble()) : texts[column]);
             cell->setData(-1, PDFMarkupsListWidgetHelper::ItemIndexRole);
             if (column >= UnitCostColumn)
             {
@@ -1126,9 +1134,17 @@ void PDFMarkupsListWidget::updateEstimate()
     else
     {
         text = tr("Total: %1").arg(pdf::PDFEstimator::formatCurrency(m_estimate.total));
+        if (m_estimate.laborHours > 0.0)
+        {
+            text += QStringLiteral("    ") + tr("Labor: %1 hr").arg(pdf::PDFMarkupsList::formatValue(m_estimate.laborHours));
+        }
         if (m_estimate.unpricedCount > 0)
         {
             text += QStringLiteral("    ") + tr("%n takeoff item(s) without a price - double-click to add an assembly", nullptr, m_estimate.unpricedCount);
+        }
+        if (m_estimate.formulaErrorCount > 0)
+        {
+            text += QStringLiteral("    ") + tr("%n formula error(s) - see the lines marked with the error", nullptr, m_estimate.formulaErrorCount);
         }
     }
     m_estimateTotalLabel->setText(text);

@@ -39,6 +39,9 @@
 #include "pdfplugin.h"
 #include "pdfsecurityhandler.h"
 #include "pdfspaces.h"
+#include "pdfmarkupslist.h"
+#include "pdftakeoffitems.h"
+#include "pdftakeoffruns.h"
 #include "pdftextlayoutgenerator.h"
 #include "pdfutils.h"
 #include "pdfwidgettool.h"
@@ -1036,9 +1039,14 @@ void LightingTools::onWireRunPicked(pdf::PDFInteger pageIndex, QPolygonF points)
     WireRun run;
     run.points = points;
 
+    // Fixtures touched by the run are its drops
+    const pdf::PDFMarkupsListItems markups = pdf::PDFMarkupsList::collect(m_document);
+    const int touchedFixtures = int(pdf::PDFTakeoffRuns::findTouchedFixtures(markups, pageIndex, points).size());
+
     const WireScale drawingScale = WireTakeoff::findScale(m_document, pageIndex, points.front());
     WireRunDialog dialog(getCircuits(), m_lastCircuit, m_lastConductors, run.getPaperLength(), drawingScale, page->getUserUnit(), m_widget);
     dialog.setManualScale(m_manualPaperInches, m_manualRealLength, m_manualRealUnit);
+    dialog.setTouchedFixtures(touchedFixtures);
     if (dialog.exec() != QDialog::Accepted)
     {
         return;
@@ -1055,9 +1063,68 @@ void LightingTools::onWireRunPicked(pdf::PDFInteger pageIndex, QPolygonF points)
     saveSettings();
 
     pdf::PDFDocumentModifier modifier(m_document);
-    WireTakeoff::createRun(modifier.getBuilder(), page->getPageReference(), points, dialog.getCircuit(), dialog.getFixtures(), dialog.getConductors(), dialog.getScale());
+    const pdf::PDFObjectReference runAnnotation = WireTakeoff::createRun(modifier.getBuilder(), page->getPageReference(), points, dialog.getCircuit(), dialog.getFixtures(), dialog.getConductors(), dialog.getScale());
+    assignRunItem(modifier.getBuilder(), runAnnotation, dialog.getCircuit(), dialog.getConductors(), dialog.getFixtures());
     updateTables(modifier.getBuilder(), m_typesProvider ? m_typesProvider() : FixtureTypes(), loadTakeoffSettings());
     finishModification(modifier);
+}
+
+void LightingTools::assignRunItem(pdf::PDFDocumentBuilder* builder, pdf::PDFObjectReference annotation, const QString& circuit, int conductors, int fixtures)
+{
+    // The run belongs to the run item of the takeoff (the first run item of the
+    // library of the user, otherwise the default one with the drop length and the
+    // waste of the takeoff settings), so it is priced and counted with the other runs
+    const pdf::PDFTakeoffItemLibrary library = pdf::PDFTakeoffItemLibrary::load();
+    pdf::PDFTakeoffItem item;
+    if (const pdf::PDFTakeoffItem* libraryItem = pdf::PDFTakeoffRuns::findRunItem(library))
+    {
+        item = *libraryItem;
+    }
+    else
+    {
+        item = pdf::PDFTakeoffRuns::getDefaultRunItem();
+        const WireTakeoffSettings settings = loadTakeoffSettings();
+        for (pdf::PDFTakeoffProperty& property : item.properties)
+        {
+            if (property.name == pdf::PDFTakeoffRuns::getPropertyName(pdf::PDFTakeoffRuns::Property::DropLength))
+            {
+                property.value = QString::number(settings.dropLength, 'g', 6);
+            }
+            else if (property.name == pdf::PDFTakeoffRuns::getPropertyName(pdf::PDFTakeoffRuns::Property::WastePercent))
+            {
+                property.value = QString::number(settings.wastePercent, 'g', 6);
+            }
+            else if (property.name == pdf::PDFTakeoffRuns::getPropertyName(pdf::PDFTakeoffRuns::Property::Conductors))
+            {
+                property.value = QString::number(settings.defaultConductors);
+            }
+        }
+    }
+
+    // The run keeps the color of its circuit
+    pdf::PDFDocument document = builder->build();
+    if (pdf::PDFTakeoffItems::assignItem(builder, &document, { annotation }, item, false).empty())
+    {
+        return;
+    }
+
+    pdf::PDFTakeoffPropertyList inputs = { { pdf::PDFTakeoffRuns::getPropertyName(pdf::PDFTakeoffRuns::Property::Circuit), circuit, QString() } };
+    if (conductors > 0)
+    {
+        inputs.push_back({ pdf::PDFTakeoffRuns::getPropertyName(pdf::PDFTakeoffRuns::Property::Conductors), QString::number(conductors), QString() });
+    }
+    document = builder->build();
+    pdf::PDFTakeoffItems::setInputs(builder, &document, { annotation }, inputs);
+
+    // Fixtures entered by the user, which have no marker touched by the run, are extra drops
+    document = builder->build();
+    const pdf::PDFMarkupsListItems markups = pdf::PDFMarkupsList::collect(&document);
+    auto it = std::find_if(markups.cbegin(), markups.cend(), [annotation](const pdf::PDFMarkupsListItem& markup) { return markup.annotation == annotation; });
+    const int drops = it != markups.cend() ? it->drops : 0;
+    if (fixtures != drops)
+    {
+        pdf::PDFTakeoffItems::setInputs(builder, &document, { annotation }, { { pdf::PDFTakeoffRuns::getPropertyName(pdf::PDFTakeoffRuns::Property::ExtraDrops), QString::number(fixtures - drops), QString() } });
+    }
 }
 
 const pdf::PDFTextLayout& LightingTools::getTextLayout(pdf::PDFInteger pageIndex)

@@ -26,11 +26,14 @@
 #include "pdfglobal.h"
 #include "pdfobject.h"
 #include "pdfmarkupslist.h"
+#include "pdfexpression.h"
 
 #include <QColor>
 #include <QJsonObject>
 #include <QStringList>
 
+#include <map>
+#include <set>
 #include <vector>
 
 namespace pdf
@@ -75,8 +78,16 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFTakeoffItem
     PDFTakeoffMarkerShape shape = PDFTakeoffMarkerShape::Circle;    ///< Shape of the markers of a count item
     PDFReal markerSize = 12.0;  ///< Size of the markers of a count item (pt)
     QString assemblyId;         ///< Assembly of the price library (PDFEstimateLibrary), which prices the item
+    PDFTakeoffPropertyList properties;  ///< Inputs and formulas of the item (Depth, Width, Spoil, ...)
+    bool run = false;           ///< Conduit / wire run (length item): a drop is counted at each fixture it touches, see PDFTakeoffRuns
 
     bool operator==(const PDFTakeoffItem&) const = default;
+
+    /// Returns true, if the item is a conduit / wire run with drops
+    bool isRun() const { return run && kind == PDFTakeoffItemKind::Length; }
+
+    /// Returns the property with the name (case and spaces ignored), or nullptr
+    const PDFTakeoffProperty* findProperty(const QString& propertyName) const;
 
     bool isValid() const { return !id.isEmpty() && !name.trimmed().isEmpty() && kind != PDFTakeoffItemKind::LastKind; }
 
@@ -161,8 +172,70 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFTakeoffItemAssignment
     QString folder;
     QString assemblyId;
     PDFTakeoffItemKind kind = PDFTakeoffItemKind::LastKind;
+    PDFTakeoffPropertyList properties;  ///< Properties of the item
+    PDFTakeoffPropertyList inputs;      ///< Own values of the properties of the markup (name and value)
+    bool run = false;                   ///< Item is a conduit / wire run with drops
 
     bool isValid() const { return !id.isEmpty() && !name.isEmpty(); }
+};
+
+/// Evaluates the formulas of the takeoff: properties of the takeoff items and
+/// quantity formulas of the assembly components (see PDFAssemblyComponent::formula).
+/// A formula can use (names are case insensitive, names with spaces in brackets):
+///  - the measured quantities of the markup: Length, Area, Perimeter, Count (1 for
+///    a markup), LengthFt, AreaSqFt, PerimeterFt, LengthM, AreaSqM, ... (see
+///    PDFMarkupColumnSet::getBuiltInValue), Sheet, Space, Type, ...,
+///  - Qty (or Quantity) - quantity of the assembly in its unit (formulas of the
+///    assembly components only),
+///  - properties of the takeoff item (own value of the markup wins over the
+///    value of the item, a property can be a formula itself),
+///  - custom columns of the markups list.
+/// A context of a takeoff summary row (without the markups) uses the totals of
+/// the row (Count is the count of the markups).
+class PDF4QTLIBCORESHARED_EXPORT PDFTakeoffFormulaContext
+{
+public:
+    using Value = PDFExpression::Value;
+
+    /// Creates the context of a markup
+    explicit PDFTakeoffFormulaContext(const PDFMarkupsListItem& markup);
+
+    /// Creates the context of a takeoff summary row (quantities are the totals of the row)
+    explicit PDFTakeoffFormulaContext(const PDFMarkupsSummaryItem& row);
+
+    /// Sets the quantity of the assembly (variable Qty), NaN = blank
+    void setQuantity(PDFReal quantity);
+
+    /// Returns the value of the variable (error, if the name is not known)
+    Value getVariable(const QString& name) const;
+
+    /// Evaluates the formula (without the leading '=')
+    Value evaluate(const QString& formula) const;
+
+    /// Returns the value of the property (evaluated formula, or the plain value)
+    Value getPropertyValue(const QString& propertyName, bool& found) const;
+
+    /// Returns the effective properties (own values of the markup applied)
+    const PDFTakeoffPropertyList& getProperties() const { return m_properties; }
+
+    /// Returns the properties with the own values of the markup applied
+    static PDFTakeoffPropertyList getEffectiveProperties(const PDFTakeoffPropertyList& properties, const PDFTakeoffPropertyList& inputs);
+
+    /// Converts a plain (not formula) text value: blank, number or text
+    static Value getPlainValue(const QString& value);
+
+private:
+    Value getQuantityValue(const QString& key, bool& found) const;
+    Value getColumnValue(const QString& name, bool& found) const;
+    const PDFExpression& getExpression(const QString& formula) const;
+
+    const PDFMarkupsListItem* m_markup = nullptr;
+    const PDFMarkupsSummaryItem* m_row = nullptr;
+    PDFTakeoffPropertyList m_properties;
+    PDFReal m_quantity = qQNaN();
+    mutable std::map<QString, Value> m_propertyCache;
+    mutable std::set<QString> m_evaluatingProperties;
+    mutable std::map<QString, PDFExpression> m_expressions;
 };
 
 /// Takeoff items in the documents. The markup of an item has the entry
@@ -210,6 +283,19 @@ public:
     /// Removes the takeoff item from the annotations (the subject and the style stay).
     /// Returns the count of the changed annotations.
     static int clearItem(PDFDocumentBuilder* builder, const PDFDocument* document, const std::vector<PDFObjectReference>& annotations);
+
+    /// Sets the own values of the properties of the markups (inputs). A property
+    /// with an empty value removes the own value of the markup, so the value of
+    /// the item is used again. Markups without a takeoff item are skipped.
+    /// \returns Count of the changed markups
+    static int setInputs(PDFDocumentBuilder* builder,
+                         const PDFDocument* document,
+                         const std::vector<PDFObjectReference>& annotations,
+                         const PDFTakeoffPropertyList& inputs);
+
+    /// Returns the error of the property list (empty name, duplicate name, invalid
+    /// formula), or an empty string, if the properties are valid
+    static QString validateProperties(const PDFTakeoffPropertyList& properties);
 
     /// Returns the annotations of all pages, which belong to the item with the id
     static std::vector<PDFObjectReference> getItemAnnotations(const PDFDocument* document, const QString& itemId);

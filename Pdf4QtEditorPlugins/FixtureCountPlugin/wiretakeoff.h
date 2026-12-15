@@ -61,7 +61,8 @@ struct WireScale
 /// so other viewers display its length too) with the circuit, the count
 /// of the fixtures fed by the run and the count of the conductors.
 /// Measured polylines without a circuit (made by the measuring tools)
-/// are runs too, they are reported as unassigned.
+/// are runs too, they are reported as unassigned. Markups of the run items
+/// of the takeoff (lines, polylines) are runs with the values of their item.
 struct WireRun
 {
     pdf::PDFInteger pageIndex = -1;
@@ -71,6 +72,14 @@ struct WireRun
     int conductors = 0;
     QPolygonF points;
     WireScale scale;
+
+    /// Run of a takeoff run item (pdf::PDFTakeoffRuns): the drops are the fixtures
+    /// touched by the run, the lengths are given by the formulas of the item
+    /// (its drop length, waste and homerun), not by the settings of the takeoff
+    bool takeoffRun = false;
+    pdf::PDFReal itemConduitFeet = 0.0;
+    pdf::PDFReal itemDropFeet = 0.0;
+    pdf::PDFReal itemWireFeet = 0.0;
 
     /// Returns the length of the polyline in the default user space
     pdf::PDFReal getPaperLength() const;
