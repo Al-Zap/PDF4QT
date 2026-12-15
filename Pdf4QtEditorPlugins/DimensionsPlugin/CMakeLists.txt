@@ -21,6 +21,7 @@
 # SOFTWARE.
 
 add_library(DimensionsPlugin SHARED
+    autoscaledialog.cpp
     dimensionsettings.cpp
     dimensionsplugin.cpp
     dimensiontool.cpp

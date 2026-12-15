@@ -1,4 +1,5 @@
 CURRENT:
+ - Auto Scale (Measure > Scale > Auto Scale): scales of the sheets read from their text (SCALE: 1" = 30'-0", 1/8" = 1'-0", 1 inch = 50 ft., SCALE 1:100) and from the numbers of graphic scale bars, the scale of the title block proposed for each sheet, details in other scales and NOT TO SCALE sheets reported, sheets without a scale marked for a calibration
  - OCR: CAD drawing mode reads the text of AutoCAD sheets drawn as lines (tiles, vertical text, large titles)
  - Name Sheets reads sheet numbers from matchline references and gives shared titles their drawing headings; Find Similar skips halves of double heads and finds poles crossed by lines
  - Offset, round corners and convert markups; measure a line of the drawing by a click
