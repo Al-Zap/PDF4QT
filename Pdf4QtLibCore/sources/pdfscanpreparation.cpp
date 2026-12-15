@@ -777,7 +777,8 @@ PDFScanPreparation::Result PDFScanPreparation::apply(const PDFDocument* document
                     // A stray "Q" of the content pops the extra "q" first, the rotation stays
                     QByteArray begin = "q " + PDFDocumentBuilder::formatPDFReal(matrix.m11()) + ' ' + PDFDocumentBuilder::formatPDFReal(matrix.m12()) + ' ' + PDFDocumentBuilder::formatPDFReal(matrix.m21()) + ' ' +
                                        PDFDocumentBuilder::formatPDFReal(matrix.m22()) + ' ' + PDFDocumentBuilder::formatPDFReal(matrix.dx()) + ' ' + PDFDocumentBuilder::formatPDFReal(matrix.dy()) + " cm\n";
-                    for (int k = 0; k < qMax(0, -balance.graphicStateDepth); ++k)
+                    const int unmatchedRestores = -balance.minimumGraphicStateDepth;
+                    for (int k = 0; k < unmatchedRestores; ++k)
                     {
                         begin += "q\n";
                     }
@@ -791,7 +792,7 @@ PDFScanPreparation::Result PDFScanPreparation::apply(const PDFDocument* document
                     {
                         end += "EMC\n";
                     }
-                    for (int k = 0; k < 1 + qMax(0, balance.graphicStateDepth); ++k)
+                    for (int k = 0; k < 1 + unmatchedRestores + balance.graphicStateDepth; ++k)
                     {
                         end += "Q\n";
                     }

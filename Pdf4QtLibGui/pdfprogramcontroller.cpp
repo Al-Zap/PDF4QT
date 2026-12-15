@@ -50,6 +50,7 @@
 #include "pdfsheetstitchpickdialog.h"
 #include "pdfrenderer.h"
 #include "pdfsheetstitch.h"
+#include "pdfpagetransform.h"
 #include "pdfeditortabwindow.h"
 #include "pdfeditormainwindow.h"
 #include "pdfmarkupslist.h"
@@ -734,6 +735,14 @@ void PDFProgramController::initialize(Features features,
     {
         connect(action, &QAction::triggered, this, &PDFProgramController::onActionStitchSheetsTriggered);
     }
+    if (QAction* action = m_actionManager->getAction(PDFActionManager::FlipPageHorizontally))
+    {
+        connect(action, &QAction::triggered, this, [this]() { onActionFlipPageTriggered(true); });
+    }
+    if (QAction* action = m_actionManager->getAction(PDFActionManager::FlipPageVertically))
+    {
+        connect(action, &QAction::triggered, this, [this]() { onActionFlipPageTriggered(false); });
+    }
     if (QAction* action = m_actionManager->getAction(PDFActionManager::WriteBackToSheets))
     {
         connect(action, &QAction::triggered, this, &PDFProgramController::onActionWriteBackToSheetsTriggered);
@@ -1360,6 +1369,18 @@ void PDFProgramController::initializeToolManager()
     {
         pdf::PDFCreateTypewriterTool* createTypewriterTool = new pdf::PDFCreateTypewriterTool(m_pdfWidget->getDrawWidgetProxy(), m_toolManager, action, this);
         m_toolManager->addTool(createTypewriterTool);
+    }
+    if (QAction* action = m_actionManager->getAction(PDFActionManager::LevelPage))
+    {
+        pdf::PDFLevelPageTool* levelPageTool = new pdf::PDFLevelPageTool(m_pdfWidget->getDrawWidgetProxy(), action, this);
+        m_toolManager->addTool(levelPageTool);
+        connect(levelPageTool, &pdf::PDFLevelPageTool::lineLevelRequested, this, &PDFProgramController::onLevelPageRequested);
+    }
+    if (QAction* action = m_actionManager->getAction(PDFActionManager::CropAsNewPage))
+    {
+        pdf::PDFCropAsNewPageTool* cropAsNewPageTool = new pdf::PDFCropAsNewPageTool(m_pdfWidget->getDrawWidgetProxy(), action, this);
+        m_toolManager->addTool(cropAsNewPageTool);
+        connect(cropAsNewPageTool, &pdf::PDFCropAsNewPageTool::cropRequested, this, &PDFProgramController::onCropAsNewPageRequested);
     }
     if (QAction* action = m_actionManager->getAction(PDFActionManager::CreateStraightLine))
     {
@@ -2508,6 +2529,85 @@ void PDFProgramController::onActionNameSheetsTriggered()
     m_mainWindowInterface->setStatusBarMessage(tr("Sheets named: %1.").arg(count), 4000);
 }
 
+bool PDFProgramController::canModifyPages() const
+{
+    if (!m_pdfDocument)
+    {
+        return false;
+    }
+
+    const pdf::PDFSecurityHandler* securityHandler = m_pdfDocument->getStorage().getSecurityHandler();
+    return securityHandler->isAllowed(pdf::PDFSecurityHandler::Permission::Modify) ||
+           securityHandler->isAllowed(pdf::PDFSecurityHandler::Permission::Assemble);
+}
+
+void PDFProgramController::applyPageTransform(const pdf::PDFPageTransform::Result& result, const QString& message)
+{
+    if (!result.isSuccess())
+    {
+        QMessageBox::information(m_mainWindow, QApplication::applicationDisplayName(), result.errorMessage);
+        return;
+    }
+
+    pdf::PDFModifiedDocument document(pdf::PDFDocumentPointer(result.document), m_optionalContentActivity, result.flags);
+    onDocumentModified(qMove(document));
+    m_mainWindowInterface->setStatusBarMessage(message, 5000);
+}
+
+void PDFProgramController::onLevelPageRequested(pdf::PDFInteger pageIndex, QPointF first, QPointF second)
+{
+    if (!canModifyPages())
+    {
+        return;
+    }
+
+    commitPendingFormChanges();
+    const pdf::PDFPageTransform::Result result = pdf::PDFPageTransform::level(m_pdfDocument.data(), pageIndex, first, second);
+    applyPageTransform(result, tr("Drawing leveled: rotated by %1°, %2 markup(s) moved with it.").arg(QLocale().toString(result.angle, 'f', 2)).arg(result.movedMarkupCount));
+}
+
+void PDFProgramController::onCropAsNewPageRequested(pdf::PDFInteger pageIndex, QRectF pageRectangle)
+{
+    if (!canModifyPages())
+    {
+        return;
+    }
+
+    commitPendingFormChanges();
+    bool ok = false;
+    const QString name = QInputDialog::getText(m_mainWindow, tr("Crop as New Page"), tr("Name of the new page:"), QLineEdit::Normal,
+                                               pdf::PDFPageTransform::getDefaultCropName(m_pdfDocument.data(), pageIndex), &ok);
+    if (!ok)
+    {
+        return;
+    }
+
+    const pdf::PDFPageTransform::Result result = pdf::PDFPageTransform::cropAsNewPage(m_pdfDocument.data(), pageIndex, pageRectangle, name);
+    applyPageTransform(result, tr("Page '%1' added after the sheet.").arg(name.trimmed().isEmpty() ? pdf::PDFPageTransform::getDefaultCropName(m_pdfDocument.data(), pageIndex) : name.trimmed()));
+    if (result.isSuccess())
+    {
+        m_pdfWidget->getDrawWidgetProxy()->goToPage(result.pageIndex);
+    }
+}
+
+void PDFProgramController::onActionFlipPageTriggered(bool horizontal)
+{
+    if (!canModifyPages())
+    {
+        return;
+    }
+
+    const std::vector<pdf::PDFInteger> currentPages = m_pdfWidget->getDrawWidget()->getCurrentPages();
+    if (currentPages.empty())
+    {
+        return;
+    }
+
+    commitPendingFormChanges();
+    const pdf::PDFPageTransform::Result result = pdf::PDFPageTransform::flip(m_pdfDocument.data(), currentPages.front(), horizontal ? pdf::PDFPageTransform::Flip::Horizontal : pdf::PDFPageTransform::Flip::Vertical);
+    applyPageTransform(result, horizontal ? tr("Page flipped horizontally.") : tr("Page flipped vertically."));
+}
+
 void PDFProgramController::onActionStitchSheetsTriggered()
 {
     if (!m_pdfDocument || m_pdfDocument->getCatalog()->getPageCount() < 2)
@@ -3595,6 +3695,8 @@ void PDFProgramController::updateActionsAvailability()
     m_actionManager->setEnabled(PDFActionManager::SheetLinks, hasValidDocument);
     m_actionManager->setEnabled(PDFActionManager::RemoveSheetLinks, hasValidDocument);
     m_actionManager->setEnabled(PDFActionManager::NameSheets, hasValidDocument && canModify);
+    m_actionManager->setEnabled(PDFActionManager::FlipPageHorizontally, hasValidDocument && canModify);
+    m_actionManager->setEnabled(PDFActionManager::FlipPageVertically, hasValidDocument && canModify);
     m_actionManager->setEnabled(PDFActionManager::StitchSheets, hasValidDocument);
     m_actionManager->setEnabled(PDFActionManager::WriteBackToSheets, hasValidDocument && pdf::PDFSheetStitch::getStitchInfo(m_pdfDocument.data()).isValid());
     m_actionManager->setEnabled(PDFActionManager::HeaderFooter, hasValidDocument && canModify);

@@ -31,6 +31,7 @@
 #include "pdfplugin.h"
 #include "pdfbookmarkmanager.h"
 #include "pdfrecoverymanager.h"
+#include "pdfpagetransform.h"
 
 #include <QObject>
 #include <QAction>
@@ -171,6 +172,10 @@ public:
         NameSheets,
         StitchSheets,
         WriteBackToSheets,
+        LevelPage,
+        CropAsNewPage,
+        FlipPageHorizontally,
+        FlipPageVertically,
         HeaderFooter,
         BatesNumbering,
         Watermark,
@@ -561,6 +566,11 @@ private:
     void onActionNameSheetsTriggered();
     void onActionStitchSheetsTriggered();
     void onActionWriteBackToSheetsTriggered();
+    bool canModifyPages() const;
+    void onLevelPageRequested(pdf::PDFInteger pageIndex, QPointF first, QPointF second);
+    void onCropAsNewPageRequested(pdf::PDFInteger pageIndex, QRectF pageRectangle);
+    void onActionFlipPageTriggered(bool horizontal);
+    void applyPageTransform(const pdf::PDFPageTransform::Result& result, const QString& message);
     void onActionHeaderFooterTriggered();
     void onActionBatesNumberingTriggered();
     void onActionWatermarkTriggered();

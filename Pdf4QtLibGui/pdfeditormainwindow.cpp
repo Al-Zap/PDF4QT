@@ -562,6 +562,28 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     m_writeBackToSheetsAction->setToolTip(tr("Write the counts and measurements of the stitched page back to the source sheets (markups crossing a matchline are split)"));
     ui->menuInsert->addAction(m_writeBackToSheetsAction);
     m_actionManager->setAction(PDFActionManager::WriteBackToSheets, m_writeBackToSheetsAction);
+    QAction* levelPageAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-page-level")), tr("&Level Page"), this);
+    levelPageAction->setObjectName("actionLevelPage");
+    levelPageAction->setCheckable(true);
+    levelPageAction->setToolTip(tr("Level: click two points of a line of the drawing, which should be horizontal or vertical - the drawing and its markups are turned to straighten it"));
+    ui->menuInsert->addAction(levelPageAction);
+    m_actionManager->setAction(PDFActionManager::LevelPage, levelPageAction);
+    QAction* cropAsNewPageAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-page-crop")), tr("&Crop as New Page"), this);
+    cropAsNewPageAction->setObjectName("actionCropAsNewPage");
+    cropAsNewPageAction->setCheckable(true);
+    cropAsNewPageAction->setToolTip(tr("Crop as New Page: drag a rectangle over an area of the sheet - a new page after the sheet shows only the area, as vectors at the same scale"));
+    ui->menuInsert->addAction(cropAsNewPageAction);
+    m_actionManager->setAction(PDFActionManager::CropAsNewPage, cropAsNewPageAction);
+    QAction* flipPageHorizontallyAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-page-flip-horizontal")), tr("Flip Page &Horizontally"), this);
+    flipPageHorizontallyAction->setObjectName("actionFlipPageHorizontally");
+    flipPageHorizontallyAction->setToolTip(tr("Mirror the drawing of the current page and its markups left to right"));
+    ui->menuInsert->addAction(flipPageHorizontallyAction);
+    m_actionManager->setAction(PDFActionManager::FlipPageHorizontally, flipPageHorizontallyAction);
+    QAction* flipPageVerticallyAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-page-flip-vertical")), tr("Flip Page &Vertically"), this);
+    flipPageVerticallyAction->setObjectName("actionFlipPageVertically");
+    flipPageVerticallyAction->setToolTip(tr("Mirror the drawing of the current page and its markups top to bottom"));
+    ui->menuInsert->addAction(flipPageVerticallyAction);
+    m_actionManager->setAction(PDFActionManager::FlipPageVertically, flipPageVerticallyAction);
     m_actionManager->setAction(PDFActionManager::HeaderFooter, ui->actionHeaderFooter);
     m_actionManager->setAction(PDFActionManager::BatesNumbering, ui->actionBatesNumbering);
     m_actionManager->setAction(PDFActionManager::Watermark, ui->actionWatermark);
@@ -1295,6 +1317,12 @@ void PDFEditorMainWindow::createRibbon()
     // Pages: organizing actions are added, when the navigation pane is created
     m_ribbon->getGroup("pages", "organize", tr("Organize"));
     m_ribbon->getGroup("pages", "rotate", tr("Rotate"));
+
+    group = m_ribbon->getGroup("pages", "drawing", tr("Drawing"));
+    group->addLargeAction(m_actionManager->getAction(PDFActionManager::LevelPage), tr("Level"));
+    group->addLargeAction(m_actionManager->getAction(PDFActionManager::CropAsNewPage), tr("Crop as New Page"));
+    group->addSmallAction(m_actionManager->getAction(PDFActionManager::FlipPageHorizontally), tr("Flip Horizontal"));
+    group->addSmallAction(m_actionManager->getAction(PDFActionManager::FlipPageVertically), tr("Flip Vertical"));
 
     group = m_ribbon->getGroup("pages", "setup", tr("Page Setup"));
     group->addLargeAction(ui->actionPageGeometry);
