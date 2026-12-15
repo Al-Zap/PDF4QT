@@ -513,6 +513,9 @@ signals:
     /// Document has been changed (opened, modified, closed)
     void documentChanged();
 
+    /// Document has been written into the file (Save, Save As)
+    void documentSaved(QString fileName);
+
 
 private:
 

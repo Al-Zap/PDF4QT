@@ -24,6 +24,7 @@
 #include "pdfmarkupattachmentui.h"
 #include "pdfspaces.h"
 #include "pdfestimatelibrarydialog.h"
+#include "pdfreportdialog.h"
 #include "pdfestimateworksheetdialog.h"
 #include "pdfmarkupcolumnsdialog.h"
 #include "pdfdrawspacecontroller.h"
@@ -319,6 +320,8 @@ PDFMarkupsListWidget::PDFMarkupsListWidget(pdf::PDFDrawWidgetProxy* proxy, QWidg
     exportMenu->addSeparator();
     exportMenu->addAction(tr("Estimate to Excel..."), this, [this]() { onExportEstimateTriggered(true); })->setObjectName("actionMarkupsExportEstimateXlsx");
     exportMenu->addAction(tr("Estimate to CSV..."), this, [this]() { onExportEstimateTriggered(false); })->setObjectName("actionMarkupsExportEstimateCsv");
+    exportMenu->addSeparator();
+    exportMenu->addAction(tr("Reports..."), this, &PDFMarkupsListWidget::showReportDialog)->setObjectName("actionMarkupsReports");
     m_exportButton->setMenu(exportMenu);
 
     m_columnsButton->setObjectName("markupsColumnsButton");
@@ -1429,6 +1432,18 @@ void PDFMarkupsListWidget::onExportTakeoffXlsxTriggered()
     {
         QMessageBox::critical(this, tr("Export Takeoff to Excel"), errorMessage);
     }
+}
+
+PDFReportDialog* PDFMarkupsListWidget::createReportDialog()
+{
+    QString title = m_document ? m_document->getInfo()->title : QString();
+    return new PDFReportDialog(getFilteredItems(), pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName), title, m_reportLibraryFileName, this);
+}
+
+void PDFMarkupsListWidget::showReportDialog()
+{
+    std::unique_ptr<PDFReportDialog> dialog(createReportDialog());
+    dialog->exec();
 }
 
 QString PDFMarkupsListWidget::getDefaultExportFileName(const QString& suffix) const

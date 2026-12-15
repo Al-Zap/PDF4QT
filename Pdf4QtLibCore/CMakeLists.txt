@@ -36,6 +36,8 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfmarkupmultiplier.h
     sources/pdfmarkupshapes.cpp
     sources/pdfmarkupshapes.h
+    sources/pdfautotakeoff.cpp
+    sources/pdfautotakeoff.h
     sources/pdfblendfunction.cpp
     sources/pdfblendfunction.h
     sources/pdfccittfaxcodes.h
@@ -97,7 +99,11 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfestimateworksheet.cpp
     sources/pdfxlsxwriter.cpp
     sources/pdfxlsxwriter.h
+    sources/pdflinkedworkbook.cpp
+    sources/pdflinkedworkbook.h
     sources/pdfestimate.h
+    sources/pdfreporttemplate.cpp
+    sources/pdfreporttemplate.h
     sources/pdfestimateworksheet.h
     sources/pdfassistant.cpp
     sources/pdfassistant.h
@@ -123,6 +129,10 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfspaces.h
     sources/pdftakeoffitems.cpp
     sources/pdftakeoffitems.h
+    sources/pdftakeofftemplate.cpp
+    sources/pdftakeofftemplate.h
+    sources/pdftypicalmultipliers.cpp
+    sources/pdftypicalmultipliers.h
     sources/pdftakeoffruns.cpp
     sources/pdftakeoffruns.h
     sources/pdfcustomstamp.cpp
@@ -267,6 +277,7 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfwidgetsnapshot.h
     cmaps.qrc
     aatl.qrc
+    takeofftemplates.qrc
     sources/pdfcertificatestore.h
     sources/pdfcertificatestore.cpp
     sources/pdfblpainter.h

@@ -35,8 +35,10 @@
 #include "pdfmarkupslistwidget.h"
 #include "pdfmarkuplayerscontroller.h"
 #include "pdfmarkuplegendcontroller.h"
+#include "pdflinkedworkbookdialog.h"
 #include "pdftoolchestwidget.h"
 #include "pdftakeoffitemswidget.h"
+#include "pdftypicalmultipliersdialog.h"
 #include "pdfassistantwidget.h"
 #include "pdfplacemarkuptool.h"
 #include "pdfwidgetannotation.h"
@@ -898,6 +900,10 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     createTakeoffItems();
     m_markupLayersController = new PDFMarkupLayersController(m_programController, this, this);
     m_markupLegendController = new PDFMarkupLegendController(m_programController, this, this);
+    m_linkedWorkbookController = new PDFLinkedWorkbookController(m_programController, this, this);
+    connect(m_linkedWorkbookController, &PDFLinkedWorkbookController::statusMessageRequested, this, &PDFEditorMainWindow::setStatusBarMessage);
+    m_actionManager->addAdditionalAction(m_linkedWorkbookController->getLinkAction());
+    m_actionManager->addAdditionalAction(m_linkedWorkbookController->getUpdateAction());
     auto extendContextMenu = [this](QMenu* menu, const std::vector<pdf::PDFObjectReference>& annotations)
     {
         m_markupLayersController->fillContextMenu(menu, annotations);
@@ -918,6 +924,14 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
         m_ribbon->getGroup("comment", "manage", tr("Manage"))->addMenu(PDFRibbonButton::Size::Large, tr("Markup Layers"), PDFEditorMainWindowHelper::getThemedIcon(QStringLiteral("ribbon-markup-layers")), m_markupLayersController->getLayersMenu());
         m_ribbon->getGroup("measure", "results", tr("Measurements"))->addLargeAction(m_markupLayersController->getCaptionAction(), tr("Caption"));
         m_ribbon->getGroup("measure", "results", tr("Measurements"))->addLargeAction(m_markupLegendController->getPlaceAction(), tr("Legend"));
+
+        PDFRibbonGroup* takeoffGroup = m_ribbon->getGroup("measure", "takeoff", tr("Takeoff"));
+        takeoffGroup->addSmallAction(m_linkedWorkbookController->getLinkAction(), tr("Linked Workbook"));
+        takeoffGroup->addSmallAction(m_linkedWorkbookController->getUpdateAction(), tr("Update Workbook"));
+    }
+    else
+    {
+        ui->menuView->addAction(m_linkedWorkbookController->getLinkAction());
     }
 
     createToolChest();
@@ -1782,6 +1796,8 @@ QMenu* PDFEditorMainWindow::addPluginUserInterface(pdf::PDFPlugin* plugin,
                                { "dimensiontool_OffsetAction", tr("Offset") },
                                { "dimensiontool_RoundCornersAction", tr("Round Corners") },
                                { "dimensiontool_ConvertMarkupAction", tr("Convert To") } });
+        Helper::placeActions(m_ribbon->getGroup("measure", "takeoff", tr("Takeoff")), remainingActions,
+                             { "dimensiontool_AutoTakeoffAction" }, { }, { { "dimensiontool_AutoTakeoffAction", tr("Auto Takeoff") } });
         Helper::placeActions(m_ribbon->getGroup("measure", "results", tr("Measurements")), remainingActions,
                              { "dimensiontool_ShowDimensionsAction", "dimensiontool_ExportAction" },
                              { "dimensiontool_ConvertToAnnotationsAction", "dimensiontool_ClearDimensionsAction", "dimensiontool_SettingsAction" }, texts);
@@ -2164,6 +2180,25 @@ void PDFEditorMainWindow::createTakeoffItems()
     QAction* assignAction = m_takeoffItemsWidget->getAssignAction();
     m_actionManager->addAdditionalAction(assignAction);
 
+    QAction* reportsAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-takeoff-reports")), tr("Takeoff &Reports..."), this);
+    reportsAction->setObjectName("actionTakeoffReports");
+    reportsAction->setToolTip(tr("Reports of the takeoff from templates - material list, labor summary, quantities by sheet, space or phase - with the company logo and the job, as PDF or Excel"));
+    connect(reportsAction, &QAction::triggered, this, [this]()
+    {
+        if (m_markupsListWidget)
+        {
+            m_markupsListWidget->showReportDialog();
+        }
+    });
+    m_actionManager->addAdditionalAction(reportsAction);
+    // Typical multipliers of the sheets, spaces and takeoff items
+    m_typicalMultipliersAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-typical-multipliers")), tr("Typical &Multipliers..."), this);
+    m_typicalMultipliersAction->setObjectName("actionTypicalMultipliers");
+    m_typicalMultipliersAction->setToolTip(tr("Count a typical sheet, space or takeoff item several times (Building A x4) in the takeoff summary, the estimate and the exports"));
+    m_typicalMultipliersAction->setEnabled(false);
+    connect(m_typicalMultipliersAction, &QAction::triggered, this, &PDFEditorMainWindow::onTypicalMultipliersTriggered);
+    m_actionManager->addAdditionalAction(m_typicalMultipliersAction);
+
     m_estimateWorksheetAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-estimate-worksheet")), tr("Estimate &Worksheet..."), this);
     m_estimateWorksheetAction->setObjectName("actionEstimateWorksheet");
     m_estimateWorksheetAction->setToolTip(tr("Estimate worksheet of the job: lines not on the plan, quantities and prices of this job, alternates, markups by category, bond, contingency, bid summary and proposal letter"));
@@ -2176,6 +2211,8 @@ void PDFEditorMainWindow::createTakeoffItems()
         PDFRibbonGroup* group = m_ribbon->getGroup("measure", "takeoff", tr("Takeoff"));
         group->addLargeAction(m_takeoffItemsAction, tr("Takeoff Items"));
         group->addSmallAction(assignAction, tr("Change Item"));
+        group->addSmallAction(reportsAction, tr("Reports"));
+        group->addSmallAction(m_typicalMultipliersAction, tr("Multipliers"));
         group->addLargeAction(m_estimateWorksheetAction, tr("Estimate Worksheet"));
     }
     else
@@ -2184,6 +2221,28 @@ void PDFEditorMainWindow::createTakeoffItems()
     }
 
     updateTakeoffMeasureActions();
+}
+
+void PDFEditorMainWindow::onTypicalMultipliersTriggered()
+{
+    const pdf::PDFDocument* document = m_programController->getDocument();
+    if (!document)
+    {
+        return;
+    }
+
+    PDFTypicalMultipliersDialog dialog(document, this);
+    if (dialog.exec() != QDialog::Accepted)
+    {
+        return;
+    }
+
+    pdf::PDFDocumentPointer modifiedDocument = PDFTypicalMultipliersDialog::apply(document, dialog.getMultipliers());
+    if (modifiedDocument)
+    {
+        m_programController->onDocumentModified(pdf::PDFModifiedDocument(std::move(modifiedDocument), m_programController->getOptionalContentActivity(), pdf::PDFModifiedDocument::Annotation));
+        setStatusBarMessage(tr("Typical multipliers changed - the takeoff summary, the estimate and the exports use them."), 5000);
+    }
 }
 
 void PDFEditorMainWindow::updateTakeoffMeasureActions()
@@ -2264,6 +2323,10 @@ void PDFEditorMainWindow::setDocument(const pdf::PDFModifiedDocument& document)
         m_takeoffItemsWidget->setDocument(document);
     }
 
+    if (m_typicalMultipliersAction)
+    {
+        m_typicalMultipliersAction->setEnabled(document.getDocument() != nullptr);
+    }
     if (m_estimateWorksheetAction)
     {
         m_estimateWorksheetAction->setEnabled(document.getDocument() != nullptr);
