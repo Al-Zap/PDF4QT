@@ -1116,7 +1116,11 @@ int PDFPriceListImport::getUnitCostDecimals(PDFReal unitCost)
 
 QString PDFPriceListImport::formatUnitCost(PDFReal unitCost)
 {
-    QLocale locale;
+    // The system locale of Windows formats currency by the settings of the system
+    // and ignores the precision, so the locale of the same language and territory
+    // from the data of Qt is used (prices of fractions of a cent need 3 or 4 decimals)
+    const QLocale systemLocale;
+    QLocale locale(systemLocale.language(), systemLocale.script(), systemLocale.territory());
     if (locale.language() == QLocale::C)
     {
         locale = QLocale(QLocale::English, QLocale::UnitedStates);
