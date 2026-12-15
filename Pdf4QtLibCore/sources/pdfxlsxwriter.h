@@ -94,6 +94,23 @@ public:
         int frozenRows = 0;             ///< Count of the rows frozen at the top (header)
     };
 
+    /// Defined name of the workbook (a named cell), which the user's own
+    /// formulas use instead of the cell reference (=LT_1_Count*Price), so they
+    /// stay valid, when the rows of the takeoff sheets move.
+    struct DefinedName
+    {
+        QString name;       ///< Name (see \ref sanitizeDefinedName)
+        QString sheet;      ///< Name of the sheet of the cell
+        int row = 0;        ///< Row of the cell (zero based)
+        int column = 0;     ///< Column of the cell (zero based)
+    };
+
+    /// Comment of the defined names written by this class. When an existing
+    /// workbook is updated, the names with this comment, which are no longer
+    /// written, are set to 0, so the formulas using them don't show #NAME?
+    /// errors (an item removed from the takeoff has the quantity 0).
+    static constexpr const char* DEFINED_NAME_COMMENT = "Takeoff quantity written by PDF4QT";
+
     /// Adds a sheet. The name is sanitized (characters not allowed in the sheet
     /// names are removed, at most 31 characters) and made unique within the workbook.
     /// Returns the final name of the sheet, which is used in the formulas.
@@ -101,14 +118,22 @@ public:
 
     const std::vector<Sheet>& getSheets() const { return m_sheets; }
 
+    /// Adds a defined name of a cell. A name already added is replaced.
+    void addDefinedName(const QString& name, const QString& sheet, int row, int column);
+
+    const std::vector<DefinedName>& getDefinedNames() const { return m_definedNames; }
+
     /// Creates a new workbook (XLSX data)
     QByteArray create(bool compress = true) const;
 
     /// Updates the existing workbook. The sheets of this workbook replace the
     /// sheets of the existing workbook with the same names (case insensitive),
     /// missing sheets are appended. Other sheets, defined names, shared strings
-    /// and styles of the existing workbook are kept. Cached values of all
-    /// formulas are recalculated when the workbook is opened.
+    /// and styles of the existing workbook are kept. Defined names of this
+    /// workbook replace the global names with the same names, names written
+    /// earlier by this class (\ref DEFINED_NAME_COMMENT), which are not written
+    /// again, are set to 0. Cached values of all formulas are recalculated when
+    /// the workbook is opened.
     /// \param existingData Data of the existing workbook
     /// \param[out] data Updated workbook
     /// \param errorMessage Error message, if the existing workbook can't be read
@@ -138,10 +163,18 @@ public:
     /// Removes the characters, which are not allowed in a sheet name, and shortens it to 31 characters
     static QString sanitizeSheetName(const QString& name);
 
+    /// Creates a valid defined name from the text: characters other than
+    /// letters, digits, '_' and '.' become '_', the name starts with a letter
+    /// or '_', it is not a cell reference (A1, R1C1) nor TRUE / FALSE, and it
+    /// has at most 255 characters. An empty text gives "_".
+    static QString sanitizeDefinedName(const QString& name);
+
 private:
     QByteArray createSheet(const Sheet& sheet, int styleOffset) const;
+    QString getDefinedNameReference(const DefinedName& definedName) const;
 
     std::vector<Sheet> m_sheets;
+    std::vector<DefinedName> m_definedNames;
 };
 
 }   // namespace pdf

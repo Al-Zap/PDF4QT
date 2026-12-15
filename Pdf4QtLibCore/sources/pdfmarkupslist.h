@@ -325,7 +325,8 @@ public:
     /// Creates the takeoff workbook (Excel):
     ///  - sheet "Takeoff Summary": one row for each item (label, kind, quantity
     ///    and unit), one column for each sheet of the plan set with markups and
-    ///    a total column,
+    ///    a total column; each total is a defined name of the workbook (LT_1_Count,
+    ///    Conduit_Length), listed in the last column, which the user's own formulas use,
     ///  - sheet "All Markups": all markups with the measured values in numeric columns
     ///    and the custom columns (summed custom columns are rows of the summary too),
     ///  - one sheet for each sheet of the plan set with its summary and its markups.

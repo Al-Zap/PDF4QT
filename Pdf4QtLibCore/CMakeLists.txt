@@ -96,6 +96,8 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfestimate.cpp
     sources/pdfxlsxwriter.cpp
     sources/pdfxlsxwriter.h
+    sources/pdflinkedworkbook.cpp
+    sources/pdflinkedworkbook.h
     sources/pdfestimate.h
     sources/pdfassistant.cpp
     sources/pdfassistant.h

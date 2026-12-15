@@ -1672,6 +1672,11 @@ bool PDFProgramController::saveDocument(const QString& fileName)
     }
 
     updateFileWatcher();
+
+    if (result)
+    {
+        Q_EMIT documentSaved(fileName);
+    }
     return static_cast<bool>(result);
 }
 

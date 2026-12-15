@@ -35,6 +35,7 @@
 #include "pdfmarkupslistwidget.h"
 #include "pdfmarkuplayerscontroller.h"
 #include "pdfmarkuplegendcontroller.h"
+#include "pdflinkedworkbookdialog.h"
 #include "pdftoolchestwidget.h"
 #include "pdftakeoffitemswidget.h"
 #include "pdfassistantwidget.h"
@@ -869,6 +870,10 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     createTakeoffItems();
     m_markupLayersController = new PDFMarkupLayersController(m_programController, this, this);
     m_markupLegendController = new PDFMarkupLegendController(m_programController, this, this);
+    m_linkedWorkbookController = new PDFLinkedWorkbookController(m_programController, this, this);
+    connect(m_linkedWorkbookController, &PDFLinkedWorkbookController::statusMessageRequested, this, &PDFEditorMainWindow::setStatusBarMessage);
+    m_actionManager->addAdditionalAction(m_linkedWorkbookController->getLinkAction());
+    m_actionManager->addAdditionalAction(m_linkedWorkbookController->getUpdateAction());
     auto extendContextMenu = [this](QMenu* menu, const std::vector<pdf::PDFObjectReference>& annotations)
     {
         m_markupLayersController->fillContextMenu(menu, annotations);
@@ -889,6 +894,14 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
         m_ribbon->getGroup("comment", "manage", tr("Manage"))->addMenu(PDFRibbonButton::Size::Large, tr("Markup Layers"), PDFEditorMainWindowHelper::getThemedIcon(QStringLiteral("ribbon-markup-layers")), m_markupLayersController->getLayersMenu());
         m_ribbon->getGroup("measure", "results", tr("Measurements"))->addLargeAction(m_markupLayersController->getCaptionAction(), tr("Caption"));
         m_ribbon->getGroup("measure", "results", tr("Measurements"))->addLargeAction(m_markupLegendController->getPlaceAction(), tr("Legend"));
+
+        PDFRibbonGroup* takeoffGroup = m_ribbon->getGroup("measure", "takeoff", tr("Takeoff"));
+        takeoffGroup->addSmallAction(m_linkedWorkbookController->getLinkAction(), tr("Linked Workbook"));
+        takeoffGroup->addSmallAction(m_linkedWorkbookController->getUpdateAction(), tr("Update Workbook"));
+    }
+    else
+    {
+        ui->menuView->addAction(m_linkedWorkbookController->getLinkAction());
     }
 
     createToolChest();
