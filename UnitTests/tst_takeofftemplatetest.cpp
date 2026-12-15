@@ -1,0 +1,662 @@
+// MIT License
+//
+// Copyright (c) 2018-2026 Jakub Melka and Contributors
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+#include "pdftakeofftemplate.h"
+#include "pdftakeofftemplatedialog.h"
+#include "pdftakeoffitemswidget.h"
+#include "pdftakeoffitems.h"
+#include "pdfestimate.h"
+#include "pdfmarkupslist.h"
+#include "pdfdocumentbuilder.h"
+
+#include <QtTest>
+#include <QCheckBox>
+#include <QListWidget>
+#include <QPushButton>
+#include <QTemporaryDir>
+#include <QTreeWidget>
+
+#include <numbers>
+
+using namespace pdf;
+
+/// Tests of the takeoff templates (PDFTakeoffTemplate, PDFTakeoffTemplateManager,
+/// the site lighting and electrical starter library, PDFTakeoffTemplatesDialog)
+class TakeoffTemplateTest : public QObject
+{
+    Q_OBJECT
+
+public:
+    static void initMain()
+    {
+        if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM"))
+        {
+            qputenv("QT_QPA_PLATFORM", "offscreen");
+        }
+        QStandardPaths::setTestModeEnabled(true);
+    }
+
+private slots:
+    void initTestCase();
+    void starterLibrary();
+    void starterEstimate();
+    void applyKeepsUserLibrary();
+    void applyUpdatesUserLibrary();
+    void userTemplates();
+    void templateFiles();
+    void dialogs();
+    void widgetLoadsTemplate();
+
+private:
+    static PDFTakeoffTemplate getStarter();
+    static PDFObject createMeasure();
+    static void setEntry(PDFDocumentBuilder& builder, PDFObjectReference reference, const char* key, PDFObject value);
+    static const PDFEstimateLine* findLine(const PDFEstimate& estimate, const QString& label, const QString& itemName);
+
+    QTemporaryDir m_temporaryDirectory;
+};
+
+void TakeoffTemplateTest::initTestCase()
+{
+    QVERIFY(m_temporaryDirectory.isValid());
+    QCoreApplication::setOrganizationName("PDF4QT-Tests");
+    QCoreApplication::setApplicationName("TakeoffTemplate");
+}
+
+PDFTakeoffTemplate TakeoffTemplateTest::getStarter()
+{
+    for (const PDFTakeoffTemplate& takeoffTemplate : PDFTakeoffTemplateManager::getBuiltInTemplates())
+    {
+        if (takeoffTemplate.name == "Site Lighting and Electrical Starter")
+        {
+            return takeoffTemplate;
+        }
+    }
+    return PDFTakeoffTemplate();
+}
+
+void TakeoffTemplateTest::setEntry(PDFDocumentBuilder& builder, PDFObjectReference reference, const char* key, PDFObject value)
+{
+    PDFObjectFactory factory;
+    factory.beginDictionary();
+    factory.beginDictionaryItem(key);
+    factory << value;
+    factory.endDictionaryItem();
+    factory.endDictionary();
+    builder.mergeTo(reference, factory.takeObject());
+}
+
+PDFObject TakeoffTemplateTest::createMeasure()
+{
+    // 1 pt = 1 ft
+    auto createFormat = [](PDFObjectFactory& factory, const char* unit)
+    {
+        factory.beginArray();
+        factory.beginDictionary();
+        factory.beginDictionaryItem("Type");
+        factory << WrapName("NumberFormat");
+        factory.endDictionaryItem();
+        factory.beginDictionaryItem("U");
+        factory << QString::fromLatin1(unit);
+        factory.endDictionaryItem();
+        factory.beginDictionaryItem("C");
+        factory << 1.0;
+        factory.endDictionaryItem();
+        factory.endDictionary();
+        factory.endArray();
+    };
+
+    PDFObjectFactory factory;
+    factory.beginDictionary();
+    factory.beginDictionaryItem("Type");
+    factory << WrapName("Measure");
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("Subtype");
+    factory << WrapName("RL");
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("R");
+    factory << QString("1 pt = 1 ft");
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("X");
+    createFormat(factory, "ft");
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("D");
+    createFormat(factory, "ft");
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("A");
+    createFormat(factory, "sq ft");
+    factory.endDictionaryItem();
+    factory.endDictionary();
+    return factory.takeObject();
+}
+
+const PDFEstimateLine* TakeoffTemplateTest::findLine(const PDFEstimate& estimate, const QString& label, const QString& itemName)
+{
+    auto it = std::find_if(estimate.lines.cbegin(), estimate.lines.cend(), [&](const PDFEstimateLine& line) { return line.takeoffLabel == label && line.itemName == itemName; });
+    return it != estimate.lines.cend() ? &*it : nullptr;
+}
+
+void TakeoffTemplateTest::starterLibrary()
+{
+    const PDFTakeoffTemplate starter = getStarter();
+    QVERIFY(!starter.isEmpty());
+    QVERIFY(starter.builtIn);
+    QVERIFY(!starter.description.isEmpty());
+
+    // Links and formulas of the shipped library are valid
+    const QStringList problems = PDFTakeoffTemplateManager::validate(starter);
+    QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
+
+    // Every item is linked to an assembly, every cost item is used by an assembly
+    std::set<QString> usedCostItems;
+    for (const PDFAssembly& assembly : starter.priceLibrary.assemblies)
+    {
+        for (const PDFAssemblyComponent& component : assembly.components)
+        {
+            usedCostItems.insert(component.itemId);
+        }
+    }
+    for (const PDFCostItem& item : starter.priceLibrary.items)
+    {
+        QVERIFY2(usedCostItems.count(item.id), qPrintable(item.name));
+        QVERIFY(item.unitCost > 0.0);
+    }
+    for (const PDFTakeoffItem& item : starter.takeoffItems.items)
+    {
+        QVERIFY2(!item.assemblyId.isEmpty(), qPrintable(item.name));
+    }
+
+    // What the plan asks for: poles and bases, heads by type, trench, bores, conduit, handholes, homeruns, panels, contactors, photocells
+    const QStringList folders = starter.takeoffItems.getAllFolders();
+    for (const char* folder : { "Site Lighting/Poles and Bases", "Site Lighting/Fixture Heads", "Site Work/Trenching", "Site Work/Bores",
+                                   "Site Work/Restoration", "Electrical/Conduit and Wire", "Electrical/Handholes", "Electrical/Power and Controls" })
+    {
+        QVERIFY2(folders.contains(QString::fromLatin1(folder)), folder);
+    }
+    for (const char* name : { "Pole 20 ft with Base", "Area Light Type III", "Trench 12 in x 24 in", "Bore 2 in", "Conduit 1 in PVC, #10",
+                                 "Homerun", "Handhole 13 x 24", "Lighting Panel", "Lighting Contactor", "Photocell", "Asphalt Patch" })
+    {
+        QVERIFY2(starter.takeoffItems.findItemByName(QString::fromLatin1(name)), name);
+    }
+    QVERIFY(starter.priceLibrary.crews.size() >= 2);
+    QVERIFY(starter.priceLibrary.findCrew(starter.priceLibrary.defaultCrewId));
+    QVERIFY(starter.priceLibrary.findLaborFactorByName("Hand Dig"));
+
+    // The pole base has the concrete by the diameter and the depth
+    const PDFTakeoffItem* pole = starter.takeoffItems.findItemByName("Pole 20 ft with Base");
+    QVERIFY(pole->findProperty("Base Diameter"));
+    QVERIFY(pole->findProperty("Base Depth"));
+    QVERIFY(pole->findProperty("Concrete")->isFormula());
+}
+
+void TakeoffTemplateTest::starterEstimate()
+{
+    PDFTakeoffItemLibrary takeoffItems;
+    PDFEstimateLibrary priceLibrary;
+    const PDFTakeoffTemplate starter = getStarter();
+    const PDFTakeoffTemplateApplyResult result = PDFTakeoffTemplateManager::apply(starter, takeoffItems, priceLibrary);
+    QCOMPARE(result.addedItems, int(starter.takeoffItems.items.size()));
+    QCOMPARE(result.addedAssemblies, int(starter.priceLibrary.assemblies.size()));
+    QCOMPARE(result.addedCostItems, int(starter.priceLibrary.items.size()));
+    QCOMPARE(result.keptItems, 0);
+    QCOMPARE(priceLibrary.defaultCrewId, starter.priceLibrary.defaultCrewId);
+
+    // One markup of every item: a marker, 100 ft, 10 x 10 ft
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 1224, 792));
+    PDFDocument document = builder.build();
+    int index = 0;
+    for (const PDFTakeoffItem& item : takeoffItems.items)
+    {
+        PDFDocumentBuilder itemBuilder(&document);
+        const QPointF origin(20.0 + (index % 8) * 140.0, 20.0 + (index / 8) * 150.0);
+        ++index;
+
+        switch (item.kind)
+        {
+            case PDFTakeoffItemKind::Count:
+                QVERIFY(PDFTakeoffItems::createCountMarker(&itemBuilder, page, origin, item, 0, "Alice").isValid());
+                break;
+
+            case PDFTakeoffItemKind::Length:
+            {
+                // 50 + 25 + 25 = 100 ft
+                const QPolygonF polyline({ origin, origin + QPointF(50, 0), origin + QPointF(50, 25), origin + QPointF(75, 25) });
+                const PDFObjectReference annotation = itemBuilder.createAnnotationPolygon(page, polyline, 1.0, QColor(), Qt::blue, "Alice", item.name, QString());
+                setEntry(itemBuilder, annotation, "Subtype", PDFObject::createName("PolyLine"));
+                setEntry(itemBuilder, annotation, "IT", PDFObject::createName("PolyLineDimension"));
+                setEntry(itemBuilder, annotation, "Measure", createMeasure());
+                document = itemBuilder.build();
+                PDFDocumentBuilder assignBuilder(&document);
+                QCOMPARE(PDFTakeoffItems::assignItem(&assignBuilder, &document, { annotation }, item).size(), size_t(1));
+                document = assignBuilder.build();
+                continue;
+            }
+
+            case PDFTakeoffItemKind::Area:
+            {
+                const QPolygonF polygon({ origin, origin + QPointF(10, 0), origin + QPointF(10, 10), origin + QPointF(0, 10) });
+                const PDFObjectReference annotation = itemBuilder.createAnnotationPolygon(page, polygon, 1.0, QColor(), Qt::green, "Alice", item.name, QString());
+                setEntry(itemBuilder, annotation, "IT", PDFObject::createName("PolygonDimension"));
+                setEntry(itemBuilder, annotation, "Measure", createMeasure());
+                document = itemBuilder.build();
+                PDFDocumentBuilder assignBuilder(&document);
+                QCOMPARE(PDFTakeoffItems::assignItem(&assignBuilder, &document, { annotation }, item).size(), size_t(1));
+                document = assignBuilder.build();
+                continue;
+            }
+
+            default:
+                QFAIL("Unknown kind");
+        }
+        document = itemBuilder.build();
+    }
+
+    const PDFMarkupsListItems markups = PDFMarkupsList::collect(&document);
+    QCOMPARE(markups.size(), takeoffItems.items.size());
+
+    // Every item of the starter library is priced without an error
+    const PDFEstimate estimate = PDFEstimator::calculate(priceLibrary, markups);
+    QStringList errors;
+    for (const PDFEstimateLine& line : estimate.lines)
+    {
+        if (!line.priced || line.formulaErrorCount > 0)
+        {
+            errors << QString("%1 / %2: %3").arg(line.takeoffLabel, line.itemName, line.note);
+        }
+    }
+    QVERIFY2(errors.isEmpty(), qPrintable(errors.join('\n')));
+    QCOMPARE(estimate.unpricedCount, 0);
+    QCOMPARE(estimate.formulaErrorCount, 0);
+    QVERIFY(estimate.total > 0.0);
+    QVERIFY(estimate.laborHours > 0.0);
+    for (const PDFTakeoffItem& item : takeoffItems.items)
+    {
+        QVERIFY2(std::any_of(estimate.lines.cbegin(), estimate.lines.cend(), [&item](const PDFEstimateLine& line) { return line.takeoffLabel == item.name; }), qPrintable(item.name));
+    }
+
+    // Concrete of the base 24 in x 6 ft: Pi x 1 x 1 x 6 / 27 CY with 5 % of the waste
+    const PDFEstimateLine* concrete = findLine(estimate, "Pole 20 ft with Base", "Concrete, 3000 psi ready mix");
+    QVERIFY(concrete);
+    QVERIFY(qAbs(concrete->quantity - std::numbers::pi * 6.0 / 27.0 * 1.05) < 1e-6);
+
+    // Trench 12 x 24, 100 ft: spoil 100 x 1 x 2 / 27, bedding 100 x 1 x 0.5 / 27 + 10 %,
+    // backfill = spoil - bedding, haul-off = bedding, tape 100 ft + 5 %
+    const QString trench = "Trench 12 in x 24 in";
+    QVERIFY(qAbs(findLine(estimate, trench, "Trench excavation, machine")->quantity - 200.0 / 27.0) < 1e-6);
+    QVERIFY(qAbs(findLine(estimate, trench, "Sand bedding")->quantity - 50.0 / 27.0 * 1.1) < 1e-6);
+    QVERIFY(qAbs(findLine(estimate, trench, "Backfill and compaction")->quantity - 150.0 / 27.0) < 1e-6);
+    QVERIFY(qAbs(findLine(estimate, trench, "Spoil haul-off")->quantity - 50.0 / 27.0) < 1e-6);
+    QVERIFY(qAbs(findLine(estimate, trench, "Warning tape, detectable")->quantity - 105.0) < 1e-6);
+
+    // Deeper trench of the same assembly: 18 x 36 in
+    QVERIFY(qAbs(findLine(estimate, "Trench 18 in x 36 in", "Trench excavation, machine")->quantity - 100.0 * 1.5 * 3.0 / 27.0) < 1e-6);
+
+    // Conduit 1 in, 100 ft: couplings every 10 ft, 2 conductors and a ground with 6 ft of the slack and 5 % of the waste
+    const QString conduit = "Conduit 1 in PVC, #10";
+    QCOMPARE(findLine(estimate, conduit, "PVC coupling, 1 in")->quantity, 10.0);
+    QVERIFY(qAbs(findLine(estimate, conduit, "THHN wire, #10")->quantity - 106.0 * 2.0 * 1.05) < 1e-6);
+    QVERIFY(qAbs(findLine(estimate, conduit, "Bare copper ground, #10")->quantity - 106.0 * 1.05) < 1e-6);
+    QVERIFY(qAbs(findLine(estimate, conduit, "PVC conduit, 1 in, Sch 40")->quantity - 105.0) < 1e-6);
+
+    // Homerun: (100 + 10) x 1 circuit x 2 conductors, two elbows
+    QVERIFY(qAbs(findLine(estimate, "Homerun", "THHN wire, #8")->quantity - 220.0 * 1.05) < 1e-6);
+    QCOMPARE(findLine(estimate, "Homerun", "PVC elbow 90, 1-1/4 in")->quantity, 2.0);
+
+    // Bore: two pits; panel: six breakers
+    QCOMPARE(findLine(estimate, "Bore 2 in", "Bore pit, excavate and backfill")->quantity, 2.0);
+    QCOMPARE(findLine(estimate, "Lighting Panel", "Circuit breaker, 1 pole, 20 A")->quantity, 6.0);
+
+    // Asphalt patch 10 x 10 ft, 3 in: 100 x 0.25 x 145 / 2000 tons + 5 %, sawcut of the perimeter 40 ft
+    QVERIFY(qAbs(findLine(estimate, "Asphalt Patch", "Asphalt, hot mix")->quantity - 100.0 * 0.25 * 145.0 / 2000.0 * 1.05) < 1e-6);
+    QVERIFY(qAbs(findLine(estimate, "Asphalt Patch", "Sawcut asphalt or concrete")->quantity - 40.0) < 1e-6);
+
+    // Labor of the crews: concrete by the laborer, poles by the electrician
+    const std::vector<PDFEstimate::CrewTotal> crews = estimate.getCrewTotals();
+    QVERIFY(std::any_of(crews.cbegin(), crews.cend(), [](const PDFEstimate::CrewTotal& crew) { return crew.name == "Electrician" && crew.hours > 0.0; }));
+    QVERIFY(std::any_of(crews.cbegin(), crews.cend(), [](const PDFEstimate::CrewTotal& crew) { return crew.name == "Laborer" && crew.hours > 0.0; }));
+}
+
+void TakeoffTemplateTest::applyKeepsUserLibrary()
+{
+    // The user has their own price of the wire, their own electrician and their own trench item
+    PDFEstimateLibrary priceLibrary;
+    priceLibrary.crews = { { "my-electrician", "electrician", 110.0 } };
+    priceLibrary.items = { { "my-wire", "THHN Wire, #10", PDFCostCategory::Material, "FT", 0.5 } };
+    PDFAssembly myPanel;
+    myPanel.id = "my-panel";
+    myPanel.name = "Lighting Panel";
+    myPanel.components = { { "my-wire", 2.0 } };
+    priceLibrary.assemblies = { myPanel };
+
+    PDFTakeoffItemLibrary takeoffItems;
+    PDFTakeoffItem myItem;
+    myItem.id = "my-homerun";
+    myItem.name = "homerun";
+    myItem.folder = "Electrical / Conduit and Wire";
+    myItem.kind = PDFTakeoffItemKind::Length;
+    myItem.color = Qt::black;
+    takeoffItems.setItem(myItem);
+
+    const PDFTakeoffTemplate starter = getStarter();
+    const PDFTakeoffTemplateApplyResult result = PDFTakeoffTemplateManager::apply(starter, takeoffItems, priceLibrary);
+    QCOMPARE(result.keptCostItems, 1);
+    QCOMPARE(result.keptAssemblies, 1);
+    QCOMPARE(result.keptItems, 1);
+    QCOMPARE(result.addedItems, int(starter.takeoffItems.items.size()) - 1);
+    QCOMPARE(result.addedCrews, int(starter.priceLibrary.crews.size()) - 1);
+    QVERIFY(result.hasChanges());
+    QVERIFY(result.getSummary().contains("already in your library"));
+
+    // Things of the user stay as they are
+    QCOMPARE(priceLibrary.findItem("my-wire")->unitCost, 0.5);
+    QCOMPARE(priceLibrary.findCrew("my-electrician")->rate, 110.0);
+    QCOMPARE(priceLibrary.findAssembly("my-panel")->components.size(), size_t(1));
+    QCOMPARE(takeoffItems.findItem("my-homerun")->color, QColor(Qt::black));
+    QVERIFY(!priceLibrary.findItem("starter-item-w10"));
+    QVERIFY(!takeoffItems.findItem("starter-takeoff-homerun"));
+    QCOMPARE(priceLibrary.defaultCrewId, QString());
+
+    // Links of the template go to the things of the user
+    const PDFAssembly* conduit = priceLibrary.findAssembly("starter-assembly-c1");
+    QVERIFY(conduit);
+    QVERIFY(std::any_of(conduit->components.cbegin(), conduit->components.cend(), [](const PDFAssemblyComponent& component) { return component.itemId == "my-wire"; }));
+    QCOMPARE(takeoffItems.findItem("starter-takeoff-panel")->assemblyId, QString("my-panel"));
+    QCOMPARE(priceLibrary.findItem("starter-item-pole20")->crewId, QString());
+    QCOMPARE(priceLibrary.findItem("starter-item-concrete")->crewId, QString("starter-crew-laborer"));
+    for (const PDFCostItem& item : priceLibrary.items)
+    {
+        QVERIFY(item.crewId.isEmpty() || priceLibrary.findCrew(item.crewId));
+    }
+    for (const PDFAssembly& assembly : priceLibrary.assemblies)
+    {
+        for (const PDFAssemblyComponent& component : assembly.components)
+        {
+            QVERIFY(priceLibrary.findItem(component.itemId));
+        }
+    }
+
+    // Loaded again: nothing is added twice
+    const PDFTakeoffItemLibrary itemsBefore = takeoffItems;
+    const PDFEstimateLibrary pricesBefore = priceLibrary;
+    const PDFTakeoffTemplateApplyResult again = PDFTakeoffTemplateManager::apply(starter, takeoffItems, priceLibrary);
+    QVERIFY(!again.hasChanges());
+    QCOMPARE(again.keptItems, int(starter.takeoffItems.items.size()));
+    QVERIFY(takeoffItems == itemsBefore);
+    QVERIFY(priceLibrary == pricesBefore);
+}
+
+void TakeoffTemplateTest::applyUpdatesUserLibrary()
+{
+    const PDFTakeoffTemplate starter = getStarter();
+    PDFTakeoffItemLibrary takeoffItems;
+    PDFEstimateLibrary priceLibrary;
+    PDFTakeoffTemplateManager::apply(starter, takeoffItems, priceLibrary);
+
+    // The user changes a price and the depth of a trench, then loads the starter with the update
+    PDFCostItem wire = *priceLibrary.findItem("starter-item-w10");
+    wire.unitCost = 9.0;
+    std::replace_if(priceLibrary.items.begin(), priceLibrary.items.end(), [](const PDFCostItem& item) { return item.id == "starter-item-w10"; }, wire);
+    PDFTakeoffItem trench = *takeoffItems.findItem("starter-takeoff-trench1224");
+    trench.properties[1].value = "30";
+    takeoffItems.setItem(trench);
+    priceLibrary.crews.front().rate = 1.0;
+
+    const PDFTakeoffTemplateApplyResult update = PDFTakeoffTemplateManager::apply(starter, takeoffItems, priceLibrary, true);
+    QCOMPARE(update.updatedCostItems, 1);
+    QCOMPARE(update.updatedItems, 1);
+    QCOMPARE(update.addedItems, 0);
+    QCOMPARE(priceLibrary.findItem("starter-item-w10")->unitCost, 0.35);
+    QCOMPARE(takeoffItems.findItem("starter-takeoff-trench1224")->properties[1].value, QString("24"));
+    QCOMPARE(priceLibrary.crews.front().rate, starter.priceLibrary.crews.front().rate);
+
+    // Update keeps the ids of the user for the things matched by their name
+    PDFEstimateLibrary userPrices;
+    userPrices.items = { { "my-wire", "THHN wire, #10", PDFCostCategory::Material, "ft", 0.5 } };
+    PDFTakeoffItemLibrary userItems;
+    PDFTakeoffTemplateManager::apply(starter, userItems, userPrices, true);
+    QCOMPARE(userPrices.findItem("my-wire")->unitCost, 0.35);
+    QVERIFY(!userPrices.findItem("starter-item-w10"));
+}
+
+void TakeoffTemplateTest::userTemplates()
+{
+    PDFTakeoffItemLibrary takeoffItems;
+    PDFEstimateLibrary priceLibrary;
+    PDFTakeoffTemplateManager::apply(getStarter(), takeoffItems, priceLibrary);
+    priceLibrary.materialTaxPercent = 6.0;
+
+    // An item without a link is priced by the assembly of its name
+    PDFTakeoffItem photocell = *takeoffItems.findItem("starter-takeoff-photocell");
+    photocell.assemblyId.clear();
+    takeoffItems.setItem(photocell);
+    takeoffItems.folders << "Electrical/Power and Controls/Spare";
+
+    // Job template of the controls only
+    const PDFTakeoffTemplate controls = PDFTakeoffTemplateManager::createTemplate(" Parking  lot controls ", "Panel and controls", takeoffItems, priceLibrary, { "Electrical/Power and Controls/" });
+    QCOMPARE(controls.name, QString("Parking lot controls"));
+    QCOMPARE(controls.takeoffItems.items.size(), size_t(4));
+    QCOMPARE(controls.takeoffItems.folders, QStringList({ "Electrical/Power and Controls", "Electrical/Power and Controls/Spare" }));
+    QCOMPARE(controls.priceLibrary.assemblies.size(), size_t(4));
+    QVERIFY(controls.priceLibrary.findAssembly("starter-assembly-photocell"));
+    QCOMPARE(controls.priceLibrary.items.size(), size_t(5));     // panel, breaker, contactor, photocell, time clock
+    QCOMPARE(controls.priceLibrary.crews.size(), size_t(1));     // the electrician (the default crew)
+    QCOMPARE(controls.priceLibrary.defaultCrewId, priceLibrary.defaultCrewId);
+    QCOMPARE(controls.priceLibrary.laborFactors.size(), priceLibrary.laborFactors.size());
+    QCOMPARE(controls.priceLibrary.materialTaxPercent, 6.0);
+    QVERIFY(PDFTakeoffTemplateManager::validate(controls).isEmpty());
+
+    // Whole library
+    const PDFTakeoffTemplate whole = PDFTakeoffTemplateManager::createTemplate("All", QString(), takeoffItems, priceLibrary);
+    QVERIFY(whole.takeoffItems == takeoffItems);
+    QVERIFY(whole.priceLibrary == priceLibrary);
+
+    // Saved into the directory of the user and listed
+    const QString directory = m_temporaryDirectory.filePath("templates");
+    const QString fileName = PDFTakeoffTemplateManager::getUserTemplateFileName(controls.name, directory);
+    QCOMPARE(QFileInfo(fileName).fileName(), QString("Parking lot controls.pdf4qttemplate"));
+    QCOMPARE(QFileInfo(PDFTakeoffTemplateManager::getUserTemplateFileName("Job: A/B? ", directory)).fileName(), QString("Job_ A_B_.pdf4qttemplate"));
+    QCOMPARE(QFileInfo(PDFTakeoffTemplateManager::getUserTemplateFileName(" ... ", directory)).fileName(), QString("Template.pdf4qttemplate"));
+    QVERIFY(PDFTakeoffTemplate::save(controls, fileName));
+    QVERIFY(PDFTakeoffTemplate::save(whole, PDFTakeoffTemplateManager::getUserTemplateFileName("All", directory)));
+    QFile junk(QDir(directory).filePath("junk.pdf4qttemplate"));
+    QVERIFY(junk.open(QFile::WriteOnly));
+    junk.write("{ \"name\": \"no format\" }");
+    junk.close();
+
+    const PDFTakeoffTemplates userTemplates = PDFTakeoffTemplateManager::getUserTemplates(directory);
+    QCOMPARE(userTemplates.size(), size_t(2));
+    QCOMPARE(userTemplates[0].name, QString("All"));
+    QCOMPARE(userTemplates[1].name, QString("Parking lot controls"));
+    QVERIFY(!userTemplates[1].builtIn);
+    QCOMPARE(userTemplates[1].fileName, fileName);
+    QVERIFY(userTemplates[1].takeoffItems == controls.takeoffItems);
+    QVERIFY(userTemplates[1].priceLibrary == controls.priceLibrary);
+    QCOMPARE(userTemplates[1].description, controls.description);
+
+    // Loaded into empty libraries: the controls are priced as before
+    PDFTakeoffItemLibrary newItems;
+    PDFEstimateLibrary newPrices;
+    const PDFTakeoffTemplateApplyResult result = PDFTakeoffTemplateManager::apply(userTemplates[1], newItems, newPrices);
+    QCOMPARE(result.addedItems, 4);
+    QCOMPARE(result.addedCrews, 1);
+    QCOMPARE(newPrices.defaultCrewId, priceLibrary.defaultCrewId);
+    QCOMPARE(newPrices.materialTaxPercent, 0.0);     // rates of the template only by the update
+    QVERIFY(newItems.folders.contains("Electrical/Power and Controls/Spare"));
+}
+
+void TakeoffTemplateTest::templateFiles()
+{
+    bool ok = true;
+    PDFTakeoffTemplate::fromJson("not json", &ok);
+    QVERIFY(!ok);
+    PDFTakeoffTemplate::fromJson("{ \"takeoffItems\": { \"items\": [] } }", &ok);
+    QVERIFY(!ok);
+    PDFTakeoffTemplate::load(m_temporaryDirectory.filePath("missing.pdf4qttemplate"), &ok);
+    QVERIFY(!ok);
+
+    // A template without prices
+    const PDFTakeoffTemplate itemsOnly = PDFTakeoffTemplate::fromJson(R"({ "format": "pdf4qt-takeoff-template", "name": "Items",
+        "takeoffItems": { "items": [ { "id": "x", "name": "Pole", "kind": "count" } ] } })", &ok);
+    QVERIFY(ok);
+    QCOMPARE(itemsOnly.takeoffItems.items.size(), size_t(1));
+    QVERIFY(itemsOnly.priceLibrary.isEmpty());
+
+    // Round trip; the name of the file is used, when the template has none
+    PDFTakeoffTemplate starter = getStarter();
+    starter.name.clear();
+    const QString fileName = m_temporaryDirectory.filePath("Copy of Starter.pdf4qttemplate");
+    QVERIFY(PDFTakeoffTemplate::save(starter, fileName));
+    const PDFTakeoffTemplate loaded = PDFTakeoffTemplate::load(fileName, &ok);
+    QVERIFY(ok);
+    QCOMPARE(loaded.name, QString("Copy of Starter"));
+    QVERIFY(loaded.takeoffItems == starter.takeoffItems);
+    QVERIFY(loaded.priceLibrary == starter.priceLibrary);
+
+    // Validation finds broken links
+    PDFTakeoffTemplate broken = getStarter();
+    broken.priceLibrary.items.erase(broken.priceLibrary.items.begin());
+    broken.takeoffItems.items.front().assemblyId = "missing";
+    broken.takeoffItems.items.back().assemblyId = "starter-assembly-trench";
+    broken.priceLibrary.assemblies.back().components.push_back({ "starter-item-w10", 1.0, "Ceil(" });
+    const QStringList problems = PDFTakeoffTemplateManager::validate(broken);
+    QVERIFY(problems.size() >= 4);
+}
+
+void TakeoffTemplateTest::dialogs()
+{
+    const QString directory = m_temporaryDirectory.filePath("dialog-templates");
+    PDFTakeoffItemLibrary takeoffItems;
+    PDFEstimateLibrary priceLibrary;
+    PDFTakeoffTemplateManager::apply(getStarter(), takeoffItems, priceLibrary);
+
+    // Folders of a new template: a checked folder takes its subfolders
+    pdfviewer::PDFSaveTakeoffTemplateDialog saveDialog(takeoffItems, nullptr);
+    QTreeWidget* foldersTree = saveDialog.getFoldersTree();
+    QCOMPARE(foldersTree->topLevelItemCount(), takeoffItems.getAllFolders().size());
+    QVERIFY(saveDialog.getFolders().isEmpty());
+    saveDialog.setFolders({ "Site Work" });
+    QCOMPARE(saveDialog.getFolders(), QStringList({ "Site Work" }));
+    for (int i = 0; i < foldersTree->topLevelItemCount(); ++i)
+    {
+        QTreeWidgetItem* item = foldersTree->topLevelItem(i);
+        if (item->text(0) == "Electrical")
+        {
+            item->setCheckState(0, Qt::Checked);
+        }
+    }
+    QCOMPARE(saveDialog.getFolders(), QStringList({ "Electrical", "Site Work" }));
+    for (int i = 0; i < foldersTree->topLevelItemCount(); ++i)
+    {
+        QTreeWidgetItem* item = foldersTree->topLevelItem(i);
+        if (item->text(0) == "Electrical/Handholes")
+        {
+            item->setCheckState(0, Qt::Unchecked);
+        }
+    }
+    QCOMPARE(saveDialog.getFolders(), QStringList({ "Electrical/Conduit and Wire", "Electrical/Power and Controls", "Site Work" }));
+
+    // Built-in templates first, then the templates of the user
+    PDFTakeoffTemplate controls = PDFTakeoffTemplateManager::createTemplate("Controls", QString(), takeoffItems, priceLibrary, { "Electrical/Power and Controls" });
+    QVERIFY(PDFTakeoffTemplate::save(controls, PDFTakeoffTemplateManager::getUserTemplateFileName("Controls", directory)));
+
+    pdfviewer::PDFTakeoffTemplatesDialog dialog(takeoffItems, priceLibrary, directory, nullptr);
+    QListWidget* list = dialog.findChild<QListWidget*>("takeoffTemplatesList");
+    QTreeWidget* contents = dialog.findChild<QTreeWidget*>("takeoffTemplateContents");
+    QPushButton* removeButton = dialog.findChild<QPushButton*>("takeoffTemplateRemoveButton");
+    QVERIFY(list && contents && removeButton);
+    QCOMPARE(list->count(), 2);
+    QVERIFY(dialog.getTemplates()[0].builtIn);
+    QVERIFY(list->item(0)->text().contains("built-in"));
+    QCOMPARE(list->currentRow(), 0);
+    QVERIFY(!removeButton->isEnabled());
+    QCOMPARE(contents->topLevelItemCount(), 3);  // Electrical, Site Lighting, Site Work
+    QVERIFY(!dialog.removeTemplate(0));
+
+    dialog.setCurrentTemplate(1);
+    QVERIFY(removeButton->isEnabled());
+    QCOMPARE(contents->topLevelItemCount(), 1);
+    dialog.findChild<QCheckBox*>("takeoffTemplateUpdateCheckBox")->setChecked(true);
+    dialog.accept();
+    QCOMPARE(dialog.result(), int(QDialog::Accepted));
+    QCOMPARE(dialog.getSelectedTemplate().name, QString("Controls"));
+    QVERIFY(dialog.isUpdate());
+
+    // Template from another file
+    const QString otherFileName = m_temporaryDirectory.filePath("other.pdf4qttemplate");
+    QVERIFY(PDFTakeoffTemplate::save(PDFTakeoffTemplateManager::createTemplate("Other", QString(), takeoffItems, priceLibrary, { "Site Work/Bores" }), otherFileName));
+    QVERIFY(!dialog.openTemplateFile(m_temporaryDirectory.filePath("missing.pdf4qttemplate")));
+    QVERIFY(dialog.openTemplateFile(otherFileName));
+    QVERIFY(dialog.openTemplateFile(otherFileName));
+    QCOMPARE(list->count(), 3);
+    QCOMPARE(list->currentRow(), 2);
+
+    // Removal: an opened file is only taken off the list, a template of the user is deleted
+    QVERIFY(dialog.removeTemplate(2));
+    QVERIFY(QFile::exists(otherFileName));
+    QVERIFY(dialog.removeTemplate(1));
+    QVERIFY(PDFTakeoffTemplateManager::getUserTemplates(directory).empty());
+    QCOMPARE(list->count(), 1);
+}
+
+void TakeoffTemplateTest::widgetLoadsTemplate()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString itemsFileName = directory.filePath("takeoff-items.json");
+    const QString pricesFileName = directory.filePath("estimate-library.json");
+
+    pdfviewer::PDFTakeoffItemsWidget widget(nullptr, nullptr, itemsFileName, pricesFileName);
+    QCOMPARE(widget.getTemplateDirectory(), directory.filePath("takeoff-templates"));
+    QVERIFY(widget.findChild<QAction*>("takeoffTemplatesAction"));
+    QVERIFY(widget.findChild<QAction*>("takeoffSaveTemplateAction"));
+
+    const PDFTakeoffTemplate starter = getStarter();
+    const PDFTakeoffTemplateApplyResult result = widget.loadTemplate(starter, false);
+    QCOMPARE(result.addedItems, int(starter.takeoffItems.items.size()));
+    QCOMPARE(widget.getLibrary().items.size(), starter.takeoffItems.items.size());
+
+    // Both libraries are saved
+    bool ok = false;
+    QCOMPARE(PDFTakeoffItemLibrary::load(itemsFileName, &ok).items.size(), starter.takeoffItems.items.size());
+    QVERIFY(ok);
+    const PDFEstimateLibrary prices = PDFEstimateLibrary::load(pricesFileName);
+    QCOMPARE(prices.assemblies.size(), starter.priceLibrary.assemblies.size());
+    QCOMPARE(prices.items.size(), starter.priceLibrary.items.size());
+
+    // The tree shows the folders of the starter library
+    QTreeWidget* tree = widget.getTreeWidget();
+    QStringList topFolders;
+    for (int i = 0; i < tree->topLevelItemCount(); ++i)
+    {
+        topFolders << tree->topLevelItem(i)->text(0);
+    }
+    QVERIFY2(topFolders.contains("Site Lighting") && topFolders.contains("Electrical"), qPrintable(topFolders.join(", ")));
+
+    // Loaded again, nothing changes
+    QVERIFY(!widget.loadTemplate(starter, false).hasChanges());
+    QCOMPARE(widget.getLibrary().items.size(), starter.takeoffItems.items.size());
+}
+
+QTEST_MAIN(TakeoffTemplateTest)
+
+#include "tst_takeofftemplatetest.moc"
