@@ -931,6 +931,7 @@ void PDFEstimateLibraryDialog::updateComponentsTable()
                 const double value = QLocale().toDouble(text.trimmed(), &ok);
                 const double cValue = ok ? value : text.trimmed().toDouble(&ok);
                 selectedAssembly->components[row].laborHours = (ok && cValue >= 0.0) ? cValue : qQNaN();
+                m_componentsTable->item(row, PDFEstimateLibraryDialogHelper::ComponentColumnExtended)->setText(getExtendedText(selectedAssembly->components[row]));
                 updateUnitPrice();
             }
         });
@@ -1152,6 +1153,8 @@ QString PDFEstimateLibraryDialog::addCrew(const QString& name, pdf::PDFReal rate
 
     updateLaborPage();
     updateItemsTable();
+    updateComponentsTable();
+    updateAssembliesList();
     return crew.id;
 }
 
