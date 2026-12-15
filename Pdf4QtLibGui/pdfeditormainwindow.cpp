@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "pdfeditormainwindow.h"
+#include "pdfagentconnection.h"
 #include "ui_pdfeditormainwindow.h"
 
 #include "pdfaboutdialog.h"
@@ -1113,6 +1114,22 @@ void PDFEditorMainWindow::createRibbon()
                                      "Needs your own API key of the Claude API; the parts of the document it reads are sent to Anthropic."));
     m_actionManager->addAdditionalAction(m_assistantAction);
 
+    m_agentConnectionAction = new QAction(Helper::getIcon(QStringLiteral("ribbon-agent-connection")), tr("A&gent Connection..."), this);
+    m_agentConnectionAction->setObjectName("actionAgentConnection");
+    m_agentConnectionAction->setToolTip(tr("Let AI agents (Grok Bot, Claude Desktop, Claude Code...) use the editor: count fixtures, measure, add markups and export the takeoff"));
+    connect(m_agentConnectionAction, &QAction::triggered, this, [this]()
+    {
+        if (PDFAgentController* controller = PDFAgentController::getInstance())
+        {
+            controller->showDialog(this);
+        }
+        else
+        {
+            QMessageBox::information(this, tr("Agent Connection"), tr("The agent connection is available in the editor window with tabs."));
+        }
+    });
+    m_actionManager->addAdditionalAction(m_agentConnectionAction);
+
     m_collapseRibbonAction = new QAction(Helper::getIcon(QStringLiteral("ribbon-ribbon-collapse")), tr("&Collapse the Ribbon"), this);
     m_collapseRibbonAction->setObjectName("actionCollapseRibbon");
     m_collapseRibbonAction->setCheckable(true);
@@ -1188,6 +1205,7 @@ void PDFEditorMainWindow::createRibbon()
 
     group = m_ribbon->getGroup("home", "assistant", tr("Assistant"));
     group->addLargeAction(m_assistantAction, tr("AI Assistant"));
+    group->addLargeAction(m_agentConnectionAction, tr("Agent Connection"));
 
     // Edit
     group = m_ribbon->getGroup("edit", "undo", tr("Undo"));
