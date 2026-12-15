@@ -43,6 +43,7 @@
 #include "pdfpagestampdialog.h"
 #include "pdfvisualcomparedialog.h"
 #include "pdfsheetreplacedialog.h"
+#include "pdfrevisionchangesdialog.h"
 #include "pdfsheetlinksdialog.h"
 #include "pdfsheetlinks.h"
 #include "pdfsheetnamesdialog.h"
@@ -701,6 +702,10 @@ void PDFProgramController::initialize(Features features,
     if (QAction* action = m_actionManager->getAction(PDFActionManager::ReplaceSheets))
     {
         connect(action, &QAction::triggered, this, &PDFProgramController::onActionReplaceSheetsTriggered);
+    }
+    if (QAction* action = m_actionManager->getAction(PDFActionManager::RevisionChanges))
+    {
+        connect(action, &QAction::triggered, this, &PDFProgramController::onActionRevisionChangesTriggered);
     }
     if (QAction* action = m_actionManager->getAction(PDFActionManager::Optimize))
     {
@@ -2871,6 +2876,27 @@ void PDFProgramController::onActionReplaceSheetsTriggered()
     m_mainWindowInterface->setStatusBarMessage(dialog.getResultSummary(), 10000);
 }
 
+void PDFProgramController::onActionRevisionChangesTriggered()
+{
+    if (!m_pdfDocument)
+    {
+        return;
+    }
+
+    if (!m_revisionChangesDialog)
+    {
+        const QString title = !m_fileInfo.fileName.isEmpty() ? m_fileInfo.fileName : QFileInfo(m_fileInfo.originalFileName).fileName();
+        m_revisionChangesDialog = new PDFRevisionChangesDialog(m_pdfWidget->getDrawWidgetProxy(), title, m_mainWindow);
+        m_revisionChangesDialog->setAttribute(Qt::WA_DeleteOnClose);
+        connect(m_revisionChangesDialog, &PDFRevisionChangesDialog::documentModified, this, &PDFProgramController::onDocumentModified);
+        m_revisionChangesDialog->setDocument(m_pdfDocument.data());
+    }
+
+    m_revisionChangesDialog->show();
+    m_revisionChangesDialog->raise();
+    m_revisionChangesDialog->activateWindow();
+}
+
 void PDFProgramController::onActionHeaderFooterTriggered()
 {
     addPageStamp(int(PDFPageStampDialog::Mode::HeaderFooter));
@@ -3572,6 +3598,7 @@ void PDFProgramController::updateActionsAvailability()
     m_actionManager->setEnabled(PDFActionManager::ExportToPowerPoint, hasValidDocument);
     m_actionManager->setEnabled(PDFActionManager::CompareDocuments, true);
     m_actionManager->setEnabled(PDFActionManager::ReplaceSheets, hasValidDocument && canModify);
+    m_actionManager->setEnabled(PDFActionManager::RevisionChanges, hasValidDocument && canModify);
     m_actionManager->setEnabled(PDFActionManager::Optimize, hasValidDocument);
     m_actionManager->setEnabled(PDFActionManager::OptimizeImages, hasValidDocument);
     m_actionManager->setEnabled(PDFActionManager::Sanitize, hasValidDocument);
@@ -3994,6 +4021,18 @@ void PDFProgramController::setDocument(pdf::PDFModifiedDocument document, std::v
     if (m_textToSpeech)
     {
         m_textToSpeech->setDocument(document);
+    }
+
+    if (m_revisionChangesDialog)
+    {
+        if (document)
+        {
+            m_revisionChangesDialog->setDocument(document.getDocument());
+        }
+        else
+        {
+            m_revisionChangesDialog->close();
+        }
     }
 
     if (m_undoRedoManager)
