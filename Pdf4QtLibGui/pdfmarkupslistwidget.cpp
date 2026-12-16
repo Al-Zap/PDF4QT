@@ -317,11 +317,14 @@ PDFMarkupsListWidget::PDFMarkupsListWidget(pdf::PDFDrawWidgetProxy* proxy, QWidg
     exportMenu->addAction(tr("Markups to CSV..."), this, &PDFMarkupsListWidget::onExportCsvTriggered)->setObjectName("actionMarkupsExportCsv");
     exportMenu->addAction(tr("Takeoff Summary to CSV..."), this, &PDFMarkupsListWidget::onExportSummaryCsvTriggered)->setObjectName("actionMarkupsExportSummaryCsv");
     exportMenu->addAction(tr("Summary Report to PDF..."), this, &PDFMarkupsListWidget::onExportPdfTriggered)->setObjectName("actionMarkupsExportPdf");
-    exportMenu->addSeparator();
-    exportMenu->addAction(tr("Estimate to Excel..."), this, [this]() { onExportEstimateTriggered(true); })->setObjectName("actionMarkupsExportEstimateXlsx");
-    exportMenu->addAction(tr("Estimate to CSV..."), this, [this]() { onExportEstimateTriggered(false); })->setObjectName("actionMarkupsExportEstimateCsv");
-    exportMenu->addSeparator();
-    exportMenu->addAction(tr("Reports..."), this, &PDFMarkupsListWidget::showReportDialog)->setObjectName("actionMarkupsReports");
+    m_estimatingActions.push_back(exportMenu->addSeparator());
+    m_estimatingActions.push_back(exportMenu->addAction(tr("Estimate to Excel..."), this, [this]() { onExportEstimateTriggered(true); }));
+    m_estimatingActions.back()->setObjectName("actionMarkupsExportEstimateXlsx");
+    m_estimatingActions.push_back(exportMenu->addAction(tr("Estimate to CSV..."), this, [this]() { onExportEstimateTriggered(false); }));
+    m_estimatingActions.back()->setObjectName("actionMarkupsExportEstimateCsv");
+    m_estimatingActions.push_back(exportMenu->addSeparator());
+    m_estimatingActions.push_back(exportMenu->addAction(tr("Reports..."), this, &PDFMarkupsListWidget::showReportDialog));
+    m_estimatingActions.back()->setObjectName("actionMarkupsReports");
     m_exportButton->setMenu(exportMenu);
 
     m_columnsButton->setObjectName("markupsColumnsButton");
@@ -1057,22 +1060,19 @@ QString PDFMarkupsListWidget::getEstimateLibraryFileName() const
     return m_estimateLibraryFileName.isEmpty() ? pdf::PDFEstimateLibrary::getDefaultFileName() : m_estimateLibraryFileName;
 }
 
-void PDFMarkupsListWidget::updateEstimate()
+void PDFMarkupsListWidget::fillEstimateModel(QStandardItemModel* model, const pdf::PDFEstimate& estimate)
 {
-    const pdf::PDFEstimateLibrary library = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName);
-    m_estimate = pdf::PDFEstimator::calculate(library, getFilteredItems(), isGroupedBySpace());
-
-    const std::vector<QStringList> table = pdf::PDFEstimator::createTable(m_estimate);
-    m_estimateModel->clear();
-    m_estimateModel->setHorizontalHeaderLabels(table.front());
+    const std::vector<QStringList> table = pdf::PDFEstimator::createTable(estimate);
+    model->clear();
+    model->setHorizontalHeaderLabels(table.front());
 
     constexpr int UnitCostColumn = 7;
     constexpr int TotalColumn = 8;
     const QColor unpricedColor(230, 81, 0);
 
-    for (size_t i = 0; i < m_estimate.lines.size(); ++i)
+    for (size_t i = 0; i < estimate.lines.size(); ++i)
     {
-        const pdf::PDFEstimateLine& line = m_estimate.lines[i];
+        const pdf::PDFEstimateLine& line = estimate.lines[i];
         const QStringList& texts = table[i + 1];
 
         QList<QStandardItem*> row;
@@ -1108,11 +1108,11 @@ void PDFMarkupsListWidget::updateEstimate()
             }
             row << cell;
         }
-        m_estimateModel->appendRow(row);
+        model->appendRow(row);
     }
 
     // Totals (the table has an empty row before them)
-    for (size_t i = m_estimate.lines.size() + 2; i < table.size(); ++i)
+    for (size_t i = estimate.lines.size() + 2; i < table.size(); ++i)
     {
         const QStringList& texts = table[i];
         const bool isLaborHours = texts.value(TotalColumn - 1) == pdf::PDFTranslationContext::tr("Labor Hours"); // hours, not an amount
@@ -1131,9 +1131,47 @@ void PDFMarkupsListWidget::updateEstimate()
             }
             row << cell;
         }
-        m_estimateModel->appendRow(row);
+        model->appendRow(row);
     }
 
+}
+
+void PDFMarkupsListWidget::setEstimatingEnabled(bool enabled)
+{
+    if (m_estimatingEnabled == enabled)
+    {
+        return;
+    }
+
+    m_estimatingEnabled = enabled;
+    m_estimateButton->setVisible(enabled);
+    for (QAction* action : m_estimatingActions)
+    {
+        action->setVisible(enabled);
+    }
+
+    if (!enabled && isEstimateVisible())
+    {
+        showPage(m_tableView);
+    }
+    updateEstimate();
+}
+
+void PDFMarkupsListWidget::updateEstimate()
+{
+    if (!m_estimatingEnabled)
+    {
+        // Estimating is done by the estimator, the takeoff is not priced here
+        m_estimate = pdf::PDFEstimate();
+        m_estimateModel->clear();
+        m_estimateTotalLabel->clear();
+        return;
+    }
+
+    const pdf::PDFEstimateLibrary library = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName);
+    m_estimate = pdf::PDFEstimator::calculate(library, getFilteredItems(), isGroupedBySpace());
+
+    fillEstimateModel(m_estimateModel, m_estimate);
     m_estimateView->resizeColumnsToContents();
 
     QString text;
@@ -1240,27 +1278,7 @@ PDFEstimateLibraryDialog* PDFMarkupsListWidget::createPriceLibraryDialog(const p
 
     if (unpricedLine)
     {
-        if (!unpricedLine->assemblyId.isEmpty())
-        {
-            dialog->selectAssembly(unpricedLine->assemblyId);
-        }
-        else
-        {
-            pdf::PDFAssemblyBasis basis = pdf::PDFAssemblyBasis::Count;
-            QString unit;
-            pdf::PDFReal converted = 0.0;
-            if (unpricedLine->kind == pdf::PDFMarkupKind::Length)
-            {
-                basis = pdf::PDFAssemblyBasis::Length;
-                unit = pdf::PDFEstimator::convertLength(1.0, unpricedLine->takeoffUnit, QStringLiteral("m"), converted) ? unpricedLine->takeoffUnit : QString();
-            }
-            else if (unpricedLine->kind == pdf::PDFMarkupKind::Area)
-            {
-                basis = pdf::PDFAssemblyBasis::Area;
-                unit = pdf::PDFEstimator::convertArea(1.0, unpricedLine->takeoffUnit, QStringLiteral("sq m"), converted) ? unpricedLine->takeoffUnit : QString();
-            }
-            dialog->addAssembly(unpricedLine->takeoffLabel, basis, unit);
-        }
+        dialog->showEstimateLine(*unpricedLine);
     }
 
     return dialog;

@@ -187,6 +187,26 @@ public:
     /// Writes the proposal letter of the job as a PDF file
     bool exportProposal(const QString& fileName, QString* errorMessage) const;
 
+    /// Enables the estimating of the job (estimate, estimate worksheet, bid and proposal,
+    /// on by default). The editor turns it off and offers Open in Estimator instead.
+    void setEstimatingEnabled(bool enabled);
+    bool isEstimatingEnabled() const { return m_estimatingEnabled; }
+
+    /// Shows the estimate worksheet of the job, the changed worksheet is stored in the set
+    void onEditWorksheetTriggered();
+
+    /// Asks for the file and writes the bid of the job into an Excel workbook / the proposal
+    void onExportBidXlsxTriggered();
+    void onExportProposalTriggered();
+
+    /// Shows the job again (the price library has been changed)
+    void updateJobView() { rebuildJob(); }
+
+    /// Saves the set (when it is modified) and opens it in the estimator application
+    void openInEstimator();
+
+    QAction* getOpenInEstimatorAction() const { return m_openInEstimatorAction; }
+
     QTreeWidget* getJobTree() const { return m_jobTree; }
     QLabel* getJobStatusLabel() const { return m_jobStatusLabel; }
     QLabel* getEstimateLabel() const { return m_estimateLabel; }
@@ -203,6 +223,10 @@ signals:
 
     /// The set file name or the modified flag has been changed
     void titleChanged();
+
+    /// A place in a file of the set should be shown, but the panel is not in the
+    /// editor (it is in the estimator), so the host opens the file itself
+    void openFileRequested(QString fileName, pdf::PDFInteger pageIndex);
 
 private:
     struct RefreshResult;
@@ -231,10 +255,7 @@ private:
     void rebuildFindResults();
     void rebuildJob();
     void updateStatus();
-    void onEditWorksheetTriggered();
     void onEditJobValuesTriggered();
-    void onExportBidXlsxTriggered();
-    void onExportProposalTriggered();
     QString getSelectedJobItemId() const;
     pdf::PDFTakeoffPropertyList getJobItemProperties(const QString& itemId) const;
     void stopFind();
@@ -242,6 +263,9 @@ private:
     pdf::PDFDocument* getOpenDocument(const QString& fileName) const;
 
     PDFEditorTabWindow* m_tabWindow;
+    bool m_estimatingEnabled = true;
+    std::vector<QAction*> m_estimatingActions;
+    QAction* m_openInEstimatorAction = nullptr;
     pdf::PDFPlanSet m_planSet;
     bool m_modified = false;
     QString m_estimateLibraryFileName;

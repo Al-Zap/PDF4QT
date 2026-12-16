@@ -104,11 +104,13 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs 
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"; Comment: "Open, mark up and measure PDF documents"
+Name: "{autoprograms}\PDF4QT Estimator"; Filename: "{app}\Pdf4QtEstimator.exe"; WorkingDir: "{app}"; Comment: "Price the takeoff of PDF plans"
 Name: "{autoprograms}\{cm:ToolsGroup}\PDF4QT Viewer"; Filename: "{app}\Pdf4QtViewer.exe"; WorkingDir: "{app}"
 Name: "{autoprograms}\{cm:ToolsGroup}\PDF4QT PageMaster"; Filename: "{app}\Pdf4QtPageMaster.exe"; WorkingDir: "{app}"
 Name: "{autoprograms}\{cm:ToolsGroup}\PDF4QT Diff"; Filename: "{app}\Pdf4QtDiff.exe"; WorkingDir: "{app}"
 Name: "{autoprograms}\{cm:ToolsGroup}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{autodesktop}\PDF4QT Estimator"; Filename: "{app}\Pdf4QtEstimator.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Registry]
 ; Program identifier of PDF documents opened by the editor
@@ -188,12 +190,13 @@ var
   Names: TArrayOfString;
   I: Integer;
 begin
-  SetArrayLength(Names, 5);
+  SetArrayLength(Names, 6);
   Names[0] := 'PDF4QT Editor';
   Names[1] := 'PDF4QT Viewer';
   Names[2] := 'PDF4QT PageMaster';
   Names[3] := 'PDF4QT Diff';
   Names[4] := 'PDF4QT LaunchPad';
+  Names[5] := 'PDF4QT Estimator';
   for I := 0 to GetArrayLength(Names) - 1 do
   begin
     RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\MelkaJ\' + Names[I]);

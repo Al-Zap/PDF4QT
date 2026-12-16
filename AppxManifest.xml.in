@@ -45,6 +45,14 @@
                             Square44x44Logo="assets\44x44\io.github.JakubMelka.Pdf4qt.Pdf4QtPageMaster.png">
       </uap:VisualElements>
     </Application>
+	<Application Id="Pdf4QtEstimator" Executable="Pdf4QtEstimator.exe" EntryPoint="windows.fullTrustApplication">
+      <uap:VisualElements DisplayName="PDF4QT Estimator"
+                          Description="Price the takeoff of PDF plans: price library, estimate, estimate worksheet, bid, proposal and reports."
+                          BackgroundColor="transparent"
+                          Square150x150Logo="assets\150x150\io.github.JakubMelka.Pdf4qt.Pdf4QtEstimator.png"
+                          Square44x44Logo="assets\44x44\io.github.JakubMelka.Pdf4qt.Pdf4QtEstimator.png">
+      </uap:VisualElements>
+    </Application>
 	<Application Id="Pdf4QtDiff" Executable="Pdf4QtDiff.exe" EntryPoint="windows.fullTrustApplication">
       <uap:VisualElements DisplayName="PDF4QT Diff"
                           Description="Spot differences effortlessly. This tool allows users to open two documents and receive a detailed list of differences. View these differences in a page-to-page window where they are clearly marked."

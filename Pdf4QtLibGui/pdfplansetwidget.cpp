@@ -33,6 +33,7 @@
 #include "pdfexecutionpolicy.h"
 #include "pdfestimateworksheetdialog.h"
 #include "pdftakeoffitemswidget.h"
+#include "pdfestimatorwindow.h"
 
 #include <QDir>
 #include <QFile>
@@ -327,6 +328,7 @@ PDFPlanSetWidget::PDFPlanSetWidget(PDFEditorTabWindow* tabWindow, QWidget* paren
     QAction* worksheetAction = jobToolBar->addAction(tr("Estimate Worksheet"), this, &PDFPlanSetWidget::onEditWorksheetTriggered);
     worksheetAction->setObjectName("actionPlanSetJobWorksheet");
     worksheetAction->setToolTip(tr("Estimate worksheet of all files of the set: extra lines, quantities and costs of the job, alternates, markups and the bid"));
+    m_estimatingActions.push_back(worksheetAction);
 
     QToolButton* bidButton = new QToolButton(jobToolBar);
     bidButton->setText(tr("Bid"));
@@ -343,7 +345,13 @@ PDFPlanSetWidget::PDFPlanSetWidget(PDFEditorTabWindow* tabWindow, QWidget* paren
     bidMenu->addAction(tr("Bid to Excel..."), this, &PDFPlanSetWidget::onExportBidXlsxTriggered)->setObjectName("actionPlanSetJobExportBid");
     bidMenu->addAction(tr("Proposal (PDF)..."), this, &PDFPlanSetWidget::onExportProposalTriggered)->setObjectName("actionPlanSetJobExportProposal");
     bidButton->setMenu(bidMenu);
-    jobToolBar->addWidget(bidButton);
+    m_estimatingActions.push_back(jobToolBar->addWidget(bidButton));
+
+    // The editor leaves the estimate to the estimator application
+    m_openInEstimatorAction = jobToolBar->addAction(tr("Open in Estimator"), this, &PDFPlanSetWidget::openInEstimator);
+    m_openInEstimatorAction->setObjectName("actionPlanSetOpenInEstimator");
+    m_openInEstimatorAction->setToolTip(tr("Price the job of the set in PDF4QT Estimator: price library, estimate, estimate worksheet, bid, proposal and reports"));
+    m_openInEstimatorAction->setVisible(false);
     jobLayout->addWidget(jobToolBar);
 
     m_jobStatusLabel = new QLabel(jobPage);
@@ -411,6 +419,18 @@ bool PDFPlanSetWidget::openPlanSet(const QString& fileName)
 
 bool PDFPlanSetWidget::savePlanSet(const QString& fileName, QString* errorMessage)
 {
+    if (!m_estimatingEnabled && QFileInfo::exists(fileName))
+    {
+        // The estimate worksheet of the job is edited by the estimator, which could have
+        // saved it after the set was read here - the worksheet in the file is kept
+        if (std::optional<pdf::PDFPlanSet> savedPlanSet = pdf::PDFPlanSet::load(fileName, nullptr))
+        {
+            pdf::PDFPlanSetJob job = m_planSet.getJob();
+            job.worksheet = savedPlanSet->getJob().worksheet;
+            m_planSet.setJob(job);
+        }
+    }
+
     if (!m_planSet.save(fileName, errorMessage))
     {
         return false;
@@ -1402,6 +1422,13 @@ void PDFPlanSetWidget::rebuildJob()
     }
 
     // Estimate and bid of all files
+    if (!m_estimatingEnabled)
+    {
+        m_estimateLabel->setText(m_planSet.isEmpty() ? tr("Add the PDF files of the job to the set. The takeoff items and the job values are stored in the set file, the markups stay in the PDF files.")
+                                                     : tr("The job is priced in PDF4QT Estimator - save the set and click Open in Estimator."));
+        return;
+    }
+
     const pdf::PDFEstimateLibrary library = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName);
     QString text;
     if (m_planSet.isEmpty())
@@ -1435,6 +1462,38 @@ void PDFPlanSetWidget::rebuildJob()
         }
     }
     m_estimateLabel->setText(text);
+}
+
+void PDFPlanSetWidget::setEstimatingEnabled(bool enabled)
+{
+    m_estimatingEnabled = enabled;
+    for (QAction* action : m_estimatingActions)
+    {
+        action->setVisible(enabled);
+    }
+    m_openInEstimatorAction->setVisible(!enabled);
+    rebuildJob();
+}
+
+void PDFPlanSetWidget::openInEstimator()
+{
+    if (m_planSet.isEmpty())
+    {
+        QMessageBox::information(this, tr("Open in Estimator"), tr("Add the PDF files of the job to the plan set first."));
+        return;
+    }
+
+    // The estimator reads the set from its file
+    if ((m_modified || m_planSet.getFileName().isEmpty()) && !onSaveSetTriggered(false))
+    {
+        return;
+    }
+
+    QString errorMessage;
+    if (!PDFEstimatorLauncher::startEstimator({ m_planSet.getFileName() }, &errorMessage))
+    {
+        QMessageBox::critical(this, tr("Open in Estimator"), errorMessage);
+    }
 }
 
 QString PDFPlanSetWidget::getDefaultExportFileName(const QString& suffix) const
@@ -1699,8 +1758,15 @@ void PDFPlanSetWidget::onItemActivated(QTreeWidgetItem* item)
 void PDFPlanSetWidget::goTo(int fileIndex, pdf::PDFInteger pageIndex, QRectF rectangle, pdf::PDFObjectReference annotation)
 {
     const pdf::PDFPlanSetFile* file = m_planSet.getFile(fileIndex);
-    if (!file || !m_tabWindow)
+    if (!file)
     {
+        return;
+    }
+
+    if (!m_tabWindow)
+    {
+        // Outside of the editor (estimator), the host opens the file
+        Q_EMIT openFileRequested(file->fileName, pageIndex);
         return;
     }
 

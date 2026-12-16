@@ -703,6 +703,13 @@ public:
     /// \returns false, if the memory was not released, because it was released recently
     static bool releaseFreeMemory();
 
+    /// Returns the directory of the data of the user (libraries, templates, models), which
+    /// is shared by all PDF4QT applications. It is the application data directory of the
+    /// editor, so the estimator, the command line tool and the other applications use the
+    /// price library, the takeoff items and the OCR models of the editor. Other hosts (for
+    /// example the unit tests) keep their own application data directory.
+    static QString getSharedApplicationDataDirectory();
+
     static constexpr qint64 MINIMAL_RELEASE_INTERVAL_MS = 1000;
 };
 

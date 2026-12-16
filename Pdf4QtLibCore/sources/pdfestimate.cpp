@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "pdfestimate.h"
+#include "pdfutils.h"
 #include "pdfdocxexporter.h"
 #include "pdfspaces.h"
 #include "pdftakeoffitems.h"
@@ -1171,7 +1172,7 @@ PDFEstimateLibrary PDFEstimateLibrary::fromJson(const QByteArray& data, bool* ok
 
 QString PDFEstimateLibrary::getDefaultFileName()
 {
-    return QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).filePath(QStringLiteral("estimate-library.json"));
+    return QDir(PDFSysUtils::getSharedApplicationDataDirectory()).filePath(QStringLiteral("estimate-library.json"));
 }
 
 PDFEstimateLibrary PDFEstimateLibrary::load(const QString& fileName)

@@ -22,6 +22,7 @@
 
 
 #include "pdfmarkupcolumns.h"
+#include "pdfutils.h"
 #include "pdfdocument.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfestimate.h"
@@ -1210,7 +1211,7 @@ void PDFMarkupColumnSet::merge(PDFMarkupColumns& columns, const PDFMarkupColumns
 
 QString PDFMarkupColumnSet::getDefaultFileName()
 {
-    return QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).filePath(QStringLiteral("markup-columns.json"));
+    return QDir(PDFSysUtils::getSharedApplicationDataDirectory()).filePath(QStringLiteral("markup-columns.json"));
 }
 
 }   // namespace pdf

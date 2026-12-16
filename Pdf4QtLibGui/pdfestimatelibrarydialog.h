@@ -76,6 +76,10 @@ public:
     /// Selects the assembly (and shows the page of the assemblies)
     void selectAssembly(const QString& id);
 
+    /// Shows the assembly of the line of the estimate. A line without an assembly
+    /// gets a new assembly for its takeoff item (count, length or area in its unit).
+    void showEstimateLine(const pdf::PDFEstimateLine& line);
+
     /// Adds the cost item to the selected assembly
     void addComponent(const QString& itemId, pdf::PDFReal quantity = 1.0);
 

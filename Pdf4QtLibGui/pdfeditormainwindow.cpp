@@ -66,6 +66,7 @@
 #include "pdfactioncombobox.h"
 #include "pdfsplitviewwidget.h"
 #include "pdfrevisionoverlaywidget.h"
+#include "pdfestimatorwindow.h"
 
 #include <QPainter>
 #include <QFileDialog>
@@ -841,6 +842,7 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
 
     // Markups list: table of all markups below the pages
     m_markupsListWidget = new PDFMarkupsListWidget(m_programController->getPdfWidget()->getDrawWidgetProxy(), this);
+    m_markupsListWidget->setEstimatingEnabled(false); // estimating is done by PDF4QT Estimator
     m_markupsListDockWidget = new QDockWidget(tr("Markups List"), this);
     m_markupsListDockWidget->setObjectName("MarkupsListDockWidget");
     m_markupsListDockWidget->setAllowedAreas(Qt::TopDockWidgetArea | Qt::BottomDockWidgetArea | Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
@@ -2084,6 +2086,7 @@ void PDFEditorMainWindow::createToolChest()
 {
     pdf::PDFToolManager* toolManager = m_programController->getToolManager();
     m_toolChestWidget = new PDFToolChestWidget(m_programController->getPdfWidget()->getDrawWidgetProxy(), toolManager, this);
+    m_toolChestWidget->setEstimatingEnabled(false); // the prices are kept by PDF4QT Estimator
     if (m_markupsListWidget)
     {
         // The price library is kept in the tool chest, the estimate of the markups list uses it
@@ -2181,17 +2184,6 @@ void PDFEditorMainWindow::createTakeoffItems()
     QAction* assignAction = m_takeoffItemsWidget->getAssignAction();
     m_actionManager->addAdditionalAction(assignAction);
 
-    QAction* reportsAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-takeoff-reports")), tr("Takeoff &Reports..."), this);
-    reportsAction->setObjectName("actionTakeoffReports");
-    reportsAction->setToolTip(tr("Reports of the takeoff from templates - material list, labor summary, quantities by sheet, space or phase - with the company logo and the job, as PDF or Excel"));
-    connect(reportsAction, &QAction::triggered, this, [this]()
-    {
-        if (m_markupsListWidget)
-        {
-            m_markupsListWidget->showReportDialog();
-        }
-    });
-    m_actionManager->addAdditionalAction(reportsAction);
     // Typical multipliers of the sheets, spaces and takeoff items
     m_typicalMultipliersAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-typical-multipliers")), tr("Typical &Multipliers..."), this);
     m_typicalMultipliersAction->setObjectName("actionTypicalMultipliers");
@@ -2200,21 +2192,21 @@ void PDFEditorMainWindow::createTakeoffItems()
     connect(m_typicalMultipliersAction, &QAction::triggered, this, &PDFEditorMainWindow::onTypicalMultipliersTriggered);
     m_actionManager->addAdditionalAction(m_typicalMultipliersAction);
 
-    m_estimateWorksheetAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-estimate-worksheet")), tr("Estimate &Worksheet..."), this);
-    m_estimateWorksheetAction->setObjectName("actionEstimateWorksheet");
-    m_estimateWorksheetAction->setToolTip(tr("Estimate worksheet of the job: lines not on the plan, quantities and prices of this job, alternates, markups by category, bond, contingency, bid summary and proposal letter"));
-    m_estimateWorksheetAction->setEnabled(false);
-    connect(m_estimateWorksheetAction, &QAction::triggered, m_markupsListWidget, &PDFMarkupsListWidget::editEstimateWorksheet);
-    m_actionManager->addAdditionalAction(m_estimateWorksheetAction);
+    // Estimating is a separate program, the takeoff of the saved document is priced there
+    m_openInEstimatorAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-estimate-worksheet")), tr("Open in &Estimator"), this);
+    m_openInEstimatorAction->setObjectName("actionOpenInEstimator");
+    m_openInEstimatorAction->setToolTip(tr("Price the takeoff of this document in PDF4QT Estimator: price library, estimate, estimate worksheet, bid, proposal and reports"));
+    m_openInEstimatorAction->setEnabled(false);
+    connect(m_openInEstimatorAction, &QAction::triggered, this, &PDFEditorMainWindow::onOpenInEstimatorTriggered);
+    m_actionManager->addAdditionalAction(m_openInEstimatorAction);
 
     if (m_ribbon)
     {
         PDFRibbonGroup* group = m_ribbon->getGroup("measure", "takeoff", tr("Takeoff"));
         group->addLargeAction(m_takeoffItemsAction, tr("Takeoff Items"));
         group->addSmallAction(assignAction, tr("Change Item"));
-        group->addSmallAction(reportsAction, tr("Reports"));
         group->addSmallAction(m_typicalMultipliersAction, tr("Multipliers"));
-        group->addLargeAction(m_estimateWorksheetAction, tr("Estimate Worksheet"));
+        group->addLargeAction(m_openInEstimatorAction, tr("Open in Estimator"));
     }
     else
     {
@@ -2222,6 +2214,44 @@ void PDFEditorMainWindow::createTakeoffItems()
     }
 
     updateTakeoffMeasureActions();
+}
+
+void PDFEditorMainWindow::onOpenInEstimatorTriggered()
+{
+    if (!m_programController->getDocument())
+    {
+        return;
+    }
+
+    // The estimator reads the takeoff from the file
+    if (m_programController->hasUnsavedChanges() || m_programController->getOriginalFileName().isEmpty())
+    {
+        if (QMessageBox::question(this, tr("Open in Estimator"), tr("The estimator reads the takeoff from the saved file. Save the document now?"),
+                                  QMessageBox::Save | QMessageBox::Cancel, QMessageBox::Save) != QMessageBox::Save)
+        {
+            return;
+        }
+
+        if (m_programController->getOriginalFileName().isEmpty())
+        {
+            m_programController->performSaveAs();
+        }
+        else
+        {
+            m_programController->saveDocumentTo(m_programController->getOriginalFileName());
+        }
+
+        if (m_programController->hasUnsavedChanges() || m_programController->getOriginalFileName().isEmpty())
+        {
+            return;
+        }
+    }
+
+    QString errorMessage;
+    if (!PDFEstimatorLauncher::startEstimator({ m_programController->getOriginalFileName() }, &errorMessage))
+    {
+        QMessageBox::critical(this, tr("Open in Estimator"), errorMessage);
+    }
 }
 
 void PDFEditorMainWindow::onTypicalMultipliersTriggered()
@@ -2328,9 +2358,9 @@ void PDFEditorMainWindow::setDocument(const pdf::PDFModifiedDocument& document)
     {
         m_typicalMultipliersAction->setEnabled(document.getDocument() != nullptr);
     }
-    if (m_estimateWorksheetAction)
+    if (m_openInEstimatorAction)
     {
-        m_estimateWorksheetAction->setEnabled(document.getDocument() != nullptr);
+        m_openInEstimatorAction->setEnabled(document.getDocument() != nullptr);
     }
 
     if (m_sidebarWidget && m_ribbon)

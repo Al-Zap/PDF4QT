@@ -1,0 +1,173 @@
+// MIT License
+//
+// Copyright (c) 2018-2026 Jakub Melka and Contributors
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+
+#ifndef PDFESTIMATORWINDOW_H
+#define PDFESTIMATORWINDOW_H
+
+#include "pdfviewerglobal.h"
+#include "pdfestimate.h"
+
+#include <QMainWindow>
+
+#include <functional>
+
+class QLabel;
+class QTimer;
+class QAction;
+class QTableView;
+class QTabWidget;
+class QStandardItemModel;
+class QFileSystemWatcher;
+
+namespace pdfviewer
+{
+class PDFPlanSetWidget;
+
+/// Starts the applications of PDF4QT from another application: the editor starts
+/// the estimator with the document or the plan set, the estimator starts the editor
+/// with the files of the job. The programs are looked up in the directory of the
+/// running program (installed side by side, also in the AppImage and the Flatpak).
+class PDF4QTLIBGUILIBSHARED_EXPORT PDFEstimatorLauncher
+{
+public:
+    PDFEstimatorLauncher() = delete;
+
+    /// Function starting the program (the tests replace it, so no process is started)
+    using StartFunction = std::function<bool(const QString& program, const QStringList& arguments)>;
+
+    /// Returns the path of the program of PDF4QT (without the suffix of the executables)
+    static QString getProgramPath(const QString& program);
+
+    /// Starts the program of PDF4QT with the files. The settings path given on the command
+    /// line of this program is passed to the started program.
+    static bool startProgram(const QString& program, const QStringList& fileNames, QString* errorMessage);
+
+    /// Starts PDF4QT Estimator with the PDF files or the plan set file
+    static bool startEstimator(const QStringList& fileNames, QString* errorMessage);
+
+    /// Starts PDF4QT Editor with the PDF files (each in its tab)
+    static bool startEditor(const QStringList& fileNames, QString* errorMessage);
+
+    /// Replaces the function starting the programs (empty = start the process)
+    static void setStartFunction(StartFunction function);
+
+    static constexpr const char* ESTIMATOR_PROGRAM = "Pdf4QtEstimator";
+    static constexpr const char* EDITOR_PROGRAM = "Pdf4QtEditor";
+};
+
+/// Main window of PDF4QT Estimator, the estimating program separated from the editor.
+/// The takeoff is drawn and measured in the editor, the estimator reads it from the PDF
+/// files of the job and prices it: price library (cost items, assemblies, crews, price
+/// lists of the suppliers), estimate of the whole job, estimate worksheet with the bid
+/// and the proposal letter, report templates and exports. A job is a plan set (set file
+/// *.pdf4qtset) - the worksheet of the job is stored in the set file, so the estimator
+/// never writes into the PDF files, which are edited in the editor at the same time.
+/// A single PDF file opened in the estimator uses the set file next to it, which lists
+/// the file, or a new job of this file is created (with the worksheet stored in the file
+/// by older versions). PDF files saved by the editor are read again automatically.
+class PDF4QTLIBGUILIBSHARED_EXPORT PDFEstimatorMainWindow : public QMainWindow
+{
+    Q_OBJECT
+
+private:
+    using BaseClass = QMainWindow;
+
+public:
+    explicit PDFEstimatorMainWindow(QWidget* parent = nullptr);
+    virtual ~PDFEstimatorMainWindow() override;
+
+    /// Opens a plan set file or a PDF file (with its job, see the class description).
+    /// Returns false and shows the error, if the file can't be opened.
+    bool openFile(const QString& fileName);
+
+    /// Returns the set file listing the PDF file in the directory of the file
+    /// (the set file of the same name first), or an empty string
+    static QString findJobFile(const QString& pdfFileName);
+
+    /// Saves the job (asks for the set file name, when the job has none). Returns false, if it was not saved.
+    bool saveJob(bool saveAs);
+
+    /// Asks the user to save the changes of the job. Returns false, if the user cancelled it.
+    bool askToSaveChanges();
+
+    /// Estimate of the whole job, as it is shown
+    const pdf::PDFEstimate& getEstimate() const { return m_estimate; }
+
+    /// Computes the estimate again (the price library or the takeoff has been changed)
+    void updateEstimate();
+
+    /// Shows the price library (at the assembly of the line of the estimate, if given)
+    void editPriceLibrary(const pdf::PDFEstimateLine* line = nullptr);
+
+    /// Shows the dialog of the reports of the takeoff of the job
+    void showReports();
+
+    /// Writes the estimate of the job into an Excel (.xlsx) or a CSV file
+    bool exportEstimate(const QString& fileName, QString* errorMessage) const;
+
+    /// Opens the files of the job in the editor
+    void openInEditor();
+
+    /// Price library file (empty = the price library of the user, shared with the editor)
+    void setEstimateLibraryFileName(const QString& fileName);
+    QString getEstimateLibraryFileName() const;
+
+    /// Report templates file (empty = the templates of the user)
+    void setReportLibraryFileName(const QString& fileName) { m_reportLibraryFileName = fileName; }
+
+    PDFPlanSetWidget* getPlanSetWidget() const { return m_planSetWidget; }
+    QTabWidget* getTabWidget() const { return m_tabWidget; }
+    QTableView* getEstimateView() const { return m_estimateView; }
+    QStandardItemModel* getEstimateModel() const { return m_estimateModel; }
+    QLabel* getTotalLabel() const { return m_totalLabel; }
+
+protected:
+    virtual void closeEvent(QCloseEvent* event) override;
+
+private:
+    void createActions();
+    void onOpenTriggered();
+    void onExportEstimateTriggered(bool excel);
+    void onContentChanged();
+    void onFileChanged(const QString& fileName);
+    void updateWatchedFiles();
+    void updateTitle();
+    void updateTotal();
+    QString getDefaultExportFileName(const QString& suffix) const;
+
+    PDFPlanSetWidget* m_planSetWidget = nullptr;
+    QTabWidget* m_tabWidget = nullptr;
+    QTableView* m_estimateView = nullptr;
+    QStandardItemModel* m_estimateModel = nullptr;
+    QLabel* m_totalLabel = nullptr;
+    QFileSystemWatcher* m_fileSystemWatcher = nullptr;
+    QTimer* m_reloadTimer = nullptr;
+    QString m_estimateLibraryFileName;
+    QString m_reportLibraryFileName;
+    pdf::PDFEstimate m_estimate;
+    bool m_importWorksheetsPending = false;
+};
+
+}   // namespace pdfviewer
+
+#endif // PDFESTIMATORWINDOW_H
