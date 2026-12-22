@@ -104,6 +104,16 @@ using PDFTakeoffItemList = std::vector<PDFTakeoffItem>;
 /// the price library (takeoff-items.json). Items are organized in folders.
 struct PDF4QTLIBCORESHARED_EXPORT PDFTakeoffItemLibrary
 {
+    /// Attributes of an item given by its row of a table, the others have their default values
+    struct TableFields
+    {
+        bool kind = false;
+        bool color = false;
+        bool assembly = false;
+        bool shape = false;
+        bool markerSize = false;
+    };
+
     PDFTakeoffItemList items;
     QStringList folders;        ///< Folders created by the user (also empty ones); folders of the items are always present
 
@@ -163,10 +173,12 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFTakeoffItemLibrary
     /// \param estimateLibrary Price library (assemblies are linked by the name), can be nullptr
     /// \param errorMessage Error, if the table has no column of the names
     /// \param skippedRows Count of the rows without a name or repeating an item
+    /// \param tableFields Attributes given by the table for each of the returned items
     static PDFTakeoffItemLibrary fromTable(const std::vector<QStringList>& rows,
                                            const PDFEstimateLibrary* estimateLibrary,
                                            QString* errorMessage = nullptr,
-                                           int* skippedRows = nullptr);
+                                           int* skippedRows = nullptr,
+                                           std::vector<TableFields>* tableFields = nullptr);
 
     /// Returns the id of an item imported from a table (derived from its folder and name)
     static QString getTableItemId(const QString& folder, const QString& name);

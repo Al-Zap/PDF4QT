@@ -504,7 +504,16 @@ void EstimateTest::unitConversion()
     QVERIFY(PDFEstimator::convertArea(1.0, "m^2", "sqm", result));
     QVERIFY(qAbs(result - 1.0) < 1e-12);
     QVERIFY(!PDFEstimator::convertArea(1.0, "sq pt", "sq ft", result));
-    QVERIFY(!PDFEstimator::convertArea(1.0, "acre", "sq ft", result));
+
+    // Units of the settings of the measurements without a length unit
+    QVERIFY(PDFEstimator::convertArea(1.0, "acre", "sq ft", result));
+    QVERIFY(qAbs(result - 43560.0) < 1e-6);
+    QVERIFY(PDFEstimator::convertArea(4840.0, "SY", "Acres", result));
+    QVERIFY(qAbs(result - 1.0) < 1e-9);
+    QVERIFY(PDFEstimator::convertArea(2.0, "hectare", "sq m", result));
+    QVERIFY(qAbs(result - 20000.0) < 1e-6);
+    QVERIFY(PDFEstimator::convertArea(2500.0, "sq ft", "MSF", result));
+    QVERIFY(qAbs(result - 2.5) < 1e-9);
 }
 
 void EstimateTest::estimateOfCounts()
@@ -646,10 +655,10 @@ void EstimateTest::unpricedTakeoff()
 
     // An area assembly needs an area
     library.assemblies.push_back(PDFAssembly{ "lawn", "Lawn", PDFAssemblyBasis::Area, "sq ft", { { "fixture", 1.0 } } });
-    const PDFEstimate area = PDFEstimator::calculate(library, PDFMarkupsSummaryItems{ createCount("Lawn", 1), createArea("Lawn", 2.0, "acre") });
+    const PDFEstimate area = PDFEstimator::calculate(library, PDFMarkupsSummaryItems{ createCount("Lawn", 1), createArea("Lawn", 2.0, "sq pt") });
     QCOMPARE(area.unpricedCount, 2);
     QCOMPARE(area.lines[0].note, QString("No area measured"));
-    QCOMPARE(area.lines[1].note, QString("Can't convert acre to sq ft"));
+    QCOMPARE(area.lines[1].note, QString("Can't convert sq pt to sq ft"));
 }
 
 void EstimateTest::itemTotals()

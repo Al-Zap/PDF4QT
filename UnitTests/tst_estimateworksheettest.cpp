@@ -92,6 +92,7 @@ private slots:
     void markupsListWidget();
     void accountingLines();
     void accountingFiles();
+    void accountingTextsAndRounding();
     void accountingDialog();
 
 private:
@@ -1608,7 +1609,7 @@ void EstimateWorksheetTest::accountingFiles()
         else if (fields.front() == "SPL")
         {
             QCOMPARE(fields.size(), 13);
-            QCOMPARE(fields[2], QString("ESTIMATE"));
+            QCOMPARE(fields[2], QString("ESTIMATES"));
             QCOMPARE(fields[3], QString("03/09/2026"));
             QCOMPARE(fields[4], QString("Construction Income"));
             QVERIFY(fields[9].toDouble() < 0.0);
@@ -1618,7 +1619,7 @@ void EstimateWorksheetTest::accountingFiles()
             ++splitCount;
         }
     }
-    QCOMPARE(transaction.value(2), QString("ESTIMATE"));
+    QCOMPARE(transaction.value(2), QString("ESTIMATES"));
     QCOMPARE(transaction.value(4), QString("Estimates"));
     QCOMPARE(transaction.value(5), QString("Acme Builders"));
     QCOMPARE(transaction.value(6), QString::number(total, 'f', 2));
@@ -1709,6 +1710,52 @@ void EstimateWorksheetTest::accountingFiles()
         QVERIFY(!PDFAccountingExport::getFormatName(PDFAccountingFormat(i)).isEmpty());
         QVERIFY(!PDFAccountingExport::getFormatDescription(PDFAccountingFormat(i)).isEmpty());
         QVERIFY(PDFAccountingExport::getFileFilter(PDFAccountingFormat(i)).contains(PDFAccountingExport::getFileSuffix(PDFAccountingFormat(i))));
+    }
+}
+
+void EstimateWorksheetTest::accountingTextsAndRounding()
+{
+    PDFEstimateWorksheet worksheet;
+    worksheet.extraLines.push_back(PDFWorksheetExtraLine{ "a", "2\" PVC conduit", PDFCostCategory::Material, 100.0, "ft", 3.0, QString(), QString(), QString(), QString() });
+    worksheet.extraLines.push_back(PDFWorksheetExtraLine{ "b", QString("Owner\u2019s allowance \u2013 18\" base, \u00BD\" bolts"), PDFCostCategory::Other, 1.0, "ls", 500.0, QString(), QString(), QString(), QString() });
+    worksheet.extraLines.push_back(PDFWorksheetExtraLine{ "c", "Concrete", PDFCostCategory::Material, 1.0 / 3.0, "CY", 90000.0, QString(), QString(), QString(), QString() });
+    worksheet.extraLines.push_back(PDFWorksheetExtraLine{ "d", "Wire", PDFCostCategory::Material, 125000.0, "ft", 1.0 / 3.0, QString(), QString(), QString(), QString() });
+    worksheet.extraLines.push_back(PDFWorksheetExtraLine{ "e", "Plate 12\" x 12\"", PDFCostCategory::Material, 1.0, "ea", 10.0, QString(), QString(), QString(), QString() });
+    worksheet.job.client = "Smith \"Smitty\" Jones";
+    const PDFWorksheetResult result = worksheet.calculate(PDFEstimate());
+
+    // Inches of the sizes are not written as feet, the typographic characters are kept in the code page of Windows
+    PDFAccountingExportSettings settings;
+    settings.date = QDate(2026, 3, 9);
+    const QByteArray iif = PDFAccountingExport::createFile(result, worksheet.job, settings);
+    QVERIFY(iif.contains("2 in PVC conduit"));
+    QVERIFY(!iif.contains("2' PVC"));
+    QVERIFY(iif.contains("Owner\x92s allowance \x96 18 in base, \xBD in bolts"));
+    QVERIFY(iif.contains("Plate 12 in x 12 in"));
+    QVERIFY(iif.contains("Smith 'Smitty' Jones"));
+    QVERIFY(!iif.contains('?'));
+    QVERIFY(!iif.contains('"'));
+
+    // The price (5 decimals) multiplied by the written quantity is the written amount
+    auto getTolerance = [](PDFReal quantity) { return 0.0051 + std::abs(quantity) * 0.5e-5; };
+    int count = 0;
+    for (const QByteArray& line : iif.split('\n'))
+    {
+        const QList<QByteArray> fields = line.trimmed().split('\t');
+        if (fields.front() == "SPL")
+        {
+            ++count;
+            QVERIFY2(qAbs(fields[9].toDouble() * fields[10].toDouble() - fields[6].toDouble()) < getTolerance(fields[9].toDouble()), line.constData());
+        }
+    }
+    QCOMPARE(count, 5);
+
+    settings.format = PDFAccountingFormat::QuickBooksOnlineEstimate;
+    const std::vector<QStringList> table = readCsv(PDFAccountingExport::createFile(result, worksheet.job, settings));
+    QCOMPARE(table.size(), size_t(6));
+    for (size_t i = 1; i < table.size(); ++i)
+    {
+        QVERIFY2(qAbs(table[i][8].toDouble() * table[i][9].toDouble() - table[i][10].toDouble()) < getTolerance(table[i][8].toDouble()), qPrintable(table[i].join(" | ")));
     }
 }
 

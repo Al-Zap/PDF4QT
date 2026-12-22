@@ -383,6 +383,9 @@ public:
     /// Returns the buttons of the ways to draw the active item (used by the tests)
     QWidget* getDrawModesWidget() const { return m_drawModesWidget; }
 
+    /// Column of the kinds of the tree (hidden in the panel, the icon shows the kind)
+    static constexpr int KindColumn = 1;
+
     /// Column of the quantities of the tree (count, length or area of the markups of the item)
     static constexpr int QuantityColumn = 2;
 

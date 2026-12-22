@@ -257,7 +257,7 @@ QTreeWidgetItem* PDFTakeoffItemsWidgetHelper::createTreeItem(const pdf::PDFTakeo
         assemblyName = assembly->name;
     }
 
-    QStringList toolTip = { item.getPath() };
+    QStringList toolTip = { item.getPath(), PDFTakeoffItemsWidget::tr("Kind: %1").arg(pdf::PDFTakeoffItems::getKindName(item.kind)) };
     if (!item.description.isEmpty())
     {
         toolTip << item.description;
@@ -1229,6 +1229,10 @@ PDFTakeoffItemsWidget::PDFTakeoffItemsWidget(PDFProgramController* programContro
     m_treeWidget->header()->setSectionResizeMode(0, QHeaderView::Stretch);
     m_treeWidget->header()->setStretchLastSection(false);
     m_treeWidget->setIndentation(pdf::PDFWidgetUtils::scaleDPI_x(this, 12));
+    // The panel is narrow and the icon shows the kind of the item, so the place is left to the names.
+    // Names of similar items differ at their ends, so they are shortened in the middle.
+    m_treeWidget->setColumnHidden(KindColumn, true);
+    m_treeWidget->setTextElideMode(Qt::ElideMiddle);
     m_treeWidget->headerItem()->setTextAlignment(QuantityColumn, Qt::AlignRight | Qt::AlignVCenter);
     m_treeWidget->headerItem()->setToolTip(QuantityColumn, tr("Quantity of the item in this document: the count of its markers, "
                                                                "the measured length or area of its markups (with the typical multipliers)"));
@@ -2376,7 +2380,6 @@ void PDFTakeoffItemsWidget::updateTree()
     const pdf::PDFEstimateLibrary estimateLibrary = loadEstimateLibrary();
 
     PDFTakeoffItemsWidgetHelper::fillTree(m_treeWidget, m_library, m_searchEdit->text(), m_documentItems, &estimateLibrary);
-    m_treeWidget->resizeColumnToContents(1);
     applyQuantities();
 
     const bool isLibraryEmpty = m_library.items.empty() && m_documentItems.empty() && m_searchEdit->text().isEmpty();
@@ -2678,6 +2681,7 @@ void PDFTakeoffItemsWidget::importLibrary()
 bool PDFTakeoffItemsWidget::importLibraryFile(const QString& fileName, QString* message)
 {
     pdf::PDFTakeoffItemLibrary importedLibrary;
+    std::vector<pdf::PDFTakeoffItemLibrary::TableFields> tableFields;
     int skippedRows = 0;
     const QString suffix = QFileInfo(fileName).suffix().toLower();
     if (suffix == QLatin1String("json"))
@@ -2709,7 +2713,7 @@ bool PDFTakeoffItemsWidget::importLibraryFile(const QString& fileName, QString* 
         const pdf::PDFEstimateLibrary estimateLibrary = loadEstimateLibrary();
         for (const pdf::PDFPriceListSheet& sheet : sheets)
         {
-            importedLibrary = pdf::PDFTakeoffItemLibrary::fromTable(sheet.rows, &estimateLibrary, &errorMessage, &skippedRows);
+            importedLibrary = pdf::PDFTakeoffItemLibrary::fromTable(sheet.rows, &estimateLibrary, &errorMessage, &skippedRows, &tableFields);
             if (!importedLibrary.items.empty())
             {
                 break;
@@ -2733,9 +2737,12 @@ bool PDFTakeoffItemsWidget::importLibraryFile(const QString& fileName, QString* 
     else
     {
         // Rows of a spreadsheet update the items of the same folder and name
-        // (the table was edited in Excel), other items are added
-        for (pdf::PDFTakeoffItem item : importedLibrary.items)
+        // (the table was edited in Excel), other items are added. Attributes, which are not in the table
+        // (it can be a short list of names and depths), stay as they are.
+        for (size_t i = 0; i < importedLibrary.items.size(); ++i)
         {
+            const pdf::PDFTakeoffItem& item = importedLibrary.items[i];
+            const pdf::PDFTakeoffItemLibrary::TableFields& fields = tableFields[i];
             const QString path = item.getPath().toCaseFolded();
             auto it = std::find_if(library.items.cbegin(), library.items.cend(), [&path, &item](const pdf::PDFTakeoffItem& existingItem)
             {
@@ -2752,8 +2759,11 @@ bool PDFTakeoffItemsWidget::importLibraryFile(const QString& fileName, QString* 
             pdf::PDFTakeoffItem updatedItem = *it;
             updatedItem.name = item.name;
             updatedItem.folder = item.folder;
-            updatedItem.kind = item.kind;
-            if (item.color.isValid())
+            if (fields.kind)
+            {
+                updatedItem.kind = item.kind;
+            }
+            if (fields.color)
             {
                 updatedItem.color = item.color;
             }
@@ -2761,12 +2771,18 @@ bool PDFTakeoffItemsWidget::importLibraryFile(const QString& fileName, QString* 
             {
                 updatedItem.description = item.description;
             }
-            if (!item.assemblyId.isEmpty())
+            if (fields.assembly || updatedItem.assemblyId.isEmpty())
             {
                 updatedItem.assemblyId = item.assemblyId;
             }
-            updatedItem.shape = item.shape;
-            updatedItem.markerSize = item.markerSize;
+            if (fields.shape)
+            {
+                updatedItem.shape = item.shape;
+            }
+            if (fields.markerSize)
+            {
+                updatedItem.markerSize = item.markerSize;
+            }
             for (const pdf::PDFTakeoffProperty& property : item.properties)
             {
                 auto propertyIt = std::find_if(updatedItem.properties.begin(), updatedItem.properties.end(), [&property](const pdf::PDFTakeoffProperty& existingProperty)

@@ -227,14 +227,16 @@ void PDFWorkingArea::drawPage(QPainter* painter,
     // The whole media box, so nothing of the page is seen outside of the area
     const QRectF pageRect = page->getMediaBox().united(page->getCropBox());
     const QRectF visibleArea = area.intersected(pageRect);
+    if (visibleArea.isEmpty())
+    {
+        // Area of all pages lies outside of a smaller sheet, the sheet is not hidden as a whole
+        return;
+    }
 
     QPainterPath outside;
     outside.setFillRule(Qt::OddEvenFill);
     outside.addPolygon(pagePointToDevicePointMatrix.map(QPolygonF(pageRect)));
-    if (!visibleArea.isEmpty())
-    {
-        outside.addPolygon(pagePointToDevicePointMatrix.map(QPolygonF(visibleArea)));
-    }
+    outside.addPolygon(pagePointToDevicePointMatrix.map(QPolygonF(visibleArea)));
 
     QColor paperColor = convertor.convert(QColor(Qt::white), true, false);
     QColor borderColor = convertor.convert(QColor(64, 64, 64), false, true);
@@ -250,16 +252,13 @@ void PDFWorkingArea::drawPage(QPainter* painter,
     painter->setBrush(paperColor);
     painter->drawPath(outside);
 
-    if (!visibleArea.isEmpty())
-    {
-        QPen pen(borderColor);
-        pen.setCosmetic(true);
-        pen.setWidthF(1.0);
-        pen.setStyle(Qt::DashLine);
-        painter->setPen(pen);
-        painter->setBrush(Qt::NoBrush);
-        painter->drawPolygon(pagePointToDevicePointMatrix.map(QPolygonF(visibleArea)));
-    }
+    QPen pen(borderColor);
+    pen.setCosmetic(true);
+    pen.setWidthF(1.0);
+    pen.setStyle(Qt::DashLine);
+    painter->setPen(pen);
+    painter->setBrush(Qt::NoBrush);
+    painter->drawPolygon(pagePointToDevicePointMatrix.map(QPolygonF(visibleArea)));
     painter->restore();
 }
 

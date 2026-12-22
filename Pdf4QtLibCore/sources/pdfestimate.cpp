@@ -67,6 +67,10 @@ public:
     /// Returns the length unit of an area unit (sq ft -> ft, m² -> m)
     static QString getLengthUnitOfArea(const QString& unit);
 
+    /// Returns square meters per one unit of the area (also acres and hectares),
+    /// or 0, if the unit is not known
+    static PDFReal getSquareMetersPerUnit(const QString& unit);
+
     /// Formats an amount of money for the tables (two decimals)
     static QString formatAmount(PDFReal value);
 
@@ -458,6 +462,33 @@ PDFReal PDFEstimatorHelper::getMetersPerUnit(const QString& unit)
     }
 
     return 0.0;
+}
+
+PDFReal PDFEstimatorHelper::getSquareMetersPerUnit(const QString& unit)
+{
+    const QString key = normalizeUnit(unit);
+    constexpr PDFReal squareFoot = 0.3048 * 0.3048;
+
+    // Units without a length unit
+    if (key == "ac" || key == "acre" || key == "acres")
+    {
+        return 43560.0 * squareFoot;
+    }
+    if (key == "ha" || key == "hectare" || key == "hectares")
+    {
+        return 10000.0;
+    }
+    if (key == "msf")
+    {
+        return 1000.0 * squareFoot;
+    }
+    if (key == "csf")
+    {
+        return 100.0 * squareFoot;
+    }
+
+    const PDFReal metersPerUnit = getMetersPerUnit(getLengthUnitOfArea(key));
+    return metersPerUnit * metersPerUnit;
 }
 
 QString PDFEstimatorHelper::getLengthUnitOfArea(const QString& unit)
@@ -2035,15 +2066,14 @@ bool PDFEstimator::convertArea(PDFReal value, const QString& fromUnit, const QSt
         return true;
     }
 
-    const PDFReal fromFactor = PDFEstimatorHelper::getMetersPerUnit(PDFEstimatorHelper::getLengthUnitOfArea(from));
-    const PDFReal toFactor = PDFEstimatorHelper::getMetersPerUnit(PDFEstimatorHelper::getLengthUnitOfArea(to));
+    const PDFReal fromFactor = PDFEstimatorHelper::getSquareMetersPerUnit(from);
+    const PDFReal toFactor = PDFEstimatorHelper::getSquareMetersPerUnit(to);
     if (fromFactor <= 0.0 || toFactor <= 0.0)
     {
         return false;
     }
 
-    const PDFReal ratio = fromFactor / toFactor;
-    result = value * ratio * ratio;
+    result = value * fromFactor / toFactor;
     return true;
 }
 
