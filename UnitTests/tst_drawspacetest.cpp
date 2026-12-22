@@ -61,6 +61,7 @@ private slots:
     void heavyPageBecomesSharpAfterZoomAndScroll();
     void displayedPageDoesNotWaitForPausedPreviews();
     void compiledPageSharesEqualClipsAndPens();
+    void clipsOfViewportsAreSetOnlyWhenNeeded();
     void documentDoesNotHoldSourceData();
     void thinLinesOfThumbnailsAreLight();
     void textLayoutIsCancelledByDocumentChange();
@@ -931,6 +932,12 @@ public:
             content += QString("q %1 %1 200 200 re W n 1 0 0 RG %6 w %2 %3 m %4 %5 l S Q\n").arg(100.0 + offset, 0, 'f', 4).arg(x).arg(y).arg(x + 150).arg(y + 150).arg(2.0 + offset, 0, 'f', 4).toLatin1();
         }
 
+        return createFileWithContent(content);
+    }
+
+    /// Creates a single page document (400 x 400 points) with the content stream
+    static QByteArray createFileWithContent(const QByteArray& content)
+    {
         QByteArray file = "%PDF-1.7\n";
         std::vector<qint64> offsets;
         auto addObject = [&](const QByteArray& object)
@@ -1021,6 +1028,115 @@ void DrawSpaceTest::compiledPageSharesEqualClipsAndPens()
 
     QVERIFY(inkInside > 1000);
     QCOMPARE(inkOutside, 0);
+}
+
+void DrawSpaceTest::clipsOfViewportsAreSetOnlyWhenNeeded()
+{
+    // Plan sheet exported from a CAD program: each object is in its own graphic state
+    // clipped by the outline of its viewport, which is not a rectangle (L shape). Objects
+    // lie deep inside of the viewport (the clip is not set), near its outline (closer
+    // than two pixels in a thumbnail) and across the outline (the clip is cut around the
+    // object). Images after the objects are drawn by the painter, whose state must not be
+    // changed by the objects. The compiled page must look as the page drawn directly.
+    QByteArray content;
+    const QByteArray viewport = "100 100 m 300 100 l 300 300 l 200 300 l 200 200 l 100 200 l h W n\n";
+    for (int i = 0; i < 600; ++i)
+    {
+        const int kind = i % 3;
+        const double x = 105 + (i * 7) % 90;
+        const double y = 105 + (i * 13) % 90;
+        content += "q " + viewport + "0 0 1 RG " + QByteArray::number(0.5 + (i % 4) * 0.5) + " w ";
+        switch (kind)
+        {
+            case 0: // inside
+                content += QString("%1 %2 m %3 %4 l S").arg(x).arg(y).arg(x + 3).arg(y + 2).toLatin1();
+                break;
+            case 1: // near the outline (0.5 pt from the left edge of the viewport)
+                content += QString("%1 %2 m %1 %3 l S").arg(101.5).arg(y).arg(y + 5).toLatin1();
+                break;
+            default: // across the outline into the notch of the L shape
+                content += QString("%1 %2 m %1 %3 l S").arg(120 + (i % 40)).arg(150).arg(280).toLatin1();
+                break;
+        }
+        content += " Q\n";
+
+        if (i % 50 == 49)
+        {
+            // Inline image of thin lines, placed between pixels
+            content += "q 37.3 0 0 21.7 " + QByteArray::number(310 + (i / 50) % 4 * 20) + ".3 " + QByteArray::number(120 + (i / 50) * 20) + ".6 cm BI /W 8 /H 8 /BPC 8 /CS /G ID ";
+            QByteArray samples;
+            for (int row = 0; row < 8; ++row)
+            {
+                for (int column = 0; column < 8; ++column)
+                {
+                    samples += char(row % 2 ? 255 : 0);
+                }
+            }
+            content += samples + " EI Q\n";
+        }
+    }
+
+    const pdf::PDFDocument document = CompiledPageMemoryTestHelper::readDocument(CompiledPageMemoryTestHelper::createFileWithContent(content));
+    QCOMPARE(document.getCatalog()->getPageCount(), size_t(1));
+    pdf::PDFPrecompiledPage compiledPage;
+    CompiledPageMemoryTestHelper::compile(&document, &compiledPage);
+    QVERIFY(compiledPage.getErrors().isEmpty());
+
+    const pdf::PDFPage* page = document.getCatalog()->getPage(0);
+    for (int size : { 40, 400, 1600 })
+    {
+        const QRectF rectangle(0, 0, size, size);
+        const QTransform matrix = pdf::PDFRenderer::createPagePointToDevicePointMatrix(page, rectangle);
+
+        // Page drawn directly (each clip is set)
+        QImage reference(size, size, QImage::Format_ARGB32_Premultiplied);
+        reference.fill(Qt::white);
+        {
+            pdf::PDFFontCache fontCache(pdf::DEFAULT_FONT_CACHE_LIMIT, pdf::DEFAULT_REALIZED_FONT_CACHE_LIMIT);
+            fontCache.setDocument(pdf::PDFModifiedDocument(const_cast<pdf::PDFDocument*>(&document), nullptr));
+            pdf::PDFOptionalContentActivity optionalContentActivity(&document, pdf::OCUsage::View, nullptr);
+            pdf::PDFCMSManager cmsManager(nullptr);
+            cmsManager.setDocument(&document);
+            pdf::PDFCMSPointer cms = cmsManager.getCurrentCMS();
+            pdf::PDFRenderer renderer(&document, &fontCache, nullptr, cms.data(), &optionalContentActivity, pdf::PDFRenderer::getDefaultFeatures(), pdf::PDFMeshQualitySettings());
+            QPainter painter(&reference);
+            renderer.render(&painter, rectangle, 0);
+        }
+
+        QImage image(size, size, QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::white);
+        {
+            QPainter painter(&image);
+            compiledPage.draw(&painter, page->getCropBox(), matrix, pdf::PDFRenderer::getDefaultFeatures(), 1.0);
+        }
+
+        int differentPixels = 0;
+        int maximalDifference = 0;
+        int inkInNotch = 0;
+        for (int y = 0; y < size; ++y)
+        {
+            for (int x = 0; x < size; ++x)
+            {
+                const QRgb left = reference.pixel(x, y);
+                const QRgb right = image.pixel(x, y);
+                const int difference = std::max({ qAbs(qRed(left) - qRed(right)), qAbs(qGreen(left) - qGreen(right)), qAbs(qBlue(left) - qBlue(right)) });
+                maximalDifference = std::max(maximalDifference, difference);
+                differentPixels += difference > 8 ? 1 : 0;
+
+                // Notch of the L shape (100, 200) - (200, 300) in page points, y axis is flipped
+                const double pageX = (x + 0.5) * 400.0 / size;
+                const double pageY = 400.0 - (y + 0.5) * 400.0 / size;
+                const double margin = 2.0 * 400.0 / size;
+                if (pageX > 100 + margin && pageX < 200 - margin && pageY > 200 + margin && pageY < 300 - margin && qRed(right) < 128)
+                {
+                    ++inkInNotch;
+                }
+            }
+        }
+
+        QVERIFY2(differentPixels == 0, qPrintable(QString("size %1: %2 pixels differ, maximal difference %3").arg(size).arg(differentPixels).arg(maximalDifference)));
+        QCOMPARE(inkInNotch, 0);
+    }
 }
 
 void DrawSpaceTest::documentDoesNotHoldSourceData()
