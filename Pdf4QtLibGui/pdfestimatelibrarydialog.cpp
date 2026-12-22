@@ -255,6 +255,10 @@ PDFEstimateLibraryDialog::PDFEstimateLibraryDialog(pdf::PDFEstimateLibrary libra
     m_assemblyNameEdit = new QLineEdit(m_assemblyEditor);
     m_assemblyNameEdit->setObjectName("assemblyNameEdit");
     m_assemblyNameEdit->setPlaceholderText(tr("Fixture type or subject, e.g. SL1 or Trench"));
+    m_aliasesEdit = new QLineEdit(m_assemblyEditor);
+    m_aliasesEdit->setObjectName("assemblyAliasesEdit");
+    m_aliasesEdit->setPlaceholderText(tr("Other names of the takeoff, separated by semicolons, e.g. A; Length Measurement"));
+    m_aliasesEdit->setToolTip(tr("Takeoff rows of these names (fixture types or subjects of the markups) are priced by the assembly too"));
     m_basisComboBox = new QComboBox(m_assemblyEditor);
     m_basisComboBox->setObjectName("assemblyBasisComboBox");
     for (int i = 0; i < int(pdf::PDFAssemblyBasis::LastBasis); ++i)
@@ -274,6 +278,7 @@ PDFEstimateLibraryDialog::PDFEstimateLibraryDialog(pdf::PDFEstimateLibrary libra
 
     QFormLayout* assemblyFormLayout = new QFormLayout();
     assemblyFormLayout->addRow(tr("Name:"), m_assemblyNameEdit);
+    assemblyFormLayout->addRow(tr("Also prices:"), m_aliasesEdit);
     assemblyFormLayout->addRow(tr("Priced:"), m_basisComboBox);
     assemblyFormLayout->addRow(tr("Column:"), m_columnComboBox);
     assemblyFormLayout->addRow(tr("Unit:"), m_unitComboBox);
@@ -493,6 +498,7 @@ PDFEstimateLibraryDialog::PDFEstimateLibraryDialog(pdf::PDFEstimateLibrary libra
     connect(m_itemsTable, &QTableWidget::cellChanged, this, &PDFEstimateLibraryDialog::onItemCellChanged);
     connect(m_assembliesList, &QListWidget::currentRowChanged, this, &PDFEstimateLibraryDialog::onAssemblySelectionChanged);
     connect(m_assemblyNameEdit, &QLineEdit::textEdited, this, &PDFEstimateLibraryDialog::onAssemblyNameEdited);
+    connect(m_aliasesEdit, &QLineEdit::textEdited, this, &PDFEstimateLibraryDialog::onAliasesEdited);
     connect(m_basisComboBox, &QComboBox::currentIndexChanged, this, &PDFEstimateLibraryDialog::onBasisChanged);
     connect(m_unitComboBox, &QComboBox::currentTextChanged, this, &PDFEstimateLibraryDialog::onUnitEdited);
     connect(m_columnComboBox, &QComboBox::currentTextChanged, this, &PDFEstimateLibraryDialog::onColumnEdited);
@@ -878,6 +884,7 @@ void PDFEstimateLibraryDialog::updateAssemblyEditor()
     m_assemblyEditor->setEnabled(assembly != nullptr);
 
     m_assemblyNameEdit->setText(assembly ? assembly->name : QString());
+    m_aliasesEdit->setText(assembly ? assembly->aliases.join(QStringLiteral("; ")) : QString());
     m_basisComboBox->setCurrentIndex(assembly ? int(assembly->basis) : 0);
     updateUnitComboBox();
     updateComponentsTable();
@@ -1143,6 +1150,30 @@ void PDFEstimateLibraryDialog::onAssemblyNameEdited(const QString& text)
 
     assembly->name = text.trimmed();
     updateUnitPrice();
+}
+
+void PDFEstimateLibraryDialog::onAliasesEdited(const QString& text)
+{
+    pdf::PDFAssembly* assembly = getSelectedAssemblyMutable();
+    if (m_updating || !assembly)
+    {
+        return;
+    }
+
+    assembly->aliases.clear();
+    for (const QString& alias : text.split(QLatin1Char(';'), Qt::SkipEmptyParts))
+    {
+        const QString trimmedAlias = alias.trimmed();
+        if (!trimmedAlias.isEmpty() && !assembly->matchesLabel(trimmedAlias))
+        {
+            assembly->aliases << trimmedAlias;
+        }
+    }
+}
+
+void PDFEstimateLibraryDialog::startPriceListImport()
+{
+    onImportPriceListClicked();
 }
 
 void PDFEstimateLibraryDialog::onBasisChanged(int index)

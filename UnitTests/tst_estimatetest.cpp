@@ -22,6 +22,7 @@
 
 #include "pdfestimate.h"
 #include "pdfestimatelibrarydialog.h"
+#include "pdftakeoffitems.h"
 
 #include <QtTest>
 #include <QLabel>
@@ -32,6 +33,7 @@
 #include <QPushButton>
 #include <QTabWidget>
 #include <QDoubleSpinBox>
+#include <QJsonArray>
 #include <QTemporaryDir>
 #include <QXmlStreamReader>
 
@@ -66,6 +68,7 @@ private slots:
     void estimateOfLengthsAndAreas();
     void estimateOfMarkups();
     void unpricedTakeoff();
+    void assemblyAliases();
     void itemTotals();
     void table();
     void csvFile();
@@ -365,6 +368,91 @@ void EstimateTest::exampleLibrary()
     QCOMPARE(trench.front()->basis, PDFAssemblyBasis::Length);
     QCOMPARE(PDFEstimator::getAssemblyUnit(*trench.front()), QString("ft"));
     QVERIFY(library.findAssembliesByName(QString()).empty());
+}
+
+void EstimateTest::assemblyAliases()
+{
+    PDFEstimateLibrary library = createLibrary();
+
+    // Plain markups of a plan (subject of the measurement, fixture type A) have no assembly
+    const PDFMarkupsSummaryItems takeoff{ createCount("A", 3), createLength("Length Measurement", 727.0, "ft") };
+    const PDFEstimate unpriced = PDFEstimator::calculate(library, takeoff);
+    QCOMPARE(unpriced.unpricedCount, 2);
+    QCOMPARE(unpriced.total, 0.0);
+
+    // Suggestions: only assemblies of the kind, words shared with the label first (plural = singular)
+    library.assemblies.push_back(PDFAssembly{ "pole20", "Pole 20 ft with Base", PDFAssemblyBasis::Count, QString(), { { "pole", 1.0 } } });
+    std::vector<int> scores;
+    std::vector<const PDFAssembly*> suggested = library.suggestAssemblies("Poles", PDFMarkupKind::Count, &scores);
+    QCOMPARE(suggested.size(), size_t(2));
+    QCOMPARE(suggested.front()->id, QString("pole20"));
+    QCOMPARE(scores, std::vector<int>({ 1, 0 }));
+    suggested = library.suggestAssemblies("Length Measurement", PDFMarkupKind::Length, &scores);
+    QCOMPARE(suggested.size(), size_t(1));
+    QCOMPARE(suggested.front()->id, QString("trench"));
+    QCOMPARE(scores.front(), 0);
+    QVERIFY(library.suggestAssemblies("Trench", PDFMarkupKind::Area).empty());
+    QVERIFY(library.suggestAssemblies("Trench", PDFMarkupKind::Cloud).empty());
+
+    // The labels become aliases of the assemblies, the rows are priced
+    QVERIFY(library.addAlias("a1", " A "));
+    QVERIFY(library.addAlias("trench", "Length Measurement"));
+    QVERIFY(library.addAlias("trench", "length measurement"));
+    QVERIFY(library.addAlias("a1", "a1"));
+    QVERIFY(!library.addAlias("missing", "A"));
+    QVERIFY(!library.addAlias("a1", "  "));
+    QCOMPARE(library.findAssembly("trench")->aliases, QStringList({ "Length Measurement" }));
+    QCOMPARE(library.findAssembly("a1")->aliases, QStringList({ "A" }));
+    QVERIFY(library.findAssembly("a1")->matchesLabel("a"));
+    QCOMPARE(library.findAssembliesByName("a").size(), size_t(1));
+
+    const PDFEstimate priced = PDFEstimator::calculate(library, takeoff);
+    QCOMPARE(priced.unpricedCount, 0);
+    const PDFReal expected = 3 * library.getUnitPrice(*library.findAssembly("a1")) + 727.0 * library.getUnitPrice(*library.findAssembly("trench"));
+    QVERIFY(qAbs(priced.total - expected) < 0.01);
+
+    // JSON round trip (no entry without aliases, duplicates and the name dropped)
+    QVERIFY(!library.findAssembly("pole20")->toJson().contains("aliases"));
+    QCOMPARE(PDFEstimateLibrary::fromJson(library.toJson()), library);
+    QJsonObject object = library.findAssembly("a1")->toJson();
+    object["aliases"] = QJsonArray({ "A", "a", "A1", " ", "SL-A" });
+    QCOMPARE(PDFAssembly::fromJson(object).aliases, QStringList({ "A", "SL-A" }));
+
+    // Plain markups priced by an alias get the properties of the takeoff item of the assembly
+    library.assemblies[0].components.push_back(PDFAssemblyComponent{ "fixture", 1.0, "Heads" });
+    PDFMarkupsListItems markups(2);
+    for (PDFMarkupsListItem& markup : markups)
+    {
+        markup.kind = PDFMarkupKind::Count;
+        markup.subject = "a";
+    }
+    PDFMarkupsListItem own = markups.front();
+    own.subject = "A";
+    own.takeoffInputs = { PDFTakeoffProperty{ "Heads", "4" } };
+    markups.push_back(own);
+    const PDFEstimate withoutItem = PDFEstimator::calculate(library, markups);
+    QVERIFY(withoutItem.formulaErrorCount > 0);
+
+    PDFTakeoffItemLibrary takeoffItems;
+    PDFTakeoffItem item;
+    item.id = "item-a1";
+    item.name = "Pole light";
+    item.assemblyId = "a1";
+    item.properties = { PDFTakeoffProperty{ "Heads", "2" } };
+    takeoffItems.items.push_back(item);
+    PDFEstimator::applyAssemblyItemProperties(library, takeoffItems, markups);
+    QCOMPARE(markups[0].takeoffProperties, item.properties);
+    QCOMPARE(markups[1].takeoffProperties, item.properties);
+    QVERIFY(markups[2].takeoffProperties.empty());
+    QVERIFY(markups[0].takeoffItemId.isEmpty());
+    const PDFEstimate withItem = PDFEstimator::calculate(library, markups);
+    QCOMPARE(withItem.formulaErrorCount, 0);
+    PDFReal heads = 0.0;
+    for (const PDFEstimateLine& line : withItem.lines)
+    {
+        heads += line.formula == "Heads" ? line.quantity : 0.0;
+    }
+    QCOMPARE(heads, 2.0 + 2.0 + 4.0);
 }
 
 void EstimateTest::unitConversion()
@@ -819,6 +907,10 @@ void EstimateTest::dialogAssemblies()
     dialog.getAssemblyNameEdit()->setText("ignored");
     QTest::keyClicks(dialog.getAssemblyNameEdit(), "X");
     QCOMPARE(dialog.getSelectedAssembly()->name, QString("ignoredX"));
+
+    // Other names of the takeoff priced by the assembly (separated by semicolons, the name itself dropped)
+    QTest::keyClicks(dialog.getAliasesEdit(), "A; Length Measurement;;ignoredx; A ");
+    QCOMPARE(dialog.getSelectedAssembly()->aliases, QStringList({ "A", "Length Measurement" }));
     dialog.getBasisComboBox()->setCurrentIndex(int(PDFAssemblyBasis::Length));
     QCOMPARE(dialog.getSelectedAssembly()->basis, PDFAssemblyBasis::Length);
     QCOMPARE(dialog.getSelectedAssembly()->unit, QString("ft"));
@@ -839,6 +931,7 @@ void EstimateTest::dialogAssemblies()
     dialog.selectAssembly(a1);
     QCOMPARE(dialog.getSelectedAssembly()->id, a1);
     QCOMPARE(dialog.getComponentsTable()->rowCount(), 1);
+    QCOMPARE(dialog.getAliasesEdit()->text(), QString("A; Length Measurement"));
     dialog.selectAssembly("unknown");
     QCOMPARE(dialog.getSelectedAssembly()->id, a1);
 
