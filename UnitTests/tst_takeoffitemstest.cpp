@@ -1600,6 +1600,30 @@ void TakeoffItemsTest::editorWindow()
     QCOMPARE(PDFTakeoffItems::getItemAnnotations(controller->getDocument(), pole.id).size(), size_t(2));
     QCOMPARE(widget->getActiveItem()->id, pole.id);
 
+    // Quantities of the items follow the markups: the column of the item and the totals of its folders
+    auto getQuantityCell = [widget](const QString& idOrFolder) -> QString
+    {
+        for (QTreeWidgetItemIterator it(widget->getTreeWidget()); *it; ++it)
+        {
+            const QString itemId = (*it)->data(0, Qt::UserRole).toString();
+            if (itemId == idOrFolder || (itemId.isEmpty() && (*it)->data(0, Qt::UserRole + 1).toString() == idOrFolder))
+            {
+                return (*it)->text(pdfviewer::PDFTakeoffItemsWidget::QuantityColumn);
+            }
+        }
+        return QString("<missing>");
+    };
+    QCOMPARE(widget->getTreeWidget()->headerItem()->text(pdfviewer::PDFTakeoffItemsWidget::QuantityColumn), QString("Quantity"));
+    QTRY_COMPARE(widget->getQuantityText(pole.id), QString("2"));
+    QCOMPARE(getQuantityCell(pole.id), QString("2"));
+    QCOMPARE(getQuantityCell("Site Lighting/Poles"), QString("2"));
+    QCOMPARE(getQuantityCell("Site Lighting"), QString("2"));
+    QCOMPARE(widget->getQuantityText(trench.id), QString());
+    QCOMPARE(getQuantityCell(trench.id), QString());
+    QCOMPARE(getQuantityCell("Site Work"), QString());
+    QVERIFY(widget->getTreeWidget()->currentItem());
+    QVERIFY(widget->getTreeWidget()->currentItem()->toolTip(pdfviewer::PDFTakeoffItemsWidget::QuantityColumn).contains("2 markups on 1 sheet"));
+
     // Another tool stops the item
     controller->getToolManager()->setActiveTool(nullptr);
     QVERIFY(!widget->getActiveItem());
@@ -1634,6 +1658,9 @@ void TakeoffItemsTest::editorWindow()
         }
         QCOMPARE(PDFTakeoffItems::getAssignment(controller->getDocument(), newLength).id, trench.id);
         QCOMPARE(getSubject(*controller->getDocument(), newLength), QString("Trench"));
+        QTRY_COMPARE(widget->getQuantityText(trench.id), QString("1 ft"));
+        QCOMPARE(getQuantityCell(trench.id), QString("1 ft"));
+        QCOMPARE(getQuantityCell("Site Work"), QString("1 ft"));
 
         // Area item switches the tool, the length item is no longer active
         QAction* areaAction = findPluginAction("dimensiontool_AreaAction");
@@ -1659,10 +1686,24 @@ void TakeoffItemsTest::editorWindow()
     // Change Takeoff Item of existing markups, one step of the undo
     QCOMPARE(widget->assignItem({ test.length, test.count }, trench.id), 1);
     QCOMPARE(getSubject(*controller->getDocument(), test.length), QString("Trench"));
+    QTRY_COMPARE(widget->getQuantityText(trench.id), QString("3 ft"));
     QAction* undoAction = window.findChild<QAction*>("actionUndo");
     QVERIFY(undoAction && undoAction->isEnabled());
     undoAction->trigger();
     QCOMPARE(getSubject(*controller->getDocument(), test.length), QString("Conduit"));
+    QTRY_COMPARE(widget->getQuantityText(trench.id), QString("1 ft"));
+
+    // A hidden panel collects the quantities when it is shown again
+    panelAction->trigger();
+    QTRY_VERIFY(!widget->isVisible());
+    QCOMPARE(widget->assignItem({ test.length }, trench.id), 1);
+    QTest::qWait(300);
+    QCOMPARE(widget->getQuantityText(trench.id), QString("1 ft"));
+    panelAction->trigger();
+    QTRY_VERIFY(widget->isVisible());
+    QCOMPARE(widget->getQuantityText(trench.id), QString("3 ft"));
+    undoAction->trigger();
+    QTRY_COMPARE(widget->getQuantityText(trench.id), QString("1 ft"));
 
     // Context menu of a markup
     QMenu menu;
