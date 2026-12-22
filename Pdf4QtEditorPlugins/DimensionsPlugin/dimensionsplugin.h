@@ -141,6 +141,10 @@ private:
     void createJoistGridController();
     void createEarthworkController();
 
+    /// Returns the unit of the elevations and of the grid of the earthwork for the length
+    /// unit of the measurements: feet for the imperial units, meters for the metric ones
+    static DimensionUnit getElevationUnit(const DimensionUnit& lengthUnit);
+
     /// Creates the controller of Auto Takeoff (proposals of runs and areas of the drawing)
     void createAutoTakeoffController();
 
@@ -288,7 +292,12 @@ private:
     /// \param annotations Annotations collected before the scale was changed
     void offerMeasurementAnnotationsUpdate(const std::vector<MeasurementAnnotation>& annotations);
 
-    /// Measures the annotations again with the scale in effect (a single step of the undo history)
+    /// Returns the layouts of joists and grids laid at another scale than their sheet has now,
+    /// and the layouts of the measurements, which are going to be measured again
+    std::vector<pdf::PDFObjectReference> getStaleLayouts(const std::vector<MeasurementAnnotation>& changedAnnotations) const;
+
+    /// Measures the annotations again with the scale in effect and lays the stale layouts
+    /// of joists and grids again (a single step of the undo history)
     void updateMeasurementAnnotations(const std::vector<MeasurementAnnotation>& annotations);
 
     /// Returns the measurements of the sheets with a scale, which were not measured with it

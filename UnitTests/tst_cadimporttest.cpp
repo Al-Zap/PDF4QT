@@ -47,16 +47,22 @@ private slots:
     void layoutWithViewport();
     void entitiesOfAllKinds();
     void frozenLayers();
+    void notPlottedLayers();
+    void missingReferences();
     void rotatedParagraphText();
     void widePolylines();
     void chosenUnit();
+    void strayEntity();
+    void layoutLargerThanLimits();
+    void croppedByPaper();
     void invalidFiles();
     void documentCreator();
 
 private:
     /// Writes the group codes of a DXF file
     static QByteArray dxf(const std::vector<std::pair<int, QString>>& codes);
-    static QByteArray createDrawing(bool withLayout);
+    static QByteArray createDrawing(bool withLayout, const QString& limitsWidth = "36", const QString& limitsHeight = "24", const std::vector<std::pair<int, QString>>& paperCodes = { });
+    static int countDarkPixels(const QImage& image, QRectF pageRect, const PDFDocument& document, PDFInteger pageIndex);
     static QImage renderPage(const PDFDocument& document, PDFInteger pageIndex, bool allLayersOn = false);
     static PDFViewport getViewport(const PDFDocument& document, PDFInteger pageIndex, size_t index);
     static bool isDark(const QImage& image, QPointF pagePoint, const PDFDocument& document, PDFInteger pageIndex);
@@ -72,7 +78,7 @@ QByteArray CadImportTest::dxf(const std::vector<std::pair<int, QString>>& codes)
     return data;
 }
 
-QByteArray CadImportTest::createDrawing(bool withLayout)
+QByteArray CadImportTest::createDrawing(bool withLayout, const QString& limitsWidth, const QString& limitsHeight, const std::vector<std::pair<int, QString>>& paperCodes)
 {
     std::vector<std::pair<int, QString>> codes = {
         { 0, "SECTION" }, { 2, "HEADER" },
@@ -118,10 +124,10 @@ QByteArray CadImportTest::createDrawing(bool withLayout)
             { 97, "0" }, { 75, "0" }, { 76, "1" }, { 98, "0" },
         { 0, "HATCH" }, { 8, "Walls" }, { 10, "0" }, { 20, "0" }, { 2, "ANSI31" }, { 70, "0" }, { 71, "0" }, { 91, "1" },
             { 92, "1" }, { 93, "4" },
-                { 72, "1" }, { 10, "40" }, { 20, "20" }, { 11, "60" }, { 21, "20" },
-                { 72, "1" }, { 10, "60" }, { 20, "20" }, { 11, "60" }, { 21, "30" },
-                { 72, "1" }, { 10, "60" }, { 20, "30" }, { 11, "40" }, { 21, "30" },
-                { 72, "1" }, { 10, "40" }, { 20, "30" }, { 11, "40" }, { 21, "20" },
+                { 72, "1" }, { 10, "70" }, { 20, "20" }, { 11, "90" }, { 21, "20" },
+                { 72, "1" }, { 10, "90" }, { 20, "20" }, { 11, "90" }, { 21, "30" },
+                { 72, "1" }, { 10, "90" }, { 20, "30" }, { 11, "70" }, { 21, "30" },
+                { 72, "1" }, { 10, "70" }, { 20, "30" }, { 11, "70" }, { 21, "20" },
             { 97, "0" }, { 75, "0" }, { 76, "1" }, { 52, "0" }, { 41, "1" }, { 77, "0" }, { 78, "1" },
             { 53, "45" }, { 43, "0" }, { 44, "0" }, { 45, "-1" }, { 46, "1" }, { 79, "0" },
             { 98, "0" },
@@ -129,6 +135,7 @@ QByteArray CadImportTest::createDrawing(bool withLayout)
 
     if (withLayout)
     {
+        codes.insert(codes.end(), paperCodes.cbegin(), paperCodes.cend());
         const std::vector<std::pair<int, QString>> paper = {
             { 0, "VIEWPORT" }, { 8, "0" }, { 67, "1" }, { 10, "18" }, { 20, "12" }, { 40, "36" }, { 41, "24" }, { 68, "1" }, { 69, "1" }, { 12, "18" }, { 22, "12" }, { 45, "24" },
             { 0, "VIEWPORT" }, { 8, "0" }, { 67, "1" }, { 10, "18" }, { 20, "12" }, { 40, "20" }, { 41, "10" }, { 68, "2" }, { 69, "2" }, { 12, "50" }, { 22, "25" }, { 45, "100" },
@@ -141,7 +148,7 @@ QByteArray CadImportTest::createDrawing(bool withLayout)
         { 0, "ENDSEC" },
         { 0, "SECTION" }, { 2, "OBJECTS" },
         { 0, "LAYOUT" }, { 100, "AcDbPlotSettings" }, { 1, "" }, { 72, "0" }, { 100, "AcDbLayout" }, { 1, "Model" }, { 71, "0" }, { 10, "0" }, { 20, "0" }, { 11, "12" }, { 21, "9" }, { 330, "1F" },
-        { 0, "LAYOUT" }, { 100, "AcDbPlotSettings" }, { 1, "" }, { 72, "0" }, { 100, "AcDbLayout" }, { 1, "Sheet 1" }, { 71, "1" }, { 10, "0" }, { 20, "0" }, { 11, "36" }, { 21, "24" }, { 330, "1B" },
+        { 0, "LAYOUT" }, { 100, "AcDbPlotSettings" }, { 1, "" }, { 72, "0" }, { 100, "AcDbLayout" }, { 1, "Sheet 1" }, { 71, "1" }, { 10, "0" }, { 20, "0" }, { 11, limitsWidth }, { 21, limitsHeight }, { 330, "1B" },
         { 0, "ENDSEC" },
         { 0, "EOF" } };
     codes.insert(codes.end(), end.cbegin(), end.cend());
@@ -197,6 +204,23 @@ bool CadImportTest::isDark(const QImage& image, QPointF pagePoint, const PDFDocu
     return false;
 }
 
+int CadImportTest::countDarkPixels(const QImage& image, QRectF pageRect, const PDFDocument& document, PDFInteger pageIndex)
+{
+    const QRectF mediaBox = document.getCatalog()->getPage(pageIndex)->getMediaBox();
+    int count = 0;
+    for (int y = int(mediaBox.bottom() - pageRect.bottom()); y <= int(mediaBox.bottom() - pageRect.top()); ++y)
+    {
+        for (int x = int(pageRect.left() - mediaBox.left()); x <= int(pageRect.right() - mediaBox.left()); ++x)
+        {
+            if (image.rect().contains(x, y) && qGray(image.pixel(x, y)) < 200)
+            {
+                ++count;
+            }
+        }
+    }
+    return count;
+}
+
 PDFViewport CadImportTest::getViewport(const PDFDocument& document, PDFInteger pageIndex, size_t index)
 {
     const PDFPage* page = document.getCatalog()->getPage(pageIndex);
@@ -213,6 +237,19 @@ void CadImportTest::scales()
     QCOMPARE(PDFCadImport::parseScale("1 inch = 50 ft").value_or(0.0), 600.0);
     QCOMPARE(PDFCadImport::parseScale("1:100").value_or(0.0), 100.0);
     QCOMPARE(PDFCadImport::parseScale("1 cm = 5 m").value_or(0.0), 500.0);
+
+    // Units as words, a plain number is inches on the paper and feet of the drawing
+    QCOMPARE(PDFCadImport::parseScale("1 in = 20 ft").value_or(0.0), 240.0);
+    QCOMPARE(PDFCadImport::parseScale("1in=20ft").value_or(0.0), 240.0);
+    QCOMPARE(PDFCadImport::parseScale("1 in. = 20 feet.").value_or(0.0), 240.0);
+    QCOMPARE(PDFCadImport::parseScale("1\" = 20").value_or(0.0), 240.0);
+    QCOMPARE(PDFCadImport::parseScale("1=20").value_or(0.0), 240.0);
+    QCOMPARE(PDFCadImport::parseScale("1 = 20'").value_or(0.0), 240.0);
+    QCOMPARE(PDFCadImport::parseScale("1:240").value_or(0.0), 240.0);
+    QVERIFY(!PDFCadImport::parseScale("1 cm = 5"));
+    QVERIFY(!PDFCadImport::parseScale("1 = "));
+    QVERIFY(!PDFCadImport::parseScale("1 = 0"));
+    QVERIFY(!PDFCadImport::parseScale("in = ft"));
     QVERIFY(!PDFCadImport::parseScale(QString()));
     QVERIFY(!PDFCadImport::parseScale("automatic"));
     QVERIFY(!PDFCadImport::parseScale("0:100"));
@@ -302,13 +339,16 @@ void CadImportTest::modelSpace()
     // The solid hatch 20..30 ft is filled
     QVERIFY(isDark(image, QPointF(36.0 + 2.5 * 72.0, 36.0 + 2.5 * 72.0), document, 0));
 
-    // Lines of the pattern of the hatch 40..60 ft at 45 degrees, 2 ft from each other horizontally
-    QVERIFY(isDark(image, QPointF(36.0 + 4.5 * 72.0, 36.0 + 2.5 * 72.0), document, 0));
-    QVERIFY(isDark(image, QPointF(36.0 + 5.7 * 72.0, 36.0 + 2.5 * 72.0), document, 0));
-    QVERIFY(!isDark(image, QPointF(36.0 + 3.7 * 72.0, 36.0 + 2.5 * 72.0), document, 0));
+    // The pattern hatch 70..90 ft x 20..30 ft is drawn by lines at 45 degrees, 1.41 ft from each other:
+    // some 14 lines cross the middle row of the area, the paper between them stays white
+    const QRectF hatchRect(36.0 + 7.1 * 72.0, 36.0 + 2.1 * 72.0, 1.8 * 72.0, 0.8 * 72.0);
+    const int hatchPixels = countDarkPixels(image, hatchRect, document, 0);
+    QVERIFY2(hatchPixels > 50, qPrintable(QString::number(hatchPixels)));
+    QVERIFY(hatchPixels < int(hatchRect.width() * hatchRect.height() * 0.6));
+    const int rowPixels = countDarkPixels(image, QRectF(hatchRect.left(), hatchRect.center().y(), hatchRect.width(), 0.5), document, 0);
+    QVERIFY2(rowPixels >= 8, qPrintable(QString::number(rowPixels)));
 
     // The hidden circle is not drawn, unless the layer is on
-    // (the point of the circle at 45 degrees lies between the lines of the pattern)
     const QPointF circlePoint(36.0 + 5.35355 * 72.0, 36.0 + 2.85355 * 72.0);
     QVERIFY(!isDark(image, circlePoint, document, 0));
     QVERIFY(isDark(renderPage(document, 0, true), circlePoint, document, 0));
@@ -326,6 +366,16 @@ void CadImportTest::modelSpace()
     QVERIFY(content.contains(QByteArray("SECOND LINE").toHex()));
     QVERIFY(content.contains("/OC /L"));
     QVERIFY(content.contains("] 0 d"));
+
+    QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(" ")));
+
+    // A scale which is not understood is reported, the automatic scale is used
+    settings.scale = "twenty";
+    result = PDFCadImport::importDxf(createDrawing(false), "Site", settings, &document, &warnings);
+    QVERIFY(result);
+    QCOMPARE(warnings.size(), qsizetype(1));
+    QVERIFY(warnings.front().contains("twenty"));
+    warnings.clear();
 
     // An automatic scale fits the paper
     settings.scale.clear();
@@ -374,6 +424,33 @@ void CadImportTest::layoutWithViewport()
     QByteArray content = document.getDecodedStream(page->getContents().getStream());
     QVERIFY(content.contains(" re W n"));
     QVERIFY(content.contains(QByteArray("TITLE").toHex()));
+    QVERIFY(!content.contains(QByteArray("HELLO").toHex()));
+
+    // Objects partially in the viewport are kept: the multiline text at 70 ft, the line 0..100 ft,
+    // the dashed polyline, both hatches and the block at (80, 80) ft reaching down to 78 ft
+    QVERIFY(content.contains(QByteArray("FIRST").toHex()));
+    QVERIFY(content.contains("] 0 d"));
+    QVERIFY(content.contains("f*"));
+    QVERIFY(countDarkPixels(image, QRectF(13.0 * 72.0 + 7.1 * 72.0, 9.5 * 72.0 + 2.1 * 72.0, 1.8 * 72.0, 0.8 * 72.0), document, 0) > 50);
+    QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(" ")));
+
+    // A viewport showing only the surroundings of the solid hatch: the line of the bottom, the texts
+    // and the pattern hatch are not in the page, the solid hatch is
+    {
+        const std::vector<std::pair<int, QString>> smallViewport = {
+            { 0, "VIEWPORT" }, { 8, "0" }, { 67, "1" }, { 10, "5" }, { 20, "5" }, { 40, "2" }, { 41, "2" }, { 68, "3" }, { 69, "3" }, { 12, "25" }, { 22, "25" }, { 45, "20" } };
+        PDFDocument smallDocument;
+        QVERIFY(PDFCadImport::importDxf(createDrawing(true, "36", "24", smallViewport), "Sheets", PDFCadImportSettings(), &smallDocument, &warnings));
+        const QByteArray smallContent = smallDocument.getDecodedStream(smallDocument.getCatalog()->getPage(0)->getContents().getStream());
+        const qsizetype firstClipEnd = smallContent.indexOf("Q\n", smallContent.indexOf(" re W n"));
+        QVERIFY(firstClipEnd > 0);
+        const QByteArray clipped = smallContent.left(firstClipEnd);
+        QVERIFY(clipped.contains("f*"));
+        QVERIFY(!clipped.contains(QByteArray("FIRST").toHex()));
+        QVERIFY(!clipped.contains("] 0 d"));
+        QVERIFY(!clipped.contains(" S\n") && !clipped.contains("\nS\n"));
+        QVERIFY(isDark(renderPage(smallDocument, 0), QPointF(5.0 * 72.0, 5.0 * 72.0), smallDocument, 0));
+    }
 
     // Without the layouts the model is the page
     PDFCadImportSettings settings;
@@ -398,6 +475,7 @@ void CadImportTest::entitiesOfAllKinds()
         { 0, "SEQEND" }, { 8, "0" },
         { 0, "SOLID" }, { 8, "0" }, { 62, "3" }, { 10, "80" }, { 20, "0" }, { 11, "90" }, { 21, "0" }, { 12, "80" }, { 22, "10" }, { 13, "90" }, { 23, "10" },
         { 0, "POINT" }, { 8, "0" }, { 10, "100" }, { 20, "40" },
+        { 0, "LWPOLYLINE" }, { 8, "0" }, { 90, "1" }, { 70, "0" }, { 10, "45" }, { 20, "45" },
         { 0, "LEADER" }, { 8, "0" }, { 71, "1" }, { 76, "2" }, { 10, "100" }, { 20, "0" }, { 10, "110" }, { 20, "10" },
         { 0, "TEXT" }, { 8, "0" }, { 10, "0" }, { 20, "50" }, { 11, "50" }, { 21, "50" }, { 40, "2" }, { 72, "1" }, { 73, "2" }, { 1, "%%c 4\\U+00B0" },
         { 0, "MLINE" }, { 8, "0" }, { 10, "0" }, { 20, "0" },
@@ -433,6 +511,8 @@ void CadImportTest::entitiesOfAllKinds()
     QVERIFY(isDark(image, drawingPoint(0.0, 30.0), document, 0));                      // spline start
     QVERIFY(isDark(image, drawingPoint(30.0, 30.0), document, 0));                     // spline end
     QVERIFY(!isDark(image, drawingPoint(40.0, 30.0), document, 0));
+    QVERIFY(isDark(image, drawingPoint(100.0, 40.0), document, 0));                    // point
+    QVERIFY(isDark(image, drawingPoint(45.0, 45.0), document, 0));                     // polyline of one vertex
 
     // Special characters of the text
     const PDFPage* page = document.getCatalog()->getPage(0);
@@ -500,6 +580,63 @@ void CadImportTest::frozenLayers()
         // The lines of the block are on a visible layer, the block is inserted on the frozen one
         QVERIFY(!isDark(image, paperPoint(center, 50.0, 10.0), document, 0));
     }
+}
+
+void CadImportTest::notPlottedLayers()
+{
+    // Construction lines on a layer, which is not plotted, are not drawn, as on the plotted sheets
+    const std::vector<std::pair<int, QString>> codes = {
+        { 0, "SECTION" }, { 2, "HEADER" }, { 9, "$INSUNITS" }, { 70, "1" }, { 0, "ENDSEC" },
+        { 0, "SECTION" }, { 2, "TABLES" },
+        { 0, "TABLE" }, { 2, "LAYER" },
+        { 0, "LAYER" }, { 2, "Walls" }, { 70, "0" }, { 62, "7" }, { 290, "1" },
+        { 0, "LAYER" }, { 2, "Construction" }, { 70, "0" }, { 62, "7" }, { 290, "0" },
+        { 0, "ENDTAB" },
+        { 0, "ENDSEC" },
+        { 0, "SECTION" }, { 2, "ENTITIES" },
+        { 0, "LINE" }, { 8, "Walls" }, { 10, "0" }, { 20, "0" }, { 11, "20" }, { 21, "0" },
+        { 0, "LINE" }, { 8, "Construction" }, { 10, "0" }, { 20, "5" }, { 11, "20" }, { 21, "5" },
+        { 0, "LINE" }, { 8, "Walls" }, { 10, "0" }, { 20, "10" }, { 11, "20" }, { 21, "10" },
+        { 0, "ENDSEC" },
+        { 0, "EOF" } };
+
+    PDFDocument document;
+    PDFCadImportSettings settings;
+    settings.scale = "1:1";
+    QVERIFY(PDFCadImport::importDxf(dxf(codes), "Plot", settings, &document, nullptr));
+
+    const QImage image = renderPage(document, 0);
+    const QPointF center = document.getCatalog()->getPage(0)->getMediaBox().center();
+    QVERIFY(isDark(image, center + QPointF(0.0, -5.0 * 72.0), document, 0));
+    QVERIFY(isDark(image, center + QPointF(0.0, 5.0 * 72.0), document, 0));
+    QVERIFY(!isDark(image, center, document, 0));
+}
+
+void CadImportTest::missingReferences()
+{
+    // The site plan is an external reference, which was not bound: its block is empty
+    const std::vector<std::pair<int, QString>> codes = {
+        { 0, "SECTION" }, { 2, "HEADER" }, { 9, "$INSUNITS" }, { 70, "1" }, { 0, "ENDSEC" },
+        { 0, "SECTION" }, { 2, "BLOCKS" },
+        { 0, "BLOCK" }, { 2, "XSITE" }, { 70, "4" }, { 10, "0" }, { 20, "0" }, { 1, "xrefs/site-base.dwg" },
+        { 0, "ENDBLK" },
+        { 0, "BLOCK" }, { 2, "XBOUND" }, { 70, "36" }, { 10, "0" }, { 20, "0" }, { 1, "xrefs/building.dwg" },
+        { 0, "LINE" }, { 8, "0" }, { 10, "0" }, { 20, "0" }, { 11, "10" }, { 21, "0" },
+        { 0, "ENDBLK" },
+        { 0, "ENDSEC" },
+        { 0, "SECTION" }, { 2, "ENTITIES" },
+        { 0, "LINE" }, { 8, "0" }, { 10, "0" }, { 20, "0" }, { 11, "20" }, { 21, "0" },
+        { 0, "INSERT" }, { 8, "0" }, { 2, "XSITE" }, { 10, "0" }, { 20, "0" },
+        { 0, "INSERT" }, { 8, "0" }, { 2, "XBOUND" }, { 10, "0" }, { 20, "5" },
+        { 0, "ENDSEC" },
+        { 0, "EOF" } };
+
+    PDFDocument document;
+    QStringList warnings;
+    QVERIFY(PDFCadImport::importDxf(dxf(codes), "References", PDFCadImportSettings(), &document, &warnings));
+    QCOMPARE(warnings.size(), qsizetype(1));
+    QVERIFY2(warnings.front().contains("xrefs/site-base.dwg"), qPrintable(warnings.front()));
+    QVERIFY2(!warnings.front().contains("building.dwg"), qPrintable(warnings.front()));
 }
 
 void CadImportTest::rotatedParagraphText()
@@ -617,6 +754,148 @@ void CadImportTest::chosenUnit()
     settings.scale = "1:100";
     QVERIFY(PDFCadImport::importDxf(dxf(codes), "Meters", settings, &document, &warnings));
     QCOMPARE(getViewport(document, 0, 0).getMeasure().getUnitLabel(), QString("m"));
+}
+
+void CadImportTest::strayEntity()
+{
+    // A site of 600 x 400 ft in state plane coordinates and a line left at the origin of the drawing
+    auto createSite = [](int strayCount, int siteLineCount)
+    {
+        std::vector<std::pair<int, QString>> codes = {
+            { 0, "SECTION" }, { 2, "HEADER" }, { 9, "$INSUNITS" }, { 70, "2" }, { 0, "ENDSEC" },
+            { 0, "SECTION" }, { 2, "ENTITIES" },
+            { 0, "LWPOLYLINE" }, { 8, "0" }, { 90, "4" }, { 70, "1" }, { 10, "2400000" }, { 20, "310000" }, { 10, "2400600" }, { 20, "310000" },
+                { 10, "2400600" }, { 20, "310400" }, { 10, "2400000" }, { 20, "310400" } };
+        for (int i = 0; i < siteLineCount; ++i)
+        {
+            const QString y = QString::number(310000 + 4 * (i + 1));
+            const std::vector<std::pair<int, QString>> line = { { 0, "LINE" }, { 8, "0" }, { 10, "2400100" }, { 20, y }, { 11, "2400500" }, { 21, y } };
+            codes.insert(codes.end(), line.cbegin(), line.cend());
+        }
+        for (int i = 0; i < strayCount; ++i)
+        {
+            const QString y = QString::number(i);
+            const std::vector<std::pair<int, QString>> line = { { 0, "LINE" }, { 8, "0" }, { 10, "0" }, { 20, y }, { 11, "1" }, { 21, y } };
+            codes.insert(codes.end(), line.cbegin(), line.cend());
+        }
+        const std::vector<std::pair<int, QString>> end = { { 0, "ENDSEC" }, { 0, "EOF" } };
+        codes.insert(codes.end(), end.cbegin(), end.cend());
+        return dxf(codes);
+    };
+
+    auto getRatio = [](const PDFDocument& document)
+    {
+        return PDFCadImport::parseScale(getViewport(document, 0, 0).getMeasure().getScaleRatio()).value_or(0.0);
+    };
+
+    // One line of 80 objects far away: the site decides the scale (600 ft on 35 in is 1" = 20'), a warning tells it
+    PDFDocument document;
+    QStringList warnings;
+    QVERIFY(PDFCadImport::importDxf(createSite(1, 79), "Site", PDFCadImportSettings(), &document, &warnings));
+    QVERIFY2(getRatio(document) > 0.0 && getRatio(document) <= 600.0, qPrintable(QString::number(getRatio(document))));
+    QCOMPARE(warnings.size(), qsizetype(1));
+    QVERIFY(warnings.front().contains("1 "));
+
+    // The site is on the page: its lower left corner is dark
+    const QRectF mediaBox = document.getCatalog()->getPage(0)->getMediaBox();
+    const PDFReal factor = 12.0 / getRatio(document) * 72.0;
+    const QPointF corner = mediaBox.center() - QPointF(300.0, 200.0) * factor;
+    QVERIFY(isDark(renderPage(document, 0), corner, document, 0));
+
+    // A typed scale and a page of the size of the drawing: the page is the site, not 80 000 inches
+    PDFCadImportSettings settings;
+    settings.scale = "1\" = 30'";
+    settings.paperSize = QSizeF();
+    warnings.clear();
+    QVERIFY(PDFCadImport::importDxf(createSite(1, 79), "Site", settings, &document, &warnings));
+    QCOMPARE(getRatio(document), 360.0);
+    QVERIFY(std::abs(document.getCatalog()->getPage(0)->getMediaBox().width() - 21.0 * 72.0) < 1.0);
+    QCOMPARE(warnings.size(), qsizetype(1));
+
+    // A larger share of the objects far away is a part of the drawing (two areas of a site): nothing is left out
+    warnings.clear();
+    QVERIFY(PDFCadImport::importDxf(createSite(20, 60), "Site", PDFCadImportSettings(), &document, &warnings));
+    QVERIFY(getRatio(document) > 100000.0);
+    QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(" ")));
+
+    // Two objects: none of them is the stray one
+    QVERIFY(PDFCadImport::importDxf(createSite(1, 0), "Site", PDFCadImportSettings(), &document, &warnings));
+    QVERIFY(getRatio(document) > 100000.0);
+    QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(" ")));
+
+    // Objects next to the drawing (a legend 2000 ft from a site of 600 ft) are kept
+    {
+        std::vector<std::pair<int, QString>> codes = { { 0, "SECTION" }, { 2, "HEADER" }, { 9, "$INSUNITS" }, { 70, "2" }, { 0, "ENDSEC" }, { 0, "SECTION" }, { 2, "ENTITIES" } };
+        for (int i = 0; i < 100; ++i)
+        {
+            const QString y = QString::number(4 * i);
+            const std::vector<std::pair<int, QString>> line = { { 0, "LINE" }, { 8, "0" }, { 10, "0" }, { 20, y }, { 11, "600" }, { 21, y } };
+            codes.insert(codes.end(), line.cbegin(), line.cend());
+        }
+        const std::vector<std::pair<int, QString>> end = { { 0, "LINE" }, { 8, "0" }, { 10, "2600" }, { 20, "0" }, { 11, "2700" }, { 21, "0" }, { 0, "ENDSEC" }, { 0, "EOF" } };
+        codes.insert(codes.end(), end.cbegin(), end.cend());
+        QVERIFY(PDFCadImport::importDxf(dxf(codes), "Site", PDFCadImportSettings(), &document, &warnings));
+        QVERIFY(2700.0 * 12.0 / getRatio(document) <= 35.0);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(" ")));
+    }
+}
+
+void CadImportTest::layoutLargerThanLimits()
+{
+    // The limits of the layout were left as 12 x 9 in, the border of the sheet is 36 x 24 in
+    const std::vector<std::pair<int, QString>> border = {
+        { 0, "LWPOLYLINE" }, { 8, "0" }, { 67, "1" }, { 90, "4" }, { 70, "1" }, { 10, "0" }, { 20, "0" }, { 10, "36" }, { 20, "0" }, { 10, "36" }, { 20, "24" }, { 10, "0" }, { 20, "24" } };
+    PDFDocument document;
+    QStringList warnings;
+    QVERIFY(PDFCadImport::importDxf(createDrawing(true, "12", "9", border), "Sheets", PDFCadImportSettings(), &document, &warnings));
+    QRectF mediaBox = document.getCatalog()->getPage(0)->getMediaBox();
+    QVERIFY2(std::abs(mediaBox.width() - 36.0 * 72.0) < 1.0, qPrintable(QString::number(mediaBox.width())));
+    QVERIFY2(std::abs(mediaBox.height() - 24.0 * 72.0) < 1.0, qPrintable(QString::number(mediaBox.height())));
+    QCOMPARE(warnings.size(), qsizetype(1));
+    QVERIFY(warnings.front().contains("Sheet 1"));
+
+    // The viewport is in the page
+    const PDFViewport viewport = getViewport(document, 0, 0);
+    QVERIFY(mediaBox.adjusted(-0.01, -0.01, 0.01, 0.01).contains(viewport.getBoundingBox()));
+    QVERIFY(isDark(renderPage(document, 0), QPointF(18.0 * 72.0, 9.5 * 72.0), document, 0));
+
+    // Notes left next to the sheet, which do not touch it, do not enlarge the page
+    const std::vector<std::pair<int, QString>> note = {
+        { 0, "TEXT" }, { 8, "0" }, { 67, "1" }, { 10, "50" }, { 20, "10" }, { 40, "0.25" }, { 1, "UNUSED NOTE" } };
+    warnings.clear();
+    QVERIFY(PDFCadImport::importDxf(createDrawing(true, "36", "24", note), "Sheets", PDFCadImportSettings(), &document, &warnings));
+    QCOMPARE(document.getCatalog()->getPage(0)->getMediaBox().size(), QSizeF(36.0 * 72.0, 24.0 * 72.0));
+    QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(" ")));
+
+    // Layout without limits: the page is the bounds of the objects and of all viewports, not only of the last one
+    const std::vector<std::pair<int, QString>> secondViewport = {
+        { 0, "VIEWPORT" }, { 8, "0" }, { 67, "1" }, { 10, "50" }, { 20, "12" }, { 40, "10" }, { 41, "10" }, { 68, "3" }, { 69, "3" }, { 12, "50" }, { 22, "25" }, { 45, "100" } };
+    QVERIFY(PDFCadImport::importDxf(createDrawing(true, "0", "0", secondViewport), "Sheets", PDFCadImportSettings(), &document, &warnings));
+    mediaBox = document.getCatalog()->getPage(0)->getMediaBox();
+    QVERIFY2(std::abs(mediaBox.width() - (55.0 - 8.0) * 72.0) < 1.0, qPrintable(QString::number(mediaBox.width())));
+    QVERIFY(mediaBox.adjusted(-0.01, -0.01, 0.01, 0.01).contains(getViewport(document, 0, 0).getBoundingBox()));
+    QVERIFY(mediaBox.adjusted(-0.01, -0.01, 0.01, 0.01).contains(getViewport(document, 0, 1).getBoundingBox()));
+}
+
+void CadImportTest::croppedByPaper()
+{
+    // 100 ft at 1" = 2' is 50 in, the paper is 17 x 11 in
+    PDFCadImportSettings settings;
+    settings.scale = "1\" = 2'";
+    settings.paperSize = QSizeF(17.0 * 72.0, 11.0 * 72.0);
+    PDFDocument document;
+    QStringList warnings;
+    QVERIFY(PDFCadImport::importDxf(createDrawing(false), "Site", settings, &document, &warnings));
+    QCOMPARE(document.getCatalog()->getPage(0)->getMediaBox().size(), QSizeF(17.0 * 72.0, 11.0 * 72.0));
+    QCOMPARE(getViewport(document, 0, 0).getMeasure().getScaleRatio(), QString("1/2\" = 1'-0\""));
+    QCOMPARE(warnings.size(), qsizetype(1));
+    QVERIFY2(warnings.front().contains("1/2\" = 1'-0\"") && warnings.front().contains("50.0 x"), qPrintable(warnings.front()));
+
+    // The drawing fits the paper: no warning
+    settings.scale = "1\" = 10'";
+    warnings.clear();
+    QVERIFY(PDFCadImport::importDxf(createDrawing(false), "Site", settings, &document, &warnings));
+    QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(" ")));
 }
 
 void CadImportTest::invalidFiles()

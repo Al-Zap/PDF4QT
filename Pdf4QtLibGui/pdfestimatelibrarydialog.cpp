@@ -917,7 +917,7 @@ void PDFEstimateLibraryDialog::updateItemsTable()
 
 QString PDFEstimateLibraryDialog::getAssemblyText(const pdf::PDFAssembly& assembly) const
 {
-    return tr("%1 - %2 / %3").arg(assembly.name, pdf::PDFEstimator::formatCurrency(m_library.getUnitPrice(assembly)), pdf::PDFEstimator::getAssemblyUnit(assembly));
+    return tr("%1 - %2").arg(assembly.name, pdf::PDFEstimator::formatUnitPrice(m_library, assembly));
 }
 
 void PDFEstimateLibraryDialog::updateAssembliesList()
@@ -1146,10 +1146,14 @@ void PDFEstimateLibraryDialog::updateUnitPrice()
     }
 
     QString text = tr("Price per %1: %2").arg(pdf::PDFEstimator::getAssemblyUnit(*assembly), pdf::PDFEstimator::formatCurrency(m_library.getUnitPrice(*assembly)));
+    if (assembly->hasFormula())
+    {
+        text += QStringLiteral(" ") + tr("+ parts by formula");
+    }
     const pdf::PDFReal laborHours = m_library.getLaborHours(*assembly);
     if (laborHours > 0.0)
     {
-        text += QStringLiteral("    ") + tr("Labor: %1 hr per %2").arg(pdf::PDFMarkupsList::formatValue(laborHours), pdf::PDFEstimator::getAssemblyUnit(*assembly));
+        text += QStringLiteral("    ") + tr("Labor: %1 hr per %2").arg(pdf::PDFEstimator::formatLaborUnit(laborHours), pdf::PDFEstimator::getAssemblyUnit(*assembly));
     }
     m_unitPriceLabel->setText(text);
 

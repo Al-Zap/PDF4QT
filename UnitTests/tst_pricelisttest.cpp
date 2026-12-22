@@ -66,6 +66,7 @@ private slots:
     void readCsv();
     void readXlsxWrittenByWorkbook();
     void readXlsxSharedStrings();
+    void readXlsxCellFormats();
     void readFile();
     void detectColumns();
     void detectColumnsWithoutHeader();
@@ -401,7 +402,7 @@ void PriceListTest::readXlsxSharedStrings()
     QCOMPARE(sheet.rows[2], QStringList({ "", "PVC-2", "Conduit", "", "1.15", "46357", "TRUE" }));
     QVERIFY(sheet.rows[3].isEmpty());
     QCOMPARE(sheet.rows[4][1], QString("X1"));
-    QCOMPARE(sheet.rows[4].mid(6), QStringList({ "8.5%", "10%", "0.3" }));     // numbers as they are shown by Excel
+    QCOMPARE(sheet.rows[4].mid(6), QStringList({ "0.085", "0.1", "0.3" }));     // decimals as they are shown by Excel
 
     const PDFPriceListImportSettings settings = PDFPriceListImport::detectSettings(sheet);
     QCOMPARE(settings.headerRow, 1);
@@ -417,6 +418,66 @@ void PriceListTest::readXlsxSharedStrings()
     QCOMPARE(result.changes[0].unitCost, 1.15);
     QCOMPARE(result.changes[0].date, QDate(2026, 12, 1));
     QCOMPARE(result.changes[1].status, PDFPriceListChange::Status::NotInLibrary);
+}
+
+void PriceListTest::readXlsxCellFormats()
+{
+    // 8% typed into Excel is the number 0.08 with a percent format, 6/12 a date and
+    // 3:1 a time: the cells are reported, their values stay as they are stored
+    const QByteArray workbookXml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+        "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">"
+        "<sheets><sheet name=\"Items\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>";
+    const QByteArray relsXml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+        "<Relationship Id=\"rId1\" Type=\"worksheet\" Target=\"worksheets/sheet1.xml\"/>"
+        "</Relationships>";
+    const QByteArray stylesXml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+        "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
+        "<numFmts count=\"4\">"
+        "<numFmt numFmtId=\"164\" formatCode=\"0.0%\"/>"
+        "<numFmt numFmtId=\"165\" formatCode=\"[$-409]d\\-mmm;@\"/>"
+        "<numFmt numFmtId=\"166\" formatCode=\"#,##0.00\\ &quot;days&quot;;[Red]\\-#,##0.00\"/>"
+        "<numFmt numFmtId=\"167\" formatCode=\"[h]:mm\"/>"
+        "</numFmts>"
+        "<cellStyleXfs count=\"1\"><xf numFmtId=\"9\"/></cellStyleXfs>"
+        "<cellXfs count=\"8\">"
+        "<xf numFmtId=\"0\"/><xf numFmtId=\"9\"/><xf numFmtId=\"164\"/><xf numFmtId=\"16\"/>"
+        "<xf numFmtId=\"165\"/><xf numFmtId=\"20\"/><xf numFmtId=\"166\"/><xf numFmtId=\"167\"/>"
+        "</cellXfs></styleSheet>";
+    const QByteArray sheetXml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+        "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>"
+        "<row r=\"1\"><c r=\"A1\" t=\"inlineStr\" s=\"1\"><is><t>Name</t></is></c><c r=\"B1\" t=\"inlineStr\"><is><t>Slope</t></is></c></row>"
+        "<row r=\"2\"><c r=\"A2\" s=\"0\"><v>1</v></c><c r=\"B2\" s=\"1\"><v>0.08</v></c><c r=\"C2\" s=\"2\"><v>0.125</v></c><c r=\"D2\" s=\"3\"><v>46185</v></c></row>"
+        "<row r=\"3\"><c r=\"A3\"><v>2</v></c><c r=\"B3\" s=\"4\"><v>46185</v></c><c r=\"C3\" s=\"5\"><v>0.12569</v></c><c r=\"D3\" s=\"6\"><v>3</v></c><c r=\"E3\" s=\"7\"><v>1.5</v></c><c r=\"F3\" s=\"99\"><v>4</v></c><c r=\"G3\" s=\"1\"/></row>"
+        "</sheetData></worksheet>";
+
+    const QByteArray data = PDFDocxExporter::createZipArchive({ { "xl/workbook.xml", workbookXml },
+                                                                { "xl/_rels/workbook.xml.rels", relsXml },
+                                                                { "xl/styles.xml", stylesXml },
+                                                                { "xl/worksheets/sheet1.xml", sheetXml } }, true);
+
+    std::vector<PDFPriceListSheet> sheets;
+    QString errorMessage;
+    QVERIFY2(PDFPriceListImport::readXlsx(data, sheets, &errorMessage), qPrintable(errorMessage));
+    QCOMPARE(sheets.size(), size_t(1));
+    const PDFPriceListSheet& sheet = sheets[0];
+    QCOMPARE(sheet.rows[1], QStringList({ "1", "0.08", "0.125", "46185" }));
+    using Cells = std::set<std::pair<int, int>>;
+    QCOMPARE(sheet.percentCells, Cells({ { 1, 1 }, { 1, 2 } }));
+    QCOMPARE(sheet.dateCells, Cells({ { 1, 3 }, { 2, 1 }, { 2, 2 }, { 2, 4 } }));
+
+    // A workbook without the styles and a CSV file have no such cells
+    QVERIFY2(PDFPriceListImport::readXlsx(PDFDocxExporter::createZipArchive({ { "xl/workbook.xml", workbookXml },
+                                                                              { "xl/_rels/workbook.xml.rels", relsXml },
+                                                                              { "xl/worksheets/sheet1.xml", sheetXml } }, true), sheets, &errorMessage), qPrintable(errorMessage));
+    QVERIFY(sheets[0].percentCells.empty());
+    QVERIFY(sheets[0].dateCells.empty());
+    QCOMPARE(sheets[0].rows[1], QStringList({ "1", "0.08", "0.125", "46185" }));
+    QVERIFY(PDFPriceListImport::readCsv("Name,Slope\nA,8%\n").percentCells.empty());
 }
 
 void PriceListTest::readFile()

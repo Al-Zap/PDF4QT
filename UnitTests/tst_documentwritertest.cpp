@@ -39,6 +39,7 @@ private slots:
     void incrementalUpdateOfCrossReferenceStream();
     void incrementalUpdateRejectsUnreadableOriginal();
     void streamLengthIsWritten();
+    void modifierWithoutChange();
     void smallNumbersKeepPrecision_data();
     void smallNumbersKeepPrecision();
 
@@ -295,6 +296,47 @@ void DocumentWriterTest::streamLengthIsWritten()
         QVERIFY(object.isStream());
         QCOMPARE(*object.getStream()->getContent(), contents[i]);
         QCOMPARE(object.getStream()->getDictionary()->get("Length").getInteger(), PDFInteger(contents[i].size()));
+    }
+}
+
+void DocumentWriterTest::modifierWithoutChange()
+{
+    // A document of this library and a document of another program, which has no document information
+    PDFDocumentBuilder builder;
+    builder.appendPage(QRectF(0, 0, 200, 100));
+    const PDFDocument own = builder.build();
+    const PDFDocument foreign = read(createCrossReferenceStreamDocument());
+    QCOMPARE(foreign.getCatalog()->getPageCount(), size_t(1));
+
+    // The date of the modification is written in seconds
+    QTest::qSleep(1100);
+
+    for (const PDFDocument* document : { &own, &foreign })
+    {
+        // Nothing is changed: no new version of the document (and no undo step)
+        PDFDocumentModifier unchanged(document);
+        QVERIFY(!unchanged.finalize());
+        QVERIFY(!unchanged.getDocument());
+
+        // The same rotation is written again
+        const PDFObjectReference page = document->getCatalog()->getPage(0)->getPageReference();
+        PDFDocumentModifier rotated(document);
+        rotated.getBuilder()->setPageRotation(page, PageRotation::Rotate90);
+        QVERIFY(rotated.finalize());
+        const PDFDocumentPointer rotatedDocument = rotated.getDocument();
+        QTest::qSleep(1100);
+        PDFDocumentModifier rotatedAgain(rotatedDocument.data());
+        rotatedAgain.getBuilder()->setPageRotation(page, PageRotation::Rotate90);
+        QVERIFY(!rotatedAgain.finalize());
+
+        // Changes of an object, of the document information and an added object are changes
+        PDFDocumentModifier title(document);
+        title.getBuilder()->setDocumentTitle("Title");
+        QVERIFY(title.finalize());
+        QCOMPARE(title.getDocument()->getInfo()->title, QString("Title"));
+        PDFDocumentModifier added(document);
+        added.getBuilder()->addObject(PDFObject::createInteger(1));
+        QVERIFY(added.finalize());
     }
 }
 

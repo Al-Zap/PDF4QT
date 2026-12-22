@@ -133,6 +133,9 @@ public:
     /// Returns the error message of the last creation
     const QString& getErrorMessage() const { return m_errorMessage; }
 
+    /// Returns the warnings of the last creation (parts of the files missing in the document)
+    const QStringList& getWarnings() const { return m_warnings; }
+
     virtual void reject() override;
 
 protected:
@@ -145,6 +148,7 @@ private:
     {
         QString fileName;
         QString errorMessage;
+        QStringList warnings;
         bool cancelled = false;
         int pageCount = 0;
     };
@@ -184,6 +188,7 @@ private:
     bool m_settingOutputFile = false;
     QString m_createdFile;
     QString m_errorMessage;
+    QStringList m_warnings;
     QFuture<CreationResult> m_future;
     std::shared_ptr<pdf::PDFBatchCancelToken> m_cancelToken;
 };

@@ -1882,7 +1882,8 @@ void PDFEstimatorMainWindow::priceTakeoffRows()
         return;
     }
 
-    PDFPriceTakeoffDialog dialog(pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName), rows, this);
+    PDFPriceTakeoffDialog dialog(pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName), rows, this,
+                                 [this](const pdf::PDFEstimateLibrary& library) { return m_planSetWidget->calculateEstimate(library); });
     if (dialog.exec() == QDialog::Accepted && dialog.getPricedRowCount() > 0)
     {
         setPriceLibrary(dialog.getLibrary());

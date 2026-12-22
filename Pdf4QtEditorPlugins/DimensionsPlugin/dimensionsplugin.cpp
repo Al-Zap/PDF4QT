@@ -2263,16 +2263,26 @@ void DimensionsPlugin::createJoistGridController()
     m_joistGridController = new JoistGridController(m_widget, scaleFunction, this);
 }
 
+DimensionUnit DimensionsPlugin::getElevationUnit(const DimensionUnit& lengthUnit)
+{
+    const bool isMetric = lengthUnit.id == "mm" || lengthUnit.id == "cm" || lengthUnit.id == "m" || lengthUnit.id == "km";
+    const DimensionUnit unit = DimensionUnit::getLengthUnit(isMetric ? "m" : "ft");
+    return unit.isValid() ? unit : lengthUnit;
+}
+
 void DimensionsPlugin::createEarthworkController()
 {
     auto scaleFunction = [this](pdf::PDFInteger pageIndex, const QPointF& point)
     {
         EarthworkController::ScaleInfo info;
-        const DimensionsPluginSettings& settings = getSettings();
         ScaleSource source = ScaleSource::Default;
         const DimensionScale scale = getScaleForPoint(pageIndex, point, &source);
-        info.realPerPageUnit = getUserUnit(pageIndex) * scale.getScaleFactor() * settings.lengthUnit.scale;
-        info.unitSymbol = settings.lengthUnit.isFeetAndInches() ? tr("ft") : settings.lengthUnit.symbol;
+
+        // Elevations of a site plan are feet (meters on metric sheets), whatever unit is chosen
+        // for the lengths: a spot elevation 102.5 is not 102.5 inches, when lengths are shown in inches
+        const DimensionUnit elevationUnit = getElevationUnit(getSettings().lengthUnit);
+        info.realPerPageUnit = getUserUnit(pageIndex) * scale.getScaleFactor() * elevationUnit.scale;
+        info.unitSymbol = elevationUnit.symbol;
         info.scaleText = getScaleForDisplay(scale).getRatioText();
         if (source == ScaleSource::Default)
         {
@@ -3346,27 +3356,53 @@ std::vector<DimensionsPlugin::MeasurementAnnotation> DimensionsPlugin::getMeasur
 
 void DimensionsPlugin::offerMeasurementAnnotationsUpdate(const std::vector<MeasurementAnnotation>& annotations)
 {
-    if (annotations.empty() || !canCreateAnnotations())
+    if (!canCreateAnnotations())
     {
         return;
     }
 
     const std::vector<MeasurementAnnotation> changedAnnotations = getOutdatedMeasurements(annotations);
-    if (changedAnnotations.empty())
+
+    // Joists and grids were laid at the spacing of the previous scale, their count and length are of that scale
+    const std::vector<pdf::PDFObjectReference> staleLayouts = getStaleLayouts(changedAnnotations);
+
+    if (changedAnnotations.empty() && staleLayouts.empty())
     {
         return;
     }
 
-    const int count = int(changedAnnotations.size());
-    const bool isAllUnscaled = std::all_of(changedAnnotations.cbegin(), changedAnnotations.cend(), [](const MeasurementAnnotation& annotation) { return annotation.isUnscaled; });
+    QString question;
+    if (changedAnnotations.empty())
+    {
+        question = tr("Another scale was used to lay %n layout(s) of joists or grids. Lay the members again with the new scale?", nullptr, int(staleLayouts.size()));
+    }
+    else
+    {
+        const int count = int(changedAnnotations.size());
+        const bool isAllUnscaled = std::all_of(changedAnnotations.cbegin(), changedAnnotations.cend(), [](const MeasurementAnnotation& annotation) { return annotation.isUnscaled; });
+        question = isAllUnscaled ? tr("%n measurement(s) were drawn before the scale was set. Measure again with the new scale?", nullptr, count)
+                                 : tr("%n measurement(s) were made with another scale. Measure again with the new scale?", nullptr, count);
+    }
 
-    QMessageBox messageBox(QMessageBox::Question, tr("Scale"),
-                           isAllUnscaled ? tr("%n measurement(s) were drawn before the scale was set. Measure again with the new scale?", nullptr, count)
-                                         : tr("%n measurement(s) were made with another scale. Measure again with the new scale?", nullptr, count),
-                           QMessageBox::NoButton, m_widget);
-    messageBox.setInformativeText(tr("The lines stay where they are, only the measured values change. You can do it later in the Scale menu."));
-    QPushButton* measureButton = messageBox.addButton(tr("&Measure Again"), QMessageBox::AcceptRole);
-    messageBox.addButton(tr("&Keep Old Values"), QMessageBox::RejectRole);
+    // The members of the layouts move to the spacing of the new scale
+    QString information;
+    if (changedAnnotations.empty())
+    {
+        information = tr("The members are laid at their spacing in the new scale.");
+    }
+    else if (staleLayouts.empty())
+    {
+        information = tr("The lines stay where they are, only the measured values change. You can do it later in the Scale menu.");
+    }
+    else
+    {
+        information = tr("The measured lines stay where they are, only their values change. The members of %n layout(s) of joists or grids are laid again too. You can do it later in the Scale menu.", nullptr, int(staleLayouts.size()));
+    }
+
+    QMessageBox messageBox(QMessageBox::Question, tr("Scale"), question, QMessageBox::NoButton, m_widget);
+    messageBox.setInformativeText(information);
+    QPushButton* measureButton = messageBox.addButton(changedAnnotations.empty() ? tr("&Lay Again") : tr("&Measure Again"), QMessageBox::AcceptRole);
+    messageBox.addButton(changedAnnotations.empty() ? tr("&Keep Old Layouts") : tr("&Keep Old Values"), QMessageBox::RejectRole);
     messageBox.setDefaultButton(measureButton);
     messageBox.exec();
 
@@ -3376,9 +3412,25 @@ void DimensionsPlugin::offerMeasurementAnnotationsUpdate(const std::vector<Measu
     }
 }
 
+std::vector<pdf::PDFObjectReference> DimensionsPlugin::getStaleLayouts(const std::vector<MeasurementAnnotation>& changedAnnotations) const
+{
+    if (!m_joistGridController)
+    {
+        return std::vector<pdf::PDFObjectReference>();
+    }
+
+    std::set<pdf::PDFObjectReference> updatedAreas;
+    for (const MeasurementAnnotation& annotation : changedAnnotations)
+    {
+        updatedAreas.insert(annotation.reference);
+    }
+    return m_joistGridController->getStaleLayouts(updatedAreas);
+}
+
 void DimensionsPlugin::updateMeasurementAnnotations(const std::vector<MeasurementAnnotation>& annotations)
 {
-    if (annotations.empty())
+    const std::vector<pdf::PDFObjectReference> staleLayouts = getStaleLayouts(annotations);
+    if (annotations.empty() && staleLayouts.empty())
     {
         return;
     }
@@ -3408,6 +3460,12 @@ void DimensionsPlugin::updateMeasurementAnnotations(const std::vector<Measuremen
 
         builder->mergeTo(annotation.reference, factory.takeObject());
         builder->updateAnnotationAppearanceStreams(annotation.reference);
+    }
+
+    if (!staleLayouts.empty())
+    {
+        // After the measurements, so the layouts are laid at the new scale of their areas
+        m_joistGridController->updateLayouts(builder, staleLayouts);
     }
 
     modifier.markAnnotationsChanged();

@@ -2653,7 +2653,7 @@ void PDFProgramController::onActionWorkingAreaAllPagesTriggered()
         const QRectF area = m_workingArea->getArea(pageIndex);
         if (!area.isEmpty())
         {
-            m_workingArea->setAreaOfAllPages(area, true);
+            m_workingArea->setAreaOfAllPages(pageIndex, area, true);
             return;
         }
     }
@@ -3389,6 +3389,11 @@ void PDFProgramController::createDocumentFromFiles(const QStringList& files)
     if (dialog.exec() == QDialog::Accepted && !dialog.getCreatedFile().isEmpty())
     {
         requestOpenDocument(dialog.getCreatedFile());
+
+        if (!dialog.getWarnings().isEmpty())
+        {
+            QMessageBox::warning(m_mainWindow, tr("Create PDF from Files"), tr("The PDF file was created, but check it:") + QStringLiteral("\n\n") + dialog.getWarnings().join(QStringLiteral("\n\n")));
+        }
     }
 }
 
@@ -4289,6 +4294,9 @@ void PDFProgramController::setDocument(pdf::PDFModifiedDocument document, std::v
 
     updateTitle();
     m_mainWindowInterface->updateUI(true);
+
+    // The pages with the working areas can be removed (or come back by an undo)
+    updateWorkingAreaActions();
 
     for (const auto& plugin : m_loadedPlugins)
     {

@@ -26,6 +26,7 @@
 #include "pdfspaces.h"
 
 #include <QDate>
+#include <QDir>
 #include <QClipboard>
 #include <QGuiApplication>
 #include <QMenu>
@@ -51,6 +52,8 @@
 #include <QDoubleSpinBox>
 #include <QDialogButtonBox>
 #include <QStandardItemModel>
+#include <QStandardPaths>
+#include <QRegularExpression>
 #include <QStyledItemDelegate>
 
 #include <map>
@@ -514,6 +517,7 @@ void PDFEstimateWorksheetDialog::createSummaryPage(QTabWidget* tabWidget)
     connect(accountingButton, &QPushButton::clicked, this, [this]()
     {
         PDFAccountingExportDialog dialog(m_result, getQuoteJob(), this);
+        dialog.setDefaultFileName(getDefaultExportFileName(QString()));
         dialog.exec();
     });
 
@@ -1551,9 +1555,17 @@ void PDFEstimateWorksheetDialog::onContextMenu(const QPoint& point)
     menu.exec(m_view->viewport()->mapToGlobal(point));
 }
 
+QString PDFEstimateWorksheetDialog::getDefaultExportFileName(const QString& suffix) const
+{
+    const QString directory = m_exportDirectory.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) : m_exportDirectory;
+    QString baseName = getWorksheet().job.projectName.trimmed();
+    baseName.replace(QRegularExpression(QStringLiteral("[\\\\/:*?\"<>|\\x{0}-\\x{1F}]")), QStringLiteral("_"));
+    return QDir(directory).filePath((baseName.isEmpty() ? tr("Estimate") : baseName) + suffix);
+}
+
 void PDFEstimateWorksheetDialog::onExportXlsx()
 {
-    const QString fileName = QFileDialog::getSaveFileName(this, tr("Export Worksheet to Excel"), QString(), tr("Excel Workbook (*.xlsx)"));
+    const QString fileName = QFileDialog::getSaveFileName(this, tr("Export Worksheet to Excel"), getDefaultExportFileName(tr(" Bid") + QStringLiteral(".xlsx")), tr("Excel Workbook (*.xlsx)"));
     QString errorMessage;
     if (!fileName.isEmpty() && !exportXlsx(fileName, &errorMessage))
     {
@@ -1584,7 +1596,7 @@ void PDFEstimateWorksheetDialog::onExportProposal()
         }
     }
 
-    const QString fileName = QFileDialog::getSaveFileName(this, tr("Proposal Letter"), QString(), tr("Portable Document Format (*.pdf)"));
+    const QString fileName = QFileDialog::getSaveFileName(this, tr("Proposal Letter"), getDefaultExportFileName(tr(" Proposal") + QStringLiteral(".pdf")), tr("Portable Document Format (*.pdf)"));
     if (fileName.isEmpty())
     {
         return;

@@ -41,7 +41,10 @@ namespace pdf
 /// the sheet is dimmed or hidden (PlanSwift "crop view"). The areas are kept by the view
 /// only, the document is not changed. Areas are kept for the page objects, so they
 /// follow the pages, when the pages are moved. An area of all pages is used for pages
-/// without their own area.
+/// without their own area: it is the same part of the displayed sheet on every sheet
+/// (kept as fractions of the displayed page, so sheets of another rotation, size or
+/// origin of the page space show the same place). A page, which its area misses, is
+/// shown whole.
 class PDF4QTLIBWIDGETSSHARED_EXPORT PDFWorkingArea : public QObject, public IDocumentDrawInterface
 {
     Q_OBJECT
@@ -62,8 +65,12 @@ public:
     /// Sets the area of a page (page space). An empty rectangle removes the area of the page.
     void setArea(PDFInteger pageIndex, QRectF area);
 
-    /// Sets the area of all pages (pages with own areas keep them, unless \p replaceOwnAreas is set)
-    void setAreaOfAllPages(QRectF area, bool replaceOwnAreas);
+    /// Sets the area of all pages: the part of the displayed sheet, which the area is on its page
+    /// (pages with own areas keep them, unless \p replaceOwnAreas is set)
+    /// \param pageIndex Page of the area
+    /// \param area Area (page space of the page)
+    /// \param replaceOwnAreas Own areas of the pages are removed
+    void setAreaOfAllPages(PDFInteger pageIndex, QRectF area, bool replaceOwnAreas);
 
     /// Returns the area of the page (own area or the area of all pages), or an empty rectangle
     QRectF getArea(PDFInteger pageIndex) const;
@@ -71,8 +78,13 @@ public:
     /// Returns true, if the page has an own area (not the area of all pages)
     bool hasOwnArea(PDFInteger pageIndex) const;
 
-    /// Returns true, if some page has a working area
+    /// Returns true, if some page of the document has a working area (areas of removed pages
+    /// are kept for an undo, but they are not areas of the document)
     bool hasAnyArea() const;
+
+    /// Minimal size of a dragged working area on the screen (pixels). A smaller rectangle
+    /// is a click, not an area - it would hide the whole sheet.
+    static constexpr int MINIMAL_PICKED_SIZE = 8;
 
     /// Removes the area of the page (the area of all pages is removed too, so the page is shown whole)
     void clearArea(PDFInteger pageIndex);
@@ -105,7 +117,9 @@ private:
 
     QPointer<PDFDrawWidgetProxy> m_proxy;
     std::map<PDFObjectReference, QRectF> m_areas;
-    QRectF m_areaOfAllPages;
+    QRectF m_areaOfAllPages;                    ///< Fractions of the displayed page (origin at its top left corner)
+    PDFObjectReference m_areaOfAllPagesSource;  ///< Page, from which the area of all pages was taken
+    QRectF m_areaOfAllPagesSourceArea;          ///< Its area (page space)
     std::set<PDFObjectReference> m_wholePages;
     Mode m_mode = Mode::Dim;
 };

@@ -46,6 +46,7 @@
 #include <QPdfWriter>
 #include <QPageLayout>
 #include <QFontMetricsF>
+#include <QRegularExpression>
 
 #include <map>
 #include <algorithm>
@@ -1376,10 +1377,12 @@ QString PDFMarkupsList::escapeCsvField(const QString& fieldText)
     // The text comes from the document (comments, subjects), so it is prefixed
     // by an apostrophe, which makes it a plain text.
     QString text = fieldText;
-    // A negative number (an angle) stays a number
+    // A negative number (an angle, a decrease of the cost, also with a currency symbol
+    // and the separators of any locale) stays a number
+    static const QRegularExpression negativeNumberExpression(QStringLiteral("^-\\s?\\p{Sc}?\\s?\\d+([.,'\\x{2019}\\s]\\d+)*(\\s?[\\p{Sc}%])?$"), QRegularExpression::UseUnicodePropertiesOption);
     bool isNumber = false;
     text.toDouble(&isNumber);
-    const bool isNegativeNumber = isNumber && text.startsWith(QChar('-'));
+    const bool isNegativeNumber = text.startsWith(QChar('-')) && (isNumber || negativeNumberExpression.match(text).hasMatch());
     if (!text.isEmpty() && !isNegativeNumber && QStringLiteral("=+-@\t\r").contains(text.front()))
     {
         text.prepend(QChar('\''));
@@ -1944,12 +1947,30 @@ PDFXlsxWorkbook PDFMarkupsList::createTakeoffWorkbook(const PDFMarkupsListItems&
 
         // Each total is a named cell (LT_1_Count), the user's own sheets use the
         // names, so their formulas stay valid, when the rows of the summary move.
+        // A row measured in points (a sheet without a scale) does not take the plain
+        // name of a row, which has a real unit.
         QStringList usedNames;
-        auto createDefinedName = [&usedNames](const TakeoffRow& takeoffRow, const QString& quantityName)
+        auto createDefinedName = [&usedNames, &takeoffRows](const TakeoffRow& takeoffRow, const QString& quantityName)
         {
-            const QStringList candidates = { takeoffRow.label + QChar('_') + quantityName,
+            auto isUnscaled = [](const TakeoffRow& row)
+            {
+                return (row.quantity == TakeoffQuantity::Length && row.unit == PDFTranslationContext::tr("pt")) ||
+                       (row.quantity == TakeoffQuantity::Area && row.unit == PDFTranslationContext::tr("sq pt"));
+            };
+            const bool isUnscaledDuplicate = isUnscaled(takeoffRow) &&
+                                             std::any_of(takeoffRows.cbegin(), takeoffRows.cend(), [&](const TakeoffRow& other)
+            {
+                return other.label == takeoffRow.label && other.quantity == takeoffRow.quantity && !isUnscaled(other);
+            });
+
+            QStringList candidates = { takeoffRow.label + QChar('_') + quantityName,
                                              takeoffRow.label + QChar('_') + quantityName + QChar('_') + takeoffRow.unit,
                                              takeoffRow.label + QChar('_') + getKindName(takeoffRow.kind) + QChar('_') + quantityName + QChar('_') + takeoffRow.unit };
+            if (isUnscaledDuplicate)
+            {
+                candidates.removeFirst();
+            }
+
             QString name;
             for (const QString& candidate : candidates)
             {
