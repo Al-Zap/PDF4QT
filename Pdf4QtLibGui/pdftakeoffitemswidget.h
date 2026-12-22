@@ -258,8 +258,14 @@ public:
 
     void setDocument(const pdf::PDFModifiedDocument& document);
 
-    /// Sets the actions of the measuring tools of length and area items (Dimensions plugin)
-    void setMeasureActions(QAction* lengthAction, QAction* areaAction);
+    /// Sets the actions of the measuring tools of length and area items (Dimensions plugin).
+    /// The first action of each kind starts, when an item of the kind is drawn, the other
+    /// actions are further ways to draw the item (rectangle, cutouts, dynamic fill, arc...),
+    /// the item stays active, when the user switches between them.
+    void setMeasureActions(std::vector<QAction*> lengthActions, std::vector<QAction*> areaActions);
+
+    /// Returns the actions, which draw the items of the kind (the first one is the default)
+    const std::vector<QAction*>& getMeasureActions(pdf::PDFTakeoffItemKind kind) const;
 
     /// Returns the library of the items
     const pdf::PDFTakeoffItemLibrary& getLibrary() const { return m_library; }
@@ -368,6 +374,12 @@ public:
     /// Returns the tree of the items (used by the tests)
     QTreeWidget* getTreeWidget() const { return m_treeWidget; }
 
+    /// Returns the widget shown instead of the tree, when the library is empty (used by the tests)
+    QWidget* getEmptyLibraryWidget() const { return m_emptyLibraryWidget; }
+
+    /// Returns the buttons of the ways to draw the active item (used by the tests)
+    QWidget* getDrawModesWidget() const { return m_drawModesWidget; }
+
     /// Column of the quantities of the tree (count, length or area of the markups of the item)
     static constexpr int QuantityColumn = 2;
 
@@ -408,6 +420,8 @@ private:
     void updateTree();
     void updateActions();
     void updateActiveLabel();
+    void updateDrawModes();
+    bool isAnyMeasureActionChecked(pdf::PDFTakeoffItemKind kind) const;
     void applyQuantities();
     const pdf::PDFTakeoffItem* findItem(const QString& itemId) const;
     void onTreeContextMenu(const QPoint& pos);
@@ -448,8 +462,10 @@ private:
     QToolButton* m_moreButton;
     QAction* m_assignAction;
     QAction* m_countToolAction;
-    QAction* m_lengthAction = nullptr;
-    QAction* m_areaAction = nullptr;
+    std::vector<QAction*> m_lengthActions;
+    std::vector<QAction*> m_areaActions;
+    QWidget* m_drawModesWidget;
+    QWidget* m_emptyLibraryWidget;
     pdf::PDFPlaceMarkupTool* m_countTool = nullptr;
 
     QString m_activeItemId;

@@ -349,6 +349,18 @@ void DynamicFillTool::reset()
     Q_EMIT getProxy()->repaintNeeded();
 }
 
+bool DynamicFillTool::cancelPendingInput()
+{
+    // Escape removes the areas found so far, the tool stays active
+    if (!m_state.region.isEmpty() || !m_state.boundaries.empty())
+    {
+        reset();
+        return true;
+    }
+
+    return false;
+}
+
 void DynamicFillTool::keyPressEvent(QWidget* widget, QKeyEvent* event)
 {
     switch (event->key())

@@ -1227,10 +1227,16 @@ void PDFToolManager::keyPressEvent(QWidget* widget, QKeyEvent* event)
 {
     event->ignore();
 
-    // Escape key cancels current tool
+    // Escape key cancels the shape being drawn, then the current tool
     PDFWidgetTool* activeTool = getActiveTool();
     if (event->key() == Qt::Key_Escape && activeTool)
     {
+        if (activeTool->cancelPendingInput())
+        {
+            event->accept();
+            return;
+        }
+
         activeTool->setActive(false);
         event->accept();
         return;

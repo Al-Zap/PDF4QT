@@ -68,6 +68,7 @@
 #include <QTreeWidget>
 #include <QTreeWidgetItemIterator>
 
+#include <algorithm>
 #include <functional>
 #include <set>
 
@@ -1307,6 +1308,42 @@ PDFTakeoffItemsWidget::PDFTakeoffItemsWidget(PDFProgramController* programContro
     activeLayout->addWidget(m_activeLabel, 1);
     activeLayout->addWidget(m_stopButton);
 
+    // Ways to draw the active length or area item (polygon, rectangle, dynamic fill...)
+    m_drawModesWidget = new QWidget(this);
+    m_drawModesWidget->setObjectName("takeoffDrawModesWidget");
+    QHBoxLayout* drawModesLayout = new QHBoxLayout(m_drawModesWidget);
+    drawModesLayout->setContentsMargins(0, 0, 0, 0);
+    drawModesLayout->setSpacing(2);
+    m_drawModesWidget->setVisible(false);
+
+    // Library without items: the first steps are offered instead of an empty tree
+    m_emptyLibraryWidget = new QWidget(this);
+    m_emptyLibraryWidget->setObjectName("takeoffEmptyLibraryWidget");
+    {
+        QVBoxLayout* emptyLayout = new QVBoxLayout(m_emptyLibraryWidget);
+        emptyLayout->setContentsMargins(8, 16, 8, 16);
+        QLabel* emptyLabel = new QLabel(tr("<b>No takeoff items yet.</b><br>Takeoff items are the things you count and measure (poles, conduit, trench, paving). "
+                                           "Pick one, then click on the sheet: counts, lengths and areas are summed per item and priced in the estimate."), m_emptyLibraryWidget);
+        emptyLabel->setWordWrap(true);
+        QPushButton* starterButton = new QPushButton(tr("Load Starter Library..."), m_emptyLibraryWidget);
+        starterButton->setObjectName("takeoffEmptyStarterButton");
+        starterButton->setToolTip(tr("Site lighting and electrical items with their assemblies and prices, ready to draw"));
+        QPushButton* newItemButton = new QPushButton(tr("Create an Item..."), m_emptyLibraryWidget);
+        newItemButton->setObjectName("takeoffEmptyNewItemButton");
+        QPushButton* exampleButton = new QPushButton(tr("Add Example Items"), m_emptyLibraryWidget);
+        exampleButton->setObjectName("takeoffEmptyExampleButton");
+        connect(starterButton, &QPushButton::clicked, this, &PDFTakeoffItemsWidget::showTemplates);
+        connect(newItemButton, &QPushButton::clicked, this, [this]() { newItem(QString()); });
+        connect(exampleButton, &QPushButton::clicked, this, &PDFTakeoffItemsWidget::loadExample);
+        emptyLayout->addWidget(emptyLabel);
+        emptyLayout->addSpacing(8);
+        emptyLayout->addWidget(starterButton);
+        emptyLayout->addWidget(newItemButton);
+        emptyLayout->addWidget(exampleButton);
+        emptyLayout->addStretch(1);
+    }
+    m_emptyLibraryWidget->setVisible(false);
+
     QHBoxLayout* buttonsLayout = new QHBoxLayout();
     buttonsLayout->setContentsMargins(0, 0, 0, 0);
     buttonsLayout->addWidget(m_drawButton);
@@ -1321,7 +1358,9 @@ PDFTakeoffItemsWidget::PDFTakeoffItemsWidget(PDFProgramController* programContro
     layout->addWidget(m_searchEdit);
     layout->addLayout(buttonsLayout);
     layout->addWidget(m_treeWidget, 1);
+    layout->addWidget(m_emptyLibraryWidget, 1);
     layout->addLayout(activeLayout);
+    layout->addWidget(m_drawModesWidget);
 
     // Quantities are collected once after a series of changes (each click of a count places a marker)
     m_quantityTimer = new QTimer(this);
@@ -1617,26 +1656,51 @@ void PDFTakeoffItemsWidget::updateDocumentItems()
     }
 }
 
-void PDFTakeoffItemsWidget::setMeasureActions(QAction* lengthAction, QAction* areaAction)
+void PDFTakeoffItemsWidget::setMeasureActions(std::vector<QAction*> lengthActions, std::vector<QAction*> areaActions)
 {
-    for (QAction* action : { m_lengthAction, m_areaAction })
+    for (const std::vector<QAction*>* actions : { &m_lengthActions, &m_areaActions })
     {
-        if (action)
+        for (QAction* action : *actions)
         {
             disconnect(action, &QAction::toggled, this, &PDFTakeoffItemsWidget::onMeasureActionToggled);
         }
     }
 
-    m_lengthAction = lengthAction;
-    m_areaAction = areaAction;
+    auto removeNull = [](std::vector<QAction*>& actions) { actions.erase(std::remove(actions.begin(), actions.end(), nullptr), actions.end()); };
+    removeNull(lengthActions);
+    removeNull(areaActions);
+    m_lengthActions = std::move(lengthActions);
+    m_areaActions = std::move(areaActions);
 
-    for (QAction* action : { m_lengthAction, m_areaAction })
+    for (const std::vector<QAction*>* actions : { &m_lengthActions, &m_areaActions })
     {
-        if (action)
+        for (QAction* action : *actions)
         {
             connect(action, &QAction::toggled, this, &PDFTakeoffItemsWidget::onMeasureActionToggled);
         }
     }
+
+    updateDrawModes();
+}
+
+const std::vector<QAction*>& PDFTakeoffItemsWidget::getMeasureActions(pdf::PDFTakeoffItemKind kind) const
+{
+    static const std::vector<QAction*> noActions;
+    switch (kind)
+    {
+        case pdf::PDFTakeoffItemKind::Length:
+            return m_lengthActions;
+        case pdf::PDFTakeoffItemKind::Area:
+            return m_areaActions;
+        default:
+            return noActions;
+    }
+}
+
+bool PDFTakeoffItemsWidget::isAnyMeasureActionChecked(pdf::PDFTakeoffItemKind kind) const
+{
+    const std::vector<QAction*>& actions = getMeasureActions(kind);
+    return std::any_of(actions.cbegin(), actions.cend(), [](QAction* action) { return action->isChecked(); });
 }
 
 void PDFTakeoffItemsWidget::setLibrary(pdf::PDFTakeoffItemLibrary library)
@@ -1734,15 +1798,18 @@ bool PDFTakeoffItemsWidget::activateItem(const QString& itemId)
         case pdf::PDFTakeoffItemKind::Length:
         case pdf::PDFTakeoffItemKind::Area:
         {
-            QAction* action = item->kind == pdf::PDFTakeoffItemKind::Length ? m_lengthAction : m_areaAction;
+            const std::vector<QAction*>& actions = getMeasureActions(item->kind);
+            QAction* action = !actions.empty() ? actions.front() : nullptr;
             if (!action || !action->isEnabled())
             {
                 QMessageBox::information(this, tr("Takeoff Items"), tr("The measuring tools are not available. Turn on the Dimensions plugin in the settings."));
                 return false;
             }
 
+            // A tool of the kind already chosen by the user (a rectangle, dynamic fill)
+            // stays, otherwise the default tool of the kind starts
             m_activeItemId = item->id;
-            if (!action->isChecked())
+            if (!isAnyMeasureActionChecked(item->kind))
             {
                 action->trigger();
             }
@@ -1778,11 +1845,14 @@ void PDFTakeoffItemsWidget::deactivate()
         {
             toolManager->setActiveTool(nullptr);
         }
-        else if (QAction* action = kind == pdf::PDFTakeoffItemKind::Length ? m_lengthAction : (kind == pdf::PDFTakeoffItemKind::Area ? m_areaAction : nullptr))
+        else
         {
-            if (action->isChecked())
+            for (QAction* action : getMeasureActions(kind))
             {
-                action->trigger();
+                if (action->isChecked())
+                {
+                    action->trigger();
+                }
             }
         }
     }
@@ -2300,6 +2370,10 @@ void PDFTakeoffItemsWidget::updateTree()
     m_treeWidget->resizeColumnToContents(1);
     applyQuantities();
 
+    const bool isLibraryEmpty = m_library.items.empty() && m_documentItems.empty() && m_searchEdit->text().isEmpty();
+    m_treeWidget->setVisible(!isLibraryEmpty);
+    m_emptyLibraryWidget->setVisible(isLibraryEmpty);
+
     QTreeWidgetItem* current = PDFTakeoffItemsWidgetHelper::findTreeItem(m_treeWidget, currentId);
     if (!current && !currentFolder.isEmpty())
     {
@@ -2343,6 +2417,7 @@ void PDFTakeoffItemsWidget::updateActiveLabel()
     {
         m_activeLabel->setText(tr("Pick an item, then draw it on the sheet."));
         m_stopButton->setVisible(false);
+        updateDrawModes();
         return;
     }
 
@@ -2362,6 +2437,47 @@ void PDFTakeoffItemsWidget::updateActiveLabel()
 
     m_activeLabel->setText(tr("<b>Drawing %1</b> - %2").arg(item->name.toHtmlEscaped(), hint));
     m_stopButton->setVisible(true);
+    updateDrawModes();
+}
+
+void PDFTakeoffItemsWidget::updateDrawModes()
+{
+    const pdf::PDFTakeoffItem* item = getActiveItem();
+    const std::vector<QAction*>& actions = item ? getMeasureActions(item->kind) : getMeasureActions(pdf::PDFTakeoffItemKind::LastKind);
+
+    // Buttons of the actions of the kind; an action shows its checked state itself
+    QLayout* layout = m_drawModesWidget->layout();
+    while (QLayoutItem* layoutItem = layout->takeAt(0))
+    {
+        if (QWidget* widget = layoutItem->widget())
+        {
+            // The button may be just handling its click
+            widget->hide();
+            widget->setParent(nullptr);
+            widget->deleteLater();
+        }
+        delete layoutItem;
+    }
+
+    if (actions.size() < 2)
+    {
+        m_drawModesWidget->setVisible(false);
+        return;
+    }
+
+    QLabel* label = new QLabel(tr("Draw as:"), m_drawModesWidget);
+    layout->addWidget(label);
+    for (QAction* action : actions)
+    {
+        QToolButton* button = new QToolButton(m_drawModesWidget);
+        button->setObjectName(QString("takeoffDrawMode_%1").arg(action->objectName()));
+        button->setDefaultAction(action);
+        button->setAutoRaise(true);
+        button->setToolButtonStyle(action->icon().isNull() ? Qt::ToolButtonTextOnly : Qt::ToolButtonIconOnly);
+        layout->addWidget(button);
+    }
+    static_cast<QHBoxLayout*>(layout)->addStretch(1);
+    m_drawModesWidget->setVisible(true);
 }
 
 void PDFTakeoffItemsWidget::onTreeContextMenu(const QPoint& pos)
@@ -2438,12 +2554,19 @@ void PDFTakeoffItemsWidget::onMeasureActionToggled(bool checked)
         return;
     }
 
-    // The measuring tool of the active item was stopped (Esc, another tool)
+    // The measuring tool of the active item was stopped (Esc, another tool). The item
+    // stays active, when the user switched to another way of drawing it (a rectangle
+    // area instead of a polygon) - the new action is checked before the old one is
+    // unchecked by the tool manager.
     const pdf::PDFTakeoffItem* item = getActiveItem();
     QAction* action = qobject_cast<QAction*>(sender());
-    if (item && action && action == (item->kind == pdf::PDFTakeoffItemKind::Length ? m_lengthAction : m_areaAction))
+    if (item && action)
     {
-        deactivate();
+        const std::vector<QAction*>& actions = getMeasureActions(item->kind);
+        if (std::find(actions.cbegin(), actions.cend(), action) != actions.cend() && !isAnyMeasureActionChecked(item->kind))
+        {
+            deactivate();
+        }
     }
 }
 

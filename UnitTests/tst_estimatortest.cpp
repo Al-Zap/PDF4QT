@@ -51,6 +51,10 @@
 #include <QToolButton>
 #include <QTabWidget>
 #include <QTemporaryDir>
+#include <QMimeData>
+#include <QDropEvent>
+#include <QMenu>
+#include <QMenuBar>
 #include <QStandardItemModel>
 
 /// Estimating split from the editor into PDF4QT Estimator (Pdf4QtEstimator):
@@ -69,6 +73,7 @@ private slots:
     void openPdfCreatesJob();
     void openPdfUsesJobFile();
     void openPlanSet();
+    void recentJobsAndDroppedFiles();
     void reloadWhenFileSaved();
     void priceLibraryAndExports();
     void guideOfNewUser();
@@ -321,6 +326,78 @@ void EstimatorTest::openPlanSet()
     window->getPlanSetWidget()->waitForBackgroundWork();
     QCOMPARE(window->getPlanSetWidget()->getMarkups().size(), size_t(5));
     QCOMPARE(window->windowTitle(), QString("job"));
+}
+
+void EstimatorTest::recentJobsAndDroppedFiles()
+{
+    QDir(m_directory.path()).mkpath("recent");
+    const QString first = writeJobDocument(m_directory.filePath("recent/site.pdf"), 2, pdf::PDFEstimateWorksheet());
+    const QString second = writeJobDocument(m_directory.filePath("recent/building.pdf"), 3, pdf::PDFEstimateWorksheet());
+    QVERIFY(!first.isEmpty() && !second.isEmpty());
+    QSettings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName()).remove("Estimator/RecentFiles");
+
+    // Without a job the start page is shown instead of the empty estimate
+    {
+        std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> window = createEstimator();
+        QVERIFY(window->getStartWidget()->isVisibleTo(window.get()));
+        QVERIFY(!window->getEstimateView()->isVisibleTo(window.get()));
+        QCOMPARE(window->getRecentJobsList()->count(), 0);
+
+        QVERIFY(window->openFile(first));
+        window->getPlanSetWidget()->waitForBackgroundWork();
+        QVERIFY(!window->getStartWidget()->isVisibleTo(window.get()));
+        QVERIFY(window->getEstimateView()->isVisibleTo(window.get()));
+        QCOMPARE(window->getRecentFiles().size(), 1);
+        QVERIFY(pdf::PDFPlanSet::isSameFile(window->getRecentFiles().front(), first));
+
+        // The saved job is the newest, the file is listed once
+        const QString setFileName = m_directory.filePath("recent/site.pdf4qtset");
+        QVERIFY(window->getPlanSetWidget()->savePlanSet(setFileName, nullptr));
+        window->addRecentFile(setFileName);
+        window->addRecentFile(first);
+        QCOMPARE(window->getRecentFiles().size(), 2);
+        QVERIFY(pdf::PDFPlanSet::isSameFile(window->getRecentFiles().front(), first));
+        QVERIFY(window->askToSaveChanges());
+    }
+
+    // A new window lists the recent jobs and opens them, the menu has them too
+    {
+        std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> window = createEstimator();
+        QCOMPARE(window->getRecentJobsList()->count(), 2);
+        QMenu* recentMenu = window->findChild<QMenu*>("menuEstimatorRecentFiles");
+        QVERIFY(recentMenu);
+        Q_EMIT recentMenu->aboutToShow();
+        QCOMPARE(recentMenu->actions().size(), 2);
+        QVERIFY(recentMenu->actions().front()->text().contains("site.pdf"));
+
+        Q_EMIT window->getRecentJobsList()->itemActivated(window->getRecentJobsList()->item(1));
+        window->getPlanSetWidget()->waitForBackgroundWork();
+        QVERIFY(pdf::PDFPlanSet::isSameFile(window->getPlanSetWidget()->getPlanSet().getFileName(), m_directory.filePath("recent/site.pdf4qtset")));
+        QVERIFY(window->askToSaveChanges());
+    }
+
+    // Two dropped PDF files become one job
+    {
+        std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> window = createEstimator();
+        QMimeData mimeData;
+        mimeData.setUrls({ QUrl::fromLocalFile(first), QUrl::fromLocalFile(second), QUrl::fromLocalFile(m_directory.filePath("recent/notes.txt")) });
+        QDropEvent dropEvent(QPointF(10, 10), Qt::CopyAction, &mimeData, Qt::LeftButton, Qt::NoModifier);
+        dropEvent.ignore();
+        static_cast<QObject*>(window.get())->event(&dropEvent);
+        QTRY_COMPARE(window->getPlanSetWidget()->getPlanSet().getFileCount(), size_t(2));
+        window->getPlanSetWidget()->waitForBackgroundWork();
+        QTRY_COMPARE(window->getPlanSetWidget()->getMarkups().size(), size_t(5));
+
+        QVERIFY(dropEvent.isAccepted());
+
+        // Other files are not accepted
+        QMimeData textData;
+        textData.setUrls({ QUrl::fromLocalFile(m_directory.filePath("recent/notes.txt")) });
+        QDropEvent textEvent(QPointF(10, 10), Qt::CopyAction, &textData, Qt::LeftButton, Qt::NoModifier);
+        textEvent.ignore();
+        static_cast<QObject*>(window.get())->event(&textEvent);
+        QVERIFY(!textEvent.isAccepted());
+    }
 }
 
 void EstimatorTest::reloadWhenFileSaved()

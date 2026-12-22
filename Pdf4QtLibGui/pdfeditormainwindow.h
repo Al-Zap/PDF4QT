@@ -230,8 +230,8 @@ private:
     QAction* m_takeoffItemsAction = nullptr;
     QAction* m_typicalMultipliersAction = nullptr;
     QAction* m_openInEstimatorAction = nullptr;
-    QPointer<QAction> m_takeoffLengthAction;
-    QPointer<QAction> m_takeoffAreaAction;
+    std::vector<QPointer<QAction>> m_takeoffLengthActions;    ///< Tools drawing the length items, the first one is the default
+    std::vector<QPointer<QAction>> m_takeoffAreaActions;      ///< Tools drawing the area items, the first one is the default
     QAction* m_customStampsAction = nullptr;
     QMenu* m_stampMenu = nullptr;
     QList<QAction*> m_customStampActions;

@@ -38,6 +38,7 @@
 #include <QComboBox>
 #include <QSignalSpy>
 
+#include <algorithm>
 #include <array>
 #include <memory>
 #include <cmath>
@@ -67,6 +68,8 @@ private slots:
     void wireRunByTypedLength();
     void geometryDialogMeasuredLength();
     void geometryDialogUnitOfMeasurement();
+    void scaleWarningOfSheetWithoutScale();
+    void escapeCancelsShapeFirst();
 
 private:
     static std::unique_ptr<QKeyEvent> createKey(int key, const QString& text = QString(), Qt::KeyboardModifiers modifiers = Qt::NoModifier);
@@ -721,5 +724,81 @@ void LengthEntryTest::geometryDialogUnitOfMeasurement()
 }
 
 QTEST_MAIN(LengthEntryTest)
+
+void LengthEntryTest::scaleWarningOfSheetWithoutScale()
+{
+    LengthEntryFixture fixture(createSheet());
+    DimensionTool* tool = new DimensionTool(DimensionTool::Polyline, fixture.widget.getDrawWidgetProxy(), &fixture.toolAction, &fixture.widget);
+    tool->setSnapToDrawing(false);
+
+    // The left half of the sheet has no scale, the right half is a viewport with a scale
+    const QString warning = "This sheet has no scale yet";
+    std::vector<PDFInteger> askedPages;
+    tool->setScaleWarningProvider([&](PDFInteger pageIndex, QPointF point)
+    {
+        askedPages.push_back(pageIndex);
+        return point.x() < 300.0 ? warning : QString();
+    });
+    fixture.activate(tool);
+
+    // Before the first point: the place under the cursor
+    fixture.move(fixture.device(QPointF(100, 300)));
+    QCOMPARE(tool->getScaleWarning(0), warning);
+    QVERIFY(tool->getScaleWarning(1).isEmpty());
+    QVERIFY(std::all_of(askedPages.cbegin(), askedPages.cend(), [](PDFInteger pageIndex) { return pageIndex == 0; }));
+    fixture.move(fixture.device(QPointF(400, 300)));
+    QVERIFY(tool->getScaleWarning(0).isEmpty());
+
+    // After the first point: the scale of the first point is used by the measurement
+    fixture.pick(fixture.device(QPointF(100, 300)));
+    fixture.move(fixture.device(QPointF(400, 300)));
+    QCOMPARE(tool->getScaleWarning(0), warning);
+
+    // The warning is drawn next to the cursor
+    QVERIFY(!fixture.widget.getDrawWidget()->getWidget()->grab().isNull());
+
+    // Without the provider (or when calibrating) there is no warning
+    QAction calibrateAction;
+    QAction areaAction;
+    DimensionTool calibrateTool(DimensionTool::Calibrate, fixture.widget.getDrawWidgetProxy(), &calibrateAction, nullptr);
+    calibrateTool.setScaleWarningProvider([&warning](PDFInteger, QPointF) { return warning; });
+    QVERIFY(calibrateTool.getScaleWarning(0).isEmpty());
+    DimensionTool areaTool(DimensionTool::Area, fixture.widget.getDrawWidgetProxy(), &areaAction, nullptr);
+    QVERIFY(areaTool.getScaleWarning(0).isEmpty());
+}
+
+void LengthEntryTest::escapeCancelsShapeFirst()
+{
+    LengthEntryFixture fixture(createSheet());
+    DimensionTool* tool = new DimensionTool(DimensionTool::Polyline, fixture.widget.getDrawWidgetProxy(), &fixture.toolAction, &fixture.widget);
+    tool->setSnapToDrawing(false);
+    tool->setLengthScaleProvider([](PDFInteger, const QPointF&) { return PDFLengthEntry::Scale{ 0.5, "ft" }; });
+    fixture.activate(tool);
+
+    std::vector<Dimension> spy;
+    QObject::connect(tool, &DimensionTool::dimensionCreated, tool, [&spy](Dimension dimension) { spy.push_back(dimension); });
+
+    // Escape drops the unfinished polyline with its typed length, the tool stays
+    fixture.pick(fixture.device(QPointF(100, 300)));
+    fixture.pick(fixture.device(QPointF(200, 300)));
+    fixture.type("25");
+    QVERIFY(!tool->getLengthEntry().isEmpty());
+    QVERIFY(fixture.key(Qt::Key_Escape));
+    QCOMPARE(fixture.tools.getActiveTool(), tool);
+    QVERIFY(tool->getLengthEntry().isEmpty());
+    QVERIFY(!fixture.key(Qt::Key_Return, "\r"));
+    QVERIFY(spy.empty());
+
+    // A new polyline is drawn by the same tool
+    fixture.pick(fixture.device(QPointF(100, 400)));
+    fixture.pick(fixture.device(QPointF(200, 400)));
+    QVERIFY(fixture.key(Qt::Key_Return, "\r"));
+    QCOMPARE(spy.size(), size_t(1));
+    QCOMPARE(spy.front().getPolygon().size(), size_t(2));
+
+    // Nothing is drawn: Escape stops the tool
+    QVERIFY(fixture.key(Qt::Key_Escape));
+    QVERIFY(!fixture.tools.getActiveTool());
+}
 
 #include "tst_lengthentrytest.moc"
