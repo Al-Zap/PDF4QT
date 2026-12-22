@@ -588,6 +588,11 @@ QJsonObject PDFDocumentCreatorSettings::toJson() const
     }
 
     object[QStringLiteral("officeTimeoutSeconds")] = officeTimeoutSeconds;
+    object[QStringLiteral("cadScale")] = cad.scale;
+    object[QStringLiteral("cadPaperWidth")] = cad.paperSize.isValid() ? cad.paperSize.width() / 72.0 : 0.0;
+    object[QStringLiteral("cadPaperHeight")] = cad.paperSize.isValid() ? cad.paperSize.height() / 72.0 : 0.0;
+    object[QStringLiteral("cadUnit")] = int(cad.unit);
+    object[QStringLiteral("cadLayouts")] = cad.layouts;
     return object;
 }
 
@@ -633,6 +638,16 @@ PDFDocumentCreatorSettings PDFDocumentCreatorSettings::fromJson(const QJsonObjec
     }
 
     settings.officeTimeoutSeconds = qBound(10, object.value(QStringLiteral("officeTimeoutSeconds")).toInt(settings.officeTimeoutSeconds), 3600);
+
+    settings.cad.scale = object.value(QStringLiteral("cadScale")).toString(settings.cad.scale);
+    if (object.contains(QStringLiteral("cadPaperWidth")))
+    {
+        const PDFReal width = object.value(QStringLiteral("cadPaperWidth")).toDouble();
+        const PDFReal height = object.value(QStringLiteral("cadPaperHeight")).toDouble();
+        settings.cad.paperSize = width > 0.0 && height > 0.0 ? QSizeF(qMin(width, 200.0) * 72.0, qMin(height, 200.0) * 72.0) : QSizeF();
+    }
+    settings.cad.unit = PDFCadUnit(qBound(0, object.value(QStringLiteral("cadUnit")).toInt(int(settings.cad.unit)), int(PDFCadUnit::Meters)));
+    settings.cad.layouts = object.value(QStringLiteral("cadLayouts")).toBool(settings.cad.layouts);
     return settings;
 }
 
@@ -660,6 +675,72 @@ QStringList PDFDocumentCreator::getImageExtensions()
     return extensions;
 }
 
+QStringList PDFDocumentCreator::getCadExtensions()
+{
+    return { "dxf", "dwg" };
+}
+
+PDFOperationResult PDFDocumentCreator::createCadDocument(const QString& fileName, PDFDocument* document, QStringList* warnings, const PDFOperationControl* operationControl) const
+{
+    QString dxfFileName = fileName;
+    QTemporaryDir temporaryDirectory;
+
+    if (QFileInfo(fileName).suffix().compare(QLatin1String("dwg"), Qt::CaseInsensitive) == 0)
+    {
+        // DWG drawings are converted into DXF by the ODA File Converter
+        const QString converter = PDFCadImport::findDwgConverter();
+        if (converter.isEmpty())
+        {
+            return tr("The drawing '%1' can't be opened. %2 Alternatively, save the drawing as a DXF file in the CAD program.").arg(QDir::toNativeSeparators(fileName), PDFCadImport::getDwgConverterDescription());
+        }
+        if (!temporaryDirectory.isValid())
+        {
+            return tr("A temporary directory for the conversion can't be created.");
+        }
+
+        const QString inputDirectory = temporaryDirectory.filePath(QStringLiteral("in"));
+        const QString outputDirectory = temporaryDirectory.filePath(QStringLiteral("out"));
+        QDir().mkpath(inputDirectory);
+        QDir().mkpath(outputDirectory);
+        const QString copiedFile = QDir(inputDirectory).filePath(QStringLiteral("drawing.dwg"));
+        if (!QFile::copy(fileName, copiedFile))
+        {
+            return tr("The drawing '%1' can't be read.").arg(QDir::toNativeSeparators(fileName));
+        }
+
+        const PDFOperationResult conversion = PDFDocumentCreatorHelper::runProcess(converter,
+                                                                                  { QDir::toNativeSeparators(inputDirectory), QDir::toNativeSeparators(outputDirectory),
+                                                                                    QStringLiteral("ACAD2018"), QStringLiteral("DXF"), QStringLiteral("0"), QStringLiteral("1"),
+                                                                                    QStringLiteral("drawing.dwg") },
+                                                                                  m_settings.officeTimeoutSeconds, operationControl);
+        if (!conversion)
+        {
+            return tr("The drawing '%1' can't be converted. %2").arg(QDir::toNativeSeparators(fileName), conversion.getErrorMessage());
+        }
+
+        dxfFileName = QDir(outputDirectory).filePath(QStringLiteral("drawing.dxf"));
+        if (!QFileInfo::exists(dxfFileName))
+        {
+            return tr("The ODA File Converter did not convert the drawing '%1'.").arg(QDir::toNativeSeparators(fileName));
+        }
+    }
+
+    QFile file(dxfFileName);
+    if (!file.open(QFile::ReadOnly))
+    {
+        return tr("The file '%1' cannot be opened. %2").arg(QDir::toNativeSeparators(fileName), file.errorString());
+    }
+    const QByteArray data = file.readAll();
+    file.close();
+
+    const PDFOperationResult result = PDFCadImport::importDxf(data, QFileInfo(fileName).completeBaseName(), m_settings.cad, document, warnings, operationControl);
+    if (!result)
+    {
+        return tr("The drawing '%1' can't be opened. %2").arg(QDir::toNativeSeparators(fileName), result.getErrorMessage());
+    }
+    return true;
+}
+
 QStringList PDFDocumentCreator::getOfficeExtensions()
 {
     return { "doc", "docx", "docm", "dot", "dotx", "rtf", "odt",
@@ -678,6 +759,11 @@ PDFDocumentCreator::FileKind PDFDocumentCreator::getFileKind(const QString& file
     if (getImageExtensions().contains(extension))
     {
         return FileKind::Image;
+    }
+
+    if (getCadExtensions().contains(extension))
+    {
+        return FileKind::Cad;
     }
 
     static const QStringList wordExtensions = { "doc", "docx", "docm", "dot", "dotx", "rtf", "odt" };
@@ -725,8 +811,9 @@ QString PDFDocumentCreator::getFileDialogFilter(bool includePdf)
 
     const QStringList images = getImageExtensions();
     const QStringList office = getOfficeExtensions();
+    const QStringList cad = getCadExtensions();
 
-    QStringList all = images + office;
+    QStringList all = images + office + cad;
     if (includePdf)
     {
         all.prepend(QStringLiteral("pdf"));
@@ -740,6 +827,7 @@ QString PDFDocumentCreator::getFileDialogFilter(bool includePdf)
     }
     filters << tr("Images (%1)").arg(patterns(images));
     filters << tr("Office files (%1)").arg(patterns(office));
+    filters << tr("CAD drawings (%1)").arg(patterns(cad));
     filters << tr("All files (*.*)");
     return filters.join(QStringLiteral(";;"));
 }
@@ -1225,6 +1313,10 @@ PDFDocumentCreator::Result PDFDocumentCreator::createDocument(const QStringList&
             case FileKind::Excel:
             case FileKind::PowerPoint:
                 fileResult = createOfficeDocument(fileName, &document, operationControl);
+                break;
+
+            case FileKind::Cad:
+                fileResult = createCadDocument(fileName, &document, &result.warnings, operationControl);
                 break;
 
             case FileKind::Unsupported:

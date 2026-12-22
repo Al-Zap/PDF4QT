@@ -74,6 +74,11 @@ private:
     QCheckBox* m_bookmarkCheckBox = nullptr;
     QComboBox* m_officeConverterComboBox = nullptr;
     QLabel* m_officeConverterLabel = nullptr;
+    QComboBox* m_cadPaperComboBox = nullptr;
+    QComboBox* m_cadScaleComboBox = nullptr;
+    QComboBox* m_cadUnitComboBox = nullptr;
+    QCheckBox* m_cadLayoutsCheckBox = nullptr;
+    QLabel* m_cadConverterLabel = nullptr;
 };
 
 /// Dialog of the settings of the conversion of the images and the Office files in a batch
