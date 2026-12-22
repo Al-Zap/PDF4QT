@@ -1793,9 +1793,12 @@ QMenu* PDFEditorMainWindow::addPluginUserInterface(pdf::PDFPlugin* plugin,
         Helper::placeActions(m_ribbon->getGroup("measure", "measure", tr("Measure")), remainingActions, measureTools.mid(0, 4), measureTools.mid(4), texts);
         Helper::placeActions(m_ribbon->getGroup("measure", "multiply", tr("Shapes")), remainingActions,
                              { "dimensiontool_MultiplyAction", "dimensiontool_DrawingLineAction" },
-                             { "dimensiontool_OffsetAction", "dimensiontool_RoundCornersAction", "dimensiontool_ConvertMarkupAction" },
+                             { "dimensiontool_OffsetAction", "dimensiontool_RoundCornersAction", "dimensiontool_ConvertMarkupAction",
+                               "dimensiontool_JoistsAction", "dimensiontool_GridAction" },
                              { { "dimensiontool_MultiplyAction", tr("Multiply") },
                                { "dimensiontool_DrawingLineAction", tr("Pick Line") },
+                               { "dimensiontool_JoistsAction", tr("Joists") },
+                               { "dimensiontool_GridAction", tr("Grid") },
                                { "dimensiontool_OffsetAction", tr("Offset") },
                                { "dimensiontool_RoundCornersAction", tr("Round Corners") },
                                { "dimensiontool_ConvertMarkupAction", tr("Convert To") } });
