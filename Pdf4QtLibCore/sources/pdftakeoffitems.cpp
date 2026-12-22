@@ -30,6 +30,7 @@
 #include "pdfspaces.h"
 #include "pdfmarkupcolumns.h"
 
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -43,6 +44,7 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <map>
 #include <set>
 
 namespace pdf
@@ -671,6 +673,314 @@ QByteArray PDFTakeoffItemLibrary::toJson() const
     object["items"] = itemsArray;
 
     return QJsonDocument(object).toJson(QJsonDocument::Indented);
+}
+
+QString PDFTakeoffItemLibrary::getTableItemId(const QString& folder, const QString& name)
+{
+    const QString key = QString("%1/%2").arg(normalizeFolder(folder), name.simplified()).toCaseFolded();
+    return QString("table-%1").arg(QString::fromLatin1(QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha1).toHex().left(16)));
+}
+
+std::vector<QStringList> PDFTakeoffItemLibrary::toTable(const PDFEstimateLibrary* estimateLibrary) const
+{
+    // Property columns in the order of their first use, a column for each name and unit
+    std::vector<std::pair<QString, QString>> propertyColumns;
+    for (const PDFTakeoffItem& item : items)
+    {
+        for (const PDFTakeoffProperty& property : item.properties)
+        {
+            const QString key = PDFTakeoffItemsHelper::getNameKey(property.name);
+            if (std::none_of(propertyColumns.cbegin(), propertyColumns.cend(), [&key](const auto& column) { return PDFTakeoffItemsHelper::getNameKey(column.first) == key; }))
+            {
+                propertyColumns.emplace_back(property.name.simplified(), property.unit.simplified());
+            }
+        }
+    }
+
+    std::vector<QStringList> table;
+    QStringList header = { QStringLiteral("Folder"), QStringLiteral("Name"), QStringLiteral("Kind"), QStringLiteral("Unit"), QStringLiteral("Color"),
+                           QStringLiteral("Assembly"), QStringLiteral("Description"), QStringLiteral("Shape"), QStringLiteral("Size") };
+    for (const auto& [name, unit] : propertyColumns)
+    {
+        header << (unit.isEmpty() ? name : QString("%1 (%2)").arg(name, unit));
+    }
+    table.push_back(header);
+
+    std::vector<const PDFTakeoffItem*> sortedItems;
+    for (const PDFTakeoffItem& item : items)
+    {
+        sortedItems.push_back(&item);
+    }
+    std::stable_sort(sortedItems.begin(), sortedItems.end(), [](const PDFTakeoffItem* left, const PDFTakeoffItem* right)
+    {
+        return PDFStringUtils::isNaturallyLess(left->getPath(), right->getPath());
+    });
+
+    for (const PDFTakeoffItem* item : sortedItems)
+    {
+        QString assemblyName;
+        if (estimateLibrary && !item->assemblyId.isEmpty())
+        {
+            if (const PDFAssembly* assembly = estimateLibrary->findAssembly(item->assemblyId))
+            {
+                assemblyName = assembly->name;
+            }
+        }
+
+        static const char* units[] = { "EA", "LF", "SF" };
+        QStringList row = { item->folder, item->name, PDFTakeoffItems::getKindKey(item->kind),
+                            item->kind != PDFTakeoffItemKind::LastKind ? QString::fromLatin1(units[int(item->kind)]) : QString(),
+                            item->color.isValid() ? item->color.name() : QString(), assemblyName, item->description,
+                            item->kind == PDFTakeoffItemKind::Count ? PDFTakeoffItems::getShapeKey(item->shape) : QString(),
+                            item->kind == PDFTakeoffItemKind::Count ? QString::number(item->markerSize) : QString() };
+        for (const auto& column : propertyColumns)
+        {
+            const PDFTakeoffProperty* property = item->findProperty(column.first);
+            row << (property ? property->value : QString());
+        }
+        table.push_back(row);
+    }
+
+    return table;
+}
+
+PDFTakeoffItemLibrary PDFTakeoffItemLibrary::fromTable(const std::vector<QStringList>& rows,
+                                                       const PDFEstimateLibrary* estimateLibrary,
+                                                       QString* errorMessage,
+                                                       int* skippedRows)
+{
+    PDFTakeoffItemLibrary library;
+    if (skippedRows)
+    {
+        *skippedRows = 0;
+    }
+
+    enum Field { Name, Folder, Kind, Unit, Color, Assembly, Description, Shape, Size, Property };
+    auto getField = [](const QString& caption)
+    {
+        QString key = caption.simplified().toCaseFolded();
+        key.remove(QChar(' '));
+        key.remove(QChar('_'));
+        key.remove(QChar('.'));
+        static const std::vector<std::pair<QStringList, Field>> fields = {
+            { { "name", "item", "itemname", "takeoffitem", "takeoffitemname", "condition", "conditionname" }, Name },
+            { { "folder", "category", "group", "path", "section", "division" }, Folder },
+            { { "kind", "type", "takeofftype", "itemtype", "measurement", "measure" }, Kind },
+            { { "unit", "uom", "units", "unitofmeasure" }, Unit },
+            { { "color", "colour" }, Color },
+            { { "assembly", "assemblyname" }, Assembly },
+            { { "description", "desc", "notes", "note" }, Description },
+            { { "shape", "markershape", "symbol" }, Shape },
+            { { "size", "markersize" }, Size } };
+        for (const auto& [names, field] : fields)
+        {
+            if (names.contains(key))
+            {
+                return field;
+            }
+        }
+        return Property;
+    };
+
+    // Header: the first row with a column of the names (a description column is the name, when there is no name)
+    size_t headerRow = rows.size();
+    for (size_t i = 0; i < rows.size() && i < 20 && headerRow == rows.size(); ++i)
+    {
+        for (const QString& cell : rows[i])
+        {
+            if (getField(cell) == Name)
+            {
+                headerRow = i;
+                break;
+            }
+        }
+    }
+    bool descriptionIsName = false;
+    if (headerRow == rows.size())
+    {
+        for (size_t i = 0; i < rows.size() && i < 20 && headerRow == rows.size(); ++i)
+        {
+            for (const QString& cell : rows[i])
+            {
+                if (getField(cell) == Description)
+                {
+                    headerRow = i;
+                    descriptionIsName = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (headerRow == rows.size())
+    {
+        if (errorMessage)
+        {
+            *errorMessage = PDFTranslationContext::tr("The table has no column of the names of the items (Name, Item or Takeoff Item).");
+        }
+        return library;
+    }
+
+    struct Column
+    {
+        Field field = Property;
+        QString propertyName;
+        QString propertyUnit;
+    };
+    std::vector<Column> columns;
+    std::map<Field, int> fieldColumns;
+    for (const QString& caption : rows[headerRow])
+    {
+        Column column;
+        column.field = getField(caption);
+        if (descriptionIsName && column.field == Description)
+        {
+            column.field = Name;
+        }
+
+        if (column.field == Property)
+        {
+            // "Depth (in)" is the property Depth in inches
+            QString name = caption.simplified();
+            const qsizetype open = name.lastIndexOf(QChar('('));
+            if (open > 0 && name.endsWith(QChar(')')))
+            {
+                column.propertyUnit = name.mid(open + 1, name.size() - open - 2).trimmed();
+                name = name.left(open).trimmed();
+            }
+            column.propertyName = name;
+        }
+        else if (!fieldColumns.count(column.field))
+        {
+            fieldColumns[column.field] = int(columns.size());
+        }
+        columns.push_back(column);
+    }
+
+    auto getKind = [](const QString& text)
+    {
+        QString key = text.simplified().toCaseFolded();
+        key.remove(QChar(' '));
+        key.remove(QChar('.'));
+        static const QStringList counts = { "count", "each", "ea", "eac", "pcs", "pc", "no", "qty", "piece", "pieces", "unit", "units" };
+        static const QStringList lengths = { "length", "linear", "lf", "lft", "ft", "feet", "foot", "m", "meter", "meters", "line", "run", "segment", "lineal", "lnft" };
+        static const QStringList areas = { "area", "sf", "sqft", "squarefeet", "squarefoot", "sy", "sqyd", "squareyards", "sqm", "m2", "m²", "ft2", "ft²", "surface" };
+        if (counts.contains(key)) { return PDFTakeoffItemKind::Count; }
+        if (lengths.contains(key)) { return PDFTakeoffItemKind::Length; }
+        if (areas.contains(key)) { return PDFTakeoffItemKind::Area; }
+        return PDFTakeoffItemKind::LastKind;
+    };
+
+    std::set<QString> ids;
+    for (size_t i = headerRow + 1; i < rows.size(); ++i)
+    {
+        const QStringList& row = rows[i];
+        auto cell = [&row, &fieldColumns](Field field)
+        {
+            auto it = fieldColumns.find(field);
+            return it != fieldColumns.cend() && it->second < row.size() ? row[it->second].trimmed() : QString();
+        };
+
+        const QString name = cell(Name).simplified();
+        if (std::all_of(row.cbegin(), row.cend(), [](const QString& text) { return text.trimmed().isEmpty(); }))
+        {
+            continue;
+        }
+
+        PDFTakeoffItem item;
+        item.name = name;
+        item.folder = normalizeFolder(cell(Folder).replace(QChar('\\'), QChar('/')).replace(QChar('>'), QChar('/')));
+        item.id = getTableItemId(item.folder, item.name);
+        if (name.isEmpty() || !ids.insert(item.id).second)
+        {
+            if (skippedRows)
+            {
+                ++*skippedRows;
+            }
+            continue;
+        }
+
+        item.kind = getKind(cell(Kind));
+        if (item.kind == PDFTakeoffItemKind::LastKind)
+        {
+            item.kind = getKind(cell(Unit));
+        }
+        if (item.kind == PDFTakeoffItemKind::LastKind)
+        {
+            item.kind = PDFTakeoffItemKind::Count;
+        }
+
+        const QString colorText = cell(Color);
+        const QColor color = QColor::fromString(colorText.startsWith(QChar('#')) ? colorText : colorText.simplified().remove(QChar(' ')).toLower());
+        if (color.isValid())
+        {
+            item.color = color;
+        }
+
+        item.description = descriptionIsName ? QString() : cell(Description);
+        if (!cell(Shape).isEmpty())
+        {
+            item.shape = PDFTakeoffItems::getShapeFromKey(cell(Shape));
+        }
+        bool sizeOk = false;
+        const PDFReal size = cell(Size).toDouble(&sizeOk);
+        if (sizeOk && size >= 2.0 && size <= 200.0)
+        {
+            item.markerSize = size;
+        }
+
+        // Assembly of the price library by its name
+        const QString assemblyName = cell(Assembly);
+        if (estimateLibrary && !assemblyName.isEmpty())
+        {
+            const std::vector<const PDFAssembly*> assemblies = estimateLibrary->findAssembliesByName(assemblyName);
+            if (!assemblies.empty())
+            {
+                item.assemblyId = assemblies.front()->id;
+            }
+        }
+        else if (estimateLibrary)
+        {
+            item.assemblyId = PDFTakeoffItems::findAssemblyForItem(estimateLibrary, item.name, item.kind);
+        }
+
+        for (size_t columnIndex = 0; columnIndex < columns.size() && columnIndex < size_t(row.size()); ++columnIndex)
+        {
+            const Column& column = columns[columnIndex];
+            QString value = row[int(columnIndex)].trimmed();
+            if (value.size() > 1 && value.front() == QChar('\'') && QStringLiteral("=+-@").contains(value[1]))
+            {
+                // Formula written as a text by the CSV export
+                value.remove(0, 1);
+            }
+            if (column.field != Property || column.propertyName.isEmpty() || value.isEmpty() || item.findProperty(column.propertyName))
+            {
+                continue;
+            }
+
+            PDFTakeoffProperty property;
+            property.name = column.propertyName;
+            property.value = value;
+            property.unit = column.propertyUnit;
+            item.properties.push_back(std::move(property));
+        }
+
+        library.items.push_back(std::move(item));
+    }
+
+    for (const PDFTakeoffItem& item : library.items)
+    {
+        if (!item.folder.isEmpty() && !library.folders.contains(item.folder))
+        {
+            library.folders << item.folder;
+        }
+    }
+
+    if (library.items.empty() && errorMessage)
+    {
+        *errorMessage = PDFTranslationContext::tr("The table has no takeoff items.");
+    }
+    return library;
 }
 
 PDFTakeoffItemLibrary PDFTakeoffItemLibrary::fromJson(const QByteArray& data, bool* ok)
