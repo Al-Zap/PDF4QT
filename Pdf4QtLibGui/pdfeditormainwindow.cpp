@@ -2223,15 +2223,10 @@ void PDFEditorMainWindow::onOpenInEstimatorTriggered()
         return;
     }
 
-    // The estimator reads the takeoff from the file
+    // The estimator reads the takeoff from the file. The changes are saved without a question
+    // (the click asks for the takeoff as it is now), only a new document asks for its file name.
     if (m_programController->hasUnsavedChanges() || m_programController->getOriginalFileName().isEmpty())
     {
-        if (QMessageBox::question(this, tr("Open in Estimator"), tr("The estimator reads the takeoff from the saved file. Save the document now?"),
-                                  QMessageBox::Save | QMessageBox::Cancel, QMessageBox::Save) != QMessageBox::Save)
-        {
-            return;
-        }
-
         if (m_programController->getOriginalFileName().isEmpty())
         {
             m_programController->performSaveAs();
