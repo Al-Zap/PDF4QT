@@ -32,7 +32,12 @@
 #include <functional>
 
 class QLabel;
+class QListWidget;
+class QDropEvent;
+class QDragEnterEvent;
 class QTimer;
+class QMenu;
+class QMimeData;
 class QAction;
 class QTableView;
 class QTabWidget;
@@ -100,6 +105,19 @@ public:
     /// Returns false and shows the error, if the file can't be opened.
     bool openFile(const QString& fileName);
 
+    /// Opens dropped files: a single file as openFile, several PDF files as a new job
+    /// of these files. Returns false, if nothing has been opened.
+    bool openFiles(const QStringList& fileNames);
+
+    /// Jobs and PDF files opened or saved recently, the newest first
+    QStringList getRecentFiles() const;
+
+    /// Adds the file at the top of the recent jobs
+    void addRecentFile(const QString& fileName);
+
+    /// Maximal count of the recent jobs
+    static constexpr int MAX_RECENT_FILES = 12;
+
     /// Returns the set file listing the PDF file in the directory of the file
     /// (the set file of the same name first), or an empty string
     static QString findJobFile(const QString& pdfFileName);
@@ -140,9 +158,13 @@ public:
     QTableView* getEstimateView() const { return m_estimateView; }
     QStandardItemModel* getEstimateModel() const { return m_estimateModel; }
     QLabel* getTotalLabel() const { return m_totalLabel; }
+    QWidget* getStartWidget() const { return m_startWidget; }
+    QListWidget* getRecentJobsList() const { return m_recentJobsList; }
 
 protected:
     virtual void closeEvent(QCloseEvent* event) override;
+    virtual void dragEnterEvent(QDragEnterEvent* event) override;
+    virtual void dropEvent(QDropEvent* event) override;
 
 private:
     void createActions();
@@ -153,6 +175,10 @@ private:
     void updateWatchedFiles();
     void updateTitle();
     void updateTotal();
+    void updateStartPage();
+    void updateRecentFilesMenu();
+    void openRecentFile(const QString& fileName);
+    static QStringList getDroppedFiles(const QMimeData* mimeData);
     QString getDefaultExportFileName(const QString& suffix) const;
 
     PDFPlanSetWidget* m_planSetWidget = nullptr;
@@ -160,6 +186,9 @@ private:
     QTableView* m_estimateView = nullptr;
     QStandardItemModel* m_estimateModel = nullptr;
     QLabel* m_totalLabel = nullptr;
+    QWidget* m_startWidget = nullptr;
+    QListWidget* m_recentJobsList = nullptr;
+    QMenu* m_recentFilesMenu = nullptr;
     QFileSystemWatcher* m_fileSystemWatcher = nullptr;
     QTimer* m_reloadTimer = nullptr;
     QString m_estimateLibraryFileName;

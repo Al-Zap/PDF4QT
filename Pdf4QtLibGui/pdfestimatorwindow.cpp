@@ -53,6 +53,12 @@
 #include <QStandardPaths>
 #include <QStandardItemModel>
 #include <QFileSystemWatcher>
+#include <QListWidget>
+#include <QMimeData>
+#include <QPushButton>
+#include <QDropEvent>
+#include <QDragEnterEvent>
+#include <QUrl>
 
 #include <algorithm>
 
@@ -149,6 +155,7 @@ PDFEstimatorMainWindow::PDFEstimatorMainWindow(QWidget* parent) :
 {
     setObjectName("PDFEstimatorMainWindow");
     setAttribute(Qt::WA_DeleteOnClose, false);
+    setAcceptDrops(true);
 
     m_planSetWidget->setObjectName("estimatorPlanSetWidget");
     m_tabWidget->setObjectName("estimatorTabWidget");
@@ -166,8 +173,37 @@ PDFEstimatorMainWindow::PDFEstimatorMainWindow(QWidget* parent) :
     m_totalLabel->setWordWrap(true);
     m_totalLabel->setMinimumWidth(1);
 
+    // Start page shown instead of the empty estimate: open a job, recent jobs
+    m_startWidget = new QWidget(this);
+    m_startWidget->setObjectName("estimatorStartWidget");
+    {
+        QVBoxLayout* startLayout = new QVBoxLayout(m_startWidget);
+        QLabel* startLabel = new QLabel(tr("<h3>Start an estimate</h3>"
+                                           "<p>Open the PDF plan with the takeoff (counted and measured in PDF4QT Editor) or a job of several plans. "
+                                           "You can also drop PDF files onto this window - several files become one job.</p>"), m_startWidget);
+        startLabel->setWordWrap(true);
+        QPushButton* openButton = new QPushButton(tr("Open Job or PDF..."), m_startWidget);
+        openButton->setObjectName("estimatorStartOpenButton");
+        connect(openButton, &QPushButton::clicked, this, &PDFEstimatorMainWindow::onOpenTriggered);
+
+        m_recentJobsList = new QListWidget(m_startWidget);
+        m_recentJobsList->setObjectName("estimatorRecentJobsList");
+        m_recentJobsList->setToolTip(tr("Double-click a job to open it"));
+        connect(m_recentJobsList, &QListWidget::itemActivated, this, [this](QListWidgetItem* item) { openRecentFile(item->data(Qt::UserRole).toString()); });
+
+        QHBoxLayout* openLayout = new QHBoxLayout();
+        openLayout->addWidget(openButton);
+        openLayout->addStretch(1);
+        startLayout->addWidget(startLabel);
+        startLayout->addLayout(openLayout);
+        startLayout->addSpacing(pdf::PDFWidgetUtils::scaleDPI_y(this, 8));
+        startLayout->addWidget(new QLabel(tr("<b>Recent jobs</b>"), m_startWidget));
+        startLayout->addWidget(m_recentJobsList, 1);
+    }
+
     QWidget* estimatePage = new QWidget(m_tabWidget);
     QVBoxLayout* estimateLayout = new QVBoxLayout(estimatePage);
+    estimateLayout->addWidget(m_startWidget, 1);
     estimateLayout->addWidget(m_estimateView, 1);
     estimateLayout->addWidget(m_totalLabel);
     m_tabWidget->addTab(estimatePage, tr("Estimate"));
@@ -234,6 +270,9 @@ void PDFEstimatorMainWindow::createActions()
     saveAction->setShortcut(QKeySequence::Save);
     saveAction->setToolTip(tr("Save the job (files, takeoff items, job values and the estimate worksheet) into the set file"));
     fileMenu->addAction(tr("Save Job &As..."), this, [this]() { saveJob(true); })->setObjectName("actionEstimatorSaveAs");
+    m_recentFilesMenu = fileMenu->addMenu(tr("Open &Recent"));
+    m_recentFilesMenu->setObjectName("menuEstimatorRecentFiles");
+    connect(m_recentFilesMenu, &QMenu::aboutToShow, this, &PDFEstimatorMainWindow::updateRecentFilesMenu);
     fileMenu->addSeparator();
     QAction* reloadAction = fileMenu->addAction(tr("&Reload Takeoff"), m_planSetWidget, &PDFPlanSetWidget::refresh);
     reloadAction->setObjectName("actionEstimatorReload");
@@ -310,13 +349,23 @@ bool PDFEstimatorMainWindow::openFile(const QString& fileName)
     m_importWorksheetsPending = false;
     if (fileInfo.suffix().compare(pdf::PDFPlanSet::getFileSuffix(), Qt::CaseInsensitive) == 0)
     {
-        return m_planSetWidget->openPlanSet(fileInfo.absoluteFilePath());
+        const bool isOpened = m_planSetWidget->openPlanSet(fileInfo.absoluteFilePath());
+        if (isOpened)
+        {
+            addRecentFile(fileInfo.absoluteFilePath());
+        }
+        return isOpened;
     }
 
     const QString jobFileName = findJobFile(fileInfo.absoluteFilePath());
     if (!jobFileName.isEmpty())
     {
-        return m_planSetWidget->openPlanSet(jobFileName);
+        const bool isOpened = m_planSetWidget->openPlanSet(jobFileName);
+        if (isOpened)
+        {
+            addRecentFile(jobFileName);
+        }
+        return isOpened;
     }
 
     // A new job of the file, the estimate worksheet stored in the file is taken
@@ -324,7 +373,175 @@ bool PDFEstimatorMainWindow::openFile(const QString& fileName)
     planSet.addFile(fileInfo.absoluteFilePath());
     m_importWorksheetsPending = true;
     m_planSetWidget->setPlanSet(planSet);
+    addRecentFile(fileInfo.absoluteFilePath());
     return true;
+}
+
+bool PDFEstimatorMainWindow::openFiles(const QStringList& fileNames)
+{
+    if (fileNames.isEmpty())
+    {
+        return false;
+    }
+
+    if (fileNames.size() == 1)
+    {
+        return openFile(fileNames.front());
+    }
+
+    // A job among the files is opened, the PDF files become a new job
+    for (const QString& fileName : fileNames)
+    {
+        if (QFileInfo(fileName).suffix().compare(pdf::PDFPlanSet::getFileSuffix(), Qt::CaseInsensitive) == 0)
+        {
+            return openFile(fileName);
+        }
+    }
+
+    if (!askToSaveChanges())
+    {
+        return false;
+    }
+
+    pdf::PDFPlanSet planSet;
+    for (const QString& fileName : fileNames)
+    {
+        const QFileInfo fileInfo(fileName);
+        if (fileInfo.exists() && fileInfo.suffix().compare(QLatin1String("pdf"), Qt::CaseInsensitive) == 0)
+        {
+            planSet.addFile(fileInfo.absoluteFilePath());
+        }
+    }
+
+    if (planSet.isEmpty())
+    {
+        return false;
+    }
+
+    m_importWorksheetsPending = true;
+    m_planSetWidget->setPlanSet(planSet);
+    return true;
+}
+
+QStringList PDFEstimatorMainWindow::getRecentFiles() const
+{
+    QSettings settings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName());
+    return settings.value("Estimator/RecentFiles").toStringList();
+}
+
+void PDFEstimatorMainWindow::addRecentFile(const QString& fileName)
+{
+    const QString absoluteFileName = QFileInfo(fileName).absoluteFilePath();
+    QStringList files = getRecentFiles();
+    files.erase(std::remove_if(files.begin(), files.end(), [&absoluteFileName](const QString& file) { return pdf::PDFPlanSet::isSameFile(file, absoluteFileName); }), files.end());
+    files.prepend(absoluteFileName);
+    while (files.size() > MAX_RECENT_FILES)
+    {
+        files.removeLast();
+    }
+
+    QSettings settings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName());
+    settings.setValue("Estimator/RecentFiles", files);
+    updateStartPage();
+}
+
+void PDFEstimatorMainWindow::openRecentFile(const QString& fileName)
+{
+    if (!QFileInfo::exists(fileName))
+    {
+        QMessageBox::warning(this, tr("Open Recent"), tr("The file '%1' no longer exists, it is removed from the recent jobs.").arg(QDir::toNativeSeparators(fileName)));
+        QStringList files = getRecentFiles();
+        files.removeAll(fileName);
+        QSettings settings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName());
+        settings.setValue("Estimator/RecentFiles", files);
+        updateStartPage();
+        return;
+    }
+
+    openFile(fileName);
+}
+
+void PDFEstimatorMainWindow::updateRecentFilesMenu()
+{
+    m_recentFilesMenu->clear();
+    const QStringList files = getRecentFiles();
+    int index = 1;
+    for (const QString& fileName : files)
+    {
+        const QString text = index < 10 ? QString("&%1 %2").arg(index).arg(QFileInfo(fileName).fileName()) : QFileInfo(fileName).fileName();
+        QAction* action = m_recentFilesMenu->addAction(text, this, [this, fileName]() { openRecentFile(fileName); });
+        action->setToolTip(QDir::toNativeSeparators(fileName));
+        action->setStatusTip(QDir::toNativeSeparators(fileName));
+        ++index;
+    }
+
+    if (files.isEmpty())
+    {
+        m_recentFilesMenu->addAction(tr("(No recent jobs)"))->setEnabled(false);
+    }
+}
+
+void PDFEstimatorMainWindow::updateStartPage()
+{
+    const bool isEmpty = m_planSetWidget->getPlanSet().isEmpty();
+    m_startWidget->setVisible(isEmpty);
+    m_estimateView->setVisible(!isEmpty);
+
+    m_recentJobsList->clear();
+    for (const QString& fileName : getRecentFiles())
+    {
+        const QFileInfo fileInfo(fileName);
+        const bool isJob = fileInfo.suffix().compare(pdf::PDFPlanSet::getFileSuffix(), Qt::CaseInsensitive) == 0;
+        QListWidgetItem* item = new QListWidgetItem(QString("%1    %2").arg(fileInfo.completeBaseName(), QDir::toNativeSeparators(fileInfo.absolutePath())), m_recentJobsList);
+        item->setData(Qt::UserRole, fileName);
+        item->setToolTip(isJob ? tr("Job: %1").arg(QDir::toNativeSeparators(fileName)) : tr("PDF plan: %1").arg(QDir::toNativeSeparators(fileName)));
+        if (!fileInfo.exists())
+        {
+            item->setForeground(m_recentJobsList->palette().brush(QPalette::Disabled, QPalette::Text));
+        }
+    }
+}
+
+QStringList PDFEstimatorMainWindow::getDroppedFiles(const QMimeData* mimeData)
+{
+    QStringList files;
+    if (!mimeData || !mimeData->hasUrls())
+    {
+        return files;
+    }
+
+    for (const QUrl& url : mimeData->urls())
+    {
+        const QString fileName = url.toLocalFile();
+        const QString suffix = QFileInfo(fileName).suffix();
+        if (!fileName.isEmpty() &&
+            (suffix.compare(QLatin1String("pdf"), Qt::CaseInsensitive) == 0 || suffix.compare(pdf::PDFPlanSet::getFileSuffix(), Qt::CaseInsensitive) == 0))
+        {
+            files << fileName;
+        }
+    }
+
+    return files;
+}
+
+void PDFEstimatorMainWindow::dragEnterEvent(QDragEnterEvent* event)
+{
+    if (!getDroppedFiles(event->mimeData()).isEmpty())
+    {
+        event->acceptProposedAction();
+    }
+}
+
+void PDFEstimatorMainWindow::dropEvent(QDropEvent* event)
+{
+    const QStringList files = getDroppedFiles(event->mimeData());
+    if (!files.isEmpty())
+    {
+        event->acceptProposedAction();
+
+        // The drop is finished first, the opening may ask questions
+        QTimer::singleShot(0, this, [this, files]() { openFiles(files); });
+    }
 }
 
 QString PDFEstimatorMainWindow::findJobFile(const QString& pdfFileName)
@@ -398,6 +615,8 @@ bool PDFEstimatorMainWindow::saveJob(bool saveAs)
         return false;
     }
 
+    addRecentFile(fileName);
+
     return true;
 }
 
@@ -431,6 +650,7 @@ void PDFEstimatorMainWindow::updateEstimate()
     PDFMarkupsListWidget::fillEstimateModel(m_estimateModel, m_estimate);
     m_estimateView->resizeColumnsToContents();
     updateTotal();
+    updateStartPage();
 }
 
 void PDFEstimatorMainWindow::updateTotal()

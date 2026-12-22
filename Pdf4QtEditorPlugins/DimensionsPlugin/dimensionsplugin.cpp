@@ -299,6 +299,14 @@ void DimensionsPlugin::setWidget(pdf::PDFWidget* widget)
             }
             return getDimensionText(previewDimension);
         });
+        tool->setScaleWarningProvider([this](pdf::PDFInteger pageIndex, QPointF point)
+        {
+            // A sheet without any scale is measured by the default scale of the settings,
+            // which is rarely the scale of the drawing
+            ScaleSource source = ScaleSource::Default;
+            getScaleForPoint(pageIndex, point, &source);
+            return source == ScaleSource::Default ? tr("This sheet has no scale yet - press S to calibrate it,\nor set it by Drawing Scale or Auto Scale (Measure tab)") : QString();
+        });
         tool->setLengthScaleProvider([this](pdf::PDFInteger pageIndex, const QPointF& point)
         {
             // Typed lengths are in the units of the measurements, at the scale of the place

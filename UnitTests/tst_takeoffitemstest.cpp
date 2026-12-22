@@ -49,6 +49,7 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QTemporaryDir>
+#include <QToolButton>
 #include <QTreeWidget>
 
 using namespace pdf;
@@ -1582,8 +1583,16 @@ void TakeoffItemsTest::editorWindow()
     PDFTakeoffItem trench = createItem("Trench", PDFTakeoffItemKind::Length, "Site Work");
     PDFTakeoffItem paving = createItem("Paving", PDFTakeoffItemKind::Area, "Site Work");
     library.items = { pole, trench, paving };
+    // Empty library: the first steps are offered instead of an empty tree
+    widget->setLibrary(PDFTakeoffItemLibrary());
+    QVERIFY(widget->getEmptyLibraryWidget()->isVisibleTo(widget));
+    QVERIFY(!widget->getTreeWidget()->isVisibleTo(widget));
+    QVERIFY(widget->getEmptyLibraryWidget()->findChild<QPushButton*>("takeoffEmptyStarterButton"));
+
     widget->setLibrary(library);
     QCOMPARE(PDFTakeoffItemLibrary::load(), library);
+    QVERIFY(!widget->getEmptyLibraryWidget()->isVisibleTo(widget));
+    QVERIFY(widget->getTreeWidget()->isVisibleTo(widget));
 
     // Tree: folders and items
     widget->setCurrentItemId(pole.id);
@@ -1642,6 +1651,47 @@ void TakeoffItemsTest::editorWindow()
         QVERIFY(areaAction->isChecked());
         QVERIFY(!polylineAction->isChecked());
         QCOMPARE(widget->getActiveItem()->id, paving.id);
+
+        // Other ways to draw an area (rectangle, dynamic fill) keep the item, their buttons are in the panel
+        QAction* rectangleAction = findPluginAction("dimensiontool_RectangleAreaAction");
+        QAction* dynamicFillAction = findPluginAction("dimensiontool_DynamicFillAction");
+        QVERIFY(rectangleAction && dynamicFillAction);
+        QVERIFY(widget->getDrawModesWidget()->isVisibleTo(widget));
+        QToolButton* rectangleButton = widget->getDrawModesWidget()->findChild<QToolButton*>("takeoffDrawMode_dimensiontool_RectangleAreaAction");
+        QVERIFY(rectangleButton);
+        QVERIFY(!widget->getDrawModesWidget()->findChild<QToolButton*>("takeoffDrawMode_dimensiontool_PolylineAction"));
+        rectangleButton->click();
+        QVERIFY(rectangleAction->isChecked());
+        QVERIFY(!areaAction->isChecked());
+        QCOMPARE(widget->getActiveItem()->id, paving.id);
+        {
+            PDFDocumentBuilder builder(controller->getDocument());
+            const PDFObjectReference newArea = builder.createAnnotationPolygon(test.page, QPolygonF({ QPointF(400, 100), QPointF(472, 100), QPointF(472, 172), QPointF(400, 172) }), 1.0, QColor(), Qt::green, "Alice", "Rectangle Area", QString());
+            setEntry(builder, newArea, "IT", PDFObject::createName("PolygonDimension"));
+            setEntry(builder, newArea, "Measure", createMeasure(1.0 / 72.0));
+            PDFDocumentPointer pointer(new PDFDocument(builder.build()));
+            controller->onDocumentModified(PDFModifiedDocument(std::move(pointer), controller->getOptionalContentActivity(), PDFModifiedDocument::Annotation));
+            QCOMPARE(PDFTakeoffItems::getAssignment(controller->getDocument(), newArea).id, paving.id);
+        }
+
+        dynamicFillAction->trigger();
+        QVERIFY(dynamicFillAction->isChecked());
+        QCOMPARE(widget->getActiveItem()->id, paving.id);
+
+        // Drawn again: the chosen way stays
+        QVERIFY(widget->activateItem(paving.id));
+        QVERIFY(dynamicFillAction->isChecked());
+        QVERIFY(!areaAction->isChecked());
+
+        // A tool of another kind stops the item
+        polylineAction->trigger();
+        QVERIFY(!widget->getActiveItem());
+        QVERIFY(!widget->getDrawModesWidget()->isVisibleTo(widget));
+        polylineAction->trigger();
+        QVERIFY(!polylineAction->isChecked());
+
+        QVERIFY(widget->activateItem(paving.id));
+        QVERIFY(areaAction->isChecked());
 
         // The measuring tool stopped: no item, new markups stay without an item
         areaAction->trigger();

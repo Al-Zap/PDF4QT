@@ -87,6 +87,7 @@ public:
     static std::vector<Dimension> createDimensions(const pdf::PDFDynamicFillRegion& region, pdf::PDFInteger pageIndex, pdf::PDFReal userUnit);
 
     virtual void keyPressEvent(QWidget* widget, QKeyEvent* event) override;
+    virtual bool cancelPendingInput() override;
     virtual void mousePressEvent(QWidget* widget, QMouseEvent* event) override;
     virtual void mouseReleaseEvent(QWidget* widget, QMouseEvent* event) override;
     virtual void mouseDoubleClickEvent(QWidget* widget, QMouseEvent* event) override;
