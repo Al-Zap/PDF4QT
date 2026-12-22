@@ -176,7 +176,7 @@ PDFQuoteCheckIssues PDFQuoteCheck::check(const PDFWorksheetResult& result, const
     // Drawings
     if (inputs.unscaledMeasurements > 0)
     {
-        add(PDFQuoteCheckIssue::Severity::Warning, PDFTranslationContext::tr("%n measurement(s) were drawn on sheets without a scale, so the quantities are sizes on the paper - set the scale in the editor (Measure > Auto Scale) and measure again.", nullptr, inputs.unscaledMeasurements));
+        add(PDFQuoteCheckIssue::Severity::Warning, PDFTranslationContext::tr("%n measurement(s) were drawn on sheets without a scale, so the quantities are sizes on the paper - set the scale in the editor (Measure > Auto Scale) and choose Measure Again.", nullptr, inputs.unscaledMeasurements));
     }
     if (inputs.missingSheets > 0)
     {

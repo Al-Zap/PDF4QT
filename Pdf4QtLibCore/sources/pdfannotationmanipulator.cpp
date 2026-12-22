@@ -1811,6 +1811,56 @@ bool PDFAnnotationManipulator::updateMeasurement(PDFDocumentBuilder* builder, PD
     return true;
 }
 
+bool PDFAnnotationManipulator::setMeasure(PDFDocumentBuilder* builder, PDFObjectReference annotation, const PDFObject& measure)
+{
+    if (!builder || !annotation.isValid())
+    {
+        return false;
+    }
+
+    const PDFObjectStorage* storage = builder->getStorage();
+    const PDFAnnotationPtr parsedAnnotation = PDFAnnotation::parse(storage, annotation);
+    const PDFMeasure newMeasure = PDFMeasure::parse(storage, measure);
+    if (!parsedAnnotation || !newMeasure.isRectilinear() || newMeasure.getUnitsPerUserSpaceUnit() <= 0.0)
+    {
+        return false;
+    }
+
+    const PDFDictionary* dictionary = storage->getDictionaryFromObject(storage->getObject(annotation));
+    PDFMeasure oldMeasure = PDFMeasure::parse(storage, dictionary->get("Measure"));
+    const bool isOldMeasureValid = oldMeasure.isRectilinear() && oldMeasure.getUnitsPerUserSpaceUnit() > 0.0;
+    if (!isOldMeasureValid)
+    {
+        oldMeasure = PDFMeasure();
+    }
+
+    const std::vector<MeasuredValue> oldValues = getMeasuredValues(parsedAnnotation.data(), oldMeasure);
+    const std::vector<MeasuredValue> newValues = getMeasuredValues(parsedAnnotation.data(), newMeasure);
+    if (oldValues.empty())
+    {
+        return false;
+    }
+
+    const QString contents = parsedAnnotation->getContents();
+    const QString newContents = updateMeasurementText(contents, isOldMeasureValid, oldValues, newValues);
+
+    PDFObjectFactory factory;
+    factory.beginDictionary();
+    factory.beginDictionaryItem("Measure");
+    factory << measure;
+    factory.endDictionaryItem();
+    if (newContents != contents)
+    {
+        factory.beginDictionaryItem("Contents");
+        factory << newContents;
+        factory.endDictionaryItem();
+    }
+    factory.endDictionary();
+    builder->mergeTo(annotation, factory.takeObject());
+    builder->updateAnnotationAppearanceStreams(annotation);
+    return true;
+}
+
 PDFObjectReference PDFAnnotationManipulator::addReply(PDFDocumentBuilder* builder, PDFObjectReference annotation, const QString& author, const QString& contents)
 {
     if (!builder || contents.trimmed().isEmpty())

@@ -21,11 +21,13 @@
 // SOFTWARE.
 
 #include "pdfactioncombobox.h"
+#include "pdfagentconnection.h"
 #include "pdfapplicationtranslator.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfdocumentwriter.h"
 #include "pdfeditormainwindow.h"
 #include "pdfeditortabwindow.h"
+#include "pdfmarkupslist.h"
 #include "pdfprogramcontroller.h"
 #include "pdfrecentfilemanager.h"
 #include "pdfribbon.h"
@@ -34,8 +36,11 @@
 #include <QtTest>
 #include <QAction>
 #include <QDir>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QLabel>
 #include <QListWidget>
+#include <QMenu>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSettings>
@@ -52,7 +57,8 @@
 /// (PDFEnglishPluralTranslator), search of the commands (PDFActionComboBox), start page
 /// of an empty tab (PDFStartPageWidget), question about unsaved changes, message about
 /// a document, which can't be opened, one status bar in the window with the tabs, named
-/// buttons of the measuring tools and more files opened at once.
+/// buttons of the measuring tools, more files opened at once and measurements, which are
+/// measured again, when the scale of the sheet is set after them.
 class UserInterfaceTest : public QObject
 {
     Q_OBJECT
@@ -82,6 +88,7 @@ private slots:
     void oneStatusBarWithTabs();
     void measuringToolsHaveNames();
     void moreFilesOpenedAtOnce();
+    void measurementsFollowLateScale();
 
 private:
     /// Message box answered by the test
@@ -98,6 +105,9 @@ private:
     void openAndWait(const QString& fileName);
     pdfviewer::PDFEditorMainWindow* editor() const { return m_window->getCurrentEditor(); }
     void answerMessageBox(Answer& answer, const QString& buttonText);
+    void useTool(const QString& name, const QJsonObject& input);
+    void setSheetScale(double feetPerInch);
+    pdf::PDFMarkupsListItems getMarkups() const;
     static bool hasDocument(pdfviewer::PDFEditorMainWindow* editor);
     static bool isPluginLoaded(const pdfviewer::PDFEditorMainWindow* editor);
     static QString writeDocument(const QString& fileName);
@@ -522,6 +532,137 @@ void UserInterfaceTest::moreFilesOpenedAtOnce()
     QCOMPARE(m_window->getTabWidget()->tabText(0), QString("a.pdf"));
     QCOMPARE(m_window->getTabWidget()->tabText(1), QString("b.pdf"));
     QCOMPARE(m_window->getTabWidget()->tabText(2), QString("c.pdf"));
+}
+
+void UserInterfaceTest::useTool(const QString& name, const QJsonObject& input)
+{
+    pdfviewer::PDFAgentController* controller = m_window->getAgentController();
+    const pdf::PDFAssistantTools tools = controller->createEditorTools(editor());
+    const auto it = std::find_if(tools.cbegin(), tools.cend(), [&name](const pdf::PDFAssistantTool& tool) { return tool.name == name; });
+    QVERIFY2(it != tools.cend(), qPrintable(name));
+
+    const std::shared_ptr<pdf::PDFAssistantToolContext> context = controller->getAgentContext();
+    const pdf::PDFAssistantToolResult result = it->handler(*context, input);
+    QVERIFY2(!result.error, qPrintable(result.text));
+}
+
+void UserInterfaceTest::setSheetScale(double feetPerInch)
+{
+    useTool("set_sheet_scale", QJsonObject({ { "page", 1 }, { "paper_value", 1 }, { "paper_unit", "in" }, { "real_value", feetPerInch }, { "real_unit", "ft" } }));
+}
+
+pdf::PDFMarkupsListItems UserInterfaceTest::getMarkups() const
+{
+    return pdf::PDFMarkupsList::collect(editor()->getProgramController()->getDocument());
+}
+
+void UserInterfaceTest::measurementsFollowLateScale()
+{
+    createWindow();
+    openAndWait(writeDocument(m_directory.filePath("late-scale.pdf")));
+    if (!isPluginLoaded(editor()))
+    {
+        QSKIP("The Dimensions plugin is not available.");
+    }
+
+    // Two lines (421 pt long) and an area drawn before the scale is set, the text of the second line is edited
+    const QJsonArray firstPoint({ 0.1, 0.5 });
+    const QJsonArray secondPoint({ 0.6, 0.5 });
+    const QJsonArray thirdPoint({ 0.6, 0.7 });
+    useTool("add_measurement", QJsonObject({ { "page", 1 }, { "kind", "length" }, { "points", QJsonArray({ firstPoint, secondPoint }) } }));
+    const pdf::PDFObjectReference plainLine = getMarkups().front().annotation;
+    useTool("add_measurement", QJsonObject({ { "page", 1 }, { "kind", "length" }, { "points", QJsonArray({ firstPoint, secondPoint }) } }));
+    useTool("add_measurement", QJsonObject({ { "page", 1 }, { "kind", "area" }, { "points", QJsonArray({ firstPoint, secondPoint, thirdPoint }) } }));
+
+    pdf::PDFMarkupsListItems markups = getMarkups();
+    QCOMPARE(markups.size(), size_t(3));
+    const auto secondLine = std::find_if(markups.cbegin(), markups.cend(), [plainLine](const pdf::PDFMarkupsListItem& item)
+    {
+        return item.kind == pdf::PDFMarkupKind::Length && item.annotation != plainLine;
+    });
+    QVERIFY(secondLine != markups.cend());
+    const pdf::PDFObjectReference editedLine = secondLine->annotation;
+    const double paperLength = secondLine->length;
+    const QString editedText = "Trench 7: " + secondLine->contents;
+    {
+        pdf::PDFDocumentModifier modifier(editor()->getProgramController()->getDocument());
+        modifier.getBuilder()->setAnnotationContents(editedLine, editedText);
+        modifier.markAnnotationsChanged();
+        QVERIFY(modifier.finalize());
+        editor()->getProgramController()->onDocumentModified(pdf::PDFModifiedDocument(modifier.getDocument(), nullptr, modifier.getFlags()));
+    }
+
+    auto getItem = [this](pdf::PDFObjectReference annotation)
+    {
+        const pdf::PDFMarkupsListItems items = getMarkups();
+        const auto it = std::find_if(items.cbegin(), items.cend(), [annotation](const pdf::PDFMarkupsListItem& item) { return item.annotation == annotation; });
+        return it != items.cend() ? *it : pdf::PDFMarkupsListItem();
+    };
+    auto isScaled = [&](double ratio)
+    {
+        const pdf::PDFMarkupsListItems items = getMarkups();
+        return qAbs(getItem(plainLine).length / (paperLength * ratio) - 1.0) < 1e-4 &&
+               qAbs(getItem(editedLine).length / (paperLength * ratio) - 1.0) < 1e-4 &&
+               std::none_of(items.cbegin(), items.cend(), [](const pdf::PDFMarkupsListItem& item) { return item.scale.contains("1 mm = 1 mm"); });
+    };
+
+    // The question is answered by No, the values are kept
+    Answer answer;
+    answerMessageBox(answer, "Keep Old Values");
+    setSheetScale(20);
+    QVERIFY(answer.shown);
+    QVERIFY2(answer.text.contains("3 measurement(s) were drawn before the scale was set"), qPrintable(answer.text));
+    QCOMPARE(answer.defaultButton, QString("Measure Again"));
+    QVERIFY(qFuzzyCompare(getItem(plainLine).length, paperLength));
+
+    // The scale menu offers it again
+    QMenu* scaleMenu = nullptr;
+    for (pdfviewer::PDFRibbonButton* button : editor()->getRibbon()->findChildren<pdfviewer::PDFRibbonButton*>())
+    {
+        if (button->getAction() && button->getAction()->objectName() == QLatin1String("dimensiontool_ScaleAction"))
+        {
+            scaleMenu = button->getAction()->menu();
+        }
+    }
+    QVERIFY(scaleMenu);
+    auto findMeasureAgain = [scaleMenu]() -> QAction*
+    {
+        Q_EMIT scaleMenu->aboutToShow();
+        const QList<QAction*> actions = scaleMenu->actions();
+        const auto it = std::find_if(actions.cbegin(), actions.cend(), [](const QAction* action) { return action->objectName() == QLatin1String("dimensiontool_MeasureAgainAction"); });
+        return it != actions.cend() ? *it : nullptr;
+    };
+    QAction* measureAgainAction = findMeasureAgain();
+    QVERIFY(measureAgainAction);
+    QVERIFY(measureAgainAction->text().contains("(3)"));
+    measureAgainAction->trigger();
+    QVERIFY(isScaled(240));
+    QVERIFY(!findMeasureAgain());
+
+    // The words of the user stay in the text, the value is new
+    QVERIFY2(getItem(editedLine).contents.startsWith("Trench 7: "), qPrintable(getItem(editedLine).contents));
+    QVERIFY(getItem(editedLine).contents != editedText);
+
+    // A single step of the undo history, then the question is shown again with the next scale
+    QAction* undoAction = editor()->findChild<QAction*>("actionUndo");
+    QVERIFY(undoAction);
+    undoAction->trigger();
+    QVERIFY(qFuzzyCompare(getItem(editedLine).length, paperLength));
+    QCOMPARE(getItem(editedLine).contents, editedText);
+
+    Answer secondAnswer;
+    answerMessageBox(secondAnswer, "Measure Again");
+    setSheetScale(30);
+    QVERIFY(secondAnswer.shown);
+    QVERIFY(isScaled(360));
+
+    // A corrected scale changes also the edited text
+    Answer thirdAnswer;
+    answerMessageBox(thirdAnswer, "Measure Again");
+    setSheetScale(40);
+    QVERIFY(thirdAnswer.shown);
+    QVERIFY2(thirdAnswer.text.contains("another scale"), qPrintable(thirdAnswer.text));
+    QVERIFY(isScaled(480));
 }
 
 QTEST_MAIN(UserInterfaceTest)

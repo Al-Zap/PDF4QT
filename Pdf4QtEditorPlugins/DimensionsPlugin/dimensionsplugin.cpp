@@ -28,6 +28,7 @@
 
 #include "pdfagenttools.h"
 #include "pdfannotation.h"
+#include "pdfannotationmanipulator.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfdrawwidget.h"
 #include "pdflongoperation.h"
@@ -1948,6 +1949,16 @@ void DimensionsPlugin::onScaleMenuAboutToShow()
     }
     QAction* customScaleAction = m_scaleMenu->addAction(tr("&Custom Scale..."));
     connect(customScaleAction, &QAction::triggered, this, &DimensionsPlugin::onCustomScaleTriggered);
+
+    // Measurements drawn before the scale was set, which were not measured again
+    std::vector<MeasurementAnnotation> outdatedMeasurements = getMeasurementsWithOtherScale();
+    if (!outdatedMeasurements.empty())
+    {
+        QAction* measureAgainAction = m_scaleMenu->addAction(tr("Measure Again with the Current Scale (%1)").arg(outdatedMeasurements.size()));
+        measureAgainAction->setObjectName("dimensiontool_MeasureAgainAction");
+        measureAgainAction->setToolTip(tr("%n measurement(s) of this document were not made with the scale of their sheet, their values are computed again", nullptr, int(outdatedMeasurements.size())));
+        connect(measureAgainAction, &QAction::triggered, this, [this, measurements = qMove(outdatedMeasurements)]() { updateMeasurementAnnotations(measurements); });
+    }
     m_scaleMenu->addSeparator();
 
     // Presets in the units of the measurements are the first ones
@@ -3059,7 +3070,62 @@ void DimensionsPlugin::setScale(const DimensionScale& scale, bool isThisSheetOnl
     offerMeasurementAnnotationsUpdate(annotations);
 }
 
-std::vector<DimensionsPlugin::MeasurementAnnotation> DimensionsPlugin::getMeasurementAnnotations() const
+pdf::PDFReal DimensionsPlugin::getStoredScaleFactor(pdf::PDFObjectReference annotation, pdf::PDFInteger pageIndex) const
+{
+    const pdf::PDFObjectStorage* storage = &m_document->getStorage();
+    const pdf::PDFDictionary* dictionary = storage->getDictionaryFromObject(storage->getObject(annotation));
+    const pdf::PDFMeasure measure = pdf::PDFMeasure::parse(storage, dictionary ? dictionary->get("Measure") : pdf::PDFObject());
+    if (!measure.isRectilinear())
+    {
+        return 0.0;
+    }
+
+    const DimensionUnit unit = DimensionUnit::findLengthUnitByLabel(measure.getUnitLabel());
+    const pdf::PDFReal userUnit = getUserUnit(pageIndex);
+    return unit.isValid() && userUnit > 0.0 ? measure.getUnitsPerUserSpaceUnit() / (unit.scale * userUnit) : 0.0;
+}
+
+bool DimensionsPlugin::isStoredMeasureDifferent(pdf::PDFObjectReference annotation, const Dimension& dimension) const
+{
+    // Values differing less are the same for a takeoff
+    constexpr pdf::PDFReal TOLERANCE = 1e-3;
+
+    const pdf::PDFReal storedScaleFactor = getStoredScaleFactor(annotation, dimension.getPageIndex());
+    const pdf::PDFReal scaleFactor = getEffectiveScale(dimension).getScaleFactor();
+    if (storedScaleFactor <= 0.0 || scaleFactor <= 0.0)
+    {
+        return false;
+    }
+
+    if (qAbs(storedScaleFactor / scaleFactor - 1.0) > TOLERANCE)
+    {
+        return true;
+    }
+
+    // Older versions rounded the conversion factor of the acres and of other large
+    // units of area, so the areas read from the saved document are wrong
+    const pdf::PDFObjectStorage* storage = &m_document->getStorage();
+    const pdf::PDFDictionary* dictionary = storage->getDictionaryFromObject(storage->getObject(annotation));
+    const pdf::PDFMeasure measure = pdf::PDFMeasure::parse(storage, dictionary->get("Measure"));
+    if (measure.getAreaFormat().empty())
+    {
+        return false;
+    }
+
+    const pdf::PDFNumberFormat& areaFormat = measure.getAreaFormat().front();
+    const DimensionUnit lengthUnit = DimensionUnit::findLengthUnitByLabel(measure.getUnitLabel());
+    const DimensionUnits areaUnits = DimensionUnit::getAreaUnits();
+    const auto it = std::find_if(areaUnits.cbegin(), areaUnits.cend(), [&areaFormat](const DimensionUnit& unit) { return unit.symbol == areaFormat.getUnitLabel(); });
+    if (it == areaUnits.cend())
+    {
+        return false;
+    }
+
+    const pdf::PDFReal areaFactor = it->scale / (lengthUnit.scale * lengthUnit.scale);
+    return qAbs(areaFormat.getConversionFactor() / areaFactor - 1.0) > TOLERANCE;
+}
+
+std::vector<DimensionsPlugin::MeasurementAnnotation> DimensionsPlugin::getMeasurementAnnotations(MeasurementSelection selection) const
 {
     std::vector<MeasurementAnnotation> result;
 
@@ -3078,8 +3144,9 @@ std::vector<DimensionsPlugin::MeasurementAnnotation> DimensionsPlugin::getMeasur
         for (const pdf::PDFObjectReference& annotationReference : page->getAnnotations())
         {
             const pdf::PDFAnnotationPtr annotation = pdf::PDFAnnotation::parse(storage, annotationReference);
-            if (!annotation || annotation->getContents().isEmpty())
+            if (!annotation || pdf::PDFAnnotationManipulator::isAngularMeasurement(annotation.data()))
             {
+                // Angles do not depend on the scale
                 continue;
             }
 
@@ -3139,7 +3206,6 @@ std::vector<DimensionsPlugin::MeasurementAnnotation> DimensionsPlugin::getMeasur
                         }
                         else
                         {
-                            // Angles do not depend on the scale
                             types = { Dimension::Polyline };
                         }
                     }
@@ -3156,6 +3222,15 @@ std::vector<DimensionsPlugin::MeasurementAnnotation> DimensionsPlugin::getMeasur
             }
 
             const DimensionScale scale = getScaleForPoint(pdf::PDFInteger(pageIndex), points.front());
+            const pdf::PDFReal storedScaleFactor = getStoredScaleFactor(annotationReference, pdf::PDFInteger(pageIndex));
+            auto isStoredScale = [storedScaleFactor](pdf::PDFReal scaleFactor)
+            {
+                // Older versions rounded the conversion factors in the saved document
+                return storedScaleFactor > 0.0 && scaleFactor > 0.0 && qAbs(storedScaleFactor / scaleFactor - 1.0) < 0.02;
+            };
+            const bool isUnscaled = isStoredScale(1.0);
+
+            bool isTextRecognized = false;
             for (Dimension::Type type : types)
             {
                 Dimension dimension(type, pdf::PDFInteger(pageIndex), Dimension::computeMeasuredValue(type, points, page->getUserUnit()), points);
@@ -3180,8 +3255,8 @@ std::vector<DimensionsPlugin::MeasurementAnnotation> DimensionsPlugin::getMeasur
                     dimension.setCutouts(qMove(cutouts));
                 }
 
-                // Only the annotations displaying exactly the value computed by this
-                // plugin are recognized, a text edited by the user is never replaced
+                // Only a text displaying exactly the value computed by this plugin
+                // is replaced as a whole, a text edited by the user is kept
                 bool isRecognized = getDimensionText(dimension) == annotation->getContents() ||
                                     (type == Dimension::Area && getDimensionText(dimension, false) == annotation->getContents());
 
@@ -3193,14 +3268,70 @@ std::vector<DimensionsPlugin::MeasurementAnnotation> DimensionsPlugin::getMeasur
 
                 if (isRecognized)
                 {
-                    result.push_back(MeasurementAnnotation{ annotationReference, qMove(dimension), annotation->getContents() });
+                    result.push_back(MeasurementAnnotation{ annotationReference, qMove(dimension), annotation->getContents(), true, isUnscaled });
+                    isTextRecognized = true;
                     break;
                 }
+            }
+
+            // The text was edited, or it was measured in other units or with another scale. The scale
+            // stored in the annotation tells, if the measurement should follow the scale of the sheet.
+            // Measurements in another scale (made by another application) are left alone.
+            if (!isTextRecognized && storedScaleFactor > 0.0 &&
+                (selection == MeasurementSelection::All || isUnscaled || isStoredScale(scale.getScaleFactor())))
+            {
+                const Dimension::Type type = types.back();
+                Dimension dimension(type, pdf::PDFInteger(pageIndex), Dimension::computeMeasuredValue(type, points, page->getUserUnit()), points);
+                dimension.setScale(scale);
+                result.push_back(MeasurementAnnotation{ annotationReference, qMove(dimension), annotation->getContents(), false, isUnscaled });
             }
         }
     }
 
     return result;
+}
+
+std::vector<DimensionsPlugin::MeasurementAnnotation> DimensionsPlugin::getOutdatedMeasurements(const std::vector<MeasurementAnnotation>& annotations) const
+{
+    // The measured values are computed again with the scale now in effect
+    std::vector<MeasurementAnnotation> changedAnnotations;
+    for (const MeasurementAnnotation& annotation : annotations)
+    {
+        Dimension dimension = annotation.dimension;
+        dimension.setScale(getScaleForPoint(dimension.getPageIndex(), dimension.getPolygon().front()));
+
+        // An area can be displayed without its perimeter
+        const bool isTextDifferent = annotation.isTextRecognized && getDimensionText(dimension) != annotation.contents &&
+                                     (dimension.getType() != Dimension::Area || getDimensionText(dimension, false) != annotation.contents);
+        if (isTextDifferent || isStoredMeasureDifferent(annotation.reference, dimension))
+        {
+            MeasurementAnnotation changedAnnotation = annotation;
+            changedAnnotation.dimension = qMove(dimension);
+            changedAnnotations.push_back(qMove(changedAnnotation));
+        }
+    }
+
+    return changedAnnotations;
+}
+
+std::vector<DimensionsPlugin::MeasurementAnnotation> DimensionsPlugin::getMeasurementsWithOtherScale() const
+{
+    if (!canCreateAnnotations())
+    {
+        return std::vector<MeasurementAnnotation>();
+    }
+
+    std::vector<MeasurementAnnotation> annotations = getOutdatedMeasurements(getMeasurementAnnotations(MeasurementSelection::All));
+
+    // Without a scale of the sheet there is nothing to measure with
+    std::erase_if(annotations, [this](const MeasurementAnnotation& annotation)
+    {
+        ScaleSource source = ScaleSource::Default;
+        getScaleForPoint(annotation.dimension.getPageIndex(), annotation.dimension.getPolygon().front(), &source);
+        return source == ScaleSource::Default;
+    });
+
+    return annotations;
 }
 
 void DimensionsPlugin::offerMeasurementAnnotationsUpdate(const std::vector<MeasurementAnnotation>& annotations)
@@ -3210,27 +3341,34 @@ void DimensionsPlugin::offerMeasurementAnnotationsUpdate(const std::vector<Measu
         return;
     }
 
-    // The measured values are computed again with the scale now in effect
-    std::vector<MeasurementAnnotation> changedAnnotations;
-    for (const MeasurementAnnotation& annotation : annotations)
-    {
-        Dimension dimension = annotation.dimension;
-        dimension.setScale(getScaleForPoint(dimension.getPageIndex(), dimension.getPolygon().front()));
-
-        if (getDimensionText(dimension) != annotation.contents)
-        {
-            changedAnnotations.push_back(MeasurementAnnotation{ annotation.reference, qMove(dimension), annotation.contents });
-        }
-    }
-
+    const std::vector<MeasurementAnnotation> changedAnnotations = getOutdatedMeasurements(annotations);
     if (changedAnnotations.empty())
     {
         return;
     }
 
-    if (QMessageBox::question(m_widget, tr("Scale"),
-                              tr("%n saved measurement(s) were made with the previous scale. Update them to the new scale?", nullptr, int(changedAnnotations.size())),
-                              QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes) != QMessageBox::Yes)
+    const int count = int(changedAnnotations.size());
+    const bool isAllUnscaled = std::all_of(changedAnnotations.cbegin(), changedAnnotations.cend(), [](const MeasurementAnnotation& annotation) { return annotation.isUnscaled; });
+
+    QMessageBox messageBox(QMessageBox::Question, tr("Scale"),
+                           isAllUnscaled ? tr("%n measurement(s) were drawn before the scale was set. Measure again with the new scale?", nullptr, count)
+                                         : tr("%n measurement(s) were made with another scale. Measure again with the new scale?", nullptr, count),
+                           QMessageBox::NoButton, m_widget);
+    messageBox.setInformativeText(tr("The lines stay where they are, only the measured values change. You can do it later in the Scale menu."));
+    QPushButton* measureButton = messageBox.addButton(tr("&Measure Again"), QMessageBox::AcceptRole);
+    messageBox.addButton(tr("&Keep Old Values"), QMessageBox::RejectRole);
+    messageBox.setDefaultButton(measureButton);
+    messageBox.exec();
+
+    if (messageBox.clickedButton() == measureButton)
+    {
+        updateMeasurementAnnotations(changedAnnotations);
+    }
+}
+
+void DimensionsPlugin::updateMeasurementAnnotations(const std::vector<MeasurementAnnotation>& annotations)
+{
+    if (annotations.empty())
     {
         return;
     }
@@ -3240,8 +3378,14 @@ void DimensionsPlugin::offerMeasurementAnnotationsUpdate(const std::vector<Measu
     pdf::PDFDocumentModifier modifier(m_document);
     pdf::PDFDocumentBuilder* builder = modifier.getBuilder();
 
-    for (const MeasurementAnnotation& annotation : changedAnnotations)
+    for (const MeasurementAnnotation& annotation : annotations)
     {
+        if (!annotation.isTextRecognized)
+        {
+            pdf::PDFAnnotationManipulator::setMeasure(builder, annotation.reference, createMeasureDictionary(annotation.dimension));
+            continue;
+        }
+
         pdf::PDFObjectFactory factory;
         factory.beginDictionary();
         factory.beginDictionaryItem("Contents");
