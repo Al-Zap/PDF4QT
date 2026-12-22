@@ -23,10 +23,17 @@
 #include "autoscaledialog.h"
 
 #include "pdfwidgetutils.h"
+#include "pdflongoperation.h"
+#include "pdfocrengine.h"
+#include "pdfocrmodelmanager.h"
+#include "pdfexecutionpolicy.h"
 
 #include <QComboBox>
 #include <algorithm>
+#include <numeric>
 #include <QDialogButtonBox>
+#include <QGuiApplication>
+#include <QScreen>
 #include <QHeaderView>
 #include <QLabel>
 #include <QPushButton>
@@ -47,6 +54,7 @@ AutoScaleDialog::AutoScaleDialog(QWidget* parent, std::vector<Sheet> sheets) :
     QLabel* descriptionLabel = new QLabel(tr("Scales read from the text of the sheets (scale notes like SCALE: 1\" = 30'-0\" and graphic scale bars). "
                                              "Choose the scale of each sheet, or keep its current scale. Sheets without a scale need a calibration."), this);
     descriptionLabel->setWordWrap(true);
+    descriptionLabel->setText(descriptionLabel->text() + QChar(' ') + tr("Sheets without text (letters drawn as lines, scans) are read by OCR."));
     layout->addWidget(descriptionLabel);
 
     m_table = new QTableWidget(int(m_sheets.size()), ColumnCount, this);
@@ -132,6 +140,11 @@ AutoScaleDialog::AutoScaleDialog(QWidget* parent, std::vector<Sheet> sheets) :
                 status << tr("Not to scale");
                 isWarning = true;
             }
+            else if (!sheet.hasText)
+            {
+                status << tr("No text on the sheet (letters drawn as lines), no scale read by OCR, calibrate this sheet");
+                isWarning = true;
+            }
             else
             {
                 status << tr("No scale found, calibrate this sheet");
@@ -148,6 +161,11 @@ AutoScaleDialog::AutoScaleDialog(QWidget* parent, std::vector<Sheet> sheets) :
             {
                 status << tr("The drawing defines its scale, the note differs");
                 isWarning = true;
+            }
+
+            if (proposed->isRecognized)
+            {
+                status << tr("Read by OCR from a sheet without text, check it");
             }
 
             if (proposed->kind == pdf::PDFSheetScale::Kind::ScaleBar)
@@ -182,8 +200,21 @@ AutoScaleDialog::AutoScaleDialog(QWidget* parent, std::vector<Sheet> sheets) :
         m_table->setItem(row, StatusColumn, statusItem);
     }
 
+    // The long texts are wrapped, the status takes the rest of the width
+    m_table->setWordWrap(true);
+    m_table->setTextElideMode(Qt::ElideNone);
     m_table->resizeColumnsToContents();
+    m_table->setColumnWidth(SheetColumn, qMin(m_table->columnWidth(SheetColumn), pdf::PDFWidgetUtils::scaleDPI_x(this, 280)));
     m_table->setColumnWidth(FoundColumn, qMin(m_table->columnWidth(FoundColumn), pdf::PDFWidgetUtils::scaleDPI_x(this, 260)));
+    const int statusWidth = qMin(m_table->columnWidth(StatusColumn), pdf::PDFWidgetUtils::scaleDPI_x(this, 420));
+    m_table->horizontalHeader()->setSectionResizeMode(StatusColumn, QHeaderView::Stretch);
+    connect(m_table->horizontalHeader(), &QHeaderView::sectionResized, m_table, &QTableWidget::resizeRowsToContents);
+
+    int tableWidth = statusWidth + 2 * m_table->frameWidth() + m_table->style()->pixelMetric(QStyle::PM_ScrollBarExtent) + pdf::PDFWidgetUtils::scaleDPI_x(this, 8);
+    for (int column = 0; column < StatusColumn; ++column)
+    {
+        tableWidth += m_table->columnWidth(column);
+    }
 
     connect(m_table, &QTableWidget::currentCellChanged, this, [this](int currentRow, int, int, int)
     {
@@ -192,6 +223,12 @@ AutoScaleDialog::AutoScaleDialog(QWidget* parent, std::vector<Sheet> sheets) :
             Q_EMIT pageSelected(m_sheets[currentRow].pageIndex);
         }
     });
+
+    m_recognitionLabel = new QLabel(this);
+    m_recognitionLabel->setObjectName("autoScaleRecognitionLabel");
+    m_recognitionLabel->setWordWrap(true);
+    m_recognitionLabel->setVisible(false);
+    layout->addWidget(m_recognitionLabel);
 
     m_summaryLabel = new QLabel(this);
     m_summaryLabel->setObjectName("autoScaleSummaryLabel");
@@ -208,6 +245,14 @@ AutoScaleDialog::AutoScaleDialog(QWidget* parent, std::vector<Sheet> sheets) :
 
     pdf::PDFWidgetUtils::scaleWidget(this, QSize(900, 500));
     pdf::PDFWidgetUtils::style(this);
+
+    // Wide enough for all columns, as far as the screen allows
+    QScreen* screen = parent ? parent->screen() : QGuiApplication::primaryScreen();
+    const int availableWidth = screen ? screen->availableGeometry().width() * 9 / 10 : tableWidth;
+    const int margins = layout->contentsMargins().left() + layout->contentsMargins().right();
+    const int width = qMin(qMax(this->width(), tableWidth + margins), qMax(availableWidth, this->width()));
+    resize(width, height());
+    m_table->resizeRowsToContents();
 }
 
 AutoScaleDialog::~AutoScaleDialog() = default;
@@ -238,6 +283,133 @@ std::vector<std::pair<pdf::PDFInteger, DimensionScale>> AutoScaleDialog::getChos
         {
             result.emplace_back(m_sheets[row].pageIndex, createScale(m_sheets[row].scale.notes[noteIndex]));
         }
+    }
+    return result;
+}
+
+void AutoScaleDialog::setRecognitionMessage(const QString& message)
+{
+    m_recognitionLabel->setText(message);
+    m_recognitionLabel->setVisible(!message.isEmpty());
+}
+
+AutoScaleDialog::RecognitionResult AutoScaleDialog::recognizeSheetsWithoutText(QWidget* parent,
+                                                                               const pdf::PDFDocument* document,
+                                                                               const std::vector<pdf::PDFInteger>& pages,
+                                                                               pdf::PDFSheetScale::SheetScales& scales)
+{
+    RecognitionResult result;
+    if (!document || pages.empty())
+    {
+        return result;
+    }
+
+    pdf::PDFOCRConfiguration configuration;
+    std::shared_ptr<pdf::PDFOCREngineFactory> factory = pdf::PDFOCREngineRegistry::getInstance()->getFactory(configuration.engineId);
+    QString reason;
+    if (!factory || !factory->isAvailable(&reason))
+    {
+        result.errorMessage = tr("OCR is not available (%1).").arg(reason.isEmpty() ? tr("no OCR engine") : reason);
+        return result;
+    }
+
+    // Drawing mode: sparse text of a sheet, English
+    configuration.languages = QStringList() << QStringLiteral("eng");
+    configuration.cadDrawing = true;
+    configuration.layout = pdf::PDFOCRLayout::SparseText;
+    configuration.dpi = 300.0;
+
+    pdf::PDFOCRResolvedModelSet models;
+    if (factory->usesManagedModels())
+    {
+        pdf::PDFOCRModelManager modelManager(nullptr);
+        modelManager.loadBundledCatalog();
+        modelManager.refresh();
+
+        // The standard models read better than the built-in fast ones, the best ones are too slow here
+        const bool hasStandardModels = modelManager.getMissingModels(configuration.engineId, configuration.languages, pdf::PDFOCRModelProfile::Standard).isEmpty();
+        configuration.profile = hasStandardModels ? pdf::PDFOCRModelProfile::Standard : pdf::PDFOCRModelProfile::Fast;
+
+        pdf::PDFOCRError modelError;
+        models = modelManager.resolveModelSet(configuration.engineId, configuration.languages, configuration.profile, &modelError);
+        if (modelError)
+        {
+            result.errorMessage = tr("OCR models are not available (%1).").arg(modelError.message);
+            return result;
+        }
+    }
+    else
+    {
+        models.dataPath = QStringLiteral("-");
+        models.languages = configuration.languages;
+        models.profile = configuration.profile;
+    }
+
+    pdf::PDFLongOperation operation(parent, tr("Auto Scale"), tr("Reading the scales of %n sheet(s) without text by OCR...", nullptr, int(pages.size())));
+    operation.setMaximum(qint64(pages.size()));
+
+    pdf::PDFSheetScale::SheetScales recognizedScales(pages.size());
+    std::vector<char> isRecognized(pages.size(), 0);
+    std::vector<pdf::PDFOCRError> errors(pages.size());
+    const bool finished = operation.run([&]()
+    {
+        // Sheets are read side by side, each by its own engine (reading of a sheet with
+        // millions of lines takes most of the time in a single thread)
+        std::vector<size_t> indices(pages.size());
+        std::iota(indices.begin(), indices.end(), size_t(0));
+        pdf::PDFExecutionPolicy::execute(pdf::PDFExecutionPolicy::Scope::Page, indices.cbegin(), indices.cend(), [&](size_t i)
+        {
+            if (operation.isOperationCancelled())
+            {
+                return;
+            }
+
+            std::unique_ptr<pdf::PDFOCREngine> engine = factory->createEngine();
+            if (!engine)
+            {
+                errors[i] = pdf::PDFOCRError::create(pdf::PDFOCRErrorCode::InitializationFailed, tr("The OCR engine can't be created."));
+                return;
+            }
+
+            errors[i] = engine->prepare(configuration, models);
+            if (!errors[i])
+            {
+                pdf::PDFSheetScale::Notes notes = pdf::PDFSheetScale::recognizeNotes(document, pages[i], engine.get(), configuration, models, &operation, &errors[i]);
+                if (!errors[i])
+                {
+                    recognizedScales[i] = pdf::PDFSheetScale::proposeScale(std::move(notes));
+                    isRecognized[i] = 1;
+                }
+            }
+            engine->release();
+            operation.step();
+        });
+    });
+
+    pdf::PDFOCRError error;
+    for (const pdf::PDFOCRError& pageError : errors)
+    {
+        if (pageError && !error)
+        {
+            error = pageError;
+        }
+    }
+
+    for (size_t i = 0; i < pages.size(); ++i)
+    {
+        const size_t pageIndex = size_t(pages[i]);
+        if (isRecognized[i] && pageIndex < scales.size())
+        {
+            ++result.recognizedSheets;
+            result.foundScales += recognizedScales[i].proposed ? 1 : 0;
+            scales[pageIndex] = std::move(recognizedScales[i]);
+        }
+    }
+
+    result.cancelled = !finished || error.code == pdf::PDFOCRErrorCode::Cancelled;
+    if (error && !result.cancelled)
+    {
+        result.errorMessage = error.message;
     }
     return result;
 }

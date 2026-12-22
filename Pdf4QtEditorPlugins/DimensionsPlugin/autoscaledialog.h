@@ -54,7 +54,33 @@ public:
         DimensionScale currentScale;                ///< Scale currently used on the sheet
         bool isCurrentScaleSet = false;             ///< The current scale was set by the user or by the drawing (not the default)
         bool hasDrawingScale = false;               ///< The drawing defines its scale by viewports (CAD)
+        bool hasText = true;                        ///< The sheet has a text (otherwise the letters are drawn as lines or the sheet is a scan)
     };
+
+    /// Result of the recognition of the sheets without text
+    struct RecognitionResult
+    {
+        int recognizedSheets = 0;   ///< Sheets read by OCR
+        int foundScales = 0;        ///< Sheets with a scale read by OCR
+        bool cancelled = false;
+        QString errorMessage;       ///< OCR is not available, models are missing, error of the engine
+    };
+
+    /// Reads the scales of the sheets without text by OCR (their letters are drawn as lines,
+    /// as in plans printed into PDF by a printer driver, or they are scans). The title block
+    /// areas of the sheets are recognized in a long operation with a progress and Cancel,
+    /// the scales of the sheets are replaced by the scales read from the recognized text.
+    /// \param parent Window blocked by the progress dialog
+    /// \param document Document
+    /// \param pages Pages without text
+    /// \param scales Scales of all pages of the document
+    static RecognitionResult recognizeSheetsWithoutText(QWidget* parent,
+                                                        const pdf::PDFDocument* document,
+                                                        const std::vector<pdf::PDFInteger>& pages,
+                                                        pdf::PDFSheetScale::SheetScales& scales);
+
+    /// Sets the message of the recognition of the sheets without text, shown below the table
+    void setRecognitionMessage(const QString& message);
 
     explicit AutoScaleDialog(QWidget* parent, std::vector<Sheet> sheets);
     virtual ~AutoScaleDialog() override;
@@ -91,6 +117,7 @@ private:
     std::vector<Sheet> m_sheets;
     QTableWidget* m_table = nullptr;
     QLabel* m_summaryLabel = nullptr;
+    QLabel* m_recognitionLabel = nullptr;
 };
 
 }   // namespace pdfplugin

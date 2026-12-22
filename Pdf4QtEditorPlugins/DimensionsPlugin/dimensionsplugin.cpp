@@ -1677,8 +1677,39 @@ void DimensionsPlugin::onAutoScaleTriggered()
         return;
     }
 
-    const pdf::PDFSheetScale::SheetScales sheetScales = pdf::PDFSheetScale::findSheetScales(m_document, *storage);
+    pdf::PDFSheetScale::SheetScales sheetScales = pdf::PDFSheetScale::findSheetScales(m_document, *storage);
     const QStringList sheetNames = pdf::PDFMarkupsList::getSheetNames(m_document);
+
+    // Sheets without any text (letters drawn as lines by a printer driver, scans) are read by OCR
+    std::vector<pdf::PDFInteger> pagesWithoutText;
+    std::vector<bool> hasText(sheetScales.size(), true);
+    for (size_t i = 0; i < sheetScales.size(); ++i)
+    {
+        const pdf::PDFInteger pageIndex = pdf::PDFInteger(i);
+        hasText[i] = i < storage->getCount() && !storage->getTextLayout(pageIndex).getTextBlocks().empty();
+        if (!hasText[i] && !sheetScales[i].proposed && !getSingleRawViewportScale(pageIndex).isValid())
+        {
+            pagesWithoutText.push_back(pageIndex);
+        }
+    }
+
+    QString recognitionMessage;
+    if (!pagesWithoutText.empty())
+    {
+        const AutoScaleDialog::RecognitionResult recognition = AutoScaleDialog::recognizeSheetsWithoutText(m_widget, m_document, pagesWithoutText, sheetScales);
+        if (recognition.cancelled)
+        {
+            recognitionMessage = tr("Reading of the sheets without text by OCR was stopped.");
+        }
+        else if (!recognition.errorMessage.isEmpty())
+        {
+            recognitionMessage = tr("%n sheet(s) have no text (the letters are drawn as lines) and could not be read by OCR: %1", nullptr, int(pagesWithoutText.size())).arg(recognition.errorMessage);
+        }
+        else
+        {
+            recognitionMessage = tr("%n sheet(s) have no text (the letters are drawn as lines), their title blocks were read by OCR.", nullptr, recognition.recognizedSheets);
+        }
+    }
 
     std::vector<AutoScaleDialog::Sheet> sheets;
     for (size_t i = 0; i < sheetScales.size(); ++i)
@@ -1689,6 +1720,7 @@ void DimensionsPlugin::onAutoScaleTriggered()
         sheet.pageIndex = pageIndex;
         sheet.name = (i < size_t(sheetNames.size())) ? sheetNames[i] : QString();
         sheet.scale = sheetScales[i];
+        sheet.hasText = hasText[i];
 
         const DimensionScale drawingScale = getSingleRawViewportScale(pageIndex);
         sheet.hasDrawingScale = drawingScale.isValid();
@@ -1712,6 +1744,7 @@ void DimensionsPlugin::onAutoScaleTriggered()
     }
 
     AutoScaleDialog dialog(m_widget, std::move(sheets));
+    dialog.setRecognitionMessage(recognitionMessage);
     pdf::PDFDrawWidgetProxy* proxy = m_widget->getDrawWidgetProxy();
     connect(&dialog, &AutoScaleDialog::pageSelected, this, [proxy](pdf::PDFInteger pageIndex) { proxy->goToPage(pageIndex); });
     if (dialog.exec() == QDialog::Accepted)

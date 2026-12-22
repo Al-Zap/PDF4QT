@@ -25,6 +25,7 @@
 
 #include "pdfdocument.h"
 #include "pdftextlayout.h"
+#include "pdfocrmodel.h"
 
 #include <QRectF>
 
@@ -32,6 +33,10 @@
 
 namespace pdf
 {
+class PDFOCREngine;
+class PDFOperationControl;
+struct PDFOCRConfiguration;
+struct PDFOCRResolvedModelSet;
 
 /// Scales of the sheets read from the drawing text ("Auto Scale"): scale notes
 /// like SCALE: 1" = 30'-0", 1/8" = 1'-0", 1 inch = 50 ft., 1:100, and graphic
@@ -65,6 +70,7 @@ public:
         bool isLabeled = false;         ///< The note follows a SCALE label
         bool isInTitleBlock = false;    ///< The note is in the title block of the displayed page
         bool isVertical = false;        ///< Vertical scale of a profile (VERT. SCALE), not a scale of the plan
+        bool isRecognized = false;      ///< The note was read by OCR from a sheet without text
 
         /// Returns true, if the note defines a usable scale
         bool isValid() const { return kind != Kind::NotToScale && paperValue > 0.0 && realValue > 0.0 && !paperUnit.isEmpty() && !realUnit.isEmpty(); }
@@ -107,6 +113,35 @@ public:
     /// \param storage Text layouts of all pages of the document
     static SheetScales findSheetScales(const PDFDocument* document, const PDFTextLayoutStorage& storage);
 
+    /// Areas of the displayed page read by \p recognizeNotes, in fractions of the displayed
+    /// page (y goes down): the right strip and the bottom band, where the title block and
+    /// the titles of the drawings with their scales are
+    static std::vector<QRectF> getRecognizedAreas();
+
+    /// Reads the scale notes of a sheet without text (the letters are drawn as lines, as
+    /// in plans printed into PDF by a printer driver, or the sheet is a scan) by OCR. The
+    /// page is compiled without the large vector paths (lines of the drawing) and the areas
+    /// of \p getRecognizedAreas are rasterized in tiles and recognized horizontally.
+    /// \param document Document
+    /// \param pageIndex Page index
+    /// \param engine Prepared OCR engine (PDFOCREngine::prepare was called with \p configuration and \p models)
+    /// \param configuration Configuration of the recognition (resolution, languages)
+    /// \param models Models of the engine
+    /// \param operationControl Operation control (cancellation)
+    /// \param error Error of the recognition (optional)
+    static Notes recognizeNotes(const PDFDocument* document,
+                                PDFInteger pageIndex,
+                                PDFOCREngine* engine,
+                                const PDFOCRConfiguration& configuration,
+                                const PDFOCRResolvedModelSet& models,
+                                const PDFOperationControl* operationControl,
+                                PDFOCRError* error);
+
+    /// Corrects the frequent errors of the recognition of a scale note: the letter O next
+    /// to a digit, a quote or a dash is a zero, the letters l and I before a quote are a one
+    /// (1" = 4O'-O" is 1" = 40'-0"). Other characters are not changed, the length stays.
+    static QString normalizeRecognizedText(const QString& text);
+
     /// Returns true, if the two ratios are the same scale (within 1 %)
     static bool isSameRatio(PDFReal first, PDFReal second);
 
@@ -118,6 +153,22 @@ private:
         qsizetype start = 0;
         qsizetype length = 0;
     };
+
+    /// Word recognized by OCR, rectangle in the raster of the displayed page
+    struct RecognizedWord
+    {
+        QString text;
+        QRectF rect;
+    };
+    using RecognizedLine = std::vector<RecognizedWord>;
+
+    /// Joins the recognized lines of one baseline following each other closely (the sparse
+    /// text of the engine splits a note into more lines: 1" | = | 40'-0")
+    static void joinRecognizedLines(std::vector<RecognizedLine>& lines);
+
+    /// Returns true, if a note at the rectangle (fractions of the displayed page, y goes down)
+    /// is in the title block of the sheet
+    static bool isInTitleBlock(const QRectF& displayedFraction);
 
     /// Parses the scale notes of a line of text with their positions in the text
     static std::vector<Match> parseMatches(const QString& text);

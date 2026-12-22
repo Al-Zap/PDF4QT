@@ -28,6 +28,12 @@
 #include "pdfcms.h"
 #include "pdfconstants.h"
 #include "pdfoptionalcontent.h"
+#include "pdfocrengine.h"
+#include "pdfocrjobcontroller.h"
+
+#ifdef PDF4QT_OCR_TESSERACT
+#include "pdftesseractocrengine.h"
+#endif
 
 #include "autoscaledialog.h"
 
@@ -35,6 +41,10 @@
 #include <QComboBox>
 #include <QLabel>
 #include <QTableWidget>
+#include <QBuffer>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPdfWriter>
 
 using namespace pdf;
 
@@ -53,6 +63,10 @@ private slots:
     void notToScaleSheet();
     void rotatedPage();
     void dialog();
+    void normalizeRecognizedText();
+    void recognizedNotes();
+    void recognizedSheetDialog();
+    void recognizeByTesseract();
     void realDocument();
 
 private:
@@ -62,7 +76,107 @@ private:
     static PDFObjectReference addPage(PDFDocumentBuilder* builder, QRectF mediaBox, QByteArray content);
     static PDFTextLayoutStorage getTextLayouts(const PDFDocument& document);
     static PDFSheetScale::Note parseSingle(const QString& text);
+
+    /// Creates a sheet 36 x 24 inches without text: the border, lines of the drawing and
+    /// the title block, whose letters are drawn as paths (as a printer driver writes them)
+    static PDFDocument createSheetWithoutText(const QString& scaleText);
 };
+
+/// Engine of the test: the ink of the image is one line of the given words of equal widths
+class SheetScaleTestEngine : public PDFOCREngine
+{
+public:
+    explicit SheetScaleTestEngine(QStringList words) : m_words(std::move(words)) { }
+
+    virtual QString getIdentifier() const override { return QStringLiteral("sheet-scale-test"); }
+    virtual QString getName() const override { return getIdentifier(); }
+    virtual QString getVersion() const override { return QStringLiteral("1"); }
+    virtual PDFOCREngineCapabilities getCapabilities() const override { return PDFOCREngineCapabilities(); }
+    virtual PDFOCRError validateConfiguration(const PDFOCRConfiguration&, const PDFOCRResolvedModelSet&) const override { return PDFOCRError::none(); }
+    virtual PDFOCRError prepare(const PDFOCRConfiguration&, const PDFOCRResolvedModelSet&) override { return PDFOCRError::none(); }
+    virtual void release() override { }
+
+    virtual PDFOCRRecognitionOutput recognize(const PDFOCRRecognitionInput& input, const PDFOperationControl*, const PDFOCRProgressCallback&) override
+    {
+        ++recognizedTiles;
+
+        QRect ink;
+        const QImage image = input.image.convertToFormat(QImage::Format_Grayscale8);
+        for (int y = 0; y < image.height(); ++y)
+        {
+            const uchar* line = image.constScanLine(y);
+            for (int x = 0; x < image.width(); ++x)
+            {
+                if (line[x] < 128)
+                {
+                    ink = ink.united(QRect(x, y, 1, 1));
+                }
+            }
+        }
+
+        PDFOCRRecognitionOutput output;
+        output.imageSize = input.image.size();
+        if (ink.isEmpty())
+        {
+            return output;
+        }
+
+        PDFOCRRawLine line;
+        line.rect = ink;
+        const qreal wordWidth = qreal(ink.width()) / m_words.size();
+        for (qsizetype i = 0; i < m_words.size(); ++i)
+        {
+            PDFOCRRawWord word;
+            word.text = m_words[i];
+            word.rect = QRectF(ink.left() + i * wordWidth, ink.top(), wordWidth, ink.height());
+            word.rawConfidence = 90.0;
+            line.words.push_back(word);
+        }
+
+        PDFOCRRawBlock block;
+        block.rect = ink;
+        block.lines.push_back(line);
+        output.blocks.push_back(block);
+        return output;
+    }
+
+    int recognizedTiles = 0;
+
+private:
+    QStringList m_words;
+};
+
+PDFDocument SheetScaleTest::createSheetWithoutText(const QString& scaleText)
+{
+    QBuffer buffer;
+    buffer.open(QIODevice::WriteOnly);
+    {
+        QPdfWriter writer(&buffer);
+        writer.setResolution(72);
+        writer.setPageSize(QPageSize(QSizeF(36.0, 24.0), QPageSize::Inch));
+        writer.setPageMargins(QMarginsF(0, 0, 0, 0));
+
+        QPainter painter(&writer);
+        painter.setRenderHint(QPainter::Antialiasing);
+
+        // Border and lines of the drawing (larger than an inch)
+        painter.setPen(QPen(Qt::black, 2.0));
+        painter.drawRect(QRectF(36, 36, 2592 - 72, 1728 - 72));
+        painter.drawLine(QPointF(2100, 36), QPointF(2100, 1692));
+        painter.drawLine(QPointF(200, 400), QPointF(1800, 1200));
+
+        // Letters of the title block drawn as paths
+        QFont font(QStringLiteral("Liberation Sans"));
+        font.setPixelSize(20);
+        QPainterPath path;
+        path.addText(QPointF(2160, 1600), font, scaleText);
+        painter.fillPath(path, Qt::black);
+    }
+
+    PDFDocumentReader reader(nullptr, nullptr, false, false);
+    PDFDocument document = reader.readFromBuffer(buffer.data());
+    return document;
+}
 
 PDFObject SheetScaleTest::createDictionary(Entries entries)
 {
@@ -426,6 +540,123 @@ void SheetScaleTest::dialog()
     QCOMPARE(spy.front().front().value<PDFInteger>(), PDFInteger(3));
 }
 
+void SheetScaleTest::normalizeRecognizedText()
+{
+    QCOMPARE(PDFSheetScale::normalizeRecognizedText("SCALE: l\" = 4O'-O\""), QString("SCALE: 1\" = 40'-0\""));
+    QCOMPARE(PDFSheetScale::normalizeRecognizedText("1\" = 2O'"), QString("1\" = 20'"));
+    QCOMPARE(PDFSheetScale::normalizeRecognizedText("SCALE: AS NOTED"), QString("SCALE: AS NOTED"));
+    QCOMPARE(PDFSheetScale::normalizeRecognizedText("NOTES: SITE LIGHTING"), QString("NOTES: SITE LIGHTING"));
+    QCOMPARE(PDFSheetScale::parseText(PDFSheetScale::normalizeRecognizedText("SCALE: l\" = 4O'-O\"")).front().getRatio(), 480.0);
+}
+
+void SheetScaleTest::recognizedNotes()
+{
+    const PDFDocument document = createSheetWithoutText("SCALE: 1\" = 40'-0\"");
+    QCOMPARE(document.getCatalog()->getPageCount(), size_t(1));
+
+    // The sheet has no text at all
+    const PDFTextLayoutStorage storage = getTextLayouts(document);
+    QVERIFY(storage.getTextLayout(0).getTextBlocks().empty());
+    QVERIFY(!PDFSheetScale::findSheetScales(&document, storage).front().proposed);
+
+    // The letters are read by the engine (with the usual errors of the recognition)
+    SheetScaleTestEngine engine({ "SCALE:", "l\"", "=", "4O'-O\"" });
+    PDFOCRConfiguration configuration;
+    configuration.dpi = 150.0;
+    PDFOCRResolvedModelSet models;
+    PDFOCRError error;
+    const PDFSheetScale::Notes notes = PDFSheetScale::recognizeNotes(&document, 0, &engine, configuration, models, nullptr, &error);
+    QVERIFY2(!error, qPrintable(error.message));
+    QVERIFY(engine.recognizedTiles > 0);
+    QCOMPARE(notes.size(), size_t(1));
+
+    const PDFSheetScale::Note& note = notes.front();
+    QCOMPARE(note.getRatio(), 480.0);
+    QVERIFY(note.isRecognized);
+    QVERIFY(note.isLabeled);
+    QVERIFY(note.isInTitleBlock);
+
+    // The rectangle of the note lies at the letters in the page space (y goes up)
+    QVERIFY2(note.rectangle.left() > 2150 && note.rectangle.right() < 2592 && note.rectangle.top() > 80 && note.rectangle.bottom() < 160,
+             qPrintable(QString("%1 %2 %3 %4").arg(note.rectangle.left()).arg(note.rectangle.top()).arg(note.rectangle.right()).arg(note.rectangle.bottom())));
+
+    const PDFSheetScale::SheetScale scale = PDFSheetScale::proposeScale(notes);
+    QVERIFY(scale.getProposedNote());
+    QVERIFY(scale.getProposedNote()->isRecognized);
+
+    // Cancelled recognition
+    PDFOCRCancelToken cancel;
+    cancel.cancel();
+    PDFSheetScale::recognizeNotes(&document, 0, &engine, configuration, models, &cancel, &error);
+    QCOMPARE(error.code, PDFOCRErrorCode::Cancelled);
+}
+
+void SheetScaleTest::recognizedSheetDialog()
+{
+    using pdfplugin::AutoScaleDialog;
+
+    PDFSheetScale::Notes notes = PDFSheetScale::parseText("SCALE: 1\" = 40'-0\"");
+    notes.front().isRecognized = true;
+    notes.front().isInTitleBlock = true;
+
+    std::vector<AutoScaleDialog::Sheet> sheets(2);
+    sheets[0].pageIndex = 0;
+    sheets[0].hasText = false;
+    sheets[0].scale = PDFSheetScale::proposeScale(notes);
+    sheets[0].name = "E1.0 SITE LIGHTING - PLAN WITH A LONG TITLE OF THE SHEET";
+    sheets[1].pageIndex = 1;
+    sheets[1].hasText = false;
+
+    AutoScaleDialog dialog(nullptr, sheets);
+    dialog.setRecognitionMessage("2 sheet(s) have no text");
+    QTableWidget* table = dialog.getTable();
+    QCOMPARE(dialog.getScaleComboBox(0)->currentIndex(), 1);
+    QVERIFY(table->item(0, AutoScaleDialog::StatusColumn)->text().contains("Read by OCR"));
+    QVERIFY(table->item(1, AutoScaleDialog::StatusColumn)->text().contains("No text on the sheet"));
+    QCOMPARE(dialog.getChosenScales().size(), size_t(1));
+
+    QLabel* label = dialog.findChild<QLabel*>("autoScaleRecognitionLabel");
+    QVERIFY(label);
+    QCOMPARE(label->text(), QString("2 sheet(s) have no text"));
+
+    // All columns are visible, the long status texts are wrapped in the last column
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    int columnsWidth = 0;
+    for (int column = 0; column < AutoScaleDialog::StatusColumn; ++column)
+    {
+        columnsWidth += table->columnWidth(column);
+    }
+    QVERIFY(columnsWidth < table->viewport()->width());
+    QVERIFY(table->columnWidth(AutoScaleDialog::StatusColumn) >= table->viewport()->width() - columnsWidth - 2);
+    QVERIFY(table->wordWrap());
+}
+
+void SheetScaleTest::recognizeByTesseract()
+{
+#ifndef PDF4QT_OCR_TESSERACT
+    QSKIP("Tesseract is not compiled in");
+#else
+    PDFTesseractOCREngineFactory::registerEngine();
+
+    const PDFDocument document = createSheetWithoutText("SCALE: 1\" = 40'-0\"");
+    PDFSheetScale::SheetScales scales(1);
+    const pdfplugin::AutoScaleDialog::RecognitionResult result = pdfplugin::AutoScaleDialog::recognizeSheetsWithoutText(nullptr, &document, { 0 }, scales);
+    if (!result.errorMessage.isEmpty() && result.errorMessage.contains("not available"))
+    {
+        QSKIP(qPrintable(result.errorMessage));
+    }
+
+    QVERIFY2(result.errorMessage.isEmpty(), qPrintable(result.errorMessage));
+    QCOMPARE(result.recognizedSheets, 1);
+    QCOMPARE(result.foundScales, 1);
+    const PDFSheetScale::Note* proposed = scales.front().getProposedNote();
+    QVERIFY(proposed);
+    QCOMPARE(proposed->getRatio(), 480.0);
+    QVERIFY(proposed->isRecognized);
+#endif
+}
+
 void SheetScaleTest::realDocument()
 {
     const QString fileName = qEnvironmentVariable("PDF4QT_SHEET_SCALE_TEST_FILE");
@@ -442,8 +673,27 @@ void SheetScaleTest::realDocument()
     timer.start();
     const PDFTextLayoutStorage storage = getTextLayouts(document);
     const qint64 textTime = timer.restart();
-    const PDFSheetScale::SheetScales scales = PDFSheetScale::findSheetScales(&document, storage);
+    PDFSheetScale::SheetScales scales = PDFSheetScale::findSheetScales(&document, storage);
     qInfo() << "Text" << textTime << "ms, scales" << timer.elapsed() << "ms";
+
+    // Sheets without text are read by OCR
+    std::vector<PDFInteger> pagesWithoutText;
+    for (size_t i = 0; i < scales.size(); ++i)
+    {
+        if (storage.getTextLayout(PDFInteger(i)).getTextBlocks().empty())
+        {
+            pagesWithoutText.push_back(PDFInteger(i));
+        }
+    }
+    if (!pagesWithoutText.empty())
+    {
+#ifdef PDF4QT_OCR_TESSERACT
+        PDFTesseractOCREngineFactory::registerEngine();
+#endif
+        timer.restart();
+        const pdfplugin::AutoScaleDialog::RecognitionResult result = pdfplugin::AutoScaleDialog::recognizeSheetsWithoutText(nullptr, &document, pagesWithoutText, scales);
+        qInfo().noquote() << QString("OCR of %1 sheet(s) without text: %2 ms, %3 scale(s) found %4").arg(pagesWithoutText.size()).arg(timer.elapsed()).arg(result.foundScales).arg(result.errorMessage);
+    }
     for (size_t i = 0; i < scales.size(); ++i)
     {
         const PDFSheetScale::Note* proposed = scales[i].getProposedNote();
