@@ -47,6 +47,8 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLineEdit>
+#include <QLabel>
+#include <QtMath>
 #include <QMenu>
 #include <QTemporaryDir>
 #include <QTreeWidget>
@@ -93,6 +95,9 @@ private slots:
     void estimateFormulas();
     void propertiesDialogs();
     void pickLists();
+    void slopeParsing();
+    void slopeAndVolume();
+    void slopeAndVolumeDialog();
     void editorWindow();
     void screenshot();
 
@@ -1330,6 +1335,236 @@ void TakeoffItemsTest::estimateFormulas()
     const PDFEstimateLibrary example = PDFEstimateLibrary::createExample();
     const PDFAssembly* exampleTrench = example.findAssembliesByName("Trench").front();
     QVERIFY(std::any_of(exampleTrench->components.cbegin(), exampleTrench->components.cend(), [](const PDFAssemblyComponent& component) { return component.hasFormula(); }));
+}
+
+void TakeoffItemsTest::slopeParsing()
+{
+    auto grade = [](const QString& text, bool expectedOk = true)
+    {
+        PDFReal value = -1.0;
+        const bool ok = PDFTakeoffSlope::parseSlope(text, value);
+        if (ok != expectedOk)
+        {
+            qWarning() << "Slope" << text << "parsed" << ok;
+            return qQNaN();
+        }
+        return value;
+    };
+
+    QCOMPARE(grade(""), 0.0);
+    QCOMPARE(grade("  "), 0.0);
+    QVERIFY(qAbs(grade("8%") - 0.08) < 1e-12);
+    QVERIFY(qAbs(grade("8 %") - 0.08) < 1e-12);
+    QVERIFY(qAbs(grade("8") - 0.08) < 1e-12);
+    QVERIFY(qAbs(grade("8,5%") - 0.085) < 1e-12);
+    QVERIFY(qAbs(grade("15°") - std::tan(qDegreesToRadians(15.0))) < 1e-12);
+    QVERIFY(qAbs(grade("15 deg") - std::tan(qDegreesToRadians(15.0))) < 1e-12);
+    QVERIFY(qAbs(grade("45 Degrees") - 1.0) < 1e-12);
+    QVERIFY(qAbs(grade("6/12") - 0.5) < 1e-12);
+    QVERIFY(qAbs(grade("6 / 12") - 0.5) < 1e-12);
+    QVERIFY(qAbs(grade("3:1") - 1.0 / 3.0) < 1e-12);    // 3 horizontal to 1 vertical
+    QVERIFY(qAbs(grade("2:1") - 0.5) < 1e-12);
+    QCOMPARE(grade("0"), 0.0);
+
+    for (const char* invalid : { "abc", "6/0", "0:1", "90°", "-5%", "1/2/3", "6/x", "x°" })
+    {
+        QVERIFY2(PDFTakeoffSlope::parseSlope(invalid, *std::make_unique<PDFReal>()) == false, invalid);
+    }
+
+    QVERIFY(qAbs(PDFTakeoffSlope::getSlopeFactor(0.75) - 1.25) < 1e-12);
+    QCOMPARE(PDFTakeoffSlope::getGradeText(0.5), QString("50 % (26.6°)"));
+
+    QVERIFY(PDFTakeoffSlope::isVolumeUnit("CY"));
+    QVERIFY(PDFTakeoffSlope::isVolumeUnit("cu. yd"));
+    QVERIFY(PDFTakeoffSlope::isVolumeUnit("m³"));
+    QVERIFY(!PDFTakeoffSlope::isVolumeUnit("ft"));
+    QVERIFY(PDFTakeoffSlope::isMetricUnit("sq m"));
+    QVERIFY(PDFTakeoffSlope::isMetricUnit("m"));
+    QVERIFY(!PDFTakeoffSlope::isMetricUnit("sq ft"));
+    QVERIFY(!PDFTakeoffSlope::isMetricUnit("ft"));
+}
+
+void TakeoffItemsTest::slopeAndVolume()
+{
+    TestDocument test = createTestDocument();
+
+    // Ramp along a slope of 6/12 (2 ft on the plan), footing of 4 ft (2 ft wide, 1 ft deep),
+    // pitched roof of 45 degrees (1 sq ft on the plan) with a thickness of 6 in
+    PDFTakeoffItem ramp = createItem("Ramp", PDFTakeoffItemKind::Length);
+    ramp.properties = { { "Slope", "6/12", QString() } };
+    PDFTakeoffItem footing = createItem("Footing", PDFTakeoffItemKind::Length);
+    footing.properties = { { "Width", "24", "in" }, { "Depth", "1", "ft" } };
+    PDFTakeoffItem roof = createItem("Roof", PDFTakeoffItemKind::Area);
+    roof.properties = { { "Slope", "45°", QString() }, { "Depth", "6", "in" } };
+
+    PDFDocumentBuilder builder(&test.document);
+    const PDFObjectReference footingLength = addLength(builder, test.page, QPointF(100, 400), 288.0, "Footing");
+    PDFDocument document = builder.build();
+    {
+        PDFDocumentBuilder assignBuilder(&document);
+        QCOMPARE(PDFTakeoffItems::assignItem(&assignBuilder, &document, { test.length }, ramp).size(), size_t(1));
+        QCOMPARE(PDFTakeoffItems::assignItem(&assignBuilder, &document, { footingLength }, footing).size(), size_t(1));
+        QCOMPARE(PDFTakeoffItems::assignItem(&assignBuilder, &document, { test.area }, roof).size(), size_t(1));
+        document = assignBuilder.build();
+    }
+    document = writeAndRead(document);
+
+    PDFMarkupsListItems items = PDFMarkupsList::collect(&document);
+    const PDFMarkupsListItem* rampItem = findItem(items, test.length);
+    const PDFMarkupsListItem* footingItem = findItem(items, footingLength);
+    const PDFMarkupsListItem* roofItem = findItem(items, test.area);
+    QVERIFY(rampItem && footingItem && roofItem);
+
+    // Length along the slope, the plan length is kept
+    QVERIFY(qAbs(rampItem->planLength - 2.0) < 2e-3);
+    QVERIFY(qAbs(rampItem->length - 2.0 * std::sqrt(1.25)) < 2e-3);
+    QCOMPARE(rampItem->slopeGrade, 0.5);
+    QVERIFY(PDFMarkupsList::getMeasurementText(*rampItem).contains("slope 50 %"));
+    QVERIFY(PDFMarkupsList::getMeasurementText(*rampItem).contains("plan 2 ft"));
+
+    // Footing without a slope is not changed
+    QVERIFY(qAbs(footingItem->length - 4.0) < 2e-3);
+    QCOMPARE(footingItem->slopeGrade, 0.0);
+    QVERIFY(!PDFMarkupsList::getMeasurementText(*footingItem).contains("slope"));
+
+    // Pitched area, the perimeter stays as drawn
+    QVERIFY(qAbs(roofItem->planArea - 1.0) < 2e-3);
+    QVERIFY(qAbs(roofItem->area - std::sqrt(2.0)) < 2e-3);
+    QVERIFY(qAbs(roofItem->length - 4.0) < 2e-3);
+
+    // Variables of the formulas
+    PDFTakeoffFormulaContext rampContext(*rampItem);
+    QVERIFY(qAbs(rampContext.getVariable("PlanLengthFt").number - 2.0) < 2e-3);
+    QVERIFY(qAbs(rampContext.getVariable("LengthFt").number - 2.0 * std::sqrt(1.25)) < 2e-3);
+    QVERIFY(qAbs(rampContext.getVariable("SlopePercent").number - 50.0) < 2e-3);
+    QVERIFY(qAbs(PDFTakeoffFormulaContext(*roofItem).getVariable("PlanAreaSqFt").number - 1.0) < 2e-3);
+
+    // Summary: sloped quantities and the derived volumes
+    PDFMarkupsSummaryItems summary = PDFMarkupsList::summarize(items);
+    auto findRow = [&summary](const QString& label) { return std::find_if(summary.cbegin(), summary.cend(), [&label](const PDFMarkupsSummaryItem& item) { return item.label == label; }); };
+    auto findTotal = [](const PDFMarkupsSummaryItem& row, const QString& name) { return std::find_if(row.propertyTotals.cbegin(), row.propertyTotals.cend(), [&name](const auto& total) { return total.name == name; }); };
+
+    auto rampRow = findRow("Ramp");
+    QVERIFY(rampRow != summary.cend());
+    QVERIFY(qAbs(rampRow->length - 2.0 * std::sqrt(1.25)) < 2e-3);
+    QVERIFY(rampRow->propertyTotals.empty());
+
+    auto footingRow = findRow("Footing");
+    QVERIFY(footingRow != summary.cend());
+    auto footingVolume = findTotal(*footingRow, "Volume");
+    QVERIFY(footingVolume != footingRow->propertyTotals.cend());
+    QCOMPARE(footingVolume->unit, QString("CY"));
+    QCOMPARE(footingVolume->errorCount, 0);
+    QVERIFY(qAbs(footingVolume->total - 8.0 / 27.0) < 2e-3);      // 4 ft x 2 ft x 1 ft
+
+    auto roofRow = findRow("Roof");
+    QVERIFY(roofRow != summary.cend());
+    QVERIFY(qAbs(roofRow->area - std::sqrt(2.0)) < 2e-3);
+    auto roofVolume = findTotal(*roofRow, "Volume");
+    QVERIFY(roofVolume != roofRow->propertyTotals.cend());
+    QVERIFY(qAbs(roofVolume->total - std::sqrt(2.0) * 0.5 / 27.0) < 2e-3);
+
+    // Volume of the summary row (assembly formulas of the estimate use [Volume])
+    PDFTakeoffFormulaContext rowContext(*footingRow);
+    bool found = false;
+    QVERIFY(qAbs(rowContext.getPropertyValue("Volume", found).number - 8.0 / 27.0) < 2e-3);
+    QVERIFY(found);
+
+    // Own slope of a markup wins (a steeper part of the ramp); applied again from the plan values
+    {
+        PDFDocumentBuilder inputBuilder(&document);
+        QCOMPARE(PDFTakeoffItems::setInputs(&inputBuilder, &document, { test.length }, { { "Slope", "3:1", QString() } }), 1);
+        document = inputBuilder.build();
+    }
+    items = PDFMarkupsList::collect(&document);
+    rampItem = findItem(items, test.length);
+    QVERIFY(qAbs(rampItem->slopeGrade - 1.0 / 3.0) < 1e-9);
+    QVERIFY(qAbs(rampItem->length - 2.0 * std::sqrt(1.0 + 1.0 / 9.0)) < 2e-3);
+    PDFTakeoffSlope::applySlopes(items);
+    QVERIFY(qAbs(findItem(items, test.length)->length - 2.0 * std::sqrt(1.0 + 1.0 / 9.0)) < 2e-3);
+
+    // Invalid slope is ignored (flat)
+    {
+        PDFDocumentBuilder inputBuilder(&document);
+        QCOMPARE(PDFTakeoffItems::setInputs(&inputBuilder, &document, { test.length }, { { "Slope", "steep", QString() } }), 1);
+        document = inputBuilder.build();
+    }
+    items = PDFMarkupsList::collect(&document);
+    QVERIFY(qAbs(findItem(items, test.length)->length - 2.0) < 2e-3);
+
+    // An own volume formula of the item wins over the derived volume
+    PDFTakeoffPropertyList properties = { { "Width", "24", "in" }, { "Depth", "1", "ft" }, { "Spoil", "= 1", "CY" } };
+    QVERIFY(PDFTakeoffSlope::getVolumeProperty(properties, true, false, false).name.isEmpty());
+    properties.pop_back();
+    QCOMPARE(PDFTakeoffSlope::getVolumeProperty(properties, true, false, false).value, QString("= [LengthFt] * [Width] * 0.083333333333333329 * [Depth] / 27"));
+    QVERIFY(PDFTakeoffSlope::getVolumeProperty(properties, false, false, false).name.isEmpty());
+
+    // Metric depth: cubic meters
+    const PDFTakeoffProperty metricVolume = PDFTakeoffSlope::getVolumeProperty({ { "Depth", "20", "cm" } }, false, true, true);
+    QCOMPARE(metricVolume.unit, QString("m³"));
+    QCOMPARE(metricVolume.value, QString("= [AreaSqM] * [Depth] * 0.01"));
+
+    // A length without a width has no volume, a depth in an unknown unit neither
+    QVERIFY(PDFTakeoffSlope::getVolumeProperty({ { "Depth", "1", "ft" } }, true, false, false).name.isEmpty());
+    QVERIFY(PDFTakeoffSlope::getVolumeProperty({ { "Depth", "1", "furlong" } }, false, true, false).name.isEmpty());
+}
+
+void TakeoffItemsTest::slopeAndVolumeDialog()
+{
+    const PDFEstimateLibrary estimateLibrary = PDFEstimateLibrary::createExample();
+    PDFTakeoffItem item = createItem("Paving", PDFTakeoffItemKind::Area);
+    item.properties = { { "Depth", "4", "in" } };
+
+    pdfviewer::PDFTakeoffItemDialog dialog(item, { }, estimateLibrary, true, nullptr);
+    QTableWidget* table = dialog.getPropertiesTable();
+    QCOMPARE(dialog.getDepthEdit()->text(), QString("4"));
+    QCOMPARE(dialog.getDepthUnitComboBox()->currentText(), QString("in"));
+    QVERIFY(dialog.getSlopeEdit()->text().isEmpty());
+    QVERIFY(dialog.getSlopeEdit()->isEnabled());
+    QVERIFY(!dialog.getWidthEdit()->isEnabled());
+    QCOMPARE(dialog.getItem(), item);
+    QLabel* label = dialog.findChild<QLabel*>("slopeVolumeLabel");
+    QVERIFY(label->text().contains("CY"));
+
+    // Typing a slope adds the property, clearing it removes it
+    QTest::keyClicks(dialog.getSlopeEdit(), "6/12");
+    QCOMPARE(table->rowCount(), 2);
+    QCOMPARE(table->item(1, 0)->text(), QString("Slope"));
+    QCOMPARE(table->item(1, 1)->text(), QString("6/12"));
+    QVERIFY(label->text().contains("1.118"));
+    QCOMPARE(dialog.getItem().findProperty("Slope")->value, QString("6/12"));
+    dialog.getSlopeEdit()->selectAll();
+    QTest::keyClick(dialog.getSlopeEdit(), Qt::Key_Backspace);
+    QCOMPARE(table->rowCount(), 1);
+    QVERIFY(!dialog.getItem().findProperty("Slope"));
+
+    // Unit of the depth goes to the table, a value of the table goes to the field
+    dialog.getDepthUnitComboBox()->setCurrentText("ft");
+    QCOMPARE(table->item(0, 2)->text(), QString("ft"));
+    table->item(0, 1)->setText("0.5");
+    QCOMPARE(dialog.getDepthEdit()->text(), QString("0.5"));
+
+    // A length item gets the width
+    dialog.findChild<QComboBox*>("kindComboBox")->setCurrentIndex(dialog.findChild<QComboBox*>("kindComboBox")->findData(int(PDFTakeoffItemKind::Length)));
+    QVERIFY(dialog.getWidthEdit()->isEnabled());
+    QVERIFY(label->text().contains("width"));
+    QTest::keyClicks(dialog.getWidthEdit(), "18");
+    QCOMPARE(dialog.getItem().findProperty("Width")->value, QString("18"));
+    QCOMPARE(dialog.getItem().findProperty("Width")->unit, QString("in"));
+    QVERIFY(label->text().contains("[LengthFt]"));
+
+    // Count items have no slope and no depth
+    dialog.findChild<QComboBox*>("kindComboBox")->setCurrentIndex(dialog.findChild<QComboBox*>("kindComboBox")->findData(int(PDFTakeoffItemKind::Count)));
+    QVERIFY(!dialog.getSlopeEdit()->isEnabled());
+    QVERIFY(!dialog.getDepthEdit()->isEnabled());
+
+    // Invalid slope keeps the dialog open
+    dialog.findChild<QComboBox*>("kindComboBox")->setCurrentIndex(dialog.findChild<QComboBox*>("kindComboBox")->findData(int(PDFTakeoffItemKind::Area)));
+    QTest::keyClicks(dialog.getSlopeEdit(), "steep");
+    QVERIFY(label->text().contains("not valid"));
+    QTimer::singleShot(0, []() { if (QWidget* box = QApplication::activeModalWidget()) { box->close(); } });
+    dialog.accept();
+    QCOMPARE(dialog.result(), int(QDialog::Rejected));
 }
 
 void TakeoffItemsTest::propertiesDialogs()
