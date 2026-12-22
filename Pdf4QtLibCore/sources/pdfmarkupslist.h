@@ -183,6 +183,8 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFMarkupsListItem
     PDFReal planLength = qQNaN();   ///< Length measured on the plan (length is along the slope of the takeoff item, see PDFTakeoffSlope)
     PDFReal planArea = qQNaN();     ///< Area measured on the plan (area is of the pitched surface, see PDFTakeoffSlope)
     PDFReal slopeGrade = 0.0;       ///< Grade of the slope of the takeoff item (0.08 = 8 %), 0 = flat
+    int layoutMembers = 0;          ///< Count of the members of joists or of a grid (see PDFMarkupLayout), 0 for other markups
+    int layoutTiles = 0;            ///< Count of the tiles of a grid (see PDFMarkupLayout)
     QString scale;              ///< Scale of the measurement (R entry of the measure, for example "1 in = 20 ft")
     QString layer;              ///< Name of the layer of the markup (entry OC), empty if it is on no layer
     bool hidden = false;        ///< Markup is hidden (flag Hidden)

@@ -410,6 +410,7 @@ void DimensionsPlugin::setWidget(pdf::PDFWidget* widget)
     }, this);
 
     createMarkupShapeController();
+    createJoistGridController();
     createAutoTakeoffController();
 
     connect(m_showDimensionsAction, &QAction::triggered, this, &DimensionsPlugin::onShowDimensionsTriggered);
@@ -705,6 +706,11 @@ void DimensionsPlugin::setDocument(const pdf::PDFModifiedDocument& document)
         m_markupShapeController->setDocument(document);
     }
 
+    if (m_joistGridController)
+    {
+        m_joistGridController->setDocument(document);
+    }
+
     if (m_autoTakeoffController)
     {
         m_autoTakeoffController->setDocument(document);
@@ -879,6 +885,12 @@ std::vector<QAction*> DimensionsPlugin::getActions() const
             result.push_back(m_markupShapeController->getRoundCornersAction());
             result.push_back(m_markupShapeController->getConvertAction());
             result.push_back(m_markupShapeController->getDrawingLineAction());
+        }
+
+        if (m_joistGridController)
+        {
+            result.push_back(m_joistGridController->getJoistsAction());
+            result.push_back(m_joistGridController->getGridAction());
         }
 
         if (m_autoTakeoffController)
@@ -2148,6 +2160,27 @@ std::vector<QStringList> DimensionsPlugin::getAnnotationExportRows() const
     }
 
     return rows;
+}
+
+void DimensionsPlugin::createJoistGridController()
+{
+    auto scaleFunction = [this](pdf::PDFInteger pageIndex, const QPointF& point)
+    {
+        JoistGridController::ScaleInfo info;
+        const DimensionsPluginSettings& settings = getSettings();
+        ScaleSource source = ScaleSource::Default;
+        const DimensionScale scale = getScaleForPoint(pageIndex, point, &source);
+        info.realPerPageUnit = getUserUnit(pageIndex) * scale.getScaleFactor() * settings.lengthUnit.scale;
+        info.unitSymbol = settings.lengthUnit.isFeetAndInches() ? tr("ft") : settings.lengthUnit.symbol;
+        info.scaleText = getScaleForDisplay(scale).getRatioText();
+        if (source == ScaleSource::Default)
+        {
+            info.scaleText = tr("%1 (the sheet is not calibrated)").arg(info.scaleText);
+        }
+        return info;
+    };
+
+    m_joistGridController = new JoistGridController(m_widget, scaleFunction, this);
 }
 
 void DimensionsPlugin::createMarkupShapeController()

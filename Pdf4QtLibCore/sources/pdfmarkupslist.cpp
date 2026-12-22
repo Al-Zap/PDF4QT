@@ -22,6 +22,7 @@
 
 #include "pdfmarkupslist.h"
 #include "pdftakeoffitems.h"
+#include "pdfmarkuplayout.h"
 #include "pdftypicalmultipliers.h"
 #include "pdftakeoffruns.h"
 #include "pdfmarkuplegend.h"
@@ -141,6 +142,12 @@ PDFMarkupKind PDFMarkupsListHelper::getKind(const PDFObjectStorage* storage, con
     if (!ignoreTakeoffItem && PDFTakeoffItems::getAssignment(storage, dictionary).kind == PDFTakeoffItemKind::Count)
     {
         return PDFMarkupKind::Count;
+    }
+
+    // Joists and grids are lengths of their members
+    if (dictionary && dictionary->hasKey(PDFMarkupLayout::LAYOUT_KEY))
+    {
+        return PDFMarkupKind::Length;
     }
 
     if (isMeasurement)
@@ -481,6 +488,19 @@ PDFMarkupsListItems PDFMarkupsList::collect(const PDFDocument* document)
                 }
             }
 
+            // Joists and grids: total length of the members, count of the members and tiles
+            const PDFMarkupLayout::Info layout = PDFMarkupLayout::getInfo(storage, dictionary);
+            if (layout.isValid())
+            {
+                item.length = layout.length;
+                item.lengthUnit = layout.unit;
+                item.planLength = layout.length;
+                item.area = qQNaN();
+                item.planArea = qQNaN();
+                item.layoutMembers = layout.members;
+                item.layoutTiles = layout.tiles;
+            }
+
             itemIndices[annotationReference] = items.size();
             items.push_back(std::move(item));
         }
@@ -715,7 +735,7 @@ PDFMarkupsSummaryItems PDFMarkupsList::summarize(const PDFMarkupsListItems& item
 
         // Quantities of the takeoff item (formula properties), evaluated for the markup; plain
         // inputs such as Width or Depth are not quantities, their sum would mean nothing
-        if (!item.takeoffProperties.empty() || !item.takeoffInputs.empty())
+        if (!item.takeoffProperties.empty() || !item.takeoffInputs.empty() || item.layoutMembers > 0)
         {
             PDFTakeoffFormulaContext context(item);
             for (const PDFTakeoffProperty& property : context.getProperties())
