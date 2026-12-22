@@ -33,6 +33,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QTextDocument>
+#include <QRegularExpression>
 #include <QPageLayout>
 #include <QPageSize>
 
@@ -103,7 +104,15 @@ QStringList PDFEstimateWorksheetHelper::getAssumptions(const PDFWorksheetJob& jo
     QStringList assumptions;
     const QString drawings = job.drawings.simplified();
     const QString revision = job.revision.simplified();
-    if (!drawings.isEmpty() && !revision.isEmpty())
+
+    // The user can write the word too (Rev 2, Revision B)
+    static const QRegularExpression revisionExpression(QStringLiteral("^rev(ision)?\\b"), QRegularExpression::CaseInsensitiveOption);
+    if (revision.contains(revisionExpression))
+    {
+        assumptions << (!drawings.isEmpty() ? PDFTranslationContext::tr("Based on drawings %1, %2.").arg(drawings, revision)
+                                            : PDFTranslationContext::tr("Based on the drawings of %1.").arg(revision));
+    }
+    else if (!drawings.isEmpty() && !revision.isEmpty())
     {
         assumptions << PDFTranslationContext::tr("Based on drawings %1, revision %2.").arg(drawings, revision);
     }
@@ -1809,7 +1818,8 @@ bool PDFEstimateWorksheet::writeProposal(const QString& fileName, const PDFWorks
 
     {
         QPdfWriter writer(&file);
-        writer.setPageLayout(QPageLayout(QPageSize(QPageSize::Letter), QPageLayout::Portrait, QMarginsF(54, 54, 54, 54), QPageLayout::Point));
+        // The document adds its own margin of 2 cm with the page number
+        writer.setPageLayout(QPageLayout(QPageSize(QPageSize::Letter), QPageLayout::Portrait, QMarginsF(0, 0, 0, 0), QPageLayout::Point));
         writer.setResolution(300);
         writer.setTitle(job.projectName.isEmpty() ? PDFTranslationContext::tr("Proposal") : PDFTranslationContext::tr("Proposal - %1").arg(job.projectName));
         writer.setCreator(QStringLiteral("PDF4QT"));

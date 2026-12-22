@@ -591,8 +591,7 @@ void PDFToolChestWidget::updateAssembliesList()
 
     for (const pdf::PDFAssembly& assembly : m_estimateLibrary.assemblies)
     {
-        const QString unitPrice = pdf::PDFEstimator::formatCurrency(m_estimateLibrary.getUnitPrice(assembly));
-        QListWidgetItem* item = new QListWidgetItem(tr("%1 - %2 / %3").arg(assembly.name, unitPrice, pdf::PDFEstimator::getAssemblyUnit(assembly)), m_assembliesListWidget);
+        QListWidgetItem* item = new QListWidgetItem(tr("%1 - %2").arg(assembly.name, pdf::PDFEstimator::formatUnitPrice(m_estimateLibrary, assembly)), m_assembliesListWidget);
         item->setData(Qt::UserRole, assembly.id);
 
         QStringList toolTip;

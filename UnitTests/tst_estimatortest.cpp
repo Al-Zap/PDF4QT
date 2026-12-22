@@ -735,17 +735,19 @@ void EstimatorTest::guideOfNewUser()
         QVERIFY(pole);
         QCOMPARE(pole->name, QString("Pole 20 ft with Base"));
         QVERIFY(dialog.getComboBox(0)->itemText(2).startsWith("Pole 25"));
-        QVERIFY(dialog.getTable()->item(0, 3)->text().startsWith("$"));
+        QVERIFY(dialog.getTable()->item(0, 3)->text().startsWith("from $"));     // Quantities by formulas, no markups
         dialog.setAssembly(0, QString());
         QCOMPARE(dialog.getPricedRowCount(), 0);
         QCOMPARE(dialog.getLibrary(), starter);
     }
 
     // Price Takeoff Rows of the window, the preselected assembly accepted
-    QTimer::singleShot(0, []()
+    QString shownUnitPrice;
+    QTimer::singleShot(0, [&shownUnitPrice]()
     {
-        if (QDialog* dialog = qobject_cast<pdfviewer::PDFPriceTakeoffDialog*>(QApplication::activeModalWidget()))
+        if (pdfviewer::PDFPriceTakeoffDialog* dialog = qobject_cast<pdfviewer::PDFPriceTakeoffDialog*>(QApplication::activeModalWidget()))
         {
+            shownUnitPrice = dialog->getTable()->item(0, 3)->text();
             dialog->accept();
         }
     });
@@ -754,6 +756,7 @@ void EstimatorTest::guideOfNewUser()
     QCOMPARE(priced.findAssembliesByName("poles").size(), size_t(1));
     QCOMPARE(priced.findAssembliesByName("poles").front()->name, QString("Pole 20 ft with Base"));
     QVERIFY(window->getEstimate().total > 0.0);
+    QCOMPARE(shownUnitPrice, pdf::PDFEstimator::formatCurrency(window->getEstimate().subtotal / 3.0) + " / ea");   // The price of the estimate, formulas included
     QCOMPARE(window->getEstimate().unpricedCount, 0);
     QCOMPARE(window->getEstimate().formulaErrorCount, 0);   // Heads, Concrete... of the starter pole item
     QVERIFY(window->getGuideFrame()->isHidden());

@@ -29,6 +29,9 @@
 #include <vector>
 
 #include <QMenu>
+#include <QMainWindow>
+#include <QDockWidget>
+#include <QTabWidget>
 #include <QAction>
 #include <QDialog>
 #include <QLayout>
@@ -57,6 +60,70 @@ namespace pdf
 static constexpr bool isScalingNeeded()
 {
     return QT_VERSION_MAJOR < 6;
+}
+
+QMainWindow* PDFWidgetUtils::getMainWindow(QWidget* widget)
+{
+    for (; widget; widget = widget->parentWidget())
+    {
+        if (QMainWindow* mainWindow = qobject_cast<QMainWindow*>(widget))
+        {
+            return mainWindow;
+        }
+    }
+
+    return nullptr;
+}
+
+void PDFWidgetUtils::addPanel(QMainWindow* mainWindow, Qt::DockWidgetArea area, QDockWidget* panel)
+{
+    // A visible panel is preferred, the new one becomes the tab next to it
+    QDockWidget* neighbor = nullptr;
+    for (QDockWidget* dockWidget : mainWindow->findChildren<QDockWidget*>(Qt::FindDirectChildrenOnly))
+    {
+        if (dockWidget != panel && !dockWidget->isFloating() && mainWindow->dockWidgetArea(dockWidget) == area &&
+            (!neighbor || (neighbor->isHidden() && !dockWidget->isHidden())))
+        {
+            neighbor = dockWidget;
+        }
+    }
+
+    mainWindow->setTabPosition(area, QTabWidget::North);
+    mainWindow->addDockWidget(area, panel);
+    if (neighbor)
+    {
+        mainWindow->tabifyDockWidget(neighbor, panel);
+    }
+
+    // A panel shown by its action would stay behind the other tabs
+    QObject::connect(panel->toggleViewAction(), &QAction::triggered, panel, [panel](bool checked)
+    {
+        if (checked)
+        {
+            panel->raise();
+        }
+    });
+}
+
+void PDFWidgetUtils::tabifyPanels(QMainWindow* mainWindow, Qt::DockWidgetArea area)
+{
+    QDockWidget* firstPanel = nullptr;
+    for (QDockWidget* dockWidget : mainWindow->findChildren<QDockWidget*>(Qt::FindDirectChildrenOnly))
+    {
+        if (dockWidget->isFloating() || mainWindow->dockWidgetArea(dockWidget) != area)
+        {
+            continue;
+        }
+
+        if (!firstPanel)
+        {
+            firstPanel = dockWidget;
+        }
+        else if (!mainWindow->tabifiedDockWidgets(firstPanel).contains(dockWidget))
+        {
+            mainWindow->tabifyDockWidget(firstPanel, dockWidget);
+        }
+    }
 }
 
 int PDFWidgetUtils::getPixelSize(const QPaintDevice* device, pdf::PDFReal sizeMM)

@@ -39,6 +39,9 @@ private slots:
     void incrementalUpdateOfCrossReferenceStream();
     void incrementalUpdateRejectsUnreadableOriginal();
     void streamLengthIsWritten();
+    void modifierWithoutChange();
+    void smallNumbersKeepPrecision_data();
+    void smallNumbersKeepPrecision();
 
 private:
     static QByteArray write(const PDFDocument& document);
@@ -294,6 +297,83 @@ void DocumentWriterTest::streamLengthIsWritten()
         QCOMPARE(*object.getStream()->getContent(), contents[i]);
         QCOMPARE(object.getStream()->getDictionary()->get("Length").getInteger(), PDFInteger(contents[i].size()));
     }
+}
+
+void DocumentWriterTest::modifierWithoutChange()
+{
+    // A document of this library and a document of another program, which has no document information
+    PDFDocumentBuilder builder;
+    builder.appendPage(QRectF(0, 0, 200, 100));
+    const PDFDocument own = builder.build();
+    const PDFDocument foreign = read(createCrossReferenceStreamDocument());
+    QCOMPARE(foreign.getCatalog()->getPageCount(), size_t(1));
+
+    // The date of the modification is written in seconds
+    QTest::qSleep(1100);
+
+    for (const PDFDocument* document : { &own, &foreign })
+    {
+        // Nothing is changed: no new version of the document (and no undo step)
+        PDFDocumentModifier unchanged(document);
+        QVERIFY(!unchanged.finalize());
+        QVERIFY(!unchanged.getDocument());
+
+        // The same rotation is written again
+        const PDFObjectReference page = document->getCatalog()->getPage(0)->getPageReference();
+        PDFDocumentModifier rotated(document);
+        rotated.getBuilder()->setPageRotation(page, PageRotation::Rotate90);
+        QVERIFY(rotated.finalize());
+        const PDFDocumentPointer rotatedDocument = rotated.getDocument();
+        QTest::qSleep(1100);
+        PDFDocumentModifier rotatedAgain(rotatedDocument.data());
+        rotatedAgain.getBuilder()->setPageRotation(page, PageRotation::Rotate90);
+        QVERIFY(!rotatedAgain.finalize());
+
+        // Changes of an object, of the document information and an added object are changes
+        PDFDocumentModifier title(document);
+        title.getBuilder()->setDocumentTitle("Title");
+        QVERIFY(title.finalize());
+        QCOMPARE(title.getDocument()->getInfo()->title, QString("Title"));
+        PDFDocumentModifier added(document);
+        added.getBuilder()->addObject(PDFObject::createInteger(1));
+        QVERIFY(added.finalize());
+    }
+}
+
+void DocumentWriterTest::smallNumbersKeepPrecision_data()
+{
+    QTest::addColumn<double>("value");
+    QTest::addColumn<QByteArray>("text");
+
+    QTest::newRow("zero") << 0.0 << QByteArray("0.00000");
+    QTest::newRow("half") << 0.5 << QByteArray("0.50000");
+    QTest::newRow("coordinate") << 1234.56789012 << QByteArray("1234.56789");
+    QTest::newRow("1 in = 20 ft") << 20.0 / 72.0 << QByteArray("0.277777778");
+    QTest::newRow("1 in = 100 ft") << 100.0 / 72.0 << QByteArray("1.38888889");
+    QTest::newRow("point to meter") << 0.0254 / 72.0 << QByteArray("0.000352777778");
+    QTest::newRow("square feet to acres") << 1.0 / 43560.0 << QByteArray("0.0000229568411");
+    QTest::newRow("negative") << -1.0 / 43560.0 << QByteArray("-0.0000229568411");
+    QTest::newRow("rounding error") << 6.123e-17 << QByteArray("0.00000");
+}
+
+void DocumentWriterTest::smallNumbersKeepPrecision()
+{
+    QFETCH(double, value);
+    QFETCH(QByteArray, text);
+
+    PDFDocumentBuilder builder;
+    builder.appendPage(QRectF(0, 0, 100, 100));
+    const PDFObjectReference reference = builder.addObject(PDFObject::createReal(value));
+    const PDFDocument document = builder.build();
+
+    // The conversion factors of the measures must not be rounded to zero, or to a single digit
+    const QByteArray data = write(document);
+    QVERIFY2(data.contains(" obj\n" + text + " ") || data.contains(" obj\r\n" + text + " ") || data.contains(" obj" + text + " ") || data.contains(" " + text + " "), text.constData());
+
+    const PDFDocument readDocument = read(data);
+    const PDFObject object = readDocument.getObjectByReference(reference);
+    QVERIFY(object.isReal());
+    QVERIFY(qAbs(object.getReal() - value) <= qMax(qAbs(value) * 1e-8, 1e-10));
 }
 
 QTEST_APPLESS_MAIN(DocumentWriterTest)

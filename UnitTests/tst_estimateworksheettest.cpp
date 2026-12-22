@@ -32,6 +32,7 @@
 #include "pdfdocumentreader.h"
 #include "pdfdocumentwriter.h"
 
+#include <QFontDatabase>
 #include <QtTest>
 #include <QBuffer>
 #include <QLabel>
@@ -50,6 +51,7 @@
 #include <QTemporaryDir>
 #include <QStandardItemModel>
 #include <QXmlStreamReader>
+#include <QRegularExpression>
 
 #include <map>
 
@@ -101,6 +103,9 @@ private slots:
     void accountingFiles();
     void accountingTextsAndRounding();
     void accountingDialog();
+    void accountingRatesOfLongRuns();
+    void accountingTexts();
+    void accountingCentsOfParts();
 
 private:
     /// Library: fixture, pole, labor, conduit, wire, trencher; assemblies A1 (count) and Trench (per foot)
@@ -122,6 +127,9 @@ private:
 
     /// Worksheet with markups, tax, contingency, bond, an accepted alternate and an accepted deduct alternate
     static PDFWorksheetResult createAccountingResult(PDFWorksheetJob* job);
+
+    /// Worksheet of long runs (quantities with decimals, small unit costs), markups and an accepted deduct alternate
+    static PDFWorksheetResult createLongRunsResult();
 
     /// Reads a comma separated table (quoted fields)
     static std::vector<QStringList> readCsv(const QByteArray& data);
@@ -1349,6 +1357,31 @@ void EstimateWorksheetTest::quoteCheck()
     QCOMPARE(missingSheets, 2);
     QCOMPARE(otherProblems, 1);
 
+    // Lengths and areas measured before the scale was set (also without a measure at all)
+    PDFMarkupsListItem scaled;
+    scaled.kind = PDFMarkupKind::Length;
+    scaled.scale = "1 in = 20 ft";
+    PDFMarkupsListItem unscaled = scaled;
+    unscaled.scale = "1 mm = 1 mm";
+    PDFMarkupsListItem unscaledArea = unscaled;
+    unscaledArea.kind = PDFMarkupKind::Area;
+    PDFMarkupsListItem points = scaled;
+    points.scale.clear();
+    points.lengthUnit = "pt";
+    PDFMarkupsListItem hiddenLength = unscaled;
+    hiddenLength.hidden = true;
+    PDFMarkupsListItem marker = unscaled;
+    marker.kind = PDFMarkupKind::Count;
+    QCOMPARE(PDFQuoteCheck::countUnscaledMeasurements({ scaled, hiddenLength, marker }), 0);
+    QCOMPARE(PDFQuoteCheck::countUnscaledMeasurements({ scaled, unscaled, unscaledArea, points, hiddenLength, marker }), 3);
+
+    PDFQuoteCheckInputs unscaledInputs;
+    unscaledInputs.unscaledMeasurements = 3;
+    issues = PDFQuoteCheck::check(result, worksheet.job, unscaledInputs);
+    QCOMPARE(issues.size(), size_t(1));
+    QCOMPARE(issues[0].severity, PDFQuoteCheckIssue::Severity::Warning);
+    QVERIFY(issues[0].message.contains("3 measurement(s) were drawn on sheets without a scale"));
+
     // The worksheet dialog records a sent quote in the history file of the environment variable
     qputenv("PDF4QT_QUOTE_HISTORY", m_temporaryDirectory.filePath("dialog-history.json").toUtf8());
     pdfviewer::PDFEstimateWorksheetDialog dialog(estimate, worksheet, library, nullptr);
@@ -1469,6 +1502,27 @@ void EstimateWorksheetTest::proposal()
     QCOMPARE(reader.getReadingResult(), PDFDocumentReader::Result::OK);
     QVERIFY(document.getCatalog()->getPageCount() >= 1);
     QCOMPARE(document.getInfo()->title, QString("Proposal - Devon Park"));
+
+    // A usual lump sum quote has one page, so the customer signs the page with the price (the
+    // margins of the page and of the text were added together)
+    // The font of the application is used, the build machines may have no fonts installed
+    static const int fontId = QFontDatabase::addApplicationFont(QStringLiteral(":/fonts/liberation-fonts-ttf/LiberationSans-Regular.ttf"));
+    const QStringList families = QFontDatabase::applicationFontFamilies(fontId);
+    QVERIFY(!families.isEmpty());
+    QFont::insertSubstitution(QStringLiteral("sans-serif"), families.front());
+    PDFWorksheetJob quoteJob;
+    quoteJob.projectName = "Devon Park";
+    quoteJob.company = "Example Lighting";
+    quoteJob.client = "Example Builders";
+    quoteJob.clientAddress = "100 Main St\nSpringfield, IL";
+    quoteJob.drawings = "E-101 to E-104";
+    quoteJob.revision = "Rev. 2";
+    quoteJob.inclusions = "Poles\nBases\nFixtures\nConduit\nWire\nTrenching\nBackfill\nTesting";
+    quoteJob.exclusions = "Permits\nBonds\nRock excavation";
+    quoteJob.lumpSumQuote = true;
+    QVERIFY(PDFEstimateWorksheet::createProposalHtml(result, quoteJob, QDate(2026, 12, 15)).contains("Based on drawings E-101 to E-104, Rev. 2."));
+    QVERIFY2(PDFEstimateWorksheet::writeProposal(fileName, result, quoteJob, QDate(2026, 12, 15), &errorMessage), qPrintable(errorMessage));
+    QCOMPARE(reader.readFromFile(fileName).getCatalog()->getPageCount(), size_t(1));
 
     QVERIFY(!PDFEstimateWorksheet::writeProposal(m_temporaryDirectory.filePath("missing/dir/proposal.pdf"), result, worksheet.job, QDate(2026, 12, 15), &errorMessage));
 }
@@ -1916,7 +1970,7 @@ void EstimateWorksheetTest::accountingLines()
     QVERIFY(upgrade);
     const PDFReal ledFactor = result.alternates[0].totals.total / result.alternates[0].totals.cost;
     QVERIFY(qAbs(upgrade->amount - 1000.0 * ledFactor) < 0.02);
-    QVERIFY(qAbs(upgrade->getUnitPrice() * 4.0 - upgrade->amount) < 1e-9);
+    QVERIFY(qAbs(upgrade->getUnitPrice() * 4.0 - upgrade->amount) < 0.001);
 
     // Markups as lines: the lines at cost and the markups after them
     settings.markupsAsLines = true;
@@ -2020,6 +2074,13 @@ void EstimateWorksheetTest::accountingFiles()
             splitSum += fields[6].toDouble();
             ++splitCount;
         }
+    }
+
+    // Items stay in QuickBooks for other jobs, so they are not described by the takeoff of this one
+    for (const PDFAccountingLine& line : lines)
+    {
+        QVERIFY2(items[line.item].value(3) == items[line.item].value(4) && !items[line.item].value(3).contains(" - "), qPrintable(items[line.item].value(3)));
+        QVERIFY(!items[line.item].value(3).startsWith("Alternate"));
     }
     QCOMPARE(transaction.value(2), QString("ESTIMATES"));
     QCOMPARE(transaction.value(4), QString("Estimates"));
@@ -2130,16 +2191,15 @@ void EstimateWorksheetTest::accountingTextsAndRounding()
     PDFAccountingExportSettings settings;
     settings.date = QDate(2026, 3, 9);
     const QByteArray iif = PDFAccountingExport::createFile(result, worksheet.job, settings);
-    QVERIFY(iif.contains("2 in PVC conduit"));
+    QVERIFY(iif.contains("2 in. PVC conduit"));
     QVERIFY(!iif.contains("2' PVC"));
-    QVERIFY(iif.contains("Owner\x92s allowance \x96 18 in base, \xBD in bolts"));
-    QVERIFY(iif.contains("Plate 12 in x 12 in"));
+    QVERIFY(iif.contains("Owner\x92s allowance \x96 18 in. base, \xBD in. bolts"));
+    QVERIFY(iif.contains("Plate 12 in. x 12 in."));
     QVERIFY(iif.contains("Smith 'Smitty' Jones"));
     QVERIFY(!iif.contains('?'));
     QVERIFY(!iif.contains('"'));
 
     // The price (5 decimals) multiplied by the written quantity is the written amount
-    auto getTolerance = [](PDFReal quantity) { return 0.0051 + std::abs(quantity) * 0.5e-5; };
     int count = 0;
     for (const QByteArray& line : iif.split('\n'))
     {
@@ -2147,7 +2207,7 @@ void EstimateWorksheetTest::accountingTextsAndRounding()
         if (fields.front() == "SPL")
         {
             ++count;
-            QVERIFY2(qAbs(fields[9].toDouble() * fields[10].toDouble() - fields[6].toDouble()) < getTolerance(fields[9].toDouble()), line.constData());
+            QVERIFY2(qAbs(fields[9].toDouble() * fields[10].toDouble() - fields[6].toDouble()) < 0.0051, line.constData());
         }
     }
     QCOMPARE(count, 5);
@@ -2157,7 +2217,7 @@ void EstimateWorksheetTest::accountingTextsAndRounding()
     QCOMPARE(table.size(), size_t(6));
     for (size_t i = 1; i < table.size(); ++i)
     {
-        QVERIFY2(qAbs(table[i][8].toDouble() * table[i][9].toDouble() - table[i][10].toDouble()) < getTolerance(table[i][8].toDouble()), qPrintable(table[i].join(" | ")));
+        QVERIFY2(qAbs(table[i][8].toDouble() * table[i][9].toDouble() - table[i][10].toDouble()) < 0.0051, qPrintable(table[i].join(" | ")));
     }
 }
 
@@ -2216,6 +2276,274 @@ void EstimateWorksheetTest::accountingDialog()
     QVERIFY(worksheetDialog.findChild<QPushButton*>("worksheetAccountingButton"));
 
     QSettings().remove("AccountingExport");
+}
+
+PDFWorksheetResult EstimateWorksheetTest::createLongRunsResult()
+{
+    PDFEstimateWorksheet worksheet;
+    worksheet.materialTaxPercent = 8.875;
+    worksheet.overheadProfitPercent = 13.5;
+    worksheet.contingencyPercent = 3.0;
+    worksheet.bondPercent = 1.25;
+    worksheet.categoryMarkupPercents[size_t(PDFCostCategory::Labor)] = 7.5;
+    worksheet.alternates.push_back(PDFWorksheetAlternate{ "deduct", "Owner trench", true, true });
+
+    const std::vector<std::pair<PDFReal, PDFReal>> runs = { { 12345.67, 0.71 }, { 98765.4321, 0.3333 }, { 33333.33, 1.2345 }, { 7.0, 1.0 / 3.0 },
+                                                             { 250000.0, 0.0123 }, { 1234567.89, 0.4567 }, { 4321.125, 17.77 }, { 0.3333, 9999.99 },
+                                                             { 55555.5555, 0.09 }, { 19999.99, 2.4999 }, { 76543.21, 0.0071 }, { 3.0, 0.005 } };
+    int index = 0;
+    for (const auto& [quantity, unitCost] : runs)
+    {
+        const PDFCostCategory category = (index % 3 == 2) ? PDFCostCategory::Labor : PDFCostCategory::Material;
+        worksheet.extraLines.push_back(PDFWorksheetExtraLine{ QString("run%1").arg(index), QString("Run %1").arg(index + 1), category, quantity, "ft", unitCost,
+                                                              QString(), QString(), (index % 4 == 3) ? QString("deduct") : QString(), QString() });
+        ++index;
+    }
+    return worksheet.calculate(PDFEstimate());
+}
+
+void EstimateWorksheetTest::accountingRatesOfLongRuns()
+{
+    // The importing program computes the amount of a line from its quantity and rate:
+    // the product must be the amount of the file in cents also for long runs of wire
+    const PDFWorksheetResult result = createLongRunsResult();
+    PDFWorksheetJob job;
+    job.client = "Acme Builders";
+
+    auto isSameAmount = [](PDFReal product, PDFReal amount)
+    {
+        return qAbs(product - amount) < 0.00501;
+    };
+
+    for (const bool markupsAsLines : { false, true })
+    {
+        PDFAccountingExportSettings settings;
+        settings.markupsAsLines = markupsAsLines;
+        const std::vector<PDFAccountingLine> lines = PDFAccountingExport::createLines(result, settings);
+        const PDFReal total = std::round(result.total * 100.0) / 100.0;
+
+        // QuickBooks Online
+        settings.format = PDFAccountingFormat::QuickBooksOnlineEstimate;
+        std::vector<QStringList> table = readCsv(PDFAccountingExport::createFile(result, job, settings));
+        QCOMPARE(table.size(), lines.size() + 1);
+        PDFReal sum = 0.0;
+        for (size_t i = 1; i < table.size(); ++i)
+        {
+            const PDFReal quantity = table[i][8].toDouble();
+            const PDFReal rate = table[i][9].toDouble();
+            const PDFReal amount = table[i][10].toDouble();
+            QVERIFY2(isSameAmount(quantity * rate, amount), qPrintable(table[i].join(" | ")));
+            QCOMPARE(table[i][10], QString::number(lines[i - 1].amount, 'f', 2));
+            sum += amount;
+
+            // The quantities stay, only the cents of the amounts follow the rates
+            const PDFAccountingLine& line = lines[i - 1];
+            QCOMPARE(table[i][7], line.description);
+            QVERIFY2(qAbs(quantity - line.quantity) < 1e-4, qPrintable(table[i].join(" | ")));
+        }
+        QVERIFY(qAbs(sum - total) < 0.005);
+
+        // Buildertrend: builder cost = quantity x unit cost, owner price = builder cost with the markup
+        settings.format = PDFAccountingFormat::Buildertrend;
+        table = readCsv(PDFAccountingExport::createFile(result, job, settings));
+        QCOMPARE(table.size(), lines.size() + 1);
+        sum = 0.0;
+        for (size_t i = 1; i < table.size(); ++i)
+        {
+            const PDFReal quantity = table[i][3].toDouble();
+            const PDFReal unitCost = table[i][5].toDouble();
+            const PDFReal markup = table[i][7].toDouble();
+            const PDFReal builderCost = table[i][9].toDouble();
+            const PDFReal ownerPrice = table[i][10].toDouble();
+            QVERIFY2(isSameAmount(quantity * unitCost, builderCost), qPrintable(table[i].join(" | ")));
+            QVERIFY2(isSameAmount(quantity * unitCost * (1.0 + markup / 100.0), ownerPrice), qPrintable(table[i].join(" | ")));
+            QVERIFY2(isSameAmount(builderCost * (1.0 + markup / 100.0), ownerPrice), qPrintable(table[i].join(" | ")));
+            sum += ownerPrice;
+        }
+        QVERIFY(qAbs(sum - total) < 0.005);
+
+        // QuickBooks Desktop
+        settings.format = PDFAccountingFormat::QuickBooksDesktop;
+        int splitCount = 0;
+        for (const QString& line : QString::fromLatin1(PDFAccountingExport::createFile(result, job, settings)).split("\r\n", Qt::SkipEmptyParts))
+        {
+            const QStringList fields = line.split('\t');
+            if (fields.front() == "SPL")
+            {
+                ++splitCount;
+                QVERIFY2(isSameAmount(fields[9].toDouble() * fields[10].toDouble(), fields[6].toDouble()), qPrintable(line));
+            }
+        }
+        QCOMPARE(splitCount, int(lines.size()));
+    }
+}
+
+void EstimateWorksheetTest::accountingTexts()
+{
+    PDFEstimateWorksheet worksheet;
+    worksheet.job.client = QString::fromUtf8("Owner\xE2\x80\x99s Group");
+    worksheet.job.projectName = QString::fromUtf8("Lot \xE2\x80\x9C" "B\xE2\x80\x9D \xE2\x80\x94 lighting");
+    worksheet.extraLines.push_back(PDFWorksheetExtraLine{ "emt", "3/4\" EMT conduit", PDFCostCategory::Material, 120.0, "ft", 1.1, QString(), QString(), QString(), QString() });
+    worksheet.extraLines.push_back(PDFWorksheetExtraLine{ "pvc", "2\" PVC Sch 40", PDFCostCategory::Material, 80.0, "ft", 2.3, QString(), QString(), QString(), QString() });
+    worksheet.extraLines.push_back(PDFWorksheetExtraLine{ "base", "24\" dia. pole base, \"heavy\"", PDFCostCategory::Material, 4.0, "ea", 310.0, QString(), QString(), QString(), QString() });
+    worksheet.extraLines.push_back(PDFWorksheetExtraLine{ "pole", QString::fromUtf8("Pole \xE2\x80\x93 20 ft, 4000\xC2\xA0K \xE2\x84\xA2 \xE2\x82\xAC \xC3\xA9 \xE2\x89\xA4 5\xE2\x80\xB3"), PDFCostCategory::Material, 4.0, "ea", 900.0, QString(), QString(), QString(), QString() });
+    const PDFWorksheetResult result = worksheet.calculate(PDFEstimate());
+
+    // Item names keep the inch mark
+    QStringList used;
+    QCOMPARE(PDFAccountingExport::makeItemName("3/4\" EMT", used), QString("3/4\" EMT"));
+
+    PDFAccountingExportSettings settings;
+    settings.date = QDate(2026, 3, 9);
+
+    // CSV files: the texts as they are, quoted
+    settings.format = PDFAccountingFormat::QuickBooksOnlineEstimate;
+    const QByteArray estimateCsv = PDFAccountingExport::createFile(result, worksheet.job, settings);
+    QVERIFY(estimateCsv.contains("\"3/4\"\" EMT conduit\""));
+    std::vector<QStringList> table = readCsv(estimateCsv);
+    QCOMPARE(table.size(), size_t(5));
+    QCOMPARE(table[1][6], QString("3/4\" EMT conduit"));
+    QCOMPARE(table[1][7], QString("3/4\" EMT conduit"));
+    QCOMPARE(table[2][6], QString("2\" PVC Sch 40"));
+    QCOMPARE(table[3][6], QString("24\" dia. pole base, \"heavy\""));
+    QCOMPARE(table[4][7], worksheet.extraLines[3].description);
+    QCOMPARE(table[1][1], worksheet.job.client);
+
+    settings.format = PDFAccountingFormat::QuickBooksOnlineItems;
+    table = readCsv(PDFAccountingExport::createFile(result, worksheet.job, settings));
+    QCOMPARE(table[2][0], QString("2\" PVC Sch 40"));
+
+    settings.format = PDFAccountingFormat::Buildertrend;
+    table = readCsv(PDFAccountingExport::createFile(result, worksheet.job, settings));
+    QCOMPARE(table[1][0], QString("3/4\" EMT conduit"));
+    QCOMPARE(table[1][2], QString("3/4\" EMT conduit"));
+
+    // IIF has no quoting of a quote inside of a field: the inch mark is written as "in.", never as the foot mark
+    settings.format = PDFAccountingFormat::QuickBooksDesktop;
+    const QByteArray iif = PDFAccountingExport::createFile(result, worksheet.job, settings);
+    QVERIFY(!iif.contains('"'));
+    QVERIFY(!iif.contains("3/4'"));
+    QVERIFY(!iif.contains("2'"));
+    QVERIFY(!iif.contains("24'"));
+    QVERIFY(iif.contains("\t3/4 in. EMT conduit\t"));
+    QVERIFY(iif.contains("\t2 in. PVC Sch 40\t"));
+    QVERIFY(iif.contains("\t24 in. dia. pole base, 'heavy'\t"));
+
+    // Items of the splits are the items of the list
+    QStringList itemNames;
+    for (const QByteArray& line : iif.split('\n'))
+    {
+        const QList<QByteArray> fields = line.trimmed().split('\t');
+        if (fields.front() == "INVITEM")
+        {
+            QVERIFY(fields[1].size() <= 31);
+            QVERIFY(!itemNames.contains(QString::fromLatin1(fields[1]), Qt::CaseInsensitive));
+            itemNames << QString::fromLatin1(fields[1]);
+        }
+        else if (fields.front() == "SPL")
+        {
+            QVERIFY(itemNames.contains(QString::fromLatin1(fields[11])));
+        }
+    }
+    QCOMPARE(itemNames.size(), 4);
+
+    // Code page 1252 of Windows: typographic punctuation is kept, other characters are replaced by similar ones
+    QVERIFY(iif.contains(QByteArray("Owner\x92s Group")));
+    QVERIFY(iif.contains(QByteArray("Lot \x93" "B\x94 \x97 lighting")));
+    QVERIFY2(iif.contains(QByteArray("Pole \x96 20 ft, 4000 K \x99 \x80 \xE9 <= 5 in.\t")), iif.constData());
+    QVERIFY(!iif.contains('?'));
+
+    // A character without a similar one in the code page
+    PDFWorksheetJob otherJob;
+    otherJob.client = QString::fromUtf8("\xCE\xA9 Electric");
+    QVERIFY(PDFAccountingExport::createFile(result, otherJob, settings).contains("\t? Electric\t"));
+
+    // Names, which differ only in the inch mark and its replacement
+    QStringList names;
+    PDFEstimateWorksheet sameNames;
+    sameNames.extraLines.push_back(PDFWorksheetExtraLine{ "a", "2\" PVC", PDFCostCategory::Material, 1.0, "ft", 2.0, QString(), QString(), QString(), QString() });
+    sameNames.extraLines.push_back(PDFWorksheetExtraLine{ "b", "2 in. PVC", PDFCostCategory::Material, 1.0, "ft", 3.0, QString(), QString(), QString(), QString() });
+    for (const QByteArray& line : PDFAccountingExport::createFile(sameNames.calculate(PDFEstimate()), PDFWorksheetJob(), settings).split('\n'))
+    {
+        const QList<QByteArray> fields = line.trimmed().split('\t');
+        if (fields.front() == "INVITEM")
+        {
+            names << QString::fromLatin1(fields[1]);
+        }
+    }
+    QCOMPARE(names, QStringList({ "2 in. PVC", "2 in. PVC 2" }));
+}
+
+void EstimateWorksheetTest::accountingCentsOfParts()
+{
+    // Base bid 1000.004 and an accepted alternate 500.004: the bid is 1500.01, not 1000.00 + 500.00
+    for (const bool deduct : { false, true })
+    {
+        PDFWorksheetResult result;
+        PDFWorksheetRow baseRow;
+        baseRow.extraLineId = "base";
+        baseRow.description = "Poles";
+        baseRow.quantity = 1.0;
+        baseRow.unit = "ls";
+        baseRow.unitCost = baseRow.total = deduct ? 1000.006 : 1000.004;
+        PDFWorksheetRow alternateRow = baseRow;
+        alternateRow.extraLineId = "alternate";
+        alternateRow.description = "Bollards";
+        alternateRow.alternateId = "alt";
+        alternateRow.unitCost = alternateRow.total = 500.004;
+        result.rows = { baseRow, alternateRow };
+        result.base.cost = result.base.total = baseRow.total;
+        result.base.lineCount = 1;
+        PDFWorksheetResult::AlternateTotal alternate;
+        alternate.alternate = PDFWorksheetAlternate{ "alt", "Bollards", deduct, true };
+        alternate.totals.cost = alternate.totals.total = alternateRow.total;
+        alternate.totals.lineCount = 1;
+        alternate.amount = deduct ? -alternateRow.total : alternateRow.total;
+        result.alternates.push_back(alternate);
+        result.acceptedAlternates = alternate.amount;
+        result.total = result.base.total + result.acceptedAlternates;
+        const PDFReal total = std::round(result.total * 100.0) / 100.0;
+        QCOMPARE(total, deduct ? 500.0 : 1500.01);
+
+        for (const bool markupsAsLines : { false, true })
+        {
+            PDFAccountingExportSettings settings;
+            settings.markupsAsLines = markupsAsLines;
+            PDFReal sum = 0.0;
+            for (const PDFAccountingLine& line : PDFAccountingExport::createLines(result, settings))
+            {
+                sum += line.amount;
+            }
+            QCOMPARE(qRound64(sum * 100.0), qRound64(total * 100.0));
+
+            const QByteArray iif = PDFAccountingExport::createIif(result, PDFWorksheetJob(), settings);
+            QVERIFY(iif.contains(QString("\tCustomer\t%1\t").arg(total, 0, 'f', 2).toLatin1()));
+        }
+    }
+
+    // A worksheet with many accepted alternates
+    PDFEstimateWorksheet worksheet;
+    worksheet.overheadProfitPercent = 11.11;
+    worksheet.materialTaxPercent = 8.875;
+    worksheet.extraLines.push_back(PDFWorksheetExtraLine{ "base", "Poles", PDFCostCategory::Material, 3.0, "ea", 333.335, QString(), QString(), QString(), QString() });
+    for (int i = 0; i < 12; ++i)
+    {
+        const QString id = QString("alt%1").arg(i);
+        worksheet.alternates.push_back(PDFWorksheetAlternate{ id, QString("Option %1").arg(i + 1), i % 5 == 4, true });
+        worksheet.extraLines.push_back(PDFWorksheetExtraLine{ id, QString("Item %1").arg(i + 1), PDFCostCategory::Material, 7.0, "ea", 12.3449 + 0.0101 * i, QString(), QString(), id, QString() });
+    }
+    const PDFWorksheetResult result = worksheet.calculate(PDFEstimate());
+    for (const bool markupsAsLines : { false, true })
+    {
+        PDFAccountingExportSettings settings;
+        settings.markupsAsLines = markupsAsLines;
+        PDFReal sum = 0.0;
+        for (const PDFAccountingLine& line : PDFAccountingExport::createLines(result, settings))
+        {
+            sum += line.amount;
+        }
+        QCOMPARE(qRound64(sum * 100.0), qRound64(result.total * 100.0));
+    }
 }
 
 QTEST_MAIN(EstimateWorksheetTest)

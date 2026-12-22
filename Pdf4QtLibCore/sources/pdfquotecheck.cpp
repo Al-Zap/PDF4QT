@@ -228,6 +228,10 @@ PDFQuoteCheckIssues PDFQuoteCheck::check(const PDFWorksheetResult& result, const
     }
 
     // Drawings
+    if (inputs.unscaledMeasurements > 0)
+    {
+        add(PDFQuoteCheckIssue::Severity::Warning, PDFTranslationContext::tr("%n measurement(s) were drawn on sheets without a scale, so the quantities are sizes on the paper - set the scale in the editor (Measure > Auto Scale) and choose Measure Again.", nullptr, inputs.unscaledMeasurements));
+    }
     if (inputs.missingSheets > 0)
     {
         add(PDFQuoteCheckIssue::Severity::Warning, PDFTranslationContext::tr("%n sheet(s) referenced on the drawings are not in the set - ask for the missing sheets.", nullptr, inputs.missingSheets));
@@ -293,6 +297,27 @@ PDFQuoteCheckIssues PDFQuoteCheck::check(const PDFWorksheetResult& result, const
     }
 
     return issues;
+}
+
+int PDFQuoteCheck::countUnscaledMeasurements(const PDFMarkupsListItems& markups)
+{
+    return int(std::count_if(markups.cbegin(), markups.cend(), [](const PDFMarkupsListItem& item)
+    {
+        if (item.hidden || (item.kind != PDFMarkupKind::Length && item.kind != PDFMarkupKind::Area))
+        {
+            return false;
+        }
+
+        // No measure at all, the values are in points
+        if (item.scale.isEmpty())
+        {
+            return item.lengthUnit == PDFTranslationContext::tr("pt") || item.areaUnit == PDFTranslationContext::tr("sq pt");
+        }
+
+        // Real size of the paper, for example 1 mm = 1 mm
+        const QStringList sides = item.scale.split(QLatin1Char('='));
+        return sides.size() == 2 && sides.front().simplified() == sides.back().simplified();
+    }));
 }
 
 void PDFQuoteCheck::countPlanReviewClouds(const PDFMarkupsListItems& markups, int* missingSheets, int* otherProblems)

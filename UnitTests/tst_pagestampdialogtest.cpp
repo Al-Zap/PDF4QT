@@ -177,7 +177,7 @@ void PageStampDialogTest::cleanupTestCase()
         {
             if (QMessageBox* messageBox = qobject_cast<QMessageBox*>(widget))
             {
-                messageBox->button(QMessageBox::No)->click();
+                messageBox->button(QMessageBox::Discard)->click();
             }
         });
         m_window->close();

@@ -248,6 +248,7 @@ PDFMarkupsListWidget::PDFMarkupsListWidget(pdf::PDFDrawWidgetProxy* proxy, QWidg
     m_exportButton(new QToolButton(this)),
     m_columnsButton(new QToolButton(this)),
     m_countLabel(new QLabel(this)),
+    m_emptyLabel(new QLabel(this)),
     m_stackedWidget(new QStackedWidget(this)),
     m_tableView(new QTableView(this)),
     m_summaryView(new QTableView(this)),
@@ -439,6 +440,17 @@ PDFMarkupsListWidget::PDFMarkupsListWidget(pdf::PDFDrawWidgetProxy* proxy, QWidg
     estimateLayout->addLayout(estimateBottomLayout);
 
     m_stackedWidget->addWidget(m_tableView);
+
+    // Text shown in the place of the rows of an empty table
+    m_emptyLabel->setObjectName("markupsEmptyLabel");
+    m_emptyLabel->setAlignment(Qt::AlignCenter);
+    m_emptyLabel->setWordWrap(true);
+    m_emptyLabel->setMargin(pdf::PDFWidgetUtils::scaleDPI_x(this, 12));
+    m_emptyLabel->setForegroundRole(QPalette::PlaceholderText);
+    QVBoxLayout* emptyLayout = new QVBoxLayout(m_tableView->viewport());
+    emptyLayout->setContentsMargins(0, 0, 0, 0);
+    emptyLayout->addWidget(m_emptyLabel);
+    m_emptyLabel->hide();
     m_stackedWidget->addWidget(m_summaryView);
     m_stackedWidget->addWidget(m_estimatePage);
 
@@ -972,7 +984,12 @@ void PDFMarkupsListWidget::updateCountLabel()
 {
     const int shown = m_proxyModel->rowCount();
     const int total = int(m_items.size());
-    m_countLabel->setText(shown == total ? tr("%1 markups").arg(total) : tr("%1 of %2 markups").arg(shown).arg(total));
+    m_countLabel->setText(shown == total ? tr("%n markup(s)", nullptr, int(total)) : tr("%1 of %2 markups").arg(shown).arg(total));
+
+    // An empty table says what it is for, or why nothing is shown
+    m_emptyLabel->setText(total > 0 ? tr("No markup matches the search and the filters above.")
+                                    : tr("Nothing is drawn on the sheets yet.\nThe comments, counts and measurements you add are listed here."));
+    m_emptyLabel->setVisible(m_document && shown == 0);
 }
 
 void PDFMarkupsListWidget::setStatus(const std::vector<pdf::PDFObjectReference>& annotations, pdf::PDFMarkupStatus status)
@@ -1254,7 +1271,7 @@ void PDFMarkupsListWidget::editEstimateWorksheet()
     std::unique_ptr<PDFEstimateWorksheetDialog> dialog(createEstimateWorksheetDialog());
     if (!dialog)
     {
-        QMessageBox::information(this, tr("Estimate Worksheet"), tr("Open a document with the takeoff first."));
+        QMessageBox::information(this, tr("Job Details"), tr("Open a document with the takeoff first."));
         return;
     }
 

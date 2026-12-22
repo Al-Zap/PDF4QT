@@ -1000,6 +1000,16 @@ void PDFProgramController::initActionComboBox(PDFActionComboBox* comboBox)
         }
 
         m_actionComboBox->setUpdatesEnabled(updatesEnabled);
+        updateActionComboBoxHint();
+    }
+}
+
+void PDFProgramController::updateActionComboBoxHint()
+{
+    if (m_actionComboBox)
+    {
+        // Most of the commands can't be used only because there is no document
+        m_actionComboBox->setUnavailableHint(m_pdfDocument ? QString() : tr("open a document first"));
     }
 }
 
@@ -1060,7 +1070,7 @@ void PDFProgramController::performPrint()
 
     // Sheets are drawn on a worker thread (QPainter can paint onto a QPrinter in
     // a worker thread), the window is not frozen and printing can be cancelled.
-    pdf::PDFLongOperation operation(m_mainWindow, tr("Print"), tr("Printing %1 sheet(s)...").arg(sheets.size()));
+    pdf::PDFLongOperation operation(m_mainWindow, tr("Print"), tr("Printing %n sheet(s)...", nullptr, int(sheets.size())));
     operation.setMaximum(qint64(sheets.size()));
     QPrinter* printer = printDialog.getPrinter();
     const bool tileMarks = printDialog.getPrintSettings().tileMarks;
@@ -2022,7 +2032,8 @@ void PDFProgramController::setIsBusy(bool isBusy)
 
 bool PDFProgramController::canClose() const
 {
-    return !(m_futureWatcher && m_futureWatcher->isRunning()) || !m_isBusy;
+    // The watcher exists from the start of the reading until its result is processed
+    return !m_futureWatcher;
 }
 
 bool PDFProgramController::askForSaveDocumentBeforeClose()
@@ -2037,17 +2048,22 @@ bool PDFProgramController::askForSaveDocumentBeforeClose()
 
     if (m_undoRedoManager && !m_undoRedoManager->isCurrentSaved())
     {
-        QString title = tr("Save Document");
-        QString message = tr("Do you wish to save modified document before it is closed?");
-        switch (QMessageBox::question(m_mainWindow, title, message, QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel, QMessageBox::Cancel))
+        // The name of the document tells apart the documents of several tabs
+        const QString documentName = m_fileInfo.fileName.isEmpty() ? tr("this document") : QStringLiteral("\"%1\"").arg(m_fileInfo.fileName);
+        QMessageBox messageBox(QMessageBox::Question, tr("Save Document"), tr("Save the changes to %1 before closing?").arg(documentName),
+                               QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, m_mainWindow);
+        messageBox.setInformativeText(tr("If you don't save, the changes made since the last save are lost."));
+        messageBox.button(QMessageBox::Discard)->setText(tr("Do&n't Save"));
+        messageBox.setDefaultButton(QMessageBox::Save);
+        switch (messageBox.exec())
         {
-            case QMessageBox::Yes:
+            case QMessageBox::Save:
             {
                 performSave();
                 return m_undoRedoManager->isCurrentSaved();
             }
 
-            case QMessageBox::No:
+            case QMessageBox::Discard:
                 return true;
 
             case QMessageBox::Cancel:
@@ -2141,7 +2157,7 @@ void PDFProgramController::onActionSendByEMailTriggered()
 
     if (!PDFSendMail::sendMail(m_mainWindow, subject, m_fileInfo.originalFileName))
     {
-        QMessageBox::critical(m_mainWindow, tr("Error"), tr("Error while starting email client occured!"));
+        QMessageBox::critical(m_mainWindow, tr("Send by E-Mail"), tr("The e-mail program could not be started. Check, that an e-mail program is installed and set as the default one, or attach the file to the message by hand."));
     }
 }
 
@@ -2637,7 +2653,7 @@ void PDFProgramController::onActionWorkingAreaAllPagesTriggered()
         const QRectF area = m_workingArea->getArea(pageIndex);
         if (!area.isEmpty())
         {
-            m_workingArea->setAreaOfAllPages(area, true);
+            m_workingArea->setAreaOfAllPages(pageIndex, area, true);
             return;
         }
     }
@@ -3373,6 +3389,11 @@ void PDFProgramController::createDocumentFromFiles(const QStringList& files)
     if (dialog.exec() == QDialog::Accepted && !dialog.getCreatedFile().isEmpty())
     {
         requestOpenDocument(dialog.getCreatedFile());
+
+        if (!dialog.getWarnings().isEmpty())
+        {
+            QMessageBox::warning(m_mainWindow, tr("Create PDF from Files"), tr("The PDF file was created, but check it:") + QStringLiteral("\n\n") + dialog.getWarnings().join(QStringLiteral("\n\n")));
+        }
     }
 }
 
@@ -3743,6 +3764,7 @@ void PDFProgramController::updateActionsAvailability()
     const bool hasValidDocument = !isBusy && hasDocument;
     bool canPrint = false;
     bool canModify = false;
+    updateActionComboBoxHint();
     if (m_pdfDocument)
     {
         const pdf::PDFObjectStorage& storage = m_pdfDocument->getStorage();
@@ -3963,6 +3985,12 @@ bool PDFProgramController::isDocumentModified() const
 
 void PDFProgramController::openDocument(const QString& fileName)
 {
+    if (m_futureWatcher)
+    {
+        // Another document is being read, its result would be lost
+        return;
+    }
+
     if (pdf::PDFDocumentCreator::isConvertibleFile(fileName))
     {
         createDocumentFromFiles(QStringList(fileName));
@@ -4100,7 +4128,7 @@ void PDFProgramController::onDocumentReadingFinished()
 
         case pdf::PDFDocumentReader::Result::Failed:
         {
-            QMessageBox::critical(m_mainWindow, QApplication::applicationDisplayName(), tr("Document read error: %1").arg(result.errorMessage));
+            showDocumentReadError(m_fileInfo.originalFileName, result.errorMessage);
             break;
         }
 
@@ -4108,6 +4136,42 @@ void PDFProgramController::onDocumentReadingFinished()
             break; // Do nothing, user cancelled the document reading
     }
     updateActionsAvailability();
+}
+
+void PDFProgramController::showDocumentReadError(const QString& fileName, const QString& errorMessage)
+{
+    const QFileInfo fileInfo(fileName);
+    QMessageBox messageBox(QMessageBox::Warning, tr("Open Document"), tr("\"%1\" could not be opened.").arg(fileInfo.fileName()), QMessageBox::Ok, m_mainWindow);
+    QPushButton* removeButton = nullptr;
+    constexpr qint64 PDF_HEADER_SEARCH_LENGTH = 1024;
+
+    QFile file(fileName);
+    if (!fileInfo.exists())
+    {
+        messageBox.setInformativeText(tr("The file is not in the folder %1 any more. It was moved, renamed or deleted, or the drive is not connected.").arg(QDir::toNativeSeparators(fileInfo.absolutePath())));
+        if (m_recentFileManager && (m_recentFileManager->isPinned(fileName) || m_recentFileManager->getRecentFiles().contains(fileName)))
+        {
+            removeButton = messageBox.addButton(tr("Remove from Recent Files"), QMessageBox::ActionRole);
+        }
+    }
+    else if (!file.open(QFile::ReadOnly))
+    {
+        messageBox.setInformativeText(tr("The file can't be read. Another program may be using it, or you may not have the permission to open it.\n\nReason: %1").arg(file.errorString()));
+    }
+    else if (!file.read(PDF_HEADER_SEARCH_LENGTH).contains("%PDF"))
+    {
+        messageBox.setInformativeText(tr("The file is not a PDF document, or it is damaged. If it came by e-mail or from a web page, try to download it again."));
+    }
+    else
+    {
+        messageBox.setInformativeText(tr("Reason: %1").arg(errorMessage));
+    }
+
+    messageBox.exec();
+    if (removeButton && messageBox.clickedButton() == removeButton)
+    {
+        m_recentFileManager->removeFile(fileName);
+    }
 }
 
 void PDFProgramController::onDocumentModified(pdf::PDFModifiedDocument document)
@@ -4230,6 +4294,9 @@ void PDFProgramController::setDocument(pdf::PDFModifiedDocument document, std::v
 
     updateTitle();
     m_mainWindowInterface->updateUI(true);
+
+    // The pages with the working areas can be removed (or come back by an undo)
+    updateWorkingAreaActions();
 
     for (const auto& plugin : m_loadedPlugins)
     {

@@ -631,6 +631,15 @@ private:
     void onDrawSpaceChanged();
     void onPageLayoutChanged();
     void onDocumentReadingFinished();
+
+    /// Tells the user, why the document can't be opened. A file, which doesn't exist
+    /// any more, can be removed from the recent files.
+    /// \param fileName File
+    /// \param errorMessage Error of the reader
+    void showDocumentReadError(const QString& fileName, const QString& errorMessage);
+
+    /// Updates the reason shown at the unavailable commands of the search box
+    void updateActionComboBoxHint();
     void onDocumentUndoRedo(pdf::PDFModifiedDocument document);
     void onQueryPasswordRequest(QString* password, bool* ok);
     void onPageRenderingErrorsChanged(pdf::PDFInteger pageIndex, int errorsCount);

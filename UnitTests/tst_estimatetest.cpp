@@ -455,6 +455,27 @@ void EstimateTest::assemblyAliases()
     QCOMPARE(suggested.front()->id, QString("trench"));
     QCOMPARE(scores.front(), 0);
     QVERIFY(library.suggestAssemblies("Trench", PDFMarkupKind::Area).empty());
+
+    // Sizes decide between the assemblies of the same words, another size is not suggested
+    PDFEstimateLibrary sizes = createLibrary();
+    sizes.assemblies.clear();
+    for (const char* name : { "Conduit 1 in PVC, #10", "Conduit 1-1/4 in PVC, #8", "Conduit 2 in PVC, #6", "Trench and Conduit in Grass" })
+    {
+        sizes.assemblies.push_back(PDFAssembly{ name, name, PDFAssemblyBasis::Length, "ft", { { "pole", 1.0 } } });
+    }
+    auto suggest = [&sizes, &scores](const char* label)
+    {
+        const std::vector<const PDFAssembly*> assemblies = sizes.suggestAssemblies(label, PDFMarkupKind::Length, &scores);
+        return scores.front() > 0 ? assemblies.front()->name : QString();
+    };
+    QCOMPARE(suggest("2\" PVC Conduit"), QString("Conduit 2 in PVC, #6"));
+    QCOMPARE(suggest("PVC conduit 2 inch"), QString("Conduit 2 in PVC, #6"));
+    QCOMPARE(suggest("1 1/4\" PVC"), QString("Conduit 1-1/4 in PVC, #8"));
+    QCOMPARE(suggest("1.25 in PVC"), QString("Conduit 1-1/4 in PVC, #8"));
+    QCOMPARE(suggest("1\" PVC"), QString("Conduit 1 in PVC, #10"));
+    QCOMPARE(suggest("4\" PVC"), QString());
+    QCOMPARE(suggest("PVC"), QString("Conduit 1 in PVC, #10"));
+    QCOMPARE(suggest("Trench 24\""), QString("Trench and Conduit in Grass"));
     QVERIFY(library.suggestAssemblies("Trench", PDFMarkupKind::Cloud).empty());
 
     // The labels become aliases of the assemblies, the rows are priced
@@ -733,6 +754,17 @@ void EstimateTest::itemTotals()
     QCOMPARE(totals[1].itemName, QString("Pole, 20 ft"));
     QCOMPARE(totals[2].itemName, QString("Electrician"));
     QCOMPARE(totals[2].quantity, 7.0);
+
+    // Parts given by formulas, which are not needed by the takeoff (no elbows, no fixtures by
+    // others), are not in the material list
+    PDFAssemblyComponent elbows{ "pole", 1.0 };
+    elbows.formula = "Qty * 0";
+    library.assemblies.push_back(PDFAssembly{ "d4", "D4", PDFAssemblyBasis::Count, QString(), { { "fixture", 1.0 }, elbows } });
+    const PDFEstimate formulaEstimate = PDFEstimator::calculate(library, PDFMarkupsSummaryItems{ createCount("D4", 2) });
+    QCOMPARE(formulaEstimate.formulaErrorCount, 0);
+    const std::vector<PDFEstimateItemTotal> neededTotals = formulaEstimate.getItemTotals();
+    QCOMPARE(neededTotals.size(), size_t(1));
+    QCOMPARE(neededTotals[0].itemName, QString("LED area light"));
 }
 
 void EstimateTest::table()
@@ -863,6 +895,29 @@ void EstimateTest::xlsxWorkbook()
         const int lastRow = 1 + int(estimate.getItemTotals().size());
         QCOMPARE(itemCells.at(QString("F%1").arg(lastRow + 2)), QString("=SUM(F2:F%1)").arg(lastRow));
     }
+
+    // Subtotals of the spaces: a name with a wildcard or an operator is an exact criterion
+    PDFMarkupsSummaryItem first = createCount("A1", 1);
+    first.space = "Lot *";
+    PDFMarkupsSummaryItem second = createCount("A1", 2);
+    second.space = "Lot 1";
+    PDFMarkupsSummaryItem third = createCount("A1", 3);
+    third.space = ">5";
+    const PDFEstimate spaceEstimate = PDFEstimator::calculate(library, PDFMarkupsSummaryItems{ first, second, third });
+    QCOMPARE(spaceEstimate.spaceSubtotals.size(), size_t(3));
+    const std::map<QString, QString> spaceCells = readSheet(readZipArchive(PDFEstimator::createXlsx(spaceEstimate, QString(), false)).at("xl/worksheets/sheet1.xml"));
+    QStringList spaceFormulas;
+    for (const auto& [reference, text] : spaceCells)
+    {
+        if (text.startsWith("=SUMIF($J"))
+        {
+            spaceFormulas << text;
+        }
+    }
+    QCOMPARE(spaceFormulas.size(), 3);
+    QVERIFY2(spaceFormulas.contains("=SUMIF($J$4:$J$12,\"=Lot ~*\",$I$4:$I$12)"), qPrintable(spaceFormulas.join(' ')));
+    QVERIFY2(spaceFormulas.contains("=SUMIF($J$4:$J$12,\"=Lot 1\",$I$4:$I$12)"), qPrintable(spaceFormulas.join(' ')));
+    QVERIFY2(spaceFormulas.contains("=SUMIF($J$4:$J$12,\"=>5\",$I$4:$I$12)"), qPrintable(spaceFormulas.join(' ')));
 
     // Estimate without lines is still a valid workbook
     const std::map<QString, QByteArray> empty = readZipArchive(PDFEstimator::createXlsx(PDFEstimate(), QString(), false));
@@ -1144,6 +1199,8 @@ void EstimateTest::laborUnits()
     QCOMPARE(fixtureLabor->total, 300.0);
     QCOMPARE(fixtureLabor->crewId, QString("crew-1"));
     QVERIFY(fixtureLabor->note.contains("1.5 hr"));
+    QCOMPARE(PDFEstimator::formatLaborUnit(0.035), QString("0.035"));   // Hours per foot, not 0.04
+    QCOMPARE(PDFEstimator::formatLaborUnit(1.0 / 3.0), QString("0.3333"));
     QCOMPARE(findLine("crew:crew-2")->quantity, 4.0);
     QCOMPARE(findLine("crew:crew-2")->total, 200.0);
 

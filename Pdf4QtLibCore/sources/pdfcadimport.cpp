@@ -124,6 +124,7 @@ struct PDFCadBlock
     QByteArray name;
     QPointF base;
     std::vector<PDFCadEntity> entities;
+    QString missingReference;   ///< File of an external reference, whose content is not in the drawing
 };
 
 struct PDFCadLayout
@@ -391,7 +392,10 @@ void PDFCadImportReader::readTableEntry(const PDFCadEntity& entry, PDFCadDrawing
             layer.color = PDFCadImport::getIndexColor(std::abs(colorIndex));
         }
         layer.frozen = entry.getInt(70) & 1;
-        layer.visible = colorIndex >= 0 && !layer.frozen && layer.name.compare(QLatin1String("Defpoints"), Qt::CaseInsensitive) != 0;
+
+        // A layer, which is not plotted, is not on the sheets of the drawing
+        const bool plotted = entry.getInt(290, 1) != 0;
+        layer.visible = colorIndex >= 0 && !layer.frozen && plotted && layer.name.compare(QLatin1String("Defpoints"), Qt::CaseInsensitive) != 0;
         layer.linetype = entry.getString(6).trimmed().toUpper();
         layer.lineWeight = entry.getInt(370, -3);
         if (!layer.name.isEmpty())
@@ -525,6 +529,14 @@ PDFOperationResult PDFCadImportReader::read(const QByteArray& data, PDFCadDrawin
                 block.name = blockEntity.getString(2).trimmed().toUpper();
                 block.base = blockEntity.getPoint(10);
                 j = readEntities(pairs, j, block.entities, "ENDBLK");
+                if ((blockEntity.getInt(70) & (4 | 8)) && block.entities.empty())
+                {
+                    block.missingReference = drawing.decode(blockEntity.getString(1).trimmed());
+                    if (block.missingReference.isEmpty())
+                    {
+                        block.missingReference = drawing.decode(blockEntity.getString(2).trimmed());
+                    }
+                }
                 if (!block.name.isEmpty())
                 {
                     drawing.blocks[block.name] = std::move(block);
@@ -599,13 +611,16 @@ public:
     };
 
     /// Measures the bounds of the visible entities instead of writing them
-    void setBoundsMode(bool boundsMode) { m_boundsMode = boundsMode; m_bounds = QRectF(); }
+    void setBoundsMode(bool boundsMode) { m_boundsMode = boundsMode; m_bounds = QRectF(); m_hasBounds = false; }
     QRectF getBounds() const { return m_bounds; }
 
     void drawEntities(const std::vector<PDFCadEntity>& entities, const Context& context);
 
     /// Sets the layers (upper case names) frozen in the drawn viewport, their entities are not written
     void setViewportFrozenLayers(std::set<QString> layers) { m_viewportFrozenLayers = std::move(layers); }
+    /// Measures the bounds of each visible entity (entities drawing nothing are left out),
+    /// the bounds mode is switched on and off
+    std::vector<QRectF> measureEntities(const std::vector<PDFCadEntity>& entities, const Context& context);
 
     /// Begins a clipped region (viewport) - the layer and graphic state are closed
     void beginClip(const QRectF& rect);
@@ -657,6 +672,13 @@ private:
     /// Writes a path given in the coordinates of the entity
     void writePath(const Style& style, const QPainterPath& path, const QTransform& transform, bool stroke, bool fill, PDFReal lineWidth = -1.0, bool flatCaps = false);
     void writeText(const Style& style, const QString& text, const QTransform& textToOutput);
+
+    /// Writes a dot (point entity) as a filled circle of the diameter in points
+    void writeDot(const Style& style, QPointF point, const QTransform& transform, PDFReal diameter);
+
+    /// Is the rectangle of the output, enlarged by the margin, completely outside of the clipped region?
+    bool isOutsideOfClip(const QRectF& rect, PDFReal margin) const;
+
     void setLayer(const QString& layerKey);
     void setStrokeColor(const QColor& color);
     void setFillColor(const QColor& color);
@@ -672,6 +694,9 @@ private:
     const PDFOperationControl* m_operationControl = nullptr;
     bool m_boundsMode = false;
     QRectF m_bounds;
+    bool m_hasBounds = false;
+    bool m_hasClip = false;
+    QRectF m_clipRect;
     QByteArray m_content;
     std::map<QString, int> m_layerIndices;
     std::vector<QString> m_layerNames;
@@ -1079,6 +1104,8 @@ void PDFCadImportRenderer::beginClip(const QRectF& rect)
         m_content += "EMC\n";
     }
     resetState();
+    m_hasClip = true;
+    m_clipRect = rect.normalized();
     m_content += "q " + formatNumber(rect.left()) + ' ' + formatNumber(rect.top()) + ' ' + formatNumber(rect.width()) + ' ' + formatNumber(rect.height()) + " re W n\n";
 }
 
@@ -1093,7 +1120,15 @@ void PDFCadImportRenderer::endClip()
         m_content += "EMC\n";
     }
     m_content += "Q\n";
+    m_hasClip = false;
     resetState();
+}
+
+bool PDFCadImportRenderer::isOutsideOfClip(const QRectF& rect, PDFReal margin) const
+{
+    // Not QRectF::intersects, which is false for the bounds of horizontal and vertical lines
+    return m_hasClip && (rect.right() + margin < m_clipRect.left() || rect.left() - margin > m_clipRect.right() ||
+                         rect.bottom() + margin < m_clipRect.top() || rect.top() - margin > m_clipRect.bottom());
 }
 
 QByteArray PDFCadImportRenderer::finish()
@@ -1120,7 +1155,15 @@ void PDFCadImportRenderer::writePath(const Style& style, const QPainterPath& pat
         {
             const QRectF rect = mappedPath.controlPointRect();
             m_bounds = m_bounds.isNull() ? rect : m_bounds.united(rect);
+            m_hasBounds = true;
         }
+        return;
+    }
+
+    // Paths completely outside of the viewport are not written (the control points bound the path,
+    // the margin covers the line width with its caps and joins)
+    if (isOutsideOfClip(mappedPath.controlPointRect(), 2.0 * std::max(lineWidth >= 0.0 ? lineWidth : style.lineWidth, 0.0) + 1.0))
+    {
         return;
     }
 
@@ -1201,8 +1244,20 @@ void PDFCadImportRenderer::writeText(const Style& style, const QString& text, co
             const PDFReal width = PDFPageStamper::getTextWidth(PDFStampFont::Helvetica, representableText, 1.0);
             const QRectF rect = textToOutput.mapRect(QRectF(0.0, -0.25, width, 1.0));
             m_bounds = m_bounds.isNull() ? rect : m_bounds.united(rect);
+            m_hasBounds = true;
         }
         return;
+    }
+
+    // Texts completely outside of the viewport are not written, so they are not found on the sheet;
+    // the box is half of the font size larger than the text on each side
+    if (m_hasClip)
+    {
+        const PDFReal width = PDFPageStamper::getTextWidth(PDFStampFont::Helvetica, representableText, 1.0);
+        if (isOutsideOfClip(textToOutput.mapRect(QRectF(-0.5, -0.75, width + 1.0, 2.0)), 1.0))
+        {
+            return;
+        }
     }
 
     setLayer(style.layerKey);
@@ -1211,6 +1266,40 @@ void PDFCadImportRenderer::writeText(const Style& style, const QString& text, co
     m_content += "BT /F1 1 Tf " + formatNumber(textToOutput.m11()) + ' ' + formatNumber(textToOutput.m12()) + ' ' +
                  formatNumber(textToOutput.m21()) + ' ' + formatNumber(textToOutput.m22()) + ' ' +
                  formatNumber(textToOutput.dx()) + ' ' + formatNumber(textToOutput.dy()) + " Tm <" + encoded.toHex() + "> Tj ET\n";
+}
+
+void PDFCadImportRenderer::writeDot(const Style& style, QPointF point, const QTransform& transform, PDFReal diameter)
+{
+    // A line of zero length is not a path for QPainterPath (and some viewers do not draw its caps),
+    // the dot is a filled circle in the coordinates of the output
+    const QPointF center = transform.map(point);
+    const PDFReal radius = diameter / 2.0;
+    QPainterPath path;
+    path.addEllipse(center, radius, radius);
+    writePath(style, path, QTransform(), false, true);
+}
+
+std::vector<QRectF> PDFCadImportRenderer::measureEntities(const std::vector<PDFCadEntity>& entities, const Context& context)
+{
+    std::vector<QRectF> rectangles;
+    rectangles.reserve(entities.size());
+    setBoundsMode(true);
+    for (const PDFCadEntity& entity : entities)
+    {
+        if ((++m_entityCounter % 1024) == 0 && isCancelled())
+        {
+            break;
+        }
+        m_bounds = QRectF();
+        m_hasBounds = false;
+        drawEntity(entity, context);
+        if (m_hasBounds)
+        {
+            rectangles.push_back(m_bounds.normalized());
+        }
+    }
+    setBoundsMode(false);
+    return rectangles;
 }
 
 QStringList PDFCadImportRenderer::parseMText(const QString& text)
@@ -1369,12 +1458,8 @@ void PDFCadImportRenderer::drawEntity(const PDFCadEntity& entity, const Context&
     }
     else if (type == "POINT")
     {
-        const QPointF point = entity.getPoint(10);
-        QPainterPath path;
-        path.moveTo(point);
-        path.lineTo(point);
         const Style style = resolveStyle(entity, context, false);
-        writePath(style, path, context.transform, true, false, std::max(style.lineWidth, 1.0));
+        writeDot(style, entity.getPoint(10), context.transform, std::max(style.lineWidth, 1.0));
     }
     else if (type == "SOLID" || type == "TRACE")
     {
@@ -1519,10 +1604,6 @@ void PDFCadImportRenderer::drawPolyline(const PDFCadEntity& entity, const Contex
     {
         addBulge(path, vertices[i - 1].point, vertices[i].point, vertices[i - 1].bulge);
     }
-    if (vertices.size() == 1)
-    {
-        path.lineTo(vertices.front().point);
-    }
     if (closed && vertices.size() > 1)
     {
         addBulge(path, vertices.back().point, vertices.front().point, vertices.back().bulge);
@@ -1539,6 +1620,13 @@ void PDFCadImportRenderer::drawPolyline(const PDFCadEntity& entity, const Contex
     {
         return qAbs(vertex.startWidth - firstWidth) < 1e-9 && qAbs(vertex.endWidth - firstWidth) < 1e-9;
     });
+
+    if (vertices.size() == 1)
+    {
+        // A polyline of one vertex is a dot
+        writeDot(style, vertices.front().point, transform, std::max({ firstWidth * getLinearScale(transform), style.lineWidth, 1.0 }));
+        return;
+    }
 
     if (constantWidth)
     {
@@ -2253,6 +2341,243 @@ class PDFCadImportHelper
 public:
     PDFCadImportHelper() = delete;
 
+    enum class LengthKind
+    {
+        Imperial,
+        Metric,
+        Plain
+    };
+
+    /// Length of a scale
+    struct Length
+    {
+        PDFReal value = 0.0;    ///< Inches, the number itself for a plain number
+        LengthKind kind = LengthKind::Plain;
+    };
+
+    /// Number: whole, decimal, fraction or whole with a fraction
+    static std::optional<PDFReal> parseNumber(const QString& number)
+    {
+        static const QRegularExpression numberExpression(QStringLiteral("^(?:(\\d+)\\s+(\\d+)/(\\d+)|(\\d+)/(\\d+)|(\\d+(?:\\.\\d+)?))$"));
+        const QRegularExpressionMatch numberMatch = numberExpression.match(number.trimmed());
+        if (!numberMatch.hasMatch())
+        {
+            return std::nullopt;
+        }
+        if (!numberMatch.captured(6).isEmpty())
+        {
+            return numberMatch.captured(6).toDouble();
+        }
+        const bool mixed = !numberMatch.captured(1).isEmpty();
+        const PDFReal whole = mixed ? numberMatch.captured(1).toDouble() : 0.0;
+        const PDFReal numerator = numberMatch.captured(mixed ? 2 : 4).toDouble();
+        const PDFReal denominator = numberMatch.captured(mixed ? 3 : 5).toDouble();
+        if (denominator <= 0.0)
+        {
+            return std::nullopt;
+        }
+        return whole + numerator / denominator;
+    }
+
+    /// Length with a unit: 1", 1/8", 1 1/2", 1'-0", 20', 1 cm, 5 m, 1 inch, 1 in, 50 ft; a plain number has no unit
+    static std::optional<Length> parseLength(QString part)
+    {
+        part = part.trimmed().toLower();
+        while (part.endsWith(QChar('.')))
+        {
+            part.chop(1);
+            part = part.trimmed();
+        }
+        static const QRegularExpression inchExpression(QStringLiteral("(?<![a-z])in(?![a-z])\\.?"));
+        part.replace(QStringLiteral("inches"), QStringLiteral("\""));
+        part.replace(QStringLiteral("inch"), QStringLiteral("\""));
+        part.replace(inchExpression, QStringLiteral("\""));
+        part.replace(QStringLiteral("feet"), QStringLiteral("'"));
+        part.replace(QStringLiteral("foot"), QStringLiteral("'"));
+        part.replace(QStringLiteral("ft."), QStringLiteral("'"));
+        part.replace(QStringLiteral("ft"), QStringLiteral("'"));
+        part.replace(QChar(0x2032), QChar('\''));
+        part.replace(QChar(0x2033), QChar('"'));
+        part.replace(QChar(0x201D), QChar('"'));
+        part.replace(QChar(0x2019), QChar('\''));
+
+        static const QRegularExpression metricExpression(QStringLiteral("^(\\d+(?:[.,]\\d+)?)\\s*(mm|cm|m)$"));
+        const QRegularExpressionMatch metricMatch = metricExpression.match(part);
+        if (metricMatch.hasMatch())
+        {
+            const PDFReal value = metricMatch.captured(1).replace(QChar(','), QChar('.')).toDouble();
+            const QString unit = metricMatch.captured(2);
+            const PDFReal millimeters = unit == QLatin1String("mm") ? value : (unit == QLatin1String("cm") ? value * 10.0 : value * 1000.0);
+            return Length{ millimeters / 25.4, LengthKind::Metric };
+        }
+
+        PDFReal inches = 0.0;
+        bool hasValue = false;
+        const qsizetype feetIndex = part.indexOf(QChar('\''));
+        if (feetIndex >= 0)
+        {
+            const std::optional<PDFReal> feet = parseNumber(part.left(feetIndex));
+            if (!feet)
+            {
+                return std::nullopt;
+            }
+            inches += *feet * 12.0;
+            hasValue = true;
+            part = part.mid(feetIndex + 1).trimmed();
+            if (part.startsWith(QChar('-')))
+            {
+                part = part.mid(1).trimmed();
+            }
+        }
+        if (part.endsWith(QChar('"')))
+        {
+            const std::optional<PDFReal> value = parseNumber(part.chopped(1));
+            if (!value)
+            {
+                return std::nullopt;
+            }
+            inches += *value;
+            hasValue = true;
+        }
+        else if (!part.isEmpty())
+        {
+            // A number without a unit
+            const std::optional<PDFReal> value = hasValue ? std::nullopt : parseNumber(part);
+            if (!value)
+            {
+                return std::nullopt;
+            }
+            return Length{ *value, LengthKind::Plain };
+        }
+        return hasValue ? std::optional<Length>(Length{ inches, LengthKind::Imperial }) : std::nullopt;
+    }
+
+    /// Bounds of two rectangles, also of the bounds of points and of horizontal or vertical lines
+    static QRectF uniteRectangles(const QRectF& first, const QRectF& second)
+    {
+        return QRectF(QPointF(std::min(first.left(), second.left()), std::min(first.top(), second.top())),
+                      QPointF(std::max(first.right(), second.right()), std::max(first.bottom(), second.bottom())));
+    }
+
+    static QRectF uniteRectangles(const std::vector<QRectF>& rectangles)
+    {
+        QRectF bounds;
+        for (size_t i = 0; i < rectangles.size(); ++i)
+        {
+            bounds = i == 0 ? rectangles[i] : uniteRectangles(bounds, rectangles[i]);
+        }
+        return bounds;
+    }
+
+    /// Do the rectangles touch or overlap?
+    static bool isTouching(const QRectF& first, const QRectF& second)
+    {
+        return first.left() <= second.right() && second.left() <= first.right() && first.top() <= second.bottom() && second.top() <= first.bottom();
+    }
+
+    /// Paper of a layout, whose limits do not cover the sheet (the page setup was never set to the sheet):
+    /// the limits are enlarged over the objects and viewports reaching out of them by more than 2 % of
+    /// the size of the limits, and then over the objects touching the enlarged paper. Objects, which do not
+    /// touch the paper (notes and viewports kept next to the sheet), do not enlarge it.
+    static QRectF getLayoutPaper(const QRectF& limits, const std::vector<QRectF>& rectangles)
+    {
+        const PDFReal tolerance = 0.02 * std::max(limits.width(), limits.height());
+        QRectF paper = limits;
+        std::vector<char> used(rectangles.size(), 0);
+        bool changed = true;
+        while (changed)
+        {
+            changed = false;
+            const QRectF tolerated = paper.adjusted(-tolerance, -tolerance, tolerance, tolerance);
+            for (size_t i = 0; i < rectangles.size(); ++i)
+            {
+                const QRectF& rectangle = rectangles[i];
+                if (used[i] || !isTouching(rectangle, paper))
+                {
+                    continue;
+                }
+                used[i] = 1;
+                if (rectangle.left() < tolerated.left() || rectangle.right() > tolerated.right() || rectangle.top() < tolerated.top() || rectangle.bottom() > tolerated.bottom())
+                {
+                    paper = uniteRectangles(paper, rectangle);
+                    changed = true;
+                }
+            }
+        }
+        return paper;
+    }
+
+    /// Bounds of the drawing without the objects left far away from it (a block or a line at the origin of
+    /// a drawing in state plane coordinates), which would decide the scale of the page. A group of objects
+    /// is left out only when all of this holds:
+    ///  - an empty band over the whole drawing (in x or in y) separates it from all other objects,
+    ///  - the band is at least 20 times wider than the larger side of the bounds of the other objects
+    ///    (with the group the drawing would take less than 1 / 20 of the page),
+    ///  - the objects left out are at most 2 % of the objects (at least one), and fewer than the others.
+    /// The objects left out are still drawn, they are outside of the page.
+    /// \param rectangles Bounds of the objects
+    /// \param[out] leftOutCount Number of the objects left out
+    static QRectF getRobustBounds(const std::vector<QRectF>& rectangles, int& leftOutCount)
+    {
+        constexpr PDFReal GAP_FACTOR = 20.0;
+        leftOutCount = 0;
+        std::vector<QRectF> kept = rectangles;
+        const size_t limit = std::max<size_t>(1, rectangles.size() / 50);
+
+        bool changed = true;
+        while (changed && size_t(leftOutCount) < limit && kept.size() > 2)
+        {
+            changed = false;
+            const size_t count = kept.size();
+            const size_t remaining = limit - size_t(leftOutCount);
+
+            PDFReal bestGap = 0.0;
+            std::vector<QRectF> bestKept;
+            for (const bool horizontal : { true, false })
+            {
+                std::vector<QRectF> sorted = kept;
+                auto low = [horizontal](const QRectF& rectangle) { return horizontal ? rectangle.left() : rectangle.top(); };
+                auto high = [horizontal](const QRectF& rectangle) { return horizontal ? rectangle.right() : rectangle.bottom(); };
+                std::sort(sorted.begin(), sorted.end(), [&low](const QRectF& left, const QRectF& right) { return low(left) < low(right); });
+
+                // Bounds of the first i and of the last count - i objects
+                std::vector<QRectF> prefix(count + 1);
+                std::vector<QRectF> suffix(count + 1);
+                for (size_t i = 0; i < count; ++i)
+                {
+                    prefix[i + 1] = i == 0 ? sorted[i] : uniteRectangles(prefix[i], sorted[i]);
+                    suffix[count - 1 - i] = i == 0 ? sorted[count - 1 - i] : uniteRectangles(suffix[count - i], sorted[count - 1 - i]);
+                }
+
+                for (size_t i = 1; i < count; ++i)
+                {
+                    const size_t strayCount = std::min(i, count - i);
+                    if (strayCount > remaining || 2 * strayCount >= count)
+                    {
+                        continue;
+                    }
+                    const PDFReal gap = low(sorted[i]) - high(prefix[i]);
+                    const QRectF& keptBounds = i < count - i ? suffix[i] : prefix[i];
+                    const PDFReal keptSize = std::max(keptBounds.width(), keptBounds.height());
+                    if (keptSize > 0.0 && gap >= GAP_FACTOR * keptSize && gap > bestGap)
+                    {
+                        bestGap = gap;
+                        bestKept = i < count - i ? std::vector<QRectF>(sorted.cbegin() + i, sorted.cend()) : std::vector<QRectF>(sorted.cbegin(), sorted.cbegin() + i);
+                    }
+                }
+            }
+
+            if (bestGap > 0.0)
+            {
+                leftOutCount += int(count - bestKept.size());
+                kept = std::move(bestKept);
+                changed = true;
+            }
+        }
+
+        return uniteRectangles(kept);
+    }
+
     static PDFObject createMeasure(PDFReal ratio, bool metric)
     {
         PDFObjectFactory factory;
@@ -2441,98 +2766,27 @@ std::optional<PDFReal> PDFCadImport::parseScale(const QString& text)
         return std::nullopt;
     }
 
-    // Length with a unit: 1", 1/8", 1 1/2", 1'-0", 20', 1 cm, 5 m, 1 inch, 50 ft
-    auto parseLength = [](QString part) -> std::optional<PDFReal>
-    {
-        part = part.trimmed().toLower();
-        part.replace(QStringLiteral("inches"), QStringLiteral("\""));
-        part.replace(QStringLiteral("inch"), QStringLiteral("\""));
-        part.replace(QStringLiteral("in."), QStringLiteral("\""));
-        part.replace(QStringLiteral("feet"), QStringLiteral("'"));
-        part.replace(QStringLiteral("foot"), QStringLiteral("'"));
-        part.replace(QStringLiteral("ft."), QStringLiteral("'"));
-        part.replace(QStringLiteral("ft"), QStringLiteral("'"));
-        part.replace(QChar(0x2032), QChar('\''));
-        part.replace(QChar(0x2033), QChar('"'));
-        part.replace(QChar(0x201D), QChar('"'));
-        part.replace(QChar(0x2019), QChar('\''));
-
-        static const QRegularExpression metricExpression(QStringLiteral("^(\\d+(?:[.,]\\d+)?)\\s*(mm|cm|m)$"));
-        const QRegularExpressionMatch metricMatch = metricExpression.match(part);
-        if (metricMatch.hasMatch())
-        {
-            const PDFReal value = metricMatch.captured(1).replace(QChar(','), QChar('.')).toDouble();
-            const QString unit = metricMatch.captured(2);
-            const PDFReal millimeters = unit == QLatin1String("mm") ? value : (unit == QLatin1String("cm") ? value * 10.0 : value * 1000.0);
-            return millimeters / 25.4;
-        }
-
-        // Number: whole, decimal, fraction or whole with a fraction
-        static const QRegularExpression numberExpression(QStringLiteral("^(?:(\\d+)\\s+(\\d+)/(\\d+)|(\\d+)/(\\d+)|(\\d+(?:\\.\\d+)?))$"));
-        auto parseNumber = [](const QString& number) -> std::optional<PDFReal>
-        {
-            const QRegularExpressionMatch numberMatch = numberExpression.match(number.trimmed());
-            if (!numberMatch.hasMatch())
-            {
-                return std::nullopt;
-            }
-            if (!numberMatch.captured(6).isEmpty())
-            {
-                return numberMatch.captured(6).toDouble();
-            }
-            const bool mixed = !numberMatch.captured(1).isEmpty();
-            const PDFReal whole = mixed ? numberMatch.captured(1).toDouble() : 0.0;
-            const PDFReal numerator = numberMatch.captured(mixed ? 2 : 4).toDouble();
-            const PDFReal denominator = numberMatch.captured(mixed ? 3 : 5).toDouble();
-            if (denominator <= 0.0)
-            {
-                return std::nullopt;
-            }
-            return whole + numerator / denominator;
-        };
-
-        PDFReal inches = 0.0;
-        bool hasValue = false;
-        const qsizetype feetIndex = part.indexOf(QChar('\''));
-        if (feetIndex >= 0)
-        {
-            const std::optional<PDFReal> feet = parseNumber(part.left(feetIndex));
-            if (!feet)
-            {
-                return std::nullopt;
-            }
-            inches += *feet * 12.0;
-            hasValue = true;
-            part = part.mid(feetIndex + 1).trimmed();
-            if (part.startsWith(QChar('-')))
-            {
-                part = part.mid(1).trimmed();
-            }
-        }
-        if (part.endsWith(QChar('"')))
-        {
-            const std::optional<PDFReal> value = parseNumber(part.chopped(1));
-            if (!value)
-            {
-                return std::nullopt;
-            }
-            inches += *value;
-            hasValue = true;
-        }
-        else if (!part.isEmpty())
-        {
-            return std::nullopt;
-        }
-        return hasValue ? std::optional<PDFReal>(inches) : std::nullopt;
-    };
-
-    const std::optional<PDFReal> paper = parseLength(scale.left(equals));
-    const std::optional<PDFReal> real = parseLength(scale.mid(equals + 1));
-    if (!paper || !real || *paper <= 0.0 || *real <= 0.0)
+    using LengthKind = PDFCadImportHelper::LengthKind;
+    const std::optional<PDFCadImportHelper::Length> paper = PDFCadImportHelper::parseLength(scale.left(equals));
+    const std::optional<PDFCadImportHelper::Length> real = PDFCadImportHelper::parseLength(scale.mid(equals + 1));
+    if (!paper || !real)
     {
         return std::nullopt;
     }
-    return *real / *paper;
+
+    // A plain number is inches on the paper and feet of the drawing (1" = 20, 1 = 20', 1 = 20),
+    // it is not combined with a metric length
+    if ((paper->kind == LengthKind::Plain && real->kind == LengthKind::Metric) || (paper->kind == LengthKind::Metric && real->kind == LengthKind::Plain))
+    {
+        return std::nullopt;
+    }
+    const PDFReal paperInches = paper->value;
+    const PDFReal realInches = real->kind == LengthKind::Plain ? real->value * 12.0 : real->value;
+    if (paperInches <= 0.0 || realInches <= 0.0)
+    {
+        return std::nullopt;
+    }
+    return realInches / paperInches;
 }
 
 QString PDFCadImport::getScaleText(PDFReal ratio, bool metric)
@@ -2724,29 +2978,36 @@ PDFOperationResult PDFCadImport::importDxf(const QByteArray& data,
             const PDFReal paperUnitPoints = paperMillimeters ? 72.0 / 25.4 : 72.0;
             const PDFReal paperUnitInches = paperMillimeters ? 1.0 / 25.4 : 1.0;
 
+            // Bounds of the objects of the paper and of the viewports
+            std::vector<QRectF> paperRectangles = renderer.measureEntities(entities, PDFCadImportRenderer::Context());
+            for (const PDFCadEntity* viewport : viewports)
+            {
+                const QPointF center = viewport->getPoint(10);
+                const QSizeF size(viewport->getReal(40), viewport->getReal(41));
+                paperRectangles.emplace_back(center.x() - size.width() / 2.0, center.y() - size.height() / 2.0, size.width(), size.height());
+            }
+
             QRectF paperRect = layout.limits;
             if (!paperRect.isValid() || paperRect.width() * paperUnitPoints < 72.0 || paperRect.height() * paperUnitPoints < 72.0)
             {
-                PDFCadImportRenderer::Context context;
-                renderer.setBoundsMode(true);
-                renderer.drawEntities(entities, context);
-                for (const PDFCadEntity* viewport : viewports)
-                {
-                    const QPointF center = viewport->getPoint(10);
-                    const QSizeF size(viewport->getReal(40), viewport->getReal(41));
-                    paperRect = paperRect.isValid() ? paperRect : QRectF();
-                    const QRectF rect(center.x() - size.width() / 2.0, center.y() - size.height() / 2.0, size.width(), size.height());
-                    const QRectF bounds = renderer.getBounds();
-                    paperRect = bounds.isValid() ? bounds.united(rect) : rect;
-                }
-                if (viewports.empty())
-                {
-                    paperRect = renderer.getBounds();
-                }
-                renderer.setBoundsMode(false);
+                // No limits: the paper is the bounds of the objects and of all viewports
+                paperRect = PDFCadImportHelper::uniteRectangles(paperRectangles);
                 if (!paperRect.isValid())
                 {
                     continue;
+                }
+            }
+            else
+            {
+                // Limits smaller than the sheet (the page setup was not set to the sheet)
+                const QRectF paper = PDFCadImportHelper::getLayoutPaper(paperRect, paperRectangles);
+                if (paper != paperRect)
+                {
+                    paperRect = paper;
+                    if (warnings)
+                    {
+                        *warnings << tr("The drawing of the layout '%1' is larger than the paper of the layout, the page was enlarged to the drawing.").arg(layout.name);
+                    }
                 }
             }
 
@@ -2816,13 +3077,18 @@ PDFOperationResult PDFCadImport::importDxf(const QByteArray& data,
     if (pages.empty())
     {
         PDFCadImportRenderer::Context context;
-        renderer.setBoundsMode(true);
-        renderer.drawEntities(drawing.modelEntities, context);
-        const QRectF bounds = renderer.getBounds();
-        renderer.setBoundsMode(false);
+        const std::vector<QRectF> modelRectangles = renderer.measureEntities(drawing.modelEntities, context);
         if (renderer.isCancelled())
         {
             return tr("The import of the drawing was cancelled.");
+        }
+
+        // Bounds of the drawing, objects left far away from it do not decide the scale
+        int leftOutCount = 0;
+        const QRectF bounds = PDFCadImportHelper::getRobustBounds(modelRectangles, leftOutCount);
+        if (leftOutCount > 0 && warnings)
+        {
+            *warnings << tr("The page leaves out %n object(s) far away from the drawing, with them the drawing would be too small to read.", nullptr, leftOutCount);
         }
         if (!bounds.isValid() && !(bounds.width() > 0.0 || bounds.height() > 0.0))
         {
@@ -2839,9 +3105,14 @@ PDFOperationResult PDFCadImport::importDxf(const QByteArray& data,
         const QSizeF availableInches(std::max(paperInches.width() - 2.0 * marginInches, 1.0), std::max(paperInches.height() - 2.0 * marginInches, 1.0));
 
         std::optional<PDFReal> ratio = parseScale(settings.scale);
+        const bool isScaleOfUser = ratio.has_value();
         if (!ratio)
         {
             ratio = chooseScale(drawingInches, availableInches, metric);
+            if (warnings && !settings.scale.trimmed().isEmpty())
+            {
+                *warnings << tr("The scale '%1' was not understood, the drawing was drawn at the automatic scale %2.").arg(settings.scale.trimmed(), getScaleText(*ratio, metric));
+            }
         }
 
         QSizeF pageInches = settings.paperSize.isValid() ? paperInches : QSizeF(drawingInches.width() / *ratio + 2.0 * marginInches, drawingInches.height() / *ratio + 2.0 * marginInches);
@@ -2854,6 +3125,18 @@ PDFOperationResult PDFCadImport::importDxf(const QByteArray& data,
             if (warnings)
             {
                 *warnings << tr("The drawing is too large for the scale %1, it was drawn at %2.").arg(settings.scale, getScaleText(*ratio, metric));
+            }
+        }
+        else if (isScaleOfUser && settings.paperSize.isValid() && warnings)
+        {
+            // The paper is kept, the edges of a drawing larger than the paper are cut
+            const QSizeF scaledInches(drawingInches.width() / *ratio, drawingInches.height() / *ratio);
+            if (scaledInches.width() > pageInches.width() + 0.01 || scaledInches.height() > pageInches.height() + 0.01)
+            {
+                const PDFReal unitFactor = metric ? 25.4 : 1.0;
+                *warnings << tr("The drawing at the scale %1 is %2 x %3 %4, larger than the paper, so its edges are not on the page. Choose a larger paper, the size of the drawing or a smaller scale.")
+                                 .arg(getScaleText(*ratio, metric), QString::number(scaledInches.width() * unitFactor, 'f', 1), QString::number(scaledInches.height() * unitFactor, 'f', 1),
+                                      metric ? tr("mm") : tr("in"));
             }
         }
 
@@ -3000,6 +3283,22 @@ PDFOperationResult PDFCadImport::importDxf(const QByteArray& data,
 
     builder.setDocumentTitle(title);
     *document = builder.build();
+
+    if (warnings)
+    {
+        QStringList references;
+        for (const auto& [name, block] : drawing.blocks)
+        {
+            if (!block.missingReference.isEmpty())
+            {
+                references << block.missingReference;
+            }
+        }
+        if (!references.isEmpty())
+        {
+            *warnings << tr("The drawing refers to other drawings, which are not in the file, so they are missing on the pages: %1. Bind the references in the CAD program and export the drawing again.").arg(references.join(QStringLiteral(", ")));
+        }
+    }
 
     if (warnings && !renderer.getSkippedTypes().empty())
     {

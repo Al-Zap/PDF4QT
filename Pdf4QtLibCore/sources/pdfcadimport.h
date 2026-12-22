@@ -53,7 +53,8 @@ enum class PDFCadUnit
 struct PDF4QTLIBCORESHARED_EXPORT PDFCadImportSettings
 {
     /// Scale of the model space page: "1\" = 20'", "1/8\" = 1'-0\"", "1:100"
-    /// or an empty text (automatic - the largest usual scale fitting the paper)
+    /// or an empty text (automatic - the largest usual scale fitting the paper);
+    /// a text, which is not a scale, is reported by a warning and the automatic scale is used
     QString scale;
 
     /// Paper of the model space page in points, an invalid size means a page of
@@ -96,7 +97,8 @@ public:
     /// \param title Title of the document (file name)
     /// \param settings Settings
     /// \param document Created document
-    /// \param warnings Warnings (skipped kinds of entities), can be nullptr
+    /// \param warnings Warnings (skipped kinds of entities, objects far away left out of the page,
+    ///        a drawing cut by the paper, an enlarged layout, an invalid scale), can be nullptr
     /// \param operationControl Cancellation, can be nullptr
     static PDFOperationResult importDxf(const QByteArray& data,
                                         const QString& title,
@@ -106,8 +108,9 @@ public:
                                         const PDFOperationControl* operationControl = nullptr);
 
     /// Returns the ratio of the real length to the length on the paper of the scale:
-    /// "1\" = 20'" = 240, "1/8\" = 1'-0\"" = 96, "1:100" = 100, "1 cm = 5 m" = 500.
-    /// Returns nothing for an empty or invalid text.
+    /// "1\" = 20'" = 240, "1/8\" = 1'-0\"" = 96, "1:100" = 100, "1 cm = 5 m" = 500,
+    /// "1 in = 20 ft" = 240; a number without a unit is inches on the paper and feet
+    /// of the drawing ("1\" = 20", "1 = 20" = 240). Returns nothing for an empty or invalid text.
     static std::optional<PDFReal> parseScale(const QString& text);
 
     /// Returns the text of the scale ratio ("1\" = 20'", "1/4\" = 1'-0\"", "1:100")

@@ -74,6 +74,7 @@ void AudioBookPlugin::setWidget(pdf::PDFWidget* widget)
     BaseClass::setWidget(widget);
 
     m_actionCreateTextStream = new QAction(QIcon(":/pdfplugins/audiobook/create-text-stream.svg"), tr("&Create Text Stream for Audio Book"), this);
+    m_actionCreateTextStream->setToolTip(tr("Collect the text of the document in reading order, the first step of an audio book"));
     m_actionCreateTextStream->setObjectName("actionAudioBook_CreateTextStream");
     connect(m_actionCreateTextStream, &QAction::triggered, this, &AudioBookPlugin::onCreateTextStreamTriggered);
 
@@ -124,10 +125,12 @@ void AudioBookPlugin::setWidget(pdf::PDFWidget* widget)
     connect(m_actionMoveSelectionDown, &QAction::triggered, this, &AudioBookPlugin::onMoveSelectionDown);
 
     m_actionCreateAudioBook = new QAction(QIcon(":/pdfplugins/audiobook/create-audio-book.svg"), tr("Create Audio &Book"), this);
+    m_actionCreateAudioBook->setToolTip(tr("Read the collected text aloud into an audio file"));
     m_actionCreateAudioBook->setObjectName("actionAudioBook_CreateAudioBook");
     connect(m_actionCreateAudioBook, &QAction::triggered, this, &AudioBookPlugin::onCreateAudioBook);
 
     m_actionClear = new QAction(QIcon(":/pdfplugins/audiobook/clear.svg"), tr("Clear Te&xt Stream"), this);
+    m_actionClear->setToolTip(tr("Remove the collected text"));
     m_actionClear->setObjectName("actionAudioBook_Clear");
     connect(m_actionClear, &QAction::triggered, this, &AudioBookPlugin::onClear);
 

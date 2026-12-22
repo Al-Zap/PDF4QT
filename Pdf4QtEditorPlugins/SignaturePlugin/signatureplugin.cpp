@@ -29,6 +29,7 @@
 #include "pdfcertificatemanagerdialog.h"
 #include "signdialog.h"
 #include "pdfdocumentsigner.h"
+#include "pdfwidgetutils.h"
 
 #include <QBuffer>
 #include <QAction>
@@ -59,6 +60,7 @@ void SignaturePlugin::setWidget(pdf::PDFWidget* widget)
     BaseClass::setWidget(widget);
 
     QAction* activateAction = new QAction(QIcon(":/pdfplugins/signatureplugin/activate.svg"), tr("&Activate signature creator"), this);
+    activateAction->setToolTip(tr("Draw or type your signature on the page: text, freehand line, check mark, image"));
     QAction* createTextAction = new QAction(QIcon(":/pdfplugins/signatureplugin/create-text.svg"), tr("Create &Text Label"), this);
     QAction* createFreehandCurveAction = new QAction(QIcon(":/pdfplugins/signatureplugin/create-freehand-curve.svg"), tr("Create &Freehand Curve"), this);
     QAction* createAcceptMarkAction = new QAction(QIcon(":/pdfplugins/signatureplugin/create-yes-mark.svg"), tr("Create &Accept Mark"), this);
@@ -72,8 +74,11 @@ void SignaturePlugin::setWidget(pdf::PDFWidget* widget)
     QAction* createSvgImageAction = new QAction(QIcon(":/pdfplugins/signatureplugin/create-svg-image.svg"), tr("Create SVG &Image"), this);
     QAction* clearAction = new QAction(QIcon(":/pdfplugins/signatureplugin/clear.svg"), tr("Clear All &Graphics"), this);
     QAction* signElectronicallyAction = new QAction(QIcon(":/pdfplugins/signatureplugin/sign-electronically.svg"), tr("Sign &Electronically"), this);
+    signElectronicallyAction->setToolTip(tr("Place the drawn signature into the pages, without a certificate"));
     QAction* signDigitallyAction = new QAction(QIcon(":/pdfplugins/signatureplugin/sign-digitally.svg"), tr("Sign Digitally &With Certificate"), this);
+    signDigitallyAction->setToolTip(tr("Sign the document by a certificate, so later changes of the file can be detected"));
     QAction* certificatesAction = new QAction(QIcon(":/pdfplugins/signatureplugin/certificates.svg"), tr("Certificates &Manager"), this);
+    certificatesAction->setToolTip(tr("Create, import and remove the certificates used for digital signatures"));
 
     activateAction->setObjectName("signaturetool_activateAction");
     createTextAction->setObjectName("signaturetool_createTextAction");
@@ -708,7 +713,7 @@ void SignaturePlugin::updateDockWidget()
 
     m_editorWidget = new pdf::PDFPageContentEditorWidget(m_dataExchangeInterface->getMainWindow());
     m_editorWidget->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
-    m_dataExchangeInterface->getMainWindow()->addDockWidget(Qt::RightDockWidgetArea, m_editorWidget, Qt::Vertical);
+    pdf::PDFWidgetUtils::addPanel(m_dataExchangeInterface->getMainWindow(), Qt::RightDockWidgetArea, m_editorWidget);
     m_editorWidget->setFloating(false);
     m_editorWidget->setWindowTitle(tr("Signature Toolbox"));
     m_editorWidget->setScene(&m_scene);

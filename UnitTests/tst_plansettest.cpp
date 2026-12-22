@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "pdfplanset.h"
+#include "pdfmarkupcolumns.h"
 #include "pdfbatchprocessor.h"
 #include "pdfplansetwidget.h"
 #include "pdfeditortabwindow.h"
@@ -437,6 +438,37 @@ void PlanSetTest::jobOfTheSet()
     QVERIFY(estimate.total > 0.0);
     QCOMPARE(estimate.unpricedCount, 0);
 
+    // A slope of the job changes the length, the formula column computed from the length follows it
+    {
+        pdf::PDFMarkupColumn quantity;
+        quantity.id = "spools";
+        quantity.name = "Spools";
+        quantity.type = pdf::PDFMarkupColumnType::Number;
+        pdf::PDFMarkupColumn formula;
+        formula.id = "price";
+        formula.name = "Price";
+        formula.type = pdf::PDFMarkupColumnType::Formula;
+        formula.formula = "[Length] * [Spools]";
+
+        pdf::PDFMarkupsListItem pipe;
+        pipe.kind = pdf::PDFMarkupKind::Length;
+        pipe.length = 100.0;
+        pipe.planLength = 100.0;
+        pipe.lengthUnit = "ft";
+        pipe.takeoffItemId = "pipe";
+        pipe.takeoffProperties = { { "Slope", "", "%" } };
+        pdf::PDFMarkupColumnSet::evaluate(std::make_shared<const pdf::PDFMarkupColumns>(pdf::PDFMarkupColumns{ quantity, formula }), pipe, { { "spools", "2" } });
+        QCOMPARE(pipe.columnValues[1].number, 200.0);
+
+        pdf::PDFPlanSetJob slopeJob;
+        slopeJob.setInputs("pipe", { { "Slope", "75", QString() } });
+        pdf::PDFMarkupsListItems pipes = { pipe };
+        slopeJob.apply(pipes);
+        QCOMPARE(pipes.front().length, 125.0);
+        QCOMPARE(pipes.front().columnValues[0].number, 2.0);
+        QCOMPARE(pipes.front().columnValues[1].number, 250.0);
+    }
+
     // Worksheets of the files merged into the worksheet of the job
     job.worksheet = pdf::PDFPlanSetJob::mergeWorksheets({ pdf::PDFEstimateWorksheet(), contents[0].worksheet, contents[1].worksheet });
     QCOMPARE(job.worksheet.extraLines.size(), size_t(2));
@@ -527,6 +559,10 @@ void PlanSetTest::panelJob()
     // Worksheet dialog of the job: a line added there is stored in the set
     {
         std::unique_ptr<pdfviewer::PDFEstimateWorksheetDialog> dialog(widget->createWorksheetDialog());
+
+        // The exports are offered next to the job, not in the directory of the program
+        QCOMPARE(QFileInfo(dialog->getDefaultExportFileName(" Bid.xlsx")).absolutePath(), QFileInfo(widget->getPlanSet().getFiles().front().fileName).absolutePath());
+        QVERIFY(dialog->getDefaultExportFileName(" Bid.xlsx").endsWith(" Bid.xlsx"));
         QCOMPARE(dialog->getWorksheet(), widget->getJob().worksheet);
         pdf::PDFWorksheetExtraLine line;
         line.description = "Mobilization";
@@ -644,6 +680,14 @@ void PlanSetTest::setFileRoundTrip()
 
     pdf::PDFPlanSet unnamed;
     QCOMPARE(unnamed.getDisplayName(), QString("Plan Set"));
+
+    // A job of one PDF is named by it, also in its proposal
+    pdf::PDFPlanSet single;
+    single.addFile(m_electrical);
+    QCOMPARE(single.getDisplayName(), QFileInfo(m_electrical).completeBaseName());
+    single.addFile(m_civil);
+    QCOMPARE(single.getDisplayName(), QString("Plan Set"));
+
     unnamed.setFileName(other.filePath("Lot B.pdf4qtset"));
     QCOMPARE(unnamed.getDisplayName(), QString("Lot B"));
 }

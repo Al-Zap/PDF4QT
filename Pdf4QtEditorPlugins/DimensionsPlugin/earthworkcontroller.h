@@ -60,11 +60,13 @@ struct EarthworkMarkup
     pdf::PDFObjectReference annotation;
     QString name;                       ///< Subject and contents of the markup
     std::vector<QPointF> points;        ///< Points of a line, or one point of a spot elevation
+    std::vector<std::vector<QPointF>> otherLines;   ///< Further strokes of a freehand line
     bool closed = false;                ///< Closed shape (it can be the site area)
     std::vector<QPolygonF> cutouts;     ///< Cutouts of an area measurement
     Role role = Role::NotUsed;
     pdf::PDFReal elevation = 0.0;
     bool hasElevation = false;
+    QString invalidElevation;           ///< Elevation typed by the user, which is not a number (the elevation above is kept)
 };
 
 /// Dialog of the earthwork: role and elevation of each selected markup, settings
@@ -143,7 +145,10 @@ public:
     void setDocument(const pdf::PDFModifiedDocument& document);
     void setDialogFunction(DialogFunction function) { m_dialogFunction = std::move(function); }
 
-    /// Markups of the selection with their roles (the largest closed shape is the site area)
+    /// Markups of the selection with their roles (the largest closed shape is the site area).
+    /// An elevation is proposed only for a markup with a stored elevation or with a text,
+    /// which looks like an elevation label (\ref pdf::PDFEarthwork::guessElevation); measurements,
+    /// markups of the takeoff items and spaces are never read as elevations.
     std::vector<EarthworkMarkup> getMarkups(const std::vector<pdf::PDFObjectReference>& selection) const;
 
     /// Writes the elevations, the calculation and the map in one modification
