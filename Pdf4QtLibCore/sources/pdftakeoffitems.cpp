@@ -38,6 +38,7 @@
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QTransform>
+#include <QtMath>
 
 #include <algorithm>
 #include <cmath>
@@ -1592,14 +1593,28 @@ PDFTakeoffFormulaContext::PDFTakeoffFormulaContext(const PDFMarkupsListItem& mar
     m_markup(&markup),
     m_properties(getEffectiveProperties(markup.takeoffProperties, markup.takeoffInputs))
 {
-
+    const bool isArea = markup.kind == PDFMarkupKind::Area && markup.hasArea();
+    const bool isLength = markup.kind == PDFMarkupKind::Length && markup.hasLength();
+    PDFTakeoffProperty volume = PDFTakeoffSlope::getVolumeProperty(m_properties, isLength, isArea,
+                                                                   PDFTakeoffSlope::isMetricUnit(isArea ? markup.areaUnit : markup.lengthUnit));
+    if (!volume.name.isEmpty())
+    {
+        m_properties.push_back(std::move(volume));
+    }
 }
 
 PDFTakeoffFormulaContext::PDFTakeoffFormulaContext(const PDFMarkupsSummaryItem& row) :
     m_row(&row),
     m_properties(row.takeoffProperties)
 {
-
+    const bool isArea = row.kind == PDFMarkupKind::Area && row.hasArea;
+    const bool isLength = row.kind == PDFMarkupKind::Length && row.hasLength;
+    PDFTakeoffProperty volume = PDFTakeoffSlope::getVolumeProperty(m_properties, isLength, isArea,
+                                                                   PDFTakeoffSlope::isMetricUnit(isArea ? row.areaUnit : row.lengthUnit));
+    if (!volume.name.isEmpty())
+    {
+        m_properties.push_back(std::move(volume));
+    }
 }
 
 void PDFTakeoffFormulaContext::setQuantity(PDFReal quantity)
@@ -1834,6 +1849,248 @@ PDFTakeoffFormulaContext::Value PDFTakeoffFormulaContext::getVariable(const QStr
     }
 
     return Value::createError(PDFTranslationContext::tr("Unknown name '%1'").arg(name));
+}
+
+bool PDFTakeoffSlope::parseSlope(const QString& text, PDFReal& grade)
+{
+    grade = 0.0;
+    QString slope = text.simplified().toLower();
+    slope.remove(QChar(' '));
+    if (slope.isEmpty())
+    {
+        return true;
+    }
+
+    // A decimal comma is accepted too (8,5 %)
+    auto toNumber = [](QString value, PDFReal& number)
+    {
+        value.replace(QChar(','), QChar('.'));
+        bool ok = false;
+        number = value.toDouble(&ok);
+        return ok && std::isfinite(number);
+    };
+
+    PDFReal value = 0.0;
+    for (const QString& suffix : { QStringLiteral("°"), QStringLiteral("degrees"), QStringLiteral("degree"), QStringLiteral("deg") })
+    {
+        if (slope.endsWith(suffix))
+        {
+            if (!toNumber(slope.chopped(suffix.size()), value) || value < 0.0 || value >= 90.0)
+            {
+                return false;
+            }
+            grade = std::tan(qDegreesToRadians(value));
+            return true;
+        }
+    }
+
+    if (slope.endsWith(QChar('%')))
+    {
+        slope.chop(1);
+    }
+    else
+    {
+        // Pitch rise/run (6/12) or a ratio horizontal:vertical of the civil drawings (3:1)
+        for (QChar separator : { QChar('/'), QChar(':') })
+        {
+            const QStringList parts = slope.split(separator);
+            if (parts.size() == 1)
+            {
+                continue;
+            }
+
+            PDFReal first = 0.0;
+            PDFReal second = 0.0;
+            if (parts.size() != 2 || !toNumber(parts[0], first) || !toNumber(parts[1], second) || first < 0.0 || second < 0.0)
+            {
+                return false;
+            }
+
+            const PDFReal rise = separator == QChar('/') ? first : second;
+            const PDFReal run = separator == QChar('/') ? second : first;
+            if (run <= 0.0)
+            {
+                return false;
+            }
+            grade = rise / run;
+            return true;
+        }
+    }
+
+    // Percent (a plain number is a percent too)
+    if (!toNumber(slope, value) || value < 0.0)
+    {
+        return false;
+    }
+    grade = value / 100.0;
+    return true;
+}
+
+QString PDFTakeoffSlope::getGradeText(PDFReal grade)
+{
+    const PDFReal percent = grade * 100.0;
+    const PDFReal angle = qRadiansToDegrees(std::atan(grade));
+    return QString("%1 % (%2°)").arg(QString::number(percent, 'g', percent < 1000.0 ? 4 : 6), QString::number(angle, 'f', 1));
+}
+
+void PDFTakeoffSlope::applySlopes(PDFMarkupsListItems& items)
+{
+    for (PDFMarkupsListItem& item : items)
+    {
+        // Measured values are restored from the plan values first, so the slopes can be applied again
+        if (!std::isnan(item.planLength))
+        {
+            item.length = item.planLength;
+        }
+        if (!std::isnan(item.planArea))
+        {
+            item.area = item.planArea;
+        }
+        item.slopeGrade = 0.0;
+
+        const bool isLength = item.kind == PDFMarkupKind::Length && item.hasLength();
+        const bool isArea = item.kind == PDFMarkupKind::Area && item.hasArea();
+        if ((!isLength && !isArea) || (item.takeoffProperties.empty() && item.takeoffInputs.empty()))
+        {
+            continue;
+        }
+
+        PDFTakeoffFormulaContext context(item);
+        bool found = false;
+        const PDFExpression::Value value = context.getPropertyValue(QString::fromLatin1(SLOPE_PROPERTY), found);
+        if (!found)
+        {
+            continue;
+        }
+
+        PDFReal grade = 0.0;
+        if (value.isNumber())
+        {
+            grade = value.number / 100.0;
+        }
+        else if (!value.isText() || !parseSlope(value.text, grade))
+        {
+            continue;
+        }
+
+        if (!std::isfinite(grade) || grade <= 0.0)
+        {
+            continue;
+        }
+
+        const PDFReal factor = getSlopeFactor(grade);
+        item.slopeGrade = grade;
+        if (isArea)
+        {
+            // Area of the pitched surface, the perimeter stays as drawn
+            item.area *= factor;
+        }
+        else
+        {
+            item.length *= factor;
+        }
+    }
+}
+
+bool PDFTakeoffSlope::isVolumeUnit(const QString& unit)
+{
+    QString key = unit.simplified().toLower();
+    key.remove(QChar(' '));
+    key.remove(QChar('.'));
+    static const QStringList units = { "cy", "cuyd", "cuyds", "yd3", "yd³", "cubicyard", "cubicyards", "cf", "cuft", "ft3", "ft³", "cubicfeet", "cubicfoot",
+                                       "m3", "m³", "cum", "cubicmeter", "cubicmeters", "cubicmetre", "cubicmetres", "bcy", "lcy", "ccy" };
+    return units.contains(key);
+}
+
+bool PDFTakeoffSlope::isMetricUnit(const QString& unit)
+{
+    QString key = unit.simplified().toLower();
+    key.remove(QChar(' '));
+    key.remove(QStringLiteral("sq"));
+    key.remove(QChar('2'));
+    key.remove(QChar(u'²'));
+    return key == "m" || key == "cm" || key == "mm" || key == "km";
+}
+
+PDFTakeoffProperty PDFTakeoffSlope::getVolumeProperty(const PDFTakeoffPropertyList& properties, bool hasLength, bool hasArea, bool metric)
+{
+    if (!hasLength && !hasArea)
+    {
+        return PDFTakeoffProperty();
+    }
+
+    const PDFTakeoffProperty* depth = nullptr;
+    const PDFTakeoffProperty* width = nullptr;
+    for (const PDFTakeoffProperty& property : properties)
+    {
+        const QString key = PDFTakeoffItemsHelper::getNameKey(property.name);
+        if (key == PDFTakeoffItemsHelper::getNameKey(QString::fromLatin1(VOLUME_PROPERTY)) || (property.isFormula() && isVolumeUnit(property.unit)))
+        {
+            // The item computes its volume by itself (trench spoil, concrete of a base)
+            return PDFTakeoffProperty();
+        }
+
+        if (key == PDFTakeoffItemsHelper::getNameKey(QString::fromLatin1(DEPTH_PROPERTY)))
+        {
+            depth = &property;
+        }
+        else if (key == PDFTakeoffItemsHelper::getNameKey(QString::fromLatin1(WIDTH_PROPERTY)))
+        {
+            width = &property;
+        }
+    }
+
+    if (!depth || depth->value.trimmed().isEmpty() || (!hasArea && (!width || width->value.trimmed().isEmpty())))
+    {
+        return PDFTakeoffProperty();
+    }
+
+    // Conversion of a dimension in its unit to feet (or meters); an empty unit is the unit of the drawing
+    auto getFactor = [metric](const QString& unit, QString& factor)
+    {
+        QString key = unit.simplified().toLower();
+        key.remove(QChar('.'));
+        if (key.isEmpty())
+        {
+            factor = QString();
+            return true;
+        }
+
+        static const std::vector<std::pair<QStringList, PDFReal>> feet = { { { "ft", "feet", "foot", "'" }, 1.0 }, { { "in", "inch", "inches", "\"" }, 1.0 / 12.0 }, { { "yd", "yard", "yards" }, 3.0 } };
+        static const std::vector<std::pair<QStringList, PDFReal>> meters = { { { "m", "meter", "meters", "metre", "metres" }, 1.0 }, { { "cm" }, 0.01 }, { { "mm" }, 0.001 } };
+        for (const auto& [names, value] : (metric ? meters : feet))
+        {
+            if (names.contains(key))
+            {
+                factor = value == 1.0 ? QString() : QString(" * %1").arg(QString::number(value, 'g', 17));
+                return true;
+            }
+        }
+        return false;
+    };
+
+    QString depthFactor;
+    QString widthFactor;
+    if (!getFactor(depth->unit, depthFactor) || (!hasArea && !getFactor(width->unit, widthFactor)))
+    {
+        return PDFTakeoffProperty();
+    }
+
+    PDFTakeoffProperty volume;
+    volume.name = QString::fromLatin1(VOLUME_PROPERTY);
+    if (metric)
+    {
+        volume.unit = QStringLiteral("m³");
+        volume.value = hasArea ? QString("= [AreaSqM] * [%1]%2").arg(depth->name, depthFactor)
+                               : QString("= [LengthM] * [%1]%2 * [%3]%4").arg(width->name, widthFactor, depth->name, depthFactor);
+    }
+    else
+    {
+        volume.unit = QStringLiteral("CY");
+        volume.value = hasArea ? QString("= [AreaSqFt] * [%1]%2 / 27").arg(depth->name, depthFactor)
+                               : QString("= [LengthFt] * [%1]%2 * [%3]%4 / 27").arg(width->name, widthFactor, depth->name, depthFactor);
+    }
+    return volume;
 }
 
 }   // namespace pdf
