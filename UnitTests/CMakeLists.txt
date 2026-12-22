@@ -1008,6 +1008,20 @@ if(NOT PDF4QT_BUILD_ONLY_CORE_LIBRARY)
     add_test(UnitTestsDynamicFillTool "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsDynamicFillTool")
     set_tests_properties(UnitTestsDynamicFillTool PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+    add_executable(UnitTestsFixtureCountTool
+        tst_fixturecounttooltest.cpp
+        ../Pdf4QtEditorPlugins/FixtureCountPlugin/fixturecount.cpp
+    )
+    target_include_directories(UnitTestsFixtureCountTool PRIVATE ${CMAKE_SOURCE_DIR}/Pdf4QtEditorPlugins/FixtureCountPlugin)
+    target_link_libraries(UnitTestsFixtureCountTool PRIVATE Pdf4QtLibGui Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)
+    set_target_properties(UnitTestsFixtureCountTool PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE OFF
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}
+    )
+    add_test(UnitTestsFixtureCountTool "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsFixtureCountTool")
+    set_tests_properties(UnitTestsFixtureCountTool PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
     add_executable(UnitTestsRevisionOverlay tst_revisionoverlaytest.cpp)
     target_link_libraries(UnitTestsRevisionOverlay PRIVATE Pdf4QtLibGui Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)
     set_target_properties(UnitTestsRevisionOverlay PROPERTIES

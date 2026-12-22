@@ -62,6 +62,7 @@ public:
     virtual void shortcutOverrideEvent(QWidget* widget, QKeyEvent* event) override;
     virtual void keyPressEvent(QWidget* widget, QKeyEvent* event) override;
     virtual void mousePressEvent(QWidget* widget, QMouseEvent* event) override;
+    virtual void mouseDoubleClickEvent(QWidget* widget, QMouseEvent* event) override;
     virtual void mouseReleaseEvent(QWidget* widget, QMouseEvent* event) override;
     virtual void mouseMoveEvent(QWidget* widget, QMouseEvent* event) override;
 
@@ -103,8 +104,16 @@ protected:
 private:
     void updateHover(const QPoint& widgetPoint);
 
-    /// Distance in pixels, after which the click becomes the panning of the view
-    static constexpr int DRAG_THRESHOLD = 4;
+    /// Returns the distance in pixels, after which the click becomes the panning
+    /// of the view. A hand moves the mouse a little while clicking, such a click
+    /// must count the fixture (it is placed at the point of the press).
+    static int getClickDragThreshold();
+
+    /// Distance in pixels, after which the drag selects a sample rectangle
+    static constexpr int SAMPLE_DRAG_THRESHOLD = 4;
+
+    /// Minimal distance in pixels, after which the click becomes the panning of the view
+    static constexpr int CLICK_DRAG_THRESHOLD = 8;
 
     FixtureType m_currentType;
     pdf::PDFReal m_markerSize;
