@@ -513,6 +513,12 @@ void PDFEstimateWorksheetDialog::createSummaryPage(QTabWidget* tabWidget)
     accountingButton->setToolTip(tr("The bid as an estimate of QuickBooks Desktop (IIF), QuickBooks Online (CSV) or Buildertrend (CSV)"));
     connect(accountingButton, &QPushButton::clicked, this, [this]()
     {
+        if (!m_result.unreadFiles.isEmpty())
+        {
+            QMessageBox::warning(this, tr("Export to Accounting"), pdf::PDFEstimator::getUnreadFilesError(m_result.unreadFiles));
+            return;
+        }
+
         PDFAccountingExportDialog dialog(m_result, getQuoteJob(), this);
         dialog.exec();
     });
@@ -540,9 +546,9 @@ void PDFEstimateWorksheetDialog::createSummaryPage(QTabWidget* tabWidget)
                                    "the lump sum, the scope, options and alternates (not added into the total), exclusions at $0.00 and the assumptions"));
     connect(quoteTextButton, &QPushButton::clicked, this, [this]()
     {
-        if (m_result.hasPlaceholders())
+        if (!m_result.isFinalQuoteAllowed())
         {
-            QMessageBox::warning(this, tr("Copy Quote Text"), m_result.getPlaceholderError());
+            QMessageBox::warning(this, tr("Copy Quote Text"), m_result.getFinalQuoteError());
             return;
         }
         QGuiApplication::clipboard()->setText(getQuoteText());
@@ -1564,15 +1570,14 @@ void PDFEstimateWorksheetDialog::onExportXlsx()
 void PDFEstimateWorksheetDialog::onExportProposal()
 {
     bool draft = false;
-    if (m_result.hasPlaceholders())
+    if (!m_result.isFinalQuoteAllowed())
     {
-        if (QMessageBox::question(this, tr("Proposal Letter"), tr("%1\n\nWrite a draft marked as not for sending?").arg(m_result.getPlaceholderError())) != QMessageBox::Yes)
+        if (QMessageBox::question(this, tr("Proposal Letter"), tr("%1\n\nWrite a draft marked as not for sending?").arg(m_result.getFinalQuoteError())) != QMessageBox::Yes)
         {
             return;
         }
         draft = true;
     }
-
     else
     {
         // Check of the quote before it is sent

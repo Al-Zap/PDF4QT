@@ -99,6 +99,15 @@ public:
     /// Saves the set into the file
     bool savePlanSet(const QString& fileName, QString* errorMessage);
 
+    /// Reads the changes, which another program (the editor or the estimator) saved into the
+    /// set file, and merges them with the changes made here (PDFPlanSet::merge). Returns
+    /// true, if the set has been changed.
+    bool mergeSavedChanges();
+
+    /// Returns the plan files, whose takeoff is not in the estimate (names with the reason):
+    /// files, which can't be read, and files, which are still being read
+    QStringList getUnreadFiles() const;
+
     /// Adds the files to the set (files already in the set are skipped), returns count of the added files
     int addFiles(const QStringList& fileNames);
 
@@ -286,6 +295,7 @@ private:
     std::vector<QAction*> m_estimatingActions;
     QAction* m_openInEstimatorAction = nullptr;
     pdf::PDFPlanSet m_planSet;
+    pdf::PDFPlanSet m_savedPlanSet;     ///< Set, as it was in its file, when it was read or written here (see mergeSavedChanges)
     bool m_modified = false;
     QString m_estimateLibraryFileName;
     QString m_takeoffItemLibraryFileName;

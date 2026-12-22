@@ -86,6 +86,7 @@ private slots:
     void smallJobRules();
     void lumpSumQuote();
     void quoteCheck();
+    void quoteCheckOfUnfinishedPrices();
     void dialogEdits();
     void dialogRatesJobAlternates();
     void dialogQuoteAndSmallJobs();
@@ -1005,6 +1006,73 @@ void EstimateWorksheetTest::quoteCheck()
     QCOMPARE(recorded.entries[0].bases, 4.0);
     QVERIFY(qFuzzyCompare(recorded.entries[0].total, dialog.getResult().base.total));
     qunsetenv("PDF4QT_QUOTE_HISTORY");
+}
+
+void EstimateWorksheetTest::quoteCheckOfUnfinishedPrices()
+{
+    const PDFEstimateLibrary library = createLibrary();
+    PDFEstimateWorksheet worksheet;
+    worksheet.getOverride(PDFEstimateWorksheet().calculate(createEstimate(library)).rows[findRow(PDFEstimateWorksheet().calculate(createEstimate(library)), "Revision")].key).excluded = true;
+    auto check = [&worksheet](const PDFEstimate& estimate) { return PDFQuoteCheck::check(worksheet.calculate(estimate), worksheet.job, PDFQuoteCheckInputs()); };
+    PDFEstimate estimate = createEstimate(library);
+    QVERIFY(check(estimate).empty());
+
+    // A plan file, which can't be read: no final quote, no workbook, a draft names the file
+    estimate.unreadFiles << "E-102.pdf (missing)";
+    PDFWorksheetResult result = worksheet.calculate(estimate);
+    QVERIFY(!result.isFinalQuoteAllowed());
+    QVERIFY(result.getFinalQuoteError().contains("E-102.pdf (missing)"));
+    PDFQuoteCheckIssues issues = check(estimate);
+    QCOMPARE(issues.size(), size_t(1));
+    QCOMPARE(issues[0].severity, PDFQuoteCheckIssue::Severity::Error);
+    QTemporaryDir directory;
+    QString errorMessage;
+    QVERIFY(!PDFEstimateWorksheet::writeProposal(directory.filePath("bid.html"), result, worksheet.job, QDate(2026, 1, 5), &errorMessage));
+    QVERIFY(errorMessage.contains("E-102.pdf"));
+    QVERIFY(!PDFEstimateWorksheet::writeXlsx(directory.filePath("bid.xlsx"), result, worksheet.job, &errorMessage));
+    QVERIFY(!PDFEstimator::writeFile(directory.filePath("estimate.csv"), estimate, "Job", &errorMessage));
+    QVERIFY(QDir(directory.path()).isEmpty());
+    QVERIFY(PDFEstimateWorksheet::writeProposal(directory.filePath("draft.html"), result, worksheet.job, QDate(2026, 1, 5), &errorMessage, true));
+    QVERIFY(PDFEstimateWorksheet::createProposalHtml(result, worksheet.job, QDate(2026, 1, 5), true).contains("E-102.pdf"));
+
+    // A price of $0 of the library is a warning, a price changed to $0 for the job is wanted
+    estimate = createEstimate(library);
+    auto line = std::find_if(estimate.lines.begin(), estimate.lines.end(), [](const PDFEstimateLine& estimateLine) { return !estimateLine.itemId.isEmpty() && estimateLine.quantity > 0.0; });
+    QVERIFY(line != estimate.lines.end());
+    line->unitCost = 0.0;
+    line->total = 0.0;
+    issues = check(estimate);
+    QCOMPARE(issues.size(), size_t(1));
+    QCOMPARE(issues[0].severity, PDFQuoteCheckIssue::Severity::Warning);
+    QVERIFY(issues[0].message.contains("The price is $0"));
+    result = worksheet.calculate(estimate);
+    QCOMPARE(result.zeroPriceItems.size(), 1);
+    const PDFEstimateWorksheet oldWorksheet = worksheet;
+    worksheet.getOverride(PDFEstimateWorksheet::getLineKey(*line, QString())).unitCost = 0.0;
+    QVERIFY(check(estimate).empty());
+    worksheet = oldWorksheet;
+
+    // Labor hours without a rate and formulas, which failed for some markups
+    line->itemId = QString("%1crew").arg(PDFEstimator::LABOR_LINE_PREFIX);
+    line->laborHours = 12.0;
+    issues = check(estimate);
+    QCOMPARE(issues.size(), size_t(1));
+    QCOMPARE(issues[0].severity, PDFQuoteCheckIssue::Severity::Error);
+    QVERIFY2(issues[0].message.startsWith("12 hr of labor are priced at $0"), qPrintable(issues[0].message));
+
+    estimate = createEstimate(library);
+    estimate.lines.front().formulaErrorCount = 2;
+    issues = check(estimate);
+    QCOMPARE(issues.size(), size_t(1));
+    QVERIFY(issues[0].message.contains("formula of the quantity fails"));
+
+    // Changes of lines, which are no longer in the takeoff
+    estimate = createEstimate(library);
+    worksheet.getOverride("no such line").quantity = 5.0;
+    issues = check(estimate);
+    QCOMPARE(issues.size(), size_t(1));
+    QCOMPARE(issues[0].severity, PDFQuoteCheckIssue::Severity::Warning);
+    QVERIFY(issues[0].message.contains("no longer in the takeoff"));
 }
 
 void EstimateWorksheetTest::proposal()

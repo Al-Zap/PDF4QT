@@ -66,6 +66,7 @@ private slots:
     void initTestCase();
     void libraryJson();
     void libraryLoadAndSave();
+    void damagedLibrary();
     void exampleLibrary();
     void unitConversion();
     void estimateOfCounts();
@@ -346,6 +347,59 @@ void EstimateTest::libraryLoadAndSave()
     // The library is kept next to the tool chest
     QCOMPARE(QFileInfo(PDFEstimateLibrary::getDefaultFileName()).fileName(), QString("estimate-library.json"));
     QVERIFY(PDFEstimateLibrary::createId() != PDFEstimateLibrary::createId());
+}
+
+void EstimateTest::damagedLibrary()
+{
+    const QString fileName = QDir(m_temporaryDirectory.path()).filePath("damaged/library.json");
+    const QString backupFileName = PDFEstimateLibrary::getBackupFileName(fileName);
+    auto readFile = [](const QString& name)
+    {
+        QFile file(name);
+        return file.open(QFile::ReadOnly) ? file.readAll() : QByteArray();
+    };
+    auto writeFile = [](const QString& name, const QByteArray& data)
+    {
+        QFile file(name);
+        return file.open(QFile::WriteOnly) && file.write(data) == data.size();
+    };
+
+    // A missing file is an empty library, no error
+    QVERIFY(PDFEstimateLibrary::getFileError(fileName).isEmpty());
+    QVERIFY(!PDFEstimateLibrary::hasBackup(fileName));
+    QVERIFY(!PDFEstimateLibrary::restoreBackup(fileName));
+
+    // The library before the last change is in the backup, also when it is saved again unchanged
+    PDFEstimateLibrary library = createLibrary();
+    QVERIFY(PDFEstimateLibrary::save(library, fileName));
+    QVERIFY(!QFileInfo::exists(backupFileName));
+    const PDFEstimateLibrary firstLibrary = library;
+    library.items.front().unitCost += 1.0;
+    QVERIFY(PDFEstimateLibrary::save(library, fileName));
+    QVERIFY(PDFEstimateLibrary::save(library, fileName));
+    QCOMPARE(PDFEstimateLibrary::load(fileName), library);
+    QCOMPARE(PDFEstimateLibrary::load(backupFileName), firstLibrary);
+
+    // A file cut by a synchronization is reported and never overwritten
+    QByteArray damagedData = readFile(fileName);
+    damagedData.chop(5);
+    QVERIFY(writeFile(fileName, damagedData));
+    QVERIFY(PDFEstimateLibrary::getFileError(fileName).contains("damaged"));
+    QVERIFY(!PDFEstimateLibrary::save(createLibrary(), fileName));
+    QCOMPARE(readFile(fileName), damagedData);
+    QCOMPARE(PDFEstimateLibrary::load(backupFileName), firstLibrary);
+
+    // The backup is restored, the damaged file is kept
+    QVERIFY(PDFEstimateLibrary::hasBackup(fileName));
+    QVERIFY(PDFEstimateLibrary::restoreBackup(fileName));
+    QVERIFY(PDFEstimateLibrary::getFileError(fileName).isEmpty());
+    QCOMPARE(PDFEstimateLibrary::load(fileName), firstLibrary);
+    QCOMPARE(readFile(fileName + ".damaged"), damagedData);
+    QVERIFY(PDFEstimateLibrary::save(library, fileName));
+
+    // A damaged backup is not offered
+    QVERIFY(writeFile(backupFileName, "{"));
+    QVERIFY(!PDFEstimateLibrary::hasBackup(fileName));
 }
 
 void EstimateTest::exampleLibrary()

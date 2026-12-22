@@ -547,6 +547,7 @@ PDFWorksheetResult PDFEstimateWorksheet::calculate(const PDFEstimate& estimate) 
     result.categoryMarkupPercents = categoryMarkupPercents;
     result.contingencyPercent = contingencyPercent;
     result.bondPercent = bondPercent;
+    result.unreadFiles = estimate.unreadFiles;
 
     for (const PDFWorksheetAlternate& alternate : alternates)
     {
@@ -795,6 +796,25 @@ PDFWorksheetResult PDFEstimateWorksheet::calculate(const PDFEstimate& estimate) 
         if (row.placeholder && !result.placeholderItems.contains(row.description))
         {
             result.placeholderItems << row.description;
+        }
+
+        // Prices and quantities, which are probably not finished. A price changed to $0
+        // for this job is wanted.
+        const PDFEstimateLine* estimateLine = row.estimateLineIndex >= 0 ? &estimate.lines[row.estimateLineIndex] : nullptr;
+        if (row.quantity > 0.0 && qFuzzyIsNull(row.unitCost) && !row.unitCostOverridden && !row.rule)
+        {
+            if (estimateLine && estimateLine->itemId.startsWith(QLatin1String(PDFEstimator::LABOR_LINE_PREFIX)))
+            {
+                result.laborHoursWithoutRate += row.laborHours;
+            }
+            else if (!result.zeroPriceItems.contains(row.description))
+            {
+                result.zeroPriceItems << row.description;
+            }
+        }
+        if (estimateLine && estimateLine->formulaErrorCount > 0 && !row.quantityOverridden && !result.formulaErrorItems.contains(row.description))
+        {
+            result.formulaErrorItems << row.description;
         }
 
         if (row.alternateId.isEmpty())
@@ -1381,6 +1401,20 @@ QString PDFWorksheetResult::getPlaceholderError() const
     return PDFTranslationContext::tr("The quote uses %n placeholder price(s): %1. Enter the real prices in the price library or in the worksheet first.", nullptr, int(placeholderItems.size())).arg(listed.join(QStringLiteral(", ")));
 }
 
+QString PDFWorksheetResult::getFinalQuoteError() const
+{
+    QStringList errors;
+    if (!unreadFiles.isEmpty())
+    {
+        errors << PDFEstimator::getUnreadFilesError(unreadFiles);
+    }
+    if (hasPlaceholders())
+    {
+        errors << getPlaceholderError();
+    }
+    return errors.join(QLatin1Char('\n'));
+}
+
 QString PDFEstimateWorksheet::createProposalHtml(const PDFWorksheetResult& result, const PDFWorksheetJob& job, const QDate& date, bool draft)
 {
     auto escape = [](const QString& text) { return text.toHtmlEscaped().replace(QLatin1Char('\n'), QLatin1String("<br>")); };
@@ -1405,9 +1439,9 @@ QString PDFEstimateWorksheet::createProposalHtml(const PDFWorksheetResult& resul
     if (draft)
     {
         html += QString("<p style=\"font-size: 14pt; font-weight: bold; color: #c00000;\">%1</p>").arg(escape(PDFTranslationContext::tr("DRAFT - not for sending")));
-        if (result.hasPlaceholders())
+        if (!result.isFinalQuoteAllowed())
         {
-            html += QString("<p style=\"color: #c00000;\">%1</p>").arg(escape(result.getPlaceholderError()));
+            html += QString("<p style=\"color: #c00000;\">%1</p>").arg(escape(result.getFinalQuoteError()));
         }
     }
     if (!job.company.isEmpty())
@@ -1635,11 +1669,11 @@ QString PDFEstimateWorksheet::createQuoteText(const PDFWorksheetResult& result, 
 
 bool PDFEstimateWorksheet::writeProposal(const QString& fileName, const PDFWorksheetResult& result, const PDFWorksheetJob& job, const QDate& date, QString* errorMessage, bool draft)
 {
-    if (!draft && result.hasPlaceholders())
+    if (!draft && !result.isFinalQuoteAllowed())
     {
         if (errorMessage)
         {
-            *errorMessage = result.getPlaceholderError();
+            *errorMessage = result.getFinalQuoteError();
         }
         return false;
     }
@@ -1681,6 +1715,15 @@ bool PDFEstimateWorksheet::writeProposal(const QString& fileName, const PDFWorks
 
 bool PDFEstimateWorksheet::writeXlsx(const QString& fileName, const PDFWorksheetResult& result, const PDFWorksheetJob& job, QString* errorMessage)
 {
+    if (!result.unreadFiles.isEmpty())
+    {
+        if (errorMessage)
+        {
+            *errorMessage = PDFEstimator::getUnreadFilesError(result.unreadFiles);
+        }
+        return false;
+    }
+
     QSaveFile file(fileName);
     if (!file.open(QFile::WriteOnly) || file.write(createXlsx(result, job)) < 0 || !file.commit())
     {

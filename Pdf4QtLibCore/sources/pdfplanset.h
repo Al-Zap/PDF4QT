@@ -228,6 +228,16 @@ public:
     /// Reads the set from a file
     static std::optional<PDFPlanSet> load(const QString& fileName, QString* errorMessage);
 
+    /// Merges the changes of two programs, which have the same set open (the editor adds
+    /// plans and takeoff items, the estimator edits the worksheet). A part changed by only
+    /// one of them is taken from it; when both changed the same part, this program wins.
+    /// Files, takeoff items, job values and entries unknown to this class are compared one
+    /// by one, so files added by both are in the result; the worksheet is one part.
+    /// \param base Set, as it was in the file, when it was read or written here
+    /// \param own Set of this program
+    /// \param other Set, which is in the file now
+    static PDFPlanSet merge(const PDFPlanSet& base, const PDFPlanSet& own, const PDFPlanSet& other);
+
     bool operator==(const PDFPlanSet&) const = default;
 
 private:

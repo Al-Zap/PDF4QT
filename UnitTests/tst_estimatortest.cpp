@@ -59,6 +59,7 @@
 #include <QMimeData>
 #include <QDropEvent>
 #include <QMenu>
+#include <QMessageBox>
 #include <QMenuBar>
 #include <QStandardItemModel>
 
@@ -80,6 +81,9 @@ private slots:
     void openPlanSet();
     void recentJobsAndDroppedFiles();
     void reloadWhenFileSaved();
+    void missingPlanBlocksQuote();
+    void jobChangedByEditor();
+    void damagedPriceLibrary();
     void priceLibraryAndExports();
     void guideOfNewUser();
     void stepsAndEstimateTree();
@@ -424,6 +428,139 @@ void EstimatorTest::reloadWhenFileSaved()
     QVERIFY(!writeJobDocument(m_directory.filePath("reload/plan.pdf"), 4, pdf::PDFEstimateWorksheet()).isEmpty());
     QTRY_COMPARE_WITH_TIMEOUT(window->getPlanSetWidget()->getMarkups().size(), size_t(4), 15000);
     QTRY_VERIFY_WITH_TIMEOUT(window->getEstimate().total > total, 5000);
+}
+
+void EstimatorTest::missingPlanBlocksQuote()
+{
+    QDir(m_directory.path()).mkpath("missing");
+    const QString first = writeJobDocument(m_directory.filePath("missing/e-101.pdf"), 2, pdf::PDFEstimateWorksheet());
+    const QString second = writeJobDocument(m_directory.filePath("missing/e-102.pdf"), 4, pdf::PDFEstimateWorksheet());
+    pdf::PDFPlanSet set;
+    set.addFile(first);
+    set.addFile(second);
+    const QString setFileName = m_directory.filePath("missing/job.pdf4qtset");
+    QVERIFY(set.save(setFileName, nullptr));
+
+    // One plan is moved away
+    const QString hidden = m_directory.filePath("e-102-moved.pdf");
+    QVERIFY(QFile::rename(second, hidden));
+    std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> window = createEstimator();
+    QVERIFY(window->openFile(setFileName));
+    pdfviewer::PDFPlanSetWidget* planSetWidget = window->getPlanSetWidget();
+    planSetWidget->waitForBackgroundWork();
+    window->updateEstimate();
+
+    QCOMPARE(window->getEstimate().unreadFiles.size(), 1);
+    QVERIFY(window->getEstimate().unreadFiles.front().contains("e-102"));
+    QCOMPARE(window->getStepInfo(pdfviewer::PDFEstimatorMainWindow::Step::Plans).state, pdfviewer::PDFEstimatorMainWindow::StepState::Attention);
+    QVERIFY(window->getStepInfo(pdfviewer::PDFEstimatorMainWindow::Step::Plans).text.contains("1 of 2"));
+    QCOMPARE(window->getStepInfo(pdfviewer::PDFEstimatorMainWindow::Step::Check).state, pdfviewer::PDFEstimatorMainWindow::StepState::Attention);
+    QVERIFY(window->getTotalLabel()->text().contains("Without the takeoff of 1 plan file"));
+    QVERIFY(pdf::PDFQuoteCheck::hasErrors(window->getQuoteCheckIssues()));
+    const pdf::PDFWorksheetResult bid = planSetWidget->calculateBid();
+    QVERIFY(!bid.isFinalQuoteAllowed());
+
+    // The plan is put back, it is read without Reload Takeoff
+    QVERIFY(QFile::rename(hidden, second));
+    QTRY_VERIFY_WITH_TIMEOUT(window->getEstimate().unreadFiles.isEmpty(), 15000);
+    QCOMPARE(planSetWidget->getMarkups().size(), size_t(6));
+    QCOMPARE(window->getStepInfo(pdfviewer::PDFEstimatorMainWindow::Step::Plans).state, pdfviewer::PDFEstimatorMainWindow::StepState::Done);
+}
+
+void EstimatorTest::jobChangedByEditor()
+{
+    QDir(m_directory.path()).mkpath("both");
+    const QString first = writeJobDocument(m_directory.filePath("both/plan.pdf"), 2, pdf::PDFEstimateWorksheet());
+    const QString addendum = writeJobDocument(m_directory.filePath("both/addendum.pdf"), 3, pdf::PDFEstimateWorksheet());
+    const QString late = writeJobDocument(m_directory.filePath("both/late.pdf"), 1, pdf::PDFEstimateWorksheet());
+    pdf::PDFPlanSet set;
+    set.addFile(first);
+    const QString setFileName = m_directory.filePath("both/job.pdf4qtset");
+    QVERIFY(set.save(setFileName, nullptr));
+
+    std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> window = createEstimator();
+    QVERIFY(window->openFile(setFileName));
+    pdfviewer::PDFPlanSetWidget* planSetWidget = window->getPlanSetWidget();
+    planSetWidget->waitForBackgroundWork();
+    QCOMPARE(planSetWidget->getMarkups().size(), size_t(2));
+
+    // The worksheet is being edited here, while the editor adds a plan to the job
+    pdf::PDFPlanSetJob job = planSetWidget->getJob();
+    job.worksheet.job.projectName = "Devon Park";
+    planSetWidget->setJob(job);
+    set.addFile(addendum);
+    QVERIFY(set.save(setFileName, nullptr));
+
+    // The new plan is priced, the worksheet stays (not saved yet)
+    QTRY_COMPARE_WITH_TIMEOUT(planSetWidget->getMarkups().size(), size_t(5), 15000);
+    QCOMPARE(planSetWidget->getJob().worksheet.job.projectName, QString("Devon Park"));
+    QVERIFY(planSetWidget->isModified());
+
+    // A plan added just before the save is not lost
+    set.addFile(late);
+    QVERIFY(set.save(setFileName, nullptr));
+    QVERIFY(window->saveJob(false));
+    const std::optional<pdf::PDFPlanSet> saved = pdf::PDFPlanSet::load(setFileName, nullptr);
+    QVERIFY(saved);
+    QCOMPARE(saved->getFileCount(), size_t(3));
+    QCOMPARE(saved->getJob().worksheet.job.projectName, QString("Devon Park"));
+    QVERIFY(!planSetWidget->isModified());
+    planSetWidget->waitForBackgroundWork();
+    QTRY_COMPARE_WITH_TIMEOUT(planSetWidget->getMarkups().size(), size_t(6), 15000);
+    QVERIFY(!planSetWidget->isModified());
+}
+
+void EstimatorTest::damagedPriceLibrary()
+{
+    QDir(m_directory.path()).mkpath("damaged");
+    const QString fileName = writeJobDocument(m_directory.filePath("damaged/plan.pdf"), 2, pdf::PDFEstimateWorksheet());
+    const QString libraryFileName = m_directory.filePath("damaged/estimate-library.json");
+    pdf::PDFEstimateLibrary library = m_estimateLibrary;
+    QVERIFY(pdf::PDFEstimateLibrary::save(library, libraryFileName));
+    library.items.front().unitCost += 1.0;
+    QVERIFY(pdf::PDFEstimateLibrary::save(library, libraryFileName));
+
+    QFile file(libraryFileName);
+    QVERIFY(file.open(QFile::ReadWrite));
+    QVERIFY(file.resize(file.size() / 2));
+    const QByteArray damagedData = file.readAll();
+    file.close();
+
+    std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> window = createEstimator();
+    window->setEstimateLibraryFileName(libraryFileName);
+    QVERIFY(window->openFile(fileName));
+    window->getPlanSetWidget()->waitForBackgroundWork();
+    window->updateEstimate();
+
+    // The starter library is not offered as for a new user
+    QPushButton* restoreButton = window->findChild<QPushButton*>("estimatorRestoreLibraryButton");
+    QVERIFY(restoreButton);
+    QVERIFY(restoreButton->isVisible());
+    QVERIFY(!window->getLoadStarterButton()->isVisible());
+    QVERIFY(!window->getImportPriceListButton()->isVisible());
+    QVERIFY(window->getGuideLabel()->text().contains("damaged"));
+    QCOMPARE(window->getStepInfo(pdfviewer::PDFEstimatorMainWindow::Step::Prices).state, pdfviewer::PDFEstimatorMainWindow::StepState::Attention);
+
+    // ... and refused from the menu
+    QString message;
+    QTimer::singleShot(0, [&message]()
+    {
+        if (QMessageBox* messageBox = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+        {
+            message = messageBox->text();
+            messageBox->accept();
+        }
+    });
+    QVERIFY(!window->loadStarterLibrary());
+    QVERIFY(message.contains("damaged"));
+    QVERIFY(file.open(QFile::ReadOnly));
+    QCOMPARE(file.readAll(), damagedData);
+    file.close();
+
+    restoreButton->click();
+    QCOMPARE(pdf::PDFEstimateLibrary::load(libraryFileName), m_estimateLibrary);
+    QVERIFY(!restoreButton->isVisible());
+    QVERIFY(window->getEstimate().total > 0.0);
 }
 
 void EstimatorTest::priceLibraryAndExports()

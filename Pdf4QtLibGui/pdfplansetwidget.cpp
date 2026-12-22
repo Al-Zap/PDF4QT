@@ -403,6 +403,7 @@ void PDFPlanSetWidget::setPlanSet(const pdf::PDFPlanSet& planSet)
 {
     stopFind();
     m_planSet = planSet;
+    m_savedPlanSet = planSet;
     m_findResults.clear();
     m_findStatusLabel->clear();
     setModified(false);
@@ -426,14 +427,20 @@ bool PDFPlanSetWidget::openPlanSet(const QString& fileName)
 
 bool PDFPlanSetWidget::savePlanSet(const QString& fileName, QString* errorMessage)
 {
-    if (!m_estimatingEnabled && QFileInfo::exists(fileName))
+    // The other program (the editor or the estimator) could have saved the set after it was
+    // read here - its changes are kept. Another job, which is overwritten, is not merged.
+    const bool isSameSet = !m_planSet.getFileName().isEmpty() && pdf::PDFPlanSet::isSameFile(m_planSet.getFileName(), fileName);
+    const bool isMerged = isSameSet && mergeSavedChanges();
+    if (!isSameSet && !m_estimatingEnabled && QFileInfo::exists(fileName))
     {
-        // The estimate worksheet of the job is edited by the estimator, which could have
-        // saved it after the set was read here - the worksheet in the file is kept
-        if (std::optional<pdf::PDFPlanSet> savedPlanSet = pdf::PDFPlanSet::load(fileName, nullptr))
+        // A set of the same plans is replaced by a new one made in the editor, the estimate
+        // worksheet of the job stays
+        const std::optional<pdf::PDFPlanSet> replacedPlanSet = pdf::PDFPlanSet::load(fileName, nullptr);
+        pdf::PDFPlanSetJob job = m_planSet.getJob();
+        if (replacedPlanSet && job.worksheet.isEmpty() &&
+            std::any_of(m_planSet.getFiles().cbegin(), m_planSet.getFiles().cend(), [&replacedPlanSet](const pdf::PDFPlanSetFile& file) { return replacedPlanSet->indexOf(file.fileName) >= 0; }))
         {
-            pdf::PDFPlanSetJob job = m_planSet.getJob();
-            job.worksheet = savedPlanSet->getJob().worksheet;
+            job.worksheet = replacedPlanSet->getJob().worksheet;
             m_planSet.setJob(job);
         }
     }
@@ -443,10 +450,62 @@ bool PDFPlanSetWidget::savePlanSet(const QString& fileName, QString* errorMessag
         return false;
     }
 
+    m_savedPlanSet = m_planSet;
     setModified(false);
     Q_EMIT titleChanged();
-    updateStatus();
+    if (!isMerged)
+    {
+        updateStatus();
+    }
+
     return true;
+}
+
+bool PDFPlanSetWidget::mergeSavedChanges()
+{
+    if (m_planSet.getFileName().isEmpty() || !QFileInfo::exists(m_planSet.getFileName()))
+    {
+        return false;
+    }
+
+    const std::optional<pdf::PDFPlanSet> otherPlanSet = pdf::PDFPlanSet::load(m_planSet.getFileName(), nullptr);
+    if (!otherPlanSet)
+    {
+        return false;
+    }
+
+    pdf::PDFPlanSet planSet = pdf::PDFPlanSet::merge(m_savedPlanSet, m_planSet, *otherPlanSet);
+    m_savedPlanSet = *otherPlanSet;
+    if (planSet == m_planSet)
+    {
+        return false;
+    }
+
+    m_planSet = std::move(planSet);
+    Q_EMIT titleChanged();
+    refresh();
+    return true;
+}
+
+QStringList PDFPlanSetWidget::getUnreadFiles() const
+{
+    QStringList files;
+    for (size_t i = 0; i < m_planSet.getFileCount(); ++i)
+    {
+        const QString name = pdf::PDFPlanSet::getFileDisplayName(m_planSet.getFiles()[i]);
+        const pdf::PDFPlanSetFileContent* content = i < m_contents.size() ? &m_contents[i] : nullptr;
+        if (!content || !content->isValid())
+        {
+            const QString reason = content ? content->errorMessage : tr("Reading the file...");
+            files << tr("%1 (%2)").arg(name, reason);
+        }
+        else if (m_refreshResult && !content->fromOpenDocument && !content->lastModified.isValid())
+        {
+            // The file was saved by the editor, the old takeoff is shown meanwhile
+            files << tr("%1 (%2)").arg(name, tr("Reading the file..."));
+        }
+    }
+    return files;
 }
 
 int PDFPlanSetWidget::addFiles(const QStringList& fileNames)
@@ -581,15 +640,16 @@ void PDFPlanSetWidget::refresh()
 
     m_contents = std::move(contents);
     m_contentFileNames = std::move(fileNames);
-    rebuildViews();
-
     if (filesToRead.empty())
     {
+        rebuildViews();
         return;
     }
 
+    // The views know, that the files are being read
     std::shared_ptr<RefreshResult> result = std::make_shared<RefreshResult>();
     m_refreshResult = result;
+    rebuildViews();
     updateStatus();
 
     // The takeoff of the files is shown as soon as they are read. Sheet numbers of the title
@@ -1204,7 +1264,9 @@ pdf::PDFMarkupsListItems PDFPlanSetWidget::getPricedMarkups(const pdf::PDFEstima
 pdf::PDFEstimate PDFPlanSetWidget::calculateEstimate() const
 {
     const pdf::PDFEstimateLibrary library = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName);
-    return pdf::PDFEstimator::calculate(library, getPricedMarkups(library), true);
+    pdf::PDFEstimate estimate = pdf::PDFEstimator::calculate(library, getPricedMarkups(library), true);
+    estimate.unreadFiles = getUnreadFiles();
+    return estimate;
 }
 
 pdf::PDFWorksheetResult PDFPlanSetWidget::calculateBid() const
@@ -1268,7 +1330,7 @@ int PDFPlanSetWidget::importFileWorksheets()
 PDFEstimateWorksheetDialog* PDFPlanSetWidget::createWorksheetDialog()
 {
     pdf::PDFEstimateLibrary library = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName);
-    pdf::PDFEstimate estimate = pdf::PDFEstimator::calculate(library, getPricedMarkups(library), true);
+    pdf::PDFEstimate estimate = calculateEstimate();
     pdf::PDFEstimateWorksheet worksheet = m_planSet.getJob().worksheet;
     if (worksheet.isEmpty())
     {
@@ -1419,9 +1481,9 @@ void PDFPlanSetWidget::onExportProposalTriggered()
     const pdf::PDFWorksheetResult bid = calculateBid();
     const pdf::PDFQuoteCheckInputs inputs = getQuoteCheckInputs();
     const pdf::PDFWorksheetJob job = m_planSet.getJob().worksheet.job.withWording(pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName).quoteWording);
-    if (bid.hasPlaceholders())
+    if (!bid.isFinalQuoteAllowed())
     {
-        if (QMessageBox::question(this, tr("Proposal"), tr("%1\n\nWrite a draft marked as not for sending?").arg(bid.getPlaceholderError())) != QMessageBox::Yes)
+        if (QMessageBox::question(this, tr("Proposal"), tr("%1\n\nWrite a draft marked as not for sending?").arg(bid.getFinalQuoteError())) != QMessageBox::Yes)
         {
             return;
         }
@@ -1601,8 +1663,13 @@ void PDFPlanSetWidget::rebuildJob()
     }
     else
     {
-        const pdf::PDFEstimate estimate = pdf::PDFEstimator::calculate(library, getPricedMarkups(library), true);
+        const pdf::PDFEstimate estimate = calculateEstimate();
         text = tr("Estimate of %n file(s): %1", nullptr, int(m_planSet.getFileCount())).arg(pdf::PDFEstimator::formatCurrency(estimate.total));
+        if (!estimate.unreadFiles.isEmpty())
+        {
+            text += QStringLiteral("    ") + tr("Without the takeoff of: %1").arg(estimate.unreadFiles.join(QStringLiteral(", ")));
+        }
+
         if (estimate.laborHours > 0.0)
         {
             text += QStringLiteral("    ") + tr("Labor: %1 hr").arg(pdf::PDFMarkupsList::formatValue(estimate.laborHours));

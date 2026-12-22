@@ -362,11 +362,29 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateLibrary
     /// file name returns to the file next to the tool chest.
     static bool setLibraryFile(const QString& fileName);
 
-    /// Loads the library (empty file name means the default file)
+    /// Loads the library (empty file name means the default file). A missing file is an
+    /// empty library, so is a file, which can't be read - see \ref getFileError.
     static PDFEstimateLibrary load(const QString& fileName = QString());
 
-    /// Saves the library (empty file name means the default file)
+    /// Returns the error, when the file of the library exists, but it can't be read
+    /// (damaged, cut short, not available offline). Empty, if the file is all right or
+    /// if there is no file yet.
+    static QString getFileError(const QString& fileName = QString());
+
+    /// Saves the library (empty file name means the default file). The library before
+    /// the change is kept in the backup file. A file, which exists and can't be read, is
+    /// not overwritten (the prices in it could be lost), false is returned.
     static bool save(const PDFEstimateLibrary& library, const QString& fileName = QString());
+
+    /// Returns the file of the backup (the library before the last change)
+    static QString getBackupFileName(const QString& fileName = QString());
+
+    /// Returns true, if the library can be read from the backup
+    static bool hasBackup(const QString& fileName = QString());
+
+    /// Puts the backup in the place of the library. The file, which can't be read, is
+    /// kept under another name (.damaged).
+    static bool restoreBackup(const QString& fileName = QString());
 
     /// Creates an example library of a site lighting contractor (pole light,
     /// wall pack, trench with conduit and wire). The prices are placeholders,
@@ -433,6 +451,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimate
     int formulaErrorCount = 0;      ///< Number of lines, whose formula gave an error
     PDFReal laborHours = 0.0;       ///< Labor hours of all lines
     PDFReal laborMultiplier = 1.0;  ///< Multiplier of the labor factors of the whole job
+    QStringList unreadFiles;        ///< Plan files of the job, whose takeoff is not in the estimate (missing, damaged or still being read)
 
     /// Labor of a crew over the whole estimate
     struct CrewTotal
@@ -504,6 +523,10 @@ public:
     /// \param takeoffItems Library of the takeoff items
     /// \param markups Markups to be priced
     static void applyAssemblyItemProperties(const PDFEstimateLibrary& library, const PDFTakeoffItemLibrary& takeoffItems, PDFMarkupsListItems& markups);
+
+    /// Returns the message about the plan files, whose takeoff is not in the bid (see
+    /// PDFEstimate::unreadFiles). Empty, if there are none.
+    static QString getUnreadFilesError(const QStringList& unreadFiles);
 
     /// Converts a length between the units (ft, in, yd, mi, mm, cm, m, km).
     /// Returns false, if a unit is not known. Equal units need no conversion.

@@ -248,6 +248,19 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetResult
 
     /// Returns the error message of a final quote with placeholder prices (empty, if there are none)
     QString getPlaceholderError() const;
+
+    QStringList unreadFiles;    ///< Plan files of the job, whose takeoff is not in the bid (PDFEstimate::unreadFiles)
+
+    /// Returns true, if a final quote can be written (placeholder prices and plan files,
+    /// which can't be read, stop it)
+    bool isFinalQuoteAllowed() const { return !hasPlaceholders() && unreadFiles.isEmpty(); }
+
+    /// Returns why a final quote is refused (empty, if it is allowed)
+    QString getFinalQuoteError() const;
+
+    QStringList zeroPriceItems; ///< Descriptions of the rows in the bid with a quantity and the price $0 of the price library or of an extra line (each once)
+    QStringList formulaErrorItems; ///< Descriptions of the rows in the bid, whose formula failed for some markups, so their quantity is too small (each once)
+    PDFReal laborHoursWithoutRate = 0.0; ///< Labor hours in the bid without a crew or with a crew without a rate
     QStringList staleOverrides; ///< Keys of the overrides, whose lines are no longer in the takeoff
     std::vector<PDFWorksheetScopeLine> scopeLines; ///< Takeoff of the base bid with quantities, in the order of the takeoff
     int crewDays = 0;           ///< Crew-days of the labor of the base bid (crew-day hours of the small job rules)
@@ -342,10 +355,11 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateWorksheet
     static QString createQuoteText(const PDFWorksheetResult& result, const PDFWorksheetJob& job);
 
     /// Writes the proposal letter as a PDF file
-    /// A final proposal (not a draft) is refused, while the bid has placeholder prices.
+    /// A final proposal (not a draft) is refused, while the bid has placeholder prices
+    /// or while a plan file of the job can't be read.
     static bool writeProposal(const QString& fileName, const PDFWorksheetResult& result, const PDFWorksheetJob& job, const QDate& date, QString* errorMessage, bool draft = false);
 
-    /// Writes the workbook of the worksheet
+    /// Writes the workbook of the worksheet (refused, while a plan file of the job can't be read)
     static bool writeXlsx(const QString& fileName, const PDFWorksheetResult& result, const PDFWorksheetJob& job, QString* errorMessage);
 };
 
