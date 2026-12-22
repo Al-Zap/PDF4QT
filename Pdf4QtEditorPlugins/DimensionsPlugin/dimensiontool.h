@@ -174,6 +174,17 @@ public:
     /// Sets the formatter of the measured value displayed during picking
     void setValueFormatter(ValueFormatter formatter) { m_valueFormatter = qMove(formatter); }
 
+    using ScaleWarningProvider = std::function<QString(pdf::PDFInteger, QPointF)>;
+
+    /// Sets the function, which returns a warning about the scale at the point of a page
+    /// (a sheet without a scale), or an empty text. The warning is displayed next to the
+    /// cursor, so the user sees it before measuring a sheet in a wrong scale.
+    void setScaleWarningProvider(ScaleWarningProvider provider) { m_scaleWarningProvider = qMove(provider); }
+
+    /// Returns the warning about the scale displayed next to the cursor on the page,
+    /// or an empty text (used by the tests)
+    QString getScaleWarning(pdf::PDFInteger pageIndex) const;
+
     /// Enables snapping to the geometry of the drawing (end points, intersections, ...).
     /// While the Ctrl key is held, the snapping is suppressed, so a point can be
     /// placed freely.
@@ -204,6 +215,10 @@ public:
                   const QTransform& pagePointToDevicePointMatrix,
                   const pdf::PDFColorConvertor& convertor,
                   QList<pdf::PDFRenderError>& errors) const override;
+
+    /// Escape drops the picked points, the typed length and the contours of an
+    /// unfinished area, the tool stays active (the next Escape stops it)
+    virtual bool cancelPendingInput() override;
 
 protected:
     virtual void setActiveImpl(bool active) override;
@@ -298,6 +313,7 @@ private:
     bool m_isSnapSuppressed = false;
     bool m_isAngleLocked = false;
     ValueFormatter m_valueFormatter;
+    ScaleWarningProvider m_scaleWarningProvider;
     pdf::PDFLengthEntry m_lengthEntry;
 };
 

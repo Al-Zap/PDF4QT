@@ -86,6 +86,11 @@ public:
     /// \param event Event
     virtual void keyReleaseEvent(QWidget* widget, QKeyEvent* event);
 
+    /// Cancels the input being entered by the tool (picked points of a shape, a typed
+    /// length). Escape cancels the input first and the tool stays active, the next
+    /// Escape stops the tool. Returns true, if there was an input to cancel.
+    virtual bool cancelPendingInput() { return false; }
+
     /// Handles mouse press event from widget, over which tool operates
     /// \param widget Widget, over which tool operates
     /// \param event Event

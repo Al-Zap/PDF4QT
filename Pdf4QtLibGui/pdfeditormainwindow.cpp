@@ -1347,8 +1347,11 @@ void PDFEditorMainWindow::createRibbon()
     group->addLargeAction(m_replaceSheetsAction, tr("Replace Sheets"));
     group->addLargeAction(m_revisionChangesAction, tr("Revision Changes"));
 
-    // Measure: filled by the measuring plugin (scale, lengths, areas, angles)
+    // Measure: filled by the measuring plugin (scale, lengths, areas, angles). The takeoff
+    // items are picked first (as in PlanSwift), so their group is next to the scale and
+    // keeps its labels in narrower windows (groups on the right are reduced first)
     m_ribbon->getGroup("measure", "scale", tr("Scale"));
+    m_ribbon->getGroup("measure", "takeoff", tr("Takeoff"));
     m_ribbon->getGroup("measure", "measure", tr("Measure"));
     m_ribbon->getGroup("measure", "results", tr("Measurements"));
 
@@ -1837,8 +1840,19 @@ QMenu* PDFEditorMainWindow::addPluginUserInterface(pdf::PDFPlugin* plugin,
                              { "dimensiontool_ConvertToAnnotationsAction", "dimensiontool_ClearDimensionsAction", "dimensiontool_SettingsAction" }, texts);
         Helper::placeRemainingActions(m_ribbon->getGroup("measure", "results", tr("Measurements")), remainingActions, tr("More"), moreIcon);
 
-        m_takeoffLengthAction = Helper::findAction(actions, "dimensiontool_PolylineAction");
-        m_takeoffAreaAction = Helper::findAction(actions, "dimensiontool_AreaAction");
+        // Ways to draw a takeoff item of a kind, the measurements of these tools get the item
+        m_takeoffLengthActions.clear();
+        m_takeoffAreaActions.clear();
+        for (const char* name : { "dimensiontool_PolylineAction", "dimensiontool_LinearAction", "dimensiontool_ArcAction",
+                                  "dimensiontool_LinearHorizontalAction", "dimensiontool_LinearVerticalAction" })
+        {
+            m_takeoffLengthActions.emplace_back(Helper::findAction(actions, name));
+        }
+        for (const char* name : { "dimensiontool_AreaAction", "dimensiontool_RectangleAreaAction", "dimensiontool_AreaWithCutoutsAction",
+                                  "dimensiontool_DynamicFillAction", "dimensiontool_CircleRadiusAction", "dimensiontool_CircleDiameterAction" })
+        {
+            m_takeoffAreaActions.emplace_back(Helper::findAction(actions, name));
+        }
         updateTakeoffMeasureActions();
 
         // Measure tool used last is activated by the shortcut
@@ -2306,7 +2320,19 @@ void PDFEditorMainWindow::updateTakeoffMeasureActions()
 {
     if (m_takeoffItemsWidget)
     {
-        m_takeoffItemsWidget->setMeasureActions(m_takeoffLengthAction, m_takeoffAreaAction);
+        auto toActions = [](const std::vector<QPointer<QAction>>& pointers)
+        {
+            std::vector<QAction*> result;
+            for (const QPointer<QAction>& pointer : pointers)
+            {
+                if (pointer)
+                {
+                    result.push_back(pointer.data());
+                }
+            }
+            return result;
+        };
+        m_takeoffItemsWidget->setMeasureActions(toActions(m_takeoffLengthActions), toActions(m_takeoffAreaActions));
     }
 }
 

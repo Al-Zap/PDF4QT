@@ -228,6 +228,21 @@ void DimensionTool::setActiveImpl(bool active)
     BaseClass::setActiveImpl(active);
 }
 
+bool DimensionTool::cancelPendingInput()
+{
+    const bool hasInput = !m_pickTool->getPickedPoints().empty() || !m_contours.empty() || !m_lengthEntry.isEmpty();
+    if (!hasInput)
+    {
+        return false;
+    }
+
+    m_lengthEntry.clear();
+    resetContours();
+    m_pickTool->resetTool();
+    Q_EMIT getProxy()->repaintNeeded();
+    return true;
+}
+
 void DimensionTool::resetContours()
 {
     m_contours.clear();
@@ -489,13 +504,22 @@ void DimensionTool::drawPage(QPainter* painter,
         drawContoursPreview(painter, pageIndex, pagePointToDevicePointMatrix, convertor);
     }
 
+    const QString scaleWarning = getScaleWarning(pageIndex);
+    const std::vector<QPointF>& pickedPoints = m_pickTool->getPickedPoints();
+    const bool isRectangleStyle = m_style == RectanglePerimeter || m_style == RectangleArea || m_style == ScaleRegion;
+    if (!scaleWarning.isEmpty() && (pickedPoints.empty() || isRectangleStyle))
+    {
+        // Nothing is measured yet, the warning is displayed alone
+        drawCursorText(painter, scaleWarning);
+    }
+
     if (m_pickTool->getPageIndex() != pageIndex)
     {
         // Other page, nothing to draw
         return;
     }
 
-    if (m_style == RectanglePerimeter || m_style == RectangleArea || m_style == ScaleRegion)
+    if (isRectangleStyle)
     {
         // Nothing to draw, picking tool is already drawing picked rectangle
         return;
@@ -636,11 +660,21 @@ void DimensionTool::drawPage(QPainter* painter,
                 }
             }
 
+            if (!scaleWarning.isEmpty())
+            {
+                text += QChar('\n');
+                text += scaleWarning;
+            }
+
             drawCursorText(painter, text);
         }
         else if (isArc && previewPoints.size() == 2)
         {
-            drawCursorText(painter, getHintText());
+            drawCursorText(painter, scaleWarning.isEmpty() ? getHintText() : getHintText() + QChar('\n') + scaleWarning);
+        }
+        else if (!scaleWarning.isEmpty())
+        {
+            drawCursorText(painter, scaleWarning);
         }
     }
 
@@ -653,6 +687,31 @@ void DimensionTool::drawPage(QPainter* painter,
     {
         painter->drawPoint(pagePointToDevicePointMatrix.map(points[i]));
     }
+}
+
+QString DimensionTool::getScaleWarning(pdf::PDFInteger pageIndex) const
+{
+    if (!m_scaleWarningProvider || m_style == Calibrate || m_style == ScaleRegion || m_style == Angle)
+    {
+        return QString();
+    }
+
+    // The scale of the first picked point is used by the measurement, before
+    // the first point the scale of the place under the cursor is shown
+    const std::vector<QPointF>& points = m_pickTool->getPickedPoints();
+    if (!points.empty())
+    {
+        return m_pickTool->getPageIndex() == pageIndex ? m_scaleWarningProvider(pageIndex, points.front()) : QString();
+    }
+
+    QPointF pagePoint;
+    const pdf::PDFInteger cursorPageIndex = getProxy()->getPageUnderPoint(m_pickTool->getSnappedPoint().toPoint(), &pagePoint);
+    if (cursorPageIndex != pageIndex || pageIndex < 0)
+    {
+        return QString();
+    }
+
+    return m_scaleWarningProvider(pageIndex, pagePoint);
 }
 
 QString DimensionTool::getHintText() const
