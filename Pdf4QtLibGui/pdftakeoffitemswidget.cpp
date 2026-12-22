@@ -62,6 +62,7 @@
 #include <QToolButton>
 #include <QStyle>
 #include <QTableWidget>
+#include <QTimer>
 #include <QTreeWidget>
 #include <QTreeWidgetItemIterator>
 
@@ -113,7 +114,43 @@ public:
 
     /// Creates the tree item of the takeoff item
     static QTreeWidgetItem* createTreeItem(const pdf::PDFTakeoffItem& item, const pdf::PDFEstimateLibrary* estimateLibrary);
+
+    /// Formats a quantity for the tree: thousands separated, decimals only for small values ("1,250", "12.5", "0.75")
+    static QString formatQuantity(pdf::PDFReal value);
+
+    /// Formats the totals by their units ("727 ft", "120 ft + 15 m")
+    static QString formatTotals(const std::map<QString, pdf::PDFReal>& totals);
 };
+
+QString PDFTakeoffItemsWidgetHelper::formatQuantity(pdf::PDFReal value)
+{
+    const pdf::PDFReal absoluteValue = qAbs(value);
+    const int decimals = absoluteValue >= 100.0 ? 0 : (absoluteValue >= 10.0 ? 1 : 2);
+    QString text = QLocale().toString(value, 'f', decimals);
+    const QString decimalPoint = QLocale().decimalPoint();
+    if (decimals > 0 && text.contains(decimalPoint))
+    {
+        while (text.endsWith(QChar('0')))
+        {
+            text.chop(1);
+        }
+        if (text.endsWith(decimalPoint))
+        {
+            text.chop(decimalPoint.size());
+        }
+    }
+    return text;
+}
+
+QString PDFTakeoffItemsWidgetHelper::formatTotals(const std::map<QString, pdf::PDFReal>& totals)
+{
+    QStringList parts;
+    for (const auto& [unit, total] : totals)
+    {
+        parts << (unit.isEmpty() ? formatQuantity(total) : QString("%1 %2").arg(formatQuantity(total), unit));
+    }
+    return parts.join(QLatin1String(" + "));
+}
 
 void PDFTakeoffItemsWidgetHelper::drawSymbol(QPainter* painter, const QRectF& rect, const pdf::PDFTakeoffItem& item)
 {
@@ -1181,9 +1218,12 @@ PDFTakeoffItemsWidget::PDFTakeoffItemsWidget(PDFProgramController* programContro
 
     m_treeWidget = new QTreeWidget(this);
     m_treeWidget->setObjectName("takeoffItemsTreeWidget");
-    m_treeWidget->setHeaderLabels({ tr("Item"), tr("Kind") });
+    m_treeWidget->setHeaderLabels({ tr("Item"), tr("Kind"), tr("Quantity") });
     m_treeWidget->header()->setSectionResizeMode(0, QHeaderView::Stretch);
     m_treeWidget->header()->setStretchLastSection(false);
+    m_treeWidget->headerItem()->setTextAlignment(QuantityColumn, Qt::AlignRight | Qt::AlignVCenter);
+    m_treeWidget->headerItem()->setToolTip(QuantityColumn, tr("Quantity of the item in this document: the count of its markers, "
+                                                               "the measured length or area of its markups (with the typical multipliers)"));
     m_treeWidget->setContextMenuPolicy(Qt::CustomContextMenu);
     m_treeWidget->setToolTip(tr("Double click an item to draw it: a count item places a marker by each click, "
                                 "a length or an area item starts the measuring tool"));
@@ -1320,6 +1360,12 @@ PDFTakeoffItemsWidget::PDFTakeoffItemsWidget(PDFProgramController* programContro
     layout->addLayout(activeLayout);
     layout->addWidget(m_drawModesWidget);
 
+    // Quantities are collected once after a series of changes (each click of a count places a marker)
+    m_quantityTimer = new QTimer(this);
+    m_quantityTimer->setSingleShot(true);
+    m_quantityTimer->setInterval(150);
+    connect(m_quantityTimer, &QTimer::timeout, this, &PDFTakeoffItemsWidget::updateQuantities);
+
     connect(m_searchEdit, &QLineEdit::textChanged, this, &PDFTakeoffItemsWidget::updateTree);
     connect(m_treeWidget, &QTreeWidget::currentItemChanged, this, &PDFTakeoffItemsWidget::updateActions);
     connect(m_treeWidget, &QTreeWidget::itemDoubleClicked, this, &PDFTakeoffItemsWidget::onItemDoubleClicked);
@@ -1374,6 +1420,220 @@ void PDFTakeoffItemsWidget::setDocument(const pdf::PDFModifiedDocument& document
 
     updateDocumentItems();
     updateActions();
+
+    // Quantities of the items follow the markups. Collecting the markups of all pages
+    // on every edit of a large plan set would slow down the editing while the panel is
+    // hidden, so the quantities are collected when it is shown again.
+    if (!m_document)
+    {
+        m_quantityTimer->stop();
+        m_quantitiesPending = false;
+        if (!m_quantities.empty())
+        {
+            m_quantities.clear();
+            applyQuantities();
+        }
+    }
+    else if (parentWidget() && !isVisible())
+    {
+        m_quantityTimer->stop();
+        m_quantitiesPending = true;
+    }
+    else
+    {
+        m_quantityTimer->start();
+    }
+}
+
+void PDFTakeoffItemsWidget::showEvent(QShowEvent* event)
+{
+    BaseClass::showEvent(event);
+
+    if (m_quantitiesPending)
+    {
+        updateQuantities();
+    }
+}
+
+void PDFTakeoffItemsWidget::updateQuantities()
+{
+    m_quantityTimer->stop();
+    m_quantitiesPending = false;
+
+    std::map<QString, ItemQuantity> quantities;
+    for (const pdf::PDFMarkupsListItem& markup : pdf::PDFMarkupsList::collect(m_document))
+    {
+        if (markup.takeoffItemId.isEmpty())
+        {
+            continue;
+        }
+
+        // Typical multiplier - the markup counts so many times (as in the takeoff summary)
+        const int multiplier = std::max(markup.multiplier, 1);
+        ItemQuantity& quantity = quantities[markup.takeoffItemId];
+        quantity.count += multiplier;
+        ++quantity.markupCount;
+        quantity.hasMultiplier = quantity.hasMultiplier || multiplier != 1;
+        quantity.pages.insert(markup.pageIndex);
+        if (markup.hasLength())
+        {
+            quantity.lengths[markup.lengthUnit] += markup.length * multiplier;
+        }
+        if (markup.hasArea())
+        {
+            quantity.areas[markup.areaUnit] += markup.area * multiplier;
+        }
+    }
+
+    m_quantities = std::move(quantities);
+    applyQuantities();
+}
+
+const pdf::PDFTakeoffItem* PDFTakeoffItemsWidget::findItem(const QString& itemId) const
+{
+    if (const pdf::PDFTakeoffItem* item = m_library.findItem(itemId))
+    {
+        return item;
+    }
+
+    auto it = std::find_if(m_documentItems.cbegin(), m_documentItems.cend(), [&itemId](const pdf::PDFTakeoffItem& item) { return item.id == itemId; });
+    return it != m_documentItems.cend() ? &*it : nullptr;
+}
+
+QString PDFTakeoffItemsWidget::getQuantityText(const QString& itemId) const
+{
+    auto it = m_quantities.find(itemId);
+    if (it == m_quantities.cend())
+    {
+        return QString();
+    }
+
+    const ItemQuantity& quantity = it->second;
+    const pdf::PDFTakeoffItem* item = findItem(itemId);
+    const pdf::PDFTakeoffItemKind kind = item ? item->kind : pdf::PDFTakeoffItemKind::Count;
+
+    // Markups of a length or an area item without a scale have no measured value, they are counted
+    if (kind == pdf::PDFTakeoffItemKind::Length && !quantity.lengths.empty())
+    {
+        return PDFTakeoffItemsWidgetHelper::formatTotals(quantity.lengths);
+    }
+    if (kind == pdf::PDFTakeoffItemKind::Area && !quantity.areas.empty())
+    {
+        return PDFTakeoffItemsWidgetHelper::formatTotals(quantity.areas);
+    }
+    return QLocale().toString(quantity.count);
+}
+
+void PDFTakeoffItemsWidget::applyQuantities()
+{
+    // Totals of a folder are shown only when all its items with a quantity have the same kind and unit
+    struct FolderTotal
+    {
+        QString unitKey;
+        bool isMixed = false;
+        pdf::PDFReal total = 0.0;
+        QString unit;
+    };
+    std::map<QTreeWidgetItem*, FolderTotal> folderTotals;
+
+    for (QTreeWidgetItemIterator it(m_treeWidget); *it; ++it)
+    {
+        QTreeWidgetItem* treeItem = *it;
+        const QString itemId = treeItem->data(0, PDFTakeoffItemsWidgetHelper::ItemIdRole).toString();
+        treeItem->setTextAlignment(QuantityColumn, Qt::AlignRight | Qt::AlignVCenter);
+        if (itemId.isEmpty())
+        {
+            continue;
+        }
+
+        const QString text = getQuantityText(itemId);
+        treeItem->setText(QuantityColumn, text);
+
+        auto quantityIt = m_quantities.find(itemId);
+        if (quantityIt == m_quantities.cend())
+        {
+            treeItem->setToolTip(QuantityColumn, tr("No markup of this item in the document"));
+            continue;
+        }
+
+        const ItemQuantity& quantity = quantityIt->second;
+        QStringList toolTip;
+        const QString markupsText = quantity.markupCount == 1 ? tr("1 markup") : tr("%1 markups").arg(quantity.markupCount);
+        const QString sheetsText = quantity.pages.size() == 1 ? tr("on 1 sheet") : tr("on %1 sheets").arg(quantity.pages.size());
+        toolTip << QString("%1 %2").arg(markupsText, sheetsText);
+        if (quantity.hasMultiplier)
+        {
+            toolTip << tr("Count with the typical multipliers: %1").arg(quantity.count);
+        }
+        if (!quantity.lengths.empty())
+        {
+            toolTip << tr("Length: %1").arg(PDFTakeoffItemsWidgetHelper::formatTotals(quantity.lengths));
+        }
+        if (!quantity.areas.empty())
+        {
+            toolTip << tr("Area: %1").arg(PDFTakeoffItemsWidgetHelper::formatTotals(quantity.areas));
+        }
+        toolTip << tr("Right click > Select Markups of Item shows them");
+        treeItem->setToolTip(QuantityColumn, toolTip.join(QChar('\n')));
+
+        // Folder totals of the same kind and unit
+        const pdf::PDFTakeoffItem* item = findItem(itemId);
+        const pdf::PDFTakeoffItemKind kind = item ? item->kind : pdf::PDFTakeoffItemKind::Count;
+        QString unit;
+        pdf::PDFReal value = quantity.count;
+        if (kind == pdf::PDFTakeoffItemKind::Length && quantity.lengths.size() == 1)
+        {
+            unit = quantity.lengths.begin()->first;
+            value = quantity.lengths.begin()->second;
+        }
+        else if (kind == pdf::PDFTakeoffItemKind::Area && quantity.areas.size() == 1)
+        {
+            unit = quantity.areas.begin()->first;
+            value = quantity.areas.begin()->second;
+        }
+        const bool hasSingleValue = kind == pdf::PDFTakeoffItemKind::Count || !unit.isEmpty();
+        const QString unitKey = QString("%1/%2").arg(int(kind)).arg(unit);
+
+        for (QTreeWidgetItem* parent = treeItem->parent(); parent; parent = parent->parent())
+        {
+            auto [folderIt, isNew] = folderTotals.try_emplace(parent);
+            FolderTotal& folderTotal = folderIt->second;
+            if (isNew)
+            {
+                folderTotal.unitKey = unitKey;
+                folderTotal.unit = unit;
+            }
+            folderTotal.isMixed = folderTotal.isMixed || !hasSingleValue || folderTotal.unitKey != unitKey;
+            folderTotal.total += value;
+        }
+    }
+
+    for (QTreeWidgetItemIterator it(m_treeWidget); *it; ++it)
+    {
+        QTreeWidgetItem* treeItem = *it;
+        if (!treeItem->data(0, PDFTakeoffItemsWidgetHelper::ItemIdRole).toString().isEmpty())
+        {
+            continue;
+        }
+
+        auto folderIt = folderTotals.find(treeItem);
+        if (folderIt == folderTotals.cend() || folderIt->second.isMixed)
+        {
+            treeItem->setText(QuantityColumn, QString());
+            treeItem->setToolTip(QuantityColumn, folderIt != folderTotals.cend() ? tr("The items of the folder have different kinds or units") : QString());
+            continue;
+        }
+
+        const FolderTotal& folderTotal = folderIt->second;
+        const QString total = PDFTakeoffItemsWidgetHelper::formatQuantity(folderTotal.total);
+        treeItem->setText(QuantityColumn, folderTotal.unit.isEmpty() ? total : QString("%1 %2").arg(total, folderTotal.unit));
+        treeItem->setToolTip(QuantityColumn, tr("Total of the items of the folder"));
+        QFont font = treeItem->font(QuantityColumn);
+        font.setBold(true);
+        treeItem->setFont(QuantityColumn, font);
+    }
+
+    m_treeWidget->resizeColumnToContents(QuantityColumn);
 }
 
 void PDFTakeoffItemsWidget::updateDocumentItems()
@@ -2106,6 +2366,7 @@ void PDFTakeoffItemsWidget::updateTree()
 
     PDFTakeoffItemsWidgetHelper::fillTree(m_treeWidget, m_library, m_searchEdit->text(), m_documentItems, &estimateLibrary);
     m_treeWidget->resizeColumnToContents(1);
+    applyQuantities();
 
     const bool isLibraryEmpty = m_library.items.empty() && m_documentItems.empty() && m_searchEdit->text().isEmpty();
     m_treeWidget->setVisible(!isLibraryEmpty);

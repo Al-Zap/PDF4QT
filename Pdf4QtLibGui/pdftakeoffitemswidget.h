@@ -33,6 +33,8 @@
 #include <QWidget>
 
 #include <functional>
+#include <map>
+#include <set>
 
 class QAction;
 class QCheckBox;
@@ -42,7 +44,9 @@ class QLabel;
 class QLineEdit;
 class QMenu;
 class QPushButton;
+class QShowEvent;
 class QTableWidget;
+class QTimer;
 class QToolButton;
 class QTreeWidget;
 class QTreeWidgetItem;
@@ -363,6 +367,32 @@ public:
     /// Returns the buttons of the ways to draw the active item (used by the tests)
     QWidget* getDrawModesWidget() const { return m_drawModesWidget; }
 
+    /// Column of the quantities of the tree (count, length or area of the markups of the item)
+    static constexpr int QuantityColumn = 2;
+
+    /// Quantities of the takeoff items in the document: sums over the markups
+    /// of each item, multiplied by their typical multipliers (as in the takeoff summary)
+    struct ItemQuantity
+    {
+        int count = 0;                      ///< Count of the markups multiplied by their typical multipliers
+        int markupCount = 0;                ///< Count of the drawn markups
+        bool hasMultiplier = false;         ///< A markup has a typical multiplier other than 1
+        std::set<pdf::PDFInteger> pages;    ///< Pages (sheets) of the markups
+        std::map<QString, pdf::PDFReal> lengths;   ///< Total lengths by their units
+        std::map<QString, pdf::PDFReal> areas;     ///< Total areas by their units
+    };
+
+    /// Collects the quantities of the items from the markups of the document and
+    /// shows them in the tree (done automatically after each change of the markups)
+    void updateQuantities();
+
+    /// Returns the text of the quantity of the item ("14", "727 ft", "1,250 sq ft"),
+    /// empty when the document has no markup of the item
+    QString getQuantityText(const QString& itemId) const;
+
+protected:
+    virtual void showEvent(QShowEvent* event) override;
+
 signals:
     void libraryChanged();
     void activeItemChanged();
@@ -379,6 +409,8 @@ private:
     void updateActiveLabel();
     void updateDrawModes();
     bool isAnyMeasureActionChecked(pdf::PDFTakeoffItemKind kind) const;
+    void applyQuantities();
+    const pdf::PDFTakeoffItem* findItem(const QString& itemId) const;
     void onTreeContextMenu(const QPoint& pos);
     void onItemDoubleClicked(QTreeWidgetItem* item, int column);
     void onMeasureActionToggled(bool checked);
@@ -402,6 +434,9 @@ private:
     bool m_isLibraryFileValid = true;  ///< False, when the file of the library exists and can't be read
     pdf::PDFTakeoffItemList m_documentItems;   ///< Items used by the document, which the library does not have
     const pdf::PDFDocument* m_document = nullptr;
+    std::map<QString, ItemQuantity> m_quantities;   ///< Quantities of the items in the document by the item id
+    bool m_quantitiesPending = false;               ///< Quantities must be collected again (the panel was hidden)
+    QTimer* m_quantityTimer = nullptr;              ///< Collects the quantities once after a series of changes
 
     QLineEdit* m_searchEdit;
     QTreeWidget* m_treeWidget;
