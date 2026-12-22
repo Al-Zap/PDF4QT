@@ -128,11 +128,29 @@ public:
     static PDFReal getDistance(const QPolygonF& polyline, const QPointF& point);
 
     /// Detects the drops of the run markups of the list (items with takeoffRun set):
-    /// fills drops and dropFixtures. Fixtures are the count markers of the same page.
+    /// fills drops and dropFixtures. Fixtures are the count markers of the same page,
+    /// see \p isDropFixture. Markers at one place (a pole and its heads counted by
+    /// two markers, see \p isSamePlace) are one drop, a place drops once per panel
+    /// and circuit to the first run touching it.
     static void detectDrops(PDFMarkupsListItems& items);
 
-    /// Returns the count markers of the page (from the list), which are touched by the polyline
+    /// Returns the count markers of the page (from the list), which are touched by the
+    /// polyline and would be its drops: one marker of each place, markers which are
+    /// not fixtures left out
     static std::vector<PDFObjectReference> findTouchedFixtures(const PDFMarkupsListItems& items, PDFInteger pageIndex, const QPolygonF& polyline);
+
+    /// Returns the name of the property of a count item, which tells, if a run
+    /// touching its marker drops to it ("Drop"). The value No (or 0) is for
+    /// handholes, panels and other counted things, which are not fed by a drop.
+    static QString getDropPropertyName();
+
+    /// Returns true, if a run touching the markup drops to it: a count marker,
+    /// unless its property Drop is No
+    static bool isDropFixture(const PDFMarkupsListItem& item);
+
+    /// Returns true, if the two markers are at one place (one pole): the center
+    /// of one of them lies within the half of the size of the larger one
+    static bool isSamePlace(const QRectF& first, const QRectF& second);
 
     /// Returns the totals of the runs by panel and circuit, ordered naturally,
     /// runs without a circuit are the last ones

@@ -1064,12 +1064,12 @@ void LightingTools::onWireRunPicked(pdf::PDFInteger pageIndex, QPolygonF points)
 
     pdf::PDFDocumentModifier modifier(m_document);
     const pdf::PDFObjectReference runAnnotation = WireTakeoff::createRun(modifier.getBuilder(), page->getPageReference(), points, dialog.getCircuit(), dialog.getFixtures(), dialog.getConductors(), dialog.getScale());
-    assignRunItem(modifier.getBuilder(), runAnnotation, dialog.getCircuit(), dialog.getConductors(), dialog.getFixtures());
+    assignRunItem(modifier.getBuilder(), runAnnotation, dialog.getCircuit(), dialog.getConductors(), dialog.getFixtures() - touchedFixtures);
     updateTables(modifier.getBuilder(), m_typesProvider ? m_typesProvider() : FixtureTypes(), loadTakeoffSettings());
     finishModification(modifier);
 }
 
-void LightingTools::assignRunItem(pdf::PDFDocumentBuilder* builder, pdf::PDFObjectReference annotation, const QString& circuit, int conductors, int fixtures)
+void LightingTools::assignRunItem(pdf::PDFDocumentBuilder* builder, pdf::PDFObjectReference annotation, const QString& circuit, int conductors, int extraDrops)
 {
     // The run belongs to the run item of the takeoff (the first run item of the
     // library of the user, otherwise the default one with the drop length and the
@@ -1116,14 +1116,14 @@ void LightingTools::assignRunItem(pdf::PDFDocumentBuilder* builder, pdf::PDFObje
     document = builder->build();
     pdf::PDFTakeoffItems::setInputs(builder, &document, { annotation }, inputs);
 
-    // Fixtures entered by the user, which have no marker touched by the run, are extra drops
-    document = builder->build();
-    const pdf::PDFMarkupsListItems markups = pdf::PDFMarkupsList::collect(&document);
-    auto it = std::find_if(markups.cbegin(), markups.cend(), [annotation](const pdf::PDFMarkupsListItem& markup) { return markup.annotation == annotation; });
-    const int drops = it != markups.cend() ? it->drops : 0;
-    if (fixtures != drops)
+    // Fixtures entered by the user above the markers touched by the run are extra drops
+    // (fewer fixtures take drops away). The difference to the touched markers is stored,
+    // not to the detected drops: a marker fed already by another run of the circuit is
+    // not a drop of this run, and it must not come back as an extra drop.
+    if (extraDrops != 0)
     {
-        pdf::PDFTakeoffItems::setInputs(builder, &document, { annotation }, { { pdf::PDFTakeoffRuns::getPropertyName(pdf::PDFTakeoffRuns::Property::ExtraDrops), QString::number(fixtures - drops), QString() } });
+        document = builder->build();
+        pdf::PDFTakeoffItems::setInputs(builder, &document, { annotation }, { { pdf::PDFTakeoffRuns::getPropertyName(pdf::PDFTakeoffRuns::Property::ExtraDrops), QString::number(extraDrops), QString() } });
     }
 }
 

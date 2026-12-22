@@ -296,13 +296,56 @@ bool PDFTakeoffRuns::isTouching(const QPolygonF& run, const QRectF& markerRectan
     return getDistance(run, markerRectangle.center()) <= radius + tolerance;
 }
 
+QString PDFTakeoffRuns::getDropPropertyName()
+{
+    return PDFTranslationContext::tr("Drop");
+}
+
+bool PDFTakeoffRuns::isDropFixture(const PDFMarkupsListItem& item)
+{
+    if (item.kind != PDFMarkupKind::Count)
+    {
+        return false;
+    }
+
+    bool found = false;
+    const PDFExpression::Value value = PDFTakeoffFormulaContext(item).getPropertyValue(getDropPropertyName(), found);
+    if (!found || value.isBlank() || value.isError())
+    {
+        return true;
+    }
+
+    // No, False and 0 switch the drop off
+    PDFReal number = 0.0;
+    return !value.toNumber(number) || number != 0.0;
+}
+
+bool PDFTakeoffRuns::isSamePlace(const QRectF& first, const QRectF& second)
+{
+    if (!first.isValid() || !second.isValid())
+    {
+        return false;
+    }
+
+    const PDFReal radius = qMax(qMax(first.width(), first.height()), qMax(second.width(), second.height())) * 0.5;
+    return QLineF(first.center(), second.center()).length() <= radius;
+}
+
 std::vector<PDFObjectReference> PDFTakeoffRuns::findTouchedFixtures(const PDFMarkupsListItems& items, PDFInteger pageIndex, const QPolygonF& polyline)
 {
     std::vector<PDFObjectReference> fixtures;
+    std::vector<QRectF> places;
     for (const PDFMarkupsListItem& item : items)
     {
-        if (item.pageIndex == pageIndex && item.kind == PDFMarkupKind::Count && isTouching(polyline, item.rectangle))
+        if (item.pageIndex != pageIndex || !isTouching(polyline, item.rectangle) || !isDropFixture(item))
         {
+            continue;
+        }
+
+        const QRectF& rectangle = item.rectangle;
+        if (std::none_of(places.cbegin(), places.cend(), [&rectangle](const QRectF& place) { return isSamePlace(place, rectangle); }))
+        {
+            places.push_back(rectangle);
             fixtures.push_back(item.annotation);
         }
     }
@@ -315,14 +358,15 @@ void PDFTakeoffRuns::detectDrops(PDFMarkupsListItems& items)
     std::map<PDFInteger, std::vector<size_t>> fixturesOfPage;
     for (size_t i = 0; i < items.size(); ++i)
     {
-        if (items[i].kind == PDFMarkupKind::Count)
+        if (isDropFixture(items[i]))
         {
             fixturesOfPage[items[i].pageIndex].push_back(i);
         }
     }
 
-    // A fixture drops from the first run of each circuit, which touches it
-    std::set<std::pair<PDFObjectReference, QString>> usedFixtures;
+    // A place (a fixture, or a pole and its heads counted by markers lying on each other)
+    // drops from the first run of each circuit, which touches it
+    std::map<std::pair<PDFInteger, QString>, std::vector<QRectF>> usedPlaces;
     for (PDFMarkupsListItem& item : items)
     {
         item.drops = 0;
@@ -341,11 +385,19 @@ void PDFTakeoffRuns::detectDrops(PDFMarkupsListItems& items)
         const PDFTakeoffFormulaContext context(item);
         const QString circuit = PDFTakeoffRunsHelper::getNameKey(PDFTakeoffRunsHelper::getText(context, Property::Panel) + QChar('\n') +
                                                                  PDFTakeoffRunsHelper::getText(context, Property::Circuit));
+        std::vector<QRectF>& places = usedPlaces[std::make_pair(item.pageIndex, circuit)];
         for (size_t fixtureIndex : it->second)
         {
             const PDFMarkupsListItem& fixture = items[fixtureIndex];
-            if (isTouching(item.runPoints, fixture.rectangle) && usedFixtures.insert(std::make_pair(fixture.annotation, circuit)).second)
+            if (!isTouching(item.runPoints, fixture.rectangle))
             {
+                continue;
+            }
+
+            const QRectF& rectangle = fixture.rectangle;
+            if (std::none_of(places.cbegin(), places.cend(), [&rectangle](const QRectF& place) { return isSamePlace(place, rectangle); }))
+            {
+                places.push_back(rectangle);
                 item.dropFixtures.push_back(fixture.annotation);
             }
         }
