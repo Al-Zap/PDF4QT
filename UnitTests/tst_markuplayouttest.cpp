@@ -190,6 +190,29 @@ void MarkupLayoutTest::joistsAroundCutout()
     const PDFMarkupLayout::Result result = PDFMarkupLayout::compute(rectangle, { opening }, settings);
     QCOMPARE(result.members.size(), size_t(8));
     QVERIFY(qAbs(result.length - 560.0) < 1e-6);
+
+    // Overlapping openings have no members in their common part (40..70), an opening over the edge
+    // (-20..10) has none outside of the area
+    const QPolygonF second({ QPointF(70, 15), QPointF(50, 15), QPointF(50, 35), QPointF(70, 35) });
+    const QPolygonF overhanging({ QPointF(-20, 15), QPointF(10, 15), QPointF(10, 35), QPointF(-20, 35) });
+    const PDFMarkupLayout::Result overlapping = PDFMarkupLayout::compute(rectangle, { opening, second, overhanging }, settings);
+    QCOMPARE(overlapping.members.size(), size_t(8));
+    QVERIFY2(qAbs(overlapping.length - (4 * 100.0 + 2 * 60.0)) < 1e-6, qPrintable(QString::number(overlapping.length)));
+    for (const QLineF& member : overlapping.members)
+    {
+        QVERIFY(qMin(member.x1(), member.x2()) > -1e-6);
+    }
+
+    PDFMarkupLayout::Settings tiles;
+    tiles.type = PDFMarkupLayout::Type::Grid;
+    tiles.direction = PDFMarkupLayout::Direction::AlongLongestSide;
+    tiles.spacing = 10.0;
+    tiles.spacing2 = 10.0;
+    const QPolygonF first({ QPointF(40, 10), QPointF(60, 10), QPointF(60, 30), QPointF(40, 30) });
+    const QPolygonF shifted({ QPointF(50, 10), QPointF(70, 10), QPointF(70, 30), QPointF(50, 30) });
+    const PDFMarkupLayout::Result tiled = PDFMarkupLayout::compute(rectangle, { first, shifted }, tiles);
+    QCOMPARE(tiled.tiles, 50 - 6);
+    QCOMPARE(tiled.fullTiles, 50 - 6);
 }
 
 void MarkupLayoutTest::joistsInTriangleAndRotated()
@@ -303,6 +326,11 @@ void MarkupLayoutTest::annotationInTakeoff()
     QCOMPARE(annotation->getType(), AnnotationType::Ink);
     QCOMPARE(annotation->asMarkupAnnotation()->getSubject(), QString("Joists 16 in O.C."));
     QCOMPARE(annotation->getContents(), QString("16 joists, 160.00 ft"));
+
+    // Members are drawn as straight lines, so the annotation is as large as the area
+    const QRectF drawnRectangle = annotation->getRectangle();
+    QVERIFY2(QRectF(97, 97, 206, 106).contains(drawnRectangle),
+             qPrintable(QString("%1, %2, %3 x %4").arg(drawnRectangle.x()).arg(drawnRectangle.y()).arg(drawnRectangle.width()).arg(drawnRectangle.height())));
 
     // Markups list: a length with the members as a quantity
     PDFMarkupsListItems items = PDFMarkupsList::collect(&document);

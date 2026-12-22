@@ -50,6 +50,9 @@ public:
     /// Lays the members across the rotated rings (members are horizontal there)
     static void layMembers(const std::vector<QPolygonF>& rings, const std::vector<PDFReal>& positions, PDFReal tolerance, PDFReal minimumLength, const QTransform& toPage, std::vector<QLineF>& members, PDFReal& length);
 
+    /// Returns the rings of the outline without the cutouts (cutouts can overlap each other or the outline)
+    static std::vector<QPolygonF> getNetRings(const QPolygonF& outline, const std::vector<QPolygonF>& cutouts);
+
     /// Returns the bounds of the rings
     static QRectF getBounds(const std::vector<QPolygonF>& rings);
 };
@@ -105,6 +108,48 @@ std::vector<std::pair<PDFReal, PDFReal>> PDFMarkupLayoutHelper::getIntervals(con
         }
     }
     return intervals;
+}
+
+std::vector<QPolygonF> PDFMarkupLayoutHelper::getNetRings(const QPolygonF& outline, const std::vector<QPolygonF>& cutouts)
+{
+    auto getPath = [](const QPolygonF& polygon)
+    {
+        Clipper2Lib::PathD path;
+        for (const QPointF& point : polygon)
+        {
+            path.emplace_back(point.x(), point.y());
+        }
+        if (!Clipper2Lib::IsPositive(path))
+        {
+            std::reverse(path.begin(), path.end());
+        }
+        return path;
+    };
+
+    Clipper2Lib::PathsD cutoutPaths;
+    for (const QPolygonF& cutout : cutouts)
+    {
+        if (cutout.size() >= 3)
+        {
+            cutoutPaths.push_back(getPath(cutout));
+        }
+    }
+    if (cutoutPaths.empty())
+    {
+        return { outline };
+    }
+
+    std::vector<QPolygonF> rings;
+    for (const Clipper2Lib::PathD& path : Clipper2Lib::Difference({ getPath(outline) }, cutoutPaths, Clipper2Lib::FillRule::NonZero, 8))
+    {
+        QPolygonF ring;
+        for (const Clipper2Lib::PointD& point : path)
+        {
+            ring << QPointF(point.x, point.y);
+        }
+        rings.push_back(std::move(ring));
+    }
+    return rings;
 }
 
 QRectF PDFMarkupLayoutHelper::getBounds(const std::vector<QPolygonF>& rings)
@@ -181,13 +226,9 @@ PDFMarkupLayout::Result PDFMarkupLayout::compute(const QPolygonF& outline, const
     const QTransform toPage = toLayout.inverted();
 
     std::vector<QPolygonF> rings;
-    rings.push_back(toLayout.map(outline));
-    for (const QPolygonF& cutout : cutouts)
+    for (const QPolygonF& ring : PDFMarkupLayoutHelper::getNetRings(outline, cutouts))
     {
-        if (cutout.size() >= 3)
-        {
-            rings.push_back(toLayout.map(cutout));
-        }
+        rings.push_back(toLayout.map(ring));
     }
 
     const QRectF bounds = PDFMarkupLayoutHelper::getBounds(rings);
@@ -239,8 +280,8 @@ PDFMarkupLayout::Result PDFMarkupLayout::compute(const QPolygonF& outline, const
             {
                 path.emplace_back((point.x() - bounds.left()) * scale, (point.y() - bounds.top()) * scale);
             }
-            // Outer ring positive, cutouts negative, so the area of a clip is the net area
-            if (Clipper2Lib::IsPositive(path) != (i == 0))
+            // Outer rings are positive and holes negative, so the area of a clip is the net area (a single ring has any orientation)
+            if (rings.size() == 1 && !Clipper2Lib::IsPositive(path))
             {
                 std::reverse(path.begin(), path.end());
             }

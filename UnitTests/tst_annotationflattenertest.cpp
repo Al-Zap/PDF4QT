@@ -27,6 +27,7 @@
 #include "pdfdocumentwriter.h"
 #include "pdfmarkupslist.h"
 #include "pdfrenderer.h"
+#include "pdfspaces.h"
 #include "pdfconstants.h"
 #include "pdffont.h"
 #include "pdfcms.h"
@@ -67,6 +68,7 @@ private slots:
     void flattenSelectedPages();
     void pixelsAreKept();
     void pixelsAreKeptOnRotatedPage();
+    void textsAreUprightOnRotatedPage();
     void hiddenAndGroupedMarkups();
     void optionalContentIsKept();
     void popupsAndRepliesAreRemoved();
@@ -561,6 +563,78 @@ void AnnotationFlattenerTest::pixelsAreKeptOnRotatedPage()
         const int different = countDifferentPixels(original, flattened, 48);
         QVERIFY2(different < ink / 50, qPrintable(QString("rotation %1: %2 of %3 pixels differ").arg(int(rotation)).arg(different).arg(ink)));
     }
+}
+
+void AnnotationFlattenerTest::textsAreUprightOnRotatedPage()
+{
+    // The same markups are placed at the same places of the displayed page, whose size is 600 x 400
+    const QSizeF displayedSize(600.0, 400.0);
+    auto createDocument = [displayedSize](PageRotation rotation, bool reversedLines)
+    {
+        const bool isTransposed = rotation == PageRotation::Rotate90 || rotation == PageRotation::Rotate270;
+        QTransform displayedToPage = PDFPage::getUprightMatrix(rotation);
+        const QPointF origin = displayedToPage.mapRect(QRectF(QPointF(0.0, 0.0), displayedSize)).topLeft();
+        displayedToPage *= QTransform::fromTranslate(-origin.x(), -origin.y());
+
+        PDFDocumentBuilder builder;
+        const PDFObjectReference page = builder.appendPage(QRectF(QPointF(0.0, 0.0), isTransposed ? displayedSize.transposed() : displayedSize));
+        builder.setPageRotation(page, rotation);
+
+        // Measured area, a space and a length along a horizontal, a sloped and a vertical line
+        const QPolygonF area({ QPointF(50, 50), QPointF(250, 50), QPointF(250, 150), QPointF(50, 150) });
+        const PDFObjectReference areaAnnotation = builder.createAnnotationPolygon(page, displayedToPage.map(area), 1.0, QColor(), Qt::blue, "Alice", "Paving", "A = 1234.50 sq. ft");
+        setEntry(builder, areaAnnotation, "IT", PDFObject::createName("PolygonDimension"));
+        setEntry(builder, areaAnnotation, "Measure", createMeasure());
+        builder.updateAnnotationAppearanceStreams(areaAnnotation);
+
+        const QPolygonF space({ QPointF(300, 50), QPointF(580, 50), QPointF(580, 90), QPointF(330, 90), QPointF(330, 180), QPointF(300, 180) });
+        PDFSpaces::createSpace(&builder, page, displayedToPage.map(space), "Parking Lot", Qt::darkGreen, "Alice");
+
+        for (QLineF line : { QLineF(50, 200, 250, 200), QLineF(300, 200, 400, 300), QLineF(450, 200, 450, 380) })
+        {
+            if (reversedLines)
+            {
+                line.setPoints(line.p2(), line.p1());
+            }
+            line = displayedToPage.map(line);
+            const bool isAbove = !qFuzzyIsNull(line.dx()) && !qFuzzyIsNull(line.dy());
+            builder.createAnnotationLine(page, QRectF(line.p1(), line.p2()).normalized(), line.p1(), line.p2(), 1.0, Qt::red, Qt::red, "Alice", "Length", "123.45 ft",
+                                         AnnotationLineEnding::Butt, AnnotationLineEnding::Butt, 0.0, 0.0, 0.0, true, isAbove);
+        }
+
+        // Text box and a text box enlarged to its text, the text starts at the top left corner
+        builder.createAnnotationFreeText(page, displayedToPage.mapRect(QRectF(50, 300, 200, 60)), "Alice", "Note", "Verify the pole base", TextAlignment(Qt::AlignLeft));
+        PDFFreeTextStyle style;
+        style.fontFamily = "Liberation Sans";
+        style.fontSize = 12.0;
+        builder.createAnnotationFreeText(page, displayedToPage.mapRect(QRectF(470, 350, 10, 10)), "Alice", "Note", "Pole base\nby others", style, true);
+        return builder.build();
+    };
+
+    const QImage reference = renderPage(createDocument(PageRotation::None, false), 0);
+    const int ink = countInkPixels(reference);
+    QVERIFY(ink > 5000);
+
+    for (PageRotation rotation : { PageRotation::None, PageRotation::Rotate90, PageRotation::Rotate180, PageRotation::Rotate270 })
+    {
+        for (const bool reversedLines : { false, true })
+        {
+            const QImage image = renderPage(createDocument(rotation, reversedLines), 0);
+            QCOMPARE(image.size(), reference.size());
+            const int different = countDifferentPixels(reference, image, 128);
+            QVERIFY2(different < ink / 50, qPrintable(QString("rotation %1, reversed %2: %3 of %4 pixels differ").arg(int(rotation)).arg(reversedLines).arg(different).arg(ink)));
+        }
+    }
+
+    // Stamps have the size of their text as it is displayed
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 400, 600));
+    builder.setPageRotation(page, PageRotation::Rotate90);
+    const PDFObjectReference stamp = builder.createAnnotationStamp(page, QRectF(100, 100, 10, 10), Stamp::NotForPublicRelease, "Alice", QString(), QString());
+    const PDFDocument document = builder.build();
+    PDFDocumentDataLoaderDecorator loader(&document);
+    const QRectF stampRectangle = loader.readRectangle(document.getDictionaryFromObject(document.getObjectByReference(stamp))->get("Rect"), QRectF());
+    QVERIFY(stampRectangle.height() > 3.0 * stampRectangle.width());
 }
 
 void AnnotationFlattenerTest::hiddenAndGroupedMarkups()

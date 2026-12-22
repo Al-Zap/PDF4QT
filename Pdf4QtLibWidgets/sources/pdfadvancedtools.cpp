@@ -739,7 +739,7 @@ void PDFCreateTypewriterTool::commitText()
     const PDFObjectReference page = document->getCatalog()->getPage(pageIndex)->getPageReference();
 
     // Top left corner of the text is at the clicked point, rectangle
-    // is expanded to fit the contents (PDF y axis points up).
+    // is expanded to fit the contents, as it is displayed on the page.
     QFont font(m_style.fontFamily);
     font.setPixelSize(qMax(int(std::ceil(m_style.fontSize)), 1));
     QFontMetricsF metrics(font);
@@ -751,7 +751,9 @@ void PDFCreateTypewriterTool::commitText()
     }
     const PDFReal width = textWidth + 2.0 * padding + 1.0;
     const PDFReal height = metrics.lineSpacing() * lines.size() + 2.0 * padding;
-    const QRectF rectangle(pagePoint.x() - padding, pagePoint.y() + padding - height, width, height);
+    const PageRotation pageRotation = document->getCatalog()->getPage(pageIndex)->getPageRotation();
+    const QPointF topLeft = pagePoint + PDFPage::getUprightMatrix(pageRotation).map(QPointF(-padding, padding));
+    const QRectF rectangle = PDFPage::getUprightRectangle(topLeft, QSizeF(width, height), pageRotation);
 
     const PDFObjectReference annotation = builder->createAnnotationFreeText(page, rectangle, PDFAuthorSettings::getAuthorName(), tr("Typewriter"), text, m_style, false, padding);
 
@@ -1715,6 +1717,7 @@ void PDFCreateStampTool::drawPage(QPainter* painter,
     parameters.annotation = const_cast<PDFStampAnnotation*>(&m_stampAnnotation);
     parameters.key.first = PDFAppeareanceStreams::Appearance::Normal;
     parameters.colorConvertor = convertor;
+    parameters.pageRotation = page->getPageRotation();
     PDFRenderer::applyFeaturesToAnnotationColorConvertor(getProxy()->getFeatures(), parameters.colorConvertor);
 
     m_stampAnnotation.draw(parameters);
