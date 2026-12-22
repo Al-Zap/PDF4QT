@@ -35,6 +35,7 @@
 #include "pdfconstants.h"
 
 #include <QtTest>
+#include <QFontDatabase>
 #include <QDir>
 #include <QFile>
 #include <QImage>
@@ -1082,6 +1083,12 @@ void BatchProcessorTest::flattenFormsWithoutAppearances()
 {
     // A program filled the values and left the drawing of the fields to the viewer
     // (NeedAppearances): the fields have an old appearance stream or none at all
+
+    // The offscreen platform of Windows has no fonts of the system (Qt no longer ships fonts),
+    // the values would be drawn without a font. The font of the resources of Pdf4QtLibCore is used.
+    static const int fontId = QFontDatabase::addApplicationFont(QStringLiteral(":/fonts/liberation-fonts-ttf/LiberationSans-Regular.ttf"));
+    QVERIFY(fontId != -1);
+
     PDFDocument document = createFormDocument();
     PDFDocumentBuilder builder(&document);
     PDFFormManager sourceManager(nullptr);
