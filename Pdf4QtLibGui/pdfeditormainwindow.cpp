@@ -908,7 +908,7 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     m_assistantDockWidget->setObjectName("AssistantDockWidget");
     m_assistantDockWidget->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea | Qt::BottomDockWidgetArea);
     m_assistantDockWidget->setWidget(m_assistantWidget);
-    addDockWidget(Qt::RightDockWidgetArea, m_assistantDockWidget);
+    pdf::PDFWidgetUtils::addPanel(this, Qt::RightDockWidgetArea, m_assistantDockWidget);
     m_assistantDockWidget->hide();
     if (!m_assistantAction)
     {
@@ -999,6 +999,7 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
 
     m_programController->finishInitialization();
     m_programController->setPlanNavigation(!m_isClassicLayout);
+    makeTabsOfStackedPanels();
 
     if (!m_isClassicLayout && isFirstStart)
     {
@@ -1764,6 +1765,19 @@ void PDFEditorMainWindow::updateHandToolAction()
     m_handToolAction->setChecked(!toolManager || !toolManager->getActiveTool());
 }
 
+void PDFEditorMainWindow::makeTabsOfStackedPanels()
+{
+    // Older versions stacked the panels on the right side, their layout was restored from
+    // the settings. It is changed once, a layout arranged by the user later is kept.
+    QSettings settings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName());
+    settings.beginGroup("UserInterface");
+    if (!settings.value("panelsAsTabs", false).toBool())
+    {
+        pdf::PDFWidgetUtils::tabifyPanels(this, Qt::RightDockWidgetArea);
+        settings.setValue("panelsAsTabs", true);
+    }
+}
+
 void PDFEditorMainWindow::onActiveToolChanged()
 {
     pdf::PDFToolManager* toolManager = m_programController->getToolManager();
@@ -2230,7 +2244,7 @@ void PDFEditorMainWindow::createToolChest()
     m_toolChestDockWidget = new QDockWidget(tr("Tool Chest"), this);
     m_toolChestDockWidget->setObjectName("ToolChestDockWidget");
     m_toolChestDockWidget->setWidget(m_toolChestWidget);
-    addDockWidget(Qt::RightDockWidgetArea, m_toolChestDockWidget);
+    pdf::PDFWidgetUtils::addPanel(this, Qt::RightDockWidgetArea, m_toolChestDockWidget);
     m_toolChestDockWidget->hide();
 
     m_toolChestAction = m_toolChestDockWidget->toggleViewAction();
@@ -2306,7 +2320,7 @@ void PDFEditorMainWindow::createTakeoffItems()
     m_takeoffItemsDockWidget = new QDockWidget(tr("Takeoff Items"), this);
     m_takeoffItemsDockWidget->setObjectName("TakeoffItemsDockWidget");
     m_takeoffItemsDockWidget->setWidget(m_takeoffItemsWidget);
-    addDockWidget(Qt::RightDockWidgetArea, m_takeoffItemsDockWidget);
+    pdf::PDFWidgetUtils::addPanel(this, Qt::RightDockWidgetArea, m_takeoffItemsDockWidget);
     m_takeoffItemsDockWidget->hide();
 
     m_takeoffItemsAction = m_takeoffItemsDockWidget->toggleViewAction();

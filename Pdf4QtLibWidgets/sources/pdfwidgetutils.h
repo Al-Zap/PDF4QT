@@ -29,6 +29,7 @@
 #include <QIcon>
 #include <QWidget>
 
+class QDockWidget;
 class QMainWindow;
 
 namespace pdf
@@ -44,6 +45,18 @@ public:
     /// window of all tabs, which has no status bar.
     /// \param widget Widget
     static QMainWindow* getMainWindow(QWidget* widget);
+
+    /// Adds a panel to the area of the main window. When there are other panels in the area,
+    /// the panels are tabs, so each of them has the full height instead of a part of it.
+    /// \param mainWindow Main window
+    /// \param area Area of the panel
+    /// \param panel Panel
+    static void addPanel(QMainWindow* mainWindow, Qt::DockWidgetArea area, QDockWidget* panel);
+
+    /// Makes tabs of all panels docked in the area of the main window
+    /// \param mainWindow Main window
+    /// \param area Area of the panels
+    static void tabifyPanels(QMainWindow* mainWindow, Qt::DockWidgetArea area);
 
     /// Converts size in MM to pixel size
     static int getPixelSize(const QPaintDevice* device, pdf::PDFReal sizeMM);

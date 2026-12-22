@@ -38,6 +38,7 @@
 #include "pdfrenderer.h"
 #include "pdfsecurityhandler.h"
 #include "pdfutils.h"
+#include "pdfwidgetutils.h"
 
 #include <QApplication>
 #include <QCoreApplication>
@@ -1265,7 +1266,7 @@ void FixtureCountPlugin::showPanel()
 
         m_panel = new FixtureCountPanel({ m_countAction, m_findSimilarAction, m_findAllSheetsAction, m_sameTagAction, nullptr, m_addTypeAction, m_editTypeAction, m_removeTypeAction, nullptr, m_exportAction }, mainWindow);
         m_panel->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
-        mainWindow->addDockWidget(Qt::RightDockWidgetArea, m_panel);
+        pdf::PDFWidgetUtils::addPanel(mainWindow, Qt::RightDockWidgetArea, m_panel);
         m_panel->setFloating(false);
 
         // The sheet needs the space, the panel is a narrow column

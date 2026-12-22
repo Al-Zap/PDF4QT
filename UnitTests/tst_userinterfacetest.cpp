@@ -40,7 +40,9 @@
 #include <QDir>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QDockWidget>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListView>
 #include <QListWidget>
 #include <QMenu>
@@ -63,7 +65,8 @@
 /// a document, which can't be opened, one status bar in the window with the tabs, named
 /// buttons of the measuring tools, more files opened at once and measurements, which are
 /// measured again, when the scale of the sheet is set after them, tooltips, which say
-/// more than the name of the command, and help of the drawing tools in the status bar.
+/// more than the name of the command, help of the drawing tools in the status bar, panels
+/// on the right side as tabs and the text of an empty markups list.
 class UserInterfaceTest : public QObject
 {
     Q_OBJECT
@@ -97,6 +100,8 @@ private slots:
     void buttonsExplainThemselves();
     void toolsTellHowToFinish_data();
     void toolsTellHowToFinish();
+    void panelsAreTabs();
+    void emptyMarkupsListExplainsItself();
 
 private:
     /// Message box answered by the test
@@ -614,6 +619,77 @@ void UserInterfaceTest::toolsTellHowToFinish()
     QTest::keyClick(widget->getDrawWidget()->getWidget(), Qt::Key_Escape);
     QVERIFY(!toolManager->getActiveTool());
     QVERIFY(editor()->statusBar()->currentMessage().isEmpty());
+}
+
+void UserInterfaceTest::panelsAreTabs()
+{
+    createWindow();
+    openAndWait(m_fileA);
+
+    QDockWidget* toolChest = editor()->findChild<QDockWidget*>("ToolChestDockWidget");
+    QDockWidget* takeoffItems = editor()->findChild<QDockWidget*>("TakeoffItemsDockWidget");
+    QVERIFY(toolChest && takeoffItems);
+
+    // The panel opened later is a tab in front of the other one and has the full height
+    toolChest->toggleViewAction()->trigger();
+    QCoreApplication::processEvents();
+    const int height = toolChest->height();
+    takeoffItems->toggleViewAction()->trigger();
+    QCoreApplication::processEvents();
+    QVERIFY(editor()->tabifiedDockWidgets(takeoffItems).contains(toolChest));
+    QVERIFY(!takeoffItems->visibleRegion().isEmpty());
+    QVERIFY(toolChest->visibleRegion().isEmpty());
+    QVERIFY2(takeoffItems->height() > height * 3 / 4, qPrintable(QString("%1 of %2").arg(takeoffItems->height()).arg(height)));
+
+    // Panels stacked by the user stay stacked
+    editor()->addDockWidget(Qt::RightDockWidgetArea, takeoffItems, Qt::Vertical);
+    takeoffItems->toggleViewAction()->trigger();
+    takeoffItems->toggleViewAction()->trigger();
+    QCoreApplication::processEvents();
+    QVERIFY(!editor()->tabifiedDockWidgets(takeoffItems).contains(toolChest));
+    const QByteArray stackedState = editor()->saveState();
+    cleanup();
+
+    // The layout stacked by an older version becomes tabs once, then the layout of the user is kept
+    for (const bool isTabbed : { true, false })
+    {
+        QSettings settings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName());
+        settings.setValue("windowState", stackedState);
+        settings.setValue("UserInterface/panelsAsTabs", !isTabbed);
+        settings.sync();
+
+        createWindow();
+        toolChest = editor()->findChild<QDockWidget*>("ToolChestDockWidget");
+        takeoffItems = editor()->findChild<QDockWidget*>("TakeoffItemsDockWidget");
+        QVERIFY(!toolChest->isHidden() && !takeoffItems->isHidden());
+        QCOMPARE(editor()->tabifiedDockWidgets(takeoffItems).contains(toolChest), isTabbed);
+        toolChest->hide();
+        takeoffItems->hide();
+        cleanup();
+        settings.remove("windowState");
+    }
+}
+
+void UserInterfaceTest::emptyMarkupsListExplainsItself()
+{
+    createWindow();
+    openAndWait(m_fileA);
+    QLabel* label = editor()->findChild<QLabel*>("markupsEmptyLabel");
+    QLineEdit* searchEdit = editor()->findChild<QLineEdit*>("markupsSearchEdit");
+    QVERIFY(label && searchEdit);
+    editor()->findChild<QDockWidget*>("MarkupsListDockWidget")->show();
+    QTRY_VERIFY(!label->isHidden());
+    QVERIFY2(label->text().contains("listed here"), qPrintable(label->text()));
+
+    useTool("add_measurement", QJsonObject({ { "page", 1 }, { "kind", "length" }, { "points", QJsonArray({ QJsonArray({ 0.1, 0.1 }), QJsonArray({ 0.5, 0.1 }) }) } }));
+    QTRY_VERIFY(label->isHidden());
+
+    // A search without a result is not an empty document
+    searchEdit->setText("nothing has this name");
+    QTRY_VERIFY(!label->isHidden());
+    QVERIFY2(label->text().contains("search"), qPrintable(label->text()));
+    searchEdit->clear();
+    QTRY_VERIFY(label->isHidden());
 }
 
 void UserInterfaceTest::moreFilesOpenedAtOnce()

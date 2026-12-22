@@ -263,6 +263,7 @@ private:
     QToolButton* m_exportButton;
     QToolButton* m_columnsButton;
     QLabel* m_countLabel;
+    QLabel* m_emptyLabel;
     QStackedWidget* m_stackedWidget;
     QTableView* m_tableView;
     QTableView* m_summaryView;

@@ -35,6 +35,7 @@
 #include "pdfedittexttool.h"
 #include "pdfpagetextedit.h"
 #include "pdfsecurityhandler.h"
+#include "pdfwidgetutils.h"
 
 #include <QAction>
 #include <QToolButton>
@@ -1117,7 +1118,7 @@ void EditorPlugin::updateDockWidget()
 
     m_editorWidget = new pdf::PDFPageContentEditorWidget(m_dataExchangeInterface->getMainWindow());
     m_editorWidget->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
-    m_dataExchangeInterface->getMainWindow()->addDockWidget(Qt::RightDockWidgetArea, m_editorWidget, Qt::Vertical);
+    pdf::PDFWidgetUtils::addPanel(m_dataExchangeInterface->getMainWindow(), Qt::RightDockWidgetArea, m_editorWidget);
     m_editorWidget->setFloating(false);
     m_editorWidget->setWindowTitle(tr("Editor Toolbox"));
     m_editorWidget->setScene(&m_scene);

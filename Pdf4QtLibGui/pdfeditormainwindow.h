@@ -201,6 +201,7 @@ private:
     void updateHandToolAction();
     void onHandToolTriggered();
     void onActiveToolChanged();
+    void makeTabsOfStackedPanels();
     void onClassicLayoutToggled(bool checked);
 
     QIcon createStickyNoteIcon(QString key) const;
