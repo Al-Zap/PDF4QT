@@ -471,11 +471,13 @@ PDFMarkupsListItems PDFMarkupsList::collect(const PDFDocument* document)
                 // is measured in points, if the measure is not valid
                 item.length = values.front().value;
                 item.lengthUnit = isMeasureValid ? values.front().unit : PDFTranslationContext::tr("pt");
+                item.planLength = item.length;
 
                 if (values.size() > 1)
                 {
                     item.area = values[1].value;
                     item.areaUnit = isMeasureValid ? values[1].unit : PDFTranslationContext::tr("sq pt");
+                    item.planArea = item.area;
                 }
             }
 
@@ -486,6 +488,9 @@ PDFMarkupsListItems PDFMarkupsList::collect(const PDFDocument* document)
 
     // Drops of the conduit / wire runs at the fixtures they touch
     PDFTakeoffRuns::detectDrops(items);
+
+    // Lengths along the slopes and areas of the pitched surfaces of the takeoff items
+    PDFTakeoffSlope::applySlopes(items);
 
     // Replies: state replies define the status, the others are the discussion
     std::stable_sort(replies.begin(), replies.end(), [](const Reply& left, const Reply& right)
@@ -1078,14 +1083,26 @@ QString PDFMarkupsList::getMeasurementText(const PDFMarkupsListItem& item)
         return QString("%1°").arg(formatValue(item.angle));
     }
 
+    // Measurements along a slope show the slope and the plan value
+    const bool isSloped = item.slopeGrade != 0.0;
     if (item.hasArea())
     {
-        return PDFTranslationContext::tr("A = %1, P = %2").arg(valueWithUnit(item.area, item.areaUnit), valueWithUnit(item.length, item.lengthUnit));
+        QString text = PDFTranslationContext::tr("A = %1, P = %2").arg(valueWithUnit(item.area, item.areaUnit), valueWithUnit(item.length, item.lengthUnit));
+        if (isSloped && !std::isnan(item.planArea))
+        {
+            text += PDFTranslationContext::tr(" (slope %1, plan A = %2)").arg(PDFTakeoffSlope::getGradeText(item.slopeGrade), valueWithUnit(item.planArea, item.areaUnit));
+        }
+        return text;
     }
 
     if (item.hasLength())
     {
-        return valueWithUnit(item.length, item.lengthUnit);
+        QString text = valueWithUnit(item.length, item.lengthUnit);
+        if (isSloped && !std::isnan(item.planLength))
+        {
+            text += PDFTranslationContext::tr(" (slope %1, plan %2)").arg(PDFTakeoffSlope::getGradeText(item.slopeGrade), valueWithUnit(item.planLength, item.lengthUnit));
+        }
+        return text;
     }
 
     return QString();
