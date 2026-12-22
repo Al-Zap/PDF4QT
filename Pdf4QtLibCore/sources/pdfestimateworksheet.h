@@ -28,6 +28,7 @@
 #include <QJsonObject>
 
 #include <array>
+#include <map>
 #include <cmath>
 #include <optional>
 #include <vector>
@@ -51,6 +52,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetExtraLine
     QString space;              ///< Space (empty = no space)
     QString alternateId;        ///< Alternate, which contains the line (empty = base bid)
     QString note;
+    bool placeholder = false;   ///< Unit cost is a placeholder of the price library (cleared, when the cost is typed)
 
     bool operator==(const PDFWorksheetExtraLine&) const = default;
 
@@ -90,8 +92,12 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetAlternate
     QString name;
     bool deduct = false;        ///< Deduct alternate - its lines are subtracted from the bid
     bool accepted = false;      ///< Alternate is accepted - it is in the total of the bid
+    bool option = false;        ///< Option of the quote - priced separately, never in the total of the bid (accepted is ignored)
 
     bool operator==(const PDFWorksheetAlternate&) const = default;
+
+    /// Returns true, if the amount of the alternate is in the total of the bid
+    bool isInTotal() const { return accepted && !option; }
 
     QJsonObject toJson() const;
     static PDFWorksheetAlternate fromJson(const QJsonObject& object);
@@ -114,6 +120,18 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetJob
     QString exclusions;         ///< One exclusion per line
     int validityDays = 30;
     bool itemizedProposal = false; ///< Proposal shows the costs by category
+    bool lumpSumQuote = false;  ///< Quote of one lump sum: scope lines with quantities, no prices, exclusions at $0.00
+    QString intro;              ///< First paragraph of the quote (empty = standard text)
+    QString assumptions;        ///< One assumption per line
+    QString terms;              ///< Terms and conditions (paragraphs)
+    QString drawings;           ///< Drawings the quote is based on (sheet numbers, file names)
+    QString revision;           ///< Revision or date of the drawings
+    QString addenda;            ///< Addenda of the bid, one per line
+    bool addendaReviewed = false; ///< The addenda are reviewed and in the quote
+    QString openQuestions;      ///< Open questions of the bid, one per line (the check before sending warns of them)
+
+    /// Returns the job with the empty texts filled by the standard wording
+    PDFWorksheetJob withWording(const PDFQuoteWording& wording) const;
 
     bool operator==(const PDFWorksheetJob&) const = default;
 
@@ -156,6 +174,9 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetRow
     bool excluded = false;
     bool quantityOverridden = false;
     bool unitCostOverridden = false;
+    bool placeholder = false;   ///< Unit cost is a placeholder price (not overridden for the job)
+
+    bool rule = false;          ///< Line of a small job rule of the price library (key starts with \ref PDFEstimateWorksheet::RULE_KEY_PREFIX)
 
     bool isExtraLine() const { return !extraLineId.isEmpty(); }
     bool isInBid() const { return priced && !excluded; }
@@ -175,6 +196,27 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetTotals
     PDFReal total = 0.0;
     PDFReal laborHours = 0.0;
     int lineCount = 0;
+};
+
+/// Line of the scope of a lump sum quote - a takeoff label with its quantity
+struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetScopeLine
+{
+    QString label;
+    PDFReal quantity = 0.0;
+    QString unit;
+    PDFReal notToExceed = qQNaN(); ///< Not-to-exceed quantity of the quote (NaN = none)
+    PDFReal unitPrice = 0.0;    ///< Price of one unit in the base bid with its markups (price of additional footage)
+
+    bool hasNotToExceed() const { return std::isfinite(notToExceed); }
+
+    /// Returns true, if the quantity of the takeoff is larger than the not-to-exceed quantity
+    bool isOverNotToExceed() const { return hasNotToExceed() && quantity > notToExceed + 1e-6; }
+
+    /// Returns the text of the line ("(12) Pole Light", "Trench - 450 ft", "Trench - 450 ft, not to exceed 500 ft")
+    QString getText() const;
+
+    /// Returns the note of the not-to-exceed quantity with the price of the additional units (empty, if there is none)
+    QString getNotToExceedNote() const;
 };
 
 /// Computed worksheet - rows and the bid summary
@@ -198,7 +240,18 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetResult
     PDFReal contingencyPercent = 0.0;
     PDFReal bondPercent = 0.0;
     int unpricedCount = 0;      ///< Takeoff rows without a price
+    QStringList placeholderItems; ///< Descriptions of the rows in the bid priced by a placeholder price (each once)
+
+    /// Returns true, if a row of the bid (base bid or an alternate) has a placeholder price,
+    /// a final quote is refused then
+    bool hasPlaceholders() const { return !placeholderItems.isEmpty(); }
+
+    /// Returns the error message of a final quote with placeholder prices (empty, if there are none)
+    QString getPlaceholderError() const;
     QStringList staleOverrides; ///< Keys of the overrides, whose lines are no longer in the takeoff
+    std::vector<PDFWorksheetScopeLine> scopeLines; ///< Takeoff of the base bid with quantities, in the order of the takeoff
+    int crewDays = 0;           ///< Crew-days of the labor of the base bid (crew-day hours of the small job rules)
+    PDFReal minimumCharge = 0.0; ///< Minimum charge of the small job rules
 };
 
 /// Estimate worksheet of a job: the estimate of the takeoff changed by the user -
@@ -214,6 +267,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetResult
 struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateWorksheet
 {
     static constexpr const char* WORKSHEET_KEY = "PDF4QT_EstimateWorksheet";
+    static constexpr const char* RULE_KEY_PREFIX = "rule:";
 
     std::vector<PDFWorksheetExtraLine> extraLines;
     std::vector<PDFWorksheetOverride> overrides;
@@ -224,6 +278,8 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateWorksheet
     std::array<PDFReal, size_t(PDFCostCategory::LastCategory)> categoryMarkupPercents = { };
     PDFReal contingencyPercent = 0.0;
     PDFReal bondPercent = 0.0;
+    int extraMobilizations = 0;                 ///< Mobilizations beyond the first one (charged by the small job rules)
+    std::map<QString, PDFReal> notToExceed;     ///< Not-to-exceed quantities of the quote by the takeoff label
 
     bool operator==(const PDFEstimateWorksheet& other) const;
 
@@ -276,10 +332,18 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateWorksheet
     static QByteArray createXlsx(const PDFWorksheetResult& result, const PDFWorksheetJob& job, bool compress = true);
 
     /// Text of the proposal letter as HTML
-    static QString createProposalHtml(const PDFWorksheetResult& result, const PDFWorksheetJob& job, const QDate& date);
+    /// \param draft Draft of the proposal (marked as a draft, placeholder prices allowed)
+    static QString createProposalHtml(const PDFWorksheetResult& result, const PDFWorksheetJob& job, const QDate& date, bool draft = false);
+
+    /// Text of the quote to paste into QuickBooks: one line per row, the description
+    /// and the amount separated by a tab - the lump sum (or the base bid), the scope
+    /// lines of a lump sum quote, the options and alternates (amounts in the text, so
+    /// they are not added into the total) without an amount, the exclusions at $0.00
+    static QString createQuoteText(const PDFWorksheetResult& result, const PDFWorksheetJob& job);
 
     /// Writes the proposal letter as a PDF file
-    static bool writeProposal(const QString& fileName, const PDFWorksheetResult& result, const PDFWorksheetJob& job, const QDate& date, QString* errorMessage);
+    /// A final proposal (not a draft) is refused, while the bid has placeholder prices.
+    static bool writeProposal(const QString& fileName, const PDFWorksheetResult& result, const PDFWorksheetJob& job, const QDate& date, QString* errorMessage, bool draft = false);
 
     /// Writes the workbook of the worksheet
     static bool writeXlsx(const QString& fileName, const PDFWorksheetResult& result, const PDFWorksheetJob& job, QString* errorMessage);

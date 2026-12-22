@@ -62,6 +62,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFPriceListImportSettings
     QDate priceDate;                    ///< Date of the prices of rows without a date (quote date)
     bool addNewItems = false;           ///< Catalog numbers not in the library are added as new cost items
     PDFCostCategory newItemCategory = PDFCostCategory::Material;
+    bool sellPrices = false;            ///< Prices of the list are sell prices (all-in unit prices), not costs
 
     int getColumn(PDFPriceListColumn column) const { return columns[size_t(column)]; }
     void setColumn(PDFPriceListColumn column, int index) { columns[size_t(column)] = index; }

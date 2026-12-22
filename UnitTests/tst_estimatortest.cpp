@@ -47,6 +47,11 @@
 #include <QTableWidget>
 #include <QAction>
 #include <QTableView>
+#include <QTreeView>
+#include <QLineEdit>
+#include <QCheckBox>
+#include <QClipboard>
+#include <QDialog>
 #include <QListWidget>
 #include <QToolButton>
 #include <QTabWidget>
@@ -77,6 +82,7 @@ private slots:
     void reloadWhenFileSaved();
     void priceLibraryAndExports();
     void guideOfNewUser();
+    void stepsAndEstimateTree();
     void openInEditorFromEstimator();
     void editorHasNoEstimating();
     void editorPlanSetKeepsWorksheet();
@@ -256,7 +262,10 @@ void EstimatorTest::openPdfCreatesJob()
     const pdf::PDFEstimate& estimate = window->getEstimate();
     QVERIFY(estimate.total > 0.0);
     QCOMPARE(estimate.unpricedCount, 0);
-    QVERIFY(window->getEstimateModel()->rowCount() > int(estimate.lines.size()));
+    // One row of the takeoff item with its cost lines below it
+    QCOMPARE(window->getEstimateModel()->rowCount(), 1);
+    QCOMPARE(window->getEstimateModel()->rowCount(window->getEstimateModel()->index(0, 0)), int(estimate.lines.size()));
+    QCOMPARE(window->getEstimateModel()->index(0, 0).data().toString(), QString("SL1"));
     QCOMPARE(window->getEstimateModel()->index(0, 0).data(pdfviewer::PDFMarkupsListWidget::EstimateLineIndexRole).toInt(), 0);
     QCOMPARE(planSetWidget->getJob().worksheet.job.projectName, QString("Devon Park"));
     QCOMPARE(planSetWidget->getJob().worksheet.extraLines.size(), size_t(1));
@@ -456,7 +465,9 @@ void EstimatorTest::priceLibraryAndExports()
     QVERIFY(csv.open(QFile::ReadOnly));
     QVERIFY(csv.readAll().contains("SL1"));
     QVERIFY2(window->getPlanSetWidget()->exportBidXlsx(m_directory.filePath("exports/bid.xlsx"), &errorMessage), qPrintable(errorMessage));
-    QVERIFY2(window->getPlanSetWidget()->exportProposal(m_directory.filePath("exports/proposal.pdf"), &errorMessage), qPrintable(errorMessage));
+    QVERIFY(!window->getPlanSetWidget()->exportProposal(m_directory.filePath("exports/proposal.pdf"), &errorMessage));   // example prices are placeholders
+    QVERIFY(errorMessage.contains("placeholder"));
+    QVERIFY2(window->getPlanSetWidget()->exportProposal(m_directory.filePath("exports/proposal.pdf"), &errorMessage, true), qPrintable(errorMessage));
 
     // Menu commands of the estimator
     for (const char* name : { "actionEstimatorOpen", "actionEstimatorSave", "actionEstimatorReload", "actionEstimatorPriceLibrary", "actionEstimatorWorksheet",
@@ -585,6 +596,184 @@ void EstimatorTest::guideOfNewUser()
         QTest::qWait(200);
         QVERIFY(window->grab().save(screenshotFileName.arg("priced")));
     }
+}
+
+void EstimatorTest::stepsAndEstimateTree()
+{
+    using Window = pdfviewer::PDFEstimatorMainWindow;
+
+    QDir(m_directory.path()).mkpath("steps");
+    const QString fileName = writeJobDocument(m_directory.filePath("steps/plan.pdf"), 4, pdf::PDFEstimateWorksheet());
+    QVERIFY(!fileName.isEmpty());
+
+    // Real prices, the prices of the example are placeholders
+    pdf::PDFEstimateLibrary library = m_estimateLibrary;
+    for (pdf::PDFCostItem& item : library.items)
+    {
+        item.placeholder = false;
+    }
+    const QString libraryFileName = m_directory.filePath("steps/estimate-library.json");
+    QVERIFY(pdf::PDFEstimateLibrary::save(library, libraryFileName));
+    qputenv("PDF4QT_QUOTE_HISTORY", m_directory.filePath("steps/quote-history.json").toUtf8());
+
+    std::unique_ptr<Window> window = createEstimator();
+    window->setEstimateLibraryFileName(libraryFileName);
+
+    // No job: the first step is next, the steps of a job are disabled
+    QCOMPARE(window->getNextStep(), Window::Step::Plans);
+    QCOMPARE(window->getStepInfo(Window::Step::Plans).state, Window::StepState::ToDo);
+    QCOMPARE(window->getStepInfo(Window::Step::Check).state, Window::StepState::Disabled);
+    QVERIFY(!window->getStepButton(Window::Step::Quote)->isEnabled());
+    QVERIFY(window->getStepButton(Window::Step::Plans)->text().trimmed().startsWith("Plans"));
+    QVERIFY(window->getStepButton(Window::Step::Plans)->font().bold());
+    QVERIFY(window->getQuoteCheckIssues().empty());
+
+    QVERIFY(window->openFile(fileName));
+    window->getPlanSetWidget()->waitForBackgroundWork();
+    window->updateEstimate();
+
+    // Plans read and priced, the job details are next
+    QCOMPARE(window->getStepInfo(Window::Step::Plans).state, Window::StepState::Done);
+    QVERIFY(window->getStepInfo(Window::Step::Plans).text.contains("4 markup(s)"));
+    QCOMPARE(window->getStepInfo(Window::Step::Prices).state, Window::StepState::Done);
+    QCOMPARE(window->getStepInfo(Window::Step::JobDetails).state, Window::StepState::ToDo);
+    QCOMPARE(window->getNextStep(), Window::Step::JobDetails);
+    QVERIFY(window->getStepButton(Window::Step::JobDetails)->font().bold());
+    QVERIFY(!window->getStepButton(Window::Step::Plans)->font().bold());
+    QVERIFY(window->getStepButton(Window::Step::Quote)->isEnabled());
+    QCOMPARE(window->getStepInfo(Window::Step::Check).state, Window::StepState::Done);
+
+    // The first step goes to the plans of the job
+    window->activateStep(Window::Step::Plans);
+    QCOMPARE(window->getTabWidget()->currentWidget(), window->getPlanSetWidget());
+    window->getTabWidget()->setCurrentIndex(0);
+
+    // Tree of the estimate: the takeoff row with the price of one unit, the cost lines closed
+    QStandardItemModel* model = window->getEstimateModel();
+    QTreeView* view = window->getEstimateView();
+    const pdf::PDFEstimate estimate = window->getEstimate();
+    QCOMPARE(model->rowCount(), 1);
+    QCOMPARE(model->index(0, 0).data().toString(), QString("SL1"));
+    QCOMPARE(model->index(0, 1).data().toString(), QString("4"));
+    QCOMPARE(model->index(0, 3).data().toString(), pdf::PDFEstimator::formatCurrency(estimate.subtotal / 4.0));
+    QCOMPARE(model->index(0, 4).data().toString(), pdf::PDFEstimator::formatCurrency(estimate.subtotal));
+    QCOMPARE(model->rowCount(model->index(0, 0)), int(estimate.lines.size()));
+    QCOMPARE(model->index(1, 0, model->index(0, 0)).data(pdfviewer::PDFMarkupsListWidget::EstimateLineIndexRole).toInt(), 1);
+    QVERIFY(!view->isExpanded(view->model()->index(0, 0)));
+    QVERIFY(!window->getTotalLabel()->isVisibleTo(window.get()));
+
+    // Cost lines shown by the check box, the choice is kept when the estimate is computed again
+    window->getDetailsCheckBox()->setChecked(true);
+    QVERIFY(view->isExpanded(view->model()->index(0, 0)));
+    window->updateEstimate();
+    QVERIFY(view->isExpanded(view->model()->index(0, 0)));
+    view->collapse(view->model()->index(0, 0));
+    window->updateEstimate();
+    QVERIFY(!view->isExpanded(view->model()->index(0, 0)));     // closed by the user
+    window->getDetailsCheckBox()->setChecked(false);
+
+    // Filter: rows with the text, a found cost line shows its takeoff row opened
+    window->getFilterEdit()->setText("auger");
+    QCOMPARE(view->model()->rowCount(), 1);
+    QCOMPARE(view->model()->rowCount(view->model()->index(0, 0)), 1);
+    QVERIFY(view->isExpanded(view->model()->index(0, 0)));
+    window->getFilterEdit()->setText("no such text");
+    QCOMPARE(view->model()->rowCount(), 0);
+    window->getFilterEdit()->clear();
+    QCOMPARE(view->model()->rowCount(), 1);
+    QVERIFY(!view->isExpanded(view->model()->index(0, 0)));
+
+    // Summary next to the estimate
+    QVERIFY(window->getSummaryLabel()->text().contains(pdf::PDFEstimator::formatCurrency(estimate.total)));
+    QVERIFY(window->getSummaryLabel()->text().contains("Material"));
+    QVERIFY(!window->getSummaryLabel()->text().contains("Needs attention"));
+
+    // The worksheet of the job makes the third step done and gives the bid
+    pdf::PDFPlanSetJob job = window->getPlanSetWidget()->getJob();
+    job.worksheet.job.projectName = "Sample Job";
+    job.worksheet.extraLines.push_back({ "permit", "Electrical permit", pdf::PDFCostCategory::Other, 1.0, "ls", 500.0, QString(), QString(), QString(), QString() });
+    job.worksheet.job.openQuestions = "Who supplies the fixtures?";
+    window->getPlanSetWidget()->setJob(job);
+    window->updateEstimate();
+    QCOMPARE(window->getStepInfo(Window::Step::JobDetails).state, Window::StepState::Done);
+    QVERIFY(window->getStepInfo(Window::Step::JobDetails).text.startsWith("Bid $"));
+    QVERIFY(window->getSummaryLabel()->text().contains("Bid of this job"));
+
+    // The open question is found by the check
+    QCOMPARE(window->getQuoteCheckIssues().size(), size_t(1));
+    QCOMPARE(window->getStepInfo(Window::Step::Check).state, Window::StepState::Attention);
+    QVERIFY(window->getStepInfo(Window::Step::Check).text.contains("1 thing(s) to look at"));
+    QCOMPARE(window->getNextStep(), Window::Step::Check);
+    QVERIFY(window->getSummaryLabel()->text().contains("Needs attention"));
+
+    // Dialog of the check lists it and leads to the job details
+    bool dialogSeen = false;
+    QTimer::singleShot(0, [&dialogSeen]()
+    {
+        QDialog* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (dialog && dialog->objectName() == "estimatorQuoteCheckDialog")
+        {
+            QListWidget* list = dialog->findChild<QListWidget*>("estimatorQuoteCheckList");
+            dialogSeen = list && list->count() == 1 && list->item(0)->text().contains("Who supplies the fixtures?") &&
+                         dialog->findChild<QPushButton*>("estimatorQuoteCheckWorksheetButton") &&
+                         !dialog->findChild<QPushButton*>("estimatorQuoteCheckPricesButton");
+            dialog->reject();
+        }
+    });
+    window->activateStep(Window::Step::Check);
+    QVERIFY(dialogSeen);
+
+    // Quote text for QuickBooks
+    QGuiApplication::clipboard()->clear();
+    QVERIFY(window->copyQuoteText());
+    QVERIFY(!QGuiApplication::clipboard()->text().isEmpty());
+    QMenu* quoteMenu = window->findChild<QMenu*>("menuEstimatorQuote");
+    QVERIFY(quoteMenu);
+    QVERIFY(quoteMenu->actions().contains(window->findChild<QAction*>("actionEstimatorProposal")));
+    QVERIFY(quoteMenu->actions().contains(window->findChild<QAction*>("actionEstimatorCopyQuoteText")));
+    QVERIFY(window->findChild<QAction*>("actionEstimatorCheckQuote"));
+
+    // A takeoff row without an assembly: orange row without cost lines, the prices need attention
+    {
+        pdf::PDFEstimateLibrary unpricedLibrary = library;
+        unpricedLibrary.assemblies.clear();
+        pdf::PDFAssembly other;
+        other.id = "other";
+        other.name = "Other";
+        unpricedLibrary.assemblies.push_back(other);
+        QVERIFY(pdf::PDFEstimateLibrary::save(unpricedLibrary, libraryFileName));
+        window->updateEstimate();
+        QCOMPARE(window->getEstimate().unpricedCount, 1);
+        QCOMPARE(window->getStepInfo(Window::Step::Prices).state, Window::StepState::Attention);
+        QVERIFY(window->getStepInfo(Window::Step::Prices).text.contains("1 item(s) without a price"));
+        QCOMPARE(window->getNextStep(), Window::Step::Prices);
+        QCOMPARE(model->index(0, 4).data().toString(), QString("No price"));
+        QCOMPARE(model->rowCount(model->index(0, 0)), 0);
+        QVERIFY(window->getSummaryLabel()->text().contains("without a price"));
+        QVERIFY(std::any_of(window->getQuoteCheckIssues().cbegin(), window->getQuoteCheckIssues().cend(), [](const pdf::PDFQuoteCheckIssue& issue) { return issue.severity == pdf::PDFQuoteCheckIssue::Severity::Error; }));
+
+        // The step opens the dialog picking the assemblies
+        bool priceDialogSeen = false;
+        QTimer::singleShot(0, [&priceDialogSeen]()
+        {
+            if (QDialog* dialog = qobject_cast<pdfviewer::PDFPriceTakeoffDialog*>(QApplication::activeModalWidget()))
+            {
+                priceDialogSeen = true;
+                dialog->reject();
+            }
+        });
+        window->activateStep(Window::Step::Prices);
+        QVERIFY(priceDialogSeen);
+    }
+
+    // Placeholder prices of the example library
+    QVERIFY(pdf::PDFEstimateLibrary::save(m_estimateLibrary, libraryFileName));
+    window->updateEstimate();
+    QCOMPARE(window->getStepInfo(Window::Step::Prices).state, Window::StepState::Attention);
+    QVERIFY(window->getStepInfo(Window::Step::Prices).text.contains("placeholder"));
+    QVERIFY(model->index(0, 6).data().toString().contains("placeholder"));
+
+    qunsetenv("PDF4QT_QUOTE_HISTORY");
 }
 
 void EstimatorTest::openInEditorFromEstimator()
@@ -746,18 +935,90 @@ void EstimatorTest::screenshot()
         QSKIP("PDF4QT_ESTIMATOR_SCREENSHOT is not set");
     }
 
+    // Count markers of several fixture types, the last one has no assembly
     QDir(m_directory.path()).mkpath("screenshot");
-    pdf::PDFEstimateWorksheet worksheet;
-    worksheet.job.projectName = "Devon Park";
-    worksheet.extraLines.push_back({ "permit", "Electrical permit", pdf::PDFCostCategory::Other, 1.0, "ls", 500.0, QString(), QString(), QString(), QString() });
-    const QString fileName = writeJobDocument(m_directory.filePath("screenshot/Devon Park Lighting.pdf"), 12, worksheet);
+    pdf::PDFDocumentBuilder builder;
+    const pdf::PDFObjectReference page = builder.appendPage(QRectF(0, 0, 1224, 792));
+    const std::vector<std::pair<QString, int>> types = { { "SL1", 12 }, { "WP1", 6 }, { "Pull Box", 4 }, { "Bollard Light", 5 } };
+    for (size_t t = 0; t < types.size(); ++t)
+    {
+        for (int i = 0; i < types[t].second; ++i)
+        {
+            const pdf::PDFObjectReference marker = builder.createAnnotationCircle(page, QRectF(100 + 30 * i, 100 + 40 * t, 10, 10), 1.0, Qt::yellow, Qt::black, "Alice", types[t].first, types[t].first);
+            pdf::PDFObjectFactory factory;
+            factory.beginDictionary();
+            factory.beginDictionaryItem("PDF4QT_FixtureType");
+            factory << types[t].first;
+            factory.endDictionaryItem();
+            factory.endDictionary();
+            builder.mergeTo(marker, factory.takeObject());
+        }
+    }
+    pdf::PDFDocument document = builder.build();
+    const QString fileName = m_directory.filePath("screenshot/Sample Parking Lot Lighting.pdf");
+    pdf::PDFDocumentWriter writer(nullptr);
+    QVERIFY(writer.write(fileName, &document, false));
+
+    pdf::PDFEstimateLibrary library = m_estimateLibrary;
+    for (pdf::PDFCostItem& item : library.items)
+    {
+        item.placeholder = false;
+    }
+    const QString libraryFileName = m_directory.filePath("screenshot/estimate-library.json");
+    QVERIFY(pdf::PDFEstimateLibrary::save(library, libraryFileName));
+    qputenv("PDF4QT_QUOTE_HISTORY", m_directory.filePath("screenshot/quote-history.json").toUtf8());
+
+    // File name with %1 for the state, or a single file of the estimate
+    auto save = [&screenshotFileName](QWidget* widget, const QString& state)
+    {
+        QTest::qWait(200);
+        if (screenshotFileName.contains("%1"))
+        {
+            return widget->grab().save(screenshotFileName.arg(state));
+        }
+        return state != "estimate" || widget->grab().save(screenshotFileName);
+    };
 
     std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> window = createEstimator();
+    window->setEstimateLibraryFileName(libraryFileName);
     window->resize(1300, 700);
+    QVERIFY(save(window.get(), "start"));
+
     QVERIFY(window->openFile(fileName));
     window->getPlanSetWidget()->waitForBackgroundWork();
-    QTest::qWait(200);
-    QVERIFY(window->grab().save(screenshotFileName));
+    window->updateEstimate();
+    QVERIFY(save(window.get(), "unpriced"));
+
+    // The row without a price is left out of the job, an open question stays
+    pdf::PDFAssembly bollard = *library.findAssembliesByName("WP1").front();
+    bollard.id = "bollard";
+    bollard.name = "Bollard Light";
+    library.assemblies.push_back(bollard);
+    QVERIFY(pdf::PDFEstimateLibrary::save(library, libraryFileName));
+    pdf::PDFPlanSetJob job = window->getPlanSetWidget()->getJob();
+    job.worksheet.job.projectName = "Sample Parking Lot";
+    job.worksheet.extraLines.push_back({ "permit", "Electrical permit", pdf::PDFCostCategory::Other, 1.0, "ls", 500.0, QString(), QString(), QString(), QString() });
+    job.worksheet.job.openQuestions = "Who supplies the fixtures?";
+    window->getPlanSetWidget()->setJob(job);
+    window->updateEstimate();
+    QVERIFY(save(window.get(), "estimate"));
+
+    window->getDetailsCheckBox()->setChecked(true);
+    QVERIFY(save(window.get(), "cost-lines"));
+    window->getDetailsCheckBox()->setChecked(false);
+
+    bool isSaved = false;
+    QTimer::singleShot(0, [&]()
+    {
+        if (QDialog* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget()))
+        {
+            isSaved = save(dialog, "check");
+            dialog->reject();
+        }
+    });
+    window->showQuoteCheck();
+    QVERIFY(isSaved);
+    qunsetenv("PDF4QT_QUOTE_HISTORY");
 }
 
 QTEST_MAIN(EstimatorTest)

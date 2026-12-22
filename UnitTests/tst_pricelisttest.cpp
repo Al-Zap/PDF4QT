@@ -815,7 +815,7 @@ void PriceListTest::libraryDialogImport()
 {
     pdfviewer::PDFEstimateLibraryDialog dialog(createLibrary(), nullptr);
     QTableWidget* items = dialog.getItemsTable();
-    QCOMPARE(items->columnCount(), 9);
+    QCOMPARE(items->columnCount(), 11);
     QCOMPARE(items->item(0, 6)->text(), QString("SSS-20-4C"));
     QCOMPARE(items->item(0, 7)->text(), QString("Old Supply"));
     QCOMPARE(items->item(1, 8)->text(), QString("Unknown"));

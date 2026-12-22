@@ -545,7 +545,9 @@ void PlanSetTest::panelJob()
     const QString xlsx = m_directory.filePath("job/bid.xlsx");
     const QString proposal = m_directory.filePath("job/proposal.pdf");
     QVERIFY2(widget->exportBidXlsx(xlsx, &errorMessage), qPrintable(errorMessage));
-    QVERIFY2(widget->exportProposal(proposal, &errorMessage), qPrintable(errorMessage));
+    QVERIFY(!widget->exportProposal(proposal, &errorMessage));    // example prices are placeholders
+    QVERIFY(errorMessage.contains("placeholder"));
+    QVERIFY2(widget->exportProposal(proposal, &errorMessage, true), qPrintable(errorMessage));
     QVERIFY(QFileInfo(xlsx).size() > 0);
     QVERIFY(QFileInfo(proposal).size() > 0);
 

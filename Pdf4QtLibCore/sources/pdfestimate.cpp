@@ -558,6 +558,14 @@ QJsonObject PDFCostItem::toJson() const
         }
         object["priceHistory"] = historyArray;
     }
+    if (hasSellPrice())
+    {
+        object["sellPrice"] = sellPrice;
+    }
+    if (placeholder)
+    {
+        object["placeholder"] = true;
+    }
     return object;
 }
 
@@ -647,7 +655,34 @@ PDFCostItem PDFCostItem::fromJson(const QJsonObject& object)
     {
         item.priceHistory.erase(item.priceHistory.begin(), std::next(item.priceHistory.begin(), std::ptrdiff_t(item.priceHistory.size() - MAX_PRICE_HISTORY)));
     }
+    if (object.contains("sellPrice"))
+    {
+        const PDFReal sellPrice = object["sellPrice"].toDouble(qQNaN());
+        if (std::isfinite(sellPrice) && sellPrice >= 0.0)
+        {
+            item.sellPrice = sellPrice;
+        }
+    }
+    item.placeholder = object["placeholder"].toBool();
     return item;
+}
+
+bool PDFCostItem::operator==(const PDFCostItem& other) const
+{
+    const bool sameSellPrice = sellPrice == other.sellPrice || (std::isnan(sellPrice) && std::isnan(other.sellPrice));
+    return sameSellPrice && id == other.id && name == other.name && category == other.category && unit == other.unit &&
+           unitCost == other.unitCost && laborHours == other.laborHours && crewId == other.crewId &&
+           catalogNumber == other.catalogNumber && supplier == other.supplier && priceDate == other.priceDate &&
+           priceHistory == other.priceHistory && placeholder == other.placeholder;
+}
+
+PDFReal PDFCostItem::getPrice(PDFEstimatePricing pricing, PDFReal markupPercent) const
+{
+    if (pricing == PDFEstimatePricing::Sell)
+    {
+        return hasSellPrice() ? sellPrice : unitCost * (1.0 + markupPercent / 100.0);
+    }
+    return unitCost;
 }
 
 void PDFCostItem::setPrice(PDFReal newUnitCost, const QDate& newDate, const QString& newSupplier)
@@ -938,7 +973,7 @@ PDFReal PDFEstimateLibrary::getUnitPrice(const PDFAssembly& assembly) const
         if (item && !component.hasFormula())
         {
             const PDFReal quantity = component.quantity * component.getWasteFactor();
-            price += quantity * item->unitCost;
+            price += quantity * item->getPrice(pricing, markupPercent);
 
             // Labor of the installed quantity, without the waste
 
@@ -946,11 +981,16 @@ PDFReal PDFEstimateLibrary::getUnitPrice(const PDFAssembly& assembly) const
             const PDFLaborCrew* crew = getItemCrew(*item);
             if (hours > 0.0 && crew)
             {
-                price += component.quantity * hours * crew->rate;
+                price += component.quantity * hours * getCrewRate(*crew);
             }
         }
     }
     return price;
+}
+
+PDFReal PDFEstimateLibrary::getCrewRate(const PDFLaborCrew& crew) const
+{
+    return pricing == PDFEstimatePricing::Sell ? crew.rate * (1.0 + markupPercent / 100.0) : crew.rate;
 }
 
 const PDFLaborCrew* PDFEstimateLibrary::findCrew(const QString& id) const
@@ -1203,6 +1243,10 @@ QByteArray PDFEstimateLibrary::toJson() const
     object["version"] = 1;
     object["materialTaxPercent"] = materialTaxPercent;
     object["markupPercent"] = markupPercent;
+    if (pricing == PDFEstimatePricing::Sell)
+    {
+        object["pricing"] = QStringLiteral("sell");
+    }
 
     QJsonArray itemsArray;
     for (const PDFCostItem& item : items)
@@ -1240,6 +1284,18 @@ QByteArray PDFEstimateLibrary::toJson() const
         }
         object["laborFactors"] = factorsArray;
     }
+    if (!quoteWording.isEmpty())
+    {
+        object["quoteWording"] = quoteWording.toJson();
+    }
+    if (!smallJobRules.isEmpty())
+    {
+        object["smallJobRules"] = smallJobRules.toJson();
+    }
+    if (!wireSizing.isDefault())
+    {
+        object["wireSizing"] = wireSizing.toJson();
+    }
 
     return QJsonDocument(object).toJson(QJsonDocument::Indented);
 }
@@ -1271,6 +1327,7 @@ PDFEstimateLibrary PDFEstimateLibrary::fromJson(const QByteArray& data, bool* ok
     {
         library.markupPercent = 0.0;
     }
+    library.pricing = object["pricing"].toString() == QLatin1String("sell") ? PDFEstimatePricing::Sell : PDFEstimatePricing::Cost;
 
     for (const QJsonValue& value : object["items"].toArray())
     {
@@ -1309,6 +1366,10 @@ PDFEstimateLibrary PDFEstimateLibrary::fromJson(const QByteArray& data, bool* ok
         }
     }
 
+    library.quoteWording = PDFQuoteWording::fromJson(object["quoteWording"].toObject());
+    library.smallJobRules = PDFSmallJobRules::fromJson(object["smallJobRules"].toObject());
+    library.wireSizing = PDFWireSizingSettings::fromJson(object["wireSizing"].toObject());
+
     if (ok)
     {
         *ok = true;
@@ -1316,9 +1377,137 @@ PDFEstimateLibrary PDFEstimateLibrary::fromJson(const QByteArray& data, bool* ok
     return library;
 }
 
-QString PDFEstimateLibrary::getDefaultFileName()
+QJsonObject PDFQuoteWording::toJson() const
+{
+    QJsonObject object;
+    auto write = [&object](const char* key, const QString& text)
+    {
+        if (!text.isEmpty())
+        {
+            object[key] = text;
+        }
+    };
+    write("intro", intro);
+    write("scope", scope);
+    write("inclusions", inclusions);
+    write("exclusions", exclusions);
+    write("assumptions", assumptions);
+    write("terms", terms);
+    return object;
+}
+
+PDFQuoteWording PDFQuoteWording::fromJson(const QJsonObject& object)
+{
+    PDFQuoteWording wording;
+    wording.intro = object["intro"].toString();
+    wording.scope = object["scope"].toString();
+    wording.inclusions = object["inclusions"].toString();
+    wording.exclusions = object["exclusions"].toString();
+    wording.assumptions = object["assumptions"].toString();
+    wording.terms = object["terms"].toString();
+    return wording;
+}
+
+int PDFSmallJobRules::getCrewDays(PDFReal laborHours) const
+{
+    if (!(laborHours > 0.0) || !(crewDayHours > 0.0))
+    {
+        return 0;
+    }
+    return qMax(1, int(std::ceil(laborHours / crewDayHours - 1e-6)));
+}
+
+QJsonObject PDFSmallJobRules::toJson() const
+{
+    QJsonObject object;
+    object["minimumCharge"] = minimumCharge;
+    object["travelPerCrewDay"] = travelPerCrewDay;
+    object["mobilizationCharge"] = mobilizationCharge;
+    object["crewDayHours"] = crewDayHours;
+    object["roundUpToCrewDays"] = roundUpToCrewDays;
+    return object;
+}
+
+PDFSmallJobRules PDFSmallJobRules::fromJson(const QJsonObject& object)
+{
+    PDFSmallJobRules rules;
+    auto read = [&object](const char* key, PDFReal defaultValue, PDFReal maximum)
+    {
+        const PDFReal value = object[key].toDouble(defaultValue);
+        return std::isfinite(value) ? qBound(0.0, value, maximum) : defaultValue;
+    };
+    rules.minimumCharge = read("minimumCharge", 0.0, 1e9);
+    rules.travelPerCrewDay = read("travelPerCrewDay", 0.0, 1e9);
+    rules.mobilizationCharge = read("mobilizationCharge", 0.0, 1e9);
+    rules.crewDayHours = read("crewDayHours", 8.0, 24.0);
+    rules.roundUpToCrewDays = object["roundUpToCrewDays"].toBool();
+    return rules;
+}
+
+QString PDFEstimateLibrary::getBuiltInFileName()
 {
     return QDir(PDFSysUtils::getSharedApplicationDataDirectory()).filePath(QStringLiteral("estimate-library.json"));
+}
+
+QString PDFEstimateLibrary::getChosenLibraryFile()
+{
+    QFile file(QDir(PDFSysUtils::getSharedApplicationDataDirectory()).filePath(QStringLiteral("price-library-location.json")));
+    if (!file.open(QFile::ReadOnly))
+    {
+        return QString();
+    }
+    return QJsonDocument::fromJson(file.readAll()).object()["file"].toString().trimmed();
+}
+
+bool PDFEstimateLibrary::setLibraryFile(const QString& fileName)
+{
+    const QString locationFileName = QDir(PDFSysUtils::getSharedApplicationDataDirectory()).filePath(QStringLiteral("price-library-location.json"));
+    if (fileName.trimmed().isEmpty())
+    {
+        return !QFile::exists(locationFileName) || QFile::remove(locationFileName);
+    }
+
+    QDir().mkpath(QFileInfo(locationFileName).absolutePath());
+    QSaveFile file(locationFileName);
+    if (!file.open(QFile::WriteOnly))
+    {
+        return false;
+    }
+
+    QJsonObject object;
+    object["file"] = QDir::cleanPath(QFileInfo(fileName.trimmed()).absoluteFilePath());
+    file.write(QJsonDocument(object).toJson());
+    return file.commit();
+}
+
+QString PDFEstimateLibrary::getDefaultFileName()
+{
+    const QString chosenFile = getChosenLibraryFile();
+    if (!chosenFile.isEmpty())
+    {
+        return chosenFile;
+    }
+
+    const QString environmentFile = qEnvironmentVariable("PDF4QT_PRICE_LIBRARY").trimmed();
+    if (!environmentFile.isEmpty())
+    {
+        return environmentFile;
+    }
+
+    return getBuiltInFileName();
+}
+
+std::vector<const PDFCostItem*> PDFEstimateLibrary::getPlaceholderItems() const
+{
+    std::vector<const PDFCostItem*> result;
+    for (const PDFCostItem& item : items)
+    {
+        if (item.placeholder)
+        {
+            result.push_back(&item);
+        }
+    }
+    return result;
 }
 
 PDFEstimateLibrary PDFEstimateLibrary::load(const QString& fileName)
@@ -1371,6 +1560,7 @@ PDFEstimateLibrary PDFEstimateLibrary::createExample()
         item.unitCost = unitCost;
         item.laborHours = laborHours;
         item.crewId = crewId;
+        item.placeholder = true;
         library.items.push_back(item);
         return item.id;
     };
@@ -1509,8 +1699,13 @@ std::vector<PDFEstimateItemTotal> PDFEstimate::getItemTotals() const
 PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDFMarkupsSummaryItems& takeoff, const PDFMarkupsListItems* markups)
 {
     PDFEstimate estimate;
-    estimate.materialTaxPercent = library.materialTaxPercent;
-    estimate.markupPercent = library.markupPercent;
+    estimate.pricing = library.pricing;
+    estimate.smallJobRules = library.smallJobRules;
+    const bool sellPricing = library.pricing == PDFEstimatePricing::Sell;
+
+    // Sell prices are all-in prices, the tax and the markup are in them
+    estimate.materialTaxPercent = sellPricing ? 0.0 : library.materialTaxPercent;
+    estimate.markupPercent = sellPricing ? 0.0 : library.markupPercent;
     estimate.laborMultiplier = library.getWholeJobLaborMultiplier();
 
     auto addUnpricedLine = [&estimate](const PDFMarkupsSummaryItem& row, const PDFAssembly* assembly, PDFReal quantity, const QString& unit, const QString& note)
@@ -1674,8 +1869,9 @@ PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDF
                 line.category = item->category;
                 line.quantity = itemQuantity;
                 line.unit = item->unit;
-                line.unitCost = item->unitCost;
+                line.unitCost = item->getPrice(library.pricing, library.markupPercent);
                 line.priced = true;
+                line.placeholder = item->placeholder;
                 line.formula = component.formula.trimmed();
                 line.formulaErrorCount = errorCount;
                 if (errorCount > 0)
@@ -1692,7 +1888,13 @@ PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDF
                 }
 
                 line.total = line.quantity * line.unitCost;
+                line.cost = line.quantity * item->unitCost;
                 estimate.categoryTotals[size_t(line.category)] += line.total;
+                estimate.cost += line.cost;
+                if (line.placeholder)
+                {
+                    ++estimate.placeholderCount;
+                }
                 estimate.laborHours += line.laborHours;
 
                 // Labor unit of the item: a line of the labor of its crew
@@ -1707,8 +1909,11 @@ PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDF
                     laborLine.category = PDFCostCategory::Labor;
                     laborLine.quantity = installedQuantity * laborUnit * laborMultiplier;
                     laborLine.unit = PDFTranslationContext::tr("hr");
-                    laborLine.unitCost = crew ? crew->rate : 0.0;
+                    laborLine.unitCost = crew ? library.getCrewRate(*crew) : 0.0;
                     laborLine.total = laborLine.quantity * laborLine.unitCost;
+                    laborLine.cost = laborLine.quantity * (crew ? crew->rate : 0.0);
+                    laborLine.placeholder = false;
+                    estimate.cost += laborLine.cost;
                     laborLine.laborHours = laborLine.quantity;
                     laborLine.crewId = crew ? crew->id : QString();
                     laborLine.formula.clear();

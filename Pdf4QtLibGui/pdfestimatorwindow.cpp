@@ -22,6 +22,7 @@
 
 
 #include "pdfestimatorwindow.h"
+#include "pdfpolecountsdialog.h"
 #include "pdfplansetwidget.h"
 #include "pdfmarkupslistwidget.h"
 #include "pdfestimatelibrarydialog.h"
@@ -46,7 +47,15 @@
 #include <QSettings>
 #include <QFileInfo>
 #include <QStatusBar>
-#include <QTableView>
+#include <QTreeView>
+#include <QLineEdit>
+#include <QCheckBox>
+#include <QPainter>
+#include <QPainterPath>
+#include <QClipboard>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QSortFilterProxyModel>
 #include <QTabWidget>
 #include <QHeaderView>
 #include <QToolButton>
@@ -66,6 +75,8 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <functional>
+#include <set>
 
 namespace pdfviewer
 {
@@ -79,6 +90,170 @@ public:
     {
         static PDFEstimatorLauncher::StartFunction function;
         return function;
+    }
+};
+
+/// Parts of the estimate tree and of the steps of the estimator window
+class PDFEstimatorWindowHelper
+{
+public:
+    PDFEstimatorWindowHelper() = delete;
+
+    enum Column
+    {
+        ColumnItem,
+        ColumnQuantity,
+        ColumnUnit,
+        ColumnUnitPrice,
+        ColumnTotal,
+        ColumnCategory,
+        ColumnNote,
+        ColumnCount
+    };
+
+    /// Kind of the row of the estimate tree
+    enum RowKind
+    {
+        RowSpace,       ///< Space with its subtotal
+        RowTakeoff,     ///< Takeoff row with the cost lines below it
+        RowLine         ///< Cost line
+    };
+
+    static constexpr int RowKindRole = Qt::UserRole + 1;
+    static constexpr int RowKeyRole = Qt::UserRole + 2;
+    static constexpr int UnpricedRole = Qt::UserRole + 3;
+
+    static QColor getAttentionColor() { return QColor(230, 81, 0); }
+    static QColor getDoneColor() { return QColor(46, 125, 50); }
+    static QColor getNextColor() { return QColor(21, 101, 192); }
+
+    /// Returns true, if the lines belong to one takeoff row
+    static bool isSameTakeoffRow(const pdf::PDFEstimateLine& left, const pdf::PDFEstimateLine& right)
+    {
+        return left.space == right.space && left.takeoffLabel == right.takeoffLabel && left.kind == right.kind &&
+               left.takeoffUnit == right.takeoffUnit && left.assemblyId == right.assemblyId;
+    }
+
+    /// Cells of a row of the tree (the first one carries the roles)
+    static QList<QStandardItem*> createRow(const QStringList& texts, int lineIndex, RowKind kind, const QString& key)
+    {
+        QList<QStandardItem*> row;
+        for (int column = 0; column < ColumnCount; ++column)
+        {
+            QStandardItem* cell = new QStandardItem(texts.value(column));
+            cell->setEditable(false);
+            cell->setData(lineIndex, PDFMarkupsListWidget::EstimateLineIndexRole);
+            cell->setData(int(kind), RowKindRole);
+            cell->setData(key, RowKeyRole);
+            if (column == ColumnQuantity || column == ColumnUnitPrice || column == ColumnTotal)
+            {
+                cell->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+            }
+            row << cell;
+        }
+        return row;
+    }
+
+    static void setRowBold(const QList<QStandardItem*>& row)
+    {
+        for (QStandardItem* cell : row)
+        {
+            QFont font = cell->font();
+            font.setBold(true);
+            cell->setFont(font);
+        }
+    }
+
+    static void setRowColor(const QList<QStandardItem*>& row, const QColor& color)
+    {
+        for (QStandardItem* cell : row)
+        {
+            cell->setForeground(color);
+        }
+    }
+
+    static void setRowToolTip(const QList<QStandardItem*>& row, const QString& toolTip)
+    {
+        for (QStandardItem* cell : row)
+        {
+            cell->setToolTip(toolTip);
+        }
+    }
+
+    /// Icon of a step: a check mark of a done step, an exclamation mark of a step
+    /// with a problem, otherwise the number of the step (filled for the next step)
+    static QIcon createStepIcon(const QWidget* widget, PDFEstimatorMainWindow::StepState state, int number, bool isNext)
+    {
+        const int size = pdf::PDFWidgetUtils::scaleDPI_x(widget, 28);
+        const qreal ratio = widget->devicePixelRatioF();
+        QPixmap pixmap(QSize(size, size) * ratio);
+        pixmap.setDevicePixelRatio(ratio);
+        pixmap.fill(Qt::transparent);
+
+        QPainter painter(&pixmap);
+        painter.setRenderHint(QPainter::Antialiasing);
+        const QRectF circle(1.5, 1.5, size - 3.0, size - 3.0);
+        const QColor textColor = widget->palette().color(QPalette::Disabled, QPalette::WindowText);
+
+        switch (state)
+        {
+            case PDFEstimatorMainWindow::StepState::Done:
+            {
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(getDoneColor());
+                painter.drawEllipse(circle);
+                QPainterPath path;
+                path.moveTo(size * 0.28, size * 0.52);
+                path.lineTo(size * 0.44, size * 0.67);
+                path.lineTo(size * 0.72, size * 0.35);
+                painter.setBrush(Qt::NoBrush);
+                painter.setPen(QPen(Qt::white, size * 0.1, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                painter.drawPath(path);
+                break;
+            }
+
+            case PDFEstimatorMainWindow::StepState::Attention:
+            {
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(getAttentionColor());
+                painter.drawEllipse(circle);
+                painter.setPen(QPen(Qt::white, size * 0.11, Qt::SolidLine, Qt::RoundCap));
+                painter.drawLine(QPointF(size * 0.5, size * 0.26), QPointF(size * 0.5, size * 0.56));
+                painter.drawPoint(QPointF(size * 0.5, size * 0.74));
+                break;
+            }
+
+            default:
+            {
+                const bool isFilled = isNext && state != PDFEstimatorMainWindow::StepState::Disabled;
+                painter.setPen(QPen(isFilled ? getNextColor() : textColor, 1.5));
+                painter.setBrush(isFilled ? QBrush(getNextColor()) : QBrush(Qt::NoBrush));
+                painter.drawEllipse(circle);
+                QFont font = widget->font();
+                font.setBold(true);
+                font.setPixelSize(int(size * 0.5));
+                painter.setFont(font);
+                painter.setPen(isFilled ? QColor(Qt::white) : textColor);
+                painter.drawText(circle, Qt::AlignCenter, QString::number(number));
+                break;
+            }
+        }
+
+        return QIcon(pixmap);
+    }
+
+    /// Row of the summary: a name and an amount
+    static QString createSummaryRow(const QString& name, const QString& value, bool bold = false, const QString& color = QString())
+    {
+        QString nameHtml = name.toHtmlEscaped();
+        QString valueHtml = value.toHtmlEscaped();
+        if (bold)
+        {
+            nameHtml = QStringLiteral("<b>%1</b>").arg(nameHtml);
+            valueHtml = QStringLiteral("<b>%1</b>").arg(valueHtml);
+        }
+        const QString style = color.isEmpty() ? QString() : QStringLiteral(" style=\"color:%1\"").arg(color);
+        return QStringLiteral("<tr%1><td>%2</td><td align=\"right\">&nbsp;&nbsp;%3</td></tr>").arg(style, nameHtml, valueHtml);
     }
 };
 
@@ -152,7 +327,10 @@ PDFEstimatorMainWindow::PDFEstimatorMainWindow(QWidget* parent) :
     BaseClass(parent),
     m_planSetWidget(new PDFPlanSetWidget(nullptr, this)),
     m_tabWidget(new QTabWidget(this)),
-    m_estimateView(new QTableView(this)),
+    m_estimateView(new QTreeView(this)),
+    m_estimateProxyModel(new QSortFilterProxyModel(this)),
+    m_filterEdit(new QLineEdit(this)),
+    m_detailsCheckBox(new QCheckBox(tr("Show cost lines"), this)),
     m_estimateModel(new QStandardItemModel(this)),
     m_totalLabel(new QLabel(this)),
     m_guideFrame(new QFrame(this)),
@@ -172,13 +350,27 @@ PDFEstimatorMainWindow::PDFEstimatorMainWindow(QWidget* parent) :
     m_tabWidget->setObjectName("estimatorTabWidget");
 
     m_estimateView->setObjectName("estimatorEstimateView");
-    m_estimateView->setModel(m_estimateModel);
+    m_estimateProxyModel->setSourceModel(m_estimateModel);
+    m_estimateProxyModel->setRecursiveFilteringEnabled(true);
+    m_estimateProxyModel->setAutoAcceptChildRows(true);
+    m_estimateProxyModel->setFilterCaseSensitivity(Qt::CaseInsensitive);
+    m_estimateProxyModel->setFilterKeyColumn(-1);
+    m_estimateView->setModel(m_estimateProxyModel);
     m_estimateView->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_estimateView->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_estimateView->setSelectionMode(QAbstractItemView::SingleSelection);
     m_estimateView->setWordWrap(false);
-    m_estimateView->verticalHeader()->hide();
-    m_estimateView->verticalHeader()->setDefaultSectionSize(pdf::PDFWidgetUtils::scaleDPI_y(this, 22));
+    m_estimateView->setUniformRowHeights(true);
+    m_estimateView->setAlternatingRowColors(true);
+    m_estimateView->setExpandsOnDoubleClick(false);
+    m_estimateView->setContextMenuPolicy(Qt::CustomContextMenu);
+    m_estimateView->header()->setStretchLastSection(true);
+
+    m_filterEdit->setObjectName("estimatorFilterEdit");
+    m_filterEdit->setPlaceholderText(tr("Find in the estimate (item, material, category...)"));
+    m_filterEdit->setClearButtonEnabled(true);
+    m_detailsCheckBox->setObjectName("estimatorDetailsCheckBox");
+    m_detailsCheckBox->setToolTip(tr("Shows the material, labor and equipment lines below each takeoff item. A single item is opened by the arrow in front of it."));
 
     m_totalLabel->setObjectName("estimatorTotalLabel");
     m_totalLabel->setWordWrap(true);
@@ -189,9 +381,13 @@ PDFEstimatorMainWindow::PDFEstimatorMainWindow(QWidget* parent) :
     m_startWidget->setObjectName("estimatorStartWidget");
     {
         QVBoxLayout* startLayout = new QVBoxLayout(m_startWidget);
-        QLabel* startLabel = new QLabel(tr("<h3>Start an estimate</h3>"
+        QLabel* startLabel = new QLabel(tr("<h2>Start an estimate</h2>"
                                            "<p>Open the PDF plan with the takeoff (counted and measured in PDF4QT Editor) or a job of several plans. "
-                                           "You can also drop PDF files onto this window - several files become one job.</p>"), m_startWidget);
+                                           "You can also drop PDF files onto this window - several files become one job.</p>"
+                                           "<p>The steps at the top lead you to the quote: <b>1 Plans</b> - the takeoff is read from the plans, "
+                                           "<b>2 Prices</b> - every takeoff item gets a price, <b>3 Job Details</b> - extra lines, markups and the texts of this job, "
+                                           "<b>4 Check</b> - what to look at before sending, <b>5 Quote</b> - the proposal and the exports. "
+                                           "The step to do next is blue, a step with a problem is orange.</p>"), m_startWidget);
         startLabel->setWordWrap(true);
         QPushButton* openButton = new QPushButton(tr("Open Job or PDF..."), m_startWidget);
         openButton->setObjectName("estimatorStartOpenButton");
@@ -246,15 +442,73 @@ PDFEstimatorMainWindow::PDFEstimatorMainWindow(QWidget* parent) :
     connect(m_priceRowsButton, &QPushButton::clicked, this, &PDFEstimatorMainWindow::priceTakeoffRows);
     connect(m_guidePriceLibraryButton, &QPushButton::clicked, this, [this]() { editPriceLibrary(); });
 
+    // Totals of the estimate and the bid next to the estimate
+    m_summaryFrame = new QFrame(this);
+    m_summaryFrame->setObjectName("estimatorSummaryFrame");
+    m_summaryFrame->setFrameShape(QFrame::StyledPanel);
+    m_summaryLabel = new QLabel(m_summaryFrame);
+    m_summaryLabel->setObjectName("estimatorSummaryLabel");
+    m_summaryLabel->setTextFormat(Qt::RichText);
+    m_summaryLabel->setWordWrap(true);
+    m_summaryLabel->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+    m_summaryLabel->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::LinksAccessibleByMouse);
+    {
+        QVBoxLayout* summaryLayout = new QVBoxLayout(m_summaryFrame);
+        summaryLayout->addWidget(m_summaryLabel);
+        summaryLayout->addStretch(1);
+    }
+    m_summaryFrame->setFixedWidth(pdf::PDFWidgetUtils::scaleDPI_x(this, 290));
+    connect(m_summaryLabel, &QLabel::linkActivated, this, [this](const QString& link)
+    {
+        if (link == QLatin1String("worksheet"))
+        {
+            activateStep(Step::JobDetails);
+        }
+        else if (link == QLatin1String("check"))
+        {
+            activateStep(Step::Check);
+        }
+        else if (link == QLatin1String("prices"))
+        {
+            activateStep(Step::Prices);
+        }
+    });
+
+    // Estimate: filter above the tree of the takeoff rows, the summary on the right
+    m_estimateWidget = new QWidget(this);
+    m_estimateWidget->setObjectName("estimatorEstimateWidget");
+    {
+        QHBoxLayout* filterLayout = new QHBoxLayout();
+        filterLayout->addWidget(m_filterEdit, 1);
+        filterLayout->addWidget(m_detailsCheckBox);
+        QVBoxLayout* treeLayout = new QVBoxLayout();
+        treeLayout->addLayout(filterLayout);
+        treeLayout->addWidget(m_estimateView, 1);
+        QHBoxLayout* layout = new QHBoxLayout(m_estimateWidget);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->addLayout(treeLayout, 1);
+        layout->addWidget(m_summaryFrame);
+    }
+
     QWidget* estimatePage = new QWidget(m_tabWidget);
     QVBoxLayout* estimateLayout = new QVBoxLayout(estimatePage);
     estimateLayout->addWidget(m_guideFrame);
     estimateLayout->addWidget(m_startWidget, 1);
-    estimateLayout->addWidget(m_estimateView, 1);
+    estimateLayout->addWidget(m_estimateWidget, 1);
     estimateLayout->addWidget(m_totalLabel);
     m_tabWidget->addTab(estimatePage, tr("Estimate"));
     m_tabWidget->addTab(m_planSetWidget, tr("Job and Takeoff"));
-    setCentralWidget(m_tabWidget);
+    m_tabWidget->setTabToolTip(0, tr("The priced takeoff of the job"));
+    m_tabWidget->setTabToolTip(1, tr("PDF files of the job, their sheets, markups and counts, and the takeoff items and values of this job"));
+
+    QWidget* centralWidget = new QWidget(this);
+    QVBoxLayout* centralLayout = new QVBoxLayout(centralWidget);
+    centralLayout->setContentsMargins(0, 0, 0, 0);
+    centralLayout->setSpacing(0);
+    m_stepBar = createStepBar();
+    centralLayout->addWidget(m_stepBar);
+    centralLayout->addWidget(m_tabWidget, 1);
+    setCentralWidget(centralWidget);
 
     m_reloadTimer->setSingleShot(true);
     m_reloadTimer->setInterval(1000);
@@ -271,16 +525,22 @@ PDFEstimatorMainWindow::PDFEstimatorMainWindow(QWidget* parent) :
             QMessageBox::critical(this, tr("Open in Editor"), errorMessage);
         }
     });
-    connect(m_estimateView, &QTableView::doubleClicked, this, [this](const QModelIndex& index)
+    connect(m_estimateView, &QTreeView::doubleClicked, this, &PDFEstimatorMainWindow::onEstimateActivated);
+    connect(m_estimateView, &QTreeView::customContextMenuRequested, this, &PDFEstimatorMainWindow::onEstimateContextMenu);
+    connect(m_filterEdit, &QLineEdit::textChanged, this, [this](const QString& text)
     {
-        const int lineIndex = index.data(PDFMarkupsListWidget::EstimateLineIndexRole).toInt();
-        if (lineIndex >= 0 && size_t(lineIndex) < m_estimate.lines.size())
+        m_estimateProxyModel->setFilterFixedString(text.trimmed());
+        if (!text.trimmed().isEmpty())
         {
-            // The estimate is computed again by the edit, so the line is copied
-            const pdf::PDFEstimateLine line = m_estimate.lines[lineIndex];
-            editPriceLibrary(&line);
+            // The found lines are shown
+            m_estimateView->expandAll();
+        }
+        else
+        {
+            setDetailsVisible(m_detailsCheckBox->isChecked());
         }
     });
+    connect(m_detailsCheckBox, &QCheckBox::toggled, this, &PDFEstimatorMainWindow::setDetailsVisible);
     connect(m_fileSystemWatcher, &QFileSystemWatcher::fileChanged, this, &PDFEstimatorMainWindow::onFileChanged);
     connect(m_reloadTimer, &QTimer::timeout, this, [this]()
     {
@@ -294,6 +554,7 @@ PDFEstimatorMainWindow::PDFEstimatorMainWindow(QWidget* parent) :
     {
         resize(pdf::PDFWidgetUtils::scaleDPI(this, QSize(1200, 800)));
     }
+    m_detailsCheckBox->setChecked(settings.value("Estimator/ShowCostLines", false).toBool());
 
     updateEstimate();
     updateTitle();
@@ -340,6 +601,8 @@ void PDFEstimatorMainWindow::createActions()
     QAction* priceRowsAction = estimateMenu->addAction(tr("Price &Takeoff Rows..."), this, &PDFEstimatorMainWindow::priceTakeoffRows);
     priceRowsAction->setObjectName("actionEstimatorPriceRows");
     priceRowsAction->setToolTip(tr("Pick the assemblies pricing the takeoff rows, which have no price"));
+    estimateMenu->addAction(tr("P&oles, Bases and Heads..."), this, &PDFEstimatorMainWindow::showPoleCounts)->setObjectName("actionEstimatorPoleCounts");
+    estimateMenu->addAction(tr("&Circuits and Wire Sizes..."), this, &PDFEstimatorMainWindow::showCircuitSizes)->setObjectName("actionEstimatorCircuitSizes");
     QAction* worksheetAction = estimateMenu->addAction(tr("Estimate &Worksheet..."), m_planSetWidget, &PDFPlanSetWidget::onEditWorksheetTriggered);
     worksheetAction->setObjectName("actionEstimatorWorksheet");
     worksheetAction->setToolTip(tr("Estimate worksheet of the job: lines not on the plan, quantities and prices of this job, alternates, markups, bond, contingency and the bid"));
@@ -352,6 +615,27 @@ void PDFEstimatorMainWindow::createActions()
     estimateMenu->addSeparator();
     estimateMenu->addAction(tr("&Bid to Excel..."), m_planSetWidget, &PDFPlanSetWidget::onExportBidXlsxTriggered)->setObjectName("actionEstimatorBidXlsx");
     estimateMenu->addAction(tr("Pr&oposal (PDF)..."), m_planSetWidget, &PDFPlanSetWidget::onExportProposalTriggered)->setObjectName("actionEstimatorProposal");
+    QAction* quoteTextAction = estimateMenu->addAction(tr("Copy &Quote Text for QuickBooks"), this, &PDFEstimatorMainWindow::copyQuoteText);
+    quoteTextAction->setObjectName("actionEstimatorCopyQuoteText");
+    quoteTextAction->setToolTip(tr("Copies the quote as lines of a description and an amount to paste into an estimate of QuickBooks"));
+    estimateMenu->addSeparator();
+    QAction* checkAction = estimateMenu->addAction(tr("Chec&k Quote Before Sending..."), this, &PDFEstimatorMainWindow::showQuoteCheck);
+    checkAction->setObjectName("actionEstimatorCheckQuote");
+    checkAction->setToolTip(tr("What to look at before the quote goes out: missing and placeholder prices, missing sheets, addenda, open questions, poles and bases"));
+
+    // Menu of the last step: everything, what leaves the program
+    m_quoteMenu = new QMenu(this);
+    m_quoteMenu->setObjectName("menuEstimatorQuote");
+    m_quoteMenu->setToolTipsVisible(true);
+    for (const char* name : { "actionEstimatorProposal", "actionEstimatorCopyQuoteText", "actionEstimatorBidXlsx" })
+    {
+        m_quoteMenu->addAction(findChild<QAction*>(name));
+    }
+    m_quoteMenu->addSeparator();
+    for (const char* name : { "actionEstimatorExportXlsx", "actionEstimatorExportCsv", "actionEstimatorReports" })
+    {
+        m_quoteMenu->addAction(findChild<QAction*>(name));
+    }
 
     QToolBar* toolBar = addToolBar(tr("Estimate"));
     toolBar->setObjectName("estimatorToolBar");
@@ -537,7 +821,10 @@ void PDFEstimatorMainWindow::updateStartPage()
 {
     const bool isEmpty = m_planSetWidget->getPlanSet().isEmpty();
     m_startWidget->setVisible(isEmpty);
-    m_estimateView->setVisible(!isEmpty);
+    m_estimateWidget->setVisible(!isEmpty);
+
+    // The start page, the guide and the summary tell, what the line of the total did
+    m_totalLabel->hide();
 
     m_recentJobsList->clear();
     for (const QString& fileName : getRecentFiles())
@@ -699,10 +986,749 @@ bool PDFEstimatorMainWindow::askToSaveChanges()
 void PDFEstimatorMainWindow::updateEstimate()
 {
     m_estimate = m_planSetWidget->calculateEstimate();
-    PDFMarkupsListWidget::fillEstimateModel(m_estimateModel, m_estimate);
-    m_estimateView->resizeColumnsToContents();
+    fillEstimateTree();
+
+    // Check of the quote, as the proposal does it
+    m_checkIssues.clear();
+    const pdf::PDFPlanSet& planSet = m_planSetWidget->getPlanSet();
+    if (!planSet.isEmpty() && !m_planSetWidget->isRefreshing())
+    {
+        const pdf::PDFWorksheetJob job = planSet.getJob().worksheet.job.withWording(pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName).quoteWording);
+        m_checkIssues = pdf::PDFQuoteCheck::check(planSet.getJob().worksheet.calculate(m_estimate), job, m_planSetWidget->getQuoteCheckInputs());
+    }
+
     updateTotal();
+    updateSummary();
+    updateSteps();
     updateStartPage();
+}
+
+void PDFEstimatorMainWindow::fillEstimateTree()
+{
+    using Helper = PDFEstimatorWindowHelper;
+
+    // Rows opened by the user stay open
+    std::set<QString> expandedKeys;
+    std::set<QString> collapsedKeys;
+    const bool hadRows = m_estimateModel->rowCount() > 0;
+    std::function<void(const QModelIndex&)> collectExpanded = [&](const QModelIndex& parent)
+    {
+        for (int row = 0; row < m_estimateProxyModel->rowCount(parent); ++row)
+        {
+            const QModelIndex index = m_estimateProxyModel->index(row, 0, parent);
+            if (m_estimateProxyModel->rowCount(index) > 0)
+            {
+                (m_estimateView->isExpanded(index) ? expandedKeys : collapsedKeys).insert(index.data(Helper::RowKeyRole).toString());
+                collectExpanded(index);
+            }
+        }
+    };
+    collectExpanded(QModelIndex());
+
+    m_estimateModel->clear();
+    m_estimateModel->setHorizontalHeaderLabels({ tr("Item"), tr("Quantity"), tr("Unit"), tr("Unit Price"), tr("Total"), tr("Category"), tr("Priced By / Note") });
+
+    const QColor attentionColor = Helper::getAttentionColor();
+    const bool hasSpaces = std::any_of(m_estimate.lines.cbegin(), m_estimate.lines.cend(), [](const pdf::PDFEstimateLine& line) { return !line.space.isEmpty(); });
+    QStandardItem* spaceItem = nullptr;
+    QString currentSpace;
+
+    size_t i = 0;
+    while (i < m_estimate.lines.size())
+    {
+        const pdf::PDFEstimateLine& first = m_estimate.lines[i];
+        size_t end = i + 1;
+        while (end < m_estimate.lines.size() && Helper::isSameTakeoffRow(first, m_estimate.lines[end]))
+        {
+            ++end;
+        }
+
+        QStandardItem* parent = m_estimateModel->invisibleRootItem();
+        if (hasSpaces)
+        {
+            if (!spaceItem || currentSpace != first.space)
+            {
+                currentSpace = first.space;
+                pdf::PDFReal subtotal = 0.0;
+                for (const auto& spaceSubtotal : m_estimate.spaceSubtotals)
+                {
+                    if (spaceSubtotal.first == currentSpace)
+                    {
+                        subtotal = spaceSubtotal.second;
+                        break;
+                    }
+                }
+
+                QStringList texts;
+                texts << (currentSpace.isEmpty() ? tr("(Outside of the spaces)") : currentSpace) << QString() << QString() << QString() << pdf::PDFEstimator::formatCurrency(subtotal);
+                QList<QStandardItem*> row = Helper::createRow(texts, -1, Helper::RowSpace, QStringLiteral("space/") + currentSpace);
+                Helper::setRowBold(row);
+                m_estimateModel->appendRow(row);
+                spaceItem = row.front();
+            }
+            parent = spaceItem;
+        }
+
+        pdf::PDFReal total = 0.0;
+        bool isPriced = false;
+        bool hasPlaceholder = false;
+        int formulaErrorCount = 0;
+        QStringList notes;
+        for (size_t j = i; j < end; ++j)
+        {
+            const pdf::PDFEstimateLine& line = m_estimate.lines[j];
+            total += line.total;
+            isPriced = isPriced || line.priced;
+            hasPlaceholder = hasPlaceholder || line.placeholder;
+            formulaErrorCount += line.formulaErrorCount;
+            if (!line.priced && !line.note.isEmpty() && !notes.contains(line.note))
+            {
+                notes << line.note;
+            }
+        }
+
+        const QString key = QStringLiteral("row/%1/%2/%3/%4").arg(first.space, first.takeoffLabel, first.takeoffUnit, first.assemblyId);
+        QStringList texts;
+        texts << first.takeoffLabel << pdf::PDFMarkupsList::formatValue(first.takeoffQuantity) << first.takeoffUnit;
+        if (isPriced)
+        {
+            texts << (first.takeoffQuantity > 0.0 ? pdf::PDFEstimator::formatCurrency(total / first.takeoffQuantity) : QString());
+            texts << pdf::PDFEstimator::formatCurrency(total) << QString();
+            QString note = first.assemblyName;
+            if (hasPlaceholder)
+            {
+                note = tr("%1 - placeholder prices").arg(note);
+            }
+            if (formulaErrorCount > 0)
+            {
+                note = tr("%1 - formula error").arg(note);
+            }
+            texts << note;
+        }
+        else
+        {
+            texts << QString() << tr("No price") << QString() << (notes.isEmpty() ? tr("Double-click to pick a price") : tr("%1 - double-click to fix it").arg(notes.join(QStringLiteral("; "))));
+        }
+
+        QList<QStandardItem*> takeoffRow = Helper::createRow(texts, int(i), Helper::RowTakeoff, key);
+        takeoffRow.front()->setData(!isPriced, Helper::UnpricedRole);
+        if (!isPriced)
+        {
+            Helper::setRowColor(takeoffRow, attentionColor);
+            Helper::setRowToolTip(takeoffRow, first.assemblyId.isEmpty() ? tr("'%1' has no price: no assembly of the price library has its name. Double-click to pick the assembly pricing it.").arg(first.takeoffLabel)
+                                                                        : tr("The assembly '%1' can't price '%2'. Double-click to edit the assembly.").arg(first.assemblyName, first.takeoffLabel));
+        }
+        else
+        {
+            if (hasPlaceholder || formulaErrorCount > 0)
+            {
+                takeoffRow[Helper::ColumnNote]->setForeground(attentionColor);
+            }
+            Helper::setRowToolTip(takeoffRow, tr("Priced by the assembly '%1'. Open the row to see its material, labor and equipment; double-click to edit the assembly.").arg(first.assemblyName));
+        }
+        if (hasSpaces)
+        {
+            // Rows of a space are not bold, the space is
+        }
+        else
+        {
+            QFont font = takeoffRow.front()->font();
+            font.setBold(true);
+            takeoffRow.front()->setFont(font);
+        }
+        parent->appendRow(takeoffRow);
+
+        for (size_t j = i; j < end; ++j)
+        {
+            const pdf::PDFEstimateLine& line = m_estimate.lines[j];
+            if (!line.priced && line.itemName.isEmpty())
+            {
+                continue;
+            }
+
+            QStringList lineTexts;
+            lineTexts << line.itemName << pdf::PDFMarkupsList::formatValue(line.quantity) << line.unit;
+            lineTexts << (line.priced ? pdf::PDFEstimator::formatCurrency(line.unitCost) : QString());
+            lineTexts << (line.priced ? pdf::PDFEstimator::formatCurrency(line.total) : tr("No price"));
+            lineTexts << pdf::PDFEstimator::getCategoryName(line.category);
+            QString note = line.note;
+            if (line.placeholder)
+            {
+                note = note.isEmpty() ? tr("Placeholder price") : tr("Placeholder price - %1").arg(note);
+            }
+            lineTexts << note;
+
+            QList<QStandardItem*> lineRow = Helper::createRow(lineTexts, int(j), Helper::RowLine, QString());
+            if (!line.priced || line.formulaErrorCount > 0)
+            {
+                Helper::setRowColor(lineRow, attentionColor);
+            }
+            else if (line.placeholder)
+            {
+                lineRow[Helper::ColumnUnitPrice]->setForeground(attentionColor);
+                lineRow[Helper::ColumnNote]->setForeground(attentionColor);
+                Helper::setRowToolTip(lineRow, tr("The price of '%1' is a placeholder - enter the real price in the price library (double-click).").arg(line.itemName));
+            }
+            else if (!line.formula.isEmpty())
+            {
+                Helper::setRowToolTip(lineRow, tr("Quantity = %1 for each markup. Double-click to edit the assembly '%2'.").arg(line.formula, line.assemblyName));
+            }
+            takeoffRow.front()->appendRow(lineRow);
+        }
+
+        i = end;
+    }
+
+    // Spaces are open, takeoff rows as the user has them (or by the check box)
+    const bool showDetails = m_detailsCheckBox->isChecked() || !m_filterEdit->text().trimmed().isEmpty();
+    std::function<void(const QModelIndex&)> restoreExpanded = [&](const QModelIndex& parent)
+    {
+        for (int row = 0; row < m_estimateProxyModel->rowCount(parent); ++row)
+        {
+            const QModelIndex index = m_estimateProxyModel->index(row, 0, parent);
+            if (m_estimateProxyModel->rowCount(index) == 0)
+            {
+                continue;
+            }
+
+            const QString rowKey = index.data(Helper::RowKeyRole).toString();
+            bool isExpanded = index.data(Helper::RowKindRole).toInt() == Helper::RowSpace || showDetails;
+            if (hadRows && expandedKeys.count(rowKey))
+            {
+                isExpanded = true;
+            }
+            else if (hadRows && collapsedKeys.count(rowKey))
+            {
+                isExpanded = false;
+            }
+            m_estimateView->setExpanded(index, isExpanded);
+            restoreExpanded(index);
+        }
+    };
+    restoreExpanded(QModelIndex());
+
+    m_estimateView->expandAll();
+    for (int column = 0; column < Helper::ColumnNote; ++column)
+    {
+        m_estimateView->resizeColumnToContents(column);
+    }
+    m_estimateView->collapseAll();
+    restoreExpanded(QModelIndex());
+    m_estimateView->setColumnWidth(Helper::ColumnItem, std::min(m_estimateView->columnWidth(Helper::ColumnItem) + pdf::PDFWidgetUtils::scaleDPI_x(this, 12), pdf::PDFWidgetUtils::scaleDPI_x(this, 420)));
+}
+
+void PDFEstimatorMainWindow::setDetailsVisible(bool visible)
+{
+    using Helper = PDFEstimatorWindowHelper;
+
+    if (m_detailsCheckBox->isChecked() != visible)
+    {
+        m_detailsCheckBox->setChecked(visible);
+        return;
+    }
+
+    std::function<void(const QModelIndex&)> expand = [&](const QModelIndex& parent)
+    {
+        for (int row = 0; row < m_estimateProxyModel->rowCount(parent); ++row)
+        {
+            const QModelIndex index = m_estimateProxyModel->index(row, 0, parent);
+            const bool isSpace = index.data(Helper::RowKindRole).toInt() == Helper::RowSpace;
+            m_estimateView->setExpanded(index, isSpace || visible);
+            expand(index);
+        }
+    };
+    expand(QModelIndex());
+
+    QSettings settings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName());
+    settings.setValue("Estimator/ShowCostLines", visible);
+}
+
+void PDFEstimatorMainWindow::onEstimateActivated(const QModelIndex& index)
+{
+    using Helper = PDFEstimatorWindowHelper;
+
+    const QModelIndex first = index.siblingAtColumn(0);
+    const int lineIndex = first.data(PDFMarkupsListWidget::EstimateLineIndexRole).toInt();
+    if (lineIndex < 0 || size_t(lineIndex) >= m_estimate.lines.size())
+    {
+        return;
+    }
+
+    // The estimate is computed again by the edit, so the line is copied
+    const pdf::PDFEstimateLine line = m_estimate.lines[lineIndex];
+    if (!line.priced && line.assemblyId.isEmpty() && !pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName).isEmpty() &&
+        first.data(Helper::RowKindRole).toInt() == Helper::RowTakeoff)
+    {
+        // A row without an assembly: the user picks one of the price library
+        priceTakeoffRows();
+        return;
+    }
+
+    editPriceLibrary(&line);
+}
+
+void PDFEstimatorMainWindow::onEstimateContextMenu(const QPoint& point)
+{
+    using Helper = PDFEstimatorWindowHelper;
+
+    const QModelIndex index = m_estimateView->indexAt(point).siblingAtColumn(0);
+    const int lineIndex = index.isValid() ? index.data(PDFMarkupsListWidget::EstimateLineIndexRole).toInt() : -1;
+    const bool hasLine = lineIndex >= 0 && size_t(lineIndex) < m_estimate.lines.size();
+
+    QMenu menu(this);
+    menu.setObjectName("menuEstimatorEstimateContext");
+    if (hasLine)
+    {
+        const pdf::PDFEstimateLine line = m_estimate.lines[lineIndex];
+        if (!line.priced && line.assemblyId.isEmpty())
+        {
+            menu.addAction(tr("Pick a Price for '%1'...").arg(line.takeoffLabel), this, &PDFEstimatorMainWindow::priceTakeoffRows);
+            menu.addAction(tr("Create an Assembly for '%1'...").arg(line.takeoffLabel), this, [this, line]() { editPriceLibrary(&line); });
+        }
+        else
+        {
+            menu.addAction(tr("Edit Assembly '%1'...").arg(line.assemblyName), this, [this, line]() { editPriceLibrary(&line); });
+        }
+        menu.addAction(tr("Change Quantity or Price for This Job..."), m_planSetWidget, &PDFPlanSetWidget::onEditWorksheetTriggered)
+            ->setToolTip(tr("The estimate worksheet changes this job only, the price library stays as it is"));
+        menu.addSeparator();
+    }
+    menu.addAction(tr("Open All Rows"), this, [this]() { setDetailsVisible(true); });
+    menu.addAction(tr("Close All Rows"), this, [this]() { setDetailsVisible(false); });
+    menu.setToolTipsVisible(true);
+    menu.exec(m_estimateView->viewport()->mapToGlobal(point));
+}
+
+QWidget* PDFEstimatorMainWindow::createStepBar()
+{
+    QFrame* bar = new QFrame(this);
+    bar->setObjectName("estimatorStepBar");
+    bar->setFrameShape(QFrame::NoFrame);
+    bar->setAutoFillBackground(true);
+    QPalette barPalette = bar->palette();
+    barPalette.setColor(QPalette::Window, barPalette.color(QPalette::Base));
+    bar->setPalette(barPalette);
+
+    QHBoxLayout* layout = new QHBoxLayout(bar);
+    const int margin = pdf::PDFWidgetUtils::scaleDPI_x(this, 6);
+    layout->setContentsMargins(margin, margin / 2, margin, margin / 2);
+    layout->setSpacing(0);
+
+    const std::array<const char*, size_t(Step::Count)> objectNames = { "estimatorStepPlans", "estimatorStepPrices", "estimatorStepJobDetails", "estimatorStepCheck", "estimatorStepQuote" };
+    const int iconSize = pdf::PDFWidgetUtils::scaleDPI_x(this, 28);
+    for (size_t i = 0; i < size_t(Step::Count); ++i)
+    {
+        if (i > 0)
+        {
+            QLabel* arrow = new QLabel(QString(QChar(0x203A)), bar);
+            QFont arrowFont = arrow->font();
+            arrowFont.setPointSizeF(arrowFont.pointSizeF() * 1.6);
+            arrow->setFont(arrowFont);
+            arrow->setEnabled(false);
+            layout->addWidget(arrow);
+        }
+
+        QToolButton* button = new QToolButton(bar);
+        button->setObjectName(objectNames[i]);
+        button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        button->setAutoRaise(true);
+        button->setIconSize(QSize(iconSize, iconSize));
+        button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        button->setMinimumWidth(1);
+        const Step step = Step(i);
+        connect(button, &QToolButton::clicked, this, [this, step]() { activateStep(step); });
+        layout->addWidget(button, 1);
+        m_stepButtons[i] = button;
+    }
+
+    m_stepButtons[size_t(Step::Plans)]->setToolTip(tr("The PDF files of the job and their takeoff, counted and measured in PDF4QT Editor"));
+    m_stepButtons[size_t(Step::Prices)]->setToolTip(tr("Every takeoff item needs an assembly of the price library with real prices"));
+    m_stepButtons[size_t(Step::JobDetails)]->setToolTip(tr("Estimate worksheet of this job: lines not on the plan, quantities and prices of this job, alternates and options, "
+                                                           "markups, bond and contingency, and the texts of the proposal"));
+    m_stepButtons[size_t(Step::Check)]->setToolTip(tr("What to look at before the quote goes out"));
+    m_stepButtons[size_t(Step::Quote)]->setToolTip(tr("Proposal as a PDF file, the quote text for QuickBooks, the bid and the estimate in Excel, reports"));
+    return bar;
+}
+
+PDFEstimatorMainWindow::Step PDFEstimatorMainWindow::getNextStep() const
+{
+    for (Step step : { Step::Plans, Step::Prices, Step::JobDetails, Step::Check })
+    {
+        if (m_stepInfos[size_t(step)].state != StepState::Done)
+        {
+            return step;
+        }
+    }
+    return Step::Quote;
+}
+
+void PDFEstimatorMainWindow::updateSteps()
+{
+    const pdf::PDFPlanSet& planSet = m_planSetWidget->getPlanSet();
+    const bool isEmpty = planSet.isEmpty();
+    const bool libraryEmpty = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName).isEmpty();
+    const int markupCount = int(m_planSetWidget->getMarkups().size());
+
+    // Plans
+    StepInfo& plans = m_stepInfos[size_t(Step::Plans)];
+    if (isEmpty)
+    {
+        plans = { StepState::ToDo, tr("Open the plans with the takeoff") };
+    }
+    else if (m_planSetWidget->isRefreshing())
+    {
+        plans = { StepState::ToDo, tr("Reading the plans...") };
+    }
+    else if (markupCount == 0)
+    {
+        plans = { StepState::Attention, tr("No takeoff in the plans yet") };
+    }
+    else
+    {
+        plans = { StepState::Done, tr("%1, %2").arg(tr("%n file(s)", nullptr, int(planSet.getFileCount())), tr("%n markup(s)", nullptr, markupCount)) };
+    }
+
+    // Prices
+    StepInfo& prices = m_stepInfos[size_t(Step::Prices)];
+    if (libraryEmpty)
+    {
+        prices = { StepState::Attention, tr("The price library is empty") };
+    }
+    else if (isEmpty || plans.state != StepState::Done)
+    {
+        prices = { StepState::ToDo, tr("Price library") };
+    }
+    else if (m_estimate.unpricedCount > 0)
+    {
+        prices = { StepState::Attention, tr("%n item(s) without a price", nullptr, m_estimate.unpricedCount) };
+    }
+    else if (m_estimate.formulaErrorCount > 0)
+    {
+        prices = { StepState::Attention, tr("%n formula error(s)", nullptr, m_estimate.formulaErrorCount) };
+    }
+    else if (m_estimate.placeholderCount > 0)
+    {
+        prices = { StepState::Attention, tr("%n placeholder price(s)", nullptr, m_estimate.placeholderCount) };
+    }
+    else
+    {
+        prices = { StepState::Done, tr("Everything has a price") };
+    }
+
+    // Job details
+    StepInfo& details = m_stepInfos[size_t(Step::JobDetails)];
+    const pdf::PDFEstimateWorksheet worksheet = planSet.getJob().worksheet;
+    if (isEmpty)
+    {
+        details = { StepState::Disabled, tr("Lines, markups, proposal texts") };
+    }
+    else if (worksheet.isEmpty())
+    {
+        details = { StepState::ToDo, tr("Add lines, markups and texts") };
+    }
+    else
+    {
+        details = { StepState::Done, tr("Bid %1").arg(pdf::PDFEstimator::formatCurrency(worksheet.calculate(m_estimate).total)) };
+    }
+
+    // Check
+    StepInfo& check = m_stepInfos[size_t(Step::Check)];
+    const int errorCount = int(std::count_if(m_checkIssues.cbegin(), m_checkIssues.cend(), [](const pdf::PDFQuoteCheckIssue& issue) { return issue.severity == pdf::PDFQuoteCheckIssue::Severity::Error; }));
+    const int warningCount = int(m_checkIssues.size()) - errorCount;
+    if (isEmpty)
+    {
+        check = { StepState::Disabled, tr("Before sending") };
+    }
+    else if (errorCount > 0)
+    {
+        check = { StepState::Attention, tr("%n problem(s) to solve", nullptr, errorCount) };
+    }
+    else if (warningCount > 0)
+    {
+        check = { StepState::Attention, tr("%n thing(s) to look at", nullptr, warningCount) };
+    }
+    else
+    {
+        check = { StepState::Done, tr("Ready to send") };
+    }
+
+    // Quote
+    m_stepInfos[size_t(Step::Quote)] = { isEmpty ? StepState::Disabled : StepState::ToDo, tr("Proposal, QuickBooks, Excel") };
+
+    const std::array<QString, size_t(Step::Count)> names = { tr("Plans"), tr("Prices"), tr("Job Details"), tr("Check"), tr("Quote") };
+    const Step nextStep = getNextStep();
+    for (size_t i = 0; i < size_t(Step::Count); ++i)
+    {
+        const StepInfo& info = m_stepInfos[i];
+        const bool isNext = Step(i) == nextStep && info.state != StepState::Disabled;
+        QToolButton* button = m_stepButtons[i];
+        button->setText(QStringLiteral(" %1\n %2").arg(names[i], info.text));
+        button->setIcon(PDFEstimatorWindowHelper::createStepIcon(this, info.state, int(i) + 1, isNext));
+        button->setEnabled(info.state != StepState::Disabled);
+        QFont font = this->font();
+        font.setBold(isNext);
+        button->setFont(font);
+    }
+}
+
+void PDFEstimatorMainWindow::activateStep(Step step)
+{
+    const pdf::PDFPlanSet& planSet = m_planSetWidget->getPlanSet();
+    switch (step)
+    {
+        case Step::Plans:
+        {
+            if (planSet.isEmpty())
+            {
+                onOpenTriggered();
+            }
+            else
+            {
+                m_tabWidget->setCurrentWidget(m_planSetWidget);
+            }
+            break;
+        }
+
+        case Step::Prices:
+        {
+            m_tabWidget->setCurrentIndex(0);
+            if (!pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName).isEmpty() && !PDFPriceTakeoffDialog::getUnpricedRows(m_estimate).empty())
+            {
+                priceTakeoffRows();
+            }
+            else
+            {
+                editPriceLibrary();
+            }
+            break;
+        }
+
+        case Step::JobDetails:
+        {
+            if (!planSet.isEmpty())
+            {
+                m_planSetWidget->onEditWorksheetTriggered();
+            }
+            break;
+        }
+
+        case Step::Check:
+        {
+            if (!planSet.isEmpty())
+            {
+                showQuoteCheck();
+            }
+            break;
+        }
+
+        case Step::Quote:
+        {
+            if (!planSet.isEmpty())
+            {
+                QToolButton* button = m_stepButtons[size_t(Step::Quote)];
+                m_quoteMenu->popup(button->mapToGlobal(QPoint(0, button->height())));
+            }
+            break;
+        }
+
+        default:
+            break;
+    }
+}
+
+void PDFEstimatorMainWindow::showQuoteCheck()
+{
+    if (m_planSetWidget->getPlanSet().isEmpty())
+    {
+        QMessageBox::information(this, tr("Check Quote"), tr("Open a PDF file with the takeoff or a job first."));
+        return;
+    }
+
+    QDialog dialog(this);
+    dialog.setObjectName("estimatorQuoteCheckDialog");
+    dialog.setWindowTitle(tr("Check Quote Before Sending"));
+
+    const int errorCount = int(std::count_if(m_checkIssues.cbegin(), m_checkIssues.cend(), [](const pdf::PDFQuoteCheckIssue& issue) { return issue.severity == pdf::PDFQuoteCheckIssue::Severity::Error; }));
+    QLabel* label = new QLabel(&dialog);
+    label->setObjectName("estimatorQuoteCheckLabel");
+    label->setWordWrap(true);
+    if (m_checkIssues.empty())
+    {
+        label->setText(tr("<b>No problems found.</b> The quote is ready to send."));
+    }
+    else if (errorCount > 0)
+    {
+        label->setText(tr("<b>The quote is not ready.</b> Solve the problems marked in red; look at the others before you send the quote."));
+    }
+    else
+    {
+        label->setText(tr("<b>Look at these before you send the quote.</b> None of them stops the proposal."));
+    }
+
+    QListWidget* list = new QListWidget(&dialog);
+    list->setObjectName("estimatorQuoteCheckList");
+    list->setWordWrap(true);
+    list->setSelectionMode(QAbstractItemView::NoSelection);
+    list->setFocusPolicy(Qt::NoFocus);
+    list->setVisible(!m_checkIssues.empty());
+    for (const pdf::PDFQuoteCheckIssue& issue : m_checkIssues)
+    {
+        const bool isError = issue.severity == pdf::PDFQuoteCheckIssue::Severity::Error;
+        QListWidgetItem* item = new QListWidgetItem(style()->standardIcon(isError ? QStyle::SP_MessageBoxCritical : QStyle::SP_MessageBoxWarning), issue.message, list);
+        if (isError)
+        {
+            item->setForeground(QColor(198, 40, 40));
+        }
+    }
+
+    // What solves the problems
+    enum class Action { None, Prices, Worksheet, Plans, Proposal };
+    Action action = Action::None;
+    QDialogButtonBox* buttonBox = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    auto addButton = [&](const QString& text, const char* objectName, const QString& toolTip, Action buttonAction)
+    {
+        QPushButton* button = buttonBox->addButton(text, QDialogButtonBox::ActionRole);
+        button->setObjectName(objectName);
+        button->setToolTip(toolTip);
+        connect(button, &QPushButton::clicked, &dialog, [&action, &dialog, buttonAction]() { action = buttonAction; dialog.accept(); });
+    };
+    if (m_estimate.unpricedCount > 0 || m_estimate.placeholderCount > 0)
+    {
+        addButton(tr("Fix Prices..."), "estimatorQuoteCheckPricesButton", tr("Pick the assemblies of the items without a price, or enter the real prices in the price library"), Action::Prices);
+    }
+    addButton(tr("Job Details..."), "estimatorQuoteCheckWorksheetButton", tr("Addenda, open questions, drawings and revision, not-to-exceed quantities and excluded lines are in the estimate worksheet"), Action::Worksheet);
+    addButton(tr("Plans and Takeoff"), "estimatorQuoteCheckPlansButton", tr("Sheets, markups and counts of the job"), Action::Plans);
+    addButton(tr("Write Proposal..."), "estimatorQuoteCheckProposalButton", tr("Proposal as a PDF file"), Action::Proposal);
+    connect(buttonBox, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+
+    QVBoxLayout* layout = new QVBoxLayout(&dialog);
+    layout->addWidget(label);
+    layout->addWidget(list, 1);
+    layout->addWidget(buttonBox);
+    dialog.resize(pdf::PDFWidgetUtils::scaleDPI(this, QSize(640, m_checkIssues.empty() ? 140 : 360)));
+
+    if (dialog.exec() != QDialog::Accepted)
+    {
+        return;
+    }
+
+    switch (action)
+    {
+        case Action::Prices:
+            activateStep(Step::Prices);
+            break;
+
+        case Action::Worksheet:
+            activateStep(Step::JobDetails);
+            break;
+
+        case Action::Plans:
+            activateStep(Step::Plans);
+            break;
+
+        case Action::Proposal:
+            m_planSetWidget->onExportProposalTriggered();
+            break;
+
+        default:
+            break;
+    }
+}
+
+bool PDFEstimatorMainWindow::copyQuoteText()
+{
+    const pdf::PDFPlanSet& planSet = m_planSetWidget->getPlanSet();
+    if (planSet.isEmpty())
+    {
+        QMessageBox::information(this, tr("Copy Quote Text"), tr("Open a PDF file with the takeoff or a job first."));
+        return false;
+    }
+
+    const pdf::PDFWorksheetResult bid = planSet.getJob().worksheet.calculate(m_estimate);
+    if (bid.hasPlaceholders())
+    {
+        QMessageBox::warning(this, tr("Copy Quote Text"), bid.getPlaceholderError());
+        return false;
+    }
+
+    const pdf::PDFWorksheetJob job = planSet.getJob().worksheet.job.withWording(pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName).quoteWording);
+    QGuiApplication::clipboard()->setText(pdf::PDFEstimateWorksheet::createQuoteText(bid, job));
+    statusBar()->showMessage(tr("The quote text is in the clipboard - paste it into the estimate of QuickBooks."), 10000);
+    return true;
+}
+
+void PDFEstimatorMainWindow::updateSummary()
+{
+    using Helper = PDFEstimatorWindowHelper;
+
+    const pdf::PDFPlanSet& planSet = m_planSetWidget->getPlanSet();
+    if (planSet.isEmpty())
+    {
+        m_summaryLabel->clear();
+        return;
+    }
+
+    const QString attention = Helper::getAttentionColor().name();
+    QString html = QStringLiteral("<h3>%1</h3><table width=\"100%\" cellspacing=\"0\" cellpadding=\"2\">").arg(tr("Estimate").toHtmlEscaped());
+    for (size_t i = 0; i < m_estimate.categoryTotals.size(); ++i)
+    {
+        if (m_estimate.categoryTotals[i] != 0.0)
+        {
+            html += Helper::createSummaryRow(pdf::PDFEstimator::getCategoryName(pdf::PDFCostCategory(i)), pdf::PDFEstimator::formatCurrency(m_estimate.categoryTotals[i]));
+        }
+    }
+    html += Helper::createSummaryRow(tr("Subtotal"), pdf::PDFEstimator::formatCurrency(m_estimate.subtotal), true);
+    html += Helper::createSummaryRow(tr("Sales tax on material (%1 %)").arg(pdf::PDFMarkupsList::formatValue(m_estimate.materialTaxPercent)), pdf::PDFEstimator::formatCurrency(m_estimate.tax));
+    html += Helper::createSummaryRow(tr("Overhead and profit (%1 %)").arg(pdf::PDFMarkupsList::formatValue(m_estimate.markupPercent)), pdf::PDFEstimator::formatCurrency(m_estimate.markup));
+    html += QStringLiteral("</table><hr/><table width=\"100%\" cellspacing=\"0\" cellpadding=\"2\">");
+    html += Helper::createSummaryRow(tr("Total"), pdf::PDFEstimator::formatCurrency(m_estimate.total), true);
+    if (m_estimate.laborHours > 0.0)
+    {
+        html += Helper::createSummaryRow(tr("Labor"), tr("%1 hr").arg(pdf::PDFMarkupsList::formatValue(m_estimate.laborHours)));
+    }
+    html += QStringLiteral("</table>");
+
+    const pdf::PDFEstimateWorksheet worksheet = planSet.getJob().worksheet;
+    if (!worksheet.isEmpty())
+    {
+        const pdf::PDFWorksheetResult bid = worksheet.calculate(m_estimate);
+        html += QStringLiteral("<h3>%1</h3><p style=\"font-size:x-large\"><b>%2</b></p><p>%3</p>")
+                .arg(tr("Bid of this job").toHtmlEscaped(), pdf::PDFEstimator::formatCurrency(bid.total).toHtmlEscaped(),
+                     tr("The estimate with the changes of the <a href=\"worksheet\">job details</a>: extra lines, quantities and prices of this job, markups, bond and contingency."));
+    }
+    else
+    {
+        html += QStringLiteral("<p>%1</p>").arg(tr("The bid is the estimate, until you change it in the <a href=\"worksheet\">job details</a>: extra lines, markups, alternates, bond and contingency."));
+    }
+
+    // What needs attention
+    QStringList warnings;
+    if (m_estimate.unpricedCount > 0)
+    {
+        warnings << tr("%n takeoff item(s) without a price - <a href=\"prices\">pick their prices</a>", nullptr, m_estimate.unpricedCount);
+    }
+    if (m_estimate.formulaErrorCount > 0)
+    {
+        warnings << tr("%n formula error(s) - see the orange lines", nullptr, m_estimate.formulaErrorCount);
+    }
+    if (m_estimate.placeholderCount > 0)
+    {
+        warnings << tr("%n line(s) priced by placeholder prices - no final quote until they are <a href=\"prices\">replaced</a>", nullptr, m_estimate.placeholderCount);
+    }
+    if (!m_checkIssues.empty())
+    {
+        warnings << tr("<a href=\"check\">%n thing(s) to check</a> before sending", nullptr, int(m_checkIssues.size()));
+    }
+    if (!warnings.isEmpty())
+    {
+        html += QStringLiteral("<h3>%1</h3>").arg(tr("Needs attention").toHtmlEscaped());
+        for (const QString& warning : warnings)
+        {
+            html += QStringLiteral("<p style=\"color:%1\">%2</p>").arg(attention, warning);
+        }
+    }
+
+    m_summaryLabel->setText(html);
 }
 
 void PDFEstimatorMainWindow::updateTotal()
@@ -731,6 +1757,10 @@ void PDFEstimatorMainWindow::updateTotal()
         if (m_estimate.formulaErrorCount > 0)
         {
             text += QStringLiteral("    ") + tr("%n formula error(s) - see the lines marked with the error", nullptr, m_estimate.formulaErrorCount);
+        }
+        if (m_estimate.placeholderCount > 0)
+        {
+            text += QStringLiteral("    ") + tr("%n line(s) priced by placeholder prices - no final quote until they are replaced", nullptr, m_estimate.placeholderCount);
         }
 
         const pdf::PDFEstimateWorksheet worksheet = planSet.getJob().worksheet;
@@ -867,6 +1897,20 @@ void PDFEstimatorMainWindow::editPriceLibrary(const pdf::PDFEstimateLine* line)
     }
 
     setPriceLibrary(dialog.getLibrary());
+}
+
+void PDFEstimatorMainWindow::showPoleCounts()
+{
+    const pdf::PDFEstimateLibrary library = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName);
+    PDFPoleCountsDialog dialog(pdf::PDFPoleCounts::calculate(m_planSetWidget->getPricedMarkups(library)), this);
+    dialog.exec();
+}
+
+void PDFEstimatorMainWindow::showCircuitSizes()
+{
+    const pdf::PDFEstimateLibrary library = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName);
+    PDFCircuitSizingDialog dialog(pdf::PDFVoltageDrop::sizeCircuits(m_planSetWidget->getPricedMarkups(library), library.wireSizing), library.wireSizing, this);
+    dialog.exec();
 }
 
 void PDFEstimatorMainWindow::showReports()
