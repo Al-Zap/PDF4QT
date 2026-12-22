@@ -57,6 +57,7 @@ class PDFAction;
 class PDFWidget;
 class PDFCMSManager;
 class PDFToolManager;
+class PDFWorkingArea;
 class PDFWidgetFormManager;
 class PDFWidgetAnnotationManager;
 class PDFDrawWidgetProxy;
@@ -177,6 +178,10 @@ public:
         WriteBackToSheets,
         LevelPage,
         CropAsNewPage,
+        WorkingArea,
+        WorkingAreaAllPages,
+        ClearWorkingArea,
+        HideOutsideWorkingArea,
         FlipPageHorizontally,
         FlipPageVertically,
         HeaderFooter,
@@ -410,6 +415,7 @@ public:
 
     pdf::PDFWidget* getPdfWidget() const { return m_pdfWidget; }
     pdf::PDFToolManager* getToolManager() const { return  m_toolManager; }
+    pdf::PDFWorkingArea* getWorkingArea() const { return m_workingArea; }
     PDFRecentFileManager* getRecentFileManager() const { return m_recentFileManager; }
     PDFViewerSettings* getSettings() const { return m_settings; }
     pdf::PDFDocument* getDocument() const { return m_pdfDocument.data(); }
@@ -577,6 +583,9 @@ private:
     void onLevelPageRequested(pdf::PDFInteger pageIndex, QPointF first, QPointF second);
     void onCropAsNewPageRequested(pdf::PDFInteger pageIndex, QRectF pageRectangle);
     void onActionFlipPageTriggered(bool horizontal);
+    void onWorkingAreaPicked(pdf::PDFInteger pageIndex, QRectF pageRectangle);
+    void onActionWorkingAreaAllPagesTriggered();
+    void updateWorkingAreaActions();
     void applyPageTransform(const pdf::PDFPageTransform::Result& result, const QString& message);
     void onActionHeaderFooterTriggered();
     void onActionBatesNumberingTriggered();
@@ -714,6 +723,7 @@ private:
 
     pdf::PDFCMSManager* m_CMSManager;
     pdf::PDFToolManager* m_toolManager;
+    pdf::PDFWorkingArea* m_workingArea = nullptr;
     pdf::PDFWidgetAnnotationManager* m_annotationManager;
     DocumentModifiedFilter m_documentModifiedFilter;
     pdf::PDFWidgetFormManager* m_formManager;

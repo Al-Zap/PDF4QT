@@ -584,6 +584,28 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     cropAsNewPageAction->setToolTip(tr("Crop as New Page: drag a rectangle over an area of the sheet - a new page after the sheet shows only the area, as vectors at the same scale"));
     ui->menuInsert->addAction(cropAsNewPageAction);
     m_actionManager->setAction(PDFActionManager::CropAsNewPage, cropAsNewPageAction);
+    QAction* workingAreaAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-working-area")), tr("&Working Area"), this);
+    workingAreaAction->setObjectName("actionWorkingArea");
+    workingAreaAction->setCheckable(true);
+    workingAreaAction->setToolTip(tr("Working Area: drag a rectangle over the part of the sheet you are working on - the view zooms to it and the rest of the sheet is dimmed (the document is not changed)"));
+    ui->menuInsert->addAction(workingAreaAction);
+    m_actionManager->setAction(PDFActionManager::WorkingArea, workingAreaAction);
+    QAction* workingAreaAllPagesAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-working-area-all")), tr("Use Working Area on &All Pages"), this);
+    workingAreaAllPagesAction->setObjectName("actionWorkingAreaAllPages");
+    workingAreaAllPagesAction->setToolTip(tr("Use the working area of the current sheet on all sheets (sheets of a set share the title block and the drawing area)"));
+    ui->menuInsert->addAction(workingAreaAllPagesAction);
+    m_actionManager->setAction(PDFActionManager::WorkingAreaAllPages, workingAreaAllPagesAction);
+    QAction* clearWorkingAreaAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-working-area-clear")), tr("Clear Working Area"), this);
+    clearWorkingAreaAction->setObjectName("actionClearWorkingArea");
+    clearWorkingAreaAction->setToolTip(tr("Show the whole sheets again"));
+    ui->menuInsert->addAction(clearWorkingAreaAction);
+    m_actionManager->setAction(PDFActionManager::ClearWorkingArea, clearWorkingAreaAction);
+    QAction* hideOutsideWorkingAreaAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-working-area-hide")), tr("Hide Outside of Working Area"), this);
+    hideOutsideWorkingAreaAction->setObjectName("actionHideOutsideWorkingArea");
+    hideOutsideWorkingAreaAction->setCheckable(true);
+    hideOutsideWorkingAreaAction->setToolTip(tr("Hide the sheet outside of the working area completely instead of dimming it"));
+    ui->menuInsert->addAction(hideOutsideWorkingAreaAction);
+    m_actionManager->setAction(PDFActionManager::HideOutsideWorkingArea, hideOutsideWorkingAreaAction);
     QAction* flipPageHorizontallyAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-page-flip-horizontal")), tr("Flip Page &Horizontally"), this);
     flipPageHorizontallyAction->setObjectName("actionFlipPageHorizontally");
     flipPageHorizontallyAction->setToolTip(tr("Mirror the drawing of the current page and its markups left to right"));
@@ -1350,6 +1372,12 @@ void PDFEditorMainWindow::createRibbon()
     group->addLargeAction(m_actionManager->getAction(PDFActionManager::CropAsNewPage), tr("Crop as New Page"));
     group->addSmallAction(m_actionManager->getAction(PDFActionManager::FlipPageHorizontally), tr("Flip Horizontal"));
     group->addSmallAction(m_actionManager->getAction(PDFActionManager::FlipPageVertically), tr("Flip Vertical"));
+
+    group = m_ribbon->getGroup("pages", "workingArea", tr("Working Area"));
+    group->addLargeAction(m_actionManager->getAction(PDFActionManager::WorkingArea), tr("Working Area"));
+    group->addSmallAction(m_actionManager->getAction(PDFActionManager::WorkingAreaAllPages), tr("All Pages"));
+    group->addSmallAction(m_actionManager->getAction(PDFActionManager::HideOutsideWorkingArea), tr("Hide Outside"));
+    group->addSmallAction(m_actionManager->getAction(PDFActionManager::ClearWorkingArea), tr("Clear Area"));
 
     group = m_ribbon->getGroup("pages", "setup", tr("Page Setup"));
     group->addLargeAction(ui->actionPageGeometry);

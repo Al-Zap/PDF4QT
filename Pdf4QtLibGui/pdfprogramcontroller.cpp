@@ -23,6 +23,7 @@
 #include "pdfprogramcontroller.h"
 #include "pdfprintdialog.h"
 #include "pdfdrawwidget.h"
+#include "pdfworkingarea.h"
 #include "pdfannotation.h"
 #include "pdfform.h"
 #include "pdfdocumentwriter.h"
@@ -1381,6 +1382,27 @@ void PDFProgramController::initializeToolManager()
         m_toolManager->addTool(levelPageTool);
         connect(levelPageTool, &pdf::PDFLevelPageTool::lineLevelRequested, this, &PDFProgramController::onLevelPageRequested);
     }
+    m_workingArea = new pdf::PDFWorkingArea(m_pdfWidget->getDrawWidgetProxy(), this);
+    connect(m_workingArea, &pdf::PDFWorkingArea::areasChanged, this, &PDFProgramController::updateWorkingAreaActions);
+    if (QAction* action = m_actionManager->getAction(PDFActionManager::WorkingArea))
+    {
+        pdf::PDFWorkingAreaTool* workingAreaTool = new pdf::PDFWorkingAreaTool(m_pdfWidget->getDrawWidgetProxy(), action, this);
+        m_toolManager->addTool(workingAreaTool);
+        connect(workingAreaTool, &pdf::PDFWorkingAreaTool::areaPicked, this, &PDFProgramController::onWorkingAreaPicked);
+    }
+    if (QAction* action = m_actionManager->getAction(PDFActionManager::WorkingAreaAllPages))
+    {
+        connect(action, &QAction::triggered, this, &PDFProgramController::onActionWorkingAreaAllPagesTriggered);
+    }
+    if (QAction* action = m_actionManager->getAction(PDFActionManager::ClearWorkingArea))
+    {
+        connect(action, &QAction::triggered, m_workingArea, &pdf::PDFWorkingArea::clear);
+    }
+    if (QAction* action = m_actionManager->getAction(PDFActionManager::HideOutsideWorkingArea))
+    {
+        connect(action, &QAction::toggled, this, [this](bool checked) { m_workingArea->setMode(checked ? pdf::PDFWorkingArea::Mode::Hide : pdf::PDFWorkingArea::Mode::Dim); });
+    }
+    updateWorkingAreaActions();
     if (QAction* action = m_actionManager->getAction(PDFActionManager::CropAsNewPage))
     {
         pdf::PDFCropAsNewPageTool* cropAsNewPageTool = new pdf::PDFCropAsNewPageTool(m_pdfWidget->getDrawWidgetProxy(), action, this);
@@ -2598,6 +2620,36 @@ void PDFProgramController::onCropAsNewPageRequested(pdf::PDFInteger pageIndex, Q
     {
         m_pdfWidget->getDrawWidgetProxy()->goToPage(result.pageIndex);
     }
+}
+
+void PDFProgramController::onWorkingAreaPicked(pdf::PDFInteger pageIndex, QRectF pageRectangle)
+{
+    m_workingArea->setArea(pageIndex, pageRectangle);
+    m_workingArea->zoomToArea(pageIndex);
+    m_mainWindow->statusBar()->showMessage(tr("Working area set. Use on All Pages applies it to the other sheets, Clear Area shows the whole sheets again."), 8000);
+}
+
+void PDFProgramController::onActionWorkingAreaAllPagesTriggered()
+{
+    const std::vector<pdf::PDFInteger> currentPages = m_pdfWidget->getDrawWidget()->getCurrentPages();
+    for (pdf::PDFInteger pageIndex : currentPages)
+    {
+        const QRectF area = m_workingArea->getArea(pageIndex);
+        if (!area.isEmpty())
+        {
+            m_workingArea->setAreaOfAllPages(area, true);
+            return;
+        }
+    }
+
+    QMessageBox::information(m_mainWindow, tr("Working Area"), tr("Drag a working area over the current sheet first, then it can be used on all pages."));
+}
+
+void PDFProgramController::updateWorkingAreaActions()
+{
+    const bool hasArea = m_workingArea && m_workingArea->hasAnyArea();
+    m_actionManager->setEnabled(PDFActionManager::WorkingAreaAllPages, hasArea);
+    m_actionManager->setEnabled(PDFActionManager::ClearWorkingArea, hasArea);
 }
 
 void PDFProgramController::onActionFlipPageTriggered(bool horizontal)
@@ -3995,6 +4047,10 @@ void PDFProgramController::onDocumentReadingFinished()
             m_pdfDocument = qMove(result.document);
             m_signatures = qMove(result.signatures);
             pdf::PDFModifiedDocument document(m_pdfDocument, m_optionalContentActivity);
+            if (m_workingArea)
+            {
+                m_workingArea->clear();
+            }
             setDocument(document, m_signatures, true);
 
             if (m_formManager)
@@ -4242,6 +4298,10 @@ void PDFProgramController::closeDocument()
     removeRecoveryCopy(m_fileInfo.originalFileName);
 
     m_signatures.clear();
+    if (m_workingArea)
+    {
+        m_workingArea->clear();
+    }
     setDocument(pdf::PDFModifiedDocument(), {}, true);
     m_pdfDocument.reset();
     updateActionsAvailability();

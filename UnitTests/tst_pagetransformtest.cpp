@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "pdfpagetransform.h"
+#include "pdfworkingarea.h"
 #include "pdfannotation.h"
 #include "pdfcms.h"
 #include "pdfconstants.h"
@@ -85,6 +86,8 @@ private slots:
     void cropRefused();
     void writeAndRead();
     void toolsInEditor();
+    void workingArea();
+    void workingAreaInEditor();
     void realDocument();
 
 private:
@@ -92,7 +95,7 @@ private:
     static constexpr qreal SLANT = 4.0;
 
     /// Page 1224 x 792 with a frame and a long slanted line from (100, 400) of the page space
-    static pdf::PDFDocument createDocument(int pageCount = 1);
+    static pdf::PDFDocument createDocument(int pageCount = 1, qreal penWidth = 2.0);
     static pdf::PDFDocument addLabels(const pdf::PDFDocument& document, const QStringList& labels);
     static pdf::PDFDocument addMarkups(const pdf::PDFDocument& document);
     static QPointF getLineEnd();
@@ -114,14 +117,14 @@ QPointF PageTransformTest::getLineEnd()
     return QPointF(100.0, 400.0) + 1000.0 * QPointF(std::cos(qDegreesToRadians(SLANT)), std::sin(qDegreesToRadians(SLANT)));
 }
 
-pdf::PDFDocument PageTransformTest::createDocument(int pageCount)
+pdf::PDFDocument PageTransformTest::createDocument(int pageCount, qreal penWidth)
 {
     pdf::PDFDocumentBuilder builder;
     for (int i = 0; i < pageCount; ++i)
     {
         pdf::PDFPageContentStreamBuilder contentBuilder(&builder);
         QPainter* painter = contentBuilder.beginNewPage(QRectF(0, 0, 1224, 792));
-        painter->setPen(QPen(Qt::black, 2.0));
+        painter->setPen(QPen(Qt::black, penWidth));
         painter->drawRect(QRectF(150, 150, 300, 200));
 
         // Painter coordinates go down, the page space goes up
@@ -776,6 +779,226 @@ void PageTransformTest::toolsInEditor()
     QCOMPARE(pdf::PDFOCRPagePreparer::getPageLabel(controller->getDocument(), 1), QString("Enlarged Plan"));
     const QRectF box = controller->getDocument()->getCatalog()->getPage(1)->getMediaBox();
     QVERIFY2(qAbs(box.width() - 400.0) < 15.0 && qAbs(box.height() - 260.0) < 15.0, qPrintable(QString("%1 x %2").arg(box.width()).arg(box.height())));
+}
+
+void PageTransformTest::workingArea()
+{
+    pdf::PDFDocument document = createDocument(3);
+    pdf::PDFCMSManager cms(nullptr);
+    pdf::PDFWidget widget(&cms, pdf::RendererEngine::QPainter, nullptr);
+    pdf::PDFDrawWidgetProxy* proxy = widget.getDrawWidgetProxy();
+    widget.setDocument(pdf::PDFModifiedDocument(&document, nullptr), {});
+
+    pdf::PDFWorkingArea area(proxy, nullptr);
+    QSignalSpy changedSpy(&area, &pdf::PDFWorkingArea::areasChanged);
+    QVERIFY(!area.hasAnyArea());
+    QVERIFY(area.getArea(0).isEmpty());
+    QVERIFY(!area.zoomToArea(0));
+
+    // Own area of a page (normalized)
+    area.setArea(1, QRectF(QPointF(500, 400), QPointF(100, 100)));
+    QCOMPARE(area.getArea(1), QRectF(100, 100, 400, 300));
+    QVERIFY(area.hasOwnArea(1));
+    QVERIFY(!area.hasOwnArea(0));
+    QVERIFY(area.getArea(0).isEmpty());
+    QVERIFY(area.hasAnyArea());
+    QCOMPARE(changedSpy.count(), 1);
+
+    // Invalid pages are ignored
+    area.setArea(7, QRectF(0, 0, 10, 10));
+    area.setArea(-1, QRectF(0, 0, 10, 10));
+    QCOMPARE(changedSpy.count(), 1);
+
+    // Area of all pages, own areas kept or replaced
+    area.setAreaOfAllPages(QRectF(10, 20, 30, 40), false);
+    QCOMPARE(area.getArea(0), QRectF(10, 20, 30, 40));
+    QCOMPARE(area.getArea(2), QRectF(10, 20, 30, 40));
+    QCOMPARE(area.getArea(1), QRectF(100, 100, 400, 300));
+
+    // A page shown whole while the other pages keep the area of all pages
+    area.clearArea(2);
+    QVERIFY(area.getArea(2).isEmpty());
+    QCOMPARE(area.getArea(0), QRectF(10, 20, 30, 40));
+    area.setArea(2, QRectF(1, 2, 3, 4));
+    QCOMPARE(area.getArea(2), QRectF(1, 2, 3, 4));
+    area.setArea(2, QRectF());
+    QCOMPARE(area.getArea(2), QRectF(10, 20, 30, 40));
+
+    area.setAreaOfAllPages(QRectF(50, 60, 70, 80), true);
+    QCOMPARE(area.getArea(1), QRectF(50, 60, 70, 80));
+    QVERIFY(!area.hasOwnArea(1));
+
+    // Areas follow the page objects, when the pages are moved
+    area.clear();
+    QVERIFY(!area.hasAnyArea());
+    area.setArea(0, QRectF(100, 100, 200, 200));
+    std::vector<pdf::PDFObjectReference> pages;
+    for (size_t i = 0; i < document.getCatalog()->getPageCount(); ++i)
+    {
+        pages.push_back(document.getCatalog()->getPage(i)->getPageReference());
+    }
+    std::rotate(pages.begin(), pages.begin() + 1, pages.end());
+    pdf::PDFDocumentBuilder builder(&document);
+    builder.setPages(pages);
+    pdf::PDFDocument moved = builder.build();
+    widget.setDocument(pdf::PDFModifiedDocument(&moved, nullptr), {});
+    QVERIFY(area.getArea(0).isEmpty());
+    QCOMPARE(area.getArea(2), QRectF(100, 100, 200, 200));
+    widget.setDocument(pdf::PDFModifiedDocument(&document, nullptr), {});
+    QCOMPARE(area.getArea(0), QRectF(100, 100, 200, 200));
+
+    // Modes
+    QCOMPARE(area.getMode(), pdf::PDFWorkingArea::Mode::Dim);
+    area.setMode(pdf::PDFWorkingArea::Mode::Hide);
+    QCOMPARE(area.getMode(), pdf::PDFWorkingArea::Mode::Hide);
+    QVERIFY(area.getDrawPriority() > 0);
+}
+
+void PageTransformTest::workingAreaInEditor()
+{
+    // Thick lines stay dark when the panels of the editor leave a small view (Windows)
+    const pdf::PDFDocument document = createDocument(2, 8.0);
+    pdf::PDFDocumentWriter writer(nullptr);
+    const QString fileName = m_directory.filePath("working area.pdf");
+    QVERIFY(writer.write(fileName, &document, false));
+
+    m_window = std::make_unique<pdfviewer::PDFEditorMainWindow>();
+    m_window->resize(1400, 900);
+    m_window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(m_window.get()));
+
+    QAction* areaAction = m_window->findChild<QAction*>("actionWorkingArea");
+    QAction* allPagesAction = m_window->findChild<QAction*>("actionWorkingAreaAllPages");
+    QAction* clearAction = m_window->findChild<QAction*>("actionClearWorkingArea");
+    QAction* hideAction = m_window->findChild<QAction*>("actionHideOutsideWorkingArea");
+    QVERIFY(areaAction && allPagesAction && clearAction && hideAction);
+    QVERIFY(!areaAction->icon().isNull() && !allPagesAction->icon().isNull() && !clearAction->icon().isNull() && !hideAction->icon().isNull());
+
+    // The commands are in the group Working Area of the tab Pages
+    pdfviewer::PDFRibbonGroup* group = m_window->getRibbon()->getPage("pages")->findGroup("workingArea");
+    QVERIFY(group);
+    int buttons = 0;
+    for (pdfviewer::PDFRibbonButton* button : group->findChildren<pdfviewer::PDFRibbonButton*>())
+    {
+        QAction* action = button->getAction();
+        buttons += (action == areaAction || action == allPagesAction || action == clearAction || action == hideAction) ? 1 : 0;
+    }
+    QCOMPARE(buttons, 4);
+
+    pdfviewer::PDFProgramController* controller = m_window->getProgramController();
+    controller->openDocument(fileName);
+    QTRY_VERIFY_WITH_TIMEOUT(controller->getDocument() != nullptr, 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(areaAction->isEnabled(), 10000);
+    QVERIFY(!allPagesAction->isEnabled());
+    QVERIFY(!clearAction->isEnabled());
+
+    pdf::PDFWidget* widget = controller->getPdfWidget();
+    pdf::PDFWorkingArea* workingArea = controller->getWorkingArea();
+    QVERIFY(workingArea);
+    QTRY_VERIFY_WITH_TIMEOUT(!widget->getDrawWidgetProxy()->getSnapshot().items.empty() &&
+                             widget->getDrawWidgetProxy()->getSnapshot().items.front().compiledPage != nullptr, 10000);
+
+    auto device = [widget](QPointF pagePoint)
+    {
+        const pdf::PDFWidgetSnapshot snapshot = widget->getDrawWidgetProxy()->getSnapshot();
+        const pdf::PDFWidgetSnapshot::SnapshotItem* item = snapshot.getPageSnapshot(0);
+        return item ? item->pageToDeviceMatrix.map(pagePoint).toPoint() : QPoint();
+    };
+    auto click = [widget, &device](QPointF pagePoint)
+    {
+        QWidget* target = widget->getDrawWidget()->getWidget();
+        const QPoint position = device(pagePoint);
+        QMouseEvent move(QEvent::MouseMove, position, target->mapToGlobal(position), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(target, &move);
+        QMouseEvent press(QEvent::MouseButtonPress, position, target->mapToGlobal(position), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(target, &press);
+        QMouseEvent release(QEvent::MouseButtonRelease, position, target->mapToGlobal(position), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(target, &release);
+    };
+
+    // Dark pixels of the page outside of the working area and the gray level of a blank place outside of it
+    const QRectF areaRect(600, 100, 400, 250);
+    auto measure = [widget](const QRectF& pageArea, QPointF blankPoint, int* darkPixels, int* blankGray)
+    {
+        const pdf::PDFWidgetSnapshot snapshot = widget->getDrawWidgetProxy()->getSnapshot();
+        const pdf::PDFWidgetSnapshot::SnapshotItem* item = snapshot.getPageSnapshot(0);
+        if (!item || !item->compiledPage)
+        {
+            return false;
+        }
+        const QImage image = widget->getDrawWidget()->getWidget()->grab().toImage().convertToFormat(QImage::Format_RGB32);
+        const QRect pageRect = item->pageToDeviceMatrix.mapRect(QRectF(0, 0, 1224, 792)).toAlignedRect().intersected(image.rect());
+        const QRect areaDevice = item->pageToDeviceMatrix.mapRect(pageArea).toAlignedRect().adjusted(-3, -3, 3, 3);
+        *darkPixels = 0;
+        for (int y = pageRect.top(); y <= pageRect.bottom(); ++y)
+        {
+            for (int x = pageRect.left(); x <= pageRect.right(); ++x)
+            {
+                if (!areaDevice.contains(x, y) && qGray(image.pixel(x, y)) < 100)
+                {
+                    ++*darkPixels;
+                }
+            }
+        }
+        const QPoint blank = item->pageToDeviceMatrix.map(blankPoint).toPoint();
+        if (!image.rect().contains(blank))
+        {
+            return false;
+        }
+        *blankGray = qGray(image.pixel(blank));
+        return true;
+    };
+
+    int darkPixels = 0;
+    int blankGray = 0;
+    // The whole page in the view (the zoom of the opened document depends on the settings and
+    // on the size of the ribbon), the page is drawn asynchronously (raster cache), wait for its content
+    widget->getDrawWidgetProxy()->performOperation(pdf::PDFDrawWidgetProxy::ZoomFit);
+    QTRY_VERIFY2_WITH_TIMEOUT(measure(areaRect, QPointF(560, 225), &darkPixels, &blankGray) && darkPixels > 100,
+                              qPrintable(QString("dark pixels %1, zoom %2").arg(darkPixels).arg(widget->getDrawWidgetProxy()->getZoom())), 10000);
+    QVERIFY2(darkPixels > 100, qPrintable(QString::number(darkPixels)));
+    QVERIFY(blankGray > 245);
+
+    // Two clicks pick the area, the view zooms to it
+    const pdf::PDFReal zoomBefore = widget->getDrawWidgetProxy()->getZoom();
+    areaAction->trigger();
+    QVERIFY(areaAction->isChecked());
+    click(areaRect.topLeft());
+    click(areaRect.bottomRight());
+    QTRY_VERIFY_WITH_TIMEOUT(workingArea->hasAnyArea(), 10000);
+    QVERIFY(!areaAction->isChecked());
+    const QRectF picked = workingArea->getArea(0);
+    QVERIFY2(qAbs(picked.left() - 600) < 5 && qAbs(picked.right() - 1000) < 5 && qAbs(picked.top() - 100) < 5 && qAbs(picked.bottom() - 350) < 5,
+             qPrintable(QString("%1 %2 %3 %4").arg(picked.left()).arg(picked.top()).arg(picked.right()).arg(picked.bottom())));
+    QVERIFY(widget->getDrawWidgetProxy()->getZoom() > zoomBefore * 1.5);
+    QVERIFY(workingArea->getArea(1).isEmpty());
+    QVERIFY(allPagesAction->isEnabled());
+    QVERIFY(clearAction->isEnabled());
+
+    // The whole page in the view: the drawing outside of the area is dimmed
+    widget->getDrawWidgetProxy()->performOperation(pdf::PDFDrawWidgetProxy::ZoomFit);
+    QTRY_VERIFY_WITH_TIMEOUT(measure(picked, QPointF(560, 225), &darkPixels, &blankGray) && darkPixels == 0 && blankGray < 235 && blankGray > 150, 10000);
+
+    // Hidden: the paper is drawn over the drawing
+    hideAction->setChecked(true);
+    QCOMPARE(workingArea->getMode(), pdf::PDFWorkingArea::Mode::Hide);
+    QTRY_VERIFY_WITH_TIMEOUT(measure(picked, QPointF(560, 225), &darkPixels, &blankGray) && darkPixels == 0 && blankGray > 245, 10000);
+    hideAction->setChecked(false);
+
+    // On all pages
+    allPagesAction->trigger();
+    QCOMPARE(workingArea->getArea(1), picked);
+
+    // Clear shows the whole sheets
+    clearAction->trigger();
+    QVERIFY(!workingArea->hasAnyArea());
+    QVERIFY(!clearAction->isEnabled());
+    QTRY_VERIFY_WITH_TIMEOUT(measure(picked, QPointF(560, 225), &darkPixels, &blankGray) && darkPixels > 100 && blankGray > 245, 10000);
+
+    // A newly opened document starts without the areas
+    workingArea->setArea(0, picked);
+    controller->openDocument(fileName);
+    QTRY_VERIFY_WITH_TIMEOUT(!workingArea->hasAnyArea(), 10000);
 }
 
 void PageTransformTest::realDocument()
