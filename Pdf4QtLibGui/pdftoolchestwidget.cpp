@@ -628,6 +628,14 @@ bool PDFToolChestWidget::setEstimateLibrary(pdf::PDFEstimateLibrary library)
 
 bool PDFToolChestWidget::editEstimateLibrary(const QString& assemblyId)
 {
+    const QString libraryError = pdf::PDFEstimateLibrary::getFileError(m_estimateLibraryFileName);
+    if (!libraryError.isEmpty())
+    {
+        // An empty library would be edited and written over the prices of the user
+        QMessageBox::critical(this, tr("Price Library"), libraryError);
+        return false;
+    }
+
     // Start from the current content of the file (it can be changed in another window)
     reloadEstimateLibrary();
 

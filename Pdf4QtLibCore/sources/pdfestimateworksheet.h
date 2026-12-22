@@ -72,12 +72,13 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetOverride
     QString phase;
     QString alternateId;
     QString note;
+    bool separateLabor = false; ///< Labor line of a crew, which doesn't follow its item: excluded, phase and alternate are its own
 
     bool hasQuantity() const { return !std::isnan(quantity); }
     bool hasUnitCost() const { return !std::isnan(unitCost); }
 
     /// Returns true, if the override doesn't change anything
-    bool isEmpty() const { return !hasQuantity() && !hasUnitCost() && !excluded && phase.isEmpty() && alternateId.isEmpty() && note.isEmpty(); }
+    bool isEmpty() const { return !hasQuantity() && !hasUnitCost() && !excluded && phase.isEmpty() && alternateId.isEmpty() && note.isEmpty() && !separateLabor; }
 
     bool operator==(const PDFWorksheetOverride& other) const;
 
@@ -156,6 +157,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetRow
     QString key;                ///< Key of the line of the takeoff (empty for an extra line)
     QString extraLineId;        ///< Id of the extra line (empty for a line of the takeoff)
     int estimateLineIndex = -1; ///< Index of the line of the estimate (-1 for an extra line)
+    int laborItemRowIndex = -1; ///< Row of the item, which the labor line of a crew belongs to (-1 for other lines)
     QString takeoffLabel;
     QString space;
     QString description;
@@ -248,6 +250,20 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetResult
 
     /// Returns the error message of a final quote with placeholder prices (empty, if there are none)
     QString getPlaceholderError() const;
+
+    QStringList multiplePricedRows; ///< Takeoff rows probably priced twice (see PDFEstimate::multiplePricedRows)
+    QStringList unreadFiles;    ///< Plan files of the job, whose takeoff is not in the bid (PDFEstimate::unreadFiles)
+
+    /// Returns true, if a final quote can be written (placeholder prices and plan files,
+    /// which can't be read, stop it)
+    bool isFinalQuoteAllowed() const { return !hasPlaceholders() && unreadFiles.isEmpty(); }
+
+    /// Returns why a final quote is refused (empty, if it is allowed)
+    QString getFinalQuoteError() const;
+
+    QStringList zeroPriceItems; ///< Descriptions of the rows in the bid with a quantity and the price $0 of the price library or of an extra line (each once)
+    QStringList formulaErrorItems; ///< Descriptions of the rows in the bid, whose formula failed for some markups, so their quantity is too small (each once)
+    PDFReal laborHoursWithoutRate = 0.0; ///< Labor hours in the bid without a crew or with a crew without a rate
     QStringList staleOverrides; ///< Keys of the overrides, whose lines are no longer in the takeoff
     std::vector<PDFWorksheetScopeLine> scopeLines; ///< Takeoff of the base bid with quantities, in the order of the takeoff
     int crewDays = 0;           ///< Crew-days of the labor of the base bid (crew-day hours of the small job rules)
@@ -301,6 +317,25 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateWorksheet
     /// Removes the alternate, its lines go to the base bid
     void removeAlternate(const QString& id);
 
+    /// Returns the name, or the name with a number, if an alternate of this name exists
+    /// already (the parts of the bid are identified by their names in the workbook)
+    /// \param name Name of an alternate
+    /// \param ignoredId Id of the alternate, which gets the name
+    QString getUniqueAlternateName(const QString& name, const QString& ignoredId = QString()) const;
+
+    /// Renames the alternates of the same name (worksheets merged from more files)
+    void makeAlternateNamesUnique();
+
+    /// Changes the lines of the result of \ref calculate: excluded from the bid, phase,
+    /// alternate (values, which are not set, stay). Labor lines follow their items, a labor
+    /// line changed differently from its item is kept separate (fixtures supplied by
+    /// others and installed by us).
+    void setLineState(const PDFEstimate& estimate,
+                      const std::vector<int>& rowIndices,
+                      const std::optional<bool>& excluded,
+                      const std::optional<QString>& phase,
+                      const std::optional<QString>& alternateId);
+
     /// Computes the worksheet from the estimate of the takeoff
     PDFWorksheetResult calculate(const PDFEstimate& estimate) const;
 
@@ -342,10 +377,11 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateWorksheet
     static QString createQuoteText(const PDFWorksheetResult& result, const PDFWorksheetJob& job);
 
     /// Writes the proposal letter as a PDF file
-    /// A final proposal (not a draft) is refused, while the bid has placeholder prices.
+    /// A final proposal (not a draft) is refused, while the bid has placeholder prices
+    /// or while a plan file of the job can't be read.
     static bool writeProposal(const QString& fileName, const PDFWorksheetResult& result, const PDFWorksheetJob& job, const QDate& date, QString* errorMessage, bool draft = false);
 
-    /// Writes the workbook of the worksheet
+    /// Writes the workbook of the worksheet (refused, while a plan file of the job can't be read)
     static bool writeXlsx(const QString& fileName, const PDFWorksheetResult& result, const PDFWorksheetJob& job, QString* errorMessage);
 };
 

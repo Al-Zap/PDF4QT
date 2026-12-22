@@ -1320,6 +1320,14 @@ bool PDFMarkupsListWidget::applyPriceLibrary(const pdf::PDFEstimateLibrary& libr
 
 void PDFMarkupsListWidget::editPriceLibrary(const pdf::PDFEstimateLine* unpricedLine)
 {
+    const QString libraryError = pdf::PDFEstimateLibrary::getFileError(m_estimateLibraryFileName);
+    if (!libraryError.isEmpty())
+    {
+        // An empty library would be edited and written over the prices of the user
+        QMessageBox::critical(this, tr("Price Library"), libraryError);
+        return;
+    }
+
     std::unique_ptr<PDFEstimateLibraryDialog> dialog(createPriceLibraryDialog(unpricedLine));
     if (dialog->exec() == QDialog::Accepted && !applyPriceLibrary(dialog->getLibrary()))
     {
