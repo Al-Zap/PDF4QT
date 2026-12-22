@@ -208,6 +208,13 @@ private:
     QDoubleSpinBox* m_mobilizationSpinBox = nullptr;
     QDoubleSpinBox* m_crewDayHoursSpinBox = nullptr;
     QCheckBox* m_roundCrewDaysCheckBox = nullptr;
+    QDoubleSpinBox* m_voltageSpinBox = nullptr;
+    QComboBox* m_phasesComboBox = nullptr;
+    QDoubleSpinBox* m_maxDropSpinBox = nullptr;
+    QDoubleSpinBox* m_wattsPerFixtureSpinBox = nullptr;
+    QComboBox* m_conductorComboBox = nullptr;
+    QComboBox* m_smallestWireComboBox = nullptr;
+    QComboBox* m_largestWireComboBox = nullptr;
     QLabel* m_libraryFileLabel = nullptr;
     QPushButton* m_defaultLibraryFileButton = nullptr;
     QString m_libraryFile;

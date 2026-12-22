@@ -342,6 +342,7 @@ void PDFEstimatorMainWindow::createActions()
     priceRowsAction->setObjectName("actionEstimatorPriceRows");
     priceRowsAction->setToolTip(tr("Pick the assemblies pricing the takeoff rows, which have no price"));
     estimateMenu->addAction(tr("P&oles, Bases and Heads..."), this, &PDFEstimatorMainWindow::showPoleCounts)->setObjectName("actionEstimatorPoleCounts");
+    estimateMenu->addAction(tr("&Circuits and Wire Sizes..."), this, &PDFEstimatorMainWindow::showCircuitSizes)->setObjectName("actionEstimatorCircuitSizes");
     QAction* worksheetAction = estimateMenu->addAction(tr("Estimate &Worksheet..."), m_planSetWidget, &PDFPlanSetWidget::onEditWorksheetTriggered);
     worksheetAction->setObjectName("actionEstimatorWorksheet");
     worksheetAction->setToolTip(tr("Estimate worksheet of the job: lines not on the plan, quantities and prices of this job, alternates, markups, bond, contingency and the bid"));
@@ -879,6 +880,13 @@ void PDFEstimatorMainWindow::showPoleCounts()
 {
     const pdf::PDFEstimateLibrary library = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName);
     PDFPoleCountsDialog dialog(pdf::PDFPoleCounts::calculate(m_planSetWidget->getPricedMarkups(library)), this);
+    dialog.exec();
+}
+
+void PDFEstimatorMainWindow::showCircuitSizes()
+{
+    const pdf::PDFEstimateLibrary library = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName);
+    PDFCircuitSizingDialog dialog(pdf::PDFVoltageDrop::sizeCircuits(m_planSetWidget->getPricedMarkups(library), library.wireSizing), library.wireSizing, this);
     dialog.exec();
 }
 

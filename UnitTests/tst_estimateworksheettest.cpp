@@ -811,8 +811,8 @@ void EstimateWorksheetTest::lumpSumQuote()
 {
     PDFEstimateLibrary library = createLibrary();
     library.quoteWording.intro = "Standard introduction of the company.";
-    library.quoteWording.exclusions = "Spoils haul-off (left on site)\nPermits";
-    library.quoteWording.assumptions = "Wiring stops within 5 ft of the building.";
+    library.quoteWording.exclusions = "Rock excavation\nPermits";
+    library.quoteWording.assumptions = "Work in one mobilization during normal hours.";
     library.quoteWording.terms = "Net 30.";
     bool ok = false;
     QCOMPARE(PDFEstimateLibrary::fromJson(library.toJson(), &ok).quoteWording, library.quoteWording);
@@ -849,7 +849,7 @@ void EstimateWorksheetTest::lumpSumQuote()
     QVERIFY(!html.contains("LED area light"));        // no prices of the items
     QVERIFY(html.contains(PDFEstimator::formatCurrency(7825.0)));
     QVERIFY(html.contains(QString("Bonds</td><td align=\"right\">%1").arg(PDFEstimator::formatCurrency(0.0))));
-    QVERIFY(html.contains("<li>Based on drawings E-101 to E-104, revision 2.</li><li>Wiring stops within 5 ft of the building.</li>"));
+    QVERIFY(html.contains("<li>Based on drawings E-101 to E-104, revision 2.</li><li>Work in one mobilization during normal hours.</li>"));
     QVERIFY(html.contains("Net 30."));
     QVERIFY(html.contains("Option 1 - LED upgrade (add)"));
 
@@ -869,7 +869,7 @@ void EstimateWorksheetTest::lumpSumQuote()
     QCOMPARE(lines.value(3), QString("Option 1 - LED upgrade (not included): %1\t").arg(PDFEstimator::formatCurrency(1000.0)));
     QCOMPARE(lines.value(4), QString("Excluded: Bonds\t%1").arg(PDFEstimator::formatCurrency(0.0)));
     QCOMPARE(lines.value(5), QString("Based on drawings E-101 to E-104, revision 2.\t"));
-    QCOMPARE(lines.value(6), QString("Wiring stops within 5 ft of the building.\t"));
+    QCOMPARE(lines.value(6), QString("Work in one mobilization during normal hours.\t"));
     QCOMPARE(lines.size(), 7);
 
     // Not-to-exceed footage: the price of the additional feet with the markups of the base bid
@@ -1154,6 +1154,16 @@ void EstimateWorksheetTest::dialogQuoteAndSmallJobs()
         QCOMPARE(library.smallJobRules.mobilizationCharge, 400.0);
         QVERIFY(library.smallJobRules.roundUpToCrewDays);
         QCOMPARE(library.smallJobRules.crewDayHours, 8.0);
+
+        // Wire sizing of the circuits
+        QVERIFY(library.wireSizing.isDefault());
+        libraryDialog.findChild<QDoubleSpinBox*>("wireVoltageSpinBox")->setValue(480.0);
+        QComboBox* largestWire = libraryDialog.findChild<QComboBox*>("wireLargestComboBox");
+        QCOMPARE(largestWire->currentText(), QString("#2"));
+        largestWire->setCurrentIndex(largestWire->findText("#6"));
+        QCOMPARE(libraryDialog.getLibrary().wireSizing.voltage, 480.0);
+        QCOMPARE(libraryDialog.getLibrary().wireSizing.largestSize, QString("#6"));
+        QCOMPARE(PDFEstimateLibrary::fromJson(libraryDialog.getLibrary().toJson()).wireSizing, libraryDialog.getLibrary().wireSizing);
 
         pdfviewer::PDFEstimateLibraryDialog secondDialog(library, nullptr);
         QCOMPARE(secondDialog.findChild<QTextEdit*>("quoteIntroEdit")->toPlainText(), QString("Standard introduction."));

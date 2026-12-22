@@ -97,6 +97,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFQuoteCheckInputs
     std::optional<PDFPoleCounts> poleCounts;    ///< Poles, bases and heads of the takeoff
     int missingSheets = 0;      ///< Sheets referenced on the drawings, which are not in the set (plan review clouds)
     int reviewProblems = 0;     ///< Other problems of the plan review marked on the sheets
+    QStringList circuitWarnings; ///< Warnings of the wire sizes of the circuits (see PDFVoltageDrop)
     PDFQuoteHistory history;    ///< Past quotes
     PDFReal pricePerBaseTolerance = 30.0; ///< Allowed difference of the price per base from the median of the past quotes (percent)
     int minimumHistoryCount = 3; ///< Past quotes with bases needed for the comparison

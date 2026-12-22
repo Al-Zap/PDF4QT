@@ -119,4 +119,86 @@ PDFPoleCountsDialog::~PDFPoleCountsDialog()
 
 }
 
+PDFCircuitSizingDialog::PDFCircuitSizingDialog(const pdf::PDFCircuitSizings& sizings, const pdf::PDFWireSizingSettings& settings, QWidget* parent) :
+    BaseClass(parent)
+{
+    setWindowTitle(tr("Circuits and Wire Sizes"));
+
+    m_summaryLabel = new QLabel(this);
+    m_summaryLabel->setObjectName("circuitSizingSummaryLabel");
+    m_summaryLabel->setWordWrap(true);
+    if (sizings.empty())
+    {
+        m_summaryLabel->setText(tr("The takeoff has no conduit / wire runs. Draw the circuits with a run item (Panel and Circuit are its properties), the fixtures touched by a run are its load."));
+    }
+    else
+    {
+        m_summaryLabel->setText(tr("%1 V, %2, %3 conductors, voltage drop up to %4 %, wire from %5 to %6. The load of a circuit is the property Load (A) of its runs, "
+                                   "otherwise %7 W for each fixture. The whole load is taken at the end of the run, which is on the safe side. "
+                                   "The settings are in the price library (Quote && Small Jobs).")
+                                .arg(pdf::PDFMarkupsList::formatValue(settings.voltage),
+                                     settings.phases == 3 ? tr("three phases") : tr("one phase"),
+                                     settings.aluminum ? tr("aluminum") : tr("copper"),
+                                     pdf::PDFMarkupsList::formatValue(settings.maxDropPercent),
+                                     settings.smallestSize,
+                                     settings.largestSize,
+                                     pdf::PDFMarkupsList::formatValue(settings.wattsPerFixture)));
+    }
+
+    const std::vector<QStringList> table = pdf::PDFVoltageDrop::createTable(sizings);
+    m_table = new QTableWidget(this);
+    m_table->setObjectName("circuitSizingTable");
+    m_table->setColumnCount(int(table.front().size()));
+    m_table->setHorizontalHeaderLabels(table.front());
+    m_table->setRowCount(int(table.size()) - 1);
+    m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_table->verticalHeader()->hide();
+    m_table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    for (int row = 1; row < int(table.size()); ++row)
+    {
+        const bool warning = !sizings[row - 1].warning.isEmpty();
+        for (int column = 0; column < table[row].size(); ++column)
+        {
+            QTableWidgetItem* item = new QTableWidgetItem(table[row][column]);
+            if (column > 1)
+            {
+                item->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+            }
+            if (warning)
+            {
+                item->setForeground(QColor(200, 0, 0));
+                item->setToolTip(sizings[row - 1].warning);
+            }
+            m_table->setItem(row - 1, column, item);
+        }
+    }
+
+    m_issuesList = new QListWidget(this);
+    m_issuesList->setObjectName("circuitSizingIssuesList");
+    m_issuesList->setWordWrap(true);
+    const QStringList warnings = pdf::PDFVoltageDrop::getWarnings(sizings);
+    m_issuesList->addItems(warnings);
+    if (warnings.isEmpty())
+    {
+        m_issuesList->addItem(tr("No problems found."));
+    }
+
+    QDialogButtonBox* buttonBox = new QDialogButtonBox(QDialogButtonBox::Close, this);
+    connect(buttonBox, &QDialogButtonBox::rejected, this, &QDialog::reject);
+
+    QVBoxLayout* layout = new QVBoxLayout(this);
+    layout->addWidget(m_summaryLabel);
+    layout->addWidget(m_table, 2);
+    layout->addWidget(new QLabel(tr("Problems:"), this));
+    layout->addWidget(m_issuesList, 1);
+    layout->addWidget(buttonBox);
+
+    setMinimumSize(pdf::PDFWidgetUtils::scaleDPI(this, QSize(760, 480)));
+}
+
+PDFCircuitSizingDialog::~PDFCircuitSizingDialog()
+{
+
+}
+
 }   // namespace pdfviewer

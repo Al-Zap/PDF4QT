@@ -25,6 +25,7 @@
 
 #include "pdfglobal.h"
 #include "pdfmarkupslist.h"
+#include "pdfvoltagedrop.h"
 
 #include <QDate>
 #include <QJsonObject>
@@ -260,6 +261,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateLibrary
     PDFEstimatePricing pricing = PDFEstimatePricing::Cost;  ///< Prices used by the estimate
     PDFQuoteWording quoteWording;       ///< Standard wording of the quotes
     PDFSmallJobRules smallJobRules;     ///< Minimum charge, travel, mobilizations, crew-days
+    PDFWireSizingSettings wireSizing;   ///< Voltage, allowed voltage drop and the largest wire of the circuits
 
     bool operator==(const PDFEstimateLibrary&) const = default;
 

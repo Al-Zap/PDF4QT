@@ -1749,13 +1749,85 @@ void PDFEstimateLibraryDialog::createQuotePage()
     rulesLayout->addRow(tr("Crew-day:"), m_crewDayHoursSpinBox);
     rulesLayout->addRow(QString(), m_roundCrewDaysCheckBox);
 
+    // Wire sizing of the circuits
+    m_voltageSpinBox = new QDoubleSpinBox(page);
+    m_voltageSpinBox->setObjectName("wireVoltageSpinBox");
+    m_voltageSpinBox->setRange(1.0, 100000.0);
+    m_voltageSpinBox->setDecimals(0);
+    m_voltageSpinBox->setSuffix(tr(" V"));
+    m_phasesComboBox = new QComboBox(page);
+    m_phasesComboBox->setObjectName("wirePhasesComboBox");
+    m_phasesComboBox->addItem(tr("One phase"), 1);
+    m_phasesComboBox->addItem(tr("Three phases"), 3);
+    m_maxDropSpinBox = new QDoubleSpinBox(page);
+    m_maxDropSpinBox->setObjectName("wireMaxDropSpinBox");
+    m_maxDropSpinBox->setRange(0.1, 100.0);
+    m_maxDropSpinBox->setDecimals(1);
+    m_maxDropSpinBox->setSuffix(QStringLiteral(" %"));
+    m_wattsPerFixtureSpinBox = new QDoubleSpinBox(page);
+    m_wattsPerFixtureSpinBox->setObjectName("wireWattsPerFixtureSpinBox");
+    m_wattsPerFixtureSpinBox->setRange(0.0, 1e6);
+    m_wattsPerFixtureSpinBox->setDecimals(0);
+    m_wattsPerFixtureSpinBox->setSuffix(tr(" W"));
+    m_wattsPerFixtureSpinBox->setToolTip(tr("Load of each fixture of a circuit, whose runs have no property Load (A)"));
+    m_conductorComboBox = new QComboBox(page);
+    m_conductorComboBox->setObjectName("wireConductorComboBox");
+    m_conductorComboBox->addItem(tr("Copper"), false);
+    m_conductorComboBox->addItem(tr("Aluminum"), true);
+    m_smallestWireComboBox = new QComboBox(page);
+    m_smallestWireComboBox->setObjectName("wireSmallestComboBox");
+    m_largestWireComboBox = new QComboBox(page);
+    m_largestWireComboBox->setObjectName("wireLargestComboBox");
+    m_largestWireComboBox->setToolTip(tr("Largest wire you pull: a circuit, which needs more for its voltage drop, gets a warning"));
+    for (const pdf::PDFVoltageDrop::WireSize& size : pdf::PDFVoltageDrop::getWireSizes())
+    {
+        m_smallestWireComboBox->addItem(size.name);
+        m_largestWireComboBox->addItem(size.name);
+    }
+
+    auto saveWireSizing = [this]()
+    {
+        if (m_updating)
+        {
+            return;
+        }
+        pdf::PDFWireSizingSettings& settings = m_library.wireSizing;
+        settings.voltage = m_voltageSpinBox->value();
+        settings.phases = m_phasesComboBox->currentData().toInt();
+        settings.maxDropPercent = m_maxDropSpinBox->value();
+        settings.wattsPerFixture = m_wattsPerFixtureSpinBox->value();
+        settings.aluminum = m_conductorComboBox->currentData().toBool();
+        settings.smallestSize = m_smallestWireComboBox->currentText();
+        settings.largestSize = m_largestWireComboBox->currentText();
+    };
+    for (QDoubleSpinBox* spinBox : { m_voltageSpinBox, m_maxDropSpinBox, m_wattsPerFixtureSpinBox })
+    {
+        connect(spinBox, &QDoubleSpinBox::valueChanged, this, saveWireSizing);
+    }
+    for (QComboBox* comboBox : { m_phasesComboBox, m_conductorComboBox, m_smallestWireComboBox, m_largestWireComboBox })
+    {
+        connect(comboBox, &QComboBox::currentIndexChanged, this, saveWireSizing);
+    }
+
+    QFormLayout* wireLayout = new QFormLayout();
+    wireLayout->addRow(tr("Voltage:"), m_voltageSpinBox);
+    wireLayout->addRow(tr("Phases:"), m_phasesComboBox);
+    wireLayout->addRow(tr("Voltage drop up to:"), m_maxDropSpinBox);
+    wireLayout->addRow(tr("Load of a fixture:"), m_wattsPerFixtureSpinBox);
+    wireLayout->addRow(tr("Conductors:"), m_conductorComboBox);
+    wireLayout->addRow(tr("Smallest wire:"), m_smallestWireComboBox);
+    wireLayout->addRow(tr("Largest wire:"), m_largestWireComboBox);
+
     QLabel* hintLabel = new QLabel(tr("The standard wording fills the empty texts of the quote of each job. The small job rules add their lines to the base bid of the estimate worksheet. "
-                                      "Both are kept in the price library file, so a private rate file keeps them private."), page);
+                                      "The wire sizing is used by Circuits and Wire Sizes of the estimator. "
+                                      "All are kept in the price library file, so a private rate file keeps them private."), page);
     hintLabel->setWordWrap(true);
 
     QVBoxLayout* rightLayout = new QVBoxLayout();
     rightLayout->addWidget(new QLabel(tr("Small jobs"), page));
     rightLayout->addLayout(rulesLayout);
+    rightLayout->addWidget(new QLabel(tr("Wire sizing of the circuits"), page));
+    rightLayout->addLayout(wireLayout);
     rightLayout->addStretch(1);
 
     QHBoxLayout* columnsLayout = new QHBoxLayout();
@@ -1792,6 +1864,15 @@ void PDFEstimateLibraryDialog::updateQuotePage()
     m_mobilizationSpinBox->setValue(rules.mobilizationCharge);
     m_crewDayHoursSpinBox->setValue(rules.crewDayHours);
     m_roundCrewDaysCheckBox->setChecked(rules.roundUpToCrewDays);
+
+    const pdf::PDFWireSizingSettings& wireSizing = m_library.wireSizing;
+    m_voltageSpinBox->setValue(wireSizing.voltage);
+    m_phasesComboBox->setCurrentIndex(qMax(0, m_phasesComboBox->findData(wireSizing.phases)));
+    m_maxDropSpinBox->setValue(wireSizing.maxDropPercent);
+    m_wattsPerFixtureSpinBox->setValue(wireSizing.wattsPerFixture);
+    m_conductorComboBox->setCurrentIndex(wireSizing.aluminum ? 1 : 0);
+    m_smallestWireComboBox->setCurrentIndex(qMax(0, pdf::PDFVoltageDrop::findWireSize(wireSizing.smallestSize)));
+    m_largestWireComboBox->setCurrentIndex(qMax(0, pdf::PDFVoltageDrop::findWireSize(wireSizing.largestSize)));
 }
 
 void PDFEstimateLibraryDialog::updateRates()

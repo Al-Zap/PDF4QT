@@ -210,6 +210,10 @@ PDFQuoteCheckIssues PDFQuoteCheck::check(const PDFWorksheetResult& result, const
                 .arg(line.label, PDFMarkupsList::formatValue(line.quantity), line.unit, PDFMarkupsList::formatValue(line.notToExceed)));
         }
     }
+    for (const QString& warning : inputs.circuitWarnings)
+    {
+        add(PDFQuoteCheckIssue::Severity::Warning, warning);
+    }
     if (inputs.poleCounts)
     {
         for (const PDFPoleCountIssue& issue : inputs.poleCounts->issues)

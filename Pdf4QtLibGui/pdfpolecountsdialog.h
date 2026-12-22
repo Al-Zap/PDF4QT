@@ -26,6 +26,7 @@
 
 #include "pdfviewerglobal.h"
 #include "pdfpolecounts.h"
+#include "pdfvoltagedrop.h"
 
 #include <QDialog>
 
@@ -49,6 +50,30 @@ private:
 public:
     explicit PDFPoleCountsDialog(const pdf::PDFPoleCounts& counts, QWidget* parent);
     virtual ~PDFPoleCountsDialog() override;
+
+    QTableWidget* getTable() const { return m_table; }
+    QListWidget* getIssuesList() const { return m_issuesList; }
+    QLabel* getSummaryLabel() const { return m_summaryLabel; }
+
+private:
+    QTableWidget* m_table = nullptr;
+    QListWidget* m_issuesList = nullptr;
+    QLabel* m_summaryLabel = nullptr;
+};
+
+/// Shows the circuits of the conduit / wire runs with their loads, voltage drops
+/// and the wire they need (PDFVoltageDrop), and the warnings of the circuits
+/// needing a wire larger than the largest one of the settings.
+class PDF4QTLIBGUILIBSHARED_EXPORT PDFCircuitSizingDialog : public QDialog
+{
+    Q_OBJECT
+
+private:
+    using BaseClass = QDialog;
+
+public:
+    explicit PDFCircuitSizingDialog(const pdf::PDFCircuitSizings& sizings, const pdf::PDFWireSizingSettings& settings, QWidget* parent);
+    virtual ~PDFCircuitSizingDialog() override;
 
     QTableWidget* getTable() const { return m_table; }
     QListWidget* getIssuesList() const { return m_issuesList; }

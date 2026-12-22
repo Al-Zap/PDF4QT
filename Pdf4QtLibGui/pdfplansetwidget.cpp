@@ -1405,7 +1405,9 @@ pdf::PDFQuoteCheckInputs PDFPlanSetWidget::getQuoteCheckInputs() const
 {
     pdf::PDFQuoteCheckInputs inputs;
     const pdf::PDFEstimateLibrary library = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName);
-    inputs.poleCounts = pdf::PDFPoleCounts::calculate(getPricedMarkups(library));
+    const pdf::PDFMarkupsListItems pricedMarkups = getPricedMarkups(library);
+    inputs.poleCounts = pdf::PDFPoleCounts::calculate(pricedMarkups);
+    inputs.circuitWarnings = pdf::PDFVoltageDrop::getWarnings(pdf::PDFVoltageDrop::sizeCircuits(pricedMarkups, library.wireSizing));
     pdf::PDFQuoteCheck::countPlanReviewClouds(m_markups, &inputs.missingSheets, &inputs.reviewProblems);
     inputs.history = pdf::PDFQuoteHistory::load();
     return inputs;

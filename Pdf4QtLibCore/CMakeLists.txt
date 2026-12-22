@@ -148,6 +148,8 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfpolecounts.h
     sources/pdfquotecheck.cpp
     sources/pdfquotecheck.h
+    sources/pdfvoltagedrop.cpp
+    sources/pdfvoltagedrop.h
     sources/pdfcustomstamp.cpp
     sources/pdfcustomstamp.h
     sources/pdftoolchest.cpp

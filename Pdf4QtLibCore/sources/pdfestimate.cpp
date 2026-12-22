@@ -1292,6 +1292,10 @@ QByteArray PDFEstimateLibrary::toJson() const
     {
         object["smallJobRules"] = smallJobRules.toJson();
     }
+    if (!wireSizing.isDefault())
+    {
+        object["wireSizing"] = wireSizing.toJson();
+    }
 
     return QJsonDocument(object).toJson(QJsonDocument::Indented);
 }
@@ -1364,6 +1368,7 @@ PDFEstimateLibrary PDFEstimateLibrary::fromJson(const QByteArray& data, bool* ok
 
     library.quoteWording = PDFQuoteWording::fromJson(object["quoteWording"].toObject());
     library.smallJobRules = PDFSmallJobRules::fromJson(object["smallJobRules"].toObject());
+    library.wireSizing = PDFWireSizingSettings::fromJson(object["wireSizing"].toObject());
 
     if (ok)
     {
