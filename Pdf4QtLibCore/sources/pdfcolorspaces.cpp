@@ -372,7 +372,7 @@ QImage PDFAbstractColorSpace::getImage(const PDFImageData& imageData,
         {
             case PDFImageData::MaskingType::None:
             {
-                QImage image(imageData.getWidth(), imageData.getHeight(), QImage::Format_RGB888);
+                QImage image = createImage(imageData, QImage::Format_RGB888);
                 image.fill(QColor(Qt::white));
 
                 unsigned int componentCount = imageData.getComponents();
@@ -413,7 +413,7 @@ QImage PDFAbstractColorSpace::getImage(const PDFImageData& imageData,
                         }
 
                         PDFBitReader reader(&imageData.getData(), imageData.getBitsPerComponent());
-                        reader.seek(i * imageData.getStride());
+                        reader.seek(qint64(i) * imageData.getStride());
 
                         const double max = reader.max();
                         const double coefficient = 1.0 / max;
@@ -471,7 +471,7 @@ QImage PDFAbstractColorSpace::getImage(const PDFImageData& imageData,
             case PDFImageData::MaskingType::SoftMask:
             {
                 const bool hasMatte = !softMask.getMatte().empty();
-                QImage image(imageData.getWidth(), imageData.getHeight(), hasMatte ? QImage::Format_RGBA8888_Premultiplied : QImage::Format_RGBA8888);
+                QImage image = createImage(imageData, hasMatte ? QImage::Format_RGBA8888_Premultiplied : QImage::Format_RGBA8888);
                 image.fill(QColor(Qt::white));
 
                 unsigned int componentCount = imageData.getComponents();
@@ -520,7 +520,7 @@ QImage PDFAbstractColorSpace::getImage(const PDFImageData& imageData,
                         else
                         {
                             PDFBitReader reader(&imageData.getData(), imageData.getBitsPerComponent());
-                            reader.seek(i * imageData.getStride());
+                            reader.seek(qint64(i) * imageData.getStride());
 
                             const double max = reader.max();
                             const double coefficient = 1.0 / max;
@@ -594,7 +594,7 @@ QImage PDFAbstractColorSpace::getImage(const PDFImageData& imageData,
 
             case PDFImageData::MaskingType::ColorKeyMasking:
             {
-                QImage image(imageData.getWidth(), imageData.getHeight(), QImage::Format_RGBA8888);
+                QImage image = createImage(imageData, QImage::Format_RGBA8888);
                 image.fill(QColor(Qt::transparent));
 
                 unsigned int componentCount = imageData.getComponents();
@@ -633,7 +633,7 @@ QImage PDFAbstractColorSpace::getImage(const PDFImageData& imageData,
                     try
                     {
                         PDFBitReader reader(&imageData.getData(), imageData.getBitsPerComponent());
-                        reader.seek(i * imageData.getStride());
+                        reader.seek(qint64(i) * imageData.getStride());
 
                         const double max = reader.max();
                         const double coefficient = 1.0 / max;
@@ -779,6 +779,20 @@ bool PDFAbstractColorSpace::isFast8BitImageData(const PDFImageData& imageData, u
     return stride >= rowSize && imageData.getData().size() >= requiredSize;
 }
 
+QImage PDFAbstractColorSpace::createImage(const PDFImageData& imageData, QImage::Format format)
+{
+    PDFImageData::checkSize(imageData.getWidth(), imageData.getHeight());
+
+    // Image is null, if there is not enough memory for the pixels
+    QImage image(int(imageData.getWidth()), int(imageData.getHeight()), format);
+    if (image.isNull())
+    {
+        throw PDFException(PDFTranslationContext::tr("Not enough memory for image of size %1x%2.").arg(imageData.getWidth()).arg(imageData.getHeight()));
+    }
+
+    return image;
+}
+
 QImage PDFAbstractColorSpace::createAlphaMask(const PDFImageData& softMask)
 {
     if (softMask.getMaskingType() != PDFImageData::MaskingType::None)
@@ -791,7 +805,7 @@ QImage PDFAbstractColorSpace::createAlphaMask(const PDFImageData& softMask)
         throw PDFException(PDFTranslationContext::tr("Invalid size of soft mask."));
     }
 
-    QImage image(softMask.getWidth(), softMask.getHeight(), QImage::Format_Alpha8);
+    QImage image = createImage(softMask, QImage::Format_Alpha8);
 
     unsigned int componentCount = softMask.getComponents();
     if (componentCount != 1)
@@ -807,6 +821,17 @@ QImage PDFAbstractColorSpace::createAlphaMask(const PDFImageData& softMask)
 
     if (softMask.getBitsPerComponent() == 8)
     {
+        // Data of a damaged soft mask can be truncated, missing pixels are opaque
+        const qint64 requiredSize = qint64(softMask.getStride()) * (qint64(softMask.getHeight()) - 1) + qint64(softMask.getWidth());
+        if (softMask.getStride() < softMask.getWidth() || softMask.getData().size() < requiredSize)
+        {
+            QByteArray data = softMask.getData();
+            const qsizetype stride = qMax(softMask.getStride(), softMask.getWidth());
+            data.resize(stride * qsizetype(softMask.getHeight()), char(0xFF));
+            PDFImageData completeSoftMask(softMask.getComponents(), softMask.getBitsPerComponent(), softMask.getWidth(), softMask.getHeight(), static_cast<unsigned int>(stride), softMask.getMaskingType(), qMove(data), { }, std::vector<PDFReal>(decode), { });
+            return createAlphaMask(completeSoftMask);
+        }
+
         if (decode.empty())
         {
             for (unsigned int i = 0, rowCount = softMask.getHeight(); i < rowCount; ++i)
@@ -847,7 +872,7 @@ QImage PDFAbstractColorSpace::createAlphaMask(const PDFImageData& softMask)
     const double coefficient = 1.0 / max;
     for (unsigned int i = 0, rowCount = softMask.getHeight(); i < rowCount; ++i)
     {
-        reader.seek(i * softMask.getStride());
+        reader.seek(qint64(i) * softMask.getStride());
         unsigned char* outputLine = image.scanLine(i);
 
         for (unsigned int j = 0; j < softMask.getWidth(); ++j)
@@ -2394,7 +2419,7 @@ QImage PDFIndexedColorSpace::getImage(const PDFImageData& imageData,
         {
             case PDFImageData::MaskingType::None:
             {
-                QImage image(imageData.getWidth(), imageData.getHeight(), QImage::Format_RGB888);
+                QImage image = createImage(imageData, QImage::Format_RGB888);
                 image.fill(QColor(Qt::white));
 
                 unsigned int componentCount = imageData.getComponents();
@@ -2417,7 +2442,7 @@ QImage PDFIndexedColorSpace::getImage(const PDFImageData& imageData,
                         throw PDFRendererException(RenderErrorType::Error, PDFTranslationContext::tr("Operation cancelled!"));
                     }
 
-                    reader.seek(i * imageData.getStride());
+                    reader.seek(qint64(i) * imageData.getStride());
                     unsigned char* outputLine = image.scanLine(i);
 
                     for (unsigned int j = 0; j < imageData.getWidth(); ++j)
@@ -2438,7 +2463,7 @@ QImage PDFIndexedColorSpace::getImage(const PDFImageData& imageData,
             case PDFImageData::MaskingType::SoftMask:
             {
                 const bool hasMatte = !softMask.getMatte().empty();
-                QImage image(imageData.getWidth(), imageData.getHeight(), hasMatte ? QImage::Format_RGBA8888_Premultiplied : QImage::Format_RGBA8888);
+                QImage image = createImage(imageData, hasMatte ? QImage::Format_RGBA8888_Premultiplied : QImage::Format_RGBA8888);
 
                 unsigned int componentCount = imageData.getComponents();
                 PDFBitReader reader(&imageData.getData(), imageData.getBitsPerComponent());
@@ -2463,7 +2488,7 @@ QImage PDFIndexedColorSpace::getImage(const PDFImageData& imageData,
                         throw PDFRendererException(RenderErrorType::Error, PDFTranslationContext::tr("Operation cancelled!"));
                     }
 
-                    reader.seek(i * imageData.getStride());
+                    reader.seek(qint64(i) * imageData.getStride());
                     unsigned char* outputLine = image.scanLine(i);
 
                     for (unsigned int j = 0; j < imageData.getWidth(); ++j)
@@ -2496,7 +2521,7 @@ QImage PDFIndexedColorSpace::getImage(const PDFImageData& imageData,
 
             case PDFImageData::MaskingType::ColorKeyMasking:
             {
-                QImage image(imageData.getWidth(), imageData.getHeight(), QImage::Format_RGBA8888);
+                QImage image = createImage(imageData, QImage::Format_RGBA8888);
                 image.fill(QColor(Qt::transparent));
 
                 unsigned int componentCount = imageData.getComponents();
@@ -2525,7 +2550,7 @@ QImage PDFIndexedColorSpace::getImage(const PDFImageData& imageData,
                 const PDFReal max = reader.max();
                 for (unsigned int i = 0, rowCount = imageData.getHeight(); i < rowCount; ++i)
                 {
-                    reader.seek(i * imageData.getStride());
+                    reader.seek(qint64(i) * imageData.getStride());
                     unsigned char* outputLine = image.scanLine(i);
 
                     for (unsigned int j = 0; j < imageData.getWidth(); ++j)
@@ -2825,12 +2850,31 @@ const QByteArray& PDFSeparationColorSpace::getColorName() const
     return m_colorName;
 }
 
+void PDFImageData::checkSize(PDFInteger width, PDFInteger height)
+{
+    if (width < 1 || height < 1 || width > MAXIMAL_DIMENSION || height > MAXIMAL_DIMENSION || width * height > MAXIMAL_PIXEL_COUNT)
+    {
+        throw PDFException(PDFTranslationContext::tr("Invalid size of image (%1x%2)").arg(width).arg(height));
+    }
+}
+
+unsigned int PDFImageData::calculateStride(unsigned int width, unsigned int components, unsigned int bitsPerComponent)
+{
+    const uint64_t stride = (uint64_t(width) * uint64_t(components) * uint64_t(bitsPerComponent) + 7) / 8;
+    if (stride > uint64_t(std::numeric_limits<int32_t>::max()))
+    {
+        throw PDFException(PDFTranslationContext::tr("Invalid size of image row (%1 bytes).").arg(stride));
+    }
+
+    return static_cast<unsigned int>(stride);
+}
+
 const unsigned char* PDFImageData::getRow(unsigned int rowIndex) const
 {
     const unsigned char* data = reinterpret_cast<const unsigned char*>(m_data.constData());
 
     Q_ASSERT(rowIndex < m_height);
-    return data + (rowIndex * m_stride);
+    return data + (qsizetype(rowIndex) * m_stride);
 }
 
 bool PDFPatternColorSpace::equals(const PDFAbstractColorSpace* other) const

@@ -168,6 +168,25 @@ public:
 
     const unsigned char* getRow(unsigned int rowIndex) const;
 
+    /// Maximal width and height of an image in pixels
+    static constexpr PDFInteger MAXIMAL_DIMENSION = 1 << 20;
+
+    /// Maximal number of pixels of an image
+    static constexpr PDFInteger MAXIMAL_PIXEL_COUNT = PDFInteger(1) << 30;
+
+    /// Checks the size of the image. Damaged file can contain any numbers,
+    /// if the size is not valid, then exception is thrown.
+    /// \param width Width in pixels
+    /// \param height Height in pixels
+    static void checkSize(PDFInteger width, PDFInteger height);
+
+    /// Returns number of bytes of the image row. If it is too large, then
+    /// exception is thrown.
+    /// \param width Width in pixels
+    /// \param components Number of color components
+    /// \param bitsPerComponent Number of bits of a component
+    static unsigned int calculateStride(unsigned int width, unsigned int components, unsigned int bitsPerComponent);
+
 private:
     unsigned int m_components;
     unsigned int m_bitsPerComponent;
@@ -493,6 +512,12 @@ public:
     /// \param intent Rendering intent
     /// \param reporter Error reporter
     QColor getCheckedColor(const PDFColor& color, const PDFCMS* cms, RenderingIntent intent, PDFRenderErrorReporter* reporter) const;
+
+    /// Creates image of the size of the image data. Exception is thrown, if the size
+    /// is not valid, or if there is not enough memory for the image.
+    /// \param imageData Image data
+    /// \param format Format of the image
+    static QImage createImage(const PDFImageData& imageData, QImage::Format format);
 
     /// Creates alpha mask from soft image data. Exception is thrown, if something fails.
     /// \param softMask Soft mask

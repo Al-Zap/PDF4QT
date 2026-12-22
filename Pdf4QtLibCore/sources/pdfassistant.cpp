@@ -1612,6 +1612,8 @@ void PDFAssistantClient::startRequest()
     url.setPath(url.path().endsWith('/') ? url.path() + QStringLiteral("v1/messages") : url.path() + QStringLiteral("/v1/messages"));
 
     QNetworkRequest request(url);
+    // A redirected request would send the key and the content of the document to another server
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     request.setHeader(QNetworkRequest::ContentTypeHeader, QByteArrayLiteral("application/json"));
     request.setRawHeader("x-api-key", m_settings.apiKey.trimmed().toUtf8());
     request.setRawHeader("anthropic-version", API_VERSION);

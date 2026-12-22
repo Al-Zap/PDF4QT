@@ -50,6 +50,7 @@ public:
         PageThumbnails      = 0x0040, ///< Remove page thumbnails
         PageLabels          = 0x0080, ///< Remove page labels
         InvisibleText       = 0x0100, ///< Remove text-showing operators executed with rendering mode Tr = 3 from page and form content streams
+        TakeoffData         = 0x0200, ///< Remove the estimate, linked workbook, takeoff items, custom columns, multipliers and earlier quantities stored by PDF4QT
         All                 = 0xFFFF, ///< All sanitization turned on
     };
     Q_DECLARE_FLAGS(SanitizationFlags, SanitizationFlag)
@@ -98,6 +99,9 @@ private:
     /// Removes invisible OCR-like text from page and form content streams while
     /// keeping the remaining content stream structure intact as much as possible.
     void performSanitizeInvisibleText();
+    /// Removes the data of the estimate and of the takeoff, which are not visible on the
+    /// pages (the markups and their measured values are kept)
+    void performSanitizeTakeoffData();
 
     void removeAnnotations(const std::function<bool(const PDFAnnotation*)>& filter, QString message);
 

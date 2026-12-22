@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "pdfassistantwidget.h"
+#include "pdfsafemarkdown.h"
 #include "pdfaction.h"
 #include "pdfdocument.h"
 #include "pdfdrawspacecontroller.h"
@@ -36,6 +37,7 @@
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QMessageBox>
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -586,7 +588,15 @@ void PDFAssistantWidget::onAnchorClicked(const QUrl& url)
     }
     else if (url.scheme() == QLatin1String("https") || url.scheme() == QLatin1String("http"))
     {
-        QDesktopServices::openUrl(url);
+        // The address is written by the model, which has read the document
+        QMessageBox messageBox(QMessageBox::Question, tr("Open Link"), tr("Open this address in the browser?\n\n%1").arg(url.toDisplayString(QUrl::FullyEncoded)),
+                               QMessageBox::Yes | QMessageBox::No, this);
+        messageBox.setTextFormat(Qt::PlainText);
+        messageBox.setDefaultButton(QMessageBox::No);
+        if (messageBox.exec() == QMessageBox::Yes)
+        {
+            QDesktopServices::openUrl(url);
+        }
     }
 }
 
@@ -722,13 +732,13 @@ QString PDFAssistantWidget::getTranscript() const
                 }
                 break;
             case EntryType::Activity:
-                parts << QStringLiteral("*%1 %2*").arg(QChar(0x2192), entry.text);
+                parts << QStringLiteral("*%1 %2*").arg(QChar(0x2192), PDFSafeMarkdown::escape(entry.text));
                 break;
             case EntryType::Error:
-                parts << QStringLiteral("**%1 %2**").arg(QChar(0x26A0), entry.text);
+                parts << QStringLiteral("**%1 %2**").arg(QChar(0x26A0), PDFSafeMarkdown::escape(entry.text));
                 break;
             case EntryType::Information:
-                parts << QStringLiteral("*%1*").arg(entry.text);
+                parts << QStringLiteral("*%1*").arg(PDFSafeMarkdown::escape(entry.text));
                 break;
         }
     }
@@ -747,7 +757,7 @@ void PDFAssistantWidget::render()
 
     QScrollBar* scrollBar = m_transcript->verticalScrollBar();
     const bool atBottom = scrollBar->value() >= scrollBar->maximum() - 4;
-    m_transcript->setMarkdown(getTranscript());
+    PDFSafeMarkdown::setMarkdown(m_transcript->document(), getTranscript());
     if (atBottom)
     {
         scrollBar->setValue(scrollBar->maximum());

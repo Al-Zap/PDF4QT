@@ -39,6 +39,7 @@ class FontEncodingTest : public QObject
 
 private slots:
     void test_cmap_encode_roundtrip();
+    void test_damaged_cmap();
     void test_type0_encode_invariant();
     void test_type0_cid_to_unicode();
     void test_type0_cid_encode_ambiguity();
@@ -58,6 +59,13 @@ private slots:
     void test_fallback_font_generator();
     void test_nested_stream_extraction();
 };
+
+void FontEncodingTest::test_damaged_cmap()
+{
+    // Reading of a mapping, which is not terminated, must end
+    QVERIFY_THROWS_EXCEPTION(pdf::PDFException, pdf::PDFFontCMap::createFromData("1 beginbfrange\n<0001> <0002> [<0041>\n"));
+    QVERIFY_THROWS_EXCEPTION(pdf::PDFException, pdf::PDFFontCMap::createFromData("1 beginbfchar\n<0001> <0041>\n"));
+}
 
 void FontEncodingTest::test_cmap_encode_roundtrip()
 {

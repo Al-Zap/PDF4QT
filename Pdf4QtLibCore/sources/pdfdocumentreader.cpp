@@ -37,6 +37,8 @@
 #include <cctype>
 #include <algorithm>
 #include <limits>
+#include <map>
+#include <new>
 #include <execution>
 
 namespace pdf
@@ -313,6 +315,7 @@ PDFDocumentReader::Result PDFDocumentReader::processReferenceTableEntries(PDFXRe
 
                 if (m_permissive)
                 {
+                    m_isRepaired = true;
                     m_warnings << exception.getMessage();
                 }
                 else
@@ -642,6 +645,12 @@ PDFDocument PDFDocumentReader::readFromBuffer(const QByteArray& buffer)
         m_errorMessage = parserException.getMessage();
         m_warnings << m_errorMessage;
     }
+    catch (const std::bad_alloc&)
+    {
+        m_result = Result::Failed;
+        m_errorMessage = tr("Not enough memory to read the document.");
+        m_warnings << m_errorMessage;
+    }
 
     if (m_result == Result::Failed && m_permissive && shouldTryPermissiveReading)
     {
@@ -721,6 +730,10 @@ bool PDFDocumentReader::restoreObjects(std::map<PDFObjectReference, PDFObject>& 
     QMutex restoredObjectsMutex;
     std::atomic_bool succesfull = true;
 
+    // File with incremental updates contains more versions of an object, the
+    // newest one is the last one in the file. Objects are parsed by more threads.
+    std::map<PDFObjectReference, int> restoredObjectOffsets;
+
     auto getObject = [&restoredObjects, &restoredObjectsMutex](PDFParsingContext*, PDFObjectReference reference)
     {
         QMutexLocker lock(&restoredObjectsMutex);
@@ -758,11 +771,13 @@ bool PDFDocumentReader::restoreObjects(std::map<PDFObjectReference, PDFObject>& 
             if (objectNumberObject.isInt() && objectGenerationObject.isInt() && !object.isNull())
             {
                 PDFObjectReference reference(objectNumberObject.getInteger(), objectGenerationObject.getInteger());
-                if (reference.isValid())
+                if (reference.isValid() && reference.objectNumber >= 0 && reference.objectNumber <= PDFXRefTable::MAXIMAL_OBJECT_NUMBER)
                 {
                     QMutexLocker lock(&restoredObjectsMutex);
-                    if (!restoredObjects.count(reference))
+                    auto it = restoredObjectOffsets.find(reference);
+                    if (it == restoredObjectOffsets.end() || it->second < startOffset)
                     {
+                        restoredObjectOffsets[reference] = startOffset;
                         restoredObjects[reference] = qMove(object);
                     }
                 }
@@ -824,12 +839,19 @@ PDFDocument PDFDocumentReader::readDamagedDocumentFromBuffer(const QByteArray& b
         }
 
         PDFObjectStorage storage(std::move(objects), PDFObject(trailerDictionaryObject), qMove(m_securityHandler));
+        m_isRepaired = true;
         return PDFDocument(std::move(storage), m_version, QByteArray());
     }
     catch (const PDFException &parserException)
     {
         m_result = Result::Failed;
         m_warnings << parserException.getMessage();
+    }
+    catch (const std::bad_alloc&)
+    {
+        m_result = Result::Failed;
+        m_errorMessage = PDFTranslationContext::tr("Not enough memory to read the document.");
+        m_warnings << m_errorMessage;
     }
 
     return PDFDocument();
@@ -870,6 +892,7 @@ QByteArray PDFDocumentReader::readAllFromDevice(QIODevice* device)
 void PDFDocumentReader::reset()
 {
     m_result = Result::OK;
+    m_isRepaired = false;
     m_errorMessage = QString();
     m_version = PDFVersion();
     m_source = QByteArray();

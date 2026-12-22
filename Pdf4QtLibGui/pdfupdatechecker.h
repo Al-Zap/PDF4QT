@@ -63,7 +63,7 @@ struct PDF4QTLIBGUILIBSHARED_EXPORT PDFUpdateInfo
     QUrl installerUrl;
     QString installerName;
     qint64 installerSize = 0;
-    QByteArray installerSha256; ///< Raw digest, empty if GitHub did not provide it
+    QByteArray installerSha256; ///< Raw digest (a release without the digest is refused)
 };
 
 /// Checks GitHub for a newer build and downloads its installer. The installer
@@ -88,9 +88,13 @@ public:
     /// Commit of the build compiled into the application (empty outside of the CI)
     static QString getApplicationBuildCommit();
 
-    /// Url of the latest release (GitHub API). It can be replaced by the
-    /// environment variable PDF4QT_UPDATE_URL (tests).
+    /// Url of the latest release (GitHub API). It can be replaced by the environment
+    /// variable PDF4QT_UPDATE_URL with an address of this computer (tests).
     static QUrl getLatestReleaseUrl();
+
+    /// Returns true, if an installer can be downloaded from the address: an encrypted
+    /// connection to GitHub, or this computer, when the tests play GitHub
+    static bool isTrustedUrl(const QUrl& url);
 
     /// Returns the build number of a tag build-<number>, or 0, if the tag is not a build tag
     static int parseBuildNumber(const QString& tagName);

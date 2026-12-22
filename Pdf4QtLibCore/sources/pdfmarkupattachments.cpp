@@ -29,11 +29,13 @@
 #include "pdffile.h"
 #include "pdfstreamfilters.h"
 
+#include <QFile>
 #include <QFileInfo>
 #include <QMimeDatabase>
 #include <QCryptographicHash>
 #include <QUuid>
 
+#include <algorithm>
 #include <array>
 
 namespace pdf
@@ -428,6 +430,51 @@ bool PDFMarkupAttachmentsManager::isExecutableFileName(const QString& fileName)
         }
     }
     return false;
+}
+
+bool PDFMarkupAttachmentsManager::isOpenableFileName(const QString& fileName)
+{
+    if (isExecutableFileName(fileName))
+    {
+        return false;
+    }
+
+    if (isPictureOrPdfFileName(fileName))
+    {
+        return true;
+    }
+
+    static constexpr std::array<const char*, 27> OPENABLE_SUFFIXES = {
+        "txt", "csv", "log", "rtf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp",
+        "dwg", "dxf", "dwf", "dwfx", "ies", "msg", "eml", "mp3", "wav", "m4a", "mp4", "mov", "avi", "wmv"
+    };
+
+    const QString suffix = QFileInfo(getSafeFileName(fileName)).suffix().toLower();
+    return std::any_of(OPENABLE_SUFFIXES.cbegin(), OPENABLE_SUFFIXES.cend(), [&suffix](const char* openableSuffix) { return suffix == QLatin1String(openableSuffix); });
+}
+
+bool PDFMarkupAttachmentsManager::isPictureOrPdfFileName(const QString& fileName)
+{
+    static constexpr std::array<const char*, 11> SUFFIXES = {
+        "pdf", "jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff", "webp", "heic", "heif"
+    };
+
+    const QString suffix = QFileInfo(getSafeFileName(fileName)).suffix().toLower();
+    return std::any_of(SUFFIXES.cbegin(), SUFFIXES.cend(), [&suffix](const char* safeSuffix) { return suffix == QLatin1String(safeSuffix); });
+}
+
+void PDFMarkupAttachmentsManager::markExtractedFile(const QString& fileName)
+{
+#ifdef Q_OS_WIN
+    // Alternate data stream of the file, it is not supported by all file systems
+    QFile file(fileName + QStringLiteral(":Zone.Identifier"));
+    if (file.open(QFile::WriteOnly | QFile::Truncate))
+    {
+        file.write("[ZoneTransfer]\r\nZoneId=3\r\n");
+    }
+#else
+    Q_UNUSED(fileName);
+#endif
 }
 
 QString PDFMarkupAttachmentsManager::getSafeFileName(const QString& fileName)

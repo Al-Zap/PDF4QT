@@ -119,7 +119,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFBatchAction
     int imageTargetDpi = 0;
 
     // Sanitize
-    PDFDocumentSanitizer::SanitizationFlags sanitizationFlags = PDFDocumentSanitizer::SanitizationFlags(PDFDocumentSanitizer::DocumentInfo | PDFDocumentSanitizer::Metadata);
+    PDFDocumentSanitizer::SanitizationFlags sanitizationFlags = PDFDocumentSanitizer::SanitizationFlags(PDFDocumentSanitizer::DocumentInfo | PDFDocumentSanitizer::Metadata | PDFDocumentSanitizer::TakeoffData);
 
     // SetPassword. The passwords are never written into the JSON of the sequence.
     QString userPassword;

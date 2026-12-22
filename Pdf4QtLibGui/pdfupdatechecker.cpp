@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "pdfupdatechecker.h"
+#include "pdfsafemarkdown.h"
 #include "pdfbuildinfo.h"
 #include "pdfwidgetutils.h"
 #include "pdfdbgheap.h"
@@ -35,6 +36,7 @@
 #include <QCheckBox>
 #include <QFileInfo>
 #include <QJsonArray>
+#include <QHostAddress>
 #include <QPushButton>
 #include <QMessageBox>
 #include <QVBoxLayout>
@@ -83,6 +85,12 @@ public:
         settings.setValue(QStringLiteral("%1/%2").arg(QLatin1String(SETTINGS_GROUP), QLatin1String(key)), value);
     }
 
+    static bool isLoopback(const QUrl& url)
+    {
+        const QHostAddress address(url.host());
+        return address.isLoopback() || url.host().compare(QLatin1String("localhost"), Qt::CaseInsensitive) == 0;
+    }
+
     static QString getNetworkErrorMessage(QNetworkReply* reply)
     {
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -127,12 +135,29 @@ QString PDFUpdateChecker::getApplicationBuildCommit()
 
 QUrl PDFUpdateChecker::getLatestReleaseUrl()
 {
-    const QString url = qEnvironmentVariable("PDF4QT_UPDATE_URL");
-    if (!url.isEmpty())
+    const QUrl url(qEnvironmentVariable("PDF4QT_UPDATE_URL"));
+    if (url.isValid() && PDFUpdateCheckerHelper::isLoopback(url))
     {
-        return QUrl(url);
+        return url;
     }
     return QUrl(QStringLiteral(PDF4QT_UPDATE_RELEASE_URL));
+}
+
+bool PDFUpdateChecker::isTrustedUrl(const QUrl& url)
+{
+    if (!url.isValid())
+    {
+        return false;
+    }
+
+    if (PDFUpdateCheckerHelper::isLoopback(url))
+    {
+        return PDFUpdateCheckerHelper::isLoopback(getLatestReleaseUrl());
+    }
+
+    const QString host = url.host().toLower();
+    return url.scheme() == QLatin1String("https") &&
+           (host == QLatin1String("github.com") || host.endsWith(QLatin1String(".github.com")) || host.endsWith(QLatin1String(".githubusercontent.com")));
 }
 
 int PDFUpdateChecker::parseBuildNumber(const QString& tagName)
@@ -181,7 +206,11 @@ std::optional<PDFUpdateInfo> PDFUpdateChecker::parseRelease(const QByteArray& da
     info.notes = release.value(QStringLiteral("body")).toString();
     info.commit = release.value(QStringLiteral("target_commitish")).toString();
     info.publishedAt = QDateTime::fromString(release.value(QStringLiteral("published_at")).toString(), Qt::ISODate);
-    info.pageUrl = QUrl(release.value(QStringLiteral("html_url")).toString());
+    const QUrl pageUrl(release.value(QStringLiteral("html_url")).toString());
+    if (isTrustedUrl(pageUrl))
+    {
+        info.pageUrl = pageUrl;
+    }
 
     static const QRegularExpression installerName(QStringLiteral("^PDF4QT-Setup-[0-9A-Za-z._-]+\\.exe$"));
     static const QRegularExpression sha256Digest(QStringLiteral("^sha256:([0-9a-fA-F]{64})$"));
@@ -197,20 +226,27 @@ std::optional<PDFUpdateInfo> PDFUpdateChecker::parseRelease(const QByteArray& da
 
         const QUrl url(asset.value(QStringLiteral("browser_download_url")).toString());
         const qint64 size = asset.value(QStringLiteral("size")).toInteger();
-        if (!url.isValid() || size <= 0)
+        if (size <= 0)
         {
             continue;
+        }
+
+        if (!isTrustedUrl(url))
+        {
+            return fail(tr("The installer of the build %1 is not stored on GitHub.").arg(info.buildNumber));
+        }
+
+        // The installer runs without questions, so it must be verified after the download
+        const QRegularExpressionMatch match = sha256Digest.match(asset.value(QStringLiteral("digest")).toString());
+        if (!match.hasMatch())
+        {
+            return fail(tr("GitHub has no checksum of the installer of the build %1, so the installer can't be verified.").arg(info.buildNumber));
         }
 
         info.installerName = name;
         info.installerUrl = url;
         info.installerSize = size;
-
-        const QRegularExpressionMatch match = sha256Digest.match(asset.value(QStringLiteral("digest")).toString());
-        if (match.hasMatch())
-        {
-            info.installerSha256 = QByteArray::fromHex(match.captured(1).toLatin1());
-        }
+        info.installerSha256 = QByteArray::fromHex(match.captured(1).toLatin1());
         break;
     }
 
@@ -384,7 +420,7 @@ void PDFUpdateChecker::download(const PDFUpdateInfo& info, const QString& direct
         {
             errorMessage = tr("The download of the installer is incomplete.");
         }
-        if (errorMessage.isEmpty() && !info.installerSha256.isEmpty() && hash->result() != info.installerSha256)
+        if (errorMessage.isEmpty() && hash->result() != info.installerSha256)
         {
             errorMessage = tr("The downloaded installer is damaged (its checksum differs from GitHub).");
         }
@@ -448,8 +484,15 @@ PDFUpdateDialog::PDFUpdateDialog(const PDFUpdateInfo& info, int currentBuild, bo
 
     m_notesBrowser = new QTextBrowser(this);
     m_notesBrowser->setObjectName(QStringLiteral("notesBrowser"));
-    m_notesBrowser->setOpenExternalLinks(true);
-    m_notesBrowser->setMarkdown(info.notes.isEmpty() ? tr("No description of the changes.") : info.notes);
+    m_notesBrowser->setOpenLinks(false);
+    connect(m_notesBrowser, &QTextBrowser::anchorClicked, this, [](const QUrl& url)
+    {
+        if (url.scheme() == QLatin1String("https"))
+        {
+            QDesktopServices::openUrl(url);
+        }
+    });
+    PDFSafeMarkdown::setMarkdown(m_notesBrowser->document(), info.notes.isEmpty() ? tr("No description of the changes.") : info.notes);
     layout->addWidget(m_notesBrowser, 1);
 
     QLabel* installNoteLabel = new QLabel(this);
@@ -722,7 +765,10 @@ void PDFUpdateNotifier::onInstallRequested()
 
     if (!m_installerSupported)
     {
-        QDesktopServices::openUrl(info->pageUrl);
+        if (info->pageUrl.isValid())
+        {
+            QDesktopServices::openUrl(info->pageUrl);
+        }
         if (m_dialog)
         {
             m_dialog->accept();

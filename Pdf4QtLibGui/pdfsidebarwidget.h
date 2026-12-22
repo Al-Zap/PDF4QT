@@ -261,6 +261,7 @@ private:
 
     bool saveAttachmentToFile(const pdf::PDFFileSpecification* fileSpecification, const QString& fileName);
     void openAttachment(const pdf::PDFFileSpecification* fileSpecification);
+    void saveAttachment(const pdf::PDFFileSpecification* fileSpecification);
 
     Ui::PDFSidebarWidget* ui;
     pdf::PDFDrawWidgetProxy* m_proxy;

@@ -54,13 +54,25 @@ PDFLinkedWorkbookSettings PDFLinkedWorkbook::getLink(const PDFDocument* document
     const QString absoluteFileName = loader.readTextStringFromDictionary(linkDictionary, "FA", QString());
     settings.updateOnSave = loader.readBooleanFromDictionary(linkDictionary, "Auto", true);
 
+    // The path is data of the document, which can come from somebody else: other computers
+    // than the one of the document are not contacted, until the user confirms the workbook.
+    auto fileExists = [&documentFileName](const QString& fileName)
+    {
+        if (PDFSysUtils::isNetworkPath(fileName) &&
+            PDFSysUtils::getNetworkPathServer(fileName) != PDFSysUtils::getNetworkPathServer(documentFileName))
+        {
+            return false;
+        }
+        return QFileInfo::exists(fileName);
+    };
+
     QString resolvedFileName;
     if (!relativeFileName.isEmpty() && !documentFileName.isEmpty())
     {
         resolvedFileName = QDir::cleanPath(QFileInfo(documentFileName).absoluteDir().absoluteFilePath(relativeFileName));
     }
 
-    if (!resolvedFileName.isEmpty() && (QFileInfo::exists(resolvedFileName) || absoluteFileName.isEmpty() || !QFileInfo::exists(absoluteFileName)))
+    if (!resolvedFileName.isEmpty() && (fileExists(resolvedFileName) || absoluteFileName.isEmpty() || !fileExists(absoluteFileName)))
     {
         // The workbook next to the document wins (the folder of the job was
         // moved or copied); when neither exists, it is created next to the document.

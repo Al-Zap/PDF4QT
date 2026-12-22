@@ -26,6 +26,7 @@
 #include "pdfworkingarea.h"
 #include "pdfannotation.h"
 #include "pdfform.h"
+#include "pdfmarkupattachments.h"
 #include "pdfdocumentwriter.h"
 #include "pdfadvancedtools.h"
 #include "pdfdrawspacecontroller.h"
@@ -110,6 +111,8 @@
 #include <QStatusBar>
 #include <QLocale>
 #include <QDir>
+#include <QRegularExpression>
+#include <QUrl>
 #include <QPushButton>
 #include <QStandardPaths>
 #include <QComboBox>
@@ -1141,6 +1144,111 @@ void PDFProgramController::drawPageForPrinting(QPainter* painter,
 
 void PDFProgramController::onActionTriggered(const pdf::PDFAction* action)
 {
+    performActions(action, true);
+}
+
+QUrl PDFProgramController::getSafeUrl(const QString& address)
+{
+    QString text = address.trimmed();
+    if (text.startsWith(QLatin1String("www."), Qt::CaseInsensitive))
+    {
+        // Address typed without a protocol
+        text.prepend(QLatin1String("https://"));
+    }
+
+    const QUrl url(text);
+    const QString scheme = url.scheme().toLower();
+    const bool isWebAddress = (scheme == QLatin1String("http") || scheme == QLatin1String("https")) && !url.host().isEmpty();
+    const bool isMailAddress = scheme == QLatin1String("mailto");
+    return url.isValid() && (isWebAddress || isMailAddress) ? url : QUrl();
+}
+
+bool PDFProgramController::askForDocumentRequest(const QString& title, const QString& question, const QString& documentText)
+{
+    // Control characters and characters changing the direction of the text could
+    // hide the real text, a long text would hide the buttons.
+    QString displayedText;
+    for (const QChar character : documentText)
+    {
+        displayedText += character.isPrint() ? character : QChar(QChar::ReplacementCharacter);
+    }
+    constexpr qsizetype MAXIMAL_LENGTH = 600;
+    if (displayedText.size() > MAXIMAL_LENGTH)
+    {
+        displayedText = displayedText.left(MAXIMAL_LENGTH) + QStringLiteral("...");
+    }
+
+    QMessageBox messageBox(QMessageBox::Question, title, question + QStringLiteral("\n\n") + displayedText, QMessageBox::Yes | QMessageBox::No, m_mainWindow);
+    messageBox.setTextFormat(Qt::PlainText);
+    messageBox.setDefaultButton(QMessageBox::No);
+    return messageBox.exec() == QMessageBox::Yes;
+}
+
+void PDFProgramController::performURIAction(const QString& address)
+{
+    const QString title = tr("Open URL");
+    const QUrl url = getSafeUrl(address);
+    if (!url.isValid())
+    {
+        QMessageBox messageBox(QMessageBox::Warning, title, tr("The address in the document is not a web address or a mail address, so it was not opened."), QMessageBox::Ok, m_mainWindow);
+        messageBox.setTextFormat(Qt::PlainText);
+        messageBox.setDetailedText(address.left(2000));
+        messageBox.exec();
+        return;
+    }
+
+    const QString question = url.host().isEmpty() ? tr("Would you like to open this address?") : tr("Would you like to open this address at '%1'?").arg(url.host(QUrl::FullyEncoded));
+    if (askForDocumentRequest(title, question, QString::fromUtf8(url.toEncoded())) && !QDesktopServices::openUrl(url))
+    {
+        QMessageBox::warning(m_mainWindow, title, tr("Opening of the address failed."));
+    }
+}
+
+void PDFProgramController::performLaunchAction(const pdf::PDFActionLaunch* action)
+{
+    const QString title = tr("Open File");
+    const pdf::PDFActionLaunch::Win& winSpecification = action->getWinSpecification();
+    QString fileName = action->getFileSpecification().getPlatformFileName();
+    if (fileName.isEmpty())
+    {
+        fileName = QString::fromLocal8Bit(winSpecification.file);
+    }
+    if (fileName.isEmpty())
+    {
+        return;
+    }
+
+    // Drive is a first part of the path in the pdf file specification
+    static const QRegularExpression driveExpression(QStringLiteral("^/([A-Za-z])/"));
+    fileName.replace(driveExpression, QStringLiteral("\\1:/"));
+    fileName.replace(QChar('\\'), QChar('/'));
+
+    // File name is relative to the document
+    if (QFileInfo(fileName).isRelative())
+    {
+        fileName = QFileInfo(m_fileInfo.absoluteFilePath).dir().absoluteFilePath(fileName);
+    }
+    fileName = QDir::cleanPath(fileName);
+
+    // Programs and scripts are never started by a document, only documents are opened
+    if (!winSpecification.parameters.isEmpty() || !pdf::PDFMarkupAttachmentsManager::isOpenableFileName(fileName))
+    {
+        QMessageBox messageBox(QMessageBox::Warning, title, tr("The document wants to start a program, or to open a file of a type, which can be harmful. It was not started."), QMessageBox::Ok, m_mainWindow);
+        messageBox.setTextFormat(Qt::PlainText);
+        messageBox.setDetailedText((QDir::toNativeSeparators(fileName) + QChar(' ') + QString::fromLocal8Bit(winSpecification.parameters)).left(2000));
+        messageBox.exec();
+        return;
+    }
+
+    if (askForDocumentRequest(title, tr("Would you like to open this file in the associated application?"), QDir::toNativeSeparators(fileName)) &&
+        !QDesktopServices::openUrl(QUrl::fromLocalFile(fileName)))
+    {
+        QMessageBox::warning(m_mainWindow, title, tr("Opening of the file failed."));
+    }
+}
+
+void PDFProgramController::performActions(const pdf::PDFAction* action, bool isUserAction)
+{
     Q_ASSERT(action);
 
     for (const pdf::PDFAction* currentAction : action->getActionList())
@@ -1175,84 +1283,20 @@ void PDFProgramController::onActionTriggered(const pdf::PDFAction* action)
 
             case pdf::ActionType::Launch:
             {
-                if (!m_settings->getSettings().m_allowLaunchApplications)
+                if (isUserAction && m_settings->getSettings().m_allowLaunchApplications)
                 {
-                    // Launching of applications is disabled -> continue to next action
-                    continue;
+                    performLaunchAction(dynamic_cast<const pdf::PDFActionLaunch*>(currentAction));
                 }
-
-                const pdf::PDFActionLaunch* typedAction = dynamic_cast<const pdf::PDFActionLaunch*>(currentAction);
-#ifdef Q_OS_WIN
-                const pdf::PDFActionLaunch::Win& winSpecification = typedAction->getWinSpecification();
-                if (!winSpecification.file.isEmpty())
-                {
-                    QString message = tr("Would you like to launch application '%1' in working directory '%2' with parameters '%3'?").arg(QString::fromLatin1(winSpecification.file), QString::fromLatin1(winSpecification.directory), QString::fromLatin1(winSpecification.parameters));
-                    if (QMessageBox::question(m_mainWindow, tr("Launch application"), message) == QMessageBox::Yes)
-                    {
-                        auto getStringOrNULL = [](const QByteArray& array) -> LPCSTR
-                        {
-                            if (!array.isEmpty())
-                            {
-                                return array.data();
-                            }
-                            return NULL;
-                        };
-
-                        const HINSTANCE result = ::ShellExecuteA(NULL, getStringOrNULL(winSpecification.operation), getStringOrNULL(winSpecification.file), getStringOrNULL(winSpecification.parameters), getStringOrNULL(winSpecification.directory), SW_SHOWNORMAL);
-                        if (result <= HINSTANCE(32))
-                        {
-                            // Error occured
-                            QMessageBox::warning(m_mainWindow, tr("Launch application"), tr("Executing application failed. Error code is %1.").arg(reinterpret_cast<intptr_t>(result)));
-                        }
-                    }
-
-                    // Continue next action
-                    continue;
-                }
-
-                const pdf::PDFFileSpecification& fileSpecification = typedAction->getFileSpecification();
-                QString plaftormFileName = fileSpecification.getPlatformFileName();
-                if (!plaftormFileName.isEmpty())
-                {
-                    QString message = tr("Would you like to launch application '%1'?").arg(plaftormFileName);
-                    if (QMessageBox::question(m_mainWindow, tr("Launch application"), message) == QMessageBox::Yes)
-                    {
-                        const HINSTANCE result = ::ShellExecuteW(NULL, NULL, plaftormFileName.toStdWString().c_str(), NULL, NULL, SW_SHOWNORMAL);
-                        if (result <= HINSTANCE(32))
-                        {
-                            // Error occured
-                            QMessageBox::warning(m_mainWindow, tr("Launch application"), tr("Executing application failed. Error code is %1.").arg(reinterpret_cast<intptr_t>(result)));
-                        }
-                    }
-
-                    // Continue next action
-                    continue;
-                }
-#endif
                 break;
             }
 
             case pdf::ActionType::URI:
             {
-                if (!m_settings->getSettings().m_allowLaunchURI)
+                if (isUserAction && m_settings->getSettings().m_allowLaunchURI)
                 {
-                    // Launching of URI is disabled -> continue to next action
-                    continue;
+                    const pdf::PDFActionURI* typedAction = dynamic_cast<const pdf::PDFActionURI*>(currentAction);
+                    performURIAction(QString::fromUtf8(m_pdfDocument->getCatalog()->getBaseURI() + typedAction->getURI()));
                 }
-
-                const pdf::PDFActionURI* typedAction = dynamic_cast<const pdf::PDFActionURI*>(currentAction);
-                QByteArray URI = m_pdfDocument->getCatalog()->getBaseURI() + typedAction->getURI();
-                QString urlString = QString::fromUtf8(URI);
-                QString message = tr("Would you like to open URL '%1'?").arg(urlString);
-                if (QMessageBox::question(m_mainWindow, tr("Open URL"), message) == QMessageBox::Yes)
-                {
-                    if (!QDesktopServices::openUrl(QUrl(urlString)))
-                    {
-                        // Error occured
-                        QMessageBox::warning(m_mainWindow, tr("Open URL"), tr("Opening url '%1' failed.").arg(urlString));
-                    }
-                }
-
                 break;
             }
 
@@ -1735,8 +1779,152 @@ bool PDFProgramController::hasUnsavedChanges() const
     return m_undoRedoManager && !m_undoRedoManager->isCurrentSaved();
 }
 
-bool PDFProgramController::saveDocument(const QString& fileName)
+bool PDFProgramController::isFileChangedOnDisk() const
 {
+    if (!m_pdfDocument || m_fileInfo.absoluteFilePath.isEmpty())
+    {
+        return false;
+    }
+
+    const QFileInfo fileInfo(m_fileInfo.absoluteFilePath);
+    if (!fileInfo.exists() || (fileInfo.size() == m_fileInfo.fileSize && fileInfo.lastModified() == m_fileInfo.lastModifiedTime))
+    {
+        return false;
+    }
+
+    // The time of the file can be changed without a change of the file, for example
+    // by a synchronization of the folder.
+    if (fileInfo.size() == m_fileInfo.fileSize && m_openedFileHash.valid() && !m_openedFileHash.get().isEmpty())
+    {
+        QFile file(m_fileInfo.absoluteFilePath);
+        if (file.open(QFile::ReadOnly) && pdf::PDFDocumentReader::hash(file.readAll()) == m_openedFileHash.get())
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool PDFProgramController::isDocumentSigned() const
+{
+    if (!m_pdfDocument)
+    {
+        return false;
+    }
+
+    bool isSigned = false;
+    const pdf::PDFForm form = pdf::PDFForm::parse(m_pdfDocument.data(), m_pdfDocument->getCatalog()->getFormObject());
+    if (form.isAcroForm() || form.isXFAForm())
+    {
+        auto checkField = [&isSigned](const pdf::PDFFormField* field)
+        {
+            if (field->getFieldType() == pdf::PDFFormField::FieldType::Signature)
+            {
+                const pdf::PDFFormFieldSignature* signatureField = dynamic_cast<const pdf::PDFFormFieldSignature*>(field);
+                isSigned = isSigned || (signatureField && signatureField->getSignature().getType() != pdf::PDFSignature::Type::Invalid);
+            }
+        };
+        form.apply(checkField);
+    }
+
+    return isSigned;
+}
+
+std::vector<pdf::PDFSignatureVerificationResult> PDFProgramController::verifySignatures(const pdf::PDFDocument& document, const QByteArray& source) const
+{
+    pdf::PDFSignatureHandler::Parameters parameters;
+    parameters.store = &m_certificateStore;
+    parameters.dss = &document.getCatalog()->getDocumentSecurityStore();
+    parameters.enableVerification = m_settings->getSettings().m_signatureVerificationEnabled;
+    parameters.ignoreExpirationDate = m_settings->getSettings().m_signatureIgnoreCertificateValidityTime;
+    parameters.useSystemCertificateStore = m_settings->getSettings().m_signatureUseSystemStore;
+
+    const pdf::PDFForm form = pdf::PDFForm::parse(&document, document.getCatalog()->getFormObject());
+    return pdf::PDFSignatureHandler::verifySignatures(form, source, parameters);
+}
+
+QStringList PDFProgramController::getSaveWarnings(const QString& fileName) const
+{
+    QStringList warnings;
+    if (!m_pdfDocument)
+    {
+        return warnings;
+    }
+
+    const bool isOpenedFile = !m_fileInfo.absoluteFilePath.isEmpty() && QFileInfo(fileName) == QFileInfo(m_fileInfo.absoluteFilePath);
+    if (isOpenedFile && m_isOpenedFileRepaired)
+    {
+        warnings << tr("The file was damaged and it was repaired, when it was opened. Some of its content can be missing in the document, and it will be lost, when the file is replaced.");
+    }
+
+    if (isOpenedFile && isFileChangedOnDisk())
+    {
+        warnings << tr("The file was changed by another program or by another user since it was opened. Their changes will be lost, when the file is replaced.");
+    }
+
+    if (!m_isSignatureLossConfirmed && isDocumentSigned())
+    {
+        warnings << tr("The document is digitally signed. The signatures will not be valid in the saved file.");
+    }
+
+    return warnings;
+}
+
+bool PDFProgramController::confirmSaveWarnings(QString& fileName)
+{
+    // The other file chosen by the user is checked too
+    while (true)
+    {
+        const QStringList warnings = getSaveWarnings(fileName);
+        if (warnings.isEmpty())
+        {
+            return true;
+        }
+
+        QMessageBox messageBox(QMessageBox::Warning, tr("Save Document"), warnings.join(QStringLiteral("\n\n")), QMessageBox::NoButton, m_mainWindow);
+        messageBox.setTextFormat(Qt::PlainText);
+        messageBox.setInformativeText(tr("Do you want to save the document to '%1'?").arg(QDir::toNativeSeparators(fileName)));
+        QPushButton* saveButton = messageBox.addButton(tr("Save"), QMessageBox::AcceptRole);
+        QPushButton* saveAsButton = messageBox.addButton(tr("Save As..."), QMessageBox::ActionRole);
+        QPushButton* cancelButton = messageBox.addButton(QMessageBox::Cancel);
+        messageBox.setDefaultButton(saveAsButton);
+        messageBox.setEscapeButton(cancelButton);
+        messageBox.exec();
+
+        if (messageBox.clickedButton() == saveButton)
+        {
+            m_isSignatureLossConfirmed = true;
+            return true;
+        }
+
+        if (messageBox.clickedButton() != saveAsButton)
+        {
+            return false;
+        }
+
+        const QFileInfo fileInfo(fileName);
+        const QString suggestedFileName = fileInfo.dir().absoluteFilePath(tr("%1 (copy).pdf").arg(fileInfo.completeBaseName()));
+        const QString selectedFileName = QFileDialog::getSaveFileName(m_mainWindow, tr("Save As"), suggestedFileName, tr("Portable Document (*.pdf);;All files (*.*)"));
+        if (selectedFileName.isEmpty())
+        {
+            return false;
+        }
+
+        // Loss of the signatures was shown to the user, the original file is kept
+        m_isSignatureLossConfirmed = true;
+        fileName = selectedFileName;
+    }
+}
+
+bool PDFProgramController::saveDocument(const QString& requestedFileName)
+{
+    QString fileName = requestedFileName;
+    if (!confirmSaveWarnings(fileName))
+    {
+        return false;
+    }
+
     updateFileWatcher(true);
 
     pdf::PDFDocumentWriter writer(nullptr);
@@ -1753,6 +1941,14 @@ bool PDFProgramController::saveDocument(const QString& fileName)
 
         updateFileInfo(fileName);
         updateTitle();
+
+        // The file is written by this program now
+        m_openedFileHash = std::async(std::launch::async, [writtenFileName = m_fileInfo.absoluteFilePath]()
+        {
+            QFile file(writtenFileName);
+            return file.open(QFile::ReadOnly) ? pdf::PDFDocumentReader::hash(file.readAll()) : QByteArray();
+        }).share();
+        m_isOpenedFileRepaired = false;
 
         if (m_recentFileManager)
         {
@@ -3964,10 +4160,17 @@ void PDFProgramController::onFileChanged(const QString& fileName)
 
             if (reader.getReadingResult() == pdf::PDFDocumentReader::Result::OK)
             {
+                // Signatures belong to the content of the file
+                m_signatures = verifySignatures(document, reader.getSource());
+                m_openedFileHash = document.getSourceDataHashFuture();
+                m_isOpenedFileRepaired = reader.isRepaired();
+                m_isSignatureLossConfirmed = false;
+
                 pdf::PDFDocumentPointer pointer(new pdf::PDFDocument(std::move(document)));
                 pdf::PDFModifiedDocument modifiedDocument(std::move(pointer), m_optionalContentActivity, pdf::PDFModifiedDocument::ModificationFlags(pdf::PDFModifiedDocument::Reset | pdf::PDFModifiedDocument::PreserveView));
                 onDocumentModified(std::move(modifiedDocument));
                 m_undoRedoManager->setIsCurrentSaved();
+                updateFileInfo(fileName);
             }
         }
     }
@@ -4051,17 +4254,6 @@ bool PDFProgramController::isSameFile(const QString& left, const QString& right)
 #endif
 
     return !left.isEmpty() && !right.isEmpty() && normalizedPath(left).compare(normalizedPath(right), caseSensitivity) == 0;
-}
-
-bool PDFProgramController::isFileChangedOnDisk() const
-{
-    if (!m_pdfDocument || m_fileInfo.originalFileName.isEmpty())
-    {
-        return false;
-    }
-
-    const QFileInfo fileInfo(m_fileInfo.originalFileName);
-    return fileInfo.exists() && (fileInfo.size() != m_fileInfo.fileSize || fileInfo.lastModified() != m_fileInfo.lastModifiedTime);
 }
 
 void PDFProgramController::discardChanges()
@@ -4163,16 +4355,8 @@ void PDFProgramController::openDocument(const QString& fileName)
         result.result = reader.getReadingResult();
         if (result.result == pdf::PDFDocumentReader::Result::OK)
         {
-            // Verify signatures
-            pdf::PDFSignatureHandler::Parameters parameters;
-            parameters.store = &m_certificateStore;
-            parameters.dss = &document.getCatalog()->getDocumentSecurityStore();
-            parameters.enableVerification = m_settings->getSettings().m_signatureVerificationEnabled;
-            parameters.ignoreExpirationDate = m_settings->getSettings().m_signatureIgnoreCertificateValidityTime;
-            parameters.useSystemCertificateStore = m_settings->getSettings().m_signatureUseSystemStore;
-
-            pdf::PDFForm form = pdf::PDFForm::parse(&document, document.getCatalog()->getFormObject());
-            result.signatures = pdf::PDFSignatureHandler::verifySignatures(form, reader.getSource(), parameters);
+            result.signatures = verifySignatures(document, reader.getSource());
+            result.isRepaired = reader.isRepaired();
             result.document.reset(new pdf::PDFDocument(qMove(document)));
         }
 
@@ -4209,6 +4393,9 @@ void PDFProgramController::onDocumentReadingFinished()
 
             m_pdfDocument = qMove(result.document);
             m_signatures = qMove(result.signatures);
+            m_openedFileHash = m_pdfDocument->getSourceDataHashFuture();
+            m_isOpenedFileRepaired = result.isRepaired;
+            m_isSignatureLossConfirmed = false;
             pdf::PDFModifiedDocument document(m_pdfDocument, m_optionalContentActivity);
             if (m_workingArea)
             {
@@ -4257,7 +4444,14 @@ void PDFProgramController::onDocumentReadingFinished()
                 m_pdfWidget->getDrawWidgetProxy()->goToPage(lastOpenedPage.toInt());
             }
 
-            m_mainWindowInterface->setStatusBarMessage(tr("Document '%1' was successfully loaded!").arg(m_fileInfo.fileName), 4000);
+            if (m_isOpenedFileRepaired)
+            {
+                m_mainWindowInterface->setStatusBarMessage(tr("Document '%1' is damaged. It was repaired, but some of its content can be missing.").arg(m_fileInfo.fileName), 30000);
+            }
+            else
+            {
+                m_mainWindowInterface->setStatusBarMessage(tr("Document '%1' was successfully loaded!").arg(m_fileInfo.fileName), 4000);
+            }
             break;
         }
 
@@ -4453,7 +4647,8 @@ void PDFProgramController::setDocument(pdf::PDFModifiedDocument document, std::v
 
         if (const pdf::PDFAction* action = catalog->getOpenAction())
         {
-            onActionTriggered(action);
+            // Other files and addresses are opened only when the user clicks on them
+            performActions(action, false);
         }
         else if (m_planNavigation)
         {
@@ -4500,6 +4695,9 @@ void PDFProgramController::closeDocument()
     removeRecoveryCopy(m_fileInfo.originalFileName);
 
     m_signatures.clear();
+    m_openedFileHash = std::shared_future<QByteArray>();
+    m_isOpenedFileRepaired = false;
+    m_isSignatureLossConfirmed = false;
     if (m_workingArea)
     {
         m_workingArea->clear();

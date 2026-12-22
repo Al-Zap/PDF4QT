@@ -43,8 +43,9 @@ PDFOptionalContentProperties PDFOptionalContentProperties::create(const PDFDocum
 
         for (const PDFObjectReference& reference : properties.m_allOptionalContentGroups)
         {
+            // A reference to a missing object can get another object, when the document is edited
             const PDFObject& currentObject = document->getStorage().getObject(reference);
-            if (!currentObject.isNull())
+            if (currentObject.isDictionary())
             {
                 properties.m_optionalContentGroups[reference] = PDFOptionalContentGroup::create(document, currentObject);
             }

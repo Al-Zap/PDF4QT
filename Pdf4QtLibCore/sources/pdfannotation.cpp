@@ -149,7 +149,22 @@ QPainterPath PDFAnnotationBorderEffect::createCloudyPath(const QPolygonF& polygo
 
     // Constant for the approximation of the quarter of the circle by the cubic Bézier curve
     constexpr PDFReal KAPPA = 0.5522847498307936;
-    const PDFReal targetRadius = getCloudyArcRadius(intensity);
+    PDFReal targetRadius = getCloudyArcRadius(intensity);
+
+    // Huge polygons of damaged documents have larger arcs, so their count is limited
+    constexpr PDFReal MAXIMAL_ARC_COUNT = 50000.0;
+    PDFReal perimeter = 0.0;
+    for (qsizetype i = 0; i < count; ++i)
+    {
+        const QPointF edge = points[(i + 1) % count] - points[i];
+        perimeter += std::hypot(edge.x(), edge.y());
+    }
+    if (!std::isfinite(perimeter))
+    {
+        path.addPolygon(polygon);
+        return path;
+    }
+    targetRadius = qMax(targetRadius, 0.5 * perimeter / MAXIMAL_ARC_COUNT);
 
     path.moveTo(points.front());
     for (qsizetype i = 0; i < count; ++i)
@@ -3222,9 +3237,16 @@ PDFAnnotationDefaultAppearance PDFAnnotationDefaultAppearance::parse(const QByte
 
     std::vector<PDFLexicalAnalyzer::Token> tokens;
 
-    for (PDFLexicalAnalyzer::Token token = analyzer.fetch(); token.type != PDFLexicalAnalyzer::TokenType::EndOfFile; token = analyzer.fetch())
+    try
     {
-        tokens.push_back(qMove(token));
+        for (PDFLexicalAnalyzer::Token token = analyzer.fetch(); token.type != PDFLexicalAnalyzer::TokenType::EndOfFile; token = analyzer.fetch())
+        {
+            tokens.push_back(qMove(token));
+        }
+    }
+    catch (const PDFException&)
+    {
+        // The string is damaged, the part before the damaged place is used
     }
 
     auto readNumber = [&tokens](size_t index) -> PDFReal

@@ -743,6 +743,10 @@ QString PDFBatchAction::getSummary() const
             {
                 parts << PDFTranslationContext::tr("invisible text");
             }
+            if (sanitizationFlags.testFlag(PDFDocumentSanitizer::TakeoffData))
+            {
+                parts << PDFTranslationContext::tr("estimate and takeoff data");
+            }
             summary = parts.join(QStringLiteral(", "));
             break;
         }

@@ -28,6 +28,12 @@
 #include "pdfparser.h"
 #include "pdfstreamfilters.h"
 #include "pdffont.h"
+#include "pdfestimateworksheet.h"
+#include "pdflinkedworkbook.h"
+#include "pdfmarkupcolumns.h"
+#include "pdfrevisionchanges.h"
+#include "pdftakeoffitems.h"
+#include "pdftypicalmultipliers.h"
 #include "pdfdbgheap.h"
 
 namespace pdf
@@ -548,9 +554,10 @@ SanitizedObjectResult PDFInvisibleTextSanitizerHelper::sanitizeContentsObject(PD
 class PDFRemoveMetadataVisitor : public PDFUpdateObjectVisitor
 {
 public:
-    explicit PDFRemoveMetadataVisitor(const PDFObjectStorage* storage, std::atomic<PDFInteger>* counter) :
+    explicit PDFRemoveMetadataVisitor(const PDFObjectStorage* storage, std::atomic<PDFInteger>* counter, std::vector<QByteArray> keys) :
         PDFUpdateObjectVisitor(storage),
-        m_counter(counter)
+        m_counter(counter),
+        m_keys(std::move(keys))
     {
 
     }
@@ -559,6 +566,7 @@ public:
 
 private:
     std::atomic<PDFInteger>* m_counter;
+    std::vector<QByteArray> m_keys; ///< Removed entries of the dictionaries
 };
 
 void PDFRemoveMetadataVisitor::visitDictionary(const PDFDictionary* dictionary)
@@ -572,7 +580,8 @@ void PDFRemoveMetadataVisitor::visitDictionary(const PDFDictionary* dictionary)
     {
         dictionary->getValue(i).accept(this);
         Q_ASSERT(!m_objectStack.empty());
-        if (dictionary->getKey(i) != "Metadata")
+        const PDFInplaceOrMemoryString& key = dictionary->getKey(i);
+        if (std::none_of(m_keys.cbegin(), m_keys.cend(), [&key](const QByteArray& removedKey) { return key == removedKey; }))
         {
             entries.emplace_back(dictionary->getKey(i), m_objectStack.back());
         }
@@ -642,6 +651,11 @@ void PDFDocumentSanitizer::sanitize()
         performSanitizeInvisibleText();
     }
 
+    if (m_flags.testFlag(TakeoffData))
+    {
+        performSanitizeTakeoffData();
+    }
+
     // Optimize - remove unused objects
     PDFOptimizer optimizer(PDFOptimizer::OptimizationFlags(PDFOptimizer::RemoveUnusedObjects | PDFOptimizer::ShrinkObjectStorage | PDFOptimizer::RemoveNullObjects), nullptr);
     optimizer.setStorage(m_storage);
@@ -684,7 +698,7 @@ void PDFDocumentSanitizer::performSanitizeMetadata()
     PDFObjectStorage::PDFObjects objects =  m_storage.getObjects();
     auto processEntry = [this, &counter](PDFObjectStorage::Entry& entry)
     {
-        PDFRemoveMetadataVisitor visitor(&m_storage, &counter);
+        PDFRemoveMetadataVisitor visitor(&m_storage, &counter, { "Metadata" });
         entry.object.accept(&visitor);
         entry.object = visitor.getObject();
     };
@@ -692,6 +706,34 @@ void PDFDocumentSanitizer::performSanitizeMetadata()
     PDFExecutionPolicy::execute(PDFExecutionPolicy::Scope::Unknown, objects.begin(), objects.end(), processEntry);
     m_storage.setObjects(qMove(objects));
     Q_EMIT sanitizationProgress(tr("Metadata streams removed: %1").arg(counter.load()));
+}
+
+void PDFDocumentSanitizer::performSanitizeTakeoffData()
+{
+    const std::vector<QByteArray> keys = {
+        PDFEstimateWorksheet::WORKSHEET_KEY,
+        PDFLinkedWorkbook::LINK_KEY,
+        PDFRevisionChanges::BASELINES_KEY,
+        PDFTypicalMultipliers::MULTIPLIER_KEY,
+        PDFTypicalMultipliers::ITEM_MULTIPLIERS_KEY,
+        PDFMarkupColumnSet::COLUMNS_KEY,
+        PDFMarkupColumnSet::VALUES_KEY,
+        PDFTakeoffItems::TAKEOFF_ITEM_KEY
+    };
+
+    std::atomic<PDFInteger> counter = 0;
+
+    PDFObjectStorage::PDFObjects objects = m_storage.getObjects();
+    auto processEntry = [this, &counter, &keys](PDFObjectStorage::Entry& entry)
+    {
+        PDFRemoveMetadataVisitor visitor(&m_storage, &counter, keys);
+        entry.object.accept(&visitor);
+        entry.object = visitor.getObject();
+    };
+
+    PDFExecutionPolicy::execute(PDFExecutionPolicy::Scope::Unknown, objects.begin(), objects.end(), processEntry);
+    m_storage.setObjects(qMove(objects));
+    Q_EMIT sanitizationProgress(tr("Entries of the estimate and takeoff data removed: %1").arg(counter.load()));
 }
 
 void PDFDocumentSanitizer::performSanitizeOutline()

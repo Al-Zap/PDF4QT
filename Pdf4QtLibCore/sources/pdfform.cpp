@@ -388,6 +388,12 @@ PDFForm PDFForm::parse(const PDFDocument* document, PDFObject object)
             {
                 const PDFDictionary* annotationDictionary = document->getDictionaryFromObject(document->getObjectByReference(annotationReference));
 
+                if (!annotationDictionary)
+                {
+                    // Annotation is missing in the document
+                    continue;
+                }
+
                 if (form.m_widgetToFormField.count(annotationReference))
                 {
                     // This widget/form field is already present
@@ -531,7 +537,14 @@ void PDFFormField::modify(const std::function<void (PDFFormField*)>& functor)
 
 PDFFormFieldPointer PDFFormField::parse(const PDFObjectStorage* storage, PDFObjectReference reference, PDFFormField* parentField)
 {
+    std::set<PDFObjectReference> parsedFields;
+    return parseImpl(storage, reference, parentField, parsedFields, 0);
+}
+
+PDFFormFieldPointer PDFFormField::parseImpl(const PDFObjectStorage* storage, PDFObjectReference reference, PDFFormField* parentField, std::set<PDFObjectReference>& parsedFields, size_t depth)
+{
     PDFFormFieldPointer result;
+    parsedFields.insert(reference);
 
     if (const PDFDictionary* fieldDictionary = storage->getDictionaryFromObject(storage->getObjectByReference(reference)))
     {
@@ -760,7 +773,10 @@ PDFFormFieldPointer PDFFormField::parse(const PDFObjectStorage* storage, PDFObje
                     if (isField)
                     {
                         // This is form field (potentially merged with widget)
-                        formField->m_childFields.emplace_back(PDFFormField::parse(storage, kid, formField));
+                        if (depth < MAXIMAL_DEPTH && !parsedFields.count(kid))
+                        {
+                            formField->m_childFields.emplace_back(parseImpl(storage, kid, formField, parsedFields, depth + 1));
+                        }
                     }
                     else if (isWidget)
                     {
