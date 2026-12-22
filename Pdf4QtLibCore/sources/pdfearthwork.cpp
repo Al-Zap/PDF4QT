@@ -27,10 +27,13 @@
 #include "pdfexecutionpolicy.h"
 #include "pdfutils.h"
 
+#include "clipper2/clipper.h"
+
 #include <QLocale>
 #include <QRegularExpression>
 #include <QCoreApplication>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <numeric>
@@ -44,34 +47,69 @@ class PDFEarthworkHelper
 public:
     PDFEarthworkHelper() = delete;
 
-    static PDFReal distanceToSegment(const QPointF& point, const QPointF& a, const QPointF& b)
-    {
-        const QPointF ab = b - a;
-        const PDFReal lengthSquared = QPointF::dotProduct(ab, ab);
-        PDFReal t = lengthSquared > 0.0 ? QPointF::dotProduct(point - a, ab) / lengthSquared : 0.0;
-        t = qBound(0.0, t, 1.0);
-        const QPointF difference = point - (a + t * ab);
-        return std::hypot(difference.x(), difference.y());
-    }
-
-    static PDFReal distanceToContour(const QPointF& point, const PDFEarthworkSurfaceData::Contour& contour)
+    /// Nearest point of the contour (the distance to it is returned)
+    static PDFReal findNearestPoint(const QPointF& point, const PDFEarthworkSurfaceData::Contour& contour, QPointF& nearest)
     {
         PDFReal distance = std::numeric_limits<PDFReal>::infinity();
+        forEachSegment(contour, [&](const QPointF& a, const QPointF& b)
+        {
+            const QPointF ab = b - a;
+            const PDFReal lengthSquared = QPointF::dotProduct(ab, ab);
+            const PDFReal t = lengthSquared > 0.0 ? qBound(0.0, QPointF::dotProduct(point - a, ab) / lengthSquared, 1.0) : 0.0;
+            const QPointF candidate = a + t * ab;
+            const PDFReal candidateDistance = std::hypot(point.x() - candidate.x(), point.y() - candidate.y());
+            if (candidateDistance < distance)
+            {
+                distance = candidateDistance;
+                nearest = candidate;
+            }
+        });
+        return distance;
+    }
+
+    /// Returns true, if the line crosses the contour
+    static bool isCrossing(const QPointF& p1, const QPointF& p2, const PDFEarthworkSurfaceData::Contour& contour)
+    {
+        auto side = [](const QPointF& a, const QPointF& b, const QPointF& c) { return (b.x() - a.x()) * (c.y() - a.y()) - (b.y() - a.y()) * (c.x() - a.x()); };
+        bool crossing = false;
+        forEachSegment(contour, [&](const QPointF& a, const QPointF& b)
+        {
+            crossing = crossing || ((side(p1, p2, a) < 0.0) != (side(p1, p2, b) < 0.0) && (side(a, b, p1) < 0.0) != (side(a, b, p2) < 0.0));
+        });
+        return crossing;
+    }
+
+    template<typename Function>
+    static void forEachSegment(const PDFEarthworkSurfaceData::Contour& contour, Function function)
+    {
         const size_t count = contour.points.size();
         if (count == 1)
         {
-            const QPointF difference = point - contour.points.front();
-            return std::hypot(difference.x(), difference.y());
+            function(contour.points.front(), contour.points.front());
         }
         for (size_t i = 0; i + 1 < count; ++i)
         {
-            distance = qMin(distance, distanceToSegment(point, contour.points[i], contour.points[i + 1]));
+            function(contour.points[i], contour.points[i + 1]);
         }
         if (contour.closed && count > 2)
         {
-            distance = qMin(distance, distanceToSegment(point, contour.points.back(), contour.points.front()));
+            function(contour.points.back(), contour.points.front());
         }
-        return distance;
+    }
+
+    /// Path of the polygon for Clipper2 with the positive orientation
+    static Clipper2Lib::PathD getPath(const QPolygonF& polygon)
+    {
+        Clipper2Lib::PathD path;
+        for (const QPointF& point : polygon)
+        {
+            path.emplace_back(point.x(), point.y());
+        }
+        if (!Clipper2Lib::IsPositive(path))
+        {
+            std::reverse(path.begin(), path.end());
+        }
+        return path;
     }
 
     /// Area of a polygon (absolute value)
@@ -138,23 +176,32 @@ PDFReal PDFEarthworkSurfaceData::getElevation(const QPointF& point) const
     // Two nearest sources of different elevations (contours and spots)
     PDFReal nearestDistance = std::numeric_limits<PDFReal>::infinity();
     PDFReal nearestElevation = 0.0;
-    std::vector<std::pair<PDFReal, PDFReal>> sources; // distance, elevation
+    struct Source
+    {
+        PDFReal distance = 0.0;
+        PDFReal elevation = 0.0;
+        QPointF nearest;
+    };
+    std::vector<Source> sources;
     sources.reserve(contours.size() + spots.size());
     for (const Contour& contour : contours)
     {
-        sources.emplace_back(PDFEarthworkHelper::distanceToContour(point, contour), contour.elevation);
+        Source source;
+        source.elevation = contour.elevation;
+        source.distance = PDFEarthworkHelper::findNearestPoint(point, contour, source.nearest);
+        sources.push_back(source);
     }
     for (const Spot& spot : spots)
     {
         const QPointF difference = point - spot.point;
-        sources.emplace_back(std::hypot(difference.x(), difference.y()), spot.elevation);
+        sources.push_back(Source{ std::hypot(difference.x(), difference.y()), spot.elevation, spot.point });
     }
-    for (const auto& source : sources)
+    for (const Source& source : sources)
     {
-        if (source.first < nearestDistance)
+        if (source.distance < nearestDistance)
         {
-            nearestDistance = source.first;
-            nearestElevation = source.second;
+            nearestDistance = source.distance;
+            nearestElevation = source.elevation;
         }
     }
     if (nearestDistance < 1e-9)
@@ -162,22 +209,25 @@ PDFReal PDFEarthworkSurfaceData::getElevation(const QPointF& point) const
         return nearestElevation;
     }
 
-    PDFReal secondDistance = std::numeric_limits<PDFReal>::infinity();
-    PDFReal secondElevation = nearestElevation;
-    for (const auto& source : sources)
+    // A source behind a contour of the nearest elevation says nothing about this side of the
+    // contour: a hilltop inside of the highest contour does not descend to the lower ones again
+    auto isHidden = [&](const Source& source)
     {
-        if (source.second != nearestElevation && source.first < secondDistance)
+        return std::any_of(contours.cbegin(), contours.cend(), [&](const Contour& contour)
         {
-            secondDistance = source.first;
-            secondElevation = source.second;
+            return contour.elevation == nearestElevation && PDFEarthworkHelper::isCrossing(point, source.nearest, contour);
+        });
+    };
+
+    std::sort(sources.begin(), sources.end(), [](const Source& left, const Source& right) { return left.distance < right.distance; });
+    for (const Source& source : sources)
+    {
+        if (source.elevation != nearestElevation && std::isfinite(source.distance) && !isHidden(source))
+        {
+            return (nearestElevation * source.distance + source.elevation * nearestDistance) / (nearestDistance + source.distance);
         }
     }
-    if (!std::isfinite(secondDistance))
-    {
-        return nearestElevation;
-    }
-
-    return (nearestElevation * secondDistance + secondElevation * nearestDistance) / (nearestDistance + secondDistance);
+    return nearestElevation;
 }
 
 QJsonObject PDFEarthworkSettings::toJson() const
@@ -240,9 +290,16 @@ PDFEarthworkResult PDFEarthwork::calculate(const QPolygonF& area,
 
     // Exact area of the site in the page space
     PDFReal pageArea = PDFEarthworkHelper::getArea(area);
-    for (const QPolygonF& cutout : cutouts)
+    if (!cutouts.empty())
     {
-        pageArea -= PDFEarthworkHelper::getArea(cutout.intersected(area));
+        // Cutouts overlapping each other are subtracted once
+        const Clipper2Lib::PathsD areaPaths = { PDFEarthworkHelper::getPath(area) };
+        Clipper2Lib::PathsD cutoutPaths;
+        for (const QPolygonF& cutout : cutouts)
+        {
+            cutoutPaths.push_back(PDFEarthworkHelper::getPath(cutout));
+        }
+        pageArea = std::abs(Clipper2Lib::Area(Clipper2Lib::Difference(areaPaths, cutoutPaths, Clipper2Lib::FillRule::NonZero, 6)));
     }
     pageArea = qMax(pageArea, 0.0);
 
@@ -415,25 +472,74 @@ bool PDFEarthwork::guessElevation(const QString& text, PDFEarthworkSurface& surf
     surface = PDFEarthworkSurface::None;
     elevation = 0.0;
 
-    static const QRegularExpression numberExpression(QStringLiteral("(?<![\\w.])(-?\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?|-?\\d+(?:\\.\\d+)?)(?![\\w.])"));
-    const QRegularExpressionMatch match = numberExpression.match(text);
-    if (!match.hasMatch())
-    {
-        return false;
-    }
-
-    bool ok = false;
-    elevation = QString(match.captured(1)).remove(QLatin1Char(',')).toDouble(&ok);
-    if (!ok)
-    {
-        return false;
-    }
+    // Number of an elevation, also right after a usual abbreviation (TC101.5)
+    static const QRegularExpression numberExpression(QStringLiteral("(?:(?<![\\w.])|(?<=\\b(?:EG|FG|FF|FS|FL|TC|TW|BW|BC|EL)))(-?\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?|-?\\d+(?:\\.\\d+)?)(?![\\w.])"),
+                                                     QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression existingExpression(QStringLiteral("\\b(EG|EX|EXG|EXIST|EXISTING)(?![A-Za-z])"), QRegularExpression::CaseInsensitiveOption);
 
     // Proposed: finished grade, top of curb, finished surface, pad, design, proposed
-    static const QRegularExpression proposedExpression(QStringLiteral("\\b(FG|FFE|FF|FS|TC|TOC|TW|BW|FL|PAD|PROP|PROPOSED|DESIGN|FINISH|FINISHED|NEW)\\b"),
+    static const QRegularExpression proposedExpression(QStringLiteral("\\b(FG|FFE|FF|FS|TC|TOC|TW|BW|BC|FL|PAD|PROP|PROPOSED|DESIGN|FINISH|FINISHED|NEW)(?![A-Za-z])"),
                                                        QRegularExpression::CaseInsensitiveOption);
-    surface = proposedExpression.match(text).hasMatch() ? PDFEarthworkSurface::Proposed : PDFEarthworkSurface::Existing;
-    return true;
+    static const QRegularExpression elevationExpression(QStringLiteral("\\b(EL|ELEV|ELEVATION|CONTOUR|SPOT|GRADE|GRD|GROUND|TOPO|INV|RIM|HP|LP)(?![A-Za-z])"),
+                                                        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression wordExpression(QStringLiteral("[A-Za-z]{2,}"));
+
+    std::vector<QRegularExpressionMatch> matches;
+    for (QRegularExpressionMatchIterator it = numberExpression.globalMatch(text); it.hasNext();)
+    {
+        matches.push_back(it.next());
+    }
+
+    for (size_t i = 0; i < matches.size(); ++i)
+    {
+        // Label of the number: the text before it, or after it (102.5 FG), all other text of a single number
+        const qsizetype previousEnd = i > 0 ? matches[i - 1].capturedEnd(1) : 0;
+        const qsizetype nextStart = i + 1 < matches.size() ? matches[i + 1].capturedStart(1) : text.size();
+        QString label = text.mid(previousEnd, matches[i].capturedStart(1) - previousEnd);
+        const QString following = text.mid(matches[i].capturedEnd(1), nextStart - matches[i].capturedEnd(1));
+        if (matches.size() == 1)
+        {
+            label += QLatin1Char(' ') + following;
+        }
+        else if (!text.left(matches.front().capturedStart(1)).contains(wordExpression))
+        {
+            label = following;
+        }
+
+        PDFEarthworkSurface labelSurface = PDFEarthworkSurface::None;
+        if (label.contains(existingExpression))
+        {
+            labelSurface = PDFEarthworkSurface::Existing;
+        }
+        else if (label.contains(proposedExpression))
+        {
+            labelSurface = PDFEarthworkSurface::Proposed;
+        }
+        else if (label.contains(elevationExpression) || !label.remove(QStringLiteral("ft"), Qt::CaseInsensitive).contains(wordExpression))
+        {
+            labelSurface = PDFEarthworkSurface::Existing;
+        }
+
+        // The proposed grade wins, when both grades are written in the markup. Other numbers
+        // are no elevations (Lot 2, Phase 1).
+        if (labelSurface == PDFEarthworkSurface::None || (surface != PDFEarthworkSurface::None && labelSurface != PDFEarthworkSurface::Proposed))
+        {
+            continue;
+        }
+
+        bool ok = false;
+        const PDFReal value = matches[i].captured(1).remove(QLatin1Char(',')).toDouble(&ok);
+        if (ok)
+        {
+            surface = labelSurface;
+            elevation = value;
+            if (surface == PDFEarthworkSurface::Proposed)
+            {
+                break;
+            }
+        }
+    }
+    return surface != PDFEarthworkSurface::None;
 }
 
 void PDFEarthwork::writeCalculation(PDFDocumentBuilder* builder, PDFObjectReference area, const PDFEarthworkSettings& settings,
@@ -539,15 +645,7 @@ PDFObjectReference PDFEarthwork::createMap(PDFDocumentBuilder* builder, const PD
 
     // The earlier map of the area is replaced
     PDFDocumentDataLoaderDecorator loader(document);
-    for (const PDFObjectReference& annotation : page->getAnnotations())
-    {
-        const PDFDictionary* dictionary = document->getDictionaryFromObject(document->getObjectByReference(annotation));
-        const PDFDictionary* mapDictionary = dictionary ? document->getDictionaryFromObject(dictionary->get(MAP_KEY)) : nullptr;
-        if (mapDictionary && loader.readReferenceFromDictionary(mapDictionary, "Area") == area)
-        {
-            builder->removeAnnotation(pageReference, annotation);
-        }
-    }
+    removeMaps(builder, document, pageIndex, area);
 
     QRectF bounds;
     for (const PDFEarthworkResult::Cell& cell : result.cells)
@@ -699,6 +797,30 @@ PDFObjectReference PDFEarthwork::createMap(PDFDocumentBuilder* builder, const PD
     factory.endDictionary();
     builder->mergeTo(pageReference, factory.takeObject());
     return annotation;
+}
+
+bool PDFEarthwork::removeMaps(PDFDocumentBuilder* builder, const PDFDocument* document, PDFInteger pageIndex, PDFObjectReference area)
+{
+    const PDFCatalog* catalog = document ? document->getCatalog() : nullptr;
+    if (!catalog || pageIndex < 0 || size_t(pageIndex) >= catalog->getPageCount())
+    {
+        return false;
+    }
+
+    bool removed = false;
+    const PDFPage* page = catalog->getPage(pageIndex);
+    PDFDocumentDataLoaderDecorator loader(document);
+    for (const PDFObjectReference& annotation : page->getAnnotations())
+    {
+        const PDFDictionary* dictionary = document->getDictionaryFromObject(document->getObjectByReference(annotation));
+        const PDFDictionary* mapDictionary = dictionary ? document->getDictionaryFromObject(dictionary->get(MAP_KEY)) : nullptr;
+        if (mapDictionary && loader.readReferenceFromDictionary(mapDictionary, "Area") == area)
+        {
+            builder->removeAnnotation(page->getPageReference(), annotation);
+            removed = true;
+        }
+    }
+    return removed;
 }
 
 PDFReal PDFEarthwork::convertVolume(PDFReal volume, const QString& unit, QString* volumeUnit)

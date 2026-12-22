@@ -23,6 +23,7 @@
 
 #include "pdfagentserver.h"
 #include "pdfagenttools.h"
+#include "pdfrenderer.h"
 #include "pdfagentconnection.h"
 #include "pdfassistant.h"
 #include "pdfdocumentbuilder.h"
@@ -611,6 +612,19 @@ void AgentTest::documentTools()
     }
     QCOMPARE(pdf::PDFAgentDocumentTools::getViewToPageMatrix(document.get(), 0).map(QPointF(0.0, 0.0)), QPointF(0.0, 792.0));
     QCOMPARE(pdf::PDFAgentDocumentTools::getViewToPageMatrix(document.get(), 1).map(QPointF(0.0, 0.0)), QPointF(0.0, 0.0));
+
+    // The fractions cover the whole page, also when a rotated page is not a square
+    QCOMPARE(pdf::PDFAgentDocumentTools::getViewToPageMatrix(document.get(), 1).map(QPointF(1.0, 1.0)), QPointF(612.0, 792.0));
+    QCOMPARE(pdf::PDFAgentDocumentTools::getViewToPageMatrix(document.get(), 1).map(QPointF(1.0, 0.0)), QPointF(0.0, 792.0));
+    for (pdf::PageRotation rotation : { pdf::PageRotation::None, pdf::PageRotation::Rotate90, pdf::PageRotation::Rotate180, pdf::PageRotation::Rotate270 })
+    {
+        const QRectF pageBox(10, 20, 612, 792);
+        const QRectF deviceRectangle(5, 7, 300, 100);
+        const QTransform matrix = pdf::PDFRenderer::createMediaBoxToDevicePointMatrix(pdf::PDFPage::getRotatedBox(pageBox, rotation), deviceRectangle, rotation);
+        const QRectF mapped = matrix.mapRect(pageBox);
+        QVERIFY2(qAbs(mapped.left() - 5) < 1e-6 && qAbs(mapped.top() - 7) < 1e-6 && qAbs(mapped.right() - 305) < 1e-6 && qAbs(mapped.bottom() - 107) < 1e-6,
+                 qPrintable(QString("rotation %1").arg(int(rotation))));
+    }
 
     // Every kind of the markup
     const QJsonArray region({ 0.1, 0.1, 0.3, 0.2 });

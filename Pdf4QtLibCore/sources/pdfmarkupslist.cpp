@@ -38,6 +38,7 @@
 #include "pdfmeasure.h"
 #include "pdfocrpagepreparer.h"
 #include "pdfoutline.h"
+#include "pdfsheetreplace.h"
 #include "pdfspaces.h"
 
 #include <QFile>
@@ -397,6 +398,13 @@ PDFMarkupsListItems PDFMarkupsList::collect(const PDFDocument* document)
             }
 
             const PDFDictionary* dictionary = storage->getDictionaryFromObject(storage->getObject(annotationReference));
+
+            // Text of the AutoCAD SHX fonts (invisible annotations, hundreds of them on a sheet)
+            // is a part of the drawing, not a markup
+            if (PDFSheetReplace::isDrawingAnnotation(annotation.data()))
+            {
+                continue;
+            }
 
             // Spaces are the areas, into which the markups are grouped, not markups
             if (PDFSpaces::isSpace(dictionary))

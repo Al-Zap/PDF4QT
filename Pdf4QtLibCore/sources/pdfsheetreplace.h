@@ -35,6 +35,7 @@
 
 namespace pdf
 {
+class PDFAnnotation;
 class PDFOperationControl;
 class PDFProgress;
 
@@ -196,6 +197,9 @@ public:
     /// AutoCAD writes the text drawn by SHX fonts as invisible annotations, so it can be
     /// searched. These annotations are replaced together with the content of the sheet.
     static bool isDrawingAnnotation(const PDFObjectStorage* storage, const PDFDictionary* annotationDictionary);
+
+    /// Returns true, if the annotation is a part of the drawing, not a markup of the user
+    static bool isDrawingAnnotation(const PDFAnnotation* annotation);
 
     /// Replaces the sheets. The sheets are aligned in parallel first.
     PDFSheetReplaceResult replace(const PDFSheetReplacePairs& pairs) const;

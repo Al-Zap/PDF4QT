@@ -49,6 +49,7 @@
 #include <QTableWidget>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -355,7 +356,17 @@ void EarthworkDialog::recalculate()
         applyButton->setEnabled(m_result.isValid());
     }
 
-    m_resultLabel->setText(m_result.isValid() ? getResultLines(m_result, m_unit).join(QLatin1Char('\n')) : m_result.errorMessage);
+    QStringList lines = m_result.isValid() ? getResultLines(m_result, m_unit) : QStringList(m_result.errorMessage);
+    const std::vector<EarthworkMarkup> markups = getMarkups();
+    const auto missingCount = std::count_if(markups.cbegin(), markups.cend(), [](const EarthworkMarkup& markup)
+    {
+        return (markup.role == EarthworkMarkup::Role::Existing || markup.role == EarthworkMarkup::Role::Proposed) && !markup.hasElevation;
+    });
+    if (missingCount > 0)
+    {
+        lines << tr("%n markup(s) without an elevation are not used in the calculation.", nullptr, int(missingCount));
+    }
+    m_resultLabel->setText(lines.join(QLatin1Char('\n')));
 }
 
 EarthworkController::EarthworkController(pdf::PDFWidget* widget, ScaleFunction scaleFunction, QObject* parent) :
@@ -458,8 +469,10 @@ std::vector<EarthworkMarkup> EarthworkController::getMarkups(const std::vector<p
 
         pdf::PDFEarthworkSurface surface = pdf::PDFEarthworkSurface::None;
         pdf::PDFReal elevation = 0.0;
+        // The text of a measurement is its measured value, the elevation can be in its name only
         if (pdf::PDFEarthwork::readElevation(storage, dictionary, surface, elevation) ||
-            (!shape.isMeasurement && pdf::PDFEarthwork::guessElevation(contents.isEmpty() ? subject : contents, surface, elevation)))
+            (!shape.isMeasurement && pdf::PDFEarthwork::guessElevation(contents, surface, elevation)) ||
+            pdf::PDFEarthwork::guessElevation(subject, surface, elevation))
         {
             markup.role = surface == pdf::PDFEarthworkSurface::Proposed ? EarthworkMarkup::Role::Proposed : EarthworkMarkup::Role::Existing;
             markup.elevation = elevation;
@@ -503,6 +516,10 @@ std::vector<EarthworkMarkup> EarthworkController::getMarkups(const std::vector<p
     if (siteArea >= 0)
     {
         markups[siteArea].role = EarthworkMarkup::Role::SiteArea;
+
+        // Markups selected on other sheets are at other places
+        const pdf::PDFInteger pageIndex = getPageIndex(markups[siteArea].annotation);
+        std::erase_if(markups, [this, pageIndex](const EarthworkMarkup& markup) { return getPageIndex(markup.annotation) != pageIndex; });
     }
 
     return markups;
@@ -565,6 +582,11 @@ bool EarthworkController::apply(const std::vector<EarthworkMarkup>& markups, con
     if (createMap)
     {
         pdf::PDFEarthwork::createMap(builder, m_document, getPageIndex(area), area, result, summary);
+    }
+    else
+    {
+        // An earlier map would show other depths than the calculation
+        pdf::PDFEarthwork::removeMaps(builder, m_document, getPageIndex(area), area);
     }
 
     if (!modifier.finalize())
