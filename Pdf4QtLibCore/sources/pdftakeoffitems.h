@@ -386,6 +386,67 @@ public:
     static QString findAssemblyForItem(const PDFEstimateLibrary* estimateLibrary, const QString& name, PDFTakeoffItemKind kind);
 };
 
+/// Slope and volume of the takeoff (PlanSwift's linear slope, pitched areas and
+/// volumes). A takeoff item (or a markup by its own input) can have the property
+/// Slope: the measured plan length of a length markup is then the length along
+/// the slope (trench down a grade, a ramp, a roof edge), the measured plan area
+/// of an area markup is the area of the pitched surface (a roof, an embankment).
+/// The plan length and area stay in PDFMarkupsListItem::planLength / planArea.
+/// A slope is written as a percent (8%, a plain number is a percent too), an angle
+/// (15°, 15 deg), a pitch rise/run (6/12) or a ratio horizontal:vertical as on
+/// civil drawings (3:1 is 3 ft horizontal to 1 ft vertical).
+/// The property Depth (of an area item, or Depth and Width of a length item) gives
+/// the derived formula property Volume in cubic yards (or cubic meters for metric
+/// depths), unless the item has its own Volume or another formula in a volume unit.
+class PDF4QTLIBCORESHARED_EXPORT PDFTakeoffSlope
+{
+public:
+    PDFTakeoffSlope() = delete;
+
+    /// Name of the slope property
+    static constexpr const char* SLOPE_PROPERTY = "Slope";
+
+    /// Name of the depth property
+    static constexpr const char* DEPTH_PROPERTY = "Depth";
+
+    /// Name of the width property
+    static constexpr const char* WIDTH_PROPERTY = "Width";
+
+    /// Name of the derived volume property
+    static constexpr const char* VOLUME_PROPERTY = "Volume";
+
+    /// Parses the slope. Returns true, if the text is a valid slope (an empty
+    /// text is a valid flat slope with grade 0).
+    /// \param text Slope (8%, 15°, 6/12, 3:1)
+    /// \param grade Rise per unit of the horizontal run (0.08 for 8 %)
+    static bool parseSlope(const QString& text, PDFReal& grade);
+
+    /// Returns the factor of the length along a slope of the grade to the horizontal length
+    static PDFReal getSlopeFactor(PDFReal grade) { return std::sqrt(1.0 + grade * grade); }
+
+    /// Returns the text of the grade as a percent and an angle ("8 % (4.6°)")
+    static QString getGradeText(PDFReal grade);
+
+    /// Applies the slopes of the takeoff items to the measured lengths and areas
+    /// of the markups (from their plan lengths and areas, so it can be called again,
+    /// for example after the properties of a job were applied)
+    static void applySlopes(PDFMarkupsListItems& items);
+
+    /// Returns the derived volume property of the properties of a markup or of a
+    /// takeoff summary row, or an invalid property (empty name), if there is none
+    /// \param properties Effective properties (own values of the markup applied)
+    /// \param hasLength Markup measures a length
+    /// \param hasArea Markup measures an area
+    /// \param metric Measured units are metric (an empty depth unit is meters)
+    static PDFTakeoffProperty getVolumeProperty(const PDFTakeoffPropertyList& properties, bool hasLength, bool hasArea, bool metric);
+
+    /// Returns true, if the unit is a unit of a volume (CY, cu yd, m³, ...)
+    static bool isVolumeUnit(const QString& unit);
+
+    /// Returns true, if the unit of the measurement is metric (m, cm, sq m, ...)
+    static bool isMetricUnit(const QString& unit);
+};
+
 }   // namespace pdf
 
 #endif // PDFTAKEOFFITEMS_H
