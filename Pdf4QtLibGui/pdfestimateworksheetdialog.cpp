@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "pdfestimateworksheetdialog.h"
+#include "pdfaccountingexportdialog.h"
 #include "pdfwidgetutils.h"
 #include "pdfspaces.h"
 
@@ -431,9 +432,19 @@ void PDFEstimateWorksheetDialog::createSummaryPage(QTabWidget* tabWidget)
     proposalButton->setToolTip(tr("Proposal letter with the base bid, the alternates, the inclusions and the exclusions"));
     connect(proposalButton, &QPushButton::clicked, this, &PDFEstimateWorksheetDialog::onExportProposal);
 
+    QPushButton* accountingButton = new QPushButton(tr("Export to Accounting..."), page);
+    accountingButton->setObjectName("worksheetAccountingButton");
+    accountingButton->setToolTip(tr("The bid as an estimate of QuickBooks Desktop (IIF), QuickBooks Online (CSV) or Buildertrend (CSV)"));
+    connect(accountingButton, &QPushButton::clicked, this, [this]()
+    {
+        PDFAccountingExportDialog dialog(m_result, m_worksheet.job, this);
+        dialog.exec();
+    });
+
     QHBoxLayout* buttonsLayout = new QHBoxLayout();
     buttonsLayout->addWidget(exportXlsxButton);
     buttonsLayout->addWidget(proposalButton);
+    buttonsLayout->addWidget(accountingButton);
     buttonsLayout->addStretch(1);
 
     QVBoxLayout* layout = new QVBoxLayout(page);
