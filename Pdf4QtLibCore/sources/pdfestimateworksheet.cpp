@@ -1673,6 +1673,7 @@ QString PDFEstimateWorksheet::createProposalHtml(const PDFWorksheetResult& resul
     html += QLatin1String("</table>");
 
     const bool hasAlternates = std::any_of(result.alternates.cbegin(), result.alternates.cend(), [](const PDFWorksheetResult::AlternateTotal& alternate) { return !alternate.alternate.option; });
+    const bool hasAcceptedAlternates = std::any_of(result.alternates.cbegin(), result.alternates.cend(), [](const PDFWorksheetResult::AlternateTotal& alternate) { return alternate.alternate.isInTotal(); });
     const bool hasOptions = std::any_of(result.alternates.cbegin(), result.alternates.cend(), [](const PDFWorksheetResult::AlternateTotal& alternate) { return alternate.alternate.option; });
     if (hasAlternates)
     {
@@ -1687,8 +1688,12 @@ QString PDFEstimateWorksheet::createProposalHtml(const PDFWorksheetResult& resul
             }
             const QString label = alternate.alternate.deduct ? PDFTranslationContext::tr("Alternate %1 - %2 (deduct)").arg(number).arg(alternate.alternate.name)
                                                              : PDFTranslationContext::tr("Alternate %1 - %2 (add)").arg(number).arg(alternate.alternate.name);
-            addAmountRow(label, alternate.amount, false);
+            addAmountRow(alternate.alternate.isInTotal() ? PDFTranslationContext::tr("%1 - accepted").arg(label) : label, alternate.amount, false);
             ++number;
+        }
+        if (hasAcceptedAlternates)
+        {
+            addAmountRow(PDFTranslationContext::tr("Total with Accepted Alternates"), result.total, true);
         }
         html += QLatin1String("</table>");
     }
@@ -1775,12 +1780,19 @@ QString PDFEstimateWorksheet::createQuoteText(const PDFWorksheetResult& result, 
 
     int alternateNumber = 1;
     int optionNumber = 1;
+    bool hasAcceptedAlternates = false;
     for (const PDFWorksheetResult::AlternateTotal& alternate : result.alternates)
     {
         // The amount is in the text, so the options and alternates are not added into the total of the estimate
         const QString name = alternate.alternate.option ? PDFTranslationContext::tr("Option %1 - %2 (not included): %3").arg(optionNumber++).arg(alternate.alternate.name, formatAmount(alternate.amount))
                                                         : PDFTranslationContext::tr("Alternate %1 - %2: %3").arg(alternateNumber++).arg(alternate.alternate.name, formatAmount(alternate.amount));
-        addLine(name, QString());
+        const bool isAccepted = alternate.alternate.isInTotal();
+        hasAcceptedAlternates = hasAcceptedAlternates || isAccepted;
+        addLine(isAccepted ? PDFTranslationContext::tr("%1 - accepted").arg(name) : name, QString());
+    }
+    if (hasAcceptedAlternates)
+    {
+        addLine(PDFTranslationContext::tr("Total with accepted alternates: %1").arg(formatAmount(result.total)), QString());
     }
 
     for (const QString& exclusion : PDFEstimateWorksheetHelper::getLines(job.exclusions))
