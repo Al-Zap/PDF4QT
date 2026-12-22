@@ -517,6 +517,10 @@ struct AnnotationDrawParameters
 
     /// Color convertor
     PDFColorConvertor colorConvertor;
+
+    /// Rotation of the page. Texts constructed by the annotation (values of the
+    /// measurements, text boxes, stamps) are drawn upright, as the page is displayed.
+    PageRotation pageRotation = PageRotation::None;
 };
 
 /// Base class for all annotation types. Represents PDF annotation object.
@@ -728,6 +732,7 @@ protected:
     /// \param textOffset Additional text offset
     /// \param text Text, which should be printed along the line
     /// \param textIsAboveLine Text should be printed above line
+    /// \param pageRotation Page rotation, the text is never upside down on the displayed page
     void drawLine(const LineGeometryInfo& info,
                   QPainter& painter,
                   PDFReal lineEndingSize,
@@ -736,7 +741,8 @@ protected:
                   QPainterPath& boundingPath,
                   QPointF textOffset,
                   const QString& text,
-                  bool textIsAboveLine) const;
+                  bool textIsAboveLine,
+                  PageRotation pageRotation = PageRotation::None) const;
 
     /// Draws character unicode symbol using text
     /// \param text Text to be drawn
@@ -1107,8 +1113,8 @@ private:
     QPainterPath getPathWithCutouts(const QPainterPath& outline) const;
     /// Draws the name of the space in the middle of the polygon. The size of
     /// the text follows the size of the space, so the name is readable on large
-    /// site plans and fits into small spaces.
-    void drawSpaceName(QPainter& painter, const QPolygonF& polygon, QPainterPath& boundingPath) const;
+    /// site plans and fits into small spaces. It is upright on the displayed page.
+    void drawSpaceName(QPainter& painter, const QPolygonF& pagePolygon, PageRotation pageRotation, QPainterPath& boundingPath) const;
 
     AnnotationType m_type;
     std::vector<QPointF> m_vertices;

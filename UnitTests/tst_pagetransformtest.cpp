@@ -847,6 +847,22 @@ void PageTransformTest::workingArea()
     widget.setDocument(pdf::PDFModifiedDocument(&document, nullptr), {});
     QCOMPARE(area.getArea(0), QRectF(100, 100, 200, 200));
 
+    // Area of all pages, which lies outside of a smaller sheet, does not dim the sheet as a whole
+    auto isDrawn = [&area](const QRectF& rect)
+    {
+        area.setAreaOfAllPages(rect, true);
+        QImage image(200, 200, QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::red);
+        QPainter painter(&image);
+        pdf::PDFTextLayoutGetter layoutGetter(nullptr, 0);
+        QList<pdf::PDFRenderError> errors;
+        area.drawPage(&painter, 0, nullptr, layoutGetter, QTransform::fromScale(0.1, 0.1), pdf::PDFColorConvertor(), errors);
+        painter.end();
+        return image.pixelColor(5, 5) != QColor(Qt::red);
+    };
+    QVERIFY(isDrawn(QRectF(100, 100, 200, 200)));
+    QVERIFY(!isDrawn(QRectF(5000, 5000, 200, 200)));
+
     // Modes
     QCOMPARE(area.getMode(), pdf::PDFWorkingArea::Mode::Dim);
     area.setMode(pdf::PDFWorkingArea::Mode::Hide);

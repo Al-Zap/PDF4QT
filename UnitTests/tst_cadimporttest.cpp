@@ -46,6 +46,10 @@ private slots:
     void modelSpace();
     void layoutWithViewport();
     void entitiesOfAllKinds();
+    void frozenLayers();
+    void rotatedParagraphText();
+    void widePolylines();
+    void chosenUnit();
     void invalidFiles();
     void documentCreator();
 
@@ -298,10 +302,16 @@ void CadImportTest::modelSpace()
     // The solid hatch 20..30 ft is filled
     QVERIFY(isDark(image, QPointF(36.0 + 2.5 * 72.0, 36.0 + 2.5 * 72.0), document, 0));
 
+    // Lines of the pattern of the hatch 40..60 ft at 45 degrees, 2 ft from each other horizontally
+    QVERIFY(isDark(image, QPointF(36.0 + 4.5 * 72.0, 36.0 + 2.5 * 72.0), document, 0));
+    QVERIFY(isDark(image, QPointF(36.0 + 5.7 * 72.0, 36.0 + 2.5 * 72.0), document, 0));
+    QVERIFY(!isDark(image, QPointF(36.0 + 3.7 * 72.0, 36.0 + 2.5 * 72.0), document, 0));
+
     // The hidden circle is not drawn, unless the layer is on
-    const QPointF circleTop(36.0 + 5.0 * 72.0, 36.0 + 3.0 * 72.0);
-    QVERIFY(!isDark(image, circleTop, document, 0));
-    QVERIFY(isDark(renderPage(document, 0, true), circleTop, document, 0));
+    // (the point of the circle at 45 degrees lies between the lines of the pattern)
+    const QPointF circlePoint(36.0 + 5.35355 * 72.0, 36.0 + 2.85355 * 72.0);
+    QVERIFY(!isDark(image, circlePoint, document, 0));
+    QVERIFY(isDark(renderPage(document, 0, true), circlePoint, document, 0));
 
     // The text is written in Helvetica
     const PDFPage* page = document.getCatalog()->getPage(0);
@@ -428,6 +438,185 @@ void CadImportTest::entitiesOfAllKinds()
     const PDFPage* page = document.getCatalog()->getPage(0);
     const QByteArray content = document.getDecodedStream(page->getContents().getStream());
     QVERIFY(content.contains(QByteArray("\xD8 4\xB0").toHex()));
+}
+
+void CadImportTest::frozenLayers()
+{
+    // Two viewports of the same drawing, the equipment is frozen in the second one (as the viewports of an
+    // architectural and an electrical plan). A block inserted on a frozen layer is hidden wholly.
+    const std::vector<std::pair<int, QString>> codes = {
+        { 0, "SECTION" }, { 2, "HEADER" }, { 9, "$INSUNITS" }, { 70, "2" }, { 0, "ENDSEC" },
+        { 0, "SECTION" }, { 2, "TABLES" },
+        { 0, "TABLE" }, { 2, "LAYER" },
+        { 0, "LAYER" }, { 5, "10" }, { 2, "0" }, { 70, "0" }, { 62, "7" },
+        { 0, "LAYER" }, { 5, "a1" }, { 2, "Walls" }, { 70, "0" }, { 62, "7" },
+        { 0, "LAYER" }, { 5, "A2" }, { 2, "Equipment" }, { 70, "0" }, { 62, "7" },
+        { 0, "LAYER" }, { 5, "A3" }, { 2, "Demolition" }, { 70, "1" }, { 62, "7" },
+        { 0, "ENDTAB" },
+        { 0, "TABLE" }, { 2, "BLOCK_RECORD" },
+        { 0, "BLOCK_RECORD" }, { 5, "1F" }, { 2, "*Model_Space" },
+        { 0, "BLOCK_RECORD" }, { 5, "1B" }, { 2, "*Paper_Space" },
+        { 0, "ENDTAB" },
+        { 0, "ENDSEC" },
+        { 0, "SECTION" }, { 2, "BLOCKS" },
+        { 0, "BLOCK" }, { 2, "BENCH" }, { 70, "0" }, { 10, "0" }, { 20, "0" },
+        { 0, "LINE" }, { 8, "Walls" }, { 10, "0" }, { 20, "0" }, { 11, "20" }, { 21, "0" },
+        { 0, "ENDBLK" },
+        { 0, "BLOCK" }, { 2, "*Paper_Space" }, { 70, "1" }, { 10, "0" }, { 20, "0" },
+        { 0, "ENDBLK" },
+        { 0, "ENDSEC" },
+        { 0, "SECTION" }, { 2, "ENTITIES" },
+        { 0, "LINE" }, { 8, "Walls" }, { 10, "0" }, { 20, "0" }, { 11, "100" }, { 21, "0" },
+        { 0, "LINE" }, { 8, "Equipment" }, { 10, "0" }, { 20, "20" }, { 11, "100" }, { 21, "20" },
+        { 0, "INSERT" }, { 8, "Walls" }, { 2, "BENCH" }, { 10, "40" }, { 20, "40" },
+        { 0, "INSERT" }, { 8, "Equipment" }, { 2, "BENCH" }, { 10, "40" }, { 20, "50" },
+        { 0, "INSERT" }, { 8, "Demolition" }, { 2, "BENCH" }, { 10, "40" }, { 20, "10" },
+        { 0, "VIEWPORT" }, { 8, "0" }, { 67, "1" }, { 10, "18" }, { 20, "12" }, { 40, "36" }, { 41, "24" }, { 68, "1" }, { 69, "1" }, { 12, "18" }, { 22, "12" }, { 45, "24" },
+        { 0, "VIEWPORT" }, { 8, "0" }, { 67, "1" }, { 10, "10" }, { 20, "12" }, { 40, "15" }, { 41, "10" }, { 68, "2" }, { 69, "2" }, { 12, "50" }, { 22, "25" }, { 45, "100" },
+        { 0, "VIEWPORT" }, { 8, "0" }, { 67, "1" }, { 10, "26" }, { 20, "12" }, { 40, "15" }, { 41, "10" }, { 68, "3" }, { 69, "3" }, { 12, "50" }, { 22, "25" }, { 45, "100" }, { 331, "A2" },
+        { 0, "ENDSEC" },
+        { 0, "SECTION" }, { 2, "OBJECTS" },
+        { 0, "LAYOUT" }, { 100, "AcDbPlotSettings" }, { 1, "" }, { 72, "0" }, { 100, "AcDbLayout" }, { 1, "Sheet 1" }, { 71, "1" }, { 10, "0" }, { 20, "0" }, { 11, "36" }, { 21, "24" }, { 330, "1B" },
+        { 0, "ENDSEC" },
+        { 0, "EOF" } };
+
+    PDFDocument document;
+    QStringList warnings;
+    const PDFOperationResult result = PDFCadImport::importDxf(dxf(codes), "Frozen", PDFCadImportSettings(), &document, &warnings);
+    QVERIFY2(result, qPrintable(result.getErrorMessage()));
+    QCOMPARE(document.getCatalog()->getPageCount(), size_t(1));
+
+    // 1" = 10', the view is centered in the viewports
+    const QImage image = renderPage(document, 0);
+    auto paperPoint = [](PDFReal viewportCenter, PDFReal x, PDFReal y) { return QPointF((viewportCenter + (x - 50.0) / 10.0) * 72.0, (12.0 + (y - 25.0) / 10.0) * 72.0); };
+    for (const PDFReal center : { 10.0, 26.0 })
+    {
+        const bool equipment = center < 18.0;
+        QVERIFY(isDark(image, paperPoint(center, 50.0, 0.0), document, 0));
+        QVERIFY(isDark(image, paperPoint(center, 50.0, 40.0), document, 0));
+        QCOMPARE(isDark(image, paperPoint(center, 50.0, 20.0), document, 0), equipment);
+        QCOMPARE(isDark(image, paperPoint(center, 50.0, 50.0), document, 0), equipment);
+
+        // The lines of the block are on a visible layer, the block is inserted on the frozen one
+        QVERIFY(!isDark(image, paperPoint(center, 50.0, 10.0), document, 0));
+    }
+}
+
+void CadImportTest::rotatedParagraphText()
+{
+    const std::vector<std::pair<int, QString>> codes = {
+        { 0, "SECTION" }, { 2, "HEADER" }, { 9, "$INSUNITS" }, { 70, "2" }, { 0, "ENDSEC" },
+        { 0, "SECTION" }, { 2, "ENTITIES" },
+        { 0, "LINE" }, { 8, "0" }, { 10, "0" }, { 20, "0" }, { 11, "100" }, { 21, "0" },
+        { 0, "LINE" }, { 8, "0" }, { 10, "0" }, { 20, "80" }, { 11, "100" }, { 21, "80" },
+        // Rotation in degrees, the text goes up from the point, its top is on the left
+        { 0, "MTEXT" }, { 8, "0" }, { 10, "50" }, { 20, "10" }, { 40, "10" }, { 71, "1" }, { 50, "90" }, { 1, "HHHHHH" },
+        { 0, "ENDSEC" },
+        { 0, "EOF" } };
+
+    PDFCadImportSettings settings;
+    settings.scale = "1\" = 10'";
+    settings.paperSize = QSizeF();
+    settings.margin = 36.0;
+    PDFDocument document;
+    QStringList warnings;
+    const PDFOperationResult result = PDFCadImport::importDxf(dxf(codes), "Rotated", settings, &document, &warnings);
+    QVERIFY2(result, qPrintable(result.getErrorMessage()));
+
+    const QImage image = renderPage(document, 0);
+    auto countDark = [&](const QRectF& feet)
+    {
+        int count = 0;
+        for (int y = 0; y < image.height(); ++y)
+        {
+            for (int x = 0; x < image.width(); ++x)
+            {
+                const QPointF point((x - 36.0) / 7.2, (image.height() - 36.0 - y) / 7.2);
+                count += feet.contains(point) && qGray(image.pixel(x, y)) < 128;
+            }
+        }
+        return count;
+    };
+    QVERIFY(countDark(QRectF(50.0, 12.0, 11.0, 40.0)) > 500);
+    QCOMPARE(countDark(QRectF(1.0, 1.0, 47.0, 78.0)), 0);
+    QCOMPARE(countDark(QRectF(63.0, 1.0, 36.0, 78.0)), 0);
+}
+
+void CadImportTest::widePolylines()
+{
+    const std::vector<std::pair<int, QString>> codes = {
+        { 0, "SECTION" }, { 2, "HEADER" }, { 9, "$INSUNITS" }, { 70, "2" }, { 0, "ENDSEC" },
+        { 0, "SECTION" }, { 2, "ENTITIES" },
+        { 0, "LINE" }, { 8, "0" }, { 10, "0" }, { 20, "0" }, { 11, "100" }, { 21, "0" },
+        { 0, "LINE" }, { 8, "0" }, { 10, "0" }, { 20, "80" }, { 11, "100" }, { 21, "80" },
+        // Arrow: a line without a width and a head from the width 10 to 0
+        { 0, "LWPOLYLINE" }, { 8, "0" }, { 90, "3" }, { 70, "0" },
+            { 10, "10" }, { 20, "20" }, { 40, "0" }, { 41, "0" },
+            { 10, "40" }, { 20, "20" }, { 40, "10" }, { 41, "0" },
+            { 10, "60" }, { 20, "20" }, { 40, "0" }, { 41, "0" },
+        // Filled rectangle 10 x 20: a short segment of a constant width with flat ends
+        { 0, "LWPOLYLINE" }, { 8, "0" }, { 90, "2" }, { 70, "0" }, { 43, "20" }, { 10, "20" }, { 20, "60" }, { 10, "30" }, { 20, "60" },
+        // The same arrow as an old polyline
+        { 0, "POLYLINE" }, { 8, "0" }, { 66, "1" }, { 70, "0" }, { 10, "0" }, { 20, "0" },
+            { 0, "VERTEX" }, { 8, "0" }, { 10, "70" }, { 20, "50" }, { 40, "10" }, { 41, "0" },
+            { 0, "VERTEX" }, { 8, "0" }, { 10, "90" }, { 20, "50" },
+            { 0, "SEQEND" }, { 8, "0" },
+        { 0, "ENDSEC" },
+        { 0, "EOF" } };
+
+    PDFCadImportSettings settings;
+    settings.scale = "1\" = 10'";
+    settings.paperSize = QSizeF();
+    settings.margin = 36.0;
+    PDFDocument document;
+    QStringList warnings;
+    const PDFOperationResult result = PDFCadImport::importDxf(dxf(codes), "Wide", settings, &document, &warnings);
+    QVERIFY2(result, qPrintable(result.getErrorMessage()));
+
+    const QImage image = renderPage(document, 0);
+    auto isDarkAt = [&](PDFReal x, PDFReal y) { return isDark(image, QPointF(36.0 + x * 7.2, 36.0 + y * 7.2), document, 0); };
+
+    QVERIFY(isDarkAt(20.0, 20.0));
+    QVERIFY(!isDarkAt(20.0, 22.0));
+    QVERIFY(isDarkAt(41.0, 24.0));
+    QVERIFY(isDarkAt(50.0, 21.5));
+    QVERIFY(!isDarkAt(57.0, 23.0));
+    QVERIFY(!isDarkAt(62.0, 20.0));
+
+    QVERIFY(isDarkAt(21.0, 69.0));
+    QVERIFY(isDarkAt(29.0, 51.0));
+    QVERIFY(!isDarkAt(17.0, 60.0));
+    QVERIFY(!isDarkAt(33.0, 60.0));
+
+    QVERIFY(isDarkAt(71.0, 54.0));
+    QVERIFY(!isDarkAt(88.0, 53.0));
+}
+
+void CadImportTest::chosenUnit()
+{
+    // A drawing saved as metric, but drawn in feet: the chosen unit decides
+    const std::vector<std::pair<int, QString>> codes = {
+        { 0, "SECTION" }, { 2, "HEADER" }, { 9, "$INSUNITS" }, { 70, "6" }, { 9, "$MEASUREMENT" }, { 70, "1" }, { 0, "ENDSEC" },
+        { 0, "SECTION" }, { 2, "ENTITIES" },
+        { 0, "LINE" }, { 8, "0" }, { 10, "0" }, { 20, "0" }, { 11, "100" }, { 21, "50" },
+        { 0, "ENDSEC" },
+        { 0, "EOF" } };
+
+    PDFCadImportSettings settings;
+    settings.scale = "1\" = 10'";
+    settings.paperSize = QSizeF();
+    settings.unit = PDFCadUnit::Feet;
+    PDFDocument document;
+    QStringList warnings;
+    QVERIFY(PDFCadImport::importDxf(dxf(codes), "Feet", settings, &document, &warnings));
+    const PDFViewport viewport = getViewport(document, 0, 0);
+    QCOMPARE(viewport.getMeasure().getUnitLabel(), QString("ft"));
+    QCOMPARE(viewport.getMeasure().getScaleRatio(), QString("1\" = 10'"));
+
+    settings.unit = PDFCadUnit::Automatic;
+    settings.scale = "1:100";
+    QVERIFY(PDFCadImport::importDxf(dxf(codes), "Meters", settings, &document, &warnings));
+    QCOMPARE(getViewport(document, 0, 0).getMeasure().getUnitLabel(), QString("m"));
 }
 
 void CadImportTest::invalidFiles()

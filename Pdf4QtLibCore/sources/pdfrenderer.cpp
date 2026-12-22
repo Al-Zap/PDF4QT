@@ -88,9 +88,11 @@ QTransform PDFRenderer::createMediaBoxToDevicePointMatrix(const QRectF& mediaBox
 
         case PageRotation::Rotate90:
         {
+            // The x axis of the page is vertical on the device, so it is scaled by the heights
+            // (it matters, when the rectangle has other proportions than the page)
             matrix.translate(rectangle.left(), rectangle.top());
             matrix.rotate(90);
-            matrix.scale(rectangle.width() / mediaBox.width(), -rectangle.height() / mediaBox.height());
+            matrix.scale(rectangle.height() / mediaBox.height(), -rectangle.width() / mediaBox.width());
             matrix.translate(-mediaBox.left(), -mediaBox.top());
             break;
         }
@@ -100,7 +102,7 @@ QTransform PDFRenderer::createMediaBoxToDevicePointMatrix(const QRectF& mediaBox
             matrix.translate(rectangle.right(), rectangle.top());
             matrix.rotate(-90);
             matrix.translate(-rectangle.height(), 0);
-            matrix.scale(rectangle.width() / mediaBox.width(), -rectangle.height() / mediaBox.height());
+            matrix.scale(rectangle.height() / mediaBox.height(), -rectangle.width() / mediaBox.width());
             matrix.translate(-mediaBox.left(), -mediaBox.top());
             break;
         }

@@ -114,6 +114,7 @@ struct PDFCadLayer
     QString name;
     QColor color = Qt::black;
     bool visible = true;
+    bool frozen = false;    ///< Objects of a block inserted on a frozen layer are hidden too
     QByteArray linetype;
     int lineWeight = -3;
 };
@@ -145,6 +146,7 @@ struct PDFCadDrawing
     bool utf8 = false;
 
     std::map<QString, PDFCadLayer> layers;                  ///< Key is the upper case name
+    std::map<QByteArray, QString> layerHandles;             ///< Handle -> upper case name
     std::map<QByteArray, std::vector<PDFReal>> linetypes;   ///< Key is the upper case name
     std::map<QByteArray, PDFCadBlock> blocks;               ///< Key is the upper case name
     std::map<QByteArray, QByteArray> blockRecords;          ///< Handle -> name
@@ -388,13 +390,14 @@ void PDFCadImportReader::readTableEntry(const PDFCadEntity& entry, PDFCadDrawing
         {
             layer.color = PDFCadImport::getIndexColor(std::abs(colorIndex));
         }
-        const int flags = entry.getInt(70);
-        layer.visible = colorIndex >= 0 && !(flags & 1) && layer.name.compare(QLatin1String("Defpoints"), Qt::CaseInsensitive) != 0;
+        layer.frozen = entry.getInt(70) & 1;
+        layer.visible = colorIndex >= 0 && !layer.frozen && layer.name.compare(QLatin1String("Defpoints"), Qt::CaseInsensitive) != 0;
         layer.linetype = entry.getString(6).trimmed().toUpper();
         layer.lineWeight = entry.getInt(370, -3);
         if (!layer.name.isEmpty())
         {
             drawing.layers[layer.name.toUpper()] = layer;
+            drawing.layerHandles[entry.getString(5).trimmed().toUpper()] = layer.name.toUpper();
         }
     }
     else if (entry.type == "LTYPE")
@@ -591,6 +594,7 @@ public:
         QColor blockColor = Qt::black;
         int blockLineWeight = -3;
         QByteArray blockLinetype;
+        QString frozenLayer;    ///< Upper case name of the frozen layer of a block reference (the whole block is hidden)
         int depth = 0;
     };
 
@@ -599,6 +603,9 @@ public:
     QRectF getBounds() const { return m_bounds; }
 
     void drawEntities(const std::vector<PDFCadEntity>& entities, const Context& context);
+
+    /// Sets the layers (upper case names) frozen in the drawn viewport, their entities are not written
+    void setViewportFrozenLayers(std::set<QString> layers) { m_viewportFrozenLayers = std::move(layers); }
 
     /// Begins a clipped region (viewport) - the layer and graphic state are closed
     void beginClip(const QRectF& rect);
@@ -629,6 +636,9 @@ private:
     };
 
     Style resolveStyle(const PDFCadEntity& entity, const Context& context, bool withLinetype) const;
+
+    /// Returns the context of the entities of a block drawn with the style of its reference
+    Context getBlockContext(const Style& style, const Context& context) const;
     static PDFReal getLinearScale(const QTransform& transform);
     static QTransform getObjectTransform(const PDFCadEntity& entity);
     static void addArc(QPainterPath& path, QPointF center, QPointF u, QPointF v, PDFReal t0, PDFReal t1, bool moveTo);
@@ -645,7 +655,7 @@ private:
     void drawLeader(const PDFCadEntity& entity, const Context& context);
 
     /// Writes a path given in the coordinates of the entity
-    void writePath(const Style& style, const QPainterPath& path, const QTransform& transform, bool stroke, bool fill, PDFReal lineWidth = -1.0);
+    void writePath(const Style& style, const QPainterPath& path, const QTransform& transform, bool stroke, bool fill, PDFReal lineWidth = -1.0, bool flatCaps = false);
     void writeText(const Style& style, const QString& text, const QTransform& textToOutput);
     void setLayer(const QString& layerKey);
     void setStrokeColor(const QColor& color);
@@ -670,6 +680,7 @@ private:
     /// Maximal number of entities drawn by the blocks inserted into a drawing
     static constexpr qint64 MAXIMAL_EXPANDED_ENTITY_COUNT = 10000000;
     qint64 m_expandedEntityCounter = 0;
+    std::set<QString> m_viewportFrozenLayers;
     int m_entityCounter = 0;
 
     int m_currentLayer = -1;
@@ -741,6 +752,11 @@ PDFCadImportRenderer::Style PDFCadImportRenderer::resolveStyle(const PDFCadEntit
         layer = it->second;
     }
     style.visible = layer.visible;
+    if (!context.frozenLayer.isEmpty())
+    {
+        style.layerKey = context.frozenLayer;
+        style.visible = false;
+    }
 
     const int colorIndex = entity.getInt(62, 256);
     if (entity.has(420))
@@ -842,6 +858,22 @@ PDFCadImportRenderer::Style PDFCadImportRenderer::resolveStyle(const PDFCadEntit
     return style;
 }
 
+PDFCadImportRenderer::Context PDFCadImportRenderer::getBlockContext(const Style& style, const Context& context) const
+{
+    Context blockContext = context;
+    auto it = m_drawing.layers.find(style.layerKey);
+    blockContext.blockLayer = it != m_drawing.layers.cend() ? it->second.name : style.layerKey;
+    blockContext.blockColor = style.color;
+    blockContext.blockLineWeight = style.lineWeight;
+    blockContext.blockLinetype = style.linetype;
+    blockContext.depth = context.depth + 1;
+    if (it != m_drawing.layers.cend() && it->second.frozen)
+    {
+        blockContext.frozenLayer = style.layerKey;
+    }
+    return blockContext;
+}
+
 void PDFCadImportRenderer::addArc(QPainterPath& path, QPointF center, QPointF u, QPointF v, PDFReal t0, PDFReal t1, bool moveTo)
 {
     auto point = [&](PDFReal t) { return center + u * std::cos(t) + v * std::sin(t); };
@@ -926,7 +958,8 @@ QPolygonF PDFCadImportRenderer::evaluateSpline(int degree, const std::vector<PDF
         return polygon;
     }
 
-    const int samples = std::clamp((n - degree) * 8, 8, 2000);
+    // Splines of a few spans are long curves, splines of many spans are contours
+    const int samples = std::clamp((n - degree) * 8, 48, 20000);
     for (int sample = 0; sample <= samples; ++sample)
     {
         const PDFReal t = std::min(tStart + (tEnd - tStart) * sample / samples, tEnd - 1e-12 * (tEnd - tStart));
@@ -1077,9 +1110,9 @@ QByteArray PDFCadImportRenderer::finish()
     return std::exchange(m_content, QByteArray());
 }
 
-void PDFCadImportRenderer::writePath(const Style& style, const QPainterPath& path, const QTransform& transform, bool stroke, bool fill, PDFReal lineWidth)
+void PDFCadImportRenderer::writePath(const Style& style, const QPainterPath& path, const QTransform& transform, bool stroke, bool fill, PDFReal lineWidth, bool flatCaps)
 {
-    if (path.isEmpty())
+    if (path.isEmpty() || m_viewportFrozenLayers.count(style.layerKey))
     {
         return;
     }
@@ -1101,6 +1134,10 @@ void PDFCadImportRenderer::writePath(const Style& style, const QPainterPath& pat
         setStrokeColor(style.color);
         setLineWidth(lineWidth >= 0.0 ? lineWidth : style.lineWidth);
         setDash(style.dash);
+        if (flatCaps)
+        {
+            m_content += "0 J 0 j\n";
+        }
     }
     if (fill)
     {
@@ -1146,12 +1183,17 @@ void PDFCadImportRenderer::writePath(const Style& style, const QPainterPath& pat
     {
         m_content += "S\n";
     }
+
+    if (stroke && flatCaps)
+    {
+        m_content += "1 J 1 j\n";
+    }
 }
 
 void PDFCadImportRenderer::writeText(const Style& style, const QString& text, const QTransform& textToOutput)
 {
     const QString representableText = PDFPageStamper::getRepresentableText(text);
-    if (representableText.trimmed().isEmpty())
+    if (representableText.trimmed().isEmpty() || m_viewportFrozenLayers.count(style.layerKey))
     {
         return;
     }
@@ -1384,13 +1426,10 @@ void PDFCadImportRenderer::drawEntity(const PDFCadEntity& entity, const Context&
         if (it != m_drawing.blocks.cend() && context.depth < 16)
         {
             const Style style = resolveStyle(entity, context, false);
-            Context blockContext = context;
-            blockContext.blockLayer = m_drawing.layers.count(style.layerKey) ? m_drawing.layers.at(style.layerKey).name : style.layerKey;
-            blockContext.blockColor = style.color;
-            blockContext.blockLineWeight = style.lineWeight;
-            blockContext.blockLinetype = style.linetype;
-            blockContext.depth = context.depth + 1;
-            drawEntities(it->second.entities, blockContext);
+            if (!m_viewportFrozenLayers.count(style.layerKey))
+            {
+                drawEntities(it->second.entities, getBlockContext(style, context));
+            }
         }
     }
     else if (type == "LEADER")
@@ -1417,10 +1456,12 @@ void PDFCadImportRenderer::drawPolyline(const PDFCadEntity& entity, const Contex
     {
         QPointF point;
         PDFReal bulge = 0.0;
+        PDFReal startWidth = 0.0;   ///< Width at the start of the segment following the vertex
+        PDFReal endWidth = 0.0;     ///< Width at the end of the segment following the vertex
     };
 
     std::vector<Vertex> vertices;
-    PDFReal width = entity.getReal(43, 0.0);
+    const PDFReal width = entity.getReal(43, 0.0);
     const int flags = entity.getInt(70);
 
     if (entity.type == "LWPOLYLINE")
@@ -1431,7 +1472,7 @@ void PDFCadImportRenderer::drawPolyline(const PDFCadEntity& entity, const Contex
             switch (code.code)
             {
                 case 10:
-                    vertices.push_back(Vertex{ QPointF(value, 0.0), 0.0 });
+                    vertices.push_back(Vertex{ QPointF(value, 0.0), 0.0, width, width });
                     break;
                 case 20:
                     if (!vertices.empty())
@@ -1446,8 +1487,16 @@ void PDFCadImportRenderer::drawPolyline(const PDFCadEntity& entity, const Contex
                     }
                     break;
                 case 40:
+                    if (!vertices.empty())
+                    {
+                        vertices.back().startWidth = value;
+                    }
+                    break;
                 case 41:
-                    width = std::max(width, value);
+                    if (!vertices.empty())
+                    {
+                        vertices.back().endWidth = value;
+                    }
                     break;
                 default:
                     break;
@@ -1463,7 +1512,8 @@ void PDFCadImportRenderer::drawPolyline(const PDFCadEntity& entity, const Contex
             return;
         }
 
-        width = std::max(width, std::max(entity.getReal(40), entity.getReal(41)));
+        const PDFReal defaultStartWidth = entity.getReal(40, 0.0);
+        const PDFReal defaultEndWidth = entity.getReal(41, 0.0);
         for (const PDFCadEntity& vertex : entity.children)
         {
             // Control points of the spline frame are not drawn
@@ -1471,8 +1521,7 @@ void PDFCadImportRenderer::drawPolyline(const PDFCadEntity& entity, const Contex
             {
                 continue;
             }
-            vertices.push_back(Vertex{ vertex.getPoint(10), vertex.getReal(42) });
-            width = std::max(width, std::max(vertex.getReal(40), vertex.getReal(41)));
+            vertices.push_back(Vertex{ vertex.getPoint(10), vertex.getReal(42), vertex.getReal(40, defaultStartWidth), vertex.getReal(41, defaultEndWidth) });
         }
     }
 
@@ -1501,8 +1550,65 @@ void PDFCadImportRenderer::drawPolyline(const PDFCadEntity& entity, const Contex
     // 3D polylines are in the world coordinates
     const QTransform transform = (flags & 8) ? context.transform : getObjectTransform(entity) * context.transform;
     const Style style = resolveStyle(entity, context, true);
-    const PDFReal lineWidth = width > 0.0 ? width * getLinearScale(transform) : -1.0;
-    writePath(style, path, transform, true, false, lineWidth);
+
+    const size_t segmentCount = closed && vertices.size() > 1 ? vertices.size() : vertices.size() - 1;
+    const PDFReal firstWidth = vertices.front().startWidth;
+    const bool constantWidth = segmentCount == 0 || std::all_of(vertices.cbegin(), vertices.cbegin() + segmentCount, [firstWidth](const Vertex& vertex)
+    {
+        return qAbs(vertex.startWidth - firstWidth) < 1e-9 && qAbs(vertex.endWidth - firstWidth) < 1e-9;
+    });
+
+    if (constantWidth)
+    {
+        // The ends of a wide polyline are flat (a filled rectangle can be a single short wide segment)
+        const bool isWide = firstWidth > 0.0 && segmentCount > 0;
+        writePath(style, path, transform, true, false, isWide ? std::max(firstWidth * getLinearScale(transform), style.lineWidth) : -1.0, isWide);
+        return;
+    }
+
+    // Segments of different widths (arrows): the tapered segments are filled, the segments
+    // without a width are lines
+    for (size_t i = 0; i < segmentCount; ++i)
+    {
+        const Vertex& vertex = vertices[i];
+        QPainterPath segment;
+        segment.moveTo(vertex.point);
+        addBulge(segment, vertex.point, vertices[(i + 1) % vertices.size()].point, vertex.bulge);
+
+        if (vertex.startWidth <= 0.0 && vertex.endWidth <= 0.0)
+        {
+            writePath(style, segment, transform, true, false);
+            continue;
+        }
+
+        const PDFReal length = segment.length();
+        if (length <= 0.0)
+        {
+            continue;
+        }
+
+        const int steps = std::abs(vertex.bulge) < 1e-9 ? 1 : 24;
+        QPolygonF left;
+        QPolygonF right;
+        for (int step = 0; step <= steps; ++step)
+        {
+            const PDFReal t = PDFReal(step) / steps;
+            const QPointF point = segment.pointAtPercent(t);
+            const QPointF before = segment.pointAtPercent(std::max(t - 0.001, 0.0));
+            const QPointF after = segment.pointAtPercent(std::min(t + 0.001, 1.0));
+            const QPointF direction = after - before;
+            const PDFReal directionLength = std::hypot(direction.x(), direction.y());
+            const QPointF normal = directionLength > 0.0 ? QPointF(-direction.y(), direction.x()) / directionLength : QPointF();
+            const PDFReal halfWidth = 0.5 * (vertex.startWidth + (vertex.endWidth - vertex.startWidth) * t);
+            left << point + normal * halfWidth;
+            right.prepend(point - normal * halfWidth);
+        }
+
+        QPainterPath outline;
+        outline.addPolygon(left + right);
+        outline.closeSubpath();
+        writePath(style, outline, transform, false, true);
+    }
 }
 
 void PDFCadImportRenderer::drawSpline(const PDFCadEntity& entity, const Context& context)
@@ -1709,7 +1815,8 @@ void PDFCadImportRenderer::drawMText(const PDFCadEntity& entity, const Context& 
     const int attachment = qBound(1, entity.getInt(71, 1), 9);
     const PDFReal lineSpacing = height * 5.0 / 3.0 * entity.getReal(44, 1.0);
 
-    PDFReal rotation = entity.getReal(50, 0.0);
+    // The rotation is written in degrees (the reference of the DXF format says radians)
+    PDFReal rotation = qDegreesToRadians(entity.getReal(50, 0.0));
     if (entity.has(11))
     {
         const QPointF direction = entity.getPoint(11);
@@ -1779,6 +1886,11 @@ void PDFCadImportRenderer::drawMText(const PDFCadEntity& entity, const Context& 
 void PDFCadImportRenderer::drawInsert(const PDFCadEntity& entity, const Context& context)
 {
     const Style style = resolveStyle(entity, context, false);
+    if (m_viewportFrozenLayers.count(style.layerKey))
+    {
+        return;
+    }
+    Context blockContext = getBlockContext(style, context);
 
     auto it = m_drawing.blocks.find(entity.getString(2).trimmed().toUpper());
     if (it != m_drawing.blocks.cend() && context.depth < 16)
@@ -1792,14 +1904,6 @@ void PDFCadImportRenderer::drawInsert(const PDFCadEntity& entity, const Context&
         const int rows = qBound(1, entity.getInt(71, 1), 1000);
         const PDFReal columnSpacing = entity.getReal(44, 0.0);
         const PDFReal rowSpacing = entity.getReal(45, 0.0);
-
-        Context blockContext = context;
-        auto layerIt = m_drawing.layers.find(style.layerKey);
-        blockContext.blockLayer = layerIt != m_drawing.layers.cend() ? layerIt->second.name : style.layerKey;
-        blockContext.blockColor = style.color;
-        blockContext.blockLineWeight = style.lineWeight;
-        blockContext.blockLinetype = style.linetype;
-        blockContext.depth = context.depth + 1;
 
         const QTransform objectTransform = getObjectTransform(entity) * context.transform;
         const bool isTooLarge = columns * rows > 100000;
@@ -1829,11 +1933,13 @@ void PDFCadImportRenderer::drawInsert(const PDFCadEntity& entity, const Context&
     }
 
     // Attributes are in the coordinates of the drawing
+    Context attributeContext = context;
+    attributeContext.frozenLayer = blockContext.frozenLayer;
     for (const PDFCadEntity& attribute : entity.children)
     {
         if (attribute.type == "ATTRIB")
         {
-            drawText(attribute, context, true);
+            drawText(attribute, attributeContext, true);
         }
     }
 }
@@ -2058,8 +2164,14 @@ void PDFCadImportRenderer::drawHatch(const PDFCadEntity& entity, const Context& 
     for (int line = 0; line < lineCount && segmentCount <= MAXIMAL_SEGMENTS; ++line)
     {
         const PDFReal angle = qDegreesToRadians(take(53));
-        const QPointF base = takePoint(43);
-        const QPointF offset(take(45), take(46));
+
+        // These codes follow each other (43, 44), not by tens as the codes of the points
+        const PDFReal baseX = take(43);
+        const PDFReal baseY = take(44);
+        const PDFReal offsetX = take(45);
+        const PDFReal offsetY = take(46);
+        const QPointF base(baseX, baseY);
+        const QPointF offset(offsetX, offsetY);
         const int dashCount = int(take(79));
         std::vector<PDFReal> dashes;
         for (int k = 0; k < dashCount && current() == 49; ++k)
@@ -2574,7 +2686,8 @@ PDFOperationResult PDFCadImport::importDxf(const QByteArray& data,
         return readResult;
     }
 
-    const bool metric = drawing.isMetric() || settings.unit == PDFCadUnit::Millimeters || settings.unit == PDFCadUnit::Centimeters || settings.unit == PDFCadUnit::Meters;
+    const bool metric = settings.unit == PDFCadUnit::Automatic ? drawing.isMetric()
+                                                               : (settings.unit != PDFCadUnit::Inches && settings.unit != PDFCadUnit::Feet);
     const PDFReal unitInches = PDFCadImportHelper::getDrawingUnitInches(drawing, settings.unit);
     constexpr PDFReal MAXIMAL_PAGE_SIZE = 199.0 * 72.0;
 
@@ -2691,9 +2804,25 @@ PDFOperationResult PDFCadImport::importDxf(const QByteArray& data,
                                     paperToPage;
                 const QRectF clipRect = paperToPage.mapRect(QRectF(center.x() - size.width() / 2.0, center.y() - size.height() / 2.0, size.width(), size.height()));
 
+                // Layers frozen in this viewport only (soft and hard pointers)
+                std::set<QString> frozenLayers;
+                for (const PDFCadCode& code : viewport->codes)
+                {
+                    if (code.code == 331 || code.code == 341)
+                    {
+                        auto layerIt = drawing.layerHandles.find(code.value.trimmed().toUpper());
+                        if (layerIt != drawing.layerHandles.cend())
+                        {
+                            frozenLayers.insert(layerIt->second);
+                        }
+                    }
+                }
+
+                renderer.setViewportFrozenLayers(std::move(frozenLayers));
                 renderer.beginClip(clipRect);
                 renderer.drawEntities(drawing.modelEntities, context);
                 renderer.endClip();
+                renderer.setViewportFrozenLayers({ });
 
                 const PDFReal ratio = (1.0 / scale) * unitInches / paperUnitInches;
                 page.viewports.push_back(PDFCadImportHelper::createViewport(clipRect, tr("Viewport %1").arg(++viewportIndex), ratio, metric));

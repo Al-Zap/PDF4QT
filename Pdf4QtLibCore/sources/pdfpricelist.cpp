@@ -60,8 +60,11 @@ public:
     /// Reads the shared strings of the workbook
     static QStringList readSharedStrings(const QByteArray& data);
 
+    /// Reads the cell styles of the workbook, returns true for the styles of percents
+    static std::vector<bool> readPercentStyles(const QByteArray& data);
+
     /// Reads the rows of the worksheet
-    static std::vector<QStringList> readWorksheet(const QByteArray& data, const QStringList& sharedStrings);
+    static std::vector<QStringList> readWorksheet(const QByteArray& data, const QStringList& sharedStrings, const std::vector<bool>& percentStyles);
 
     /// Normalized text of a caption of a column (lower case, only letters, digits, # and spaces)
     static QString normalizeCaption(const QString& text);
@@ -245,7 +248,36 @@ QStringList PDFPriceListImportHelper::readSharedStrings(const QByteArray& data)
     return strings;
 }
 
-std::vector<QStringList> PDFPriceListImportHelper::readWorksheet(const QByteArray& data, const QStringList& sharedStrings)
+std::vector<bool> PDFPriceListImportHelper::readPercentStyles(const QByteArray& data)
+{
+    std::vector<bool> percentStyles;
+    std::set<int> percentFormats = { 9, 10 };    // built-in formats 0% and 0.00%
+    bool isInCellFormats = false;
+
+    QXmlStreamReader reader(data);
+    while (!reader.atEnd())
+    {
+        reader.readNext();
+        if (reader.isStartElement() && reader.name() == QLatin1String("numFmt"))
+        {
+            if (reader.attributes().value("formatCode").contains(QChar('%')))
+            {
+                percentFormats.insert(reader.attributes().value("numFmtId").toInt());
+            }
+        }
+        else if (reader.name() == QLatin1String("cellXfs"))
+        {
+            isInCellFormats = reader.isStartElement();
+        }
+        else if (isInCellFormats && reader.isStartElement() && reader.name() == QLatin1String("xf"))
+        {
+            percentStyles.push_back(percentFormats.count(reader.attributes().value("numFmtId").toInt()) > 0);
+        }
+    }
+    return percentStyles;
+}
+
+std::vector<QStringList> PDFPriceListImportHelper::readWorksheet(const QByteArray& data, const QStringList& sharedStrings, const std::vector<bool>& percentStyles)
 {
     std::vector<QStringList> rows;
     QXmlStreamReader reader(data);
@@ -283,6 +315,7 @@ std::vector<QStringList> PDFPriceListImportHelper::readWorksheet(const QByteArra
             const QStringView reference = attributes.value("r");
             const int column = reference.isEmpty() ? nextColumn : getColumnIndex(reference);
             const QString type = attributes.value("t").toString();
+            const int style = attributes.value("s").toInt();
             nextColumn = column + 1;
 
             QString value;
@@ -312,6 +345,20 @@ std::vector<QStringList> PDFPriceListImportHelper::readWorksheet(const QByteArra
             else if (type == QLatin1String("b"))
             {
                 value = (value == QLatin1String("1")) ? QStringLiteral("TRUE") : QStringLiteral("FALSE");
+            }
+            else if (type.isEmpty() || type == QLatin1String("n"))
+            {
+                // Number as it is shown by Excel: 8.5 % is stored as 0.085 and 0.3 as 0.30000000000000004
+                bool ok = false;
+                const PDFReal number = value.toDouble(&ok);
+                if (ok && style >= 0 && size_t(style) < percentStyles.size() && percentStyles[style])
+                {
+                    value = QString::number(number * 100.0, 'g', 12) + QChar('%');
+                }
+                else if (ok && (value.contains(QChar('.')) || value.contains(QChar('e'), Qt::CaseInsensitive)))
+                {
+                    value = QString::number(number, 'g', 15);
+                }
             }
 
             if (column >= 0 && column < 16384)
@@ -550,6 +597,7 @@ bool PDFPriceListImport::readXlsx(const QByteArray& data, std::vector<PDFPriceLi
     }
 
     const QStringList sharedStrings = PDFPriceListImportHelper::readSharedStrings(getFile("xl/sharedStrings.xml"));
+    const std::vector<bool> percentStyles = PDFPriceListImportHelper::readPercentStyles(getFile("xl/styles.xml"));
 
     QXmlStreamReader reader(workbook);
     while (!reader.atEnd())
@@ -576,7 +624,7 @@ bool PDFPriceListImport::readXlsx(const QByteArray& data, std::vector<PDFPriceLi
 
             PDFPriceListSheet sheet;
             sheet.name = attributes.value("name").toString();
-            sheet.rows = PDFPriceListImportHelper::readWorksheet(getFile(it->second), sharedStrings);
+            sheet.rows = PDFPriceListImportHelper::readWorksheet(getFile(it->second), sharedStrings, percentStyles);
             sheets.push_back(std::move(sheet));
         }
     }

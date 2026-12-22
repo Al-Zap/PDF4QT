@@ -162,6 +162,22 @@ public:
     inline const QRectF& getArtBox() const { return m_artBox; }
     inline PageRotation getPageRotation() const { return m_pageRotation; }
 
+    /// Returns matrix, which rotates a content in the page coordinate system (y axis points up)
+    /// around the origin, so it is displayed upright on a page with the given rotation.
+    /// \param rotation Page rotation
+    static QTransform getUprightMatrix(PageRotation rotation);
+
+    /// Returns rectangle in the page coordinate system of an upright displayed box
+    /// \param topLeft Top left corner of the box, as it is displayed (in the page coordinate system)
+    /// \param size Size of the box, as it is displayed
+    /// \param rotation Page rotation
+    static QRectF getUprightRectangle(const QPointF& topLeft, const QSizeF& size, PageRotation rotation);
+
+    /// Returns corner of the rectangle, which is displayed as the top left one
+    /// \param rectangle Rectangle in the page coordinate system
+    /// \param rotation Page rotation
+    static QPointF getDisplayedTopLeft(const QRectF& rectangle, PageRotation rotation);
+
     inline const PDFObject& getResources() const { return m_resources; }
     inline const PDFObject& getContents() const { return m_contents; }
 

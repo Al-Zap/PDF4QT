@@ -120,6 +120,42 @@ std::vector<PDFPage> PDFPage::parse(const PDFObjectStorage* storage, const PDFOb
     return result;
 }
 
+QTransform PDFPage::getUprightMatrix(PageRotation rotation)
+{
+    // The page is displayed rotated clockwise, so the content is rotated
+    // counterclockwise in the page coordinate system (y axis points up)
+    switch (rotation)
+    {
+        case PageRotation::Rotate90:
+            return QTransform(0.0, 1.0, -1.0, 0.0, 0.0, 0.0);
+        case PageRotation::Rotate180:
+            return QTransform(-1.0, 0.0, 0.0, -1.0, 0.0, 0.0);
+        case PageRotation::Rotate270:
+            return QTransform(0.0, -1.0, 1.0, 0.0, 0.0, 0.0);
+        default:
+            break;
+    }
+
+    return QTransform();
+}
+
+QRectF PDFPage::getUprightRectangle(const QPointF& topLeft, const QSizeF& size, PageRotation rotation)
+{
+    const QTransform matrix = getUprightMatrix(rotation);
+    const QRectF box = matrix.mapRect(QRectF(QPointF(0.0, 0.0), size));
+    const QPointF mappedTopLeft = matrix.map(QPointF(0.0, size.height()));
+    return box.translated(topLeft - mappedTopLeft);
+}
+
+QPointF PDFPage::getDisplayedTopLeft(const QRectF& rectangle, PageRotation rotation)
+{
+    const QTransform matrix = getUprightMatrix(rotation);
+    const QRectF box = matrix.mapRect(QRectF(0.0, 0.0, 1.0, 1.0));
+    const QPointF mappedTopLeft = matrix.map(QPointF(0.0, 1.0)) - box.topLeft();
+    const QRectF r = rectangle.normalized();
+    return QPointF(r.left() + mappedTopLeft.x() * r.width(), r.top() + mappedTopLeft.y() * r.height());
+}
+
 QRectF PDFPage::getRectMM(const QRectF& rect) const
 {
     return QRectF(convertPDFPointToMM(rect.left()),
