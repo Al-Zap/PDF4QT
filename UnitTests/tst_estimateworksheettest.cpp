@@ -32,6 +32,7 @@
 #include "pdfdocumentreader.h"
 #include "pdfdocumentwriter.h"
 
+#include <QFontDatabase>
 #include <QtTest>
 #include <QBuffer>
 #include <QLabel>
@@ -1077,6 +1078,11 @@ void EstimateWorksheetTest::proposal()
 
     // A usual lump sum quote has one page, so the customer signs the page with the price (the
     // margins of the page and of the text were added together)
+    // The font of the application is used, the build machines may have no fonts installed
+    static const int fontId = QFontDatabase::addApplicationFont(QStringLiteral(":/fonts/liberation-fonts-ttf/LiberationSans-Regular.ttf"));
+    const QStringList families = QFontDatabase::applicationFontFamilies(fontId);
+    QVERIFY(!families.isEmpty());
+    QFont::insertSubstitution(QStringLiteral("sans-serif"), families.front());
     PDFWorksheetJob quoteJob;
     quoteJob.projectName = "Devon Park";
     quoteJob.company = "Example Lighting";
