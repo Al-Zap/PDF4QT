@@ -27,6 +27,7 @@
 #include "pdfdocumentbuilder.h"
 #include "pdfencoding.h"
 #include "pdfpagestamper.h"
+#include "pdfannotationmanipulator.h"
 
 #include <QCoreApplication>
 #include <QRegularExpression>
@@ -495,8 +496,10 @@ bool LightingTableWriter::updateTable(pdf::PDFDocumentBuilder* builder,
         if (const pdf::PDFDictionary* appearanceDictionary = document->getDictionaryFromObject(dictionary->get("AP")))
         {
             const pdf::PDFObject& normalAppearance = appearanceDictionary->get("N");
-            if (normalAppearance.isReference() && document->getObjectByReference(normalAppearance.getReference()).isStream())
+            if (normalAppearance.isReference() && document->getObjectByReference(normalAppearance.getReference()).isStream() &&
+                !pdf::PDFAnnotationManipulator::isAppearanceStreamShared(document, tableAnnotation.annotation, normalAppearance.getReference()))
             {
+                // Copies of a table (on the other sheets) share its appearance stream
                 existingForm = normalAppearance.getReference();
             }
         }

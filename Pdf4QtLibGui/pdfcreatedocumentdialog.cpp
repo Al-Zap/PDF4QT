@@ -558,6 +558,7 @@ void PDFCreateDocumentDialog::onBrowseOutput()
     if (!fileName.isEmpty())
     {
         setOutputFile(fileName);
+        m_confirmedFileName = getOutputFile();
     }
 }
 
@@ -606,18 +607,23 @@ bool PDFCreateDocumentDialog::startCreation()
         return false;
     }
 
+    if (m_outputFileCheck && !m_outputFileCheck(outputFile, outputFile == m_confirmedFileName, this))
+    {
+        return false;
+    }
+
     saveSettings();
 
     m_running = true;
     m_errorMessage.clear();
     m_createdFile.clear();
+    m_warnings.clear();
     m_statusLabel->setStyleSheet(QString());
     m_statusLabel->setText(tr("Creating the document..."));
     m_progressBar->setRange(0, int(files.size()));
     m_progressBar->setValue(0);
     updateUi();
 
-    m_warnings.clear();
     m_cancelToken = std::make_shared<pdf::PDFBatchCancelToken>();
     std::shared_ptr<pdf::PDFBatchCancelToken> cancelToken = m_cancelToken;
     const pdf::PDFDocumentCreatorSettings settings = getSettings();

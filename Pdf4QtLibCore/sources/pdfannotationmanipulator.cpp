@@ -1709,7 +1709,20 @@ QString PDFAnnotationManipulator::updateMeasurementText(const QString& text,
             const Candidate* candidate = bestCandidates[i];
             if (candidate && !isAmbiguous[i] && tokenUsage[candidate->tokenIndex] == 1)
             {
-                replacements.push_back(Replacement{ candidate->token.position, candidate->token.length, formatNumberToken(candidate->token, newValues[i].value / candidate->divisor) });
+                Replacement replacement{ candidate->token.position, candidate->token.length, formatNumberToken(candidate->token, newValues[i].value / candidate->divisor) };
+                if (newValues[i].unit != oldValues[i].unit && !oldValues[i].unit.isEmpty())
+                {
+                    // Another measure can measure in another unit
+                    const QRegularExpression unitExpression(QStringLiteral("^(\\s*)%1(?![\\p{L}\\p{N}^])").arg(QRegularExpression::escape(oldValues[i].unit)),
+                                                            QRegularExpression::UseUnicodePropertiesOption);
+                    const QRegularExpressionMatch match = unitExpression.match(text.mid(replacement.position + replacement.length));
+                    if (match.hasMatch())
+                    {
+                        replacement.length += match.capturedLength();
+                        replacement.text += match.captured(1) + newValues[i].unit;
+                    }
+                }
+                replacements.push_back(std::move(replacement));
             }
         }
 
@@ -1768,6 +1781,11 @@ QString PDFAnnotationManipulator::updateMeasurementText(const QString& text,
     return replaceToken(token, token.value * newValues[index].value / oldValues[index].value);
 }
 
+bool PDFAnnotationManipulator::isScaledMeasurement(const PDFAnnotation* annotation)
+{
+    return annotation && !getMeasuredValues(annotation, PDFMeasure()).empty() && !isAngularMeasurement(annotation);
+}
+
 bool PDFAnnotationManipulator::updateMeasurement(PDFDocumentBuilder* builder, PDFObjectReference annotation, const PDFAnnotation* oldAnnotation)
 {
     const PDFObjectStorage* storage = builder->getStorage();
@@ -1821,28 +1839,22 @@ bool PDFAnnotationManipulator::setMeasure(PDFDocumentBuilder* builder, PDFObject
     const PDFObjectStorage* storage = builder->getStorage();
     const PDFAnnotationPtr parsedAnnotation = PDFAnnotation::parse(storage, annotation);
     const PDFMeasure newMeasure = PDFMeasure::parse(storage, measure);
-    if (!parsedAnnotation || !newMeasure.isRectilinear() || newMeasure.getUnitsPerUserSpaceUnit() <= 0.0)
+    if (!isScaledMeasurement(parsedAnnotation.data()) || !newMeasure.isRectilinear() || newMeasure.getUnitsPerUserSpaceUnit() <= 0.0)
     {
         return false;
     }
 
+    // A measurement without a scale displays points, another number of its text
+    // was measured in an unknown scale and it is left alone
     const PDFDictionary* dictionary = storage->getDictionaryFromObject(storage->getObject(annotation));
     PDFMeasure oldMeasure = PDFMeasure::parse(storage, dictionary->get("Measure"));
-    const bool isOldMeasureValid = oldMeasure.isRectilinear() && oldMeasure.getUnitsPerUserSpaceUnit() > 0.0;
-    if (!isOldMeasureValid)
+    if (!oldMeasure.isRectilinear() || oldMeasure.getUnitsPerUserSpaceUnit() <= 0.0)
     {
         oldMeasure = PDFMeasure();
     }
 
-    const std::vector<MeasuredValue> oldValues = getMeasuredValues(parsedAnnotation.data(), oldMeasure);
-    const std::vector<MeasuredValue> newValues = getMeasuredValues(parsedAnnotation.data(), newMeasure);
-    if (oldValues.empty())
-    {
-        return false;
-    }
-
     const QString contents = parsedAnnotation->getContents();
-    const QString newContents = updateMeasurementText(contents, isOldMeasureValid, oldValues, newValues);
+    const QString newContents = updateMeasurementText(contents, true, getMeasuredValues(parsedAnnotation.data(), oldMeasure), getMeasuredValues(parsedAnnotation.data(), newMeasure));
 
     PDFObjectFactory factory;
     factory.beginDictionary();
@@ -2588,6 +2600,35 @@ bool PDFAnnotationManipulator::removeAnnotationFromPage(PDFDocumentBuilder* buil
     return true;
 }
 
+bool PDFAnnotationManipulator::isAppearanceStreamShared(const PDFDocument* document, PDFObjectReference annotation, PDFObjectReference appearanceStream)
+{
+    const PDFCatalog* catalog = document->getCatalog();
+    for (size_t pageIndex = 0; pageIndex < catalog->getPageCount(); ++pageIndex)
+    {
+        for (const PDFObjectReference& otherAnnotation : catalog->getPage(pageIndex)->getAnnotations())
+        {
+            if (otherAnnotation == annotation)
+            {
+                continue;
+            }
+
+            const PDFDictionary* dictionary = document->getDictionaryFromObject(document->getObjectByReference(otherAnnotation));
+            const PDFDictionary* appearanceDictionary = dictionary ? document->getDictionaryFromObject(dictionary->get("AP")) : nullptr;
+            if (!appearanceDictionary)
+            {
+                continue;
+            }
+
+            const PDFObject& normalAppearance = appearanceDictionary->get("N");
+            if (normalAppearance.isReference() && normalAppearance.getReference() == appearanceStream)
+            {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 PDFObjectReference PDFAnnotationManipulator::copyAnnotation(PDFDocumentBuilder* builder,
                                                             PDFObjectReference annotation,
                                                             PDFObjectReference targetPage)
@@ -2607,7 +2648,8 @@ PDFObjectReference PDFAnnotationManipulator::copyAnnotation(PDFDocumentBuilder* 
     // Jakub Melka: the whole comment thread is copied - the annotation, the replies
     // to it and the popup windows. The copy is shallow - appearance streams (which can
     // be large, for example image stamps) are shared with the original annotation. The
-    // manipulator never modifies the streams in place, so sharing is safe.
+    // manipulator never modifies the streams in place, so sharing is safe. Annotations,
+    // whose stream is replaced in its object, must check isAppearanceStreamShared.
     std::vector<PDFObjectReference> thread = getReplies(storage, findAnnotationPage(storage, annotation), annotation);
     thread.insert(thread.begin(), annotation);
 

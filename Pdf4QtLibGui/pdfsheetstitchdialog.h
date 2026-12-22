@@ -26,6 +26,7 @@
 #include "pdfviewerglobal.h"
 #include "pdfglobal.h"
 #include "pdfsheetstitchpickdialog.h"
+#include "pdfoutputfilecheck.h"
 
 #include <QDialog>
 
@@ -69,6 +70,10 @@ public:
     /// Returns the sheet numbers of the pages returned by \p getPages
     QStringList getSheetNumbers() const;
 
+    /// Sets the check of the output file, which is called before the file is written
+    /// (see PDFProgramController::checkOutputFile)
+    void setOutputFileCheck(PDFOutputFileCheck check) { m_outputFileCheck = std::move(check); }
+
     /// Returns the file name of the stitched document
     QString getFileName() const;
 
@@ -106,6 +111,8 @@ private:
     std::vector<QStringList> m_notes;
     PDFSheetStitchPickDialog::Provider m_provider;
     std::vector<pdf::PDFSheetStitch::LineJoin> m_pickedJoins;
+    PDFOutputFileCheck m_outputFileCheck;
+    QString m_confirmedFileName;    ///< File name, whose replacement was confirmed in the file dialog
 };
 
 }   // namespace pdfviewer

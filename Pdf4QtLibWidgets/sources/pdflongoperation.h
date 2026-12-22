@@ -36,6 +36,8 @@
 #include <optional>
 
 class QWidget;
+class QEventLoop;
+class QProgressDialog;
 
 namespace pdf
 {
@@ -95,6 +97,11 @@ public:
     /// is thrown again here.
     bool run(const std::function<void(void)>& function);
 
+    /// Returns true, if any long operation is running (the events of the application are
+    /// processed by it). The document is used by the operation, so the window must not be
+    /// closed and the document must not be changed. Call it from the main thread.
+    static bool isAnyRunning();
+
     /// Returns text layouts of all pages of the document of the proxy - the same
     /// text layouts, which Find uses, so they are created only once. If they are not
     /// ready yet, the function waits for them (with a progress dialog, the window
@@ -108,6 +115,13 @@ public:
 private:
     /// Returns the window blocked by the progress dialog
     static QWidget* getDialogParent(QWidget* parent);
+
+    /// Processes the events, until the operation is finished (the finished flag is set and the
+    /// event loop is quit). User input waits, until the progress dialog appears (after the
+    /// minimum duration) and blocks the window.
+    static void waitForFinished(QEventLoop& eventLoop, QProgressDialog& progressDialog, int minimumDuration, const bool& finished);
+
+    static int s_runningCount;
 
     QWidget* m_parent;
     QString m_title;

@@ -29,6 +29,7 @@
 #include "pdfdocumentwriter.h"
 #include "pdfform.h"
 #include "pdfnumbertreeloader.h"
+#include "pdfoptionalcontent.h"
 
 #include <QtTest>
 #include <QBuffer>
@@ -54,6 +55,8 @@ private slots:
     void insertDocumentKeepsOutlines();
     void insertDocumentInTheMiddleKeepsOutlines();
     void insertDocumentKeepsFormsAndNamedDestinations();
+    void insertDocumentKeepsLayers_data();
+    void insertDocumentKeepsLayers();
     void insertDocumentKeepsDocumentInformation();
     void removedPagesAreNotKept();
     void outlineWithNamedDestinationsSurvivesDelete();
@@ -90,6 +93,14 @@ private:
 
     /// Creates a document with form fields, named destinations (in the name tree), page labels and a title
     static PDFDocument createRichDocument(const RichDocument& description);
+
+    /// Creates a document of one page with the layers A (visible), B (hidden) and C (hidden),
+    /// the names of the layers have the prefix. The layers and the named destinations are
+    /// written directly in the catalog, or as indirect objects (also the parts of the layers).
+    static PDFDocument createLayeredDocument(const QString& prefix, bool isIndirect, bool isBaseStateOff, bool hasOrder);
+
+    /// Returns the layers of the document with their default states
+    static std::map<QString, OCState> getLayerStates(const PDFDocument& document);
 
     /// Returns the names of the form fields of the document
     static QStringList getFieldNames(const PDFDocument& document);
@@ -558,6 +569,175 @@ void PageOrganizerTest::insertDocumentKeepsFormsAndNamedDestinations()
     QCOMPARE(getFieldNames(documentWithPart), QStringList({ "fieldA" }));
     QCOMPARE(getNamedDestinationPageWidths(documentWithPart), expectedDestinations);
     QCOMPARE(getPageObjectCount(read(write(documentWithPart))), 3);
+}
+
+PDFDocument PageOrganizerTest::createLayeredDocument(const QString& prefix, bool isIndirect, bool isBaseStateOff, bool hasOrder)
+{
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 100, 500));
+
+    std::vector<PDFObjectReference> groups;
+    for (const char* name : { "A", "B", "C" })
+    {
+        PDFObjectFactory factory;
+        factory.beginDictionary();
+        factory.beginDictionaryItem("Type");
+        factory << WrapName("OCG");
+        factory.endDictionaryItem();
+        factory.beginDictionaryItem("Name");
+        factory << prefix + name;
+        factory.endDictionaryItem();
+        factory.endDictionary();
+        groups.push_back(builder.addObject(factory.takeObject()));
+    }
+
+    auto store = [&](PDFObject object) { return isIndirect ? PDFObject::createReference(builder.addObject(std::move(object))) : object; };
+    auto createArray = [](const std::vector<PDFObjectReference>& references)
+    {
+        PDFObjectFactory factory;
+        factory << references;
+        return factory.takeObject();
+    };
+
+    PDFObjectFactory factory;
+    factory.beginDictionary();
+    if (isBaseStateOff)
+    {
+        factory.beginDictionaryItem("BaseState");
+        factory << WrapName("OFF");
+        factory.endDictionaryItem();
+        factory.beginDictionaryItem("ON");
+        factory << createArray({ groups[0] });
+        factory.endDictionaryItem();
+    }
+    else
+    {
+        factory.beginDictionaryItem("OFF");
+        factory << createArray({ groups[1], groups[2] });
+        factory.endDictionaryItem();
+    }
+    if (hasOrder)
+    {
+        factory.beginDictionaryItem("Order");
+        factory << store(createArray(groups));
+        factory.endDictionaryItem();
+    }
+    factory.endDictionary();
+    const PDFObject configuration = store(factory.takeObject());
+    const PDFObject groupsArray = store(createArray(groups));
+
+    factory.beginDictionary();
+    factory.beginDictionaryItem("OCGs");
+    factory << groupsArray;
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("D");
+    factory << configuration;
+    factory.endDictionaryItem();
+    factory.endDictionary();
+    const PDFObject properties = store(factory.takeObject());
+
+    factory.beginDictionary();
+    factory.beginDictionaryItem("Dests");
+    factory.beginDictionary();
+    factory.beginDictionaryItem("Names");
+    factory.beginArray();
+    factory << WrapString(prefix.toLatin1());
+    factory << PDFDestination::createFit(page);
+    factory.endArray();
+    factory.endDictionaryItem();
+    factory.endDictionary();
+    factory.endDictionaryItem();
+    factory.endDictionary();
+    const PDFObject names = store(factory.takeObject());
+
+    factory.beginDictionary();
+    factory.beginDictionaryItem("OCProperties");
+    factory << properties;
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("Names");
+    factory << names;
+    factory.endDictionaryItem();
+    factory.endDictionary();
+    builder.mergeTo(builder.getCatalogReference(), factory.takeObject());
+
+    // The layers are used by the page, so they are copied with it
+    factory.beginDictionary();
+    factory.beginDictionaryItem("Resources");
+    factory.beginDictionary();
+    factory.beginDictionaryItem("Properties");
+    factory.beginDictionary();
+    for (size_t i = 0; i < groups.size(); ++i)
+    {
+        factory.beginDictionaryItem(QByteArray("L") + QByteArray::number(int(i)));
+        factory << groups[i];
+        factory.endDictionaryItem();
+    }
+    factory.endDictionary();
+    factory.endDictionaryItem();
+    factory.endDictionary();
+    factory.endDictionaryItem();
+    factory.endDictionary();
+    builder.mergeTo(page, factory.takeObject());
+
+    return read(write(builder.build()));
+}
+
+std::map<QString, OCState> PageOrganizerTest::getLayerStates(const PDFDocument& document)
+{
+    std::map<QString, OCState> result;
+    const PDFOptionalContentActivity activity(&document, OCUsage::View, nullptr);
+    const PDFOptionalContentProperties* properties = document.getCatalog()->getOptionalContentProperties();
+    for (const PDFObjectReference& reference : properties->getAllOptionalContentGroups())
+    {
+        result[properties->getOptionalContentGroup(reference).getName()] = activity.getState(reference);
+    }
+    return result;
+}
+
+void PageOrganizerTest::insertDocumentKeepsLayers_data()
+{
+    QTest::addColumn<bool>("isFirstIndirect");
+    QTest::addColumn<bool>("isSecondIndirect");
+    QTest::addColumn<bool>("isFirstOff");
+    QTest::addColumn<bool>("isSecondOff");
+    QTest::addColumn<bool>("hasFirstOrder");
+
+    for (int i = 0; i < 32; ++i)
+    {
+        const bool flags[5] = { (i & 1) != 0, (i & 2) != 0, (i & 4) != 0, (i & 8) != 0, (i & 16) != 0 };
+        QTest::addRow("%s + %s, base state %s + %s, %s", flags[0] ? "indirect" : "direct", flags[1] ? "indirect" : "direct",
+                      flags[2] ? "OFF" : "ON", flags[3] ? "OFF" : "ON", flags[4] ? "order" : "no order")
+            << flags[0] << flags[1] << flags[2] << flags[3] << flags[4];
+    }
+}
+
+void PageOrganizerTest::insertDocumentKeepsLayers()
+{
+    QFETCH(bool, isFirstIndirect);
+    QFETCH(bool, isSecondIndirect);
+    QFETCH(bool, isFirstOff);
+    QFETCH(bool, isSecondOff);
+    QFETCH(bool, hasFirstOrder);
+
+    PDFDocument result = createLayeredDocument("First ", isFirstIndirect, isFirstOff, hasFirstOrder);
+    const PDFDocument insertedDocument = createLayeredDocument("Second ", isSecondIndirect, isSecondOff, true);
+
+    const PDFOperationResult operationResult = PDFPageOrganizer::insertDocument(&result, &insertedDocument, 1);
+    QVERIFY2(operationResult, qPrintable(operationResult.getErrorMessage()));
+    result = read(write(result));
+
+    // Hidden layers of both documents stay hidden
+    const std::map<QString, OCState> expectedStates = { { "First A", OCState::ON }, { "First B", OCState::OFF }, { "First C", OCState::OFF },
+                                                        { "Second A", OCState::ON }, { "Second B", OCState::OFF }, { "Second C", OCState::OFF } };
+    QCOMPARE(getLayerStates(result), expectedStates);
+
+    // All layers are offered in the panel
+    const PDFObject& order = result.getObject(result.getCatalog()->getOptionalContentProperties()->getDefaultConfiguration().getOrder());
+    QVERIFY(order.isArray());
+    QCOMPARE(order.getArray()->getCount(), size_t(6));
+
+    // Named destinations of both documents
+    QCOMPARE(getNamedDestinationPageWidths(result).size(), size_t(2));
 }
 
 void PageOrganizerTest::insertDocumentKeepsDocumentInformation()

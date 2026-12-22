@@ -458,6 +458,21 @@ void TakeoffTemplateTest::poleLightAndCounts()
     QCOMPARE(counts.issues.front().pageIndex, PDFInteger(0));
     QVERIFY(counts.issues.front().message.contains("twin-arm"));
 
+    // The poles and heads are the priced ones: hidden markers are counted, rejected are not
+    PDFMarkupsListItems changedMarkups = markups;
+    for (PDFMarkupsListItem& markup : changedMarkups)
+    {
+        markup.hidden = markup.annotation == twinArm;
+        if (markup.getLabel() == "Wall Pack")
+        {
+            markup.status = PDFMarkupStatus::Rejected;
+        }
+    }
+    const PDFPoleCounts changedCounts = PDFPoleCounts::calculate(changedMarkups);
+    QCOMPARE(changedCounts.poles, 3.0);
+    QCOMPARE(changedCounts.poleHeads, 4.0);
+    QVERIFY(!changedCounts.findRow("Wall Pack"));
+
     const std::vector<QStringList> table = counts.createTable();
     QCOMPARE(table.back(), QStringList({ "Total", "", "3", "3", "5" }));
 

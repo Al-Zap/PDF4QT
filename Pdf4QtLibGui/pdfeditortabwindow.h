@@ -122,6 +122,11 @@ private:
     void updatePlanSetActions();
     bool openDocumentElsewhere(PDFEditorMainWindow* editor, const QString& fileName);
     int findEditor(const QString& fileName) const;
+
+    /// Reads the document of the tab again, if its file was changed since it was read
+    /// or saved (a command has written a new document into it). The user is asked,
+    /// if the tab has unsaved changes.
+    void reloadChangedFile(PDFEditorMainWindow* editor);
     void updateTab(PDFEditorMainWindow* editor);
     void updateWindowTitle();
     void onNewTabTriggered();

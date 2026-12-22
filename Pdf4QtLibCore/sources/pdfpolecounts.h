@@ -82,7 +82,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFPoleCounts
     /// Returns the row of the label, or nullptr
     const PDFPoleCountRow* findRow(const QString& label) const;
 
-    /// Counts the poles, the bases and the heads of the markups (hidden markups are skipped)
+    /// Counts the poles, the bases and the heads of the markups (the priced ones, see PDFEstimator::isPriced)
     static PDFPoleCounts calculate(const PDFMarkupsListItems& markups);
 
     /// Compares the heads with the quantities of a fixture schedule (fixture type

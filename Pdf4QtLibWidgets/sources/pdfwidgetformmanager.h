@@ -267,6 +267,10 @@ private:
     std::optional<QCursor> m_mouseCursor;
     std::vector<PDFFormFieldWidgetEditor*> m_widgetEditors;
     PDFFormFieldWidgetEditor* m_focusedEditor;
+
+    /// The focused editor writes its value without losing the focus. The appearance
+    /// of the field must be the static one, without the frame, cursor and selection.
+    bool m_isCommittingPendingChanges = false;
     bool m_autocompleteEnabled = true;
 };
 

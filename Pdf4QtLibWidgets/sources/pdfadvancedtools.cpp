@@ -643,6 +643,7 @@ bool PDFCreateTypewriterTool::beginText(QPoint widgetPoint)
     m_editor->move(widgetPoint);
     updateEditorGeometry();
     m_editor->show();
+    setPendingInputEditor(m_editor);
     m_editor->setFocus();
     return true;
 }
@@ -696,6 +697,8 @@ bool PDFCreateTypewriterTool::eventFilter(QObject* watched, QEvent* event)
 
 void PDFCreateTypewriterTool::cancelText()
 {
+    setPendingInputEditor(nullptr);
+
     if (m_editor)
     {
         QPlainTextEdit* editor = m_editor;
