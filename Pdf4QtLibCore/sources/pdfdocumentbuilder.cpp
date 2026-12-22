@@ -301,7 +301,8 @@ QByteArray PDFDocumentBuilder::createFreeTextDefaultAppearance(const PDFFreeText
 QRectF PDFDocumentBuilder::resizeFreeTextRectangleToContents(QRectF rectangle,
                                                               const QString& contents,
                                                               const PDFFreeTextStyle& style,
-                                                              PDFReal padding) const
+                                                              PDFReal padding,
+                                                              PageRotation pageRotation) const
 {
     rectangle = rectangle.normalized();
     if (!rectangle.isValid())
@@ -322,14 +323,45 @@ QRectF PDFDocumentBuilder::resizeFreeTextRectangleToContents(QRectF rectangle,
         maxLineWidth = qMax(maxLineWidth, metrics.horizontalAdvance(line.isEmpty() ? QStringLiteral(" ") : line));
     }
 
-    const PDFReal paddedWidth = qMax<PDFReal>(rectangle.width(), maxLineWidth + 2.0 * padding);
+    const bool isTransposed = pageRotation == PageRotation::Rotate90 || pageRotation == PageRotation::Rotate270;
+    const QSizeF displayedSize = isTransposed ? rectangle.size().transposed() : rectangle.size();
+    const PDFReal paddedWidth = qMax<PDFReal>(displayedSize.width(), maxLineWidth + 2.0 * padding);
     const PDFReal wrappedWidth = qMax<PDFReal>(paddedWidth - 2.0 * padding, 1.0);
     const QRectF constrainedRect(0.0, 0.0, wrappedWidth, 1000000.0);
     const QRectF textRect = metrics.boundingRect(constrainedRect, int(Qt::TextWordWrap | Qt::AlignLeft | Qt::AlignTop), text);
-    const PDFReal paddedHeight = qMax<PDFReal>(rectangle.height(), textRect.height() + 2.0 * padding);
+    const PDFReal paddedHeight = qMax<PDFReal>(displayedSize.height(), textRect.height() + 2.0 * padding);
 
-    rectangle.setSize(QSizeF(paddedWidth, paddedHeight));
-    return rectangle;
+    return PDFPage::getUprightRectangle(PDFPage::getDisplayedTopLeft(rectangle, pageRotation), QSizeF(paddedWidth, paddedHeight), pageRotation);
+}
+
+PageRotation PDFDocumentBuilder::getPageRotation(PDFObjectReference page) const
+{
+    // The rotation is inheritable, so it can be defined by a node of the page tree
+    PDFDocumentDataLoaderDecorator loader(&m_storage);
+    const PDFDictionary* dictionary = m_storage.getDictionaryFromObject(m_storage.getObject(page));
+    std::set<const PDFDictionary*> visitedNodes;
+    while (dictionary && visitedNodes.insert(dictionary).second)
+    {
+        if (dictionary->hasKey("Rotate"))
+        {
+            const PDFInteger angle = loader.readInteger(dictionary->get("Rotate"), 0) % 360;
+            switch (angle < 0 ? angle + 360 : angle)
+            {
+                case 90:
+                    return PageRotation::Rotate90;
+                case 180:
+                    return PageRotation::Rotate180;
+                case 270:
+                    return PageRotation::Rotate270;
+                default:
+                    return PageRotation::None;
+            }
+        }
+
+        dictionary = m_storage.getDictionaryFromObject(dictionary->get("Parent"));
+    }
+
+    return PageRotation::None;
 }
 
 PDFAnnotationDefaultAppearance PDFDocumentBuilder::getDefaultFreeTextAppearance(const PDFDictionary* dictionary)
@@ -1649,10 +1681,12 @@ void PDFDocumentBuilder::updateAnnotationAppearanceStreams(PDFObjectReference an
 
     // Jakub Melka: the entry P of the annotation is optional, so the page
     // is searched in the page tree, if the annotation does not refer to it.
-    const PDFDictionary* pageDictionary = m_storage.getDictionaryFromObject(m_storage.getObject(annotation->getPageReference()));
+    PDFObjectReference pageReference = annotation->getPageReference();
+    const PDFDictionary* pageDictionary = m_storage.getDictionaryFromObject(m_storage.getObject(pageReference));
     if (!pageDictionary)
     {
-        pageDictionary = m_storage.getDictionaryFromObject(m_storage.getObject(PDFAnnotationManipulator::findAnnotationPage(&m_storage, annotationReference)));
+        pageReference = PDFAnnotationManipulator::findAnnotationPage(&m_storage, annotationReference);
+        pageDictionary = m_storage.getDictionaryFromObject(m_storage.getObject(pageReference));
     }
 
     // The media box is inheritable, so it can be defined by a node
@@ -1690,6 +1724,7 @@ void PDFDocumentBuilder::updateAnnotationAppearanceStreams(PDFObjectReference an
         parameters.key = key;
         parameters.painter = builder.begin();
         parameters.formManager = m_formManager;
+        parameters.pageRotation = getPageRotation(pageReference);
         annotation->draw(parameters);
         PDFContentStreamBuilder::ContentStream contentStream = builder.end(parameters.painter);
 
@@ -4135,7 +4170,7 @@ PDFObjectReference PDFDocumentBuilder::createAnnotationFreeText(PDFObjectReferen
                                                                 PDFReal padding)
 {
     PDFObjectFactory objectBuilder;
-    const QRectF finalRectangle = autoResizeToContents ? resizeFreeTextRectangleToContents(rectangle, contents, style, padding) : rectangle;
+    const QRectF finalRectangle = autoResizeToContents ? resizeFreeTextRectangleToContents(rectangle, contents, style, padding, getPageRotation(page)) : rectangle;
 
     objectBuilder.beginDictionary();
     objectBuilder.beginDictionaryItem("Type");
@@ -6371,7 +6406,12 @@ void PDFDocumentBuilder::resizeFreeTextAnnotationToContents(PDFObjectReference a
     }
 
     const QString contents = loader.readTextString(annotationDictionary->get("Contents"), QString());
-    const QRectF resizedRect = resizeFreeTextRectangleToContents(currentRect, contents, style, padding);
+    PDFObjectReference page = loader.readReferenceFromDictionary(annotationDictionary, "P");
+    if (!page.isValid())
+    {
+        page = PDFAnnotationManipulator::findAnnotationPage(&m_storage, annotation);
+    }
+    const QRectF resizedRect = resizeFreeTextRectangleToContents(currentRect, contents, style, padding, getPageRotation(page));
 
     PDFObjectFactory objectBuilder;
     objectBuilder.beginDictionary();

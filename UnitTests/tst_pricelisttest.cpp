@@ -397,12 +397,21 @@ void PriceListTest::readXlsxSharedStrings()
         "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>"
         "<row r=\"2\"><c r=\"B2\" t=\"s\"><v>0</v></c><c r=\"C2\" t=\"s\"><v>4</v></c><c r=\"E2\" t=\"s\"><v>1</v></c><c r=\"F2\" t=\"s\"><v>2</v></c></row>"
         "<row r=\"3\"><c r=\"B3\" t=\"s\"><v>3</v></c><c r=\"C3\" t=\"inlineStr\"><is><t>Conduit</t></is></c><c r=\"E3\"><v>1.15</v></c><c r=\"F3\" s=\"1\"><v>46357</v></c><c r=\"G3\" t=\"b\"><v>1</v></c></row>"
-        "<row r=\"5\"><c r=\"B5\" t=\"str\"><f>\"X\"&amp;\"1\"</f><v>X1</v></c><c r=\"E5\"><v>2</v></c></row>"
+        "<row r=\"5\"><c r=\"B5\" t=\"str\"><f>\"X\"&amp;\"1\"</f><v>X1</v></c><c r=\"E5\"><v>2</v></c>"
+        "<c r=\"G5\" s=\"2\"><v>8.5000000000000006E-2</v></c><c r=\"H5\" s=\"3\"><v>0.1</v></c><c r=\"I5\"><v>0.30000000000000004</v></c></row>"
         "</sheetData></worksheet>";
+    const QByteArray stylesXml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+        "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
+        "<numFmts count=\"1\"><numFmt numFmtId=\"164\" formatCode=\"0.0%\"/></numFmts>"
+        "<cellStyleXfs count=\"1\"><xf numFmtId=\"9\"/></cellStyleXfs>"
+        "<cellXfs count=\"4\"><xf numFmtId=\"0\"/><xf numFmtId=\"14\"/><xf numFmtId=\"9\"/><xf numFmtId=\"164\"/></cellXfs>"
+        "</styleSheet>";
 
     const QByteArray data = PDFDocxExporter::createZipArchive({ { "xl/workbook.xml", workbookXml },
                                                                 { "xl/_rels/workbook.xml.rels", relsXml },
                                                                 { "xl/sharedStrings.xml", sharedStringsXml },
+                                                                { "xl/styles.xml", stylesXml },
                                                                 { "xl/worksheets/sheet1.xml", sheetXml } }, true);
 
     std::vector<PDFPriceListSheet> sheets;
@@ -417,6 +426,7 @@ void PriceListTest::readXlsxSharedStrings()
     QCOMPARE(sheet.rows[2], QStringList({ "", "PVC-2", "Conduit", "", "1.15", "46357", "TRUE" }));
     QVERIFY(sheet.rows[3].isEmpty());
     QCOMPARE(sheet.rows[4][1], QString("X1"));
+    QCOMPARE(sheet.rows[4].mid(6), QStringList({ "8.5%", "10%", "0.3" }));     // numbers as they are shown by Excel
 
     const PDFPriceListImportSettings settings = PDFPriceListImport::detectSettings(sheet);
     QCOMPARE(settings.headerRow, 1);

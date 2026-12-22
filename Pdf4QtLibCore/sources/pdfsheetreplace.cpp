@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "pdfsheetreplace.h"
+#include "pdfannotation.h"
 #include "pdfannotationmanipulator.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfexecutionpolicy.h"
@@ -56,6 +57,9 @@ public:
         "Rotate", "UserUnit", "Group", "Thumb", "PieceInfo", "LastModified",
         "StructParents", "BoxColorInfo", "SeparationInfo"
     };
+
+    /// Title of the invisible annotations, by which AutoCAD writes the text of the SHX fonts
+    static QLatin1String getDrawingAnnotationTitle() { return QLatin1String("AutoCAD SHX Text"); }
 
     /// Key of the temporary entry holding the copied annotations of the new drawing
     static constexpr const char* DRAWING_ANNOTATIONS_KEY = "PDF4QT_DrawingAnnotations";
@@ -247,7 +251,13 @@ bool PDFSheetReplace::isDrawingAnnotation(const PDFObjectStorage* storage, const
     // AutoCAD writes the SHX text as invisible square annotations with this title,
     // so the text of the drawing can be searched
     PDFDocumentDataLoaderDecorator loader(storage);
-    return loader.readTextStringFromDictionary(annotationDictionary, "T", QString()) == QLatin1String("AutoCAD SHX Text");
+    return loader.readTextStringFromDictionary(annotationDictionary, "T", QString()) == PDFSheetReplaceHelper::getDrawingAnnotationTitle();
+}
+
+bool PDFSheetReplace::isDrawingAnnotation(const PDFAnnotation* annotation)
+{
+    const PDFMarkupAnnotation* markupAnnotation = annotation ? annotation->asMarkupAnnotation() : nullptr;
+    return markupAnnotation && markupAnnotation->getWindowTitle() == PDFSheetReplaceHelper::getDrawingAnnotationTitle();
 }
 
 int PDFSheetReplaceResult::getChangedAreaCount() const

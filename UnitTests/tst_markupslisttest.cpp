@@ -349,6 +349,15 @@ void MarkupsListTest::collectsMarkupsOfAllPages()
 
     QVERIFY(PDFMarkupsList::collect(nullptr).empty());
     QCOMPARE(PDFMarkupsList::getSheetNames(&test.document), QStringList({ "LT-1", "LT-2" }));
+
+    // Invisible text of the drawing written by AutoCAD (SHX fonts) is not a markup
+    PDFDocumentBuilder builder(&test.document);
+    const PDFObjectReference page = test.document.getCatalog()->getPage(0)->getPageReference();
+    const PDFObjectReference drawingText = builder.createAnnotationSquare(page, QRectF(300, 300, 40, 10), 0.0, QColor(), QColor(), "AutoCAD SHX Text", QString(), "BACK OF BOX");
+    const PDFDocument document = builder.build();
+    const PDFMarkupsListItems itemsOfDrawing = PDFMarkupsList::collect(&document);
+    QCOMPARE(itemsOfDrawing.size(), size_t(8));
+    QVERIFY(!findItem(itemsOfDrawing, drawingText));
 }
 
 void MarkupsListTest::measurementsAndCounts()
