@@ -868,6 +868,22 @@ void EstimateWorksheetTest::lumpSumQuote()
     QCOMPARE(lines.value(5), QString("Based on drawings E-101 to E-104, revision 2.\t"));
     QCOMPARE(lines.value(6), QString("Wiring stops within 5 ft of the building.\t"));
     QCOMPARE(lines.size(), 7);
+
+    // Not-to-exceed footage: the price of the additional feet with the markups of the base bid
+    worksheet.notToExceed["Trench"] = 90.0;
+    worksheet.overheadProfitPercent = 10.0;
+    QCOMPARE(PDFEstimateWorksheet::fromJson(worksheet.toJson()), worksheet);
+    const PDFWorksheetResult limited = worksheet.calculate(estimate);
+    const PDFWorksheetScopeLine& trench = limited.scopeLines[1];
+    QCOMPARE(trench.notToExceed, 90.0);
+    QVERIFY(trench.isOverNotToExceed());
+    QVERIFY(!limited.scopeLines[0].hasNotToExceed());
+    QVERIFY(qAbs(trench.unitPrice - 4.25 * 1.1) < 1e-9);
+    QCOMPARE(trench.getText(), QString("Trench - 100 ft, not to exceed 90 ft"));
+    const QString note = QString("Trench: the quote includes up to 90 ft, additional ft at %1 per ft.").arg(PDFEstimator::formatCurrency(trench.unitPrice));
+    QCOMPARE(trench.getNotToExceedNote(), note);
+    QVERIFY(PDFEstimateWorksheet::createProposalHtml(limited, job, QDate(2026, 12, 15)).contains(QString("<li>%1</li>").arg(note)));
+    QVERIFY(PDFEstimateWorksheet::createQuoteText(limited, job).contains(note + "\t"));
 }
 
 void EstimateWorksheetTest::proposal()
@@ -1067,6 +1083,12 @@ void EstimateWorksheetTest::dialogQuoteAndSmallJobs()
     QVERIFY(text.contains("Based on drawings E-101, revision B.\t"));
     dialog.findChild<QPushButton*>("worksheetCopyQuoteTextButton")->click();
     QCOMPARE(QGuiApplication::clipboard()->text(), text);
+
+    dialog.setNotToExceed("Trench", 120.0);
+    QCOMPARE(dialog.getWorksheet().notToExceed.at("Trench"), 120.0);
+    QVERIFY(dialog.getQuoteText().contains("Trench - 100 ft, not to exceed 120 ft\t"));
+    dialog.setNotToExceed("Trench", 0.0);
+    QVERIFY(dialog.getWorksheet().notToExceed.empty());
 }
 
 void EstimateWorksheetTest::dialogRatesJobAlternates()

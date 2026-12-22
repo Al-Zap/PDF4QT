@@ -718,6 +718,24 @@ void PDFEstimateWorksheetDialog::resetRow(int rowIndex)
     }
 }
 
+void PDFEstimateWorksheetDialog::setNotToExceed(const QString& label, pdf::PDFReal quantity)
+{
+    if (label.isEmpty())
+    {
+        return;
+    }
+
+    if (std::isfinite(quantity) && quantity > 0.0)
+    {
+        m_worksheet.notToExceed[label] = quantity;
+    }
+    else
+    {
+        m_worksheet.notToExceed.erase(label);
+    }
+    recalculate();
+}
+
 QString PDFEstimateWorksheetDialog::addAlternate(const QString& name, bool deduct, bool option)
 {
     pdf::PDFWorksheetAlternate alternate;
@@ -1420,6 +1438,25 @@ void PDFEstimateWorksheetDialog::onContextMenu(const QPoint& point)
                 recalculate();
             }
         });
+
+        // Not-to-exceed quantity of the takeoff label of the first selected row
+        const pdf::PDFWorksheetRow& firstRow = m_result.rows[rows.front()];
+        auto scopeLine = std::find_if(m_result.scopeLines.cbegin(), m_result.scopeLines.cend(), [&firstRow](const pdf::PDFWorksheetScopeLine& line) { return line.label == firstRow.takeoffLabel; });
+        if (scopeLine != m_result.scopeLines.cend())
+        {
+            const pdf::PDFWorksheetScopeLine line = *scopeLine;
+            menu.addAction(tr("Not to Exceed for %1...").arg(line.label), this, [this, line]()
+            {
+                bool ok = false;
+                const double quantity = QInputDialog::getDouble(this, tr("Not to Exceed"),
+                                                                tr("The quote of %1 includes up to (%2 %3 on the plan, 0 = no limit):").arg(line.label, pdf::PDFMarkupsList::formatValue(line.quantity), line.unit),
+                                                                line.hasNotToExceed() ? line.notToExceed : std::ceil(line.quantity), 0.0, 1e9, 1, &ok);
+                if (ok)
+                {
+                    setNotToExceed(line.label, quantity);
+                }
+            });
+        }
 
         QMenu* alternateMenu = menu.addMenu(tr("Move to"));
         auto addAlternateAction = [this, alternateMenu, rows](const QString& name, const QString& id)

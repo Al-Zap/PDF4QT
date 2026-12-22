@@ -80,8 +80,9 @@ public:
     /// Returns the non-empty lines of the text (trimmed)
     static QStringList getLines(const QString& text);
 
-    /// Returns the assumptions of the quote: the drawings with their revision first
-    static QStringList getAssumptions(const PDFWorksheetJob& job);
+    /// Returns the assumptions of the quote: the drawings with their revision first,
+    /// the not-to-exceed quantities last
+    static QStringList getAssumptions(const PDFWorksheetJob& job, const PDFWorksheetResult& result);
 };
 
 QStringList PDFEstimateWorksheetHelper::getLines(const QString& text)
@@ -97,7 +98,7 @@ QStringList PDFEstimateWorksheetHelper::getLines(const QString& text)
     return lines;
 }
 
-QStringList PDFEstimateWorksheetHelper::getAssumptions(const PDFWorksheetJob& job)
+QStringList PDFEstimateWorksheetHelper::getAssumptions(const PDFWorksheetJob& job, const PDFWorksheetResult& result)
 {
     QStringList assumptions;
     const QString drawings = job.drawings.simplified();
@@ -115,6 +116,13 @@ QStringList PDFEstimateWorksheetHelper::getAssumptions(const PDFWorksheetJob& jo
         assumptions << PDFTranslationContext::tr("Based on the drawings of revision %1.").arg(revision);
     }
     assumptions << getLines(job.assumptions);
+    for (const PDFWorksheetScopeLine& line : result.scopeLines)
+    {
+        if (line.hasNotToExceed())
+        {
+            assumptions << line.getNotToExceedNote();
+        }
+    }
     return assumptions;
 }
 
@@ -405,7 +413,22 @@ QString PDFWorksheetScopeLine::getText() const
     {
         return PDFTranslationContext::tr("(%1) %2").arg(quantityText, label);
     }
-    return PDFTranslationContext::tr("%1 - %2 %3").arg(label, quantityText, unit);
+    QString text = PDFTranslationContext::tr("%1 - %2 %3").arg(label, quantityText, unit);
+    if (hasNotToExceed())
+    {
+        text = PDFTranslationContext::tr("%1, not to exceed %2 %3").arg(text, PDFMarkupsList::formatValue(notToExceed), unit);
+    }
+    return text;
+}
+
+QString PDFWorksheetScopeLine::getNotToExceedNote() const
+{
+    if (!hasNotToExceed())
+    {
+        return QString();
+    }
+    return PDFTranslationContext::tr("%1: the quote includes up to %2 %3, additional %3 at %4 per %3.")
+            .arg(label, PDFMarkupsList::formatValue(notToExceed), unit, PDFEstimator::formatCurrency(unitPrice));
 }
 
 bool PDFEstimateWorksheet::operator==(const PDFEstimateWorksheet& other) const
@@ -426,7 +449,8 @@ bool PDFEstimateWorksheet::operator==(const PDFEstimateWorksheet& other) const
            PDFEstimateWorksheetHelper::isSame(overheadProfitPercent, other.overheadProfitPercent) &&
            contingencyPercent == other.contingencyPercent &&
            bondPercent == other.bondPercent &&
-           extraMobilizations == other.extraMobilizations;
+           extraMobilizations == other.extraMobilizations &&
+           notToExceed == other.notToExceed;
 }
 
 bool PDFEstimateWorksheet::isEmpty() const
@@ -803,6 +827,28 @@ PDFWorksheetResult PDFEstimateWorksheet::calculate(const PDFEstimate& estimate) 
         }
     }
     result.total = result.base.total;
+
+    // Not-to-exceed quantities and the prices of the units of the scope with the markups of the base bid
+    const PDFReal baseMarkupRatio = result.base.cost > 0.0 ? result.base.total / result.base.cost : 1.0;
+    for (PDFWorksheetScopeLine& scopeLine : result.scopeLines)
+    {
+        PDFReal labelCost = 0.0;
+        for (const PDFWorksheetRow& row : result.rows)
+        {
+            if (row.estimateLineIndex >= 0 && row.isInBid() && row.alternateId.isEmpty() && row.takeoffLabel == scopeLine.label &&
+                estimate.lines[row.estimateLineIndex].takeoffUnit == scopeLine.unit)
+            {
+                labelCost += row.total;
+            }
+        }
+        scopeLine.unitPrice = scopeLine.quantity > 0.0 ? labelCost * baseMarkupRatio / scopeLine.quantity : 0.0;
+        auto it = notToExceed.find(scopeLine.label);
+        if (it != notToExceed.end())
+        {
+            scopeLine.notToExceed = it->second;
+        }
+    }
+
     for (PDFWorksheetResult::AlternateTotal& alternate : result.alternates)
     {
         PDFEstimateWorksheetHelper::finish(alternate.totals, result);
@@ -863,6 +909,15 @@ QByteArray PDFEstimateWorksheet::toJson() const
     if (extraMobilizations > 0)
     {
         object["extraMobilizations"] = extraMobilizations;
+    }
+    if (!notToExceed.empty())
+    {
+        QJsonObject notToExceedObject;
+        for (const auto& [label, quantity] : notToExceed)
+        {
+            notToExceedObject[label] = quantity;
+        }
+        object["notToExceed"] = notToExceedObject;
     }
 
     return QJsonDocument(object).toJson(QJsonDocument::Compact);
@@ -930,6 +985,15 @@ PDFEstimateWorksheet PDFEstimateWorksheet::fromJson(const QByteArray& data, bool
     worksheet.contingencyPercent = PDFEstimateWorksheetHelper::readNumber(object, "contingencyPercent", 0.0);
     worksheet.bondPercent = PDFEstimateWorksheetHelper::readNumber(object, "bondPercent", 0.0);
     worksheet.extraMobilizations = qBound(0, object["extraMobilizations"].toInt(), 1000);
+    const QJsonObject notToExceedObject = object["notToExceed"].toObject();
+    for (auto it = notToExceedObject.begin(); it != notToExceedObject.end(); ++it)
+    {
+        const PDFReal quantity = it.value().toDouble(-1.0);
+        if (!it.key().isEmpty() && std::isfinite(quantity) && quantity > 0.0)
+        {
+            worksheet.notToExceed[it.key()] = quantity;
+        }
+    }
     return worksheet;
 }
 
@@ -1494,7 +1558,7 @@ QString PDFEstimateWorksheet::createProposalHtml(const PDFWorksheetResult& resul
     {
         addList(html, PDFTranslationContext::tr("Exclusions"), job.exclusions);
     }
-    addList(html, PDFTranslationContext::tr("Assumptions"), PDFEstimateWorksheetHelper::getAssumptions(job).join(QLatin1Char('\n')));
+    addList(html, PDFTranslationContext::tr("Assumptions"), PDFEstimateWorksheetHelper::getAssumptions(job, result).join(QLatin1Char('\n')));
     if (!job.terms.trimmed().isEmpty())
     {
         html += QString("<h3>%1</h3><p>%2</p>").arg(escape(PDFTranslationContext::tr("Terms and Conditions")), escape(job.terms.trimmed()));
@@ -1552,7 +1616,7 @@ QString PDFEstimateWorksheet::createQuoteText(const PDFWorksheetResult& result, 
     {
         addLine(PDFTranslationContext::tr("Excluded: %1").arg(exclusion), formatAmount(0.0));
     }
-    for (const QString& assumption : PDFEstimateWorksheetHelper::getAssumptions(job))
+    for (const QString& assumption : PDFEstimateWorksheetHelper::getAssumptions(job, result))
     {
         addLine(assumption, QString());
     }

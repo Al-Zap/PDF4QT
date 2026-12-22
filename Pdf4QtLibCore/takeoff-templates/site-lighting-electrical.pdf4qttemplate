@@ -2,7 +2,7 @@
     "format": "pdf4qt-takeoff-template",
     "version": 1,
     "name": "Site Lighting and Electrical Starter",
-    "description": "Takeoff items with their assemblies, parts and labor for site lighting and the electrical work around it: pole lights in one marker (pole, base with the embed depth from the height, heads, fixtures supplied by others), poles with drilled bases (concrete from the diameter and the depth), fixture heads by type, trenches by width and depth (spoil, bedding, backfill, warning tape, haul-off), bores, conduit with conductors and fittings, homeruns, handholes, panels, contactors, photocells, time clocks and restoration. Prices and labor units are placeholders: replace them by your own prices.",
+    "description": "Takeoff items with their assemblies, parts and labor for site lighting and the electrical work around it: pole lights in one marker (pole, base with the embed depth from the height, heads, fixtures supplied by others), poles with drilled bases (concrete from the diameter and the depth), fixture heads by type, trenches by width and depth (spoil, bedding, backfill, warning tape, surface of soil, grass or paving, spoils left on site unless hauled), trench and conduit at all-in prices per surface, concrete ductbanks, bores, conduit with conductors and fittings, homeruns, handholes, panels, contactors, photocells, time clocks and restoration. Prices and labor units are placeholders: replace them by your own prices.",
     "takeoffItems": {
         "folders": [
             "Electrical/Conduit and Wire",
@@ -12,7 +12,9 @@
             "Site Lighting/Pole Lights",
             "Site Lighting/Poles and Bases",
             "Site Work/Bores",
+            "Site Work/Ductbanks",
             "Site Work/Restoration",
+            "Site Work/Trench and Conduit",
             "Site Work/Trenching"
         ],
         "items": [
@@ -482,7 +484,7 @@
                 "color": "#e67800",
                 "lineWidth": 2.0,
                 "assembly": "starter-assembly-trench",
-                "description": "Machine trench with sand bedding, warning tape and backfill. Spoil, bedding, backfill and haul-off from the width and the depth.",
+                "description": "Machine trench with sand bedding, warning tape and backfill. Spoil, bedding, backfill and haul-off from the width and the depth. Surface: Grass adds seed over the trench, Paved adds the removal, sawcut and asphalt patch. Spoils are left on site unless Haul Spoils is Yes.",
                 "properties": [
                     {
                         "name": "Width",
@@ -497,6 +499,28 @@
                     {
                         "name": "Bedding Depth",
                         "value": "6",
+                        "unit": "in"
+                    },
+                    {
+                        "name": "Surface",
+                        "value": "Soil",
+                        "choices": [
+                            "Soil",
+                            "Grass",
+                            "Paved"
+                        ]
+                    },
+                    {
+                        "name": "Haul Spoils",
+                        "value": "No",
+                        "choices": [
+                            "No",
+                            "Yes"
+                        ]
+                    },
+                    {
+                        "name": "Patch Thickness",
+                        "value": "3",
                         "unit": "in"
                     },
                     {
@@ -529,7 +553,7 @@
                 "color": "#c85a00",
                 "lineWidth": 2.0,
                 "assembly": "starter-assembly-trench",
-                "description": "Machine trench with sand bedding, warning tape and backfill. Spoil, bedding, backfill and haul-off from the width and the depth.",
+                "description": "Machine trench with sand bedding, warning tape and backfill. Spoil, bedding, backfill and haul-off from the width and the depth. Surface: Grass adds seed over the trench, Paved adds the removal, sawcut and asphalt patch. Spoils are left on site unless Haul Spoils is Yes.",
                 "properties": [
                     {
                         "name": "Width",
@@ -544,6 +568,28 @@
                     {
                         "name": "Bedding Depth",
                         "value": "6",
+                        "unit": "in"
+                    },
+                    {
+                        "name": "Surface",
+                        "value": "Soil",
+                        "choices": [
+                            "Soil",
+                            "Grass",
+                            "Paved"
+                        ]
+                    },
+                    {
+                        "name": "Haul Spoils",
+                        "value": "No",
+                        "choices": [
+                            "No",
+                            "Yes"
+                        ]
+                    },
+                    {
+                        "name": "Patch Thickness",
+                        "value": "3",
                         "unit": "in"
                     },
                     {
@@ -576,7 +622,7 @@
                 "color": "#a04600",
                 "lineWidth": 2.0,
                 "assembly": "starter-assembly-trench",
-                "description": "Machine trench with sand bedding, warning tape and backfill. Spoil, bedding, backfill and haul-off from the width and the depth.",
+                "description": "Machine trench with sand bedding, warning tape and backfill. Spoil, bedding, backfill and haul-off from the width and the depth. Surface: Grass adds seed over the trench, Paved adds the removal, sawcut and asphalt patch. Spoils are left on site unless Haul Spoils is Yes.",
                 "properties": [
                     {
                         "name": "Width",
@@ -591,6 +637,28 @@
                     {
                         "name": "Bedding Depth",
                         "value": "6",
+                        "unit": "in"
+                    },
+                    {
+                        "name": "Surface",
+                        "value": "Soil",
+                        "choices": [
+                            "Soil",
+                            "Grass",
+                            "Paved"
+                        ]
+                    },
+                    {
+                        "name": "Haul Spoils",
+                        "value": "No",
+                        "choices": [
+                            "No",
+                            "Yes"
+                        ]
+                    },
+                    {
+                        "name": "Patch Thickness",
+                        "value": "3",
                         "unit": "in"
                     },
                     {
@@ -896,6 +964,118 @@
                 "description": "Astronomic time clock",
                 "shape": "Diamond",
                 "markerSize": 12.0
+            },
+            {
+                "id": "starter-takeoff-ductbank2",
+                "name": "Ductbank 2-Way 2 in",
+                "kind": "length",
+                "folder": "Site Work/Ductbanks",
+                "color": "#784614",
+                "lineWidth": 3.0,
+                "assembly": "starter-assembly-ductbank",
+                "description": "Concrete encased ductbank of 2 in PVC conduits with spacers: excavation from the size and the cover, concrete, conduits, backfill and warning tape.",
+                "properties": [
+                    {
+                        "name": "Ways",
+                        "value": "2"
+                    },
+                    {
+                        "name": "Width",
+                        "value": "12",
+                        "unit": "in"
+                    },
+                    {
+                        "name": "Height",
+                        "value": "12",
+                        "unit": "in"
+                    },
+                    {
+                        "name": "Cover",
+                        "value": "24",
+                        "unit": "in"
+                    },
+                    {
+                        "name": "Concrete",
+                        "value": "= [LengthFt] * [Width] / 12 * [Height] / 12 / 27",
+                        "unit": "CY"
+                    },
+                    {
+                        "name": "Excavation",
+                        "value": "= [LengthFt] * [Width] / 12 * ([Height] + [Cover]) / 12 / 27",
+                        "unit": "CY"
+                    }
+                ]
+            },
+            {
+                "id": "starter-takeoff-ductbank4",
+                "name": "Ductbank 4-Way 2 in",
+                "kind": "length",
+                "folder": "Site Work/Ductbanks",
+                "color": "#5a320a",
+                "lineWidth": 3.0,
+                "assembly": "starter-assembly-ductbank",
+                "description": "Concrete encased ductbank of 2 in PVC conduits with spacers: excavation from the size and the cover, concrete, conduits, backfill and warning tape.",
+                "properties": [
+                    {
+                        "name": "Ways",
+                        "value": "4"
+                    },
+                    {
+                        "name": "Width",
+                        "value": "18",
+                        "unit": "in"
+                    },
+                    {
+                        "name": "Height",
+                        "value": "18",
+                        "unit": "in"
+                    },
+                    {
+                        "name": "Cover",
+                        "value": "24",
+                        "unit": "in"
+                    },
+                    {
+                        "name": "Concrete",
+                        "value": "= [LengthFt] * [Width] / 12 * [Height] / 12 / 27",
+                        "unit": "CY"
+                    },
+                    {
+                        "name": "Excavation",
+                        "value": "= [LengthFt] * [Width] / 12 * ([Height] + [Cover]) / 12 / 27",
+                        "unit": "CY"
+                    }
+                ]
+            },
+            {
+                "id": "starter-takeoff-run-soil",
+                "name": "Trench and Conduit in Soil",
+                "kind": "length",
+                "folder": "Site Work/Trench and Conduit",
+                "color": "#e69600",
+                "lineWidth": 3.0,
+                "assembly": "starter-assembly-run-soil",
+                "description": "All-in unit price per foot of trench with the conduit, measured separately for each surface so the quote lists the footage of each surface. Spoils are left on site."
+            },
+            {
+                "id": "starter-takeoff-run-grass",
+                "name": "Trench and Conduit in Grass",
+                "kind": "length",
+                "folder": "Site Work/Trench and Conduit",
+                "color": "#3c9628",
+                "lineWidth": 3.0,
+                "assembly": "starter-assembly-run-grass",
+                "description": "All-in unit price per foot of trench with the conduit, measured separately for each surface so the quote lists the footage of each surface. Spoils are left on site."
+            },
+            {
+                "id": "starter-takeoff-run-paved",
+                "name": "Trench and Conduit in Paving",
+                "kind": "length",
+                "folder": "Site Work/Trench and Conduit",
+                "color": "#505050",
+                "lineWidth": 3.0,
+                "assembly": "starter-assembly-run-paved",
+                "description": "All-in unit price per foot of trench with the conduit, measured separately for each surface so the quote lists the footage of each surface. Spoils are left on site."
             }
         ]
     },
@@ -1429,6 +1609,50 @@
                 "placeholder": true,
                 "unitCost": 0,
                 "laborHours": 0.5
+            },
+            {
+                "id": "starter-item-pavementremoval",
+                "name": "Remove pavement over the trench",
+                "category": "equipment",
+                "unit": "sq ft",
+                "placeholder": true,
+                "unitCost": 2.5,
+                "laborHours": 0.01,
+                "crew": "starter-crew-laborer"
+            },
+            {
+                "id": "starter-item-ductspacer",
+                "name": "Ductbank spacer, 2 in",
+                "category": "material",
+                "unit": "ea",
+                "placeholder": true,
+                "unitCost": 4.0,
+                "laborHours": 0.05,
+                "crew": "starter-crew-laborer"
+            },
+            {
+                "id": "starter-item-run-soil",
+                "name": "Trench and conduit in soil, all-in",
+                "category": "subcontract",
+                "unit": "ft",
+                "placeholder": true,
+                "unitCost": 12.0
+            },
+            {
+                "id": "starter-item-run-grass",
+                "name": "Trench and conduit in grass with restoration, all-in",
+                "category": "subcontract",
+                "unit": "ft",
+                "placeholder": true,
+                "unitCost": 15.0
+            },
+            {
+                "id": "starter-item-run-paved",
+                "name": "Trench and conduit in paving with patch, all-in",
+                "category": "subcontract",
+                "unit": "ft",
+                "placeholder": true,
+                "unitCost": 38.0
             }
         ],
         "assemblies": [
@@ -1860,7 +2084,29 @@
                     {
                         "item": "starter-item-haul",
                         "quantity": 1.0,
-                        "formula": "[Haul Off]"
+                        "formula": "If([Haul Spoils], [Haul Off], 0)"
+                    },
+                    {
+                        "item": "starter-item-pavementremoval",
+                        "quantity": 1.0,
+                        "formula": "If([Surface] = \"Paved\", [LengthFt] * ([Width] / 12 + 1), 0)"
+                    },
+                    {
+                        "item": "starter-item-sawcut",
+                        "quantity": 1.0,
+                        "formula": "If([Surface] = \"Paved\", 2 * [LengthFt], 0)"
+                    },
+                    {
+                        "item": "starter-item-asphalt",
+                        "quantity": 1.0,
+                        "formula": "If([Surface] = \"Paved\", [LengthFt] * ([Width] / 12 + 1) * [Patch Thickness] / 12 * 145 / 2000, 0)",
+                        "waste": 5
+                    },
+                    {
+                        "item": "starter-item-seed",
+                        "quantity": 1.0,
+                        "formula": "If([Surface] = \"Grass\", [LengthFt] * ([Width] / 12 + 2), 0)",
+                        "waste": 10
                     }
                 ]
             },
@@ -2187,6 +2433,82 @@
                         "item": "starter-item-seed",
                         "quantity": 1.0,
                         "waste": 10
+                    }
+                ]
+            },
+            {
+                "id": "starter-assembly-ductbank",
+                "name": "Concrete Ductbank",
+                "basis": "length",
+                "unit": "ft",
+                "components": [
+                    {
+                        "item": "starter-item-excavation",
+                        "quantity": 1.0,
+                        "formula": "[Excavation]"
+                    },
+                    {
+                        "item": "starter-item-concrete",
+                        "quantity": 1.0,
+                        "formula": "[Concrete]",
+                        "waste": 5
+                    },
+                    {
+                        "item": "starter-item-pvc2",
+                        "quantity": 1.0,
+                        "formula": "[LengthFt] * [Ways]",
+                        "waste": 5
+                    },
+                    {
+                        "item": "starter-item-ductspacer",
+                        "quantity": 1.0,
+                        "formula": "Ceil([LengthFt] / 5) * Ceil([Ways] / 2)"
+                    },
+                    {
+                        "item": "starter-item-backfill",
+                        "quantity": 1.0,
+                        "formula": "[Excavation] - [Concrete]"
+                    },
+                    {
+                        "item": "starter-item-tape",
+                        "quantity": 1.0,
+                        "waste": 5
+                    }
+                ]
+            },
+            {
+                "id": "starter-assembly-run-soil",
+                "name": "Trench and Conduit in Soil",
+                "basis": "length",
+                "unit": "ft",
+                "components": [
+                    {
+                        "item": "starter-item-run-soil",
+                        "quantity": 1.0
+                    }
+                ]
+            },
+            {
+                "id": "starter-assembly-run-grass",
+                "name": "Trench and Conduit in Grass",
+                "basis": "length",
+                "unit": "ft",
+                "components": [
+                    {
+                        "item": "starter-item-run-grass",
+                        "quantity": 1.0
+                    }
+                ]
+            },
+            {
+                "id": "starter-assembly-run-paved",
+                "name": "Trench and Conduit in Paving",
+                "basis": "length",
+                "unit": "ft",
+                "components": [
+                    {
+                        "item": "starter-item-run-paved",
+                        "quantity": 1.0
                     }
                 ]
             }

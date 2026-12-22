@@ -302,13 +302,46 @@ void TakeoffTemplateTest::starterEstimate()
     QVERIFY(qAbs(concrete->quantity - std::numbers::pi * 6.0 / 27.0 * 1.05) < 1e-6);
 
     // Trench 12 x 24, 100 ft: spoil 100 x 1 x 2 / 27, bedding 100 x 1 x 0.5 / 27 + 10 %,
-    // backfill = spoil - bedding, haul-off = bedding, tape 100 ft + 5 %
+    // backfill = spoil - bedding, spoils left on site (no haul-off), tape 100 ft + 5 %
     const QString trench = "Trench 12 in x 24 in";
     QVERIFY(qAbs(findLine(estimate, trench, "Trench excavation, machine")->quantity - 200.0 / 27.0) < 1e-6);
     QVERIFY(qAbs(findLine(estimate, trench, "Sand bedding")->quantity - 50.0 / 27.0 * 1.1) < 1e-6);
     QVERIFY(qAbs(findLine(estimate, trench, "Backfill and compaction")->quantity - 150.0 / 27.0) < 1e-6);
-    QVERIFY(qAbs(findLine(estimate, trench, "Spoil haul-off")->quantity - 50.0 / 27.0) < 1e-6);
+    QCOMPARE(findLine(estimate, trench, "Spoil haul-off")->quantity, 0.0);
     QVERIFY(qAbs(findLine(estimate, trench, "Warning tape, detectable")->quantity - 105.0) < 1e-6);
+    QCOMPARE(findLine(estimate, trench, "Topsoil, seed and mulch")->quantity, 0.0);    // in soil: no restoration
+    QCOMPARE(findLine(estimate, trench, "Asphalt, hot mix")->quantity, 0.0);
+
+    // The same trench in paving with the spoils hauled: removal and patch 2 ft wide, sawcut on both sides
+    {
+        PDFMarkupsListItems pavedMarkups = markups;
+        auto paved = std::find_if(pavedMarkups.begin(), pavedMarkups.end(), [&trench](const PDFMarkupsListItem& item) { return item.subject == trench; });
+        QVERIFY(paved != pavedMarkups.end());
+        paved->takeoffInputs.push_back(PDFTakeoffProperty{ "Surface", "Paved", QString(), QStringList() });
+        paved->takeoffInputs.push_back(PDFTakeoffProperty{ "Haul Spoils", "Yes", QString(), QStringList() });
+        const PDFEstimate pavedEstimate = PDFEstimator::calculate(priceLibrary, pavedMarkups);
+        QVERIFY(qAbs(findLine(pavedEstimate, trench, "Spoil haul-off")->quantity - 50.0 / 27.0) < 1e-6);
+        QVERIFY(qAbs(findLine(pavedEstimate, trench, "Remove pavement over the trench")->quantity - 200.0) < 1e-6);
+        QVERIFY(qAbs(findLine(pavedEstimate, trench, "Sawcut asphalt or concrete")->quantity - 200.0) < 1e-6);
+        QVERIFY(qAbs(findLine(pavedEstimate, trench, "Asphalt, hot mix")->quantity - 200.0 * 3.0 / 12.0 * 145.0 / 2000.0 * 1.05) < 1e-6);
+        QCOMPARE(findLine(pavedEstimate, trench, "Topsoil, seed and mulch")->quantity, 0.0);
+
+        paved->takeoffInputs = { PDFTakeoffProperty{ "Surface", "Grass", QString(), QStringList() } };
+        const PDFEstimate grassEstimate = PDFEstimator::calculate(priceLibrary, pavedMarkups);
+        QVERIFY(qAbs(findLine(grassEstimate, trench, "Topsoil, seed and mulch")->quantity - 300.0 * 1.1) < 1e-6);
+        QCOMPARE(findLine(grassEstimate, trench, "Asphalt, hot mix")->quantity, 0.0);
+    }
+
+    // Ductbank 4 way 18 x 18 in with 24 in cover, 100 ft: 4 conduits, spacers every 5 ft for each pair
+    const QString ductbank = "Ductbank 4-Way 2 in";
+    QVERIFY(qAbs(findLine(estimate, ductbank, "Concrete, 3000 psi ready mix")->quantity - 100.0 * 1.5 * 1.5 / 27.0 * 1.05) < 1e-6);
+    QVERIFY(qAbs(findLine(estimate, ductbank, "Trench excavation, machine")->quantity - 100.0 * 1.5 * 3.5 / 27.0) < 1e-6);
+    QVERIFY(qAbs(findLine(estimate, ductbank, "PVC conduit, 2 in, Sch 40")->quantity - 420.0) < 1e-6);
+    QCOMPARE(findLine(estimate, ductbank, "Ductbank spacer, 2 in")->quantity, 40.0);
+
+    // Trench and conduit at all-in prices, one item for each surface
+    QCOMPARE(findLine(estimate, "Trench and Conduit in Paving", "Trench and conduit in paving with patch, all-in")->quantity, 100.0);
+    QCOMPARE(findLine(estimate, "Trench and Conduit in Grass", "Trench and conduit in grass with restoration, all-in")->quantity, 100.0);
 
     // Deeper trench of the same assembly: 18 x 36 in
     QVERIFY(qAbs(findLine(estimate, "Trench 18 in x 36 in", "Trench excavation, machine")->quantity - 100.0 * 1.5 * 3.0 / 27.0) < 1e-6);

@@ -28,6 +28,7 @@
 #include <QJsonObject>
 
 #include <array>
+#include <map>
 #include <cmath>
 #include <optional>
 #include <vector>
@@ -200,9 +201,19 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetScopeLine
     QString label;
     PDFReal quantity = 0.0;
     QString unit;
+    PDFReal notToExceed = qQNaN(); ///< Not-to-exceed quantity of the quote (NaN = none)
+    PDFReal unitPrice = 0.0;    ///< Price of one unit in the base bid with its markups (price of additional footage)
 
-    /// Returns the text of the line ("(12) Pole Light", "Trench - 450 ft")
+    bool hasNotToExceed() const { return std::isfinite(notToExceed); }
+
+    /// Returns true, if the quantity of the takeoff is larger than the not-to-exceed quantity
+    bool isOverNotToExceed() const { return hasNotToExceed() && quantity > notToExceed + 1e-6; }
+
+    /// Returns the text of the line ("(12) Pole Light", "Trench - 450 ft", "Trench - 450 ft, not to exceed 500 ft")
     QString getText() const;
+
+    /// Returns the note of the not-to-exceed quantity with the price of the additional units (empty, if there is none)
+    QString getNotToExceedNote() const;
 };
 
 /// Computed worksheet - rows and the bid summary
@@ -265,6 +276,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateWorksheet
     PDFReal contingencyPercent = 0.0;
     PDFReal bondPercent = 0.0;
     int extraMobilizations = 0;                 ///< Mobilizations beyond the first one (charged by the small job rules)
+    std::map<QString, PDFReal> notToExceed;     ///< Not-to-exceed quantities of the quote by the takeoff label
 
     bool operator==(const PDFEstimateWorksheet& other) const;
 

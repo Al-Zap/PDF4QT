@@ -115,6 +115,9 @@ public:
     /// Removes the changes of the row of the takeoff (quantity, unit cost, exclusion, phase, alternate, note)
     void resetRow(int rowIndex);
 
+    /// Sets the not-to-exceed quantity of the takeoff label in the quote (NaN or 0 removes it)
+    void setNotToExceed(const QString& label, pdf::PDFReal quantity);
+
     /// Adds an alternate and returns its id
     QString addAlternate(const QString& name, bool deduct, bool option = false);
 
