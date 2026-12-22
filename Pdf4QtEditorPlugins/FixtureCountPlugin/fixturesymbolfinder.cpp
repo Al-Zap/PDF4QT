@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "fixturesymbolfinder.h"
+#include "fixtureblockfinder.h"
 
 #include "pdfexecutionpolicy.h"
 #include "pdfoperationcontrol.h"
@@ -549,6 +550,22 @@ struct FixtureSymbolFinderSampleData
     const pdf::PDFPage* samplePage = nullptr;
     pdf::PDFObjectReference samplePageReference;
 
+    /// Transformation of the sheet of the sample into the image of the search
+    QTransform samplePagePointToImagePoint;
+
+    /// Sample as a block of a CAD drawing (invalid, if the sample is not a block)
+    FixtureBlockFinder::Block block;
+
+    /// Adds the copies of the block, whose image is not similar enough to the sample
+    /// (they lie on other lines of the drawing), and removes the matches, which are
+    /// another symbol with the same lines
+    /// \param matches Symbols found in the image
+    /// \param blocks Symbols found by the vector graphics
+    /// \param page Page
+    std::vector<FixtureSymbolFinder::Match> combineMatches(const std::vector<FixtureSymbolFinder::Match>& matches,
+                                                           const FixtureBlockFinder::Result& blocks,
+                                                           const pdf::PDFPage* page) const;
+
     /// Returns the transformation of the page into the image of the search
     QTransform getPagePointToImagePoint(const pdf::PDFPage* page, QSize* imageSize) const;
 
@@ -563,7 +580,12 @@ struct FixtureSymbolFinderSampleData
                            double areaScale,
                            pdf::PDFRenderer::Features features);
 
-    /// Prepares the sample (see \ref FixtureSymbolFinder::prepareSample)
+    /// Returns true, if the image of the sample can be searched. It can't be searched,
+    /// if there is no ink or if the ink has no shape (dense lines around the symbol).
+    bool hasImage() const { return !fineSample.isNull(); }
+
+    /// Prepares the sample (see \ref FixtureSymbolFinder::prepareSample), the image
+    /// of the sample can be missing (\ref hasImage)
     /// \param foreignShapes Marks of the drawing, which are not drawn
     static std::shared_ptr<FixtureSymbolFinderSampleData> create(const pdf::PDFPrecompiledPage& compiledPage,
                                                                  const pdf::PDFPage* page,
@@ -2659,25 +2681,27 @@ FixtureSymbolFinder::Sample FixtureSymbolFinder::prepareSample(const pdf::PDFPre
 {
     Sample result;
 
-    std::shared_ptr<FixtureSymbolFinderSampleData> data = FixtureSymbolFinderSampleData::create(compiledPage, page, sampleRect, features, settings, {});
-    if (!data)
+    const double sampleSize = qMax(sampleRect.width(), sampleRect.height());
+    if (!page || sampleSize <= 0.0 || page->getRotatedMediaBox().isEmpty())
     {
         return result;
     }
+
+    std::shared_ptr<FixtureSymbolFinderSampleData> data = FixtureSymbolFinderSampleData::create(compiledPage, page, sampleRect, features, settings, {});
 
     // The rectangle drawn by the user often catches a mark of the drawing next to the
     // symbol, then the other symbols are not similar enough to the sample, because
     // they have no mark at that place. The marks are removed, if the symbols found
     // without them show, that the marks do not belong to the symbol.
-    if (settings.removeForeignShapes && data->removeImages && !pdf::PDFOperationControl::isOperationCancelled(control))
+    if (settings.removeForeignShapes && data->hasImage() && data->removeImages && !pdf::PDFOperationControl::isOperationCancelled(control))
     {
-        const pdf::PDFPrecompiledPage::VectorShapes shapes = data->createPageToSearch(compiledPage).getVectorShapes(FixtureSymbolFinderSampleData::LARGE_PATH_FACTOR * qMax(sampleRect.width(), sampleRect.height()));
+        const pdf::PDFPrecompiledPage::VectorShapes shapes = data->createPageToSearch(compiledPage).getVectorShapes(FixtureSymbolFinderSampleData::LARGE_PATH_FACTOR * sampleSize);
         pdf::PDFPrecompiledPage::VectorShapes foreignShapes = FixtureSymbolFinderSampleData::getForeignShapes(shapes, sampleRect);
         while (!foreignShapes.empty() && !pdf::PDFOperationControl::isOperationCancelled(control))
         {
             Sample cleanSample;
             const std::shared_ptr<FixtureSymbolFinderSampleData> cleanData = FixtureSymbolFinderSampleData::create(compiledPage, page, sampleRect, features, settings, foreignShapes);
-            if (!cleanData)
+            if (!cleanData->hasImage())
             {
                 break;
             }
@@ -2701,7 +2725,15 @@ FixtureSymbolFinder::Sample FixtureSymbolFinder::prepareSample(const pdf::PDFPre
         }
     }
 
-    result.m_data = std::move(data);
+    if (settings.searchBlocks && data->removeImages && !pdf::PDFOperationControl::isOperationCancelled(control))
+    {
+        data->block = FixtureBlockFinder::createBlock(FixtureBlockFinder::createDrawing(compiledPage), sampleRect);
+    }
+
+    if (data->hasImage() || data->block.isValid())
+    {
+        result.m_data = std::move(data);
+    }
     return result;
 }
 
@@ -2712,16 +2744,12 @@ std::shared_ptr<FixtureSymbolFinderSampleData> FixtureSymbolFinderSampleData::cr
                                                                                       const FixtureSymbolFinder::Settings& settings,
                                                                                       pdf::PDFPrecompiledPage::VectorShapes foreignShapes)
 {
-    std::shared_ptr<FixtureSymbolFinderSampleData> result;
-
-    const QSizeF pageSize = page ? page->getRotatedMediaBox().size() : QSizeF();
+    const QSizeF pageSize = page->getRotatedMediaBox().size();
     const pdf::PDFReal sampleSize = qMax(sampleRect.width(), sampleRect.height());
-    if (!page || sampleSize <= 0.0 || pageSize.isEmpty())
-    {
-        return result;
-    }
 
     auto data = std::make_shared<FixtureSymbolFinderSampleData>();
+    data->samplePage = page;
+    data->samplePageReference = page->getPageReference();
 
     // Resolution of the search is chosen so the sample has about 40 pixels,
     // but the image of the whole sheet must not be too large
@@ -2736,6 +2764,7 @@ std::shared_ptr<FixtureSymbolFinderSampleData> FixtureSymbolFinderSampleData::cr
 
     QSize imageSize;
     const QTransform pagePointToImagePoint = data->getPagePointToImagePoint(page, &imageSize);
+    data->samplePagePointToImagePoint = pagePointToImagePoint;
     const QRect sampleImageRect = pagePointToImagePoint.mapRect(sampleRect).toAlignedRect();
 
     auto drawPage = [&](const pdf::PDFPrecompiledPage& pageToDraw, const QRect& area, double areaScale)
@@ -2824,7 +2853,7 @@ std::shared_ptr<FixtureSymbolFinderSampleData> FixtureSymbolFinderSampleData::cr
     QRect inkRect = FixtureSymbolFinder::getInkBoundingRect(grayImage, sampleImageRect);
     if (inkRect.isEmpty() || inkRect.width() < 3 || inkRect.height() < 3)
     {
-        return result;
+        return data;
     }
     inkRect = inkRect.adjusted(-1, -1, 1, 1).intersected(grayImage.rect());
     data->inkSize = inkRect.size();
@@ -2870,7 +2899,7 @@ std::shared_ptr<FixtureSymbolFinderSampleData> FixtureSymbolFinderSampleData::cr
 
     if (data->coarseSamples.empty())
     {
-        return result;
+        return data;
     }
     data->sampleGrayImage = grayImage;
 
@@ -2882,14 +2911,58 @@ std::shared_ptr<FixtureSymbolFinderSampleData> FixtureSymbolFinderSampleData::cr
     QRect fineInkRect = FixtureSymbolFinder::getInkBoundingRect(fineSampleImage, fineSampleImage.rect());
     if (fineInkRect.isEmpty() || fineInkRect.width() < 3 || fineInkRect.height() < 3)
     {
-        return result;
+        return data;
     }
     fineInkRect = fineInkRect.adjusted(-1, -1, 1, 1);
     data->fineSample = FixtureSymbolFinderHelper::blur(FixtureSymbolFinderHelper::copyArea(fineSampleImage, fineInkRect.adjusted(-1, -1, 1, 1))).copy(1, 1, fineInkRect.width(), fineInkRect.height());
 
-    data->samplePage = page;
-    data->samplePageReference = page->getPageReference();
     return data;
+}
+
+std::vector<FixtureSymbolFinder::Match> FixtureSymbolFinderSampleData::combineMatches(const std::vector<FixtureSymbolFinder::Match>& matches,
+                                                                                      const FixtureBlockFinder::Result& blocks,
+                                                                                      const pdf::PDFPage* page) const
+{
+    const QTransform imagePointToSamplePagePoint = samplePagePointToImagePoint.inverted();
+    const QTransform pagePointToImagePoint = getPagePointToImagePoint(page, nullptr);
+
+    // The center in the image is the center of all ink in the rectangle of the sample
+    const double maximalDistance = 0.5 * std::min(block.rect.width(), block.rect.height()) + 0.2 * std::max(block.rect.width(), block.rect.height());
+
+    auto getDistance = [](const FixtureSymbolFinder::Match& match, const std::vector<FixtureBlockFinder::Match>& blockMatches)
+    {
+        double distance = std::numeric_limits<double>::infinity();
+        for (const FixtureBlockFinder::Match& blockMatch : blockMatches)
+        {
+            distance = std::min(distance, QLineF(match.center, blockMatch.center).length());
+        }
+        return distance;
+    };
+
+    // The copies are certain, the other symbols found in the image are kept, unless
+    // they are known to be something else
+    std::vector<FixtureSymbolFinder::Match> result;
+    for (const FixtureBlockFinder::Match& blockMatch : blocks.matches)
+    {
+        const QTransform transform = imagePointToSamplePagePoint * blockMatch.transform * pagePointToImagePoint;
+        const double sign = blockMatch.mirrored ? -1.0 : 1.0;
+
+        FixtureSymbolFinder::Match match;
+        match.center = blockMatch.center;
+        match.score = std::min(blockMatch.score + blockMatch.extra, 1.0);
+        match.edgeScore = match.score;
+        match.mirrored = blockMatch.mirrored;
+        match.angle = std::fmod(qRadiansToDegrees(std::atan2(sign * transform.m12(), sign * transform.m11())) + 360.0, 360.0);
+        result.push_back(match);
+    }
+    for (const FixtureSymbolFinder::Match& match : matches)
+    {
+        if (getDistance(match, blocks.matches) > maximalDistance && getDistance(match, blocks.otherSymbols) > maximalDistance)
+        {
+            result.push_back(match);
+        }
+    }
+    return result;
 }
 
 std::vector<FixtureSymbolFinder::Match> FixtureSymbolFinder::findOnPage(const Sample& sample,
@@ -2899,10 +2972,33 @@ std::vector<FixtureSymbolFinder::Match> FixtureSymbolFinder::findOnPage(const Sa
                                                                        const Settings& settings,
                                                                        const pdf::PDFOperationControl* control)
 {
+    std::vector<Match> result = findInImage(sample, compiledPage, page, features, settings, control);
+
+    const FixtureSymbolFinderSampleData* data = sample.m_data.get();
+    if (!data || !data->block.isValid() || !page || pdf::PDFOperationControl::isOperationCancelled(control))
+    {
+        return result;
+    }
+
+    const FixtureBlockFinder::Result blocks = FixtureBlockFinder::find(data->block, FixtureBlockFinder::createDrawing(compiledPage), { settings.rotations, settings.mirrors }, control);
+    if (pdf::PDFOperationControl::isOperationCancelled(control))
+    {
+        return std::vector<Match>();
+    }
+    return data->combineMatches(result, blocks, page);
+}
+
+std::vector<FixtureSymbolFinder::Match> FixtureSymbolFinder::findInImage(const Sample& sample,
+                                                                        const pdf::PDFPrecompiledPage& compiledPage,
+                                                                        const pdf::PDFPage* page,
+                                                                        pdf::PDFRenderer::Features features,
+                                                                        const Settings& settings,
+                                                                        const pdf::PDFOperationControl* control)
+{
     std::vector<Match> result;
 
     const FixtureSymbolFinderSampleData* data = sample.m_data.get();
-    if (!data || !page || page->getRotatedMediaBox().isEmpty())
+    if (!data || !data->hasImage() || !page || page->getRotatedMediaBox().isEmpty())
     {
         return result;
     }

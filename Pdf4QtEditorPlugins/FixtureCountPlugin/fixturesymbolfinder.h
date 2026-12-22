@@ -90,6 +90,10 @@ public:
         /// the sheet also without the symbol, are not a part of the sample
         /// (\ref findOnPage only)
         bool removeForeignShapes = true;
+
+        /// The sample drawn as a block of a CAD drawing is searched also by its
+        /// vector graphics (\ref FixtureBlockFinder, \ref findOnPage only)
+        bool searchBlocks = true;
     };
 
     struct Match
@@ -207,6 +211,16 @@ public:
     /// \param image Color image of the sheet
     /// \param sampleRect Rectangle around the sample symbol in the image
     static QImage createInkImage(const QImage& image, const QRect& sampleRect);
+
+private:
+    /// Finds the symbols similar to the prepared sample in the image of the page
+    /// (see \ref findOnPage), without the search by the vector graphics
+    static std::vector<Match> findInImage(const Sample& sample,
+                                          const pdf::PDFPrecompiledPage& compiledPage,
+                                          const pdf::PDFPage* page,
+                                          pdf::PDFRenderer::Features features,
+                                          const Settings& settings,
+                                          const pdf::PDFOperationControl* control);
 };
 
 }   // namespace pdfplugin

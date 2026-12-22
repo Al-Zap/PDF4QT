@@ -22,6 +22,7 @@
 
 add_library(FixtureCountPlugin SHARED
     countlegend.cpp
+    fixtureblockfinder.cpp
     fixturecount.cpp
     fixturecountassistant.cpp
     fixturecountpanel.cpp

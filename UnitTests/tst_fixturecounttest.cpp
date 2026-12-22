@@ -23,6 +23,7 @@
 #include "fixturecount.h"
 #include "fixturesimilarsearch.h"
 #include "fixturesymbolfinder.h"
+#include "fixtureblockfinder.h"
 #include "fixturetag.h"
 
 #include "pdfaction.h"
@@ -95,6 +96,12 @@ private slots:
     void findOnPageSampleWithForeignMark_data();
     void findOnPageSampleWithForeignMark();
     void findOnPageKeepsMarksOfSymbol();
+    void vectorPaths();
+    void blockFinder();
+    void blockFinderOtherSymbols();
+    void blockFinderReplacedLines();
+    void blockFinderSimpleSymbols();
+    void findOnPageBlocksOnDenseLines();
     void vectorShapes();
     void findLargeSample();
     void preparedSampleSameAsSinglePage();
@@ -119,6 +126,8 @@ private:
     static void addCross(pdf::PDFPrecompiledPage& page, QPointF center);
     static void addCircle(pdf::PDFPrecompiledPage& page, QPointF center, qreal radius);
     static void addLine(pdf::PDFPrecompiledPage& page, const std::vector<QPointF>& points, QColor color, qreal width, bool asSegments);
+    static void addBlockSymbol(pdf::PDFPrecompiledPage& page, QPointF center, qreal angle, const std::vector<qreal>& heads, bool pole, bool mirrored = false, qreal switchHeight = 1.2);
+    static void addDenseLines(pdf::PDFPrecompiledPage& page, const QRectF& rect);
     static std::vector<FixtureSymbolFinder::Match> findOnPage(const pdf::PDFPrecompiledPage& compiledPage, QRectF sampleRect, const FixtureSymbolFinder::Settings& settings = FixtureSymbolFinder::Settings());
     static PDFDocument modify(const PDFDocument& document, const std::function<void(PDFDocumentBuilder*)>& function);
 
@@ -1637,6 +1646,306 @@ void FixtureCountTest::findOnPageKeepsMarksOfSymbol()
     const std::vector<FixtureSymbolFinder::Match> matches = findOnPage(page, QRectF(52, 54, 16, 15));
     QCOMPARE(countMatchesNear(matches, centers, 2.5), int(centers.size()));
     QCOMPARE(matches.size(), centers.size());
+}
+
+void FixtureCountTest::addBlockSymbol(pdf::PDFPrecompiledPage& page, QPointF center, qreal angle, const std::vector<qreal>& heads, bool pole, bool mirrored, qreal switchHeight)
+{
+    // Symbol written by a CAD program as separate paths: a circle of the pole made of
+    // segments, for each head a white area covering the drawing, its outline drawn as
+    // four lines, a switch on one side (it isn't mirror symmetric) and two lines of
+    // the arm. The coordinates are rounded as in the plotted files.
+    QTransform transform;
+    transform.translate(center.x(), center.y());
+    transform.rotate(angle);
+    transform.scale(mirrored ? -1.0 : 1.0, 1.0);
+
+    auto map = [&transform](const QTransform& headTransform, const QPointF& point)
+    {
+        const QPointF mappedPoint = transform.map(headTransform.map(point));
+        return QPointF(std::round(mappedPoint.x() / 0.18) * 0.18, std::round(mappedPoint.y() / 0.18) * 0.18);
+    };
+    auto addPolygon = [&](const QTransform& headTransform, const std::vector<QPointF>& points, const QPen& pen, const QBrush& brush)
+    {
+        QPainterPath path;
+        path.moveTo(map(headTransform, points.front()));
+        for (size_t i = 1; i < points.size(); ++i)
+        {
+            path.lineTo(map(headTransform, points[i]));
+        }
+        page.addPath(pen, brush, path, false);
+    };
+
+    if (pole)
+    {
+        std::vector<QPointF> circle;
+        for (int i = 0; i <= 32; ++i)
+        {
+            circle.emplace_back(1.5 * std::cos(qDegreesToRadians(11.25 * i)), 1.5 * std::sin(qDegreesToRadians(11.25 * i)));
+        }
+        addPolygon(QTransform(), circle, QPen(Qt::black, 0.36), Qt::NoBrush);
+    }
+
+    const QPen pen(Qt::black, 1.0);
+    for (const qreal head : heads)
+    {
+        QTransform headTransform;
+        headTransform.rotate(head);
+        const std::vector<QPointF> corners = { QPointF(4.0, -2.2), QPointF(9.4, -2.2), QPointF(9.4, 2.2), QPointF(4.0, 2.2), QPointF(4.0, -2.2) };
+        addPolygon(headTransform, corners, Qt::NoPen, Qt::white);
+        for (size_t i = 1; i < corners.size(); ++i)
+        {
+            addPolygon(headTransform, { corners[i - 1], corners[i] }, pen, Qt::NoBrush);
+        }
+        if (switchHeight > 0.0)
+        {
+            addPolygon(headTransform, { QPointF(5.5, 2.2), QPointF(5.5, 2.2 + switchHeight), QPointF(8.5, 2.2 + switchHeight) }, pen, Qt::NoBrush);
+        }
+        addPolygon(headTransform, { QPointF(1.5, 0.6), QPointF(4.0, 0.6) }, pen, Qt::NoBrush);
+        addPolygon(headTransform, { QPointF(1.5, -0.6), QPointF(4.0, -0.6) }, pen, Qt::NoBrush);
+    }
+}
+
+void FixtureCountTest::addDenseLines(pdf::PDFPrecompiledPage& page, const QRectF& rect)
+{
+    // Dashed lines in two directions in the color of the symbols (a loading dock)
+    int counter = 0;
+    for (qreal y = rect.top(); y < rect.bottom(); y += 1.7)
+    {
+        for (qreal x = rect.left(); x < rect.right(); x += 3.1)
+        {
+            ++counter;
+            addLine(page, { QPointF(x, y), QPointF(x + 1.0 + 0.35 * (counter % 5), y) }, Qt::black, 1.0, false);
+            if (counter % 3 == 0)
+            {
+                addLine(page, { QPointF(x, y), QPointF(x + 0.4, y + 2.0 + 0.3 * (counter % 7)) }, Qt::black, 1.0, false);
+            }
+        }
+    }
+}
+
+void FixtureCountTest::vectorPaths()
+{
+    pdf::PDFPrecompiledPage page;
+    page.addSaveGraphicState();
+    page.addSetWorldMatrix(QTransform::fromTranslate(100.0, 50.0));
+
+    QPainterPath lines;
+    lines.moveTo(0.0, 0.0);
+    lines.lineTo(10.0, 0.0);
+    lines.moveTo(0.0, 5.0);
+    lines.lineTo(10.0, 5.0);
+    lines.lineTo(10.0, 9.0);
+    page.addPath(QPen(Qt::red, 2.0), Qt::NoBrush, lines, false);
+
+    QPainterPath text;
+    text.addRect(QRectF(0.0, 0.0, 5.0, 5.0));
+    page.addPath(Qt::NoPen, Qt::black, text, true);
+    page.addRestoreGraphicState();
+
+    QPainterPath area;
+    area.addRect(QRectF(20.0, 20.0, 5.0, 4.0));
+    page.addPath(Qt::NoPen, Qt::blue, area, false);
+
+    // All subpaths in the order of the drawing in the page coordinates, without the text
+    const pdf::PDFPrecompiledPage::VectorPaths paths = page.getVectorPaths();
+    QCOMPARE(paths.size(), size_t(3));
+    QCOMPARE(paths[0].points, std::vector<QPointF>({ QPointF(100.0, 50.0), QPointF(110.0, 50.0) }));
+    QCOMPARE(paths[1].points, std::vector<QPointF>({ QPointF(100.0, 55.0), QPointF(110.0, 55.0), QPointF(110.0, 59.0) }));
+    QCOMPARE(paths[2].points.front(), QPointF(20.0, 20.0));
+    QCOMPARE(paths[0].subpath.first, paths[1].subpath.first);
+    QVERIFY(paths[0].subpath.second < paths[1].subpath.second);
+    QVERIFY(paths[1].subpath.first < paths[2].subpath.first);
+    QVERIFY(paths[0].style == paths[1].style);
+    QVERIFY(paths[0].style != paths[2].style);
+}
+
+void FixtureCountTest::blockFinder()
+{
+    // Copies of the symbol on other lines, turned and mirrored, one of them partially covered
+    pdf::PDFPrecompiledPage page;
+    addDenseLines(page, QRectF(30.0, 30.0, 300.0, 200.0));
+    const std::vector<QPointF> fixtures = { QPointF(60.0, 60.0), QPointF(120.0, 60.0), QPointF(180.0, 60.0), QPointF(240.0, 60.0), QPointF(60.0, 140.0), QPointF(120.0, 140.0) };
+    const std::vector<qreal> angles = { 0.0, 90.0, 37.0, 200.0, 0.0, 128.0 };
+    for (size_t i = 0; i < fixtures.size(); ++i)
+    {
+        addBlockSymbol(page, fixtures[i], angles[i], { 0.0 }, true, i >= 4);
+        addLine(page, { QPointF(400.0, 10.0 + 5.0 * qreal(i)), QPointF(500.0, 12.0) }, Qt::black, 1.0, false);
+    }
+    addLine(page, { QPointF(100.0, 62.0), QPointF(140.0, 66.0) }, Qt::black, 3.0, false);
+
+    const FixtureBlockFinder::Drawing drawing = FixtureBlockFinder::createDrawing(page);
+    const FixtureBlockFinder::Block block = FixtureBlockFinder::createBlock(drawing, QRectF(57.0, 56.0, 14.0, 9.0));
+    QVERIFY(block.isValid());
+
+    // The lines under the symbol do not belong to it: a circle, an area, six lines and a switch
+    QCOMPARE(block.paths.size(), size_t(9));
+
+    FixtureBlockFinder::Result result = FixtureBlockFinder::find(block, drawing, FixtureBlockFinder::Settings(), nullptr);
+    QCOMPARE(result.matches.size(), fixtures.size());
+    QVERIFY(result.otherSymbols.empty());
+    for (size_t i = 0; i < fixtures.size(); ++i)
+    {
+        // The center of the pole of the sample is moved to the center of the pole
+        const auto it = std::find_if(result.matches.cbegin(), result.matches.cend(), [&](const FixtureBlockFinder::Match& match) { return QLineF(match.transform.map(fixtures[0]), fixtures[i]).length() < 0.3; });
+        QVERIFY(it != result.matches.cend());
+        QCOMPARE(it->mirrored, i >= 4);
+        QVERIFY(it->score >= 0.95);
+        QVERIFY(it->extra <= 0.1);
+
+        QTransform expected;
+        expected.rotate(angles[i]);
+        expected.scale(i >= 4 ? -1.0 : 1.0, 1.0);
+        const QPointF direction = it->transform.map(fixtures[0] + QPointF(9.0, 3.0)) - it->transform.map(fixtures[0]);
+        QVERIFY(QLineF(direction, expected.map(QPointF(9.0, 3.0))).length() < 0.4);
+    }
+
+    result = FixtureBlockFinder::find(block, drawing, { true, false }, nullptr);
+    QCOMPARE(result.matches.size(), size_t(4));
+    result = FixtureBlockFinder::find(block, drawing, { false, false }, nullptr);
+    QCOMPARE(result.matches.size(), size_t(1));
+
+    // The switches are on the other sides, when the sample is mirrored
+    const FixtureBlockFinder::Block mirroredBlock = FixtureBlockFinder::createBlock(drawing, QRectF(49.0, 136.0, 14.0, 9.0));
+    QVERIFY(mirroredBlock.isValid());
+    result = FixtureBlockFinder::find(mirroredBlock, drawing, { true, false }, nullptr);
+    QCOMPARE(result.matches.size(), size_t(2));
+
+    FixtureCountTestOperationControl control;
+    control.cancelled = true;
+    result = FixtureBlockFinder::find(block, drawing, FixtureBlockFinder::Settings(), &control);
+    QVERIFY(result.matches.empty() && result.otherSymbols.empty());
+}
+
+void FixtureCountTest::blockFinderOtherSymbols()
+{
+    // Wall fixtures, single heads, double heads and four heads drawn by the same lines
+    pdf::PDFPrecompiledPage page;
+    for (int i = 0; i < 4; ++i)
+    {
+        const qreal x = 60.0 + 60.0 * i;
+        addBlockSymbol(page, QPointF(x, 60.0), 90.0 * i, { 0.0 }, false);
+        addBlockSymbol(page, QPointF(x, 120.0), 90.0 * i, { 0.0 }, true);
+        addBlockSymbol(page, QPointF(x, 180.0), 90.0 * i, { 0.0, 180.0 }, true);
+        addBlockSymbol(page, QPointF(x, 240.0), 90.0 * i, { 0.0, 90.0, 180.0, 270.0 }, true);
+    }
+
+    // The same wall fixture covered by a black area is another symbol
+    addBlockSymbol(page, QPointF(360.0, 60.0), 0.0, { 0.0 }, false);
+    QPainterPath area;
+    area.addRect(QRectF(363.0, 57.0, 4.0, 6.0));
+    page.addPath(Qt::NoPen, Qt::black, area, false);
+    addLine(page, { QPointF(400.0, 10.0), QPointF(500.0, 12.0) }, Qt::black, 1.0, false);
+
+    const FixtureBlockFinder::Drawing drawing = FixtureBlockFinder::createDrawing(page);
+    const std::vector<std::pair<QRectF, qreal>> samples = { { QRectF(60.5, 56.0, 10.0, 9.0), 60.0 },
+                                                            { QRectF(57.0, 116.0, 14.0, 9.0), 120.0 },
+                                                            { QRectF(49.0, 175.0, 22.0, 10.0), 180.0 },
+                                                            { QRectF(49.0, 229.0, 22.0, 22.0), 240.0 } };
+    for (const auto& [sampleRect, y] : samples)
+    {
+        const FixtureBlockFinder::Block block = FixtureBlockFinder::createBlock(drawing, sampleRect);
+        QVERIFY(block.isValid());
+
+        const FixtureBlockFinder::Result result = FixtureBlockFinder::find(block, drawing, FixtureBlockFinder::Settings(), nullptr);
+        QCOMPARE(result.matches.size(), size_t(4));
+        for (const FixtureBlockFinder::Match& match : result.matches)
+        {
+            QVERIFY(qAbs(match.center.y() - y) < 12.0);
+            QVERIFY(match.center.x() < 300.0);
+        }
+        for (const FixtureBlockFinder::Match& match : result.otherSymbols)
+        {
+            QVERIFY(qAbs(match.center.y() - y) > 12.0);
+        }
+    }
+}
+
+void FixtureCountTest::blockFinderReplacedLines()
+{
+    // The switch of three symbols is drawn a little differently (as a small arc turned
+    // and rounded by the plotter), three other symbols have no switch
+    pdf::PDFPrecompiledPage page;
+    for (int i = 0; i < 3; ++i)
+    {
+        const qreal x = 60.0 + 60.0 * i;
+        addBlockSymbol(page, QPointF(x, 60.0), 90.0 * i, { 0.0 }, true);
+        addBlockSymbol(page, QPointF(x, 120.0), 90.0 * i, { 0.0 }, true, false, 1.9);
+        addBlockSymbol(page, QPointF(x, 180.0), 90.0 * i, { 0.0 }, true, false, 0.0);
+    }
+
+    const FixtureBlockFinder::Drawing drawing = FixtureBlockFinder::createDrawing(page);
+    const FixtureBlockFinder::Block block = FixtureBlockFinder::createBlock(drawing, QRectF(57.0, 56.0, 14.0, 9.0));
+    QVERIFY(block.isValid());
+
+    const FixtureBlockFinder::Result result = FixtureBlockFinder::find(block, drawing, FixtureBlockFinder::Settings(), nullptr);
+    QCOMPARE(result.matches.size(), size_t(6));
+    QCOMPARE(result.otherSymbols.size(), size_t(3));
+    for (const FixtureBlockFinder::Match& match : result.matches)
+    {
+        QVERIFY(match.center.y() < 140.0);
+        QVERIFY(match.score > 0.9);
+    }
+    for (const FixtureBlockFinder::Match& match : result.otherSymbols)
+    {
+        QVERIFY(match.center.y() > 160.0);
+    }
+}
+
+void FixtureCountTest::blockFinderSimpleSymbols()
+{
+    // A dot, a cross, a part of a pattern and an empty place are not blocks
+    pdf::PDFPrecompiledPage page;
+    addCircle(page, QPointF(60.0, 60.0), 3.0);
+    addCross(page, QPointF(120.0, 60.0));
+    addDenseLines(page, QRectF(30.0, 130.0, 100.0, 60.0));
+
+    const FixtureBlockFinder::Drawing drawing = FixtureBlockFinder::createDrawing(page);
+    QVERIFY(!drawing.empty());
+    QVERIFY(!FixtureBlockFinder::createBlock(drawing, QRectF(55.0, 55.0, 10.0, 10.0)).isValid());
+    QVERIFY(!FixtureBlockFinder::createBlock(drawing, QRectF(115.0, 55.0, 10.0, 10.0)).isValid());
+    QVERIFY(!FixtureBlockFinder::createBlock(drawing, QRectF(80.0, 150.0, 14.0, 9.0)).isValid());
+    QVERIFY(!FixtureBlockFinder::createBlock(drawing, QRectF(300.0, 300.0, 10.0, 10.0)).isValid());
+    QVERIFY(!FixtureBlockFinder::createBlock(FixtureBlockFinder::Drawing(), QRectF(55.0, 55.0, 10.0, 10.0)).isValid());
+
+    const FixtureBlockFinder::Result result = FixtureBlockFinder::find(FixtureBlockFinder::Block(), drawing, FixtureBlockFinder::Settings(), nullptr);
+    QVERIFY(result.matches.empty() && result.otherSymbols.empty());
+}
+
+void FixtureCountTest::findOnPageBlocksOnDenseLines()
+{
+    // Wall fixtures on a loading dock and on blank paper, the same fixtures on poles
+    // and a wall fixture drawn in another order of the lines (only its image is similar)
+    pdf::PDFPrecompiledPage page;
+    page.addSetWorldMatrix(QTransform());
+    addDenseLines(page, QRectF(30.0, 30.0, 300.0, 100.0));
+    const std::vector<QPointF> fixtures = { QPointF(60.0, 60.0), QPointF(120.0, 60.0), QPointF(180.0, 60.0), QPointF(240.0, 60.0), QPointF(60.0, 200.0), QPointF(120.0, 200.0) };
+    std::vector<QPointF> centers;
+    for (size_t i = 0; i < fixtures.size(); ++i)
+    {
+        const qreal angle = 90.0 * qreal(i);
+        addBlockSymbol(page, fixtures[i], angle, { 0.0 }, false);
+        QTransform transform;
+        transform.rotate(angle);
+        centers.push_back(fixtures[i] + transform.map(QPointF(5.45, 0.6)));
+        addBlockSymbol(page, QPointF(60.0 + 60.0 * qreal(i), 280.0), angle, { 0.0 }, true);
+    }
+
+    const QRectF sampleRect(60.5, 56.0, 10.0, 9.0);
+    const std::vector<FixtureSymbolFinder::Match> matches = findOnPage(page, sampleRect);
+    QCOMPARE(countMatchesNear(matches, centers, 1.0), int(centers.size()));
+    QCOMPARE(matches.size(), centers.size());
+
+    // Angles in the image are clockwise
+    const auto it = std::find_if(matches.cbegin(), matches.cend(), [&](const FixtureSymbolFinder::Match& match) { return QLineF(match.center, centers[1]).length() < 1.0; });
+    QVERIFY(it != matches.cend());
+    QVERIFY(!it->mirrored);
+    QVERIFY(qAbs(std::remainder(it->angle - 270.0, 360.0)) < 2.0);
+
+    // The image alone finds less of them, or also the fixtures on the poles
+    FixtureSymbolFinder::Settings settings;
+    settings.searchBlocks = false;
+    const std::vector<FixtureSymbolFinder::Match> imageMatches = findOnPage(page, sampleRect, settings);
+    QVERIFY(countMatchesNear(imageMatches, centers, 1.0) != int(centers.size()) || imageMatches.size() != centers.size());
 }
 
 void FixtureCountTest::vectorShapes()

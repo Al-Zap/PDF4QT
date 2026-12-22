@@ -2361,39 +2361,9 @@ void PDFPrecompiledPage::removePathsOfOtherColors(const QColor& color, int toler
     m_instructions.erase(std::remove_if(m_instructions.begin(), m_instructions.end(), isRemoved), m_instructions.end());
 }
 
-PDFPrecompiledPage::VectorShapes PDFPrecompiledPage::getVectorShapes(PDFReal maximalSize) const
+PDFPrecompiledPage::VectorPaths PDFPrecompiledPage::getVectorPaths() const
 {
-    /// Subpath not larger than the maximal size
-    struct Subpath
-    {
-        std::vector<QPointF> points;
-        QRectF rect;
-        size_t style = 0;
-        size_t pathIndex = 0;
-        size_t subpathIndex = 0;
-        size_t parent = 0;
-    };
-
-    auto getRect = [](const std::vector<QPointF>& points)
-    {
-        PDFReal left = points.front().x();
-        PDFReal right = left;
-        PDFReal top = points.front().y();
-        PDFReal bottom = top;
-        for (const QPointF& point : points)
-        {
-            left = qMin(left, point.x());
-            right = qMax(right, point.x());
-            top = qMin(top, point.y());
-            bottom = qMax(bottom, point.y());
-        }
-        return QRectF(QPointF(left, top), QPointF(right, bottom));
-    };
-    auto isSmall = [maximalSize](const QRectF& rect) { return rect.width() <= maximalSize && rect.height() <= maximalSize; };
-
-    std::vector<Subpath> subpaths;
-    std::map<VectorShapeStyle, size_t> styleIndices;
-    std::vector<VectorShapeStyle> styles;
+    VectorPaths paths;
     std::vector<QTransform> matrixStack(1, QTransform());
     for (const Instruction& instruction : m_instructions)
     {
@@ -2436,11 +2406,6 @@ PDFPrecompiledPage::VectorShapes PDFPrecompiledPage::getVectorShapes(PDFReal max
                     style.brushColor = pathData.brush.color().rgba();
                     style.brushStyle = int(pathData.brush.style());
                 }
-                const auto [styleIt, isNewStyle] = styleIndices.emplace(style, styles.size());
-                if (isNewStyle)
-                {
-                    styles.push_back(style);
-                }
 
                 const QTransform& matrix = matrixStack.back();
                 const int elementCount = pathData.path.elementCount();
@@ -2453,24 +2418,17 @@ PDFPrecompiledPage::VectorShapes PDFPrecompiledPage::getVectorShapes(PDFReal max
                         ++end;
                     }
 
-                    Subpath subpath;
-                    subpath.points.reserve(end - begin);
+                    VectorPath path;
+                    path.style = style;
+                    path.subpath = std::make_pair(instruction.dataIndex, subpathIndex);
+                    path.points.reserve(end - begin);
                     for (int i = begin; i < end; ++i)
                     {
                         const QPainterPath::Element element = pathData.path.elementAt(i);
-                        subpath.points.push_back(matrix.map(QPointF(element.x, element.y)));
+                        path.points.push_back(matrix.map(QPointF(element.x, element.y)));
                     }
-                    subpath.rect = getRect(subpath.points);
+                    paths.push_back(std::move(path));
                     begin = end;
-
-                    if (subpath.points.size() > 1 && isSmall(subpath.rect))
-                    {
-                        subpath.style = styleIt->second;
-                        subpath.pathIndex = instruction.dataIndex;
-                        subpath.subpathIndex = subpathIndex;
-                        subpath.parent = subpaths.size();
-                        subpaths.push_back(std::move(subpath));
-                    }
                 }
                 break;
             }
@@ -2478,6 +2436,55 @@ PDFPrecompiledPage::VectorShapes PDFPrecompiledPage::getVectorShapes(PDFReal max
             default:
                 break;
         }
+    }
+    return paths;
+}
+
+PDFPrecompiledPage::VectorShapes PDFPrecompiledPage::getVectorShapes(PDFReal maximalSize) const
+{
+    /// Subpath not larger than the maximal size
+    struct Subpath
+    {
+        std::vector<QPointF> points;
+        size_t style = 0;
+        std::pair<size_t, size_t> subpath;
+        size_t parent = 0;
+    };
+
+    auto getRect = [](const std::vector<QPointF>& points)
+    {
+        PDFReal left = points.front().x();
+        PDFReal right = left;
+        PDFReal top = points.front().y();
+        PDFReal bottom = top;
+        for (const QPointF& point : points)
+        {
+            left = qMin(left, point.x());
+            right = qMax(right, point.x());
+            top = qMin(top, point.y());
+            bottom = qMax(bottom, point.y());
+        }
+        return QRectF(QPointF(left, top), QPointF(right, bottom));
+    };
+    auto isSmall = [maximalSize](const QRectF& rect) { return rect.width() <= maximalSize && rect.height() <= maximalSize; };
+
+    std::vector<Subpath> subpaths;
+    std::map<VectorShapeStyle, size_t> styleIndices;
+    std::vector<VectorShapeStyle> styles;
+    for (VectorPath& path : getVectorPaths())
+    {
+        const QRectF rect = getRect(path.points);
+        if (path.points.size() < 2 || !isSmall(rect))
+        {
+            continue;
+        }
+
+        const auto [styleIt, isNewStyle] = styleIndices.emplace(path.style, styles.size());
+        if (isNewStyle)
+        {
+            styles.push_back(path.style);
+        }
+        subpaths.push_back({ std::move(path.points), styleIt->second, path.subpath, subpaths.size() });
     }
 
     auto findRoot = [&subpaths](size_t index)
@@ -2578,7 +2585,7 @@ PDFPrecompiledPage::VectorShapes PDFPrecompiledPage::getVectorShapes(PDFReal max
             shapes.back().style = styles[subpaths[i].style];
         }
         addSubpath(shapes[shapeIndex], subpaths[i].points);
-        shapes[shapeIndex].subpaths.emplace_back(subpaths[i].pathIndex, subpaths[i].subpathIndex);
+        shapes[shapeIndex].subpaths.push_back(subpaths[i].subpath);
     }
     subpaths.clear();
 

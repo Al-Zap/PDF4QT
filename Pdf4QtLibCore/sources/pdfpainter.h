@@ -330,6 +330,24 @@ public:
         auto operator<=>(const VectorShapeStyle&) const = default;
     };
 
+    /// Subpath of the vector graphics
+    struct VectorPath
+    {
+        VectorShapeStyle style;
+
+        /// Points of the subpath (also the control points of the curves) in the page coordinates
+        std::vector<QPointF> points;
+
+        /// Index of the path and index of its subpath
+        std::pair<size_t, size_t> subpath;
+    };
+
+    using VectorPaths = std::vector<VectorPath>;
+
+    /// Returns the subpaths of the vector graphics (without the text) in the order,
+    /// in which they are drawn
+    VectorPaths getVectorPaths() const;
+
     /// Shape of the vector graphics: subpaths of the same style, whose ends meet
     /// (an outline drawn by separate lines), or a cross of two lines. Its length
     /// and its radius do not depend on its rotation, so the same marks of
