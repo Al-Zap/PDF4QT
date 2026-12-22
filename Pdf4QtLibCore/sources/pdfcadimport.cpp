@@ -2341,6 +2341,117 @@ class PDFCadImportHelper
 public:
     PDFCadImportHelper() = delete;
 
+    enum class LengthKind
+    {
+        Imperial,
+        Metric,
+        Plain
+    };
+
+    /// Length of a scale
+    struct Length
+    {
+        PDFReal value = 0.0;    ///< Inches, the number itself for a plain number
+        LengthKind kind = LengthKind::Plain;
+    };
+
+    /// Number: whole, decimal, fraction or whole with a fraction
+    static std::optional<PDFReal> parseNumber(const QString& number)
+    {
+        static const QRegularExpression numberExpression(QStringLiteral("^(?:(\\d+)\\s+(\\d+)/(\\d+)|(\\d+)/(\\d+)|(\\d+(?:\\.\\d+)?))$"));
+        const QRegularExpressionMatch numberMatch = numberExpression.match(number.trimmed());
+        if (!numberMatch.hasMatch())
+        {
+            return std::nullopt;
+        }
+        if (!numberMatch.captured(6).isEmpty())
+        {
+            return numberMatch.captured(6).toDouble();
+        }
+        const bool mixed = !numberMatch.captured(1).isEmpty();
+        const PDFReal whole = mixed ? numberMatch.captured(1).toDouble() : 0.0;
+        const PDFReal numerator = numberMatch.captured(mixed ? 2 : 4).toDouble();
+        const PDFReal denominator = numberMatch.captured(mixed ? 3 : 5).toDouble();
+        if (denominator <= 0.0)
+        {
+            return std::nullopt;
+        }
+        return whole + numerator / denominator;
+    }
+
+    /// Length with a unit: 1", 1/8", 1 1/2", 1'-0", 20', 1 cm, 5 m, 1 inch, 1 in, 50 ft; a plain number has no unit
+    static std::optional<Length> parseLength(QString part)
+    {
+        part = part.trimmed().toLower();
+        while (part.endsWith(QChar('.')))
+        {
+            part.chop(1);
+            part = part.trimmed();
+        }
+        static const QRegularExpression inchExpression(QStringLiteral("(?<![a-z])in(?![a-z])\\.?"));
+        part.replace(QStringLiteral("inches"), QStringLiteral("\""));
+        part.replace(QStringLiteral("inch"), QStringLiteral("\""));
+        part.replace(inchExpression, QStringLiteral("\""));
+        part.replace(QStringLiteral("feet"), QStringLiteral("'"));
+        part.replace(QStringLiteral("foot"), QStringLiteral("'"));
+        part.replace(QStringLiteral("ft."), QStringLiteral("'"));
+        part.replace(QStringLiteral("ft"), QStringLiteral("'"));
+        part.replace(QChar(0x2032), QChar('\''));
+        part.replace(QChar(0x2033), QChar('"'));
+        part.replace(QChar(0x201D), QChar('"'));
+        part.replace(QChar(0x2019), QChar('\''));
+
+        static const QRegularExpression metricExpression(QStringLiteral("^(\\d+(?:[.,]\\d+)?)\\s*(mm|cm|m)$"));
+        const QRegularExpressionMatch metricMatch = metricExpression.match(part);
+        if (metricMatch.hasMatch())
+        {
+            const PDFReal value = metricMatch.captured(1).replace(QChar(','), QChar('.')).toDouble();
+            const QString unit = metricMatch.captured(2);
+            const PDFReal millimeters = unit == QLatin1String("mm") ? value : (unit == QLatin1String("cm") ? value * 10.0 : value * 1000.0);
+            return Length{ millimeters / 25.4, LengthKind::Metric };
+        }
+
+        PDFReal inches = 0.0;
+        bool hasValue = false;
+        const qsizetype feetIndex = part.indexOf(QChar('\''));
+        if (feetIndex >= 0)
+        {
+            const std::optional<PDFReal> feet = parseNumber(part.left(feetIndex));
+            if (!feet)
+            {
+                return std::nullopt;
+            }
+            inches += *feet * 12.0;
+            hasValue = true;
+            part = part.mid(feetIndex + 1).trimmed();
+            if (part.startsWith(QChar('-')))
+            {
+                part = part.mid(1).trimmed();
+            }
+        }
+        if (part.endsWith(QChar('"')))
+        {
+            const std::optional<PDFReal> value = parseNumber(part.chopped(1));
+            if (!value)
+            {
+                return std::nullopt;
+            }
+            inches += *value;
+            hasValue = true;
+        }
+        else if (!part.isEmpty())
+        {
+            // A number without a unit
+            const std::optional<PDFReal> value = hasValue ? std::nullopt : parseNumber(part);
+            if (!value)
+            {
+                return std::nullopt;
+            }
+            return Length{ *value, LengthKind::Plain };
+        }
+        return hasValue ? std::optional<Length>(Length{ inches, LengthKind::Imperial }) : std::nullopt;
+    }
+
     /// Bounds of two rectangles, also of the bounds of points and of horizontal or vertical lines
     static QRectF uniteRectangles(const QRectF& first, const QRectF& second)
     {
@@ -2655,112 +2766,9 @@ std::optional<PDFReal> PDFCadImport::parseScale(const QString& text)
         return std::nullopt;
     }
 
-    // Length with a unit: 1", 1/8", 1 1/2", 1'-0", 20', 1 cm, 5 m, 1 inch, 1 in, 50 ft; a plain number has no unit
-    enum class LengthKind { Imperial, Metric, Plain };
-    struct Length
-    {
-        PDFReal value = 0.0;    ///< Inches, the number itself for a plain number
-        LengthKind kind = LengthKind::Plain;
-    };
-
-    auto parseLength = [](QString part) -> std::optional<Length>
-    {
-        part = part.trimmed().toLower();
-        while (part.endsWith(QChar('.')))
-        {
-            part.chop(1);
-            part = part.trimmed();
-        }
-        static const QRegularExpression inchExpression(QStringLiteral("(?<![a-z])in(?![a-z])\\.?"));
-        part.replace(QStringLiteral("inches"), QStringLiteral("\""));
-        part.replace(QStringLiteral("inch"), QStringLiteral("\""));
-        part.replace(inchExpression, QStringLiteral("\""));
-        part.replace(QStringLiteral("feet"), QStringLiteral("'"));
-        part.replace(QStringLiteral("foot"), QStringLiteral("'"));
-        part.replace(QStringLiteral("ft."), QStringLiteral("'"));
-        part.replace(QStringLiteral("ft"), QStringLiteral("'"));
-        part.replace(QChar(0x2032), QChar('\''));
-        part.replace(QChar(0x2033), QChar('"'));
-        part.replace(QChar(0x201D), QChar('"'));
-        part.replace(QChar(0x2019), QChar('\''));
-
-        static const QRegularExpression metricExpression(QStringLiteral("^(\\d+(?:[.,]\\d+)?)\\s*(mm|cm|m)$"));
-        const QRegularExpressionMatch metricMatch = metricExpression.match(part);
-        if (metricMatch.hasMatch())
-        {
-            const PDFReal value = metricMatch.captured(1).replace(QChar(','), QChar('.')).toDouble();
-            const QString unit = metricMatch.captured(2);
-            const PDFReal millimeters = unit == QLatin1String("mm") ? value : (unit == QLatin1String("cm") ? value * 10.0 : value * 1000.0);
-            return Length{ millimeters / 25.4, LengthKind::Metric };
-        }
-
-        // Number: whole, decimal, fraction or whole with a fraction
-        static const QRegularExpression numberExpression(QStringLiteral("^(?:(\\d+)\\s+(\\d+)/(\\d+)|(\\d+)/(\\d+)|(\\d+(?:\\.\\d+)?))$"));
-        auto parseNumber = [](const QString& number) -> std::optional<PDFReal>
-        {
-            const QRegularExpressionMatch numberMatch = numberExpression.match(number.trimmed());
-            if (!numberMatch.hasMatch())
-            {
-                return std::nullopt;
-            }
-            if (!numberMatch.captured(6).isEmpty())
-            {
-                return numberMatch.captured(6).toDouble();
-            }
-            const bool mixed = !numberMatch.captured(1).isEmpty();
-            const PDFReal whole = mixed ? numberMatch.captured(1).toDouble() : 0.0;
-            const PDFReal numerator = numberMatch.captured(mixed ? 2 : 4).toDouble();
-            const PDFReal denominator = numberMatch.captured(mixed ? 3 : 5).toDouble();
-            if (denominator <= 0.0)
-            {
-                return std::nullopt;
-            }
-            return whole + numerator / denominator;
-        };
-
-        PDFReal inches = 0.0;
-        bool hasValue = false;
-        const qsizetype feetIndex = part.indexOf(QChar('\''));
-        if (feetIndex >= 0)
-        {
-            const std::optional<PDFReal> feet = parseNumber(part.left(feetIndex));
-            if (!feet)
-            {
-                return std::nullopt;
-            }
-            inches += *feet * 12.0;
-            hasValue = true;
-            part = part.mid(feetIndex + 1).trimmed();
-            if (part.startsWith(QChar('-')))
-            {
-                part = part.mid(1).trimmed();
-            }
-        }
-        if (part.endsWith(QChar('"')))
-        {
-            const std::optional<PDFReal> value = parseNumber(part.chopped(1));
-            if (!value)
-            {
-                return std::nullopt;
-            }
-            inches += *value;
-            hasValue = true;
-        }
-        else if (!part.isEmpty())
-        {
-            // A number without a unit
-            const std::optional<PDFReal> value = hasValue ? std::nullopt : parseNumber(part);
-            if (!value)
-            {
-                return std::nullopt;
-            }
-            return Length{ *value, LengthKind::Plain };
-        }
-        return hasValue ? std::optional<Length>(Length{ inches, LengthKind::Imperial }) : std::nullopt;
-    };
-
-    const std::optional<Length> paper = parseLength(scale.left(equals));
-    const std::optional<Length> real = parseLength(scale.mid(equals + 1));
+    using LengthKind = PDFCadImportHelper::LengthKind;
+    const std::optional<PDFCadImportHelper::Length> paper = PDFCadImportHelper::parseLength(scale.left(equals));
+    const std::optional<PDFCadImportHelper::Length> real = PDFCadImportHelper::parseLength(scale.mid(equals + 1));
     if (!paper || !real)
     {
         return std::nullopt;
