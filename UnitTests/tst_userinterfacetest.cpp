@@ -1,0 +1,529 @@
+// MIT License
+//
+// Copyright (c) 2018-2026 Jakub Melka and Contributors
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+#include "pdfactioncombobox.h"
+#include "pdfapplicationtranslator.h"
+#include "pdfdocumentbuilder.h"
+#include "pdfdocumentwriter.h"
+#include "pdfeditormainwindow.h"
+#include "pdfeditortabwindow.h"
+#include "pdfprogramcontroller.h"
+#include "pdfrecentfilemanager.h"
+#include "pdfribbon.h"
+#include "pdfstartpagewidget.h"
+
+#include <QtTest>
+#include <QAction>
+#include <QDir>
+#include <QLabel>
+#include <QListWidget>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QSettings>
+#include <QStandardPaths>
+#include <QStatusBar>
+#include <QTabWidget>
+#include <QTemporaryDir>
+#include <QTimer>
+#include <QToolButton>
+
+#include <algorithm>
+
+/// Tests of the parts of the editor, which guide a new user: plural forms of the texts
+/// (PDFEnglishPluralTranslator), search of the commands (PDFActionComboBox), start page
+/// of an empty tab (PDFStartPageWidget), question about unsaved changes, message about
+/// a document, which can't be opened, one status bar in the window with the tabs, named
+/// buttons of the measuring tools and more files opened at once.
+class UserInterfaceTest : public QObject
+{
+    Q_OBJECT
+
+public:
+    static void initMain()
+    {
+        if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM"))
+        {
+            qputenv("QT_QPA_PLATFORM", "offscreen");
+        }
+    }
+
+private slots:
+    void initTestCase();
+    void cleanup();
+
+    void pluralForms_data();
+    void pluralForms();
+    void pluralTranslatorIsFallback();
+    void searchFindsCommands();
+    void searchStartsBestMatch();
+    void searchInEditor();
+    void startPageOfEmptyTab();
+    void saveQuestionNamesDocument();
+    void openErrorExplainsReason();
+    void oneStatusBarWithTabs();
+    void measuringToolsHaveNames();
+    void moreFilesOpenedAtOnce();
+
+private:
+    /// Message box answered by the test
+    struct Answer
+    {
+        bool shown = false;
+        QString text;
+        QString informativeText;
+        QString defaultButton;
+        QStringList buttons;
+    };
+
+    void createWindow();
+    void openAndWait(const QString& fileName);
+    pdfviewer::PDFEditorMainWindow* editor() const { return m_window->getCurrentEditor(); }
+    void answerMessageBox(Answer& answer, const QString& buttonText);
+    static bool hasDocument(pdfviewer::PDFEditorMainWindow* editor);
+    static bool isPluginLoaded(const pdfviewer::PDFEditorMainWindow* editor);
+    static QString writeDocument(const QString& fileName);
+
+    QTemporaryDir m_directory;
+    QString m_fileA;
+    QString m_fileB;
+    QString m_fileC;
+    std::unique_ptr<pdfviewer::PDFEditorTabWindow> m_window;
+};
+
+void UserInterfaceTest::initTestCase()
+{
+    QVERIFY(m_directory.isValid());
+
+    // Settings of the application are not touched by the test
+    QStandardPaths::setTestModeEnabled(true);
+    QCoreApplication::setOrganizationName("PDF4QT-UnitTests");
+    QCoreApplication::setApplicationName("PDF4QT User Interface Test");
+    QSettings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName()).clear();
+    QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)).removeRecursively();
+
+    m_fileA = writeDocument(m_directory.filePath("a.pdf"));
+    m_fileB = writeDocument(m_directory.filePath("b.pdf"));
+    m_fileC = writeDocument(m_directory.filePath("c.pdf"));
+    QVERIFY(!m_fileA.isEmpty() && !m_fileB.isEmpty() && !m_fileC.isEmpty());
+}
+
+void UserInterfaceTest::cleanup()
+{
+    if (m_window)
+    {
+        // Edited documents are closed without the question about saving
+        for (int i = 0; i < m_window->getEditorCount(); ++i)
+        {
+            m_window->getEditor(i)->getProgramController()->closeDocument();
+        }
+        m_window->close();
+        m_window.reset();
+    }
+}
+
+QString UserInterfaceTest::writeDocument(const QString& fileName)
+{
+    pdf::PDFDocumentBuilder builder;
+    builder.appendPage(QRectF(0, 0, 842, 595));
+    pdf::PDFDocument document = builder.build();
+
+    pdf::PDFDocumentWriter writer(nullptr);
+    return writer.write(fileName, &document, false) ? fileName : QString();
+}
+
+void UserInterfaceTest::createWindow()
+{
+    m_window = std::make_unique<pdfviewer::PDFEditorTabWindow>();
+
+    // The first start of the application is maximized
+    m_window->setWindowState(Qt::WindowNoState);
+    m_window->resize(1600, 900);
+    m_window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(m_window.get()));
+}
+
+void UserInterfaceTest::openAndWait(const QString& fileName)
+{
+    m_window->openDocument(fileName);
+    QTRY_VERIFY_WITH_TIMEOUT(hasDocument(editor()), 10000);
+}
+
+bool UserInterfaceTest::hasDocument(pdfviewer::PDFEditorMainWindow* editor)
+{
+    return editor && editor->getProgramController()->getDocument() != nullptr;
+}
+
+bool UserInterfaceTest::isPluginLoaded(const pdfviewer::PDFEditorMainWindow* editor)
+{
+    // The actions of the plugins are not children of the window
+    const QList<pdfviewer::PDFRibbonButton*> buttons = editor->getRibbon()->findChildren<pdfviewer::PDFRibbonButton*>();
+    return std::any_of(buttons.cbegin(), buttons.cend(), [](const pdfviewer::PDFRibbonButton* button)
+    {
+        return button->getAction() && button->getAction()->objectName() == QLatin1String("dimensiontool_AutoScaleAction");
+    });
+}
+
+void UserInterfaceTest::answerMessageBox(Answer& answer, const QString& buttonText)
+{
+    QTimer* timer = new QTimer(this);
+    timer->setInterval(20);
+    connect(timer, &QTimer::timeout, this, [timer, &answer, buttonText]()
+    {
+        QMessageBox* messageBox = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        if (!messageBox)
+        {
+            return;
+        }
+
+        timer->stop();
+        timer->deleteLater();
+        answer.shown = true;
+        answer.text = messageBox->text();
+        answer.informativeText = messageBox->informativeText();
+        if (QPushButton* defaultButton = messageBox->defaultButton())
+        {
+            answer.defaultButton = defaultButton->text().remove('&');
+        }
+
+        QAbstractButton* clickedButton = nullptr;
+        for (QAbstractButton* button : messageBox->buttons())
+        {
+            const QString text = button->text().remove('&');
+            answer.buttons << text;
+            if (text == buttonText)
+            {
+                clickedButton = button;
+            }
+        }
+        clickedButton ? clickedButton->click() : messageBox->reject();
+    });
+    timer->start();
+}
+
+void UserInterfaceTest::pluralForms_data()
+{
+    QTest::addColumn<QString>("text");
+    QTest::addColumn<int>("count");
+    QTest::addColumn<QString>("expected");
+
+    QTest::newRow("one") << "%n page(s)" << 1 << "%n page";
+    QTest::newRow("more") << "%n page(s)" << 3 << "%n pages";
+    QTest::newRow("none") << "%n sheet(s)" << 0 << "%n sheets";
+    QTest::newRow("verb one") << "%n page(s) were removed" << 1 << "%n page was removed";
+    QTest::newRow("verb more") << "%n page(s) were removed" << 2 << "%n pages were removed";
+    QTest::newRow("have") << "%n takeoff row(s) have no price" << 1 << "%n takeoff row has no price";
+    QTest::newRow("without plural") << "%n %" << 2 << "";
+}
+
+void UserInterfaceTest::pluralForms()
+{
+    QFETCH(QString, text);
+    QFETCH(int, count);
+    QFETCH(QString, expected);
+    QCOMPARE(pdf::PDFEnglishPluralTranslator::getPluralForm(text, count), expected);
+}
+
+void UserInterfaceTest::pluralTranslatorIsFallback()
+{
+    pdf::PDFEnglishPluralTranslator translator;
+    QVERIFY(QCoreApplication::installTranslator(&translator));
+    QCOMPARE(QCoreApplication::translate("Test", "%n page(s) selected", nullptr, 1), QString("1 page selected"));
+    QCOMPARE(QCoreApplication::translate("Test", "%n page(s) selected", nullptr, 12), QString("12 pages selected"));
+
+    // Texts without a count are not changed
+    QCOMPARE(QCoreApplication::translate("Test", "Selected page(s)"), QString("Selected page(s)"));
+    QCoreApplication::removeTranslator(&translator);
+}
+
+void UserInterfaceTest::searchFindsCommands()
+{
+    QWidget window;
+    pdfviewer::PDFActionComboBox searchBox(&window);
+
+    QAction area("&Area", &window);
+    QAction workingArea("Hide Outside of Working Area...", &window);
+    QAction print("&Print...", &window);
+    print.setObjectName("actionPrint");
+    QAction disabledArea("Area with Cutouts", &window);
+    disabledArea.setEnabled(false);
+    for (QAction* action : { &workingArea, &disabledArea, &print, &area })
+    {
+        searchBox.addQuickFindAction(action);
+    }
+    searchBox.setActionPlace(&area, "Measure > Measure", "Area");
+
+    // The command of the name is before the commands, which only contain the word
+    std::vector<pdfviewer::PDFActionComboBox::Match> matches = searchBox.findActions("area");
+    QCOMPARE(matches.size(), size_t(3));
+    QCOMPARE(matches.front().action, &area);
+    QCOMPARE(searchBox.findActions("AREA mea").front().action, &area);
+
+    QVERIFY(searchBox.findActions("").empty());
+    QVERIFY(searchBox.findActions("area xyz").empty());
+    QCOMPARE(pdfviewer::PDFActionComboBox::getActionName(&workingArea), QString("Hide Outside of Working Area"));
+
+    workingArea.setVisible(false);
+    QCOMPARE(searchBox.findActions("area").size(), size_t(2));
+}
+
+void UserInterfaceTest::searchStartsBestMatch()
+{
+    QWidget window;
+    window.resize(800, 600);
+    pdfviewer::PDFActionComboBox searchBox(&window);
+    searchBox.setGeometry(400, 10, 220, 30);
+    searchBox.setUnavailableHint("open a document first");
+
+    int areaCount = 0;
+    int workingAreaCount = 0;
+    QAction area("Area", &window);
+    QAction workingArea("Hide Outside of Working Area", &window);
+    connect(&area, &QAction::triggered, this, [&areaCount]() { ++areaCount; });
+    connect(&workingArea, &QAction::triggered, this, [&workingAreaCount]() { ++workingAreaCount; });
+    searchBox.addQuickFindAction(&workingArea);
+    searchBox.addQuickFindAction(&area);
+
+    window.show();
+    QVERIFY(QTest::qWaitForWindowActive(&window));
+    searchBox.setFocus();
+
+    QTest::keyClicks(&searchBox, "area");
+    QListWidget* list = window.findChild<QListWidget*>("commandSearchResultsList");
+    QVERIFY(list);
+    QVERIFY(list->isVisible());
+    QCOMPARE(list->count(), 2);
+    QTest::keyClick(&searchBox, Qt::Key_Return);
+    QTRY_COMPARE(areaCount, 1);
+    QVERIFY(!list->isVisible());
+    QVERIFY(searchBox.text().isEmpty());
+
+    // The best match can't be used: Enter doesn't start another command, the text stays
+    area.setEnabled(false);
+    searchBox.setFocus();
+    QTest::keyClicks(&searchBox, "area");
+    QCOMPARE(list->count(), 2);
+    QVERIFY(!list->item(0)->flags().testFlag(Qt::ItemIsEnabled));
+    QCOMPARE(list->currentRow(), -1);
+    QTest::keyClick(&searchBox, Qt::Key_Return);
+    QCoreApplication::processEvents();
+    QCOMPARE(areaCount, 1);
+    QCOMPARE(workingAreaCount, 0);
+    QCOMPARE(searchBox.text(), QString("area"));
+
+    // The other command is chosen by the arrow
+    QTest::keyClick(&searchBox, Qt::Key_Down);
+    QTest::keyClick(&searchBox, Qt::Key_Return);
+    QTRY_COMPARE(workingAreaCount, 1);
+    QCOMPARE(areaCount, 1);
+
+    searchBox.setFocus();
+    QTest::keyClicks(&searchBox, "nothing like this");
+    QCOMPARE(list->count(), 1);
+    QTest::keyClick(&searchBox, Qt::Key_Escape);
+    QVERIFY(!list->isVisible());
+}
+
+void UserInterfaceTest::searchInEditor()
+{
+    createWindow();
+    openAndWait(m_fileA);
+
+    pdfviewer::PDFActionComboBox* searchBox = editor()->findChild<pdfviewer::PDFActionComboBox*>("ribbonSearchBox");
+    QVERIFY(searchBox);
+
+    // Words of a user, who doesn't know the names of the commands
+    const std::vector<std::pair<QString, QString>> searches =
+    {
+        { "print", "actionPrint" },
+        { "save as", "actionSave_As" },
+        { "auto scale", "dimensiontool_AutoScaleAction" },
+        { "count fixtures", "fixturecount_CountAction" }
+    };
+    for (const auto& [text, objectName] : searches)
+    {
+        if (!isPluginLoaded(editor()))
+        {
+            QSKIP("Plugins are not built");
+        }
+
+        const std::vector<pdfviewer::PDFActionComboBox::Match> matches = searchBox->findActions(text);
+        QVERIFY2(!matches.empty(), qPrintable(text));
+        QCOMPARE(matches.front().action->objectName(), objectName);
+    }
+}
+
+void UserInterfaceTest::startPageOfEmptyTab()
+{
+    createWindow();
+    pdfviewer::PDFStartPageWidget* startPage = editor()->findChild<pdfviewer::PDFStartPageWidget*>("startPageWidget");
+    QVERIFY(startPage);
+    QVERIFY(startPage->isVisible());
+    QListWidget* recentFiles = startPage->findChild<QListWidget*>("startPageRecentFilesList");
+    QVERIFY(recentFiles);
+    QVERIFY(startPage->findChild<QPushButton*>("startPage_actionOpen"));
+
+    openAndWait(m_fileA);
+    QVERIFY(!startPage->isVisible());
+
+    // The start page is back with the closed document in the list, a click opens it
+    editor()->findChild<QAction*>("actionClose")->trigger();
+    QVERIFY(!hasDocument(editor()));
+    QTRY_VERIFY(startPage->isVisible());
+    QListWidgetItem* item = recentFiles->item(0);
+    QVERIFY(item);
+    QCOMPARE(QFileInfo(item->data(pdfviewer::PDFFileListDelegate::FileNameRole).toString()).fileName(), QString("a.pdf"));
+    QTest::mouseClick(recentFiles->viewport(), Qt::LeftButton, Qt::NoModifier, recentFiles->visualItemRect(item).center());
+    QTRY_VERIFY_WITH_TIMEOUT(hasDocument(editor()), 10000);
+    QCOMPARE(m_window->getEditorCount(), 1);
+}
+
+void UserInterfaceTest::saveQuestionNamesDocument()
+{
+    createWindow();
+    openAndWait(m_fileB);
+
+    pdfviewer::PDFProgramController* controller = editor()->getProgramController();
+    pdf::PDFDocument* document = controller->getDocument();
+    pdf::PDFDocumentModifier modifier(document);
+    modifier.getBuilder()->createAnnotationSquare(document->getCatalog()->getPage(0)->getPageReference(), QRectF(50, 50, 100, 100), 1.0, Qt::yellow, Qt::black, "Title", "Subject", "Contents");
+    modifier.markAnnotationsChanged();
+    QVERIFY(modifier.finalize());
+    controller->onDocumentModified(pdf::PDFModifiedDocument(modifier.getDocument(), nullptr, modifier.getFlags()));
+
+    Answer cancelled;
+    answerMessageBox(cancelled, "Cancel");
+    QVERIFY(!controller->askForSaveDocumentBeforeClose());
+    QVERIFY(cancelled.shown);
+    QVERIFY2(cancelled.text.contains("\"b.pdf\""), qPrintable(cancelled.text));
+    QCOMPARE(cancelled.defaultButton, QString("Save"));
+    QCOMPARE(cancelled.buttons.size(), 3);
+
+    Answer discarded;
+    answerMessageBox(discarded, "Don't Save");
+    QVERIFY(controller->askForSaveDocumentBeforeClose());
+    QVERIFY(discarded.shown);
+}
+
+void UserInterfaceTest::openErrorExplainsReason()
+{
+    createWindow();
+
+    // Missing file, which is offered to be removed from the recent files
+    const QString missingFile = m_directory.filePath("missing.pdf");
+    editor()->getProgramController()->getRecentFileManager()->addRecentFile(missingFile);
+    Answer missing;
+    answerMessageBox(missing, "Remove from Recent Files");
+    m_window->openDocument(missingFile);
+    QTRY_VERIFY_WITH_TIMEOUT(missing.shown, 10000);
+    QCOMPARE(missing.text, QString("\"missing.pdf\" could not be opened."));
+    QVERIFY(missing.informativeText.contains("moved, renamed or deleted"));
+    QTRY_VERIFY(!editor()->getProgramController()->getRecentFileManager()->getRecentFiles().contains(missingFile));
+
+    // Web page saved with the extension of a document
+    const QString webPage = m_directory.filePath("page.pdf");
+    QFile file(webPage);
+    QVERIFY(file.open(QFile::WriteOnly));
+    file.write("<!DOCTYPE html><html><body>Sign in</body></html>");
+    file.close();
+    Answer notDocument;
+    answerMessageBox(notDocument, "OK");
+    m_window->openDocument(webPage);
+    QTRY_VERIFY_WITH_TIMEOUT(notDocument.shown, 10000);
+    QVERIFY(notDocument.informativeText.contains("not a PDF document"));
+    QCOMPARE(m_window->getEditorCount(), 1);
+}
+
+void UserInterfaceTest::oneStatusBarWithTabs()
+{
+    createWindow();
+    openAndWait(m_fileA);
+    openAndWait(m_fileB);
+    QCOMPARE(m_window->getEditorCount(), 2);
+
+    // The plugins of each tab use the status bar of their tab, not of the window with the tabs
+    QVERIFY(!m_window->findChild<QStatusBar*>(QString(), Qt::FindDirectChildrenOnly));
+    for (int i = 0; i < m_window->getEditorCount(); ++i)
+    {
+        pdfviewer::PDFEditorMainWindow* tabEditor = m_window->getEditor(i);
+        const QList<QToolButton*> scaleButtons = tabEditor->findChildren<QToolButton*>("dimensiontool_StatusBarScaleButton");
+        if (!isPluginLoaded(tabEditor))
+        {
+            QSKIP("Dimensions plugin is not built");
+        }
+        QCOMPARE(scaleButtons.size(), 1);
+        QVERIFY(tabEditor->statusBar()->isAncestorOf(scaleButtons.front()));
+        QVERIFY2(scaleButtons.front()->text().contains("not set"), qPrintable(scaleButtons.front()->text()));
+        QVERIFY2(!scaleButtons.front()->text().contains("1 mm"), qPrintable(scaleButtons.front()->text()));
+    }
+}
+
+void UserInterfaceTest::measuringToolsHaveNames()
+{
+    createWindow();
+    openAndWait(m_fileA);
+    if (!isPluginLoaded(editor()))
+    {
+        QSKIP("Dimensions plugin is not built");
+    }
+
+    // The names are shown in a window of a common laptop
+    pdfviewer::PDFRibbonPage* page = editor()->getRibbon()->getPage("measure");
+    QVERIFY(page);
+    editor()->getRibbon()->setCurrentPage("measure");
+    QCoreApplication::processEvents();
+    QStringList names;
+    for (const pdfviewer::PDFRibbonButton* button : page->findChildren<pdfviewer::PDFRibbonButton*>())
+    {
+        if (button->isVisible() && button->toolButtonStyle() != Qt::ToolButtonIconOnly)
+        {
+            names << button->getLabel();
+        }
+    }
+    for (const char* name : { "Length", "Polyline", "Area", "Perimeter", "Circle", "Angle" })
+    {
+        QVERIFY2(names.contains(QString(name)), qPrintable(QString("%1 is not in %2").arg(name, names.join(", "))));
+    }
+}
+
+void UserInterfaceTest::moreFilesOpenedAtOnce()
+{
+    // Files given on the command line or dropped together: the second one is opened
+    // when the first one is still being read (the application crashed)
+    createWindow();
+    m_window->openDocument(m_fileA);
+    QVERIFY(!hasDocument(editor()));
+    m_window->openDocument(m_fileB);
+    m_window->openDocument(m_fileC);
+    m_window->openDocument(m_fileA);
+    QCOMPARE(m_window->getEditorCount(), 3);
+    for (int i = 0; i < 3; ++i)
+    {
+        QTRY_VERIFY_WITH_TIMEOUT(hasDocument(m_window->getEditor(i)), 10000);
+    }
+    QCOMPARE(m_window->getTabWidget()->tabText(0), QString("a.pdf"));
+    QCOMPARE(m_window->getTabWidget()->tabText(1), QString("b.pdf"));
+    QCOMPARE(m_window->getTabWidget()->tabText(2), QString("c.pdf"));
+}
+
+QTEST_MAIN(UserInterfaceTest)
+
+#include "tst_userinterfacetest.moc"

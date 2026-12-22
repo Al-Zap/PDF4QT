@@ -462,7 +462,7 @@ void DimensionsPlugin::createStatusBarButton()
         return;
     }
 
-    QMainWindow* mainWindow = qobject_cast<QMainWindow*>(m_widget->window());
+    QMainWindow* mainWindow = pdf::PDFWidgetUtils::getMainWindow(m_widget);
     if (!mainWindow)
     {
         return;
@@ -1940,7 +1940,27 @@ void DimensionsPlugin::onScaleMenuAboutToShow()
     const DimensionScale drawingScale = getSingleRawViewportScale(pageIndex);
     const DimensionScale currentScale = drawingScale.isValid() ? applyDrawingCorrection(drawingScale, getDrawingCorrection(pageIndex)) : getScaleForPage(pageIndex);
 
-    for (const DimensionScale& preset : m_settingsStorage.getPresets())
+    // Reading or calibrating the scale is offered before the long list of the presets
+    m_scaleMenu->addAction(m_autoScaleAction);
+    if (DimensionTool* calibrateTool = m_dimensionTools[DimensionTool::Calibrate])
+    {
+        m_scaleMenu->addAction(calibrateTool->getAction());
+    }
+    QAction* customScaleAction = m_scaleMenu->addAction(tr("&Custom Scale..."));
+    connect(customScaleAction, &QAction::triggered, this, &DimensionsPlugin::onCustomScaleTriggered);
+    m_scaleMenu->addSeparator();
+
+    // Presets in the units of the measurements are the first ones
+    std::vector<DimensionScale> presets(m_settingsStorage.getPresets().cbegin(), m_settingsStorage.getPresets().cend());
+    const QByteArray measurementUnitId = getSettings().lengthUnit.isFeetAndInches() ? QByteArray("ft") : getSettings().lengthUnit.id;
+    const bool isMeasurementImperial = DimensionScale(1.0, "in", 1.0, measurementUnitId).isImperial();
+    std::stable_partition(presets.begin(), presets.end(), [isMeasurementImperial](const DimensionScale& preset) { return preset.isImperial() == isMeasurementImperial; });
+
+    ScaleSource scaleSource = ScaleSource::Default;
+    getScaleForPage(pageIndex, &scaleSource);
+    const bool isScaleSet = drawingScale.isValid() || scaleSource != ScaleSource::Default;
+
+    for (const DimensionScale& preset : presets)
     {
         QAction* action = m_scaleMenu->addAction(preset.getDisplayName());
         action->setCheckable(true);
@@ -1949,17 +1969,14 @@ void DimensionsPlugin::onScaleMenuAboutToShow()
 
         // The name of the preset is not a part of the scale itself, so only
         // the ratio is compared here
-        action->setChecked(qFuzzyCompare(preset.getScaleFactor(), currentScale.getScaleFactor()));
+        action->setChecked(isScaleSet && qFuzzyCompare(preset.getScaleFactor(), currentScale.getScaleFactor()));
 
         connect(action, &QAction::triggered, this, [this, preset, pageIndex, drawingScale]() { setScale(preset, getSettings().isScaleAppliedPerSheet, pageIndex, drawingScale); });
     }
 
+    QAction* managePresetsAction = m_scaleMenu->addAction(tr("&Manage Presets..."));
+    connect(managePresetsAction, &QAction::triggered, this, &DimensionsPlugin::onManagePresetsTriggered);
     m_scaleMenu->addSeparator();
-
-    if (DimensionTool* calibrateTool = m_dimensionTools[DimensionTool::Calibrate])
-    {
-        m_scaleMenu->addAction(calibrateTool->getAction());
-    }
 
     if (DimensionTool* scaleRegionTool = m_dimensionTools[DimensionTool::ScaleRegion])
     {
@@ -2005,15 +2022,6 @@ void DimensionsPlugin::onScaleMenuAboutToShow()
         connect(removeAction, &QAction::triggered, this, [this, pageIndex, region]() { removeScaleRegion(pageIndex, region.index); });
     }
 
-    m_scaleMenu->addAction(m_autoScaleAction);
-
-    QAction* customScaleAction = m_scaleMenu->addAction(tr("&Custom Scale..."));
-    connect(customScaleAction, &QAction::triggered, this, &DimensionsPlugin::onCustomScaleTriggered);
-
-    QAction* managePresetsAction = m_scaleMenu->addAction(tr("&Manage Presets..."));
-    connect(managePresetsAction, &QAction::triggered, this, &DimensionsPlugin::onManagePresetsTriggered);
-
-    m_scaleMenu->addSeparator();
     m_scaleMenu->addAction(m_scalePerSheetAction);
     m_scaleMenu->addAction(m_snapToDrawingAction);
     m_scaleMenu->addAction(m_showScaleRegionsAction);
@@ -3489,7 +3497,7 @@ QString DimensionsPlugin::getSheetScaleText(pdf::PDFInteger pageIndex) const
     switch (source)
     {
         case ScaleSource::Default:
-            return tr("not set (%1)").arg(scale.getDisplayName());
+            return tr("not set");
 
         case ScaleSource::Drawing:
             return tr("%1 (from drawing)").arg(scale.getDisplayName());
@@ -3674,7 +3682,11 @@ void DimensionsPlugin::updateScaleAction()
 
     m_scaleAction->setText(tr("Sca&le: %1").arg(scaleText));
 
-    QString toolTip = tr("Scale of the drawing: %1").arg(scale.getRatioText());
+    ScaleSource scaleSource = ScaleSource::Default;
+    getScaleForPage(pageIndex, &scaleSource);
+    const bool isScaleSet = scaleSource != ScaleSource::Default || !getViewportScales(pageIndex).empty();
+    QString toolTip = isScaleSet ? tr("Scale of the drawing: %1").arg(scale.getRatioText())
+                                 : tr("The scale of the drawing is not set, so lengths are measured on the paper.");
     if (!getViewportScales(pageIndex).empty())
     {
         toolTip += QChar('\n');

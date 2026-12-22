@@ -573,7 +573,7 @@ bool EarthworkController::apply(const std::vector<EarthworkMarkup>& markups, con
     }
 
     Q_EMIT m_widget->getToolManager()->documentModified(pdf::PDFModifiedDocument(modifier.getDocument(), nullptr, modifier.getFlags()));
-    if (QMainWindow* mainWindow = qobject_cast<QMainWindow*>(m_widget->window()))
+    if (QMainWindow* mainWindow = pdf::PDFWidgetUtils::getMainWindow(m_widget))
     {
         mainWindow->statusBar()->showMessage(tr("Earthwork: %1").arg(summary), 15000);
     }

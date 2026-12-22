@@ -29,6 +29,7 @@
 #include <vector>
 
 #include <QMenu>
+#include <QMainWindow>
 #include <QAction>
 #include <QDialog>
 #include <QLayout>
@@ -57,6 +58,19 @@ namespace pdf
 static constexpr bool isScalingNeeded()
 {
     return QT_VERSION_MAJOR < 6;
+}
+
+QMainWindow* PDFWidgetUtils::getMainWindow(QWidget* widget)
+{
+    for (; widget; widget = widget->parentWidget())
+    {
+        if (QMainWindow* mainWindow = qobject_cast<QMainWindow*>(widget))
+        {
+            return mainWindow;
+        }
+    }
+
+    return nullptr;
 }
 
 int PDFWidgetUtils::getPixelSize(const QPaintDevice* device, pdf::PDFReal sizeMM)

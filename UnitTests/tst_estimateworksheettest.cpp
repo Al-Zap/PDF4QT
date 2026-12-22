@@ -988,6 +988,31 @@ void EstimateWorksheetTest::quoteCheck()
     QCOMPARE(missingSheets, 2);
     QCOMPARE(otherProblems, 1);
 
+    // Lengths and areas measured before the scale was set (also without a measure at all)
+    PDFMarkupsListItem scaled;
+    scaled.kind = PDFMarkupKind::Length;
+    scaled.scale = "1 in = 20 ft";
+    PDFMarkupsListItem unscaled = scaled;
+    unscaled.scale = "1 mm = 1 mm";
+    PDFMarkupsListItem unscaledArea = unscaled;
+    unscaledArea.kind = PDFMarkupKind::Area;
+    PDFMarkupsListItem points = scaled;
+    points.scale.clear();
+    points.lengthUnit = "pt";
+    PDFMarkupsListItem hiddenLength = unscaled;
+    hiddenLength.hidden = true;
+    PDFMarkupsListItem marker = unscaled;
+    marker.kind = PDFMarkupKind::Count;
+    QCOMPARE(PDFQuoteCheck::countUnscaledMeasurements({ scaled, hiddenLength, marker }), 0);
+    QCOMPARE(PDFQuoteCheck::countUnscaledMeasurements({ scaled, unscaled, unscaledArea, points, hiddenLength, marker }), 3);
+
+    PDFQuoteCheckInputs unscaledInputs;
+    unscaledInputs.unscaledMeasurements = 3;
+    issues = PDFQuoteCheck::check(result, worksheet.job, unscaledInputs);
+    QCOMPARE(issues.size(), size_t(1));
+    QCOMPARE(issues[0].severity, PDFQuoteCheckIssue::Severity::Warning);
+    QVERIFY(issues[0].message.contains("3 measurement(s) were drawn on sheets without a scale"));
+
     // The worksheet dialog records a sent quote in the history file of the environment variable
     qputenv("PDF4QT_QUOTE_HISTORY", m_temporaryDirectory.filePath("dialog-history.json").toUtf8());
     pdfviewer::PDFEstimateWorksheetDialog dialog(estimate, worksheet, library, nullptr);

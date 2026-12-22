@@ -22,6 +22,7 @@
 
 
 #include "pdfestimatorwindow.h"
+#include "pdfstartpagewidget.h"
 #include "pdfpolecountsdialog.h"
 #include "pdfplansetwidget.h"
 #include "pdfmarkupslistwidget.h"
@@ -395,8 +396,24 @@ PDFEstimatorMainWindow::PDFEstimatorMainWindow(QWidget* parent) :
 
         m_recentJobsList = new QListWidget(m_startWidget);
         m_recentJobsList->setObjectName("estimatorRecentJobsList");
-        m_recentJobsList->setToolTip(tr("Double-click a job to open it"));
-        connect(m_recentJobsList, &QListWidget::itemActivated, this, [this](QListWidgetItem* item) { openRecentFile(item->data(Qt::UserRole).toString()); });
+        m_recentJobsList->setItemDelegate(new PDFFileListDelegate(m_recentJobsList));
+        m_recentJobsList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        m_recentJobsList->setMouseTracking(true);
+        m_recentJobsList->viewport()->setCursor(Qt::PointingHandCursor);
+        connect(m_recentJobsList, &QListWidget::itemClicked, this, [this](QListWidgetItem* item)
+        {
+            // The list is cleared by the opened job, so the job is opened after the click is processed.
+            // Some styles activate the item by the same click.
+            const QString fileName = item->data(PDFFileListDelegate::FileNameRole).toString();
+            QMetaObject::invokeMethod(this, [this, fileName]()
+            {
+                if (m_planSetWidget->getPlanSet().isEmpty())
+                {
+                    openRecentFile(fileName);
+                }
+            }, Qt::QueuedConnection);
+        });
+        connect(m_recentJobsList, &QListWidget::itemActivated, this, [this](QListWidgetItem* item) { openRecentFile(item->data(PDFFileListDelegate::FileNameRole).toString()); });
 
         QHBoxLayout* openLayout = new QHBoxLayout();
         openLayout->addWidget(openButton);
@@ -831,8 +848,7 @@ void PDFEstimatorMainWindow::updateStartPage()
     {
         const QFileInfo fileInfo(fileName);
         const bool isJob = fileInfo.suffix().compare(pdf::PDFPlanSet::getFileSuffix(), Qt::CaseInsensitive) == 0;
-        QListWidgetItem* item = new QListWidgetItem(QString("%1    %2").arg(fileInfo.completeBaseName(), QDir::toNativeSeparators(fileInfo.absolutePath())), m_recentJobsList);
-        item->setData(Qt::UserRole, fileName);
+        QListWidgetItem* item = PDFFileListDelegate::addFile(m_recentJobsList, fileName, fileInfo.completeBaseName());
         item->setToolTip(isJob ? tr("Job: %1").arg(QDir::toNativeSeparators(fileName)) : tr("PDF plan: %1").arg(QDir::toNativeSeparators(fileName)));
         if (!fileInfo.exists())
         {
@@ -1373,7 +1389,7 @@ void PDFEstimatorMainWindow::updateSteps()
     StepInfo& plans = m_stepInfos[size_t(Step::Plans)];
     if (isEmpty)
     {
-        plans = { StepState::ToDo, tr("Open the plans with the takeoff") };
+        plans = { StepState::ToDo, tr("Open the plans") };
     }
     else if (m_planSetWidget->isRefreshing())
     {

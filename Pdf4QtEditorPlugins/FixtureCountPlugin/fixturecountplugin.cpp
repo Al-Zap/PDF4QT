@@ -492,7 +492,7 @@ pdf::PDFAssistantToolResult FixtureCountPlugin::agentRemoveCountMarkers(const QJ
     }
 
     pdf::PDFAssistantToolResult result;
-    result.text = tr("%1 count marker(s) removed.").arg(removedCount);
+    result.text = tr("%n count marker(s) removed.", nullptr, int(removedCount));
     result.activity = result.text;
     return result;
 }
@@ -723,7 +723,7 @@ void FixtureCountPlugin::onRemoveTypeTriggered()
         }
 
         if (QMessageBox::question(m_widget, tr("Remove Type"),
-                                  tr("Remove type %1 and its %2 marker(s) from the document?").arg(type.name).arg(markers.size())) != QMessageBox::Yes)
+                                  tr("Remove type %1 and its %n marker(s) from the document?", nullptr, int(markers.size())).arg(type.name)) != QMessageBox::Yes)
         {
             return;
         }

@@ -29,6 +29,8 @@
 #include <QIcon>
 #include <QWidget>
 
+class QMainWindow;
+
 namespace pdf
 {
 
@@ -36,6 +38,12 @@ class PDF4QTLIBWIDGETSSHARED_EXPORT PDFWidgetUtils
 {
 public:
     PDFWidgetUtils() = delete;
+
+    /// Returns the nearest main window, in which the widget lies, or nullptr. In the window
+    /// of the tabs it is the window of the document, while QWidget::window returns the
+    /// window of all tabs, which has no status bar.
+    /// \param widget Widget
+    static QMainWindow* getMainWindow(QWidget* widget);
 
     /// Converts size in MM to pixel size
     static int getPixelSize(const QPaintDevice* device, pdf::PDFReal sizeMM);

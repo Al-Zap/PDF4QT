@@ -203,7 +203,7 @@ bool SearchRedactDialog::find()
     m_resultsWidget->resizeColumnToContents(1);
 
     m_statusLabel->setProperty("isError", false);
-    m_statusLabel->setText(m_matches.empty() ? tr("No occurrences were found.") : tr("Found %1 occurrence(s). Checked ones will be marked for redaction.").arg(m_matches.size()));
+    m_statusLabel->setText(m_matches.empty() ? tr("No occurrences were found.") : tr("Found %n occurrence(s). Checked ones will be marked for redaction.", nullptr, int(m_matches.size())));
     updateUi();
     return true;
 }

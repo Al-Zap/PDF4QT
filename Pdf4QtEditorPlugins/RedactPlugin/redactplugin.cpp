@@ -287,9 +287,9 @@ void RedactPlugin::onApplyRedactionsTriggered()
         return;
     }
 
-    const QString question = tr("Apply %1 redaction mark(s)?<br><br>The text, images and drawings under the marks will be removed and the marked areas will be filled. "
+    const QString question = tr("Apply %n redaction mark(s)?<br><br>The text, images and drawings under the marks will be removed and the marked areas will be filled. "
                                 "Annotations and form fields in the marked areas are removed too. You can undo this until the document is saved; "
-                                "after saving, the removed content can't be recovered from the file.").arg(markCount);
+                                "after saving, the removed content can't be recovered from the file.", nullptr, int(markCount));
     if (QMessageBox::question(m_widget, tr("Apply Redactions"), question, QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
     {
         return;
@@ -307,7 +307,7 @@ void RedactPlugin::onApplyRedactionsTriggered()
     // Redaction runs on a worker thread with a progress and Cancel (thousands
     // of marks on a large sheet take minutes)
     pdf::PDFDocument redactedDocument;
-    pdf::PDFLongOperation operation(m_widget, tr("Apply Redactions"), tr("Applying %1 redaction mark(s)...").arg(markCount));
+    pdf::PDFLongOperation operation(m_widget, tr("Apply Redactions"), tr("Applying %n redaction mark(s)...", nullptr, int(markCount)));
     redactProcessor.setOperationControl(&operation);
     redactProcessor.setProgressCallback([&operation](size_t processed, size_t total) { operation.setProgress(qint64(processed), qint64(total)); });
     if (!operation.run([&]() { redactedDocument = redactProcessor.perform(pdf::PDFRedact::KeepDocumentData); }))

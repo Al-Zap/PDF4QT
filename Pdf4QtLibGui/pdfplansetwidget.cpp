@@ -1409,6 +1409,7 @@ pdf::PDFQuoteCheckInputs PDFPlanSetWidget::getQuoteCheckInputs() const
     inputs.poleCounts = pdf::PDFPoleCounts::calculate(pricedMarkups);
     inputs.circuitWarnings = pdf::PDFVoltageDrop::getWarnings(pdf::PDFVoltageDrop::sizeCircuits(pricedMarkups, library.wireSizing));
     pdf::PDFQuoteCheck::countPlanReviewClouds(m_markups, &inputs.missingSheets, &inputs.reviewProblems);
+    inputs.unscaledMeasurements = pdf::PDFQuoteCheck::countUnscaledMeasurements(m_markups);
     inputs.history = pdf::PDFQuoteHistory::load();
     return inputs;
 }

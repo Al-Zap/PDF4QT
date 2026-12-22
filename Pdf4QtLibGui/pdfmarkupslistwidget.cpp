@@ -972,7 +972,7 @@ void PDFMarkupsListWidget::updateCountLabel()
 {
     const int shown = m_proxyModel->rowCount();
     const int total = int(m_items.size());
-    m_countLabel->setText(shown == total ? tr("%1 markups").arg(total) : tr("%1 of %2 markups").arg(shown).arg(total));
+    m_countLabel->setText(shown == total ? tr("%n markup(s)", nullptr, int(total)) : tr("%1 of %2 markups").arg(shown).arg(total));
 }
 
 void PDFMarkupsListWidget::setStatus(const std::vector<pdf::PDFObjectReference>& annotations, pdf::PDFMarkupStatus status)
