@@ -238,16 +238,36 @@ void FixtureCountToolTest::doubleClick(QPoint position)
 
 void FixtureCountToolTest::verifyMarkerAt(QPointF pagePoint) const
 {
+    // The clicks are at whole pixels, so the tolerance is at least two pixels
+    // of the view (a pixel may be larger than a point when the page is fitted
+    // into a smaller screen)
+    qreal tolerance = 1.5;
+    const pdf::PDFWidgetSnapshot snapshot = widget()->getDrawWidgetProxy()->getSnapshot();
+    if (const pdf::PDFWidgetSnapshot::SnapshotItem* item = snapshot.getPageSnapshot(0))
+    {
+        const QPointF origin = item->pageToDeviceMatrix.map(QPointF(0, 0));
+        const qreal pixelsPerPoint = QLineF(origin, item->pageToDeviceMatrix.map(QPointF(1, 0))).length();
+        if (pixelsPerPoint > 0.0)
+        {
+            tolerance = qMax(tolerance, 2.0 / pixelsPerPoint);
+        }
+    }
+
     const pdfplugin::FixtureCountData countData = data();
     for (const pdfplugin::FixtureMarker& marker : countData.getMarkers())
     {
-        if (QLineF(marker.getCenter(), pagePoint).length() < 1.5)
+        if (QLineF(marker.getCenter(), pagePoint).length() < tolerance)
         {
             return;
         }
     }
 
-    QFAIL(qPrintable(QString("No marker at %1, %2").arg(pagePoint.x()).arg(pagePoint.y())));
+    QString markers;
+    for (const pdfplugin::FixtureMarker& marker : countData.getMarkers())
+    {
+        markers += QString(" (%1, %2)").arg(marker.getCenter().x()).arg(marker.getCenter().y());
+    }
+    QFAIL(qPrintable(QString("No marker at %1, %2 within %3, markers:%4").arg(pagePoint.x()).arg(pagePoint.y()).arg(tolerance).arg(markers)));
 }
 
 void FixtureCountToolTest::clicksCountEachFixture()
