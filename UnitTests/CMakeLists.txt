@@ -561,6 +561,8 @@ if(NOT PDF4QT_BUILD_ONLY_CORE_LIBRARY)
         tst_sheetscaletest.cpp
         ../Pdf4QtEditorPlugins/DimensionsPlugin/autoscaledialog.cpp
         ../Pdf4QtEditorPlugins/DimensionsPlugin/dimensionunits.cpp
+        ../Pdf4QtEditorPlugins/DimensionsPlugin/scaledialog.cpp
+        ../Pdf4QtEditorPlugins/DimensionsPlugin/scaledialog.ui
     )
     target_include_directories(UnitTestsSheetScale PRIVATE ${CMAKE_SOURCE_DIR}/Pdf4QtEditorPlugins/DimensionsPlugin)
     target_link_libraries(UnitTestsSheetScale PRIVATE Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)

@@ -36,10 +36,14 @@
 #endif
 
 #include "autoscaledialog.h"
+#include "scaledialog.h"
 
 #include <QtTest>
 #include <QComboBox>
+#include <QDoubleSpinBox>
 #include <QLabel>
+#include <QLineEdit>
+#include <QSignalBlocker>
 #include <QTableWidget>
 #include <QBuffer>
 #include <QPainter>
@@ -68,6 +72,7 @@ private slots:
     void rotatedPage();
     void dialog();
     void dialogUncertainScales();
+    void scaleDialogPresetName();
     void normalizeRecognizedText();
     void recognizedNotes();
     void recognizedSheetDialog();
@@ -798,6 +803,93 @@ void SheetScaleTest::dialogUncertainScales()
     QVERIFY(AutoScaleDialog::isRatioInFeetPossible(PDFSheetScale::proposeScale(notes)));
 
     QLocale::setDefault(locale);
+}
+
+void SheetScaleTest::scaleDialogPresetName()
+{
+    // Custom Scale opened with the scale of the sheet, which is a preset. The ratio
+    // is changed for this job - the result must not be saved under the name
+    // of the preset, every later job would get the changed scale.
+    const DimensionScale preset(1.0, "in", 20.0, "ft", QString("Engineering 1 in = 20 ft"), QString("Site plans"));
+
+    {
+        ScaleDialog dialog(nullptr, preset, ScaleDialog::Mode::Edit);
+        QLineEdit* nameEdit = dialog.findChild<QLineEdit*>("nameEdit");
+        QLineEdit* descriptionEdit = dialog.findChild<QLineEdit*>("descriptionEdit");
+        QDoubleSpinBox* realValueSpinBox = dialog.findChild<QDoubleSpinBox*>("realValueSpinBox");
+        QVERIFY(nameEdit && descriptionEdit && realValueSpinBox);
+
+        // Untouched dialog returns the preset
+        QCOMPARE(nameEdit->text(), preset.getName());
+        QCOMPARE(dialog.getScale().getName(), preset.getName());
+        QVERIFY(dialog.getScale().hasSameRatio(preset));
+
+        realValueSpinBox->setValue(40.0);
+        QVERIFY(nameEdit->text().isEmpty());
+        QVERIFY(descriptionEdit->text().isEmpty());
+        QVERIFY(nameEdit->placeholderText().contains(preset.getName()));
+
+        DimensionScale scale = dialog.getScale();
+        QVERIFY(scale.isValid());
+        QVERIFY(scale.getName().isEmpty());
+        QVERIFY(qFuzzyCompare(scale.getScaleFactor(), 480.0));
+
+        // The ratio set back is the preset again
+        realValueSpinBox->setValue(20.0);
+        QCOMPARE(nameEdit->text(), preset.getName());
+        QCOMPARE(descriptionEdit->text(), preset.getDescription());
+        QVERIFY(nameEdit->placeholderText().isEmpty());
+        QCOMPARE(dialog.getScale().getName(), preset.getName());
+
+        // A new name is a new preset
+        realValueSpinBox->setValue(40.0);
+        nameEdit->setText("Engineering 1 in = 40 ft");
+        realValueSpinBox->setValue(50.0);
+        scale = dialog.getScale();
+        QCOMPARE(scale.getName(), QString("Engineering 1 in = 40 ft"));
+        QVERIFY(qFuzzyCompare(scale.getScaleFactor(), 600.0));
+
+        // The name of the preset typed again by the user replaces the preset
+        nameEdit->setText(preset.getName());
+        QCOMPARE(dialog.getScale().getName(), preset.getName());
+    }
+
+    {
+        // The same ratio in other units keeps the name
+        ScaleDialog dialog(nullptr, preset, ScaleDialog::Mode::Edit);
+        QComboBox* realUnitComboBox = dialog.findChild<QComboBox*>("realUnitComboBox");
+        QDoubleSpinBox* realValueSpinBox = dialog.findChild<QDoubleSpinBox*>("realValueSpinBox");
+        QLineEdit* nameEdit = dialog.findChild<QLineEdit*>("nameEdit");
+        QVERIFY(realUnitComboBox && realValueSpinBox && nameEdit);
+
+        const int inchIndex = realUnitComboBox->findData(QByteArray("in"));
+        QVERIFY(inchIndex != -1);
+        QSignalBlocker blocker(realValueSpinBox);
+        realValueSpinBox->setValue(240.0);
+        blocker.unblock();
+        realUnitComboBox->setCurrentIndex(inchIndex);
+        QCOMPARE(nameEdit->text(), preset.getName());
+        QCOMPARE(dialog.getScale().getName(), preset.getName());
+    }
+
+    {
+        // A scale shown rounded by the dialog is not a changed scale
+        const DimensionScale fine(0.09375, "in", 1.0, "ft", QString("Architectural 3/32 in = 1 ft"));
+        ScaleDialog dialog(nullptr, fine, ScaleDialog::Mode::Edit);
+        QCOMPARE(dialog.getScale().getName(), fine.getName());
+    }
+
+    {
+        // A scale without a name stays without it, a typed name is kept
+        ScaleDialog dialog(nullptr, DimensionScale(1.0, "in", 20.0, "ft"), ScaleDialog::Mode::Edit);
+        QLineEdit* nameEdit = dialog.findChild<QLineEdit*>("nameEdit");
+        QDoubleSpinBox* realValueSpinBox = dialog.findChild<QDoubleSpinBox*>("realValueSpinBox");
+        QVERIFY(nameEdit && realValueSpinBox);
+        nameEdit->setText("Mine");
+        realValueSpinBox->setValue(40.0);
+        QCOMPARE(dialog.getScale().getName(), QString("Mine"));
+        QVERIFY(nameEdit->placeholderText().isEmpty());
+    }
 }
 
 void SheetScaleTest::normalizeRecognizedText()
