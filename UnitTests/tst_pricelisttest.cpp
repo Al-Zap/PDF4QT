@@ -64,6 +64,7 @@ private slots:
     void parseDate();
     void catalogNumbers();
     void readCsv();
+    void readCsvInchMarks();
     void readXlsxWrittenByWorkbook();
     void readXlsxSharedStrings();
     void readXlsxCellFormats();
@@ -72,6 +73,8 @@ private slots:
     void detectColumnsWithoutHeader();
     void importPrices();
     void importUnits();
+    void importPriceUnitColumns();
+    void importLargeChanges();
     void importNewItems();
     void importDuplicatesAndInvalidRows();
     void importRowDates();
@@ -306,6 +309,28 @@ void PriceListTest::readCsv()
     QCOMPARE(latinSheet.rows[1][1], QString::fromUtf8("Fixture 3000\xC2\xB0K"));
 
     QVERIFY(PDFPriceListImport::readCsv(QByteArray()).rows.empty());
+}
+
+void PriceListTest::readCsvInchMarks()
+{
+    // Inch marks of a program, which doesn't quote them: nothing is joined, no row is lost
+    const PDFPriceListSheet sheet = PDFPriceListImport::readCsv("Catalog,Description,Price\n"
+                                                                "EMT-34,3/4\" EMT conduit,65.00\n"
+                                                                "PVC-2,2\" PVC,1.10\n"
+                                                                "POLE,\"Pole 4\" square, 20'\",910.00\n"
+                                                                "TAPE,\"Tape 3/4\"\"\",2.50\n"
+                                                                "THHN-10,Wire,0.50\n");
+    QCOMPARE(sheet.rows.size(), size_t(6));
+    QCOMPARE(sheet.rows[1], QStringList({ "EMT-34", "3/4\" EMT conduit", "65.00" }));
+    QCOMPARE(sheet.rows[2], QStringList({ "PVC-2", "2\" PVC", "1.10" }));
+    QCOMPARE(sheet.rows[3], QStringList({ "POLE", "Pole 4\" square, 20'", "910.00" }));
+    QCOMPARE(sheet.rows[4], QStringList({ "TAPE", "Tape 3/4\"", "2.50" }));
+    QCOMPARE(sheet.rows[5], QStringList({ "THHN-10", "Wire", "0.50" }));
+
+    // The separator is found also with a single inch mark in the first lines
+    const PDFPriceListSheet semicolonSheet = PDFPriceListImport::readCsv("Part;Description;Price\nA;2\" PVC;1,10\nB;3\" PVC;2,20\n");
+    QCOMPARE(semicolonSheet.rows.size(), size_t(3));
+    QCOMPARE(semicolonSheet.rows[2], QStringList({ "B", "3\" PVC", "2,20" }));
 }
 
 void PriceListTest::readXlsxWrittenByWorkbook()
@@ -689,6 +714,61 @@ void PriceListTest::importUnits()
     QCOMPARE(library.findItem("wire-m")->unitCost, 0.45);
     QVERIFY(qAbs(library.findItem("conduit")->unitCost - 0.999744) < 1e-6);
     QCOMPARE(library.findItem("pole")->unitCost, 850.0);
+}
+
+void PriceListTest::importPriceUnitColumns()
+{
+    // "Price UOM" is the unit of the price, not the price, whatever the order of the columns
+    const PDFEstimateLibrary library = createLibrary();
+    for (const char* caption : { "Price UOM", "Price Unit", "Price Per" })
+    {
+        for (const char* unit : { "M", "1000" })
+        {
+            PDFPriceListSheet sheet;
+            sheet.rows = {
+                { "Part", "Description", caption, "Price" },
+                { "THHN-10", "Wire", unit, "480.00" },
+                { "THHN-10X", "Wire", unit, "490.00" },
+            };
+            const PDFPriceListImportSettings settings = PDFPriceListImport::detectSettings(sheet);
+            QCOMPARE(settings.getColumn(PDFPriceListColumn::Unit), 2);
+            QCOMPARE(settings.getColumn(PDFPriceListColumn::Price), 3);
+            const PDFPriceListImportResult result = PDFPriceListImport::createChanges(library, sheet, settings);
+            QCOMPARE(result.changes[0].status, PDFPriceListChange::Status::Updated);
+            QCOMPARE(result.changes[0].unitCost, 0.48);
+            QVERIFY(!result.changes[0].isLargeChange);
+        }
+    }
+
+    // The same caption above prices is the price
+    PDFPriceListSheet sheet;
+    sheet.rows = {
+        { "Part", "Price per Unit" },
+        { "THHN-10", "$0.55" },
+        { "PVC-2", "1.20" },
+    };
+    const PDFPriceListImportSettings settings = PDFPriceListImport::detectSettings(sheet);
+    QCOMPARE(settings.getColumn(PDFPriceListColumn::Price), 1);
+    QCOMPARE(settings.getColumn(PDFPriceListColumn::Unit), -1);
+}
+
+void PriceListTest::importLargeChanges()
+{
+    // A price per thousand without its unit is marked
+    PDFPriceListSheet sheet;
+    sheet.rows = {
+        { "Part", "Price" },
+        { "THHN-10", "480.00" },
+        { "PVC-2", "1.40" },
+        { "SSS-20-4C", "9.10" },
+    };
+    const PDFPriceListImportSettings settings = PDFPriceListImport::detectSettings(sheet);
+    const PDFPriceListImportResult result = PDFPriceListImport::createChanges(createLibrary(), sheet, settings);
+    QCOMPARE(result.changes.size(), size_t(3));
+    QVERIFY(result.changes[0].isLargeChange);
+    QVERIFY(result.changes[0].note.contains("Check the unit"));
+    QVERIFY(!result.changes[1].isLargeChange);
+    QVERIFY(result.changes[2].isLargeChange);
 }
 
 void PriceListTest::importNewItems()

@@ -98,8 +98,16 @@ public:
     /// Removes the item of the selected assembly
     void removeComponent(int row);
 
-    /// Adds the items and assemblies of the example library
+    /// Adds the items and assemblies of the example library. Items and assemblies, whose
+    /// names are in the library already, are not added again.
     void addExample();
+
+    /// Adds the items, crews, labor factors and assemblies of another library, the ones
+    /// already in the library (same id) are replaced. Assemblies of another id, whose name
+    /// is already used by an assembly of the same basis, are not added, because the takeoff
+    /// of the name would be priced twice.
+    /// \returns Names of the assemblies, which were not added
+    QStringList importLibrary(const pdf::PDFEstimateLibrary& library);
 
     /// Adds a crew and returns its id
     QString addCrew(const QString& name, pdf::PDFReal rate);
@@ -181,6 +189,7 @@ private:
     void onUnitEdited(const QString& text);
     void onColumnEdited(const QString& text);
     void onImportClicked();
+    bool hasAssemblyOfName(const pdf::PDFAssembly& assembly) const;
     void onExportClicked();
 
     pdf::PDFEstimateLibrary m_library;

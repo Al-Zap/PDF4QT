@@ -71,6 +71,7 @@ private slots:
 
     void setFileRoundTrip();
     void setFileErrors();
+    void mergeChanges();
     void addFolderAndEditing();
     void sheetKeys();
     void sheetsOfTheSet();
@@ -726,6 +727,68 @@ void PlanSetTest::setFileErrors()
     // Not a PDF file
     const pdf::PDFPlanSetFileContent damagedContent = pdf::PDFPlanSetIndex::readFile(damaged);
     QVERIFY(!damagedContent.isValid());
+}
+
+void PlanSetTest::mergeChanges()
+{
+    auto createItem = [](const QString& id, const QString& name)
+    {
+        pdf::PDFTakeoffItem item;
+        item.id = id;
+        item.name = name;
+        return item;
+    };
+
+    pdf::PDFPlanSet base;
+    base.setName("Job");
+    base.addFile("/plans/a.pdf");
+    base.addFile("/plans/b.pdf");
+    pdf::PDFPlanSetJob job;
+    job.items = { createItem("1", "Pole"), createItem("2", "Trench") };
+    base.setJob(job);
+
+    // Nothing changed, one side changed
+    QVERIFY(pdf::PDFPlanSet::merge(base, base, base) == base);
+    pdf::PDFPlanSet editor = base;
+    editor.addFile("/plans/addendum.pdf");
+    QVERIFY(pdf::PDFPlanSet::merge(base, base, editor) == editor);
+    QVERIFY(pdf::PDFPlanSet::merge(base, editor, base) == editor);
+
+    // The editor added a file and removed another one, renamed an item and added one
+    editor.removeFile(editor.indexOf("/plans/b.pdf"));
+    job.items = { createItem("1", "Pole 20"), createItem("2", "Trench"), createItem("3", "Conduit") };
+    job.inputs["1"] = { };
+    editor.setJob(job);
+
+    // ... the estimator wrote the worksheet, removed an item and added another file
+    pdf::PDFPlanSet estimator = base;
+    estimator.addFile("/plans/photometric.pdf");
+    pdf::PDFPlanSetJob estimatorJob;
+    estimatorJob.items = { createItem("1", "Pole") };
+    estimatorJob.worksheet.job.projectName = "Devon Park";
+    estimator.setJob(estimatorJob);
+
+    for (const bool isEstimatorOwn : { false, true })
+    {
+        const pdf::PDFPlanSet merged = pdf::PDFPlanSet::merge(base, isEstimatorOwn ? estimator : editor, isEstimatorOwn ? editor : estimator);
+        QCOMPARE(merged.getFileCount(), size_t(3));
+        QVERIFY(merged.indexOf("/plans/a.pdf") >= 0);
+        QVERIFY(merged.indexOf("/plans/addendum.pdf") >= 0);
+        QVERIFY(merged.indexOf("/plans/photometric.pdf") >= 0);
+        const pdf::PDFPlanSetJob mergedJob = merged.getJob();
+        QCOMPARE(mergedJob.worksheet.job.projectName, QString("Devon Park"));
+        QCOMPARE(mergedJob.items.size(), size_t(2));
+        QVERIFY(mergedJob.findItem("1") && mergedJob.findItem("1")->name == "Pole 20");
+        QVERIFY(!mergedJob.findItem("2"));
+        QVERIFY(mergedJob.findItem("3"));
+    }
+
+    // Both changed the same item, this program wins
+    pdf::PDFPlanSet other = base;
+    pdf::PDFPlanSetJob otherJob = base.getJob();
+    otherJob.items[0].name = "Pole 30";
+    other.setJob(otherJob);
+    QCOMPARE(pdf::PDFPlanSet::merge(base, editor, other).getJob().findItem("1")->name, QString("Pole 20"));
 }
 
 void PlanSetTest::addFolderAndEditing()

@@ -441,6 +441,7 @@ void PDFPriceListImportDialog::updatePreview()
         };
 
         const QColor color = PDFPriceListImportDialogHelper::getStatusColor(change.status);
+        const QColor largeChangeColor(255, 171, 145);
         for (int column = 0; column < texts.size(); ++column)
         {
             QTableWidgetItem* item = new QTableWidgetItem(texts[column]);
@@ -454,6 +455,13 @@ void PDFPriceListImportDialog::updatePreview()
                 item->setBackground(color);
                 item->setForeground(Qt::black);
             }
+            if (change.isLargeChange && change.isApplied() &&
+                (column == PDFPriceListImportDialogHelper::PreviewColumnNewPrice || column == PDFPriceListImportDialogHelper::PreviewColumnNote))
+            {
+                item->setBackground(largeChangeColor);
+                item->setForeground(Qt::black);
+            }
+
             m_previewTable->setItem(row, column, item);
         }
     }
@@ -480,6 +488,12 @@ void PDFPriceListImportDialog::updatePreview()
         if (m_result.getCount(Status::Updated) == 0 && m_result.getCount(Status::Unchanged) == 0 && m_result.getCount(Status::NotInLibrary) > 0)
         {
             summary += QLatin1Char(' ') + tr("No cost item has a catalog number of the list - type the catalog numbers into the cost items, or add the rows as new items.");
+        }
+
+        const int largeChangeCount = int(std::count_if(m_result.changes.cbegin(), m_result.changes.cend(), [](const pdf::PDFPriceListChange& change) { return change.isLargeChange && change.isApplied(); }));
+        if (largeChangeCount > 0)
+        {
+            summary += QLatin1Char(' ') + tr("%n new price(s) are more than 10 times higher or lower than the old ones - check the column of the unit (E, C, M).", nullptr, largeChangeCount);
         }
     }
     m_summaryLabel->setText(summary);
