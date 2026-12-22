@@ -1203,7 +1203,11 @@ pdf::PDFMarkupsListItems PDFPlanSetWidget::getPricedMarkups(const pdf::PDFEstima
 
 pdf::PDFEstimate PDFPlanSetWidget::calculateEstimate() const
 {
-    const pdf::PDFEstimateLibrary library = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName);
+    return calculateEstimate(pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName));
+}
+
+pdf::PDFEstimate PDFPlanSetWidget::calculateEstimate(const pdf::PDFEstimateLibrary& library) const
+{
     return pdf::PDFEstimator::calculate(library, getPricedMarkups(library), true);
 }
 
@@ -1277,6 +1281,7 @@ PDFEstimateWorksheetDialog* PDFPlanSetWidget::createWorksheetDialog()
 
     PDFEstimateWorksheetDialog* dialog = new PDFEstimateWorksheetDialog(std::move(estimate), std::move(worksheet), std::move(library), this);
     dialog->setQuoteCheckInputs(getQuoteCheckInputs());
+    dialog->setExportDirectory(QFileInfo(getDefaultExportFileName(QString())).absolutePath());
     dialog->setWindowTitle(tr("Estimate Worksheet - %1").arg(m_planSet.getDisplayName()));
     return dialog;
 }

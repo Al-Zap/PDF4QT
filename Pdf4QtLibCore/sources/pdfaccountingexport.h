@@ -64,6 +64,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFAccountingLine
 {
     QString item;                   ///< Name of the item in the accounting program (at most 31 characters, unique)
     QString description;
+    QString itemDescription;        ///< Description of the item, which stays in the accounting program (without the takeoff, space and alternate of this job)
     QString takeoffLabel;
     QString costCode;
     PDFCostCategory category = PDFCostCategory::Other;
@@ -71,12 +72,13 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFAccountingLine
     QString unit;
     PDFReal unitCost = 0.0;         ///< Unit cost (negative for a deduct alternate)
     PDFReal cost = 0.0;             ///< Cost of the line (negative for a deduct alternate)
+    PDFReal unitPrice = 0.0;        ///< Unit price for the customer (5 decimals), multiplied by the quantity it is the amount in cents
     PDFReal amount = 0.0;           ///< Price of the line for the customer, in cents (negative for a deduct alternate)
     bool markupLine = false;        ///< Markup, tax, contingency or bond (lines at cost only)
     QString alternate;              ///< Name of the accepted alternate (empty = base bid)
 
     /// Unit price of the line for the customer
-    PDFReal getUnitPrice() const { return quantity != 0.0 ? amount / quantity : amount; }
+    PDFReal getUnitPrice() const { return unitPrice; }
 };
 
 /// Export of the bid of an estimate worksheet into accounting and project management

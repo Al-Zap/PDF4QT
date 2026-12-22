@@ -896,6 +896,22 @@ void DocumentCreatorTest::test_dialog()
     pdfviewer::PDFDocumentCreatorSettingsDialog settingsDialog(batchSettings, nullptr);
     QCOMPARE(settingsDialog.getSettings().pageSize, PDFDocumentCreatorSettings::PageSize::Legal);
 
+    // Parts of a drawing missing in the document are not concealed: a drawing with an unknown object
+    QVERIFY(dialog.getWarnings().isEmpty());
+    const QString drawing = m_directory.filePath("site.dxf");
+    {
+        QFile file(drawing);
+        QVERIFY(file.open(QFile::WriteOnly));
+        file.write("0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n0\n10\n0\n20\n0\n11\n20\n21\n10\n0\nMLINE\n8\n0\n0\nENDSEC\n0\nEOF\n");
+    }
+    pdfviewer::PDFCreateDocumentDialog drawingDialog(nullptr);
+    drawingDialog.addFiles({ drawing });
+    drawingDialog.setOutputFile(m_directory.filePath("site result"));
+    QVERIFY(drawingDialog.startCreation());
+    QTRY_VERIFY_WITH_TIMEOUT(!drawingDialog.isRunning(), 30000);
+    QVERIFY2(drawingDialog.getErrorMessage().isEmpty(), qPrintable(drawingDialog.getErrorMessage()));
+    QVERIFY2(drawingDialog.getWarnings().join(" ").contains("MLINE"), qPrintable(drawingDialog.getWarnings().join(" ")));
+
     QSettings().remove("CreateDocument");
 }
 

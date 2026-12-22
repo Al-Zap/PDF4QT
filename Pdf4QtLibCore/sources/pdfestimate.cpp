@@ -44,6 +44,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <set>
 
 namespace pdf
 {
@@ -60,6 +61,20 @@ public:
     /// Returns the words of a name used to match a takeoff label with the assemblies
     /// (lower case, singular, without the short and the common words such as "with" or "in")
     static QStringList getMatchWords(const QString& text);
+
+    /// Size in a name (2", 1-1/4 in, 20 ft, #10); numbers without a unit have an empty unit
+    struct Size
+    {
+        PDFReal value = 0.0;
+        QString unit;
+    };
+
+    /// Returns the sizes in the name
+    static std::vector<Size> getMatchSizes(const QString& text);
+
+    /// Returns the score of a takeoff label for the name of an assembly: the count of the shared words
+    /// and sizes, zero, if the sizes are different (a 2 in conduit is not priced as a 1 in conduit)
+    static int getMatchScore(const QString& label, const QString& assembly);
 
     /// Returns meters per one unit of the length, or 0, if the unit is not known
     static PDFReal getMetersPerUnit(const QString& unit);
@@ -406,12 +421,88 @@ QStringList PDFEstimatorHelper::getMatchWords(const QString& text)
             word.chop(1);
         }
 
-        if (word.size() >= 2 && !commonWords.contains(word) && !words.contains(word))
+        // Numbers are compared as sizes
+        const bool isNumber = std::all_of(word.cbegin(), word.cend(), [](QChar character) { return character.isDigit(); });
+        if (word.size() >= 2 && !isNumber && !commonWords.contains(word) && !words.contains(word))
         {
             words << word;
         }
     }
     return words;
+}
+
+std::vector<PDFEstimatorHelper::Size> PDFEstimatorHelper::getMatchSizes(const QString& text)
+{
+    static const QRegularExpression expression(QStringLiteral("(?<![\\p{L}\\p{N}./])(#\\s*)?(?:(?:(\\d+)\\s*[- ]\\s*)?(\\d+)/(\\d+)|(\\d+(?:\\.\\d+)?))(?![\\d/])"
+                                                              "\\s*(inch(?:es)?\\b|in\\b|\"|\\x{2033}|\\x{201D}|feet\\b|foot\\b|ft\\b|'|\\x{2032}|\\x{2019})?"),
+                                               QRegularExpression::CaseInsensitiveOption);
+
+    std::vector<Size> sizes;
+    QRegularExpressionMatchIterator it = expression.globalMatch(text);
+    while (it.hasNext())
+    {
+        const QRegularExpressionMatch match = it.next();
+        Size size;
+        if (match.hasCaptured(5))
+        {
+            size.value = match.captured(5).toDouble();
+        }
+        else
+        {
+            const PDFReal denominator = match.captured(4).toDouble();
+            if (denominator == 0.0)
+            {
+                continue;
+            }
+            size.value = match.captured(2).toDouble() + match.captured(3).toDouble() / denominator;
+        }
+
+        const QString unit = match.captured(6).toLower();
+        if (!match.captured(1).isEmpty())
+        {
+            size.unit = QStringLiteral("#");
+        }
+        else if (unit.startsWith(QChar('i')) || unit == QLatin1String("\"") || unit == QString(QChar(0x2033)) || unit == QString(QChar(0x201D)))
+        {
+            size.unit = QStringLiteral("in");
+        }
+        else if (!unit.isEmpty())
+        {
+            size.unit = QStringLiteral("ft");
+        }
+        sizes.push_back(std::move(size));
+    }
+    return sizes;
+}
+
+int PDFEstimatorHelper::getMatchScore(const QString& label, const QString& assembly)
+{
+    const QStringList labelWords = getMatchWords(label);
+    const QStringList assemblyWords = getMatchWords(assembly);
+    int score = int(std::count_if(labelWords.cbegin(), labelWords.cend(), [&assemblyWords](const QString& word) { return assemblyWords.contains(word); }));
+
+    const std::vector<Size> assemblySizes = getMatchSizes(assembly);
+    for (const Size& size : getMatchSizes(label))
+    {
+        bool isSameUnit = false;
+        bool isSameSize = false;
+        for (const Size& assemblySize : assemblySizes)
+        {
+            const bool isUnitCompatible = size.unit == assemblySize.unit || size.unit.isEmpty() || assemblySize.unit.isEmpty();
+            isSameUnit = isSameUnit || (size.unit == assemblySize.unit && !size.unit.isEmpty());
+            isSameSize = isSameSize || (isUnitCompatible && std::abs(size.value - assemblySize.value) < 1e-6);
+        }
+
+        if (isSameSize)
+        {
+            ++score;
+        }
+        else if (isSameUnit)
+        {
+            return 0;
+        }
+    }
+    return score;
 }
 
 QString PDFEstimatorHelper::normalizeUnit(const QString& unit)
@@ -798,6 +889,11 @@ QJsonObject PDFAssembly::toJson() const
     return object;
 }
 
+bool PDFAssembly::hasFormula() const
+{
+    return std::any_of(components.cbegin(), components.cend(), [](const PDFAssemblyComponent& component) { return component.hasFormula(); });
+}
+
 bool PDFAssembly::matchesLabel(const QString& label) const
 {
     const QString trimmedLabel = label.trimmed();
@@ -930,7 +1026,6 @@ std::vector<const PDFAssembly*> PDFEstimateLibrary::suggestAssemblies(const QStr
             return { };
     }
 
-    const QStringList labelWords = PDFEstimatorHelper::getMatchWords(label);
     std::vector<std::pair<const PDFAssembly*, int>> candidates;
     for (const PDFAssembly& assembly : assemblies)
     {
@@ -939,16 +1034,7 @@ std::vector<const PDFAssembly*> PDFEstimateLibrary::suggestAssemblies(const QStr
             continue;
         }
 
-        const QStringList assemblyWords = PDFEstimatorHelper::getMatchWords(assembly.name);
-        int score = 0;
-        for (const QString& word : labelWords)
-        {
-            if (assemblyWords.contains(word))
-            {
-                ++score;
-            }
-        }
-        candidates.emplace_back(&assembly, score);
+        candidates.emplace_back(&assembly, PDFEstimatorHelper::getMatchScore(label, assembly.name));
     }
 
     QCollator collator;
@@ -1690,6 +1776,7 @@ std::vector<PDFEstimate::CrewTotal> PDFEstimate::getCrewTotals() const
 std::vector<PDFEstimateItemTotal> PDFEstimate::getItemTotals() const
 {
     std::vector<PDFEstimateItemTotal> totals;
+    std::set<QString> errorItemIds;
 
     for (const PDFEstimateLine& line : lines)
     {
@@ -1713,7 +1800,15 @@ std::vector<PDFEstimateItemTotal> PDFEstimate::getItemTotals() const
 
         it->quantity += line.quantity;
         it->total += line.total;
+        if (line.formulaErrorCount > 0)
+        {
+            errorItemIds.insert(line.itemId);
+        }
     }
+
+    // Items not needed by the takeoff (their formulas gave zero) are left out, an item is kept
+    // when its quantity is not known because of an error of its formula
+    std::erase_if(totals, [&errorItemIds](const PDFEstimateItemTotal& total) { return total.quantity == 0.0 && total.total == 0.0 && !errorItemIds.count(total.itemId); });
 
     std::stable_sort(totals.begin(), totals.end(), [](const PDFEstimateItemTotal& left, const PDFEstimateItemTotal& right)
     {
@@ -1949,7 +2044,7 @@ PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDF
                     laborLine.crewId = crew ? crew->id : QString();
                     laborLine.formula.clear();
                     laborLine.formulaErrorCount = 0;
-                    laborLine.note = crew ? PDFTranslationContext::tr("%1: %2 hr / %3").arg(item->name, PDFMarkupsList::formatValue(laborUnit), item->unit)
+                    laborLine.note = crew ? PDFTranslationContext::tr("%1: %2 hr / %3").arg(item->name, formatLaborUnit(laborUnit), item->unit)
                                           : PDFTranslationContext::tr("No crew in the price library");
                     estimate.categoryTotals[size_t(PDFCostCategory::Labor)] += laborLine.total;
                     estimate.laborHours += laborLine.laborHours;
@@ -2179,6 +2274,18 @@ QString PDFEstimator::getAssemblyUnit(const PDFAssembly& assembly)
 QString PDFEstimator::formatCurrency(PDFReal value)
 {
     return PDFEstimatorHelper::getCurrencyLocale().toCurrencyString(value, QString(), 2);
+}
+
+QString PDFEstimator::formatLaborUnit(PDFReal hours)
+{
+    return QString::number(std::round(hours * 10000.0) / 10000.0, 'g', 10);
+}
+
+QString PDFEstimator::formatUnitPrice(const PDFEstimateLibrary& library, const PDFAssembly& assembly)
+{
+    const QString price = formatCurrency(library.getUnitPrice(assembly));
+    const QString unit = getAssemblyUnit(assembly);
+    return assembly.hasFormula() ? PDFTranslationContext::tr("from %1 / %2").arg(price, unit) : PDFTranslationContext::tr("%1 / %2").arg(price, unit);
 }
 
 std::vector<QStringList> PDFEstimator::createLaborTable(const PDFEstimate& estimate)
@@ -2423,7 +2530,7 @@ QByteArray PDFEstimator::createXlsx(const PDFEstimate& estimate, const QString& 
     {
         const QString spaceName = PDFSpaces::getDisplayName(space);
         rows.push_back(createTotalRow(PDFTranslationContext::tr("Space: %1").arg(spaceName), PDFXlsxWorkbook::StyleDefault, Cell(),
-                                      Cell::createFormula(QString("SUMIF(%1,%2,%3)").arg(spaceRange, PDFXlsxWorkbook::quoteFormulaText(spaceName), totalRange),
+                                      Cell::createFormula(QString("SUMIF(%1,%2,%3)").arg(spaceRange, PDFXlsxWorkbook::getExactCriterion(spaceName), totalRange),
                                                           subtotal, PDFXlsxWorkbook::StyleCurrency)));
     }
     if (estimate.hasSpaces())

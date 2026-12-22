@@ -28,6 +28,8 @@
 
 #include <QDialog>
 
+#include <functional>
+
 class QLabel;
 class QComboBox;
 class QTableWidget;
@@ -59,7 +61,15 @@ public:
         QString unit;
     };
 
-    explicit PDFPriceTakeoffDialog(const pdf::PDFEstimateLibrary& library, const std::vector<Row>& rows, QWidget* parent);
+    /// Prices the takeoff of the job by the given library
+    using EstimateFunction = std::function<pdf::PDFEstimate(const pdf::PDFEstimateLibrary&)>;
+
+    /// \param library Price library
+    /// \param rows Takeoff rows without an assembly
+    /// \param parent Parent widget
+    /// \param estimateFunction Estimate of the job, gives the real unit prices of the rows (parts, whose quantity
+    ///        is given by a formula, depend on the markups). Without it, the prices of the library are shown.
+    explicit PDFPriceTakeoffDialog(const pdf::PDFEstimateLibrary& library, const std::vector<Row>& rows, QWidget* parent, EstimateFunction estimateFunction = EstimateFunction());
     virtual ~PDFPriceTakeoffDialog() override;
 
     /// Returns the takeoff rows of the estimate, which have no assembly
@@ -81,7 +91,7 @@ public:
     QComboBox* getComboBox(int row) const;
 
 private:
-    void updateUnitPrice(int row);
+    void updateUnitPrices();
 
     enum Column
     {
@@ -94,6 +104,7 @@ private:
 
     pdf::PDFEstimateLibrary m_library;
     std::vector<Row> m_rows;
+    EstimateFunction m_estimateFunction;
     QTableWidget* m_table = nullptr;
     QDialogButtonBox* m_buttonBox = nullptr;
 };

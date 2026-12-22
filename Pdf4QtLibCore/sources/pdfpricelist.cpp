@@ -60,11 +60,25 @@ public:
     /// Reads the shared strings of the workbook
     static QStringList readSharedStrings(const QByteArray& data);
 
-    /// Reads the cell styles of the workbook, returns true for the styles of percents
-    static std::vector<bool> readPercentStyles(const QByteArray& data);
+    /// Format of the numbers of a cell style
+    enum class NumberFormat
+    {
+        Other,
+        Percent,
+        DateTime
+    };
 
-    /// Reads the rows of the worksheet
-    static std::vector<QStringList> readWorksheet(const QByteArray& data, const QStringList& sharedStrings, const std::vector<bool>& percentStyles);
+    /// Returns the format of the numbers of a number format code (0.00%, m/d/yyyy)
+    static NumberFormat getNumberFormat(const QString& formatCode);
+
+    /// Returns the format of the numbers of a built-in number format of the workbooks
+    static NumberFormat getBuiltInNumberFormat(int numberFormatId);
+
+    /// Reads the formats of the numbers of the cell styles (cellXfs of the styles part)
+    static std::vector<NumberFormat> readCellStyles(const QByteArray& data);
+
+    /// Reads the rows of the worksheet and the cells shown as a percent, a date or a time
+    static void readWorksheet(const QByteArray& data, const QStringList& sharedStrings, const std::vector<NumberFormat>& cellStyles, PDFPriceListSheet& sheet);
 
     /// Normalized text of a caption of a column (lower case, only letters, digits, # and spaces)
     static QString normalizeCaption(const QString& text);
@@ -248,11 +262,90 @@ QStringList PDFPriceListImportHelper::readSharedStrings(const QByteArray& data)
     return strings;
 }
 
-std::vector<bool> PDFPriceListImportHelper::readPercentStyles(const QByteArray& data)
+PDFPriceListImportHelper::NumberFormat PDFPriceListImportHelper::getNumberFormat(const QString& formatCode)
 {
-    std::vector<bool> percentStyles;
-    std::set<int> percentFormats = { 9, 10 };    // built-in formats 0% and 0.00%
-    bool isInCellFormats = false;
+    // Texts in quotes, escaped characters, colors, conditions and currencies in
+    // brackets and the padding (_x, *x) are not a part of the format of the number
+    QString code;
+    bool isQuoted = false;
+    bool isBracketed = false;
+    for (qsizetype i = 0; i < formatCode.size(); ++i)
+    {
+        const QChar character = formatCode[i];
+        if (isQuoted)
+        {
+            isQuoted = character != QChar('"');
+        }
+        else if (isBracketed)
+        {
+            isBracketed = character != QChar(']');
+        }
+        else if (character == QChar('"'))
+        {
+            isQuoted = true;
+        }
+        else if (character == QChar('['))
+        {
+            // [h] and [mm] are elapsed times
+            const qsizetype close = formatCode.indexOf(QChar(']'), i);
+            const QString content = close > i ? formatCode.mid(i + 1, close - i - 1).toLower() : QString();
+            if (!content.isEmpty() && (content.count(QChar('h')) == content.size() || content.count(QChar('m')) == content.size() || content.count(QChar('s')) == content.size()))
+            {
+                return NumberFormat::DateTime;
+            }
+            isBracketed = true;
+        }
+        else if (character == QChar('\\') || character == QChar('_') || character == QChar('*'))
+        {
+            ++i;
+        }
+        else
+        {
+            code += character.toLower();
+        }
+    }
+
+    if (code.contains(QChar('%')))
+    {
+        return NumberFormat::Percent;
+    }
+
+    if (code == QLatin1String("general"))
+    {
+        return NumberFormat::Other;
+    }
+
+    for (const QChar character : { QChar('d'), QChar('m'), QChar('y'), QChar('h'), QChar('s') })
+    {
+        if (code.contains(character))
+        {
+            return NumberFormat::DateTime;
+        }
+    }
+    return NumberFormat::Other;
+}
+
+PDFPriceListImportHelper::NumberFormat PDFPriceListImportHelper::getBuiltInNumberFormat(int numberFormatId)
+{
+    if (numberFormatId == 9 || numberFormatId == 10)
+    {
+        return NumberFormat::Percent;
+    }
+
+    // Dates and times of the built-in formats (also of the east asian locales)
+    if ((numberFormatId >= 14 && numberFormatId <= 22) || (numberFormatId >= 27 && numberFormatId <= 36) ||
+        (numberFormatId >= 45 && numberFormatId <= 47) || (numberFormatId >= 50 && numberFormatId <= 58))
+    {
+        return NumberFormat::DateTime;
+    }
+    return NumberFormat::Other;
+}
+
+std::vector<PDFPriceListImportHelper::NumberFormat> PDFPriceListImportHelper::readCellStyles(const QByteArray& data)
+{
+    std::vector<NumberFormat> cellStyles;
+    std::map<int, NumberFormat> customFormats;
+    bool isCellStyles = false;
 
     QXmlStreamReader reader(data);
     while (!reader.atEnd())
@@ -260,26 +353,31 @@ std::vector<bool> PDFPriceListImportHelper::readPercentStyles(const QByteArray& 
         reader.readNext();
         if (reader.isStartElement() && reader.name() == QLatin1String("numFmt"))
         {
-            if (reader.attributes().value("formatCode").contains(QChar('%')))
+            bool ok = false;
+            const int id = reader.attributes().value("numFmtId").toInt(&ok);
+            if (ok)
             {
-                percentFormats.insert(reader.attributes().value("numFmtId").toInt());
+                customFormats[id] = getNumberFormat(reader.attributes().value("formatCode").toString());
             }
         }
         else if (reader.name() == QLatin1String("cellXfs"))
         {
-            isInCellFormats = reader.isStartElement();
+            isCellStyles = reader.isStartElement();
         }
-        else if (isInCellFormats && reader.isStartElement() && reader.name() == QLatin1String("xf"))
+        else if (isCellStyles && reader.isStartElement() && reader.name() == QLatin1String("xf"))
         {
-            percentStyles.push_back(percentFormats.count(reader.attributes().value("numFmtId").toInt()) > 0);
+            bool ok = false;
+            const int id = reader.attributes().value("numFmtId").toInt(&ok);
+            auto it = customFormats.find(id);
+            cellStyles.push_back(!ok ? NumberFormat::Other : (it != customFormats.cend() ? it->second : getBuiltInNumberFormat(id)));
         }
     }
-    return percentStyles;
+    return cellStyles;
 }
 
-std::vector<QStringList> PDFPriceListImportHelper::readWorksheet(const QByteArray& data, const QStringList& sharedStrings, const std::vector<bool>& percentStyles)
+void PDFPriceListImportHelper::readWorksheet(const QByteArray& data, const QStringList& sharedStrings, const std::vector<NumberFormat>& cellStyles, PDFPriceListSheet& sheet)
 {
-    std::vector<QStringList> rows;
+    std::vector<QStringList>& rows = sheet.rows;
     QXmlStreamReader reader(data);
 
     QStringList row;
@@ -315,7 +413,8 @@ std::vector<QStringList> PDFPriceListImportHelper::readWorksheet(const QByteArra
             const QStringView reference = attributes.value("r");
             const int column = reference.isEmpty() ? nextColumn : getColumnIndex(reference);
             const QString type = attributes.value("t").toString();
-            const int style = attributes.value("s").toInt();
+            bool hasStyle = false;
+            const int style = attributes.value("s").toInt(&hasStyle);
             nextColumn = column + 1;
 
             QString value;
@@ -348,14 +447,10 @@ std::vector<QStringList> PDFPriceListImportHelper::readWorksheet(const QByteArra
             }
             else if (type.isEmpty() || type == QLatin1String("n"))
             {
-                // Number as it is shown by Excel: 8.5 % is stored as 0.085 and 0.3 as 0.30000000000000004
+                // Decimals as they are shown by Excel: 0.3 is stored as 0.30000000000000004
                 bool ok = false;
                 const PDFReal number = value.toDouble(&ok);
-                if (ok && style >= 0 && size_t(style) < percentStyles.size() && percentStyles[style])
-                {
-                    value = QString::number(number * 100.0, 'g', 12) + QChar('%');
-                }
-                else if (ok && (value.contains(QChar('.')) || value.contains(QChar('e'), Qt::CaseInsensitive)))
+                if (ok && (value.contains(QChar('.')) || value.contains(QChar('e'), Qt::CaseInsensitive)))
                 {
                     value = QString::number(number, 'g', 15);
                 }
@@ -368,11 +463,23 @@ std::vector<QStringList> PDFPriceListImportHelper::readWorksheet(const QByteArra
                     row << QString();
                 }
                 row[column] = value.trimmed();
+
+                // Numbers shown as a percent, a date or a time: the cell holds another number than the user sees
+                const bool isNumber = (type.isEmpty() || type == QLatin1String("n")) && !row[column].isEmpty();
+                if (isNumber && hasStyle && style >= 0 && style < int(cellStyles.size()) && rowIndex >= 0 && rowIndex < 1000000)
+                {
+                    if (cellStyles[style] == NumberFormat::Percent)
+                    {
+                        sheet.percentCells.emplace(rowIndex, column);
+                    }
+                    else if (cellStyles[style] == NumberFormat::DateTime)
+                    {
+                        sheet.dateCells.emplace(rowIndex, column);
+                    }
+                }
             }
         }
     }
-
-    return rows;
 }
 
 QString PDFPriceListImportHelper::normalizeCaption(const QString& text)
@@ -597,7 +704,7 @@ bool PDFPriceListImport::readXlsx(const QByteArray& data, std::vector<PDFPriceLi
     }
 
     const QStringList sharedStrings = PDFPriceListImportHelper::readSharedStrings(getFile("xl/sharedStrings.xml"));
-    const std::vector<bool> percentStyles = PDFPriceListImportHelper::readPercentStyles(getFile("xl/styles.xml"));
+    const std::vector<PDFPriceListImportHelper::NumberFormat> cellStyles = PDFPriceListImportHelper::readCellStyles(getFile("xl/styles.xml"));
 
     QXmlStreamReader reader(workbook);
     while (!reader.atEnd())
@@ -624,7 +731,7 @@ bool PDFPriceListImport::readXlsx(const QByteArray& data, std::vector<PDFPriceLi
 
             PDFPriceListSheet sheet;
             sheet.name = attributes.value("name").toString();
-            sheet.rows = PDFPriceListImportHelper::readWorksheet(getFile(it->second), sharedStrings, percentStyles);
+            PDFPriceListImportHelper::readWorksheet(getFile(it->second), sharedStrings, cellStyles, sheet);
             sheets.push_back(std::move(sheet));
         }
     }

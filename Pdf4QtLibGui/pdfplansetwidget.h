@@ -175,6 +175,9 @@ public:
     /// Estimate of all files of the set (by spaces, the same as the estimate worksheet uses)
     pdf::PDFEstimate calculateEstimate() const;
 
+    /// Estimate of all files of the set priced by another price library (not saved yet)
+    pdf::PDFEstimate calculateEstimate(const pdf::PDFEstimateLibrary& library) const;
+
     /// Bid of the estimate worksheet of the job
     pdf::PDFWorksheetResult calculateBid() const;
 

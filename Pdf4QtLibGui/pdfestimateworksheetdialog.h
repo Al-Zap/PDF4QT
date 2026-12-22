@@ -142,6 +142,14 @@ public:
     /// (pole counts, plan review, past quotes)
     void setQuoteCheckInputs(pdf::PDFQuoteCheckInputs inputs) { m_checkInputs = std::move(inputs); }
 
+    /// Sets the directory of the job, where the exported files are offered to be saved
+    /// (otherwise the documents of the user)
+    void setExportDirectory(const QString& directory) { m_exportDirectory = directory; }
+
+    /// Returns the file name offered for an export: name of the project and the suffix (" Bid.xlsx")
+    /// in the export directory
+    QString getDefaultExportFileName(const QString& suffix) const;
+
     /// Checks the quote before it is sent
     pdf::PDFQuoteCheckIssues checkQuote() const;
 
@@ -224,6 +232,7 @@ private:
     QCheckBox* m_addendaReviewedCheckBox = nullptr;
     QTextEdit* m_openQuestionsEdit = nullptr;
     pdf::PDFQuoteCheckInputs m_checkInputs;
+    QString m_exportDirectory;
 
     QTableWidget* m_summaryTable = nullptr;
 };

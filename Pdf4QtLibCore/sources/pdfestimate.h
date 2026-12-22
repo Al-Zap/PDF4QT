@@ -168,6 +168,10 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFAssembly
     /// Returns true, if the assembly prices the takeoff label (its name or one of its aliases, case ignored)
     bool matchesLabel(const QString& label) const;
 
+    /// Returns true, if the quantity of some component is given by a formula, so the price of one unit
+    /// depends on the markups
+    bool hasFormula() const;
+
     bool operator==(const PDFAssembly&) const = default;
 
     QJsonObject toJson() const;
@@ -532,6 +536,13 @@ public:
     /// Formats an amount of money in the currency of the locale (in the C locale
     /// the dollar is used)
     static QString formatCurrency(PDFReal value);
+
+    /// Formats the labor hours per one unit (4 decimals at most, 0.035 hr per foot is not 0.04)
+    static QString formatLaborUnit(PDFReal hours);
+
+    /// Returns the price of one unit of the assembly for the lists of the assemblies ($6.27 / ft), a price
+    /// without the components given by formulas is the lowest one (from $6.27 / ft)
+    static QString formatUnitPrice(const PDFEstimateLibrary& library, const PDFAssembly& assembly);
 
     /// Creates the table of the estimate: header, lines, empty row and the totals.
     /// If the estimate is grouped by the spaces, the last column is the space

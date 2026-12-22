@@ -39,7 +39,6 @@
 #include <QVBoxLayout>
 #include <QTableWidget>
 #include <QJsonDocument>
-#include <QRegularExpression>
 #include <QDialogButtonBox>
 
 namespace pdfviewer
@@ -240,8 +239,7 @@ void PDFAccountingExportDialog::onExport()
 {
     const pdf::PDFAccountingFormat format = getSettings().format;
     const QString suffix = pdf::PDFAccountingExport::getFileSuffix(format);
-    QString baseName = m_job.projectName.isEmpty() ? tr("Estimate") : m_job.projectName;
-    baseName.replace(QRegularExpression(QStringLiteral("[\\\\/:*?\"<>|]")), QStringLiteral("_"));
+    const QString baseName = m_defaultFileName.isEmpty() ? tr("Estimate") : m_defaultFileName;
     QString fileName = QFileDialog::getSaveFileName(this, tr("Export to Accounting"), baseName + QLatin1Char('.') + suffix, pdf::PDFAccountingExport::getFileFilter(format));
     if (fileName.isEmpty())
     {
