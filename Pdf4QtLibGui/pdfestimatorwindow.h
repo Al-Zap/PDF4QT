@@ -26,9 +26,11 @@
 
 #include "pdfviewerglobal.h"
 #include "pdfestimate.h"
+#include "pdfquotecheck.h"
 
 #include <QMainWindow>
 
+#include <array>
 #include <functional>
 
 class QFrame;
@@ -41,7 +43,11 @@ class QTimer;
 class QMenu;
 class QMimeData;
 class QAction;
-class QTableView;
+class QTreeView;
+class QLineEdit;
+class QCheckBox;
+class QToolButton;
+class QSortFilterProxyModel;
 class QTabWidget;
 class QStandardItemModel;
 class QFileSystemWatcher;
@@ -92,6 +98,12 @@ public:
 /// A single PDF file opened in the estimator uses the set file next to it, which lists
 /// the file, or a new job of this file is created (with the worksheet stored in the file
 /// by older versions). PDF files saved by the editor are read again automatically.
+///
+/// The window leads the user from the takeoff to the quote by the steps above the
+/// estimate (Plans, Prices, Job Details, Check, Quote): each step tells its state and
+/// opens its place, the step to do next is emphasized. The estimate is a tree of the
+/// takeoff rows (quantity, price of one unit, total) with their cost lines below them,
+/// the totals and the bid are in the summary next to it.
 class PDF4QTLIBGUILIBSHARED_EXPORT PDFEstimatorMainWindow : public QMainWindow
 {
     Q_OBJECT
@@ -158,6 +170,53 @@ public:
     /// Writes the estimate of the job into an Excel (.xlsx) or a CSV file
     bool exportEstimate(const QString& fileName, QString* errorMessage) const;
 
+    /// Steps from the takeoff to the quote
+    enum class Step
+    {
+        Plans,          ///< PDF files of the job with the takeoff
+        Prices,         ///< Every takeoff row has a real price
+        JobDetails,     ///< Estimate worksheet: lines, markups, job and proposal texts
+        Check,          ///< Check of the quote before sending
+        Quote,          ///< Proposal and the exports
+        Count
+    };
+
+    enum class StepState
+    {
+        Done,           ///< Nothing to do
+        Attention,      ///< Something must be solved
+        ToDo,           ///< Not done yet
+        Disabled        ///< Can't be done yet (no job)
+    };
+
+    struct StepInfo
+    {
+        StepState state = StepState::ToDo;
+        QString text;       ///< State in words, shown below the name of the step
+    };
+
+    /// Returns the state of the step
+    StepInfo getStepInfo(Step step) const { return m_stepInfos[size_t(step)]; }
+
+    /// Returns the step to do next (the first step, which is not done)
+    Step getNextStep() const;
+
+    /// Does the step: opens the place, where the step is done
+    void activateStep(Step step);
+
+    /// Problems of the quote found by the check before sending (empty without a job)
+    const pdf::PDFQuoteCheckIssues& getQuoteCheckIssues() const { return m_checkIssues; }
+
+    /// Shows the problems of the quote with the ways to solve them
+    void showQuoteCheck();
+
+    /// Copies the text of the quote for QuickBooks into the clipboard. Returns false
+    /// (and shows the reason), if the bid has placeholder prices.
+    bool copyQuoteText();
+
+    /// Shows the cost lines below the takeoff rows of the estimate (or only the rows)
+    void setDetailsVisible(bool visible);
+
     /// Opens the files of the job in the editor
     void openInEditor();
 
@@ -173,7 +232,11 @@ public:
 
     PDFPlanSetWidget* getPlanSetWidget() const { return m_planSetWidget; }
     QTabWidget* getTabWidget() const { return m_tabWidget; }
-    QTableView* getEstimateView() const { return m_estimateView; }
+    QTreeView* getEstimateView() const { return m_estimateView; }
+    QLineEdit* getFilterEdit() const { return m_filterEdit; }
+    QCheckBox* getDetailsCheckBox() const { return m_detailsCheckBox; }
+    QLabel* getSummaryLabel() const { return m_summaryLabel; }
+    QToolButton* getStepButton(Step step) const { return m_stepButtons[size_t(step)]; }
     QStandardItemModel* getEstimateModel() const { return m_estimateModel; }
     QLabel* getTotalLabel() const { return m_totalLabel; }
     QWidget* getStartWidget() const { return m_startWidget; }
@@ -203,12 +266,29 @@ private:
     void openRecentFile(const QString& fileName);
     static QStringList getDroppedFiles(const QMimeData* mimeData);
     void updateGuide();
+    void updateSteps();
+    void updateSummary();
+    void fillEstimateTree();
+    void onEstimateContextMenu(const QPoint& point);
+    void onEstimateActivated(const QModelIndex& index);
+    QWidget* createStepBar();
     void setPriceLibrary(const pdf::PDFEstimateLibrary& library);
     QString getDefaultExportFileName(const QString& suffix) const;
 
     PDFPlanSetWidget* m_planSetWidget = nullptr;
     QTabWidget* m_tabWidget = nullptr;
-    QTableView* m_estimateView = nullptr;
+    QTreeView* m_estimateView = nullptr;
+    QSortFilterProxyModel* m_estimateProxyModel = nullptr;
+    QLineEdit* m_filterEdit = nullptr;
+    QCheckBox* m_detailsCheckBox = nullptr;
+    QWidget* m_estimateWidget = nullptr;
+    QFrame* m_summaryFrame = nullptr;
+    QLabel* m_summaryLabel = nullptr;
+    QWidget* m_stepBar = nullptr;
+    std::array<QToolButton*, size_t(Step::Count)> m_stepButtons = { };
+    std::array<StepInfo, size_t(Step::Count)> m_stepInfos = { };
+    QMenu* m_quoteMenu = nullptr;
+    pdf::PDFQuoteCheckIssues m_checkIssues;
     QStandardItemModel* m_estimateModel = nullptr;
     QLabel* m_totalLabel = nullptr;
     QWidget* m_startWidget = nullptr;
