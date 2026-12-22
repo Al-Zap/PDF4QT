@@ -1781,7 +1781,7 @@ bool PDFProgramController::hasUnsavedChanges() const
 
 bool PDFProgramController::isFileChangedOnDisk() const
 {
-    if (m_fileInfo.absoluteFilePath.isEmpty())
+    if (!m_pdfDocument || m_fileInfo.absoluteFilePath.isEmpty())
     {
         return false;
     }
@@ -4254,17 +4254,6 @@ bool PDFProgramController::isSameFile(const QString& left, const QString& right)
 #endif
 
     return !left.isEmpty() && !right.isEmpty() && normalizedPath(left).compare(normalizedPath(right), caseSensitivity) == 0;
-}
-
-bool PDFProgramController::isFileChangedOnDisk() const
-{
-    if (!m_pdfDocument || m_fileInfo.originalFileName.isEmpty())
-    {
-        return false;
-    }
-
-    const QFileInfo fileInfo(m_fileInfo.originalFileName);
-    return fileInfo.exists() && (fileInfo.size() != m_fileInfo.fileSize || fileInfo.lastModified() != m_fileInfo.lastModifiedTime);
 }
 
 void PDFProgramController::discardChanges()

@@ -418,6 +418,7 @@ public:
 
     /// Returns true, if the file of the document was changed (by another program, or by
     /// a command writing a new document), since it was read or saved.
+    /// A file with the same content and another time is not changed.
     bool isFileChangedOnDisk() const;
 
     /// The changes of the document will not be saved, the next opening of a document
@@ -787,10 +788,6 @@ private:
     /// \param question Question
     /// \param documentText Text from the document (address, file name)
     bool askForDocumentRequest(const QString& title, const QString& question, const QString& documentText);
-
-    /// Returns true, if the opened file was changed by another program since it was
-    /// opened or saved
-    bool isFileChangedOnDisk() const;
 
     /// Returns true, if the opened document contains a digital signature
     bool isDocumentSigned() const;
