@@ -352,6 +352,19 @@ public:
     /// Saves the libraries of the user as a job template (the dialog of the name and the folders is shown)
     bool saveAsTemplate();
 
+    /// Imports the items of a file into the library of the user: a file of the
+    /// takeoff items (*.json) or a spreadsheet (*.xlsx, *.csv) with a row for each
+    /// item (see PDFTakeoffItemLibrary::fromTable). Items imported again from the
+    /// same table are updated, not added twice.
+    /// \param fileName File
+    /// \param message Result (count of the items) or the error
+    /// \returns true, if the items were imported
+    bool importLibraryFile(const QString& fileName, QString* message);
+
+    /// Exports the library of the user into a file of the takeoff items (*.json),
+    /// an Excel workbook (*.xlsx) or a CSV file (*.csv) by the suffix of the file
+    bool exportLibraryFile(const QString& fileName, QString* errorMessage) const;
+
     /// Returns the tree of the items (used by the tests)
     QTreeWidget* getTreeWidget() const { return m_treeWidget; }
 
