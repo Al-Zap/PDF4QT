@@ -464,6 +464,23 @@ void EstimatorTest::editorHasNoEstimating()
     QVERIFY(m_started[0].first.endsWith("Pdf4QtEstimator"));
     QCOMPARE(m_started[0].second.back(), QDir::toNativeSeparators(fileName));
 
+    // Unsaved changes are saved without a question (a message box would block the test), then the estimator starts
+    {
+        pdf::PDFDocumentBuilder builder(controller->getDocument());
+        const pdf::PDFObjectReference page = controller->getDocument()->getCatalog()->getPage(0)->getPageReference();
+        builder.createAnnotationSquare(page, QRectF(50, 50, 60, 40), 1.0, Qt::yellow, Qt::black, "Title", "Subject", "Contents");
+        pdf::PDFDocumentPointer pointer(new pdf::PDFDocument(builder.build()));
+        controller->onDocumentModified(pdf::PDFModifiedDocument(std::move(pointer), controller->getOptionalContentActivity(), pdf::PDFModifiedDocument::Annotation));
+    }
+    QVERIFY(controller->hasUnsavedChanges());
+    const qint64 sizeBefore = QFileInfo(fileName).size();
+    m_started.clear();
+    action->trigger();
+    QVERIFY(!controller->hasUnsavedChanges());
+    QVERIFY(QFileInfo(fileName).size() != sizeBefore);
+    QCOMPARE(m_started.size(), size_t(1));
+    QCOMPARE(m_started[0].second.back(), QDir::toNativeSeparators(fileName));
+
     // The markups list of the editor does not price the takeoff
     markupsList->updateEstimate();
     QVERIFY(markupsList->getEstimate().lines.empty());
