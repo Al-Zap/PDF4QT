@@ -90,10 +90,28 @@ public:
     QTableWidget* getPropertiesTable() const { return m_propertiesTable; }
     QCheckBox* getRunCheckBox() const { return m_runCheckBox; }
 
+    QLineEdit* getSlopeEdit() const { return m_slopeEdit; }
+    QLineEdit* getDepthEdit() const { return m_depthEdit; }
+    QComboBox* getDepthUnitComboBox() const { return m_depthUnitComboBox; }
+    QLineEdit* getWidthEdit() const { return m_widthEdit; }
+    QComboBox* getWidthUnitComboBox() const { return m_widthUnitComboBox; }
+
 private:
     void updateWidgets();
     void updateColorButton();
     pdf::PDFTakeoffPropertyList getProperties() const;
+
+    /// Returns the row of the property in the table (case and spaces ignored), or -1
+    int findPropertyRow(const QString& propertyName) const;
+
+    /// Writes the value of a quick field (slope, depth, width) into its row of the table
+    void writeQuickField(const QString& propertyName, QLineEdit* valueEdit, QComboBox* unitComboBox);
+
+    /// Reads the quick fields from the rows of the table
+    void readQuickFields();
+
+    /// Updates the label describing the slope and the volume of the item
+    void updateSlopeVolumeLabel();
 
     pdf::PDFTakeoffItem m_item;
     QLineEdit* m_nameEdit;
@@ -106,8 +124,15 @@ private:
     QComboBox* m_assemblyComboBox;
     QCheckBox* m_runCheckBox;
     QLineEdit* m_descriptionEdit;
+    QLineEdit* m_slopeEdit;
+    QLineEdit* m_depthEdit;
+    QComboBox* m_depthUnitComboBox;
+    QLineEdit* m_widthEdit;
+    QComboBox* m_widthUnitComboBox;
+    QLabel* m_slopeVolumeLabel;
     QTableWidget* m_propertiesTable;
     QColor m_color;
+    bool m_updatingQuickFields = false;
 };
 
 /// Editor of a value of a property with a pick list: the cell of the table has the

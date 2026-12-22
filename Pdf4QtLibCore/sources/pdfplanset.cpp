@@ -316,6 +316,9 @@ void PDFPlanSetJob::apply(PDFMarkupsListItems& markups) const
 
         markup.takeoffProperties = getJobProperties(markup.takeoffItemId, markup.takeoffProperties);
     }
+
+    // Slopes can be job values too
+    PDFTakeoffSlope::applySlopes(markups);
 }
 
 PDFTakeoffItemList PDFPlanSetJob::getMarkupItems(const PDFMarkupsListItems& markups, const PDFTakeoffItemLibrary* library)
