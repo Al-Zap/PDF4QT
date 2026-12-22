@@ -641,7 +641,202 @@ public:
     ///        content is not used, the line is one pixel wide in any user space)
     /// \param thinPen Pen with the lighter color
     static bool createThinLinePen(const QPen& pen, PDFReal pageScale, QPen& thinPen);
+
+    /// Returns the distance of the rectangle from the outline of the polygon path, if the
+    /// rectangle lies inside of the path, otherwise a negative number. Only a single subpath
+    /// of lines is measured, a path with curves or more subpaths gives a negative number.
+    static PDFReal getDistanceInside(const QPainterPath& path, const QRectF& rectangle);
+
+    /// Returns the clip path cut by the rectangle (polygon of the lines of a single subpath),
+    /// an empty path, if the path is not such polygon
+    static QPainterPath getPolygonInRectangle(const QPainterPath& path, const QRectF& rectangle);
+
+    /// Returns the points of a single subpath of lines (closed), false for other paths
+    static bool getPolygon(const QPainterPath& path, QPolygonF& polygon);
+
+    /// Returns the distance of the line segment from the rectangle (zero, if they intersect)
+    static PDFReal getDistance(const QLineF& segment, const QRectF& rectangle);
+
+    /// Returns the smallest stretch of a vector by the matrix (zero for a perspective matrix)
+    static PDFReal getMinimalScale(const QTransform& matrix);
 };
+
+PDFReal PDFPrecompiledPageHelper::getDistance(const QLineF& segment, const QRectF& rectangle)
+{
+    const QPointF p1 = segment.p1();
+    const QPointF p2 = segment.p2();
+    if (rectangle.contains(p1) || rectangle.contains(p2))
+    {
+        return 0.0;
+    }
+
+    const std::array<QPointF, 4> corners = { rectangle.topLeft(), rectangle.topRight(), rectangle.bottomRight(), rectangle.bottomLeft() };
+    for (size_t i = 0; i < corners.size(); ++i)
+    {
+        const QLineF edge(corners[i], corners[(i + 1) % corners.size()]);
+        if (segment.intersects(edge, nullptr) == QLineF::BoundedIntersection)
+        {
+            return 0.0;
+        }
+    }
+
+    auto getPointSegmentDistance = [](const QPointF& point, const QPointF& a, const QPointF& b)
+    {
+        const QPointF ab = b - a;
+        const PDFReal lengthSquared = QPointF::dotProduct(ab, ab);
+        PDFReal t = lengthSquared > 0.0 ? QPointF::dotProduct(point - a, ab) / lengthSquared : 0.0;
+        t = qBound(0.0, t, 1.0);
+        const QPointF difference = point - (a + ab * t);
+        return std::hypot(difference.x(), difference.y());
+    };
+
+    auto getPointRectangleDistance = [&rectangle](const QPointF& point)
+    {
+        const PDFReal dx = std::max({ rectangle.left() - point.x(), 0.0, point.x() - rectangle.right() });
+        const PDFReal dy = std::max({ rectangle.top() - point.y(), 0.0, point.y() - rectangle.bottom() });
+        return std::hypot(dx, dy);
+    };
+
+    PDFReal distance = std::min(getPointRectangleDistance(p1), getPointRectangleDistance(p2));
+    for (const QPointF& corner : corners)
+    {
+        distance = std::min(distance, getPointSegmentDistance(corner, p1, p2));
+    }
+    return distance;
+}
+
+bool PDFPrecompiledPageHelper::getPolygon(const QPainterPath& path, QPolygonF& polygon)
+{
+    const int elementCount = path.elementCount();
+    if (elementCount < 3 || !path.elementAt(0).isMoveTo())
+    {
+        return false;
+    }
+
+    polygon.clear();
+    polygon.reserve(elementCount + 1);
+    for (int i = 0; i < elementCount; ++i)
+    {
+        const QPainterPath::Element element = path.elementAt(i);
+        if (i > 0 && !element.isLineTo())
+        {
+            return false;
+        }
+        polygon << QPointF(element.x, element.y);
+    }
+
+    // The polygon is closed (the fill of a path closes its subpaths)
+    if (polygon.front() != polygon.back())
+    {
+        polygon << polygon.front();
+    }
+
+    return true;
+}
+
+QPainterPath PDFPrecompiledPageHelper::getPolygonInRectangle(const QPainterPath& path, const QRectF& rectangle)
+{
+    QPolygonF polygon;
+    if (!rectangle.isValid() || !getPolygon(path, polygon))
+    {
+        return QPainterPath();
+    }
+
+    // Sutherland-Hodgman clipping by the four half planes of the rectangle. The area of
+    // the result is the area of the polygon in the rectangle (by any fill rule), parts
+    // joined along the edges of the rectangle add only edges without an area.
+    polygon.removeLast();
+    auto clipByHalfPlane = [&polygon](auto isInside, auto getIntersection)
+    {
+        QPolygonF result;
+        result.reserve(polygon.size() + 4);
+        for (qsizetype i = 0; i < polygon.size(); ++i)
+        {
+            const QPointF& current = polygon[i];
+            const QPointF& previous = polygon[(i + polygon.size() - 1) % polygon.size()];
+            const bool isCurrentInside = isInside(current);
+            const bool isPreviousInside = isInside(previous);
+            if (isCurrentInside != isPreviousInside)
+            {
+                result << getIntersection(previous, current);
+            }
+            if (isCurrentInside)
+            {
+                result << current;
+            }
+        }
+        polygon = std::move(result);
+    };
+
+    auto intersectX = [](const QPointF& a, const QPointF& b, PDFReal x)
+    {
+        const PDFReal t = (x - a.x()) / (b.x() - a.x());
+        return QPointF(x, a.y() + t * (b.y() - a.y()));
+    };
+    auto intersectY = [](const QPointF& a, const QPointF& b, PDFReal y)
+    {
+        const PDFReal t = (y - a.y()) / (b.y() - a.y());
+        return QPointF(a.x() + t * (b.x() - a.x()), y);
+    };
+
+    const PDFReal left = rectangle.left();
+    const PDFReal right = rectangle.right();
+    const PDFReal top = rectangle.top();
+    const PDFReal bottom = rectangle.bottom();
+    clipByHalfPlane([left](const QPointF& point) { return point.x() >= left; }, [&](const QPointF& a, const QPointF& b) { return intersectX(a, b, left); });
+    clipByHalfPlane([right](const QPointF& point) { return point.x() <= right; }, [&](const QPointF& a, const QPointF& b) { return intersectX(a, b, right); });
+    clipByHalfPlane([top](const QPointF& point) { return point.y() >= top; }, [&](const QPointF& a, const QPointF& b) { return intersectY(a, b, top); });
+    clipByHalfPlane([bottom](const QPointF& point) { return point.y() <= bottom; }, [&](const QPointF& a, const QPointF& b) { return intersectY(a, b, bottom); });
+
+    QPainterPath result;
+    result.setFillRule(path.fillRule());
+    if (polygon.size() < 3)
+    {
+        // Nothing of the polygon is in the rectangle, an empty clip draws nothing
+        result.addRect(QRectF());
+        return result;
+    }
+    result.addPolygon(polygon);
+    result.closeSubpath();
+    return result;
+}
+
+PDFReal PDFPrecompiledPageHelper::getDistanceInside(const QPainterPath& path, const QRectF& rectangle)
+{
+    QPolygonF polygon;
+    if (!rectangle.isValid() || !getPolygon(path, polygon))
+    {
+        return -1.0;
+    }
+
+    // No edge comes near the rectangle, so the rectangle lies in one part of the plane
+    // divided by the edges, it is inside, if its center is inside (by the fill rule)
+    PDFReal distance = std::numeric_limits<PDFReal>::infinity();
+    for (qsizetype i = 0; i + 1 < polygon.size(); ++i)
+    {
+        distance = std::min(distance, getDistance(QLineF(polygon[i], polygon[i + 1]), rectangle));
+        if (distance <= 0.0)
+        {
+            return -1.0;
+        }
+    }
+
+    return polygon.containsPoint(rectangle.center(), path.fillRule()) ? distance : -1.0;
+}
+
+PDFReal PDFPrecompiledPageHelper::getMinimalScale(const QTransform& matrix)
+{
+    if (matrix.type() == QTransform::TxProject)
+    {
+        return 0.0;
+    }
+
+    // Smaller singular value of the linear part of the matrix
+    const PDFReal sum = matrix.m11() * matrix.m11() + matrix.m12() * matrix.m12() + matrix.m21() * matrix.m21() + matrix.m22() * matrix.m22();
+    const PDFReal determinant = std::abs(matrix.m11() * matrix.m22() - matrix.m12() * matrix.m21());
+    const PDFReal discriminant = std::max(sum * sum - 4.0 * determinant * determinant, 0.0);
+    return std::sqrt(std::max((sum - std::sqrt(discriminant)) * 0.5, 0.0));
+}
 
 size_t PDFPrecompiledPageHelper::getHash(const QPainterPath& path)
 {
@@ -932,6 +1127,10 @@ void PDFPrecompiledPage::PathPaintData::updateBounds()
 void PDFPrecompiledPage::ClipData::updateBounds()
 {
     isRectangle = false;
+    contentMargin = -1.0;
+    contentCosmeticPenWidth = 0.0;
+    reducedClipPath = QPainterPath();
+    reducedClipMargin = -1.0;
 
     if (clipPath.isEmpty())
     {
@@ -1332,6 +1531,32 @@ void PDFPrecompiledPage::drawImpl(QPainter* painter,
                 const QPainterPath& clipPath = clipData.clipPath;
                 const bool isAxisAligned = currentMatrix.type() <= QTransform::TxScale;
 
+                // Plan sheets exported from CAD programs clip each object by the outline of
+                // its viewport and the raster engine converts each clip path to the spans
+                // of the clip region, which took most of the drawing time of such sheets.
+                // When the paths of the graphic state lie inside of the clip farther than
+                // two pixels (the antialiased edges of the clip and of the paths), the clip
+                // does not change the drawing. Otherwise the clip cut around the paths
+                // is set, if it is large enough, it has a much smaller region.
+                const QPainterPath* clipPathToSet = &clipPath;
+                if (clipData.contentMargin >= 0.0 || clipData.reducedClipMargin >= 0.0)
+                {
+                    const PDFReal scale = PDFPrecompiledPageHelper::getMinimalScale(currentMatrix);
+                    const PDFReal requiredMargin = 2.0 + clipData.contentCosmeticPenWidth;
+                    if (scale > 0.0 && clipData.contentMargin * scale >= requiredMargin)
+                    {
+                        // The state of the painter is still saved (it is cheap without a clip),
+                        // so the render hints of the paths do not leak out of the graphic state
+                        // (an image drawn without the antialiasing lies differently)
+                        savePainterState();
+                        break;
+                    }
+                    if (scale > 0.0 && clipData.reducedClipMargin >= 0.0 && clipData.reducedClipMargin * scale >= requiredMargin)
+                    {
+                        clipPathToSet = &clipData.reducedClipPath;
+                    }
+                }
+
                 if (isCullingEnabled)
                 {
                     if (cullState.visibleRect.isNull())
@@ -1367,7 +1592,7 @@ void PDFPrecompiledPage::drawImpl(QPainter* painter,
                 }
                 else
                 {
-                    painter->setClipPath(context.isolatePaths ? PDFPrecompiledPageHelper::createIsolatedCopy(clipPath) : clipPath, Qt::IntersectClip);
+                    painter->setClipPath(context.isolatePaths ? PDFPrecompiledPageHelper::createIsolatedCopy(*clipPathToSet) : *clipPathToSet, Qt::IntersectClip);
                 }
                 break;
             }
@@ -2169,8 +2394,139 @@ void PDFPrecompiledPage::removePathsOfOtherColors(const QColor& color, int toler
     m_instructions.erase(std::remove_if(m_instructions.begin(), m_instructions.end(), isRemoved), m_instructions.end());
 }
 
+void PDFPrecompiledPage::computeClipContentMargins()
+{
+    // Clip of a graphic state clips the paths following it until the graphic state is
+    // restored. Its margin is computed, when it clips only paths (no images, meshes and
+    // no changes of the matrix, so the paths are in the coordinates of the clip).
+    struct ClippedContent
+    {
+        size_t clipIndex = 0;
+        size_t depth = 0;
+        QRectF bounds;
+        PDFReal cosmeticPenWidth = 0.0;
+        bool hasBounds = false;
+        bool isMeasurable = true;
+    };
+
+    std::vector<ClippedContent> contents;
+    size_t depth = 0;
+
+    auto setNotMeasurable = [&contents]()
+    {
+        for (ClippedContent& content : contents)
+        {
+            content.isMeasurable = false;
+        }
+    };
+
+    auto finish = [this](const ClippedContent& content)
+    {
+        ClipData& clipData = m_clips[content.clipIndex];
+        if (!content.isMeasurable)
+        {
+            return;
+        }
+
+        if (!content.hasBounds)
+        {
+            // Nothing is drawn through the clip
+            clipData.contentMargin = std::numeric_limits<PDFReal>::max();
+            clipData.contentCosmeticPenWidth = 0.0;
+            return;
+        }
+
+        const PDFReal margin = PDFPrecompiledPageHelper::getDistanceInside(clipData.clipPath, content.bounds);
+        clipData.contentCosmeticPenWidth = content.cosmeticPenWidth;
+        clipData.contentMargin = margin;
+
+        // Paths cross the outline of the clip or they are close to it, the clip is cut by
+        // the bounds of the paths enlarged by a margin (2 % of the size of the clip), it is
+        // used, when the margin is at least two pixels
+        const PDFReal reducedMargin = 0.02 * std::max(clipData.bounds.width(), clipData.bounds.height());
+        const QRectF reducedRectangle = content.bounds.adjusted(-reducedMargin, -reducedMargin, reducedMargin, reducedMargin);
+        if (margin < reducedMargin && reducedMargin > 0.0 && !reducedRectangle.contains(clipData.bounds))
+        {
+            QPainterPath reducedClipPath = PDFPrecompiledPageHelper::getPolygonInRectangle(clipData.clipPath, reducedRectangle);
+            if (!reducedClipPath.isEmpty())
+            {
+                clipData.reducedClipPath = std::move(reducedClipPath);
+                clipData.reducedClipMargin = reducedMargin;
+            }
+        }
+    };
+
+    for (const Instruction& instruction : m_instructions)
+    {
+        switch (instruction.type)
+        {
+            case InstructionType::DrawPath:
+            {
+                const PathPaintData& data = m_paths[instruction.dataIndex];
+                if (data.bounds.isNull())
+                {
+                    setNotMeasurable();
+                    break;
+                }
+
+                for (ClippedContent& content : contents)
+                {
+                    content.bounds = content.hasBounds ? content.bounds.united(data.bounds) : data.bounds;
+                    content.hasBounds = true;
+                    if (data.isCosmeticPen)
+                    {
+                        content.cosmeticPenWidth = std::max(content.cosmeticPenWidth, data.cosmeticPenWidth);
+                    }
+                }
+                break;
+            }
+
+            case InstructionType::DrawImage:
+            case InstructionType::DrawMesh:
+            case InstructionType::SetWorldMatrix:
+                setNotMeasurable();
+                break;
+
+            case InstructionType::Clip:
+            {
+                // Clips of the page outside of the graphic states may be followed by
+                // content added later (redaction), they are not measured
+                if (depth > 0)
+                {
+                    ClippedContent content;
+                    content.clipIndex = instruction.dataIndex;
+                    content.depth = depth;
+                    contents.push_back(content);
+                }
+                break;
+            }
+
+            case InstructionType::SaveGraphicState:
+                ++depth;
+                break;
+
+            case InstructionType::RestoreGraphicState:
+            {
+                while (!contents.empty() && contents.back().depth == depth)
+                {
+                    finish(contents.back());
+                    contents.pop_back();
+                }
+                depth = depth > 0 ? depth - 1 : 0;
+                break;
+            }
+
+            case InstructionType::SetCompositionMode:
+            case InstructionType::Invalid:
+                break;
+        }
+    }
+}
+
 void PDFPrecompiledPage::optimize()
 {
+    computeClipContentMargins();
+
     // Pages are created, lookups of the shared data are no longer needed
     m_clipLookup = std::unordered_map<size_t, size_t>();
     m_penLookup = std::unordered_map<size_t, QPen>();
@@ -2287,6 +2643,7 @@ void PDFPrecompiledPage::finalize(qint64 compilingTimeNS, QList<PDFRenderError> 
             countedClips[hash] = i;
             m_memoryConsumptionEstimate += calculateQPathMemoryConsumption(clipPath);
         }
+        m_memoryConsumptionEstimate += calculateQPathMemoryConsumption(m_clips[i].reducedClipPath);
     }
     m_memoryConsumptionEstimate += m_penDataCount * PEN_DATA_SIZE;
     m_memoryConsumptionEstimate += m_brushDataCount * BRUSH_DATA_SIZE;

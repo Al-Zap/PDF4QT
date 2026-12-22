@@ -397,6 +397,10 @@ public:
                                                  PDFReal epsilon) const;
 
 private:
+    /// Computes the distance of the clipped paths from the outline of each clip of a graphic
+    /// state (\p ClipData::contentMargin), so a clip, whose paths lie inside of it, is not set
+    void computeClipContentMargins();
+
     struct PathPaintData
     {
         inline PathPaintData() = default;
@@ -455,6 +459,10 @@ private:
         QPainterPath clipPath;
         QRectF bounds; ///< Control point rectangle of the clip path
         bool isRectangle = false; ///< Clip path is an axis aligned rectangle equal to \p bounds
+        PDFReal contentMargin = -1.0; ///< Distance of the paths clipped by this clip from its outline (in the coordinates of the clip), negative, if they may cross it
+        PDFReal contentCosmeticPenWidth = 0.0; ///< Largest width of the cosmetic pens of the clipped paths (device pixels)
+        QPainterPath reducedClipPath; ///< Clip path cut around the clipped paths (if they cross the outline of the clip)
+        PDFReal reducedClipMargin = -1.0; ///< Distance of the clipped paths from the cut of \p reducedClipPath, negative, if there is none
     };
 
     struct PDF4QTLIBCORESHARED_EXPORT ImageData
