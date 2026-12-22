@@ -32,8 +32,13 @@
 #include "pdfmeshqualitysettings.h"
 #include "pdfutils.h"
 #include "pdfconstants.h"
+#include "pdfdocumentwriter.h"
+#include "pdfoperationcontrol.h"
+#include "pdftextlayoutgenerator.h"
+#include "pdfexecutionpolicy.h"
 #include "pdfdbgheap.h"
 
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -761,26 +766,142 @@ PDFPlanSetFileContent PDFPlanSetIndex::readContent(const PDFDocument* document, 
     content.worksheet = PDFEstimateWorksheet::load(document);
 
     // Sheets without a sheet number in the page label get it from the title block
-    if (detectSheetNames)
+    if (detectSheetNames && hasUnnamedSheet(content))
     {
-        const bool hasUnnamedSheet = std::any_of(content.sheetNames.cbegin(), content.sheetNames.cend(), [](const QString& name) { return getSheetKey(name).isEmpty(); });
-        if (hasUnnamedSheet)
-        {
-            const PDFSheetNames::SheetNames names = PDFSheetNames::findSheetNames(document, createTextLayouts(document));
-            for (int i = 0; i < content.sheetNames.size() && i < int(names.size()); ++i)
-            {
-                if (getSheetKey(content.sheetNames[i]).isEmpty() && !names[i].number.trimmed().isEmpty())
-                {
-                    content.sheetNames[i] = names[i].getName();
-                }
-            }
-        }
+        applyTitleBlockNames(content, findTitleBlockNames(document));
     }
 
     return content;
 }
 
-PDFTextLayoutStorage PDFPlanSetIndex::createTextLayouts(const PDFDocument* document)
+bool PDFPlanSetIndex::hasUnnamedSheet(const PDFPlanSetFileContent& content)
+{
+    return std::any_of(content.sheetNames.cbegin(), content.sheetNames.cend(), [](const QString& name) { return getSheetKey(name).isEmpty(); });
+}
+
+QStringList PDFPlanSetIndex::findTitleBlockNames(const PDFDocument* document, const PDFOperationControl* operationControl)
+{
+    if (!document)
+    {
+        return QStringList();
+    }
+
+    PDFTextLayoutStorage storage = createTextLayouts(document, operationControl);
+    if (PDFOperationControl::isOperationCancelled(operationControl))
+    {
+        return QStringList();
+    }
+
+    const PDFSheetNames::SheetNames names = PDFSheetNames::findSheetNames(document, storage);
+    QStringList result;
+    result.reserve(int(names.size()));
+    for (const PDFSheetNames::SheetName& name : names)
+    {
+        result << (name.number.trimmed().isEmpty() ? QString() : name.getName());
+    }
+    return result;
+}
+
+void PDFPlanSetIndex::applyTitleBlockNames(PDFPlanSetFileContent& content, const QStringList& titleBlockNames)
+{
+    for (int i = 0; i < content.sheetNames.size() && i < titleBlockNames.size(); ++i)
+    {
+        if (getSheetKey(content.sheetNames[i]).isEmpty() && !titleBlockNames[i].isEmpty())
+        {
+            content.sheetNames[i] = titleBlockNames[i];
+        }
+    }
+}
+
+QByteArray PDFPlanSetIndex::getDrawingKey(const PDFDocument* document, const QStringList& sheetNames)
+{
+    if (!document)
+    {
+        return QByteArray();
+    }
+
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    auto addData = [&hash](const QByteArray& data)
+    {
+        // Length first, so the concatenated parts are not ambiguous
+        const qint64 length = data.size();
+        hash.addData(QByteArrayView(reinterpret_cast<const char*>(&length), sizeof(length)));
+        hash.addData(data);
+    };
+    const PDFObjectStorage* storage = &document->getStorage();
+    auto getStream = [storage](const PDFObject& object) -> const PDFStream*
+    {
+        const PDFObject& dereferencedObject = storage->getObject(object);
+        return dereferencedObject.isStream() ? dereferencedObject.getStream() : nullptr;
+    };
+    auto addStream = [&addData](const PDFStream* stream)
+    {
+        // Raw (encoded) data are enough, the same data with another filter is not expected
+        addData(stream ? *stream->getContent() : QByteArray());
+    };
+
+    addData(sheetNames.join(QChar('\n')).toUtf8());
+
+    const PDFCatalog* catalog = document->getCatalog();
+    const size_t pageCount = catalog->getPageCount();
+    addData(QByteArray::number(qint64(pageCount)));
+
+    for (size_t pageIndex = 0; pageIndex < pageCount; ++pageIndex)
+    {
+        const PDFPage* page = catalog->getPage(pageIndex);
+        if (!page)
+        {
+            addData(QByteArray("-"));
+            continue;
+        }
+
+        const QRectF mediaBox = page->getMediaBox();
+        const QRectF cropBox = page->getCropBox();
+        addData(QStringLiteral("%1 %2 %3 %4 %5 %6 %7 %8 %9").arg(mediaBox.left()).arg(mediaBox.top()).arg(mediaBox.width()).arg(mediaBox.height())
+                                                           .arg(cropBox.left()).arg(cropBox.top()).arg(cropBox.width()).arg(cropBox.height())
+                                                           .arg(int(page->getPageRotation())).toLatin1());
+
+        // Content streams of the page
+        const PDFObject& contents = storage->getObject(page->getContents());
+        if (contents.isArray())
+        {
+            for (const PDFObject& item : *contents.getArray())
+            {
+                addStream(getStream(item));
+            }
+        }
+        else
+        {
+            addStream(getStream(contents));
+        }
+
+        // Resources and the form XObjects of the page (images are identified by their references)
+        const PDFObject resources = storage->getObject(page->getResources());
+        addData(PDFDocumentWriter::getSerializedObject(resources));
+        if (const PDFDictionary* resourcesDictionary = storage->getDictionaryFromObject(resources))
+        {
+            if (const PDFDictionary* xobjects = storage->getDictionaryFromObject(resourcesDictionary->get("XObject")))
+            {
+                for (size_t i = 0; i < xobjects->getCount(); ++i)
+                {
+                    const PDFStream* stream = getStream(xobjects->getValue(i));
+                    if (stream)
+                    {
+                        const PDFObject& subtype = storage->getObject(stream->getDictionary()->get("Subtype"));
+                        if (subtype.isName() && subtype.getString() == "Form")
+                        {
+                            addStream(stream);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    return hash.result();
+}
+
+PDFTextLayoutStorage PDFPlanSetIndex::createTextLayouts(const PDFDocument* document, const PDFOperationControl* operationControl)
 {
     PDFDocument* modifiableDocument = const_cast<PDFDocument*>(document);
     PDFOptionalContentActivity optionalContentActivity(document, OCUsage::View, nullptr);
@@ -795,7 +916,26 @@ PDFTextLayoutStorage PDFPlanSetIndex::createTextLayouts(const PDFDocument* docum
     iccProfileCache.setDocument(modifiedDocument);
     fontCache.setCacheShrinkEnabled(nullptr, false);
 
-    PDFTextLayoutStorage storage = PDFRedactSearch::createTextLayouts(document, &fontCache, &iccProfileCache, cms.get(), &optionalContentActivity, meshQualitySettings);
+    const PDFCatalog* catalog = document->getCatalog();
+    PDFTextLayoutStorage storage(catalog->getPageCount());
+
+    auto generateTextLayout = [&](PDFInteger pageIndex)
+    {
+        const PDFPage* page = catalog->getPage(pageIndex);
+        if (!page || PDFOperationControl::isOperationCancelled(operationControl))
+        {
+            storage.setTextLayout(pageIndex, PDFTextLayout());
+            return;
+        }
+
+        PDFTextLayoutGenerator generator(PDFRenderer::None, page, document, &fontCache, &iccProfileCache, cms.get(), &optionalContentActivity, QTransform(), meshQualitySettings);
+        generator.setOperationControl(operationControl);
+        generator.processContents();
+        storage.setTextLayout(pageIndex, generator.createTextLayout());
+    };
+
+    auto pageRange = PDFIntegerRange<PDFInteger>(0, catalog->getPageCount());
+    PDFExecutionPolicy::execute(PDFExecutionPolicy::Scope::Page, pageRange.begin(), pageRange.end(), generateTextLayout);
 
     fontCache.setCacheShrinkEnabled(nullptr, true);
     return storage;
@@ -822,6 +962,127 @@ PDFPlanSetFileContent PDFPlanSetIndex::readFile(const QString& fileName)
     content = readContent(document.data(), true);
     content.lastModified = fileInfo.lastModified();
     return content;
+}
+
+PDFPlanSetFileContent PDFPlanSetIndex::readFileQuickly(const QString& fileName, const PDFPlanSetSheetNameCache* cache, PDFDocumentPointer* document)
+{
+    PDFPlanSetFileContent content;
+    const QFileInfo fileInfo(fileName);
+    if (!fileInfo.exists())
+    {
+        content.errorMessage = tr("The file does not exist.");
+        return content;
+    }
+
+    QString errorMessage;
+    PDFDocumentPointer readDocument = PDFPlanSetIndex::readDocument(fileName, &errorMessage);
+    if (!readDocument)
+    {
+        content.errorMessage = errorMessage;
+        return content;
+    }
+
+    content = readContent(readDocument.data(), false);
+    content.lastModified = fileInfo.lastModified();
+
+    if (hasUnnamedSheet(content))
+    {
+        content.drawingKey = getDrawingKey(readDocument.data(), content.sheetNames);
+        std::optional<QStringList> titleBlockNames = cache ? cache->find(content.drawingKey) : std::nullopt;
+        if (titleBlockNames)
+        {
+            applyTitleBlockNames(content, *titleBlockNames);
+        }
+        else
+        {
+            content.titleBlockNamesPending = true;
+            if (document)
+            {
+                *document = std::move(readDocument);
+            }
+        }
+    }
+
+    return content;
+}
+
+void PDFPlanSetSheetNameCache::load(const QString& fileName)
+{
+    m_entries.clear();
+
+    QFile file(fileName);
+    if (!file.open(QFile::ReadOnly))
+    {
+        return;
+    }
+
+    const QJsonArray entries = QJsonDocument::fromJson(file.readAll()).object().value("entries").toArray();
+    for (const QJsonValue& value : entries)
+    {
+        const QJsonObject object = value.toObject();
+        Entry entry;
+        entry.key = QByteArray::fromHex(object.value("key").toString().toLatin1());
+        for (const QJsonValue& name : object.value("names").toArray())
+        {
+            entry.names << name.toString();
+        }
+
+        if (!entry.key.isEmpty())
+        {
+            insert(entry.key, entry.names);
+        }
+    }
+}
+
+bool PDFPlanSetSheetNameCache::save(const QString& fileName) const
+{
+    QJsonArray entries;
+    for (const Entry& entry : m_entries)
+    {
+        QJsonObject object;
+        object.insert("key", QString::fromLatin1(entry.key.toHex()));
+        object.insert("names", QJsonArray::fromStringList(entry.names));
+        entries.append(object);
+    }
+
+    QJsonObject root;
+    root.insert("format", 1);
+    root.insert("entries", entries);
+
+    QDir().mkpath(QFileInfo(fileName).absolutePath());
+    QSaveFile file(fileName);
+    if (!file.open(QFile::WriteOnly | QFile::Truncate))
+    {
+        return false;
+    }
+    file.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
+    return file.commit();
+}
+
+std::optional<QStringList> PDFPlanSetSheetNameCache::find(const QByteArray& key) const
+{
+    auto it = std::find_if(m_entries.cbegin(), m_entries.cend(), [&key](const Entry& entry) { return entry.key == key; });
+    if (it != m_entries.cend())
+    {
+        return it->names;
+    }
+    return std::nullopt;
+}
+
+void PDFPlanSetSheetNameCache::insert(const QByteArray& key, const QStringList& titleBlockNames)
+{
+    m_entries.erase(std::remove_if(m_entries.begin(), m_entries.end(), [&key](const Entry& entry) { return entry.key == key; }), m_entries.end());
+    m_entries.push_back(Entry{ key, titleBlockNames });
+
+    if (m_entries.size() > size_t(MAXIMUM_ENTRIES))
+    {
+        m_entries.erase(m_entries.begin(), std::next(m_entries.begin(), m_entries.size() - MAXIMUM_ENTRIES));
+    }
+}
+
+QString PDFPlanSetSheetNameCache::getDefaultFileName()
+{
+    return QDir(PDFSysUtils::getSharedApplicationDataDirectory()).filePath(QStringLiteral("plan-set-sheet-names.json"));
 }
 
 QString PDFPlanSetIndex::getSheetKey(const QString& sheetName)
