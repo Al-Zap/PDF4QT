@@ -536,6 +536,7 @@ QStringList PDFMarkupColumnSet::getBuiltInNames()
 {
     return { "Length", "Perimeter", "Area", "Count", "Angle",
              "LengthFt", "PerimeterFt", "AreaSqFt", "LengthM", "PerimeterM", "AreaSqM", "Drops",
+             "PlanLength", "PlanLengthFt", "PlanArea", "PlanAreaSqFt", "SlopePercent",
              "Page", "Type", "Subject", "Kind", "Sheet", "Space", "Layer", "Author", "Status", "Comment" };
 }
 
@@ -554,6 +555,11 @@ QString PDFMarkupColumnSet::getBuiltInDescription(const QString& name)
     if (key == "perimeterm") { return PDFTranslationContext::tr("Perimeter converted to meters"); }
     if (key == "areasqm") { return PDFTranslationContext::tr("Area converted to square meters"); }
     if (key == "drops") { return PDFTranslationContext::tr("Drops of a conduit / wire run - fixtures touched by the run"); }
+    if (key == "planlength") { return PDFTranslationContext::tr("Length measured on the plan (Length is along the slope of the takeoff item)"); }
+    if (key == "planlengthft") { return PDFTranslationContext::tr("Length measured on the plan converted to feet"); }
+    if (key == "planarea") { return PDFTranslationContext::tr("Area measured on the plan (Area is of the pitched surface of the takeoff item)"); }
+    if (key == "planareasqft") { return PDFTranslationContext::tr("Area measured on the plan converted to square feet"); }
+    if (key == "slopepercent") { return PDFTranslationContext::tr("Slope of the takeoff item in percent (0 = flat)"); }
     if (key == "page") { return PDFTranslationContext::tr("Page number"); }
     if (key == "type") { return PDFTranslationContext::tr("Type - fixture type of a count marker or the subject"); }
     if (key == "subject") { return PDFTranslationContext::tr("Subject of the markup"); }
@@ -598,6 +604,19 @@ PDFExpression::Value PDFMarkupColumnSet::getBuiltInValue(const PDFMarkupsListIte
     if (key == "perimeterm") { return perimeter(QStringLiteral("m")); }
     if (key == "areasqm") { return area(QStringLiteral("sq m")); }
     if (key == "drops") { return number(item.takeoffRun, PDFReal(item.drops)); }
+    if (key == "planlength") { return number(!std::isnan(item.planLength), item.planLength); }
+    if (key == "planarea") { return number(!std::isnan(item.planArea), item.planArea); }
+    if (key == "planlengthft")
+    {
+        PDFReal result = 0.0;
+        return !std::isnan(item.planLength) && PDFEstimator::convertLength(item.planLength, item.lengthUnit, QStringLiteral("ft"), result) ? Value::createNumber(result) : Value::createBlank();
+    }
+    if (key == "planareasqft")
+    {
+        PDFReal result = 0.0;
+        return !std::isnan(item.planArea) && PDFEstimator::convertArea(item.planArea, item.areaUnit, QStringLiteral("sq ft"), result) ? Value::createNumber(result) : Value::createBlank();
+    }
+    if (key == "slopepercent") { return Value::createNumber(item.slopeGrade * 100.0); }
     if (key == "page") { return Value::createNumber(PDFReal(item.pageIndex + 1)); }
 
     auto text = [](const QString& value) { return value.isEmpty() ? Value::createBlank() : Value::createText(value); };

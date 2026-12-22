@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "pdfplanset.h"
+#include "pdfbatchprocessor.h"
 #include "pdfplansetwidget.h"
 #include "pdfeditortabwindow.h"
 #include "pdfeditormainwindow.h"
@@ -76,7 +77,9 @@ private slots:
     void findInFiles();
     void replacePlan();
     void titleBlocksAndShxText();
+    void titleBlockNamesCache();
     void panelReadsFiles();
+    void panelReadsTitleBlocksLater();
     void panelUsesOpenTabs();
     void panelGoesToSheet();
     void panelFindsInAllFiles();
@@ -951,6 +954,87 @@ void PlanSetTest::titleBlocksAndShxText()
     QCOMPARE(plan.files[0].pairs[0].pageIndex, pdf::PDFInteger(1));
 }
 
+void PlanSetTest::titleBlockNamesCache()
+{
+    const QString fileName = writeDocument(m_directory.filePath("unlabeled-cache.pdf"), { { QString(), "SITE LIGHTING PLAN", { "A1" }, "E-301", "POLE BASE DETAIL" },
+                                                                                        { QString(), "DETAILS", { }, "E-302", QString() } });
+    QVERIFY(!fileName.isEmpty());
+
+    // Quick reading: the takeoff is complete, the title blocks are pending
+    pdf::PDFPlanSetSheetNameCache cache;
+    pdf::PDFDocumentPointer document;
+    const pdf::PDFPlanSetFileContent quickContent = pdf::PDFPlanSetIndex::readFileQuickly(fileName, &cache, &document);
+    QVERIFY(quickContent.isValid());
+    QVERIFY(quickContent.titleBlockNamesPending);
+    QVERIFY(!quickContent.drawingKey.isEmpty());
+    QVERIFY(quickContent.lastModified.isValid());
+    QCOMPARE(quickContent.markups.size(), size_t(1));
+    QCOMPARE(quickContent.sheetNames[0], QString("Page 1"));
+    QVERIFY(document);
+
+    // Cancelled reading of the title blocks gives no names
+    pdf::PDFBatchCancelToken cancel;
+    cancel.cancel();
+    QVERIFY(pdf::PDFPlanSetIndex::findTitleBlockNames(document.data(), &cancel).isEmpty());
+
+    const QStringList titleBlockNames = pdf::PDFPlanSetIndex::findTitleBlockNames(document.data());
+    QCOMPARE(titleBlockNames.size(), 2);
+    QVERIFY2(titleBlockNames[0].startsWith("E-301"), qPrintable(titleBlockNames[0]));
+    QVERIFY2(titleBlockNames[1].startsWith("E-302"), qPrintable(titleBlockNames[1]));
+
+    // The key of the drawings: the same for the same file and for new markups, another one for other drawings or labels
+    const QStringList labels = pdf::PDFMarkupsList::getSheetNames(document.data());
+    const QByteArray key = pdf::PDFPlanSetIndex::getDrawingKey(document.data(), labels);
+    QCOMPARE(key, quickContent.drawingKey);
+    QVERIFY(key != pdf::PDFPlanSetIndex::getDrawingKey(document.data(), { "E-1", "E-2" }));
+
+    pdf::PDFDocumentBuilder builder(document.data());
+    const pdf::PDFObjectReference page = document->getCatalog()->getPage(0)->getPageReference();
+    builder.createAnnotationSquare(page, QRectF(50, 50, 60, 40), 1.0, Qt::yellow, Qt::black, "Title", "Subject", "Contents");
+    const pdf::PDFDocument annotated = builder.build();
+    QCOMPARE(pdf::PDFPlanSetIndex::getDrawingKey(&annotated, labels), key);
+
+    const QString otherFileName = writeDocument(m_directory.filePath("unlabeled-other.pdf"), { { QString(), "SITE LIGHTING PLAN", { "A1" }, "E-301", "POLE BASE DETAIL" },
+                                                                                             { QString(), "DETAILS", { }, "E-303", QString() } });
+    pdf::PDFDocumentPointer otherDocument = pdf::PDFPlanSetIndex::readDocument(otherFileName, nullptr);
+    QVERIFY(otherDocument);
+    QVERIFY(pdf::PDFPlanSetIndex::getDrawingKey(otherDocument.data(), labels) != key);
+
+    // Names of the cache are used by the quick reading
+    cache.insert(key, titleBlockNames);
+    QVERIFY(cache.find(key).has_value());
+    QVERIFY(!cache.find(QByteArray("unknown")).has_value());
+
+    const QString cacheFileName = m_directory.filePath("cache/sheet-names.json");
+    QVERIFY(cache.save(cacheFileName));
+    pdf::PDFPlanSetSheetNameCache loadedCache;
+    loadedCache.load(cacheFileName);
+    QCOMPARE(loadedCache.getCount(), 1);
+    QCOMPARE(*loadedCache.find(key), titleBlockNames);
+
+    pdf::PDFDocumentPointer noDocument;
+    const pdf::PDFPlanSetFileContent cachedContent = pdf::PDFPlanSetIndex::readFileQuickly(fileName, &loadedCache, &noDocument);
+    QVERIFY(!cachedContent.titleBlockNamesPending);
+    QVERIFY(!noDocument);
+    QCOMPARE(cachedContent.sheetNames, pdf::PDFPlanSetIndex::readFile(fileName).sheetNames);
+
+    // A damaged file is an empty cache, the oldest entries are removed
+    QFile damaged(m_directory.filePath("cache/damaged.json"));
+    QVERIFY(damaged.open(QFile::WriteOnly));
+    damaged.write("{ not json");
+    damaged.close();
+    loadedCache.load(damaged.fileName());
+    QCOMPARE(loadedCache.getCount(), 0);
+
+    for (int i = 0; i < pdf::PDFPlanSetSheetNameCache::MAXIMUM_ENTRIES + 5; ++i)
+    {
+        loadedCache.insert(QByteArray::number(i), { QString::number(i) });
+    }
+    QCOMPARE(loadedCache.getCount(), pdf::PDFPlanSetSheetNameCache::MAXIMUM_ENTRIES);
+    QVERIFY(!loadedCache.find(QByteArray::number(0)).has_value());
+    QVERIFY(loadedCache.find(QByteArray::number(pdf::PDFPlanSetSheetNameCache::MAXIMUM_ENTRIES + 4)).has_value());
+}
+
 void PlanSetTest::panelReadsFiles()
 {
     createWindow();
@@ -1013,6 +1097,43 @@ void PlanSetTest::panelReadsFiles()
     action->trigger();
     QVERIFY(!m_window->isPlanSetVisible());
     QVERIFY(!action->isChecked());
+}
+
+void PlanSetTest::panelReadsTitleBlocksLater()
+{
+    const QString fileName = writeDocument(m_directory.filePath("unlabeled-panel.pdf"), { { QString(), "SITE LIGHTING PLAN", { "A1", "A1" }, "E-401", "POLE BASE DETAIL" },
+                                                                                        { QString(), "DETAILS", { }, "E-402", QString() } });
+    QVERIFY(!fileName.isEmpty());
+    QFile::remove(pdf::PDFPlanSetSheetNameCache::getDefaultFileName());
+
+    createWindow();
+    pdfviewer::PDFPlanSetWidget* widget = m_window->getPlanSetWidget();
+    QCOMPARE(widget->addFiles({ fileName }), 1);
+
+    // The takeoff is shown, the sheet numbers of the title blocks follow
+    QTRY_COMPARE_WITH_TIMEOUT(widget->getMarkups().size(), size_t(2), 20000);
+    widget->waitForBackgroundWork();
+    QVERIFY(!widget->isReadingTitleBlocks());
+    QCOMPARE(widget->getContents().size(), size_t(1));
+    QVERIFY(!widget->getContents()[0].titleBlockNamesPending);
+    QVERIFY2(widget->getSheets()[0].name.startsWith("E-401"), qPrintable(widget->getSheets()[0].name));
+    QVERIFY2(widget->getSheets()[1].name.startsWith("E-402"), qPrintable(widget->getSheets()[1].name));
+
+    // The names are remembered in the cache shared by the programs
+    pdf::PDFPlanSetSheetNameCache cache;
+    cache.load(pdf::PDFPlanSetSheetNameCache::getDefaultFileName());
+    QVERIFY(cache.find(widget->getContents()[0].drawingKey).has_value());
+
+    // The file saved again (by the editor) is read without reading the title blocks again
+    QFile file(fileName);
+    QVERIFY(file.open(QFile::ReadWrite));
+    QVERIFY(file.setFileTime(QDateTime::currentDateTime().addSecs(10), QFileDevice::FileModificationTime));
+    file.close();
+    widget->refresh();
+    QTRY_VERIFY_WITH_TIMEOUT(!widget->isRefreshing(), 20000);
+    QVERIFY(!widget->isReadingTitleBlocks());
+    QVERIFY(!widget->getContents()[0].titleBlockNamesPending);
+    QVERIFY2(widget->getSheets()[0].name.startsWith("E-401"), qPrintable(widget->getSheets()[0].name));
 }
 
 void PlanSetTest::panelUsesOpenTabs()

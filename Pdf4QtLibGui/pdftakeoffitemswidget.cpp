@@ -492,6 +492,48 @@ PDFTakeoffItemDialog::PDFTakeoffItemDialog(const pdf::PDFTakeoffItem& item,
     m_descriptionEdit = new QLineEdit(item.description, this);
     m_descriptionEdit->setObjectName("descriptionEdit");
 
+    // Slope, depth and width - quick fields of the properties of the same name
+    m_slopeEdit = new QLineEdit(this);
+    m_slopeEdit->setObjectName("slopeEdit");
+    m_slopeEdit->setPlaceholderText(tr("Flat - or 8%, 15°, 6/12, 3:1"));
+    m_slopeEdit->setToolTip(tr("Slope of the measured lines or areas: a percent (8%), an angle (15°), a pitch rise/run (6/12) "
+                               "or a ratio horizontal:vertical of civil drawings (3:1). Lengths are then measured along the slope "
+                               "(a trench down a grade, a ramp) and areas are areas of the pitched surface (a roof, an embankment); "
+                               "the plan values stay in PlanLength and PlanArea. A markup can have its own slope (Takeoff Inputs)."));
+
+    auto createUnitComboBox = [this](const QString& objectName)
+    {
+        QComboBox* comboBox = new QComboBox(this);
+        comboBox->setObjectName(objectName);
+        comboBox->setEditable(true);
+        comboBox->addItems({ QStringLiteral("in"), QStringLiteral("ft"), QStringLiteral("yd"), QStringLiteral("cm"), QStringLiteral("m") });
+        comboBox->setCurrentText(QStringLiteral("in"));
+        return comboBox;
+    };
+
+    m_depthEdit = new QLineEdit(this);
+    m_depthEdit->setObjectName("depthEdit");
+    m_depthEdit->setPlaceholderText(tr("Depth or thickness for a volume"));
+    m_depthEdit->setToolTip(tr("Depth of a trench or an excavation, thickness of a slab or of a paving. The takeoff gets the Volume "
+                               "(Area x Depth, or Length x Width x Depth) in cubic yards, or in cubic meters for a metric depth."));
+    m_depthUnitComboBox = createUnitComboBox("depthUnitComboBox");
+
+    m_widthEdit = new QLineEdit(this);
+    m_widthEdit->setObjectName("widthEdit");
+    m_widthEdit->setPlaceholderText(tr("Width of a trench or a footing"));
+    m_widthUnitComboBox = createUnitComboBox("widthUnitComboBox");
+
+    QHBoxLayout* depthLayout = new QHBoxLayout();
+    depthLayout->addWidget(m_depthEdit, 1);
+    depthLayout->addWidget(m_depthUnitComboBox);
+    QHBoxLayout* widthLayout = new QHBoxLayout();
+    widthLayout->addWidget(m_widthEdit, 1);
+    widthLayout->addWidget(m_widthUnitComboBox);
+
+    m_slopeVolumeLabel = new QLabel(this);
+    m_slopeVolumeLabel->setObjectName("slopeVolumeLabel");
+    m_slopeVolumeLabel->setWordWrap(true);
+
     QFormLayout* formLayout = new QFormLayout();
     formLayout->addRow(tr("Name:"), m_nameEdit);
     formLayout->addRow(tr("Folder:"), m_folderComboBox);
@@ -502,6 +544,10 @@ PDFTakeoffItemDialog::PDFTakeoffItemDialog(const pdf::PDFTakeoffItem& item,
     formLayout->addRow(tr("Marker size:"), m_markerSizeSpinBox);
     formLayout->addRow(tr("Assembly:"), m_assemblyComboBox);
     formLayout->addRow(QString(), m_runCheckBox);
+    formLayout->addRow(tr("Slope:"), m_slopeEdit);
+    formLayout->addRow(tr("Depth:"), depthLayout);
+    formLayout->addRow(tr("Width:"), widthLayout);
+    formLayout->addRow(QString(), m_slopeVolumeLabel);
     formLayout->addRow(tr("Description:"), m_descriptionEdit);
 
     // Properties and formulas
@@ -569,6 +615,14 @@ PDFTakeoffItemDialog::PDFTakeoffItemDialog(const pdf::PDFTakeoffItem& item,
     layout->addWidget(buttonBox);
 
     connect(m_kindComboBox, &QComboBox::currentIndexChanged, this, &PDFTakeoffItemDialog::updateWidgets);
+    readQuickFields();
+    connect(m_slopeEdit, &QLineEdit::textEdited, this, [this]() { writeQuickField(QString::fromLatin1(pdf::PDFTakeoffSlope::SLOPE_PROPERTY), m_slopeEdit, nullptr); });
+    connect(m_depthEdit, &QLineEdit::textEdited, this, [this]() { writeQuickField(QString::fromLatin1(pdf::PDFTakeoffSlope::DEPTH_PROPERTY), m_depthEdit, m_depthUnitComboBox); });
+    connect(m_depthUnitComboBox, &QComboBox::currentTextChanged, this, [this]() { writeQuickField(QString::fromLatin1(pdf::PDFTakeoffSlope::DEPTH_PROPERTY), m_depthEdit, m_depthUnitComboBox); });
+    connect(m_widthEdit, &QLineEdit::textEdited, this, [this]() { writeQuickField(QString::fromLatin1(pdf::PDFTakeoffSlope::WIDTH_PROPERTY), m_widthEdit, m_widthUnitComboBox); });
+    connect(m_widthUnitComboBox, &QComboBox::currentTextChanged, this, [this]() { writeQuickField(QString::fromLatin1(pdf::PDFTakeoffSlope::WIDTH_PROPERTY), m_widthEdit, m_widthUnitComboBox); });
+    connect(m_propertiesTable, &QTableWidget::itemChanged, this, &PDFTakeoffItemDialog::readQuickFields);
+    connect(m_propertiesTable->model(), &QAbstractItemModel::rowsRemoved, this, &PDFTakeoffItemDialog::readQuickFields);
     connect(m_runCheckBox, &QCheckBox::toggled, this, [this](bool checked)
     {
         // A new run gets the properties of the runs, which it does not have yet
@@ -661,6 +715,15 @@ void PDFTakeoffItemDialog::accept()
     {
         QMessageBox::warning(this, tr("Takeoff Item"), error);
         m_propertiesTable->setFocus();
+        return;
+    }
+
+    pdf::PDFReal grade = 0.0;
+    const QString slope = m_slopeEdit->text().trimmed();
+    if (!slope.startsWith(QChar('=')) && !pdf::PDFTakeoffSlope::parseSlope(slope, grade))
+    {
+        QMessageBox::warning(this, tr("Takeoff Item"), tr("The slope '%1' is not valid. Write it as a percent (8%), an angle (15°), a pitch (6/12) or a ratio horizontal:vertical (3:1).").arg(slope));
+        m_slopeEdit->setFocus();
         return;
     }
 
@@ -851,11 +914,152 @@ void PDFTakeoffInputsDialog::accept()
 
 void PDFTakeoffItemDialog::updateWidgets()
 {
-    const bool isCount = pdf::PDFTakeoffItemKind(m_kindComboBox->currentData().toInt()) == pdf::PDFTakeoffItemKind::Count;
+    const pdf::PDFTakeoffItemKind kind = pdf::PDFTakeoffItemKind(m_kindComboBox->currentData().toInt());
+    const bool isCount = kind == pdf::PDFTakeoffItemKind::Count;
     m_shapeComboBox->setEnabled(isCount);
     m_markerSizeSpinBox->setEnabled(isCount);
     m_lineWidthSpinBox->setEnabled(!isCount);
-    m_runCheckBox->setEnabled(pdf::PDFTakeoffItemKind(m_kindComboBox->currentData().toInt()) == pdf::PDFTakeoffItemKind::Length);
+    m_runCheckBox->setEnabled(kind == pdf::PDFTakeoffItemKind::Length);
+    m_slopeEdit->setEnabled(!isCount);
+    m_depthEdit->setEnabled(!isCount);
+    m_depthUnitComboBox->setEnabled(!isCount);
+    m_widthEdit->setEnabled(kind == pdf::PDFTakeoffItemKind::Length);
+    m_widthUnitComboBox->setEnabled(kind == pdf::PDFTakeoffItemKind::Length);
+    updateSlopeVolumeLabel();
+}
+
+int PDFTakeoffItemDialog::findPropertyRow(const QString& propertyName) const
+{
+    const QString key = propertyName.simplified().toCaseFolded().remove(QChar(' '));
+    for (int row = 0; row < m_propertiesTable->rowCount(); ++row)
+    {
+        QTableWidgetItem* item = m_propertiesTable->item(row, 0);
+        if (item && item->text().simplified().toCaseFolded().remove(QChar(' ')) == key)
+        {
+            return row;
+        }
+    }
+    return -1;
+}
+
+void PDFTakeoffItemDialog::writeQuickField(const QString& propertyName, QLineEdit* valueEdit, QComboBox* unitComboBox)
+{
+    if (m_updatingQuickFields)
+    {
+        return;
+    }
+
+    m_updatingQuickFields = true;
+    const QString value = valueEdit->text().trimmed();
+    const QString unit = unitComboBox ? unitComboBox->currentText().trimmed() : QString();
+    int row = findPropertyRow(propertyName);
+    if (value.isEmpty())
+    {
+        // A cleared field removes the property, unless it has a pick list
+        QTableWidgetItem* choicesItem = row >= 0 ? m_propertiesTable->item(row, 3) : nullptr;
+        if (row >= 0 && (!choicesItem || choicesItem->text().trimmed().isEmpty()))
+        {
+            m_propertiesTable->removeRow(row);
+        }
+        else if (row >= 0)
+        {
+            m_propertiesTable->item(row, 1)->setText(QString());
+        }
+    }
+    else
+    {
+        if (row < 0)
+        {
+            pdf::PDFTakeoffProperty property;
+            property.name = propertyName;
+            addProperty(property);
+            row = m_propertiesTable->rowCount() - 1;
+        }
+        m_propertiesTable->item(row, 1)->setText(value);
+        if (unitComboBox)
+        {
+            m_propertiesTable->item(row, 2)->setText(unit);
+        }
+    }
+    m_updatingQuickFields = false;
+    updateSlopeVolumeLabel();
+}
+
+void PDFTakeoffItemDialog::readQuickFields()
+{
+    if (m_updatingQuickFields)
+    {
+        return;
+    }
+
+    m_updatingQuickFields = true;
+    auto read = [this](const char* propertyName, QLineEdit* valueEdit, QComboBox* unitComboBox)
+    {
+        const int row = findPropertyRow(QString::fromLatin1(propertyName));
+        QTableWidgetItem* valueItem = row >= 0 ? m_propertiesTable->item(row, 1) : nullptr;
+        QTableWidgetItem* unitItem = row >= 0 ? m_propertiesTable->item(row, 2) : nullptr;
+        const QString value = valueItem ? valueItem->text().trimmed() : QString();
+        if (valueEdit->text().trimmed() != value)
+        {
+            valueEdit->setText(value);
+        }
+        if (unitComboBox && unitItem)
+        {
+            unitComboBox->setCurrentText(unitItem->text().trimmed());
+        }
+    };
+    read(pdf::PDFTakeoffSlope::SLOPE_PROPERTY, m_slopeEdit, nullptr);
+    read(pdf::PDFTakeoffSlope::DEPTH_PROPERTY, m_depthEdit, m_depthUnitComboBox);
+    read(pdf::PDFTakeoffSlope::WIDTH_PROPERTY, m_widthEdit, m_widthUnitComboBox);
+    m_updatingQuickFields = false;
+    updateSlopeVolumeLabel();
+}
+
+void PDFTakeoffItemDialog::updateSlopeVolumeLabel()
+{
+    if (!m_slopeVolumeLabel || !m_kindComboBox)
+    {
+        return;
+    }
+
+    const pdf::PDFTakeoffItemKind kind = pdf::PDFTakeoffItemKind(m_kindComboBox->currentData().toInt());
+    QStringList texts;
+    if (kind != pdf::PDFTakeoffItemKind::Count)
+    {
+        const QString slope = m_slopeEdit->text().trimmed();
+        pdf::PDFReal grade = 0.0;
+        if (!slope.isEmpty() && !slope.startsWith(QChar('=')))
+        {
+            if (!pdf::PDFTakeoffSlope::parseSlope(slope, grade))
+            {
+                texts << tr("The slope '%1' is not valid. Write it as 8%, 15°, 6/12 or 3:1.").arg(slope);
+            }
+            else if (grade > 0.0)
+            {
+                const QString factor = QString::number(pdf::PDFTakeoffSlope::getSlopeFactor(grade), 'f', 4);
+                texts << (kind == pdf::PDFTakeoffItemKind::Area ? tr("Slope %1: areas are multiplied by %2.").arg(pdf::PDFTakeoffSlope::getGradeText(grade), factor)
+                                                                : tr("Slope %1: lengths are multiplied by %2.").arg(pdf::PDFTakeoffSlope::getGradeText(grade), factor));
+            }
+        }
+
+        const pdf::PDFTakeoffPropertyList properties = getProperties();
+        const pdf::PDFTakeoffProperty volume = pdf::PDFTakeoffSlope::getVolumeProperty(properties, kind == pdf::PDFTakeoffItemKind::Length, kind == pdf::PDFTakeoffItemKind::Area,
+                                                                                         m_depthUnitComboBox->currentText().trimmed() == "m" || m_depthUnitComboBox->currentText().trimmed() == "cm");
+        if (!volume.name.isEmpty())
+        {
+            texts << tr("Volume %1 in %2.").arg(volume.value, volume.unit);
+        }
+        else if (!m_depthEdit->text().trimmed().isEmpty() && kind == pdf::PDFTakeoffItemKind::Length && m_widthEdit->text().trimmed().isEmpty())
+        {
+            texts << tr("Enter the width too for the volume of a length.");
+        }
+        else if (!m_depthEdit->text().trimmed().isEmpty() && std::any_of(properties.cbegin(), properties.cend(), [](const pdf::PDFTakeoffProperty& property) { return property.isFormula() && pdf::PDFTakeoffSlope::isVolumeUnit(property.unit); }))
+        {
+            texts << tr("The volume is given by the own formula of the item.");
+        }
+    }
+    m_slopeVolumeLabel->setText(texts.join(QChar(' ')));
+    m_slopeVolumeLabel->setVisible(!texts.isEmpty());
 }
 
 void PDFTakeoffItemDialog::updateColorButton()
