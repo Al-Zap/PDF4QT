@@ -1425,6 +1425,8 @@ void TakeoffItemsTest::slopeParsing()
     QVERIFY(qAbs(grade("6 / 12") - 0.5) < 1e-12);
     QVERIFY(qAbs(grade("3:1") - 1.0 / 3.0) < 1e-12);    // 3 horizontal to 1 vertical
     QVERIFY(qAbs(grade("2:1") - 0.5) < 1e-12);
+    QVERIFY(qAbs(grade("6:12") - 0.5) < 1e-12);         // roof pitch written with a colon
+    QVERIFY(qAbs(grade("1:12") - 1.0 / 12.0) < 1e-12);  // ramp
     QCOMPARE(grade("0"), 0.0);
 
     for (const char* invalid : { "abc", "6/0", "0:1", "90°", "-5%", "1/2/3", "6/x", "x°" })
@@ -1543,6 +1545,28 @@ void TakeoffItemsTest::slopeAndVolume()
     QVERIFY(qAbs(rampItem->length - 2.0 * std::sqrt(1.0 + 1.0 / 9.0)) < 2e-3);
     PDFTakeoffSlope::applySlopes(items);
     QVERIFY(qAbs(findItem(items, test.length)->length - 2.0 * std::sqrt(1.0 + 1.0 / 9.0)) < 2e-3);
+
+    // A number is in the unit of the property, a downhill slope is as long as the uphill one
+    items = PDFMarkupsList::collect(&document);
+    for (PDFMarkupsListItem& item : items)
+    {
+        if (item.annotation == test.length)
+        {
+            item.takeoffInputs.clear();
+            item.takeoffProperties = { { "Slope", "45", "deg" } };
+        }
+    }
+    PDFTakeoffSlope::applySlopes(items);
+    QVERIFY(qAbs(findItem(items, test.length)->length - 2.0 * std::sqrt(2.0)) < 2e-3);
+    for (PDFMarkupsListItem& item : items)
+    {
+        if (item.annotation == test.length)
+        {
+            item.takeoffProperties = { { "Slope", "-100", "%" } };
+        }
+    }
+    PDFTakeoffSlope::applySlopes(items);
+    QVERIFY(qAbs(findItem(items, test.length)->length - 2.0 * std::sqrt(2.0)) < 2e-3);
 
     // Invalid slope is ignored (flat)
     {
@@ -1918,6 +1942,8 @@ void TakeoffItemsTest::editorWindow()
         return QString("<missing>");
     };
     QCOMPARE(widget->getTreeWidget()->headerItem()->text(pdfviewer::PDFTakeoffItemsWidget::QuantityColumn), QString("Quantity"));
+    QVERIFY(widget->getTreeWidget()->isColumnHidden(pdfviewer::PDFTakeoffItemsWidget::KindColumn));
+    QCOMPARE(widget->getTreeWidget()->textElideMode(), Qt::ElideMiddle);
     QTRY_COMPARE(widget->getQuantityText(pole.id), QString("2"));
     QCOMPARE(getQuantityCell(pole.id), QString("2"));
     QCOMPARE(getQuantityCell("Site Lighting/Poles"), QString("2"));
@@ -2257,6 +2283,32 @@ void TakeoffItemsTest::tableImport()
         QCOMPARE(other->properties.size(), item.properties.size());
     }
 
+    // The same property in other units has its own column (3 ft is not written as 3 in)
+    PDFTakeoffItemLibrary unitLibrary;
+    PDFTakeoffItem slab = createItem("Slab", PDFTakeoffItemKind::Area);
+    slab.properties = { { "Depth", "4", "in" } };
+    PDFTakeoffItem footing = createItem("Footing", PDFTakeoffItemKind::Length);
+    footing.properties = { { "Depth", "3", "ft" }, { "Width", "2", "ft" } };
+    unitLibrary.items = { slab, footing };
+    const std::vector<QStringList> unitTable = unitLibrary.toTable(nullptr);
+    QVERIFY(unitTable.front().contains("Depth (in)"));
+    QVERIFY(unitTable.front().contains("Depth (ft)"));
+    const PDFTakeoffItemLibrary unitReimported = PDFTakeoffItemLibrary::fromTable(unitTable, nullptr, &errorMessage, &skippedRows);
+    for (const PDFTakeoffItem& item : unitLibrary.items)
+    {
+        const PDFTakeoffItem* other = unitReimported.findItemByName(item.name);
+        QVERIFY(other);
+        QCOMPARE(other->properties, item.properties);
+    }
+
+    // Units of volumes and of large areas
+    const PDFTakeoffItemLibrary volumes = PDFTakeoffItemLibrary::fromTable({ { "Name", "Unit", "Width (in)", "Depth (in)" },
+                                                                             { "Slab", "CY", "", "6" }, { "Footing", "C.Y.", "24", "12" }, { "Seeding", "Acre", "", "" } }, nullptr, &errorMessage);
+    QCOMPARE(volumes.items.size(), size_t(3));
+    QCOMPARE(volumes.items[0].kind, PDFTakeoffItemKind::Area);
+    QCOMPARE(volumes.items[1].kind, PDFTakeoffItemKind::Length);
+    QCOMPARE(volumes.items[2].kind, PDFTakeoffItemKind::Area);
+
     // Description as the name, when there is no name column
     const PDFTakeoffItemLibrary byDescription = PDFTakeoffItemLibrary::fromTable({ { "Description", "Unit" }, { "Curb", "LF" } }, nullptr, &errorMessage);
     QCOMPARE(byDescription.items.size(), size_t(1));
@@ -2322,6 +2374,46 @@ void TakeoffItemsTest::tableImportExportFiles()
         QCOMPARE(widget.getLibrary().items.size(), size_t(2));
         QCOMPARE(widget.getLibrary().findItem(trench.id)->findProperty("Depth")->value, QString("30"));
         QVERIFY(message.contains("1 takeoff items updated"));
+    }
+
+    // A short list of names and depths changes only the depths: kind, color, marker and assembly of the items stay
+    {
+        PDFTakeoffItemLibrary styledLibrary;
+        PDFTakeoffItem duct = createItem("Ductbank", PDFTakeoffItemKind::Length);
+        duct.color = QColor(0, 128, 0);
+        duct.assemblyId = "own-assembly";
+        duct.run = true;
+        duct.properties.push_back({ "Depth", "24", "in" });
+        PDFTakeoffItem base = createItem("Base", PDFTakeoffItemKind::Count);
+        base.shape = PDFTakeoffMarkerShape::Square;
+        base.markerSize = 20.0;
+        styledLibrary.items = { duct, base };
+        widget.setLibrary(styledLibrary);
+
+        const QString fileName = directory.filePath("depths.csv");
+        QFile file(fileName);
+        QVERIFY(file.open(QFile::WriteOnly));
+        file.write("Name,Depth (in)\nDuctbank,36\nBase,60\n");
+        file.close();
+
+        QString message;
+        QVERIFY2(widget.importLibraryFile(fileName, &message), qPrintable(message));
+        styledLibrary.items[0].properties[0].value = "36";
+        styledLibrary.items[1].properties.push_back({ "Depth", "60", "in" });
+        const PDFTakeoffItemLibrary imported = widget.getLibrary();
+        QCOMPARE(imported.items.size(), size_t(2));
+        for (const PDFTakeoffItem& item : styledLibrary.items)
+        {
+            const PDFTakeoffItem* other = imported.findItem(item.id);
+            QVERIFY(other);
+            QCOMPARE(other->kind, item.kind);
+            QCOMPARE(other->color, item.color);
+            QCOMPARE(other->shape, item.shape);
+            QCOMPARE(other->markerSize, item.markerSize);
+            QCOMPARE(other->run, item.run);
+            QCOMPARE(other->properties, item.properties);
+        }
+        QCOMPARE(imported.findItem(duct.id)->assemblyId, duct.assemblyId);
     }
 
     // A file without takeoff items

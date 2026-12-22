@@ -530,6 +530,15 @@ void ReportTemplateTest::workbook()
     QVERIFY(last.back().text.startsWith("H"));
     QVERIFY(last.back().text.contains("+SUM(H"));
 
+    // Without the column Total there is nothing to sum (not the labor hours), the total is a number
+    PDFReportTemplate templateWithoutTotal = createTemplate(PDFReportKind::Estimate, PDFReportGrouping::None);
+    templateWithoutTotal.columns = QStringList{ "item", "laborHours" };
+    const PDFXlsxWorkbook workbookWithoutTotal = PDFReportGenerator::createWorkbook(createReport(templateWithoutTotal, library));
+    const PDFXlsxWorkbook::Row& lastWithoutTotal = workbookWithoutTotal.getSheets().front().rows.back();
+    QCOMPARE(lastWithoutTotal.front().text, QString("Total"));
+    QCOMPARE(lastWithoutTotal.back().type, PDFXlsxWorkbook::Cell::Type::Number);
+    QCOMPARE(lastWithoutTotal.back().value, 5975.0 + 487.5);
+
     // The file is a valid package
     const QString fileName = m_temporaryDirectory.filePath("report.xlsx");
     QString errorMessage;

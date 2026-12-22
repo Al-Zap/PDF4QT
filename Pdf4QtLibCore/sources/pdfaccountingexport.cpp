@@ -24,6 +24,7 @@
 #include "pdfestimate.h"
 
 #include <QDir>
+#include <QRegularExpression>
 #include <QSaveFile>
 
 #include <cmath>
@@ -89,8 +90,41 @@ public:
         text.replace(QLatin1Char('\t'), QLatin1Char(' '));
         text.replace(QLatin1Char('\r'), QLatin1Char(' '));
         text.replace(QLatin1Char('\n'), QLatin1Char(' '));
+
+        // Inches of the conduit sizes stay inches (2" PVC = 2 in PVC, never 2' PVC)
+        static const QRegularExpression inchExpression(QStringLiteral("([\\d\u00BC-\u00BE])\\s*(?:\"|\u2033|\u201D|'')(?=(\\w?))"));
+        QRegularExpressionMatch match = inchExpression.match(text);
+        while (match.hasMatch())
+        {
+            text.replace(match.capturedStart(), match.capturedLength(), match.captured(1) + (match.captured(2).isEmpty() ? QStringLiteral(" in") : QStringLiteral(" in ")));
+            match = inchExpression.match(text);
+        }
         text.replace(QLatin1Char('"'), QLatin1Char('\''));
         return text.simplified();
+    }
+
+    /// Text in the Windows code page 1252, other characters are replaced by similar ones
+    static QByteArray toWindowsText(const QString& text)
+    {
+        static const std::map<char16_t, const char*> replacements = {
+            { u'\u20AC', "\x80" }, { u'\u2026', "\x85" }, { u'\u2018', "\x91" }, { u'\u2019', "\x92" }, { u'\u201C', "\x93" }, { u'\u201D', "\x94" },
+            { u'\u2022', "\x95" }, { u'\u2013', "\x96" }, { u'\u2014', "\x97" }, { u'\u2122', "\x99" }, { u'\u2032', "'" }, { u'\u2033', " in" },
+            { u'\u2010', "-" }, { u'\u2011', "-" }, { u'\u2212', "-" }, { u'\u2264', "<=" }, { u'\u2265', ">=" }, { u'\u2205', "\xD8" }, { u'\u2300', "\xD8" } };
+        QByteArray result;
+        result.reserve(text.size());
+        for (const QChar& character : text)
+        {
+            auto it = replacements.find(character.unicode());
+            if (it != replacements.cend())
+            {
+                result += it->second;
+            }
+            else
+            {
+                result += character.unicode() < 0x80 || (character.unicode() >= 0xA0 && character.unicode() <= 0xFF) ? char(character.unicode()) : '?';
+            }
+        }
+        return result;
     }
 
     static QString csvField(const Cell& cell)
@@ -278,8 +312,10 @@ std::vector<PDFAccountingLine> PDFAccountingExport::createLines(const PDFWorkshe
             line.takeoffLabel = row.takeoffLabel;
             line.costCode = !settings.costCode.isEmpty() ? settings.costCode : (!row.phase.isEmpty() ? row.phase : (!row.takeoffLabel.isEmpty() ? row.takeoffLabel : itemText));
             line.category = row.category;
-            line.quantity = row.quantity > 0.0 ? row.quantity : 1.0;
-            line.unit = row.quantity > 0.0 ? row.unit : QString();
+            // The quantity as it is written, so the price multiplied by it is the amount
+            const PDFReal quantity = std::round(row.quantity * 1e4) / 1e4;
+            line.quantity = quantity > 0.0 ? quantity : 1.0;
+            line.unit = quantity > 0.0 ? row.unit : QString();
             line.cost = part.sign * row.total;
             line.unitCost = line.cost / line.quantity;
             line.amount = PDFAccountingExportHelper::roundCents(line.cost * factor);
@@ -403,16 +439,16 @@ QByteArray PDFAccountingExport::createIif(const PDFWorksheetResult& result, cons
     addRow({ "!TRNS", "TRNSID", "TRNSTYPE", "DATE", "ACCNT", "NAME", "AMOUNT", "DOCNUM", "MEMO" });
     addRow({ "!SPL", "SPLID", "TRNSTYPE", "DATE", "ACCNT", "NAME", "AMOUNT", "DOCNUM", "MEMO", "QNTY", "PRICE", "INVITEM", "TAXABLE" });
     addRow({ "!ENDTRNS" });
-    addRow({ "TRNS", QString(), "ESTIMATE", date, "Estimates", customer, Helper::formatAmount(total), documentNumber, Helper::iifText(job.projectName) });
+    addRow({ "TRNS", QString(), "ESTIMATES", date, "Estimates", customer, Helper::formatAmount(total), documentNumber, Helper::iifText(job.projectName) });
     for (const PDFAccountingLine& line : lines)
     {
-        addRow({ "SPL", QString(), "ESTIMATE", date, incomeAccount, QString(), Helper::formatAmount(-line.amount), documentNumber,
+        addRow({ "SPL", QString(), "ESTIMATES", date, incomeAccount, QString(), Helper::formatAmount(-line.amount), documentNumber,
                  Helper::iifText(line.description), Helper::formatNumber(-line.quantity, 4), Helper::formatNumber(line.getUnitPrice(), 5), line.item, "N" });
     }
     addRow({ "ENDTRNS" });
 
     // QuickBooks Desktop reads the IIF files in the code page of Windows
-    return (rows.join(QStringLiteral("\r\n")) + QStringLiteral("\r\n")).toLatin1();
+    return Helper::toWindowsText(rows.join(QStringLiteral("\r\n")) + QStringLiteral("\r\n"));
 }
 
 QByteArray PDFAccountingExport::createQuickBooksOnlineEstimate(const PDFWorksheetResult& result, const PDFWorksheetJob& job, const PDFAccountingExportSettings& settings)

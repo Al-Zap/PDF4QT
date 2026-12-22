@@ -41,6 +41,7 @@
 #include "pdfwidgetutils.h"
 #include "pdfbookmarkui.h"
 #include "pdfwidgetannotation.h"
+#include "pdfsheetreplace.h"
 
 #include <QMenu>
 #include <QComboBox>
@@ -1057,6 +1058,12 @@ void PDFSidebarWidget::updateNotes()
                 }
 
                 const pdf::PDFMarkupAnnotation* markupAnnotation = pageAnnotation.annotation->asMarkupAnnotation();
+
+                // Invisible text of the drawing (AutoCAD SHX fonts) is not a comment
+                if (pdf::PDFSheetReplace::isDrawingAnnotation(markupAnnotation))
+                {
+                    continue;
+                }
 
                 // Review states (Accepted, Completed, ...) are hidden replies, which store
                 // the status of a markup, they are not comments (see the markups list)
