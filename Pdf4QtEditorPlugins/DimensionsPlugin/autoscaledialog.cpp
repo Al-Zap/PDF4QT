@@ -29,6 +29,7 @@
 #include "pdfexecutionpolicy.h"
 
 #include <QComboBox>
+#include <QLocale>
 #include <algorithm>
 #include <numeric>
 #include <QDialogButtonBox>
@@ -69,8 +70,36 @@ AutoScaleDialog::AutoScaleDialog(QWidget* parent, std::vector<Sheet> sheets) :
 
     const QColor warningColor(192, 0, 0);
 
+    m_needsChoice.assign(m_sheets.size(), false);
+
     for (int row = 0; row < int(m_sheets.size()); ++row)
     {
+        // A ratio of a plan drawn in feet (SCALE: 1:20) is often 1" = 20': both readings are offered
+        const bool isRatioUnclear = isRatioInFeetPossible(m_sheets[row].scale);
+        QStringList foundTexts;
+        if (const pdf::PDFSheetScale::Note* note = m_sheets[row].scale.getProposedNote())
+        {
+            foundTexts << note->text;
+        }
+        for (const pdf::PDFSheetScale::Note& note : m_sheets[row].scale.notes)
+        {
+            if (!foundTexts.contains(note.text))
+            {
+                foundTexts << note.text;
+            }
+        }
+        if (isRatioUnclear)
+        {
+            pdf::PDFSheetScale::Note note = *m_sheets[row].scale.getProposedNote();
+            const pdf::PDFReal ratio = note.getRatio();
+            note.isRatio = false;
+            note.paperValue = 1.0;
+            note.paperUnit = "in";
+            note.realValue = ratio;
+            note.realUnit = "ft";
+            m_sheets[row].scale.notes.push_back(std::move(note));
+        }
+
         const Sheet& sheet = m_sheets[row];
         const pdf::PDFSheetScale::SheetScale& sheetScale = sheet.scale;
         const pdf::PDFSheetScale::Note* proposed = sheetScale.getProposedNote();
@@ -79,18 +108,6 @@ AutoScaleDialog::AutoScaleDialog(QWidget* parent, std::vector<Sheet> sheets) :
         m_table->setItem(row, SheetColumn, new QTableWidgetItem(sheetText));
 
         // Texts of the notes of the sheet, the proposed one first
-        QStringList foundTexts;
-        if (proposed)
-        {
-            foundTexts << proposed->text;
-        }
-        for (const pdf::PDFSheetScale::Note& note : sheetScale.notes)
-        {
-            if (!foundTexts.contains(note.text))
-            {
-                foundTexts << note.text;
-            }
-        }
         QTableWidgetItem* foundItem = new QTableWidgetItem(foundTexts.join(QLatin1String("; ")));
         foundItem->setToolTip(foundTexts.join(QChar('\n')));
         m_table->setItem(row, FoundColumn, foundItem);
@@ -126,6 +143,12 @@ AutoScaleDialog::AutoScaleDialog(QWidget* parent, std::vector<Sheet> sheets) :
         const bool isSameAsCurrent = proposed && sheet.isCurrentScaleSet && sheet.currentScale.isValid() &&
                                      pdf::PDFSheetScale::isSameRatio(proposed->getRatio(), sheet.currentScale.getScaleFactor());
 
+        // A scale set by the user for this sheet (typed or calibrated) is not replaced without asking
+        const bool isOwnScaleKept = proposed && !isSameAsCurrent && sheet.isCurrentScaleOfSheet && !sheet.hasDrawingScale;
+
+        // The scale of the sheet is not certain, the user chooses it
+        bool needsChoice = false;
+
         // Status of the sheet
         QStringList status;
         bool isWarning = false;
@@ -139,6 +162,11 @@ AutoScaleDialog::AutoScaleDialog(QWidget* parent, std::vector<Sheet> sheets) :
             {
                 status << tr("Not to scale");
                 isWarning = true;
+
+                if (sheetScale.hasMoreScales)
+                {
+                    status << tr("The scales found belong to the details, use Scale Region for them");
+                }
             }
             else if (!sheet.hasText)
             {
@@ -162,6 +190,32 @@ AutoScaleDialog::AutoScaleDialog(QWidget* parent, std::vector<Sheet> sheets) :
                 status << tr("The drawing defines its scale, the note differs");
                 isWarning = true;
             }
+            else if (isOwnScaleKept)
+            {
+                status << tr("This sheet has its own scale, which differs from the note. It is kept, choose the scale of the note to replace it");
+                isWarning = true;
+            }
+
+            if (sheetScale.isAmbiguous)
+            {
+                status << tr("More scales on the sheet are equally likely, choose the scale of the plan");
+                needsChoice = true;
+            }
+            else if (sheetScale.isContradictedByScaleBar)
+            {
+                status << tr("A scale bar of the sheet measures another scale than the note (a reduced print?), choose the scale");
+                needsChoice = true;
+            }
+            else if (sheetScale.isWeak)
+            {
+                status << tr("The scale is written inside of a sentence, check it and choose it");
+                needsChoice = true;
+            }
+            else if (isRatioUnclear)
+            {
+                status << tr("Written as a ratio, which can also mean 1 in = %1 ft, choose the scale").arg(QLocale().toString(proposed->getRatio(), 'g', 6));
+                needsChoice = true;
+            }
 
             if (proposed->isRecognized)
             {
@@ -177,15 +231,20 @@ AutoScaleDialog::AutoScaleDialog(QWidget* parent, std::vector<Sheet> sheets) :
                 status << tr("Confirmed by the scale bar");
             }
 
-            if (sheetScale.hasMoreScales)
+            if (sheetScale.hasMoreScales && !sheetScale.isAmbiguous)
             {
                 status << tr("More scales on the sheet, use Scale Region for the details");
             }
         }
 
-        // The proposed scale is selected, unless the sheet has it already, or the drawing
-        // defines its own scale (CAD viewports are exact)
-        comboBox->setCurrentIndex((comboBox->count() > 1 && !isSameAsCurrent && !sheet.hasDrawingScale) ? 1 : 0);
+        needsChoice = needsChoice && !isSameAsCurrent && !sheet.hasDrawingScale && !isOwnScaleKept;
+        isWarning = isWarning || needsChoice;
+        m_needsChoice[row] = needsChoice;
+
+        // The proposed scale is selected, unless the sheet has it already, the drawing
+        // defines its own scale (CAD viewports are exact), the user has set another scale
+        // for this sheet, or the scale is not certain
+        comboBox->setCurrentIndex((comboBox->count() > 1 && proposed && !isSameAsCurrent && !sheet.hasDrawingScale && !isOwnScaleKept && !needsChoice) ? 1 : 0);
         comboBox->setEnabled(comboBox->count() > 1);
         connect(comboBox, &QComboBox::currentIndexChanged, this, &AutoScaleDialog::updateSummary);
         m_table->setCellWidget(row, ScaleColumn, comboBox);
@@ -308,6 +367,28 @@ AutoScaleDialog::~AutoScaleDialog() = default;
 QComboBox* AutoScaleDialog::getScaleComboBox(int row) const
 {
     return qobject_cast<QComboBox*>(m_table->cellWidget(row, ScaleColumn));
+}
+
+bool AutoScaleDialog::isRatioInFeetPossible(const pdf::PDFSheetScale::SheetScale& sheetScale)
+{
+    const pdf::PDFSheetScale::Note* proposed = sheetScale.getProposedNote();
+    if (!proposed || !proposed->isRatio || sheetScale.isConfirmedByScaleBar)
+    {
+        return false;
+    }
+
+    // Engineering scales of the plans in feet: 1" = 10', 20', 30', 40', 50', 60', 100', 200'
+    const pdf::PDFReal ratio = proposed->getRatio();
+    static constexpr pdf::PDFReal ENGINEERING_SCALES[] = { 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 100.0, 200.0 };
+    const bool isEngineeringScale = std::any_of(std::begin(ENGINEERING_SCALES), std::end(ENGINEERING_SCALES), [ratio](pdf::PDFReal value) { return qFuzzyCompare(value, ratio); });
+    if (!isEngineeringScale)
+    {
+        return false;
+    }
+
+    // Feet or inches on the sheet, or a user measuring in feet
+    const bool hasImperialNote = std::any_of(sheetScale.notes.cbegin(), sheetScale.notes.cend(), [](const pdf::PDFSheetScale::Note& note) { return note.isValid() && (note.paperUnit == "in" || note.realUnit == "ft"); });
+    return hasImperialNote || QLocale().measurementSystem() != QLocale::MetricSystem;
 }
 
 DimensionScale AutoScaleDialog::createScale(const pdf::PDFSheetScale::Note& note)
@@ -483,6 +564,20 @@ void AutoScaleDialog::updateSummary()
     if (missing > 0)
     {
         text += QChar(' ') + tr("%n sheet(s) have no scale, calibrate them.", nullptr, missing);
+    }
+
+    int undecided = 0;
+    for (int row = 0; row < int(m_sheets.size()); ++row)
+    {
+        const QComboBox* comboBox = getScaleComboBox(row);
+        if (row < int(m_needsChoice.size()) && m_needsChoice[row] && comboBox && comboBox->currentIndex() == 0)
+        {
+            ++undecided;
+        }
+    }
+    if (undecided > 0)
+    {
+        text += QChar(' ') + tr("The scale of %n sheet(s) is not certain, choose it in the column Scale.", nullptr, undecided);
     }
     m_summaryLabel->setText(text);
 }

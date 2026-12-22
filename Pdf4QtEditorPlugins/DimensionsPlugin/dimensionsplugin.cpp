@@ -1764,6 +1764,7 @@ void DimensionsPlugin::onAutoScaleTriggered()
             ScaleSource source = ScaleSource::Default;
             sheet.currentScale = getScaleForDisplay(getScaleForPage(pageIndex, &source));
             sheet.isCurrentScaleSet = source != ScaleSource::Default;
+            sheet.isCurrentScaleOfSheet = source == ScaleSource::Sheet;
         }
 
         if (sheet.name == QString::number(i + 1))
