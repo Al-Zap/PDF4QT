@@ -1386,7 +1386,8 @@ bool PDFPlanSetWidget::exportBidXlsx(const QString& fileName, QString* errorMess
 
 bool PDFPlanSetWidget::exportProposal(const QString& fileName, QString* errorMessage, bool draft) const
 {
-    return pdf::PDFEstimateWorksheet::writeProposal(fileName, calculateBid(), m_planSet.getJob().worksheet.job, QDate::currentDate(), errorMessage, draft);
+    const pdf::PDFQuoteWording wording = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName).quoteWording;
+    return pdf::PDFEstimateWorksheet::writeProposal(fileName, calculateBid(), m_planSet.getJob().worksheet.job.withWording(wording), QDate::currentDate(), errorMessage, draft);
 }
 
 void PDFPlanSetWidget::onExportBidXlsxTriggered()

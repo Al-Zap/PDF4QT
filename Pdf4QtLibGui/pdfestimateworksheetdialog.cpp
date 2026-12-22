@@ -26,6 +26,8 @@
 #include "pdfspaces.h"
 
 #include <QDate>
+#include <QClipboard>
+#include <QGuiApplication>
 #include <QMenu>
 #include <QLabel>
 #include <QTimer>
@@ -265,6 +267,17 @@ void PDFEstimateWorksheetDialog::createMarkupsPage(QTabWidget* tabWidget)
     ratesLayout->addRow(tr("Contingency:"), m_contingencySpinBox);
     ratesLayout->addRow(tr("Bond:"), m_bondSpinBox);
 
+    // Small job rules of the price library: extra mobilizations are the choice of the job
+    const pdf::PDFSmallJobRules& rules = m_library.smallJobRules;
+    m_mobilizationsSpinBox = new QSpinBox(page);
+    m_mobilizationsSpinBox->setObjectName("worksheetMobilizationsSpinBox");
+    m_mobilizationsSpinBox->setRange(0, 1000);
+    m_mobilizationsSpinBox->setEnabled(rules.mobilizationCharge > 0.0);
+    m_mobilizationsSpinBox->setToolTip(rules.mobilizationCharge > 0.0 ? tr("Each extra mobilization adds %1 (small job rules of the price library)").arg(pdf::PDFEstimator::formatCurrency(rules.mobilizationCharge))
+                                                                      : tr("Set the charge of an extra mobilization in the price library (Quote && Small Jobs)"));
+    connect(m_mobilizationsSpinBox, &QSpinBox::valueChanged, this, [this](int value) { if (!m_updating) { m_worksheet.extraMobilizations = value; recalculate(); } });
+    ratesLayout->addRow(tr("Extra mobilizations:"), m_mobilizationsSpinBox);
+
     QLabel* ratesNote = new QLabel(tr("Order of the bid: cost + markups of the categories + tax on the material = subtotal; overhead and profit on the subtotal; "
                                       "contingency on the subtotal with the overhead and profit; bond on all of it. Tax and overhead start from the price library."), page);
     ratesNote->setWordWrap(true);
@@ -399,6 +412,35 @@ void PDFEstimateWorksheetDialog::createJobPage(QTabWidget* tabWidget)
     m_itemizedCheckBox->setObjectName("worksheetItemizedCheckBox");
     m_itemizedCheckBox->setChecked(job.itemizedProposal);
     connect(m_itemizedCheckBox, &QCheckBox::toggled, this, &PDFEstimateWorksheetDialog::saveJob);
+    m_lumpSumCheckBox = new QCheckBox(tr("Lump sum quote (scope with quantities, no prices, exclusions at $0.00)"), page);
+    m_lumpSumCheckBox->setObjectName("worksheetLumpSumCheckBox");
+    m_lumpSumCheckBox->setChecked(job.lumpSumQuote);
+    connect(m_lumpSumCheckBox, &QCheckBox::toggled, this, &PDFEstimateWorksheetDialog::saveJob);
+    m_drawingsEdit = createLineEdit("worksheetDrawingsEdit", job.drawings);
+    m_drawingsEdit->setPlaceholderText(tr("Sheet numbers of the drawings, e.g. E-101 to E-104"));
+    m_revisionEdit = createLineEdit("worksheetRevisionEdit", job.revision);
+    m_revisionEdit->setPlaceholderText(tr("Revision or date of the drawings"));
+    m_introEdit = createTextEdit("worksheetIntroEdit", job.intro, 3);
+    m_assumptionsEdit = createTextEdit("worksheetAssumptionsEdit", job.assumptions, 4);
+    m_termsEdit = createTextEdit("worksheetTermsEdit", job.terms, 3);
+
+    // Empty texts get the standard wording of the price library in the quote
+    const pdf::PDFQuoteWording& wording = m_library.quoteWording;
+    const std::pair<QTextEdit*, QString> standardTexts[] = { { m_introEdit, wording.intro }, { m_scopeEdit, wording.scope }, { m_inclusionsEdit, wording.inclusions },
+                                                             { m_exclusionsEdit, wording.exclusions }, { m_assumptionsEdit, wording.assumptions }, { m_termsEdit, wording.terms } };
+    for (const auto& [edit, text] : standardTexts)
+    {
+        if (!text.isEmpty())
+        {
+            edit->setPlaceholderText(tr("Standard wording of the price library:\n%1").arg(text));
+        }
+    }
+    QPushButton* standardWordingButton = new QPushButton(tr("Insert Standard Wording"), page);
+    standardWordingButton->setObjectName("worksheetStandardWordingButton");
+    standardWordingButton->setToolTip(tr("Copies the standard wording of the price library into the empty texts, so it can be changed for this job. "
+                                         "Empty texts get the standard wording in the quote anyway."));
+    standardWordingButton->setEnabled(!wording.isEmpty());
+    connect(standardWordingButton, &QPushButton::clicked, this, &PDFEstimateWorksheetDialog::insertStandardWording);
 
     QFormLayout* leftLayout = new QFormLayout();
     leftLayout->addRow(tr("Project:"), m_projectNameEdit);
@@ -412,11 +454,19 @@ void PDFEstimateWorksheetDialog::createJobPage(QTabWidget* tabWidget)
     leftLayout->addRow(tr("Bid date:"), m_bidDateEdit);
 
     QFormLayout* rightLayout = new QFormLayout();
+    leftLayout->addRow(tr("Drawings:"), m_drawingsEdit);
+    leftLayout->addRow(tr("Revision:"), m_revisionEdit);
+    leftLayout->addRow(tr("Introduction:"), m_introEdit);
+
     rightLayout->addRow(tr("Scope of work:"), m_scopeEdit);
     rightLayout->addRow(tr("Inclusions (one per line):"), m_inclusionsEdit);
     rightLayout->addRow(tr("Exclusions (one per line):"), m_exclusionsEdit);
+    rightLayout->addRow(tr("Assumptions (one per line):"), m_assumptionsEdit);
+    rightLayout->addRow(tr("Terms and conditions:"), m_termsEdit);
     rightLayout->addRow(tr("Proposal valid for:"), m_validitySpinBox);
+    rightLayout->addRow(QString(), m_lumpSumCheckBox);
     rightLayout->addRow(QString(), m_itemizedCheckBox);
+    rightLayout->addRow(QString(), standardWordingButton);
 
     QHBoxLayout* layout = new QHBoxLayout(page);
     layout->addLayout(leftLayout, 1);
@@ -452,14 +502,29 @@ void PDFEstimateWorksheetDialog::createSummaryPage(QTabWidget* tabWidget)
     accountingButton->setToolTip(tr("The bid as an estimate of QuickBooks Desktop (IIF), QuickBooks Online (CSV) or Buildertrend (CSV)"));
     connect(accountingButton, &QPushButton::clicked, this, [this]()
     {
-        PDFAccountingExportDialog dialog(m_result, m_worksheet.job, this);
+        PDFAccountingExportDialog dialog(m_result, getQuoteJob(), this);
         dialog.exec();
+    });
+
+    QPushButton* quoteTextButton = new QPushButton(tr("Copy Quote Text"), page);
+    quoteTextButton->setObjectName("worksheetCopyQuoteTextButton");
+    quoteTextButton->setToolTip(tr("Copies the quote as lines of a description and an amount (tab separated) to paste into an estimate of QuickBooks: "
+                                   "the lump sum, the scope, options and alternates (not added into the total), exclusions at $0.00 and the assumptions"));
+    connect(quoteTextButton, &QPushButton::clicked, this, [this]()
+    {
+        if (m_result.hasPlaceholders())
+        {
+            QMessageBox::warning(this, tr("Copy Quote Text"), m_result.getPlaceholderError());
+            return;
+        }
+        QGuiApplication::clipboard()->setText(getQuoteText());
     });
 
     QHBoxLayout* buttonsLayout = new QHBoxLayout();
     buttonsLayout->addWidget(exportXlsxButton);
     buttonsLayout->addWidget(proposalButton);
     buttonsLayout->addWidget(accountingButton);
+    buttonsLayout->addWidget(quoteTextButton);
     buttonsLayout->addStretch(1);
 
     QVBoxLayout* layout = new QVBoxLayout(page);
@@ -690,7 +755,7 @@ bool PDFEstimateWorksheetDialog::exportXlsx(const QString& fileName, QString* er
 
 bool PDFEstimateWorksheetDialog::exportProposal(const QString& fileName, QString* errorMessage, bool draft) const
 {
-    return pdf::PDFEstimateWorksheet::writeProposal(fileName, m_result, m_worksheet.job, QDate::currentDate(), errorMessage, draft);
+    return pdf::PDFEstimateWorksheet::writeProposal(fileName, m_result, getQuoteJob(), QDate::currentDate(), errorMessage, draft);
 }
 
 void PDFEstimateWorksheetDialog::recalculate()
@@ -1008,6 +1073,7 @@ void PDFEstimateWorksheetDialog::loadRates()
     m_overheadSpinBox->setValue(std::isnan(m_worksheet.overheadProfitPercent) ? m_estimate.markupPercent : m_worksheet.overheadProfitPercent);
     m_contingencySpinBox->setValue(m_worksheet.contingencyPercent);
     m_bondSpinBox->setValue(m_worksheet.bondPercent);
+    m_mobilizationsSpinBox->setValue(m_worksheet.extraMobilizations);
     m_updating = false;
 }
 
@@ -1044,6 +1110,53 @@ void PDFEstimateWorksheetDialog::saveJob()
     job.exclusions = m_exclusionsEdit->toPlainText();
     job.validityDays = m_validitySpinBox->value();
     job.itemizedProposal = m_itemizedCheckBox->isChecked();
+    if (m_termsEdit)
+    {
+        job.lumpSumQuote = m_lumpSumCheckBox->isChecked();
+        job.drawings = m_drawingsEdit->text();
+        job.revision = m_revisionEdit->text();
+        job.intro = m_introEdit->toPlainText();
+        job.assumptions = m_assumptionsEdit->toPlainText();
+        job.terms = m_termsEdit->toPlainText();
+    }
+    if (m_itemizedCheckBox)
+    {
+        m_itemizedCheckBox->setEnabled(!job.lumpSumQuote);
+    }
+}
+
+void PDFEstimateWorksheetDialog::insertStandardWording()
+{
+    const pdf::PDFQuoteWording& wording = m_library.quoteWording;
+    const std::pair<QTextEdit*, QString> standardTexts[] = { { m_introEdit, wording.intro }, { m_scopeEdit, wording.scope }, { m_inclusionsEdit, wording.inclusions },
+                                                             { m_exclusionsEdit, wording.exclusions }, { m_assumptionsEdit, wording.assumptions }, { m_termsEdit, wording.terms } };
+    for (const auto& [edit, text] : standardTexts)
+    {
+        if (edit->toPlainText().trimmed().isEmpty() && !text.isEmpty())
+        {
+            edit->setPlainText(text);
+        }
+    }
+    saveJob();
+}
+
+pdf::PDFWorksheetJob PDFEstimateWorksheetDialog::getQuoteJob() const
+{
+    return m_worksheet.job.withWording(m_library.quoteWording);
+}
+
+QString PDFEstimateWorksheetDialog::getQuoteText() const
+{
+    return pdf::PDFEstimateWorksheet::createQuoteText(m_result, getQuoteJob());
+}
+
+QString PDFEstimateWorksheetDialog::getOriginalNote(const pdf::PDFWorksheetRow& row) const
+{
+    if (row.estimateLineIndex >= 0 && size_t(row.estimateLineIndex) < m_estimate.lines.size())
+    {
+        return m_estimate.lines[row.estimateLineIndex].note;
+    }
+    return QString();
 }
 
 void PDFEstimateWorksheetDialog::onItemChanged(QStandardItem* item)
@@ -1147,7 +1260,7 @@ void PDFEstimateWorksheetDialog::onItemChanged(QStandardItem* item)
                 }
                 else
                 {
-                    m_worksheet.getOverride(row->key).note = text.trimmed() == m_estimate.lines[row->estimateLineIndex].note ? QString() : text.trimmed();
+                    m_worksheet.getOverride(row->key).note = text.trimmed() == getOriginalNote(*row) ? QString() : text.trimmed();
                     m_worksheet.removeEmptyOverrides();
                 }
                 recalculate();

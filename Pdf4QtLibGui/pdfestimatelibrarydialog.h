@@ -30,6 +30,7 @@
 #include <QDialog>
 
 #include <set>
+#include <array>
 
 class QLabel;
 class QSpinBox;
@@ -39,6 +40,7 @@ class QComboBox;
 class QTabWidget;
 class QListWidget;
 class QPushButton;
+class QTextEdit;
 class QTableWidget;
 class QDoubleSpinBox;
 
@@ -159,6 +161,8 @@ private:
     void updateUnitPrice();
     void updateItemPriceCells(int row);
     void updateRates();
+    void createQuotePage();
+    void updateQuotePage();
     void updateLibraryFileLabel();
     void updateOldPrices();
     void onImportPriceListClicked();
@@ -198,6 +202,12 @@ private:
     QDoubleSpinBox* m_taxSpinBox = nullptr;
     QDoubleSpinBox* m_markupSpinBox = nullptr;
     QComboBox* m_pricingComboBox = nullptr;
+    std::array<QTextEdit*, 6> m_wordingEdits = { };
+    QDoubleSpinBox* m_minimumChargeSpinBox = nullptr;
+    QDoubleSpinBox* m_travelSpinBox = nullptr;
+    QDoubleSpinBox* m_mobilizationSpinBox = nullptr;
+    QDoubleSpinBox* m_crewDayHoursSpinBox = nullptr;
+    QCheckBox* m_roundCrewDaysCheckBox = nullptr;
     QLabel* m_libraryFileLabel = nullptr;
     QPushButton* m_defaultLibraryFileButton = nullptr;
     QString m_libraryFile;

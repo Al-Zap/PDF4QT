@@ -37,6 +37,7 @@
 #include <QCheckBox>
 #include <QSettings>
 #include <QTabWidget>
+#include <QTextEdit>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -409,6 +410,7 @@ PDFEstimateLibraryDialog::PDFEstimateLibraryDialog(pdf::PDFEstimateLibrary libra
     m_tabWidget->addTab(assembliesPage, tr("Assemblies"));
     m_tabWidget->addTab(itemsPage, tr("Cost Items"));
     m_tabWidget->addTab(laborPage, tr("Labor"));
+    createQuotePage();
 
     connect(addCrewButton, &QPushButton::clicked, this, [this]()
     {
@@ -1663,6 +1665,135 @@ void PDFEstimateLibraryDialog::updateItemPriceCells(int row)
     updateOldPrices();
 }
 
+void PDFEstimateLibraryDialog::createQuotePage()
+{
+    QWidget* page = new QWidget(m_tabWidget);
+
+    // Standard wording of the quotes
+    const std::array<std::pair<QString, QString>, 6> wordingFields = { std::make_pair(QString("quoteIntroEdit"), tr("Introduction:")),
+                                                                       std::make_pair(QString("quoteScopeEdit"), tr("Scope of work:")),
+                                                                       std::make_pair(QString("quoteInclusionsEdit"), tr("Inclusions (one per line):")),
+                                                                       std::make_pair(QString("quoteExclusionsEdit"), tr("Exclusions (one per line):")),
+                                                                       std::make_pair(QString("quoteAssumptionsEdit"), tr("Assumptions (one per line):")),
+                                                                       std::make_pair(QString("quoteTermsEdit"), tr("Terms and conditions:")) };
+    QFormLayout* wordingLayout = new QFormLayout();
+    for (size_t i = 0; i < wordingFields.size(); ++i)
+    {
+        QTextEdit* edit = new QTextEdit(page);
+        edit->setObjectName(wordingFields[i].first);
+        edit->setAcceptRichText(false);
+        edit->setFixedHeight(edit->fontMetrics().lineSpacing() * 4 + pdf::PDFWidgetUtils::scaleDPI_y(this, 12));
+        connect(edit, &QTextEdit::textChanged, this, [this]()
+        {
+            if (m_updating)
+            {
+                return;
+            }
+            pdf::PDFQuoteWording& wording = m_library.quoteWording;
+            QString* texts[] = { &wording.intro, &wording.scope, &wording.inclusions, &wording.exclusions, &wording.assumptions, &wording.terms };
+            for (size_t j = 0; j < m_wordingEdits.size(); ++j)
+            {
+                *texts[j] = m_wordingEdits[j]->toPlainText();
+            }
+        });
+        m_wordingEdits[i] = edit;
+        wordingLayout->addRow(wordingFields[i].second, edit);
+    }
+
+    // Rules of small jobs
+    auto createAmountSpinBox = [this, page](const QString& objectName, const QString& toolTip)
+    {
+        QDoubleSpinBox* spinBox = new QDoubleSpinBox(page);
+        spinBox->setObjectName(objectName);
+        spinBox->setRange(0.0, 1e9);
+        spinBox->setDecimals(2);
+        spinBox->setPrefix(QLocale().currencySymbol());
+        spinBox->setToolTip(toolTip);
+        return spinBox;
+    };
+    m_minimumChargeSpinBox = createAmountSpinBox("minimumChargeSpinBox", tr("The base bid is at least this amount (a Minimum charge line is added). 0 = no minimum."));
+    m_travelSpinBox = createAmountSpinBox("travelPerCrewDaySpinBox", tr("Travel charged for each crew-day of the labor of the base bid. 0 = no travel."));
+    m_mobilizationSpinBox = createAmountSpinBox("mobilizationChargeSpinBox", tr("Charge of each extra mobilization (the number is set in the estimate worksheet of the job). 0 = none."));
+    m_crewDayHoursSpinBox = new QDoubleSpinBox(page);
+    m_crewDayHoursSpinBox->setObjectName("crewDayHoursSpinBox");
+    m_crewDayHoursSpinBox->setRange(1.0, 24.0);
+    m_crewDayHoursSpinBox->setDecimals(1);
+    m_crewDayHoursSpinBox->setSuffix(tr(" hr"));
+    m_crewDayHoursSpinBox->setToolTip(tr("Hours of a crew-day (crew hours of the labor lines)"));
+    m_roundCrewDaysCheckBox = new QCheckBox(tr("Round the labor up to whole crew-days"), page);
+    m_roundCrewDaysCheckBox->setObjectName("roundCrewDaysCheckBox");
+
+    auto saveRules = [this]()
+    {
+        if (m_updating)
+        {
+            return;
+        }
+        pdf::PDFSmallJobRules& rules = m_library.smallJobRules;
+        rules.minimumCharge = m_minimumChargeSpinBox->value();
+        rules.travelPerCrewDay = m_travelSpinBox->value();
+        rules.mobilizationCharge = m_mobilizationSpinBox->value();
+        rules.crewDayHours = m_crewDayHoursSpinBox->value();
+        rules.roundUpToCrewDays = m_roundCrewDaysCheckBox->isChecked();
+    };
+    for (QDoubleSpinBox* spinBox : { m_minimumChargeSpinBox, m_travelSpinBox, m_mobilizationSpinBox, m_crewDayHoursSpinBox })
+    {
+        connect(spinBox, &QDoubleSpinBox::valueChanged, this, saveRules);
+    }
+    connect(m_roundCrewDaysCheckBox, &QCheckBox::toggled, this, saveRules);
+
+    QFormLayout* rulesLayout = new QFormLayout();
+    rulesLayout->addRow(tr("Minimum charge:"), m_minimumChargeSpinBox);
+    rulesLayout->addRow(tr("Travel per crew-day:"), m_travelSpinBox);
+    rulesLayout->addRow(tr("Extra mobilization:"), m_mobilizationSpinBox);
+    rulesLayout->addRow(tr("Crew-day:"), m_crewDayHoursSpinBox);
+    rulesLayout->addRow(QString(), m_roundCrewDaysCheckBox);
+
+    QLabel* hintLabel = new QLabel(tr("The standard wording fills the empty texts of the quote of each job. The small job rules add their lines to the base bid of the estimate worksheet. "
+                                      "Both are kept in the price library file, so a private rate file keeps them private."), page);
+    hintLabel->setWordWrap(true);
+
+    QVBoxLayout* rightLayout = new QVBoxLayout();
+    rightLayout->addWidget(new QLabel(tr("Small jobs"), page));
+    rightLayout->addLayout(rulesLayout);
+    rightLayout->addStretch(1);
+
+    QHBoxLayout* columnsLayout = new QHBoxLayout();
+    columnsLayout->addLayout(wordingLayout, 2);
+    columnsLayout->addLayout(rightLayout, 1);
+
+    QVBoxLayout* layout = new QVBoxLayout(page);
+    layout->addWidget(hintLabel);
+    layout->addLayout(columnsLayout, 1);
+
+    m_tabWidget->addTab(page, tr("Quote && Small Jobs"));
+}
+
+void PDFEstimateLibraryDialog::updateQuotePage()
+{
+    if (!m_minimumChargeSpinBox)
+    {
+        return;
+    }
+
+    pdf::PDFTemporaryValueChange<bool> guard(&m_updating, true);
+    const pdf::PDFQuoteWording& wording = m_library.quoteWording;
+    const QString texts[] = { wording.intro, wording.scope, wording.inclusions, wording.exclusions, wording.assumptions, wording.terms };
+    for (size_t i = 0; i < m_wordingEdits.size(); ++i)
+    {
+        if (m_wordingEdits[i]->toPlainText() != texts[i])
+        {
+            m_wordingEdits[i]->setPlainText(texts[i]);
+        }
+    }
+    const pdf::PDFSmallJobRules& rules = m_library.smallJobRules;
+    m_minimumChargeSpinBox->setValue(rules.minimumCharge);
+    m_travelSpinBox->setValue(rules.travelPerCrewDay);
+    m_mobilizationSpinBox->setValue(rules.mobilizationCharge);
+    m_crewDayHoursSpinBox->setValue(rules.crewDayHours);
+    m_roundCrewDaysCheckBox->setChecked(rules.roundUpToCrewDays);
+}
+
 void PDFEstimateLibraryDialog::updateRates()
 {
     pdf::PDFTemporaryValueChange<bool> guard(&m_updating, true);
@@ -1675,6 +1806,7 @@ void PDFEstimateLibraryDialog::updateRates()
     m_taxSpinBox->setEnabled(!sellPricing);
     m_markupSpinBox->setToolTip(sellPricing ? tr("Overhead and profit of the items without a sell price (the cost is increased by it)")
                                             : tr("Overhead and profit added to the cost and the tax"));
+    updateQuotePage();
 }
 
 void PDFEstimateLibraryDialog::updateLibraryFileLabel()

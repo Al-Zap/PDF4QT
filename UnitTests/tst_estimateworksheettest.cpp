@@ -22,6 +22,7 @@
 
 #include "pdfestimateworksheet.h"
 #include "pdfestimateworksheetdialog.h"
+#include "pdfestimatelibrarydialog.h"
 #include "pdfaccountingexport.h"
 #include "pdfaccountingexportdialog.h"
 #include "pdfmarkupslistwidget.h"
@@ -39,6 +40,8 @@
 #include <QLineEdit>
 #include <QTextEdit>
 #include <QCheckBox>
+#include <QClipboard>
+#include <QSpinBox>
 #include <QPushButton>
 #include <QTableWidget>
 #include <QDoubleSpinBox>
@@ -78,8 +81,11 @@ private slots:
     void documentStorage();
     void xlsxWorkbook();
     void proposal();
+    void smallJobRules();
+    void lumpSumQuote();
     void dialogEdits();
     void dialogRatesJobAlternates();
+    void dialogQuoteAndSmallJobs();
     void markupsListWidget();
     void accountingLines();
     void accountingFiles();
@@ -719,6 +725,151 @@ void EstimateWorksheetTest::xlsxWorkbook()
     QVERIFY(!errorMessage.isEmpty());
 }
 
+void EstimateWorksheetTest::smallJobRules()
+{
+    // Made-up rates: 4 x A1 (12 hr of labor) and 100 ft of trench, base cost 7825
+    PDFEstimateLibrary library = createLibrary();
+    library.smallJobRules.crewDayHours = 8.0;
+    library.smallJobRules.roundUpToCrewDays = true;
+    library.smallJobRules.travelPerCrewDay = 150.0;
+    library.smallJobRules.mobilizationCharge = 400.0;
+
+    bool ok = false;
+    const PDFEstimateLibrary readLibrary = PDFEstimateLibrary::fromJson(library.toJson(), &ok);
+    QVERIFY(ok);
+    QCOMPARE(readLibrary.smallJobRules, library.smallJobRules);
+    QVERIFY(PDFEstimateLibrary::fromJson(createLibrary().toJson()).smallJobRules.isEmpty());
+    QCOMPARE(library.smallJobRules.getCrewDays(0.0), 0);
+    QCOMPARE(library.smallJobRules.getCrewDays(1.0), 1);
+    QCOMPARE(library.smallJobRules.getCrewDays(8.0), 1);
+    QCOMPARE(library.smallJobRules.getCrewDays(8.5), 2);
+
+    const PDFEstimate estimate = createEstimate(library);
+    QCOMPARE(estimate.smallJobRules, library.smallJobRules);
+
+    PDFEstimateWorksheet worksheet;
+    PDFWorksheetResult result = worksheet.calculate(estimate);
+    QCOMPARE(result.crewDays, 2);
+    const int rounding = findRow(result, "Labor rounded up to 2 crew-day(s)");
+    const int travel = findRow(result, "Travel");
+    QVERIFY(rounding >= 0 && travel >= 0);
+    QVERIFY(result.rows[rounding].rule);
+    QCOMPARE(result.rows[rounding].key, QString("rule:crewdays"));
+    QCOMPARE(result.rows[rounding].category, PDFCostCategory::Labor);
+    QVERIFY(qFuzzyCompare(result.rows[rounding].quantity, 4.0));
+    QVERIFY(qFuzzyCompare(result.rows[rounding].unitCost, 100.0));
+    QVERIFY(qFuzzyCompare(result.rows[travel].quantity, 2.0));
+    QVERIFY(qFuzzyCompare(result.rows[travel].total, 300.0));
+    QCOMPARE(findRow(result, "Extra mobilization"), -1);     // no extra mobilization
+    QVERIFY(qFuzzyCompare(result.base.total, 7825.0 + 400.0 + 300.0));
+    QVERIFY(qFuzzyCompare(result.base.laborHours, 16.0));
+
+    // Extra mobilizations of the job, written and read back
+    worksheet.extraMobilizations = 2;
+    QCOMPARE(PDFEstimateWorksheet::fromJson(worksheet.toJson()), worksheet);
+    result = worksheet.calculate(estimate);
+    QVERIFY(qFuzzyCompare(result.rows[findRow(result, "Extra mobilization")].total, 800.0));
+    QVERIFY(qFuzzyCompare(result.base.total, 7825.0 + 400.0 + 300.0 + 800.0));
+
+    // A rule line excluded for the job; the override is not stale
+    worksheet.getOverride("rule:travel").excluded = true;
+    result = worksheet.calculate(estimate);
+    QVERIFY(result.rows[findRow(result, "Travel")].excluded);
+    QVERIFY(qFuzzyCompare(result.base.total, 7825.0 + 400.0 + 800.0));
+    QVERIFY(result.staleOverrides.isEmpty());
+
+    // Minimum charge with overhead and profit: the base bid is the minimum exactly
+    PDFEstimateLibrary minimumLibrary = createLibrary();
+    minimumLibrary.smallJobRules.minimumCharge = 20000.0;
+    minimumLibrary.markupPercent = 10.0;
+    PDFEstimateWorksheet minimumWorksheet;
+    minimumWorksheet.categoryMarkupPercents[size_t(PDFCostCategory::Other)] = 5.0;
+    result = minimumWorksheet.calculate(createEstimate(minimumLibrary));
+    const int minimum = findRow(result, "Minimum charge");
+    QVERIFY(minimum >= 0);
+    QCOMPARE(result.rows[minimum].category, PDFCostCategory::Other);
+    QVERIFY(qAbs(result.base.total - 20000.0) < 0.001);
+    QVERIFY(qAbs(result.total - 20000.0) < 0.001);
+    QCOMPARE(findRow(result, "Travel"), -1);
+
+    // A job above the minimum has no minimum line
+    minimumLibrary.smallJobRules.minimumCharge = 5000.0;
+    result = minimumWorksheet.calculate(createEstimate(minimumLibrary));
+    QCOMPARE(findRow(result, "Minimum charge"), -1);
+
+    // Rule lines are lines of the table of the worksheet
+    library.smallJobRules.minimumCharge = 50000.0;
+    result = worksheet.calculate(createEstimate(library));
+    const std::vector<QStringList> table = PDFEstimateWorksheet::createTable(result);
+    QVERIFY(std::any_of(table.cbegin(), table.cend(), [](const QStringList& row) { return row.contains("Minimum charge"); }));
+}
+
+void EstimateWorksheetTest::lumpSumQuote()
+{
+    PDFEstimateLibrary library = createLibrary();
+    library.quoteWording.intro = "Standard introduction of the company.";
+    library.quoteWording.exclusions = "Spoils haul-off (left on site)\nPermits";
+    library.quoteWording.assumptions = "Wiring stops within 5 ft of the building.";
+    library.quoteWording.terms = "Net 30.";
+    bool ok = false;
+    QCOMPARE(PDFEstimateLibrary::fromJson(library.toJson(), &ok).quoteWording, library.quoteWording);
+    QVERIFY(ok);
+
+    const PDFEstimate estimate = createEstimate(library);
+    PDFEstimateWorksheet worksheet;
+    worksheet.alternates.push_back(PDFWorksheetAlternate{ "led", "LED upgrade", false, true, true });
+    worksheet.extraLines.push_back(PDFWorksheetExtraLine{ "upgrade", "Upgrade kits", PDFCostCategory::Material, 4.0, "ea", 250.0, QString(), QString(), "led", QString() });
+    worksheet.job.projectName = "Devon Park";
+    worksheet.job.lumpSumQuote = true;
+    worksheet.job.drawings = "E-101 to E-104";
+    worksheet.job.revision = "2";
+    worksheet.job.exclusions = "Bonds";
+    QCOMPARE(PDFWorksheetJob::fromJson(worksheet.job.toJson()), worksheet.job);
+
+    // Standard wording fills the empty texts only
+    const PDFWorksheetJob job = worksheet.job.withWording(library.quoteWording);
+    QCOMPARE(job.intro, library.quoteWording.intro);
+    QCOMPARE(job.exclusions, QString("Bonds"));
+    QCOMPARE(job.assumptions, library.quoteWording.assumptions);
+
+    const PDFWorksheetResult result = worksheet.calculate(estimate);
+    QCOMPARE(result.scopeLines.size(), size_t(2));      // the unpriced revision clouds are no scope
+    QCOMPARE(result.scopeLines[0].getText(), QString("(4) A1"));
+    QCOMPARE(result.scopeLines[1].getText(), QString("Trench - 100 ft"));
+    QVERIFY(qFuzzyCompare(result.total, 7825.0));      // the option is not in the total
+
+    const QString html = PDFEstimateWorksheet::createProposalHtml(result, job, QDate(2026, 12, 15));
+    QVERIFY(html.contains("Standard introduction of the company."));
+    QVERIFY(html.contains("<li>(4) A1</li><li>Trench - 100 ft</li>"));
+    QVERIFY(html.contains("Lump Sum"));
+    QVERIFY(!html.contains("Base Bid"));
+    QVERIFY(!html.contains("LED area light"));        // no prices of the items
+    QVERIFY(html.contains(PDFEstimator::formatCurrency(7825.0)));
+    QVERIFY(html.contains(QString("Bonds</td><td align=\"right\">%1").arg(PDFEstimator::formatCurrency(0.0))));
+    QVERIFY(html.contains("<li>Based on drawings E-101 to E-104, revision 2.</li><li>Wiring stops within 5 ft of the building.</li>"));
+    QVERIFY(html.contains("Net 30."));
+    QVERIFY(html.contains("Option 1 - LED upgrade (add)"));
+
+    // The proposal without the lump sum keeps the base bid and the list of the exclusions
+    PDFWorksheetJob plainJob = job;
+    plainJob.lumpSumQuote = false;
+    const QString plainHtml = PDFEstimateWorksheet::createProposalHtml(result, plainJob, QDate(2026, 12, 15));
+    QVERIFY(plainHtml.contains("Base Bid"));
+    QVERIFY(plainHtml.contains("<li>Bonds</li>"));
+    QVERIFY(!plainHtml.contains("<li>(4) A1</li>"));
+
+    // Text for QuickBooks: lump sum, scope without amounts, the option in the text, exclusions at $0.00
+    const QStringList lines = PDFEstimateWorksheet::createQuoteText(result, job).split('\n');
+    QCOMPARE(lines.value(0), QString("Lump sum - Devon Park\t%1").arg(PDFEstimator::formatCurrency(7825.0)));
+    QCOMPARE(lines.value(1), QString("(4) A1\t"));
+    QCOMPARE(lines.value(2), QString("Trench - 100 ft\t"));
+    QCOMPARE(lines.value(3), QString("Option 1 - LED upgrade (not included): %1\t").arg(PDFEstimator::formatCurrency(1000.0)));
+    QCOMPARE(lines.value(4), QString("Excluded: Bonds\t%1").arg(PDFEstimator::formatCurrency(0.0)));
+    QCOMPARE(lines.value(5), QString("Based on drawings E-101 to E-104, revision 2.\t"));
+    QCOMPARE(lines.value(6), QString("Wiring stops within 5 ft of the building.\t"));
+    QCOMPARE(lines.size(), 7);
+}
+
 void EstimateWorksheetTest::proposal()
 {
     const PDFEstimateLibrary library = createLibrary();
@@ -844,6 +995,78 @@ void EstimateWorksheetTest::dialogEdits()
 
     QLabel* totalLabel = dialog.findChild<QLabel*>("worksheetTotalLabel");
     QVERIFY(totalLabel->text().contains("Base bid"));
+}
+
+void EstimateWorksheetTest::dialogQuoteAndSmallJobs()
+{
+    // Price library: standard wording and small job rules
+    PDFEstimateLibrary library;
+    {
+        pdfviewer::PDFEstimateLibraryDialog libraryDialog(createLibrary(), nullptr);
+        QTabWidget* tabs = libraryDialog.getTabWidget();
+        QCOMPARE(tabs->tabText(tabs->count() - 1), QString("Quote && Small Jobs"));
+        libraryDialog.findChild<QTextEdit*>("quoteIntroEdit")->setPlainText("Standard introduction.");
+        libraryDialog.findChild<QTextEdit*>("quoteExclusionsEdit")->setPlainText("Permits");
+        libraryDialog.findChild<QDoubleSpinBox*>("travelPerCrewDaySpinBox")->setValue(150.0);
+        libraryDialog.findChild<QDoubleSpinBox*>("mobilizationChargeSpinBox")->setValue(400.0);
+        libraryDialog.findChild<QCheckBox*>("roundCrewDaysCheckBox")->setChecked(true);
+        library = libraryDialog.getLibrary();
+        QCOMPARE(library.quoteWording.intro, QString("Standard introduction."));
+        QCOMPARE(library.quoteWording.exclusions, QString("Permits"));
+        QCOMPARE(library.smallJobRules.travelPerCrewDay, 150.0);
+        QCOMPARE(library.smallJobRules.mobilizationCharge, 400.0);
+        QVERIFY(library.smallJobRules.roundUpToCrewDays);
+        QCOMPARE(library.smallJobRules.crewDayHours, 8.0);
+
+        pdfviewer::PDFEstimateLibraryDialog secondDialog(library, nullptr);
+        QCOMPARE(secondDialog.findChild<QTextEdit*>("quoteIntroEdit")->toPlainText(), QString("Standard introduction."));
+        QCOMPARE(secondDialog.findChild<QDoubleSpinBox*>("travelPerCrewDaySpinBox")->value(), 150.0);
+        QCOMPARE(secondDialog.getLibrary(), library);
+    }
+
+    // Worksheet: extra mobilizations, lump sum quote, standard wording, quote text
+    const PDFEstimate estimate = createEstimate(library);
+    pdfviewer::PDFEstimateWorksheetDialog dialog(estimate, PDFEstimateWorksheet(), library, nullptr);
+    QVERIFY(qFuzzyCompare(dialog.getResult().base.total, 7825.0 + 400.0 + 300.0));
+    QSpinBox* mobilizations = dialog.findChild<QSpinBox*>("worksheetMobilizationsSpinBox");
+    QVERIFY(mobilizations->isEnabled());
+    mobilizations->setValue(1);
+    QCOMPARE(dialog.getWorksheet().extraMobilizations, 1);
+    QVERIFY(qFuzzyCompare(dialog.getResult().base.total, 7825.0 + 400.0 + 300.0 + 400.0));
+
+    // A note typed for a rule line is kept as its override
+    const int travel = findRow(dialog.getResult(), "Travel");
+    dialog.getModel()->itemFromIndex(dialog.findIndex(travel, pdfviewer::PDFEstimateWorksheetDialog::NoteColumn))->setText("Two trips");
+    QTRY_VERIFY(dialog.getWorksheet().findOverride("rule:travel"));
+    QCOMPARE(dialog.getWorksheet().findOverride("rule:travel")->note, QString("Two trips"));
+
+    QCheckBox* lumpSum = dialog.findChild<QCheckBox*>("worksheetLumpSumCheckBox");
+    lumpSum->setChecked(true);
+    QVERIFY(dialog.getWorksheet().job.lumpSumQuote);
+    QVERIFY(!dialog.findChild<QCheckBox*>("worksheetItemizedCheckBox")->isEnabled());
+    dialog.findChild<QLineEdit*>("worksheetDrawingsEdit")->setText("E-101");
+    dialog.findChild<QLineEdit*>("worksheetRevisionEdit")->setText("B");
+    QCOMPARE(dialog.getWorksheet().job.drawings, QString("E-101"));
+    QCOMPARE(dialog.getWorksheet().job.revision, QString("B"));
+
+    // Empty texts get the standard wording in the quote, Insert Standard Wording copies it into the job
+    QTextEdit* intro = dialog.findChild<QTextEdit*>("worksheetIntroEdit");
+    QVERIFY(intro->placeholderText().contains("Standard introduction."));
+    QVERIFY(dialog.getWorksheet().job.intro.isEmpty());
+    QCOMPARE(dialog.getQuoteJob().intro, QString("Standard introduction."));
+    dialog.findChild<QTextEdit*>("worksheetAssumptionsEdit")->setPlainText("Work in one phase.");
+    dialog.findChild<QPushButton*>("worksheetStandardWordingButton")->click();
+    QCOMPARE(dialog.getWorksheet().job.intro, QString("Standard introduction."));
+    QCOMPARE(dialog.getWorksheet().job.exclusions, QString("Permits"));
+    QCOMPARE(dialog.getWorksheet().job.assumptions, QString("Work in one phase."));
+
+    const QString text = dialog.getQuoteText();
+    QVERIFY(text.startsWith(QString("Lump sum\t%1").arg(PDFEstimator::formatCurrency(dialog.getResult().base.total))));
+    QVERIFY(text.contains("(4) A1\t"));
+    QVERIFY(text.contains(QString("Excluded: Permits\t%1").arg(PDFEstimator::formatCurrency(0.0))));
+    QVERIFY(text.contains("Based on drawings E-101, revision B.\t"));
+    dialog.findChild<QPushButton*>("worksheetCopyQuoteTextButton")->click();
+    QCOMPARE(QGuiApplication::clipboard()->text(), text);
 }
 
 void EstimateWorksheetTest::dialogRatesJobAlternates()

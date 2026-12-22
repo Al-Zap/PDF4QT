@@ -124,6 +124,15 @@ public:
     bool exportXlsx(const QString& fileName, QString* errorMessage) const;
     bool exportProposal(const QString& fileName, QString* errorMessage, bool draft = false) const;
 
+    /// Job of the quote: the job with the standard wording of the price library in its empty texts
+    pdf::PDFWorksheetJob getQuoteJob() const;
+
+    /// Text of the quote to paste into QuickBooks
+    QString getQuoteText() const;
+
+    /// Copies the standard wording of the price library into the empty texts of the job
+    void insertStandardWording();
+
 private:
     void createWorksheetPage(QTabWidget* tabWidget);
     void createMarkupsPage(QTabWidget* tabWidget);
@@ -151,6 +160,7 @@ private:
     const pdf::PDFWorksheetRow* getRow(int rowIndex) const;
     QString getAlternateName(const QString& id) const;
     QString getAlternateId(const QString& name) const;
+    QString getOriginalNote(const pdf::PDFWorksheetRow& row) const;
 
     static bool parseNumber(const QString& text, pdf::PDFReal& value);
 
@@ -188,6 +198,13 @@ private:
     QTextEdit* m_exclusionsEdit = nullptr;
     QSpinBox* m_validitySpinBox = nullptr;
     QCheckBox* m_itemizedCheckBox = nullptr;
+    QCheckBox* m_lumpSumCheckBox = nullptr;
+    QLineEdit* m_drawingsEdit = nullptr;
+    QLineEdit* m_revisionEdit = nullptr;
+    QTextEdit* m_introEdit = nullptr;
+    QTextEdit* m_assumptionsEdit = nullptr;
+    QTextEdit* m_termsEdit = nullptr;
+    QSpinBox* m_mobilizationsSpinBox = nullptr;
 
     QTableWidget* m_summaryTable = nullptr;
 };

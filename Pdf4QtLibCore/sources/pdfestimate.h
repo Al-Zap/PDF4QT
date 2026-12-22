@@ -206,6 +206,46 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFLaborFactor
     static PDFLaborFactor fromJson(const QJsonObject& object);
 };
 
+/// Standard wording of the quotes of the company, kept in the price library (the
+/// private rate file). Empty texts of a job are filled from it.
+struct PDF4QTLIBCORESHARED_EXPORT PDFQuoteWording
+{
+    QString intro;              ///< First paragraph of the quote
+    QString scope;              ///< Scope of the work (paragraphs)
+    QString inclusions;         ///< One inclusion per line
+    QString exclusions;         ///< One exclusion per line (listed at $0.00 in a lump sum quote)
+    QString assumptions;        ///< One assumption per line
+    QString terms;              ///< Terms and conditions (paragraphs)
+
+    bool operator==(const PDFQuoteWording&) const = default;
+
+    bool isEmpty() const { return *this == PDFQuoteWording(); }
+
+    QJsonObject toJson() const;
+    static PDFQuoteWording fromJson(const QJsonObject& object);
+};
+
+/// Rules of small jobs, kept in the price library (the private rate file). The
+/// estimate worksheet adds their lines to the base bid.
+struct PDF4QTLIBCORESHARED_EXPORT PDFSmallJobRules
+{
+    PDFReal minimumCharge = 0.0;        ///< Base bid is at least this amount (0 = no minimum)
+    PDFReal travelPerCrewDay = 0.0;     ///< Travel charged for each crew-day (0 = no travel)
+    PDFReal mobilizationCharge = 0.0;   ///< Charge of each extra mobilization (0 = none)
+    PDFReal crewDayHours = 8.0;         ///< Hours of a crew-day
+    bool roundUpToCrewDays = false;     ///< Labor is rounded up to whole crew-days
+
+    bool operator==(const PDFSmallJobRules&) const = default;
+
+    bool isEmpty() const { return *this == PDFSmallJobRules(); }
+
+    /// Returns the number of crew-days of the labor hours (0 for no labor)
+    int getCrewDays(PDFReal laborHours) const;
+
+    QJsonObject toJson() const;
+    static PDFSmallJobRules fromJson(const QJsonObject& object);
+};
+
 /// Price library of the user: cost items, assemblies and the rates of the estimate.
 /// It is kept with the tool chest of the user (a file next to the tool chest).
 struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateLibrary
@@ -218,6 +258,8 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateLibrary
     QString defaultCrewId;              ///< Crew of the cost items without a crew (empty = the first crew)
     std::vector<PDFLaborFactor> laborFactors;
     PDFEstimatePricing pricing = PDFEstimatePricing::Cost;  ///< Prices used by the estimate
+    PDFQuoteWording quoteWording;       ///< Standard wording of the quotes
+    PDFSmallJobRules smallJobRules;     ///< Minimum charge, travel, mobilizations, crew-days
 
     bool operator==(const PDFEstimateLibrary&) const = default;
 
@@ -384,6 +426,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimate
     int unpricedCount = 0;          ///< Number of takeoff rows without a price
     int placeholderCount = 0;       ///< Number of lines priced by a placeholder price
     PDFEstimatePricing pricing = PDFEstimatePricing::Cost;
+    PDFSmallJobRules smallJobRules; ///< Rules of small jobs of the price library (used by the worksheet)
     PDFReal cost = 0.0;             ///< Cost of all lines (without the tax and the markup)
     int formulaErrorCount = 0;      ///< Number of lines, whose formula gave an error
     PDFReal laborHours = 0.0;       ///< Labor hours of all lines

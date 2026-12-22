@@ -1168,7 +1168,7 @@ void EstimateTest::laborDialog()
 {
     PDFEstimateLibrary library = createLibrary();
     pdfviewer::PDFEstimateLibraryDialog dialog(library, nullptr);
-    QCOMPARE(dialog.getTabWidget()->count(), 3);
+    QCOMPARE(dialog.getTabWidget()->count(), 4);   // Assemblies, Cost Items, Labor, Quote && Small Jobs
     QCOMPARE(dialog.getCrewsTable()->rowCount(), 0);
     QVERIFY(!dialog.getDefaultCrewComboBox()->isEnabled());
 

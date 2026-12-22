@@ -1284,6 +1284,14 @@ QByteArray PDFEstimateLibrary::toJson() const
         }
         object["laborFactors"] = factorsArray;
     }
+    if (!quoteWording.isEmpty())
+    {
+        object["quoteWording"] = quoteWording.toJson();
+    }
+    if (!smallJobRules.isEmpty())
+    {
+        object["smallJobRules"] = smallJobRules.toJson();
+    }
 
     return QJsonDocument(object).toJson(QJsonDocument::Indented);
 }
@@ -1354,11 +1362,81 @@ PDFEstimateLibrary PDFEstimateLibrary::fromJson(const QByteArray& data, bool* ok
         }
     }
 
+    library.quoteWording = PDFQuoteWording::fromJson(object["quoteWording"].toObject());
+    library.smallJobRules = PDFSmallJobRules::fromJson(object["smallJobRules"].toObject());
+
     if (ok)
     {
         *ok = true;
     }
     return library;
+}
+
+QJsonObject PDFQuoteWording::toJson() const
+{
+    QJsonObject object;
+    auto write = [&object](const char* key, const QString& text)
+    {
+        if (!text.isEmpty())
+        {
+            object[key] = text;
+        }
+    };
+    write("intro", intro);
+    write("scope", scope);
+    write("inclusions", inclusions);
+    write("exclusions", exclusions);
+    write("assumptions", assumptions);
+    write("terms", terms);
+    return object;
+}
+
+PDFQuoteWording PDFQuoteWording::fromJson(const QJsonObject& object)
+{
+    PDFQuoteWording wording;
+    wording.intro = object["intro"].toString();
+    wording.scope = object["scope"].toString();
+    wording.inclusions = object["inclusions"].toString();
+    wording.exclusions = object["exclusions"].toString();
+    wording.assumptions = object["assumptions"].toString();
+    wording.terms = object["terms"].toString();
+    return wording;
+}
+
+int PDFSmallJobRules::getCrewDays(PDFReal laborHours) const
+{
+    if (!(laborHours > 0.0) || !(crewDayHours > 0.0))
+    {
+        return 0;
+    }
+    return qMax(1, int(std::ceil(laborHours / crewDayHours - 1e-6)));
+}
+
+QJsonObject PDFSmallJobRules::toJson() const
+{
+    QJsonObject object;
+    object["minimumCharge"] = minimumCharge;
+    object["travelPerCrewDay"] = travelPerCrewDay;
+    object["mobilizationCharge"] = mobilizationCharge;
+    object["crewDayHours"] = crewDayHours;
+    object["roundUpToCrewDays"] = roundUpToCrewDays;
+    return object;
+}
+
+PDFSmallJobRules PDFSmallJobRules::fromJson(const QJsonObject& object)
+{
+    PDFSmallJobRules rules;
+    auto read = [&object](const char* key, PDFReal defaultValue, PDFReal maximum)
+    {
+        const PDFReal value = object[key].toDouble(defaultValue);
+        return std::isfinite(value) ? qBound(0.0, value, maximum) : defaultValue;
+    };
+    rules.minimumCharge = read("minimumCharge", 0.0, 1e9);
+    rules.travelPerCrewDay = read("travelPerCrewDay", 0.0, 1e9);
+    rules.mobilizationCharge = read("mobilizationCharge", 0.0, 1e9);
+    rules.crewDayHours = read("crewDayHours", 8.0, 24.0);
+    rules.roundUpToCrewDays = object["roundUpToCrewDays"].toBool();
+    return rules;
 }
 
 QString PDFEstimateLibrary::getBuiltInFileName()
@@ -1617,6 +1695,7 @@ PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDF
 {
     PDFEstimate estimate;
     estimate.pricing = library.pricing;
+    estimate.smallJobRules = library.smallJobRules;
     const bool sellPricing = library.pricing == PDFEstimatePricing::Sell;
 
     // Sell prices are all-in prices, the tax and the markup are in them
