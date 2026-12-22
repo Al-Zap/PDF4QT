@@ -127,6 +127,10 @@ public:
     const pdf::PDFPlanSetFileContents& getContents() const { return m_contents; }
     const pdf::PDFPlanSetSheets& getSheets() const { return m_sheets; }
     const pdf::PDFMarkupsListItems& getMarkups() const { return m_markups; }
+
+    /// Returns the markups as they are priced: plain markups priced by an assembly of their
+    /// name get the properties of the takeoff item of that assembly (PDFEstimator::applyAssemblyItemProperties)
+    pdf::PDFMarkupsListItems getPricedMarkups(const pdf::PDFEstimateLibrary& library) const;
     const pdf::PDFPlanSetFindResults& getFindResults() const { return m_findResults; }
 
     /// Finds the text in all files of the set (in the background)

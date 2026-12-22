@@ -31,10 +31,12 @@
 
 #include <functional>
 
+class QFrame;
 class QLabel;
 class QListWidget;
 class QDropEvent;
 class QDragEnterEvent;
+class QPushButton;
 class QTimer;
 class QMenu;
 class QMimeData;
@@ -137,6 +139,17 @@ public:
     /// Shows the price library (at the assembly of the line of the estimate, if given)
     void editPriceLibrary(const pdf::PDFEstimateLine* line = nullptr);
 
+    /// Loads the built-in site lighting and electrical starter library into the price
+    /// library and the takeoff items of the user (things the user has are kept, see
+    /// PDFTakeoffTemplateManager::apply). Returns false, if the libraries can't be written.
+    bool loadStarterLibrary();
+
+    /// Shows the dialog pricing the takeoff rows without an assembly (PDFPriceTakeoffDialog)
+    void priceTakeoffRows();
+
+    /// Shows the price library with the import of a price list of a supplier
+    void importPriceList();
+
     /// Shows the dialog of the reports of the takeoff of the job
     void showReports();
 
@@ -150,6 +163,9 @@ public:
     void setEstimateLibraryFileName(const QString& fileName);
     QString getEstimateLibraryFileName() const;
 
+    /// Takeoff items file (empty = the takeoff items of the user, shared with the editor)
+    void setTakeoffItemLibraryFileName(const QString& fileName);
+
     /// Report templates file (empty = the templates of the user)
     void setReportLibraryFileName(const QString& fileName) { m_reportLibraryFileName = fileName; }
 
@@ -160,6 +176,11 @@ public:
     QLabel* getTotalLabel() const { return m_totalLabel; }
     QWidget* getStartWidget() const { return m_startWidget; }
     QListWidget* getRecentJobsList() const { return m_recentJobsList; }
+    QFrame* getGuideFrame() const { return m_guideFrame; }
+    QLabel* getGuideLabel() const { return m_guideLabel; }
+    QPushButton* getLoadStarterButton() const { return m_loadStarterButton; }
+    QPushButton* getImportPriceListButton() const { return m_importPriceListButton; }
+    QPushButton* getPriceRowsButton() const { return m_priceRowsButton; }
 
 protected:
     virtual void closeEvent(QCloseEvent* event) override;
@@ -179,6 +200,8 @@ private:
     void updateRecentFilesMenu();
     void openRecentFile(const QString& fileName);
     static QStringList getDroppedFiles(const QMimeData* mimeData);
+    void updateGuide();
+    void setPriceLibrary(const pdf::PDFEstimateLibrary& library);
     QString getDefaultExportFileName(const QString& suffix) const;
 
     PDFPlanSetWidget* m_planSetWidget = nullptr;
@@ -189,10 +212,17 @@ private:
     QWidget* m_startWidget = nullptr;
     QListWidget* m_recentJobsList = nullptr;
     QMenu* m_recentFilesMenu = nullptr;
+    QFrame* m_guideFrame = nullptr;
+    QLabel* m_guideLabel = nullptr;
+    QPushButton* m_loadStarterButton = nullptr;
+    QPushButton* m_importPriceListButton = nullptr;
+    QPushButton* m_priceRowsButton = nullptr;
+    QPushButton* m_guidePriceLibraryButton = nullptr;
     QFileSystemWatcher* m_fileSystemWatcher = nullptr;
     QTimer* m_reloadTimer = nullptr;
     QString m_estimateLibraryFileName;
     QString m_reportLibraryFileName;
+    QString m_takeoffItemLibraryFileName;
     pdf::PDFEstimate m_estimate;
     bool m_importWorksheetsPending = false;
 };

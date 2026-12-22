@@ -22,6 +22,7 @@
 
 
 #include "pdfestimatorwindow.h"
+#include "pdfpricetakeoffdialog.h"
 #include "pdfplansetwidget.h"
 #include "pdfmarkupslistwidget.h"
 #include "pdftoolchestwidget.h"
@@ -38,7 +39,12 @@
 #include "pdfribbon.h"
 
 #include <QtTest>
+#include <QFrame>
 #include <QLabel>
+#include <QComboBox>
+#include <QStatusBar>
+#include <QPushButton>
+#include <QTableWidget>
 #include <QAction>
 #include <QTableView>
 #include <QListWidget>
@@ -70,6 +76,7 @@ private slots:
     void recentJobsAndDroppedFiles();
     void reloadWhenFileSaved();
     void priceLibraryAndExports();
+    void guideOfNewUser();
     void openInEditorFromEstimator();
     void editorHasNoEstimating();
     void editorPlanSetKeepsWorksheet();
@@ -171,7 +178,7 @@ std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> EstimatorTest::createEstimato
     std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> window = std::make_unique<pdfviewer::PDFEstimatorMainWindow>();
     window->setEstimateLibraryFileName(m_estimateLibraryFileName);
     window->setReportLibraryFileName(m_reportLibraryFileName);
-    window->getPlanSetWidget()->setTakeoffItemLibraryFileName(m_directory.filePath("takeoff-items.json"));
+    window->setTakeoffItemLibraryFileName(m_directory.filePath("takeoff-items.json"));
     window->resize(1200, 800);
     window->show();
     return window;
@@ -437,6 +444,7 @@ void EstimatorTest::priceLibraryAndExports()
     const QString emptyLibrary = m_directory.filePath("exports/empty-library.json");
     window->setEstimateLibraryFileName(emptyLibrary);
     QVERIFY(window->getTotalLabel()->text().contains("price library is empty"));
+    QVERIFY(!window->getGuideFrame()->isHidden());
     window->setEstimateLibraryFileName(m_estimateLibraryFileName);
 
     // Exports of the estimate, the bid and the proposal
@@ -461,6 +469,122 @@ void EstimatorTest::priceLibraryAndExports()
     // The plan set panel of the estimator keeps all of the estimating
     QVERIFY(window->getPlanSetWidget()->isEstimatingEnabled());
     QVERIFY(window->getPlanSetWidget()->getEstimateLabel()->text().contains("Estimate of 1 file(s)"));
+}
+
+void EstimatorTest::guideOfNewUser()
+{
+    // Plain count markers of a plan (fixture type "Poles"), no takeoff items
+    QDir(m_directory.path()).mkpath("guide");
+    pdf::PDFDocumentBuilder builder;
+    const pdf::PDFObjectReference page = builder.appendPage(QRectF(0, 0, 1224, 792));
+    for (int i = 0; i < 3; ++i)
+    {
+        const pdf::PDFObjectReference marker = builder.createAnnotationCircle(page, QRectF(300 + 30 * i, 300, 10, 10), 1.0, Qt::yellow, Qt::black, "Alice", "Poles", "Poles");
+        pdf::PDFObjectFactory factory;
+        factory.beginDictionary();
+        factory.beginDictionaryItem("PDF4QT_FixtureType");
+        factory << QString("Poles");
+        factory.endDictionaryItem();
+        factory.endDictionary();
+        builder.mergeTo(marker, factory.takeObject());
+    }
+    pdf::PDFDocument document = builder.build();
+    const QString fileName = m_directory.filePath("guide/plan.pdf");
+    pdf::PDFDocumentWriter writer(nullptr);
+    QVERIFY(writer.write(fileName, &document, false));
+
+    // A new user: empty price library and takeoff items
+    const QString libraryFileName = m_directory.filePath("guide/estimate-library.json");
+    const QString itemsFileName = m_directory.filePath("guide/takeoff-items.json");
+    std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> window = createEstimator();
+    window->setEstimateLibraryFileName(libraryFileName);
+    window->setTakeoffItemLibraryFileName(itemsFileName);
+    QVERIFY(window->getGuideFrame()->isHidden());
+    QVERIFY(window->openFile(fileName));
+    window->getPlanSetWidget()->waitForBackgroundWork();
+    window->updateEstimate();
+
+    QCOMPARE(window->getEstimate().total, 0.0);
+    QVERIFY(!window->getGuideFrame()->isHidden());
+    QVERIFY(window->getGuideLabel()->text().contains("price library is empty"));
+    QVERIFY(window->getLoadStarterButton()->isVisible());
+    QVERIFY(window->getImportPriceListButton()->isVisible());
+    QVERIFY(!window->getPriceRowsButton()->isVisible());
+    QVERIFY(window->findChild<QAction*>("actionEstimatorLoadStarter"));
+    QVERIFY(window->findChild<QAction*>("actionEstimatorPriceRows"));
+
+    // Screenshots of the guide (file name with %1 for the state)
+    const QString screenshotFileName = qEnvironmentVariable("PDF4QT_ESTIMATOR_GUIDE_SCREENSHOT");
+    if (!screenshotFileName.isEmpty())
+    {
+        QTest::qWait(200);
+        QVERIFY(window->grab().save(screenshotFileName.arg("empty-library")));
+    }
+
+    // Starter library loaded into both libraries; the plain markers still have no assembly
+    QVERIFY(window->loadStarterLibrary());
+    const pdf::PDFEstimateLibrary starter = pdf::PDFEstimateLibrary::load(libraryFileName);
+    QVERIFY(starter.assemblies.size() > 20);
+    QVERIFY(pdf::PDFTakeoffItemLibrary::load(itemsFileName).items.size() > 20);
+    QVERIFY(window->statusBar()->currentMessage().contains("added"));
+    QCOMPARE(window->getEstimate().total, 0.0);
+    QVERIFY(!window->getGuideFrame()->isHidden());
+    QVERIFY(window->getGuideLabel()->text().contains("Poles"));
+    QVERIFY(!window->getLoadStarterButton()->isVisible());
+    QVERIFY(window->getPriceRowsButton()->isVisible());
+    if (!screenshotFileName.isEmpty())
+    {
+        QTest::qWait(200);
+        QVERIFY(window->grab().save(screenshotFileName.arg("unpriced-rows")));
+        pdfviewer::PDFPriceTakeoffDialog dialog(pdf::PDFEstimateLibrary::load(libraryFileName), pdfviewer::PDFPriceTakeoffDialog::getUnpricedRows(window->getEstimate()), window.get());
+        dialog.show();
+        QTest::qWait(200);
+        QVERIFY(dialog.grab().save(screenshotFileName.arg("price-rows-dialog")));
+    }
+
+    // Loaded again adds nothing
+    QVERIFY(window->loadStarterLibrary());
+    QCOMPARE(pdf::PDFEstimateLibrary::load(libraryFileName), starter);
+
+    // The dialog offers the poles first and preselects the first one
+    const std::vector<pdfviewer::PDFPriceTakeoffDialog::Row> rows = pdfviewer::PDFPriceTakeoffDialog::getUnpricedRows(window->getEstimate());
+    QCOMPARE(rows.size(), size_t(1));
+    QCOMPARE(rows.front().label, QString("Poles"));
+    QCOMPARE(rows.front().quantity, 3.0);
+    {
+        pdfviewer::PDFPriceTakeoffDialog dialog(starter, rows, nullptr);
+        const pdf::PDFAssembly* pole = starter.findAssembly(dialog.getAssembly(0));
+        QVERIFY(pole);
+        QCOMPARE(pole->name, QString("Pole 20 ft with Base"));
+        QVERIFY(dialog.getComboBox(0)->itemText(2).startsWith("Pole 25"));
+        QVERIFY(dialog.getTable()->item(0, 3)->text().startsWith("$"));
+        dialog.setAssembly(0, QString());
+        QCOMPARE(dialog.getPricedRowCount(), 0);
+        QCOMPARE(dialog.getLibrary(), starter);
+    }
+
+    // Price Takeoff Rows of the window, the preselected assembly accepted
+    QTimer::singleShot(0, []()
+    {
+        if (QDialog* dialog = qobject_cast<pdfviewer::PDFPriceTakeoffDialog*>(QApplication::activeModalWidget()))
+        {
+            dialog->accept();
+        }
+    });
+    window->priceTakeoffRows();
+    const pdf::PDFEstimateLibrary priced = pdf::PDFEstimateLibrary::load(libraryFileName);
+    QCOMPARE(priced.findAssembliesByName("poles").size(), size_t(1));
+    QCOMPARE(priced.findAssembliesByName("poles").front()->name, QString("Pole 20 ft with Base"));
+    QVERIFY(window->getEstimate().total > 0.0);
+    QCOMPARE(window->getEstimate().unpricedCount, 0);
+    QCOMPARE(window->getEstimate().formulaErrorCount, 0);   // Heads, Concrete... of the starter pole item
+    QVERIFY(window->getGuideFrame()->isHidden());
+    QVERIFY(window->getTotalLabel()->text().startsWith("Total: $"));
+    if (!screenshotFileName.isEmpty())
+    {
+        QTest::qWait(200);
+        QVERIFY(window->grab().save(screenshotFileName.arg("priced")));
+    }
 }
 
 void EstimatorTest::openInEditorFromEstimator()
