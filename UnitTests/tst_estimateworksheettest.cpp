@@ -23,6 +23,8 @@
 #include "pdfestimateworksheet.h"
 #include "pdfestimateworksheetdialog.h"
 #include "pdfestimatelibrarydialog.h"
+#include "pdfquotecheck.h"
+#include "pdfplanreview.h"
 #include "pdfaccountingexport.h"
 #include "pdfaccountingexportdialog.h"
 #include "pdfmarkupslistwidget.h"
@@ -83,6 +85,7 @@ private slots:
     void proposal();
     void smallJobRules();
     void lumpSumQuote();
+    void quoteCheck();
     void dialogEdits();
     void dialogRatesJobAlternates();
     void dialogQuoteAndSmallJobs();
@@ -884,6 +887,124 @@ void EstimateWorksheetTest::lumpSumQuote()
     QCOMPARE(trench.getNotToExceedNote(), note);
     QVERIFY(PDFEstimateWorksheet::createProposalHtml(limited, job, QDate(2026, 12, 15)).contains(QString("<li>%1</li>").arg(note)));
     QVERIFY(PDFEstimateWorksheet::createQuoteText(limited, job).contains(note + "\t"));
+}
+
+void EstimateWorksheetTest::quoteCheck()
+{
+    const PDFEstimateLibrary library = createLibrary();
+    const PDFEstimate estimate = createEstimate(library);
+    PDFEstimateWorksheet worksheet;
+    worksheet.job.projectName = "Devon Park";
+
+    // The revision clouds of the takeoff have no price
+    PDFWorksheetResult result = worksheet.calculate(estimate);
+    PDFQuoteCheckInputs inputs;
+    PDFQuoteCheckIssues issues = PDFQuoteCheck::check(result, worksheet.job, inputs);
+    QCOMPARE(issues.size(), size_t(1));
+    QCOMPARE(issues[0].severity, PDFQuoteCheckIssue::Severity::Error);
+    QVERIFY(issues[0].message.contains("1 takeoff row(s) have no price"));
+    QVERIFY(PDFQuoteCheck::hasErrors(issues));
+
+    worksheet.getOverride(result.rows[findRow(result, "Revision")].key).excluded = true;
+    result = worksheet.calculate(estimate);
+    QVERIFY(PDFQuoteCheck::check(result, worksheet.job, inputs).empty());
+
+    // Addenda, open questions, drawings of a lump sum quote, not-to-exceed footage, plan review
+    worksheet.job.addenda = "Addendum 1\nAddendum 2";
+    worksheet.job.openQuestions = "Who supplies the poles?";
+    worksheet.job.lumpSumQuote = true;
+    worksheet.notToExceed["Trench"] = 80.0;
+    inputs.missingSheets = 2;
+    inputs.reviewProblems = 1;
+    result = worksheet.calculate(estimate);
+    issues = PDFQuoteCheck::check(result, worksheet.job, inputs);
+    QVERIFY(!PDFQuoteCheck::hasErrors(issues));
+    const QString text = PDFQuoteCheck::getText(issues);
+    QVERIFY2(text.contains("Warning: 2 sheet(s) referenced on the drawings are not in the set"), qPrintable(text));
+    QVERIFY(text.contains("Warning: 1 problem(s) of the plan review are marked on the sheets."));
+    QVERIFY(text.contains("Addenda not reviewed: Addendum 1, Addendum 2."));
+    QVERIFY(text.contains("1 open question(s): Who supplies the poles?"));
+    QVERIFY(text.contains("doesn't name the drawings"));
+    QVERIFY(text.contains("doesn't name the revision"));
+    QVERIFY(text.contains("Trench: 100 ft on the plan, more than the not-to-exceed 80 ft."));
+    QCOMPARE(issues.size(), size_t(7));
+    QVERIFY(PDFWorksheetJob::fromJson(worksheet.job.toJson()) == worksheet.job);
+
+    worksheet.job.addendaReviewed = true;
+    worksheet.job.openQuestions.clear();
+    worksheet.job.drawings = "E-101";
+    worksheet.job.revision = "3";
+    worksheet.notToExceed["Trench"] = 120.0;
+    inputs.missingSheets = 0;
+    inputs.reviewProblems = 0;
+    result = worksheet.calculate(estimate);
+    QVERIFY(PDFQuoteCheck::check(result, worksheet.job, inputs).empty());
+
+    // Price per base against the past quotes (made-up history): the job has 4 bases, 7825 / 4 = 1956.25 per base
+    PDFPoleCounts counts;
+    counts.bases = 4.0;
+    inputs.poleCounts = counts;
+    inputs.history.add(PDFQuoteHistoryEntry{ "Job A", QDate(2026, 1, 5), 4000.0, 4.0 });
+    inputs.history.add(PDFQuoteHistoryEntry{ "Job B", QDate(2026, 2, 5), 10000.0, 10.0 });
+    QVERIFY(PDFQuoteCheck::check(result, worksheet.job, inputs).empty());     // fewer than 3 past quotes
+    inputs.history.add(PDFQuoteHistoryEntry{ "Job C", QDate(2026, 3, 5), 6000.0, 5.0 });
+    inputs.history.add(PDFQuoteHistoryEntry{ "Devon Park", QDate(2026, 3, 9), 100.0, 4.0 });   // the same project is left out
+    int count = 0;
+    QCOMPARE(inputs.history.getMedianPricePerBase("Devon Park", 3, &count).value(), 1000.0);
+    QCOMPARE(count, 3);
+    issues = PDFQuoteCheck::check(result, worksheet.job, inputs);
+    QCOMPARE(issues.size(), size_t(1));
+    QVERIFY2(issues[0].message.contains(QString("The price per base %1 is 96 % above the median %2 of 3 past quotes.")
+                                        .arg(PDFEstimator::formatCurrency(1956.25), PDFEstimator::formatCurrency(1000.0))), qPrintable(issues[0].message));
+    inputs.pricePerBaseTolerance = 100.0;
+    QVERIFY(PDFQuoteCheck::check(result, worksheet.job, inputs).empty());
+
+    // A quote of the same project and date replaces the earlier one; the file round trip
+    inputs.history.add(PDFQuoteHistoryEntry{ "Job C", QDate(2026, 3, 5), 6500.0, 5.0 });
+    QCOMPARE(inputs.history.entries.size(), size_t(4));
+    QCOMPARE(inputs.history.entries.back().total, 6500.0);
+    const QString historyFile = m_temporaryDirectory.filePath("history/quote-history.json");
+    QVERIFY(PDFQuoteHistory::save(inputs.history, historyFile));
+    QCOMPARE(PDFQuoteHistory::load(historyFile).entries, inputs.history.entries);
+
+    // Pole count warnings are in the check
+    counts.issues.push_back(PDFPoleCountIssue{ 0, PDFObjectReference(), "E-101", "Pole Light", "Pole Light has 1 head, but 2 heads are marked at it" });
+    inputs.poleCounts = counts;
+    issues = PDFQuoteCheck::check(result, worksheet.job, inputs);
+    QCOMPARE(issues.size(), size_t(1));
+    QCOMPARE(issues[0].message, QString("E-101: Pole Light has 1 head, but 2 heads are marked at it"));
+
+    // Clouds of the plan review in the markups
+    PDFMarkupsListItem missing;
+    missing.subject = PDFPlanReview::getCloudSubject();
+    missing.contents = "Sheet C09.2 is referenced (\"SEE SHEET C09.2\"), but it is not in the set.";
+    PDFMarkupsListItem duplicate = missing;
+    duplicate.contents = "Tag P4 is used 2 times.";
+    PDFMarkupsListItem other;
+    other.subject = "Cloud";
+    int missingSheets = -1;
+    int otherProblems = -1;
+    PDFQuoteCheck::countPlanReviewClouds({ missing, duplicate, other, missing }, &missingSheets, &otherProblems);
+    QCOMPARE(missingSheets, 2);
+    QCOMPARE(otherProblems, 1);
+
+    // The worksheet dialog records a sent quote in the history file of the environment variable
+    qputenv("PDF4QT_QUOTE_HISTORY", m_temporaryDirectory.filePath("dialog-history.json").toUtf8());
+    pdfviewer::PDFEstimateWorksheetDialog dialog(estimate, worksheet, library, nullptr);
+    PDFQuoteCheckInputs dialogInputs;
+    dialogInputs.poleCounts = counts;
+    dialog.setQuoteCheckInputs(dialogInputs);
+    QCOMPARE(dialog.checkQuote().size(), size_t(1));
+    dialog.findChild<QTextEdit*>("worksheetOpenQuestionsEdit")->setPlainText("Night work?");
+    QCOMPARE(dialog.checkQuote().size(), size_t(2));
+    QCOMPARE(dialog.findChild<QCheckBox*>("worksheetAddendaReviewedCheckBox")->isChecked(), worksheet.job.addendaReviewed);
+    dialog.recordSentQuote(QDate(2026, 12, 20));
+    const PDFQuoteHistory recorded = PDFQuoteHistory::load();
+    QCOMPARE(recorded.entries.size(), size_t(1));
+    QCOMPARE(recorded.entries[0].project, QString("Devon Park"));
+    QCOMPARE(recorded.entries[0].bases, 4.0);
+    QVERIFY(qFuzzyCompare(recorded.entries[0].total, dialog.getResult().base.total));
+    qunsetenv("PDF4QT_QUOTE_HISTORY");
 }
 
 void EstimateWorksheetTest::proposal()

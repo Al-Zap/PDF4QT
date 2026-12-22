@@ -1276,6 +1276,7 @@ PDFEstimateWorksheetDialog* PDFPlanSetWidget::createWorksheetDialog()
     }
 
     PDFEstimateWorksheetDialog* dialog = new PDFEstimateWorksheetDialog(std::move(estimate), std::move(worksheet), std::move(library), this);
+    dialog->setQuoteCheckInputs(getQuoteCheckInputs());
     dialog->setWindowTitle(tr("Estimate Worksheet - %1").arg(m_planSet.getDisplayName()));
     return dialog;
 }
@@ -1400,10 +1401,22 @@ void PDFPlanSetWidget::onExportBidXlsxTriggered()
     }
 }
 
+pdf::PDFQuoteCheckInputs PDFPlanSetWidget::getQuoteCheckInputs() const
+{
+    pdf::PDFQuoteCheckInputs inputs;
+    const pdf::PDFEstimateLibrary library = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName);
+    inputs.poleCounts = pdf::PDFPoleCounts::calculate(getPricedMarkups(library));
+    pdf::PDFQuoteCheck::countPlanReviewClouds(m_markups, &inputs.missingSheets, &inputs.reviewProblems);
+    inputs.history = pdf::PDFQuoteHistory::load();
+    return inputs;
+}
+
 void PDFPlanSetWidget::onExportProposalTriggered()
 {
     bool draft = false;
     const pdf::PDFWorksheetResult bid = calculateBid();
+    const pdf::PDFQuoteCheckInputs inputs = getQuoteCheckInputs();
+    const pdf::PDFWorksheetJob job = m_planSet.getJob().worksheet.job.withWording(pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName).quoteWording);
     if (bid.hasPlaceholders())
     {
         if (QMessageBox::question(this, tr("Proposal"), tr("%1\n\nWrite a draft marked as not for sending?").arg(bid.getPlaceholderError())) != QMessageBox::Yes)
@@ -1412,12 +1425,32 @@ void PDFPlanSetWidget::onExportProposalTriggered()
         }
         draft = true;
     }
+    else
+    {
+        // Check of the quote before it is sent
+        const pdf::PDFQuoteCheckIssues issues = pdf::PDFQuoteCheck::check(bid, job, inputs);
+        if (!issues.empty() &&
+            QMessageBox::question(this, tr("Proposal"), tr("%1\n\nWrite the proposal anyway?").arg(pdf::PDFQuoteCheck::getText(issues))) != QMessageBox::Yes)
+        {
+            return;
+        }
+    }
 
     const QString fileName = QFileDialog::getSaveFileName(this, tr("Proposal"), getDefaultExportFileName(tr(" Proposal") + QStringLiteral(".pdf")), tr("PDF files (*.pdf)"));
+    if (fileName.isEmpty())
+    {
+        return;
+    }
     QString errorMessage;
-    if (!fileName.isEmpty() && !exportProposal(fileName, &errorMessage, draft))
+    if (!exportProposal(fileName, &errorMessage, draft))
     {
         QMessageBox::critical(this, tr("Proposal"), errorMessage);
+    }
+    else if (!draft)
+    {
+        pdf::PDFQuoteHistory history = inputs.history;
+        history.add(pdf::PDFQuoteCheck::createHistoryEntry(bid, job, inputs.poleCounts, QDate::currentDate()));
+        pdf::PDFQuoteHistory::save(history);
     }
 }
 

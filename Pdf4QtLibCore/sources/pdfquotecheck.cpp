@@ -1,0 +1,298 @@
+// MIT License
+//
+// Copyright (c) 2018-2026 Jakub Melka and Contributors
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+#include "pdfquotecheck.h"
+#include "pdfplanreview.h"
+#include "pdfutils.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QSaveFile>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QJsonDocument>
+
+#include <algorithm>
+
+namespace pdf
+{
+
+void PDFQuoteHistory::add(PDFQuoteHistoryEntry entry)
+{
+    entries.erase(std::remove_if(entries.begin(), entries.end(), [&entry](const PDFQuoteHistoryEntry& existing)
+    {
+        return existing.project == entry.project && existing.date == entry.date;
+    }), entries.end());
+    entries.push_back(std::move(entry));
+
+    if (entries.size() > MAX_ENTRIES)
+    {
+        entries.erase(entries.begin(), entries.begin() + (entries.size() - MAX_ENTRIES));
+    }
+}
+
+std::optional<PDFReal> PDFQuoteHistory::getMedianPricePerBase(const QString& exceptProject, int minimumCount, int* count) const
+{
+    std::vector<PDFReal> prices;
+    for (const PDFQuoteHistoryEntry& entry : entries)
+    {
+        if (entry.bases > 0.0 && entry.total > 0.0 && (exceptProject.isEmpty() || entry.project != exceptProject))
+        {
+            prices.push_back(entry.getPricePerBase());
+        }
+    }
+
+    if (count)
+    {
+        *count = int(prices.size());
+    }
+    if (prices.empty() || int(prices.size()) < minimumCount)
+    {
+        return std::nullopt;
+    }
+
+    std::sort(prices.begin(), prices.end());
+    const size_t middle = prices.size() / 2;
+    return (prices.size() % 2 == 1) ? prices[middle] : (prices[middle - 1] + prices[middle]) / 2.0;
+}
+
+QByteArray PDFQuoteHistory::toJson() const
+{
+    QJsonArray array;
+    for (const PDFQuoteHistoryEntry& entry : entries)
+    {
+        QJsonObject object;
+        object["project"] = entry.project;
+        object["date"] = entry.date.toString(Qt::ISODate);
+        object["total"] = entry.total;
+        object["bases"] = entry.bases;
+        array.append(object);
+    }
+
+    QJsonObject object;
+    object["version"] = 1;
+    object["quotes"] = array;
+    return QJsonDocument(object).toJson(QJsonDocument::Indented);
+}
+
+PDFQuoteHistory PDFQuoteHistory::fromJson(const QByteArray& data)
+{
+    PDFQuoteHistory history;
+    for (const QJsonValue& value : QJsonDocument::fromJson(data).object()["quotes"].toArray())
+    {
+        const QJsonObject object = value.toObject();
+        PDFQuoteHistoryEntry entry;
+        entry.project = object["project"].toString();
+        entry.date = QDate::fromString(object["date"].toString(), Qt::ISODate);
+        entry.total = object["total"].toDouble();
+        entry.bases = object["bases"].toDouble();
+        if (entry.date.isValid() && std::isfinite(entry.total) && std::isfinite(entry.bases) && entry.total >= 0.0 && entry.bases >= 0.0)
+        {
+            history.entries.push_back(std::move(entry));
+        }
+    }
+    return history;
+}
+
+QString PDFQuoteHistory::getDefaultFileName()
+{
+    const QString fileName = qEnvironmentVariable("PDF4QT_QUOTE_HISTORY");
+    if (!fileName.isEmpty())
+    {
+        return fileName;
+    }
+    return QDir(PDFSysUtils::getSharedApplicationDataDirectory()).filePath(QStringLiteral("quote-history.json"));
+}
+
+PDFQuoteHistory PDFQuoteHistory::load(const QString& fileName)
+{
+    QFile file(fileName.isEmpty() ? getDefaultFileName() : fileName);
+    if (!file.open(QFile::ReadOnly))
+    {
+        return PDFQuoteHistory();
+    }
+    return fromJson(file.readAll());
+}
+
+bool PDFQuoteHistory::save(const PDFQuoteHistory& history, const QString& fileName)
+{
+    const QString effectiveFileName = fileName.isEmpty() ? getDefaultFileName() : fileName;
+    QDir().mkpath(QFileInfo(effectiveFileName).absolutePath());
+    QSaveFile file(effectiveFileName);
+    return file.open(QFile::WriteOnly) && file.write(history.toJson()) >= 0 && file.commit();
+}
+
+PDFQuoteCheckIssues PDFQuoteCheck::check(const PDFWorksheetResult& result, const PDFWorksheetJob& job, const PDFQuoteCheckInputs& inputs)
+{
+    PDFQuoteCheckIssues issues;
+    auto add = [&issues](PDFQuoteCheckIssue::Severity severity, const QString& message) { issues.push_back(PDFQuoteCheckIssue{ severity, message }); };
+    auto getLines = [](const QString& text)
+    {
+        QStringList lines;
+        for (const QString& line : text.split(QLatin1Char('\n')))
+        {
+            if (!line.trimmed().isEmpty())
+            {
+                lines << line.trimmed();
+            }
+        }
+        return lines;
+    };
+
+    // Prices
+    if (result.hasPlaceholders())
+    {
+        add(PDFQuoteCheckIssue::Severity::Error, result.getPlaceholderError());
+    }
+    if (result.unpricedCount > 0)
+    {
+        add(PDFQuoteCheckIssue::Severity::Error, PDFTranslationContext::tr("%n takeoff row(s) have no price - assign an assembly or exclude them.", nullptr, result.unpricedCount));
+    }
+    if (!(result.base.total > 0.0))
+    {
+        add(PDFQuoteCheckIssue::Severity::Error, PDFTranslationContext::tr("The base bid is zero."));
+    }
+
+    // Drawings
+    if (inputs.missingSheets > 0)
+    {
+        add(PDFQuoteCheckIssue::Severity::Warning, PDFTranslationContext::tr("%n sheet(s) referenced on the drawings are not in the set - ask for the missing sheets.", nullptr, inputs.missingSheets));
+    }
+    if (inputs.reviewProblems > 0)
+    {
+        add(PDFQuoteCheckIssue::Severity::Warning, PDFTranslationContext::tr("%n problem(s) of the plan review are marked on the sheets.", nullptr, inputs.reviewProblems));
+    }
+    const QStringList addenda = getLines(job.addenda);
+    if (!addenda.isEmpty() && !job.addendaReviewed)
+    {
+        add(PDFQuoteCheckIssue::Severity::Warning, PDFTranslationContext::tr("Addenda not reviewed: %1.").arg(addenda.join(QStringLiteral(", "))));
+    }
+    const QStringList questions = getLines(job.openQuestions);
+    if (!questions.isEmpty())
+    {
+        add(PDFQuoteCheckIssue::Severity::Warning, PDFTranslationContext::tr("%n open question(s): %1", nullptr, int(questions.size())).arg(questions.join(QStringLiteral("; "))));
+    }
+    if (job.lumpSumQuote && job.drawings.trimmed().isEmpty())
+    {
+        add(PDFQuoteCheckIssue::Severity::Warning, PDFTranslationContext::tr("The quote doesn't name the drawings it is based on."));
+    }
+    if (job.lumpSumQuote && job.revision.trimmed().isEmpty())
+    {
+        add(PDFQuoteCheckIssue::Severity::Warning, PDFTranslationContext::tr("The quote doesn't name the revision of the drawings."));
+    }
+
+    // Quantities
+    for (const PDFWorksheetScopeLine& line : result.scopeLines)
+    {
+        if (line.isOverNotToExceed())
+        {
+            add(PDFQuoteCheckIssue::Severity::Warning, PDFTranslationContext::tr("%1: %2 %3 on the plan, more than the not-to-exceed %4 %3.")
+                .arg(line.label, PDFMarkupsList::formatValue(line.quantity), line.unit, PDFMarkupsList::formatValue(line.notToExceed)));
+        }
+    }
+    if (inputs.poleCounts)
+    {
+        for (const PDFPoleCountIssue& issue : inputs.poleCounts->issues)
+        {
+            add(PDFQuoteCheckIssue::Severity::Warning, issue.sheet.isEmpty() ? issue.message : PDFTranslationContext::tr("%1: %2").arg(issue.sheet, issue.message));
+        }
+
+        // Price per base compared with the past quotes
+        const PDFReal bases = inputs.poleCounts->bases;
+        int count = 0;
+        const std::optional<PDFReal> median = inputs.history.getMedianPricePerBase(job.projectName, inputs.minimumHistoryCount, &count);
+        if (bases > 0.0 && result.base.total > 0.0 && median && *median > 0.0)
+        {
+            const PDFReal pricePerBase = result.base.total / bases;
+            const PDFReal difference = (pricePerBase - *median) / *median * 100.0;
+            if (qAbs(difference) > inputs.pricePerBaseTolerance)
+            {
+                const QString text = difference > 0.0 ? PDFTranslationContext::tr("The price per base %1 is %2 % above the median %3 of %4 past quotes.")
+                                                      : PDFTranslationContext::tr("The price per base %1 is %2 % below the median %3 of %4 past quotes.");
+                add(PDFQuoteCheckIssue::Severity::Warning, text.arg(PDFEstimator::formatCurrency(pricePerBase)).arg(qRound(qAbs(difference))).arg(PDFEstimator::formatCurrency(*median)).arg(count));
+            }
+        }
+    }
+
+    return issues;
+}
+
+void PDFQuoteCheck::countPlanReviewClouds(const PDFMarkupsListItems& markups, int* missingSheets, int* otherProblems)
+{
+    int missing = 0;
+    int other = 0;
+    const QString subject = PDFPlanReview::getCloudSubject();
+    const QString missingSheetText = PDFPlanReview::getKindName(PDFPlanReviewIssue::Kind::MissingSheet);
+    for (const PDFMarkupsListItem& item : markups)
+    {
+        if (item.subject != subject || item.hidden)
+        {
+            continue;
+        }
+        // Clouds of the sheets not in the set have the text of the problem as the comment
+        if (item.contents.contains(missingSheetText, Qt::CaseInsensitive) || item.contents.contains(PDFTranslationContext::tr("but it is not in the set"), Qt::CaseInsensitive))
+        {
+            ++missing;
+        }
+        else
+        {
+            ++other;
+        }
+    }
+
+    if (missingSheets)
+    {
+        *missingSheets = missing;
+    }
+    if (otherProblems)
+    {
+        *otherProblems = other;
+    }
+}
+
+bool PDFQuoteCheck::hasErrors(const PDFQuoteCheckIssues& issues)
+{
+    return std::any_of(issues.cbegin(), issues.cend(), [](const PDFQuoteCheckIssue& issue) { return issue.severity == PDFQuoteCheckIssue::Severity::Error; });
+}
+
+QString PDFQuoteCheck::getText(const PDFQuoteCheckIssues& issues)
+{
+    QStringList lines;
+    for (const PDFQuoteCheckIssue& issue : issues)
+    {
+        lines << (issue.severity == PDFQuoteCheckIssue::Severity::Error ? PDFTranslationContext::tr("Error: %1") : PDFTranslationContext::tr("Warning: %1")).arg(issue.message);
+    }
+    return lines.join(QLatin1Char('\n'));
+}
+
+PDFQuoteHistoryEntry PDFQuoteCheck::createHistoryEntry(const PDFWorksheetResult& result, const PDFWorksheetJob& job, const std::optional<PDFPoleCounts>& poleCounts, const QDate& date)
+{
+    PDFQuoteHistoryEntry entry;
+    entry.project = job.projectName;
+    entry.date = date;
+    entry.total = result.base.total;
+    entry.bases = poleCounts ? poleCounts->bases : 0.0;
+    return entry;
+}
+
+}   // namespace pdf

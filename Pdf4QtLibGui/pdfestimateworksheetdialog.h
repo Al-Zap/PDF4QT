@@ -28,6 +28,8 @@
 
 #include <QDialog>
 
+#include "pdfquotecheck.h"
+
 #include <array>
 #include <set>
 
@@ -136,6 +138,16 @@ public:
     /// Copies the standard wording of the price library into the empty texts of the job
     void insertStandardWording();
 
+    /// Sets what the check of the quote before sending knows besides the worksheet
+    /// (pole counts, plan review, past quotes)
+    void setQuoteCheckInputs(pdf::PDFQuoteCheckInputs inputs) { m_checkInputs = std::move(inputs); }
+
+    /// Checks the quote before it is sent
+    pdf::PDFQuoteCheckIssues checkQuote() const;
+
+    /// Records the quote in the history of the sent quotes
+    void recordSentQuote(const QDate& date);
+
 private:
     void createWorksheetPage(QTabWidget* tabWidget);
     void createMarkupsPage(QTabWidget* tabWidget);
@@ -208,6 +220,10 @@ private:
     QTextEdit* m_assumptionsEdit = nullptr;
     QTextEdit* m_termsEdit = nullptr;
     QSpinBox* m_mobilizationsSpinBox = nullptr;
+    QTextEdit* m_addendaEdit = nullptr;
+    QCheckBox* m_addendaReviewedCheckBox = nullptr;
+    QTextEdit* m_openQuestionsEdit = nullptr;
+    pdf::PDFQuoteCheckInputs m_checkInputs;
 
     QTableWidget* m_summaryTable = nullptr;
 };

@@ -358,6 +358,12 @@ QJsonObject PDFWorksheetJob::toJson() const
     writeText("terms", terms);
     writeText("drawings", drawings);
     writeText("revision", revision);
+    writeText("addenda", addenda);
+    if (addendaReviewed)
+    {
+        object["addendaReviewed"] = true;
+    }
+    writeText("openQuestions", openQuestions);
     return object;
 }
 
@@ -384,6 +390,9 @@ PDFWorksheetJob PDFWorksheetJob::fromJson(const QJsonObject& object)
     job.terms = object["terms"].toString();
     job.drawings = object["drawings"].toString();
     job.revision = object["revision"].toString();
+    job.addenda = object["addenda"].toString();
+    job.addendaReviewed = object["addendaReviewed"].toBool();
+    job.openQuestions = object["openQuestions"].toString();
     return job;
 }
 

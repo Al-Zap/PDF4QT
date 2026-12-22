@@ -126,6 +126,9 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetJob
     QString terms;              ///< Terms and conditions (paragraphs)
     QString drawings;           ///< Drawings the quote is based on (sheet numbers, file names)
     QString revision;           ///< Revision or date of the drawings
+    QString addenda;            ///< Addenda of the bid, one per line
+    bool addendaReviewed = false; ///< The addenda are reviewed and in the quote
+    QString openQuestions;      ///< Open questions of the bid, one per line (the check before sending warns of them)
 
     /// Returns the job with the empty texts filled by the standard wording
     PDFWorksheetJob withWording(const PDFQuoteWording& wording) const;

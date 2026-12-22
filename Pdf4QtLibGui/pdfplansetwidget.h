@@ -25,6 +25,7 @@
 
 #include "pdfviewerglobal.h"
 #include "pdfplanset.h"
+#include "pdfquotecheck.h"
 
 #include <QWidget>
 #include <QFuture>
@@ -195,6 +196,9 @@ public:
 
     /// Creates the dialog of the estimate worksheet of the job (the caller owns it)
     PDFEstimateWorksheetDialog* createWorksheetDialog();
+
+    /// What the check of the quote knows besides the worksheet: pole counts, plan review clouds, past quotes
+    pdf::PDFQuoteCheckInputs getQuoteCheckInputs() const;
 
     /// Writes the bid of the job into an Excel workbook
     bool exportBidXlsx(const QString& fileName, QString* errorMessage) const;
