@@ -1008,12 +1008,14 @@ void EstimateWorksheetTest::quoteCheck()
     PDFMarkupsListItem points = scaled;
     points.scale.clear();
     points.lengthUnit = "pt";
+    PDFMarkupsListItem rejectedLength = unscaled;
+    rejectedLength.status = PDFMarkupStatus::Rejected;
     PDFMarkupsListItem hiddenLength = unscaled;
-    hiddenLength.hidden = true;
+    hiddenLength.hidden = true;     // hidden markups are priced
     PDFMarkupsListItem marker = unscaled;
     marker.kind = PDFMarkupKind::Count;
-    QCOMPARE(PDFQuoteCheck::countUnscaledMeasurements({ scaled, hiddenLength, marker }), 0);
-    QCOMPARE(PDFQuoteCheck::countUnscaledMeasurements({ scaled, unscaled, unscaledArea, points, hiddenLength, marker }), 3);
+    QCOMPARE(PDFQuoteCheck::countUnscaledMeasurements({ scaled, rejectedLength, marker }), 0);
+    QCOMPARE(PDFQuoteCheck::countUnscaledMeasurements({ scaled, unscaled, unscaledArea, points, hiddenLength, rejectedLength, marker }), 4);
 
     PDFQuoteCheckInputs unscaledInputs;
     unscaledInputs.unscaledMeasurements = 3;

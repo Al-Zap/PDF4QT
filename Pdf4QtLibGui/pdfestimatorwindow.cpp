@@ -1731,6 +1731,10 @@ void PDFEstimatorMainWindow::updateSummary()
     {
         warnings << tr("%n line(s) priced by placeholder prices - no final quote until they are <a href=\"prices\">replaced</a>", nullptr, m_estimate.placeholderCount);
     }
+    if (m_estimate.rejectedCount > 0)
+    {
+        warnings << tr("%n rejected markup(s) are not priced", nullptr, m_estimate.rejectedCount);
+    }
     if (!m_checkIssues.empty())
     {
         warnings << tr("<a href=\"check\">%n thing(s) to check</a> before sending", nullptr, int(m_checkIssues.size()));

@@ -1196,7 +1196,7 @@ void PDFPlanSetWidget::setJob(const pdf::PDFPlanSetJob& job)
 
 pdf::PDFMarkupsListItems PDFPlanSetWidget::getPricedMarkups(const pdf::PDFEstimateLibrary& library) const
 {
-    pdf::PDFMarkupsListItems markups = m_markups;
+    pdf::PDFMarkupsListItems markups = pdf::PDFEstimator::getPricedMarkups(m_markups);
     pdf::PDFEstimator::applyAssemblyItemProperties(library, pdf::PDFTakeoffItemLibrary::load(m_takeoffItemLibraryFileName), markups);
     return markups;
 }
@@ -1208,7 +1208,9 @@ pdf::PDFEstimate PDFPlanSetWidget::calculateEstimate() const
 
 pdf::PDFEstimate PDFPlanSetWidget::calculateEstimate(const pdf::PDFEstimateLibrary& library) const
 {
-    return pdf::PDFEstimator::calculate(library, getPricedMarkups(library), true);
+    pdf::PDFEstimate estimate = pdf::PDFEstimator::calculate(library, getPricedMarkups(library), true);
+    estimate.rejectedCount = pdf::PDFEstimator::getRejectedCount(m_markups);
+    return estimate;
 }
 
 pdf::PDFWorksheetResult PDFPlanSetWidget::calculateBid() const
@@ -1272,7 +1274,7 @@ int PDFPlanSetWidget::importFileWorksheets()
 PDFEstimateWorksheetDialog* PDFPlanSetWidget::createWorksheetDialog()
 {
     pdf::PDFEstimateLibrary library = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName);
-    pdf::PDFEstimate estimate = pdf::PDFEstimator::calculate(library, getPricedMarkups(library), true);
+    pdf::PDFEstimate estimate = calculateEstimate(library);
     pdf::PDFEstimateWorksheet worksheet = m_planSet.getJob().worksheet;
     if (worksheet.isEmpty())
     {
@@ -1479,20 +1481,22 @@ void PDFPlanSetWidget::rebuildJob()
     for (size_t i = 0; i < m_markups.size(); ++i)
     {
         const pdf::PDFMarkupsListItem& markup = m_markups[i];
-        if (markup.takeoffItemId.isEmpty() || markup.hidden)
+        if (markup.takeoffItemId.isEmpty() || !pdf::PDFEstimator::isPriced(markup))
         {
             continue;
         }
 
+        // The same quantities as in the estimate
+
         ItemTotals& itemTotals = totals[markup.takeoffItemId];
-        ++itemTotals.count;
+        itemTotals.count += markup.multiplier;
         if (markup.hasLength() && markup.kind != pdf::PDFMarkupKind::Area)
         {
-            itemTotals.lengths[markup.lengthUnit] += markup.length;
+            itemTotals.lengths[markup.lengthUnit] += markup.length * markup.multiplier;
         }
         if (markup.hasArea())
         {
-            itemTotals.areas[markup.areaUnit] += markup.area;
+            itemTotals.areas[markup.areaUnit] += markup.area * markup.multiplier;
         }
         if (i < m_markupFileIndices.size())
         {
@@ -1607,7 +1611,7 @@ void PDFPlanSetWidget::rebuildJob()
     }
     else
     {
-        const pdf::PDFEstimate estimate = pdf::PDFEstimator::calculate(library, getPricedMarkups(library), true);
+        const pdf::PDFEstimate estimate = calculateEstimate(library);
         text = tr("Estimate of %n file(s): %1", nullptr, int(m_planSet.getFileCount())).arg(pdf::PDFEstimator::formatCurrency(estimate.total));
         if (estimate.laborHours > 0.0)
         {

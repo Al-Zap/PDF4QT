@@ -249,7 +249,8 @@ int PDFQuoteCheck::countUnscaledMeasurements(const PDFMarkupsListItems& markups)
 {
     return int(std::count_if(markups.cbegin(), markups.cend(), [](const PDFMarkupsListItem& item)
     {
-        if (item.hidden || (item.kind != PDFMarkupKind::Length && item.kind != PDFMarkupKind::Area))
+        // Hidden markups are priced too
+        if (!PDFEstimator::isPriced(item) || (item.kind != PDFMarkupKind::Length && item.kind != PDFMarkupKind::Area))
         {
             return false;
         }

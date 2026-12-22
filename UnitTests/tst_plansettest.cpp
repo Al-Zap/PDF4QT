@@ -22,6 +22,7 @@
 
 #include "pdfplanset.h"
 #include "pdfmarkupcolumns.h"
+#include "pdftypicalmultipliers.h"
 #include "pdfbatchprocessor.h"
 #include "pdfplansetwidget.h"
 #include "pdfeditortabwindow.h"
@@ -88,6 +89,7 @@ private slots:
     void panelExportsAndSaves();
     void jobOfTheSet();
     void panelJob();
+    void panelJobRejectedMarkups();
     void realDocuments();
 
 private:
@@ -504,6 +506,55 @@ void PlanSetTest::jobOfTheSet()
     QCOMPARE(oldJob.updateItemsFromLibrary(m_itemLibrary), 1);
     QCOMPARE(*oldJob.findItem(sl1.id), sl1);
     QCOMPARE(oldJob.updateItemsFromLibrary(m_itemLibrary), 0);
+}
+
+void PlanSetTest::panelJobRejectedMarkups()
+{
+    createJobFiles();
+    const QString estimateLibraryFileName = m_directory.filePath("job/estimate-library.json");
+    QVERIFY(pdf::PDFEstimateLibrary::save(m_estimateLibrary, estimateLibraryFileName));
+
+    // Copy of the second file: one of its three markers is rejected, another one is hidden,
+    // and the sheet counts twice
+    const QString fileName = m_directory.filePath("job/lighting-3.pdf");
+    {
+        pdf::PDFDocumentReader reader(nullptr, nullptr, true, false);
+        const pdf::PDFDocument document = reader.readFromFile(m_job2);
+        QCOMPARE(reader.getReadingResult(), pdf::PDFDocumentReader::Result::OK);
+        const pdf::PDFMarkupsListItems items = pdf::PDFMarkupsList::collect(&document);
+        QCOMPARE(items.size(), size_t(3));
+        pdf::PDFDocumentBuilder builder(&document);
+        QVERIFY(pdf::PDFMarkupsList::setStatus(&builder, items[1].annotation, pdf::PDFMarkupStatus::Rejected, "Alice").isValid());
+        pdf::PDFObjectFactory factory;
+        factory.beginDictionary();
+        factory.beginDictionaryItem("F");
+        factory << pdf::PDFInteger(pdf::PDFAnnotation::Print | pdf::PDFAnnotation::Hidden);
+        factory.endDictionaryItem();
+        factory.endDictionary();
+        builder.mergeTo(items[2].annotation, factory.takeObject());
+        pdf::PDFTypicalMultipliers::setSheetMultiplier(&builder, document.getCatalog()->getPage(0)->getPageReference(), 2);
+        const pdf::PDFDocument changed = builder.build();
+        pdf::PDFDocumentWriter writer(nullptr);
+        QVERIFY(writer.write(fileName, &changed, false));
+    }
+
+    createWindow();
+    pdfviewer::PDFPlanSetWidget* widget = m_window->getPlanSetWidget();
+    widget->setEstimatingEnabled(true);
+    widget->setEstimateLibraryFileName(estimateLibraryFileName);
+    widget->addFiles({ fileName });
+    widget->waitForBackgroundWork();
+    widget->getTabWidget()->setCurrentIndex(pdfviewer::PDFPlanSetWidget::JobPage);
+    QCOMPARE(widget->getMarkups().size(), size_t(3));
+
+    // The quantity of the item is the quantity, which is priced
+    QTreeWidget* tree = widget->getJobTree();
+    QCOMPARE(tree->topLevelItemCount(), 1);
+    QCOMPARE(tree->topLevelItem(0)->text(2), QString("4 ea"));
+    const pdf::PDFEstimate estimate = widget->calculateEstimate();
+    QCOMPARE(estimate.rejectedCount, 1);
+    QVERIFY(!estimate.lines.empty());
+    QCOMPARE(estimate.lines.front().takeoffQuantity, 4.0);
 }
 
 void PlanSetTest::panelJob()

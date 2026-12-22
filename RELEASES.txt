@@ -1,4 +1,6 @@
 CURRENT:
+ - Estimate: markups marked as Rejected are no longer priced (their number is shown next to the total), nothing is dropped to rejected fixtures, and rejecting a markup is a change of the quantity in Revision Changes; hidden markups are still priced, and lengths measured without a scale are now reported also when they are hidden
+ - Plan Set: the quantities of the items on the Job tab are the quantities of the estimate (typical multipliers and hidden markups included)
  - Price Takeoff Rows (Estimator): the size in the name decides which assembly is offered, 2" PVC Conduit is no longer offered the price of the 1 in conduit, and the Unit Price shows the price of the estimate including the parts given by formulas (it showed about a half); price lists show "from $..." for such assemblies
  - Bid, proposal and accounting files of the Estimator are offered to be saved next to the job with its name instead of the directory of the program, and a job of a single PDF is named by the PDF instead of "Plan Set", also on its proposal
  - Material list: parts which are not needed by the takeoff (0 elbows, 0 fixtures by others) are no longer listed

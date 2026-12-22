@@ -315,7 +315,7 @@ void PDFTakeoffRuns::detectDrops(PDFMarkupsListItems& items)
     std::map<PDFInteger, std::vector<size_t>> fixturesOfPage;
     for (size_t i = 0; i < items.size(); ++i)
     {
-        if (items[i].kind == PDFMarkupKind::Count)
+        if (items[i].kind == PDFMarkupKind::Count && PDFEstimator::isPriced(items[i]))
         {
             fixturesOfPage[items[i].pageIndex].push_back(i);
         }
@@ -327,7 +327,7 @@ void PDFTakeoffRuns::detectDrops(PDFMarkupsListItems& items)
     {
         item.drops = 0;
         item.dropFixtures.clear();
-        if (!item.takeoffRun || item.runPoints.size() < 2)
+        if (!item.takeoffRun || item.runPoints.size() < 2 || !PDFEstimator::isPriced(item))
         {
             continue;
         }

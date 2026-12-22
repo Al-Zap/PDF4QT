@@ -375,6 +375,17 @@ void TakeoffRunsTest::dropsDetected()
     const PDFDocument moved = moveBuilder.build();
     QCOMPARE(findItem(PDFMarkupsList::collect(&moved), run1)->drops, 1);
 
+    // A rejected fixture is not priced, so no run drops to it, and a rejected run leaves
+    // its fixture to the next run of the circuit
+    PDFDocumentBuilder rejectBuilder(&test.document);
+    PDFMarkupsList::setStatus(&rejectBuilder, test.fixtures[2], PDFMarkupStatus::Rejected, "Alice");
+    PDFMarkupsList::setStatus(&rejectBuilder, run1, PDFMarkupStatus::Rejected, "Alice");
+    const PDFDocument rejected = rejectBuilder.build();
+    const PDFMarkupsListItems rejectedItems = PDFMarkupsList::collect(&rejected);
+    QCOMPARE(findItem(rejectedItems, run1)->drops, 0);
+    QCOMPARE(findItem(rejectedItems, run2)->dropFixtures, std::vector<PDFObjectReference>({ test.fixtures[1] }));
+    QCOMPARE(findItem(rejectedItems, run3)->drops, 0);
+
     // Fixtures touched by a polyline of the page
     QCOMPARE(PDFTakeoffRuns::findTouchedFixtures(items, 0, QPolygonF({ QPointF(90, 300), QPointF(210, 300) })).size(), size_t(2));
     QVERIFY(PDFTakeoffRuns::findTouchedFixtures(items, 1, QPolygonF({ QPointF(90, 300), QPointF(210, 300) })).empty());
