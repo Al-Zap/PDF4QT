@@ -46,6 +46,7 @@ void ScannerPlugin::setWidget(pdf::PDFWidget* widget)
     BaseClass::setWidget(widget);
 
     m_scanAction = new QAction(QIcon(":/pdfplugins/scannerplugin/scan.svg"), tr("&Scan Pages..."), this);
+    m_scanAction->setToolTip(tr("Scan paper pages into a PDF document"));
     m_scanAction->setObjectName("scannerplugin_ScanPages");
 
     connect(m_scanAction, &QAction::triggered, this, &ScannerPlugin::onScanTriggered);

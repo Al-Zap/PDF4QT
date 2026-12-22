@@ -91,6 +91,9 @@ public:
     QAction* getAction() const { return m_action; }
     Size getButtonSize() const { return m_size; }
 
+    /// Returns the name of the command shown on the button (also when the button is reduced to an icon)
+    QString getLabel() const;
+
     /// Changes the size of the button (a group of the ribbon makes its buttons
     /// smaller, when the window is narrow)
     void setButtonSize(Size size);
@@ -436,6 +439,7 @@ public:
     struct Command
     {
         QAction* action = nullptr;
+        QString label; ///< Text of the button (or of the item of its menu)
         QString pageId;
         QString pageTitle;
         QString groupTitle;

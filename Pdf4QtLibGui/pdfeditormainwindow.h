@@ -82,6 +82,7 @@ class PDFSidebarWidget;
 class PDFAdvancedFindWidget;
 class PDFSplitViewWidget;
 class PDFRevisionOverlayWidget;
+class PDFStartPageWidget;
 class PDFMarkupsListWidget;
 class PDFMarkupLayersController;
 class PDFMarkupLegendController;
@@ -181,6 +182,7 @@ private:
     void updateDeveloperMenu();
 
     void createClassicToolbar(QToolButton* insertStickyNoteButton);
+    void createStartPage();
     void createRibbon();
     void createRibbonStatusBar();
     void createToolChest();
@@ -198,6 +200,8 @@ private:
     void updateZoomSlider();
     void updateHandToolAction();
     void onHandToolTriggered();
+    void onActiveToolChanged();
+    void makeTabsOfStackedPanels();
     void onClassicLayoutToggled(bool checked);
 
     QIcon createStickyNoteIcon(QString key) const;
@@ -252,6 +256,7 @@ private:
     PDFRibbonGroup* m_developerGroup;
     QSlider* m_zoomSlider;
     QAction* m_handToolAction;
+    QString m_toolHelpMessage; ///< Help of the active tool displayed in the status bar
     QAction* m_measureShortcutAction;
     QAction* m_navigationPaneAction;
     QAction* m_commentsListAction = nullptr;
@@ -276,6 +281,7 @@ private:
     QAction* m_revisionOverlayAction = nullptr;
     QToolBar* m_revisionOverlayToolBar = nullptr;
     PDFRevisionOverlayWidget* m_revisionOverlayWidget = nullptr;
+    PDFStartPageWidget* m_startPageWidget = nullptr;
     std::function<bool(const QString&)> m_openDocumentElsewhereHandler;
 
     QPointer<QAction> m_lastMeasureAction;

@@ -108,6 +108,7 @@ private slots:
     void inkPoints();
     void addedReply();
     void replacedFileAttachment();
+    void measureOfMeasurement();
     void measurementAngle();
     void measurementPointCount();
     void measurementIsNotGuessed();
@@ -3533,6 +3534,53 @@ void AnnotationManipulatorTest::replacedFileAttachment()
     QVERIFY(embeddedFile && embeddedFile->isValid());
     QCOMPARE(embeddedFile->getSize(), PDFInteger(data.size()));
     QCOMPARE(reopened.getDecodedStream(embeddedFile->getStream()), data);
+}
+
+void AnnotationManipulatorTest::measureOfMeasurement()
+{
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 400, 400));
+    auto createLine = [&](const char* intent, const QString& contents, PDFObject measureObject)
+    {
+        const PDFObjectReference line = builder.createAnnotationLine(page, QRectF(0, 0, 300, 300), QPointF(50, 150), QPointF(150, 150),
+            1.0, Qt::red, Qt::blue, "Title", "Subject", "", AnnotationLineEnding::None, AnnotationLineEnding::None);
+        setMeasurement(builder, line, intent, contents, std::move(measureObject));
+        return line;
+    };
+
+    // The value is found in the text of the user, a text without the value is kept
+    const PDFObjectReference edited = createLine("LineDimension", "Wall 7: 100.00 mm", measure(1.0, 0.0, 1.0, 0.0, 0.0));
+    const PDFObjectReference comment = createLine("LineDimension", "Trench", measure(1.0, 0.0, 1.0, 0.0, 0.0));
+    const PDFObjectReference withoutMeasure = createLine("LineDimension", "100 pt", PDFObject());
+    const PDFObjectReference arrow = createLine("LineArrow", "100.00 mm", PDFObject());
+    const PDFDocument document = builder.build();
+
+    const PDFObject newMeasure = measure(2.5, 0.0, 1.0, 0.0, 0.0);
+    PDFDocumentBuilder modifiedBuilder(&document);
+    QVERIFY(PDFAnnotationManipulator::setMeasure(&modifiedBuilder, edited, newMeasure));
+    QVERIFY(PDFAnnotationManipulator::setMeasure(&modifiedBuilder, comment, newMeasure));
+    QVERIFY(PDFAnnotationManipulator::setMeasure(&modifiedBuilder, withoutMeasure, newMeasure));
+
+    // Not a measurement, invalid arguments
+    QVERIFY(!PDFAnnotationManipulator::setMeasure(&modifiedBuilder, arrow, newMeasure));
+    QVERIFY(!PDFAnnotationManipulator::setMeasure(&modifiedBuilder, page, newMeasure));
+    QVERIFY(!PDFAnnotationManipulator::setMeasure(&modifiedBuilder, edited, PDFObject()));
+    QVERIFY(!PDFAnnotationManipulator::setMeasure(&modifiedBuilder, edited, measure(0.0, 0.0, 1.0, 0.0, 0.0)));
+    QVERIFY(!PDFAnnotationManipulator::setMeasure(&modifiedBuilder, PDFObjectReference(), newMeasure));
+    QVERIFY(!PDFAnnotationManipulator::setMeasure(nullptr, edited, newMeasure));
+
+    const PDFDocument modified = modifiedBuilder.build();
+    QCOMPARE(text(modified, edited, "Contents"), QString("Wall 7: 250.00 mm"));
+    QCOMPARE(text(modified, comment, "Contents"), QString("Trench"));
+    QCOMPARE(text(modified, withoutMeasure, "Contents"), QString("250 pt"));
+    QCOMPARE(text(modified, arrow, "Contents"), QString("100.00 mm"));
+
+    for (const PDFObjectReference reference : { edited, comment, withoutMeasure })
+    {
+        const PDFDictionary* dictionary = modified.getStorage().getDictionaryFromObject(modified.getObjectByReference(reference));
+        const PDFMeasure storedMeasure = PDFMeasure::parse(&modified.getStorage(), dictionary->get("Measure"));
+        QCOMPARE(storedMeasure.getUnitsPerUserSpaceUnit(), 2.5);
+    }
 }
 
 QTEST_MAIN(AnnotationManipulatorTest)

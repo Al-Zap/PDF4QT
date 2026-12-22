@@ -1204,6 +1204,11 @@ void PDFTakeoffItemPickDialog::updateTree()
     m_treeWidget->setCurrentItem(item);
 }
 
+QSize PDFTakeoffItemsWidget::sizeHint() const
+{
+    return BaseClass::sizeHint().expandedTo(pdf::PDFWidgetUtils::scaleDPI(this, QSize(360, 0)));
+}
+
 PDFTakeoffItemsWidget::PDFTakeoffItemsWidget(PDFProgramController* programController,
                                              QWidget* parent,
                                              QString libraryFileName,
@@ -1223,6 +1228,7 @@ PDFTakeoffItemsWidget::PDFTakeoffItemsWidget(PDFProgramController* programContro
     m_treeWidget->setHeaderLabels({ tr("Item"), tr("Kind"), tr("Quantity") });
     m_treeWidget->header()->setSectionResizeMode(0, QHeaderView::Stretch);
     m_treeWidget->header()->setStretchLastSection(false);
+    m_treeWidget->setIndentation(pdf::PDFWidgetUtils::scaleDPI_x(this, 12));
     // The panel is narrow and the icon shows the kind of the item, so the place is left to the names.
     // Names of similar items differ at their ends, so they are shortened in the middle.
     m_treeWidget->setColumnHidden(KindColumn, true);
@@ -1326,9 +1332,12 @@ PDFTakeoffItemsWidget::PDFTakeoffItemsWidget(PDFProgramController* programContro
     {
         QVBoxLayout* emptyLayout = new QVBoxLayout(m_emptyLibraryWidget);
         emptyLayout->setContentsMargins(8, 16, 8, 16);
-        QLabel* emptyLabel = new QLabel(tr("<b>No takeoff items yet.</b><br>Takeoff items are the things you count and measure (poles, conduit, trench, paving). "
-                                           "Pick one, then click on the sheet: counts, lengths and areas are summed per item and priced in the estimate."), m_emptyLibraryWidget);
+        QLabel* emptyLabel = new QLabel(tr("<b>No takeoff items yet.</b><br>Items are what you count and measure: poles, conduit, trench, paving. "
+                                           "Pick one and click on the sheet, the quantities are added up."), m_emptyLibraryWidget);
         emptyLabel->setWordWrap(true);
+
+        // The text is not cut off, when the panel shares its height with another panel
+        emptyLabel->setMinimumHeight(5 * emptyLabel->fontMetrics().lineSpacing());
         QPushButton* starterButton = new QPushButton(tr("Load Starter Library..."), m_emptyLibraryWidget);
         starterButton->setObjectName("takeoffEmptyStarterButton");
         starterButton->setToolTip(tr("Site lighting and electrical items with their assemblies and prices, ready to draw"));

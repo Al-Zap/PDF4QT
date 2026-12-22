@@ -131,7 +131,7 @@ PDFEstimateWorksheetDialog::PDFEstimateWorksheetDialog(pdf::PDFEstimate estimate
     m_library(std::move(library))
 {
     setObjectName("estimateWorksheetDialog");
-    setWindowTitle(tr("Estimate Worksheet"));
+    setWindowTitle(tr("Job Details"));
 
     QTabWidget* tabWidget = new QTabWidget(this);
     tabWidget->setObjectName("worksheetTabWidget");
