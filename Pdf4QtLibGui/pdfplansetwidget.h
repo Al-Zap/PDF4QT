@@ -271,6 +271,7 @@ private:
     void onExportReportTriggered();
     void onFindTriggered();
     void onRefreshFinished();
+    void alignContents();
     void onFindResultsReady(quint64 generation, pdf::PDFPlanSetFindResults results, int filesDone);
     void onItemActivated(QTreeWidgetItem* item);
     void scheduleRefresh();

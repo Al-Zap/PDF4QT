@@ -208,6 +208,11 @@ PDFQuoteCheckIssues PDFQuoteCheck::check(const PDFWorksheetResult& result, const
     {
         add(PDFQuoteCheckIssue::Severity::Error, PDFTranslationContext::tr("%1 hr of labor are priced at $0 - the price library has no crew for them, or their crew has no rate.").arg(PDFMarkupsList::formatValue(result.laborHoursWithoutRate)));
     }
+    if (!result.multiplePricedRows.isEmpty())
+    {
+        add(PDFQuoteCheckIssue::Severity::Warning, PDFTranslationContext::tr("Priced by two assemblies of the same name, probably twice: %1. Remove or rename one of them in the price library.").arg(getList(result.multiplePricedRows)));
+    }
+
     if (!result.zeroPriceItems.isEmpty())
     {
         add(PDFQuoteCheckIssue::Severity::Warning, PDFTranslationContext::tr("The price is $0: %1.").arg(getList(result.zeroPriceItems)));

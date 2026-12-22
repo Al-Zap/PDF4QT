@@ -72,12 +72,13 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetOverride
     QString phase;
     QString alternateId;
     QString note;
+    bool separateLabor = false; ///< Labor line of a crew, which doesn't follow its item: excluded, phase and alternate are its own
 
     bool hasQuantity() const { return !std::isnan(quantity); }
     bool hasUnitCost() const { return !std::isnan(unitCost); }
 
     /// Returns true, if the override doesn't change anything
-    bool isEmpty() const { return !hasQuantity() && !hasUnitCost() && !excluded && phase.isEmpty() && alternateId.isEmpty() && note.isEmpty(); }
+    bool isEmpty() const { return !hasQuantity() && !hasUnitCost() && !excluded && phase.isEmpty() && alternateId.isEmpty() && note.isEmpty() && !separateLabor; }
 
     bool operator==(const PDFWorksheetOverride& other) const;
 
@@ -156,6 +157,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetRow
     QString key;                ///< Key of the line of the takeoff (empty for an extra line)
     QString extraLineId;        ///< Id of the extra line (empty for a line of the takeoff)
     int estimateLineIndex = -1; ///< Index of the line of the estimate (-1 for an extra line)
+    int laborItemRowIndex = -1; ///< Row of the item, which the labor line of a crew belongs to (-1 for other lines)
     QString takeoffLabel;
     QString space;
     QString description;
@@ -249,6 +251,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetResult
     /// Returns the error message of a final quote with placeholder prices (empty, if there are none)
     QString getPlaceholderError() const;
 
+    QStringList multiplePricedRows; ///< Takeoff rows probably priced twice (see PDFEstimate::multiplePricedRows)
     QStringList unreadFiles;    ///< Plan files of the job, whose takeoff is not in the bid (PDFEstimate::unreadFiles)
 
     /// Returns true, if a final quote can be written (placeholder prices and plan files,
@@ -313,6 +316,25 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateWorksheet
 
     /// Removes the alternate, its lines go to the base bid
     void removeAlternate(const QString& id);
+
+    /// Returns the name, or the name with a number, if an alternate of this name exists
+    /// already (the parts of the bid are identified by their names in the workbook)
+    /// \param name Name of an alternate
+    /// \param ignoredId Id of the alternate, which gets the name
+    QString getUniqueAlternateName(const QString& name, const QString& ignoredId = QString()) const;
+
+    /// Renames the alternates of the same name (worksheets merged from more files)
+    void makeAlternateNamesUnique();
+
+    /// Changes the lines of the result of \ref calculate: excluded from the bid, phase,
+    /// alternate (values, which are not set, stay). Labor lines follow their items, a labor
+    /// line changed differently from its item is kept separate (fixtures supplied by
+    /// others and installed by us).
+    void setLineState(const PDFEstimate& estimate,
+                      const std::vector<int>& rowIndices,
+                      const std::optional<bool>& excluded,
+                      const std::optional<QString>& phase,
+                      const std::optional<QString>& alternateId);
 
     /// Computes the worksheet from the estimate of the takeoff
     PDFWorksheetResult calculate(const PDFEstimate& estimate) const;

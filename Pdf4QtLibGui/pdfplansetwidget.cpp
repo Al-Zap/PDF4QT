@@ -567,8 +567,10 @@ void PDFPlanSetWidget::refresh()
 
     if (m_refreshResult)
     {
-        // Files are being read, they are read once more, when it is done
+        // Files are being read, they are read once more, when it is done. Contents of an
+        // earlier job never belong to the current one.
         m_refreshAgain = true;
+        alignContents();
         return;
     }
 
@@ -672,6 +674,41 @@ void PDFPlanSetWidget::refresh()
     });
 }
 
+void PDFPlanSetWidget::alignContents()
+{
+    std::vector<QString> fileNames;
+    for (const pdf::PDFPlanSetFile& file : m_planSet.getFiles())
+    {
+        fileNames.push_back(file.fileName);
+    }
+    if (fileNames == m_contentFileNames)
+    {
+        return;
+    }
+
+    std::map<QString, pdf::PDFPlanSetFileContent> oldContents;
+    for (size_t i = 0; i < m_contents.size() && i < m_contentFileNames.size(); ++i)
+    {
+        oldContents[m_contentFileNames[i]] = std::move(m_contents[i]);
+    }
+
+    m_contents = pdf::PDFPlanSetFileContents(fileNames.size());
+    for (size_t i = 0; i < fileNames.size(); ++i)
+    {
+        auto it = oldContents.find(fileNames[i]);
+        if (it != oldContents.cend())
+        {
+            m_contents[i] = std::move(it->second);
+        }
+        else
+        {
+            m_contents[i].errorMessage = tr("Reading the file...");
+        }
+    }
+    m_contentFileNames = std::move(fileNames);
+    rebuildViews();
+}
+
 void PDFPlanSetWidget::onRefreshFinished()
 {
     std::shared_ptr<RefreshResult> result = std::move(m_refreshResult);
@@ -704,13 +741,15 @@ void PDFPlanSetWidget::onRefreshFinished()
         startReadingTitleBlocks(std::move(titleBlockFiles));
     }
 
-    rebuildViews();
-
     if (m_refreshAgain)
     {
+        // Views are rebuilt by the next reading
         m_refreshAgain = false;
         refresh();
+        return;
     }
+
+    rebuildViews();
 }
 
 std::shared_ptr<const pdf::PDFPlanSetSheetNameCache> PDFPlanSetWidget::getSheetNameCache()

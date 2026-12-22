@@ -84,6 +84,7 @@ private slots:
     void missingPlanBlocksQuote();
     void jobChangedByEditor();
     void damagedPriceLibrary();
+    void jobOpenedDuringReading();
     void priceLibraryAndExports();
     void guideOfNewUser();
     void stepsAndEstimateTree();
@@ -561,6 +562,35 @@ void EstimatorTest::damagedPriceLibrary()
     QCOMPARE(pdf::PDFEstimateLibrary::load(libraryFileName), m_estimateLibrary);
     QVERIFY(!restoreButton->isVisible());
     QVERIFY(window->getEstimate().total > 0.0);
+}
+
+void EstimatorTest::jobOpenedDuringReading()
+{
+    QDir(m_directory.path()).mkpath("first");
+    QDir(m_directory.path()).mkpath("second");
+    pdf::PDFEstimateWorksheet firstWorksheet;
+    firstWorksheet.job.projectName = "First Job";
+    pdf::PDFEstimateWorksheet secondWorksheet;
+    secondWorksheet.job.projectName = "Second Job";
+    const QString first = writeJobDocument(m_directory.filePath("first/plan.pdf"), 5, firstWorksheet);
+    const QString second = writeJobDocument(m_directory.filePath("second/plan.pdf"), 2, secondWorksheet);
+
+    // The second job is opened, while the first one is still being read
+    std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> window = createEstimator();
+    pdf::PDFPlanSet firstSet;
+    firstSet.addFile(first);
+    pdfviewer::PDFPlanSetWidget* planSetWidget = window->getPlanSetWidget();
+    planSetWidget->setPlanSet(firstSet);
+    QVERIFY(planSetWidget->isRefreshing());
+    QVERIFY(window->openFile(second));
+    QVERIFY(planSetWidget->isRefreshing());
+    QCOMPARE(planSetWidget->getContents().size(), size_t(1));
+    QVERIFY(!planSetWidget->getContents().front().isValid());
+    planSetWidget->waitForBackgroundWork();
+
+    QCOMPARE(planSetWidget->getMarkups().size(), size_t(2));
+    QCOMPARE(planSetWidget->getJob().worksheet.job.projectName, QString("Second Job"));
+    QVERIFY(window->getEstimate().unreadFiles.isEmpty());
 }
 
 void EstimatorTest::priceLibraryAndExports()

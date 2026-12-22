@@ -979,7 +979,8 @@ PDFReal PDFEstimateLibrary::getUnitPrice(const PDFAssembly& assembly) const
 
             const PDFReal hours = component.hasLaborHours() ? component.laborHours : item->laborHours;
             const PDFLaborCrew* crew = getItemCrew(*item);
-            if (hours > 0.0 && crew)
+            const bool isLaborInSellPrice = pricing == PDFEstimatePricing::Sell && item->hasSellPrice();
+            if (hours > 0.0 && crew && !isLaborInSellPrice)
             {
                 price += component.quantity * hours * getCrewRate(*crew);
             }
@@ -1712,6 +1713,12 @@ std::vector<PDFEstimate::CrewTotal> PDFEstimate::getCrewTotals() const
             it = std::prev(totals.end());
         }
 
+        if (qFuzzyIsNull(it->rate))
+        {
+            // Rate of the lines, which charge the labor (the others have it in their sell price)
+            it->rate = line.unitCost;
+        }
+
         it->hours += line.laborHours;
         it->total += line.total;
     }
@@ -1828,6 +1835,27 @@ PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDF
                 addUnpricedLine(row, nullptr, quantity, unit, PDFTranslationContext::tr("No assembly"));
             }
             continue;
+        }
+
+        // Two assemblies of the same basis charge the row twice
+        for (size_t i = 0; i < assemblies.size(); ++i)
+        {
+            const PDFAssembly* assembly = assemblies[i];
+            const bool isRepeated = std::any_of(assemblies.cbegin(), std::next(assemblies.cbegin(), i), [assembly](const PDFAssembly* other) { return other->basis == assembly->basis && other->column == assembly->column; });
+            if (isRepeated)
+            {
+                QStringList names;
+                for (const PDFAssembly* rowAssembly : assemblies)
+                {
+                    names << rowAssembly->name;
+                }
+                const QString text = QString("%1: %2").arg(row.label, names.join(QStringLiteral(" + ")));
+                if (!estimate.multiplePricedRows.contains(text))
+                {
+                    estimate.multiplePricedRows << text;
+                }
+                break;
+            }
         }
 
         for (const PDFAssembly* assembly : assemblies)
@@ -1984,7 +2012,11 @@ PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDF
                     laborLine.category = PDFCostCategory::Labor;
                     laborLine.quantity = installedQuantity * laborUnit * laborMultiplier;
                     laborLine.unit = PDFTranslationContext::tr("hr");
-                    laborLine.unitCost = crew ? library.getCrewRate(*crew) : 0.0;
+                    laborLine.laborRate = crew ? library.getCrewRate(*crew) : 0.0;
+
+                    // An all-in sell price includes the labor, only the hours are kept for the schedule
+                    laborLine.laborInSellPrice = sellPricing && item->hasSellPrice();
+                    laborLine.unitCost = laborLine.laborInSellPrice ? 0.0 : laborLine.laborRate;
                     laborLine.total = laborLine.quantity * laborLine.unitCost;
                     laborLine.cost = laborLine.quantity * (crew ? crew->rate : 0.0);
                     laborLine.placeholder = false;
@@ -1995,6 +2027,11 @@ PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDF
                     laborLine.formulaErrorCount = 0;
                     laborLine.note = crew ? PDFTranslationContext::tr("%1: %2 hr / %3").arg(item->name, PDFMarkupsList::formatValue(laborUnit), item->unit)
                                           : PDFTranslationContext::tr("No crew in the price library");
+                    if (laborLine.laborInSellPrice)
+                    {
+                        laborLine.note = PDFTranslationContext::tr("%1 (in the sell price)").arg(laborLine.note);
+                    }
+
                     estimate.categoryTotals[size_t(PDFCostCategory::Labor)] += laborLine.total;
                     estimate.laborHours += laborLine.laborHours;
                 }

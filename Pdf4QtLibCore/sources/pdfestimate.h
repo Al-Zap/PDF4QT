@@ -418,6 +418,8 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateLine
     int formulaErrorCount = 0;      ///< Number of markups, for which the formula gave an error (they are not in the quantity)
     PDFReal laborHours = 0.0;       ///< Labor hours of the line (lines of the labor of a crew and labor items in hours)
     QString crewId;                 ///< Crew of a labor line
+    PDFReal laborRate = 0.0;        ///< Rate of the crew of a labor line (also when the labor is in the sell price of the item)
+    bool laborInSellPrice = false;  ///< Labor line with the hours only, the all-in sell price of its item includes the labor
 };
 
 /// Total of one cost item over the whole estimate (material list)
@@ -435,6 +437,10 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateItemTotal
 /// Priced estimate of a takeoff
 struct PDF4QTLIBCORESHARED_EXPORT PDFEstimate
 {
+    /// Takeoff rows priced by two or more assemblies of the same basis (two assemblies of
+    /// one name in the price library), so they are probably priced twice: "label: assemblies"
+    QStringList multiplePricedRows;
+
     std::vector<PDFEstimateLine> lines;
     std::array<PDFReal, size_t(PDFCostCategory::LastCategory)> categoryTotals = { };
     PDFReal subtotal = 0.0;
