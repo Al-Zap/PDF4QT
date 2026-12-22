@@ -950,8 +950,11 @@ void PageTransformTest::workingAreaInEditor()
 
     int darkPixels = 0;
     int blankGray = 0;
-    // The page is drawn asynchronously (raster cache), wait for its content
-    QTRY_VERIFY_WITH_TIMEOUT(measure(areaRect, QPointF(560, 225), &darkPixels, &blankGray) && darkPixels > 100, 10000);
+    // The whole page in the view (the zoom of the opened document depends on the settings and
+    // on the size of the ribbon), the page is drawn asynchronously (raster cache), wait for its content
+    widget->getDrawWidgetProxy()->performOperation(pdf::PDFDrawWidgetProxy::ZoomFit);
+    QTRY_VERIFY2_WITH_TIMEOUT(measure(areaRect, QPointF(560, 225), &darkPixels, &blankGray) && darkPixels > 100,
+                              qPrintable(QString("dark pixels %1, zoom %2").arg(darkPixels).arg(widget->getDrawWidgetProxy()->getZoom())), 10000);
     QVERIFY2(darkPixels > 100, qPrintable(QString::number(darkPixels)));
     QVERIFY(blankGray > 245);
 
