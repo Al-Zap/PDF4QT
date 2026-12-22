@@ -604,6 +604,20 @@ if(NOT PDF4QT_BUILD_ONLY_CORE_LIBRARY)
     add_test(UnitTestsMarkupShapes "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsMarkupShapes")
     set_tests_properties(UnitTestsMarkupShapes PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+    add_executable(UnitTestsMarkupLayout
+        tst_markuplayouttest.cpp
+        ../Pdf4QtEditorPlugins/DimensionsPlugin/joistgridcontroller.cpp
+    )
+    target_include_directories(UnitTestsMarkupLayout PRIVATE ${CMAKE_SOURCE_DIR}/Pdf4QtEditorPlugins/DimensionsPlugin)
+    target_link_libraries(UnitTestsMarkupLayout PRIVATE Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)
+    set_target_properties(UnitTestsMarkupLayout PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE OFF
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}
+    )
+    add_test(UnitTestsMarkupLayout "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsMarkupLayout")
+    set_tests_properties(UnitTestsMarkupLayout PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
     add_executable(UnitTestsAutoTakeoff tst_autotakeofftest.cpp)
     target_link_libraries(UnitTestsAutoTakeoff PRIVATE Pdf4QtLibGui Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)
     set_target_properties(UnitTestsAutoTakeoff PROPERTIES

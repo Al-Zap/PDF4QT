@@ -37,6 +37,7 @@ add_library(DimensionsPlugin SHARED
     multiplydialog.cpp
     multiplytool.cpp
     markupshapecontroller.cpp
+    joistgridcontroller.cpp
     drawinglinetool.cpp
     autotakeoffcontroller.cpp
     icons.qrc
