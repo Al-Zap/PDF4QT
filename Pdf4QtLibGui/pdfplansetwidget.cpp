@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "pdfplansetwidget.h"
+#include "pdfbatchprocessor.h"
 #include "pdfeditortabwindow.h"
 #include "pdfeditormainwindow.h"
 #include "pdfprogramcontroller.h"
@@ -111,6 +112,7 @@ struct PDFPlanSetWidget::RefreshResult
 PDFPlanSetWidget::PDFPlanSetWidget(PDFEditorTabWindow* tabWindow, QWidget* parent) :
     BaseClass(parent),
     m_tabWindow(tabWindow),
+    m_titleBlockCancel(std::make_shared<pdf::PDFBatchCancelToken>()),
     m_refreshTimer(new QTimer(this)),
     m_findCancelled(std::make_shared<std::atomic_bool>(false)),
     m_titleLabel(new QLabel(this)),
@@ -388,8 +390,13 @@ PDFPlanSetWidget::~PDFPlanSetWidget()
 {
     // Workers post their results to this object, so they must end first
     m_findCancelled->store(true);
+    m_titleBlockCancel->cancel();
     m_findFuture.waitForFinished();
     m_refreshFuture.waitForFinished();
+    for (QFuture<void>& future : m_titleBlockFutures)
+    {
+        future.waitForFinished();
+    }
 }
 
 void PDFPlanSetWidget::setPlanSet(const pdf::PDFPlanSet& planSet)
@@ -533,6 +540,10 @@ void PDFPlanSetWidget::refresh()
             auto it = oldContents.find(fileName);
             if (it != oldContents.cend() && it->second.isValid() && it->second.pageCount == contents[i].pageCount)
             {
+                // Title blocks of the file are still read, their names come later
+                contents[i].drawingKey = it->second.drawingKey;
+                contents[i].titleBlockNamesPending = it->second.titleBlockNamesPending;
+
                 QStringList& sheetNames = contents[i].sheetNames;
                 for (int pageIndex = 0; pageIndex < sheetNames.size() && pageIndex < it->second.sheetNames.size(); ++pageIndex)
                 {
@@ -581,12 +592,15 @@ void PDFPlanSetWidget::refresh()
     m_refreshResult = result;
     updateStatus();
 
-    m_refreshFuture = QtConcurrent::run([this, result, filesToRead]()
+    // The takeoff of the files is shown as soon as they are read. Sheet numbers of the title
+    // blocks (text of all pages, slow for large plans) are taken from the cache or read later.
+    std::shared_ptr<const pdf::PDFPlanSetSheetNameCache> sheetNameCache = getSheetNameCache();
+    m_refreshFuture = QtConcurrent::run([this, result, filesToRead, sheetNameCache]()
     {
         std::vector<std::pair<QString, pdf::PDFPlanSetFileContent>> contents(filesToRead.size());
         auto readFile = [&](size_t index)
         {
-            contents[index] = std::make_pair(filesToRead[index], pdf::PDFPlanSetIndex::readFile(filesToRead[index]));
+            contents[index] = std::make_pair(filesToRead[index], pdf::PDFPlanSetIndex::readFileQuickly(filesToRead[index], sheetNameCache.get(), nullptr));
         };
 
         // Files are read in parallel, pages of each file are processed one by one
@@ -603,6 +617,7 @@ void PDFPlanSetWidget::onRefreshFinished()
     std::shared_ptr<RefreshResult> result = std::move(m_refreshResult);
     m_refreshResult.reset();
 
+    std::vector<std::pair<QByteArray, QString>> titleBlockFiles;
     if (result)
     {
         for (auto& [fileName, content] : result->contents)
@@ -615,7 +630,18 @@ void PDFPlanSetWidget::onRefreshFinished()
                     m_contents[i] = content;
                 }
             }
+
+            if (content.titleBlockNamesPending && !m_titleBlockFileNames.count(content.drawingKey))
+            {
+                m_titleBlockFileNames[content.drawingKey] = fileName;
+                titleBlockFiles.emplace_back(content.drawingKey, fileName);
+            }
         }
+    }
+
+    if (!titleBlockFiles.empty())
+    {
+        startReadingTitleBlocks(std::move(titleBlockFiles));
     }
 
     rebuildViews();
@@ -627,11 +653,87 @@ void PDFPlanSetWidget::onRefreshFinished()
     }
 }
 
+std::shared_ptr<const pdf::PDFPlanSetSheetNameCache> PDFPlanSetWidget::getSheetNameCache()
+{
+    if (!m_sheetNameCache)
+    {
+        std::shared_ptr<pdf::PDFPlanSetSheetNameCache> cache = std::make_shared<pdf::PDFPlanSetSheetNameCache>();
+        cache->load(pdf::PDFPlanSetSheetNameCache::getDefaultFileName());
+        m_sheetNameCache = std::move(cache);
+    }
+    return m_sheetNameCache;
+}
+
+void PDFPlanSetWidget::startReadingTitleBlocks(std::vector<std::pair<QByteArray, QString>> files)
+{
+    // Finished workers are removed
+    m_titleBlockFutures.erase(std::remove_if(m_titleBlockFutures.begin(), m_titleBlockFutures.end(), [](const QFuture<void>& future) { return future.isFinished(); }), m_titleBlockFutures.end());
+
+    // Files are read once more, one by one, so only one large document is held in the memory
+    std::shared_ptr<pdf::PDFBatchCancelToken> cancel = m_titleBlockCancel;
+    m_titleBlockFutures.push_back(QtConcurrent::run([this, cancel, files]()
+    {
+        for (const auto& [key, fileName] : files)
+        {
+            QByteArray readKey;
+            QStringList titleBlockNames;
+
+            if (!cancel->isOperationCancelled())
+            {
+                if (pdf::PDFDocumentPointer document = pdf::PDFPlanSetIndex::readDocument(fileName, nullptr))
+                {
+                    readKey = pdf::PDFPlanSetIndex::getDrawingKey(document.data(), pdf::PDFMarkupsList::getSheetNames(document.data()));
+                    titleBlockNames = pdf::PDFPlanSetIndex::findTitleBlockNames(document.data(), cancel.get());
+                }
+            }
+
+            if (cancel->isOperationCancelled())
+            {
+                return;
+            }
+
+            QMetaObject::invokeMethod(this, [this, key, readKey, titleBlockNames]() { onTitleBlockNamesFound(key, readKey, titleBlockNames); }, Qt::QueuedConnection);
+        }
+    }));
+}
+
+void PDFPlanSetWidget::onTitleBlockNamesFound(QByteArray key, QByteArray readKey, QStringList titleBlockNames)
+{
+    m_titleBlockFileNames.erase(key);
+
+    if (!readKey.isEmpty())
+    {
+        // Names are remembered for the next reading of the file, also by the other
+        // programs (the cache file is read again, the other program may have written it)
+        std::shared_ptr<pdf::PDFPlanSetSheetNameCache> cache = std::make_shared<pdf::PDFPlanSetSheetNameCache>();
+        const QString cacheFileName = pdf::PDFPlanSetSheetNameCache::getDefaultFileName();
+        cache->load(cacheFileName);
+        cache->insert(readKey, titleBlockNames);
+        cache->save(cacheFileName);
+        m_sheetNameCache = std::move(cache);
+    }
+
+    for (pdf::PDFPlanSetFileContent& content : m_contents)
+    {
+        if (content.titleBlockNamesPending && (content.drawingKey == key || content.drawingKey == readKey))
+        {
+            // The file may have been changed meanwhile (then it is read again, when the change is noticed)
+            if (content.drawingKey == readKey)
+            {
+                pdf::PDFPlanSetIndex::applyTitleBlockNames(content, titleBlockNames);
+            }
+            content.titleBlockNamesPending = false;
+        }
+    }
+
+    rebuildViews();
+}
+
 void PDFPlanSetWidget::waitForBackgroundWork()
 {
     QElapsedTimer timer;
     timer.start();
-    while ((m_refreshResult || m_refreshAgain || m_refreshTimer->isActive() || isFinding() || m_findFilesDone < m_findFileCount) && timer.elapsed() < 600000)
+    while ((m_refreshResult || m_refreshAgain || m_refreshTimer->isActive() || isReadingTitleBlocks() || isFinding() || m_findFilesDone < m_findFileCount) && timer.elapsed() < 600000)
     {
         if (m_refreshTimer->isActive() && !m_refreshResult)
         {
@@ -952,6 +1054,10 @@ void PDFPlanSetWidget::updateStatus()
         if (m_refreshResult)
         {
             status += QChar(' ') + tr("Reading the files...");
+        }
+        else if (isReadingTitleBlocks())
+        {
+            status += QChar(' ') + tr("Reading the sheet numbers of the title blocks...");
         }
     }
     m_statusLabel->setText(status);
