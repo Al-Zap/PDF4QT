@@ -183,6 +183,7 @@ private:
     const pdf::PDFWorksheetRow* getRow(int rowIndex) const;
     QString getAlternateName(const QString& id) const;
     QString getAlternateId(const QString& name) const;
+    QString getNewAlternateName(const QString& pattern) const;
     QString getOriginalNote(const pdf::PDFWorksheetRow& row) const;
 
     static bool parseNumber(const QString& text, pdf::PDFReal& value);

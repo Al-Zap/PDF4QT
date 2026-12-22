@@ -273,6 +273,9 @@ private:
     void onEstimateActivated(const QModelIndex& index);
     QWidget* createStepBar();
     void setPriceLibrary(const pdf::PDFEstimateLibrary& library);
+    bool checkPriceLibraryFile();
+    void restorePriceLibrary();
+    void reloadJob();
     QString getDefaultExportFileName(const QString& suffix) const;
 
     PDFPlanSetWidget* m_planSetWidget = nullptr;
@@ -300,6 +303,7 @@ private:
     QPushButton* m_importPriceListButton = nullptr;
     QPushButton* m_priceRowsButton = nullptr;
     QPushButton* m_guidePriceLibraryButton = nullptr;
+    QPushButton* m_restoreLibraryButton = nullptr;
     QFileSystemWatcher* m_fileSystemWatcher = nullptr;
     QTimer* m_reloadTimer = nullptr;
     QString m_estimateLibraryFileName;

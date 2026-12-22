@@ -104,7 +104,9 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFQuoteCheckInputs
     int minimumHistoryCount = 3; ///< Past quotes with bases needed for the comparison
 };
 
-/// Check of a quote before it is sent: placeholder and missing prices, missing
+/// Check of a quote before it is sent: plan files, which can't be read, placeholder,
+/// missing and $0 prices, labor without a rate, formulas failing for some markups,
+/// changes of the job, whose lines are no longer in the takeoff, missing
 /// sheets and other problems of the plan review, addenda not reviewed, open
 /// questions, measurements of sheets without a scale, drawings and revision of a
 /// lump sum quote, quantities over their
