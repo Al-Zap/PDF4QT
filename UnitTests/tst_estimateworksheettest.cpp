@@ -922,6 +922,15 @@ void EstimateWorksheetTest::quoteCheck()
     const QString text = PDFQuoteCheck::getText(issues);
     QVERIFY2(text.contains("Warning: 2 sheet(s) referenced on the drawings are not in the set"), qPrintable(text));
     QVERIFY(text.contains("Warning: 1 problem(s) of the plan review are marked on the sheets."));
+
+    // A file of the plan set, which can't be read, is an error: its takeoff is not in the quote
+    {
+        PDFQuoteCheckInputs unreadInputs = inputs;
+        unreadInputs.unreadFiles = QStringList({ "E-201.pdf" });
+        const PDFQuoteCheckIssues unreadIssues = PDFQuoteCheck::check(result, worksheet.job, unreadInputs);
+        QVERIFY(PDFQuoteCheck::hasErrors(unreadIssues));
+        QVERIFY(PDFQuoteCheck::getText(unreadIssues).contains("1 file(s) of the plan set can't be read, their takeoff is not in the quote: E-201.pdf."));
+    }
     QVERIFY(text.contains("Addenda not reviewed: Addendum 1, Addendum 2."));
     QVERIFY(text.contains("1 open question(s): Who supplies the poles?"));
     QVERIFY(text.contains("doesn't name the drawings"));

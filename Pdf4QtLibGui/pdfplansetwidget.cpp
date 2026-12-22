@@ -1401,6 +1401,25 @@ void PDFPlanSetWidget::onExportBidXlsxTriggered()
     }
 }
 
+QStringList PDFPlanSetWidget::getUnreadFiles() const
+{
+    QStringList result;
+    if (isRefreshing())
+    {
+        return result;
+    }
+
+    const pdf::PDFPlanSetFiles& files = m_planSet.getFiles();
+    for (size_t i = 0; i < files.size() && i < m_contents.size(); ++i)
+    {
+        if (!m_contents[i].isValid())
+        {
+            result << (files[i].label.isEmpty() ? QFileInfo(files[i].fileName).fileName() : files[i].label);
+        }
+    }
+    return result;
+}
+
 pdf::PDFQuoteCheckInputs PDFPlanSetWidget::getQuoteCheckInputs() const
 {
     pdf::PDFQuoteCheckInputs inputs;
@@ -1410,6 +1429,7 @@ pdf::PDFQuoteCheckInputs PDFPlanSetWidget::getQuoteCheckInputs() const
     inputs.circuitWarnings = pdf::PDFVoltageDrop::getWarnings(pdf::PDFVoltageDrop::sizeCircuits(pricedMarkups, library.wireSizing));
     pdf::PDFQuoteCheck::countPlanReviewClouds(m_markups, &inputs.missingSheets, &inputs.reviewProblems);
     inputs.history = pdf::PDFQuoteHistory::load();
+    inputs.unreadFiles = getUnreadFiles();
     return inputs;
 }
 

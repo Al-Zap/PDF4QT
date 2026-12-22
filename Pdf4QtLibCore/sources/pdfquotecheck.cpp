@@ -174,6 +174,11 @@ PDFQuoteCheckIssues PDFQuoteCheck::check(const PDFWorksheetResult& result, const
     }
 
     // Drawings
+    if (!inputs.unreadFiles.isEmpty())
+    {
+        add(PDFQuoteCheckIssue::Severity::Error, PDFTranslationContext::tr("%n file(s) of the plan set can't be read, their takeoff is not in the quote: %1.", nullptr, int(inputs.unreadFiles.size()))
+                                                 .arg(inputs.unreadFiles.join(QStringLiteral(", "))));
+    }
     if (inputs.missingSheets > 0)
     {
         add(PDFQuoteCheckIssue::Severity::Warning, PDFTranslationContext::tr("%n sheet(s) referenced on the drawings are not in the set - ask for the missing sheets.", nullptr, inputs.missingSheets));

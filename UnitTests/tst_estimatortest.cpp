@@ -335,6 +335,24 @@ void EstimatorTest::openPlanSet()
     window->getPlanSetWidget()->waitForBackgroundWork();
     QCOMPARE(window->getPlanSetWidget()->getMarkups().size(), size_t(5));
     QCOMPARE(window->windowTitle(), QString("job"));
+    QVERIFY(window->getPlanSetWidget()->getUnreadFiles().isEmpty());
+    QVERIFY(!window->getTotalLabel()->text().contains("can't be read"));
+
+    // A file of the set, which can't be read, is not a smaller job: the total, the
+    // summary and the check of the quote say, that its takeoff is missing
+    set.addFile(m_directory.filePath("set/missing.pdf"));
+    QVERIFY(set.save(setFileName, nullptr));
+    QVERIFY(window->openFile(setFileName));
+    window->getPlanSetWidget()->waitForBackgroundWork();
+    QCOMPARE(window->getPlanSetWidget()->getMarkups().size(), size_t(5));
+    QCOMPARE(window->getPlanSetWidget()->getUnreadFiles(), QStringList({ "missing.pdf" }));
+    QVERIFY2(window->getTotalLabel()->text().contains("without 1 file(s), which can't be read (missing.pdf)"), qPrintable(window->getTotalLabel()->text()));
+    QVERIFY2(window->getSummaryLabel()->text().contains("1 file(s) can't be read"), qPrintable(window->getSummaryLabel()->text()));
+    const pdf::PDFQuoteCheckIssues& issues = window->getQuoteCheckIssues();
+    QVERIFY(std::any_of(issues.cbegin(), issues.cend(), [](const pdf::PDFQuoteCheckIssue& issue)
+    {
+        return issue.severity == pdf::PDFQuoteCheckIssue::Severity::Error && issue.message.contains("missing.pdf");
+    }));
 }
 
 void EstimatorTest::recentJobsAndDroppedFiles()

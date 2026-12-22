@@ -829,6 +829,52 @@ void PlanSetTest::markupsAndTakeoffOfTheSet()
     QVERIFY2(workbook.writeFile(fileName, false, &errorMessage), qPrintable(errorMessage));
     QVERIFY(QFileInfo(fileName).size() > 0);
 
+    // E-101 and C-101 are the first pages of their files. They are two sheets
+    // of the workbook, the markups of C-101 are not counted on E-101.
+    {
+        const std::vector<pdf::PDFXlsxWorkbook::Sheet>& workbookSheets = workbook.getSheets();
+        QStringList workbookSheetNames;
+        for (const pdf::PDFXlsxWorkbook::Sheet& sheet : workbookSheets)
+        {
+            workbookSheetNames << sheet.name;
+        }
+        QCOMPARE(workbookSheetNames, QStringList({ "Takeoff Summary", "All Markups", "E-101", "E-102", "C-101" }));
+
+        const std::vector<pdf::PDFXlsxWorkbook::Row>& summaryRows = workbookSheets.front().rows;
+        QCOMPARE(summaryRows.size(), size_t(5));
+        const pdf::PDFXlsxWorkbook::Row& header = summaryRows[2];
+        QCOMPARE(header.size(), size_t(9));
+        QCOMPARE(header[4].text, QString("E-101"));
+        QCOMPARE(header[5].text, QString("E-102"));
+        QCOMPARE(header[6].text, QString("C-101"));
+        QCOMPARE(header[7].text, QString("Total"));
+
+        double total = 0.0;
+        for (int column = 4; column <= 6; ++column)
+        {
+            double columnTotal = 0.0;
+            for (size_t row = 3; row < summaryRows.size(); ++row)
+            {
+                const pdf::PDFXlsxWorkbook::Cell& cell = summaryRows[row][size_t(column)];
+                if (cell.type == pdf::PDFXlsxWorkbook::Cell::Type::Formula)
+                {
+                    // The formula counts the markups of the sheet of that name
+                    QVERIFY2(cell.text.startsWith("COUNTIFS(") && cell.text.contains(QString("\"=%1\"").arg(header[size_t(column)].text)), qPrintable(cell.text));
+                    columnTotal += cell.value;
+                }
+            }
+
+            const QString sheetName = header[size_t(column)].text;
+            QCOMPARE(columnTotal, double(std::count_if(items.cbegin(), items.cend(), [&sheetName](const pdf::PDFMarkupsListItem& item) { return item.sheet == sheetName; })));
+            total += columnTotal;
+        }
+        QCOMPARE(total, 5.0);
+        QCOMPARE(summaryRows[3][7].value + summaryRows[4][7].value, 5.0);
+
+        // The tab of C-101 lists its one markup
+        QCOMPARE(workbookSheets[4].rows.back()[0].text, QString("C-101"));
+    }
+
     const std::vector<QStringList> table = pdf::PDFMarkupsList::createTable(items);
     QCOMPARE(table.size(), items.size() + 1);
     QCOMPARE(table[5][0], QString("C-101"));

@@ -126,6 +126,11 @@ public:
     void waitForBackgroundWork();
 
     const pdf::PDFPlanSetFileContents& getContents() const { return m_contents; }
+
+    /// Returns the names of the files of the set, which could not be read (missing,
+    /// locked, with a password). Their takeoff is not in the markups, in the estimate
+    /// and in the bid of the set. Empty while the files are being read.
+    QStringList getUnreadFiles() const;
     const pdf::PDFPlanSetSheets& getSheets() const { return m_sheets; }
     const pdf::PDFMarkupsListItems& getMarkups() const { return m_markups; }
 

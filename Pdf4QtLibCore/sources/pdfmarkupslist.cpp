@@ -1774,10 +1774,23 @@ PDFXlsxWorkbook PDFMarkupsList::createTakeoffWorkbook(const PDFMarkupsListItems&
         }
     };
 
+    // Sheets of the takeoff. The markups of a plan set come from more files, so
+    // a page index alone is not a sheet there - the first pages of two files are
+    // two sheets (their names are unique in the set).
+    struct TakeoffSheet
+    {
+        PDFInteger pageIndex = -1;
+        QString name;
+    };
+    std::vector<TakeoffSheet> sheets;
+    auto findSheet = [&sheets](const PDFMarkupsListItem& item)
+    {
+        auto it = std::find_if(sheets.cbegin(), sheets.cend(), [&item](const TakeoffSheet& sheet) { return sheet.pageIndex == item.pageIndex && sheet.name == item.sheet; });
+        return size_t(std::distance(sheets.cbegin(), it));
+    };
+
     // Rows of the takeoff - counts, then measurements, ordered by the label
     std::vector<TakeoffRow> takeoffRows;
-    std::vector<PDFInteger> pageIndices;
-    std::map<PDFInteger, QString> sheetNames;
     for (const PDFMarkupsListItem& item : items)
     {
         for (const TakeoffRow& row : getTakeoffRows(item))
@@ -1788,13 +1801,32 @@ PDFXlsxWorkbook PDFMarkupsList::createTakeoffWorkbook(const PDFMarkupsListItems&
             }
         }
 
-        if (!sheetNames.count(item.pageIndex))
+        if (findSheet(item) == sheets.size())
         {
-            pageIndices.push_back(item.pageIndex);
-            sheetNames[item.pageIndex] = item.sheet;
+            sheets.push_back({ item.pageIndex, item.sheet });
         }
     }
-    std::sort(pageIndices.begin(), pageIndices.end());
+
+    // Sheets of one document are ordered by the pages, sheets of more files stay
+    // in the order of the files. The formulas of the sheets of more files need
+    // the name of the sheet next to the page number.
+    std::set<PDFInteger> usedPageIndices;
+    for (const TakeoffSheet& sheet : sheets)
+    {
+        usedPageIndices.insert(sheet.pageIndex);
+    }
+    const bool hasSharedPages = usedPageIndices.size() < sheets.size();
+    if (!hasSharedPages)
+    {
+        std::sort(sheets.begin(), sheets.end(), [](const TakeoffSheet& left, const TakeoffSheet& right) { return left.pageIndex < right.pageIndex; });
+    }
+
+    std::vector<size_t> itemSheets;
+    itemSheets.reserve(items.size());
+    for (const PDFMarkupsListItem& item : items)
+    {
+        itemSheets.push_back(findSheet(item));
+    }
     std::stable_sort(takeoffRows.begin(), takeoffRows.end(), [](const TakeoffRow& left, const TakeoffRow& right)
     {
         const int leftOrder = PDFMarkupsListHelper::getKindOrder(left.kind);
@@ -1840,12 +1872,17 @@ PDFXlsxWorkbook PDFMarkupsList::createTakeoffWorkbook(const PDFMarkupsListItems&
         return QString("%1$%2$2:$%2$%3").arg(markups, name).arg(lastMarkupRow);
     };
 
-    // Formula of the quantity of the row on the page and its value
-    auto createQuantityCell = [&](const TakeoffRow& row, PDFInteger pageIndex)
+    // Formula of the quantity of the row on the sheet and its value
+    auto createQuantityCell = [&](const TakeoffRow& row, size_t sheetIndex)
     {
+        const PDFInteger pageIndex = sheets[sheetIndex].pageIndex;
         QString criteria = QString("%1,%2,%3,%4,%5,%6").arg(getColumnRange(MarkupPage)).arg(pageIndex + 1)
                                                         .arg(getColumnRange(MarkupKind), PDFXlsxWorkbook::getExactCriterion(getKindName(row.kind)))
                                                         .arg(getColumnRange(MarkupItem), PDFXlsxWorkbook::getExactCriterion(row.label));
+        if (hasSharedPages)
+        {
+            criteria = QString("%1,%2,%3").arg(getColumnRange(MarkupSheet), PDFXlsxWorkbook::getExactCriterion(sheets[sheetIndex].name), criteria);
+        }
         QString formula;
         int style = PDFXlsxWorkbook::StyleNumber;
         if (hasMultiplier)
@@ -1855,6 +1892,10 @@ PDFXlsxWorkbook PDFMarkupsList::createTakeoffWorkbook(const PDFMarkupsListItems&
             QString conditions = QString("(%1=%2)*(%3=%4)*(%5=%6)").arg(getRowsRange(MarkupPage)).arg(pageIndex + 1)
                                                                  .arg(getRowsRange(MarkupKind), PDFXlsxWorkbook::quoteFormulaText(getKindName(row.kind)))
                                                                  .arg(getRowsRange(MarkupItem), PDFXlsxWorkbook::quoteFormulaText(row.label));
+            if (hasSharedPages)
+            {
+                conditions = QString("(%1=%2)*%3").arg(getRowsRange(MarkupSheet), PDFXlsxWorkbook::quoteFormulaText(sheets[sheetIndex].name), conditions);
+            }
             QString values;
             switch (row.quantity)
             {
@@ -1896,9 +1937,10 @@ PDFXlsxWorkbook PDFMarkupsList::createTakeoffWorkbook(const PDFMarkupsListItems&
 
         PDFReal value = 0.0;
         bool found = false;
-        for (const PDFMarkupsListItem& item : items)
+        for (size_t i = 0; i < items.size(); ++i)
         {
-            if (item.pageIndex == pageIndex)
+            const PDFMarkupsListItem& item = items[i];
+            if (itemSheets[i] == sheetIndex)
             {
                 const std::vector<TakeoffRow> itemRows = getTakeoffRows(item);
                 if (std::find(itemRows.cbegin(), itemRows.cend(), row) != itemRows.cend())
@@ -1926,9 +1968,9 @@ PDFXlsxWorkbook PDFMarkupsList::createTakeoffWorkbook(const PDFMarkupsListItems&
                        Cell::createText(getColumnTitle(ColumnKind), PDFXlsxWorkbook::StyleBold),
                        Cell::createText(PDFTranslationContext::tr("Quantity"), PDFXlsxWorkbook::StyleBold),
                        Cell::createText(PDFTranslationContext::tr("Unit"), PDFXlsxWorkbook::StyleBold) };
-        for (PDFInteger pageIndex : pageIndices)
+        for (const TakeoffSheet& sheet : sheets)
         {
-            header.push_back(Cell::createText(sheetNames[pageIndex], PDFXlsxWorkbook::StyleBold));
+            header.push_back(Cell::createText(sheet.name, PDFXlsxWorkbook::StyleBold));
         }
         header.push_back(Cell::createText(PDFTranslationContext::tr("Total"), PDFXlsxWorkbook::StyleBold));
         header.push_back(Cell::createText(PDFTranslationContext::tr("Named Cell"), PDFXlsxWorkbook::StyleBold));
@@ -1963,7 +2005,7 @@ PDFXlsxWorkbook PDFMarkupsList::createTakeoffWorkbook(const PDFMarkupsListItems&
         };
 
         const int firstSheetColumn = 4;
-        const int lastSheetColumn = firstSheetColumn + int(pageIndices.size()) - 1;
+        const int lastSheetColumn = firstSheetColumn + int(sheets.size()) - 1;
         const int totalColumn = lastSheetColumn + 1;
         for (const TakeoffRow& takeoffRow : takeoffRows)
         {
@@ -1973,16 +2015,16 @@ PDFXlsxWorkbook PDFMarkupsList::createTakeoffWorkbook(const PDFMarkupsListItems&
                         Cell::createText(takeoffRow.unit) };
 
             PDFReal total = 0.0;
-            for (PDFInteger pageIndex : pageIndices)
+            for (size_t sheetIndex = 0; sheetIndex < sheets.size(); ++sheetIndex)
             {
-                auto [cell, value] = createQuantityCell(takeoffRow, pageIndex);
+                auto [cell, value] = createQuantityCell(takeoffRow, sheetIndex);
                 row.push_back(std::move(cell));
                 total += value;
             }
 
             const int rowIndex = int(rows.size());
             const int totalStyle = takeoffRow.quantity == TakeoffQuantity::Count ? PDFXlsxWorkbook::StyleInteger : PDFXlsxWorkbook::StyleBoldNumber;
-            const QString totalFormula = pageIndices.empty() ? QStringLiteral("0")
+            const QString totalFormula = sheets.empty() ? QStringLiteral("0")
                                                              : QString("SUM(%1:%2)").arg(PDFXlsxWorkbook::getCellReference(rowIndex, firstSheetColumn),
                                                                                          PDFXlsxWorkbook::getCellReference(rowIndex, lastSheetColumn));
             row.push_back(Cell::createFormula(totalFormula, total, totalStyle));
@@ -1994,7 +2036,7 @@ PDFXlsxWorkbook PDFMarkupsList::createTakeoffWorkbook(const PDFMarkupsListItems&
         }
 
         std::vector<int> widths = { 24, 12, 10, 8 };
-        widths.insert(widths.end(), pageIndices.size(), 14);
+        widths.insert(widths.end(), sheets.size(), 14);
         widths.push_back(12);
         widths.push_back(24);
         workbook.addSheet(summarySheetName, std::move(rows), std::move(widths), 3);
@@ -2094,10 +2136,13 @@ PDFXlsxWorkbook PDFMarkupsList::createTakeoffWorkbook(const PDFMarkupsListItems&
     // One sheet for each sheet of the plan set
     if (sheetTabs)
     {
-        for (PDFInteger pageIndex : pageIndices)
+        for (size_t sheetIndex = 0; sheetIndex < sheets.size(); ++sheetIndex)
         {
+            const PDFInteger pageIndex = sheets[sheetIndex].pageIndex;
+            const QString& sheetName = sheets[sheetIndex].name;
+
             std::vector<Row> rows;
-            rows.push_back({ Cell::createText(sheetNames[pageIndex], PDFXlsxWorkbook::StyleTitle) });
+            rows.push_back({ Cell::createText(sheetName, PDFXlsxWorkbook::StyleTitle) });
             rows.push_back({ });
             rows.push_back({ Cell::createText(PDFTranslationContext::tr("Item"), PDFXlsxWorkbook::StyleBold),
                              Cell::createText(getColumnTitle(ColumnKind), PDFXlsxWorkbook::StyleBold),
@@ -2107,7 +2152,7 @@ PDFXlsxWorkbook PDFMarkupsList::createTakeoffWorkbook(const PDFMarkupsListItems&
 
             for (const TakeoffRow& takeoffRow : takeoffRows)
             {
-                auto [cell, value] = createQuantityCell(takeoffRow, pageIndex);
+                auto [cell, value] = createQuantityCell(takeoffRow, sheetIndex);
                 Q_UNUSED(value);
                 if (cell.type != Cell::Type::Empty)
                 {
@@ -2123,13 +2168,19 @@ PDFXlsxWorkbook PDFMarkupsList::createTakeoffWorkbook(const PDFMarkupsListItems&
             rows.push_back({ });
 
             PDFMarkupsListItems pageItems;
-            std::copy_if(items.cbegin(), items.cend(), std::back_inserter(pageItems), [pageIndex](const PDFMarkupsListItem& item) { return item.pageIndex == pageIndex; });
+            for (size_t i = 0; i < items.size(); ++i)
+            {
+                if (itemSheets[i] == sheetIndex)
+                {
+                    pageItems.push_back(items[i]);
+                }
+            }
             for (Row& row : createMarkupRows(pageItems))
             {
                 rows.push_back(std::move(row));
             }
 
-            workbook.addSheet(sheetNames[pageIndex].isEmpty() ? PDFTranslationContext::tr("Page %1").arg(pageIndex + 1) : sheetNames[pageIndex], std::move(rows), markupWidths);
+            workbook.addSheet(sheetName.isEmpty() ? PDFTranslationContext::tr("Page %1").arg(pageIndex + 1) : sheetName, std::move(rows), markupWidths);
         }
     }
 

@@ -1703,6 +1703,10 @@ void PDFEstimatorMainWindow::updateSummary()
 
     // What needs attention
     QStringList warnings;
+    if (const QStringList unreadFiles = m_planSetWidget->getUnreadFiles(); !unreadFiles.isEmpty())
+    {
+        warnings << tr("%n file(s) can't be read, their takeoff is not in the total: %1", nullptr, int(unreadFiles.size())).arg(unreadFiles.join(QStringLiteral(", ")).toHtmlEscaped());
+    }
     if (m_estimate.unpricedCount > 0)
     {
         warnings << tr("%n takeoff item(s) without a price - <a href=\"prices\">pick their prices</a>", nullptr, m_estimate.unpricedCount);
@@ -1746,6 +1750,11 @@ void PDFEstimatorMainWindow::updateTotal()
     else
     {
         text = tr("Total: %1").arg(pdf::PDFEstimator::formatCurrency(m_estimate.total));
+        if (const QStringList unreadFiles = m_planSetWidget->getUnreadFiles(); !unreadFiles.isEmpty())
+        {
+            // A missing or locked file is not a smaller job
+            text += QStringLiteral("    ") + tr("without %n file(s), which can't be read (%1)", nullptr, int(unreadFiles.size())).arg(unreadFiles.join(QStringLiteral(", ")));
+        }
         if (m_estimate.laborHours > 0.0)
         {
             text += QStringLiteral("    ") + tr("Labor: %1 hr").arg(pdf::PDFMarkupsList::formatValue(m_estimate.laborHours));

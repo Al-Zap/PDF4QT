@@ -95,6 +95,7 @@ using PDFQuoteCheckIssues = std::vector<PDFQuoteCheckIssue>;
 struct PDF4QTLIBCORESHARED_EXPORT PDFQuoteCheckInputs
 {
     std::optional<PDFPoleCounts> poleCounts;    ///< Poles, bases and heads of the takeoff
+    QStringList unreadFiles;    ///< Files of the plan set, which can't be read (missing, locked, with a password): their takeoff is not in the quote
     int missingSheets = 0;      ///< Sheets referenced on the drawings, which are not in the set (plan review clouds)
     int reviewProblems = 0;     ///< Other problems of the plan review marked on the sheets
     QStringList circuitWarnings; ///< Warnings of the wire sizes of the circuits (see PDFVoltageDrop)
