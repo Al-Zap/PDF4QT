@@ -93,7 +93,9 @@ public:
     static PDFReal getMarkupQuantity(const PDFAssembly& assembly, const PDFMarkupsListItem& markup);
 
     /// Evaluates the formula of a component for each markup of the row and sums the
-    /// results (blank results are zero, errors are counted and not summed). Without
+    /// results (errors are counted and not summed). A blank result is an error too:
+    /// a value of the formula was not filled in, and the quantity would be priced
+    /// as zero without a notice (IfBlank(value, 0) says, that zero is meant). Without
     /// the markups the formula is evaluated once for the totals of the row.
     /// \param formula Formula of the component
     /// \param assembly Assembly
@@ -333,8 +335,10 @@ PDFReal PDFEstimatorHelper::evaluateFormula(const QString& formula,
                                             QString& error)
 {
     PDFReal total = 0.0;
-    auto addValue = [&](const PDFExpression::Value& value, PDFReal multiplier)
+    const PDFExpression expression = PDFExpression::parse(formula);
+    auto addValue = [&](const PDFTakeoffFormulaContext& context, PDFReal multiplier)
     {
+        const PDFExpression::Value value = context.evaluate(formula);
         ++evaluatedCount;
         PDFReal number = 0.0;
         if (value.isNumber())
@@ -359,6 +363,22 @@ PDFReal PDFEstimatorHelper::evaluateFormula(const QString& formula,
                 error = PDFTranslationContext::tr("'%1' is not a number").arg(value.text);
             }
         }
+        else if (errorCount++ == 0)
+        {
+            // Blank result: name the value, which is not filled in
+            error = PDFTranslationContext::tr("The formula has no result, one of its values is empty");
+            if (expression.isValid())
+            {
+                for (const QString& name : expression.getVariables())
+                {
+                    if (context.getVariable(name).isBlank())
+                    {
+                        error = PDFTranslationContext::tr("'%1' has no value (IfBlank([%1], 0) counts it as zero)").arg(name);
+                        break;
+                    }
+                }
+            }
+        }
     };
 
     const bool hasMarkups = markups && !row.markupIndices.empty() &&
@@ -372,14 +392,14 @@ PDFReal PDFEstimatorHelper::evaluateFormula(const QString& formula,
             context.setQuantity(getMarkupQuantity(assembly, markup));
 
             // A markup of a typical sheet, space or item stands for more built copies
-            addValue(context.evaluate(formula), PDFReal(markup.multiplier));
+            addValue(context, PDFReal(markup.multiplier));
         }
     }
     else
     {
         PDFTakeoffFormulaContext context(row);
         context.setQuantity(rowQuantity);
-        addValue(context.evaluate(formula), 1.0);
+        addValue(context, 1.0);
     }
 
     return total;

@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "pdflengthentry.h"
+#include "pdfutils.h"
 
 #include <QCoreApplication>
 #include <QKeyEvent>
@@ -336,7 +337,8 @@ PDFReal PDFLengthEntry::getPointsPerUnit(const QString& unit)
 
 std::optional<PDFReal> PDFLengthEntry::parseLength(const QString& text, const QString& defaultUnit)
 {
-    static const QRegularExpression numberExpression(QStringLiteral("(\\d+)\\s+(\\d+)/(\\d+)|(\\d+)/(\\d+)|(\\d+(?:[.,]\\d*)?|[.,]\\d+)"));
+    // The last part: commas of thousands (1,250 and 12,345.5), then a decimal point or comma
+    static const QRegularExpression numberExpression(QStringLiteral("(\\d+)\\s+(\\d+)/(\\d+)|(\\d+)/(\\d+)|([1-9]\\d{0,2}(?:,\\d{3})+(?:\\.\\d*)?(?![\\d,])|\\d+(?:[.,]\\d*)?|[.,]\\d+)"));
     static const QRegularExpression unitExpression(QStringLiteral("\\s*('|\"|") + QChar(0x2032) + QStringLiteral("|") + QChar(0x2033) + QStringLiteral("|(?:feet|foot|ft|inches|inch|in|yards|yard|yds|yd|miles|mile|mi|"
                                                                      "millimet(?:er|re)s?|centimet(?:er|re)s?|kilomet(?:er|re)s?|met(?:er|re)s?|mm|cm|km|m|pt)(?![A-Za-z]))"),
                                                    QRegularExpression::CaseInsensitiveOption);
@@ -375,14 +377,24 @@ std::optional<PDFReal> PDFLengthEntry::parseLength(const QString& text, const QS
         }
         position = numberMatch.capturedEnd();
 
+        // 1,250' is 1250 feet, 35,5 is 35.5
         auto toNumber = [](QString number)
         {
-            number.replace(QChar(','), QChar('.'));
-            if (number.startsWith('.'))
+            if (number.startsWith(QChar('.')) || number.startsWith(QChar(',')))
             {
-                number.prepend('0');
+                number.prepend(QChar('0'));
             }
-            return number.toDouble();
+            if (number.endsWith(QChar(',')))
+            {
+                number.chop(1);
+            }
+
+            PDFReal value = 0.0;
+            if (!PDFStringUtils::parseNumber(number, value))
+            {
+                value = number.replace(QChar(','), QChar('.')).toDouble();
+            }
+            return value;
         };
 
         PDFLengthEntryPart part;

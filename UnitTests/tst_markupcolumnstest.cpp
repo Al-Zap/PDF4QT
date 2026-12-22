@@ -25,6 +25,7 @@
 #include "pdfmarkupslist.h"
 #include "pdfmarkupcaption.h"
 #include "pdfexpression.h"
+#include "pdfutils.h"
 #include "pdfestimate.h"
 #include "pdfannotation.h"
 #include "pdfdocumentbuilder.h"
@@ -309,6 +310,15 @@ void MarkupColumnsTest::expressionArithmetic()
     QCOMPARE(evaluateNumber("(1 + 2) * 3"), 9.0);
     QCOMPARE(evaluateNumber("10 / 4"), 2.5);
     QCOMPARE(evaluateNumber("10 % 4"), 2.0);
+
+    // A percent sign without a value after it is a percentage, not the remainder
+    QCOMPARE(evaluateNumber("200 * 10% + 5"), 25.0);
+    QCOMPARE(evaluateNumber("50%"), 0.5);
+    QCOMPARE(evaluateNumber("200 / 50%"), 400.0);
+    QCOMPARE(evaluateNumber("(10 + 5)%"), 0.15);
+    QVERIFY(qAbs(evaluateNumber("10% - 0.05") - 0.05) < 1e-12);
+    QCOMPARE(evaluateNumber("Max(10%, 5%)"), 0.1);
+    QCOMPARE(evaluateNumber("10 % (2 + 2)"), 2.0);
     QCOMPARE(evaluateNumber("2 ^ 3 ^ 2"), 512.0);
     QCOMPARE(evaluateNumber("-2 ^ 2"), -4.0);
     QCOMPARE(evaluateNumber("-(3 - 5)"), 2.0);
@@ -321,6 +331,9 @@ void MarkupColumnsTest::expressionArithmetic()
                                                  { "Trench Depth", Value::createNumber(24.0) },
                                                  { "Missing", Value::createBlank() } };
     QCOMPARE(evaluateNumber("Length * 2.5 / 27 * 27", variables), 250.0);
+    QCOMPARE(evaluateNumber("Length * [Trench Width]% + 5", variables), 17.0);
+    QCOMPARE(evaluateNumber("Length % [Trench Width]", variables), 4.0);
+    QVERIFY(evaluate("Missing% + 1", variables).isBlank());
     QCOMPARE(evaluateNumber("length * [trench width] / 12 * [TRENCH DEPTH] / 12", variables), 200.0);
     QVERIFY(qAbs(evaluateNumber("Length * [Trench Width] / 12 * [Trench Depth] / 12 / 27", variables) - 7.407407) < 1e-5);
 
@@ -492,6 +505,39 @@ void MarkupColumnsTest::normalizeValues()
     QCOMPARE(value, QString("24"));
     QVERIFY(PDFMarkupColumnSet::normalizeValue(number, "1,5", value));
     QCOMPARE(value, QString("1.5"));
+
+    // Commas of thousands: 1,250 typed into a property or a column is not 1.25
+    QVERIFY(PDFMarkupColumnSet::normalizeValue(number, "1,250", value));
+    QCOMPARE(value, QString("1250"));
+    QVERIFY(PDFMarkupColumnSet::normalizeValue(number, "12,345,678.5", value));
+    QCOMPARE(value, QString("12345678.5"));
+    QVERIFY(PDFMarkupColumnSet::normalizeValue(number, "-2,000", value));
+    QCOMPARE(value, QString("-2000"));
+    QVERIFY(PDFMarkupColumnSet::normalizeValue(number, "0,250", value));
+    QCOMPARE(value, QString("0.25"));
+    QVERIFY(PDFMarkupColumnSet::normalizeValue(number, "1,25", value));
+    QCOMPARE(value, QString("1.25"));
+    QVERIFY(!PDFMarkupColumnSet::normalizeValue(number, "1,2,3", value));
+
+    PDFReal typedNumber = 0.0;
+    QVERIFY(PDFExpression::Value::createText("1,250").toNumber(typedNumber));
+    QCOMPARE(typedNumber, 1250.0);
+    QVERIFY(PDFExpression::Value::createText(" 1,250.5 ").toNumber(typedNumber));
+    QCOMPARE(typedNumber, 1250.5);
+    {
+        // A user with the decimal comma types 1,250 for 1.25 and 1.250,5 for 1250.5
+        const QLocale locale;
+        QLocale::setDefault(QLocale(QLocale::German, QLocale::Germany));
+        QVERIFY(PDFStringUtils::parseNumber("1,250", typedNumber));
+        QCOMPARE(typedNumber, 1.25);
+        QVERIFY(PDFStringUtils::parseNumber("1.250,5", typedNumber));
+        QCOMPARE(typedNumber, 1250.5);
+        QVERIFY(PDFStringUtils::parseNumber("1,250,000", typedNumber));
+        QCOMPARE(typedNumber, 1250000.0);
+        QLocale::setDefault(locale);
+    }
+    QVERIFY(!PDFStringUtils::parseNumber("deep", typedNumber));
+    QVERIFY(!PDFStringUtils::parseNumber("", typedNumber));
     QVERIFY(!PDFMarkupColumnSet::normalizeValue(number, "deep", value));
     QVERIFY(PDFMarkupColumnSet::normalizeValue(number, "", value));
     QVERIFY(value.isEmpty());
