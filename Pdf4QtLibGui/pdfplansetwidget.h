@@ -30,6 +30,7 @@
 #include <QFuture>
 
 #include <atomic>
+#include <map>
 #include <memory>
 
 class QLabel;
@@ -42,6 +43,11 @@ class QToolButton;
 class QPushButton;
 class QTreeWidget;
 class QTreeWidgetItem;
+
+namespace pdf
+{
+class PDFBatchCancelToken;
+}
 
 namespace pdfviewer
 {
@@ -110,7 +116,12 @@ public:
     /// Returns true, while the files are read
     bool isRefreshing() const { return m_refreshResult != nullptr; }
 
-    /// Waits for the end of the reading of the files and of the search (used by the tests)
+    /// Returns true, while the sheet numbers of the title blocks are read (the takeoff of
+    /// the files is shown already)
+    bool isReadingTitleBlocks() const { return !m_titleBlockFileNames.empty(); }
+
+    /// Waits for the end of the reading of the files (with the sheet numbers of the title
+    /// blocks) and of the search (used by the tests)
     void waitForBackgroundWork();
 
     const pdf::PDFPlanSetFileContents& getContents() const { return m_contents; }
@@ -277,8 +288,17 @@ private:
     pdf::PDFMarkupsListItems m_markups;
     std::vector<int> m_markupFileIndices;
 
+    /// Reads the sheet numbers of the title blocks of the files in the background
+    void startReadingTitleBlocks(std::vector<std::pair<QByteArray, QString>> files);
+    void onTitleBlockNamesFound(QByteArray key, QByteArray readKey, QStringList titleBlockNames);
+    std::shared_ptr<const pdf::PDFPlanSetSheetNameCache> getSheetNameCache();
+
     QFuture<void> m_refreshFuture;
     std::shared_ptr<RefreshResult> m_refreshResult;
+    std::vector<QFuture<void>> m_titleBlockFutures;
+    std::map<QByteArray, QString> m_titleBlockFileNames; ///< Drawing keys of the files, whose title blocks are read
+    std::shared_ptr<pdf::PDFBatchCancelToken> m_titleBlockCancel;
+    std::shared_ptr<const pdf::PDFPlanSetSheetNameCache> m_sheetNameCache;
     bool m_refreshAgain = false;
     QTimer* m_refreshTimer;
 
