@@ -84,6 +84,16 @@ public:
 
         /// Lines and curves larger than the sample are not drawn (\ref findOnPage only)
         bool removeLargePaths = true;
+
+        /// Marks of the drawing caught by the rectangle of the sample (a cross of
+        /// a calculation point, a survey marker, a digit drawn by lines), which are on
+        /// the sheet also without the symbol, are not a part of the sample
+        /// (\ref findOnPage only)
+        bool removeForeignShapes = true;
+
+        /// The sample drawn as a block of a CAD drawing is searched also by its
+        /// vector graphics (\ref FixtureBlockFinder, \ref findOnPage only)
+        bool searchBlocks = true;
     };
 
     struct Match
@@ -162,11 +172,13 @@ public:
     /// \param sampleRect Rectangle around the sample symbol in the page coordinates
     /// \param features Renderer features used to draw the page
     /// \param settings Settings
+    /// \param control Cancellation of the preparation (can be nullptr)
     static Sample prepareSample(const pdf::PDFPrecompiledPage& compiledPage,
                                 const pdf::PDFPage* page,
                                 const QRectF& sampleRect,
                                 pdf::PDFRenderer::Features features,
-                                const Settings& settings);
+                                const Settings& settings,
+                                const pdf::PDFOperationControl* control = nullptr);
 
     /// Finds the symbols similar to the prepared sample on a page (the page of the
     /// sample or any other sheet of the set). The page is drawn at the scale of the
@@ -201,19 +213,14 @@ public:
     static QImage createInkImage(const QImage& image, const QRect& sampleRect);
 
 private:
-    /// Paths larger than this multiple of the sample are not drawn
-    static constexpr double LARGE_PATH_FACTOR = 1.5;
-
-    /// Minimal ink of the sample drawn without the large paths (relative to the
-    /// ink of the sample drawn with them)
-    static constexpr double MINIMAL_INK_OF_SMALL_PATHS = 0.25;
-
-    /// Tolerance of the colors of the paths of the ink of the sample (0 - 255)
-    static constexpr int INK_COLOR_TOLERANCE = 48;
-
-    /// Minimal ink of the sample drawn only by the paths of the ink color
-    /// (relative to the ink of the sample drawn by all paths)
-    static constexpr double MINIMAL_INK_OF_INK_COLOR = 0.5;
+    /// Finds the symbols similar to the prepared sample in the image of the page
+    /// (see \ref findOnPage), without the search by the vector graphics
+    static std::vector<Match> findInImage(const Sample& sample,
+                                          const pdf::PDFPrecompiledPage& compiledPage,
+                                          const pdf::PDFPage* page,
+                                          pdf::PDFRenderer::Features features,
+                                          const Settings& settings,
+                                          const pdf::PDFOperationControl* control);
 };
 
 }   // namespace pdfplugin

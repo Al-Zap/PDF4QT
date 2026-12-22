@@ -273,6 +273,7 @@ add_test(UnitTestsDimensions  "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/Uni
 add_executable(UnitTestsFixtureCount
 	tst_fixturecounttest.cpp
 	../Pdf4QtEditorPlugins/FixtureCountPlugin/fixturecount.cpp
+	../Pdf4QtEditorPlugins/FixtureCountPlugin/fixtureblockfinder.cpp
 	../Pdf4QtEditorPlugins/FixtureCountPlugin/fixturesymbolfinder.cpp
 	../Pdf4QtEditorPlugins/FixtureCountPlugin/fixturesimilarsearch.cpp
 	../Pdf4QtEditorPlugins/FixtureCountPlugin/fixturetag.cpp
