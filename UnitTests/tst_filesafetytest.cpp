@@ -20,6 +20,8 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+#include "pdfaction.h"
+#include "pdfannotation.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfdocumentreader.h"
 #include "pdfdocumentsanitizer.h"
@@ -55,6 +57,7 @@ private slots:
     void safeMarkdown();
     void takeoffDataSanitized();
     void damagedFormFields();
+    void damagedAnnotations();
     void saveWarnings();
 
 private:
@@ -200,6 +203,27 @@ void FileSafetyTest::damagedFormFields()
     const pdf::PDFFormFieldPointer parsedField = pdf::PDFFormField::parse(&document.getStorage(), field, nullptr);
     QVERIFY(parsedField);
     QVERIFY(parsedField->getChildFields().empty());
+}
+
+void FileSafetyTest::damagedAnnotations()
+{
+    // A damaged action does nothing
+    const pdf::PDFDocumentBuilder builder;
+    QVERIFY(!pdf::PDFAction::parse(builder.getStorage(), pdf::PDFObject::createInteger(5)));
+
+    // The part of the appearance string before the damaged place is used
+    const pdf::PDFAnnotationDefaultAppearance appearance = pdf::PDFAnnotationDefaultAppearance::parse("/Helv 12 Tf 1 0 0 rg (");
+    QCOMPARE(appearance.getFontName(), QByteArray("Helv"));
+    QCOMPARE(appearance.getFontSize(), 12.0);
+    QCOMPARE(appearance.getFontColor(), QColor(Qt::red));
+
+    // Count of the arcs of a huge cloud is limited, an ordinary cloud is not changed
+    auto createSquare = [](qreal size) { return QPolygonF({ QPointF(0, 0), QPointF(size, 0), QPointF(size, size), QPointF(0, size) }); };
+    const QPainterPath path = pdf::PDFAnnotationBorderEffect::createCloudyPath(createSquare(800.0), 0.0);
+    QCOMPARE(path.elementCount(), 4 * 100 * 6 + 1);
+    const QPainterPath hugePath = pdf::PDFAnnotationBorderEffect::createCloudyPath(createSquare(1e12), 0.0);
+    QVERIFY(hugePath.elementCount() > 1000);
+    QVERIFY(hugePath.elementCount() < 400000);
 }
 
 void FileSafetyTest::saveWarnings()
