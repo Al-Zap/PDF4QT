@@ -120,6 +120,8 @@ add_library(Pdf4QtLibGui SHARED
     pdfagentconnection.h
     pdfassistantwidget.cpp
     pdfassistantwidget.h
+    pdfsafemarkdown.cpp
+    pdfsafemarkdown.h
     pdfmarkupslistwidget.cpp
     pdfmarkupslistwidget.h
     pdfmarkuplayerscontroller.cpp

@@ -66,6 +66,10 @@ public:
         EntryType type = EntryType::Free;
     };
 
+    /// Maximal number of an object (see PDF 2.0 specification, annex C). A larger
+    /// number is found only in damaged files.
+    static constexpr PDFInteger MAXIMAL_OBJECT_NUMBER = 8388607;
+
     /// Tries to read reference table from the byte array. If error occurs, then exception
     /// is raised. This fuction also checks redundant entries.
     /// \param context Current parsing context

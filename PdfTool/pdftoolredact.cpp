@@ -330,6 +330,16 @@ int PDFToolRedact::execute(const PDFToolOptions& options)
                               .arg(statistics.redactedImageCount)
                               .arg(statistics.redactedPathCount + statistics.redactedShadingCount), options.outputCodec);
 
+        if (statistics.sharedDrawingPageCount > 0)
+        {
+            PDFConsole::writeText(PDFToolTranslationContext::tr("%1 page(s) without marks share the drawing of a marked page, the same places were removed from them.\n").arg(statistics.sharedDrawingPageCount), options.outputCodec);
+        }
+
+        if (statistics.snapshotCount > 0)
+        {
+            PDFConsole::writeError(PDFToolTranslationContext::tr("Warning: the document has %1 pasted snapshot(s). They hold the whole sheets they were copied from and they are not redacted.").arg(statistics.snapshotCount), options.outputCodec);
+        }
+
         for (const QString& error : redactor.getErrors())
         {
             PDFConsole::writeError(error, options.outputCodec);

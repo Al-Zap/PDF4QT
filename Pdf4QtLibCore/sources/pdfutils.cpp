@@ -716,6 +716,25 @@ QString PDFSysUtils::getSharedApplicationDataDirectory()
     return location;
 }
 
+bool PDFSysUtils::isNetworkPath(const QString& fileName)
+{
+    auto isSeparator = [](QChar character) { return character == QChar('/') || character == QChar('\\'); };
+    const QString path = fileName.trimmed();
+    return path.size() > 2 && isSeparator(path[0]) && isSeparator(path[1]);
+}
+
+QString PDFSysUtils::getNetworkPathServer(const QString& fileName)
+{
+    if (!isNetworkPath(fileName))
+    {
+        return QString();
+    }
+
+    QString path = fileName.trimmed().mid(2);
+    path.replace(QChar('\\'), QChar('/'));
+    return path.section(QChar('/'), 0, 0).toLower();
+}
+
 QChar PDFSysUtils::getListSeparator(const QLocale& locale)
 {
     return locale.decimalPoint() == QStringLiteral(",") ? QChar(';') : QChar(',');

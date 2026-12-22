@@ -1533,7 +1533,7 @@ PDFFloatBitmapWithColorSpace PDFTransparencyRenderer::getImage(const PDFImage& s
 
             for (unsigned int i = 0, rowCount = imageData.getHeight(); i < rowCount; ++i)
             {
-                reader.seek(i * imageData.getStride());
+                reader.seek(qint64(i) * imageData.getStride());
 
                 for (unsigned int j = 0, colCount = imageData.getWidth(); j < colCount; ++j)
                 {
@@ -1670,7 +1670,7 @@ PDFFloatBitmapWithColorSpace PDFTransparencyRenderer::getColoredImage(const PDFI
 
         for (unsigned int i = 0; i < imageHeight; ++i)
         {
-            reader.seek(i * imageData.getStride());
+            reader.seek(qint64(i) * imageData.getStride());
 
             for (unsigned int j = 0; j < imageWidth; ++j)
             {
@@ -1781,7 +1781,7 @@ PDFFloatBitmapWithColorSpace PDFTransparencyRenderer::getColoredImage(const PDFI
 
                 for (size_t i = 0; i < imageHeight; ++i)
                 {
-                    reader.seek(i * imageData.getStride());
+                    reader.seek(qint64(i) * imageData.getStride());
 
                     for (size_t j = 0; j < imageWidth; ++j)
                     {
@@ -1861,7 +1861,7 @@ PDFFloatBitmapWithColorSpace PDFTransparencyRenderer::getColoredImage(const PDFI
 
                 for (size_t i = 0; i < imageHeight; ++i)
                 {
-                    reader.seek(i * imageData.getStride());
+                    reader.seek(qint64(i) * imageData.getStride());
 
                     for (unsigned int j = 0; j < imageWidth; ++j)
                     {
@@ -1948,7 +1948,7 @@ PDFFloatBitmapWithColorSpace PDFTransparencyRenderer::getColoredImage(const PDFI
 
                 for (unsigned int i = 0, rowCount = imageData.getHeight(); i < rowCount; ++i)
                 {
-                    reader.seek(i * imageData.getStride());
+                    reader.seek(qint64(i) * imageData.getStride());
 
                     for (unsigned int j = 0; j < imageData.getWidth(); ++j)
                     {
@@ -2040,7 +2040,7 @@ PDFFloatBitmap PDFTransparencyRenderer::getAlphaMaskFromSoftMask(const PDFImageD
 
     for (unsigned int i = 0, rowCount = imageSoftMask.getHeight(); i < rowCount; ++i)
     {
-        reader.seek(i * imageSoftMask.getStride());
+        reader.seek(qint64(i) * imageSoftMask.getStride());
 
         for (unsigned int j = 0, colCount = imageSoftMask.getWidth(); j < colCount; ++j)
         {
@@ -2110,6 +2110,7 @@ void PDFTransparencyRenderer::processSoftMask(const PDFDictionary* softMask)
         PDFInkMapper inkMapper(nullptr, getDocument());
         PDFTransparencyRenderer softMaskRenderer(getPage(), getDocument(), getFontCache(), getIccProfileCache(), getCMS(), getOptionalContentActivity(), &inkMapper, m_settings, getPagePointToDevicePointMatrix());
         softMaskRenderer.initializeProcessor();
+        softMaskRenderer.setContentNesting(getContentNesting());
 
         PDFPageContentProcessorState graphicState = *getGraphicState();
         graphicState.setSoftMask(nullptr);

@@ -281,7 +281,20 @@ QByteArray PDFLzwStreamDecoder::decompress()
             continue;
         }
 
-        // Normal operation code
+        // First code after the reset must be a single character - the table
+        // has no words yet, and there is no previous sequence.
+        if (m_first && code >= CODE_TABLE_RESET)
+        {
+            throw PDFException(PDFTranslationContext::tr("Invalid code in the LZW stream."));
+        }
+
+        if (result.size() > PDFStreamFilter::MAXIMAL_DECODED_SIZE)
+        {
+            throw PDFException(PDFTranslationContext::tr("Decoded stream is too large."));
+        }
+
+        // Normal operation code. Each word of the table refers to a word with a lower
+        // code, so the sequence is never longer than the table.
         if (code < m_nextCode)
         {
             m_currentSequenceEnd = m_sequence.begin();
@@ -547,6 +560,12 @@ QByteArray PDFFlateDecodeFilter::uncompress(const QByteArray& data)
     {
         if (bytesWritten == result.size())
         {
+            if (bytesWritten >= MAXIMAL_DECODED_SIZE)
+            {
+                inflateEnd(&stream);
+                throw PDFException(PDFTranslationContext::tr("Decoded stream is too large."));
+            }
+
             result.resize(result.size() + qMin<qsizetype>(result.size(), MAXIMAL_BLOCK_SIZE));
         }
 
@@ -627,13 +646,19 @@ QByteArray PDFRunLengthDecodeFilter::apply(const QByteArray& data,
         else if (current < 128)
         {
             // Copy n + 1 characters from the input array literally (and advance iterators)
-            const int count = static_cast<int>(current) + 1;
+            // Data can be truncated, then only the remaining characters are copied.
+            const int count = static_cast<int>(qMin<qsizetype>(static_cast<qsizetype>(current) + 1, std::distance(it, itEnd)));
             std::copy(it, std::next(it, count), std::back_inserter(result));
             std::advance(it, count);
         }
         else if (current > 128)
         {
             // Copy 257 - n copies of single character
+            if (it == itEnd)
+            {
+                break;
+            }
+
             const int count = 257 - current;
             const char toBeCopied = *it++;
             std::fill_n(std::back_inserter(result), count, toBeCopied);
@@ -665,6 +690,12 @@ PDFStreamFilterStorage::StreamFilters PDFStreamFilterStorage::getStreamFilters(c
 {
     StreamFilters result;
     const PDFDictionary* dictionary = stream->getDictionary();
+
+    if (!dictionary)
+    {
+        // Stream without a dictionary has no filters
+        return result;
+    }
 
     // Retrieve filters
     PDFObject filters;
@@ -746,15 +777,22 @@ QByteArray PDFStreamFilterStorage::getDecodedStream(const PDFStream* stream, con
         return QByteArray();
     }
 
-    for (size_t i = 0, count = streamFilters.filterObjects.size(); i < count; ++i)
+    try
     {
-        const PDFStreamFilter* streamFilter = streamFilters.filterObjects[i];
-        const PDFObject& streamFilterParameters = streamFilters.filterParameterObjects[i];
-
-        if (streamFilter)
+        for (size_t i = 0, count = streamFilters.filterObjects.size(); i < count; ++i)
         {
-            result = streamFilter->apply(result, objectFetcher, streamFilterParameters, securityHandler);
+            const PDFStreamFilter* streamFilter = streamFilters.filterObjects[i];
+            const PDFObject& streamFilterParameters = streamFilters.filterParameterObjects[i];
+
+            if (streamFilter)
+            {
+                result = streamFilter->apply(result, objectFetcher, streamFilterParameters, securityHandler);
+            }
         }
+    }
+    catch (const std::bad_alloc&)
+    {
+        throw PDFException(PDFTranslationContext::tr("Not enough memory to decode the stream."));
     }
 
     return result;
@@ -833,6 +871,12 @@ PDFStreamPredictor PDFStreamPredictor::createPredictor(const PDFObjectFetcher& o
         int components = getInteger("Colors", 1, PDF_MAX_COLOR_COMPONENTS, 1);
         int bitsPerComponent = getInteger("BitsPerComponent", 1, 16, 8);
         int columns = getInteger("Columns", 1, std::numeric_limits<int>::max(), 1);
+
+        const int64_t bitsPerRow = int64_t(columns) * int64_t(components) * int64_t(bitsPerComponent);
+        if (bitsPerRow / 8 > PDFStreamPredictor::MAXIMAL_STRIDE)
+        {
+            throw PDFException(PDFTranslationContext::tr("Property '%1' of the stream predictor parameters is too large.").arg(QString::fromLatin1("Columns")));
+        }
 
         return PDFStreamPredictor(static_cast<Predictor>(predictor), components, bitsPerComponent, columns);
     }

@@ -23,6 +23,7 @@
 #include "pdfsidebarwidget.h"
 #include "pdfpageorganizerui.h"
 #include "pdfpagefolders.h"
+#include "pdfmarkupattachments.h"
 #include "ui_pdfsidebarwidget.h"
 
 #include "pdfviewersettings.h"
@@ -60,6 +61,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QSaveFile>
 #include <QStandardItemModel>
 #include <QSortFilterProxyModel>
 #include <QUrl>
@@ -1205,26 +1207,31 @@ void PDFSidebarWidget::onAttachmentCustomContextMenuRequested(const QPoint& pos)
 
         auto onSaveTriggered = [this, fileSpecification]()
         {
-            const pdf::PDFEmbeddedFile* platformFile = fileSpecification->getPlatformFile();
-            if (platformFile && platformFile->isValid())
-            {
-                QString defaultFileName = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + QDir::separator() + fileSpecification->getPlatformFileName();
-                QString saveFileName = QFileDialog::getSaveFileName(this, tr("Save attachment"), defaultFileName);
-                if (!saveFileName.isEmpty())
-                {
-                    saveAttachmentToFile(fileSpecification, saveFileName);
-                }
-            }
-            else
-            {
-                QMessageBox::critical(this, tr("Error"), tr("Failed to save attachment to file. Attachment is corrupted."));
-            }
+            saveAttachment(fileSpecification);
         };
         connect(saveAction, &QAction::triggered, this, onSaveTriggered);
 
         menu.addAction(openAction);
         menu.addAction(saveAction);
         menu.exec(ui->attachmentsTreeView->viewport()->mapToGlobal(pos));
+    }
+}
+
+void PDFSidebarWidget::saveAttachment(const pdf::PDFFileSpecification* fileSpecification)
+{
+    const pdf::PDFEmbeddedFile* platformFile = fileSpecification->getPlatformFile();
+    if (platformFile && platformFile->isValid())
+    {
+        const QString defaultFileName = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + QDir::separator() + pdf::PDFMarkupAttachmentsManager::getSafeFileName(fileSpecification->getPlatformFileName());
+        const QString saveFileName = QFileDialog::getSaveFileName(this, tr("Save attachment"), defaultFileName);
+        if (!saveFileName.isEmpty())
+        {
+            saveAttachmentToFile(fileSpecification, saveFileName);
+        }
+    }
+    else
+    {
+        QMessageBox::critical(this, tr("Error"), tr("Failed to save attachment to file. Attachment is corrupted."));
     }
 }
 
@@ -1241,11 +1248,10 @@ bool PDFSidebarWidget::saveAttachmentToFile(const pdf::PDFFileSpecification* fil
     {
         QByteArray decodedStreamData = m_document->getDecodedStream(platformFile->getStream());
 
-        QFile file(fileName);
-        if (file.open(QFile::WriteOnly | QFile::Truncate))
+        QSaveFile file(fileName);
+        if (file.open(QFile::WriteOnly) && file.write(decodedStreamData) == decodedStreamData.size() && file.commit())
         {
-            file.write(decodedStreamData);
-            file.close();
+            pdf::PDFMarkupAttachmentsManager::markExtractedFile(fileName);
             return true;
         }
 
@@ -1272,14 +1278,23 @@ void PDFSidebarWidget::openAttachment(const pdf::PDFFileSpecification* fileSpeci
         return;
     }
 
-    QString fileName = QFileInfo(fileSpecification->getPlatformFileName()).fileName();
-    if (fileName.isEmpty())
+    const QString fileName = pdf::PDFMarkupAttachmentsManager::getSafeFileName(fileSpecification->getPlatformFileName());
+    if (!pdf::PDFMarkupAttachmentsManager::isOpenableFileName(fileName))
     {
-        fileName = tr("attachment");
+        // A program or a script in a document can be harmful, it is never run from
+        // the document, the user can save it and decide what to do with it.
+        const QString warning = pdf::PDFMarkupAttachmentsManager::isExecutableFileName(fileName) ?
+                                    tr("File '%1' can run a program, so it is not opened from the document. Do you want to save it?") :
+                                    tr("Files of the type of '%1' are not opened from a document. Do you want to save it?");
+        if (QMessageBox::warning(this, tr("Open Attachment"), warning.arg(fileName), QMessageBox::Save | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Save)
+        {
+            saveAttachment(fileSpecification);
+        }
+        return;
     }
 
     const QString message = tr("Would you like to open attachment '%1' using the associated application?").arg(fileName);
-    if (QMessageBox::question(this, tr("Open Attachment"), message) != QMessageBox::Yes)
+    if (QMessageBox::question(this, tr("Open Attachment"), message, QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
     {
         return;
     }

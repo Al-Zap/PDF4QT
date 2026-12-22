@@ -214,7 +214,8 @@ PDFBatchActionDialog::PDFBatchActionDialog(const pdf::PDFBatchAction& action, QW
                 { tr("Comments and markups"), pdf::PDFDocumentSanitizer::MarkupAnnotations },
                 { tr("Page thumbnails"), pdf::PDFDocumentSanitizer::PageThumbnails },
                 { tr("Page labels"), pdf::PDFDocumentSanitizer::PageLabels },
-                { tr("Invisible text (also an OCR text layer)"), pdf::PDFDocumentSanitizer::InvisibleText }
+                { tr("Invisible text (also an OCR text layer)"), pdf::PDFDocumentSanitizer::InvisibleText },
+                { tr("Estimate and takeoff data (prices, linked workbook, custom columns)"), pdf::PDFDocumentSanitizer::TakeoffData }
             };
 
             bool first = true;

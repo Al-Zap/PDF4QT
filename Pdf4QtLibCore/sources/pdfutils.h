@@ -710,6 +710,15 @@ public:
     /// example the unit tests) keep their own application data directory.
     static QString getSharedApplicationDataDirectory();
 
+    /// Returns true, if the file name is a path of another computer (\\\\server\\share or
+    /// //server/share). Windows signs in to the server with the account of the user as soon
+    /// as such a path is touched (also when only its existence is checked), so a path which
+    /// comes from a document or from an agent must be confirmed by the user first.
+    static bool isNetworkPath(const QString& fileName);
+
+    /// Returns the name of the server of a network path (lower case), an empty string for other paths
+    static QString getNetworkPathServer(const QString& fileName);
+
     static constexpr qint64 MINIMAL_RELEASE_INTERVAL_MS = 1000;
 };
 

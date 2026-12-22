@@ -119,6 +119,24 @@ public:
     /// scripts, shortcuts, installers). Such files are only saved, never opened.
     static bool isExecutableFileName(const QString& fileName);
 
+    /// Returns true, if a file from a document can be opened in the associated
+    /// application, when the user agrees with it: documents, pictures, drawings and
+    /// media files. Other files (programs, scripts, installers, shortcuts, documents
+    /// with macros, archives and unknown types) can be only saved.
+    /// \param fileName File name
+    static bool isOpenableFileName(const QString& fileName);
+
+    /// Returns true, if the file is a picture or a pdf according to its name. The type
+    /// written in the document is not used, the associated application is chosen by the name.
+    /// \param fileName File name
+    static bool isPictureOrPdfFileName(const QString& fileName);
+
+    /// Marks file, which was extracted from a document, as a file from the internet
+    /// ("mark of the web"), so the system and the applications treat it with care.
+    /// It does nothing on other systems than Windows.
+    /// \param fileName File name of the extracted file
+    static void markExtractedFile(const QString& fileName);
+
     /// Returns a safe name of the file - the path is removed and characters,
     /// which are not allowed in the file names, are replaced
     static QString getSafeFileName(const QString& fileName);

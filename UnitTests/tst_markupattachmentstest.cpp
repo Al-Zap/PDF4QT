@@ -375,6 +375,19 @@ void MarkupAttachmentsTest::fileNames()
     QVERIFY(!PDFMarkupAttachmentsManager::isExecutableFileName("cut sheet.pdf"));
     QVERIFY(!PDFMarkupAttachmentsManager::isExecutableFileName("takeoff.xlsx"));
 
+    // Only the known types of documents are opened, everything else can be only saved
+    for (const QString fileName : { "photo.JPG", "cut sheet.pdf", "takeoff.xlsx", "letter.docx", "plan.dwg", "notes.txt" })
+    {
+        QVERIFY2(PDFMarkupAttachmentsManager::isOpenableFileName(fileName), qPrintable(fileName));
+    }
+    for (const QString fileName : { "setup.exe", "photo.jpg.exe", "photo.jpg.exe. ", "help.chm", "macro.docm", "macro.xlsm", "disk.iso", "page.html", "link.url", "unknown.xyz", "README", "" })
+    {
+        QVERIFY2(!PDFMarkupAttachmentsManager::isOpenableFileName(fileName), qPrintable(fileName));
+    }
+    QVERIFY(PDFMarkupAttachmentsManager::isPictureOrPdfFileName("C:\\x\\photo.PNG"));
+    QVERIFY(PDFMarkupAttachmentsManager::isPictureOrPdfFileName("cut sheet.pdf"));
+    QVERIFY(!PDFMarkupAttachmentsManager::isPictureOrPdfFileName("letter.docx"));
+
     QCOMPARE(PDFMarkupAttachmentsManager::formatSize(-1), QString());
     QCOMPARE(PDFMarkupAttachmentsManager::formatSize(512), QString("512 B"));
     QCOMPARE(PDFMarkupAttachmentsManager::formatSize(2048), QString("2 KB"));

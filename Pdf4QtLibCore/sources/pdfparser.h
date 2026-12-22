@@ -559,6 +559,13 @@ private:
     /// Parsing context (multiple parsers can share it)
     PDFParsingContext* m_context;
 
+    /// Maximal nesting of arrays and dictionaries. Objects of real documents
+    /// have only a few levels, deeper nesting would exhaust the stack.
+    static constexpr int MAXIMAL_NESTING_DEPTH = 256;
+
+    /// Current nesting of arrays and dictionaries
+    int m_nestingDepth = 0;
+
     /// Enabled features
     Features m_features;
 

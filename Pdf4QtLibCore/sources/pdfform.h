@@ -32,6 +32,7 @@
 #include <QTextLayout>
 
 #include <optional>
+#include <set>
 
 namespace pdf
 {
@@ -271,6 +272,18 @@ public:
     virtual void resetValue(const ResetValueParameters& parameters);
 
 protected:
+    /// Maximal depth of the tree of the fields
+    static constexpr size_t MAXIMAL_DEPTH = 64;
+
+    /// Parses form field and its kids. Fields of a damaged document can be their own
+    /// kids, each field is parsed only once.
+    /// \param storage Storage
+    /// \param reference Field reference
+    /// \param parentField Parent field (or nullptr, if it is root field)
+    /// \param parsedFields Already parsed fields of the tree
+    /// \param depth Depth of the field in the tree
+    static PDFFormFieldPointer parseImpl(const PDFObjectStorage* storage, PDFObjectReference reference, PDFFormField* parentField, std::set<PDFObjectReference>& parsedFields, size_t depth);
+
     PDFObjectReference m_selfReference;
     FieldType m_fieldType = FieldType::Invalid;
     PDFFormField* m_parentField = nullptr;
@@ -322,7 +335,7 @@ public:
     virtual void resetValue(const ResetValueParameters& parameters) override;
 
 private:
-    friend PDFFormFieldPointer PDFFormField::parse(const PDFObjectStorage* storage, PDFObjectReference reference, PDFFormField* parentField);
+    friend PDFFormFieldPointer PDFFormField::parseImpl(const PDFObjectStorage* storage, PDFObjectReference reference, PDFFormField* parentField, std::set<PDFObjectReference>& parsedFields, size_t depth);
 
     /// Returns true, if widget has a normal appearance stream of the appearance state
     /// \param formManager Form manager
@@ -353,7 +366,7 @@ public:
     virtual void resetValue(const ResetValueParameters& parameters) override;
 
 private:
-    friend PDFFormFieldPointer PDFFormField::parse(const PDFObjectStorage* storage, PDFObjectReference reference, PDFFormField* parentField);
+    friend PDFFormFieldPointer PDFFormField::parseImpl(const PDFObjectStorage* storage, PDFObjectReference reference, PDFFormField* parentField, std::set<PDFObjectReference>& parsedFields, size_t depth);
 
     /// Maximal length of text in the field. If zero,
     /// no maximal length is specified.
@@ -401,7 +414,7 @@ public:
     virtual void reloadValue(const PDFObjectStorage* storage, PDFObject parentValue) override;
 
 private:
-    friend PDFFormFieldPointer PDFFormField::parse(const PDFObjectStorage* storage, PDFObjectReference reference, PDFFormField* parentField);
+    friend PDFFormFieldPointer PDFFormField::parseImpl(const PDFObjectStorage* storage, PDFObjectReference reference, PDFFormField* parentField, std::set<PDFObjectReference>& parsedFields, size_t depth);
 
     Options m_options;
     PDFInteger m_topIndex;
@@ -419,7 +432,7 @@ public:
     const PDFSignature& getSignature() const { return m_signature; }
 
 private:
-    friend PDFFormFieldPointer PDFFormField::parse(const PDFObjectStorage* storage, PDFObjectReference reference, PDFFormField* parentField);
+    friend PDFFormFieldPointer PDFFormField::parseImpl(const PDFObjectStorage* storage, PDFObjectReference reference, PDFFormField* parentField, std::set<PDFObjectReference>& parsedFields, size_t depth);
 
     PDFSignature m_signature;
 };

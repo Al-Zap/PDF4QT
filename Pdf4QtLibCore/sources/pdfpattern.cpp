@@ -39,6 +39,29 @@
 namespace pdf
 {
 
+/// Helper functions for the patterns
+class PDFPatternHelper
+{
+public:
+    PDFPatternHelper() = delete;
+
+    /// Checks number of nodes of the created mesh. Shading of a damaged document can be
+    /// much larger than the page. If there are too many nodes, then exception is thrown.
+    /// \param nodeCount Number of nodes
+    static void checkMeshNodeCount(PDFReal nodeCount);
+};
+
+void PDFPatternHelper::checkMeshNodeCount(PDFReal nodeCount)
+{
+    constexpr PDFReal MAXIMAL_NODE_COUNT = 4000000.0;
+
+    // Not a number is refused too
+    if (!(nodeCount <= MAXIMAL_NODE_COUNT))
+    {
+        throw PDFException(PDFTranslationContext::tr("Shading is too large."));
+    }
+}
+
 PatternType PDFShadingPattern::getType() const
 {
     return PatternType::Shading;
@@ -245,6 +268,19 @@ PDFPatternPtr PDFPattern::createShadingPattern(const PDFDictionary* colorSpaceDi
     }
 
     const ShadingType shadingType = static_cast<ShadingType>(loader.readIntegerFromDictionary(shadingDictionary, "ShadingType", static_cast<PDFInteger>(ShadingType::Invalid)));
+
+    // Function is required for function, axial and radial shadings, it is optional for the meshes.
+    // There is either a single function, or a function for each color component.
+    const bool isFunctionRequired = shadingType == ShadingType::Function || shadingType == ShadingType::Axial || shadingType == ShadingType::Radial;
+    if (isFunctionRequired && functions.empty())
+    {
+        throw PDFException(PDFTranslationContext::tr("Shading has no color function."));
+    }
+    if (functions.size() > 1 && functions.size() != colorSpace->getColorComponentCount())
+    {
+        throw PDFException(PDFTranslationContext::tr("Invalid shading pattern color functions. Expected %1 functions, but %2 provided.").arg(int(colorSpace->getColorComponentCount())).arg(int(functions.size())));
+    }
+
     switch (shadingType)
     {
         case ShadingType::Function:
@@ -389,6 +425,11 @@ PDFPatternPtr PDFPattern::createShadingPattern(const PDFDictionary* colorSpaceDi
         case ShadingType::CoonsPatchMesh:
         case ShadingType::TensorProductPatchMesh:
         {
+            if (!stream)
+            {
+                throw PDFException(PDFTranslationContext::tr("Invalid shading."));
+            }
+
             PDFLatticeFormGouradTriangleShading* latticeFormGouradTriangleShading = nullptr;
             PDFType4567Shading* type4567Shading = nullptr;
 
@@ -643,8 +684,14 @@ PDFMesh PDFFunctionShading::createMesh(const PDFMeshQualitySettings& settings,
 
     for (PDFReal resolution : resolutions)
     {
-        const PDFReal xSteps = qMax(std::floor(topLineDS.length() / resolution), 2.0);
-        const PDFReal ySteps = qMax(std::floor(leftLineDS.length() / resolution), 2.0);
+        // Shading much larger than the page is drawn by a coarser mesh
+        constexpr PDFReal MAXIMAL_GRID_NODE_COUNT = 1000000.0;
+        const PDFReal gridNodeCount = (topLineDS.length() / resolution) * (leftLineDS.length() / resolution);
+        const PDFReal gridResolution = gridNodeCount > MAXIMAL_GRID_NODE_COUNT ? resolution * std::sqrt(gridNodeCount / MAXIMAL_GRID_NODE_COUNT) : resolution;
+
+        const PDFReal xSteps = qMax(std::floor(topLineDS.length() / gridResolution), 2.0);
+        const PDFReal ySteps = qMax(std::floor(leftLineDS.length() / gridResolution), 2.0);
+        PDFPatternHelper::checkMeshNodeCount((xSteps + 1.0) * (ySteps + 1.0));
         const PDFReal xStep = 1.0 / xSteps;
         const PDFReal yStep = 1.0 / ySteps;
 
@@ -973,6 +1020,7 @@ PDFMesh PDFAxialShading::createMesh(const PDFMeshQualitySettings& settings,
 
     // Create coordinate array filled with stops, where we will determine the color
     std::vector<PDFReal> xCoords;
+    PDFPatternHelper::checkMeshNodeCount((xr - xl) / settings.minimalMeshResolution);
     xCoords.reserve((xr - xl) / settings.minimalMeshResolution + 3);
     xCoords.push_back(xl);
     for (PDFReal x = p1m.x(); x <= p2m.x(); x += settings.minimalMeshResolution)
@@ -1547,6 +1595,7 @@ PDFMesh PDFRadialShading::createMesh(const PDFMeshQualitySettings& settings,
 
     // Create coordinate array filled with stops, where we will determine the color
     std::vector<PDFReal> xCoords;
+    PDFPatternHelper::checkMeshNodeCount((xr - xl) / settings.minimalMeshResolution);
     xCoords.reserve((xr - xl) / settings.minimalMeshResolution + 3);
     xCoords.push_back(xl);
     for (PDFReal x = p1m.x(); x <= p2m.x(); x += settings.minimalMeshResolution)
@@ -2553,8 +2602,11 @@ void PDFType4567Shading::addSubdividedTriangles(const PDFMeshQualitySettings& se
     const bool isColorEqual = PDFAbstractColorSpace::isColorEqual(c1, c2, settings.tolerance) &&
                               PDFAbstractColorSpace::isColorEqual(c1, c3, settings.tolerance) &&
                               PDFAbstractColorSpace::isColorEqual(c2, c3, settings.tolerance);
-    const bool canSubdivide = maxLength >= settings.minimalMeshResolution * 2.0; // If we subdivide, we will have length at least settings.minimalMeshResolution
 
+    // If we subdivide, we will have length at least settings.minimalMeshResolution. Triangles of a damaged
+    // document can be much larger than the page, so they are not subdivided, when the mesh is too large.
+    constexpr size_t MAXIMAL_SUBDIVIDED_TRIANGLE_COUNT = 1000000;
+    const bool canSubdivide = maxLength >= settings.minimalMeshResolution * 2.0 && mesh.getTriangleCount() < MAXIMAL_SUBDIVIDED_TRIANGLE_COUNT;
 
     if (!isColorEqual && canSubdivide)
     {

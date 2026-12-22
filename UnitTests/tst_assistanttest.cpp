@@ -964,7 +964,8 @@ void AssistantTest::widgetSetupAndChat()
 
     const QString transcript = widget.getTranscript();
     QVERIFY2(transcript.contains("**You:** How many A1?"), qPrintable(transcript));
-    QVERIFY(transcript.contains("Searched 3 pages for \"A1\""));
+    // The texts of the document are shown as they are, without formatting
+    QVERIFY2(widget.findChild<QTextBrowser*>("assistantTranscript")->toPlainText().contains("Searched 3 pages for \"A1\""), qPrintable(transcript));
     QVERIFY(transcript.contains("There are **4** tags A1."));
     QVERIFY(transcript.indexOf("Searched") < transcript.indexOf("There are"));
 

@@ -3497,7 +3497,7 @@ void PDFWidgetAnnotationManager::updateFromMouseEvent(QMouseEvent* event)
                             title = PDFTranslationContext::tr("%1 (%2 replies)").arg(title).arg(repliesCount);
                         }
 
-                        m_tooltip = QString("<p><b>%1</b></p><p>%2</p>").arg(title, markupAnnotation->getContents());
+                        m_tooltip = QString("<p><b>%1</b></p><p>%2</p>").arg(title.toHtmlEscaped(), markupAnnotation->getContents().toHtmlEscaped().replace(QChar('\n'), QStringLiteral("<br>")));
                     }
                 }
 

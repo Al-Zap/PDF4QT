@@ -94,6 +94,20 @@ public:
     /// Sets the functions giving the editors (tabs), the current editor and opening a document
     void setEditorFunctions(EditorsFunction editors, CurrentEditorFunction currentEditor, OpenFunction openDocument);
 
+    using ConfirmationHandler = std::function<bool(const QString&)>;
+
+    /// Sets the function asking the user a question of the agent connection (the argument is
+    /// the question). A message box is shown by default, no answer in two minutes is a refusal.
+    void setConfirmationHandler(ConfirmationHandler handler) { m_confirmationHandler = std::move(handler); }
+
+    /// Asks the user, if the agent can use files on another computer. The answer Yes is
+    /// valid for all files of the server, until the editor is closed.
+    /// \returns true for files on this computer
+    bool confirmFileAccess(const QString& fileName);
+
+    /// Asks the user, if the agent can replace the file
+    bool confirmOverwrite(const QString& fileName);
+
     /// Starts or stops the connections by the settings, the settings are stored
     /// \param settings Settings
     /// \param errorMessage Errors of the connections, which can't be started
@@ -127,6 +141,7 @@ signals:
 
 private:
     pdf::PDFAssistantTools createApplicationTools();
+    bool confirm(const QString& question);
     PDFEditorMainWindow* getCurrentEditor() const;
     QString getEditorFileName(const PDFEditorMainWindow* editor) const;
 
@@ -139,6 +154,8 @@ private:
     EditorsFunction m_editors;
     CurrentEditorFunction m_currentEditor;
     OpenFunction m_openDocument;
+    ConfirmationHandler m_confirmationHandler;
+    QStringList m_confirmedServers;
 
     /// Context of the tools (copy of the document of the editor)
     std::shared_ptr<pdf::PDFAssistantToolContext> m_context;

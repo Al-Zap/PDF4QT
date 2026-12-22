@@ -666,6 +666,10 @@ private:
     std::map<QString, int> m_layerIndices;
     std::vector<QString> m_layerNames;
     std::set<QByteArray> m_skippedTypes;
+
+    /// Maximal number of entities drawn by the blocks inserted into a drawing
+    static constexpr qint64 MAXIMAL_EXPANDED_ENTITY_COUNT = 10000000;
+    qint64 m_expandedEntityCounter = 0;
     int m_entityCounter = 0;
 
     int m_currentLayer = -1;
@@ -1241,12 +1245,26 @@ QStringList PDFCadImportRenderer::parseMText(const QString& text)
 
 void PDFCadImportRenderer::drawEntities(const std::vector<PDFCadEntity>& entities, const Context& context)
 {
+    if (context.depth == 0)
+    {
+        m_expandedEntityCounter = 0;
+    }
+
     for (const PDFCadEntity& entity : entities)
     {
         if ((++m_entityCounter % 1024) == 0 && isCancelled())
         {
             return;
         }
+
+        // Blocks can be inserted into other blocks many times, so a small file can
+        // contain an arbitrary number of entities
+        if (context.depth > 0 && ++m_expandedEntityCounter > MAXIMAL_EXPANDED_ENTITY_COUNT)
+        {
+            m_skippedTypes.insert("INSERT (too many objects in the blocks)");
+            return;
+        }
+
         drawEntity(entity, context);
     }
 }
@@ -1784,10 +1802,21 @@ void PDFCadImportRenderer::drawInsert(const PDFCadEntity& entity, const Context&
         blockContext.depth = context.depth + 1;
 
         const QTransform objectTransform = getObjectTransform(entity) * context.transform;
-        for (int row = 0; row < rows && columns * rows <= 100000; ++row)
+        const bool isTooLarge = columns * rows > 100000;
+        if (isTooLarge)
+        {
+            m_skippedTypes.insert("INSERT (array of " + QByteArray::number(columns) + " x " + QByteArray::number(rows) + ")");
+        }
+
+        for (int row = 0; row < rows && !isTooLarge; ++row)
         {
             for (int column = 0; column < columns; ++column)
             {
+                if (m_expandedEntityCounter > MAXIMAL_EXPANDED_ENTITY_COUNT || isCancelled())
+                {
+                    return;
+                }
+
                 blockContext.transform = QTransform::fromTranslate(-block.base.x(), -block.base.y()) *
                                          QTransform::fromScale(scaleX, scaleY) *
                                          QTransform::fromTranslate(column * columnSpacing, row * rowSpacing) *

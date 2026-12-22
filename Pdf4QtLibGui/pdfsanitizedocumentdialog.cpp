@@ -65,6 +65,7 @@ PDFSanitizeDocumentDialog::PDFSanitizeDocumentDialog(const pdf::PDFDocument* doc
     addCheckBox(tr("Remove page thumbnails"), pdf::PDFDocumentSanitizer::PageThumbnails);
     addCheckBox(tr("Remove page labels"), pdf::PDFDocumentSanitizer::PageLabels);
     addCheckBox(tr("Remove invisible text (OCR layer)"), pdf::PDFDocumentSanitizer::InvisibleText);
+    addCheckBox(tr("Remove estimate and takeoff data (prices, linked workbook, custom columns)"), pdf::PDFDocumentSanitizer::TakeoffData);
 
     m_sanitizeButton = ui->buttonBox->addButton(tr("Sanitize"), QDialogButtonBox::ActionRole);
 

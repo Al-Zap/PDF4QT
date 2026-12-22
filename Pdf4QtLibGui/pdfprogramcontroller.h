@@ -41,8 +41,10 @@
 #include <QFuture>
 #include <QTimer>
 #include <QPointer>
+#include <QUrl>
 
 #include <functional>
+#include <future>
 
 #include <array>
 
@@ -54,6 +56,7 @@ class QSettings;
 namespace pdf
 {
 class PDFAction;
+class PDFActionLaunch;
 class PDFWidget;
 class PDFCMSManager;
 class PDFToolManager;
@@ -484,12 +487,26 @@ public:
     /// \returns true, if the document has been saved
     bool saveDocumentTo(const QString& fileName);
 
+    /// Reasons, for which the user should confirm, that the document is saved to the
+    /// file: the opened file was damaged and only a part of it could be read, the file was
+    /// changed by another program since it was opened, or the document is signed and the
+    /// signatures will not be valid in the saved file. The list is empty, if the document
+    /// can be saved without a question.
+    /// \param fileName File name, to which will be the document saved
+    QStringList getSaveWarnings(const QString& fileName) const;
+
     /// Returns true, if the document has changes, which are not saved
     bool hasUnsavedChanges() const;
     void performSaveAs();
     void performSaveFlattenedCopy();
 
     void onActionTriggered(const pdf::PDFAction* action);
+
+    /// Returns address from a document, which can be opened by the web browser, or by
+    /// the mail client. Only addresses http, https and mailto are opened, because other
+    /// addresses can start programs. Invalid url is returned for other addresses.
+    /// \param address Address from the document
+    static QUrl getSafeUrl(const QString& address);
     void onDocumentModified(pdf::PDFModifiedDocument document);
     void updateActionsAvailability();
 
@@ -531,6 +548,7 @@ private:
         QString errorMessage;
         pdf::PDFDocumentReader::Result result = pdf::PDFDocumentReader::Result::Cancelled;
         std::vector<pdf::PDFSignatureVerificationResult> signatures;
+        bool isRepaired = false;
     };
 
     void initializeToolManager();
@@ -669,6 +687,46 @@ private:
     void readSettings(Settings settings);
 
     bool saveDocument(const QString& fileName);
+
+    /// Asks the user, if the document should be saved, when there is a reason not
+    /// to do it (see \ref getSaveWarnings).
+    /// \param fileName File name, to which will be the document saved. It is changed,
+    ///        if the user has chosen another file.
+    /// \returns False, if the document should not be saved
+    bool confirmSaveWarnings(QString& fileName);
+
+    /// Performs the actions of a document
+    /// \param action First action
+    /// \param isUserAction The user has clicked on something. Other files and addresses
+    ///        are not opened by the document itself, for example when it is opened.
+    void performActions(const pdf::PDFAction* action, bool isUserAction);
+
+    /// Opens the file, to which the document refers, if the user agrees
+    /// \param action Launch action
+    void performLaunchAction(const pdf::PDFActionLaunch* action);
+
+    /// Opens the address, to which the document refers, if the user agrees
+    /// \param address Address
+    void performURIAction(const QString& address);
+
+    /// Asks the user about something, what the document wants to do. The text from the
+    /// document is displayed as a plain text, and the default answer is no.
+    /// \param title Title
+    /// \param question Question
+    /// \param documentText Text from the document (address, file name)
+    bool askForDocumentRequest(const QString& title, const QString& question, const QString& documentText);
+
+    /// Returns true, if the opened file was changed by another program since it was
+    /// opened or saved
+    bool isFileChangedOnDisk() const;
+
+    /// Returns true, if the opened document contains a digital signature
+    bool isDocumentSigned() const;
+
+    /// Verifies signatures of the document according to the settings
+    /// \param document Document
+    /// \param source Source data of the document
+    std::vector<pdf::PDFSignatureVerificationResult> verifySignatures(const pdf::PDFDocument& document, const QByteArray& source) const;
     void savePageLayoutPerDocument();
 
     /// Asks the user, if the changes, which are held by the plugins and are not
@@ -734,6 +792,15 @@ private:
     QFileSystemWatcher m_fileWatcher;
     pdf::PDFCertificateStore m_certificateStore;
     std::vector<pdf::PDFSignatureVerificationResult> m_signatures;
+
+    /// Hash of the opened (or saved) file, it is computed in the background
+    std::shared_future<QByteArray> m_openedFileHash;
+
+    /// Opened file was damaged, some of its content can be missing in the document
+    bool m_isOpenedFileRepaired = false;
+
+    /// User has confirmed, that the signatures will not be valid in the saved file
+    bool m_isSignatureLossConfirmed = false;
 
     bool m_isBusy;
     bool m_isFactorySettingsBeingRestored;
