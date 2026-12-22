@@ -28,6 +28,8 @@
 
 #include <QDialog>
 
+#include "pdfquotecheck.h"
+
 #include <array>
 #include <set>
 
@@ -115,14 +117,36 @@ public:
     /// Removes the changes of the row of the takeoff (quantity, unit cost, exclusion, phase, alternate, note)
     void resetRow(int rowIndex);
 
+    /// Sets the not-to-exceed quantity of the takeoff label in the quote (NaN or 0 removes it)
+    void setNotToExceed(const QString& label, pdf::PDFReal quantity);
+
     /// Adds an alternate and returns its id
-    QString addAlternate(const QString& name, bool deduct);
+    QString addAlternate(const QString& name, bool deduct, bool option = false);
 
     /// Returns the row of the model of the row of the result
     QModelIndex findIndex(int rowIndex, int column) const;
 
     bool exportXlsx(const QString& fileName, QString* errorMessage) const;
-    bool exportProposal(const QString& fileName, QString* errorMessage) const;
+    bool exportProposal(const QString& fileName, QString* errorMessage, bool draft = false) const;
+
+    /// Job of the quote: the job with the standard wording of the price library in its empty texts
+    pdf::PDFWorksheetJob getQuoteJob() const;
+
+    /// Text of the quote to paste into QuickBooks
+    QString getQuoteText() const;
+
+    /// Copies the standard wording of the price library into the empty texts of the job
+    void insertStandardWording();
+
+    /// Sets what the check of the quote before sending knows besides the worksheet
+    /// (pole counts, plan review, past quotes)
+    void setQuoteCheckInputs(pdf::PDFQuoteCheckInputs inputs) { m_checkInputs = std::move(inputs); }
+
+    /// Checks the quote before it is sent
+    pdf::PDFQuoteCheckIssues checkQuote() const;
+
+    /// Records the quote in the history of the sent quotes
+    void recordSentQuote(const QDate& date);
 
 private:
     void createWorksheetPage(QTabWidget* tabWidget);
@@ -151,6 +175,7 @@ private:
     const pdf::PDFWorksheetRow* getRow(int rowIndex) const;
     QString getAlternateName(const QString& id) const;
     QString getAlternateId(const QString& name) const;
+    QString getOriginalNote(const pdf::PDFWorksheetRow& row) const;
 
     static bool parseNumber(const QString& text, pdf::PDFReal& value);
 
@@ -188,6 +213,17 @@ private:
     QTextEdit* m_exclusionsEdit = nullptr;
     QSpinBox* m_validitySpinBox = nullptr;
     QCheckBox* m_itemizedCheckBox = nullptr;
+    QCheckBox* m_lumpSumCheckBox = nullptr;
+    QLineEdit* m_drawingsEdit = nullptr;
+    QLineEdit* m_revisionEdit = nullptr;
+    QTextEdit* m_introEdit = nullptr;
+    QTextEdit* m_assumptionsEdit = nullptr;
+    QTextEdit* m_termsEdit = nullptr;
+    QSpinBox* m_mobilizationsSpinBox = nullptr;
+    QTextEdit* m_addendaEdit = nullptr;
+    QCheckBox* m_addendaReviewedCheckBox = nullptr;
+    QTextEdit* m_openQuestionsEdit = nullptr;
+    pdf::PDFQuoteCheckInputs m_checkInputs;
 
     QTableWidget* m_summaryTable = nullptr;
 };

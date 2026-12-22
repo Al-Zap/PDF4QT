@@ -28,6 +28,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QLabel>
 #include <QLineEdit>
 #include <QLocale>
@@ -36,6 +37,7 @@
 #include <QCheckBox>
 #include <QSettings>
 #include <QTabWidget>
+#include <QTextEdit>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -69,6 +71,8 @@ public:
         ItemColumnCatalogNumber,
         ItemColumnSupplier,
         ItemColumnPriceDate,
+        ItemColumnSellPrice,
+        ItemColumnPlaceholder,
         ItemColumnCount
     };
 
@@ -182,7 +186,7 @@ PDFEstimateLibraryDialog::PDFEstimateLibraryDialog(pdf::PDFEstimateLibrary libra
     m_itemsTable = new QTableWidget(itemsPage);
     m_itemsTable->setObjectName("costItemsTable");
     m_itemsTable->setColumnCount(PDFEstimateLibraryDialogHelper::ItemColumnCount);
-    m_itemsTable->setHorizontalHeaderLabels({ tr("Name"), tr("Category"), tr("Unit"), tr("Unit Cost"), tr("Labor hr / Unit"), tr("Crew"), tr("Catalog No."), tr("Supplier"), tr("Price Date") });
+    m_itemsTable->setHorizontalHeaderLabels({ tr("Name"), tr("Category"), tr("Unit"), tr("Unit Cost"), tr("Labor hr / Unit"), tr("Crew"), tr("Catalog No."), tr("Source"), tr("Price Date"), tr("Sell Price"), tr("Placeholder") });
     m_itemsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_itemsTable->setSelectionMode(QAbstractItemView::SingleSelection);
     m_itemsTable->verticalHeader()->hide();
@@ -196,6 +200,11 @@ PDFEstimateLibraryDialog::PDFEstimateLibraryDialog(pdf::PDFEstimateLibrary libra
     m_itemsTable->setColumnWidth(PDFEstimateLibraryDialogHelper::ItemColumnCatalogNumber, characterWidth * 20);
     m_itemsTable->setColumnWidth(PDFEstimateLibraryDialogHelper::ItemColumnSupplier, characterWidth * 14);
     m_itemsTable->setColumnWidth(PDFEstimateLibraryDialogHelper::ItemColumnPriceDate, characterWidth * 14);
+    m_itemsTable->setColumnWidth(PDFEstimateLibraryDialogHelper::ItemColumnSellPrice, characterWidth * 14);
+    m_itemsTable->setColumnWidth(PDFEstimateLibraryDialogHelper::ItemColumnPlaceholder, characterWidth * 12);
+    m_itemsTable->horizontalHeaderItem(PDFEstimateLibraryDialogHelper::ItemColumnSupplier)->setToolTip(tr("Supplier, quote or rate sheet, which the price comes from"));
+    m_itemsTable->horizontalHeaderItem(PDFEstimateLibraryDialogHelper::ItemColumnSellPrice)->setToolTip(tr("Sell price of one unit (all-in unit price), used when the estimate is priced by the sell prices. Empty = cost plus overhead and profit."));
+    m_itemsTable->horizontalHeaderItem(PDFEstimateLibraryDialogHelper::ItemColumnPlaceholder)->setToolTip(tr("The price is a placeholder. A final quote is refused, while it uses a placeholder price. Entering a price clears the mark."));
     m_itemsTable->horizontalHeaderItem(PDFEstimateLibraryDialogHelper::ItemColumnLaborHours)->setToolTip(tr("Labor unit - hours to install one unit of the item. The estimate adds the labor of its crew."));
 
     QPushButton* addItemButton = new QPushButton(tr("Add Item"), itemsPage);
@@ -401,6 +410,7 @@ PDFEstimateLibraryDialog::PDFEstimateLibraryDialog(pdf::PDFEstimateLibrary libra
     m_tabWidget->addTab(assembliesPage, tr("Assemblies"));
     m_tabWidget->addTab(itemsPage, tr("Cost Items"));
     m_tabWidget->addTab(laborPage, tr("Labor"));
+    createQuotePage();
 
     connect(addCrewButton, &QPushButton::clicked, this, [this]()
     {
@@ -445,7 +455,55 @@ PDFEstimateLibraryDialog::PDFEstimateLibraryDialog(pdf::PDFEstimateLibrary libra
     m_markupSpinBox->setSuffix(tr(" %"));
     m_markupSpinBox->setValue(m_library.markupPercent);
 
+    m_pricingComboBox = new QComboBox(this);
+    m_pricingComboBox->setObjectName("pricingComboBox");
+    m_pricingComboBox->addItem(tr("Cost + tax + overhead and profit"), int(pdf::PDFEstimatePricing::Cost));
+    m_pricingComboBox->addItem(tr("Sell prices (all-in)"), int(pdf::PDFEstimatePricing::Sell));
+    m_pricingComboBox->setToolTip(tr("Sell prices are all-in unit prices: no tax and no overhead and profit are added. "
+                                     "Items without a sell price are priced by their cost plus overhead and profit."));
+    connect(m_pricingComboBox, &QComboBox::currentIndexChanged, this, [this](int)
+    {
+        if (!m_updating)
+        {
+            m_library.pricing = pdf::PDFEstimatePricing(m_pricingComboBox->currentData().toInt());
+            updateRates();
+            updateComponentsTable();
+            updateAssembliesList();
+        }
+    });
+
+    // File of the price library (a private rate file can be kept anywhere, for example in a shared folder)
+    m_libraryFile = pdf::PDFEstimateLibrary::getChosenLibraryFile();
+    m_libraryFileLabel = new QLabel(this);
+    m_libraryFileLabel->setObjectName("libraryFileLabel");
+    m_libraryFileLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    QPushButton* libraryFileButton = new QPushButton(tr("Use Library File..."), this);
+    libraryFileButton->setObjectName("libraryFileButton");
+    libraryFileButton->setToolTip(tr("Keep the price library in a file of your choice (your private rate file, for example in a shared folder). All programs use it."));
+    m_defaultLibraryFileButton = new QPushButton(tr("Default File"), this);
+    m_defaultLibraryFileButton->setObjectName("defaultLibraryFileButton");
+    m_defaultLibraryFileButton->setToolTip(tr("Keep the price library next to the tool chest again"));
+    connect(libraryFileButton, &QPushButton::clicked, this, [this]()
+    {
+        const QString fileName = QFileDialog::getSaveFileName(this, tr("Price Library File"), pdf::PDFEstimateLibrary::getDefaultFileName(), tr("Price library (*.json)"),
+                                                              nullptr, QFileDialog::DontConfirmOverwrite);
+        if (!fileName.isEmpty())
+        {
+            setLibraryFile(fileName);
+        }
+    });
+    connect(m_defaultLibraryFileButton, &QPushButton::clicked, this, [this]() { setLibraryFile(QString()); });
+
+    QHBoxLayout* fileLayout = new QHBoxLayout();
+    fileLayout->addWidget(new QLabel(tr("Library file:"), this));
+    fileLayout->addWidget(m_libraryFileLabel, 1);
+    fileLayout->addWidget(libraryFileButton);
+    fileLayout->addWidget(m_defaultLibraryFileButton);
+
     QHBoxLayout* ratesLayout = new QHBoxLayout();
+    ratesLayout->addWidget(new QLabel(tr("Prices:"), this));
+    ratesLayout->addWidget(m_pricingComboBox);
+    ratesLayout->addSpacing(characterWidth * 3);
     ratesLayout->addWidget(new QLabel(tr("Sales tax on material:"), this));
     ratesLayout->addWidget(m_taxSpinBox);
     ratesLayout->addSpacing(characterWidth * 3);
@@ -463,7 +521,10 @@ PDFEstimateLibraryDialog::PDFEstimateLibraryDialog(pdf::PDFEstimateLibrary libra
     QVBoxLayout* layout = new QVBoxLayout(this);
     layout->addWidget(m_tabWidget, 1);
     layout->addLayout(ratesLayout);
+    layout->addLayout(fileLayout);
     layout->addWidget(buttonBox);
+    updateRates();
+    updateLibraryFileLabel();
 
     connect(buttonBox, &QDialogButtonBox::accepted, this, &PDFEstimateLibraryDialog::accept);
     connect(buttonBox, &QDialogButtonBox::rejected, this, &PDFEstimateLibraryDialog::reject);
@@ -743,6 +804,11 @@ void PDFEstimateLibraryDialog::updateItemsTable()
         QTableWidgetItem* dateCell = PDFEstimateLibraryDialogHelper::createReadOnlyCell(PDFEstimateLibraryDialogHelper::getPriceDateText(item.priceDate));
         dateCell->setToolTip(PDFEstimateLibraryDialogHelper::getPriceToolTip(item));
         m_itemsTable->setItem(row, PDFEstimateLibraryDialogHelper::ItemColumnPriceDate, dateCell);
+        m_itemsTable->setItem(row, PDFEstimateLibraryDialogHelper::ItemColumnSellPrice, new QTableWidgetItem(item.hasSellPrice() ? QLocale().toString(item.sellPrice, 'f', pdf::PDFPriceListImport::getUnitCostDecimals(item.sellPrice)) : QString()));
+        QTableWidgetItem* placeholderCell = new QTableWidgetItem();
+        placeholderCell->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable);
+        placeholderCell->setCheckState(item.placeholder ? Qt::Checked : Qt::Unchecked);
+        m_itemsTable->setItem(row, PDFEstimateLibraryDialogHelper::ItemColumnPlaceholder, placeholderCell);
 
         QComboBox* categoryComboBox = new QComboBox(m_itemsTable);
         categoryComboBox->setFrame(false);
@@ -780,6 +846,7 @@ void PDFEstimateLibraryDialog::updateItemsTable()
                 {
                     it->unitCost = value;
                 }
+                it->placeholder = false;
                 updateItemPriceCells(int(std::distance(m_library.items.begin(), it)));
                 updateComponentsTable();
                 updateAssembliesList();
@@ -1123,6 +1190,29 @@ void PDFEstimateLibraryDialog::onItemCellChanged(int row, int column)
         case PDFEstimateLibraryDialogHelper::ItemColumnSupplier:
             item.supplier = text;
             updateItemPriceCells(row);
+            return;
+
+        case PDFEstimateLibraryDialogHelper::ItemColumnSellPrice:
+        {
+            bool ok = false;
+            QString number = text;
+            number.remove(QLocale().currencySymbol()).remove(QLatin1Char('$')).remove(QLocale().groupSeparator());
+            const double value = QLocale().toDouble(number.trimmed(), &ok);
+            if (text.isEmpty())
+            {
+                item.sellPrice = qQNaN();
+            }
+            else if (ok && std::isfinite(value) && value >= 0.0)
+            {
+                item.sellPrice = value;
+                item.placeholder = false;
+            }
+            updateItemPriceCells(row);
+            break;
+        }
+
+        case PDFEstimateLibraryDialogHelper::ItemColumnPlaceholder:
+            item.placeholder = m_itemsTable->item(row, column)->checkState() == Qt::Checked;
             return;
 
         default:
@@ -1564,7 +1654,291 @@ void PDFEstimateLibraryDialog::updateItemPriceCells(int row)
     {
         costWidget->setToolTip(toolTip);
     }
+    if (QTableWidgetItem* sellCell = m_itemsTable->item(row, PDFEstimateLibraryDialogHelper::ItemColumnSellPrice))
+    {
+        sellCell->setText(item.hasSellPrice() ? QLocale().toString(item.sellPrice, 'f', pdf::PDFPriceListImport::getUnitCostDecimals(item.sellPrice)) : QString());
+    }
+    if (QTableWidgetItem* placeholderCell = m_itemsTable->item(row, PDFEstimateLibraryDialogHelper::ItemColumnPlaceholder))
+    {
+        placeholderCell->setCheckState(item.placeholder ? Qt::Checked : Qt::Unchecked);
+    }
     updateOldPrices();
+}
+
+void PDFEstimateLibraryDialog::createQuotePage()
+{
+    QWidget* page = new QWidget(m_tabWidget);
+
+    // Standard wording of the quotes
+    const std::array<std::pair<QString, QString>, 6> wordingFields = { std::make_pair(QString("quoteIntroEdit"), tr("Introduction:")),
+                                                                       std::make_pair(QString("quoteScopeEdit"), tr("Scope of work:")),
+                                                                       std::make_pair(QString("quoteInclusionsEdit"), tr("Inclusions (one per line):")),
+                                                                       std::make_pair(QString("quoteExclusionsEdit"), tr("Exclusions (one per line):")),
+                                                                       std::make_pair(QString("quoteAssumptionsEdit"), tr("Assumptions (one per line):")),
+                                                                       std::make_pair(QString("quoteTermsEdit"), tr("Terms and conditions:")) };
+    QFormLayout* wordingLayout = new QFormLayout();
+    for (size_t i = 0; i < wordingFields.size(); ++i)
+    {
+        QTextEdit* edit = new QTextEdit(page);
+        edit->setObjectName(wordingFields[i].first);
+        edit->setAcceptRichText(false);
+        edit->setFixedHeight(edit->fontMetrics().lineSpacing() * 4 + pdf::PDFWidgetUtils::scaleDPI_y(this, 12));
+        connect(edit, &QTextEdit::textChanged, this, [this]()
+        {
+            if (m_updating)
+            {
+                return;
+            }
+            pdf::PDFQuoteWording& wording = m_library.quoteWording;
+            QString* texts[] = { &wording.intro, &wording.scope, &wording.inclusions, &wording.exclusions, &wording.assumptions, &wording.terms };
+            for (size_t j = 0; j < m_wordingEdits.size(); ++j)
+            {
+                *texts[j] = m_wordingEdits[j]->toPlainText();
+            }
+        });
+        m_wordingEdits[i] = edit;
+        wordingLayout->addRow(wordingFields[i].second, edit);
+    }
+
+    // Rules of small jobs
+    auto createAmountSpinBox = [this, page](const QString& objectName, const QString& toolTip)
+    {
+        QDoubleSpinBox* spinBox = new QDoubleSpinBox(page);
+        spinBox->setObjectName(objectName);
+        spinBox->setRange(0.0, 1e9);
+        spinBox->setDecimals(2);
+        spinBox->setPrefix(QLocale().currencySymbol());
+        spinBox->setToolTip(toolTip);
+        return spinBox;
+    };
+    m_minimumChargeSpinBox = createAmountSpinBox("minimumChargeSpinBox", tr("The base bid is at least this amount (a Minimum charge line is added). 0 = no minimum."));
+    m_travelSpinBox = createAmountSpinBox("travelPerCrewDaySpinBox", tr("Travel charged for each crew-day of the labor of the base bid. 0 = no travel."));
+    m_mobilizationSpinBox = createAmountSpinBox("mobilizationChargeSpinBox", tr("Charge of each extra mobilization (the number is set in the estimate worksheet of the job). 0 = none."));
+    m_crewDayHoursSpinBox = new QDoubleSpinBox(page);
+    m_crewDayHoursSpinBox->setObjectName("crewDayHoursSpinBox");
+    m_crewDayHoursSpinBox->setRange(1.0, 24.0);
+    m_crewDayHoursSpinBox->setDecimals(1);
+    m_crewDayHoursSpinBox->setSuffix(tr(" hr"));
+    m_crewDayHoursSpinBox->setToolTip(tr("Hours of a crew-day (crew hours of the labor lines)"));
+    m_roundCrewDaysCheckBox = new QCheckBox(tr("Round the labor up to whole crew-days"), page);
+    m_roundCrewDaysCheckBox->setObjectName("roundCrewDaysCheckBox");
+
+    auto saveRules = [this]()
+    {
+        if (m_updating)
+        {
+            return;
+        }
+        pdf::PDFSmallJobRules& rules = m_library.smallJobRules;
+        rules.minimumCharge = m_minimumChargeSpinBox->value();
+        rules.travelPerCrewDay = m_travelSpinBox->value();
+        rules.mobilizationCharge = m_mobilizationSpinBox->value();
+        rules.crewDayHours = m_crewDayHoursSpinBox->value();
+        rules.roundUpToCrewDays = m_roundCrewDaysCheckBox->isChecked();
+    };
+    for (QDoubleSpinBox* spinBox : { m_minimumChargeSpinBox, m_travelSpinBox, m_mobilizationSpinBox, m_crewDayHoursSpinBox })
+    {
+        connect(spinBox, &QDoubleSpinBox::valueChanged, this, saveRules);
+    }
+    connect(m_roundCrewDaysCheckBox, &QCheckBox::toggled, this, saveRules);
+
+    QFormLayout* rulesLayout = new QFormLayout();
+    rulesLayout->addRow(tr("Minimum charge:"), m_minimumChargeSpinBox);
+    rulesLayout->addRow(tr("Travel per crew-day:"), m_travelSpinBox);
+    rulesLayout->addRow(tr("Extra mobilization:"), m_mobilizationSpinBox);
+    rulesLayout->addRow(tr("Crew-day:"), m_crewDayHoursSpinBox);
+    rulesLayout->addRow(QString(), m_roundCrewDaysCheckBox);
+
+    // Wire sizing of the circuits
+    m_voltageSpinBox = new QDoubleSpinBox(page);
+    m_voltageSpinBox->setObjectName("wireVoltageSpinBox");
+    m_voltageSpinBox->setRange(1.0, 100000.0);
+    m_voltageSpinBox->setDecimals(0);
+    m_voltageSpinBox->setSuffix(tr(" V"));
+    m_phasesComboBox = new QComboBox(page);
+    m_phasesComboBox->setObjectName("wirePhasesComboBox");
+    m_phasesComboBox->addItem(tr("One phase"), 1);
+    m_phasesComboBox->addItem(tr("Three phases"), 3);
+    m_maxDropSpinBox = new QDoubleSpinBox(page);
+    m_maxDropSpinBox->setObjectName("wireMaxDropSpinBox");
+    m_maxDropSpinBox->setRange(0.1, 100.0);
+    m_maxDropSpinBox->setDecimals(1);
+    m_maxDropSpinBox->setSuffix(QStringLiteral(" %"));
+    m_wattsPerFixtureSpinBox = new QDoubleSpinBox(page);
+    m_wattsPerFixtureSpinBox->setObjectName("wireWattsPerFixtureSpinBox");
+    m_wattsPerFixtureSpinBox->setRange(0.0, 1e6);
+    m_wattsPerFixtureSpinBox->setDecimals(0);
+    m_wattsPerFixtureSpinBox->setSuffix(tr(" W"));
+    m_wattsPerFixtureSpinBox->setToolTip(tr("Load of each fixture of a circuit, whose runs have no property Load (A)"));
+    m_conductorComboBox = new QComboBox(page);
+    m_conductorComboBox->setObjectName("wireConductorComboBox");
+    m_conductorComboBox->addItem(tr("Copper"), false);
+    m_conductorComboBox->addItem(tr("Aluminum"), true);
+    m_smallestWireComboBox = new QComboBox(page);
+    m_smallestWireComboBox->setObjectName("wireSmallestComboBox");
+    m_largestWireComboBox = new QComboBox(page);
+    m_largestWireComboBox->setObjectName("wireLargestComboBox");
+    m_largestWireComboBox->setToolTip(tr("Largest wire you pull: a circuit, which needs more for its voltage drop, gets a warning"));
+    for (const pdf::PDFVoltageDrop::WireSize& size : pdf::PDFVoltageDrop::getWireSizes())
+    {
+        m_smallestWireComboBox->addItem(size.name);
+        m_largestWireComboBox->addItem(size.name);
+    }
+
+    auto saveWireSizing = [this]()
+    {
+        if (m_updating)
+        {
+            return;
+        }
+        pdf::PDFWireSizingSettings& settings = m_library.wireSizing;
+        settings.voltage = m_voltageSpinBox->value();
+        settings.phases = m_phasesComboBox->currentData().toInt();
+        settings.maxDropPercent = m_maxDropSpinBox->value();
+        settings.wattsPerFixture = m_wattsPerFixtureSpinBox->value();
+        settings.aluminum = m_conductorComboBox->currentData().toBool();
+        settings.smallestSize = m_smallestWireComboBox->currentText();
+        settings.largestSize = m_largestWireComboBox->currentText();
+    };
+    for (QDoubleSpinBox* spinBox : { m_voltageSpinBox, m_maxDropSpinBox, m_wattsPerFixtureSpinBox })
+    {
+        connect(spinBox, &QDoubleSpinBox::valueChanged, this, saveWireSizing);
+    }
+    for (QComboBox* comboBox : { m_phasesComboBox, m_conductorComboBox, m_smallestWireComboBox, m_largestWireComboBox })
+    {
+        connect(comboBox, &QComboBox::currentIndexChanged, this, saveWireSizing);
+    }
+
+    QFormLayout* wireLayout = new QFormLayout();
+    wireLayout->addRow(tr("Voltage:"), m_voltageSpinBox);
+    wireLayout->addRow(tr("Phases:"), m_phasesComboBox);
+    wireLayout->addRow(tr("Voltage drop up to:"), m_maxDropSpinBox);
+    wireLayout->addRow(tr("Load of a fixture:"), m_wattsPerFixtureSpinBox);
+    wireLayout->addRow(tr("Conductors:"), m_conductorComboBox);
+    wireLayout->addRow(tr("Smallest wire:"), m_smallestWireComboBox);
+    wireLayout->addRow(tr("Largest wire:"), m_largestWireComboBox);
+
+    QLabel* hintLabel = new QLabel(tr("The standard wording fills the empty texts of the quote of each job. The small job rules add their lines to the base bid of the estimate worksheet. "
+                                      "The wire sizing is used by Circuits and Wire Sizes of the estimator. "
+                                      "All are kept in the price library file, so a private rate file keeps them private."), page);
+    hintLabel->setWordWrap(true);
+
+    QVBoxLayout* rightLayout = new QVBoxLayout();
+    rightLayout->addWidget(new QLabel(tr("Small jobs"), page));
+    rightLayout->addLayout(rulesLayout);
+    rightLayout->addWidget(new QLabel(tr("Wire sizing of the circuits"), page));
+    rightLayout->addLayout(wireLayout);
+    rightLayout->addStretch(1);
+
+    QHBoxLayout* columnsLayout = new QHBoxLayout();
+    columnsLayout->addLayout(wordingLayout, 2);
+    columnsLayout->addLayout(rightLayout, 1);
+
+    QVBoxLayout* layout = new QVBoxLayout(page);
+    layout->addWidget(hintLabel);
+    layout->addLayout(columnsLayout, 1);
+
+    m_tabWidget->addTab(page, tr("Quote && Small Jobs"));
+}
+
+void PDFEstimateLibraryDialog::updateQuotePage()
+{
+    if (!m_minimumChargeSpinBox)
+    {
+        return;
+    }
+
+    pdf::PDFTemporaryValueChange<bool> guard(&m_updating, true);
+    const pdf::PDFQuoteWording& wording = m_library.quoteWording;
+    const QString texts[] = { wording.intro, wording.scope, wording.inclusions, wording.exclusions, wording.assumptions, wording.terms };
+    for (size_t i = 0; i < m_wordingEdits.size(); ++i)
+    {
+        if (m_wordingEdits[i]->toPlainText() != texts[i])
+        {
+            m_wordingEdits[i]->setPlainText(texts[i]);
+        }
+    }
+    const pdf::PDFSmallJobRules& rules = m_library.smallJobRules;
+    m_minimumChargeSpinBox->setValue(rules.minimumCharge);
+    m_travelSpinBox->setValue(rules.travelPerCrewDay);
+    m_mobilizationSpinBox->setValue(rules.mobilizationCharge);
+    m_crewDayHoursSpinBox->setValue(rules.crewDayHours);
+    m_roundCrewDaysCheckBox->setChecked(rules.roundUpToCrewDays);
+
+    const pdf::PDFWireSizingSettings& wireSizing = m_library.wireSizing;
+    m_voltageSpinBox->setValue(wireSizing.voltage);
+    m_phasesComboBox->setCurrentIndex(qMax(0, m_phasesComboBox->findData(wireSizing.phases)));
+    m_maxDropSpinBox->setValue(wireSizing.maxDropPercent);
+    m_wattsPerFixtureSpinBox->setValue(wireSizing.wattsPerFixture);
+    m_conductorComboBox->setCurrentIndex(wireSizing.aluminum ? 1 : 0);
+    m_smallestWireComboBox->setCurrentIndex(qMax(0, pdf::PDFVoltageDrop::findWireSize(wireSizing.smallestSize)));
+    m_largestWireComboBox->setCurrentIndex(qMax(0, pdf::PDFVoltageDrop::findWireSize(wireSizing.largestSize)));
+}
+
+void PDFEstimateLibraryDialog::updateRates()
+{
+    pdf::PDFTemporaryValueChange<bool> guard(&m_updating, true);
+    m_pricingComboBox->setCurrentIndex(qMax(0, m_pricingComboBox->findData(int(m_library.pricing))));
+    m_taxSpinBox->setValue(m_library.materialTaxPercent);
+    m_markupSpinBox->setValue(m_library.markupPercent);
+
+    // Sell prices are all-in prices, the tax is in them; the markup prices the items without a sell price
+    const bool sellPricing = m_library.pricing == pdf::PDFEstimatePricing::Sell;
+    m_taxSpinBox->setEnabled(!sellPricing);
+    m_markupSpinBox->setToolTip(sellPricing ? tr("Overhead and profit of the items without a sell price (the cost is increased by it)")
+                                            : tr("Overhead and profit added to the cost and the tax"));
+    updateQuotePage();
+}
+
+void PDFEstimateLibraryDialog::updateLibraryFileLabel()
+{
+    const QString fileName = m_libraryFile.isEmpty() ? pdf::PDFEstimateLibrary::getBuiltInFileName() : m_libraryFile;
+    m_libraryFileLabel->setText(QDir::toNativeSeparators(fileName));
+    m_defaultLibraryFileButton->setEnabled(!m_libraryFile.isEmpty());
+}
+
+void PDFEstimateLibraryDialog::setLibraryFile(const QString& fileName)
+{
+    const QString newFile = fileName.isEmpty() ? QString() : QDir::cleanPath(QFileInfo(fileName).absoluteFilePath());
+    const QString effectiveFile = newFile.isEmpty() ? pdf::PDFEstimateLibrary::getBuiltInFileName() : newFile;
+
+    // An existing library of the file is used, a new file gets the library of the dialog
+    if (QFile::exists(effectiveFile))
+    {
+        QFile file(effectiveFile);
+        bool ok = false;
+        pdf::PDFEstimateLibrary library;
+        if (file.open(QFile::ReadOnly))
+        {
+            library = pdf::PDFEstimateLibrary::fromJson(file.readAll(), &ok);
+        }
+        if (!ok)
+        {
+            QMessageBox::critical(this, tr("Price Library File"), tr("The file '%1' is not a price library.").arg(QDir::toNativeSeparators(effectiveFile)));
+            return;
+        }
+        m_library = std::move(library);
+        m_pricedItemIds.clear();
+        updateItemsTable();
+        updateAssembliesList();
+        updateLaborPage();
+        updateRates();
+    }
+
+    m_libraryFile = newFile;
+    m_libraryFileChanged = true;
+    updateLibraryFileLabel();
+}
+
+void PDFEstimateLibraryDialog::accept()
+{
+    if (m_libraryFileChanged && !pdf::PDFEstimateLibrary::setLibraryFile(m_libraryFile))
+    {
+        QMessageBox::critical(this, tr("Price Library File"), tr("The choice of the price library file can't be saved."));
+        return;
+    }
+
+    BaseClass::accept();
 }
 
 void PDFEstimateLibraryDialog::updateOldPrices()

@@ -26,6 +26,7 @@
 #include "pdftakeoffitems.h"
 #include "pdfestimate.h"
 #include "pdfmarkupslist.h"
+#include "pdfpolecounts.h"
 #include "pdfdocumentbuilder.h"
 
 #include <QtTest>
@@ -59,6 +60,7 @@ private slots:
     void initTestCase();
     void starterLibrary();
     void starterEstimate();
+    void poleLightAndCounts();
     void applyKeepsUserLibrary();
     void applyUpdatesUserLibrary();
     void userTemplates();
@@ -178,7 +180,7 @@ void TakeoffTemplateTest::starterLibrary()
     for (const PDFCostItem& item : starter.priceLibrary.items)
     {
         QVERIFY2(usedCostItems.count(item.id), qPrintable(item.name));
-        QVERIFY(item.unitCost > 0.0);
+        QVERIFY2(item.unitCost > 0.0 || item.laborHours > 0.0, qPrintable(item.name));
     }
     for (const PDFTakeoffItem& item : starter.takeoffItems.items)
     {
@@ -300,13 +302,46 @@ void TakeoffTemplateTest::starterEstimate()
     QVERIFY(qAbs(concrete->quantity - std::numbers::pi * 6.0 / 27.0 * 1.05) < 1e-6);
 
     // Trench 12 x 24, 100 ft: spoil 100 x 1 x 2 / 27, bedding 100 x 1 x 0.5 / 27 + 10 %,
-    // backfill = spoil - bedding, haul-off = bedding, tape 100 ft + 5 %
+    // backfill = spoil - bedding, spoils left on site (no haul-off), tape 100 ft + 5 %
     const QString trench = "Trench 12 in x 24 in";
     QVERIFY(qAbs(findLine(estimate, trench, "Trench excavation, machine")->quantity - 200.0 / 27.0) < 1e-6);
     QVERIFY(qAbs(findLine(estimate, trench, "Sand bedding")->quantity - 50.0 / 27.0 * 1.1) < 1e-6);
     QVERIFY(qAbs(findLine(estimate, trench, "Backfill and compaction")->quantity - 150.0 / 27.0) < 1e-6);
-    QVERIFY(qAbs(findLine(estimate, trench, "Spoil haul-off")->quantity - 50.0 / 27.0) < 1e-6);
+    QCOMPARE(findLine(estimate, trench, "Spoil haul-off")->quantity, 0.0);
     QVERIFY(qAbs(findLine(estimate, trench, "Warning tape, detectable")->quantity - 105.0) < 1e-6);
+    QCOMPARE(findLine(estimate, trench, "Topsoil, seed and mulch")->quantity, 0.0);    // in soil: no restoration
+    QCOMPARE(findLine(estimate, trench, "Asphalt, hot mix")->quantity, 0.0);
+
+    // The same trench in paving with the spoils hauled: removal and patch 2 ft wide, sawcut on both sides
+    {
+        PDFMarkupsListItems pavedMarkups = markups;
+        auto paved = std::find_if(pavedMarkups.begin(), pavedMarkups.end(), [&trench](const PDFMarkupsListItem& item) { return item.subject == trench; });
+        QVERIFY(paved != pavedMarkups.end());
+        paved->takeoffInputs.push_back(PDFTakeoffProperty{ "Surface", "Paved", QString(), QStringList() });
+        paved->takeoffInputs.push_back(PDFTakeoffProperty{ "Haul Spoils", "Yes", QString(), QStringList() });
+        const PDFEstimate pavedEstimate = PDFEstimator::calculate(priceLibrary, pavedMarkups);
+        QVERIFY(qAbs(findLine(pavedEstimate, trench, "Spoil haul-off")->quantity - 50.0 / 27.0) < 1e-6);
+        QVERIFY(qAbs(findLine(pavedEstimate, trench, "Remove pavement over the trench")->quantity - 200.0) < 1e-6);
+        QVERIFY(qAbs(findLine(pavedEstimate, trench, "Sawcut asphalt or concrete")->quantity - 200.0) < 1e-6);
+        QVERIFY(qAbs(findLine(pavedEstimate, trench, "Asphalt, hot mix")->quantity - 200.0 * 3.0 / 12.0 * 145.0 / 2000.0 * 1.05) < 1e-6);
+        QCOMPARE(findLine(pavedEstimate, trench, "Topsoil, seed and mulch")->quantity, 0.0);
+
+        paved->takeoffInputs = { PDFTakeoffProperty{ "Surface", "Grass", QString(), QStringList() } };
+        const PDFEstimate grassEstimate = PDFEstimator::calculate(priceLibrary, pavedMarkups);
+        QVERIFY(qAbs(findLine(grassEstimate, trench, "Topsoil, seed and mulch")->quantity - 300.0 * 1.1) < 1e-6);
+        QCOMPARE(findLine(grassEstimate, trench, "Asphalt, hot mix")->quantity, 0.0);
+    }
+
+    // Ductbank 4 way 18 x 18 in with 24 in cover, 100 ft: 4 conduits, spacers every 5 ft for each pair
+    const QString ductbank = "Ductbank 4-Way 2 in";
+    QVERIFY(qAbs(findLine(estimate, ductbank, "Concrete, 3000 psi ready mix")->quantity - 100.0 * 1.5 * 1.5 / 27.0 * 1.05) < 1e-6);
+    QVERIFY(qAbs(findLine(estimate, ductbank, "Trench excavation, machine")->quantity - 100.0 * 1.5 * 3.5 / 27.0) < 1e-6);
+    QVERIFY(qAbs(findLine(estimate, ductbank, "PVC conduit, 2 in, Sch 40")->quantity - 420.0) < 1e-6);
+    QCOMPARE(findLine(estimate, ductbank, "Ductbank spacer, 2 in")->quantity, 40.0);
+
+    // Trench and conduit at all-in prices, one item for each surface
+    QCOMPARE(findLine(estimate, "Trench and Conduit in Paving", "Trench and conduit in paving with patch, all-in")->quantity, 100.0);
+    QCOMPARE(findLine(estimate, "Trench and Conduit in Grass", "Trench and conduit in grass with restoration, all-in")->quantity, 100.0);
 
     // Deeper trench of the same assembly: 18 x 36 in
     QVERIFY(qAbs(findLine(estimate, "Trench 18 in x 36 in", "Trench excavation, machine")->quantity - 100.0 * 1.5 * 3.0 / 27.0) < 1e-6);
@@ -334,6 +369,115 @@ void TakeoffTemplateTest::starterEstimate()
     const std::vector<PDFEstimate::CrewTotal> crews = estimate.getCrewTotals();
     QVERIFY(std::any_of(crews.cbegin(), crews.cend(), [](const PDFEstimate::CrewTotal& crew) { return crew.name == "Electrician" && crew.hours > 0.0; }));
     QVERIFY(std::any_of(crews.cbegin(), crews.cend(), [](const PDFEstimate::CrewTotal& crew) { return crew.name == "Laborer" && crew.hours > 0.0; }));
+}
+
+void TakeoffTemplateTest::poleLightAndCounts()
+{
+    PDFTakeoffItemLibrary takeoffItems;
+    PDFEstimateLibrary priceLibrary;
+    PDFTakeoffTemplateManager::apply(getStarter(), takeoffItems, priceLibrary);
+    const PDFTakeoffItem* poleLight = takeoffItems.findItemByName("Pole Light");
+    const PDFTakeoffItem* pole20 = takeoffItems.findItemByName("Pole 20 ft with Base");
+    const PDFTakeoffItem* typeThree = takeoffItems.findItemByName("Area Light Type III");
+    const PDFTakeoffItem* wallPack = takeoffItems.findItemByName("Wall Pack");
+    QVERIFY(poleLight && pole20 && typeThree && wallPack);
+    QCOMPARE(poleLight->folder, QString("Site Lighting/Pole Lights"));
+
+    // Pole Light of 25 ft with one head; a twin-arm Pole Light of 30 ft with the fixtures
+    // supplied by others; a pole of 20 ft of one head with two heads marked at it; a wall pack
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 1224, 792));
+    PDFDocument document = builder.build();
+    auto addMarker = [&document, page](const PDFTakeoffItem& item, QPointF center)
+    {
+        PDFDocumentBuilder markerBuilder(&document);
+        const PDFObjectReference reference = PDFTakeoffItems::createCountMarker(&markerBuilder, page, center, item, 0, "Alice");
+        document = markerBuilder.build();
+        return reference;
+    };
+    addMarker(*poleLight, QPointF(100, 100));
+    const PDFObjectReference twinArm = addMarker(*poleLight, QPointF(300, 100));
+    addMarker(*pole20, QPointF(500, 100));
+    addMarker(*typeThree, QPointF(504, 100));
+    addMarker(*typeThree, QPointF(496, 100));
+    addMarker(*wallPack, QPointF(800, 400));
+
+    PDFTakeoffPropertyList inputs;
+    inputs.push_back(PDFTakeoffProperty{ "Heads", "2" });
+    inputs.push_back(PDFTakeoffProperty{ "Pole Height", "30" });
+    inputs.push_back(PDFTakeoffProperty{ "By Others", "Yes" });
+    {
+        PDFDocumentBuilder inputsBuilder(&document);
+        QCOMPARE(PDFTakeoffItems::setInputs(&inputsBuilder, &document, { twinArm }, inputs), 1);
+        document = inputsBuilder.build();
+    }
+
+    const PDFMarkupsListItems markups = PDFMarkupsList::collect(&document);
+    const PDFEstimate estimate = PDFEstimator::calculate(priceLibrary, markups);
+    QCOMPARE(estimate.formulaErrorCount, 0);
+
+    // The pole by the height, the embed depth from the height (25 ft: 7 ft, 30 ft: 8 ft)
+    QCOMPARE(findLine(estimate, "Pole Light", "Square steel pole, 25 ft")->quantity, 1.0);
+    QCOMPARE(findLine(estimate, "Pole Light", "Square steel pole, 30 ft")->quantity, 1.0);
+    QCOMPARE(findLine(estimate, "Pole Light", "Square steel pole, 20 ft")->quantity, 0.0);
+    const PDFReal concrete = std::numbers::pi * (7.0 + 8.0) / 27.0 * 1.05;
+    QVERIFY(qAbs(findLine(estimate, "Pole Light", "Concrete, 3000 psi ready mix")->quantity - concrete) < 1e-6);
+
+    // Heads: one Type III of the first pole, the twin-arm fixtures are supplied by others
+    QCOMPARE(findLine(estimate, "Pole Light", "LED area light, Type III, 150 W")->quantity, 1.0);
+    QCOMPARE(findLine(estimate, "Pole Light", "Pole arm / bracket")->quantity, 1.0);
+    QCOMPARE(findLine(estimate, "Pole Light", "Install fixture supplied by others")->quantity, 2.0);
+    QCOMPARE(findLine(estimate, "Pole Light", "Assemble and mount an extra head on the pole")->quantity, 1.0);
+    QCOMPARE(findLine(estimate, "Pole Light", "In-line fuse kit")->quantity, 3.0);
+    QCOMPARE(findLine(estimate, "Pole Light", "Ground rod, 5/8 in x 8 ft, with clamp")->quantity, 2.0);
+
+    // The installation of the fixtures supplied by others is labor of the crew
+    QVERIFY(std::any_of(estimate.lines.cbegin(), estimate.lines.cend(), [](const PDFEstimateLine& line)
+    {
+        return line.takeoffLabel == "Pole Light" && line.itemId.startsWith(PDFEstimator::LABOR_LINE_PREFIX) && line.note.contains("Install fixture supplied by others") && qAbs(line.laborHours - 2.0) < 1e-6;
+    }));
+
+    // Poles, bases and heads
+    const PDFPoleCounts counts = PDFPoleCounts::calculate(markups);
+    QCOMPARE(counts.poles, 3.0);
+    QCOMPARE(counts.bases, 3.0);
+    QCOMPARE(counts.poleHeads, 4.0);
+    QCOMPARE(counts.fixtureHeads, 3.0);
+    QCOMPARE(counts.headsAtPoles, 2.0);
+    QCOMPARE(counts.polesWithMarkedHeads, 1);
+    QCOMPARE(counts.findRow("Pole Light")->poles, 2.0);
+    QCOMPARE(counts.findRow("Pole Light")->heads, 3.0);
+    QCOMPARE(counts.findRow("Area Light Type III")->heads, 2.0);
+    QCOMPARE(counts.findRow("Wall Pack")->heads, 1.0);
+    QVERIFY(!counts.findRow("Lighting Panel"));
+    QCOMPARE(counts.rows.front().label, QString("Pole 20 ft with Base"));     // poles first, natural order
+
+    // The pole of one head with two heads marked at it - a twin-arm pole
+    QCOMPARE(counts.issues.size(), size_t(1));
+    QCOMPARE(counts.issues.front().label, QString("Pole 20 ft with Base"));
+    QCOMPARE(counts.issues.front().pageIndex, PDFInteger(0));
+    QVERIFY(counts.issues.front().message.contains("twin-arm"));
+
+    const std::vector<QStringList> table = counts.createTable();
+    QCOMPARE(table.back(), QStringList({ "Total", "", "3", "3", "5" }));
+
+    // Schedule of 4 heads of Type III, 2 are counted: twin-arm poles counted as one
+    PDFPoleCounts scheduleCounts = counts;
+    scheduleCounts.compareWithSchedule({ { "area light type-III", 4.0 }, { "Wall Pack", 1.0 }, { "X9", 3.0 } });
+    QCOMPARE(scheduleCounts.issues.size(), size_t(2));
+    QVERIFY(scheduleCounts.issues.back().message.contains("2 times"));
+
+    // Heads of the poles of the schedule descriptions
+    QCOMPARE(PDFPoleCounts::getHeadsFromDescription("LED area light, TWIN arm"), 2);
+    QCOMPARE(PDFPoleCounts::getHeadsFromDescription("Type V, 2 @ 180 on 25' pole"), 2);
+    QCOMPARE(PDFPoleCounts::getHeadsFromDescription("(2)@90"), 2);
+    QCOMPARE(PDFPoleCounts::getHeadsFromDescription("mounting D180"), 2);
+    QCOMPARE(PDFPoleCounts::getHeadsFromDescription("back-to-back"), 2);
+    QCOMPARE(PDFPoleCounts::getHeadsFromDescription("3@120"), 3);
+    QCOMPARE(PDFPoleCounts::getHeadsFromDescription("QUAD head"), 4);
+    QCOMPARE(PDFPoleCounts::getHeadsFromDescription("4 @ 90"), 4);
+    QCOMPARE(PDFPoleCounts::getHeadsFromDescription("Single head, 25' pole"), 0);
+    QCOMPARE(PDFPoleCounts::getHeadsFromDescription("2x4 troffer"), 0);
 }
 
 void TakeoffTemplateTest::applyKeepsUserLibrary()

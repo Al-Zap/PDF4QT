@@ -22,6 +22,7 @@
 
 
 #include "pdfestimatorwindow.h"
+#include "pdfpolecountsdialog.h"
 #include "pdfplansetwidget.h"
 #include "pdfmarkupslistwidget.h"
 #include "pdfestimatelibrarydialog.h"
@@ -340,6 +341,8 @@ void PDFEstimatorMainWindow::createActions()
     QAction* priceRowsAction = estimateMenu->addAction(tr("Price &Takeoff Rows..."), this, &PDFEstimatorMainWindow::priceTakeoffRows);
     priceRowsAction->setObjectName("actionEstimatorPriceRows");
     priceRowsAction->setToolTip(tr("Pick the assemblies pricing the takeoff rows, which have no price"));
+    estimateMenu->addAction(tr("P&oles, Bases and Heads..."), this, &PDFEstimatorMainWindow::showPoleCounts)->setObjectName("actionEstimatorPoleCounts");
+    estimateMenu->addAction(tr("&Circuits and Wire Sizes..."), this, &PDFEstimatorMainWindow::showCircuitSizes)->setObjectName("actionEstimatorCircuitSizes");
     QAction* worksheetAction = estimateMenu->addAction(tr("Estimate &Worksheet..."), m_planSetWidget, &PDFPlanSetWidget::onEditWorksheetTriggered);
     worksheetAction->setObjectName("actionEstimatorWorksheet");
     worksheetAction->setToolTip(tr("Estimate worksheet of the job: lines not on the plan, quantities and prices of this job, alternates, markups, bond, contingency and the bid"));
@@ -732,6 +735,10 @@ void PDFEstimatorMainWindow::updateTotal()
         {
             text += QStringLiteral("    ") + tr("%n formula error(s) - see the lines marked with the error", nullptr, m_estimate.formulaErrorCount);
         }
+        if (m_estimate.placeholderCount > 0)
+        {
+            text += QStringLiteral("    ") + tr("%n line(s) priced by placeholder prices - no final quote until they are replaced", nullptr, m_estimate.placeholderCount);
+        }
 
         const pdf::PDFEstimateWorksheet worksheet = planSet.getJob().worksheet;
         if (!worksheet.isEmpty())
@@ -867,6 +874,20 @@ void PDFEstimatorMainWindow::editPriceLibrary(const pdf::PDFEstimateLine* line)
     }
 
     setPriceLibrary(dialog.getLibrary());
+}
+
+void PDFEstimatorMainWindow::showPoleCounts()
+{
+    const pdf::PDFEstimateLibrary library = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName);
+    PDFPoleCountsDialog dialog(pdf::PDFPoleCounts::calculate(m_planSetWidget->getPricedMarkups(library)), this);
+    dialog.exec();
+}
+
+void PDFEstimatorMainWindow::showCircuitSizes()
+{
+    const pdf::PDFEstimateLibrary library = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName);
+    PDFCircuitSizingDialog dialog(pdf::PDFVoltageDrop::sizeCircuits(m_planSetWidget->getPricedMarkups(library), library.wireSizing), library.wireSizing, this);
+    dialog.exec();
 }
 
 void PDFEstimatorMainWindow::showReports()

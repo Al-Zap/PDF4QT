@@ -25,6 +25,7 @@
 
 #include "pdfviewerglobal.h"
 #include "pdfplanset.h"
+#include "pdfquotecheck.h"
 
 #include <QWidget>
 #include <QFuture>
@@ -196,11 +197,14 @@ public:
     /// Creates the dialog of the estimate worksheet of the job (the caller owns it)
     PDFEstimateWorksheetDialog* createWorksheetDialog();
 
+    /// What the check of the quote knows besides the worksheet: pole counts, plan review clouds, past quotes
+    pdf::PDFQuoteCheckInputs getQuoteCheckInputs() const;
+
     /// Writes the bid of the job into an Excel workbook
     bool exportBidXlsx(const QString& fileName, QString* errorMessage) const;
 
     /// Writes the proposal letter of the job as a PDF file
-    bool exportProposal(const QString& fileName, QString* errorMessage) const;
+    bool exportProposal(const QString& fileName, QString* errorMessage, bool draft = false) const;
 
     /// Enables the estimating of the job (estimate, estimate worksheet, bid and proposal,
     /// on by default). The editor turns it off and offers Open in Estimator instead.

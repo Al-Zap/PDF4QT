@@ -21,6 +21,10 @@
 // SOFTWARE.
 
 #include "pdfestimate.h"
+#include "pdfestimateworksheet.h"
+#include "pdfaccountingexport.h"
+#include "pdfpricelist.h"
+#include "pdfutils.h"
 #include "pdfestimatelibrarydialog.h"
 #include "pdftakeoffitems.h"
 
@@ -79,6 +83,9 @@ private slots:
     void laborUnits();
     void laborImport();
     void laborDialog();
+    void sellPricesAndPlaceholders();
+    void rateFileLocation();
+    void dialogSellPricesAndPlaceholders();
 
 private:
     /// Library: fixture, pole, labor, conduit, wire; assemblies A1 (count) and Trench (per foot)
@@ -1161,7 +1168,7 @@ void EstimateTest::laborDialog()
 {
     PDFEstimateLibrary library = createLibrary();
     pdfviewer::PDFEstimateLibraryDialog dialog(library, nullptr);
-    QCOMPARE(dialog.getTabWidget()->count(), 3);
+    QCOMPARE(dialog.getTabWidget()->count(), 4);   // Assemblies, Cost Items, Labor, Quote && Small Jobs
     QCOMPARE(dialog.getCrewsTable()->rowCount(), 0);
     QVERIFY(!dialog.getDefaultCrewComboBox()->isEnabled());
 
@@ -1179,7 +1186,7 @@ void EstimateTest::laborDialog()
 
     // Labor units and crews of the cost items
     QTableWidget* items = dialog.getItemsTable();
-    QCOMPARE(items->columnCount(), 9);
+    QCOMPARE(items->columnCount(), 11);
     qobject_cast<QDoubleSpinBox*>(items->cellWidget(0, 4))->setValue(1.5);
     QComboBox* crewComboBox = qobject_cast<QComboBox*>(items->cellWidget(0, 5));
     QCOMPARE(crewComboBox->count(), 3);
@@ -1239,6 +1246,231 @@ void EstimateTest::laborDialog()
     {
         QVERIFY(item.crewId.isEmpty() || dialog.getLibrary().findCrew(item.crewId));
     }
+}
+
+void EstimateTest::sellPricesAndPlaceholders()
+{
+    // Made-up prices of the test, never real rates
+    PDFEstimateLibrary library = createLibrary();
+    library.materialTaxPercent = 10.0;
+    library.markupPercent = 20.0;
+    library.crews = { PDFLaborCrew{ "crew", "Crew", 50.0 } };
+    library.items[0].sellPrice = 1000.0;          // fixture: all-in sell price
+    library.items[1].laborHours = 2.0;            // pole: 2 hours of the crew
+    library.items[1].placeholder = true;          // pole: made-up price
+
+    // JSON keeps the sell prices, the placeholders and the pricing
+    library.pricing = PDFEstimatePricing::Sell;
+    bool ok = false;
+    const PDFEstimateLibrary readLibrary = PDFEstimateLibrary::fromJson(library.toJson(), &ok);
+    QVERIFY(ok);
+    QCOMPARE(readLibrary, library);
+    QCOMPARE(readLibrary.items[0].sellPrice, 1000.0);
+    QVERIFY(!readLibrary.items[1].hasSellPrice());
+    QVERIFY(readLibrary.items[1].placeholder);
+    QCOMPARE(readLibrary.pricing, PDFEstimatePricing::Sell);
+    QCOMPARE(readLibrary.getPlaceholderItems().size(), size_t(1));
+
+    // Cost pricing: costs with the tax and the markup
+    library.pricing = PDFEstimatePricing::Cost;
+    const PDFMarkupsSummaryItems takeoff{ createCount("A1", 2) };
+    const PDFEstimate costEstimate = PDFEstimator::calculate(library, takeoff);
+    const PDFReal costSubtotal = 2 * (650.0 + 900.0 + 3 * 100.0 + 2 * 50.0);
+    QCOMPARE(costEstimate.subtotal, costSubtotal);
+    QCOMPARE(costEstimate.cost, costSubtotal);
+    QCOMPARE(costEstimate.tax, 2 * (650.0 + 900.0) * 0.1);
+    QCOMPARE(costEstimate.total, (costSubtotal + costEstimate.tax) * 1.2);
+    QCOMPARE(costEstimate.placeholderCount, 1);
+    QCOMPARE(library.getUnitPrice(library.assemblies[0]), 650.0 + 900.0 + 300.0 + 100.0);
+
+    // Sell pricing: the sell price of the fixture, the cost plus the markup of the rest, no tax
+    // and no markup on the top of the total; the cost of the lines stays
+    library.pricing = PDFEstimatePricing::Sell;
+    const PDFEstimate sellEstimate = PDFEstimator::calculate(library, takeoff);
+    const PDFReal sellTotal = 2 * (1000.0 + 900.0 * 1.2 + 3 * 100.0 * 1.2 + 2 * 50.0 * 1.2);
+    QCOMPARE(sellEstimate.pricing, PDFEstimatePricing::Sell);
+    QCOMPARE(sellEstimate.tax, 0.0);
+    QCOMPARE(sellEstimate.markup, 0.0);
+    QVERIFY(qFuzzyCompare(sellEstimate.total, sellTotal));
+    QVERIFY(qFuzzyCompare(sellEstimate.cost, costSubtotal));
+    QVERIFY(qFuzzyCompare(library.getUnitPrice(library.assemblies[0]), 1000.0 + 1.2 * (900.0 + 300.0 + 100.0)));
+    const auto fixtureLine = std::find_if(sellEstimate.lines.cbegin(), sellEstimate.lines.cend(), [](const PDFEstimateLine& line) { return line.itemId == "fixture"; });
+    QVERIFY(fixtureLine != sellEstimate.lines.cend());
+    QCOMPARE(fixtureLine->unitCost, 1000.0);
+    QCOMPARE(fixtureLine->cost, 2 * 650.0);
+    QVERIFY(!fixtureLine->placeholder);
+    const auto poleLine = std::find_if(sellEstimate.lines.cbegin(), sellEstimate.lines.cend(), [](const PDFEstimateLine& line) { return line.itemId == "pole"; });
+    QVERIFY(poleLine != sellEstimate.lines.cend());
+    QVERIFY(poleLine->placeholder);
+
+    // A final quote is refused with a placeholder price, a draft is written
+    PDFEstimateWorksheet worksheet;
+    worksheet.job.projectName = "Example Lot";
+    PDFWorksheetResult result = worksheet.calculate(sellEstimate);
+    QVERIFY(result.hasPlaceholders());
+    QCOMPARE(result.placeholderItems, QStringList({ "Pole, 20 ft" }));
+    QVERIFY(result.getPlaceholderError().contains("Pole, 20 ft"));
+    QVERIFY(qFuzzyCompare(result.total, sellTotal));
+
+    QString errorMessage;
+    const QString proposal = m_temporaryDirectory.filePath("placeholder-proposal.pdf");
+    QVERIFY(!PDFEstimateWorksheet::writeProposal(proposal, result, worksheet.job, QDate(2026, 1, 5), &errorMessage));
+    QVERIFY(errorMessage.contains("placeholder"));
+    QVERIFY(!QFile::exists(proposal));
+    QVERIFY(PDFEstimateWorksheet::createProposalHtml(result, worksheet.job, QDate(2026, 1, 5), true).contains("DRAFT"));
+    QVERIFY(!PDFEstimateWorksheet::createProposalHtml(result, worksheet.job, QDate(2026, 1, 5), false).contains("DRAFT"));
+    QVERIFY2(PDFEstimateWorksheet::writeProposal(proposal, result, worksheet.job, QDate(2026, 1, 5), &errorMessage, true), qPrintable(errorMessage));
+    QVERIFY(QFileInfo(proposal).size() > 0);
+
+    // The estimate isn't exported to an accounting program, the items are
+    PDFAccountingExportSettings accountingSettings;
+    accountingSettings.format = PDFAccountingFormat::QuickBooksDesktop;
+    QVERIFY(!PDFAccountingExport::writeFile(m_temporaryDirectory.filePath("estimate.iif"), result, worksheet.job, accountingSettings, &errorMessage));
+    QVERIFY(errorMessage.contains("placeholder"));
+    accountingSettings.format = PDFAccountingFormat::QuickBooksOnlineItems;
+    QVERIFY2(PDFAccountingExport::writeFile(m_temporaryDirectory.filePath("items.csv"), result, worksheet.job, accountingSettings, &errorMessage), qPrintable(errorMessage));
+
+    // A price of the job replaces the placeholder
+    const auto poleRow = std::find_if(result.rows.cbegin(), result.rows.cend(), [](const PDFWorksheetRow& row) { return row.description == "Pole, 20 ft"; });
+    QVERIFY(poleRow != result.rows.cend());
+    QVERIFY(poleRow->placeholder);
+    const QString poleKey = poleRow->key;
+    worksheet.getOverride(poleKey).unitCost = 950.0;
+    result = worksheet.calculate(sellEstimate);
+    QVERIFY(!result.hasPlaceholders());
+    QVERIFY2(PDFEstimateWorksheet::writeProposal(proposal, result, worksheet.job, QDate(2026, 1, 5), &errorMessage), qPrintable(errorMessage));
+
+    // A line added from a placeholder item is a placeholder too (JSON round trip)
+    PDFWorksheetExtraLine extraLine;
+    extraLine.id = "travel";
+    extraLine.description = "Travel";
+    extraLine.unitCost = 100.0;
+    extraLine.placeholder = true;
+    QCOMPARE(PDFWorksheetExtraLine::fromJson(extraLine.toJson()), extraLine);
+    worksheet.extraLines.push_back(extraLine);
+    QCOMPARE(worksheet.calculate(sellEstimate).placeholderItems, QStringList({ "Travel" }));
+
+    // An excluded line doesn't block the quote
+    worksheet.extraLines.clear();
+    PDFWorksheetOverride& poleOverride = worksheet.getOverride(poleKey);
+    poleOverride.unitCost = qQNaN();
+    QVERIFY(worksheet.calculate(sellEstimate).hasPlaceholders());
+    poleOverride.excluded = true;
+    QVERIFY(!worksheet.calculate(sellEstimate).hasPlaceholders());
+
+    // The prices of the example library are placeholders
+    for (const PDFCostItem& item : PDFEstimateLibrary::createExample().items)
+    {
+        QVERIFY(item.placeholder);
+    }
+
+    // A rate sheet of sell prices: the sell price is imported, the cost stays, the placeholder is cleared
+    library.items[1].catalogNumber = "POLE-20";
+    PDFPriceListSheet sheet;
+    sheet.rows = { { "Catalog", "Description", "Unit", "Price" }, { "POLE-20", "Pole", "ea", "1500.00" } };
+    PDFPriceListImportSettings importSettings = PDFPriceListImport::detectSettings(sheet);
+    importSettings.sellPrices = true;
+    importSettings.supplier = "Rate sheet 2026";
+    const PDFPriceListImportResult importResult = PDFPriceListImport::createChanges(library, sheet, importSettings);
+    QCOMPARE(importResult.getCount(PDFPriceListChange::Status::Updated), 1);
+    QCOMPARE(PDFPriceListImport::apply(library, importResult, importSettings), 1);
+    QCOMPARE(library.items[1].sellPrice, 1500.0);
+    QCOMPARE(library.items[1].unitCost, 900.0);
+    QCOMPARE(library.items[1].supplier, QString("Rate sheet 2026"));
+    QVERIFY(!library.items[1].placeholder);
+}
+
+void EstimateTest::rateFileLocation()
+{
+    QStandardPaths::setTestModeEnabled(true);
+    QDir(pdf::PDFSysUtils::getSharedApplicationDataDirectory()).removeRecursively();
+    QVERIFY(PDFEstimateLibrary::setLibraryFile(QString()));
+    QVERIFY(PDFEstimateLibrary::getChosenLibraryFile().isEmpty());
+    QCOMPARE(PDFEstimateLibrary::getDefaultFileName(), PDFEstimateLibrary::getBuiltInFileName());
+
+    // The environment variable chooses a file, the file chosen by the user wins
+    const QString environmentFile = m_temporaryDirectory.filePath("environment/rates.json");
+    qputenv("PDF4QT_PRICE_LIBRARY", environmentFile.toUtf8());
+    QCOMPARE(PDFEstimateLibrary::getDefaultFileName(), environmentFile);
+
+    const QString privateFile = QDir::cleanPath(m_temporaryDirectory.filePath("shared folder/private-rates.json"));
+    QVERIFY(PDFEstimateLibrary::setLibraryFile(privateFile));
+    QCOMPARE(PDFEstimateLibrary::getChosenLibraryFile(), privateFile);
+    QCOMPARE(PDFEstimateLibrary::getDefaultFileName(), privateFile);
+
+    // Load and save without a file name use the chosen file
+    const PDFEstimateLibrary library = createLibrary();
+    QVERIFY(PDFEstimateLibrary::save(library));
+    QVERIFY(QFile::exists(privateFile));
+    QVERIFY(!QFile::exists(PDFEstimateLibrary::getBuiltInFileName()));
+    QCOMPARE(PDFEstimateLibrary::load(), library);
+
+    qunsetenv("PDF4QT_PRICE_LIBRARY");
+    QVERIFY(PDFEstimateLibrary::setLibraryFile(QString()));
+    QCOMPARE(PDFEstimateLibrary::getDefaultFileName(), PDFEstimateLibrary::getBuiltInFileName());
+    QVERIFY(PDFEstimateLibrary::load().isEmpty());
+    QStandardPaths::setTestModeEnabled(false);
+}
+
+void EstimateTest::dialogSellPricesAndPlaceholders()
+{
+    QStandardPaths::setTestModeEnabled(true);
+    QDir(pdf::PDFSysUtils::getSharedApplicationDataDirectory()).removeRecursively();
+
+    PDFEstimateLibrary library = createLibrary();
+    library.items[1].placeholder = true;
+    pdfviewer::PDFEstimateLibraryDialog dialog(library, nullptr);
+    QTableWidget* items = dialog.getItemsTable();
+    QCOMPARE(items->columnCount(), 11);
+    QCOMPARE(items->horizontalHeaderItem(7)->text(), QString("Source"));
+    QCOMPARE(items->item(1, 10)->checkState(), Qt::Checked);
+    QCOMPARE(items->item(0, 10)->checkState(), Qt::Unchecked);
+
+    // A sell price is typed, the placeholder is cleared by it
+    items->item(1, 9)->setText("1,250.50");
+    QCOMPARE(dialog.getLibrary().items[1].sellPrice, 1250.5);
+    QVERIFY(!dialog.getLibrary().items[1].placeholder);
+    QCOMPARE(items->item(1, 10)->checkState(), Qt::Unchecked);
+    items->item(1, 9)->setText(QString());
+    QVERIFY(!dialog.getLibrary().items[1].hasSellPrice());
+
+    // The mark is set by the check box and cleared by a new cost
+    items->item(0, 10)->setCheckState(Qt::Checked);
+    QVERIFY(dialog.getLibrary().items[0].placeholder);
+    qobject_cast<QDoubleSpinBox*>(items->cellWidget(0, 3))->setValue(700.0);
+    QVERIFY(!dialog.getLibrary().items[0].placeholder);
+    QCOMPARE(items->item(0, 10)->checkState(), Qt::Unchecked);
+
+    // Pricing by the sell prices: the tax is in them
+    QComboBox* pricing = dialog.findChild<QComboBox*>("pricingComboBox");
+    QVERIFY(pricing);
+    pricing->setCurrentIndex(pricing->findData(int(PDFEstimatePricing::Sell)));
+    QCOMPARE(dialog.getLibrary().pricing, PDFEstimatePricing::Sell);
+    QVERIFY(!dialog.findChild<QDoubleSpinBox*>("materialTaxSpinBox")->isEnabled());
+
+    // Another library file: a new file gets the library of the dialog, the choice is stored by OK
+    const QString privateFile = QDir::cleanPath(m_temporaryDirectory.filePath("dialog rates/rates.json"));
+    dialog.setLibraryFile(privateFile);
+    QCOMPARE(dialog.getLibraryFile(), privateFile);
+    QVERIFY(dialog.findChild<QLabel*>("libraryFileLabel")->text().contains("rates.json"));
+    QVERIFY(PDFEstimateLibrary::getChosenLibraryFile().isEmpty());
+    dialog.accept();
+    QCOMPARE(PDFEstimateLibrary::getChosenLibraryFile(), privateFile);
+
+    // An existing file replaces the library of the dialog
+    PDFEstimateLibrary other = createLibrary();
+    other.items.resize(1);
+    other.items[0].name = "Other fixture";
+    const QString otherFile = m_temporaryDirectory.filePath("dialog rates/other.json");
+    QVERIFY(PDFEstimateLibrary::save(other, otherFile));
+    pdfviewer::PDFEstimateLibraryDialog secondDialog(library, nullptr);
+    secondDialog.setLibraryFile(otherFile);
+    QCOMPARE(secondDialog.getLibrary().items.size(), size_t(1));
+    QCOMPARE(secondDialog.getItemsTable()->item(0, 0)->text(), QString("Other fixture"));
+    secondDialog.setLibraryFile(QString());
+    secondDialog.accept();
+    QVERIFY(PDFEstimateLibrary::getChosenLibraryFile().isEmpty());
+    QStandardPaths::setTestModeEnabled(false);
 }
 
 QTEST_MAIN(EstimateTest)

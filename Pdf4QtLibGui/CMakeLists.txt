@@ -112,6 +112,8 @@ add_library(Pdf4QtLibGui SHARED
     pdfestimatorwindow.h
     pdfpricetakeoffdialog.cpp
     pdfpricetakeoffdialog.h
+    pdfpolecountsdialog.cpp
+    pdfpolecountsdialog.h
     pdfpricelistimportdialog.cpp
     pdfpricelistimportdialog.h
     pdfagentconnection.cpp

@@ -17,6 +17,7 @@
 // FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
 
 #include "pdftakeoffruns.h"
+#include "pdfvoltagedrop.h"
 #include "pdftakeoffitems.h"
 #include "pdftakeoffitemswidget.h"
 #include "pdfmarkupslist.h"
@@ -47,6 +48,7 @@ private slots:
     void dropsDetected();
     void runFormulas();
     void circuitTotals();
+    void voltageDrop();
     void estimate();
     void itemDialog();
 
@@ -492,6 +494,96 @@ void TakeoffRunsTest::circuitTotals()
     QCOMPARE(table.back()[2], QString("4"));
     QCOMPARE(table.back()[3], QString("3"));
     QCOMPARE(table.back()[4], QString("1"));
+}
+
+void TakeoffRunsTest::voltageDrop()
+{
+    // Wire sizes
+    QCOMPARE(PDFVoltageDrop::findWireSize("#10"), 2);
+    QCOMPARE(PDFVoltageDrop::findWireSize("10 AWG"), 2);
+    QCOMPARE(PDFVoltageDrop::findWireSize("1/0"), 9);
+    QCOMPARE(PDFVoltageDrop::findWireSize("250 MCM"), PDFVoltageDrop::findWireSize("250 kcmil"));
+    QCOMPARE(PDFVoltageDrop::findWireSize("THHN"), -1);
+    QCOMPARE(PDFVoltageDrop::findWireSize(QString()), -1);
+
+    // 240 V, one phase, copper: 20 A over 300 ft on #10 = 2 x 12.9 x 20 x 300 / 10380 V
+    PDFWireSizingSettings settings;
+    QVERIFY(settings.isDefault());
+    QVERIFY(qAbs(PDFVoltageDrop::getDropVolts(settings, 2, 20.0, 300.0) - 2.0 * 12.9 * 20.0 * 300.0 / 10380.0) < 1e-9);
+    QVERIFY(qAbs(PDFVoltageDrop::getDropPercent(settings, 2, 20.0, 300.0) - 6.2139) < 1e-3);
+    QCOMPARE(PDFVoltageDrop::getWireSizes()[PDFVoltageDrop::getSmallestSize(settings, 20.0, 300.0)].name, QString("#6"));
+    QCOMPARE(PDFVoltageDrop::getWireSizes()[PDFVoltageDrop::getSmallestSize(settings, 0.5, 10.0)].name, QString("#12"));    // not below the smallest wire
+    QCOMPARE(PDFVoltageDrop::getSmallestSize(settings, 500.0, 50000.0), -1);
+    QVERIFY(qAbs(PDFVoltageDrop::getAmps(settings, 2400.0) - 10.0) < 1e-9);
+
+    // Three phases and aluminum
+    PDFWireSizingSettings threePhase = settings;
+    threePhase.phases = 3;
+    threePhase.voltage = 480.0;
+    threePhase.aluminum = true;
+    QVERIFY(qAbs(PDFVoltageDrop::getDropVolts(threePhase, 2, 20.0, 300.0) - std::sqrt(3.0) * 21.2 * 20.0 * 300.0 / 10380.0) < 1e-9);
+    QVERIFY(qAbs(PDFVoltageDrop::getAmps(threePhase, 4800.0) - 4800.0 / (std::sqrt(3.0) * 480.0)) < 1e-9);
+    QCOMPARE(PDFWireSizingSettings::fromJson(threePhase.toJson()), threePhase);
+    QJsonObject invalid = threePhase.toJson();
+    invalid["largestSize"] = "huge";
+    QCOMPARE(PDFWireSizingSettings::fromJson(invalid).largestSize, QString("#2"));
+
+    // A circuit needing more than the largest wire
+    PDFCircuitSizing longCircuit;
+    longCircuit.panel = "LP1";
+    longCircuit.circuit = "7";
+    longCircuit.amps = 20.0;
+    longCircuit.length = 2000.0;
+    longCircuit.drawnSize = "#10";
+    PDFVoltageDrop::sizeCircuit(settings, longCircuit);
+    QCOMPARE(longCircuit.recommendedSize, QString("3/0"));
+    QVERIFY(longCircuit.beyondLargest);
+    QVERIFY2(longCircuit.warning.startsWith("Circuit LP1 / 7: 20 A over 2000 ft needs 3/0 for a voltage drop of 3 %, larger than the largest wire #2"), qPrintable(longCircuit.warning));
+
+    // Circuits of the runs: circuit 2 with its own load, circuit 10 with two fixtures of 150 W
+    TestDocument test = createTestDocument();
+    PDFDocumentBuilder builder(&test.document);
+    const PDFObjectReference run1 = addRun(builder, test.page, QPolygonF({ QPointF(100, 300), QPointF(200, 300) }));
+    const PDFObjectReference run2 = addRun(builder, test.page, QPolygonF({ QPointF(200, 300), QPointF(200, 444) }));
+    const PDFObjectReference run3 = addRun(builder, test.page, QPolygonF({ QPointF(300, 300), QPointF(300, 372) }));
+    test.document = builder.build();
+    assign(test.document, { run1, run2, run3 }, PDFTakeoffRuns::createRunItem("Conduit", QString()));
+    setInputs(test.document, { run1, run2 }, { { "Circuit", "10", QString() }, { "Panel", "LP1", QString() } });
+    setInputs(test.document, { run3 }, { { "Circuit", "2", QString() }, { "Panel", "LP1", QString() }, { "Homerun", "1", QString() }, { "Load", "30", "A" } });
+    const PDFMarkupsListItems markups = PDFMarkupsList::collect(&test.document);
+
+    PDFCircuitSizings sizings = PDFVoltageDrop::sizeCircuits(markups, settings);
+    QCOMPARE(sizings.size(), size_t(2));
+    QCOMPARE(sizings[0].circuit, QString("2"));
+    QVERIFY(sizings[0].ownLoad);
+    QCOMPARE(sizings[0].amps, 30.0);
+    QVERIFY(qAbs(sizings[0].length - 60.0) < 1e-6);
+    QVERIFY(qAbs(sizings[0].drawnDropPercent - 2.0 * 12.9 * 30.0 * 60.0 / 10380.0 / 240.0 * 100.0) < 1e-6);
+    QCOMPARE(sizings[0].recommendedSize, QString("#12"));
+    QVERIFY(sizings[0].warning.isEmpty());
+    QCOMPARE(sizings[1].circuit, QString("10"));
+    QCOMPARE(sizings[1].fixtures, 2);
+    QVERIFY(qAbs(sizings[1].amps - 300.0 / 240.0) < 1e-9);
+    QVERIFY(PDFVoltageDrop::getWarnings(sizings).isEmpty());
+
+    // Heavy fixtures: the drawn #10 is too small, then larger than the largest wire
+    settings.wattsPerFixture = 40000.0;
+    sizings = PDFVoltageDrop::sizeCircuits(markups, settings);
+    QCOMPARE(sizings[1].recommendedSize, QString("#4"));
+    QVERIFY(!sizings[1].beyondLargest);
+    QVERIFY2(sizings[1].warning.contains("on #10 is a voltage drop of") && sizings[1].warning.endsWith("use #4."), qPrintable(sizings[1].warning));
+    settings.largestSize = "#6";
+    sizings = PDFVoltageDrop::sizeCircuits(markups, settings);
+    QVERIFY(sizings[1].beyondLargest);
+    QCOMPARE(PDFVoltageDrop::getWarnings(sizings).size(), 1);
+
+    const std::vector<QStringList> table = PDFVoltageDrop::createTable(sizings);
+    QCOMPARE(table.size(), size_t(3));
+    QCOMPARE(table[0].size(), 9);
+    QCOMPARE(table[1][1], QString("2"));
+    QCOMPARE(table[1][4], QString("30.0"));
+    QCOMPARE(table[2][5], QString("#10"));
+    QCOMPARE(table[2][7], QString("#4"));
 }
 
 void TakeoffRunsTest::estimate()

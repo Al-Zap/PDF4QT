@@ -2,19 +2,111 @@
     "format": "pdf4qt-takeoff-template",
     "version": 1,
     "name": "Site Lighting and Electrical Starter",
-    "description": "Takeoff items with their assemblies, parts and labor for site lighting and the electrical work around it: poles with drilled bases (concrete from the diameter and the depth), fixture heads by type, trenches by width and depth (spoil, bedding, backfill, warning tape, haul-off), bores, conduit with conductors and fittings, homeruns, handholes, panels, contactors, photocells, time clocks and restoration. Prices and labor units are placeholders: replace them by your own prices.",
+    "description": "Takeoff items with their assemblies, parts and labor for site lighting and the electrical work around it: pole lights in one marker (pole, base with the embed depth from the height, heads, fixtures supplied by others), poles with drilled bases (concrete from the diameter and the depth), fixture heads by type, trenches by width and depth (spoil, bedding, backfill, warning tape, surface of soil, grass or paving, spoils left on site unless hauled), trench and conduit at all-in prices per surface, concrete ductbanks, bores, conduit with conductors and fittings, homeruns, handholes, panels, contactors, photocells, time clocks and restoration. Prices and labor units are placeholders: replace them by your own prices.",
     "takeoffItems": {
         "folders": [
             "Electrical/Conduit and Wire",
             "Electrical/Handholes",
             "Electrical/Power and Controls",
             "Site Lighting/Fixture Heads",
+            "Site Lighting/Pole Lights",
             "Site Lighting/Poles and Bases",
             "Site Work/Bores",
+            "Site Work/Ductbanks",
             "Site Work/Restoration",
+            "Site Work/Trench and Conduit",
             "Site Work/Trenching"
         ],
         "items": [
+            {
+                "id": "starter-takeoff-polelight",
+                "name": "Pole Light",
+                "kind": "count",
+                "folder": "Site Lighting/Pole Lights",
+                "color": "#b4005a",
+                "lineWidth": 1.5,
+                "assembly": "starter-assembly-polelight",
+                "description": "One marker for each pole location: the pole by its height, the drilled base with the embed depth from the pole height, assembly and setting, the heads with their arms (extra heads of twin-arm poles), grounding and fusing. By Others = Yes: the fixtures are supplied by others, only their installation is priced.",
+                "shape": "Square",
+                "markerSize": 14.0,
+                "properties": [
+                    {
+                        "name": "Poles",
+                        "value": "1"
+                    },
+                    {
+                        "name": "Bases",
+                        "value": "1"
+                    },
+                    {
+                        "name": "Pole Height",
+                        "value": "25",
+                        "unit": "ft",
+                        "choices": [
+                            "20",
+                            "25",
+                            "30"
+                        ]
+                    },
+                    {
+                        "name": "Heads",
+                        "value": "1",
+                        "choices": [
+                            "1",
+                            "2",
+                            "3",
+                            "4"
+                        ]
+                    },
+                    {
+                        "name": "Fixture",
+                        "value": "Type III",
+                        "choices": [
+                            "Type II",
+                            "Type III",
+                            "Type IV",
+                            "Type V"
+                        ]
+                    },
+                    {
+                        "name": "By Others",
+                        "value": "No",
+                        "choices": [
+                            "No",
+                            "Yes"
+                        ]
+                    },
+                    {
+                        "name": "Base Diameter",
+                        "value": "24",
+                        "unit": "in"
+                    },
+                    {
+                        "name": "Embed Depth",
+                        "value": "= [Pole Height] / 5 + 2",
+                        "unit": "ft"
+                    },
+                    {
+                        "name": "Form Height",
+                        "value": "2",
+                        "unit": "ft"
+                    },
+                    {
+                        "name": "Extra Heads",
+                        "value": "= Max(0, [Heads] - 1)"
+                    },
+                    {
+                        "name": "Set Hours",
+                        "value": "= 0.5 + 0.25 * [Extra Heads]",
+                        "unit": "hr"
+                    },
+                    {
+                        "name": "Concrete",
+                        "value": "= Pi * ([Base Diameter] / 24) ^ 2 * [Embed Depth] / 27",
+                        "unit": "CY"
+                    }
+                ]
+            },
             {
                 "id": "starter-takeoff-pole20",
                 "name": "Pole 20 ft with Base",
@@ -23,10 +115,23 @@
                 "color": "#dc1e1e",
                 "lineWidth": 1.5,
                 "assembly": "starter-assembly-pole20",
-                "description": "Square steel pole with a drilled concrete base. Concrete from the diameter and the depth of the base.",
+                "description": "Square steel pole with a drilled concrete base. Concrete from the diameter and the depth of the base. Poles, Bases and Heads are counted for the check against the fixture schedule - set Heads to 2 for a twin-arm pole. The depth of the base follows the pole height.",
                 "shape": "Circle",
                 "markerSize": 12.0,
                 "properties": [
+                    {
+                        "name": "Poles",
+                        "value": "1"
+                    },
+                    {
+                        "name": "Bases",
+                        "value": "1"
+                    },
+                    {
+                        "name": "Pole Height",
+                        "value": "20",
+                        "unit": "ft"
+                    },
                     {
                         "name": "Base Diameter",
                         "value": "24",
@@ -34,7 +139,7 @@
                     },
                     {
                         "name": "Base Depth",
-                        "value": "6",
+                        "value": "= [Pole Height] / 5 + 2",
                         "unit": "ft"
                     },
                     {
@@ -66,10 +171,23 @@
                 "color": "#b4141e",
                 "lineWidth": 1.5,
                 "assembly": "starter-assembly-pole25",
-                "description": "Square steel pole with a drilled concrete base. Concrete from the diameter and the depth of the base.",
+                "description": "Square steel pole with a drilled concrete base. Concrete from the diameter and the depth of the base. Poles, Bases and Heads are counted for the check against the fixture schedule - set Heads to 2 for a twin-arm pole. The depth of the base follows the pole height.",
                 "shape": "Circle",
                 "markerSize": 12.0,
                 "properties": [
+                    {
+                        "name": "Poles",
+                        "value": "1"
+                    },
+                    {
+                        "name": "Bases",
+                        "value": "1"
+                    },
+                    {
+                        "name": "Pole Height",
+                        "value": "25",
+                        "unit": "ft"
+                    },
                     {
                         "name": "Base Diameter",
                         "value": "24",
@@ -77,7 +195,7 @@
                     },
                     {
                         "name": "Base Depth",
-                        "value": "7",
+                        "value": "= [Pole Height] / 5 + 2",
                         "unit": "ft"
                     },
                     {
@@ -109,10 +227,23 @@
                 "color": "#8c0a1e",
                 "lineWidth": 1.5,
                 "assembly": "starter-assembly-pole30",
-                "description": "Square steel pole with a drilled concrete base. Concrete from the diameter and the depth of the base.",
+                "description": "Square steel pole with a drilled concrete base. Concrete from the diameter and the depth of the base. Poles, Bases and Heads are counted for the check against the fixture schedule - set Heads to 2 for a twin-arm pole. The depth of the base follows the pole height.",
                 "shape": "Circle",
                 "markerSize": 12.0,
                 "properties": [
+                    {
+                        "name": "Poles",
+                        "value": "1"
+                    },
+                    {
+                        "name": "Bases",
+                        "value": "1"
+                    },
+                    {
+                        "name": "Pole Height",
+                        "value": "30",
+                        "unit": "ft"
+                    },
                     {
                         "name": "Base Diameter",
                         "value": "30",
@@ -120,7 +251,7 @@
                     },
                     {
                         "name": "Base Depth",
-                        "value": "8",
+                        "value": "= [Pole Height] / 5 + 2",
                         "unit": "ft"
                     },
                     {
@@ -152,9 +283,23 @@
                 "color": "#1e78dc",
                 "lineWidth": 1.5,
                 "assembly": "starter-assembly-headt2",
-                "description": "LED area light head with its arm or bracket. Place one marker for each head.",
+                "description": "LED area light head with its arm or bracket. Place one marker for each head. By Others = Yes: the fixture is supplied by others, only its installation is priced.",
                 "shape": "Diamond",
-                "markerSize": 12.0
+                "markerSize": 12.0,
+                "properties": [
+                    {
+                        "name": "Heads",
+                        "value": "1"
+                    },
+                    {
+                        "name": "By Others",
+                        "value": "No",
+                        "choices": [
+                            "No",
+                            "Yes"
+                        ]
+                    }
+                ]
             },
             {
                 "id": "starter-takeoff-headt3",
@@ -164,9 +309,23 @@
                 "color": "#1e5adc",
                 "lineWidth": 1.5,
                 "assembly": "starter-assembly-headt3",
-                "description": "LED area light head with its arm or bracket. Place one marker for each head.",
+                "description": "LED area light head with its arm or bracket. Place one marker for each head. By Others = Yes: the fixture is supplied by others, only its installation is priced.",
                 "shape": "Diamond",
-                "markerSize": 12.0
+                "markerSize": 12.0,
+                "properties": [
+                    {
+                        "name": "Heads",
+                        "value": "1"
+                    },
+                    {
+                        "name": "By Others",
+                        "value": "No",
+                        "choices": [
+                            "No",
+                            "Yes"
+                        ]
+                    }
+                ]
             },
             {
                 "id": "starter-takeoff-headt4",
@@ -176,9 +335,23 @@
                 "color": "#3c3cc8",
                 "lineWidth": 1.5,
                 "assembly": "starter-assembly-headt4",
-                "description": "LED area light head with its arm or bracket. Place one marker for each head.",
+                "description": "LED area light head with its arm or bracket. Place one marker for each head. By Others = Yes: the fixture is supplied by others, only its installation is priced.",
                 "shape": "Diamond",
-                "markerSize": 12.0
+                "markerSize": 12.0,
+                "properties": [
+                    {
+                        "name": "Heads",
+                        "value": "1"
+                    },
+                    {
+                        "name": "By Others",
+                        "value": "No",
+                        "choices": [
+                            "No",
+                            "Yes"
+                        ]
+                    }
+                ]
             },
             {
                 "id": "starter-takeoff-headt5",
@@ -188,9 +361,23 @@
                 "color": "#5a28b4",
                 "lineWidth": 1.5,
                 "assembly": "starter-assembly-headt5",
-                "description": "LED area light head with its arm or bracket. Place one marker for each head.",
+                "description": "LED area light head with its arm or bracket. Place one marker for each head. By Others = Yes: the fixture is supplied by others, only its installation is priced.",
                 "shape": "Diamond",
-                "markerSize": 12.0
+                "markerSize": 12.0,
+                "properties": [
+                    {
+                        "name": "Heads",
+                        "value": "1"
+                    },
+                    {
+                        "name": "By Others",
+                        "value": "No",
+                        "choices": [
+                            "No",
+                            "Yes"
+                        ]
+                    }
+                ]
             },
             {
                 "id": "starter-takeoff-wallpack",
@@ -200,9 +387,23 @@
                 "color": "#1e8cc8",
                 "lineWidth": 1.5,
                 "assembly": "starter-assembly-wallpack",
-                "description": "Building mounted LED wall pack",
+                "description": "Building mounted LED wall pack By Others = Yes: the fixture is supplied by others, only its installation is priced.",
                 "shape": "Triangle",
-                "markerSize": 12.0
+                "markerSize": 12.0,
+                "properties": [
+                    {
+                        "name": "Heads",
+                        "value": "1"
+                    },
+                    {
+                        "name": "By Others",
+                        "value": "No",
+                        "choices": [
+                            "No",
+                            "Yes"
+                        ]
+                    }
+                ]
             },
             {
                 "id": "starter-takeoff-flood",
@@ -212,9 +413,23 @@
                 "color": "#1ea0a0",
                 "lineWidth": 1.5,
                 "assembly": "starter-assembly-flood",
-                "description": "LED flood light",
+                "description": "LED flood light By Others = Yes: the fixture is supplied by others, only its installation is priced.",
                 "shape": "Triangle",
-                "markerSize": 12.0
+                "markerSize": 12.0,
+                "properties": [
+                    {
+                        "name": "Heads",
+                        "value": "1"
+                    },
+                    {
+                        "name": "By Others",
+                        "value": "No",
+                        "choices": [
+                            "No",
+                            "Yes"
+                        ]
+                    }
+                ]
             },
             {
                 "id": "starter-takeoff-bollard",
@@ -224,10 +439,26 @@
                 "color": "#28a050",
                 "lineWidth": 1.5,
                 "assembly": "starter-assembly-bollard",
-                "description": "LED bollard with a small concrete base",
+                "description": "LED bollard with a small concrete base By Others = Yes: the fixture is supplied by others, only its installation is priced.",
                 "shape": "Square",
                 "markerSize": 12.0,
                 "properties": [
+                    {
+                        "name": "Heads",
+                        "value": "1"
+                    },
+                    {
+                        "name": "Bases",
+                        "value": "1"
+                    },
+                    {
+                        "name": "By Others",
+                        "value": "No",
+                        "choices": [
+                            "No",
+                            "Yes"
+                        ]
+                    },
                     {
                         "name": "Base Diameter",
                         "value": "12",
@@ -253,7 +484,7 @@
                 "color": "#e67800",
                 "lineWidth": 2.0,
                 "assembly": "starter-assembly-trench",
-                "description": "Machine trench with sand bedding, warning tape and backfill. Spoil, bedding, backfill and haul-off from the width and the depth.",
+                "description": "Machine trench with sand bedding, warning tape and backfill. Spoil, bedding, backfill and haul-off from the width and the depth. Surface: Grass adds seed over the trench, Paved adds the removal, sawcut and asphalt patch. Spoils are left on site unless Haul Spoils is Yes.",
                 "properties": [
                     {
                         "name": "Width",
@@ -268,6 +499,28 @@
                     {
                         "name": "Bedding Depth",
                         "value": "6",
+                        "unit": "in"
+                    },
+                    {
+                        "name": "Surface",
+                        "value": "Soil",
+                        "choices": [
+                            "Soil",
+                            "Grass",
+                            "Paved"
+                        ]
+                    },
+                    {
+                        "name": "Haul Spoils",
+                        "value": "No",
+                        "choices": [
+                            "No",
+                            "Yes"
+                        ]
+                    },
+                    {
+                        "name": "Patch Thickness",
+                        "value": "3",
                         "unit": "in"
                     },
                     {
@@ -300,7 +553,7 @@
                 "color": "#c85a00",
                 "lineWidth": 2.0,
                 "assembly": "starter-assembly-trench",
-                "description": "Machine trench with sand bedding, warning tape and backfill. Spoil, bedding, backfill and haul-off from the width and the depth.",
+                "description": "Machine trench with sand bedding, warning tape and backfill. Spoil, bedding, backfill and haul-off from the width and the depth. Surface: Grass adds seed over the trench, Paved adds the removal, sawcut and asphalt patch. Spoils are left on site unless Haul Spoils is Yes.",
                 "properties": [
                     {
                         "name": "Width",
@@ -315,6 +568,28 @@
                     {
                         "name": "Bedding Depth",
                         "value": "6",
+                        "unit": "in"
+                    },
+                    {
+                        "name": "Surface",
+                        "value": "Soil",
+                        "choices": [
+                            "Soil",
+                            "Grass",
+                            "Paved"
+                        ]
+                    },
+                    {
+                        "name": "Haul Spoils",
+                        "value": "No",
+                        "choices": [
+                            "No",
+                            "Yes"
+                        ]
+                    },
+                    {
+                        "name": "Patch Thickness",
+                        "value": "3",
                         "unit": "in"
                     },
                     {
@@ -347,7 +622,7 @@
                 "color": "#a04600",
                 "lineWidth": 2.0,
                 "assembly": "starter-assembly-trench",
-                "description": "Machine trench with sand bedding, warning tape and backfill. Spoil, bedding, backfill and haul-off from the width and the depth.",
+                "description": "Machine trench with sand bedding, warning tape and backfill. Spoil, bedding, backfill and haul-off from the width and the depth. Surface: Grass adds seed over the trench, Paved adds the removal, sawcut and asphalt patch. Spoils are left on site unless Haul Spoils is Yes.",
                 "properties": [
                     {
                         "name": "Width",
@@ -362,6 +637,28 @@
                     {
                         "name": "Bedding Depth",
                         "value": "6",
+                        "unit": "in"
+                    },
+                    {
+                        "name": "Surface",
+                        "value": "Soil",
+                        "choices": [
+                            "Soil",
+                            "Grass",
+                            "Paved"
+                        ]
+                    },
+                    {
+                        "name": "Haul Spoils",
+                        "value": "No",
+                        "choices": [
+                            "No",
+                            "Yes"
+                        ]
+                    },
+                    {
+                        "name": "Patch Thickness",
+                        "value": "3",
                         "unit": "in"
                     },
                     {
@@ -667,6 +964,118 @@
                 "description": "Astronomic time clock",
                 "shape": "Diamond",
                 "markerSize": 12.0
+            },
+            {
+                "id": "starter-takeoff-ductbank2",
+                "name": "Ductbank 2-Way 2 in",
+                "kind": "length",
+                "folder": "Site Work/Ductbanks",
+                "color": "#784614",
+                "lineWidth": 3.0,
+                "assembly": "starter-assembly-ductbank",
+                "description": "Concrete encased ductbank of 2 in PVC conduits with spacers: excavation from the size and the cover, concrete, conduits, backfill and warning tape.",
+                "properties": [
+                    {
+                        "name": "Ways",
+                        "value": "2"
+                    },
+                    {
+                        "name": "Width",
+                        "value": "12",
+                        "unit": "in"
+                    },
+                    {
+                        "name": "Height",
+                        "value": "12",
+                        "unit": "in"
+                    },
+                    {
+                        "name": "Cover",
+                        "value": "24",
+                        "unit": "in"
+                    },
+                    {
+                        "name": "Concrete",
+                        "value": "= [LengthFt] * [Width] / 12 * [Height] / 12 / 27",
+                        "unit": "CY"
+                    },
+                    {
+                        "name": "Excavation",
+                        "value": "= [LengthFt] * [Width] / 12 * ([Height] + [Cover]) / 12 / 27",
+                        "unit": "CY"
+                    }
+                ]
+            },
+            {
+                "id": "starter-takeoff-ductbank4",
+                "name": "Ductbank 4-Way 2 in",
+                "kind": "length",
+                "folder": "Site Work/Ductbanks",
+                "color": "#5a320a",
+                "lineWidth": 3.0,
+                "assembly": "starter-assembly-ductbank",
+                "description": "Concrete encased ductbank of 2 in PVC conduits with spacers: excavation from the size and the cover, concrete, conduits, backfill and warning tape.",
+                "properties": [
+                    {
+                        "name": "Ways",
+                        "value": "4"
+                    },
+                    {
+                        "name": "Width",
+                        "value": "18",
+                        "unit": "in"
+                    },
+                    {
+                        "name": "Height",
+                        "value": "18",
+                        "unit": "in"
+                    },
+                    {
+                        "name": "Cover",
+                        "value": "24",
+                        "unit": "in"
+                    },
+                    {
+                        "name": "Concrete",
+                        "value": "= [LengthFt] * [Width] / 12 * [Height] / 12 / 27",
+                        "unit": "CY"
+                    },
+                    {
+                        "name": "Excavation",
+                        "value": "= [LengthFt] * [Width] / 12 * ([Height] + [Cover]) / 12 / 27",
+                        "unit": "CY"
+                    }
+                ]
+            },
+            {
+                "id": "starter-takeoff-run-soil",
+                "name": "Trench and Conduit in Soil",
+                "kind": "length",
+                "folder": "Site Work/Trench and Conduit",
+                "color": "#e69600",
+                "lineWidth": 3.0,
+                "assembly": "starter-assembly-run-soil",
+                "description": "All-in unit price per foot of trench with the conduit, measured separately for each surface so the quote lists the footage of each surface. Spoils are left on site."
+            },
+            {
+                "id": "starter-takeoff-run-grass",
+                "name": "Trench and Conduit in Grass",
+                "kind": "length",
+                "folder": "Site Work/Trench and Conduit",
+                "color": "#3c9628",
+                "lineWidth": 3.0,
+                "assembly": "starter-assembly-run-grass",
+                "description": "All-in unit price per foot of trench with the conduit, measured separately for each surface so the quote lists the footage of each surface. Spoils are left on site."
+            },
+            {
+                "id": "starter-takeoff-run-paved",
+                "name": "Trench and Conduit in Paving",
+                "kind": "length",
+                "folder": "Site Work/Trench and Conduit",
+                "color": "#505050",
+                "lineWidth": 3.0,
+                "assembly": "starter-assembly-run-paved",
+                "description": "All-in unit price per foot of trench with the conduit, measured separately for each surface so the quote lists the footage of each surface. Spoils are left on site."
             }
         ]
     },
@@ -677,6 +1086,7 @@
                 "name": "Square steel pole, 20 ft",
                 "category": "material",
                 "unit": "ea",
+                "placeholder": true,
                 "unitCost": 900,
                 "laborHours": 1.5
             },
@@ -685,6 +1095,7 @@
                 "name": "Square steel pole, 25 ft",
                 "category": "material",
                 "unit": "ea",
+                "placeholder": true,
                 "unitCost": 1150,
                 "laborHours": 1.75
             },
@@ -693,6 +1104,7 @@
                 "name": "Square steel pole, 30 ft",
                 "category": "material",
                 "unit": "ea",
+                "placeholder": true,
                 "unitCost": 1450,
                 "laborHours": 2.0
             },
@@ -701,6 +1113,7 @@
                 "name": "Anchor bolt set with template",
                 "category": "material",
                 "unit": "ea",
+                "placeholder": true,
                 "unitCost": 95,
                 "laborHours": 0.5,
                 "crew": "starter-crew-laborer"
@@ -710,6 +1123,7 @@
                 "name": "Rebar cage, pole base",
                 "category": "material",
                 "unit": "ea",
+                "placeholder": true,
                 "unitCost": 120,
                 "laborHours": 0.75,
                 "crew": "starter-crew-laborer"
@@ -719,6 +1133,7 @@
                 "name": "Concrete, 3000 psi ready mix",
                 "category": "material",
                 "unit": "CY",
+                "placeholder": true,
                 "unitCost": 165,
                 "laborHours": 1.0,
                 "crew": "starter-crew-laborer"
@@ -728,6 +1143,7 @@
                 "name": "Sonotube form, top of the base",
                 "category": "material",
                 "unit": "ft",
+                "placeholder": true,
                 "unitCost": 12,
                 "laborHours": 0.1,
                 "crew": "starter-crew-laborer"
@@ -737,6 +1153,7 @@
                 "name": "Ground rod, 5/8 in x 8 ft, with clamp",
                 "category": "material",
                 "unit": "ea",
+                "placeholder": true,
                 "unitCost": 25,
                 "laborHours": 0.5
             },
@@ -745,6 +1162,7 @@
                 "name": "In-line fuse kit",
                 "category": "material",
                 "unit": "ea",
+                "placeholder": true,
                 "unitCost": 35,
                 "laborHours": 0.5
             },
@@ -753,6 +1171,7 @@
                 "name": "Auger truck",
                 "category": "equipment",
                 "unit": "hr",
+                "placeholder": true,
                 "unitCost": 150,
                 "laborHours": 1.0,
                 "crew": "starter-crew-operator"
@@ -762,6 +1181,7 @@
                 "name": "Boom truck for setting poles",
                 "category": "equipment",
                 "unit": "hr",
+                "placeholder": true,
                 "unitCost": 120
             },
             {
@@ -769,6 +1189,7 @@
                 "name": "LED area light, Type II, 150 W",
                 "category": "material",
                 "unit": "ea",
+                "placeholder": true,
                 "unitCost": 650,
                 "laborHours": 1.0
             },
@@ -777,6 +1198,7 @@
                 "name": "LED area light, Type III, 150 W",
                 "category": "material",
                 "unit": "ea",
+                "placeholder": true,
                 "unitCost": 650,
                 "laborHours": 1.0
             },
@@ -785,6 +1207,7 @@
                 "name": "LED area light, Type IV, 150 W",
                 "category": "material",
                 "unit": "ea",
+                "placeholder": true,
                 "unitCost": 680,
                 "laborHours": 1.0
             },
@@ -793,6 +1216,7 @@
                 "name": "LED area light, Type V, 150 W",
                 "category": "material",
                 "unit": "ea",
+                "placeholder": true,
                 "unitCost": 680,
                 "laborHours": 1.0
             },
@@ -801,6 +1225,7 @@
                 "name": "Pole arm / bracket",
                 "category": "material",
                 "unit": "ea",
+                "placeholder": true,
                 "unitCost": 85,
                 "laborHours": 0.5
             },
@@ -809,6 +1234,7 @@
                 "name": "LED wall pack, 40 W",
                 "category": "material",
                 "unit": "ea",
+                "placeholder": true,
                 "unitCost": 220,
                 "laborHours": 1.5
             },
@@ -817,6 +1243,7 @@
                 "name": "LED flood light, 100 W",
                 "category": "material",
                 "unit": "ea",
+                "placeholder": true,
                 "unitCost": 300,
                 "laborHours": 1.0
             },
@@ -825,6 +1252,7 @@
                 "name": "LED bollard, 42 in",
                 "category": "material",
                 "unit": "ea",
+                "placeholder": true,
                 "unitCost": 650,
                 "laborHours": 2.0
             },
@@ -833,6 +1261,7 @@
                 "name": "Bollard base with anchor kit",
                 "category": "material",
                 "unit": "ea",
+                "placeholder": true,
                 "unitCost": 60,
                 "laborHours": 1.0,
                 "crew": "starter-crew-laborer"
@@ -842,6 +1271,7 @@
                 "name": "Trench excavation, machine",
                 "category": "equipment",
                 "unit": "CY",
+                "placeholder": true,
                 "unitCost": 18,
                 "laborHours": 0.25,
                 "crew": "starter-crew-laborer"
@@ -851,6 +1281,7 @@
                 "name": "Backfill and compaction",
                 "category": "equipment",
                 "unit": "CY",
+                "placeholder": true,
                 "unitCost": 12,
                 "laborHours": 0.3,
                 "crew": "starter-crew-laborer"
@@ -860,6 +1291,7 @@
                 "name": "Sand bedding",
                 "category": "material",
                 "unit": "CY",
+                "placeholder": true,
                 "unitCost": 35,
                 "laborHours": 0.2,
                 "crew": "starter-crew-laborer"
@@ -869,6 +1301,7 @@
                 "name": "Warning tape, detectable",
                 "category": "material",
                 "unit": "ft",
+                "placeholder": true,
                 "unitCost": 0.25,
                 "laborHours": 0.002,
                 "crew": "starter-crew-laborer"
@@ -878,6 +1311,7 @@
                 "name": "Spoil haul-off",
                 "category": "subcontract",
                 "unit": "CY",
+                "placeholder": true,
                 "unitCost": 25
             },
             {
@@ -885,6 +1319,7 @@
                 "name": "Directional bore, 2 in",
                 "category": "subcontract",
                 "unit": "ft",
+                "placeholder": true,
                 "unitCost": 22
             },
             {
@@ -892,6 +1327,7 @@
                 "name": "Directional bore, 4 in",
                 "category": "subcontract",
                 "unit": "ft",
+                "placeholder": true,
                 "unitCost": 32
             },
             {
@@ -899,6 +1335,7 @@
                 "name": "HDPE conduit, 2 in, SDR 11",
                 "category": "material",
                 "unit": "ft",
+                "placeholder": true,
                 "unitCost": 2.5
             },
             {
@@ -906,6 +1343,7 @@
                 "name": "HDPE conduit, 4 in, SDR 11",
                 "category": "material",
                 "unit": "ft",
+                "placeholder": true,
                 "unitCost": 6.5
             },
             {
@@ -913,6 +1351,7 @@
                 "name": "Bore pit, excavate and backfill",
                 "category": "equipment",
                 "unit": "ea",
+                "placeholder": true,
                 "unitCost": 150,
                 "laborHours": 2.0,
                 "crew": "starter-crew-laborer"
@@ -922,6 +1361,7 @@
                 "name": "PVC conduit, 1 in, Sch 40",
                 "category": "material",
                 "unit": "ft",
+                "placeholder": true,
                 "unitCost": 1.2,
                 "laborHours": 0.02
             },
@@ -930,6 +1370,7 @@
                 "name": "PVC conduit, 1-1/4 in, Sch 40",
                 "category": "material",
                 "unit": "ft",
+                "placeholder": true,
                 "unitCost": 1.6,
                 "laborHours": 0.025
             },
@@ -938,6 +1379,7 @@
                 "name": "PVC conduit, 2 in, Sch 40",
                 "category": "material",
                 "unit": "ft",
+                "placeholder": true,
                 "unitCost": 2.8,
                 "laborHours": 0.035
             },
@@ -946,6 +1388,7 @@
                 "name": "PVC coupling, 1 in",
                 "category": "material",
                 "unit": "ea",
+                "placeholder": true,
                 "unitCost": 0.9
             },
             {
@@ -953,6 +1396,7 @@
                 "name": "PVC coupling, 1-1/4 in",
                 "category": "material",
                 "unit": "ea",
+                "placeholder": true,
                 "unitCost": 1.3
             },
             {
@@ -960,6 +1404,7 @@
                 "name": "PVC coupling, 2 in",
                 "category": "material",
                 "unit": "ea",
+                "placeholder": true,
                 "unitCost": 2.2
             },
             {
@@ -967,6 +1412,7 @@
                 "name": "PVC elbow 90, 1 in",
                 "category": "material",
                 "unit": "ea",
+                "placeholder": true,
                 "unitCost": 3.5,
                 "laborHours": 0.15
             },
@@ -975,6 +1421,7 @@
                 "name": "PVC elbow 90, 1-1/4 in",
                 "category": "material",
                 "unit": "ea",
+                "placeholder": true,
                 "unitCost": 5.0,
                 "laborHours": 0.2
             },
@@ -983,6 +1430,7 @@
                 "name": "PVC elbow 90, 2 in",
                 "category": "material",
                 "unit": "ea",
+                "placeholder": true,
                 "unitCost": 9.0,
                 "laborHours": 0.25
             },
@@ -991,6 +1439,7 @@
                 "name": "THHN wire, #10",
                 "category": "material",
                 "unit": "ft",
+                "placeholder": true,
                 "unitCost": 0.35,
                 "laborHours": 0.006
             },
@@ -999,6 +1448,7 @@
                 "name": "THHN wire, #8",
                 "category": "material",
                 "unit": "ft",
+                "placeholder": true,
                 "unitCost": 0.6,
                 "laborHours": 0.008
             },
@@ -1007,6 +1457,7 @@
                 "name": "THHN wire, #6",
                 "category": "material",
                 "unit": "ft",
+                "placeholder": true,
                 "unitCost": 0.95,
                 "laborHours": 0.01
             },
@@ -1015,6 +1466,7 @@
                 "name": "Bare copper ground, #10",
                 "category": "material",
                 "unit": "ft",
+                "placeholder": true,
                 "unitCost": 0.3,
                 "laborHours": 0.005
             },
@@ -1023,6 +1475,7 @@
                 "name": "Bare copper ground, #8",
                 "category": "material",
                 "unit": "ft",
+                "placeholder": true,
                 "unitCost": 0.5,
                 "laborHours": 0.006
             },
@@ -1031,6 +1484,7 @@
                 "name": "Handhole, 13 x 24 x 18 in, polymer concrete, Tier 15",
                 "category": "material",
                 "unit": "ea",
+                "placeholder": true,
                 "unitCost": 260,
                 "laborHours": 1.5,
                 "crew": "starter-crew-laborer"
@@ -1040,6 +1494,7 @@
                 "name": "Handhole, 17 x 30 x 18 in, polymer concrete, Tier 15",
                 "category": "material",
                 "unit": "ea",
+                "placeholder": true,
                 "unitCost": 420,
                 "laborHours": 2.0,
                 "crew": "starter-crew-laborer"
@@ -1049,6 +1504,7 @@
                 "name": "Crushed stone, 3/4 in",
                 "category": "material",
                 "unit": "CY",
+                "placeholder": true,
                 "unitCost": 45,
                 "laborHours": 0.5,
                 "crew": "starter-crew-laborer"
@@ -1058,6 +1514,7 @@
                 "name": "Lighting panel, 100 A, 24 circuits, NEMA 3R",
                 "category": "material",
                 "unit": "ea",
+                "placeholder": true,
                 "unitCost": 1200,
                 "laborHours": 6.0
             },
@@ -1066,6 +1523,7 @@
                 "name": "Circuit breaker, 1 pole, 20 A",
                 "category": "material",
                 "unit": "ea",
+                "placeholder": true,
                 "unitCost": 25,
                 "laborHours": 0.25
             },
@@ -1074,6 +1532,7 @@
                 "name": "Lighting contactor, 30 A, 4 pole, NEMA 3R",
                 "category": "material",
                 "unit": "ea",
+                "placeholder": true,
                 "unitCost": 450,
                 "laborHours": 3.0
             },
@@ -1082,6 +1541,7 @@
                 "name": "Photocell, 120-277 V, twist lock",
                 "category": "material",
                 "unit": "ea",
+                "placeholder": true,
                 "unitCost": 35,
                 "laborHours": 0.5
             },
@@ -1090,6 +1550,7 @@
                 "name": "Astronomic time clock, 7 day",
                 "category": "material",
                 "unit": "ea",
+                "placeholder": true,
                 "unitCost": 250,
                 "laborHours": 2.0
             },
@@ -1098,6 +1559,7 @@
                 "name": "Asphalt, hot mix",
                 "category": "material",
                 "unit": "tons",
+                "placeholder": true,
                 "unitCost": 110,
                 "laborHours": 0.5,
                 "crew": "starter-crew-laborer"
@@ -1107,6 +1569,7 @@
                 "name": "Sawcut asphalt or concrete",
                 "category": "subcontract",
                 "unit": "ft",
+                "placeholder": true,
                 "unitCost": 3.0
             },
             {
@@ -1114,6 +1577,7 @@
                 "name": "Forming and finishing, flatwork",
                 "category": "material",
                 "unit": "sq ft",
+                "placeholder": true,
                 "unitCost": 1.5,
                 "laborHours": 0.03,
                 "crew": "starter-crew-laborer"
@@ -1123,12 +1587,170 @@
                 "name": "Topsoil, seed and mulch",
                 "category": "material",
                 "unit": "sq ft",
+                "placeholder": true,
                 "unitCost": 0.45,
                 "laborHours": 0.005,
                 "crew": "starter-crew-laborer"
+            },
+            {
+                "id": "starter-item-installbyothers",
+                "name": "Install fixture supplied by others",
+                "category": "labor",
+                "unit": "ea",
+                "placeholder": true,
+                "unitCost": 0,
+                "laborHours": 1.0
+            },
+            {
+                "id": "starter-item-extrahead",
+                "name": "Assemble and mount an extra head on the pole",
+                "category": "labor",
+                "unit": "ea",
+                "placeholder": true,
+                "unitCost": 0,
+                "laborHours": 0.5
+            },
+            {
+                "id": "starter-item-pavementremoval",
+                "name": "Remove pavement over the trench",
+                "category": "equipment",
+                "unit": "sq ft",
+                "placeholder": true,
+                "unitCost": 2.5,
+                "laborHours": 0.01,
+                "crew": "starter-crew-laborer"
+            },
+            {
+                "id": "starter-item-ductspacer",
+                "name": "Ductbank spacer, 2 in",
+                "category": "material",
+                "unit": "ea",
+                "placeholder": true,
+                "unitCost": 4.0,
+                "laborHours": 0.05,
+                "crew": "starter-crew-laborer"
+            },
+            {
+                "id": "starter-item-run-soil",
+                "name": "Trench and conduit in soil, all-in",
+                "category": "subcontract",
+                "unit": "ft",
+                "placeholder": true,
+                "unitCost": 12.0
+            },
+            {
+                "id": "starter-item-run-grass",
+                "name": "Trench and conduit in grass with restoration, all-in",
+                "category": "subcontract",
+                "unit": "ft",
+                "placeholder": true,
+                "unitCost": 15.0
+            },
+            {
+                "id": "starter-item-run-paved",
+                "name": "Trench and conduit in paving with patch, all-in",
+                "category": "subcontract",
+                "unit": "ft",
+                "placeholder": true,
+                "unitCost": 38.0
             }
         ],
         "assemblies": [
+            {
+                "id": "starter-assembly-polelight",
+                "name": "Pole Light",
+                "basis": "count",
+                "unit": "",
+                "components": [
+                    {
+                        "item": "starter-item-pole20",
+                        "quantity": 1.0,
+                        "formula": "If([Pole Height] <= 20, 1, 0)"
+                    },
+                    {
+                        "item": "starter-item-pole25",
+                        "quantity": 1.0,
+                        "formula": "If([Pole Height] > 20 and [Pole Height] <= 25, 1, 0)"
+                    },
+                    {
+                        "item": "starter-item-pole30",
+                        "quantity": 1.0,
+                        "formula": "If([Pole Height] > 25, 1, 0)"
+                    },
+                    {
+                        "item": "starter-item-anchor",
+                        "quantity": 1.0
+                    },
+                    {
+                        "item": "starter-item-rebar",
+                        "quantity": 1.0
+                    },
+                    {
+                        "item": "starter-item-concrete",
+                        "quantity": 1.0,
+                        "formula": "[Concrete]",
+                        "waste": 5
+                    },
+                    {
+                        "item": "starter-item-sonotube",
+                        "quantity": 1.0,
+                        "formula": "[Form Height]"
+                    },
+                    {
+                        "item": "starter-item-groundrod",
+                        "quantity": 1.0
+                    },
+                    {
+                        "item": "starter-item-fuse",
+                        "quantity": 1.0,
+                        "formula": "[Heads]"
+                    },
+                    {
+                        "item": "starter-item-auger",
+                        "quantity": 1.0
+                    },
+                    {
+                        "item": "starter-item-crane",
+                        "quantity": 1.0,
+                        "formula": "[Set Hours]"
+                    },
+                    {
+                        "item": "starter-item-t2",
+                        "quantity": 1.0,
+                        "formula": "If([By Others], 0, If([Fixture] = \"Type II\", [Heads], 0))"
+                    },
+                    {
+                        "item": "starter-item-t3",
+                        "quantity": 1.0,
+                        "formula": "If([By Others], 0, If([Fixture] = \"Type III\", [Heads], 0))"
+                    },
+                    {
+                        "item": "starter-item-t4",
+                        "quantity": 1.0,
+                        "formula": "If([By Others], 0, If([Fixture] = \"Type IV\", [Heads], 0))"
+                    },
+                    {
+                        "item": "starter-item-t5",
+                        "quantity": 1.0,
+                        "formula": "If([By Others], 0, If([Fixture] = \"Type V\", [Heads], 0))"
+                    },
+                    {
+                        "item": "starter-item-arm",
+                        "quantity": 1.0,
+                        "formula": "If([By Others], 0, [Heads])"
+                    },
+                    {
+                        "item": "starter-item-installbyothers",
+                        "quantity": 1.0,
+                        "formula": "If([By Others], [Heads], 0)"
+                    },
+                    {
+                        "item": "starter-item-extrahead",
+                        "quantity": 1.0,
+                        "formula": "[Extra Heads]"
+                    }
+                ]
+            },
             {
                 "id": "starter-assembly-pole20",
                 "name": "Pole 20 ft with Base",
@@ -1284,11 +1906,18 @@
                 "components": [
                     {
                         "item": "starter-item-t2",
-                        "quantity": 1.0
+                        "quantity": 1.0,
+                        "formula": "If([By Others], 0, 1)"
                     },
                     {
                         "item": "starter-item-arm",
-                        "quantity": 1.0
+                        "quantity": 1.0,
+                        "formula": "If([By Others], 0, 1)"
+                    },
+                    {
+                        "item": "starter-item-installbyothers",
+                        "quantity": 1.0,
+                        "formula": "If([By Others], 1, 0)"
                     }
                 ]
             },
@@ -1300,11 +1929,18 @@
                 "components": [
                     {
                         "item": "starter-item-t3",
-                        "quantity": 1.0
+                        "quantity": 1.0,
+                        "formula": "If([By Others], 0, 1)"
                     },
                     {
                         "item": "starter-item-arm",
-                        "quantity": 1.0
+                        "quantity": 1.0,
+                        "formula": "If([By Others], 0, 1)"
+                    },
+                    {
+                        "item": "starter-item-installbyothers",
+                        "quantity": 1.0,
+                        "formula": "If([By Others], 1, 0)"
                     }
                 ]
             },
@@ -1316,11 +1952,18 @@
                 "components": [
                     {
                         "item": "starter-item-t4",
-                        "quantity": 1.0
+                        "quantity": 1.0,
+                        "formula": "If([By Others], 0, 1)"
                     },
                     {
                         "item": "starter-item-arm",
-                        "quantity": 1.0
+                        "quantity": 1.0,
+                        "formula": "If([By Others], 0, 1)"
+                    },
+                    {
+                        "item": "starter-item-installbyothers",
+                        "quantity": 1.0,
+                        "formula": "If([By Others], 1, 0)"
                     }
                 ]
             },
@@ -1332,11 +1975,18 @@
                 "components": [
                     {
                         "item": "starter-item-t5",
-                        "quantity": 1.0
+                        "quantity": 1.0,
+                        "formula": "If([By Others], 0, 1)"
                     },
                     {
                         "item": "starter-item-arm",
-                        "quantity": 1.0
+                        "quantity": 1.0,
+                        "formula": "If([By Others], 0, 1)"
+                    },
+                    {
+                        "item": "starter-item-installbyothers",
+                        "quantity": 1.0,
+                        "formula": "If([By Others], 1, 0)"
                     }
                 ]
             },
@@ -1348,7 +1998,13 @@
                 "components": [
                     {
                         "item": "starter-item-wallpack",
-                        "quantity": 1.0
+                        "quantity": 1.0,
+                        "formula": "If([By Others], 0, 1)"
+                    },
+                    {
+                        "item": "starter-item-installbyothers",
+                        "quantity": 1.0,
+                        "formula": "If([By Others], 1, 0)"
                     }
                 ]
             },
@@ -1360,7 +2016,13 @@
                 "components": [
                     {
                         "item": "starter-item-flood",
-                        "quantity": 1.0
+                        "quantity": 1.0,
+                        "formula": "If([By Others], 0, 1)"
+                    },
+                    {
+                        "item": "starter-item-installbyothers",
+                        "quantity": 1.0,
+                        "formula": "If([By Others], 1, 0)"
                     }
                 ]
             },
@@ -1372,7 +2034,8 @@
                 "components": [
                     {
                         "item": "starter-item-bollard",
-                        "quantity": 1.0
+                        "quantity": 1.0,
+                        "formula": "If([By Others], 0, 1)"
                     },
                     {
                         "item": "starter-item-bollardbase",
@@ -1383,6 +2046,11 @@
                         "quantity": 1.0,
                         "formula": "[Concrete]",
                         "waste": 5
+                    },
+                    {
+                        "item": "starter-item-installbyothers",
+                        "quantity": 1.0,
+                        "formula": "If([By Others], 1, 0)"
                     }
                 ]
             },
@@ -1416,7 +2084,29 @@
                     {
                         "item": "starter-item-haul",
                         "quantity": 1.0,
-                        "formula": "[Haul Off]"
+                        "formula": "If([Haul Spoils], [Haul Off], 0)"
+                    },
+                    {
+                        "item": "starter-item-pavementremoval",
+                        "quantity": 1.0,
+                        "formula": "If([Surface] = \"Paved\", [LengthFt] * ([Width] / 12 + 1), 0)"
+                    },
+                    {
+                        "item": "starter-item-sawcut",
+                        "quantity": 1.0,
+                        "formula": "If([Surface] = \"Paved\", 2 * [LengthFt], 0)"
+                    },
+                    {
+                        "item": "starter-item-asphalt",
+                        "quantity": 1.0,
+                        "formula": "If([Surface] = \"Paved\", [LengthFt] * ([Width] / 12 + 1) * [Patch Thickness] / 12 * 145 / 2000, 0)",
+                        "waste": 5
+                    },
+                    {
+                        "item": "starter-item-seed",
+                        "quantity": 1.0,
+                        "formula": "If([Surface] = \"Grass\", [LengthFt] * ([Width] / 12 + 2), 0)",
+                        "waste": 10
                     }
                 ]
             },
@@ -1743,6 +2433,82 @@
                         "item": "starter-item-seed",
                         "quantity": 1.0,
                         "waste": 10
+                    }
+                ]
+            },
+            {
+                "id": "starter-assembly-ductbank",
+                "name": "Concrete Ductbank",
+                "basis": "length",
+                "unit": "ft",
+                "components": [
+                    {
+                        "item": "starter-item-excavation",
+                        "quantity": 1.0,
+                        "formula": "[Excavation]"
+                    },
+                    {
+                        "item": "starter-item-concrete",
+                        "quantity": 1.0,
+                        "formula": "[Concrete]",
+                        "waste": 5
+                    },
+                    {
+                        "item": "starter-item-pvc2",
+                        "quantity": 1.0,
+                        "formula": "[LengthFt] * [Ways]",
+                        "waste": 5
+                    },
+                    {
+                        "item": "starter-item-ductspacer",
+                        "quantity": 1.0,
+                        "formula": "Ceil([LengthFt] / 5) * Ceil([Ways] / 2)"
+                    },
+                    {
+                        "item": "starter-item-backfill",
+                        "quantity": 1.0,
+                        "formula": "[Excavation] - [Concrete]"
+                    },
+                    {
+                        "item": "starter-item-tape",
+                        "quantity": 1.0,
+                        "waste": 5
+                    }
+                ]
+            },
+            {
+                "id": "starter-assembly-run-soil",
+                "name": "Trench and Conduit in Soil",
+                "basis": "length",
+                "unit": "ft",
+                "components": [
+                    {
+                        "item": "starter-item-run-soil",
+                        "quantity": 1.0
+                    }
+                ]
+            },
+            {
+                "id": "starter-assembly-run-grass",
+                "name": "Trench and Conduit in Grass",
+                "basis": "length",
+                "unit": "ft",
+                "components": [
+                    {
+                        "item": "starter-item-run-grass",
+                        "quantity": 1.0
+                    }
+                ]
+            },
+            {
+                "id": "starter-assembly-run-paved",
+                "name": "Trench and Conduit in Paving",
+                "basis": "length",
+                "unit": "ft",
+                "components": [
+                    {
+                        "item": "starter-item-run-paved",
+                        "quantity": 1.0
                     }
                 ]
             }

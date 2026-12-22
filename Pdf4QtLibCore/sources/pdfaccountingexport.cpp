@@ -229,7 +229,7 @@ std::vector<PDFAccountingLine> PDFAccountingExport::createLines(const PDFWorkshe
     std::vector<Part> parts = { Part{ QString(), QString(), &result.base, 1.0 } };
     for (const PDFWorksheetResult::AlternateTotal& alternate : result.alternates)
     {
-        if (alternate.alternate.accepted)
+        if (alternate.alternate.isInTotal())
         {
             parts.push_back(Part{ alternate.alternate.id, alternate.alternate.name, &alternate.totals, alternate.alternate.deduct ? -1.0 : 1.0 });
         }
@@ -523,6 +523,16 @@ QByteArray PDFAccountingExport::createFile(const PDFWorksheetResult& result, con
 bool PDFAccountingExport::writeFile(const QString& fileName, const PDFWorksheetResult& result, const PDFWorksheetJob& job,
                                     const PDFAccountingExportSettings& settings, QString* errorMessage)
 {
+    // The estimate goes to the customer, it can't have placeholder prices
+    if (settings.format != PDFAccountingFormat::QuickBooksOnlineItems && result.hasPlaceholders())
+    {
+        if (errorMessage)
+        {
+            *errorMessage = result.getPlaceholderError();
+        }
+        return false;
+    }
+
     const QByteArray data = createFile(result, job, settings);
     QSaveFile file(fileName);
     if (!file.open(QFile::WriteOnly) || file.write(data) != data.size() || !file.commit())

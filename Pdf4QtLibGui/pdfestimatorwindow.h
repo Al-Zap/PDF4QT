@@ -151,6 +151,8 @@ public:
     void importPriceList();
 
     /// Shows the dialog of the reports of the takeoff of the job
+    void showPoleCounts();
+    void showCircuitSizes();
     void showReports();
 
     /// Writes the estimate of the job into an Excel (.xlsx) or a CSV file
