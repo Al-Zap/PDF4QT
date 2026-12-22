@@ -431,8 +431,8 @@ bool PDFMarkupLegend::isLegend(const PDFDictionary* dictionary)
 
 bool PDFMarkupLegend::isTable(const PDFDictionary* dictionary)
 {
-    // Count legends and other tables of the lighting tools carry PDF4QT_LightingTable
-    return dictionary && (dictionary->hasKey(LEGEND_KEY) || dictionary->hasKey("PDF4QT_LightingTable"));
+    // Count legends and other tables of the lighting tools carry PDF4QT_LightingTable, maps of the earthwork PDF4QT_CutFillMap
+    return dictionary && (dictionary->hasKey(LEGEND_KEY) || dictionary->hasKey("PDF4QT_LightingTable") || dictionary->hasKey("PDF4QT_CutFillMap"));
 }
 
 bool PDFMarkupLegend::hasLegends(const PDFDocument* document)

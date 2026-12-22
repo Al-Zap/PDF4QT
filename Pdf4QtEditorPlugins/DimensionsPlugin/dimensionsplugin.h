@@ -29,6 +29,7 @@
 #include "dynamicfilltool.h"
 #include "markupshapecontroller.h"
 #include "joistgridcontroller.h"
+#include "earthworkcontroller.h"
 #include "multiplycontroller.h"
 
 #include "pdfplugin.h"
@@ -138,6 +139,7 @@ private:
     /// Creates the controller of Offset, Round Corners, Convert To and Measure Drawing Line
     void createMarkupShapeController();
     void createJoistGridController();
+    void createEarthworkController();
 
     /// Creates the controller of Auto Takeoff (proposals of runs and areas of the drawing)
     void createAutoTakeoffController();
@@ -418,6 +420,7 @@ private:
     MultiplyController* m_multiplyController = nullptr;
     MarkupShapeController* m_markupShapeController = nullptr;
     JoistGridController* m_joistGridController = nullptr;
+    EarthworkController* m_earthworkController = nullptr;
     AutoTakeoffController* m_autoTakeoffController = nullptr;
     std::vector<Dimension> m_dimensions;
 

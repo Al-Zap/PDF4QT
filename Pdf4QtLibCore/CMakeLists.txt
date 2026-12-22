@@ -24,6 +24,8 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfglobal.h
     sources/pdfaccountingexport.cpp
     sources/pdfaccountingexport.h
+    sources/pdfearthwork.cpp
+    sources/pdfearthwork.h
     sources/pdfaction.cpp
     sources/pdfaction.h
     sources/pdfalgorithmlcs.cpp
