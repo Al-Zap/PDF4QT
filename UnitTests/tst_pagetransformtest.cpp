@@ -950,7 +950,8 @@ void PageTransformTest::workingAreaInEditor()
 
     int darkPixels = 0;
     int blankGray = 0;
-    QTRY_VERIFY_WITH_TIMEOUT(measure(areaRect, QPointF(560, 225), &darkPixels, &blankGray), 10000);
+    // The page is drawn asynchronously (raster cache), wait for its content
+    QTRY_VERIFY_WITH_TIMEOUT(measure(areaRect, QPointF(560, 225), &darkPixels, &blankGray) && darkPixels > 100, 10000);
     QVERIFY2(darkPixels > 100, qPrintable(QString::number(darkPixels)));
     QVERIFY(blankGray > 245);
 
