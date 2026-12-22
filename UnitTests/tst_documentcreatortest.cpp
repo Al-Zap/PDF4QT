@@ -22,6 +22,7 @@
 
 
 #include "pdfdocumentcreator.h"
+#include "pdfcadimport.h"
 #include "pdfbatchprocessor.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfdocumentreader.h"
@@ -46,6 +47,8 @@
 #include <QListWidget>
 #include <QPushButton>
 #include <QComboBox>
+#include <QCheckBox>
+#include <QLabel>
 #include <QSettings>
 #include <QStandardPaths>
 
@@ -196,7 +199,9 @@ void DocumentCreatorTest::test_file_kinds()
     QCOMPARE(PDFDocumentCreator::getFileKind("takeoff.xlsx"), PDFDocumentCreator::FileKind::Excel);
     QCOMPARE(PDFDocumentCreator::getFileKind("takeoff.csv"), PDFDocumentCreator::FileKind::Excel);
     QCOMPARE(PDFDocumentCreator::getFileKind("deck.pptx"), PDFDocumentCreator::FileKind::PowerPoint);
-    QCOMPARE(PDFDocumentCreator::getFileKind("drawing.dwg"), PDFDocumentCreator::FileKind::Unsupported);
+    QCOMPARE(PDFDocumentCreator::getFileKind("drawing.dwg"), PDFDocumentCreator::FileKind::Cad);
+    QCOMPARE(PDFDocumentCreator::getFileKind("drawing.DXF"), PDFDocumentCreator::FileKind::Cad);
+    QCOMPARE(PDFDocumentCreator::getFileKind("drawing.dgn"), PDFDocumentCreator::FileKind::Unsupported);
     QCOMPARE(PDFDocumentCreator::getFileKind("noextension"), PDFDocumentCreator::FileKind::Unsupported);
 
     QVERIFY(PDFDocumentCreator::isConvertibleFile("photo.jpg"));
@@ -816,7 +821,7 @@ void DocumentCreatorTest::test_dialog()
     const QString scan = writeImage("dialog scan.png", createQuadrantImage(200, 300), "png");
 
     pdfviewer::PDFCreateDocumentDialog dialog(nullptr);
-    dialog.addFiles({ photo, scan, m_directory.filePath("ignored.dwg"), photo });
+    dialog.addFiles({ photo, scan, m_directory.filePath("ignored.dgn"), photo });
     QCOMPARE(dialog.getFiles(), QStringList({ QDir::cleanPath(photo), QDir::cleanPath(scan) }));
 
     // The new file is suggested next to the first file
@@ -837,6 +842,28 @@ void DocumentCreatorTest::test_dialog()
     QVERIFY(pageSizeComboBox);
     pageSizeComboBox->setCurrentIndex(pageSizeComboBox->findData(int(PDFDocumentCreatorSettings::PageSize::A4)));
     QCOMPARE(dialog.getSettings().pageSize, PDFDocumentCreatorSettings::PageSize::A4);
+
+    // Settings of the CAD drawings
+    QComboBox* cadPaperComboBox = dialog.findChild<QComboBox*>("cadPaperComboBox");
+    QComboBox* cadScaleComboBox = dialog.findChild<QComboBox*>("cadScaleComboBox");
+    QComboBox* cadUnitComboBox = dialog.findChild<QComboBox*>("cadUnitComboBox");
+    QCheckBox* cadLayoutsCheckBox = dialog.findChild<QCheckBox*>("cadLayoutsCheckBox");
+    QVERIFY(cadPaperComboBox && cadScaleComboBox && cadUnitComboBox && cadLayoutsCheckBox);
+    QVERIFY(dialog.findChild<QLabel*>("cadConverterLabel"));
+    QVERIFY(dialog.getSettings().cad.scale.isEmpty());
+    cadScaleComboBox->setCurrentText("1\" = 30'");
+    QCOMPARE(dialog.getSettings().cad.scale, QString("1\" = 30'"));
+    cadScaleComboBox->setCurrentText("nonsense");
+    QVERIFY(dialog.getSettings().cad.scale.isEmpty());
+    cadScaleComboBox->setCurrentText("1:200");
+    cadPaperComboBox->setCurrentIndex(0);
+    QVERIFY(!dialog.getSettings().cad.paperSize.isValid());
+    cadPaperComboBox->setCurrentIndex(cadPaperComboBox->findText("ARCH E (36 x 48 in)"));
+    QCOMPARE(dialog.getSettings().cad.paperSize, QSizeF(48.0 * 72.0, 36.0 * 72.0));
+    cadUnitComboBox->setCurrentIndex(cadUnitComboBox->findData(int(PDFCadUnit::Meters)));
+    cadLayoutsCheckBox->setChecked(false);
+    QCOMPARE(dialog.getSettings().cad.unit, PDFCadUnit::Meters);
+    QVERIFY(!dialog.getSettings().cad.layouts);
 
     // The output must not replace a file of the list
     dialog.setOutputFile(photo);
@@ -860,6 +887,8 @@ void DocumentCreatorTest::test_dialog()
     // The settings are remembered
     pdfviewer::PDFCreateDocumentDialog secondDialog(nullptr);
     QCOMPARE(secondDialog.getSettings().pageSize, PDFDocumentCreatorSettings::PageSize::A4);
+    QCOMPARE(secondDialog.getSettings().cad, dialog.getSettings().cad);
+    QCOMPARE(secondDialog.getSettings().cad.scale, QString("1:200"));
 
     // Settings of the batch
     PDFDocumentCreatorSettings batchSettings;
