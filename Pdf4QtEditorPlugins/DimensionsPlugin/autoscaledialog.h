@@ -53,6 +53,7 @@ public:
         pdf::PDFSheetScale::SheetScale scale;       ///< Scale read from the text of the sheet
         DimensionScale currentScale;                ///< Scale currently used on the sheet
         bool isCurrentScaleSet = false;             ///< The current scale was set by the user or by the drawing (not the default)
+        bool isCurrentScaleOfSheet = false;         ///< The current scale was set by the user for this sheet (typed or calibrated), not for the whole document
         bool hasDrawingScale = false;               ///< The drawing defines its scale by viewports (CAD)
         bool hasText = true;                        ///< The sheet has a text (otherwise the letters are drawn as lines or the sheet is a scan)
     };
@@ -91,6 +92,11 @@ public:
     /// Returns the scale of a note of a sheet (1" = 30'-0" is 1 in = 30 ft)
     static DimensionScale createScale(const pdf::PDFSheetScale::Note& note);
 
+    /// Returns true, if the proposed scale of the sheet is written as a ratio (SCALE: 1:20),
+    /// which can mean 1 in = 20 ft: it is one of the engineering scales, no scale bar
+    /// confirms it, and the sheet has notes in feet or the user measures in feet
+    static bool isRatioInFeetPossible(const pdf::PDFSheetScale::SheetScale& sheetScale);
+
     /// Returns the table of the sheets (for the tests)
     QTableWidget* getTable() const { return m_table; }
 
@@ -122,6 +128,7 @@ private:
     void fitColumns();
 
     std::vector<Sheet> m_sheets;
+    std::vector<bool> m_needsChoice;    ///< The scale of the sheet is not certain, the user chooses it
     QTableWidget* m_table = nullptr;
     QLabel* m_summaryLabel = nullptr;
     QLabel* m_recognitionLabel = nullptr;

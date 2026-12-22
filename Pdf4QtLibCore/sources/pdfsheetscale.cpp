@@ -196,16 +196,25 @@ std::vector<PDFSheetScale::Match> PDFSheetScale::parseMatches(const QString& ori
     const QString metric = QStringLiteral("\\s*(MM|CM|M|METERS?|METRES?)\\b");
 
     // 1" = 30'-0", 1/8" = 1'-0", 1 inch = 50 ft., 3" = 1'
+    // The inches of the feet are not followed by another digit or by "x" (1" = 30' - 24x36
+    // and 1" = 20' 24"x36" end by the size of the paper)
+    const QString noSize = QStringLiteral("(?!\\s*[xX\\x{00D7}]\\s*\\d)");
     static const QRegularExpression imperialExpression(number + inch + QStringLiteral("\\s*=\\s*") + number + QStringLiteral("(?:(") + foot +
-                                                       QStringLiteral(")(?:\\s*-\\s*") + number + QStringLiteral("\\s*\"?|\\s+") + number + QStringLiteral("\\s*\")?|") + inch + QStringLiteral(")"),
+                                                       QStringLiteral(")(?:\\s*-\\s*") + number + QStringLiteral("(?![\\d./])\\s*\"?") + noSize +
+                                                       QStringLiteral("|\\s+") + number + QStringLiteral("\\s*\"") + noSize + QStringLiteral(")?|") + inch + QStringLiteral(")"),
                                                        QRegularExpression::CaseInsensitiveOption);
     // 1 cm = 5 m, 1 mm = 0.5 m
     static const QRegularExpression metricExpression(number + metric + QStringLiteral("\\s*=\\s*") + number + metric, QRegularExpression::CaseInsensitiveOption);
     // 1:100, 1 : 2500
-    static const QRegularExpression ratioExpression(QStringLiteral("(?<![\\d.:])1\\s*:\\s*(\\d+(?:[.,]\\d+)?)(?![\\d:])"));
+    static const QRegularExpression ratioExpression(QStringLiteral("(?<![\\d.:])1\\s*:\\s*(\\d{1,3}(?:,\\d{3})+|\\d+(?:[.,]\\d+)?)(?![\\d:,])"));
     static const QRegularExpression notToScaleExpression(QStringLiteral("\\bN\\.?\\s?T\\.?\\s?S\\b\\.?|\\bNOT\\s+TO\\s+SCALE\\b|\\bNO\\s+SCALE\\b"), QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression labelExpression(QStringLiteral("\\bSCALE\\b\\s*[:=-]?\\s*"), QRegularExpression::CaseInsensitiveOption);
-    static const QRegularExpression verticalExpression(QStringLiteral("\\bVERT(?:\\.|ICAL)?\\s*$"), QRegularExpression::CaseInsensitiveOption);
+    // VERT. SCALE:, VERTICAL SCALE:, V. SCALE: before the label; VERT: 1" = 5' and V: 1" = 5' without it
+    static const QRegularExpression verticalExpression(QStringLiteral("(?:\\bVERT(?:\\.|ICAL)?|\\bV\\.?)\\s*$"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression verticalPrefixExpression(QStringLiteral("(?:\\bVERT(?:\\.|ICAL)?\\s*[:=-]?|\\bV\\.?\\s*[:=])\\s*$"), QRegularExpression::CaseInsensitiveOption);
+    // 1" = 5' VERT., 1" = 5' (VERTICAL), 1" = 5' (V)
+    static const QRegularExpression verticalSuffixExpression(QStringLiteral("^\\s*(?:\\(\\s*(?:VERT(?:\\.|ICAL)?|V\\.?)\\s*\\)|VERT(?:\\.|ICAL)?(?![A-Z])(?!\\.?\\s*SCALE))"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression wordExpression(QStringLiteral("[A-Za-z]{2,}"));
 
     // Ends of the SCALE labels: a note starting right after a label is labeled
     std::vector<std::pair<qsizetype, qsizetype>> labels;
@@ -234,6 +243,16 @@ std::vector<PDFSheetScale::Match> PDFSheetScale::parseMatches(const QString& ori
             }
         }
 
+        if (note.kind == Kind::Scale)
+        {
+            note.isVertical = note.isVertical || verticalPrefixExpression.match(text.left(start)).hasMatch() ||
+                              verticalSuffixExpression.match(text.mid(start + length)).hasMatch();
+
+            // A note without a label between the words of a sentence (MOUNT AT 1" = 1' OFFSET)
+            note.isInSentence = !note.isLabeled && !note.isVertical && wordExpression.match(text.left(start)).hasMatch() &&
+                                wordExpression.match(text.mid(start + length)).hasMatch();
+        }
+
         note.text = originalText.mid(start, length).simplified();
         Match match;
         match.note = std::move(note);
@@ -250,13 +269,25 @@ std::vector<PDFSheetScale::Match> PDFSheetScale::parseMatches(const QString& ori
         note.paperValue = parseNumber(match.captured(1));
         note.paperUnit = "in";
 
+        // Whole inches before a fraction are only 1 (1 1/2" = 1'-0"): in DETAIL 5 1/2" = 1'-0"
+        // the number of the detail is not a part of the scale
+        qsizetype start = match.capturedStart();
+        static const QRegularExpression mixedExpression(QStringLiteral("^(\\d*\\.?\\d+)(?:\\s+|\\s*-\\s*)(\\d+/\\d+)$"));
+        const QRegularExpressionMatch mixedMatch = mixedExpression.match(match.captured(1));
+        if (mixedMatch.hasMatch() && mixedMatch.captured(1) != QLatin1String("1"))
+        {
+            note.paperValue = parseNumber(mixedMatch.captured(2));
+            start += mixedMatch.capturedStart(2);
+        }
+
         const PDFReal realValue = parseNumber(match.captured(2));
         if (match.hasCaptured(3))
         {
-            // Feet and inches (30'-0", 1'-6", 20 FT)
-            const QString inches = match.hasCaptured(4) ? match.captured(4) : match.captured(5);
+            // Feet and inches (30'-0", 1'-6", 20 FT); twelve and more inches are another number
+            const QString inchesText = match.hasCaptured(4) ? match.captured(4) : match.captured(5);
+            const PDFReal inches = inchesText.isEmpty() ? 0.0 : parseNumber(inchesText);
             note.realUnit = "ft";
-            note.realValue = realValue + (inches.isEmpty() ? 0.0 : parseNumber(inches) / 12.0);
+            note.realValue = realValue + (inches < 12.0 ? inches / 12.0 : 0.0);
         }
         else
         {
@@ -266,7 +297,7 @@ std::vector<PDFSheetScale::Match> PDFSheetScale::parseMatches(const QString& ori
 
         if (note.isValid())
         {
-            addMatch(std::move(note), match.capturedStart(), match.capturedLength());
+            addMatch(std::move(note), start, match.capturedEnd() - start);
         }
     }
 
@@ -291,13 +322,21 @@ std::vector<PDFSheetScale::Match> PDFSheetScale::parseMatches(const QString& ori
 
         // A ratio is a scale only after a SCALE label (1:30 is a time otherwise)
         const bool isLabeled = std::any_of(labels.cbegin(), labels.cend(), [&match](const auto& label) { return match.capturedStart() >= label.second && match.capturedStart() <= label.second + 2; });
-        const PDFReal ratio = QString(match.captured(1)).replace(QChar(','), QChar('.')).toDouble();
+        // 1:1,000 and 1:2,500 have thousands separators, 1:2,5 has a decimal comma
+        static const QRegularExpression thousandsExpression(QStringLiteral("^\\d{1,3}(?:,\\d{3})+$"));
+        QString ratioText = match.captured(1);
+        if (thousandsExpression.match(ratioText).hasMatch())
+        {
+            ratioText.remove(QChar(','));
+        }
+        const PDFReal ratio = ratioText.replace(QChar(','), QChar('.')).toDouble();
         if (!isLabeled || ratio < 1.0)
         {
             continue;
         }
 
         Note note;
+        note.isRatio = true;
         note.paperValue = 1.0;
         note.paperUnit = "mm";
         note.realValue = ratio;
@@ -499,8 +538,15 @@ QString PDFSheetScale::normalizeRecognizedText(const QString& text)
         else if ((character == QChar('-') || character == QChar(0x2013) || character == QChar(0x2014) || character == QChar('~')) &&
                  i > 1 && i + 1 < text.size() && text[i - 1].isSpace() && text[i + 1].isSpace() && isMark(i - 2))
         {
-            // The equal sign of 1" = 30' is often read as a dash
-            result[i] = QChar('=');
+            // The equal sign of 1" = 30' is often read as a dash. Only inches before it, starting
+            // the line or following a SCALE label, and feet after it are a scale: MIN. COVER 18" - 24"
+            // is a range and POLE 6" - 8' LONG a size
+            static const QRegularExpression paperExpression(QStringLiteral("(?:^|\\bSCALE\\b\\s*[:=.-]?)\\s*[0-9lI|][0-9/ .-]*[\"\\x{201C}\\x{201D}\\x{2033}]\\s$"), QRegularExpression::CaseInsensitiveOption);
+            static const QRegularExpression realExpression(QStringLiteral("^\\s[0-9OoQ]+\\s*['\\x{2018}\\x{2019}\\x{2032}]"));
+            if (paperExpression.match(text.left(i)).hasMatch() && realExpression.match(text.mid(i + 1)).hasMatch())
+            {
+                result[i] = QChar('=');
+            }
         }
         else if ((character == QChar('l') || character == QChar('I') || character == QChar('|')) && isMark(i + 1) && (i == 0 || text[i - 1].isSpace() || text[i - 1] == QChar(':')))
         {
@@ -994,23 +1040,34 @@ PDFSheetScale::SheetScale PDFSheetScale::proposeScale(Notes notes)
     SheetScale result;
     result.notes = std::move(notes);
 
+    // Notes of one scale. The weight of a scale is the weight of its best note, not the
+    // sum of its notes: four details of one scale do not outvote the scale of the plan.
     struct Group
     {
         PDFReal ratio = 0.0;
-        int score = 0;
-        std::optional<size_t> best;
+        std::optional<size_t> best;         ///< Best note written as a text
         int bestScore = -1;
-        bool hasScaleBar = false;
+        std::optional<size_t> scaleBar;
+
+        int getScore() const
+        {
+            // A scale bar alone is better than a note without a label, a note after a label
+            // is better than a scale bar, a scale bar of the same scale confirms a note
+            return best ? 4 * bestScore + (scaleBar ? 2 : 0) : 5;
+        }
     };
     std::vector<Group> groups;
 
     bool hasNotToScale = false;
+    bool hasNotToScaleInTitleBlock = false;
+    bool hasScaleInTitleBlock = false;
     for (size_t i = 0; i < result.notes.size(); ++i)
     {
         const Note& note = result.notes[i];
         if (note.kind == Kind::NotToScale)
         {
             hasNotToScale = true;
+            hasNotToScaleInTitleBlock = hasNotToScaleInTitleBlock || note.isInTitleBlock;
             continue;
         }
 
@@ -1029,32 +1086,44 @@ PDFSheetScale::SheetScale PDFSheetScale::proposeScale(Notes notes)
             it = std::prev(groups.end());
         }
 
-        // The note of the title block is the scale of the sheet (it wins over the notes of the
-        // details), then the notes after a label,
-        // a scale bar confirms a scale written by a text
-        const int score = (note.kind == Kind::ScaleBar) ? 2 : 1 + (note.isLabeled ? 2 : 0) + (note.isInTitleBlock ? 8 : 0);
-        it->score += score;
-        it->hasScaleBar = it->hasScaleBar || note.kind == Kind::ScaleBar;
-
-        const int noteScore = (note.kind == Kind::ScaleBar) ? 0 : score;
-        if (noteScore > it->bestScore)
+        if (note.kind == Kind::ScaleBar)
         {
-            it->bestScore = noteScore;
+            if (!it->scaleBar)
+            {
+                it->scaleBar = i;
+            }
+            continue;
+        }
+
+        // The note of the title block is the scale of the sheet (it wins over the notes of the
+        // details), then the notes after a label; a note inside of a sentence is the last
+        const int score = note.isInSentence ? 0 : 1 + (note.isLabeled ? 2 : 0) + (note.isInTitleBlock ? 8 : 0);
+        hasScaleInTitleBlock = hasScaleInTitleBlock || (note.isInTitleBlock && !note.isInSentence);
+        if (score > it->bestScore)
+        {
+            it->bestScore = score;
             it->best = i;
         }
     }
 
-    auto best = std::max_element(groups.cbegin(), groups.cend(), [](const Group& l, const Group& r) { return l.score < r.score; });
-    if (best != groups.cend())
-    {
-        result.proposed = best->best;
-        result.isConfirmedByScaleBar = best->hasScaleBar && result.notes[*best->best].kind != Kind::ScaleBar;
-        result.hasMoreScales = groups.size() > 1;
-    }
-    else
+    result.hasMoreScales = groups.size() > 1;
+
+    // The title block says NOT TO SCALE and has no scale: the scales of the sheet belong
+    // to its details, none of them is the scale of the sheet
+    if (groups.empty() || (hasNotToScaleInTitleBlock && !hasScaleInTitleBlock))
     {
         result.isNotToScale = hasNotToScale;
+        result.hasMoreScales = !groups.empty();
+        return result;
     }
+
+    auto best = std::max_element(groups.cbegin(), groups.cend(), [](const Group& l, const Group& r) { return l.getScore() < r.getScore(); });
+    result.proposed = best->best ? best->best : best->scaleBar;
+    result.isConfirmedByScaleBar = best->best && best->scaleBar;
+    result.isAmbiguous = std::count_if(groups.cbegin(), groups.cend(), [&best](const Group& group) { return group.getScore() == best->getScore(); }) > 1;
+    result.isContradictedByScaleBar = best->best && !best->scaleBar &&
+                                      std::any_of(groups.cbegin(), groups.cend(), [](const Group& group) { return group.scaleBar.has_value(); });
+    result.isWeak = best->best && best->bestScore == 0 && !best->scaleBar;
 
     return result;
 }

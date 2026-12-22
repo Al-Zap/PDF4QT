@@ -226,6 +226,59 @@ void DimensionTool::setActiveImpl(bool active)
     // Contours of an unfinished area with cutouts are dropped with the tool
     resetContours();
     BaseClass::setActiveImpl(active);
+
+    if (active)
+    {
+        Q_EMIT messageDisplayRequest(getHelpText(), 25000);
+    }
+}
+
+QString DimensionTool::getHelpText() const
+{
+    switch (m_style)
+    {
+        case LinearHorizontal:
+        case LinearVertical:
+        case Linear:
+            return tr("Click the start, then the end, or type a length and press Enter. Shift locks the angle, Esc stops.");
+
+        case Polyline:
+            return tr("Click the points of the line, double click or press Enter to finish. Backspace removes a point, Esc drops the line.");
+
+        case Perimeter:
+        case Area:
+            return tr("Click the corners, double click or press Enter to finish. Backspace removes a corner, Esc drops the shape.");
+
+        case AreaWithCutouts:
+            return tr("Click the corners of the outline and press Enter, then each cutout the same way. Enter once more finishes the area.");
+
+        case RectanglePerimeter:
+        case RectangleArea:
+            return tr("Click two opposite corners of the rectangle. Esc stops the tool.");
+
+        case Angle:
+            return tr("Click three points, the corner of the angle is the second one. Esc stops the tool.");
+
+        case CircleRadius:
+            return tr("Click the center of the circle, then a point on it. Esc stops the tool.");
+
+        case CircleDiameter:
+            return tr("Click the two ends of the diameter. Esc stops the tool.");
+
+        case Arc:
+            return tr("Click the start and the end of the arc, then any point on it. Esc stops the tool.");
+
+        case Calibrate:
+            return tr("Click the two ends of a line, whose real length you know (a dimension or a scale bar), then enter its length.");
+
+        case ScaleRegion:
+            return tr("Click two opposite corners around the detail, then enter its scale. Esc stops the tool.");
+
+        case LastStyle:
+            break;
+    }
+
+    return QString();
 }
 
 bool DimensionTool::cancelPendingInput()

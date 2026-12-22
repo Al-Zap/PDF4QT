@@ -35,6 +35,7 @@
 #include <QPainter>
 #include <QTemporaryDir>
 #include <QMessageBox>
+#include <QStatusBar>
 #include <QAbstractButton>
 #include <QTimer>
 
@@ -53,6 +54,7 @@ private slots:
     void test_ribbon_button();
     void test_lot_with_building();
     void test_two_rooms_one_measurement();
+    void test_small_island_reported();
     void test_subtract_and_undo();
     void test_boundary_line();
     void test_open_area_creates_nothing();
@@ -86,13 +88,15 @@ void DynamicFillToolTest::initTestCase()
 
     // Page 600 x 500 in the coordinates of the page (y goes up), stroked lines:
     // lot 100..500 x 100..400 with a building 250..350 x 200..280, two rooms
-    // 100..200 / 200..300 x 20..80 separated by a wall line, and a lot
-    // 300..580 x 420..480, which is open on the right side
+    // 100..200 / 200..300 x 20..80 separated by a wall line (a small island
+    // 120..132 x 40..52 in the left one), and a lot 300..580 x 420..480, which
+    // is open on the right side
     const QByteArray content =
         "1 w 0 G\n"
         "100 100 m 500 100 l S 500 100 m 500 400 l S 500 400 m 100 400 l S 100 400 m 100 100 l S\n"
         "250 200 100 80 re S\n"
         "100 20 200 60 re S 200 20 m 200 80 l S\n"
+        "120 40 12 12 re S\n"
         "300 420 m 580 420 l S 300 480 m 580 480 l S 300 420 m 300 480 l S\n";
 
     pdf::PDFDocumentBuilder builder;
@@ -139,7 +143,7 @@ void DynamicFillToolTest::openDocument()
     {
         if (QMessageBox* messageBox = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
         {
-            if (QAbstractButton* button = messageBox->button(QMessageBox::No))
+            if (QAbstractButton* button = messageBox->button(QMessageBox::Discard))
             {
                 button->click();
             }
@@ -288,6 +292,25 @@ void DynamicFillToolTest::test_two_rooms_one_measurement()
     auto polygon = polygons().front();
     QVERIFY(polygon->getCutouts().empty());
     QVERIFY2(qAbs(area(polygon.data()) - 12000.0) < 0.5, qPrintable(QString::number(area(polygon.data()))));
+}
+
+void DynamicFillToolTest::test_small_island_reported()
+{
+    // The island of 144 square points in the left room is too small for a cutout,
+    // the tool says so (it is a part of the measured area)
+    click(QPointF(150, 50));
+    const QString message = m_window->statusBar()->currentMessage();
+    QVERIFY2(message.contains("1 small island(s) not cut out (A = "), qPrintable(message));
+
+    // The right room has no island
+    click(QPointF(250, 50), Qt::ControlModifier);
+    click(QPointF(250, 50));
+    QVERIFY2(!m_window->statusBar()->currentMessage().contains("small island"), qPrintable(m_window->statusBar()->currentMessage()));
+
+    key(Qt::Key_Return);
+    QTRY_COMPARE_WITH_TIMEOUT(polygons().size(), size_t(1), 5000);
+    QVERIFY(polygons().front()->getCutouts().empty());
+    QVERIFY2(qAbs(area(polygons().front().data()) - 12000.0) < 0.5, qPrintable(QString::number(area(polygons().front().data()))));
 }
 
 void DynamicFillToolTest::test_subtract_and_undo()

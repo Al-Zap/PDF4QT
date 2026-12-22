@@ -729,6 +729,12 @@ protected:
     /// Implement to react on character printing
     virtual void performOutputCharacter(const PDFTextCharacterInfo& info);
 
+    /// Returns true, if the glyph of the character should not be painted (for example, when
+    /// the character is exported as a text, and the painted page is a picture behind it).
+    /// Default implementation paints all characters.
+    /// \param info Character info (unicode character can be null, when it is not known)
+    virtual bool isTextCharacterSuppressed(const PDFTextCharacterInfo& info) const { Q_UNUSED(info); return false; }
+
     /// Implement to draw a single text character using a "real text" drawing method
     /// (e.g. QPainter::drawText) instead of filling its vector glyph outline. This is
     /// only called for glyphs eligible for such treatment (simple fill, no stroke, no

@@ -32,14 +32,17 @@
 #include <QDialogButtonBox>
 
 #include <algorithm>
+#include <map>
+#include <numeric>
 
 namespace pdfviewer
 {
 
-PDFPriceTakeoffDialog::PDFPriceTakeoffDialog(const pdf::PDFEstimateLibrary& library, const std::vector<Row>& rows, QWidget* parent) :
+PDFPriceTakeoffDialog::PDFPriceTakeoffDialog(const pdf::PDFEstimateLibrary& library, const std::vector<Row>& rows, QWidget* parent, EstimateFunction estimateFunction) :
     BaseClass(parent),
     m_library(library),
     m_rows(rows),
+    m_estimateFunction(std::move(estimateFunction)),
     m_table(new QTableWidget(this)),
     m_buttonBox(new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this))
 {
@@ -97,9 +100,9 @@ PDFPriceTakeoffDialog::PDFPriceTakeoffDialog(const pdf::PDFEstimateLibrary& libr
         }
 
         m_table->setCellWidget(row, ColumnAssembly, comboBox);
-        connect(comboBox, &QComboBox::currentIndexChanged, this, [this, row]() { updateUnitPrice(row); });
-        updateUnitPrice(row);
+        connect(comboBox, &QComboBox::currentIndexChanged, this, [this]() { updateUnitPrices(); });
     }
+    updateUnitPrices();
 
     m_table->resizeColumnToContents(ColumnTakeoff);
     m_table->resizeColumnToContents(ColumnQuantity);
@@ -194,23 +197,46 @@ QString PDFPriceTakeoffDialog::getAssembly(int row) const
     return comboBox ? comboBox->currentData().toString() : QString();
 }
 
-void PDFPriceTakeoffDialog::updateUnitPrice(int row)
+void PDFPriceTakeoffDialog::updateUnitPrices()
 {
-    QTableWidgetItem* item = m_table->item(row, ColumnUnitPrice);
-    if (!item)
+    pdf::PDFEstimate estimate;
+    if (m_estimateFunction && getPricedRowCount() > 0)
     {
-        return;
+        estimate = m_estimateFunction(getLibrary());
     }
 
-    const pdf::PDFAssembly* assembly = m_library.findAssembly(getAssembly(row));
-    if (!assembly)
+    for (int row = 0; row < int(m_rows.size()); ++row)
     {
-        item->setText(QString());
-        return;
-    }
+        QTableWidgetItem* item = m_table->item(row, ColumnUnitPrice);
+        const pdf::PDFAssembly* assembly = m_library.findAssembly(getAssembly(row));
+        if (!assembly)
+        {
+            item->setText(QString());
+            continue;
+        }
 
-    const QString unit = pdf::PDFEstimator::getAssemblyUnit(*assembly);
-    item->setText(tr("%1 / %2").arg(pdf::PDFEstimator::formatCurrency(m_library.getUnitPrice(*assembly)), unit));
+        // The takeoff row of each space has the quantity in all of its lines
+        pdf::PDFReal total = 0.0;
+        std::map<QString, pdf::PDFReal> quantities;
+        for (const pdf::PDFEstimateLine& line : estimate.lines)
+        {
+            if (line.priced && line.assemblyId == assembly->id && line.kind == m_rows[row].kind && line.takeoffLabel.trimmed().compare(m_rows[row].label, Qt::CaseInsensitive) == 0)
+            {
+                total += line.total;
+                quantities[line.space] = line.takeoffQuantity;
+            }
+        }
+        const pdf::PDFReal quantity = std::accumulate(quantities.cbegin(), quantities.cend(), pdf::PDFReal(0.0), [](pdf::PDFReal sum, const auto& value) { return sum + value.second; });
+
+        if (quantity > 0.0)
+        {
+            item->setText(tr("%1 / %2").arg(pdf::PDFEstimator::formatCurrency(total / quantity), pdf::PDFEstimator::getAssemblyUnit(*assembly)));
+        }
+        else
+        {
+            item->setText(pdf::PDFEstimator::formatUnitPrice(m_library, *assembly));
+        }
+    }
 }
 
 }   // namespace pdfviewer

@@ -82,6 +82,7 @@ private slots:
     void reviewMarkups();
     void changeClouds();
     void pricing();
+    void pricingByMarkups();
     void reports();
     void otherFile();
     void dialog();
@@ -755,6 +756,118 @@ void RevisionChangesTest::pricing()
     QVERIFY(table[1][9].isEmpty());
     QCOMPARE(table[2][0], QString("Pole A"));
     QVERIFY(!table[2][9].isEmpty());
+}
+
+void RevisionChangesTest::pricingByMarkups()
+{
+    // Assembly with components calculated by formulas: concrete of the base is a property
+    // of the takeoff item, the couplings of a run are rounded up for each run
+    PDFTakeoffItem pole = createItem("Pole B", PDFTakeoffItemKind::Count);
+    pole.properties = { PDFTakeoffProperty{ "Concrete", "0.5", "CY" } };
+
+    PDFEstimateLibrary library;
+    library.items = { PDFCostItem{ "pole", "Pole", PDFCostCategory::Material, "ea", 1000.0 },
+                      PDFCostItem{ "concrete", "Concrete", PDFCostCategory::Material, "CY", 200.0 },
+                      PDFCostItem{ "coupling", "Coupling", PDFCostCategory::Material, "ea", 10.0 } };
+    PDFAssembly poleAssembly{ "a-pole", "Pole B", PDFAssemblyBasis::Count, QString(), { { "pole", 1.0 }, { "concrete", 1.0 } } };
+    poleAssembly.components[1].formula = "[Concrete]";
+    PDFAssembly conduitAssembly{ "a-conduit", "Conduit", PDFAssemblyBasis::Length, "ft", { { "coupling", 1.0 } } };
+    conduitAssembly.components[0].formula = "Ceil(Qty / 10)";
+    library.assemblies = { poleAssembly, conduitAssembly };
+
+    // Baseline: two poles and a run of 12 ft
+    PDFDocument document = addLabels(createDrawing(1, QPointF(), false), { "E-101" });
+    document = addMarkers(document, 0, pole, { QPointF(100, 100), QPointF(200, 100) });
+    {
+        PDFDocumentBuilder builder(&document);
+        addLength(builder, getPage(document, 0), QPointF(100, 500), 12.0 * 72.0, "Conduit");
+        document = builder.build();
+    }
+    const PDFEstimate baselineEstimate = PDFEstimator::calculate(library, PDFMarkupsList::collect(&document));
+    QCOMPARE(baselineEstimate.formulaErrorCount, 0);
+    QCOMPARE(baselineEstimate.unpricedCount, 0);
+    QVERIFY(qAbs(baselineEstimate.total - (2 * 1100.0 + 2 * 10.0)) < 1e-6);
+    const PDFTakeoffBaseline baseline = PDFRevisionChanges::createBaseline(&document, "Bid set");
+
+    // Now: three poles and one more run of 12 ft (2 + 2 couplings, not Ceil(24 / 10) = 3)
+    document = addMarkers(document, 0, pole, { QPointF(300, 100) });
+    {
+        PDFDocumentBuilder builder(&document);
+        addLength(builder, getPage(document, 0), QPointF(100, 600), 12.0 * 72.0, "Conduit");
+        document = builder.build();
+    }
+    const PDFEstimate estimate = PDFEstimator::calculate(library, PDFMarkupsList::collect(&document));
+    QCOMPARE(estimate.formulaErrorCount, 0);
+    QVERIFY(qAbs(estimate.total - (3 * 1100.0 + 4 * 10.0)) < 1e-6);
+
+    // The costs of the comparison are the costs of the estimate
+    auto verifyComparison = [&](const PDFRevisionComparison& comparison)
+    {
+        QVERIFY(comparison.priced);
+        QVERIFY2(qAbs(comparison.currentTotalCost - estimate.total) < 1e-6, qPrintable(QString::number(comparison.currentTotalCost)));
+        QVERIFY2(qAbs(comparison.previousTotalCost - baselineEstimate.total) < 1e-6, qPrintable(QString::number(comparison.previousTotalCost)));
+        const PDFRevisionChangeRow* poleRow = findRow(comparison.totals, "Pole B");
+        QVERIFY(poleRow && poleRow->isPriced());
+        QVERIFY(qAbs(poleRow->previousCost - 2200.0) < 1e-6);
+        QVERIFY(qAbs(poleRow->currentCost - 3300.0) < 1e-6);
+        const PDFRevisionChangeRow* conduitRow = findRow(comparison.totals, "Conduit");
+        QVERIFY(conduitRow && conduitRow->isPriced());
+        QVERIFY(qAbs(conduitRow->previousCost - 20.0) < 1e-6);
+        QVERIFY(qAbs(conduitRow->currentCost - 40.0) < 1e-6);
+    };
+    verifyComparison(PDFRevisionChanges::compare(&document, baseline, &library));
+    if (QTest::currentTestFailed())
+    {
+        return;
+    }
+
+    // The baseline keeps the values, by which its markups are priced, in the document
+    bool ok = false;
+    const PDFTakeoffBaseline copy = PDFTakeoffBaseline::fromJson(baseline.toJson(), &ok);
+    QVERIFY(ok);
+    QCOMPARE(copy.quantities.size(), baseline.quantities.size());
+    QCOMPARE(copy.quantities.front().markups.size(), size_t(2));
+    QCOMPARE(copy.quantities.front().markups.front().takeoffProperties, pole.properties);
+    verifyComparison(PDFRevisionChanges::compare(&document, copy, &library));
+    if (QTest::currentTestFailed())
+    {
+        return;
+    }
+    {
+        PDFDocumentBuilder builder(&document);
+        PDFRevisionChanges::addBaseline(&builder, baseline);
+        const PDFDocument stored = writeAndRead(builder.build());
+        const PDFTakeoffBaselines baselines = PDFRevisionChanges::getBaselines(&stored);
+        QCOMPARE(baselines.size(), size_t(1));
+        verifyComparison(PDFRevisionChanges::compare(&stored, baselines.front(), &library));
+        if (QTest::currentTestFailed())
+        {
+            return;
+        }
+    }
+
+    // A baseline of an older version has only the totals of its rows, which are priced without the markups
+    PDFTakeoffBaseline oldBaseline = baseline;
+    for (PDFRevisionQuantity& quantity : oldBaseline.quantities)
+    {
+        quantity.markups.clear();
+    }
+    const PDFRevisionComparison oldComparison = PDFRevisionChanges::compare(&document, oldBaseline, &library);
+    QVERIFY(qAbs(oldComparison.currentTotalCost - estimate.total) < 1e-6);
+    QVERIFY(qAbs(findRow(oldComparison.totals, "Conduit")->previousCost - 20.0) < 1e-6);
+
+    // A cost, which went down, is a number in the CSV file (not a text protected against formulas)
+    PDFRevisionComparison decrease;
+    decrease.totals = PDFRevisionChanges::compare(PDFRevisionChanges::getQuantities(&document, PDFMarkupsList::collect(&document)), baseline.quantities, false);
+    PDFRevisionChanges::priceRows(decrease, PDFRevisionChanges::getQuantities(&document, PDFMarkupsList::collect(&document)), baseline.quantities, library);
+    const QString costChange = PDFEstimator::formatCurrency(-1100.0);
+    QVERIFY(qAbs(findRow(decrease.totals, "Pole B")->getCostDifference() + 1100.0) < 1e-6);
+    const QString csv = PDFRevisionChanges::createCsv(decrease);
+    QVERIFY2(csv.contains(costChange), qPrintable(csv));
+    if (costChange.startsWith(QChar('-')))
+    {
+        QVERIFY2(!csv.contains("'-"), qPrintable(csv));
+    }
 }
 
 void RevisionChangesTest::reports()

@@ -256,6 +256,9 @@ public:
                                    QString estimateLibraryFileName = QString());
     virtual ~PDFTakeoffItemsWidget() override;
 
+    /// Wide enough for the names of the items in the folders
+    virtual QSize sizeHint() const override;
+
     void setDocument(const pdf::PDFModifiedDocument& document);
 
     /// Sets the actions of the measuring tools of length and area items (Dimensions plugin).

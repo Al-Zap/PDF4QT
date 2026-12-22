@@ -30,6 +30,7 @@
 #include <QStringList>
 
 #include <array>
+#include <set>
 #include <vector>
 
 namespace pdf
@@ -40,6 +41,11 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFPriceListSheet
 {
     QString name;
     std::vector<QStringList> rows;      ///< Cells of the rows as texts (numbers in the invariant format)
+
+    /// Number cells of a workbook shown as a percent (the cell holds 0.08 for 8%) and
+    /// as a date or a time (the cell holds the serial number), by row and column
+    std::set<std::pair<int, int>> percentCells;
+    std::set<std::pair<int, int>> dateCells;
 };
 
 /// Column of a price list, which the import reads
@@ -95,6 +101,10 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFPriceListChange
     QString itemName;                   ///< Name of the (first) cost item
     PDFReal oldUnitCost = 0.0;          ///< Price of the (first) cost item before the import
     QString note;                       ///< Why the row is not imported, or a conversion of the unit
+    bool isLargeChange = false;         ///< The new price is very different from the old one (mostly a price per C or M taken as a price of one unit)
+
+    /// Ratio of the new and the old price (or the other way round), above which the change is large
+    static constexpr PDFReal LARGE_CHANGE_RATIO = 10.0;
 
     /// Returns true, if the change modifies the library
     bool isApplied() const { return status == Status::Updated || status == Status::New; }
@@ -120,7 +130,8 @@ public:
     PDFPriceListImport() = delete;
 
     /// Reads the CSV data (separator comma, semicolon or tab, detected from the
-    /// first lines, quotes as in Excel, UTF-8 with or without BOM, or Latin-1)
+    /// first lines, quotes as in Excel, UTF-8 with or without BOM, or Latin-1). A quote
+    /// inside of a cell is an inch mark (3/4" EMT), not a quote of the cell.
     static PDFPriceListSheet readCsv(const QByteArray& data);
 
     /// Reads the sheets of an XLSX workbook (shared strings, inline strings, numbers,
@@ -135,7 +146,8 @@ public:
 
     /// Finds the header row (one of the first 20 rows with a price column and a catalog
     /// number column) and the columns by their captions (Catalog #, Part No., Item #,
-    /// SKU, Model; Description; Unit, UOM; Price, Net Price, Unit Cost; Date). Without a
+    /// SKU, Model; Description; Unit, UOM; Price, Net Price, Unit Cost; Date). A caption
+    /// with both a price and a unit (Price UOM) is decided by the cells. Without a
     /// header, the catalog number is the first column of texts and the price the first
     /// column of prices.
     static PDFPriceListImportSettings detectSettings(const PDFPriceListSheet& sheet);

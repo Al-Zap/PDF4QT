@@ -30,6 +30,7 @@
 #include "pdfdrawwidget.h"
 #include "pdfwidgetannotation.h"
 #include "pdfwidgettool.h"
+#include "pdfwidgetutils.h"
 
 #include <QAction>
 #include <QIcon>
@@ -104,7 +105,7 @@ void MultiplyController::updateAction()
 
 void MultiplyController::showStatusMessage(const QString& text)
 {
-    if (QMainWindow* mainWindow = qobject_cast<QMainWindow*>(m_widget->window()))
+    if (QMainWindow* mainWindow = pdf::PDFWidgetUtils::getMainWindow(m_widget))
     {
         mainWindow->statusBar()->showMessage(text, 8000);
     }

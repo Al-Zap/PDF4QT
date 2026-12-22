@@ -22,7 +22,7 @@
 
 
 #include "pdfexpression.h"
-
+#include "pdfutils.h"
 
 #include <QLocale>
 
@@ -88,6 +88,10 @@ private:
     const Token& current() const { return m_tokens[m_index]; }
     bool isOperator(const char* op) const { return current().type == TokenType::Operator && current().text == QLatin1String(op); }
     bool isKeyword(const char* keyword) const { return current().type == TokenType::Identifier && current().text.compare(QLatin1String(keyword), Qt::CaseInsensitive) == 0; }
+
+    /// Returns true, if the current token is the percent sign of a percentage (10%,
+    /// [Waste]% + 5): no value follows it. A value after it makes it the remainder (10 % 4).
+    bool isPercentSign() const;
     void fail(const QString& message, qsizetype position);
 
     NodePtr parseOr();
@@ -424,9 +428,42 @@ PDFExpressionParser::NodePtr PDFExpressionParser::parseUnary()
     return parsePower();
 }
 
+bool PDFExpressionParser::isPercentSign() const
+{
+    if (!isOperator("%") || m_index + 1 >= m_tokens.size())
+    {
+        return false;
+    }
+
+    const Token& next = m_tokens[m_index + 1];
+    switch (next.type)
+    {
+        case TokenType::Number:
+        case TokenType::Text:
+        case TokenType::Identifier:
+        case TokenType::BracketName:
+        case TokenType::LeftParenthesis:
+            return false;
+
+        case TokenType::Operator:
+            // 10% + 5 and 10% - 5 are percentages, 10 % !A is a remainder
+            return next.text != QLatin1String("!");
+
+        default:
+            return true;
+    }
+}
+
 PDFExpressionParser::NodePtr PDFExpressionParser::parsePower()
 {
     NodePtr base = parsePrimary();
+
+    // Length * 10% + 5: the percent sign divides its value by one hundred
+    while (m_error.isEmpty() && isPercentSign())
+    {
+        ++m_index;
+        base = createUnary(QStringLiteral("%"), base);
+    }
     if (m_error.isEmpty() && isOperator("^"))
     {
         ++m_index;
@@ -629,20 +666,10 @@ bool PDFExpression::Value::toNumber(PDFReal& result) const
 
         case Type::Text:
         {
+            // 1,250 is a thousand, 1,5 a decimal number
             const QString trimmed = text.trimmed();
-            bool ok = false;
-            PDFReal value = trimmed.toDouble(&ok);
-            if (!ok)
+            if (PDFStringUtils::parseNumber(trimmed, result))
             {
-                value = QString(trimmed).replace(QChar(','), QChar('.')).toDouble(&ok);
-            }
-            if (!ok)
-            {
-                value = QLocale().toDouble(trimmed, &ok);
-            }
-            if (ok)
-            {
-                result = value;
                 return true;
             }
 
@@ -789,6 +816,11 @@ PDFExpression::Value PDFExpressionEvaluator::evaluateUnary(const Node* node, con
     if (!operand.toNumber(value))
     {
         return Value::createError(PDFTranslationContext::tr("'%1' is not a number").arg(operand.toString()));
+    }
+
+    if (node->text == QLatin1String("%"))
+    {
+        return Value::createNumber(value / 100.0);
     }
 
     return Value::createNumber(node->text == QLatin1String("-") ? -value : value);
@@ -1039,9 +1071,10 @@ PDFExpression::Value PDFExpressionEvaluator::evaluateFunction(const Node* node, 
         {
             return Value::createNumber(x);
         }
-        // A small tolerance, so 3.0000000001 (a sum of measured values) is not rounded up to 4
+        // A small tolerance, so a measured value is not rounded up to the next piece: a run of 120 ft
+        // reads 120.00096 ft, when the scale was stored with five decimals by an older version
         const PDFReal ratio = x / step;
-        const PDFReal tolerance = 1e-9 * qMax(1.0, std::abs(ratio));
+        const PDFReal tolerance = qMin(1e-5 * qMax(1.0, std::abs(ratio)), 1e-3);
         const PDFReal rounded = name == QLatin1String("ceil") ? std::ceil(ratio - tolerance) : std::floor(ratio + tolerance);
         return createNumberChecked(rounded * step);
     }

@@ -166,6 +166,7 @@ AutoTakeoffDialog::AutoTakeoffDialog(AutoTakeoffController* controller, QWidget*
     m_minimalAreaSpinBox(new QDoubleSpinBox(this)),
     m_findButton(new QPushButton(tr("&Find"), this)),
     m_scaleLabel(new QLabel(this)),
+    m_noteLabel(new QLabel(this)),
     m_treeWidget(new QTreeWidget(this)),
     m_itemComboBox(new QComboBox(this)),
     m_newItemNameEdit(new QLineEdit(this)),
@@ -182,6 +183,7 @@ AutoTakeoffDialog::AutoTakeoffDialog(AutoTakeoffController* controller, QWidget*
     m_minimalAreaSpinBox->setObjectName("minimalAreaSpinBox");
     m_findButton->setObjectName("findButton");
     m_scaleLabel->setObjectName("scaleLabel");
+    m_noteLabel->setObjectName("noteLabel");
     m_treeWidget->setObjectName("proposalsTreeWidget");
     m_itemComboBox->setObjectName("itemComboBox");
     m_newItemNameEdit->setObjectName("newItemNameEdit");
@@ -222,6 +224,9 @@ AutoTakeoffDialog::AutoTakeoffDialog(AutoTakeoffController* controller, QWidget*
     m_scaleLabel->setWordWrap(true);
     m_scaleLabel->setVisible(false);
     layout->addWidget(m_scaleLabel);
+    m_noteLabel->setWordWrap(true);
+    m_noteLabel->setVisible(false);
+    layout->addWidget(m_noteLabel);
 
     m_treeWidget->setColumnCount(ColumnCount);
     m_treeWidget->setHeaderLabels({ tr("Proposal"), tr("Sheet"), tr("Count"), tr("Quantity"), tr("Takeoff Item") });
@@ -375,6 +380,8 @@ void AutoTakeoffDialog::setProposals(pdf::PDFAutoTakeoffProposals proposals)
     const QStringList sheetNames = m_controller->getSheetNames();
     const pdf::PDFTakeoffItemLibrary& library = m_controller->getLibrary();
     std::set<pdf::PDFInteger> uncalibratedPages;
+    int secondLineCount = 0;
+    int measuredCount = 0;
 
     for (int i = 0; i < int(m_proposals.size()); ++i)
     {
@@ -395,7 +402,18 @@ void AutoTakeoffDialog::setProposals(pdf::PDFAutoTakeoffProposals proposals)
 
         QTreeWidgetItem* proposalItem = new QTreeWidgetItem(m_treeWidget);
         proposalItem->setText(ProposalColumn, (isArea ? tr("Area: %1") : tr("Run: %1")).arg(proposal.getDescription()));
-        proposalItem->setToolTip(ProposalColumn, proposal.isSuggested ? tr("%1\nThe layer suggests a takeoff.").arg(proposal.getDescription()) : proposal.getDescription());
+        QString toolTip = proposal.isSuggested ? tr("%1\nThe layer suggests a takeoff.").arg(proposal.getDescription()) : proposal.getDescription();
+        if (const int count = proposal.getSecondLineCount(); count > 0)
+        {
+            toolTip += QStringLiteral("\n") + tr("%n run(s) are the second line of a double line, they are not checked.", "", count);
+            secondLineCount += count;
+        }
+        if (const int count = proposal.getMeasuredCount(); count > 0)
+        {
+            toolTip += QStringLiteral("\n") + tr("%n piece(s) are measured by a markup already, they are not checked.", "", count);
+            measuredCount += count;
+        }
+        proposalItem->setToolTip(ProposalColumn, toolTip);
         proposalItem->setIcon(ProposalColumn, Helper::createColorIcon(proposal.color, isArea));
         proposalItem->setText(SheetColumn, proposal.pageIndex < sheetNames.size() ? sheetNames[proposal.pageIndex] : QString::number(proposal.pageIndex + 1));
         proposalItem->setText(CountColumn, QLocale().toString(qlonglong(proposal.pieces.size())));
@@ -423,6 +441,14 @@ void AutoTakeoffDialog::setProposals(pdf::PDFAutoTakeoffProposals proposals)
             {
                 text = tr("%1 (closed)").arg(text);
             }
+            if (piece.isMeasured)
+            {
+                text = tr("%1 (already measured)").arg(text);
+            }
+            else if (piece.isSecondLine)
+            {
+                text = tr("%1 (second line of a double line)").arg(text);
+            }
             pieceItem->setText(ProposalColumn, text);
             pieceItem->setText(QuantityColumn, getQuantityText(proposal, piece.value, point));
             pieceItem->setTextAlignment(QuantityColumn, Qt::AlignRight | Qt::AlignVCenter);
@@ -440,11 +466,16 @@ void AutoTakeoffDialog::setProposals(pdf::PDFAutoTakeoffProposals proposals)
         proposalItem->setText(QuantityColumn, QStringLiteral("%1 %2").arg(QLocale().toString(total, 'f', 1), isArea ? scale.areaSymbol : scale.lengthSymbol));
 
         // Proposals of a layer, which suggests a takeoff, and proposals drawn as
-        // the proposals the user accepted before, are checked
-        proposalItem->setCheckState(ProposalColumn, (proposal.isSuggested || isRemembered) ? Qt::Checked : Qt::Unchecked);
+        // the proposals the user accepted before, are checked - without the pieces,
+        // which would be taken twice (measured by a markup already, for example
+        // by the markups created before Find was pressed again, and the second
+        // line of a double line)
+        const bool isChecked = proposal.isSuggested || isRemembered;
+        proposalItem->setCheckState(ProposalColumn, isChecked ? Qt::Checked : Qt::Unchecked);
         for (int j = 0; j < proposalItem->childCount(); ++j)
         {
-            proposalItem->child(j)->setCheckState(ProposalColumn, proposalItem->checkState(ProposalColumn));
+            const pdf::PDFAutoTakeoffPiece& piece = proposal.pieces[j];
+            proposalItem->child(j)->setCheckState(ProposalColumn, (isChecked && !piece.isMeasured && !piece.isSecondLine) ? Qt::Checked : Qt::Unchecked);
         }
 
         updateItemText(proposalItem);
@@ -475,6 +506,22 @@ void AutoTakeoffDialog::setProposals(pdf::PDFAutoTakeoffProposals proposals)
                                  "then find again.").arg(pages.join(QStringLiteral(", ")).toHtmlEscaped()));
     }
     m_scaleLabel->setVisible(!uncalibratedPages.empty());
+
+    QStringList notes;
+    if (measuredCount > 0)
+    {
+        notes << tr("%n piece(s) are measured by a markup already.", "", measuredCount);
+    }
+    if (secondLineCount > 0)
+    {
+        notes << tr("%n run(s) are the second line of a double line (two faces of a curb or of a trench).", "", secondLineCount);
+    }
+    if (!notes.isEmpty())
+    {
+        notes << tr("They are listed, but not checked, so nothing is taken twice.");
+    }
+    m_noteLabel->setText(notes.join(QLatin1Char(' ')));
+    m_noteLabel->setVisible(!notes.isEmpty());
 
     m_isUpdating = false;
     updateItemEditor();
@@ -975,6 +1022,9 @@ pdf::PDFAutoTakeoffProposals AutoTakeoffController::findProposals(const std::vec
         return { };
     }
 
+    // Pieces measured already (by the markups created before Find was pressed again)
+    pdf::PDFAutoTakeoff::markMeasuredPieces(proposals, m_document);
+
     return proposals;
 }
 
@@ -1059,7 +1109,7 @@ void AutoTakeoffController::showRectangle(pdf::PDFInteger pageIndex, const QRect
 
 void AutoTakeoffController::showStatusMessage(const QString& text)
 {
-    if (QMainWindow* mainWindow = m_widget ? qobject_cast<QMainWindow*>(m_widget->window()) : nullptr)
+    if (QMainWindow* mainWindow = pdf::PDFWidgetUtils::getMainWindow(m_widget))
     {
         mainWindow->statusBar()->showMessage(text, 8000);
     }

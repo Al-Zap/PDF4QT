@@ -71,7 +71,7 @@ PDFDocument PDFDocumentReader::readFromFile(const QString& fileName)
         else
         {
             m_result = Result::Failed;
-            m_errorMessage = tr("File '%1' cannot be opened for reading. %1").arg(file.errorString());
+            m_errorMessage = tr("File '%1' cannot be opened for reading. %2").arg(fileName, file.errorString());
         }
     }
     else

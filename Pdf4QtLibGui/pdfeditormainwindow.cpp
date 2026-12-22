@@ -65,6 +65,7 @@
 #include "pdfwidgetutils.h"
 #include "pdfactioncombobox.h"
 #include "pdfsplitviewwidget.h"
+#include "pdfstartpagewidget.h"
 #include "pdfrevisionoverlaywidget.h"
 #include "pdfestimatorwindow.h"
 
@@ -98,6 +99,7 @@
 #include <QSlider>
 #include <QStatusBar>
 #include <QSplitter>
+#include <QShortcut>
 #include <QToolBar>
 
 #include <algorithm>
@@ -479,14 +481,14 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     m_createDocumentAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-create-pdf")), tr("Create PDF from &Files..."), this);
     m_createDocumentAction->setObjectName("actionCreateDocument");
     m_createDocumentAction->setToolTip(tr("Create a PDF document from photos, images (JPEG, PNG, TIFF), Word, Excel and PowerPoint files"));
-    ui->menuFile->addAction(m_createDocumentAction);
+    ui->menuFile->insertAction(ui->actionClose, m_createDocumentAction);
     m_actionManager->setAction(PDFActionManager::CreateDocument, m_createDocumentAction);
 
     // New PDF document from the vector snapshot of the clipboard
     QAction* createDocumentFromSnapshotAction = new QAction(QIcon(":/resources/screenshot-tool.svg"), tr("New PDF from &Snapshot..."), this);
     createDocumentFromSnapshotAction->setObjectName("actionCreateDocumentFromSnapshot");
     createDocumentFromSnapshotAction->setToolTip(tr("Save the region copied by Snapshot as a new PDF document (vectors, scalable) and open it"));
-    ui->menuFile->addAction(createDocumentFromSnapshotAction);
+    ui->menuFile->insertAction(ui->actionClose, createDocumentFromSnapshotAction);
     m_actionManager->setAction(PDFActionManager::CreateDocumentFromSnapshot, createDocumentFromSnapshotAction);
 
     // Sheets replaced by a new revision, the markups stay on them
@@ -725,6 +727,7 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     m_splitter->setChildrenCollapsible(false);
     m_splitter->addWidget(m_programController->getPdfWidget());
     setCentralWidget(m_splitter);
+    createStartPage();
 
     if (pdf::PDFToolManager* toolManager = m_programController->getToolManager())
     {
@@ -734,6 +737,7 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     setFocusProxy(m_programController->getPdfWidget());
 
     m_sidebarWidget = new PDFSidebarWidget(m_programController->getPdfWidget()->getDrawWidgetProxy(), m_programController->getTextToSpeech(), m_programController->getCertificateStore(), m_programController->getBookmarkManager(), m_programController->getSettings(), true, this);
+    connect(m_sidebarWidget, &PDFSidebarWidget::trustedCertificatesChanged, m_programController, &PDFProgramController::shareTrustedCertificates);
     if (PDFPageOrganizerUI* pageOrganizer = m_sidebarWidget->getPageOrganizer())
     {
         // Insert and split start in the folder of the document
@@ -838,6 +842,7 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     QAction* toggleAdvancedFindAction = m_advancedFindDockWidget->toggleViewAction();
     toggleAdvancedFindAction->setObjectName("actionAdvancedFind");
     toggleAdvancedFindAction->setText(tr("Ad&vanced Find..."));
+    toggleAdvancedFindAction->setToolTip(tr("Find with whole words, regular expressions and other options, all results in a list"));
     toggleAdvancedFindAction->setShortcut(QKeySequence("Ctrl+Shift+F"));
     toggleAdvancedFindAction->setIcon(QIcon(":/resources/find-advanced.svg"));
     ui->menuEdit->insertAction(nullptr, toggleAdvancedFindAction);
@@ -904,7 +909,7 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     m_assistantDockWidget->setObjectName("AssistantDockWidget");
     m_assistantDockWidget->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea | Qt::BottomDockWidgetArea);
     m_assistantDockWidget->setWidget(m_assistantWidget);
-    addDockWidget(Qt::RightDockWidgetArea, m_assistantDockWidget);
+    pdf::PDFWidgetUtils::addPanel(this, Qt::RightDockWidgetArea, m_assistantDockWidget);
     m_assistantDockWidget->hide();
     if (!m_assistantAction)
     {
@@ -974,6 +979,14 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     {
         actionComboBox->setObjectName("ribbonSearchBox");
         actionComboBox->setPlaceholderText(tr("Tell me what you want to do..."));
+        actionComboBox->setToolTip(tr("<p><b>Find a command</b> (Alt+Q)<br>Type what you want to do, for example \"count lights\", \"merge\" or \"square feet\", "
+                                      "and press Enter. The list also shows where the command is in the ribbon.</p>"));
+        QShortcut* searchShortcut = new QShortcut(QKeySequence(Qt::ALT | Qt::Key_Q), this);
+        connect(searchShortcut, &QShortcut::activated, actionComboBox, [actionComboBox]()
+        {
+            actionComboBox->setFocus(Qt::ShortcutFocusReason);
+            actionComboBox->selectAll();
+        });
         m_ribbon->addCornerWidget(actionComboBox, pdf::PDFWidgetUtils::scaleDPI_x(actionComboBox, 120));
         m_ribbon->addCornerAction(m_collapseRibbonAction);
     }
@@ -987,6 +1000,7 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
 
     m_programController->finishInitialization();
     m_programController->setPlanNavigation(!m_isClassicLayout);
+    makeTabsOfStackedPanels();
 
     if (!m_isClassicLayout && isFirstStart)
     {
@@ -1006,10 +1020,19 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     if (pdf::PDFToolManager* toolManager = m_programController->getToolManager())
     {
         connect(toolManager, &pdf::PDFToolManager::messageDisplayRequest, statusBar(), &QStatusBar::showMessage);
+        connect(toolManager, &pdf::PDFToolManager::activeToolChanged, this, &PDFEditorMainWindow::onActiveToolChanged);
     }
 
     m_actionManager->styleActions();
     m_programController->initActionComboBox(actionComboBox);
+    if (m_ribbon)
+    {
+        for (const PDFRibbon::Command& command : m_ribbon->getCommands())
+        {
+            const QString place = command.groupTitle.isEmpty() ? command.pageTitle : QStringLiteral("%1 > %2").arg(command.pageTitle, command.groupTitle);
+            actionComboBox->setActionPlace(command.action, place, command.label);
+        }
+    }
 
 #ifndef NDEBUG
     pdf::PDFWidgetUtils::checkMenuAccessibility(this);
@@ -1087,6 +1110,15 @@ void PDFEditorMainWindow::createClassicToolbar(QToolButton* insertStickyNoteButt
     // Special tools
     ui->mainToolBar->addWidget(insertStickyNoteButton);
     ui->mainToolBar->addSeparator();
+}
+
+void PDFEditorMainWindow::createStartPage()
+{
+    m_startPageWidget = new PDFStartPageWidget(m_programController->getRecentFileManager(), m_programController->getPdfWidget());
+    m_startPageWidget->addCommand(ui->actionOpen, tr("Open PDF..."), true);
+    m_startPageWidget->addCommand(m_createDocumentAction, tr("Create PDF from Files..."));
+    m_startPageWidget->addCommand(m_planSetAction, tr("Plan Set (Several Files)"));
+    connect(m_startPageWidget, &PDFStartPageWidget::fileOpenRequest, m_programController, &PDFProgramController::requestOpenDocument);
 }
 
 void PDFEditorMainWindow::createRibbon()
@@ -1734,6 +1766,46 @@ void PDFEditorMainWindow::updateHandToolAction()
     m_handToolAction->setChecked(!toolManager || !toolManager->getActiveTool());
 }
 
+void PDFEditorMainWindow::makeTabsOfStackedPanels()
+{
+    // Older versions stacked the panels on the right side, their layout was restored from
+    // the settings. It is changed once, a layout arranged by the user later is kept.
+    QSettings settings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName());
+    settings.beginGroup("UserInterface");
+    if (!settings.value("panelsAsTabs", false).toBool())
+    {
+        pdf::PDFWidgetUtils::tabifyPanels(this, Qt::RightDockWidgetArea);
+        settings.setValue("panelsAsTabs", true);
+    }
+}
+
+void PDFEditorMainWindow::onActiveToolChanged()
+{
+    pdf::PDFToolManager* toolManager = m_programController->getToolManager();
+    const pdf::PDFWidgetTool* activeTool = toolManager ? toolManager->getActiveTool() : nullptr;
+
+    if (!activeTool)
+    {
+        // Help of a stopped tool would tell the user to do something, which has no effect
+        if (!m_toolHelpMessage.isEmpty() && statusBar()->currentMessage() == m_toolHelpMessage)
+        {
+            statusBar()->clearMessage();
+        }
+        m_toolHelpMessage.clear();
+        return;
+    }
+
+    m_toolHelpMessage = statusBar()->currentMessage();
+
+    // The buttons of the ribbon do not take the focus, so it stays in a panel (thumbnails,
+    // for example) and the keys of the tool (Esc, Enter, a typed length) would not
+    // reach the page until it is clicked. Find has its own dialog.
+    if (activeTool != toolManager->getFindTextTool())
+    {
+        m_programController->getPdfWidget()->getDrawWidget()->getWidget()->setFocus(Qt::OtherFocusReason);
+    }
+}
+
 void PDFEditorMainWindow::onHandToolTriggered()
 {
     if (pdf::PDFToolManager* toolManager = m_programController->getToolManager())
@@ -1776,6 +1848,7 @@ QMenu* PDFEditorMainWindow::addPluginUserInterface(pdf::PDFPlugin* plugin,
     }
 
     using Helper = PDFEditorMainWindowHelper;
+    using Size = PDFRibbonButton::Size;
 
     // Plugins have no toolbars and no menus of their own, their actions are on the ribbon
     toolbarActionsPlaced = true;
@@ -1789,11 +1862,28 @@ QMenu* PDFEditorMainWindow::addPluginUserInterface(pdf::PDFPlugin* plugin,
         Helper::setActionIcon(Helper::findAction(actions, "dimensiontool_ScalePerSheetAction"), QStringLiteral("ribbon-scale-sheet"));
         Helper::setActionIcon(Helper::findAction(actions, "dimensiontool_SnapToDrawingAction"), QStringLiteral("ribbon-snap"));
 
-        const QStringList measureTools = { "dimensiontool_LinearAction", "dimensiontool_PolylineAction", "dimensiontool_AreaAction",
-                                           "dimensiontool_DynamicFillAction", "dimensiontool_LinearHorizontalAction", "dimensiontool_LinearVerticalAction", "dimensiontool_AngleAction",
-                                           "dimensiontool_PerimeterAction", "dimensiontool_RectanglePerimeterAction", "dimensiontool_RectangleAreaAction",
-                                           "dimensiontool_AreaWithCutoutsAction", "dimensiontool_CircleRadiusAction", "dimensiontool_CircleDiameterAction",
-                                           "dimensiontool_ArcAction" };
+        // Tools of one kind share a button with a list (the button starts the tool used last), so the
+        // buttons keep their names on usual screens. All tools side by side were only a set of icons.
+        struct MeasureButton
+        {
+            Size size = Size::Small;
+            QString text;
+            QStringList names;
+        };
+        const std::vector<MeasureButton> measureButtons = {
+            { Size::Large, tr("Length"), { "dimensiontool_LinearAction", "dimensiontool_LinearHorizontalAction", "dimensiontool_LinearVerticalAction" } },
+            { Size::Large, tr("Polyline"), { "dimensiontool_PolylineAction" } },
+            { Size::Large, tr("Area"), { "dimensiontool_AreaAction", "dimensiontool_RectangleAreaAction", "dimensiontool_AreaWithCutoutsAction" } },
+            { Size::Large, tr("Dynamic Fill"), { "dimensiontool_DynamicFillAction" } },
+            { Size::Small, tr("Perimeter"), { "dimensiontool_PerimeterAction", "dimensiontool_RectanglePerimeterAction" } },
+            { Size::Small, tr("Circle"), { "dimensiontool_CircleRadiusAction", "dimensiontool_CircleDiameterAction", "dimensiontool_ArcAction" } },
+            { Size::Small, tr("Angle"), { "dimensiontool_AngleAction" } } };
+
+        QStringList measureTools;
+        for (const MeasureButton& measureButton : measureButtons)
+        {
+            measureTools << measureButton.names;
+        }
 
         std::vector<QAction*> remainingActions = actions;
         const QHash<QString, QString> texts = { { "dimensiontool_CalibrateAction", tr("Calibrate") },
@@ -1802,17 +1892,6 @@ QMenu* PDFEditorMainWindow::addPluginUserInterface(pdf::PDFPlugin* plugin,
                                                 { "dimensiontool_ScaleAction", tr("Drawing Scale") },
                                                 { "dimensiontool_AutoScaleAction", tr("Auto Scale") },
                                                 { "dimensiontool_ScalePerSheetAction", tr("This Sheet Only") },
-                                                { "dimensiontool_LinearAction", tr("Length") },
-                                                { "dimensiontool_PolylineAction", tr("Polyline") },
-                                                { "dimensiontool_DynamicFillAction", tr("Dynamic Fill") },
-                                                { "dimensiontool_LinearHorizontalAction", tr("Horizontal") },
-                                                { "dimensiontool_LinearVerticalAction", tr("Vertical") },
-                                                { "dimensiontool_RectanglePerimeterAction", tr("Rect. Perimeter") },
-                                                { "dimensiontool_RectangleAreaAction", tr("Rect. Area") },
-                                                { "dimensiontool_AreaWithCutoutsAction", tr("Cutout Area") },
-                                                { "dimensiontool_CircleRadiusAction", tr("Circle (R)") },
-                                                { "dimensiontool_CircleDiameterAction", tr("Circle (D)") },
-                                                { "dimensiontool_ArcAction", tr("Arc") },
                                                 { "dimensiontool_ShowDimensionsAction", tr("Show") },
                                                 { "dimensiontool_ExportAction", tr("Export") },
                                                 { "dimensiontool_ConvertToAnnotationsAction", tr("Save as Markups") },
@@ -1821,7 +1900,32 @@ QMenu* PDFEditorMainWindow::addPluginUserInterface(pdf::PDFPlugin* plugin,
         Helper::placeActions(m_ribbon->getGroup("measure", "scale", tr("Scale")), remainingActions,
                              { "dimensiontool_CalibrateAction", "dimensiontool_ScaleAction", "dimensiontool_ScaleRegionAction" },
                              { "dimensiontool_AutoScaleAction", "dimensiontool_ScalePerSheetAction", "dimensiontool_SnapToDrawingAction", "dimensiontool_ShowScaleRegionsAction" }, texts);
-        Helper::placeActions(m_ribbon->getGroup("measure", "measure", tr("Measure")), remainingActions, measureTools.mid(0, 4), measureTools.mid(4), texts);
+        PDFRibbonGroup* measureGroup = m_ribbon->getGroup("measure", "measure", tr("Measure"));
+        for (const MeasureButton& measureButton : measureButtons)
+        {
+            QList<QAction*> buttonActions;
+            for (const QString& name : measureButton.names)
+            {
+                if (QAction* action = Helper::findAction(actions, name.toLatin1().constData()))
+                {
+                    buttonActions << action;
+                    std::erase(remainingActions, action);
+                }
+            }
+
+            if (buttonActions.size() > 1)
+            {
+                measureGroup->addActionList(measureButton.size, buttonActions, true, measureButton.text);
+            }
+            else if (!buttonActions.isEmpty() && measureButton.size == Size::Large)
+            {
+                measureGroup->addLargeAction(buttonActions.front(), measureButton.text);
+            }
+            else if (!buttonActions.isEmpty())
+            {
+                measureGroup->addSmallAction(buttonActions.front(), measureButton.text);
+            }
+        }
         Helper::placeActions(m_ribbon->getGroup("measure", "multiply", tr("Shapes")), remainingActions,
                              { "dimensiontool_MultiplyAction", "dimensiontool_DrawingLineAction" },
                              { "dimensiontool_OffsetAction", "dimensiontool_RoundCornersAction", "dimensiontool_ConvertMarkupAction",
@@ -2059,7 +2163,9 @@ void PDFEditorMainWindow::onProgressFinished()
     m_progressBarOnStatusBar->hide();
     m_progressTaskbarIndicator->hide();
 
-    if (!m_isBackgroundProgress)
+    // A background task can be started, while another operation is running (both report
+    // by the same progress), so the window is never left busy.
+    if (!m_isBackgroundProgress || m_programController->getIsBusy())
     {
         m_programController->setIsBusy(false);
         m_programController->updateActionsAvailability();
@@ -2133,6 +2239,19 @@ void PDFEditorMainWindow::createToolChest()
     pdf::PDFToolManager* toolManager = m_programController->getToolManager();
     m_toolChestWidget = new PDFToolChestWidget(m_programController->getPdfWidget()->getDrawWidgetProxy(), toolManager, this);
     m_toolChestWidget->setEstimatingEnabled(false); // the prices are kept by PDF4QT Estimator
+    m_toolChestWidget->setMeasureProvider([this](pdf::PDFInteger pageIndex, QPointF point) -> pdf::PDFObject
+    {
+        for (pdf::PDFPlugin* plugin : m_programController->getPlugins())
+        {
+            pdf::PDFObject measure = plugin->getMeasureAt(pageIndex, point);
+            if (!measure.isNull())
+            {
+                return measure;
+            }
+        }
+        return pdf::PDFObject();
+    });
+    connect(m_toolChestWidget, &PDFToolChestWidget::statusMessageRequested, this, &PDFEditorMainWindow::setStatusBarMessage, Qt::QueuedConnection);
     if (m_markupsListWidget)
     {
         // The price library is kept in the tool chest, the estimate of the markups list uses it
@@ -2141,7 +2260,7 @@ void PDFEditorMainWindow::createToolChest()
     m_toolChestDockWidget = new QDockWidget(tr("Tool Chest"), this);
     m_toolChestDockWidget->setObjectName("ToolChestDockWidget");
     m_toolChestDockWidget->setWidget(m_toolChestWidget);
-    addDockWidget(Qt::RightDockWidgetArea, m_toolChestDockWidget);
+    pdf::PDFWidgetUtils::addPanel(this, Qt::RightDockWidgetArea, m_toolChestDockWidget);
     m_toolChestDockWidget->hide();
 
     m_toolChestAction = m_toolChestDockWidget->toggleViewAction();
@@ -2217,7 +2336,7 @@ void PDFEditorMainWindow::createTakeoffItems()
     m_takeoffItemsDockWidget = new QDockWidget(tr("Takeoff Items"), this);
     m_takeoffItemsDockWidget->setObjectName("TakeoffItemsDockWidget");
     m_takeoffItemsDockWidget->setWidget(m_takeoffItemsWidget);
-    addDockWidget(Qt::RightDockWidgetArea, m_takeoffItemsDockWidget);
+    pdf::PDFWidgetUtils::addPanel(this, Qt::RightDockWidgetArea, m_takeoffItemsDockWidget);
     m_takeoffItemsDockWidget->hide();
 
     m_takeoffItemsAction = m_takeoffItemsDockWidget->toggleViewAction();
@@ -2356,6 +2475,11 @@ void PDFEditorMainWindow::setStatusBarMessage(QString message, int time)
 
 void PDFEditorMainWindow::setDocument(const pdf::PDFModifiedDocument& document)
 {
+    if (m_startPageWidget)
+    {
+        m_startPageWidget->setVisible(!document);
+    }
+
     if (m_sidebarWidget)
     {
         m_sidebarWidget->setDocument(document, *m_programController->getSignatures());
@@ -2473,6 +2597,7 @@ void PDFEditorMainWindow::closeEvent(QCloseEvent* event)
     {
         // Jakub Melka: Do not allow to close the application, if document
         // reading is running.
+        setStatusBarMessage(tr("The document is being processed. Close it, when the operation is finished."), 5000);
         event->ignore();
     }
     else
@@ -2565,6 +2690,11 @@ void PDFEditorMainWindow::dropEvent(QDropEvent* event)
 bool PDFEditorMainWindow::openDocumentElsewhere(const QString& fileName)
 {
     return m_openDocumentElsewhereHandler && m_openDocumentElsewhereHandler(fileName);
+}
+
+PDFProgramController* PDFEditorMainWindow::findDocumentElsewhere(const QString& fileName) const
+{
+    return m_findDocumentElsewhereHandler ? m_findDocumentElsewhereHandler(fileName) : nullptr;
 }
 
 void PDFEditorMainWindow::setSplitViewVisible(bool visible)

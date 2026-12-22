@@ -2528,7 +2528,53 @@ void PDFDocumentBuilder::mergeNames(PDFObjectReference a, PDFObjectReference b)
 
 void PDFDocumentBuilder::appendTo(PDFObjectReference reference, PDFObject object)
 {
-    m_storage.setObject(reference, PDFObjectManipulator::merge(m_storage.getObject(reference), qMove(object), PDFObjectManipulator::ConcatenateArrays));
+    PDFObject target = m_storage.getObject(reference);
+    resolveReferencesForAppend(target, object);
+    m_storage.setObject(reference, PDFObjectManipulator::merge(qMove(target), qMove(object), PDFObjectManipulator::ConcatenateArrays));
+}
+
+void PDFDocumentBuilder::resolveReferencesForAppend(PDFObject& target, PDFObject& object) const
+{
+    if (!target.isDictionary() || !object.isDictionary())
+    {
+        return;
+    }
+
+    PDFDictionaryBuilder targetBuilder(*target.getDictionary());
+    PDFDictionaryBuilder objectBuilder(*object.getDictionary());
+
+    const PDFDictionary& sourceDictionary = *object.getDictionary();
+    for (size_t i = 0, count = sourceDictionary.getCount(); i < count; ++i)
+    {
+        const PDFInplaceOrMemoryString& key = sourceDictionary.getKey(i);
+        PDFObject targetValue = targetBuilder.get(key);
+        PDFObject objectValue = sourceDictionary.getValue(i);
+
+        const PDFObject resolvedTargetValue = m_storage.getObject(targetValue);
+        const PDFObject resolvedObjectValue = m_storage.getObject(objectValue);
+
+        if (resolvedTargetValue.isArray() && resolvedObjectValue.isArray())
+        {
+            if (targetValue.isReference() && targetValue == objectValue)
+            {
+                // Both entries are the same array, nothing is appended
+                continue;
+            }
+
+            targetBuilder.setEntry(key, PDFObject(resolvedTargetValue));
+            objectBuilder.setEntry(key, PDFObject(resolvedObjectValue));
+        }
+        else if (resolvedTargetValue.isDictionary() && objectValue.isDictionary())
+        {
+            targetValue = resolvedTargetValue;
+            resolveReferencesForAppend(targetValue, objectValue);
+            targetBuilder.setEntry(key, qMove(targetValue));
+            objectBuilder.setEntry(key, qMove(objectValue));
+        }
+    }
+
+    target = PDFObject::createDictionary(qMove(targetBuilder));
+    object = PDFObject::createDictionary(qMove(objectBuilder));
 }
 
 QRectF PDFDocumentBuilder::getPopupWindowRect(const QRectF& rectangle) const
@@ -3231,10 +3277,74 @@ PDFDocumentModifier::PDFDocumentModifier(const PDFDocument* originalDocument) :
 
 }
 
+/// Comparison of the modified document with the original one
+class PDFDocumentModifierHelper
+{
+public:
+    PDFDocumentModifierHelper() = delete;
+
+    /// Returns true, if the documents differ in something else than in the entries, which
+    /// the builder writes into each built document (producer and date of the modification,
+    /// number of the objects, information dictionary added to a document without it)
+    static bool isModified(const PDFObjectStorage& original, const PDFObjectStorage& modified)
+    {
+        const PDFObject originalInfo = getTrailerEntry(original, "Info");
+        const PDFObject modifiedInfo = getTrailerEntry(modified, "Info");
+        const PDFObjectStorage::PDFObjects& originalObjects = original.getObjects();
+        const PDFObjectStorage::PDFObjects& modifiedObjects = modified.getObjects();
+        if (!modifiedInfo.isReference() || (originalInfo.isReference() && originalInfo != modifiedInfo))
+        {
+            return original != modified;
+        }
+
+        const PDFInteger infoIndex = modifiedInfo.getReference().objectNumber;
+        const size_t objectCount = originalInfo.isReference() ? originalObjects.size() : originalObjects.size() + 1;
+        if (modifiedObjects.size() != objectCount || infoIndex < 0 || infoIndex >= PDFInteger(modifiedObjects.size()))
+        {
+            return true;
+        }
+
+        for (size_t i = 0; i < originalObjects.size(); ++i)
+        {
+            if (PDFInteger(i) != infoIndex && originalObjects[i] != modifiedObjects[i])
+            {
+                return true;
+            }
+        }
+
+        const PDFObject originalInfoObject = originalInfo.isReference() ? original.getObject(originalInfo.getReference()) : originalInfo;
+        if (!originalInfo.isReference() && infoIndex != PDFInteger(originalObjects.size()))
+        {
+            return true;
+        }
+
+        return getWithoutEntries(originalInfoObject, { "Producer", "ModDate" }) != getWithoutEntries(modified.getObject(modifiedInfo.getReference()), { "Producer", "ModDate" }) ||
+               getWithoutEntries(original.getTrailerDictionary(), { "Size", "Info" }) != getWithoutEntries(modified.getTrailerDictionary(), { "Size", "Info" });
+    }
+
+private:
+    static PDFObject getTrailerEntry(const PDFObjectStorage& storage, const char* key)
+    {
+        const PDFDictionary* dictionary = storage.getDictionaryFromObject(storage.getTrailerDictionary());
+        return dictionary ? dictionary->get(key) : PDFObject();
+    }
+
+    static PDFObject getWithoutEntries(const PDFObject& object, std::initializer_list<const char*> keys)
+    {
+        const PDFDictionary* dictionary = object.isDictionary() ? object.getDictionary() : (object.isStream() ? object.getStream()->getDictionary() : nullptr);
+        PDFDictionaryBuilder builder = dictionary ? PDFDictionaryBuilder(*dictionary) : PDFDictionaryBuilder();
+        for (const char* key : keys)
+        {
+            builder.removeEntry(key);
+        }
+        return PDFObject::createDictionary(std::move(builder));
+    }
+};
+
 bool PDFDocumentModifier::finalize()
 {
     PDFDocument document = m_builder.build();
-    if (document != *m_originalDocument)
+    if (PDFDocumentModifierHelper::isModified(m_originalDocument->getStorage(), document.getStorage()))
     {
         m_modifiedDocument.reset(new PDFDocument(qMove(document)));
         return true;

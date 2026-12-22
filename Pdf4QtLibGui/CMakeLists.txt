@@ -96,6 +96,7 @@ add_library(Pdf4QtLibGui SHARED
     pdfsheetlinksdialog.h
     pdfsheetnamesdialog.cpp
     pdfsheetnamesdialog.h
+    pdfoutputfilecheck.h
     pdfsheetstitchdialog.cpp
     pdfsheetstitchdialog.h
     pdfsheetstitchpickdialog.cpp
@@ -191,6 +192,8 @@ add_library(Pdf4QtLibGui SHARED
     pdffullscreenwidget.cpp
     pdfsplitviewwidget.h
     pdfsplitviewwidget.cpp
+    pdfstartpagewidget.h
+    pdfstartpagewidget.cpp
     pdfrevisionoverlaywidget.h
     pdfrevisionoverlaywidget.cpp
     pdfplansetwidget.h

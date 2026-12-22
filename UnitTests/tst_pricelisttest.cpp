@@ -64,13 +64,17 @@ private slots:
     void parseDate();
     void catalogNumbers();
     void readCsv();
+    void readCsvInchMarks();
     void readXlsxWrittenByWorkbook();
     void readXlsxSharedStrings();
+    void readXlsxCellFormats();
     void readFile();
     void detectColumns();
     void detectColumnsWithoutHeader();
     void importPrices();
     void importUnits();
+    void importPriceUnitColumns();
+    void importLargeChanges();
     void importNewItems();
     void importDuplicatesAndInvalidRows();
     void importRowDates();
@@ -307,6 +311,28 @@ void PriceListTest::readCsv()
     QVERIFY(PDFPriceListImport::readCsv(QByteArray()).rows.empty());
 }
 
+void PriceListTest::readCsvInchMarks()
+{
+    // Inch marks of a program, which doesn't quote them: nothing is joined, no row is lost
+    const PDFPriceListSheet sheet = PDFPriceListImport::readCsv("Catalog,Description,Price\n"
+                                                                "EMT-34,3/4\" EMT conduit,65.00\n"
+                                                                "PVC-2,2\" PVC,1.10\n"
+                                                                "POLE,\"Pole 4\" square, 20'\",910.00\n"
+                                                                "TAPE,\"Tape 3/4\"\"\",2.50\n"
+                                                                "THHN-10,Wire,0.50\n");
+    QCOMPARE(sheet.rows.size(), size_t(6));
+    QCOMPARE(sheet.rows[1], QStringList({ "EMT-34", "3/4\" EMT conduit", "65.00" }));
+    QCOMPARE(sheet.rows[2], QStringList({ "PVC-2", "2\" PVC", "1.10" }));
+    QCOMPARE(sheet.rows[3], QStringList({ "POLE", "Pole 4\" square, 20'", "910.00" }));
+    QCOMPARE(sheet.rows[4], QStringList({ "TAPE", "Tape 3/4\"", "2.50" }));
+    QCOMPARE(sheet.rows[5], QStringList({ "THHN-10", "Wire", "0.50" }));
+
+    // The separator is found also with a single inch mark in the first lines
+    const PDFPriceListSheet semicolonSheet = PDFPriceListImport::readCsv("Part;Description;Price\nA;2\" PVC;1,10\nB;3\" PVC;2,20\n");
+    QCOMPARE(semicolonSheet.rows.size(), size_t(3));
+    QCOMPARE(semicolonSheet.rows[2], QStringList({ "B", "3\" PVC", "2,20" }));
+}
+
 void PriceListTest::readXlsxWrittenByWorkbook()
 {
     using Cell = PDFXlsxWorkbook::Cell;
@@ -401,7 +427,7 @@ void PriceListTest::readXlsxSharedStrings()
     QCOMPARE(sheet.rows[2], QStringList({ "", "PVC-2", "Conduit", "", "1.15", "46357", "TRUE" }));
     QVERIFY(sheet.rows[3].isEmpty());
     QCOMPARE(sheet.rows[4][1], QString("X1"));
-    QCOMPARE(sheet.rows[4].mid(6), QStringList({ "8.5%", "10%", "0.3" }));     // numbers as they are shown by Excel
+    QCOMPARE(sheet.rows[4].mid(6), QStringList({ "0.085", "0.1", "0.3" }));     // decimals as they are shown by Excel
 
     const PDFPriceListImportSettings settings = PDFPriceListImport::detectSettings(sheet);
     QCOMPARE(settings.headerRow, 1);
@@ -417,6 +443,66 @@ void PriceListTest::readXlsxSharedStrings()
     QCOMPARE(result.changes[0].unitCost, 1.15);
     QCOMPARE(result.changes[0].date, QDate(2026, 12, 1));
     QCOMPARE(result.changes[1].status, PDFPriceListChange::Status::NotInLibrary);
+}
+
+void PriceListTest::readXlsxCellFormats()
+{
+    // 8% typed into Excel is the number 0.08 with a percent format, 6/12 a date and
+    // 3:1 a time: the cells are reported, their values stay as they are stored
+    const QByteArray workbookXml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+        "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">"
+        "<sheets><sheet name=\"Items\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>";
+    const QByteArray relsXml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+        "<Relationship Id=\"rId1\" Type=\"worksheet\" Target=\"worksheets/sheet1.xml\"/>"
+        "</Relationships>";
+    const QByteArray stylesXml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+        "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
+        "<numFmts count=\"4\">"
+        "<numFmt numFmtId=\"164\" formatCode=\"0.0%\"/>"
+        "<numFmt numFmtId=\"165\" formatCode=\"[$-409]d\\-mmm;@\"/>"
+        "<numFmt numFmtId=\"166\" formatCode=\"#,##0.00\\ &quot;days&quot;;[Red]\\-#,##0.00\"/>"
+        "<numFmt numFmtId=\"167\" formatCode=\"[h]:mm\"/>"
+        "</numFmts>"
+        "<cellStyleXfs count=\"1\"><xf numFmtId=\"9\"/></cellStyleXfs>"
+        "<cellXfs count=\"8\">"
+        "<xf numFmtId=\"0\"/><xf numFmtId=\"9\"/><xf numFmtId=\"164\"/><xf numFmtId=\"16\"/>"
+        "<xf numFmtId=\"165\"/><xf numFmtId=\"20\"/><xf numFmtId=\"166\"/><xf numFmtId=\"167\"/>"
+        "</cellXfs></styleSheet>";
+    const QByteArray sheetXml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+        "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>"
+        "<row r=\"1\"><c r=\"A1\" t=\"inlineStr\" s=\"1\"><is><t>Name</t></is></c><c r=\"B1\" t=\"inlineStr\"><is><t>Slope</t></is></c></row>"
+        "<row r=\"2\"><c r=\"A2\" s=\"0\"><v>1</v></c><c r=\"B2\" s=\"1\"><v>0.08</v></c><c r=\"C2\" s=\"2\"><v>0.125</v></c><c r=\"D2\" s=\"3\"><v>46185</v></c></row>"
+        "<row r=\"3\"><c r=\"A3\"><v>2</v></c><c r=\"B3\" s=\"4\"><v>46185</v></c><c r=\"C3\" s=\"5\"><v>0.12569</v></c><c r=\"D3\" s=\"6\"><v>3</v></c><c r=\"E3\" s=\"7\"><v>1.5</v></c><c r=\"F3\" s=\"99\"><v>4</v></c><c r=\"G3\" s=\"1\"/></row>"
+        "</sheetData></worksheet>";
+
+    const QByteArray data = PDFDocxExporter::createZipArchive({ { "xl/workbook.xml", workbookXml },
+                                                                { "xl/_rels/workbook.xml.rels", relsXml },
+                                                                { "xl/styles.xml", stylesXml },
+                                                                { "xl/worksheets/sheet1.xml", sheetXml } }, true);
+
+    std::vector<PDFPriceListSheet> sheets;
+    QString errorMessage;
+    QVERIFY2(PDFPriceListImport::readXlsx(data, sheets, &errorMessage), qPrintable(errorMessage));
+    QCOMPARE(sheets.size(), size_t(1));
+    const PDFPriceListSheet& sheet = sheets[0];
+    QCOMPARE(sheet.rows[1], QStringList({ "1", "0.08", "0.125", "46185" }));
+    using Cells = std::set<std::pair<int, int>>;
+    QCOMPARE(sheet.percentCells, Cells({ { 1, 1 }, { 1, 2 } }));
+    QCOMPARE(sheet.dateCells, Cells({ { 1, 3 }, { 2, 1 }, { 2, 2 }, { 2, 4 } }));
+
+    // A workbook without the styles and a CSV file have no such cells
+    QVERIFY2(PDFPriceListImport::readXlsx(PDFDocxExporter::createZipArchive({ { "xl/workbook.xml", workbookXml },
+                                                                              { "xl/_rels/workbook.xml.rels", relsXml },
+                                                                              { "xl/worksheets/sheet1.xml", sheetXml } }, true), sheets, &errorMessage), qPrintable(errorMessage));
+    QVERIFY(sheets[0].percentCells.empty());
+    QVERIFY(sheets[0].dateCells.empty());
+    QCOMPARE(sheets[0].rows[1], QStringList({ "1", "0.08", "0.125", "46185" }));
+    QVERIFY(PDFPriceListImport::readCsv("Name,Slope\nA,8%\n").percentCells.empty());
 }
 
 void PriceListTest::readFile()
@@ -628,6 +714,61 @@ void PriceListTest::importUnits()
     QCOMPARE(library.findItem("wire-m")->unitCost, 0.45);
     QVERIFY(qAbs(library.findItem("conduit")->unitCost - 0.999744) < 1e-6);
     QCOMPARE(library.findItem("pole")->unitCost, 850.0);
+}
+
+void PriceListTest::importPriceUnitColumns()
+{
+    // "Price UOM" is the unit of the price, not the price, whatever the order of the columns
+    const PDFEstimateLibrary library = createLibrary();
+    for (const char* caption : { "Price UOM", "Price Unit", "Price Per" })
+    {
+        for (const char* unit : { "M", "1000" })
+        {
+            PDFPriceListSheet sheet;
+            sheet.rows = {
+                { "Part", "Description", caption, "Price" },
+                { "THHN-10", "Wire", unit, "480.00" },
+                { "THHN-10X", "Wire", unit, "490.00" },
+            };
+            const PDFPriceListImportSettings settings = PDFPriceListImport::detectSettings(sheet);
+            QCOMPARE(settings.getColumn(PDFPriceListColumn::Unit), 2);
+            QCOMPARE(settings.getColumn(PDFPriceListColumn::Price), 3);
+            const PDFPriceListImportResult result = PDFPriceListImport::createChanges(library, sheet, settings);
+            QCOMPARE(result.changes[0].status, PDFPriceListChange::Status::Updated);
+            QCOMPARE(result.changes[0].unitCost, 0.48);
+            QVERIFY(!result.changes[0].isLargeChange);
+        }
+    }
+
+    // The same caption above prices is the price
+    PDFPriceListSheet sheet;
+    sheet.rows = {
+        { "Part", "Price per Unit" },
+        { "THHN-10", "$0.55" },
+        { "PVC-2", "1.20" },
+    };
+    const PDFPriceListImportSettings settings = PDFPriceListImport::detectSettings(sheet);
+    QCOMPARE(settings.getColumn(PDFPriceListColumn::Price), 1);
+    QCOMPARE(settings.getColumn(PDFPriceListColumn::Unit), -1);
+}
+
+void PriceListTest::importLargeChanges()
+{
+    // A price per thousand without its unit is marked
+    PDFPriceListSheet sheet;
+    sheet.rows = {
+        { "Part", "Price" },
+        { "THHN-10", "480.00" },
+        { "PVC-2", "1.40" },
+        { "SSS-20-4C", "9.10" },
+    };
+    const PDFPriceListImportSettings settings = PDFPriceListImport::detectSettings(sheet);
+    const PDFPriceListImportResult result = PDFPriceListImport::createChanges(createLibrary(), sheet, settings);
+    QCOMPARE(result.changes.size(), size_t(3));
+    QVERIFY(result.changes[0].isLargeChange);
+    QVERIFY(result.changes[0].note.contains("Check the unit"));
+    QVERIFY(!result.changes[1].isLargeChange);
+    QVERIFY(result.changes[2].isLargeChange);
 }
 
 void PriceListTest::importNewItems()

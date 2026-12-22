@@ -1431,7 +1431,11 @@ void PDFSidebarWidget::onSignatureCustomContextMenuRequested(const QPoint& pos)
                 {
                     if (QMessageBox::question(this, tr("Add to Trusted Certificate Store"), tr("Are you sure want to add '%1' to the trusted certificate store?").arg(info.getName(pdf::PDFCertificateInfo::CommonName))) == QMessageBox::Yes)
                     {
-                        if (!m_certificateStore->add(pdf::PDFCertificateEntry::EntryType::User, info))
+                        if (m_certificateStore->add(pdf::PDFCertificateEntry::EntryType::User, info))
+                        {
+                            Q_EMIT trustedCertificatesChanged();
+                        }
+                        else
                         {
                             QMessageBox::critical(this, tr("Trusted Certificate Store Error"), tr("Failed to add certificate to the trusted certificate store."));
                         }
@@ -2077,7 +2081,7 @@ void PDFSidebarWidget::onOutlineActionInheritZoomForAllChapters()
 
     const QMessageBox::StandardButton result = QMessageBox::warning(this,
                                                                     tr("Inherit Zoom for All Chapters"),
-                                                                    tr("%1 link(s) will be fixed to inherit zoom.\n\nDo you want to perform this action?").arg(linksToFix),
+                                                                    tr("%n link(s) will be fixed to inherit zoom.\n\nDo you want to perform this action?", nullptr, int(linksToFix)),
                                                                     QMessageBox::Yes | QMessageBox::No,
                                                                     QMessageBox::No);
     if (result != QMessageBox::Yes)

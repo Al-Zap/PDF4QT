@@ -196,6 +196,9 @@ public:
     /// Cancels the typed text
     void cancelText();
 
+    virtual void commitPendingInput() override { commitText(); }
+    virtual void discardPendingInput() override { cancelText(); }
+
     /// Returns editor of the typed text, or nullptr, if no text is being typed
     QPlainTextEdit* getEditor() const { return m_editor; }
 
@@ -265,6 +268,10 @@ public:
 private:
     bool canHaveOrthogonalMode() const;
     bool isOrthogonalMode() const;
+
+    /// Returns help of the status bar: what to click and how to finish
+    QString getHelpText() const;
+
     bool isCloudType() const;
 
     /// Returns the style used, when the user has not chosen any style for the tool yet

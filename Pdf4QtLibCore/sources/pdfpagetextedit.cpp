@@ -2883,6 +2883,10 @@ PDFPageTextEditor::Result PDFPageTextEditor::replaceText(const std::vector<Edit>
     PDFPageTextEditFallbackFonts fallbackFontsBySource;
     std::set<size_t> editedLines;
 
+    // A form, which is painted several times on the page, has its lines repeated on the page,
+    // but the text is only once in the content of the form. Such text is replaced once.
+    std::map<std::tuple<PDFInteger, qsizetype, qsizetype>, QString> writtenTexts;
+
     for (const Edit& edit : edits)
     {
         if (edit.lineIndex >= m_impl->lines.size())
@@ -2917,13 +2921,23 @@ PDFPageTextEditor::Result PDFPageTextEditor::replaceText(const std::vector<Edit>
             return result;
         }
 
+        const PDFPageTextEditLineData& data = m_impl->lineData[edit.lineIndex];
+        if (!data.segments.empty())
+        {
+            const auto key = std::make_tuple(m_impl->segments[data.segments.front()].source, qsizetype(encodedLine.spliceStart), qsizetype(encodedLine.spliceEnd));
+            const auto [it, isInserted] = writtenTexts.emplace(key, edit.text);
+            if (!isInserted && it->second == edit.text)
+            {
+                continue;
+            }
+        }
+
         if (encodedLine.fallback.isActive)
         {
             result.fallbackLines.push_back(edit.lineIndex);
             result.fallbackFontName = encodedLine.fallback.getName();
         }
 
-        const PDFPageTextEditLineData& data = m_impl->lineData[edit.lineIndex];
         for (size_t i = 0; i < data.segments.size(); ++i)
         {
             const PDFPageTextEditSegment& segment = m_impl->segments[data.segments[i]];
@@ -3008,6 +3022,17 @@ PDFPageTextEditor::Result PDFPageTextEditor::Implementation::writeSplices(std::m
     for (auto& [sourceIndex, sourceSplices] : splices)
     {
         std::sort(sourceSplices.begin(), sourceSplices.end(), [](const auto& l, const auto& r) { return l.start > r.start; });
+
+        // Two changes of the same part of the content would damage the content. It happens, when
+        // a form is painted several times on the page and its repeated text is changed differently.
+        for (size_t i = 1; i < sourceSplices.size(); ++i)
+        {
+            if (sourceSplices[i].end > sourceSplices[i - 1].start || sourceSplices[i].start == sourceSplices[i - 1].start)
+            {
+                result.errorMessage = PDFTranslationContext::tr("The text is drawn several times on the page from one place of the file, its copies can't be changed differently.");
+                return result;
+            }
+        }
 
         QByteArray content = sources[sourceIndex].content;
         for (const Splice& splice : sourceSplices)
@@ -3631,6 +3656,10 @@ PDFPageTextEditor::Result PDFPageTextEditor::replaceAll(const PDFDocument* docum
                 continue;
             }
             pageResult = editor.replaceText(edits);
+            if (!pageResult.success)
+            {
+                errors << pageResult.errorMessage;
+            }
         }
 
         if (pageResult.success && pageResult.document)

@@ -90,6 +90,10 @@ void ScaleDialog::initialize(const DimensionScale& scale, Mode mode)
     ui->nameEdit->setText(effectiveScale.getName());
     ui->descriptionEdit->setText(effectiveScale.getDescription());
 
+    // The scale as the widgets show it (the values are rounded by the spin boxes),
+    // so a scale, which was not touched, is not a changed scale
+    m_originalScale = getWidgetScale();
+
     if (mode == Mode::Calibration)
     {
         setWindowTitle(tr("Calibrate Scale"));
@@ -111,6 +115,12 @@ void ScaleDialog::initialize(const DimensionScale& scale, Mode mode)
     connect(ui->realUnitComboBox, &QComboBox::currentIndexChanged, this, &ScaleDialog::updateResultLabel);
     connect(ui->paperValueSpinBox, &QDoubleSpinBox::valueChanged, this, &ScaleDialog::updateResultLabel);
     connect(ui->realValueSpinBox, &QDoubleSpinBox::valueChanged, this, &ScaleDialog::updateResultLabel);
+
+    // Another ratio under the name of a preset would replace the preset
+    connect(ui->paperUnitComboBox, &QComboBox::currentIndexChanged, this, &ScaleDialog::updatePresetName);
+    connect(ui->realUnitComboBox, &QComboBox::currentIndexChanged, this, &ScaleDialog::updatePresetName);
+    connect(ui->paperValueSpinBox, &QDoubleSpinBox::valueChanged, this, &ScaleDialog::updatePresetName);
+    connect(ui->realValueSpinBox, &QDoubleSpinBox::valueChanged, this, &ScaleDialog::updatePresetName);
 
     updateResultLabel();
 
@@ -183,6 +193,34 @@ void ScaleDialog::updateResultLabel()
     }
 
     ui->resultLabel->setText(tr("Resulting scale: %1").arg(ratio));
+}
+
+void ScaleDialog::updatePresetName()
+{
+    if (m_originalScale.getName().isEmpty())
+    {
+        return;
+    }
+
+    const DimensionScale scale = getWidgetScale();
+    const bool isRatioChanged = scale.isValid() && !scale.hasSameRatio(m_originalScale);
+    if (isRatioChanged && !m_isPresetNameRemoved && scale.getName().compare(m_originalScale.getName(), Qt::CaseInsensitive) == 0)
+    {
+        m_isPresetNameRemoved = true;
+        ui->nameEdit->clear();
+        ui->descriptionEdit->clear();
+        ui->nameEdit->setPlaceholderText(tr("Not the preset '%1' anymore - name it to save a new preset").arg(m_originalScale.getName()));
+    }
+    else if (!isRatioChanged && m_isPresetNameRemoved && scale.isValid())
+    {
+        m_isPresetNameRemoved = false;
+        ui->nameEdit->setPlaceholderText(QString());
+        if (ui->nameEdit->text().trimmed().isEmpty())
+        {
+            ui->nameEdit->setText(m_originalScale.getName());
+            ui->descriptionEdit->setText(m_originalScale.getDescription());
+        }
+    }
 }
 
 void ScaleDialog::setApplyToSheetChoice(bool isThisSheetDefault, int pageNumber)
@@ -260,6 +298,13 @@ QString ScaleDialog::getRegionName() const
 }
 
 DimensionScale ScaleDialog::getScale() const
+{
+    // A name typed after the name of the preset was removed is a decision of the user,
+    // also when it is the name of the preset again (the preset is to be replaced)
+    return m_isPresetNameRemoved ? getWidgetScale() : DimensionScale::createEdited(m_originalScale, getWidgetScale());
+}
+
+DimensionScale ScaleDialog::getWidgetScale() const
 {
     return DimensionScale(ui->paperValueSpinBox->value(),
                           ui->paperUnitComboBox->currentData().toByteArray(),

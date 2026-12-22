@@ -332,6 +332,10 @@ public:
     /// (the command line tool can't print).
     void setPrintHandler(PrintHandler handler) { m_printHandler = std::move(handler); }
 
+    /// Sets all originals of the batch. An output never replaces any of them (an original can lie
+    /// in the output folder under the name of the output of another original), such output is renamed.
+    void setInputFiles(QStringList inputFiles) { m_inputFiles = std::move(inputFiles); }
+
     /// Returns the errors of the settings and of the availability of the OCR engine
     QStringList validate() const;
 
@@ -392,6 +396,9 @@ private:
     /// Files written by the earlier files of the batch. Two originals of the same name
     /// (subfolders) never write into the same output, the later one is always renamed.
     QStringList m_runOutputFiles;
+
+    /// All originals of the batch
+    QStringList m_inputFiles;
 };
 
 }   // namespace pdf

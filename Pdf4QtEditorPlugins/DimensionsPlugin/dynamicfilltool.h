@@ -41,6 +41,9 @@
 /// areas, Ctrl + click removes an area, Shift + click draws a boundary line,
 /// which closes an opening (an entrance of a parking lot). Enter or a double
 /// click creates the area measurements, Backspace undoes the last step.
+/// Islands smaller than 25 square feet at the scale of the sheet
+/// (\p pdf::PDFDynamicFill::getMinimalHoleArea) are not cut out, their count and
+/// area is displayed next to the cursor and in the status bar.
 class DynamicFillTool : public pdf::PDFWidgetTool
 {
     Q_OBJECT
@@ -55,6 +58,17 @@ public:
     /// dimension and a point inside of it, whose scale applies.
     using ValueFormatter = std::function<QString(const Dimension&, QPointF)>;
     void setValueFormatter(ValueFormatter formatter) { m_valueFormatter = qMove(formatter); }
+
+    /// Scale of a place of a sheet: real length of one unit of the page in the
+    /// units of the page (360 for 1 in = 30 ft). The size of the islands, which
+    /// are cut out, follows it.
+    using ScaleProvider = std::function<pdf::PDFReal(pdf::PDFInteger pageIndex, QPointF point)>;
+    void setScaleProvider(ScaleProvider provider) { m_scaleProvider = qMove(provider); }
+
+    /// Count and area (square units of the page) of the small islands of the
+    /// area found so far, which are not cut out
+    size_t getIgnoredIslandCount() const { return m_state.ignoredIslandCount; }
+    pdf::PDFReal getIgnoredIslandArea() const { return m_state.ignoredIslandArea; }
 
     /// Largest gap between the lines of the drawing, which is closed, in points of the page
     pdf::PDFReal getGapTolerance() const { return m_settings.gapTolerance; }
@@ -118,6 +132,8 @@ private:
         std::vector<QPolygonF> boundaries;  ///< Boundary lines drawn by the user
         std::vector<QPointF> clickPoints;   ///< Points of the added areas
         bool isBoundaryOpen = false;        ///< The last boundary line is being drawn
+        size_t ignoredIslandCount = 0;      ///< Small islands of the added areas, which are not cut out
+        pdf::PDFReal ignoredIslandArea = 0.0;   ///< Their area (square units of the page)
     };
 
     /// Returns the geometry of the page, it is created when it is needed for the first time
@@ -130,6 +146,9 @@ private:
     void showMessage(const QString& text);
     QString getStatusText(pdf::PDFDynamicFill::Status status) const;
     QString getCursorText() const;
+
+    /// Text about the small islands, which are not cut out ("2 small islands not cut out (486 sq ft)")
+    QString getIgnoredIslandsText(size_t count, pdf::PDFReal area, pdf::PDFInteger pageIndex, QPointF scalePoint) const;
     void loadSettings();
     void saveSettings() const;
 
@@ -139,6 +158,7 @@ private:
     std::map<pdf::PDFInteger, std::shared_ptr<const pdf::PDFDynamicFill>> m_cache;
     const pdf::PDFDocument* m_cacheDocument = nullptr;
     ValueFormatter m_valueFormatter;
+    ScaleProvider m_scaleProvider;
     QPoint m_mousePosition;
     QPoint m_pressPosition;
     bool m_isPressed = false;

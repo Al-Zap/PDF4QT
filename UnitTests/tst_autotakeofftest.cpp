@@ -22,6 +22,7 @@
 
 #include "pdfautotakeoff.h"
 #include "pdfannotation.h"
+#include "pdfdocumentbuilder.h"
 #include "pdfdocumentreader.h"
 #include "pdfdocumentwriter.h"
 #include "pdfdrawspacecontroller.h"
@@ -74,6 +75,10 @@ private slots:
     void dashesOfOtherDirectionsNotJoined();
     void junctionsSplitRuns();
     void closedRuns();
+    void overlappingLinesTakenOnce();
+    void openingsNotBridged();
+    void secondLines();
+    void measuredPieces();
     void uniteTriangles();
     void uniteWithHoles();
     void hatchOfDots();
@@ -286,6 +291,191 @@ void AutoTakeoffTest::closedRuns()
     QVERIFY(pieces.front().isClosed);
     QCOMPARE(pieces.front().points.size(), size_t(4));
     QVERIFY(std::abs(pieces.front().value - 300.0) < 1e-6);
+}
+
+void AutoTakeoffTest::overlappingLinesTakenOnce()
+{
+    auto getTotal = [](const std::vector<PDFAutoTakeoffPiece>& pieces)
+    {
+        PDFReal total = 0.0;
+        for (const PDFAutoTakeoffPiece& piece : pieces)
+        {
+            total += piece.value;
+        }
+        return total;
+    };
+
+    // A line drawn once whole and once as its two halves is 100 pt, not 200 pt
+    std::vector<PDFAutoTakeoffPiece> pieces = PDFAutoTakeoff::joinLines({ { QPointF(0, 0), QPointF(100, 0) },
+                                                                          { QPointF(0, 0), QPointF(50, 0) },
+                                                                          { QPointF(50, 0), QPointF(100, 0) } }, 0.75, 14.0);
+    QCOMPARE(pieces.size(), size_t(1));
+    QVERIFY(std::abs(pieces.front().value - 100.0) < 1e-6);
+
+    // Lines overlapping in a part of their length: 0 - 100 and 60 - 150 are 150 pt
+    pieces = PDFAutoTakeoff::joinLines({ { QPointF(0, 0), QPointF(100, 0) }, { QPointF(150, 0.2), QPointF(60, 0.1) } }, 0.75, 14.0);
+    QCOMPARE(pieces.size(), size_t(1));
+    QVERIFY2(std::abs(pieces.front().value - 150.0) < 0.5, qPrintable(QString::number(pieces.front().value)));
+
+    // A short line drawn over the middle of a long oblique one, and a third one over both
+    pieces = PDFAutoTakeoff::joinLines({ { QPointF(0, 0), QPointF(300, 400) },
+                                         { QPointF(60, 80), QPointF(180, 240) },
+                                         { QPointF(120, 160), QPointF(240, 320) } }, 0.75, 14.0);
+    QCOMPARE(pieces.size(), size_t(1));
+    QVERIFY2(std::abs(pieces.front().value - 500.0) < 0.5, qPrintable(QString::number(pieces.front().value)));
+
+    // Lines crossing or touching a line do not split it: the stub ends at the line,
+    // the line stays one run (and a parallel line next to it is another run)
+    pieces = PDFAutoTakeoff::joinLines({ { QPointF(0, 0), QPointF(100, 0) },
+                                         { QPointF(50, 0), QPointF(50, 40) },
+                                         { QPointF(20, -30), QPointF(80, 30) },
+                                         { QPointF(0, 3), QPointF(100, 3) } }, 0.75, 14.0);
+    QCOMPARE(pieces.size(), size_t(4));
+    QVERIFY(std::abs(getTotal(pieces) - (100.0 + 40.0 + std::hypot(60.0, 60.0) + 100.0)) < 1e-6);
+}
+
+void AutoTakeoffTest::openingsNotBridged()
+{
+    // A curb with a driveway opening of 8.6 pt (12 ft at 1 in = 100 ft): two runs,
+    // the opening is not a part of the length
+    std::vector<PDFAutoTakeoffPiece> pieces = PDFAutoTakeoff::joinLines({ { QPointF(0, 0), QPointF(100, 0) }, { QPointF(108.6, 0), QPointF(200, 0) } }, 0.75, 14.0);
+    QCOMPARE(pieces.size(), size_t(2));
+    QCOMPARE(pieces[0].gapCount, 0);
+    QCOMPARE(pieces[1].gapCount, 0);
+    QVERIFY(std::abs(pieces[0].value + pieces[1].value - 191.4) < 1e-6);
+
+    // A long curb with three openings
+    pieces = PDFAutoTakeoff::joinLines({ { QPointF(0, 0), QPointF(200, 0) },
+                                         { QPointF(210, 0), QPointF(420, 0) },
+                                         { QPointF(430, 0), QPointF(600, 0) },
+                                         { QPointF(612, 0), QPointF(900, 0) } }, 0.75, 14.0);
+    QCOMPARE(pieces.size(), size_t(4));
+
+    // Two dashes of a dashed line are one run with the gap
+    pieces = PDFAutoTakeoff::joinLines({ { QPointF(0, 0), QPointF(36, 0) }, { QPointF(48, 0), QPointF(84, 0) } }, 0.75, 14.0);
+    QCOMPARE(pieces.size(), size_t(1));
+    QCOMPARE(pieces.front().gapCount, 1);
+    QVERIFY(std::abs(pieces.front().value - 84.0) < 1e-6);
+
+    // A center line (long dash, gap, short dash, gap) is one run
+    std::vector<std::vector<QPointF>> centerLine;
+    for (PDFReal x = 0.0; x < 400.0; x += 60.0)
+    {
+        centerLine.push_back({ QPointF(x, 0), QPointF(x + 40.0, 0) });
+        centerLine.push_back({ QPointF(x + 46.0, 0), QPointF(x + 54.0, 0) });
+    }
+    pieces = PDFAutoTakeoff::joinLines(centerLine, 0.75, 14.0);
+    QCOMPARE(pieces.size(), size_t(1));
+    QVERIFY(PDFAutoTakeoff::isDashedRun(pieces.front()));
+
+    PDFAutoTakeoffPiece piece;
+    piece.value = 200.0;
+    piece.gapCount = 1;
+    piece.gapLength = 8.6;
+    QVERIFY(!PDFAutoTakeoff::isDashedRun(piece));
+    piece.gapCount = 0;
+    piece.gapLength = 0.0;
+    QVERIFY(!PDFAutoTakeoff::isDashedRun(piece));
+}
+
+void AutoTakeoffTest::secondLines()
+{
+    using Helper = AutoTakeoffTestHelper;
+
+    // A curb drawn by its two faces 1.2 pt apart (a 6 in curb at 1 in = 30 ft) with
+    // a corner, another curb 30 pt away, and a short line crossing the curb
+    std::vector<PDFAutoTakeoffPiece> pieces = PDFAutoTakeoff::joinLines({ { QPointF(0, 0), QPointF(200, 0), QPointF(200, 100) },
+                                                                          { QPointF(0, 1.2), QPointF(198.8, 1.2), QPointF(198.8, 100) },
+                                                                          { QPointF(0, 30), QPointF(150, 30) },
+                                                                          { QPointF(100, -20), QPointF(100, 20) } }, 0.75, 14.0);
+    QCOMPARE(pieces.size(), size_t(4));
+    QCOMPARE(PDFAutoTakeoff::markSecondLines(pieces, 4.0), 1);
+
+    PDFReal total = 0.0;
+    for (const PDFAutoTakeoffPiece& piece : pieces)
+    {
+        if (piece.isSecondLine)
+        {
+            // The shorter (inner) face
+            QVERIFY(std::abs(piece.value - 297.6) < 1e-6);
+        }
+        else
+        {
+            total += piece.value;
+        }
+    }
+    QVERIFY(std::abs(total - (300.0 + 150.0 + 40.0)) < 1e-6);
+
+    // Lines farther than the distance are both runs
+    QCOMPARE(PDFAutoTakeoff::markSecondLines(pieces, 1.0), 0);
+    QVERIFY(PDFAutoTakeoff::isAlong({ QPointF(10, 2), QPointF(90, 2) }, false, { QPointF(0, 0), QPointF(100, 0) }, false, 3.0));
+    QVERIFY(!PDFAutoTakeoff::isAlong({ QPointF(10, 2), QPointF(190, 2) }, false, { QPointF(0, 0), QPointF(100, 0) }, false, 3.0));
+    QVERIFY(!PDFAutoTakeoff::isAlong({ QPointF(50, -40), QPointF(50, 40) }, false, { QPointF(0, 0), QPointF(100, 0) }, false, 3.0));
+
+    // The proposal of a page: the second face is marked, the proposal is one curb
+    QByteArray content = "/OC /L0 BDC 0 G 0.5 w 100 100 m 500 100 l S 100 101.5 m 500 101.5 l S EMC\n";
+    const PDFDocument document = Helper::createDocument(content, { "C-CURB" });
+    const PDFAutoTakeoffProposals proposals = PDFAutoTakeoff::findProposals(&document, 0, PDFAutoTakeoffSettings());
+    QCOMPARE(proposals.size(), size_t(1));
+    QCOMPARE(proposals.front().pieces.size(), size_t(2));
+    QCOMPARE(proposals.front().getSecondLineCount(), 1);
+    QVERIFY(!proposals.front().pieces[0].isSecondLine);
+    QVERIFY(proposals.front().pieces[1].isSecondLine);
+
+    PDFAutoTakeoffSettings settings;
+    settings.doubleLineDistance = 0.0;
+    QCOMPARE(PDFAutoTakeoff::findProposals(&document, 0, settings).front().getSecondLineCount(), 0);
+}
+
+void AutoTakeoffTest::measuredPieces()
+{
+    using Helper = AutoTakeoffTestHelper;
+
+    // Three conduits and a filled pad, two conduits and the pad are measured by markups already
+    QByteArray content = "/OC /L0 BDC 1 0 0 RG 1 w 100 100 m 400 100 l 400 300 l S 100 500 m 400 500 l S 100 600 m 400 600 l S EMC\n";
+    content += "/OC /L1 BDC 0 0.6 0 rg 600 100 200 150 re f EMC\n";
+    PDFDocument document = Helper::createDocument(content, { "E-CONDUIT", "P-CONCRETE" });
+
+    PDFAutoTakeoffProposals proposals = PDFAutoTakeoff::findProposals(&document, 0, PDFAutoTakeoffSettings());
+    QCOMPARE(proposals.size(), size_t(2));
+    QCOMPARE(PDFAutoTakeoff::markMeasuredPieces(proposals, &document), 0);
+
+    {
+        PDFDocumentBuilder builder(&document);
+        const PDFObjectReference page = document.getCatalog()->getPage(0)->getPageReference();
+        builder.createAnnotationPolyline(page, QPolygonF({ QPointF(100.1, 100), QPointF(400, 100.2), QPointF(400, 300) }), 1.0, QColor(), Qt::red, "Author", "Conduit", "500 ft",
+                                         AnnotationLineEnding::None, AnnotationLineEnding::None);
+        builder.createAnnotationPolygon(page, QPolygonF({ QPointF(600, 100), QPointF(800, 100), QPointF(800, 250), QPointF(600, 250) }), 1.0, Qt::green, Qt::green, "Author", "Pad", "30000 sq ft");
+
+        // A straight run is measured by a longer polyline along it
+        builder.createAnnotationPolyline(page, QPolygonF({ QPointF(90, 600.3), QPointF(400, 600) }), 1.0, QColor(), Qt::red, "Author", "Conduit", "300 ft",
+                                         AnnotationLineEnding::None, AnnotationLineEnding::None);
+
+        // A markup next to the other conduit, and a line crossing it, do not measure it
+        builder.createAnnotationPolyline(page, QPolygonF({ QPointF(100, 510), QPointF(400, 510) }), 1.0, QColor(), Qt::red, "Author", "Note", QString(),
+                                         AnnotationLineEnding::None, AnnotationLineEnding::None);
+        builder.createAnnotationPolyline(page, QPolygonF({ QPointF(250, 450), QPointF(250, 550) }), 1.0, QColor(), Qt::red, "Author", "Note", QString(),
+                                         AnnotationLineEnding::None, AnnotationLineEnding::None);
+        document = builder.build();
+    }
+
+    QCOMPARE(PDFAutoTakeoff::markMeasuredPieces(proposals, &document), 3);
+    for (const PDFAutoTakeoffProposal& proposal : proposals)
+    {
+        const bool isRun = proposal.kind == PDFAutoTakeoffKind::Run;
+        QCOMPARE(proposal.pieces.size(), size_t(isRun ? 3 : 1));
+        QCOMPARE(proposal.getMeasuredCount(), isRun ? 2 : 1);
+        for (const PDFAutoTakeoffPiece& piece : proposal.pieces)
+        {
+            // The conduit at y = 500 has only a markup next to it
+            QCOMPARE(piece.isMeasured, !isRun || piece.points.front().y() != 500.0);
+        }
+    }
+
+    // Marked again for the document without the markups
+    const PDFDocument plainDocument = Helper::createDocument(content, { "E-CONDUIT", "P-CONCRETE" });
+    QCOMPARE(PDFAutoTakeoff::markMeasuredPieces(proposals, &plainDocument), 0);
+    QCOMPARE(proposals.front().getMeasuredCount(), 0);
 }
 
 void AutoTakeoffTest::uniteTriangles()
@@ -877,6 +1067,24 @@ void AutoTakeoffTest::editorWindow()
     QVERIFY(!findRow("Area", "P-PAVING-HATCH"));
     QVERIFY(findRow("Run", "P-PAVING"));
 
+    // Found again with the markups on the sheet (the dialog asks for it after the
+    // scale is set): the measured pieces are listed, but not checked, and nothing
+    // is created twice
+    QLabel* noteLabel = dialog->findChild<QLabel*>("noteLabel");
+    QVERIFY(noteLabel && noteLabel->isHidden());
+    dialog->findChild<QPushButton*>("findButton")->click();
+    conduitRow = findRow("Run", "E-CONDUIT");
+    pavingRow = findRow("Area", "P-PAVING-HATCH");
+    QVERIFY(conduitRow && pavingRow);
+    QCOMPARE(conduitRow->checkState(0), Qt::Unchecked);
+    QCOMPARE(pavingRow->checkState(0), Qt::Unchecked);
+    QVERIFY2(conduitRow->child(0)->text(0).contains("already measured"), qPrintable(conduitRow->child(0)->text(0)));
+    QVERIFY(pavingRow->child(0)->text(0).contains("already measured"));
+    QVERIFY(!noteLabel->isHidden());
+    QVERIFY(noteLabel->text().contains("measured by a markup already"));
+    QVERIFY(!createButton->isEnabled());
+    QCOMPARE(PDFTakeoffItems::getItemAnnotations(controller->getDocument(), conduit->id).size(), size_t(1));
+
     // Undo removes the markups
     QAction* undoAction = window.findChild<QAction*>("actionUndo");
     QVERIFY(undoAction && undoAction->isEnabled());
@@ -890,6 +1098,7 @@ void AutoTakeoffTest::editorWindow()
     QVERIFY(conduitRow);
     QCOMPARE(conduitRow->text(4), conduit->getPath());
     QCOMPARE(conduitRow->checkState(0), Qt::Checked);
+    QVERIFY(noteLabel->isHidden());
 
     // Unchecked pieces are not created
     conduitRow->setCheckState(0, Qt::Unchecked);

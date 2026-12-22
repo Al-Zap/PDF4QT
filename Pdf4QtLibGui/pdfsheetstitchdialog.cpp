@@ -147,6 +147,7 @@ PDFSheetStitchDialog::PDFSheetStitchDialog(const QStringList& sheetNumbers,
         if (!selectedFileName.isEmpty())
         {
             m_fileNameEdit->setText(selectedFileName);
+            m_confirmedFileName = getFileName();
         }
     });
     connect(m_table, &QTableWidget::itemChanged, this, [this]()
@@ -228,6 +229,11 @@ void PDFSheetStitchDialog::accept()
     if (!m_sourceFileName.isEmpty() && QFileInfo(fileName).absoluteFilePath().compare(QFileInfo(m_sourceFileName).absoluteFilePath(), Qt::CaseInsensitive) == 0)
     {
         QMessageBox::warning(this, windowTitle(), tr("The stitched sheets can't be written over the plan set. Choose another file."));
+        return;
+    }
+
+    if (m_outputFileCheck && !m_outputFileCheck(fileName, fileName == m_confirmedFileName, this))
+    {
         return;
     }
 

@@ -131,6 +131,34 @@ public:
         return isRemoved;
     }
 
+    /// Merges the optional content properties of two documents, whose objects are in the
+    /// storage. The layers of both documents stay in the list of the layers and keep their
+    /// default state, although the base states of the documents are different. The first
+    /// document wins in the entries, which can't be merged (name, creator).
+    static PDFObject mergeOptionalContentProperties(const PDFObjectStorage* storage, const PDFObject& first, const PDFObject& second)
+    {
+        const PDFDictionary* firstDictionary = storage->getDictionaryFromObject(first);
+        const PDFDictionary* secondDictionary = storage->getDictionaryFromObject(second);
+        if (!firstDictionary || !secondDictionary)
+        {
+            return firstDictionary ? storage->getObject(first) : (secondDictionary ? storage->getObject(second) : PDFObject());
+        }
+
+        const std::vector<PDFObject> firstGroups = getArrayItems(storage, firstDictionary->get("OCGs"));
+        const std::vector<PDFObject> secondGroups = getArrayItems(storage, secondDictionary->get("OCGs"));
+
+        PDFDictionaryBuilder result(*firstDictionary);
+        addMissingEntries(result, secondDictionary);
+        result.setEntry(PDFInplaceOrMemoryString("OCGs"), createArray(firstGroups, secondGroups));
+        result.setEntry(PDFInplaceOrMemoryString("D"), mergeOptionalContentConfigurations(storage, storage->getDictionaryFromObject(firstDictionary->get("D")), firstGroups,
+                                                                                          storage->getDictionaryFromObject(secondDictionary->get("D")), secondGroups));
+        if (firstDictionary->hasKey("Configs") && secondDictionary->hasKey("Configs"))
+        {
+            result.setEntry(PDFInplaceOrMemoryString("Configs"), createArray(getArrayItems(storage, firstDictionary->get("Configs")), getArrayItems(storage, secondDictionary->get("Configs"))));
+        }
+        return PDFObject::createDictionary(std::move(result));
+    }
+
     /// Removes the items of the outline, which point to the removed pages. An item with
     /// remaining children is kept without its action.
     static void filterOutlineItems(PDFOutlineItem* item,
@@ -169,6 +197,105 @@ public:
 
             ++i;
         }
+    }
+
+    /// Returns the items of the array (or an empty list, if the object is not an array)
+    static std::vector<PDFObject> getArrayItems(const PDFObjectStorage* storage, const PDFObject& object)
+    {
+        const PDFObject& arrayObject = storage->getObject(object);
+        return arrayObject.isArray() ? std::vector<PDFObject>(arrayObject.getArray()->begin(), arrayObject.getArray()->end()) : std::vector<PDFObject>();
+    }
+
+    static PDFObject createArray(const std::vector<PDFObject>& first, const std::vector<PDFObject>& second)
+    {
+        PDFArrayBuilder builder;
+        for (const std::vector<PDFObject>* items : { &first, &second })
+        {
+            for (const PDFObject& item : *items)
+            {
+                builder.appendItem(item);
+            }
+        }
+        return PDFObject::createArray(std::move(builder));
+    }
+
+    static void addMissingEntries(PDFDictionaryBuilder& result, const PDFDictionary* dictionary)
+    {
+        for (size_t i = 0; i < dictionary->getCount(); ++i)
+        {
+            if (!result.hasKey(dictionary->getKey(i).getString()))
+            {
+                result.setEntry(dictionary->getKey(i), PDFObject(dictionary->getValue(i)));
+            }
+        }
+    }
+
+    /// Merges the default configurations of the layers. A missing configuration is valid,
+    /// all its groups are visible.
+    static PDFObject mergeOptionalContentConfigurations(const PDFObjectStorage* storage,
+                                                        const PDFDictionary* first,
+                                                        const std::vector<PDFObject>& firstGroups,
+                                                        const PDFDictionary* second,
+                                                        const std::vector<PDFObject>& secondGroups)
+    {
+        const PDFDictionaryBuilder emptyDictionary;
+        first = first ? first : emptyDictionary.getDictionary();
+        second = second ? second : emptyDictionary.getDictionary();
+
+        auto isBaseStateOff = [storage](const PDFDictionary* configuration)
+        {
+            const PDFObject& baseState = storage->getObject(configuration->get("BaseState"));
+            return baseState.isName() && baseState.getString() == "OFF";
+        };
+        const bool isFirstOff = isBaseStateOff(first);
+        const bool isSecondOff = isBaseStateOff(second);
+
+        std::vector<PDFObject> on = getArrayItems(storage, second->get("ON"));
+        std::vector<PDFObject> off = getArrayItems(storage, second->get("OFF"));
+        if (isFirstOff != isSecondOff)
+        {
+            // The base state of the first document is used, so the groups of the second
+            // document, which have its base state, must be listed
+            std::vector<PDFObject>& implicitGroups = isSecondOff ? off : on;
+            const std::vector<PDFObject>& explicitGroups = isSecondOff ? on : off;
+            for (const PDFObject& group : secondGroups)
+            {
+                if (std::find(explicitGroups.cbegin(), explicitGroups.cend(), group) == explicitGroups.cend() &&
+                    std::find(implicitGroups.cbegin(), implicitGroups.cend(), group) == implicitGroups.cend())
+                {
+                    implicitGroups.push_back(group);
+                }
+            }
+        }
+
+        PDFDictionaryBuilder result(*first);
+        PDFDictionaryBuilder otherEntries(*second);
+        otherEntries.removeEntry("BaseState");
+        addMissingEntries(result, otherEntries.getDictionary());
+
+        auto setArray = [&result](const char* key, const std::vector<PDFObject>& firstItems, const std::vector<PDFObject>& secondItems)
+        {
+            if (!firstItems.empty() || !secondItems.empty())
+            {
+                result.setEntry(PDFInplaceOrMemoryString(key), createArray(firstItems, secondItems));
+            }
+        };
+        setArray("ON", getArrayItems(storage, first->get("ON")), on);
+        setArray("OFF", getArrayItems(storage, first->get("OFF")), off);
+        for (const char* key : { "Locked", "AS", "RBGroups" })
+        {
+            setArray(key, getArrayItems(storage, first->get(key)), getArrayItems(storage, second->get(key)));
+        }
+
+        // Layers, which are not in the order, are not offered to the user
+        if (first->hasKey("Order") || second->hasKey("Order"))
+        {
+            setArray("Order",
+                     first->hasKey("Order") ? getArrayItems(storage, first->get("Order")) : firstGroups,
+                     second->hasKey("Order") ? getArrayItems(storage, second->get("Order")) : secondGroups);
+        }
+
+        return PDFObject::createDictionary(std::move(result));
     }
 
     /// Returns true, if the destination (array, or dictionary with entry D) points to a removed page
@@ -563,6 +690,9 @@ PDFDocumentManipulator::ProcessedPages PDFDocumentManipulator::collectObjectsAnd
             pdf::PDFObjectReference namesReference;
             pdf::PDFObjectReference ocPropertiesReference;
             pdf::PDFObjectReference outlineReference;
+            pdf::PDFObject directNames;
+            pdf::PDFObject directOCProperties;
+            pdf::PDFObject directOutline;
 
             pdf::PDFObject formObject = document->getCatalog()->getFormObject();
             if (formObject.isReference())
@@ -581,11 +711,20 @@ PDFDocumentManipulator::ProcessedPages PDFDocumentManipulator::collectObjectsAnd
                 {
                     namesReference = namesObject.getReference();
                 }
+                else if (namesObject.isDictionary())
+                {
+                    // Dictionary written directly in the catalog
+                    directNames = namesObject;
+                }
 
                 pdf::PDFObject ocPropertiesObject = catalogDictionary->get("OCProperties");
                 if (ocPropertiesObject.isReference())
                 {
                     ocPropertiesReference = ocPropertiesObject.getReference();
+                }
+                else if (ocPropertiesObject.isDictionary())
+                {
+                    directOCProperties = ocPropertiesObject;
                 }
 
                 pdf::PDFObject outlineObject = catalogDictionary->get("Outlines");
@@ -593,21 +732,25 @@ PDFDocumentManipulator::ProcessedPages PDFDocumentManipulator::collectObjectsAnd
                 {
                     outlineReference = outlineObject.getReference();
                 }
+                else if (outlineObject.isDictionary())
+                {
+                    directOutline = outlineObject;
+                }
             }
 
             if (!namesReference.isValid())
             {
-                namesReference = temporaryBuilder.addObject(pdf::PDFObject());
+                namesReference = temporaryBuilder.addObject(directNames);
             }
 
             if (!ocPropertiesReference.isValid())
             {
-                ocPropertiesReference = temporaryBuilder.addObject(pdf::PDFObject());
+                ocPropertiesReference = temporaryBuilder.addObject(directOCProperties);
             }
 
             if (!outlineReference.isValid())
             {
-                outlineReference = temporaryBuilder.addObject(pdf::PDFObject());
+                outlineReference = temporaryBuilder.addObject(directOutline);
             }
 
             objectsToMerge.insert(objectsToMerge.end(), { acroFormReference, namesReference, ocPropertiesReference, outlineReference });
@@ -656,7 +799,9 @@ PDFDocumentManipulator::ProcessedPages PDFDocumentManipulator::collectObjectsAnd
             acroFormReference = references.back();
             references.pop_back();
 
-            documentBuilder.appendTo(m_mergedObjects[MOT_OCProperties], documentBuilder.getObjectByReference(ocPropertiesReference));
+            documentBuilder.setObject(m_mergedObjects[MOT_OCProperties], PDFDocumentManipulatorHelper::mergeOptionalContentProperties(documentBuilder.getStorage(),
+                                                                                                                                     documentBuilder.getObjectByReference(m_mergedObjects[MOT_OCProperties]),
+                                                                                                                                     documentBuilder.getObjectByReference(ocPropertiesReference)));
             documentBuilder.appendTo(m_mergedObjects[MOT_Form], documentBuilder.getObjectByReference(acroFormReference));
             documentBuilder.mergeNames(m_mergedObjects[MOT_Names], namesReference);
             m_outlines[documentIndex] = outlineReference;

@@ -49,6 +49,7 @@ private slots:
     void test_no_geometry();
     void test_island_cut_out();
     void test_small_island_filled();
+    void test_parking_islands_of_large_lot();
     void test_line_ending_inside_ignored();
     void test_window_grows();
     void test_circle_area();
@@ -219,6 +220,53 @@ void DynamicFillTest::test_small_island_filled()
     result = fill.findRegion(QPointF(150, 150), settings);
     QCOMPARE(result.region.getHoleCount(), size_t(1));
     QVERIFY2(qAbs(result.region.getArea() - (240000.0 - M_PI * 16.0)) < 1.0, qPrintable(QString::number(result.region.getArea())));
+}
+
+void DynamicFillTest::test_parking_islands_of_large_lot()
+{
+    // A lot of 864 x 174 ft at 1 in = 30 ft with islands of 9 x 18 ft and 9 x 36 ft
+    // and a pole symbol. The islands are 0.1 % and 0.2 % of the lot.
+    const pdf::PDFReal unit = 72.0 / 30.0;
+    pdf::PDFDynamicFill fill = createFill(QRectF(0, 0, 2600, 800));
+    addRectangle(fill, QRectF(100, 100, 864 * unit, 174 * unit), true);
+    addRectangle(fill, QRectF(400, 200, 9 * unit, 18 * unit), false);
+    addRectangle(fill, QRectF(900, 200, 9 * unit, 36 * unit), true);
+    QPainterPath symbol;
+    symbol.addEllipse(QPointF(1500, 300), 4, 4);
+    fill.addPath(symbol, QTransform());
+
+    const pdf::PDFReal lotArea = 864 * 174 * unit * unit;
+    const pdf::PDFReal islandsArea = (9 * 18 + 9 * 36) * unit * unit;
+    const pdf::PDFReal symbolArea = M_PI * 16.0;
+
+    // The default settings fill over the islands smaller than a ratio of the area:
+    // the result says how many and how large they are
+    pdf::PDFDynamicFill::Result result = fill.findRegion(QPointF(150, 150), pdf::PDFDynamicFill::Settings());
+    QCOMPARE(result.status, pdf::PDFDynamicFill::Status::Found);
+    QCOMPARE(result.region.getHoleCount(), size_t(0));
+    QCOMPARE(result.ignoredIslandCount, size_t(3));
+    QVERIFY2(qAbs(result.ignoredIslandArea - (islandsArea + symbolArea)) < 1.0, qPrintable(QString::number(result.ignoredIslandArea)));
+    QVERIFY(qAbs(result.region.getArea() - lotArea) < 0.01);
+
+    // The tool cuts the islands out by their size on the ground (25 sq ft): both
+    // islands are cutouts, only the pole symbol stays in the area
+    QCOMPARE(pdf::PDFDynamicFill::getMinimalHoleArea(360.0), 144.0);
+    pdf::PDFDynamicFill::Settings settings;
+    settings.minimalHoleArea = pdf::PDFDynamicFill::getMinimalHoleArea(360.0);
+    settings.minimalHoleAreaRatio = 0.0;
+    result = fill.findRegion(QPointF(150, 150), settings);
+    QCOMPARE(result.status, pdf::PDFDynamicFill::Status::Found);
+    QCOMPARE(result.region.getHoleCount(), size_t(2));
+    QCOMPARE(result.ignoredIslandCount, size_t(1));
+    QVERIFY2(qAbs(result.ignoredIslandArea - symbolArea) < 1.0, qPrintable(QString::number(result.ignoredIslandArea)));
+    QVERIFY2(qAbs(result.region.getArea() - (lotArea - islandsArea)) < 0.01, qPrintable(QString::number(result.region.getArea())));
+
+    // The size of the smallest island follows the scale between 40 and 300 square units
+    QCOMPARE(pdf::PDFDynamicFill::getMinimalHoleArea(1200.0), 40.0);    // 1 in = 100 ft
+    QCOMPARE(pdf::PDFDynamicFill::getMinimalHoleArea(240.0), 300.0);    // 1 in = 20 ft
+    QCOMPARE(pdf::PDFDynamicFill::getMinimalHoleArea(96.0), 300.0);     // 1/8 in = 1 ft
+    QCOMPARE(pdf::PDFDynamicFill::getMinimalHoleArea(0.0), 300.0);      // no scale
+    QVERIFY(qAbs(pdf::PDFDynamicFill::getMinimalHoleArea(480.0) - 81.0) < 1e-9);    // 1 in = 40 ft
 }
 
 void DynamicFillTest::test_line_ending_inside_ignored()

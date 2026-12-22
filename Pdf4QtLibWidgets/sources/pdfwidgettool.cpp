@@ -40,6 +40,7 @@
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QWheelEvent>
+#include <QAbstractSlider>
 #include <QClipboard>
 #include <QMimeData>
 #include <QApplication>
@@ -50,6 +51,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QMessageBox>
+#include <QPointer>
 
 #include <algorithm>
 
@@ -57,6 +59,75 @@
 
 namespace pdf
 {
+
+/// Filter of the events of the application, which is active, when a text is typed
+/// into an editor of a tool. The buttons of the ribbon don't take the focus, so
+/// a loss of the focus is not enough to know that another command is started.
+class PDFWidgetToolPendingInputFilter : public QObject
+{
+public:
+    explicit PDFWidgetToolPendingInputFilter(PDFWidgetTool* tool) :
+        QObject(tool),
+        m_tool(tool)
+    {
+
+    }
+
+    void setEditor(QWidget* editor)
+    {
+        qApp->removeEventFilter(this);
+        m_editor = editor;
+
+        if (editor)
+        {
+            qApp->installEventFilter(this);
+        }
+    }
+
+    bool hasEditor() const { return m_editor; }
+
+    virtual bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        const bool isMousePress = event->type() == QEvent::MouseButtonPress && watched->isWidgetType();
+        const bool isShortcut = event->type() == QEvent::Shortcut;
+
+        if (m_editor && (isMousePress || isShortcut) && !isInputOfEditor(watched))
+        {
+            m_tool->commitPendingInput();
+        }
+
+        return false;
+    }
+
+private:
+    bool isInputOfEditor(QObject* object) const
+    {
+        if (QApplication::activePopupWidget() || QApplication::activeModalWidget())
+        {
+            // Context menu of the editor, list of the fonts, color dialog ...
+            return true;
+        }
+
+        if (qobject_cast<QAbstractSlider*>(object))
+        {
+            // Scrolling of the page doesn't start a command
+            return true;
+        }
+
+        for (; object; object = object->parent())
+        {
+            if (object == m_editor)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    PDFWidgetTool* m_tool;
+    QPointer<QWidget> m_editor;
+};
 
 PDFWidgetTool::PDFWidgetTool(PDFDrawWidgetProxy* proxy, QObject* parent) :
     BaseClass(parent),
@@ -91,6 +162,14 @@ void PDFWidgetTool::setDocument(const PDFModifiedDocument& document)
         // only if whole document is being reset.
         if (document.hasReset())
         {
+            // The text being typed belongs to the old document. It can't be written now,
+            // because the new document would be replaced by the old one with the text.
+            if (m_pendingInputFilter && m_pendingInputFilter->hasEditor() && document)
+            {
+                Q_EMIT messageDisplayRequest(tr("The document was changed by another command, the text being typed was not written."), 8000);
+            }
+
+            discardPendingInput();
             setActive(false);
         }
 
@@ -269,6 +348,21 @@ void PDFWidgetTool::addTool(PDFWidgetTool* tool)
     tool->setActive(isActive());
     connect(tool, &PDFWidgetTool::messageDisplayRequest, this, &PDFWidgetTool::messageDisplayRequest);
     m_toolStack.push_back(tool);
+}
+
+void PDFWidgetTool::setPendingInputEditor(QWidget* editor)
+{
+    if (!m_pendingInputFilter)
+    {
+        if (!editor)
+        {
+            return;
+        }
+
+        m_pendingInputFilter = new PDFWidgetToolPendingInputFilter(this);
+    }
+
+    m_pendingInputFilter->setEditor(editor);
 }
 
 void PDFWidgetTool::removeTool()
@@ -1169,6 +1263,14 @@ void PDFToolManager::setDocument(const PDFModifiedDocument& document)
     }
 }
 
+void PDFToolManager::commitPendingInput()
+{
+    for (PDFWidgetTool* tool : m_tools)
+    {
+        tool->commitPendingInput();
+    }
+}
+
 void PDFToolManager::setActiveTool(PDFWidgetTool* tool)
 {
     PDFWidgetTool* activeTool = getActiveTool();
@@ -1862,7 +1964,26 @@ void PDFPickTool::setActiveImpl(bool active)
     {
         buildSnapData();
 
-        Q_EMIT messageDisplayRequest(tr("Use key 'C' to show/hide large cross."), 15000);
+        // General help of the picking, the tools using it can show their own
+        // message after they activate it
+        switch (m_mode)
+        {
+            case Mode::Points:
+                Q_EMIT messageDisplayRequest(tr("Click a point of the page. Esc stops the tool, C shows a large cross."), 15000);
+                break;
+
+            case Mode::Rectangles:
+                Q_EMIT messageDisplayRequest(tr("Drag a rectangle, or click two opposite corners. Esc stops the tool."), 15000);
+                break;
+
+            case Mode::Pages:
+                Q_EMIT messageDisplayRequest(tr("Click a page. Esc stops the tool."), 15000);
+                break;
+
+            case Mode::Images:
+                Q_EMIT messageDisplayRequest(tr("Click an image. Esc stops the tool."), 15000);
+                break;
+        }
     }
     else
     {

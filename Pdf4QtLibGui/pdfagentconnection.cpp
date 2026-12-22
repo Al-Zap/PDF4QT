@@ -27,6 +27,7 @@
 #include "pdfdocumentbuilder.h"
 #include "pdfdrawwidget.h"
 #include "pdfeditormainwindow.h"
+#include "pdflongoperation.h"
 #include "pdfplugin.h"
 #include "pdfprogramcontroller.h"
 #include "pdfutils.h"
@@ -284,6 +285,24 @@ pdf::PDFAssistantTools PDFAgentController::getAgentTools()
             }
         }
     }
+
+    if (pdf::PDFLongOperation::isAnyRunning())
+    {
+        // A command of the editor works with the document, its result replaces the
+        // document, so a change made meanwhile would be lost.
+        for (pdf::PDFAssistantTool& tool : tools)
+        {
+            if (tool.mainThread || tool.asyncHandler)
+            {
+                tool.asyncHandler = nullptr;
+                tool.handler = [](pdf::PDFAssistantToolContext&, const QJsonObject&)
+                {
+                    return pdf::PDFAssistantToolResult::createError(QStringLiteral("The editor is working on a long command. Try it again, when the command is finished."));
+                };
+            }
+        }
+    }
+
     return tools;
 }
 

@@ -23,6 +23,7 @@
 
 #include "pdfmarkuplegend.h"
 #include "pdfmarkupslist.h"
+#include "pdfannotationmanipulator.h"
 #include "pdfmarkupcolumns.h"
 #include "pdfannotation.h"
 #include "pdfdocumentbuilder.h"
@@ -74,6 +75,7 @@ private slots:
     void symbols();
     void placeAndUpdate();
     void sheetAndDocumentScope();
+    void copiedToAnotherSheet();
     void rotatedPage();
     void customColumns();
     void settingsStoredAndRead();
@@ -575,6 +577,42 @@ void MarkupLegendTest::sheetAndDocumentScope()
     document = legendBuilder.build();
     QVERIFY(getContents(document, documentLegend).contains("A1\t2"));
     QVERIFY(getContents(document, sheetLegend).contains("A1\t1"));
+}
+
+void MarkupLegendTest::copiedToAnotherSheet()
+{
+    // A legend of the sheet is copied to the other sheet (Copy to Multiple Pages), the
+    // copy shares the appearance stream, but it shows the markups of its own sheet
+    const TestDocument test = createTestDocument();
+    PDFObjectReference legend;
+    PDFDocument document = placeLegend(test.document, 0, QPointF(50, 700), PDFMarkupLegendSettings(), &legend);
+    const QByteArray content = getLegendContent(document, legend);
+
+    PDFDocumentBuilder copyBuilder(&document);
+    const PDFObjectReference copy = PDFAnnotationManipulator::copyAnnotation(&copyBuilder, legend, test.page2);
+    document = copyBuilder.build();
+    QCOMPARE(getLegendContent(document, copy), content);
+
+    PDFDocumentBuilder legendBuilder(&document);
+    QCOMPARE(PDFMarkupLegend::updateLegends(&legendBuilder, &document), 1);
+    document = legendBuilder.build();
+    QCOMPARE(getLegendContent(document, legend), content);
+    QVERIFY(getContents(document, legend).contains("Trench"));
+    QVERIFY(!getContents(document, copy).contains("Trench"));
+    QVERIFY(getLegendContent(document, copy) != content);
+    const QByteArray copyContent = getLegendContent(document, copy);
+
+    // Both legends are up to date now, the next change of a sheet changes only its legend
+    PDFDocumentBuilder unchangedBuilder(&document);
+    QCOMPARE(PDFMarkupLegend::updateLegends(&unchangedBuilder, &document), 0);
+    PDFDocumentBuilder removeBuilder(&document);
+    removeBuilder.removeAnnotation(test.page, test.trench);
+    document = removeBuilder.build();
+    PDFDocumentBuilder nextBuilder(&document);
+    QCOMPARE(PDFMarkupLegend::updateLegends(&nextBuilder, &document), 1);
+    document = nextBuilder.build();
+    QVERIFY(getLegendContent(document, legend) != content);
+    QCOMPARE(getLegendContent(document, copy), copyContent);
 }
 
 void MarkupLegendTest::rotatedPage()

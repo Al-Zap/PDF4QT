@@ -22,8 +22,10 @@
 
 
 #include "pdfestimatorwindow.h"
+#include "pdfstartpagewidget.h"
 #include "pdfpolecountsdialog.h"
 #include "pdfplansetwidget.h"
+#include "pdflongoperation.h"
 #include "pdfmarkupslistwidget.h"
 #include "pdfestimatelibrarydialog.h"
 #include "pdfestimateworksheetdialog.h"
@@ -339,6 +341,7 @@ PDFEstimatorMainWindow::PDFEstimatorMainWindow(QWidget* parent) :
     m_importPriceListButton(new QPushButton(tr("Import Price List..."), m_guideFrame)),
     m_priceRowsButton(new QPushButton(tr("Price Takeoff Rows..."), m_guideFrame)),
     m_guidePriceLibraryButton(new QPushButton(tr("Price Library..."), m_guideFrame)),
+    m_restoreLibraryButton(new QPushButton(tr("Restore the Last Backup"), m_guideFrame)),
     m_fileSystemWatcher(new QFileSystemWatcher(this)),
     m_reloadTimer(new QTimer(this))
 {
@@ -395,8 +398,24 @@ PDFEstimatorMainWindow::PDFEstimatorMainWindow(QWidget* parent) :
 
         m_recentJobsList = new QListWidget(m_startWidget);
         m_recentJobsList->setObjectName("estimatorRecentJobsList");
-        m_recentJobsList->setToolTip(tr("Double-click a job to open it"));
-        connect(m_recentJobsList, &QListWidget::itemActivated, this, [this](QListWidgetItem* item) { openRecentFile(item->data(Qt::UserRole).toString()); });
+        m_recentJobsList->setItemDelegate(new PDFFileListDelegate(m_recentJobsList));
+        m_recentJobsList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        m_recentJobsList->setMouseTracking(true);
+        m_recentJobsList->viewport()->setCursor(Qt::PointingHandCursor);
+        connect(m_recentJobsList, &QListWidget::itemClicked, this, [this](QListWidgetItem* item)
+        {
+            // The list is cleared by the opened job, so the job is opened after the click is processed.
+            // Some styles activate the item by the same click.
+            const QString fileName = item->data(PDFFileListDelegate::FileNameRole).toString();
+            QMetaObject::invokeMethod(this, [this, fileName]()
+            {
+                if (m_planSetWidget->getPlanSet().isEmpty())
+                {
+                    openRecentFile(fileName);
+                }
+            }, Qt::QueuedConnection);
+        });
+        connect(m_recentJobsList, &QListWidget::itemActivated, this, [this](QListWidgetItem* item) { openRecentFile(item->data(PDFFileListDelegate::FileNameRole).toString()); });
 
         QHBoxLayout* openLayout = new QHBoxLayout();
         openLayout->addWidget(openButton);
@@ -428,6 +447,9 @@ PDFEstimatorMainWindow::PDFEstimatorMainWindow(QWidget* parent) :
     m_priceRowsButton->setObjectName("estimatorPriceRowsButton");
     m_guidePriceLibraryButton->setObjectName("estimatorGuidePriceLibraryButton");
     QHBoxLayout* guideButtonsLayout = new QHBoxLayout();
+    m_restoreLibraryButton->setObjectName("estimatorRestoreLibraryButton");
+    m_restoreLibraryButton->setToolTip(tr("The price library before its last change is used again, the damaged file is kept under another name"));
+    guideButtonsLayout->addWidget(m_restoreLibraryButton);
     guideButtonsLayout->addWidget(m_loadStarterButton);
     guideButtonsLayout->addWidget(m_priceRowsButton);
     guideButtonsLayout->addWidget(m_importPriceListButton);
@@ -437,6 +459,7 @@ PDFEstimatorMainWindow::PDFEstimatorMainWindow(QWidget* parent) :
     guideLayout->addWidget(m_guideLabel);
     guideLayout->addLayout(guideButtonsLayout);
     m_guideFrame->hide();
+    connect(m_restoreLibraryButton, &QPushButton::clicked, this, &PDFEstimatorMainWindow::restorePriceLibrary);
     connect(m_loadStarterButton, &QPushButton::clicked, this, &PDFEstimatorMainWindow::loadStarterLibrary);
     connect(m_importPriceListButton, &QPushButton::clicked, this, &PDFEstimatorMainWindow::importPriceList);
     connect(m_priceRowsButton, &QPushButton::clicked, this, &PDFEstimatorMainWindow::priceTakeoffRows);
@@ -542,11 +565,8 @@ PDFEstimatorMainWindow::PDFEstimatorMainWindow(QWidget* parent) :
     });
     connect(m_detailsCheckBox, &QCheckBox::toggled, this, &PDFEstimatorMainWindow::setDetailsVisible);
     connect(m_fileSystemWatcher, &QFileSystemWatcher::fileChanged, this, &PDFEstimatorMainWindow::onFileChanged);
-    connect(m_reloadTimer, &QTimer::timeout, this, [this]()
-    {
-        updateWatchedFiles();
-        m_planSetWidget->refresh();
-    });
+    connect(m_fileSystemWatcher, &QFileSystemWatcher::directoryChanged, this, &PDFEstimatorMainWindow::onFileChanged);
+    connect(m_reloadTimer, &QTimer::timeout, this, &PDFEstimatorMainWindow::reloadJob);
 
     QSettings settings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName());
     restoreGeometry(settings.value("Estimator/Geometry").toByteArray());
@@ -575,13 +595,13 @@ void PDFEstimatorMainWindow::createActions()
     QAction* saveAction = fileMenu->addAction(tr("&Save Job"), this, [this]() { saveJob(false); });
     saveAction->setObjectName("actionEstimatorSave");
     saveAction->setShortcut(QKeySequence::Save);
-    saveAction->setToolTip(tr("Save the job (files, takeoff items, job values and the estimate worksheet) into the set file"));
+    saveAction->setToolTip(tr("Save the job (files, takeoff items, job values and the job details) into the set file"));
     fileMenu->addAction(tr("Save Job &As..."), this, [this]() { saveJob(true); })->setObjectName("actionEstimatorSaveAs");
     m_recentFilesMenu = fileMenu->addMenu(tr("Open &Recent"));
     m_recentFilesMenu->setObjectName("menuEstimatorRecentFiles");
     connect(m_recentFilesMenu, &QMenu::aboutToShow, this, &PDFEstimatorMainWindow::updateRecentFilesMenu);
     fileMenu->addSeparator();
-    QAction* reloadAction = fileMenu->addAction(tr("&Reload Takeoff"), m_planSetWidget, &PDFPlanSetWidget::refresh);
+    QAction* reloadAction = fileMenu->addAction(tr("&Reload Takeoff"), this, &PDFEstimatorMainWindow::reloadJob);
     reloadAction->setObjectName("actionEstimatorReload");
     reloadAction->setShortcut(QKeySequence::Refresh);
     reloadAction->setToolTip(tr("Read the takeoff of the PDF files again (files saved by the editor are read again automatically)"));
@@ -603,9 +623,9 @@ void PDFEstimatorMainWindow::createActions()
     priceRowsAction->setToolTip(tr("Pick the assemblies pricing the takeoff rows, which have no price"));
     estimateMenu->addAction(tr("P&oles, Bases and Heads..."), this, &PDFEstimatorMainWindow::showPoleCounts)->setObjectName("actionEstimatorPoleCounts");
     estimateMenu->addAction(tr("&Circuits and Wire Sizes..."), this, &PDFEstimatorMainWindow::showCircuitSizes)->setObjectName("actionEstimatorCircuitSizes");
-    QAction* worksheetAction = estimateMenu->addAction(tr("Estimate &Worksheet..."), m_planSetWidget, &PDFPlanSetWidget::onEditWorksheetTriggered);
+    QAction* worksheetAction = estimateMenu->addAction(tr("&Job Details..."), m_planSetWidget, &PDFPlanSetWidget::onEditWorksheetTriggered);
     worksheetAction->setObjectName("actionEstimatorWorksheet");
-    worksheetAction->setToolTip(tr("Estimate worksheet of the job: lines not on the plan, quantities and prices of this job, alternates, markups, bond, contingency and the bid"));
+    worksheetAction->setToolTip(tr("Everything special about this job: lines not on the plan, quantities and prices of this job, alternates, markups, bond, contingency and the bid"));
     QAction* reportsAction = estimateMenu->addAction(tr("&Reports..."), this, &PDFEstimatorMainWindow::showReports);
     reportsAction->setObjectName("actionEstimatorReports");
     reportsAction->setToolTip(tr("Reports from templates - material list, labor summary, quantities by sheet, space or phase, estimate - as PDF or Excel"));
@@ -831,8 +851,7 @@ void PDFEstimatorMainWindow::updateStartPage()
     {
         const QFileInfo fileInfo(fileName);
         const bool isJob = fileInfo.suffix().compare(pdf::PDFPlanSet::getFileSuffix(), Qt::CaseInsensitive) == 0;
-        QListWidgetItem* item = new QListWidgetItem(QString("%1    %2").arg(fileInfo.completeBaseName(), QDir::toNativeSeparators(fileInfo.absolutePath())), m_recentJobsList);
-        item->setData(Qt::UserRole, fileName);
+        QListWidgetItem* item = PDFFileListDelegate::addFile(m_recentJobsList, fileName, fileInfo.completeBaseName());
         item->setToolTip(isJob ? tr("Job: %1").arg(QDir::toNativeSeparators(fileName)) : tr("PDF plan: %1").arg(QDir::toNativeSeparators(fileName)));
         if (!fileInfo.exists())
         {
@@ -991,7 +1010,7 @@ void PDFEstimatorMainWindow::updateEstimate()
     // Check of the quote, as the proposal does it
     m_checkIssues.clear();
     const pdf::PDFPlanSet& planSet = m_planSetWidget->getPlanSet();
-    if (!planSet.isEmpty() && !m_planSetWidget->isRefreshing())
+    if (!planSet.isEmpty())
     {
         const pdf::PDFWorksheetJob job = planSet.getJob().worksheet.job.withWording(pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName).quoteWording);
         m_checkIssues = pdf::PDFQuoteCheck::check(planSet.getJob().worksheet.calculate(m_estimate), job, m_planSetWidget->getQuoteCheckInputs());
@@ -1290,7 +1309,7 @@ void PDFEstimatorMainWindow::onEstimateContextMenu(const QPoint& point)
             menu.addAction(tr("Edit Assembly '%1'...").arg(line.assemblyName), this, [this, line]() { editPriceLibrary(&line); });
         }
         menu.addAction(tr("Change Quantity or Price for This Job..."), m_planSetWidget, &PDFPlanSetWidget::onEditWorksheetTriggered)
-            ->setToolTip(tr("The estimate worksheet changes this job only, the price library stays as it is"));
+            ->setToolTip(tr("Job Details change this job only, the price library stays as it is"));
         menu.addSeparator();
     }
     menu.addAction(tr("Open All Rows"), this, [this]() { setDetailsVisible(true); });
@@ -1343,7 +1362,7 @@ QWidget* PDFEstimatorMainWindow::createStepBar()
 
     m_stepButtons[size_t(Step::Plans)]->setToolTip(tr("The PDF files of the job and their takeoff, counted and measured in PDF4QT Editor"));
     m_stepButtons[size_t(Step::Prices)]->setToolTip(tr("Every takeoff item needs an assembly of the price library with real prices"));
-    m_stepButtons[size_t(Step::JobDetails)]->setToolTip(tr("Estimate worksheet of this job: lines not on the plan, quantities and prices of this job, alternates and options, "
+    m_stepButtons[size_t(Step::JobDetails)]->setToolTip(tr("Everything special about this job: lines not on the plan, quantities and prices of this job, alternates and options, "
                                                            "markups, bond and contingency, and the texts of the proposal"));
     m_stepButtons[size_t(Step::Check)]->setToolTip(tr("What to look at before the quote goes out"));
     m_stepButtons[size_t(Step::Quote)]->setToolTip(tr("Proposal as a PDF file, the quote text for QuickBooks, the bid and the estimate in Excel, reports"));
@@ -1373,11 +1392,15 @@ void PDFEstimatorMainWindow::updateSteps()
     StepInfo& plans = m_stepInfos[size_t(Step::Plans)];
     if (isEmpty)
     {
-        plans = { StepState::ToDo, tr("Open the plans with the takeoff") };
+        plans = { StepState::ToDo, tr("Open the plans") };
     }
     else if (m_planSetWidget->isRefreshing())
     {
         plans = { StepState::ToDo, tr("Reading the plans...") };
+    }
+    else if (!m_estimate.unreadFiles.isEmpty())
+    {
+        plans = { StepState::Attention, tr("%1 of %2 file(s) can't be read").arg(m_estimate.unreadFiles.size()).arg(planSet.getFileCount()) };
     }
     else if (markupCount == 0)
     {
@@ -1390,7 +1413,11 @@ void PDFEstimatorMainWindow::updateSteps()
 
     // Prices
     StepInfo& prices = m_stepInfos[size_t(Step::Prices)];
-    if (libraryEmpty)
+    if (!pdf::PDFEstimateLibrary::getFileError(m_estimateLibraryFileName).isEmpty())
+    {
+        prices = { StepState::Attention, tr("The price library can't be read") };
+    }
+    else if (libraryEmpty)
     {
         prices = { StepState::Attention, tr("The price library is empty") };
     }
@@ -1438,6 +1465,10 @@ void PDFEstimatorMainWindow::updateSteps()
     if (isEmpty)
     {
         check = { StepState::Disabled, tr("Before sending") };
+    }
+    else if (m_planSetWidget->isRefreshing())
+    {
+        check = { StepState::ToDo, tr("Reading the plans...") };
     }
     else if (errorCount > 0)
     {
@@ -1596,7 +1627,7 @@ void PDFEstimatorMainWindow::showQuoteCheck()
     {
         addButton(tr("Fix Prices..."), "estimatorQuoteCheckPricesButton", tr("Pick the assemblies of the items without a price, or enter the real prices in the price library"), Action::Prices);
     }
-    addButton(tr("Job Details..."), "estimatorQuoteCheckWorksheetButton", tr("Addenda, open questions, drawings and revision, not-to-exceed quantities and excluded lines are in the estimate worksheet"), Action::Worksheet);
+    addButton(tr("Job Details..."), "estimatorQuoteCheckWorksheetButton", tr("Addenda, open questions, drawings and revision, not-to-exceed quantities and excluded lines are in the job details"), Action::Worksheet);
     addButton(tr("Plans and Takeoff"), "estimatorQuoteCheckPlansButton", tr("Sheets, markups and counts of the job"), Action::Plans);
     addButton(tr("Write Proposal..."), "estimatorQuoteCheckProposalButton", tr("Proposal as a PDF file"), Action::Proposal);
     connect(buttonBox, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
@@ -1645,9 +1676,9 @@ bool PDFEstimatorMainWindow::copyQuoteText()
     }
 
     const pdf::PDFWorksheetResult bid = planSet.getJob().worksheet.calculate(m_estimate);
-    if (bid.hasPlaceholders())
+    if (!bid.isFinalQuoteAllowed())
     {
-        QMessageBox::warning(this, tr("Copy Quote Text"), bid.getPlaceholderError());
+        QMessageBox::warning(this, tr("Copy Quote Text"), bid.getFinalQuoteError());
         return false;
     }
 
@@ -1703,6 +1734,11 @@ void PDFEstimatorMainWindow::updateSummary()
 
     // What needs attention
     QStringList warnings;
+    if (!m_estimate.unreadFiles.isEmpty())
+    {
+        warnings << (m_planSetWidget->isRefreshing() ? tr("The plans are being read...") : pdf::PDFEstimator::getUnreadFilesError(m_estimate.unreadFiles).toHtmlEscaped());
+    }
+
     if (m_estimate.unpricedCount > 0)
     {
         warnings << tr("%n takeoff item(s) without a price - <a href=\"prices\">pick their prices</a>", nullptr, m_estimate.unpricedCount);
@@ -1746,6 +1782,11 @@ void PDFEstimatorMainWindow::updateTotal()
     else
     {
         text = tr("Total: %1").arg(pdf::PDFEstimator::formatCurrency(m_estimate.total));
+        if (!m_estimate.unreadFiles.isEmpty() && !m_planSetWidget->isRefreshing())
+        {
+            text += QStringLiteral("    ") + tr("Without the takeoff of %n plan file(s), which can't be read", nullptr, int(m_estimate.unreadFiles.size()));
+        }
+
         if (m_estimate.laborHours > 0.0)
         {
             text += QStringLiteral("    ") + tr("Labor: %1 hr").arg(pdf::PDFMarkupsList::formatValue(m_estimate.laborHours));
@@ -1779,6 +1820,8 @@ void PDFEstimatorMainWindow::updateGuide()
     const bool libraryEmpty = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName).isEmpty();
     const std::vector<PDFPriceTakeoffDialog::Row> unpricedRows = PDFPriceTakeoffDialog::getUnpricedRows(m_estimate);
 
+    const QString libraryError = pdf::PDFEstimateLibrary::getFileError(m_estimateLibraryFileName);
+
     if (planSet.isEmpty() || (!libraryEmpty && unpricedRows.empty()))
     {
         m_guideFrame->hide();
@@ -1786,7 +1829,12 @@ void PDFEstimatorMainWindow::updateGuide()
     }
 
     QString text;
-    if (libraryEmpty)
+    if (!libraryError.isEmpty())
+    {
+        text = tr("<b>%1</b> Nothing is written into the file, so your prices are not lost. Put back an older version of the file "
+                  "(OneDrive keeps the version history of its files) or restore the last backup of the program.").arg(libraryError.toHtmlEscaped());
+    }
+    else if (libraryEmpty)
     {
         text = tr("<b>The estimate is $0, because your price library is empty.</b> The takeoff is read, but nothing has a price yet. "
                   "Load the site lighting and electrical starter library (poles, fixtures, conduit and wire, trenching, bores, handholes, "
@@ -1811,8 +1859,10 @@ void PDFEstimatorMainWindow::updateGuide()
     }
 
     m_guideLabel->setText(text);
-    m_loadStarterButton->setVisible(libraryEmpty);
-    m_importPriceListButton->setVisible(libraryEmpty);
+    m_restoreLibraryButton->setVisible(!libraryError.isEmpty() && pdf::PDFEstimateLibrary::hasBackup(m_estimateLibraryFileName));
+    m_guidePriceLibraryButton->setVisible(libraryError.isEmpty());
+    m_loadStarterButton->setVisible(libraryEmpty && libraryError.isEmpty());
+    m_importPriceListButton->setVisible(libraryEmpty && libraryError.isEmpty());
     m_priceRowsButton->setVisible(!libraryEmpty);
     m_loadStarterButton->setDefault(libraryEmpty);
     m_priceRowsButton->setDefault(!libraryEmpty);
@@ -1830,8 +1880,39 @@ void PDFEstimatorMainWindow::setPriceLibrary(const pdf::PDFEstimateLibrary& libr
     m_planSetWidget->updateJobView();
 }
 
+bool PDFEstimatorMainWindow::checkPriceLibraryFile()
+{
+    const QString errorMessage = pdf::PDFEstimateLibrary::getFileError(m_estimateLibraryFileName);
+    if (errorMessage.isEmpty())
+    {
+        return true;
+    }
+
+    // An empty library would be edited and written over the prices of the user
+    QMessageBox::critical(this, tr("Price Library"), tr("%1\n\nPut back an older version of the file, or restore the last backup of the program (button above the estimate).").arg(errorMessage));
+    return false;
+}
+
+void PDFEstimatorMainWindow::restorePriceLibrary()
+{
+    if (!pdf::PDFEstimateLibrary::restoreBackup(m_estimateLibraryFileName))
+    {
+        QMessageBox::critical(this, tr("Price Library"), tr("The backup of the price library can't be restored."));
+        return;
+    }
+
+    updateEstimate();
+    m_planSetWidget->updateJobView();
+    statusBar()->showMessage(tr("The price library has been restored from its last backup - check the prices changed most recently."), 15000);
+}
+
 bool PDFEstimatorMainWindow::loadStarterLibrary()
 {
+    if (!checkPriceLibraryFile())
+    {
+        return false;
+    }
+
     const pdf::PDFTakeoffTemplates templates = pdf::PDFTakeoffTemplateManager::getBuiltInTemplates();
     if (templates.empty())
     {
@@ -1840,7 +1921,15 @@ bool PDFEstimatorMainWindow::loadStarterLibrary()
 
     const pdf::PDFTakeoffTemplate& starter = templates.front();
     pdf::PDFEstimateLibrary library = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName);
-    pdf::PDFTakeoffItemLibrary takeoffItems = pdf::PDFTakeoffItemLibrary::load(m_takeoffItemLibraryFileName);
+    bool isTakeoffItemsRead = false;
+    pdf::PDFTakeoffItemLibrary takeoffItems = pdf::PDFTakeoffItemLibrary::load(m_takeoffItemLibraryFileName, &isTakeoffItemsRead);
+    if (!isTakeoffItemsRead)
+    {
+        // A damaged file is not replaced by the starter items only
+        QMessageBox::critical(this, tr("Load Starter Library"), tr("The takeoff items can't be read, the starter library has not been loaded. The file is probably damaged - put back an older version of it."));
+        return false;
+    }
+
     const pdf::PDFTakeoffTemplateApplyResult result = pdf::PDFTakeoffTemplateManager::apply(starter, takeoffItems, library, false);
 
     // The takeoff items are written first, so a failure leaves the price library as it was
@@ -1859,6 +1948,11 @@ bool PDFEstimatorMainWindow::loadStarterLibrary()
 
 void PDFEstimatorMainWindow::priceTakeoffRows()
 {
+    if (!checkPriceLibraryFile())
+    {
+        return;
+    }
+
     const std::vector<PDFPriceTakeoffDialog::Row> rows = PDFPriceTakeoffDialog::getUnpricedRows(m_estimate);
     if (rows.empty())
     {
@@ -1866,7 +1960,8 @@ void PDFEstimatorMainWindow::priceTakeoffRows()
         return;
     }
 
-    PDFPriceTakeoffDialog dialog(pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName), rows, this);
+    PDFPriceTakeoffDialog dialog(pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName), rows, this,
+                                 [this](const pdf::PDFEstimateLibrary& library) { return m_planSetWidget->calculateEstimate(library); });
     if (dialog.exec() == QDialog::Accepted && dialog.getPricedRowCount() > 0)
     {
         setPriceLibrary(dialog.getLibrary());
@@ -1875,6 +1970,11 @@ void PDFEstimatorMainWindow::priceTakeoffRows()
 
 void PDFEstimatorMainWindow::importPriceList()
 {
+    if (!checkPriceLibraryFile())
+    {
+        return;
+    }
+
     PDFEstimateLibraryDialog dialog(pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName), this);
     QMetaObject::invokeMethod(&dialog, &PDFEstimateLibraryDialog::startPriceListImport, Qt::QueuedConnection);
     if (dialog.exec() == QDialog::Accepted)
@@ -1885,6 +1985,11 @@ void PDFEstimatorMainWindow::importPriceList()
 
 void PDFEstimatorMainWindow::editPriceLibrary(const pdf::PDFEstimateLine* line)
 {
+    if (!checkPriceLibraryFile())
+    {
+        return;
+    }
+
     PDFEstimateLibraryDialog dialog(pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName), this);
     if (line)
     {
@@ -1916,6 +2021,11 @@ void PDFEstimatorMainWindow::showCircuitSizes()
 void PDFEstimatorMainWindow::showReports()
 {
     const pdf::PDFPlanSet& planSet = m_planSetWidget->getPlanSet();
+    if (!m_estimate.unreadFiles.isEmpty())
+    {
+        QMessageBox::warning(this, tr("Reports"), pdf::PDFEstimator::getUnreadFilesError(m_estimate.unreadFiles));
+    }
+
     const pdf::PDFEstimateLibrary library = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName);
     PDFReportDialog dialog(m_planSetWidget->getPricedMarkups(library), library, planSet.isEmpty() ? QString() : planSet.getDisplayName(), m_reportLibraryFileName, this);
     dialog.exec();
@@ -1968,7 +2078,7 @@ QString PDFEstimatorMainWindow::getEstimateLibraryFileName() const
 
 void PDFEstimatorMainWindow::closeEvent(QCloseEvent* event)
 {
-    if (!askToSaveChanges())
+    if (pdf::PDFLongOperation::isAnyRunning() || !askToSaveChanges())
     {
         event->ignore();
         return;
@@ -2040,20 +2150,45 @@ void PDFEstimatorMainWindow::onFileChanged(const QString& fileName)
     m_reloadTimer->start();
 }
 
+void PDFEstimatorMainWindow::reloadJob()
+{
+    updateWatchedFiles();
+
+    // Plans and takeoff items, which the editor saved into the job, are taken over. The
+    // files are read again also without them.
+    if (!m_planSetWidget->mergeSavedChanges())
+    {
+        m_planSetWidget->refresh();
+    }
+}
+
 void PDFEstimatorMainWindow::updateWatchedFiles()
 {
-    const QStringList oldFiles = m_fileSystemWatcher->files();
+    const QStringList oldFiles = m_fileSystemWatcher->files() + m_fileSystemWatcher->directories();
     if (!oldFiles.isEmpty())
     {
         m_fileSystemWatcher->removePaths(oldFiles);
     }
 
     QStringList files;
+    const QString jobFileName = m_planSetWidget->getPlanSet().getFileName();
+    if (!jobFileName.isEmpty() && QFileInfo::exists(jobFileName))
+    {
+        files << jobFileName;
+    }
+
     for (const pdf::PDFPlanSetFile& file : m_planSetWidget->getPlanSet().getFiles())
     {
-        if (QFileInfo::exists(file.fileName))
+        const QFileInfo fileInfo(file.fileName);
+        const QString directory = fileInfo.absolutePath();
+        if (fileInfo.exists())
         {
             files << file.fileName;
+        }
+        else if (QFileInfo::exists(directory) && !files.contains(directory))
+        {
+            // A missing file is read, when it is put back
+            files << directory;
         }
     }
 

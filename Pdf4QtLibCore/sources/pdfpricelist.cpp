@@ -60,11 +60,25 @@ public:
     /// Reads the shared strings of the workbook
     static QStringList readSharedStrings(const QByteArray& data);
 
-    /// Reads the cell styles of the workbook, returns true for the styles of percents
-    static std::vector<bool> readPercentStyles(const QByteArray& data);
+    /// Format of the numbers of a cell style
+    enum class NumberFormat
+    {
+        Other,
+        Percent,
+        DateTime
+    };
 
-    /// Reads the rows of the worksheet
-    static std::vector<QStringList> readWorksheet(const QByteArray& data, const QStringList& sharedStrings, const std::vector<bool>& percentStyles);
+    /// Returns the format of the numbers of a number format code (0.00%, m/d/yyyy)
+    static NumberFormat getNumberFormat(const QString& formatCode);
+
+    /// Returns the format of the numbers of a built-in number format of the workbooks
+    static NumberFormat getBuiltInNumberFormat(int numberFormatId);
+
+    /// Reads the formats of the numbers of the cell styles (cellXfs of the styles part)
+    static std::vector<NumberFormat> readCellStyles(const QByteArray& data);
+
+    /// Reads the rows of the worksheet and the cells shown as a percent, a date or a time
+    static void readWorksheet(const QByteArray& data, const QStringList& sharedStrings, const std::vector<NumberFormat>& cellStyles, PDFPriceListSheet& sheet);
 
     /// Normalized text of a caption of a column (lower case, only letters, digits, # and spaces)
     static QString normalizeCaption(const QString& text);
@@ -82,9 +96,41 @@ public:
     /// Returns true, if the unit is a piece (ea, each, pc, ...)
     static bool isEachUnit(const QString& unit);
 
+    /// Returns true, if the quote at the position opens a quoted cell. Only a quote at the
+    /// start of a cell does, a quote inside of a cell is an inch mark (3/4" EMT).
+    static bool isOpeningQuote(const QString& cell) { return cell.trimmed().isEmpty(); }
+
+    /// Returns true, if the quote at the position closes a quoted cell (a separator or
+    /// the end of the row follows)
+    static bool isClosingQuote(const QString& text, qsizetype position, QChar separator);
+
+    /// Returns true, if the caption names a price as well as a unit (Price UOM, Price Unit,
+    /// Price Per), so the cells tell, what the column is
+    static bool isPriceOrUnitCaption(const QString& caption);
+
+    /// Returns true, if most of the cells below the header are prices
+    static bool isPriceColumn(const PDFPriceListSheet& sheet, int headerRow, int column);
+
     /// Returns the cell of the row, or an empty text
     static QString getCell(const QStringList& row, int column);
 };
+
+bool PDFPriceListImportHelper::isClosingQuote(const QString& text, qsizetype position, QChar separator)
+{
+    for (qsizetype i = position + 1; i < text.size(); ++i)
+    {
+        const QChar c = text[i];
+        if (c == separator || c == '\r' || c == '\n')
+        {
+            return true;
+        }
+        if (!c.isSpace())
+        {
+            return false;
+        }
+    }
+    return true;
+}
 
 std::vector<QStringList> PDFPriceListImportHelper::parseCsv(const QString& text, QChar separator)
 {
@@ -107,9 +153,14 @@ std::vector<QStringList> PDFPriceListImportHelper::parseCsv(const QString& text,
                     cell += '"';
                     ++i;
                 }
-                else
+                else if (isClosingQuote(text, i, separator))
                 {
                     inQuotes = false;
+                }
+                else
+                {
+                    // An inch mark, which the writer of the file did not double
+                    cell += c;
                 }
             }
             else
@@ -119,8 +170,9 @@ std::vector<QStringList> PDFPriceListImportHelper::parseCsv(const QString& text,
             continue;
         }
 
-        if (c == '"')
+        if (c == '"' && isOpeningQuote(cell))
         {
+            cell.clear();
             inQuotes = true;
             rowHasData = true;
         }
@@ -164,14 +216,31 @@ QChar PDFPriceListImportHelper::detectSeparator(const QString& text)
 {
     const std::array<QChar, 3> separators = { QChar(','), QChar(';'), QChar('\t') };
     std::array<int, 3> counts = { };
+    auto isSeparator = [&separators](QChar c) { return std::find(separators.cbegin(), separators.cend(), c) != separators.cend(); };
 
     bool inQuotes = false;
+    bool isCellStart = true;
     int lines = 0;
-    for (const QChar c : text)
+    for (qsizetype position = 0; position < text.size(); ++position)
     {
+        const QChar c = text[position];
+        const bool wasCellStart = isCellStart;
+        isCellStart = !inQuotes && (c == '\n' || c == '\r' || isSeparator(c) || (isCellStart && c.isSpace()));
         if (c == '"')
         {
-            inQuotes = !inQuotes;
+            if (!inQuotes)
+            {
+                // A quote inside of a cell is an inch mark
+                inQuotes = wasCellStart;
+            }
+            else if (position + 1 < text.size() && text[position + 1] == '"')
+            {
+                ++position;
+            }
+            else
+            {
+                inQuotes = std::none_of(separators.cbegin(), separators.cend(), [&text, position](QChar separator) { return isClosingQuote(text, position, separator); });
+            }
         }
         else if (!inQuotes && c == '\n' && ++lines >= 10)
         {
@@ -248,11 +317,90 @@ QStringList PDFPriceListImportHelper::readSharedStrings(const QByteArray& data)
     return strings;
 }
 
-std::vector<bool> PDFPriceListImportHelper::readPercentStyles(const QByteArray& data)
+PDFPriceListImportHelper::NumberFormat PDFPriceListImportHelper::getNumberFormat(const QString& formatCode)
 {
-    std::vector<bool> percentStyles;
-    std::set<int> percentFormats = { 9, 10 };    // built-in formats 0% and 0.00%
-    bool isInCellFormats = false;
+    // Texts in quotes, escaped characters, colors, conditions and currencies in
+    // brackets and the padding (_x, *x) are not a part of the format of the number
+    QString code;
+    bool isQuoted = false;
+    bool isBracketed = false;
+    for (qsizetype i = 0; i < formatCode.size(); ++i)
+    {
+        const QChar character = formatCode[i];
+        if (isQuoted)
+        {
+            isQuoted = character != QChar('"');
+        }
+        else if (isBracketed)
+        {
+            isBracketed = character != QChar(']');
+        }
+        else if (character == QChar('"'))
+        {
+            isQuoted = true;
+        }
+        else if (character == QChar('['))
+        {
+            // [h] and [mm] are elapsed times
+            const qsizetype close = formatCode.indexOf(QChar(']'), i);
+            const QString content = close > i ? formatCode.mid(i + 1, close - i - 1).toLower() : QString();
+            if (!content.isEmpty() && (content.count(QChar('h')) == content.size() || content.count(QChar('m')) == content.size() || content.count(QChar('s')) == content.size()))
+            {
+                return NumberFormat::DateTime;
+            }
+            isBracketed = true;
+        }
+        else if (character == QChar('\\') || character == QChar('_') || character == QChar('*'))
+        {
+            ++i;
+        }
+        else
+        {
+            code += character.toLower();
+        }
+    }
+
+    if (code.contains(QChar('%')))
+    {
+        return NumberFormat::Percent;
+    }
+
+    if (code == QLatin1String("general"))
+    {
+        return NumberFormat::Other;
+    }
+
+    for (const QChar character : { QChar('d'), QChar('m'), QChar('y'), QChar('h'), QChar('s') })
+    {
+        if (code.contains(character))
+        {
+            return NumberFormat::DateTime;
+        }
+    }
+    return NumberFormat::Other;
+}
+
+PDFPriceListImportHelper::NumberFormat PDFPriceListImportHelper::getBuiltInNumberFormat(int numberFormatId)
+{
+    if (numberFormatId == 9 || numberFormatId == 10)
+    {
+        return NumberFormat::Percent;
+    }
+
+    // Dates and times of the built-in formats (also of the east asian locales)
+    if ((numberFormatId >= 14 && numberFormatId <= 22) || (numberFormatId >= 27 && numberFormatId <= 36) ||
+        (numberFormatId >= 45 && numberFormatId <= 47) || (numberFormatId >= 50 && numberFormatId <= 58))
+    {
+        return NumberFormat::DateTime;
+    }
+    return NumberFormat::Other;
+}
+
+std::vector<PDFPriceListImportHelper::NumberFormat> PDFPriceListImportHelper::readCellStyles(const QByteArray& data)
+{
+    std::vector<NumberFormat> cellStyles;
+    std::map<int, NumberFormat> customFormats;
+    bool isCellStyles = false;
 
     QXmlStreamReader reader(data);
     while (!reader.atEnd())
@@ -260,26 +408,31 @@ std::vector<bool> PDFPriceListImportHelper::readPercentStyles(const QByteArray& 
         reader.readNext();
         if (reader.isStartElement() && reader.name() == QLatin1String("numFmt"))
         {
-            if (reader.attributes().value("formatCode").contains(QChar('%')))
+            bool ok = false;
+            const int id = reader.attributes().value("numFmtId").toInt(&ok);
+            if (ok)
             {
-                percentFormats.insert(reader.attributes().value("numFmtId").toInt());
+                customFormats[id] = getNumberFormat(reader.attributes().value("formatCode").toString());
             }
         }
         else if (reader.name() == QLatin1String("cellXfs"))
         {
-            isInCellFormats = reader.isStartElement();
+            isCellStyles = reader.isStartElement();
         }
-        else if (isInCellFormats && reader.isStartElement() && reader.name() == QLatin1String("xf"))
+        else if (isCellStyles && reader.isStartElement() && reader.name() == QLatin1String("xf"))
         {
-            percentStyles.push_back(percentFormats.count(reader.attributes().value("numFmtId").toInt()) > 0);
+            bool ok = false;
+            const int id = reader.attributes().value("numFmtId").toInt(&ok);
+            auto it = customFormats.find(id);
+            cellStyles.push_back(!ok ? NumberFormat::Other : (it != customFormats.cend() ? it->second : getBuiltInNumberFormat(id)));
         }
     }
-    return percentStyles;
+    return cellStyles;
 }
 
-std::vector<QStringList> PDFPriceListImportHelper::readWorksheet(const QByteArray& data, const QStringList& sharedStrings, const std::vector<bool>& percentStyles)
+void PDFPriceListImportHelper::readWorksheet(const QByteArray& data, const QStringList& sharedStrings, const std::vector<NumberFormat>& cellStyles, PDFPriceListSheet& sheet)
 {
-    std::vector<QStringList> rows;
+    std::vector<QStringList>& rows = sheet.rows;
     QXmlStreamReader reader(data);
 
     QStringList row;
@@ -315,7 +468,8 @@ std::vector<QStringList> PDFPriceListImportHelper::readWorksheet(const QByteArra
             const QStringView reference = attributes.value("r");
             const int column = reference.isEmpty() ? nextColumn : getColumnIndex(reference);
             const QString type = attributes.value("t").toString();
-            const int style = attributes.value("s").toInt();
+            bool hasStyle = false;
+            const int style = attributes.value("s").toInt(&hasStyle);
             nextColumn = column + 1;
 
             QString value;
@@ -348,14 +502,10 @@ std::vector<QStringList> PDFPriceListImportHelper::readWorksheet(const QByteArra
             }
             else if (type.isEmpty() || type == QLatin1String("n"))
             {
-                // Number as it is shown by Excel: 8.5 % is stored as 0.085 and 0.3 as 0.30000000000000004
+                // Decimals as they are shown by Excel: 0.3 is stored as 0.30000000000000004
                 bool ok = false;
                 const PDFReal number = value.toDouble(&ok);
-                if (ok && style >= 0 && size_t(style) < percentStyles.size() && percentStyles[style])
-                {
-                    value = QString::number(number * 100.0, 'g', 12) + QChar('%');
-                }
-                else if (ok && (value.contains(QChar('.')) || value.contains(QChar('e'), Qt::CaseInsensitive)))
+                if (ok && (value.contains(QChar('.')) || value.contains(QChar('e'), Qt::CaseInsensitive)))
                 {
                     value = QString::number(number, 'g', 15);
                 }
@@ -368,11 +518,23 @@ std::vector<QStringList> PDFPriceListImportHelper::readWorksheet(const QByteArra
                     row << QString();
                 }
                 row[column] = value.trimmed();
+
+                // Numbers shown as a percent, a date or a time: the cell holds another number than the user sees
+                const bool isNumber = (type.isEmpty() || type == QLatin1String("n")) && !row[column].isEmpty();
+                if (isNumber && hasStyle && style >= 0 && style < int(cellStyles.size()) && rowIndex >= 0 && rowIndex < 1000000)
+                {
+                    if (cellStyles[style] == NumberFormat::Percent)
+                    {
+                        sheet.percentCells.emplace(rowIndex, column);
+                    }
+                    else if (cellStyles[style] == NumberFormat::DateTime)
+                    {
+                        sheet.dateCells.emplace(rowIndex, column);
+                    }
+                }
             }
         }
     }
-
-    return rows;
 }
 
 QString PDFPriceListImportHelper::normalizeCaption(const QString& text)
@@ -390,6 +552,46 @@ QString PDFPriceListImportHelper::normalizeCaption(const QString& text)
         }
     }
     return result.trimmed();
+}
+
+bool PDFPriceListImportHelper::isPriceOrUnitCaption(const QString& caption)
+{
+    const QString text = normalizeCaption(caption);
+    const QStringList words = text.split(' ', Qt::SkipEmptyParts);
+    auto hasWord = [&words](const char* word) { return words.contains(QLatin1String(word)); };
+
+    if (!hasWord("price") && !hasWord("cost") && !hasWord("net") && !hasWord("sell") && !hasWord("rate"))
+    {
+        return false;
+    }
+
+    // Unit Price is a price, Price Unit is the unit of the price
+    return hasWord("uom") || hasWord("um") || text.endsWith(QLatin1String(" u m")) || hasWord("per") || words.back() == QLatin1String("unit");
+}
+
+bool PDFPriceListImportHelper::isPriceColumn(const PDFPriceListSheet& sheet, int headerRow, int column)
+{
+    int filled = 0;
+    int prices = 0;
+    const int lastRow = qMin(int(sheet.rows.size()), headerRow + 51);
+    for (int rowIndex = headerRow + 1; rowIndex < lastRow; ++rowIndex)
+    {
+        const QString cell = getCell(sheet.rows[rowIndex], column);
+        if (cell.isEmpty())
+        {
+            continue;
+        }
+
+        // Units can be written as the quantity of the price (1, 100, 1000)
+        ++filled;
+        PDFReal price = 0.0;
+        PDFReal perQuantity = 1.0;
+        if (PDFPriceListImport::parsePrice(cell, price, perQuantity) && (cell.contains('.') || (price != 1.0 && price != 100.0 && price != 1000.0)))
+        {
+            ++prices;
+        }
+    }
+    return prices * 2 > filled;
 }
 
 PDFPriceListColumn PDFPriceListImportHelper::getCaptionColumn(const QString& caption, int& score)
@@ -489,7 +691,7 @@ QString PDFPriceListImportHelper::getBaseUnit(const QString& unit)
     }
 
     const QString text = strippedUnit.toLower();
-    if (text == QLatin1String("hundred") || text == QLatin1String("thousand"))
+    if (text == QLatin1String("hundred") || text == QLatin1String("thousand") || text == QLatin1String("1") || text == QLatin1String("100") || text == QLatin1String("1000"))
     {
         return QString();
     }
@@ -597,7 +799,7 @@ bool PDFPriceListImport::readXlsx(const QByteArray& data, std::vector<PDFPriceLi
     }
 
     const QStringList sharedStrings = PDFPriceListImportHelper::readSharedStrings(getFile("xl/sharedStrings.xml"));
-    const std::vector<bool> percentStyles = PDFPriceListImportHelper::readPercentStyles(getFile("xl/styles.xml"));
+    const std::vector<PDFPriceListImportHelper::NumberFormat> cellStyles = PDFPriceListImportHelper::readCellStyles(getFile("xl/styles.xml"));
 
     QXmlStreamReader reader(workbook);
     while (!reader.atEnd())
@@ -624,7 +826,7 @@ bool PDFPriceListImport::readXlsx(const QByteArray& data, std::vector<PDFPriceLi
 
             PDFPriceListSheet sheet;
             sheet.name = attributes.value("name").toString();
-            sheet.rows = PDFPriceListImportHelper::readWorksheet(getFile(it->second), sharedStrings, percentStyles);
+            PDFPriceListImportHelper::readWorksheet(getFile(it->second), sharedStrings, cellStyles, sheet);
             sheets.push_back(std::move(sheet));
         }
     }
@@ -690,7 +892,15 @@ PDFPriceListImportSettings PDFPriceListImport::detectSettings(const PDFPriceList
         for (int column = 0; column < row.size(); ++column)
         {
             int score = 0;
-            const PDFPriceListColumn kind = PDFPriceListImportHelper::getCaptionColumn(row[column], score);
+            PDFPriceListColumn kind = PDFPriceListImportHelper::getCaptionColumn(row[column], score);
+            if (kind == PDFPriceListColumn::Price && PDFPriceListImportHelper::isPriceOrUnitCaption(row[column]) &&
+                !PDFPriceListImportHelper::isPriceColumn(sheet, rowIndex, column))
+            {
+                // Unit of the price (Price UOM = C, M, E), it wins over the unit of the package
+                kind = PDFPriceListColumn::Unit;
+                score = 3;
+            }
+
             if (kind != PDFPriceListColumn::LastColumn && score > scores[size_t(kind)])
             {
                 scores[size_t(kind)] = score;
@@ -898,6 +1108,11 @@ PDFPriceListImportResult PDFPriceListImport::createChanges(const PDFEstimateLibr
             }
 
             const PDFReal oldPrice = settings.sellPrices ? item->sellPrice : item->unitCost;
+            if (oldPrice > 0.0 && !item->placeholder && (itemUnitCost > oldPrice * PDFPriceListChange::LARGE_CHANGE_RATIO || itemUnitCost * PDFPriceListChange::LARGE_CHANGE_RATIO < oldPrice))
+            {
+                change.isLargeChange = true;
+            }
+
             const bool samePrice = std::abs(oldPrice - itemUnitCost) < 1e-6 && !item->placeholder;
             const bool sameSupplier = settings.supplier.isEmpty() || item->supplier == settings.supplier;
             if (!samePrice || item->priceDate != change.date || !sameSupplier)
@@ -915,6 +1130,11 @@ PDFPriceListImportResult PDFPriceListImport::createChanges(const PDFEstimateLibr
         else
         {
             change.status = allUnchanged ? PDFPriceListChange::Status::Unchanged : PDFPriceListChange::Status::Updated;
+            if (change.isLargeChange)
+            {
+                const QString warning = QCoreApplication::translate("PDFPriceListImport", "Check the unit: the price is very different from the old one");
+                change.note = change.note.isEmpty() ? warning : QString("%1; %2").arg(warning, change.note);
+            }
         }
         result.changes.push_back(std::move(change));
     }
@@ -1159,11 +1379,11 @@ PDFReal PDFPriceListImport::getUnitQuantity(const QString& unit)
     }
 
     const QString text = strippedUnit.toLower();
-    if (text == QLatin1String("c") || text == QLatin1String("cft") || text == QLatin1String("clf") || text == QLatin1String("c ft") || text == QLatin1String("hundred"))
+    if (text == QLatin1String("c") || text == QLatin1String("cft") || text == QLatin1String("clf") || text == QLatin1String("c ft") || text == QLatin1String("hundred") || text == QLatin1String("100"))
     {
         return 100.0;
     }
-    if (text == QLatin1String("mft") || text == QLatin1String("mlf") || text == QLatin1String("m ft") || text == QLatin1String("thousand"))
+    if (text == QLatin1String("mft") || text == QLatin1String("mlf") || text == QLatin1String("m ft") || text == QLatin1String("thousand") || text == QLatin1String("1000"))
     {
         return 1000.0;
     }

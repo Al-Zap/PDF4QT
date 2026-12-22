@@ -537,7 +537,7 @@ PDFTakeoffItemDialog::PDFTakeoffItemDialog(const pdf::PDFTakeoffItem& item,
     m_slopeEdit->setObjectName("slopeEdit");
     m_slopeEdit->setPlaceholderText(tr("Flat - or 8%, 15°, 6/12, 3:1"));
     m_slopeEdit->setToolTip(tr("Slope of the measured lines or areas: a percent (8%), an angle (15°), a pitch rise/run (6/12) "
-                               "or a ratio horizontal:vertical of civil drawings (3:1). Lengths are then measured along the slope "
+                               "or a ratio of civil drawings (3:1 or 1:12, the larger number is the horizontal run). Lengths are then measured along the slope "
                                "(a trench down a grade, a ramp) and areas are areas of the pitched surface (a roof, an embankment); "
                                "the plan values stay in PlanLength and PlanArea. A markup can have its own slope (Takeoff Inputs)."));
 
@@ -947,6 +947,16 @@ void PDFTakeoffInputsDialog::accept()
                 return;
             }
         }
+        else if (input.name.simplified().compare(QLatin1String(pdf::PDFTakeoffSlope::SLOPE_PROPERTY), Qt::CaseInsensitive) == 0)
+        {
+            // An own slope, which is not understood, would leave the markup flat without a word
+            pdf::PDFReal grade = 0.0;
+            if (!pdf::PDFTakeoffSlope::parseSlope(input.value, grade))
+            {
+                QMessageBox::warning(this, tr("Takeoff Inputs"), tr("The slope '%1' is not valid. Write it as a percent (8%), an angle (15°), a pitch (6/12) or a ratio horizontal:vertical (3:1).").arg(input.value));
+                return;
+            }
+        }
     }
 
     BaseClass::accept();
@@ -1204,6 +1214,11 @@ void PDFTakeoffItemPickDialog::updateTree()
     m_treeWidget->setCurrentItem(item);
 }
 
+QSize PDFTakeoffItemsWidget::sizeHint() const
+{
+    return BaseClass::sizeHint().expandedTo(pdf::PDFWidgetUtils::scaleDPI(this, QSize(360, 0)));
+}
+
 PDFTakeoffItemsWidget::PDFTakeoffItemsWidget(PDFProgramController* programController,
                                              QWidget* parent,
                                              QString libraryFileName,
@@ -1223,6 +1238,7 @@ PDFTakeoffItemsWidget::PDFTakeoffItemsWidget(PDFProgramController* programContro
     m_treeWidget->setHeaderLabels({ tr("Item"), tr("Kind"), tr("Quantity") });
     m_treeWidget->header()->setSectionResizeMode(0, QHeaderView::Stretch);
     m_treeWidget->header()->setStretchLastSection(false);
+    m_treeWidget->setIndentation(pdf::PDFWidgetUtils::scaleDPI_x(this, 12));
     // The panel is narrow and the icon shows the kind of the item, so the place is left to the names.
     // Names of similar items differ at their ends, so they are shortened in the middle.
     m_treeWidget->setColumnHidden(KindColumn, true);
@@ -1326,9 +1342,12 @@ PDFTakeoffItemsWidget::PDFTakeoffItemsWidget(PDFProgramController* programContro
     {
         QVBoxLayout* emptyLayout = new QVBoxLayout(m_emptyLibraryWidget);
         emptyLayout->setContentsMargins(8, 16, 8, 16);
-        QLabel* emptyLabel = new QLabel(tr("<b>No takeoff items yet.</b><br>Takeoff items are the things you count and measure (poles, conduit, trench, paving). "
-                                           "Pick one, then click on the sheet: counts, lengths and areas are summed per item and priced in the estimate."), m_emptyLibraryWidget);
+        QLabel* emptyLabel = new QLabel(tr("<b>No takeoff items yet.</b><br>Items are what you count and measure: poles, conduit, trench, paving. "
+                                           "Pick one and click on the sheet, the quantities are added up."), m_emptyLibraryWidget);
         emptyLabel->setWordWrap(true);
+
+        // The text is not cut off, when the panel shares its height with another panel
+        emptyLabel->setMinimumHeight(5 * emptyLabel->fontMetrics().lineSpacing());
         QPushButton* starterButton = new QPushButton(tr("Load Starter Library..."), m_emptyLibraryWidget);
         starterButton->setObjectName("takeoffEmptyStarterButton");
         starterButton->setToolTip(tr("Site lighting and electrical items with their assemblies and prices, ready to draw"));
@@ -2672,7 +2691,7 @@ void PDFTakeoffItemsWidget::importLibrary()
 bool PDFTakeoffItemsWidget::importLibraryFile(const QString& fileName, QString* message)
 {
     pdf::PDFTakeoffItemLibrary importedLibrary;
-    std::vector<pdf::PDFTakeoffItemLibrary::TableFields> tableFields;
+    pdf::PDFTakeoffTableInfo tableInfo;
     int skippedRows = 0;
     const QString suffix = QFileInfo(fileName).suffix().toLower();
     if (suffix == QLatin1String("json"))
@@ -2704,7 +2723,11 @@ bool PDFTakeoffItemsWidget::importLibraryFile(const QString& fileName, QString* 
         const pdf::PDFEstimateLibrary estimateLibrary = loadEstimateLibrary();
         for (const pdf::PDFPriceListSheet& sheet : sheets)
         {
-            importedLibrary = pdf::PDFTakeoffItemLibrary::fromTable(sheet.rows, &estimateLibrary, &errorMessage, &skippedRows, &tableFields);
+            // Formats of the cells: 8% typed into Excel is the number 0.08, 6/12 a date
+            tableInfo = pdf::PDFTakeoffTableInfo();
+            tableInfo.percentCells = sheet.percentCells;
+            tableInfo.dateCells = sheet.dateCells;
+            importedLibrary = pdf::PDFTakeoffItemLibrary::fromTable(sheet.rows, &estimateLibrary, &errorMessage, &skippedRows, &tableInfo);
             if (!importedLibrary.items.empty())
             {
                 break;
@@ -2719,6 +2742,7 @@ bool PDFTakeoffItemsWidget::importLibraryFile(const QString& fileName, QString* 
     }
 
     pdf::PDFTakeoffItemLibrary library = loadCurrentLibrary();
+    pdf::PDFTakeoffItemList updatedItems;
     int count = 0;
     int updatedCount = 0;
     if (suffix == QLatin1String("json"))
@@ -2728,12 +2752,11 @@ bool PDFTakeoffItemsWidget::importLibraryFile(const QString& fileName, QString* 
     else
     {
         // Rows of a spreadsheet update the items of the same folder and name
-        // (the table was edited in Excel), other items are added. Attributes, which are not in the table
-        // (it can be a short list of names and depths), stay as they are.
+        // (the table was edited in Excel), other items are added. Only the values
+        // the table has are changed.
         for (size_t i = 0; i < importedLibrary.items.size(); ++i)
         {
             const pdf::PDFTakeoffItem& item = importedLibrary.items[i];
-            const pdf::PDFTakeoffItemLibrary::TableFields& fields = tableFields[i];
             const QString path = item.getPath().toCaseFolded();
             auto it = std::find_if(library.items.cbegin(), library.items.cend(), [&path, &item](const pdf::PDFTakeoffItem& existingItem)
             {
@@ -2748,54 +2771,12 @@ bool PDFTakeoffItemsWidget::importLibraryFile(const QString& fileName, QString* 
             }
 
             pdf::PDFTakeoffItem updatedItem = *it;
-            updatedItem.name = item.name;
-            updatedItem.folder = item.folder;
-            if (fields.kind)
-            {
-                updatedItem.kind = item.kind;
-            }
-            if (fields.color)
-            {
-                updatedItem.color = item.color;
-            }
-            if (!item.description.isEmpty())
-            {
-                updatedItem.description = item.description;
-            }
-            if (fields.assembly || updatedItem.assemblyId.isEmpty())
-            {
-                updatedItem.assemblyId = item.assemblyId;
-            }
-            if (fields.shape)
-            {
-                updatedItem.shape = item.shape;
-            }
-            if (fields.markerSize)
-            {
-                updatedItem.markerSize = item.markerSize;
-            }
-            for (const pdf::PDFTakeoffProperty& property : item.properties)
-            {
-                auto propertyIt = std::find_if(updatedItem.properties.begin(), updatedItem.properties.end(), [&property](const pdf::PDFTakeoffProperty& existingProperty)
-                {
-                    return existingProperty.name.compare(property.name, Qt::CaseInsensitive) == 0;
-                });
-
-                if (propertyIt != updatedItem.properties.end())
-                {
-                    propertyIt->value = property.value;
-                    propertyIt->unit = property.unit;
-                }
-                else
-                {
-                    updatedItem.properties.push_back(property);
-                }
-            }
-
-            if (!(updatedItem == *it))
+            const pdf::PDFTakeoffTableInfo::ItemFields fields = i < tableInfo.items.size() ? tableInfo.items[i] : pdf::PDFTakeoffTableInfo::ItemFields();
+            if (pdf::PDFTakeoffItemLibrary::updateItemFromTable(updatedItem, item, fields, isItemUsed(updatedItem.id), &tableInfo.notes))
             {
                 ++updatedCount;
                 library.setItem(updatedItem);
+                updatedItems.push_back(std::move(updatedItem));
             }
         }
     }
@@ -2809,6 +2790,28 @@ bool PDFTakeoffItemsWidget::importLibraryFile(const QString& fileName, QString* 
     }
     setLibrary(std::move(library));
 
+    // Markups of the updated items get their new names, styles and properties as after
+    // Edit Item, so the takeoff follows the library (one step of the undo)
+    std::erase_if(updatedItems, [this](const pdf::PDFTakeoffItem& item) { return !isItemUsed(item.id); });
+    if (!updatedItems.empty())
+    {
+        modifyDocument([&](pdf::PDFDocumentBuilder* builder)
+        {
+            for (const pdf::PDFTakeoffItem& item : updatedItems)
+            {
+                pdf::PDFTakeoffItems::updateItemMarkups(builder, m_document, item);
+            }
+        });
+    }
+
+    const pdf::PDFTakeoffItem* activeItem = m_library.findItem(m_activeItemId);
+    if (activeItem && activeItem->kind == pdf::PDFTakeoffItemKind::Count &&
+        std::any_of(updatedItems.cbegin(), updatedItems.cend(), [activeItem](const pdf::PDFTakeoffItem& item) { return item.id == activeItem->id; }))
+    {
+        // The preview of the marker follows the item
+        activateItem(activeItem->id);
+    }
+
     *message = tr("%1 takeoff items imported.").arg(count);
     if (updatedCount > 0)
     {
@@ -2817,6 +2820,17 @@ bool PDFTakeoffItemsWidget::importLibraryFile(const QString& fileName, QString* 
     if (skippedRows > 0)
     {
         *message += QChar(' ') + tr("%1 rows without a name or repeating an item were skipped.").arg(skippedRows);
+    }
+
+    // What was not imported and why (the first notes, a table can have many rows)
+    const qsizetype maximalNoteCount = 8;
+    for (qsizetype i = 0; i < tableInfo.notes.size() && i < maximalNoteCount; ++i)
+    {
+        *message += QChar('\n') + tableInfo.notes[i];
+    }
+    if (tableInfo.notes.size() > maximalNoteCount)
+    {
+        *message += QChar('\n') + tr("%1 more values were not imported.").arg(tableInfo.notes.size() - maximalNoteCount);
     }
     return true;
 }

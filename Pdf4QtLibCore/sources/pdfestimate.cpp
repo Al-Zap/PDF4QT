@@ -44,6 +44,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <set>
 
 namespace pdf
 {
@@ -60,6 +61,20 @@ public:
     /// Returns the words of a name used to match a takeoff label with the assemblies
     /// (lower case, singular, without the short and the common words such as "with" or "in")
     static QStringList getMatchWords(const QString& text);
+
+    /// Size in a name (2", 1-1/4 in, 20 ft, #10); numbers without a unit have an empty unit
+    struct Size
+    {
+        PDFReal value = 0.0;
+        QString unit;
+    };
+
+    /// Returns the sizes in the name
+    static std::vector<Size> getMatchSizes(const QString& text);
+
+    /// Returns the score of a takeoff label for the name of an assembly: the count of the shared words
+    /// and sizes, zero, if the sizes are different (a 2 in conduit is not priced as a 1 in conduit)
+    static int getMatchScore(const QString& label, const QString& assembly);
 
     /// Returns meters per one unit of the length, or 0, if the unit is not known
     static PDFReal getMetersPerUnit(const QString& unit);
@@ -97,7 +112,9 @@ public:
     static PDFReal getMarkupQuantity(const PDFAssembly& assembly, const PDFMarkupsListItem& markup);
 
     /// Evaluates the formula of a component for each markup of the row and sums the
-    /// results (blank results are zero, errors are counted and not summed). Without
+    /// results (errors are counted and not summed). A blank result is an error too:
+    /// a value of the formula was not filled in, and the quantity would be priced
+    /// as zero without a notice (IfBlank(value, 0) says, that zero is meant). Without
     /// the markups the formula is evaluated once for the totals of the row.
     /// \param formula Formula of the component
     /// \param assembly Assembly
@@ -337,8 +354,10 @@ PDFReal PDFEstimatorHelper::evaluateFormula(const QString& formula,
                                             QString& error)
 {
     PDFReal total = 0.0;
-    auto addValue = [&](const PDFExpression::Value& value, PDFReal multiplier)
+    const PDFExpression expression = PDFExpression::parse(formula);
+    auto addValue = [&](const PDFTakeoffFormulaContext& context, PDFReal multiplier)
     {
+        const PDFExpression::Value value = context.evaluate(formula);
         ++evaluatedCount;
         PDFReal number = 0.0;
         if (value.isNumber())
@@ -363,6 +382,22 @@ PDFReal PDFEstimatorHelper::evaluateFormula(const QString& formula,
                 error = PDFTranslationContext::tr("'%1' is not a number").arg(value.text);
             }
         }
+        else if (errorCount++ == 0)
+        {
+            // Blank result: name the value, which is not filled in
+            error = PDFTranslationContext::tr("The formula has no result, one of its values is empty");
+            if (expression.isValid())
+            {
+                for (const QString& name : expression.getVariables())
+                {
+                    if (context.getVariable(name).isBlank())
+                    {
+                        error = PDFTranslationContext::tr("'%1' has no value (IfBlank([%1], 0) counts it as zero)").arg(name);
+                        break;
+                    }
+                }
+            }
+        }
     };
 
     const bool hasMarkups = markups && !row.markupIndices.empty() &&
@@ -376,14 +411,14 @@ PDFReal PDFEstimatorHelper::evaluateFormula(const QString& formula,
             context.setQuantity(getMarkupQuantity(assembly, markup));
 
             // A markup of a typical sheet, space or item stands for more built copies
-            addValue(context.evaluate(formula), PDFReal(markup.multiplier));
+            addValue(context, PDFReal(markup.multiplier));
         }
     }
     else
     {
         PDFTakeoffFormulaContext context(row);
         context.setQuantity(rowQuantity);
-        addValue(context.evaluate(formula), 1.0);
+        addValue(context, 1.0);
     }
 
     return total;
@@ -406,12 +441,88 @@ QStringList PDFEstimatorHelper::getMatchWords(const QString& text)
             word.chop(1);
         }
 
-        if (word.size() >= 2 && !commonWords.contains(word) && !words.contains(word))
+        // Numbers are compared as sizes
+        const bool isNumber = std::all_of(word.cbegin(), word.cend(), [](QChar character) { return character.isDigit(); });
+        if (word.size() >= 2 && !isNumber && !commonWords.contains(word) && !words.contains(word))
         {
             words << word;
         }
     }
     return words;
+}
+
+std::vector<PDFEstimatorHelper::Size> PDFEstimatorHelper::getMatchSizes(const QString& text)
+{
+    static const QRegularExpression expression(QStringLiteral("(?<![\\p{L}\\p{N}./])(#\\s*)?(?:(?:(\\d+)\\s*[- ]\\s*)?(\\d+)/(\\d+)|(\\d+(?:\\.\\d+)?))(?![\\d/])"
+                                                              "\\s*(inch(?:es)?\\b|in\\b|\"|\\x{2033}|\\x{201D}|feet\\b|foot\\b|ft\\b|'|\\x{2032}|\\x{2019})?"),
+                                               QRegularExpression::CaseInsensitiveOption);
+
+    std::vector<Size> sizes;
+    QRegularExpressionMatchIterator it = expression.globalMatch(text);
+    while (it.hasNext())
+    {
+        const QRegularExpressionMatch match = it.next();
+        Size size;
+        if (match.hasCaptured(5))
+        {
+            size.value = match.captured(5).toDouble();
+        }
+        else
+        {
+            const PDFReal denominator = match.captured(4).toDouble();
+            if (denominator == 0.0)
+            {
+                continue;
+            }
+            size.value = match.captured(2).toDouble() + match.captured(3).toDouble() / denominator;
+        }
+
+        const QString unit = match.captured(6).toLower();
+        if (!match.captured(1).isEmpty())
+        {
+            size.unit = QStringLiteral("#");
+        }
+        else if (unit.startsWith(QChar('i')) || unit == QLatin1String("\"") || unit == QString(QChar(0x2033)) || unit == QString(QChar(0x201D)))
+        {
+            size.unit = QStringLiteral("in");
+        }
+        else if (!unit.isEmpty())
+        {
+            size.unit = QStringLiteral("ft");
+        }
+        sizes.push_back(std::move(size));
+    }
+    return sizes;
+}
+
+int PDFEstimatorHelper::getMatchScore(const QString& label, const QString& assembly)
+{
+    const QStringList labelWords = getMatchWords(label);
+    const QStringList assemblyWords = getMatchWords(assembly);
+    int score = int(std::count_if(labelWords.cbegin(), labelWords.cend(), [&assemblyWords](const QString& word) { return assemblyWords.contains(word); }));
+
+    const std::vector<Size> assemblySizes = getMatchSizes(assembly);
+    for (const Size& size : getMatchSizes(label))
+    {
+        bool isSameUnit = false;
+        bool isSameSize = false;
+        for (const Size& assemblySize : assemblySizes)
+        {
+            const bool isUnitCompatible = size.unit == assemblySize.unit || size.unit.isEmpty() || assemblySize.unit.isEmpty();
+            isSameUnit = isSameUnit || (size.unit == assemblySize.unit && !size.unit.isEmpty());
+            isSameSize = isSameSize || (isUnitCompatible && std::abs(size.value - assemblySize.value) < 1e-6);
+        }
+
+        if (isSameSize)
+        {
+            ++score;
+        }
+        else if (isSameUnit)
+        {
+            return 0;
+        }
+    }
+    return score;
 }
 
 QString PDFEstimatorHelper::normalizeUnit(const QString& unit)
@@ -798,6 +909,11 @@ QJsonObject PDFAssembly::toJson() const
     return object;
 }
 
+bool PDFAssembly::hasFormula() const
+{
+    return std::any_of(components.cbegin(), components.cend(), [](const PDFAssemblyComponent& component) { return component.hasFormula(); });
+}
+
 bool PDFAssembly::matchesLabel(const QString& label) const
 {
     const QString trimmedLabel = label.trimmed();
@@ -930,7 +1046,6 @@ std::vector<const PDFAssembly*> PDFEstimateLibrary::suggestAssemblies(const QStr
             return { };
     }
 
-    const QStringList labelWords = PDFEstimatorHelper::getMatchWords(label);
     std::vector<std::pair<const PDFAssembly*, int>> candidates;
     for (const PDFAssembly& assembly : assemblies)
     {
@@ -939,16 +1054,7 @@ std::vector<const PDFAssembly*> PDFEstimateLibrary::suggestAssemblies(const QStr
             continue;
         }
 
-        const QStringList assemblyWords = PDFEstimatorHelper::getMatchWords(assembly.name);
-        int score = 0;
-        for (const QString& word : labelWords)
-        {
-            if (assemblyWords.contains(word))
-            {
-                ++score;
-            }
-        }
-        candidates.emplace_back(&assembly, score);
+        candidates.emplace_back(&assembly, PDFEstimatorHelper::getMatchScore(label, assembly.name));
     }
 
     QCollator collator;
@@ -1010,7 +1116,8 @@ PDFReal PDFEstimateLibrary::getUnitPrice(const PDFAssembly& assembly) const
 
             const PDFReal hours = component.hasLaborHours() ? component.laborHours : item->laborHours;
             const PDFLaborCrew* crew = getItemCrew(*item);
-            if (hours > 0.0 && crew)
+            const bool isLaborInSellPrice = pricing == PDFEstimatePricing::Sell && item->hasSellPrice();
+            if (hours > 0.0 && crew && !isLaborInSellPrice)
             {
                 price += component.quantity * hours * getCrewRate(*crew);
             }
@@ -1552,10 +1659,85 @@ PDFEstimateLibrary PDFEstimateLibrary::load(const QString& fileName)
     return fromJson(file.readAll());
 }
 
+QString PDFEstimateLibrary::getFileError(const QString& fileName)
+{
+    const QString effectiveFileName = fileName.isEmpty() ? getDefaultFileName() : fileName;
+    if (!QFileInfo::exists(effectiveFileName))
+    {
+        return QString();
+    }
+
+    QFile file(effectiveFileName);
+    if (!file.open(QFile::ReadOnly))
+    {
+        return PDFTranslationContext::tr("The price library '%1' can't be opened: %2").arg(QDir::toNativeSeparators(effectiveFileName), file.errorString());
+    }
+
+    bool ok = false;
+    fromJson(file.readAll(), &ok);
+    return ok ? QString() : PDFTranslationContext::tr("The price library '%1' is damaged and can't be read.").arg(QDir::toNativeSeparators(effectiveFileName));
+}
+
+QString PDFEstimateLibrary::getBackupFileName(const QString& fileName)
+{
+    return (fileName.isEmpty() ? getDefaultFileName() : fileName) + QStringLiteral(".bak");
+}
+
+bool PDFEstimateLibrary::hasBackup(const QString& fileName)
+{
+    const QString backupFileName = getBackupFileName(fileName);
+    return QFileInfo::exists(backupFileName) && getFileError(backupFileName).isEmpty();
+}
+
+bool PDFEstimateLibrary::restoreBackup(const QString& fileName)
+{
+    if (!hasBackup(fileName))
+    {
+        return false;
+    }
+
+    const QString effectiveFileName = fileName.isEmpty() ? getDefaultFileName() : fileName;
+    if (QFileInfo::exists(effectiveFileName))
+    {
+        QString damagedFileName = effectiveFileName + QStringLiteral(".damaged");
+        for (int i = 2; QFileInfo::exists(damagedFileName); ++i)
+        {
+            damagedFileName = QString("%1.damaged%2").arg(effectiveFileName).arg(i);
+        }
+        if (!QFile::rename(effectiveFileName, damagedFileName))
+        {
+            return false;
+        }
+    }
+    return QFile::copy(getBackupFileName(fileName), effectiveFileName);
+}
+
 bool PDFEstimateLibrary::save(const PDFEstimateLibrary& library, const QString& fileName)
 {
     const QString effectiveFileName = fileName.isEmpty() ? getDefaultFileName() : fileName;
     QDir().mkpath(QFileInfo(effectiveFileName).absolutePath());
+
+    if (!getFileError(effectiveFileName).isEmpty())
+    {
+        // The file could hold the prices of the user, only this program can't read them
+        return false;
+    }
+
+    QFile oldFile(effectiveFileName);
+    if (oldFile.open(QFile::ReadOnly))
+    {
+        // A failed backup doesn't stop the saving
+        const QByteArray oldData = oldFile.readAll();
+        oldFile.close();
+        if (oldData != library.toJson())
+        {
+            QSaveFile backupFile(getBackupFileName(effectiveFileName));
+            if (backupFile.open(QFile::WriteOnly) && backupFile.write(oldData) == oldData.size())
+            {
+                backupFile.commit();
+            }
+        }
+    }
 
     QSaveFile file(effectiveFileName);
     if (!file.open(QFile::WriteOnly))
@@ -1563,8 +1745,8 @@ bool PDFEstimateLibrary::save(const PDFEstimateLibrary& library, const QString& 
         return false;
     }
 
-    file.write(library.toJson());
-    return file.commit();
+    const QByteArray data = library.toJson();
+    return file.write(data) == data.size() && file.commit();
 }
 
 PDFEstimateLibrary PDFEstimateLibrary::createExample()
@@ -1668,6 +1850,12 @@ std::vector<PDFEstimate::CrewTotal> PDFEstimate::getCrewTotals() const
             it = std::prev(totals.end());
         }
 
+        if (qFuzzyIsNull(it->rate))
+        {
+            // Rate of the lines, which charge the labor (the others have it in their sell price)
+            it->rate = line.unitCost;
+        }
+
         it->hours += line.laborHours;
         it->total += line.total;
     }
@@ -1690,6 +1878,7 @@ std::vector<PDFEstimate::CrewTotal> PDFEstimate::getCrewTotals() const
 std::vector<PDFEstimateItemTotal> PDFEstimate::getItemTotals() const
 {
     std::vector<PDFEstimateItemTotal> totals;
+    std::set<QString> errorItemIds;
 
     for (const PDFEstimateLine& line : lines)
     {
@@ -1713,7 +1902,15 @@ std::vector<PDFEstimateItemTotal> PDFEstimate::getItemTotals() const
 
         it->quantity += line.quantity;
         it->total += line.total;
+        if (line.formulaErrorCount > 0)
+        {
+            errorItemIds.insert(line.itemId);
+        }
     }
+
+    // Items not needed by the takeoff (their formulas gave zero) are left out, an item is kept
+    // when its quantity is not known because of an error of its formula
+    std::erase_if(totals, [&errorItemIds](const PDFEstimateItemTotal& total) { return total.quantity == 0.0 && total.total == 0.0 && !errorItemIds.count(total.itemId); });
 
     std::stable_sort(totals.begin(), totals.end(), [](const PDFEstimateItemTotal& left, const PDFEstimateItemTotal& right)
     {
@@ -1784,6 +1981,27 @@ PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDF
                 addUnpricedLine(row, nullptr, quantity, unit, PDFTranslationContext::tr("No assembly"));
             }
             continue;
+        }
+
+        // Two assemblies of the same basis charge the row twice
+        for (size_t i = 0; i < assemblies.size(); ++i)
+        {
+            const PDFAssembly* assembly = assemblies[i];
+            const bool isRepeated = std::any_of(assemblies.cbegin(), std::next(assemblies.cbegin(), i), [assembly](const PDFAssembly* other) { return other->basis == assembly->basis && other->column == assembly->column; });
+            if (isRepeated)
+            {
+                QStringList names;
+                for (const PDFAssembly* rowAssembly : assemblies)
+                {
+                    names << rowAssembly->name;
+                }
+                const QString text = QString("%1: %2").arg(row.label, names.join(QStringLiteral(" + ")));
+                if (!estimate.multiplePricedRows.contains(text))
+                {
+                    estimate.multiplePricedRows << text;
+                }
+                break;
+            }
         }
 
         for (const PDFAssembly* assembly : assemblies)
@@ -1940,7 +2158,11 @@ PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDF
                     laborLine.category = PDFCostCategory::Labor;
                     laborLine.quantity = installedQuantity * laborUnit * laborMultiplier;
                     laborLine.unit = PDFTranslationContext::tr("hr");
-                    laborLine.unitCost = crew ? library.getCrewRate(*crew) : 0.0;
+                    laborLine.laborRate = crew ? library.getCrewRate(*crew) : 0.0;
+
+                    // An all-in sell price includes the labor, only the hours are kept for the schedule
+                    laborLine.laborInSellPrice = sellPricing && item->hasSellPrice();
+                    laborLine.unitCost = laborLine.laborInSellPrice ? 0.0 : laborLine.laborRate;
                     laborLine.total = laborLine.quantity * laborLine.unitCost;
                     laborLine.cost = laborLine.quantity * (crew ? crew->rate : 0.0);
                     laborLine.placeholder = false;
@@ -1949,8 +2171,13 @@ PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDF
                     laborLine.crewId = crew ? crew->id : QString();
                     laborLine.formula.clear();
                     laborLine.formulaErrorCount = 0;
-                    laborLine.note = crew ? PDFTranslationContext::tr("%1: %2 hr / %3").arg(item->name, PDFMarkupsList::formatValue(laborUnit), item->unit)
+                    laborLine.note = crew ? PDFTranslationContext::tr("%1: %2 hr / %3").arg(item->name, formatLaborUnit(laborUnit), item->unit)
                                           : PDFTranslationContext::tr("No crew in the price library");
+                    if (laborLine.laborInSellPrice)
+                    {
+                        laborLine.note = PDFTranslationContext::tr("%1 (in the sell price)").arg(laborLine.note);
+                    }
+
                     estimate.categoryTotals[size_t(PDFCostCategory::Labor)] += laborLine.total;
                     estimate.laborHours += laborLine.laborHours;
                 }
@@ -2031,6 +2258,23 @@ void PDFEstimator::applyAssemblyItemProperties(const PDFEstimateLibrary& library
             markup.takeoffProperties = *it->second;
         }
     }
+}
+
+QString PDFEstimator::getUnreadFilesError(const QStringList& unreadFiles)
+{
+    if (unreadFiles.isEmpty())
+    {
+        return QString();
+    }
+
+    constexpr int MAX_LISTED = 8;
+    QStringList listed = unreadFiles.mid(0, MAX_LISTED);
+    if (unreadFiles.size() > MAX_LISTED)
+    {
+        listed << PDFTranslationContext::tr("and %1 more").arg(unreadFiles.size() - MAX_LISTED);
+    }
+    return PDFTranslationContext::tr("%n plan file(s) of the job can't be read, their takeoff is missing in the bid: %1. Put the file back, or remove it from the job (tab Sheets).", nullptr, int(unreadFiles.size()))
+        .arg(listed.join(QStringLiteral(", ")));
 }
 
 bool PDFEstimator::convertLength(PDFReal value, const QString& fromUnit, const QString& toUnit, PDFReal& result)
@@ -2179,6 +2423,18 @@ QString PDFEstimator::getAssemblyUnit(const PDFAssembly& assembly)
 QString PDFEstimator::formatCurrency(PDFReal value)
 {
     return PDFEstimatorHelper::getCurrencyLocale().toCurrencyString(value, QString(), 2);
+}
+
+QString PDFEstimator::formatLaborUnit(PDFReal hours)
+{
+    return QString::number(std::round(hours * 10000.0) / 10000.0, 'g', 10);
+}
+
+QString PDFEstimator::formatUnitPrice(const PDFEstimateLibrary& library, const PDFAssembly& assembly)
+{
+    const QString price = formatCurrency(library.getUnitPrice(assembly));
+    const QString unit = getAssemblyUnit(assembly);
+    return assembly.hasFormula() ? PDFTranslationContext::tr("from %1 / %2").arg(price, unit) : PDFTranslationContext::tr("%1 / %2").arg(price, unit);
 }
 
 std::vector<QStringList> PDFEstimator::createLaborTable(const PDFEstimate& estimate)
@@ -2423,7 +2679,7 @@ QByteArray PDFEstimator::createXlsx(const PDFEstimate& estimate, const QString& 
     {
         const QString spaceName = PDFSpaces::getDisplayName(space);
         rows.push_back(createTotalRow(PDFTranslationContext::tr("Space: %1").arg(spaceName), PDFXlsxWorkbook::StyleDefault, Cell(),
-                                      Cell::createFormula(QString("SUMIF(%1,%2,%3)").arg(spaceRange, PDFXlsxWorkbook::quoteFormulaText(spaceName), totalRange),
+                                      Cell::createFormula(QString("SUMIF(%1,%2,%3)").arg(spaceRange, PDFXlsxWorkbook::getExactCriterion(spaceName), totalRange),
                                                           subtotal, PDFXlsxWorkbook::StyleCurrency)));
     }
     if (estimate.hasSpaces())
@@ -2565,6 +2821,15 @@ QByteArray PDFEstimator::createXlsx(const PDFEstimate& estimate, const QString& 
 
 bool PDFEstimator::writeFile(const QString& fileName, const PDFEstimate& estimate, const QString& title, QString* errorMessage)
 {
+    if (!estimate.unreadFiles.isEmpty())
+    {
+        if (errorMessage)
+        {
+            *errorMessage = getUnreadFilesError(estimate.unreadFiles);
+        }
+        return false;
+    }
+
     QByteArray data;
     if (fileName.endsWith(QStringLiteral(".xlsx"), Qt::CaseInsensitive))
     {

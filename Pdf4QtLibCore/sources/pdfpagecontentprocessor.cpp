@@ -4077,10 +4077,18 @@ void PDFPageContentProcessor::drawText(const PDFRealizedFontPointer& font, const
                         QTransform textRenderingMatrix = adjustMatrix * textMatrix;
                         QTransform toDeviceSpaceTransform = textRenderingMatrix * m_graphicState.getCurrentTransformationMatrix();
 
+                        PDFTextCharacterInfo info;
+                        info.character = item.character;
+                        info.isVerticalWritingSystem = !isHorizontalWritingSystem;
+                        info.advance = item.advance;
+                        info.fontSize = fontSize;
+                        info.outline = &glyphOutline;
+                        info.matrix = toDeviceSpaceTransform;
+
                         if (!glyphOutline.isEmpty())
                         {
-                            bool handledAsRealText = false;
-                            if (fill && !stroke && isHorizontalWritingSystem && !item.character.isNull() &&
+                            bool handledAsRealText = isTextCharacterSuppressed(info);
+                            if (!handledAsRealText && fill && !stroke && isHorizontalWritingSystem && !item.character.isNull() &&
                                 !getGraphicState()->getFillColorSpace()->asPatternColorSpace())
                             {
                                 PDFRealTextDrawInfo realTextDrawInfo{ item.character, m_graphicState.getTextFont(), fontSize, textRenderingMatrix };
@@ -4107,13 +4115,6 @@ void PDFPageContentProcessor::drawText(const PDFRealizedFontPointer& font, const
                         if (!item.character.isNull())
                         {
                             // Output character
-                            PDFTextCharacterInfo info;
-                            info.character = item.character;
-                            info.isVerticalWritingSystem = !isHorizontalWritingSystem;
-                            info.advance = item.advance;
-                            info.fontSize = fontSize;
-                            info.outline = &glyphOutline;
-                            info.matrix = toDeviceSpaceTransform;
                             performOutputCharacter(info);
                         }
                     }
@@ -4187,17 +4188,21 @@ void PDFPageContentProcessor::drawText(const PDFRealizedFontPointer& font, const
                     m_graphicState.setCurrentTransformationMatrix(worldMatrix);
                     updateGraphicState();
 
-                    processContent(*item.characterContentStream);
+                    PDFTextCharacterInfo info;
+                    info.character = item.character;
+                    info.isVerticalWritingSystem = !isHorizontalWritingSystem;
+                    info.advance = item.advance;
+                    info.fontSize = fontSize;
+                    info.matrix = worldMatrix;
+
+                    if (!isTextCharacterSuppressed(info))
+                    {
+                        processContent(*item.characterContentStream);
+                    }
 
                     if (!item.character.isNull())
                     {
                         // Output character
-                        PDFTextCharacterInfo info;
-                        info.character = item.character;
-                        info.isVerticalWritingSystem = !isHorizontalWritingSystem;
-                        info.advance = item.advance;
-                        info.fontSize = fontSize;
-                        info.matrix = worldMatrix;
                         performOutputCharacter(info);
                     }
                 }

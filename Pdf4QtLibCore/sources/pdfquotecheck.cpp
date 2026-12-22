@@ -138,6 +138,21 @@ bool PDFQuoteHistory::save(const PDFQuoteHistory& history, const QString& fileNa
 {
     const QString effectiveFileName = fileName.isEmpty() ? getDefaultFileName() : fileName;
     QDir().mkpath(QFileInfo(effectiveFileName).absolutePath());
+
+    // A damaged history is kept under another name, the past quotes could be recovered from it
+    QFile oldFile(effectiveFileName);
+    if (oldFile.open(QFile::ReadOnly))
+    {
+        const QByteArray oldData = oldFile.readAll();
+        oldFile.close();
+        const QString damagedFileName = effectiveFileName + QStringLiteral(".damaged");
+        if (!oldData.trimmed().isEmpty() && !QJsonDocument::fromJson(oldData).isObject() &&
+            !QFileInfo::exists(damagedFileName) && !QFile::copy(effectiveFileName, damagedFileName))
+        {
+            return false;
+        }
+    }
+
     QSaveFile file(effectiveFileName);
     return file.open(QFile::WriteOnly) && file.write(history.toJson()) >= 0 && file.commit();
 }
@@ -159,6 +174,23 @@ PDFQuoteCheckIssues PDFQuoteCheck::check(const PDFWorksheetResult& result, const
         return lines;
     };
 
+    auto getList = [](const QStringList& items)
+    {
+        constexpr int MAX_LISTED = 8;
+        QStringList listed = items.mid(0, MAX_LISTED);
+        if (items.size() > MAX_LISTED)
+        {
+            listed << PDFTranslationContext::tr("and %1 more").arg(items.size() - MAX_LISTED);
+        }
+        return listed.join(QStringLiteral(", "));
+    };
+
+    // Plans, whose takeoff is not in the bid
+    if (!result.unreadFiles.isEmpty())
+    {
+        add(PDFQuoteCheckIssue::Severity::Error, PDFEstimator::getUnreadFilesError(result.unreadFiles));
+    }
+
     // Prices
     if (result.hasPlaceholders())
     {
@@ -168,12 +200,38 @@ PDFQuoteCheckIssues PDFQuoteCheck::check(const PDFWorksheetResult& result, const
     {
         add(PDFQuoteCheckIssue::Severity::Error, PDFTranslationContext::tr("%n takeoff row(s) have no price - assign an assembly or exclude them.", nullptr, result.unpricedCount));
     }
+    if (!result.formulaErrorItems.isEmpty())
+    {
+        add(PDFQuoteCheckIssue::Severity::Error, PDFTranslationContext::tr("The formula of the quantity fails for some markups, so the quantity is too small: %1.").arg(getList(result.formulaErrorItems)));
+    }
+    if (result.laborHoursWithoutRate > 0.0)
+    {
+        add(PDFQuoteCheckIssue::Severity::Error, PDFTranslationContext::tr("%1 hr of labor are priced at $0 - the price library has no crew for them, or their crew has no rate.").arg(PDFMarkupsList::formatValue(result.laborHoursWithoutRate)));
+    }
+    if (!result.multiplePricedRows.isEmpty())
+    {
+        add(PDFQuoteCheckIssue::Severity::Warning, PDFTranslationContext::tr("Priced by two assemblies of the same name, probably twice: %1. Remove or rename one of them in the price library.").arg(getList(result.multiplePricedRows)));
+    }
+
+    if (!result.zeroPriceItems.isEmpty())
+    {
+        add(PDFQuoteCheckIssue::Severity::Warning, PDFTranslationContext::tr("The price is $0: %1.").arg(getList(result.zeroPriceItems)));
+    }
+    if (!result.staleOverrides.isEmpty() && result.unreadFiles.isEmpty())
+    {
+        add(PDFQuoteCheckIssue::Severity::Warning, PDFTranslationContext::tr("%n change(s) of the job details belong to lines, which are no longer in the takeoff - look at them in the job details.", nullptr, int(result.staleOverrides.size())));
+    }
+
     if (!(result.base.total > 0.0))
     {
         add(PDFQuoteCheckIssue::Severity::Error, PDFTranslationContext::tr("The base bid is zero."));
     }
 
     // Drawings
+    if (inputs.unscaledMeasurements > 0)
+    {
+        add(PDFQuoteCheckIssue::Severity::Warning, PDFTranslationContext::tr("%n measurement(s) were drawn on sheets without a scale, so the quantities are sizes on the paper - set the scale in the editor (Measure > Auto Scale) and choose Measure Again.", nullptr, inputs.unscaledMeasurements));
+    }
     if (inputs.missingSheets > 0)
     {
         add(PDFQuoteCheckIssue::Severity::Warning, PDFTranslationContext::tr("%n sheet(s) referenced on the drawings are not in the set - ask for the missing sheets.", nullptr, inputs.missingSheets));
@@ -239,6 +297,27 @@ PDFQuoteCheckIssues PDFQuoteCheck::check(const PDFWorksheetResult& result, const
     }
 
     return issues;
+}
+
+int PDFQuoteCheck::countUnscaledMeasurements(const PDFMarkupsListItems& markups)
+{
+    return int(std::count_if(markups.cbegin(), markups.cend(), [](const PDFMarkupsListItem& item)
+    {
+        if (item.hidden || (item.kind != PDFMarkupKind::Length && item.kind != PDFMarkupKind::Area))
+        {
+            return false;
+        }
+
+        // No measure at all, the values are in points
+        if (item.scale.isEmpty())
+        {
+            return item.lengthUnit == PDFTranslationContext::tr("pt") || item.areaUnit == PDFTranslationContext::tr("sq pt");
+        }
+
+        // Real size of the paper, for example 1 mm = 1 mm
+        const QStringList sides = item.scale.split(QLatin1Char('='));
+        return sides.size() == 2 && sides.front().simplified() == sides.back().simplified();
+    }));
 }
 
 void PDFQuoteCheck::countPlanReviewClouds(const PDFMarkupsListItems& markups, int* missingSheets, int* otherProblems)

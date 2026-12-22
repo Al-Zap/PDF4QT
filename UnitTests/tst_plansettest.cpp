@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "pdfplanset.h"
+#include "pdfmarkupcolumns.h"
 #include "pdfbatchprocessor.h"
 #include "pdfplansetwidget.h"
 #include "pdfeditortabwindow.h"
@@ -70,6 +71,7 @@ private slots:
 
     void setFileRoundTrip();
     void setFileErrors();
+    void mergeChanges();
     void addFolderAndEditing();
     void sheetKeys();
     void sheetsOfTheSet();
@@ -436,6 +438,37 @@ void PlanSetTest::jobOfTheSet()
     QVERIFY(estimate.total > 0.0);
     QCOMPARE(estimate.unpricedCount, 0);
 
+    // A slope of the job changes the length, the formula column computed from the length follows it
+    {
+        pdf::PDFMarkupColumn quantity;
+        quantity.id = "spools";
+        quantity.name = "Spools";
+        quantity.type = pdf::PDFMarkupColumnType::Number;
+        pdf::PDFMarkupColumn formula;
+        formula.id = "price";
+        formula.name = "Price";
+        formula.type = pdf::PDFMarkupColumnType::Formula;
+        formula.formula = "[Length] * [Spools]";
+
+        pdf::PDFMarkupsListItem pipe;
+        pipe.kind = pdf::PDFMarkupKind::Length;
+        pipe.length = 100.0;
+        pipe.planLength = 100.0;
+        pipe.lengthUnit = "ft";
+        pipe.takeoffItemId = "pipe";
+        pipe.takeoffProperties = { { "Slope", "", "%" } };
+        pdf::PDFMarkupColumnSet::evaluate(std::make_shared<const pdf::PDFMarkupColumns>(pdf::PDFMarkupColumns{ quantity, formula }), pipe, { { "spools", "2" } });
+        QCOMPARE(pipe.columnValues[1].number, 200.0);
+
+        pdf::PDFPlanSetJob slopeJob;
+        slopeJob.setInputs("pipe", { { "Slope", "75", QString() } });
+        pdf::PDFMarkupsListItems pipes = { pipe };
+        slopeJob.apply(pipes);
+        QCOMPARE(pipes.front().length, 125.0);
+        QCOMPARE(pipes.front().columnValues[0].number, 2.0);
+        QCOMPARE(pipes.front().columnValues[1].number, 250.0);
+    }
+
     // Worksheets of the files merged into the worksheet of the job
     job.worksheet = pdf::PDFPlanSetJob::mergeWorksheets({ pdf::PDFEstimateWorksheet(), contents[0].worksheet, contents[1].worksheet });
     QCOMPARE(job.worksheet.extraLines.size(), size_t(2));
@@ -526,6 +559,10 @@ void PlanSetTest::panelJob()
     // Worksheet dialog of the job: a line added there is stored in the set
     {
         std::unique_ptr<pdfviewer::PDFEstimateWorksheetDialog> dialog(widget->createWorksheetDialog());
+
+        // The exports are offered next to the job, not in the directory of the program
+        QCOMPARE(QFileInfo(dialog->getDefaultExportFileName(" Bid.xlsx")).absolutePath(), QFileInfo(widget->getPlanSet().getFiles().front().fileName).absolutePath());
+        QVERIFY(dialog->getDefaultExportFileName(" Bid.xlsx").endsWith(" Bid.xlsx"));
         QCOMPARE(dialog->getWorksheet(), widget->getJob().worksheet);
         pdf::PDFWorksheetExtraLine line;
         line.description = "Mobilization";
@@ -643,6 +680,14 @@ void PlanSetTest::setFileRoundTrip()
 
     pdf::PDFPlanSet unnamed;
     QCOMPARE(unnamed.getDisplayName(), QString("Plan Set"));
+
+    // A job of one PDF is named by it, also in its proposal
+    pdf::PDFPlanSet single;
+    single.addFile(m_electrical);
+    QCOMPARE(single.getDisplayName(), QFileInfo(m_electrical).completeBaseName());
+    single.addFile(m_civil);
+    QCOMPARE(single.getDisplayName(), QString("Plan Set"));
+
     unnamed.setFileName(other.filePath("Lot B.pdf4qtset"));
     QCOMPARE(unnamed.getDisplayName(), QString("Lot B"));
 }
@@ -682,6 +727,68 @@ void PlanSetTest::setFileErrors()
     // Not a PDF file
     const pdf::PDFPlanSetFileContent damagedContent = pdf::PDFPlanSetIndex::readFile(damaged);
     QVERIFY(!damagedContent.isValid());
+}
+
+void PlanSetTest::mergeChanges()
+{
+    auto createItem = [](const QString& id, const QString& name)
+    {
+        pdf::PDFTakeoffItem item;
+        item.id = id;
+        item.name = name;
+        return item;
+    };
+
+    pdf::PDFPlanSet base;
+    base.setName("Job");
+    base.addFile("/plans/a.pdf");
+    base.addFile("/plans/b.pdf");
+    pdf::PDFPlanSetJob job;
+    job.items = { createItem("1", "Pole"), createItem("2", "Trench") };
+    base.setJob(job);
+
+    // Nothing changed, one side changed
+    QVERIFY(pdf::PDFPlanSet::merge(base, base, base) == base);
+    pdf::PDFPlanSet editor = base;
+    editor.addFile("/plans/addendum.pdf");
+    QVERIFY(pdf::PDFPlanSet::merge(base, base, editor) == editor);
+    QVERIFY(pdf::PDFPlanSet::merge(base, editor, base) == editor);
+
+    // The editor added a file and removed another one, renamed an item and added one
+    editor.removeFile(editor.indexOf("/plans/b.pdf"));
+    job.items = { createItem("1", "Pole 20"), createItem("2", "Trench"), createItem("3", "Conduit") };
+    job.inputs["1"] = { };
+    editor.setJob(job);
+
+    // ... the estimator wrote the worksheet, removed an item and added another file
+    pdf::PDFPlanSet estimator = base;
+    estimator.addFile("/plans/photometric.pdf");
+    pdf::PDFPlanSetJob estimatorJob;
+    estimatorJob.items = { createItem("1", "Pole") };
+    estimatorJob.worksheet.job.projectName = "Devon Park";
+    estimator.setJob(estimatorJob);
+
+    for (const bool isEstimatorOwn : { false, true })
+    {
+        const pdf::PDFPlanSet merged = pdf::PDFPlanSet::merge(base, isEstimatorOwn ? estimator : editor, isEstimatorOwn ? editor : estimator);
+        QCOMPARE(merged.getFileCount(), size_t(3));
+        QVERIFY(merged.indexOf("/plans/a.pdf") >= 0);
+        QVERIFY(merged.indexOf("/plans/addendum.pdf") >= 0);
+        QVERIFY(merged.indexOf("/plans/photometric.pdf") >= 0);
+        const pdf::PDFPlanSetJob mergedJob = merged.getJob();
+        QCOMPARE(mergedJob.worksheet.job.projectName, QString("Devon Park"));
+        QCOMPARE(mergedJob.items.size(), size_t(2));
+        QVERIFY(mergedJob.findItem("1") && mergedJob.findItem("1")->name == "Pole 20");
+        QVERIFY(!mergedJob.findItem("2"));
+        QVERIFY(mergedJob.findItem("3"));
+    }
+
+    // Both changed the same item, this program wins
+    pdf::PDFPlanSet other = base;
+    pdf::PDFPlanSetJob otherJob = base.getJob();
+    otherJob.items[0].name = "Pole 30";
+    other.setJob(otherJob);
+    QCOMPARE(pdf::PDFPlanSet::merge(base, editor, other).getJob().findItem("1")->name, QString("Pole 20"));
 }
 
 void PlanSetTest::addFolderAndEditing()
@@ -828,6 +935,52 @@ void PlanSetTest::markupsAndTakeoffOfTheSet()
     QString errorMessage;
     QVERIFY2(workbook.writeFile(fileName, false, &errorMessage), qPrintable(errorMessage));
     QVERIFY(QFileInfo(fileName).size() > 0);
+
+    // E-101 and C-101 are the first pages of their files. They are two sheets
+    // of the workbook, the markups of C-101 are not counted on E-101.
+    {
+        const std::vector<pdf::PDFXlsxWorkbook::Sheet>& workbookSheets = workbook.getSheets();
+        QStringList workbookSheetNames;
+        for (const pdf::PDFXlsxWorkbook::Sheet& sheet : workbookSheets)
+        {
+            workbookSheetNames << sheet.name;
+        }
+        QCOMPARE(workbookSheetNames, QStringList({ "Takeoff Summary", "All Markups", "E-101", "E-102", "C-101" }));
+
+        const std::vector<pdf::PDFXlsxWorkbook::Row>& summaryRows = workbookSheets.front().rows;
+        QCOMPARE(summaryRows.size(), size_t(5));
+        const pdf::PDFXlsxWorkbook::Row& header = summaryRows[2];
+        QCOMPARE(header.size(), size_t(9));
+        QCOMPARE(header[4].text, QString("E-101"));
+        QCOMPARE(header[5].text, QString("E-102"));
+        QCOMPARE(header[6].text, QString("C-101"));
+        QCOMPARE(header[7].text, QString("Total"));
+
+        double total = 0.0;
+        for (int column = 4; column <= 6; ++column)
+        {
+            double columnTotal = 0.0;
+            for (size_t row = 3; row < summaryRows.size(); ++row)
+            {
+                const pdf::PDFXlsxWorkbook::Cell& cell = summaryRows[row][size_t(column)];
+                if (cell.type == pdf::PDFXlsxWorkbook::Cell::Type::Formula)
+                {
+                    // The formula counts the markups of the sheet of that name
+                    QVERIFY2(cell.text.startsWith("COUNTIFS(") && cell.text.contains(QString("\"=%1\"").arg(header[size_t(column)].text)), qPrintable(cell.text));
+                    columnTotal += cell.value;
+                }
+            }
+
+            const QString sheetName = header[size_t(column)].text;
+            QCOMPARE(columnTotal, double(std::count_if(items.cbegin(), items.cend(), [&sheetName](const pdf::PDFMarkupsListItem& item) { return item.sheet == sheetName; })));
+            total += columnTotal;
+        }
+        QCOMPARE(total, 5.0);
+        QCOMPARE(summaryRows[3][7].value + summaryRows[4][7].value, 5.0);
+
+        // The tab of C-101 lists its one markup
+        QCOMPARE(workbookSheets[4].rows.back()[0].text, QString("C-101"));
+    }
 
     const std::vector<QStringList> table = pdf::PDFMarkupsList::createTable(items);
     QCOMPARE(table.size(), items.size() + 1);

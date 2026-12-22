@@ -168,6 +168,10 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFAssembly
     /// Returns true, if the assembly prices the takeoff label (its name or one of its aliases, case ignored)
     bool matchesLabel(const QString& label) const;
 
+    /// Returns true, if the quantity of some component is given by a formula, so the price of one unit
+    /// depends on the markups
+    bool hasFormula() const;
+
     bool operator==(const PDFAssembly&) const = default;
 
     QJsonObject toJson() const;
@@ -362,11 +366,29 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateLibrary
     /// file name returns to the file next to the tool chest.
     static bool setLibraryFile(const QString& fileName);
 
-    /// Loads the library (empty file name means the default file)
+    /// Loads the library (empty file name means the default file). A missing file is an
+    /// empty library, so is a file, which can't be read - see \ref getFileError.
     static PDFEstimateLibrary load(const QString& fileName = QString());
 
-    /// Saves the library (empty file name means the default file)
+    /// Returns the error, when the file of the library exists, but it can't be read
+    /// (damaged, cut short, not available offline). Empty, if the file is all right or
+    /// if there is no file yet.
+    static QString getFileError(const QString& fileName = QString());
+
+    /// Saves the library (empty file name means the default file). The library before
+    /// the change is kept in the backup file. A file, which exists and can't be read, is
+    /// not overwritten (the prices in it could be lost), false is returned.
     static bool save(const PDFEstimateLibrary& library, const QString& fileName = QString());
+
+    /// Returns the file of the backup (the library before the last change)
+    static QString getBackupFileName(const QString& fileName = QString());
+
+    /// Returns true, if the library can be read from the backup
+    static bool hasBackup(const QString& fileName = QString());
+
+    /// Puts the backup in the place of the library. The file, which can't be read, is
+    /// kept under another name (.damaged).
+    static bool restoreBackup(const QString& fileName = QString());
 
     /// Creates an example library of a site lighting contractor (pole light,
     /// wall pack, trench with conduit and wire). The prices are placeholders,
@@ -400,6 +422,8 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateLine
     int formulaErrorCount = 0;      ///< Number of markups, for which the formula gave an error (they are not in the quantity)
     PDFReal laborHours = 0.0;       ///< Labor hours of the line (lines of the labor of a crew and labor items in hours)
     QString crewId;                 ///< Crew of a labor line
+    PDFReal laborRate = 0.0;        ///< Rate of the crew of a labor line (also when the labor is in the sell price of the item)
+    bool laborInSellPrice = false;  ///< Labor line with the hours only, the all-in sell price of its item includes the labor
 };
 
 /// Total of one cost item over the whole estimate (material list)
@@ -417,6 +441,10 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateItemTotal
 /// Priced estimate of a takeoff
 struct PDF4QTLIBCORESHARED_EXPORT PDFEstimate
 {
+    /// Takeoff rows priced by two or more assemblies of the same basis (two assemblies of
+    /// one name in the price library), so they are probably priced twice: "label: assemblies"
+    QStringList multiplePricedRows;
+
     std::vector<PDFEstimateLine> lines;
     std::array<PDFReal, size_t(PDFCostCategory::LastCategory)> categoryTotals = { };
     PDFReal subtotal = 0.0;
@@ -433,6 +461,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimate
     int formulaErrorCount = 0;      ///< Number of lines, whose formula gave an error
     PDFReal laborHours = 0.0;       ///< Labor hours of all lines
     PDFReal laborMultiplier = 1.0;  ///< Multiplier of the labor factors of the whole job
+    QStringList unreadFiles;        ///< Plan files of the job, whose takeoff is not in the estimate (missing, damaged or still being read)
 
     /// Labor of a crew over the whole estimate
     struct CrewTotal
@@ -505,6 +534,10 @@ public:
     /// \param markups Markups to be priced
     static void applyAssemblyItemProperties(const PDFEstimateLibrary& library, const PDFTakeoffItemLibrary& takeoffItems, PDFMarkupsListItems& markups);
 
+    /// Returns the message about the plan files, whose takeoff is not in the bid (see
+    /// PDFEstimate::unreadFiles). Empty, if there are none.
+    static QString getUnreadFilesError(const QStringList& unreadFiles);
+
     /// Converts a length between the units (ft, in, yd, mi, mm, cm, m, km).
     /// Returns false, if a unit is not known. Equal units need no conversion.
     static bool convertLength(PDFReal value, const QString& fromUnit, const QString& toUnit, PDFReal& result);
@@ -532,6 +565,13 @@ public:
     /// Formats an amount of money in the currency of the locale (in the C locale
     /// the dollar is used)
     static QString formatCurrency(PDFReal value);
+
+    /// Formats the labor hours per one unit (4 decimals at most, 0.035 hr per foot is not 0.04)
+    static QString formatLaborUnit(PDFReal hours);
+
+    /// Returns the price of one unit of the assembly for the lists of the assemblies ($6.27 / ft), a price
+    /// without the components given by formulas is the lowest one (from $6.27 / ft)
+    static QString formatUnitPrice(const PDFEstimateLibrary& library, const PDFAssembly& assembly);
 
     /// Creates the table of the estimate: header, lines, empty row and the totals.
     /// If the estimate is grouped by the spaces, the last column is the space

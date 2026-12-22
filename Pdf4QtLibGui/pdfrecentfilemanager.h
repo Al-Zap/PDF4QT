@@ -31,6 +31,7 @@
 #include <array>
 
 class QMenu;
+class QWidget;
 
 namespace pdfviewer
 {
@@ -49,7 +50,7 @@ private:
 
     static constexpr const int MAXIMUM_RECENT_FILES = 9;
     static constexpr const int MAXIMUM_PINNED_FILES = 9;
-    static constexpr const int DEFAULT_RECENT_FILES = 5;
+    static constexpr const int DEFAULT_RECENT_FILES = MAXIMUM_RECENT_FILES;
 
 public:
     explicit PDFRecentFileManager(QObject* parent);
@@ -100,6 +101,14 @@ public:
     /// file actions of the menu, the list is read again, when the menu is shown
     void installMenu(QMenu* menu);
 
+    /// Shows the context menu of a file of the list (open, pin, open the folder, remove).
+    /// Everything except of the opening is done by the function.
+    /// \param parent Parent widget of the menu
+    /// \param fileName File
+    /// \param globalPosition Position of the menu
+    /// \returns true, if the user wants to open the file
+    bool showFileContextMenu(QWidget* parent, const QString& fileName, const QPoint& globalPosition);
+
     /// Returns text of the action of the file: name of the file, folder in the
     /// second column of the menu
     static QString getActionText(int index, const QString& fileName, bool pinned);
@@ -125,9 +134,6 @@ private:
     void onRecentFileActionTriggered();
 
     virtual bool eventFilter(QObject* watched, QEvent* event) override;
-
-    /// Shows the context menu of a recent file action
-    void showContextMenu(QMenu* menu, QAction* action, const QPoint& globalPosition);
 
     int m_recentFilesLimit;
     std::array<QAction*, ACTION_COUNT> m_actions;

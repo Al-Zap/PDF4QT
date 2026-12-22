@@ -202,7 +202,13 @@ pdf::PDFDynamicFill::Status DynamicFillTool::fillAt(pdf::PDFInteger pageIndex, Q
     timer.start();
     QApplication::setOverrideCursor(Qt::WaitCursor);
     const std::vector<QPolygonF> boundaries = (m_state.pageIndex == pageIndex) ? m_state.boundaries : std::vector<QPolygonF>();
-    pdf::PDFDynamicFill::Result result = dynamicFill->findRegion(pagePoint, m_settings, boundaries);
+
+    // Islands are cut out by their size on the ground, not by their share of the
+    // area: a parking island is a tiny part of a large lot
+    pdf::PDFDynamicFill::Settings settings = m_settings;
+    settings.minimalHoleArea = pdf::PDFDynamicFill::getMinimalHoleArea(m_scaleProvider ? m_scaleProvider(pageIndex, pagePoint) : 0.0);
+    settings.minimalHoleAreaRatio = 0.0;
+    pdf::PDFDynamicFill::Result result = dynamicFill->findRegion(pagePoint, settings, boundaries);
     QApplication::restoreOverrideCursor();
 
     if (result.status != pdf::PDFDynamicFill::Status::Found)
@@ -224,6 +230,8 @@ pdf::PDFDynamicFill::Status DynamicFillTool::fillAt(pdf::PDFInteger pageIndex, Q
     {
         m_state.region = m_state.region.isEmpty() ? result.region : pdf::PDFDynamicFillRegion::unite(m_state.region, result.region);
         m_state.clickPoints.push_back(pagePoint);
+        m_state.ignoredIslandCount += result.ignoredIslandCount;
+        m_state.ignoredIslandArea += result.ignoredIslandArea;
     }
 
     if (m_state.region.isEmpty() && m_state.boundaries.empty())
@@ -232,8 +240,19 @@ pdf::PDFDynamicFill::Status DynamicFillTool::fillAt(pdf::PDFInteger pageIndex, Q
         m_state.clickPoints.clear();
     }
 
+    if (m_state.region.isEmpty())
+    {
+        m_state.ignoredIslandCount = 0;
+        m_state.ignoredIslandArea = 0.0;
+    }
+
     m_lastMessage.clear();
-    Q_EMIT messageDisplayRequest(tr("Area found in %1 ms. Click more areas to add them, Enter or double click to create the measurement.").arg(timer.elapsed()), 4000);
+    QString message = tr("Area found in %1 ms. Click more areas to add them, Enter or double click to create the measurement.").arg(timer.elapsed());
+    if (!subtract && result.ignoredIslandCount > 0)
+    {
+        message = tr("%1 - they are a part of the area. %2").arg(getIgnoredIslandsText(result.ignoredIslandCount, result.ignoredIslandArea, pageIndex, pagePoint), message);
+    }
+    Q_EMIT messageDisplayRequest(message, result.ignoredIslandCount > 0 ? 8000 : 4000);
     Q_EMIT getProxy()->repaintNeeded();
     return result.status;
 }
@@ -494,6 +513,24 @@ void DynamicFillTool::mouseMoveEvent(QWidget* widget, QMouseEvent* event)
     BaseClass::mouseMoveEvent(widget, event);
 }
 
+QString DynamicFillTool::getIgnoredIslandsText(size_t count, pdf::PDFReal area, pdf::PDFInteger pageIndex, QPointF scalePoint) const
+{
+    QString areaText;
+    if (m_valueFormatter)
+    {
+        const pdf::PDFPage* page = getDocument() ? getDocument()->getCatalog()->getPage(pageIndex) : nullptr;
+        const pdf::PDFReal userUnit = page ? page->getUserUnit() : 1.0;
+        areaText = m_valueFormatter(Dimension(Dimension::Area, pageIndex, area * userUnit * userUnit, { scalePoint }), scalePoint).simplified();
+    }
+
+    if (areaText.isEmpty())
+    {
+        return tr("%n small island(s) not cut out", "", int(count));
+    }
+
+    return tr("%n small island(s) not cut out (%1)", "", int(count)).arg(areaText);
+}
+
 QString DynamicFillTool::getCursorText() const
 {
     QStringList lines;
@@ -525,7 +562,13 @@ QString DynamicFillTool::getCursorText() const
         const size_t holeCount = m_state.region.getHoleCount();
         if (holeCount > 0)
         {
-            lines << tr("%1 cutout(s)").arg(holeCount);
+            lines << tr("%n cutout(s)", nullptr, int(holeCount));
+        }
+
+        if (m_state.ignoredIslandCount > 0)
+        {
+            const QPointF scalePoint = m_state.clickPoints.empty() ? m_state.region.getParts().front().outer.front() : m_state.clickPoints.front();
+            lines << getIgnoredIslandsText(m_state.ignoredIslandCount, m_state.ignoredIslandArea, m_state.pageIndex, scalePoint);
         }
     }
 

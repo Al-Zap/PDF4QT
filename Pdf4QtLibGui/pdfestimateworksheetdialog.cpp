@@ -26,6 +26,7 @@
 #include "pdfspaces.h"
 
 #include <QDate>
+#include <QDir>
 #include <QClipboard>
 #include <QGuiApplication>
 #include <QMenu>
@@ -51,9 +52,13 @@
 #include <QDoubleSpinBox>
 #include <QDialogButtonBox>
 #include <QStandardItemModel>
+#include <QStandardPaths>
+#include <QRegularExpression>
 #include <QStyledItemDelegate>
+#include <QRegularExpression>
 
 #include <map>
+#include <cmath>
 #include <functional>
 
 namespace pdfviewer
@@ -131,7 +136,7 @@ PDFEstimateWorksheetDialog::PDFEstimateWorksheetDialog(pdf::PDFEstimate estimate
     m_library(std::move(library))
 {
     setObjectName("estimateWorksheetDialog");
-    setWindowTitle(tr("Estimate Worksheet"));
+    setWindowTitle(tr("Job Details"));
 
     QTabWidget* tabWidget = new QTabWidget(this);
     tabWidget->setObjectName("worksheetTabWidget");
@@ -148,6 +153,7 @@ PDFEstimateWorksheetDialog::PDFEstimateWorksheetDialog(pdf::PDFEstimate estimate
     layout->addWidget(tabWidget, 1);
     layout->addWidget(buttonBox);
 
+    m_worksheet.makeAlternateNamesUnique();
     loadRates();
     recalculate();
     resize(pdf::PDFWidgetUtils::scaleDPI(this, QSize(1100, 640)));
@@ -259,7 +265,9 @@ void PDFEstimateWorksheetDialog::createMarkupsPage(QTabWidget* tabWidget)
         ratesLayout->addRow(tr("Markup on %1:").arg(pdf::PDFEstimator::getCategoryName(pdf::PDFCostCategory(i))), m_categoryMarkupSpinBoxes[i]);
     }
     m_taxSpinBox = createSpinBox("worksheetTaxSpinBox");
+    m_taxSpinBox->setDecimals(3);   // as in the price library, e.g. 8.875 %
     m_overheadSpinBox = createSpinBox("worksheetOverheadSpinBox");
+    m_overheadSpinBox->setDecimals(3);
     m_contingencySpinBox = createSpinBox("worksheetContingencySpinBox");
     m_bondSpinBox = createSpinBox("worksheetBondSpinBox");
     ratesLayout->addRow(tr("Sales tax on material:"), m_taxSpinBox);
@@ -298,7 +306,8 @@ void PDFEstimateWorksheetDialog::createMarkupsPage(QTabWidget* tabWidget)
         pdf::PDFWorksheetAlternate& alternate = m_worksheet.alternates[item->row()];
         if (item->column() == 0 && !item->text().trimmed().isEmpty())
         {
-            alternate.name = item->text().trimmed();
+            alternate.name = m_worksheet.getUniqueAlternateName(item->text().trimmed(), alternate.id);
+            QTimer::singleShot(0, this, &PDFEstimateWorksheetDialog::updateAlternates);
         }
         else if (item->column() == 2)
         {
@@ -316,7 +325,7 @@ void PDFEstimateWorksheetDialog::createMarkupsPage(QTabWidget* tabWidget)
     addAlternateButton->setObjectName("worksheetAddAlternateButton");
     connect(addAlternateButton, &QPushButton::clicked, this, [this]()
     {
-        addAlternate(tr("Alternate %1").arg(m_worksheet.alternates.size() + 1), false);
+        addAlternate(getNewAlternateName(tr("Alternate %1")), false);
         m_alternatesTable->editItem(m_alternatesTable->item(m_alternatesTable->rowCount() - 1, 0));
     });
     QPushButton* addOptionButton = new QPushButton(tr("Add Option"), page);
@@ -324,7 +333,7 @@ void PDFEstimateWorksheetDialog::createMarkupsPage(QTabWidget* tabWidget)
     addOptionButton->setToolTip(tr("An option of the quote is priced separately and never added into the total of the bid"));
     connect(addOptionButton, &QPushButton::clicked, this, [this]()
     {
-        addAlternate(tr("Option %1").arg(m_worksheet.alternates.size() + 1), false, true);
+        addAlternate(getNewAlternateName(tr("Option %1")), false, true);
         m_alternatesTable->editItem(m_alternatesTable->item(m_alternatesTable->rowCount() - 1, 0));
     });
     QPushButton* removeAlternateButton = new QPushButton(tr("Remove Alternate"), page);
@@ -513,7 +522,14 @@ void PDFEstimateWorksheetDialog::createSummaryPage(QTabWidget* tabWidget)
     accountingButton->setToolTip(tr("The bid as an estimate of QuickBooks Desktop (IIF), QuickBooks Online (CSV) or Buildertrend (CSV)"));
     connect(accountingButton, &QPushButton::clicked, this, [this]()
     {
+        if (!m_result.unreadFiles.isEmpty())
+        {
+            QMessageBox::warning(this, tr("Export to Accounting"), pdf::PDFEstimator::getUnreadFilesError(m_result.unreadFiles));
+            return;
+        }
+
         PDFAccountingExportDialog dialog(m_result, getQuoteJob(), this);
+        dialog.setDefaultFileName(getDefaultExportFileName(QString()));
         dialog.exec();
     });
 
@@ -540,9 +556,9 @@ void PDFEstimateWorksheetDialog::createSummaryPage(QTabWidget* tabWidget)
                                    "the lump sum, the scope, options and alternates (not added into the total), exclusions at $0.00 and the assumptions"));
     connect(quoteTextButton, &QPushButton::clicked, this, [this]()
     {
-        if (m_result.hasPlaceholders())
+        if (!m_result.isFinalQuoteAllowed())
         {
-            QMessageBox::warning(this, tr("Copy Quote Text"), m_result.getPlaceholderError());
+            QMessageBox::warning(this, tr("Copy Quote Text"), m_result.getFinalQuoteError());
             return;
         }
         QGuiApplication::clipboard()->setText(getQuoteText());
@@ -685,8 +701,7 @@ void PDFEstimateWorksheetDialog::setExcluded(int rowIndex, bool excluded)
         return;
     }
 
-    m_worksheet.getOverride(row->key).excluded = excluded;
-    m_worksheet.removeEmptyOverrides();
+    m_worksheet.setLineState(m_estimate, { rowIndex }, excluded, std::nullopt, std::nullopt);
     recalculate();
 }
 
@@ -698,18 +713,7 @@ void PDFEstimateWorksheetDialog::setPhase(int rowIndex, const QString& phase)
         return;
     }
 
-    if (row->isExtraLine())
-    {
-        if (pdf::PDFWorksheetExtraLine* line = m_worksheet.findExtraLine(row->extraLineId))
-        {
-            line->phase = phase.trimmed();
-        }
-    }
-    else
-    {
-        m_worksheet.getOverride(row->key).phase = phase.trimmed();
-        m_worksheet.removeEmptyOverrides();
-    }
+    m_worksheet.setLineState(m_estimate, { rowIndex }, std::nullopt, phase.trimmed(), std::nullopt);
     recalculate();
 }
 
@@ -722,18 +726,7 @@ void PDFEstimateWorksheetDialog::setAlternate(int rowIndex, const QString& alter
     }
 
     const QString id = m_worksheet.findAlternate(alternateId) ? alternateId : QString();
-    if (row->isExtraLine())
-    {
-        if (pdf::PDFWorksheetExtraLine* line = m_worksheet.findExtraLine(row->extraLineId))
-        {
-            line->alternateId = id;
-        }
-    }
-    else
-    {
-        m_worksheet.getOverride(row->key).alternateId = id;
-        m_worksheet.removeEmptyOverrides();
-    }
+    m_worksheet.setLineState(m_estimate, { rowIndex }, std::nullopt, std::nullopt, id);
     recalculate();
 }
 
@@ -765,11 +758,22 @@ void PDFEstimateWorksheetDialog::setNotToExceed(const QString& label, pdf::PDFRe
     recalculate();
 }
 
+QString PDFEstimateWorksheetDialog::getNewAlternateName(const QString& pattern) const
+{
+    // The number of a removed alternate can be in the middle
+    int number = int(m_worksheet.alternates.size()) + 1;
+    while (m_worksheet.getUniqueAlternateName(pattern.arg(number)) != pattern.arg(number))
+    {
+        ++number;
+    }
+    return pattern.arg(number);
+}
+
 QString PDFEstimateWorksheetDialog::addAlternate(const QString& name, bool deduct, bool option)
 {
     pdf::PDFWorksheetAlternate alternate;
     alternate.id = pdf::PDFEstimateLibrary::createId();
-    alternate.name = name;
+    alternate.name = m_worksheet.getUniqueAlternateName(name);
     alternate.deduct = deduct;
     alternate.option = option;
     m_worksheet.alternates.push_back(alternate);
@@ -833,17 +837,42 @@ QString PDFEstimateWorksheetDialog::getAlternateId(const QString& name) const
 
 bool PDFEstimateWorksheetDialog::parseNumber(const QString& text, pdf::PDFReal& value)
 {
-    QString simplified = text.trimmed();
-    simplified.remove(QLocale().currencySymbol());
-    simplified.remove(QLatin1Char('$'));
-    simplified = simplified.trimmed();
+    const QLocale locale;
+    QString number = text;
+    number.remove(locale.currencySymbol());
+    number.remove(QLatin1Char('$'));
+
+    // Spaces and apostrophes only group the digits
+    static const QRegularExpression groupingExpression(QStringLiteral("[\\s\\p{Zs}'\\x{2019}]"));
+    number.remove(groupingExpression);
+
+    // Quantities are shown with a decimal point in all locales, so a single point is always decimal.
+    // A single comma is decimal only in the locales using it. When both are used, the last one is decimal.
+    const qsizetype pointCount = number.count(QLatin1Char('.'));
+    const qsizetype commaCount = number.count(QLatin1Char(','));
+    QChar decimalSeparator = QLatin1Char('.');
+    if (pointCount > 0 && commaCount > 0)
+    {
+        decimalSeparator = number.lastIndexOf(QLatin1Char(',')) > number.lastIndexOf(QLatin1Char('.')) ? QLatin1Char(',') : QLatin1Char('.');
+    }
+    else if (pointCount > 1 || (commaCount == 1 && locale.decimalPoint() == QLatin1String(",")))
+    {
+        decimalSeparator = QLatin1Char(',');
+    }
+
+    // Groups of the thousands must have three digits, "1,5" is not 15
+    static const QRegularExpression pointExpression(QStringLiteral("^[+-]?(\\d*|\\d{1,3}(,\\d{3})+)(\\.\\d*)?$"));
+    static const QRegularExpression commaExpression(QStringLiteral("^[+-]?(\\d*|\\d{1,3}(\\.\\d{3})+)(,\\d*)?$"));
+    const bool isPoint = decimalSeparator == QLatin1Char('.');
+    if (!(isPoint ? pointExpression : commaExpression).match(number).hasMatch())
+    {
+        return false;
+    }
+    number.remove(isPoint ? QLatin1Char(',') : QLatin1Char('.'));
+    number.replace(QLatin1Char(','), QLatin1Char('.'));
 
     bool ok = false;
-    value = QLocale().toDouble(simplified, &ok);
-    if (!ok)
-    {
-        value = QLocale::c().toDouble(QString(simplified).remove(QLatin1Char(',')), &ok);
-    }
+    value = QLocale::c().toDouble(number, &ok);
     return ok && std::isfinite(value);
 }
 
@@ -1131,11 +1160,16 @@ void PDFEstimateWorksheetDialog::saveRates()
         m_worksheet.categoryMarkupPercents[i] = m_categoryMarkupSpinBoxes[i]->value();
     }
 
-    // Tax and overhead equal to the price library follow the price library
-    const pdf::PDFReal tax = m_taxSpinBox->value();
-    const pdf::PDFReal overhead = m_overheadSpinBox->value();
-    m_worksheet.materialTaxPercent = qFuzzyCompare(1.0 + tax, 1.0 + m_estimate.materialTaxPercent) ? qQNaN() : tax;
-    m_worksheet.overheadProfitPercent = qFuzzyCompare(1.0 + overhead, 1.0 + m_estimate.markupPercent) ? qQNaN() : overhead;
+    // Tax and overhead equal to the price library follow the price library. The spin box
+    // shows the rate rounded to its decimals, the rounding is not a change by the user.
+    auto getRate = [](const QDoubleSpinBox* spinBox, pdf::PDFReal libraryRate)
+    {
+        const pdf::PDFReal value = spinBox->value();
+        const pdf::PDFReal tolerance = 0.5 * std::pow(10.0, -spinBox->decimals()) + 1e-9;
+        return qAbs(value - libraryRate) <= tolerance ? qQNaN() : value;
+    };
+    m_worksheet.materialTaxPercent = getRate(m_taxSpinBox, m_estimate.materialTaxPercent);
+    m_worksheet.overheadProfitPercent = getRate(m_overheadSpinBox, m_estimate.markupPercent);
     m_worksheet.contingencyPercent = m_contingencySpinBox->value();
     m_worksheet.bondPercent = m_bondSpinBox->value();
 }
@@ -1470,19 +1504,7 @@ void PDFEstimateWorksheetDialog::onContextMenu(const QPoint& point)
             const QString phase = QInputDialog::getText(this, tr("Set Phase"), tr("Phase of the selected lines:"), QLineEdit::Normal, QString(), &ok);
             if (ok)
             {
-                for (int rowIndex : rows)
-                {
-                    const pdf::PDFWorksheetRow& row = m_result.rows[rowIndex];
-                    if (pdf::PDFWorksheetExtraLine* line = row.isExtraLine() ? m_worksheet.findExtraLine(row.extraLineId) : nullptr)
-                    {
-                        line->phase = phase.trimmed();
-                    }
-                    else if (!row.isExtraLine())
-                    {
-                        m_worksheet.getOverride(row.key).phase = phase.trimmed();
-                    }
-                }
-                m_worksheet.removeEmptyOverrides();
+                m_worksheet.setLineState(m_estimate, rows, std::nullopt, phase.trimmed(), std::nullopt);
                 recalculate();
             }
         });
@@ -1511,19 +1533,7 @@ void PDFEstimateWorksheetDialog::onContextMenu(const QPoint& point)
         {
             alternateMenu->addAction(name, this, [this, rows, id]()
             {
-                for (int rowIndex : rows)
-                {
-                    const pdf::PDFWorksheetRow& row = m_result.rows[rowIndex];
-                    if (pdf::PDFWorksheetExtraLine* line = row.isExtraLine() ? m_worksheet.findExtraLine(row.extraLineId) : nullptr)
-                    {
-                        line->alternateId = id;
-                    }
-                    else if (!row.isExtraLine())
-                    {
-                        m_worksheet.getOverride(row.key).alternateId = id;
-                    }
-                }
-                m_worksheet.removeEmptyOverrides();
+                m_worksheet.setLineState(m_estimate, rows, std::nullopt, std::nullopt, id);
                 recalculate();
             });
         };
@@ -1536,24 +1546,30 @@ void PDFEstimateWorksheetDialog::onContextMenu(const QPoint& point)
         alternateMenu->addAction(tr("New Alternate..."), this, [this, rows]()
         {
             bool ok = false;
-            const QString name = QInputDialog::getText(this, tr("New Alternate"), tr("Name of the alternate:"), QLineEdit::Normal, tr("Alternate %1").arg(m_worksheet.alternates.size() + 1), &ok);
+            const QString name = QInputDialog::getText(this, tr("New Alternate"), tr("Name of the alternate:"), QLineEdit::Normal, getNewAlternateName(tr("Alternate %1")), &ok);
             if (!ok || name.trimmed().isEmpty())
             {
                 return;
             }
             const QString id = addAlternate(name.trimmed(), false);
-            for (int rowIndex : rows)
-            {
-                setAlternate(rowIndex, id);
-            }
+            m_worksheet.setLineState(m_estimate, rows, std::nullopt, std::nullopt, id);
+            recalculate();
         });
     }
     menu.exec(m_view->viewport()->mapToGlobal(point));
 }
 
+QString PDFEstimateWorksheetDialog::getDefaultExportFileName(const QString& suffix) const
+{
+    const QString directory = m_exportDirectory.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) : m_exportDirectory;
+    QString baseName = getWorksheet().job.projectName.trimmed();
+    baseName.replace(QRegularExpression(QStringLiteral("[\\\\/:*?\"<>|\\x{0}-\\x{1F}]")), QStringLiteral("_"));
+    return QDir(directory).filePath((baseName.isEmpty() ? tr("Estimate") : baseName) + suffix);
+}
+
 void PDFEstimateWorksheetDialog::onExportXlsx()
 {
-    const QString fileName = QFileDialog::getSaveFileName(this, tr("Export Worksheet to Excel"), QString(), tr("Excel Workbook (*.xlsx)"));
+    const QString fileName = QFileDialog::getSaveFileName(this, tr("Export Worksheet to Excel"), getDefaultExportFileName(tr(" Bid") + QStringLiteral(".xlsx")), tr("Excel Workbook (*.xlsx)"));
     QString errorMessage;
     if (!fileName.isEmpty() && !exportXlsx(fileName, &errorMessage))
     {
@@ -1564,15 +1580,14 @@ void PDFEstimateWorksheetDialog::onExportXlsx()
 void PDFEstimateWorksheetDialog::onExportProposal()
 {
     bool draft = false;
-    if (m_result.hasPlaceholders())
+    if (!m_result.isFinalQuoteAllowed())
     {
-        if (QMessageBox::question(this, tr("Proposal Letter"), tr("%1\n\nWrite a draft marked as not for sending?").arg(m_result.getPlaceholderError())) != QMessageBox::Yes)
+        if (QMessageBox::question(this, tr("Proposal Letter"), tr("%1\n\nWrite a draft marked as not for sending?").arg(m_result.getFinalQuoteError())) != QMessageBox::Yes)
         {
             return;
         }
         draft = true;
     }
-
     else
     {
         // Check of the quote before it is sent
@@ -1584,7 +1599,7 @@ void PDFEstimateWorksheetDialog::onExportProposal()
         }
     }
 
-    const QString fileName = QFileDialog::getSaveFileName(this, tr("Proposal Letter"), QString(), tr("Portable Document Format (*.pdf)"));
+    const QString fileName = QFileDialog::getSaveFileName(this, tr("Proposal Letter"), getDefaultExportFileName(tr(" Proposal") + QStringLiteral(".pdf")), tr("Portable Document Format (*.pdf)"));
     if (fileName.isEmpty())
     {
         return;
