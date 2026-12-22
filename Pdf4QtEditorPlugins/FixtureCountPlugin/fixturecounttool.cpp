@@ -24,6 +24,7 @@
 
 #include "pdfdrawspacecontroller.h"
 
+#include <QApplication>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
@@ -200,6 +201,20 @@ void FixtureCountTool::mousePressEvent(QWidget* widget, QMouseEvent* event)
     }
 }
 
+void FixtureCountTool::mouseDoubleClickEvent(QWidget* widget, QMouseEvent* event)
+{
+    // Qt delivers the second of two quick clicks at nearly the same place as
+    // a double click instead of a press. Fixtures are counted by quick clicks,
+    // so the double click is a press - otherwise the second fixture was not
+    // counted and the annotation manager opened the comment window of the
+    // marker under the cursor, which then swallowed the next click (also the
+    // click into the ribbon).
+    mousePressEvent(widget, event);
+
+    // No double click opens the comment window of a marker while counting
+    event->accept();
+}
+
 void FixtureCountTool::mouseReleaseEvent(QWidget* widget, QMouseEvent* event)
 {
     Q_UNUSED(widget);
@@ -259,8 +274,10 @@ void FixtureCountTool::mouseReleaseEvent(QWidget* widget, QMouseEvent* event)
         return;
     }
 
+    // The fixture is at the point of the press, the mouse may move a little
+    // while the button is released
     QPointF pagePoint;
-    const pdf::PDFInteger pageIndex = getProxy()->getPageUnderPoint(event->pos(), &pagePoint);
+    const pdf::PDFInteger pageIndex = getProxy()->getPageUnderPoint(m_pressPosition, &pagePoint);
     if (pageIndex == -1)
     {
         return;
@@ -283,7 +300,8 @@ void FixtureCountTool::mouseMoveEvent(QWidget* widget, QMouseEvent* event)
 
     if (m_leftButtonPressed)
     {
-        if (!m_dragging && (event->pos() - m_pressPosition).manhattanLength() > DRAG_THRESHOLD)
+        const int threshold = m_selectingSample ? SAMPLE_DRAG_THRESHOLD : getClickDragThreshold();
+        if (!m_dragging && (event->pos() - m_pressPosition).manhattanLength() > threshold)
         {
             m_dragging = true;
         }
@@ -356,6 +374,11 @@ void FixtureCountTool::setActiveImpl(bool active)
     }
 
     Q_EMIT getProxy()->repaintNeeded();
+}
+
+int FixtureCountTool::getClickDragThreshold()
+{
+    return qMax(QApplication::startDragDistance(), CLICK_DRAG_THRESHOLD);
 }
 
 void FixtureCountTool::updateHover(const QPoint& widgetPoint)
