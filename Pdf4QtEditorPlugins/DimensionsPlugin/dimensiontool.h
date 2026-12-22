@@ -300,6 +300,10 @@ private:
     /// Returns the hints for the user displayed under the measured value
     QString getHintText() const;
 
+    /// Returns help of the status bar displayed, when the tool is activated:
+    /// what to click, how to finish and how to cancel
+    QString getHelpText() const;
+
     Style m_style;
     int m_previewPointPixelSize;
     pdf::PDFPickTool* m_pickTool;

@@ -25,6 +25,7 @@
 #include "pdfapplicationtranslator.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfdocumentwriter.h"
+#include "pdfdrawwidget.h"
 #include "pdfeditormainwindow.h"
 #include "pdfeditortabwindow.h"
 #include "pdfmarkupslist.h"
@@ -32,6 +33,7 @@
 #include "pdfrecentfilemanager.h"
 #include "pdfribbon.h"
 #include "pdfstartpagewidget.h"
+#include "pdfwidgettool.h"
 
 #include <QtTest>
 #include <QAction>
@@ -39,11 +41,13 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QLabel>
+#include <QListView>
 #include <QListWidget>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSettings>
+#include <QSignalSpy>
 #include <QStandardPaths>
 #include <QStatusBar>
 #include <QTabWidget>
@@ -58,7 +62,8 @@
 /// of an empty tab (PDFStartPageWidget), question about unsaved changes, message about
 /// a document, which can't be opened, one status bar in the window with the tabs, named
 /// buttons of the measuring tools, more files opened at once and measurements, which are
-/// measured again, when the scale of the sheet is set after them.
+/// measured again, when the scale of the sheet is set after them, tooltips, which say
+/// more than the name of the command, and help of the drawing tools in the status bar.
 class UserInterfaceTest : public QObject
 {
     Q_OBJECT
@@ -89,6 +94,9 @@ private slots:
     void measuringToolsHaveNames();
     void moreFilesOpenedAtOnce();
     void measurementsFollowLateScale();
+    void buttonsExplainThemselves();
+    void toolsTellHowToFinish_data();
+    void toolsTellHowToFinish();
 
 private:
     /// Message box answered by the test
@@ -512,6 +520,100 @@ void UserInterfaceTest::measuringToolsHaveNames()
     {
         QVERIFY2(names.contains(QString(name)), qPrintable(QString("%1 is not in %2").arg(name, names.join(", "))));
     }
+}
+
+void UserInterfaceTest::buttonsExplainThemselves()
+{
+    createWindow();
+    openAndWait(m_fileA);
+
+    // Commands, whose name says everything
+    const QStringList knownCommands = {
+        "actionOpen", "actionSave", "actionSave_As", "actionPrint", "actionClose", "actionUndo", "actionRedo",
+        "actionCopyText", "actionSelectTextAll", "actionDeselectText", "actionFind", "actionFindNext", "actionFindPrevious"
+    };
+
+    // Tabs used by an estimator, the developer tools and the settings are left out
+    const QStringList pages = { "home", "edit", "comment", "measure", "lighting", "pages", "convert", "protect" };
+
+    QStringList unexplained;
+    for (const pdfviewer::PDFRibbon::Command& command : editor()->getRibbon()->getCommands())
+    {
+        const QString name = command.action->objectName();
+        if (!pages.contains(command.pageId) || name.isEmpty() || knownCommands.contains(name) || name.startsWith("actionCreateStamp_"))
+        {
+            continue;
+        }
+
+        QString text = command.action->text().remove('&');
+        text.remove("...");
+        const QString toolTip = command.action->toolTip().trimmed();
+        if (toolTip.isEmpty() || toolTip == text || toolTip == command.label || (toolTip.startsWith(text + " (") && toolTip.endsWith(")")))
+        {
+            unexplained << QString("%1 > %2 (%3)").arg(command.pageTitle, command.label, name);
+        }
+    }
+    QVERIFY2(unexplained.isEmpty(), qPrintable(unexplained.join("\n")));
+}
+
+void UserInterfaceTest::toolsTellHowToFinish_data()
+{
+    QTest::addColumn<QString>("actionName");
+    QTest::addColumn<QStringList>("words");
+
+    QTest::newRow("line") << "actionCreateStraightLine" << QStringList{ "start", "end", "Esc" };
+    QTest::newRow("polyline") << "actionCreatePolyline" << QStringList{ "Click", "Enter", "Esc" };
+    QTest::newRow("polygon") << "actionCreatePolygon" << QStringList{ "corners", "Enter", "Esc" };
+    QTest::newRow("rectangle") << "actionCreateRectangle" << QStringList{ "Drag", "Esc" };
+    QTest::newRow("ellipse") << "actionCreateEllipse" << QStringList{ "Drag", "Esc" };
+    QTest::newRow("freehand") << "actionCreateFreehandCurve" << QStringList{ "draw", "Esc" };
+    QTest::newRow("highlight") << "actionCreateTextHighlight" << QStringList{ "text", "Esc" };
+    QTest::newRow("length") << "dimensiontool_LinearAction" << QStringList{ "start", "end", "Esc" };
+    QTest::newRow("measured polyline") << "dimensiontool_PolylineAction" << QStringList{ "double click", "Enter", "Backspace", "Esc" };
+    QTest::newRow("area") << "dimensiontool_AreaAction" << QStringList{ "corners", "Enter", "Esc" };
+    QTest::newRow("angle") << "dimensiontool_AngleAction" << QStringList{ "three points", "Esc" };
+}
+
+void UserInterfaceTest::toolsTellHowToFinish()
+{
+    QFETCH(QString, actionName);
+    QFETCH(QStringList, words);
+
+    createWindow();
+    openAndWait(m_fileA);
+
+    const std::vector<pdfviewer::PDFRibbon::Command> commands = editor()->getRibbon()->getCommands();
+    const auto it = std::find_if(commands.cbegin(), commands.cend(), [&actionName](const pdfviewer::PDFRibbon::Command& command) { return command.action->objectName() == actionName; });
+    if (it == commands.cend() && actionName.startsWith("dimensiontool_"))
+    {
+        QSKIP("Dimensions plugin is not built");
+    }
+    QVERIFY(it != commands.cend());
+
+    // The user worked in the panel with the thumbnails before
+    pdf::PDFWidget* widget = editor()->getProgramController()->getPdfWidget();
+    QListView* thumbnails = editor()->findChild<QListView*>("thumbnailsListView");
+    QVERIFY(thumbnails);
+    thumbnails->setFocus();
+
+    // The last message is the one, which stays in the status bar
+    pdf::PDFToolManager* toolManager = widget->getToolManager();
+    QSignalSpy spy(toolManager, &pdf::PDFToolManager::messageDisplayRequest);
+    it->action->trigger();
+    QVERIFY(toolManager->getActiveTool());
+    QVERIFY(!spy.isEmpty());
+    const QString message = spy.last().front().toString();
+    for (const QString& word : words)
+    {
+        QVERIFY2(message.contains(word), qPrintable(message));
+    }
+    QCOMPARE(editor()->statusBar()->currentMessage(), message);
+
+    // The keys of the tool work without a click on the page, the help disappears with it
+    QCOMPARE(editor()->focusWidget(), widget->getDrawWidget()->getWidget());
+    QTest::keyClick(widget->getDrawWidget()->getWidget(), Qt::Key_Escape);
+    QVERIFY(!toolManager->getActiveTool());
+    QVERIFY(editor()->statusBar()->currentMessage().isEmpty());
 }
 
 void UserInterfaceTest::moreFilesOpenedAtOnce()

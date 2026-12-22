@@ -103,6 +103,7 @@ void FixtureCountPlugin::setWidget(pdf::PDFWidget* widget)
     m_removeTypeAction = new QAction(QIcon(":/pdfplugins/fixturecount/remove-type.svg"), tr("&Remove Type"), this);
     m_exportAction = new QAction(QIcon(":/pdfplugins/fixturecount/export.svg"), tr("E&xport Count..."), this);
     m_showPanelAction = new QAction(QIcon(":/pdfplugins/fixturecount/panel.svg"), tr("&Show Count Panel"), this);
+    m_showPanelAction->setToolTip(tr("Show the panel with the fixture types and their counts on each sheet"));
     m_findSimilarAction = new QAction(QIcon(":/pdfplugins/fixturecount/find-similar.svg"), tr("&Find Similar"), this);
     m_findAllSheetsAction = new QAction(QIcon(":/pdfplugins/fixturecount/find-all-sheets.svg"), tr("Find on &All Sheets"), this);
     m_sameTagAction = new QAction(QIcon(":/pdfplugins/fixturecount/same-tag.svg"), tr("Same &Tag Only"), this);

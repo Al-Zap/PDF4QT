@@ -200,6 +200,7 @@ private:
     void updateZoomSlider();
     void updateHandToolAction();
     void onHandToolTriggered();
+    void onActiveToolChanged();
     void onClassicLayoutToggled(bool checked);
 
     QIcon createStickyNoteIcon(QString key) const;
@@ -254,6 +255,7 @@ private:
     PDFRibbonGroup* m_developerGroup;
     QSlider* m_zoomSlider;
     QAction* m_handToolAction;
+    QString m_toolHelpMessage; ///< Help of the active tool displayed in the status bar
     QAction* m_measureShortcutAction;
     QAction* m_navigationPaneAction;
     QAction* m_commentsListAction = nullptr;

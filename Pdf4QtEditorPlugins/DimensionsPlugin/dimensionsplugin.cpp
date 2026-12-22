@@ -241,6 +241,12 @@ void DimensionsPlugin::setWidget(pdf::PDFWidget* widget)
     scaleRegionAction->setToolTip(tr("Drag a rectangle around a part of the sheet drawn in its own scale (a detail, an enlarged plan) and enter its scale. "
                                      "Measurements inside of the region use this scale, calibrating inside of it changes only the region. "
                                      "The region is saved in the document."));
+    linearDimensionAction->setToolTip(tr("Measure the distance of two points: click the start and the end"));
+    horizontalDimensionAction->setToolTip(tr("Measure only the horizontal distance of two points: click both of them"));
+    verticalDimensionAction->setToolTip(tr("Measure only the vertical distance of two points: click both of them"));
+    angleAction->setToolTip(tr("Measure an angle by three clicks, the corner of the angle is the second one"));
+    rectanglePerimeterDimensionAction->setToolTip(tr("Measure the length around a rectangle: click two opposite corners"));
+    rectangleAreaDimensionAction->setToolTip(tr("Measure the area of a rectangle: click two opposite corners"));
     polylineDimensionAction->setToolTip(tr("Measure the length of an open polyline. Double click or press Enter to finish it."));
     perimeterDimensionAction->setToolTip(tr("Measure the perimeter of a polygon. Click the first point, double click or press Enter to finish it."));
     areaDimensionAction->setToolTip(tr("Measure the area of a polygon. Click the first point, double click or press Enter to finish it."));
@@ -350,6 +356,10 @@ void DimensionsPlugin::setWidget(pdf::PDFWidget* widget)
     m_showDimensionsAction->setCheckable(true);
     m_showDimensionsAction->setChecked(true);
 
+    m_showDimensionsAction->setToolTip(tr("Show or hide the temporary measurements, which are not saved in the document"));
+    m_clearDimensionsAction->setToolTip(tr("Remove the temporary measurements, which are not saved in the document. Saved measurements stay."));
+    m_exportAction->setToolTip(tr("Save the measurements as a table"));
+    m_settingsAction->setToolTip(tr("Units, decimal places, colors and font of the measurements"));
     m_convertToAnnotationsAction->setToolTip(tr("Store the temporary measurements in the document as measurement annotations, "
                                                 "so they are saved with it"));
 

@@ -366,7 +366,7 @@
     <string>&amp;First page on right side</string>
    </property>
    <property name="toolTip">
-    <string>First page on right side</string>
+    <string>Show the first page alone on the right, as in a book</string>
    </property>
    <property name="shortcut">
     <string>Ctrl+5</string>
@@ -390,6 +390,9 @@
    </property>
    <property name="text">
     <string>&amp;Rendering Errors...</string>
+   </property>
+   <property name="toolTip">
+    <string>List the parts of the page, which could not be drawn correctly</string>
    </property>
    <property name="shortcut">
     <string>Ctrl+E</string>
@@ -455,6 +458,9 @@
    <property name="text">
     <string>Reset to &amp;Factory Settings</string>
    </property>
+   <property name="toolTip">
+    <string>Set all options back to the values after the installation</string>
+   </property>
   </action>
   <action name="actionZoom_In">
    <property name="icon">
@@ -491,6 +497,9 @@
    <property name="text">
     <string>Fit &amp;Page</string>
    </property>
+   <property name="toolTip">
+    <string>Show the whole page in the window</string>
+   </property>
   </action>
   <action name="actionFitWidth">
    <property name="icon">
@@ -499,6 +508,9 @@
    </property>
    <property name="text">
     <string>Fit &amp;Width</string>
+   </property>
+   <property name="toolTip">
+    <string>Zoom to the full width of the page</string>
    </property>
    <property name="shortcut">
     <string>W</string>
@@ -512,6 +524,9 @@
    <property name="text">
     <string>&amp;Fit Height</string>
    </property>
+   <property name="toolTip">
+    <string>Zoom to the full height of the page</string>
+   </property>
    <property name="shortcut">
     <string>H</string>
    </property>
@@ -524,6 +539,9 @@
    <property name="text">
     <string>Prope&amp;rties...</string>
    </property>
+   <property name="toolTip">
+    <string>Title, author, page size, fonts and security of the document</string>
+   </property>
   </action>
   <action name="actionSend_by_E_Mail">
    <property name="icon">
@@ -533,6 +551,9 @@
    <property name="text">
     <string>Send by &amp;E-Mail...</string>
    </property>
+   <property name="toolTip">
+    <string>Attach the document to a new e-mail</string>
+   </property>
   </action>
   <action name="actionShow_Text_Blocks">
    <property name="checkable">
@@ -541,6 +562,9 @@
    <property name="text">
     <string>Show Text &amp;Blocks</string>
    </property>
+   <property name="toolTip">
+    <string>Outline the blocks of text recognized on the page</string>
+   </property>
   </action>
   <action name="actionShow_Text_Lines">
    <property name="checkable">
@@ -548,6 +572,9 @@
    </property>
    <property name="text">
     <string>Show Text &amp;Lines</string>
+   </property>
+   <property name="toolTip">
+    <string>Outline the lines of text recognized on the page</string>
    </property>
   </action>
   <action name="actionFind">
@@ -588,6 +615,9 @@
    <property name="text">
     <string>Select te&amp;xt</string>
    </property>
+   <property name="toolTip">
+    <string>Drag over text to select it, then copy it</string>
+   </property>
   </action>
   <action name="actionSelectTable">
    <property name="checkable">
@@ -599,6 +629,9 @@
    </property>
    <property name="text">
     <string>Select &amp;table</string>
+   </property>
+   <property name="toolTip">
+    <string>Drag a rectangle around a table to copy it into Excel</string>
    </property>
   </action>
   <action name="actionSelectTextAll">
@@ -639,6 +672,9 @@
    <property name="text">
     <string>Color | &amp;Inverted</string>
    </property>
+   <property name="toolTip">
+    <string>Show light lines on a dark page, the document is not changed</string>
+   </property>
   </action>
   <action name="actionColorGrayscale">
    <property name="checkable">
@@ -650,6 +686,9 @@
    </property>
    <property name="text">
     <string>Color | &amp;Grayscale</string>
+   </property>
+   <property name="toolTip">
+    <string>Show the pages in shades of gray, the document is not changed</string>
    </property>
   </action>
   <action name="actionColorHighContrast">
@@ -663,6 +702,9 @@
    <property name="text">
     <string>Color | &amp;High Contrast</string>
    </property>
+   <property name="toolTip">
+    <string>Show the pages with stronger contrast, the document is not changed</string>
+   </property>
   </action>
   <action name="actionColorBitonal">
    <property name="checkable">
@@ -674,6 +716,9 @@
    </property>
    <property name="text">
     <string>Color | &amp;Monochromatic</string>
+   </property>
+   <property name="toolTip">
+    <string>Show the pages in black and white only, the document is not changed</string>
    </property>
   </action>
   <action name="actionColorCustom">
@@ -687,6 +732,9 @@
    <property name="text">
     <string>Color | &amp;Custom</string>
    </property>
+   <property name="toolTip">
+    <string>Show the pages in the two colors chosen in the options, the document is not changed</string>
+   </property>
   </action>
   <action name="actionRotateRight">
    <property name="icon">
@@ -696,6 +744,9 @@
    <property name="text">
     <string>Rotate &amp;Right</string>
    </property>
+   <property name="toolTip">
+    <string>Turn the view to the right, the document is not changed</string>
+   </property>
   </action>
   <action name="actionRotateLeft">
    <property name="icon">
@@ -704,6 +755,9 @@
    </property>
    <property name="text">
     <string>Rotate &amp;Left</string>
+   </property>
+   <property name="toolTip">
+    <string>Turn the view to the left, the document is not changed</string>
    </property>
   </action>
   <action name="actionPrint">
@@ -718,6 +772,9 @@
   <action name="actionRender_to_Images">
    <property name="text">
     <string>Render to &amp;Images...</string>
+   </property>
+   <property name="toolTip">
+    <string>Save the pages as image files</string>
    </property>
   </action>
   <action name="actionExport_to_Word">
@@ -740,7 +797,7 @@
     <string>&amp;Magnifier</string>
    </property>
    <property name="toolTip">
-    <string>Magnifier Tool</string>
+    <string>Magnify the place under the mouse</string>
    </property>
   </action>
   <action name="actionScreenshot">
@@ -765,6 +822,9 @@
    </property>
    <property name="text">
     <string>&amp;Extract Image</string>
+   </property>
+   <property name="toolTip">
+    <string>Click an image of the page to copy it</string>
    </property>
   </action>
   <action name="actionRenderOptionDisplayAnnotations">
@@ -804,6 +864,9 @@
    <property name="text">
     <string>&amp;Optimize...</string>
    </property>
+   <property name="toolTip">
+    <string>Make the file smaller by removing unused and repeated data, the pages look the same</string>
+   </property>
    <property name="statusTip">
     <string>Optimizes document to reduce file size.</string>
    </property>
@@ -815,6 +878,9 @@
    </property>
    <property name="text">
     <string>Optimize &amp;Images...</string>
+   </property>
+   <property name="toolTip">
+    <string>Make the file smaller by compressing its images and lowering their resolution</string>
    </property>
    <property name="statusTip">
     <string>Optimizes embedded images to reduce file size.</string>
@@ -857,6 +923,9 @@
    <property name="text">
     <string>&amp;Comment</string>
    </property>
+   <property name="toolTip">
+    <string>Click a place on the page to leave a note there. The text opens in a small window and is listed among the comments.</string>
+   </property>
   </action>
   <action name="actionStickyNoteHelp">
    <property name="checkable">
@@ -864,6 +933,9 @@
    </property>
    <property name="text">
     <string>&amp;Help</string>
+   </property>
+   <property name="toolTip">
+    <string>A note with a question mark as its icon, for a question</string>
    </property>
   </action>
   <action name="actionStickyNoteInsert">
@@ -873,6 +945,9 @@
    <property name="text">
     <string>&amp;Insert</string>
    </property>
+   <property name="toolTip">
+    <string>A note for something, which has to be added at this place</string>
+   </property>
   </action>
   <action name="actionStickyNoteKey">
    <property name="checkable">
@@ -880,6 +955,9 @@
    </property>
    <property name="text">
     <string>&amp;Key</string>
+   </property>
+   <property name="toolTip">
+    <string>A note with a key as its icon, for something important</string>
    </property>
   </action>
   <action name="actionStickyNoteNewParagraph">
@@ -889,6 +967,9 @@
    <property name="text">
     <string>&amp;New Paragraph</string>
    </property>
+   <property name="toolTip">
+    <string>A note with a star as its icon, for the place of a new paragraph</string>
+   </property>
   </action>
   <action name="actionStickyNoteNote">
    <property name="checkable">
@@ -897,6 +978,9 @@
    <property name="text">
     <string>No&amp;te</string>
    </property>
+   <property name="toolTip">
+    <string>A plain note for a remark</string>
+   </property>
   </action>
   <action name="actionStickyNoteParagraph">
    <property name="checkable">
@@ -904,6 +988,9 @@
    </property>
    <property name="text">
     <string>&amp;Paragraph</string>
+   </property>
+   <property name="toolTip">
+    <string>A note with a paragraph sign as its icon</string>
    </property>
   </action>
   <action name="actionCreateHyperlink">
@@ -917,6 +1004,9 @@
    <property name="text">
     <string>&amp;Hyperlink</string>
    </property>
+   <property name="toolTip">
+    <string>Drag a rectangle on the page and enter the web address it opens</string>
+   </property>
   </action>
   <action name="actionCreateHyperlinkToThisPDFFit">
    <property name="checkable">
@@ -924,6 +1014,9 @@
    </property>
    <property name="text">
     <string>Fit Page</string>
+   </property>
+   <property name="toolTip">
+    <string>The link shows the whole page</string>
    </property>
   </action>
   <action name="actionCreateHyperlinkToThisPDFFitH">
@@ -933,6 +1026,9 @@
    <property name="text">
     <string>Fit Page Horizontally</string>
    </property>
+   <property name="toolTip">
+    <string>The link shows the page as wide as the window</string>
+   </property>
   </action>
   <action name="actionCreateHyperlinkToThisPDFFitV">
    <property name="checkable">
@@ -940,6 +1036,9 @@
    </property>
    <property name="text">
     <string>Fit Page Vertically</string>
+   </property>
+   <property name="toolTip">
+    <string>The link shows the page as high as the window</string>
    </property>
   </action>
   <action name="actionCreateHyperlinkToThisPDFFitR">
@@ -949,6 +1048,9 @@
    <property name="text">
     <string>Fit Rectangle</string>
    </property>
+   <property name="toolTip">
+    <string>The link zooms to a rectangle you drag on the target page</string>
+   </property>
   </action>
   <action name="actionCreateHyperlinkToThisPDFFitB">
    <property name="checkable">
@@ -956,6 +1058,9 @@
    </property>
    <property name="text">
     <string>Fit Bounding Box</string>
+   </property>
+   <property name="toolTip">
+    <string>The link shows the drawn part of the page without its margins</string>
    </property>
   </action>
   <action name="actionCreateHyperlinkToThisPDFFitBH">
@@ -965,6 +1070,9 @@
    <property name="text">
     <string>Fit Bounding Box Horizontally</string>
    </property>
+   <property name="toolTip">
+    <string>The link shows the drawn part of the page as wide as the window</string>
+   </property>
   </action>
   <action name="actionCreateHyperlinkToThisPDFFitBV">
    <property name="checkable">
@@ -973,13 +1081,19 @@
    <property name="text">
     <string>Fit Bounding Box Vertically</string>
    </property>
+   <property name="toolTip">
+    <string>The link shows the drawn part of the page as high as the window</string>
+   </property>
   </action>
   <action name="actionCreateHyperlinkToThisPDFXYZ">
    <property name="checkable">
     <bool>true</bool>
    </property>
    <property name="text">
-    <string>XYZ</string>
+    <string>Place and Zoom</string>
+   </property>
+   <property name="toolTip">
+    <string>The link goes to a place you pick, at the zoom used now</string>
    </property>
   </action>
   <action name="actionCreateHyperlinkToThisPDFXYZInheritZoom">
@@ -987,7 +1101,10 @@
     <bool>true</bool>
    </property>
    <property name="text">
-    <string>XYZ (Inherit Zoom)</string>
+    <string>Place, Keep Zoom</string>
+   </property>
+   <property name="toolTip">
+    <string>The link goes to a place you pick and keeps the zoom of the reader</string>
    </property>
   </action>
   <action name="actionCreateTypewriter">
@@ -1016,6 +1133,9 @@
    <property name="text">
     <string>&amp;Inline text</string>
    </property>
+   <property name="toolTip">
+    <string>Click a place on the page and type. The text is a comment, which can be moved and edited later.</string>
+   </property>
   </action>
   <action name="actionInsertPageNumbers">
    <property name="checkable">
@@ -1027,6 +1147,9 @@
    </property>
    <property name="text">
     <string>Insert Page &amp;Numbers...</string>
+   </property>
+   <property name="toolTip">
+    <string>Add page numbers to the pages</string>
    </property>
   </action>
   <action name="actionCreateStraightLine">
@@ -1040,6 +1163,9 @@
    <property name="text">
     <string>Str&amp;aight Line</string>
    </property>
+   <property name="toolTip">
+    <string>Click the start and the end of the line</string>
+   </property>
   </action>
   <action name="actionCreatePolyline">
    <property name="checkable">
@@ -1051,6 +1177,9 @@
    </property>
    <property name="text">
     <string>Pol&amp;yline</string>
+   </property>
+   <property name="toolTip">
+    <string>Click the points of a line with corners, press Enter to finish it</string>
    </property>
   </action>
   <action name="actionCreateRectangle">
@@ -1064,6 +1193,9 @@
    <property name="text">
     <string>&amp;Rectangle</string>
    </property>
+   <property name="toolTip">
+    <string>Drag a rectangle</string>
+   </property>
   </action>
   <action name="actionCreatePolygon">
    <property name="checkable">
@@ -1075,6 +1207,9 @@
    </property>
    <property name="text">
     <string>&amp;Polygon</string>
+   </property>
+   <property name="toolTip">
+    <string>Click the corners of a closed shape, press Enter to finish it</string>
    </property>
   </action>
   <action name="actionCreateArrow">
@@ -1133,6 +1268,9 @@
    <property name="text">
     <string>&amp;Ellipse</string>
    </property>
+   <property name="toolTip">
+    <string>Drag a rectangle, the ellipse is drawn inside of it</string>
+   </property>
   </action>
   <action name="actionCreateFreehandCurve">
    <property name="checkable">
@@ -1144,6 +1282,9 @@
    </property>
    <property name="text">
     <string>&amp;Freehand Curve</string>
+   </property>
+   <property name="toolTip">
+    <string>Hold the mouse button and draw</string>
    </property>
   </action>
   <action name="actionDeleteAnnotation">
@@ -1168,6 +1309,9 @@
    <property name="text">
     <string>&amp;Highlight</string>
    </property>
+   <property name="toolTip">
+    <string>Drag over text to highlight it</string>
+   </property>
   </action>
   <action name="actionCreateTextUnderline">
    <property name="checkable">
@@ -1179,6 +1323,9 @@
    </property>
    <property name="text">
     <string>&amp;Underline</string>
+   </property>
+   <property name="toolTip">
+    <string>Drag over text to underline it</string>
    </property>
   </action>
   <action name="actionCreateTextStrikeout">
@@ -1192,6 +1339,9 @@
    <property name="text">
     <string>Stri&amp;keout</string>
    </property>
+   <property name="toolTip">
+    <string>Drag over text to strike it out</string>
+   </property>
   </action>
   <action name="actionCreateTextSquiggly">
    <property name="checkable">
@@ -1203,6 +1353,9 @@
    </property>
    <property name="text">
     <string>&amp;Squiggly</string>
+   </property>
+   <property name="toolTip">
+    <string>Drag over text to underline it by a wavy line</string>
    </property>
   </action>
   <action name="actionGoToDocumentStart">
@@ -1276,6 +1429,9 @@
    <property name="text">
     <string>&amp;Encryption...</string>
    </property>
+   <property name="toolTip">
+    <string>Require a password to open the document, or limit printing, copying and changes</string>
+   </property>
   </action>
   <action name="actionCertificateManager">
    <property name="icon">
@@ -1284,6 +1440,9 @@
    </property>
    <property name="text">
     <string>&amp;Certificates...</string>
+   </property>
+   <property name="toolTip">
+    <string>Create, import and remove the certificates used for digital signatures</string>
    </property>
   </action>
   <action name="actionSanitize">
@@ -1373,6 +1532,9 @@
    <property name="text">
     <string>Automatic &amp;Document Refresh</string>
    </property>
+   <property name="toolTip">
+    <string>Load the document again whenever another program changes the file</string>
+   </property>
    <property name="statusTip">
     <string>Automatically reloads the document if a change made by an external program is detected.</string>
    </property>
@@ -1395,7 +1557,7 @@
     <string>Create &amp;Bitonal Document...</string>
    </property>
    <property name="toolTip">
-    <string>Create Bitonal Document</string>
+    <string>Turn the pages or their images into pure black and white, which makes scans much smaller</string>
    </property>
    <property name="statusTip">
     <string>Convert the colored images to monochromatic to create a bitonal document.</string>
@@ -1410,7 +1572,7 @@
     <string>Recognize &amp;Text (OCR)...</string>
    </property>
    <property name="toolTip">
-    <string>Recognize Text (OCR)</string>
+    <string>Recognize the text of scanned pages and correct it before it is saved in the document</string>
    </property>
    <property name="statusTip">
     <string>Recognize the text of scanned pages, review it and insert an invisible searchable text layer.</string>
@@ -1425,7 +1587,7 @@
     <string>Make &amp;Searchable (OCR)</string>
    </property>
    <property name="toolTip">
-    <string>Make Searchable (OCR)</string>
+    <string>Recognize the text of scanned pages, so it can be searched, selected and copied</string>
    </property>
    <property name="statusTip">
     <string>Recognize the text of the scanned pages in the background and add an invisible searchable text layer. Pages with text are left as they are.</string>
@@ -1439,7 +1601,7 @@
     <string>&amp;Prepare Scanned Pages...</string>
    </property>
    <property name="toolTip">
-    <string>Prepare Scanned Pages</string>
+    <string>Crop the margins, split double pages and straighten crooked scans</string>
    </property>
    <property name="statusTip">
     <string>Crop the scanned pages, split the spreads of a book and straighten the skewed pages before the recognition. The images are not re-encoded.</string>
@@ -1450,7 +1612,7 @@
     <string>&amp;Batch Recognize Text...</string>
    </property>
    <property name="toolTip">
-    <string>Batch Recognize Text</string>
+    <string>Recognize the text of many scanned files at once</string>
    </property>
    <property name="statusTip">
     <string>Recognize the text of several PDF files and write the copies with a searchable text layer and the exports.</string>
@@ -1461,7 +1623,7 @@
     <string>Batch &amp;Process...</string>
    </property>
    <property name="toolTip">
-    <string>Batch Process</string>
+    <string>Run the same steps (stamps, watermark, conversion, printing...) on many files</string>
    </property>
    <property name="statusTip">
     <string>Run a sequence of actions (headers and footers, Bates numbers, watermarks, flattening, OCR, optimization, password, conversion) on many PDF files at once.</string>
@@ -1472,7 +1634,7 @@
     <string>Manage OCR &amp;Languages...</string>
    </property>
    <property name="toolTip">
-    <string>Manage OCR Languages</string>
+    <string>Add or remove the languages of the text recognition</string>
    </property>
    <property name="statusTip">
     <string>Download, import or remove the language models of the text recognition.</string>
@@ -1487,7 +1649,7 @@
     <string>&amp;Bookmark Page</string>
    </property>
    <property name="toolTip">
-    <string>Bookmark Page</string>
+    <string>Remember this page, so you can come back to it by Next and Previous</string>
    </property>
    <property name="statusTip">
     <string>Bookmark page for fast navigation.</string>
@@ -1502,7 +1664,7 @@
     <string>&amp;Go to Next Bookmark</string>
    </property>
    <property name="toolTip">
-    <string>Go to Next Bookmark</string>
+    <string>Go to the next remembered page</string>
    </property>
    <property name="statusTip">
     <string>Navigates to the next bookmarked page.</string>
@@ -1517,7 +1679,7 @@
     <string>Go to Previous Boo&amp;kmark</string>
    </property>
    <property name="toolTip">
-    <string>Go to Previous Bookmark</string>
+    <string>Go to the previous remembered page</string>
    </property>
    <property name="statusTip">
     <string>Navigates to the previous bookmarked page.</string>
@@ -1565,7 +1727,7 @@
     <string>&amp;Generate Bookmarks Automatically</string>
    </property>
    <property name="toolTip">
-    <string>Generate Bookmarks Automatically</string>
+    <string>Remember the page of each main entry of the table of contents</string>
    </property>
    <property name="statusTip">
     <string>If checked, bookmarks for main document chapters are generated automatically.</string>

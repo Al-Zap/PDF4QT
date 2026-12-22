@@ -841,6 +841,7 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     QAction* toggleAdvancedFindAction = m_advancedFindDockWidget->toggleViewAction();
     toggleAdvancedFindAction->setObjectName("actionAdvancedFind");
     toggleAdvancedFindAction->setText(tr("Ad&vanced Find..."));
+    toggleAdvancedFindAction->setToolTip(tr("Find with whole words, regular expressions and other options, all results in a list"));
     toggleAdvancedFindAction->setShortcut(QKeySequence("Ctrl+Shift+F"));
     toggleAdvancedFindAction->setIcon(QIcon(":/resources/find-advanced.svg"));
     ui->menuEdit->insertAction(nullptr, toggleAdvancedFindAction);
@@ -1017,6 +1018,7 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     if (pdf::PDFToolManager* toolManager = m_programController->getToolManager())
     {
         connect(toolManager, &pdf::PDFToolManager::messageDisplayRequest, statusBar(), &QStatusBar::showMessage);
+        connect(toolManager, &pdf::PDFToolManager::activeToolChanged, this, &PDFEditorMainWindow::onActiveToolChanged);
     }
 
     m_actionManager->styleActions();
@@ -1760,6 +1762,33 @@ void PDFEditorMainWindow::updateHandToolAction()
 
     pdf::PDFToolManager* toolManager = m_programController->getToolManager();
     m_handToolAction->setChecked(!toolManager || !toolManager->getActiveTool());
+}
+
+void PDFEditorMainWindow::onActiveToolChanged()
+{
+    pdf::PDFToolManager* toolManager = m_programController->getToolManager();
+    const pdf::PDFWidgetTool* activeTool = toolManager ? toolManager->getActiveTool() : nullptr;
+
+    if (!activeTool)
+    {
+        // Help of a stopped tool would tell the user to do something, which has no effect
+        if (!m_toolHelpMessage.isEmpty() && statusBar()->currentMessage() == m_toolHelpMessage)
+        {
+            statusBar()->clearMessage();
+        }
+        m_toolHelpMessage.clear();
+        return;
+    }
+
+    m_toolHelpMessage = statusBar()->currentMessage();
+
+    // The buttons of the ribbon do not take the focus, so it stays in a panel (thumbnails,
+    // for example) and the keys of the tool (Esc, Enter, a typed length) would not
+    // reach the page until it is clicked. Find has its own dialog.
+    if (activeTool != toolManager->getFindTextTool())
+    {
+        m_programController->getPdfWidget()->getDrawWidget()->getWidget()->setFocus(Qt::OtherFocusReason);
+    }
 }
 
 void PDFEditorMainWindow::onHandToolTriggered()

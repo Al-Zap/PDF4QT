@@ -69,6 +69,10 @@ void RedactPlugin::setWidget(pdf::PDFWidget* widget)
     m_actionSearchRedact = new QAction(QIcon(":/pdfplugins/redactplugin/redact-search.svg"), tr("Search && R&edact..."), this);
     m_actionApplyRedactions = new QAction(QIcon(":/pdfplugins/redactplugin/redact-apply.svg"), tr("&Apply Redactions"), this);
 
+    m_actionRedactRectangle->setToolTip(tr("Drag a rectangle to mark the area for redaction. Nothing is removed until Apply Redactions."));
+    m_actionRedactText->setToolTip(tr("Drag over text to mark it for redaction. Nothing is removed until Apply Redactions."));
+    m_actionRedactTextSelection->setToolTip(tr("Mark the text you have selected for redaction"));
+    m_actionRedactPage->setToolTip(tr("Mark whole pages for redaction"));
     m_actionSearchRedact->setToolTip(tr("Find words, phrases or patterns (social security numbers, phone numbers, e-mail addresses, credit card numbers, dates) and mark them for redaction"));
     m_actionApplyRedactions->setToolTip(tr("Remove the content under all redaction marks permanently (text, images and drawings) and fill the marked areas"));
     m_actionCreateRedactedDocument->setToolTip(tr("Save a copy of the document with all redaction marks applied"));

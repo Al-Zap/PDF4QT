@@ -265,7 +265,7 @@ void PDFCreateInDocumentHyperlinkTool::setActiveImpl(bool active)
     if (active)
     {
         resetPendingLink();
-        Q_EMIT messageDisplayRequest(tr("Select hyperlink rectangle."), 5000);
+        Q_EMIT messageDisplayRequest(tr("Drag a rectangle on the place, which opens the link when it is clicked. Esc stops the tool."), 15000);
     }
     else
     {
@@ -301,13 +301,13 @@ void PDFCreateInDocumentHyperlinkTool::onLinkRectanglePicked(PDFInteger pageInde
 
     if (isRectangleDestination())
     {
-        Q_EMIT messageDisplayRequest(tr("Select target rectangle."), 5000);
+        Q_EMIT messageDisplayRequest(tr("Now go to the target page and drag a rectangle around the place, which the link shows. Esc stops the tool."), 15000);
         m_isPickingTarget = true;
         m_toolManager->pickRectangle([this](PDFInteger targetPageIndex, QRectF targetRectangle) { onTargetRectanglePicked(targetPageIndex, targetRectangle); });
     }
     else
     {
-        Q_EMIT messageDisplayRequest(tr("Select target page."), 5000);
+        Q_EMIT messageDisplayRequest(tr("Now click the page, which the link shows. Esc stops the tool."), 15000);
         m_isPickingTarget = true;
         m_toolManager->pickPage([this](PDFInteger targetPageIndex) { onTargetPagePicked(targetPageIndex); });
     }
@@ -839,13 +839,38 @@ void PDFCreateLineTypeTool::setActiveImpl(bool active)
 
     if (active)
     {
-        Q_EMIT messageDisplayRequest(tr("Use key 'C' to show/hide large cross. Use key 'O' to switch on/off orthogonal mode."), 25000);
+        Q_EMIT messageDisplayRequest(getHelpText(), 25000);
         m_styleManager->showStyleWindow(getProxy()->getWidget());
     }
     else
     {
         m_styleManager->closeStyleWindow();
     }
+}
+
+QString PDFCreateLineTypeTool::getHelpText() const
+{
+    switch (m_type)
+    {
+        case Type::Line:
+            return tr("Click the start and the end of the line. O keeps it horizontal or vertical, Esc stops.");
+
+        case Type::Arrow:
+            return tr("Click the start of the arrow, then the point it shows to. O keeps it horizontal or vertical, Esc stops.");
+
+        case Type::PolyLine:
+            return tr("Click three or more points, press Enter to finish. O keeps the lines horizontal or vertical, Esc stops.");
+
+        case Type::Polygon:
+        case Type::CloudPolygon:
+            return tr("Click three or more corners, press Enter to finish. O keeps the lines horizontal or vertical, Esc stops.");
+
+        case Type::Rectangle:
+        case Type::CloudRectangle:
+            return tr("Drag a rectangle, or click two opposite corners. Esc stops the tool.");
+    }
+
+    return QString();
 }
 
 void PDFCreateLineTypeTool::onStyleChanged(const PDFAnnotationStyle& style)
@@ -1505,6 +1530,7 @@ void PDFCreateFreehandCurveTool::setActiveImpl(bool active)
     if (active)
     {
         m_styleManager->showStyleWindow(getProxy()->getWidget());
+        Q_EMIT messageDisplayRequest(tr("Hold the mouse button and draw. Esc stops the tool."), 15000);
     }
     else
     {
@@ -1977,6 +2003,8 @@ void PDFCreateHighlightTextTool::setActiveImpl(bool active)
         // Layouts are cached on demand. Annotating a page must not start
         // indexing every page of a potentially large document.
         m_styleManager->showStyleWindow(getProxy()->getWidget());
+
+        Q_EMIT messageDisplayRequest(tr("Drag over the text to mark it. Esc stops the tool."), 15000);
     }
 }
 

@@ -45,8 +45,10 @@ void OutputPreviewPlugin::setWidget(pdf::PDFWidget* widget)
     BaseClass::setWidget(widget);
 
     m_outputPreviewAction = new QAction(QIcon(":/pdfplugins/outputpreview/preview.svg"), tr("&Output Preview"), this);
+    m_outputPreviewAction->setToolTip(tr("Preview the page as it is printed, with its separate inks"));
     m_outputPreviewAction->setObjectName("actionOutputPreview_OutputPreview");
     m_inkCoverageAction = new QAction(QIcon(":/pdfplugins/outputpreview/ink-coverage.svg"), tr("&Ink Coverage"), this);
+    m_inkCoverageAction->setToolTip(tr("Calculate how much of each ink the pages need"));
     m_inkCoverageAction->setObjectName("actionOutputPreview_InkCoverage");
 
     connect(m_outputPreviewAction, &QAction::triggered, this, &OutputPreviewPlugin::onOutputPreviewTriggered);
