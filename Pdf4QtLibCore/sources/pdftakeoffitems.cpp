@@ -690,7 +690,9 @@ std::vector<QStringList> PDFTakeoffItemLibrary::toTable(const PDFEstimateLibrary
         for (const PDFTakeoffProperty& property : item.properties)
         {
             const QString key = PDFTakeoffItemsHelper::getNameKey(property.name);
-            if (std::none_of(propertyColumns.cbegin(), propertyColumns.cend(), [&key](const auto& column) { return PDFTakeoffItemsHelper::getNameKey(column.first) == key; }))
+            const QString unit = property.unit.simplified();
+            if (std::none_of(propertyColumns.cbegin(), propertyColumns.cend(), [&key, &unit](const auto& column)
+                             { return PDFTakeoffItemsHelper::getNameKey(column.first) == key && column.second.compare(unit, Qt::CaseInsensitive) == 0; }))
             {
                 propertyColumns.emplace_back(property.name.simplified(), property.unit.simplified());
             }
@@ -736,7 +738,8 @@ std::vector<QStringList> PDFTakeoffItemLibrary::toTable(const PDFEstimateLibrary
         for (const auto& column : propertyColumns)
         {
             const PDFTakeoffProperty* property = item->findProperty(column.first);
-            row << (property ? property->value : QString());
+            const bool sameUnit = property && property->unit.simplified().compare(column.second, Qt::CaseInsensitive) == 0;
+            row << (sameUnit ? property->value : QString());
         }
         table.push_back(row);
     }
@@ -747,9 +750,14 @@ std::vector<QStringList> PDFTakeoffItemLibrary::toTable(const PDFEstimateLibrary
 PDFTakeoffItemLibrary PDFTakeoffItemLibrary::fromTable(const std::vector<QStringList>& rows,
                                                        const PDFEstimateLibrary* estimateLibrary,
                                                        QString* errorMessage,
-                                                       int* skippedRows)
+                                                       int* skippedRows,
+                                                       std::vector<TableFields>* tableFields)
 {
     PDFTakeoffItemLibrary library;
+    if (tableFields)
+    {
+        tableFields->clear();
+    }
     if (skippedRows)
     {
         *skippedRows = 0;
@@ -857,17 +865,20 @@ PDFTakeoffItemLibrary PDFTakeoffItemLibrary::fromTable(const std::vector<QString
         columns.push_back(column);
     }
 
-    auto getKind = [](const QString& text)
+    // A volume is an area with a depth, or a length with a width and a depth
+    auto getKind = [](const QString& text, bool hasWidth)
     {
         QString key = text.simplified().toCaseFolded();
         key.remove(QChar(' '));
         key.remove(QChar('.'));
         static const QStringList counts = { "count", "each", "ea", "eac", "pcs", "pc", "no", "qty", "piece", "pieces", "unit", "units" };
-        static const QStringList lengths = { "length", "linear", "lf", "lft", "ft", "feet", "foot", "m", "meter", "meters", "line", "run", "segment", "lineal", "lnft" };
-        static const QStringList areas = { "area", "sf", "sqft", "squarefeet", "squarefoot", "sy", "sqyd", "squareyards", "sqm", "m2", "m²", "ft2", "ft²", "surface" };
+        static const QStringList lengths = { "length", "linear", "lf", "lft", "ft", "feet", "foot", "m", "meter", "meters", "line", "run", "segment", "lineal", "lnft", "linearfeet", "linearfoot", "linealfeet", "yd", "yds", "yard", "yards", "mi", "mile", "miles", "km" };
+        static const QStringList areas = { "area", "sf", "sqft", "squarefeet", "squarefoot", "sy", "sqyd", "squareyards", "sqm", "m2", "m²", "ft2", "ft²", "surface", "ac", "acre", "acres", "ha", "sqin", "msf", "csf", "sqs" };
+        static const QStringList volumes = { "cy", "cuyd", "cubicyard", "cubicyards", "cf", "cuft", "cubicfoot", "cubicfeet", "m3", "m³", "cum", "volume" };
         if (counts.contains(key)) { return PDFTakeoffItemKind::Count; }
         if (lengths.contains(key)) { return PDFTakeoffItemKind::Length; }
         if (areas.contains(key)) { return PDFTakeoffItemKind::Area; }
+        if (volumes.contains(key)) { return hasWidth ? PDFTakeoffItemKind::Length : PDFTakeoffItemKind::Area; }
         return PDFTakeoffItemKind::LastKind;
     };
 
@@ -900,12 +911,20 @@ PDFTakeoffItemLibrary PDFTakeoffItemLibrary::fromTable(const std::vector<QString
             continue;
         }
 
-        item.kind = getKind(cell(Kind));
+        TableFields fields;
+        bool hasWidth = false;
+        for (size_t columnIndex = 0; columnIndex < columns.size() && columnIndex < size_t(row.size()); ++columnIndex)
+        {
+            hasWidth = hasWidth || (columns[columnIndex].propertyName.compare(QLatin1String(PDFTakeoffSlope::WIDTH_PROPERTY), Qt::CaseInsensitive) == 0 && !row[int(columnIndex)].trimmed().isEmpty());
+        }
+
+        item.kind = getKind(cell(Kind), hasWidth);
         if (item.kind == PDFTakeoffItemKind::LastKind)
         {
-            item.kind = getKind(cell(Unit));
+            item.kind = getKind(cell(Unit), hasWidth);
         }
-        if (item.kind == PDFTakeoffItemKind::LastKind)
+        fields.kind = item.kind != PDFTakeoffItemKind::LastKind;
+        if (!fields.kind)
         {
             item.kind = PDFTakeoffItemKind::Count;
         }
@@ -914,18 +933,21 @@ PDFTakeoffItemLibrary PDFTakeoffItemLibrary::fromTable(const std::vector<QString
         const QColor color = QColor::fromString(colorText.startsWith(QChar('#')) ? colorText : colorText.simplified().remove(QChar(' ')).toLower());
         if (color.isValid())
         {
+            fields.color = true;
             item.color = color;
         }
 
         item.description = descriptionIsName ? QString() : cell(Description);
         if (!cell(Shape).isEmpty())
         {
+            fields.shape = true;
             item.shape = PDFTakeoffItems::getShapeFromKey(cell(Shape));
         }
         bool sizeOk = false;
         const PDFReal size = cell(Size).toDouble(&sizeOk);
         if (sizeOk && size >= 2.0 && size <= 200.0)
         {
+            fields.markerSize = true;
             item.markerSize = size;
         }
 
@@ -936,6 +958,7 @@ PDFTakeoffItemLibrary PDFTakeoffItemLibrary::fromTable(const std::vector<QString
             const std::vector<const PDFAssembly*> assemblies = estimateLibrary->findAssembliesByName(assemblyName);
             if (!assemblies.empty())
             {
+                fields.assembly = true;
                 item.assemblyId = assemblies.front()->id;
             }
         }
@@ -966,6 +989,10 @@ PDFTakeoffItemLibrary PDFTakeoffItemLibrary::fromTable(const std::vector<QString
         }
 
         library.items.push_back(std::move(item));
+        if (tableFields)
+        {
+            tableFields->push_back(fields);
+        }
     }
 
     for (const PDFTakeoffItem& item : library.items)
@@ -2234,8 +2261,10 @@ bool PDFTakeoffSlope::parseSlope(const QString& text, PDFReal& grade)
                 return false;
             }
 
-            const PDFReal rise = separator == QChar('/') ? first : second;
-            const PDFReal run = separator == QChar('/') ? second : first;
+            // Something to 12 is the pitch of a roof, also written with a colon (6:12)
+            const bool isPitch = separator == QChar('/') || second == 12.0;
+            const PDFReal rise = isPitch ? first : second;
+            const PDFReal run = isPitch ? second : first;
             if (run <= 0.0)
             {
                 return false;
@@ -2294,7 +2323,16 @@ void PDFTakeoffSlope::applySlopes(PDFMarkupsListItems& items)
         PDFReal grade = 0.0;
         if (value.isNumber())
         {
-            grade = value.number / 100.0;
+            // A number is in the unit of the property (Slope (deg)), otherwise in percent. A line drawn
+            // downhill is as long as the same line drawn uphill.
+            const QString key = PDFTakeoffItemsHelper::getNameKey(QString::fromLatin1(SLOPE_PROPERTY));
+            auto it = std::find_if(item.takeoffProperties.cbegin(), item.takeoffProperties.cend(), [&key](const PDFTakeoffProperty& property) { return PDFTakeoffItemsHelper::getNameKey(property.name) == key; });
+            const QString unit = it != item.takeoffProperties.cend() ? it->unit.simplified() : QString();
+            const PDFReal number = std::abs(value.number);
+            if (unit.isEmpty() || !parseSlope(QString::number(number, 'g', 15) + unit, grade))
+            {
+                grade = number / 100.0;
+            }
         }
         else if (!value.isText() || !parseSlope(value.text, grade))
         {

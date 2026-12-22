@@ -37,6 +37,7 @@
 #include "pdfcompiler.h"
 #include "pdftextlayout.h"
 #include "pdfvectorsnapshot.h"
+#include "pdfsheetreplace.h"
 
 #include <algorithm>
 #include <cmath>
@@ -289,6 +290,12 @@ bool PDFWidgetAnnotationManager::isAnnotationSelectable(const PageAnnotation& an
 
     const AnnotationType type = annotation.annotation->getType();
     if (!PDFAnnotation::isTypeEditable(type) || type == AnnotationType::Link)
+    {
+        return false;
+    }
+
+    // Invisible text of the drawing (AutoCAD SHX fonts) is not a markup of the user
+    if (PDFSheetReplace::isDrawingAnnotation(annotation.annotation.data()))
     {
         return false;
     }
@@ -743,17 +750,20 @@ bool PDFWidgetAnnotationManager::fitAnnotationTextToContents(PDFObjectReference 
     // A small reserve, so the longest line is not wrapped because of rounding
     const PDFReal reserve = qMax(1.0, metrics.averageCharWidth() * 0.5);
     PDFReal width = std::ceil(longestLine + reserve);
-    const QRectF mediaBox = m_document->getCatalog()->getPage(pageIndex)->getMediaBox().normalized();
-    if (mediaBox.isValid() && textRectangle.left() < mediaBox.right())
+    const PDFPage* page = m_document->getCatalog()->getPage(pageIndex);
+    const QPointF topLeft = PDFPage::getDisplayedTopLeft(textRectangle, page->getPageRotation());
+    const QTransform pageToUpright = PDFPage::getUprightMatrix(page->getPageRotation()).inverted();
+    const PDFReal availableWidth = pageToUpright.mapRect(page->getMediaBox().normalized()).right() - pageToUpright.map(topLeft).x();
+    if (page->getMediaBox().isValid() && availableWidth > 0.0)
     {
-        width = qMin(width, qMax(mediaBox.right() - textRectangle.left(), metrics.height()));
+        width = qMin(width, qMax(availableWidth, metrics.height()));
     }
 
     const QRectF wrappedTextRect = metrics.boundingRect(QRectF(0.0, 0.0, width, 1000000.0), int(Qt::TextWordWrap | Qt::AlignLeft | Qt::AlignTop), text);
     const PDFReal height = std::ceil(qMax(wrappedTextRect.height(), metrics.height()) + reserve);
 
-    // Page coordinates go up, the upper edge is the larger y coordinate
-    const QRectF fittedRectangle(textRectangle.left(), textRectangle.bottom() - height, width, height);
+    // The displayed top left corner, where the text starts, stays at its place
+    const QRectF fittedRectangle = PDFPage::getUprightRectangle(topLeft, QSizeF(width, height), page->getPageRotation());
     if (qFuzzyCompare(fittedRectangle.width(), textRectangle.width()) && qFuzzyCompare(fittedRectangle.height(), textRectangle.height()))
     {
         return false;

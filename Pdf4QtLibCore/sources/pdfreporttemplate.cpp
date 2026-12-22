@@ -1212,6 +1212,16 @@ PDFXlsxWorkbook PDFReportGenerator::createWorkbook(const PDFReport& report)
         rows.push_back({ });
         const int valueColumn = qMax(1, PDFReportGeneratorHelper::getSummaryValueColumn(report));
         const int firstSummaryRow = int(rows.size());
+
+        // The total is a formula only when the table shows, what it is the sum of. Without
+        // the column Total the value column can be a different one (labor hours).
+        PDFReal expectedTotal = valueColumn < int(report.totals.size()) ? report.totals[valueColumn] : 0.0;
+        for (size_t i = 0; i + 1 < report.summaryLines.size(); ++i)
+        {
+            expectedTotal += report.summaryLines[i].second;
+        }
+        const bool isTotalInTable = qAbs(expectedTotal - report.summaryLines.back().second) < 0.005;
+
         for (size_t i = 0; i < report.summaryLines.size(); ++i)
         {
             const auto& [label, value] = report.summaryLines[i];
@@ -1222,11 +1232,11 @@ PDFXlsxWorkbook PDFReportGenerator::createWorkbook(const PDFReport& report)
             {
                 // Total = subtotal of the table + tax and markup above
                 QStringList terms;
-                if (totalRowIndex >= 0 && valueColumn < int(report.columns.size()) && report.columns[valueColumn].summed)
+                if (isTotalInTable && totalRowIndex >= 0 && valueColumn < int(report.columns.size()) && report.columns[valueColumn].summed)
                 {
                     terms << PDFXlsxWorkbook::getCellReference(totalRowIndex, valueColumn);
                 }
-                if (int(rows.size()) > firstSummaryRow)
+                if (!terms.isEmpty() && int(rows.size()) > firstSummaryRow)
                 {
                     terms << QString("SUM(%1:%2)").arg(PDFXlsxWorkbook::getCellReference(firstSummaryRow, valueColumn), PDFXlsxWorkbook::getCellReference(int(rows.size()) - 1, valueColumn));
                 }

@@ -1697,10 +1697,18 @@ private:
     /// of a font subset embedded for each field. Returns false (nothing is written), when
     /// the field or its text can't be written this way.
     bool updateTextFieldAppearanceStream(PDFObjectReference annotationReference, const PDFAnnotation* annotation);
+
+    /// Enlarges the rectangle, so the text fits into it. The corner of the rectangle displayed
+    /// as the top left one (where the text starts) stays at its place.
     QRectF resizeFreeTextRectangleToContents(QRectF rectangle,
                                              const QString& contents,
                                              const PDFFreeTextStyle& style,
-                                             PDFReal padding) const;
+                                             PDFReal padding,
+                                             PageRotation pageRotation) const;
+
+    /// Returns rotation of the page (also the inherited one)
+    /// \param page Page
+    PageRotation getPageRotation(PDFObjectReference page) const;
 
     QRectF getPopupWindowRect(const QRectF& rectangle) const;
     QString getProducerString() const;

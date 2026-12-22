@@ -754,15 +754,7 @@ PDFPlanSetFileContent PDFPlanSetIndex::readContent(const PDFDocument* document, 
 
     content.pageCount = PDFInteger(document->getCatalog()->getPageCount());
     content.sheetNames = PDFMarkupsList::getSheetNames(document);
-
-    // Text of AutoCAD SHX fonts (invisible annotations) is a part of the drawing, not a markup
-    const PDFObjectStorage* storage = &document->getStorage();
-    PDFMarkupsListItems markups = PDFMarkupsList::collect(document);
-    markups.erase(std::remove_if(markups.begin(), markups.end(), [storage](const PDFMarkupsListItem& item)
-    {
-        return PDFSheetReplace::isDrawingAnnotation(storage, storage->getDictionaryFromObject(storage->getObjectByReference(item.annotation)));
-    }), markups.end());
-    content.markups = std::move(markups);
+    content.markups = PDFMarkupsList::collect(document);
     content.worksheet = PDFEstimateWorksheet::load(document);
 
     // Sheets without a sheet number in the page label get it from the title block
