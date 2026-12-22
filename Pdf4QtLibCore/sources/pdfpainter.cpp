@@ -1975,6 +1975,170 @@ void PDFPrecompiledPage::removeLargePaths(PDFReal maximalSize)
     m_instructions.resize(keptCount);
 }
 
+QPainterPath PDFPrecompiledPage::getSubpathsIntersecting(const QPainterPath& path, const QTransform& matrix, PDFReal margin, const std::vector<QRectF>& rectangles)
+{
+    const int elementCount = path.elementCount();
+    QPainterPath keptPath;
+    keptPath.setFillRule(path.fillRule());
+
+    int subpathStart = 0;
+    while (subpathStart < elementCount)
+    {
+        int subpathEnd = subpathStart + 1;
+        while (subpathEnd < elementCount && !path.elementAt(subpathEnd).isMoveTo())
+        {
+            ++subpathEnd;
+        }
+
+        const QPainterPath::Element firstElement = path.elementAt(subpathStart);
+        const QPointF firstPoint = matrix.map(QPointF(firstElement.x, firstElement.y));
+        PDFReal left = firstPoint.x();
+        PDFReal right = firstPoint.x();
+        PDFReal top = firstPoint.y();
+        PDFReal bottom = firstPoint.y();
+        for (int elementIndex = subpathStart + 1; elementIndex < subpathEnd; ++elementIndex)
+        {
+            const QPainterPath::Element element = path.elementAt(elementIndex);
+            const QPointF point = matrix.map(QPointF(element.x, element.y));
+            left = qMin(left, point.x());
+            right = qMax(right, point.x());
+            top = qMin(top, point.y());
+            bottom = qMax(bottom, point.y());
+        }
+        const QRectF subpathRect(QPointF(left - margin, top - margin), QPointF(right + margin, bottom + margin));
+
+        if (std::any_of(rectangles.cbegin(), rectangles.cend(), [&subpathRect](const QRectF& rectangle) { return rectangle.intersects(subpathRect); }))
+        {
+            for (int elementIndex = subpathStart; elementIndex < subpathEnd; ++elementIndex)
+            {
+                const QPainterPath::Element element = path.elementAt(elementIndex);
+                if (elementIndex == subpathStart)
+                {
+                    keptPath.moveTo(element.x, element.y);
+                }
+                else if (element.isCurveTo() && elementIndex + 2 < subpathEnd)
+                {
+                    const QPainterPath::Element control2 = path.elementAt(elementIndex + 1);
+                    const QPainterPath::Element end = path.elementAt(elementIndex + 2);
+                    keptPath.cubicTo(element.x, element.y, control2.x, control2.y, end.x, end.y);
+                    elementIndex += 2;
+                }
+                else
+                {
+                    keptPath.lineTo(element.x, element.y);
+                }
+            }
+        }
+        subpathStart = subpathEnd;
+    }
+
+    return keptPath;
+}
+
+void PDFPrecompiledPage::removePathsOutside(const std::vector<QRectF>& rectangles)
+{
+    // A path with many subpaths over the page (a traced photo, letters of a sheet
+    // printed as one path, clipping paths of them) keeps only its subpaths in the rectangles
+    constexpr int MinimalSplitElementCount = 64;
+    constexpr int MaximalClipElementCount = 1024;
+
+    auto isInside = [&rectangles](const QRectF& rect) { return std::any_of(rectangles.cbegin(), rectangles.cend(), [&rect](const QRectF& rectangle) { return rectangle.contains(rect); }); };
+    auto isIntersecting = [&rectangles](const QRectF& rect) { return std::any_of(rectangles.cbegin(), rectangles.cend(), [&rect](const QRectF& rectangle) { return rectangle.intersects(rect); }); };
+
+    std::vector<QTransform> matrixStack(1, QTransform());
+    size_t keptCount = 0;
+    for (size_t i = 0; i < m_instructions.size(); ++i)
+    {
+        const Instruction& instruction = m_instructions[i];
+        bool isRemoved = false;
+        switch (instruction.type)
+        {
+            case InstructionType::SaveGraphicState:
+                matrixStack.push_back(matrixStack.back());
+                break;
+
+            case InstructionType::RestoreGraphicState:
+                if (matrixStack.size() > 1)
+                {
+                    matrixStack.pop_back();
+                }
+                break;
+
+            case InstructionType::SetWorldMatrix:
+                matrixStack.back() = m_matrices[instruction.dataIndex];
+                break;
+
+            case InstructionType::DrawPath:
+            {
+                const PathPaintData& pathData = m_paths[instruction.dataIndex];
+                if (pathData.isText || pathData.bounds.isNull())
+                {
+                    break;
+                }
+
+                // The width of the pen is added, so the strokes along the edges stay
+                const PDFReal penWidth = pathData.pen.style() != Qt::NoPen ? pathData.pen.widthF() : 0.0;
+                const QTransform& matrix = matrixStack.back();
+                const QRectF rect = matrix.mapRect(pathData.bounds.adjusted(-penWidth, -penWidth, penWidth, penWidth));
+                isRemoved = !isIntersecting(rect);
+                if (!isRemoved && pathData.path.elementCount() >= MinimalSplitElementCount && !isInside(rect))
+                {
+                    QPainterPath keptPath = getSubpathsIntersecting(pathData.path, matrix, penWidth * qMax(1.0, std::sqrt(std::abs(matrix.determinant()))), rectangles);
+                    if (keptPath.isEmpty())
+                    {
+                        isRemoved = true;
+                    }
+                    else if (keptPath.elementCount() < pathData.path.elementCount())
+                    {
+                        PathPaintData keptPathData(pathData.pen, pathData.brush, std::move(keptPath), pathData.isText);
+                        m_paths[instruction.dataIndex] = std::move(keptPathData);
+                    }
+                }
+                break;
+            }
+
+            case InstructionType::Clip:
+            {
+                // The clipping region outside of the rectangles does not matter, the subpaths
+                // outside of them do not change the region inside of them (any fill rule)
+                ClipData& clipData = m_clips[instruction.dataIndex];
+                if (clipData.clipPath.elementCount() >= MinimalSplitElementCount)
+                {
+                    const QTransform& matrix = matrixStack.back();
+                    if (!isInside(matrix.mapRect(clipData.clipPath.boundingRect())))
+                    {
+                        QPainterPath keptPath = getSubpathsIntersecting(clipData.clipPath, matrix, 0.0, rectangles);
+                        if (keptPath.isEmpty())
+                        {
+                            // Nothing is drawn in the rectangles through this clip
+                            keptPath.addRect(QRectF());
+                        }
+                        else if (keptPath.elementCount() > MaximalClipElementCount)
+                        {
+                            // Clipping by a path of thousands of points takes long, its bounds
+                            // are used (the part is drawn for an analysis, not for a display)
+                            const QRectF bounds = keptPath.boundingRect();
+                            keptPath = QPainterPath();
+                            keptPath.addRect(bounds);
+                        }
+                        clipData = ClipData(std::move(keptPath));
+                    }
+                }
+                break;
+            }
+
+            default:
+                break;
+        }
+
+        if (!isRemoved)
+        {
+            m_instructions[keptCount++] = instruction;
+        }
+    }
+    m_instructions.resize(keptCount);
+}
+
 void PDFPrecompiledPage::removePathsOfOtherColors(const QColor& color, int tolerance)
 {
     auto isColorKept = [&color, tolerance](const QBrush& brush)
