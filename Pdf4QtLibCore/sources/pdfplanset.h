@@ -45,6 +45,8 @@ class QRegularExpression;
 namespace pdf
 {
 
+class PDFOperationControl;
+
 /// File of a plan set
 struct PDF4QTLIBCORESHARED_EXPORT PDFPlanSetFile
 {
@@ -248,6 +250,8 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFPlanSetFileContent
     PDFEstimateWorksheet worksheet; ///< Estimate worksheet stored in the file (see PDFEstimateWorksheet::load)
     QDateTime lastModified;         ///< Time of the last modification of the file, when it was read
     bool fromOpenDocument = false;  ///< Content was read from the document of an open tab
+    QByteArray drawingKey;          ///< Key of the drawings (see PDFPlanSetIndex::getDrawingKey), set when some sheet has no sheet number in its label
+    bool titleBlockNamesPending = false; ///< Sheet numbers of the title blocks are being read, the takeoff is complete already
 
     bool isValid() const { return errorMessage.isEmpty(); }
 };
@@ -297,6 +301,44 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFPlanSetReplacePlan
     int getPairCount() const;
 };
 
+/// Sheet names of the title blocks are slow to find (text of all pages is read). They are
+/// remembered by the drawing key of the document (PDFPlanSetIndex::getDrawingKey) in a small
+/// file of the shared application data directory, so a plan read again (after the editor saved
+/// its markups) or opened by another program (the estimator) gets its sheet names at once.
+class PDF4QTLIBCORESHARED_EXPORT PDFPlanSetSheetNameCache
+{
+public:
+    /// Reads the cache from the file (a missing or damaged file is an empty cache)
+    void load(const QString& fileName);
+
+    /// Writes the cache into the file
+    bool save(const QString& fileName) const;
+
+    /// Returns the title block names of the drawing key (see PDFPlanSetIndex::findTitleBlockNames)
+    std::optional<QStringList> find(const QByteArray& key) const;
+
+    /// Remembers the title block names of the drawing key (the most recent entry),
+    /// the oldest entries are removed above MAXIMUM_ENTRIES
+    void insert(const QByteArray& key, const QStringList& titleBlockNames);
+
+    int getCount() const { return int(m_entries.size()); }
+
+    /// File of the cache in the shared application data directory
+    static QString getDefaultFileName();
+
+    static constexpr int MAXIMUM_ENTRIES = 200;
+
+private:
+    struct Entry
+    {
+        QByteArray key;
+        QStringList names;
+    };
+
+    /// Entries, the most recently inserted last
+    std::vector<Entry> m_entries;
+};
+
 /// Functions, which make one set of the files: sheets of all files, markups of all
 /// files (the takeoff of the set), search in all files and pairing of the sheets
 /// of a revision with the sheets of the set.
@@ -320,10 +362,44 @@ public:
     static PDFPlanSetFileContent readContent(const PDFDocument* document, bool detectSheetNames);
 
     /// Creates the text layouts of all pages of the document
-    static PDFTextLayoutStorage createTextLayouts(const PDFDocument* document);
+    /// \param document Document
+    /// \param operationControl Cancellation (pages are left empty, when it is cancelled)
+    static PDFTextLayoutStorage createTextLayouts(const PDFDocument* document, const PDFOperationControl* operationControl = nullptr);
+
+    /// Returns true, if some sheet of the content has no sheet number in its name
+    static bool hasUnnamedSheet(const PDFPlanSetFileContent& content);
+
+    /// Finds the sheet names in the title blocks of the pages (text of all pages is read,
+    /// it is the slow part of reading a large plan). Returns the name of each page, an empty
+    /// name for a page without a sheet number in its title block, or an empty list, when
+    /// the operation was cancelled.
+    /// \param document Document
+    /// \param operationControl Cancellation
+    static QStringList findTitleBlockNames(const PDFDocument* document, const PDFOperationControl* operationControl = nullptr);
+
+    /// Sheets without a sheet number get the name of their title block
+    /// \param content Content
+    /// \param titleBlockNames Names of the title blocks (see findTitleBlockNames)
+    static void applyTitleBlockNames(PDFPlanSetFileContent& content, const QStringList& titleBlockNames);
+
+    /// Returns the key of the drawings of the document: a hash of the page boxes, rotations,
+    /// resources, content streams and form XObjects of all pages and of the sheet names of the
+    /// labels, i.e. of everything the title block names are found from. Markups do not change
+    /// it, so a file saved by the editor with new markups keeps its key.
+    /// \param document Document
+    /// \param sheetNames Sheet names of the labels (see PDFMarkupsList::getSheetNames)
+    static QByteArray getDrawingKey(const PDFDocument* document, const QStringList& sheetNames);
 
     /// Reads the content of a file on the disk (with the sheet names of the title blocks)
     static PDFPlanSetFileContent readFile(const QString& fileName);
+
+    /// Reads the content of a file on the disk quickly: the sheet names of the title blocks
+    /// are taken from the cache. When they are not there, the content gets the drawing key and
+    /// \p titleBlockNamesPending, and the document is returned for findTitleBlockNames.
+    /// \param fileName File name
+    /// \param cache Cache of the title block names (can be nullptr)
+    /// \param document Document, when the title block names are pending
+    static PDFPlanSetFileContent readFileQuickly(const QString& fileName, const PDFPlanSetSheetNameCache* cache, PDFDocumentPointer* document);
 
     /// Returns the sheet number key of the sheet name: the sheet number (E-101) of the
     /// name in upper case without spaces, dashes, dots and underscores (E101), or an
