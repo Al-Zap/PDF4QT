@@ -265,7 +265,7 @@ void PDFCreateInDocumentHyperlinkTool::setActiveImpl(bool active)
     if (active)
     {
         resetPendingLink();
-        Q_EMIT messageDisplayRequest(tr("Select hyperlink rectangle."), 5000);
+        Q_EMIT messageDisplayRequest(tr("Drag a rectangle on the place, which opens the link when it is clicked. Esc stops the tool."), 15000);
     }
     else
     {
@@ -301,13 +301,13 @@ void PDFCreateInDocumentHyperlinkTool::onLinkRectanglePicked(PDFInteger pageInde
 
     if (isRectangleDestination())
     {
-        Q_EMIT messageDisplayRequest(tr("Select target rectangle."), 5000);
+        Q_EMIT messageDisplayRequest(tr("Now go to the target page and drag a rectangle around the place, which the link shows. Esc stops the tool."), 15000);
         m_isPickingTarget = true;
         m_toolManager->pickRectangle([this](PDFInteger targetPageIndex, QRectF targetRectangle) { onTargetRectanglePicked(targetPageIndex, targetRectangle); });
     }
     else
     {
-        Q_EMIT messageDisplayRequest(tr("Select target page."), 5000);
+        Q_EMIT messageDisplayRequest(tr("Now click the page, which the link shows. Esc stops the tool."), 15000);
         m_isPickingTarget = true;
         m_toolManager->pickPage([this](PDFInteger targetPageIndex) { onTargetPagePicked(targetPageIndex); });
     }
@@ -742,7 +742,7 @@ void PDFCreateTypewriterTool::commitText()
     const PDFObjectReference page = document->getCatalog()->getPage(pageIndex)->getPageReference();
 
     // Top left corner of the text is at the clicked point, rectangle
-    // is expanded to fit the contents (PDF y axis points up).
+    // is expanded to fit the contents, as it is displayed on the page.
     QFont font(m_style.fontFamily);
     font.setPixelSize(qMax(int(std::ceil(m_style.fontSize)), 1));
     QFontMetricsF metrics(font);
@@ -754,7 +754,9 @@ void PDFCreateTypewriterTool::commitText()
     }
     const PDFReal width = textWidth + 2.0 * padding + 1.0;
     const PDFReal height = metrics.lineSpacing() * lines.size() + 2.0 * padding;
-    const QRectF rectangle(pagePoint.x() - padding, pagePoint.y() + padding - height, width, height);
+    const PageRotation pageRotation = document->getCatalog()->getPage(pageIndex)->getPageRotation();
+    const QPointF topLeft = pagePoint + PDFPage::getUprightMatrix(pageRotation).map(QPointF(-padding, padding));
+    const QRectF rectangle = PDFPage::getUprightRectangle(topLeft, QSizeF(width, height), pageRotation);
 
     const PDFObjectReference annotation = builder->createAnnotationFreeText(page, rectangle, PDFAuthorSettings::getAuthorName(), tr("Typewriter"), text, m_style, false, padding);
 
@@ -842,13 +844,38 @@ void PDFCreateLineTypeTool::setActiveImpl(bool active)
 
     if (active)
     {
-        Q_EMIT messageDisplayRequest(tr("Use key 'C' to show/hide large cross. Use key 'O' to switch on/off orthogonal mode."), 25000);
+        Q_EMIT messageDisplayRequest(getHelpText(), 25000);
         m_styleManager->showStyleWindow(getProxy()->getWidget());
     }
     else
     {
         m_styleManager->closeStyleWindow();
     }
+}
+
+QString PDFCreateLineTypeTool::getHelpText() const
+{
+    switch (m_type)
+    {
+        case Type::Line:
+            return tr("Click the start and the end of the line. O keeps it horizontal or vertical, Esc stops.");
+
+        case Type::Arrow:
+            return tr("Click the start of the arrow, then the point it shows to. O keeps it horizontal or vertical, Esc stops.");
+
+        case Type::PolyLine:
+            return tr("Click three or more points, press Enter to finish. O keeps the lines horizontal or vertical, Esc stops.");
+
+        case Type::Polygon:
+        case Type::CloudPolygon:
+            return tr("Click three or more corners, press Enter to finish. O keeps the lines horizontal or vertical, Esc stops.");
+
+        case Type::Rectangle:
+        case Type::CloudRectangle:
+            return tr("Drag a rectangle, or click two opposite corners. Esc stops the tool.");
+    }
+
+    return QString();
 }
 
 void PDFCreateLineTypeTool::onStyleChanged(const PDFAnnotationStyle& style)
@@ -1508,6 +1535,7 @@ void PDFCreateFreehandCurveTool::setActiveImpl(bool active)
     if (active)
     {
         m_styleManager->showStyleWindow(getProxy()->getWidget());
+        Q_EMIT messageDisplayRequest(tr("Hold the mouse button and draw. Esc stops the tool."), 15000);
     }
     else
     {
@@ -1718,6 +1746,7 @@ void PDFCreateStampTool::drawPage(QPainter* painter,
     parameters.annotation = const_cast<PDFStampAnnotation*>(&m_stampAnnotation);
     parameters.key.first = PDFAppeareanceStreams::Appearance::Normal;
     parameters.colorConvertor = convertor;
+    parameters.pageRotation = page->getPageRotation();
     PDFRenderer::applyFeaturesToAnnotationColorConvertor(getProxy()->getFeatures(), parameters.colorConvertor);
 
     m_stampAnnotation.draw(parameters);
@@ -1980,6 +2009,8 @@ void PDFCreateHighlightTextTool::setActiveImpl(bool active)
         // Layouts are cached on demand. Annotating a page must not start
         // indexing every page of a potentially large document.
         m_styleManager->showStyleWindow(getProxy()->getWidget());
+
+        Q_EMIT messageDisplayRequest(tr("Drag over the text to mark it. Esc stops the tool."), 15000);
     }
 }
 

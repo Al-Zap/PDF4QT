@@ -1786,47 +1786,6 @@ bool PDFAnnotationManipulator::isScaledMeasurement(const PDFAnnotation* annotati
     return annotation && !getMeasuredValues(annotation, PDFMeasure()).empty() && !isAngularMeasurement(annotation);
 }
 
-bool PDFAnnotationManipulator::setMeasure(PDFDocumentBuilder* builder, PDFObjectReference annotation, const PDFObject& measure)
-{
-    const PDFObjectStorage* storage = builder->getStorage();
-    const PDFAnnotationPtr parsedAnnotation = PDFAnnotation::parse(storage, annotation);
-    if (!isScaledMeasurement(parsedAnnotation.data()))
-    {
-        return false;
-    }
-
-    auto isMeasureValid = [](const PDFMeasure& value) { return value.isRectilinear() && value.getUnitsPerUserSpaceUnit() > 0.0; };
-    const PDFMeasure newMeasure = PDFMeasure::parse(storage, measure);
-    if (!isMeasureValid(newMeasure))
-    {
-        return false;
-    }
-
-    const PDFDictionary* dictionary = storage->getDictionaryFromObject(storage->getObject(annotation));
-    const PDFMeasure oldMeasure = PDFMeasure::parse(storage, dictionary->get("Measure"));
-
-    // A text, whose scale is not known, is left alone, it is not a value of the old measure
-    const QString contents = parsedAnnotation->getContents();
-    const QString newContents = isMeasureValid(oldMeasure) ? updateMeasurementText(contents, true, getMeasuredValues(parsedAnnotation.data(), oldMeasure), getMeasuredValues(parsedAnnotation.data(), newMeasure))
-                                                           : contents;
-
-    PDFDictionaryBuilder modifiedDictionary(*dictionary);
-    modifiedDictionary.setEntry(PDFInplaceOrMemoryString("Measure"), PDFObject(measure));
-    if (newContents != contents)
-    {
-        PDFObjectFactory factory;
-        factory << newContents;
-        modifiedDictionary.setEntry(PDFInplaceOrMemoryString("Contents"), factory.takeObject());
-    }
-    builder->setObject(annotation, PDFObject::createDictionary(std::move(modifiedDictionary)));
-
-    if (newContents != contents)
-    {
-        builder->updateAnnotationAppearanceStreams(annotation);
-    }
-    return true;
-}
-
 bool PDFAnnotationManipulator::updateMeasurement(PDFDocumentBuilder* builder, PDFObjectReference annotation, const PDFAnnotation* oldAnnotation)
 {
     const PDFObjectStorage* storage = builder->getStorage();
@@ -1867,6 +1826,50 @@ bool PDFAnnotationManipulator::updateMeasurement(PDFDocumentBuilder* builder, PD
     factory.endDictionaryItem();
     factory.endDictionary();
     builder->mergeTo(annotation, factory.takeObject());
+    return true;
+}
+
+bool PDFAnnotationManipulator::setMeasure(PDFDocumentBuilder* builder, PDFObjectReference annotation, const PDFObject& measure)
+{
+    if (!builder || !annotation.isValid())
+    {
+        return false;
+    }
+
+    const PDFObjectStorage* storage = builder->getStorage();
+    const PDFAnnotationPtr parsedAnnotation = PDFAnnotation::parse(storage, annotation);
+    const PDFMeasure newMeasure = PDFMeasure::parse(storage, measure);
+    if (!isScaledMeasurement(parsedAnnotation.data()) || !newMeasure.isRectilinear() || newMeasure.getUnitsPerUserSpaceUnit() <= 0.0)
+    {
+        return false;
+    }
+
+    // A measurement without a scale displays points, another number of its text
+    // was measured in an unknown scale and it is left alone
+    const PDFDictionary* dictionary = storage->getDictionaryFromObject(storage->getObject(annotation));
+    PDFMeasure oldMeasure = PDFMeasure::parse(storage, dictionary->get("Measure"));
+    if (!oldMeasure.isRectilinear() || oldMeasure.getUnitsPerUserSpaceUnit() <= 0.0)
+    {
+        oldMeasure = PDFMeasure();
+    }
+
+    const QString contents = parsedAnnotation->getContents();
+    const QString newContents = updateMeasurementText(contents, true, getMeasuredValues(parsedAnnotation.data(), oldMeasure), getMeasuredValues(parsedAnnotation.data(), newMeasure));
+
+    PDFObjectFactory factory;
+    factory.beginDictionary();
+    factory.beginDictionaryItem("Measure");
+    factory << measure;
+    factory.endDictionaryItem();
+    if (newContents != contents)
+    {
+        factory.beginDictionaryItem("Contents");
+        factory << newContents;
+        factory.endDictionaryItem();
+    }
+    factory.endDictionary();
+    builder->mergeTo(annotation, factory.takeObject());
+    builder->updateAnnotationAppearanceStreams(annotation);
     return true;
 }
 

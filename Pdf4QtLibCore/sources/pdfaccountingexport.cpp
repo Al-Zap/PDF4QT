@@ -24,6 +24,7 @@
 #include "pdfestimate.h"
 
 #include <QDir>
+#include <QRegularExpression>
 #include <QSaveFile>
 
 #include <cmath>
@@ -83,14 +84,73 @@ public:
         return date.toString(QStringLiteral("MM/dd/yyyy"));
     }
 
+    static PDFReal roundPrice(PDFReal value)
+    {
+        return std::round(value * 1e5) / 1e5;
+    }
+
+    /// Is the product of the written quantity and price the written amount in cents?
+    static bool isAmount(PDFReal product, PDFReal amount)
+    {
+        return std::abs(product - amount) < 0.0045;
+    }
+
+    /// Name of an item: at most 31 characters, unique among the used names (case insensitive)
+    static QString makeUniqueName(const QString& name, QStringList& usedNames)
+    {
+        constexpr int MAX_LENGTH = 31;
+        QString candidate = name.left(MAX_LENGTH).trimmed();
+        for (int number = 2; usedNames.contains(candidate, Qt::CaseInsensitive); ++number)
+        {
+            const QString suffix = QStringLiteral(" %1").arg(number);
+            candidate = name.left(MAX_LENGTH - suffix.size()).trimmed() + suffix;
+        }
+
+        usedNames << candidate;
+        return candidate;
+    }
+
     /// Text field of an IIF file: no tabs, line breaks or quotes
     static QString iifText(QString text)
     {
         text.replace(QLatin1Char('\t'), QLatin1Char(' '));
         text.replace(QLatin1Char('\r'), QLatin1Char(' '));
         text.replace(QLatin1Char('\n'), QLatin1Char(' '));
+
+        // Inches of the conduit sizes stay inches (2" PVC = 2 in. PVC, never 2' PVC)
+        static const QRegularExpression inchExpression(QStringLiteral("([\\d\u00BC-\u00BE])\\s*(?:\"|\u2033|\u201D|'')(?=(\\w?))"));
+        QRegularExpressionMatch match = inchExpression.match(text);
+        while (match.hasMatch())
+        {
+            text.replace(match.capturedStart(), match.capturedLength(), match.captured(1) + (match.captured(2).isEmpty() ? QStringLiteral(" in.") : QStringLiteral(" in. ")));
+            match = inchExpression.match(text);
+        }
         text.replace(QLatin1Char('"'), QLatin1Char('\''));
         return text.simplified();
+    }
+
+    /// Text in the Windows code page 1252, other characters are replaced by similar ones
+    static QByteArray toWindowsText(const QString& text)
+    {
+        static const std::map<char16_t, const char*> replacements = {
+            { u'\u20AC', "\x80" }, { u'\u2026', "\x85" }, { u'\u2018', "\x91" }, { u'\u2019', "\x92" }, { u'\u201C', "\x93" }, { u'\u201D', "\x94" },
+            { u'\u2022', "\x95" }, { u'\u2013', "\x96" }, { u'\u2014', "\x97" }, { u'\u2122', "\x99" }, { u'\u2032', "'" }, { u'\u2033', " in." },
+            { u'\u2010', "-" }, { u'\u2011', "-" }, { u'\u2212', "-" }, { u'\u2264', "<=" }, { u'\u2265', ">=" }, { u'\u2205', "\xD8" }, { u'\u2300', "\xD8" } };
+        QByteArray result;
+        result.reserve(text.size());
+        for (const QChar& character : text)
+        {
+            auto it = replacements.find(character.unicode());
+            if (it != replacements.cend())
+            {
+                result += it->second;
+            }
+            else
+            {
+                result += character.unicode() < 0x80 || (character.unicode() >= 0xA0 && character.unicode() <= 0xFF) ? char(character.unicode()) : '?';
+            }
+        }
+        return result;
     }
 
     static QString csvField(const Cell& cell)
@@ -185,29 +245,19 @@ QString PDFAccountingExport::makeItemName(const QString& text, QStringList& used
 {
     QString name = text;
     name.replace(QLatin1Char(':'), QLatin1Char('-'));
-    name = PDFAccountingExportHelper::iifText(name);
+    name = name.simplified();
     if (name.isEmpty())
     {
         name = PDFTranslationContext::tr("Item");
     }
-
-    constexpr int MAX_LENGTH = 31;
-    QString candidate = name.left(MAX_LENGTH).trimmed();
-    for (int number = 2; usedNames.contains(candidate, Qt::CaseInsensitive); ++number)
-    {
-        const QString suffix = QStringLiteral(" %1").arg(number);
-        candidate = name.left(MAX_LENGTH - suffix.size()).trimmed() + suffix;
-    }
-
-    usedNames << candidate;
-    return candidate;
+    return PDFAccountingExportHelper::makeUniqueName(name, usedNames);
 }
 
 QString PDFAccountingExport::getCustomer(const PDFWorksheetJob& job, const PDFAccountingExportSettings& settings)
 {
     for (const QString& name : { settings.customer, job.client, job.projectName })
     {
-        const QString customer = PDFAccountingExportHelper::iifText(name).replace(QLatin1Char(':'), QLatin1Char('-'));
+        const QString customer = name.simplified().replace(QLatin1Char(':'), QLatin1Char('-'));
         if (!customer.isEmpty())
         {
             return customer.left(41);
@@ -249,8 +299,10 @@ std::vector<PDFAccountingLine> PDFAccountingExport::createLines(const PDFWorkshe
         return it->second;
     };
 
+    PDFReal previousTotal = 0.0;    // total of the previous parts, not rounded
     for (const Part& part : parts)
     {
+        const PDFReal partTotal = part.sign * part.totals->total;
         const size_t firstLine = lines.size();
         const PDFReal factor = (!settings.markupsAsLines && part.totals->cost != 0.0) ? part.totals->total / part.totals->cost : 1.0;
         const QString alternatePrefix = part.name.isEmpty() ? QString() : PDFTranslationContext::tr("Alternate %1: ").arg(part.name);
@@ -275,11 +327,14 @@ std::vector<PDFAccountingLine> PDFAccountingExport::createLines(const PDFWorkshe
                 description += QStringLiteral(" (%1)").arg(row.space);
             }
             line.description = alternatePrefix + description;
+            line.itemDescription = itemText;
             line.takeoffLabel = row.takeoffLabel;
             line.costCode = !settings.costCode.isEmpty() ? settings.costCode : (!row.phase.isEmpty() ? row.phase : (!row.takeoffLabel.isEmpty() ? row.takeoffLabel : itemText));
             line.category = row.category;
-            line.quantity = row.quantity > 0.0 ? row.quantity : 1.0;
-            line.unit = row.quantity > 0.0 ? row.unit : QString();
+            // The quantity as it is written, so the price multiplied by it is the amount
+            const PDFReal quantity = std::round(row.quantity * 1e4) / 1e4;
+            line.quantity = quantity > 0.0 ? quantity : 1.0;
+            line.unit = quantity > 0.0 ? row.unit : QString();
             line.cost = part.sign * row.total;
             line.unitCost = line.cost / line.quantity;
             line.amount = PDFAccountingExportHelper::roundCents(line.cost * factor);
@@ -289,6 +344,7 @@ std::vector<PDFAccountingLine> PDFAccountingExport::createLines(const PDFWorkshe
 
         if (lines.size() == firstLine)
         {
+            previousTotal += partTotal;
             continue;
         }
 
@@ -305,6 +361,7 @@ std::vector<PDFAccountingLine> PDFAccountingExport::createLines(const PDFWorkshe
                 PDFAccountingLine line;
                 line.item = getItemName(name);
                 line.description = alternatePrefix + name;
+                line.itemDescription = name;
                 line.costCode = !settings.costCode.isEmpty() ? settings.costCode : name;
                 line.category = PDFCostCategory::Other;
                 line.amount = amount;
@@ -323,22 +380,52 @@ std::vector<PDFAccountingLine> PDFAccountingExport::createLines(const PDFWorkshe
             addMarkupLine(PDFTranslationContext::tr("Bond"), part.totals->bond);
         }
 
-        // Rounding: the lines of the part sum exactly to its total in cents
-        const PDFReal target = PDFAccountingExportHelper::roundCents(part.sign * part.totals->total);
+        // Rounding: the lines of the parts sum exactly to the bid total in cents
+        const PDFReal target = PDFAccountingExportHelper::roundCents(previousTotal + partTotal) - PDFAccountingExportHelper::roundCents(previousTotal);
+        previousTotal += partTotal;
+
+        // The programs multiply the quantity by the price (5 decimals), so the amount of a line
+        // is their product (12345.67 ft of wire can't have the amount exact to a cent). The cents
+        // go to the largest line of a small quantity, whose price can hold them, a line of a markup
+        // is preferred.
         PDFReal sum = 0.0;
+        size_t adjusted = lines.size();
         size_t largest = firstLine;
         for (size_t i = firstLine; i < lines.size(); ++i)
         {
-            sum += lines[i].amount;
-            if (std::abs(lines[i].amount) > std::abs(lines[largest].amount))
+            PDFAccountingLine& line = lines[i];
+            line.unitPrice = PDFAccountingExportHelper::roundPrice(line.amount / line.quantity);
+            line.amount = PDFAccountingExportHelper::roundCents(line.quantity * line.unitPrice);
+            sum += line.amount;
+
+            if (std::abs(line.amount) > std::abs(lines[largest].amount))
             {
                 largest = i;
             }
+            const bool canHoldCents = line.quantity <= 800.0;
+            if (canHoldCents && (adjusted == lines.size() || (line.markupLine && !lines[adjusted].markupLine) ||
+                                 (line.markupLine == lines[adjusted].markupLine && std::abs(line.amount) > std::abs(lines[adjusted].amount))))
+            {
+                adjusted = i;
+            }
         }
+
         const PDFReal difference = PDFAccountingExportHelper::roundCents(target - sum);
         if (difference != 0.0)
         {
-            lines[largest].amount = PDFAccountingExportHelper::roundCents(lines[largest].amount + difference);
+            if (adjusted == lines.size())
+            {
+                // Only long runs: the largest one is a lump sum with its quantity in the description
+                adjusted = largest;
+                PDFAccountingLine& line = lines[adjusted];
+                line.description += QStringLiteral(" (%1)").arg(QStringLiteral("%1 %2").arg(PDFAccountingExportHelper::formatNumber(line.quantity, 4), line.unit).trimmed());
+                line.quantity = 1.0;
+                line.unit = QStringLiteral("ls");
+                line.unitCost = line.cost;
+            }
+            PDFAccountingLine& line = lines[adjusted];
+            line.amount = PDFAccountingExportHelper::roundCents(line.amount + difference);
+            line.unitPrice = PDFAccountingExportHelper::roundPrice(line.amount / line.quantity);
         }
     }
 
@@ -350,7 +437,7 @@ QByteArray PDFAccountingExport::createIif(const PDFWorksheetResult& result, cons
     using Helper = PDFAccountingExportHelper;
 
     const std::vector<PDFAccountingLine> lines = createLines(result, settings);
-    const QString customer = getCustomer(job, settings);
+    const QString customer = Helper::iifText(getCustomer(job, settings)).left(41);
     const QString date = Helper::formatDate(Helper::getDate(settings));
     const QString documentNumber = Helper::iifText(settings.estimateNumber);
     const QString incomeAccount = Helper::iifText(settings.incomeAccount);
@@ -358,6 +445,14 @@ QByteArray PDFAccountingExport::createIif(const PDFWorksheetResult& result, cons
 
     QStringList rows;
     auto addRow = [&rows](const QStringList& fields) { rows << fields.join(QLatin1Char('\t')); };
+
+    // Names of the items without the inch marks, unique also after the replacement
+    std::map<QString, QString> itemNames;
+    QStringList usedNames;
+    for (const PDFAccountingLine* item : Helper::getItems(lines))
+    {
+        itemNames[item->item] = Helper::makeUniqueName(Helper::iifText(item->item), usedNames);
+    }
 
     // Customer (QuickBooks keeps an existing customer of the name)
     QStringList address = { customer };
@@ -388,8 +483,8 @@ QByteArray PDFAccountingExport::createIif(const PDFWorksheetResult& result, cons
                 type = QStringLiteral("OTHC");
             }
         }
-        const QString description = Helper::iifText(item->description);
-        addRow({ "INVITEM", item->item, type, description, description, incomeAccount, expenseAccount,
+        const QString description = Helper::iifText(item->itemDescription);
+        addRow({ "INVITEM", itemNames[item->item], type, description, description, incomeAccount, expenseAccount,
                  Helper::formatNumber(std::abs(item->getUnitPrice()), 5), Helper::formatNumber(std::abs(item->unitCost), 5), "N" });
     }
 
@@ -403,16 +498,16 @@ QByteArray PDFAccountingExport::createIif(const PDFWorksheetResult& result, cons
     addRow({ "!TRNS", "TRNSID", "TRNSTYPE", "DATE", "ACCNT", "NAME", "AMOUNT", "DOCNUM", "MEMO" });
     addRow({ "!SPL", "SPLID", "TRNSTYPE", "DATE", "ACCNT", "NAME", "AMOUNT", "DOCNUM", "MEMO", "QNTY", "PRICE", "INVITEM", "TAXABLE" });
     addRow({ "!ENDTRNS" });
-    addRow({ "TRNS", QString(), "ESTIMATE", date, "Estimates", customer, Helper::formatAmount(total), documentNumber, Helper::iifText(job.projectName) });
+    addRow({ "TRNS", QString(), "ESTIMATES", date, "Estimates", customer, Helper::formatAmount(total), documentNumber, Helper::iifText(job.projectName) });
     for (const PDFAccountingLine& line : lines)
     {
-        addRow({ "SPL", QString(), "ESTIMATE", date, incomeAccount, QString(), Helper::formatAmount(-line.amount), documentNumber,
-                 Helper::iifText(line.description), Helper::formatNumber(-line.quantity, 4), Helper::formatNumber(line.getUnitPrice(), 5), line.item, "N" });
+        addRow({ "SPL", QString(), "ESTIMATES", date, incomeAccount, QString(), Helper::formatAmount(-line.amount), documentNumber,
+                 Helper::iifText(line.description), Helper::formatNumber(-line.quantity, 4), Helper::formatNumber(line.getUnitPrice(), 5), itemNames[line.item], "N" });
     }
     addRow({ "ENDTRNS" });
 
     // QuickBooks Desktop reads the IIF files in the code page of Windows
-    return (rows.join(QStringLiteral("\r\n")) + QStringLiteral("\r\n")).toLatin1();
+    return Helper::toWindowsText(rows.join(QStringLiteral("\r\n")) + QStringLiteral("\r\n"));
 }
 
 QByteArray PDFAccountingExport::createQuickBooksOnlineEstimate(const PDFWorksheetResult& result, const PDFWorksheetJob& job, const PDFAccountingExportSettings& settings)
@@ -451,10 +546,10 @@ QByteArray PDFAccountingExport::createQuickBooksOnlineItems(const PDFWorksheetRe
     for (const PDFAccountingLine* item : Helper::getItems(lines))
     {
         const bool service = item->markupLine || Helper::isService(item->category) || item->category == PDFCostCategory::Other;
-        rows.push_back({ Helper::text(item->item), Helper::text(item->description), Helper::text(QString()),
+        rows.push_back({ Helper::text(item->item), Helper::text(item->itemDescription), Helper::text(QString()),
                          Helper::text(service ? QStringLiteral("Service") : QStringLiteral("Non-inventory")),
                          Helper::number(Helper::formatNumber(std::abs(item->getUnitPrice()), 5)), Helper::text(settings.incomeAccount),
-                         Helper::text(item->description), Helper::number(Helper::formatNumber(std::abs(item->unitCost), 5)),
+                         Helper::text(item->itemDescription), Helper::number(Helper::formatNumber(std::abs(item->unitCost), 5)),
                          Helper::text(settings.expenseAccount) });
     }
     return Helper::createCsv(rows);
@@ -488,14 +583,24 @@ QByteArray PDFAccountingExport::createBuildertrend(const PDFWorksheetResult& res
                      Helper::text("Builder Cost"), Helper::text("Owner Price") });
     for (const PDFAccountingLine& line : lines)
     {
-        // A markup line is a cost of its own amount for Buildertrend
-        const PDFReal cost = line.markupLine ? line.amount : line.cost;
-        const PDFReal unitCost = line.markupLine ? line.amount / line.quantity : line.unitCost;
-        const PDFReal markup = cost != 0.0 ? (line.amount - cost) / cost * 100.0 : 0.0;
+        // A markup line is a cost of its own amount for Buildertrend,
+        // and the owner price is quantity x unit cost x markup, so the cost and the markup are
+        // the values giving the amount
+        const PDFReal unitCost = line.markupLine ? line.unitPrice : Helper::roundPrice(line.unitCost);
+        const PDFReal exactCost = line.quantity * unitCost;
+        const PDFReal cost = Helper::roundCents(exactCost);
+        const PDFReal markup = !line.markupLine && exactCost + cost != 0.0 ? (2.0 * line.amount / (exactCost + cost) - 1.0) * 100.0 : 0.0;
+        int markupDecimals = 4;
+        QString markupText = Helper::formatNumber(markup, markupDecimals);
+        auto isPrice = [&](PDFReal value) { return Helper::isAmount(value * (1.0 + markupText.toDouble() / 100.0), line.amount); };
+        while (markupDecimals < 10 && !(isPrice(exactCost) && isPrice(cost)))
+        {
+            markupText = Helper::formatNumber(markup, ++markupDecimals);
+        }
         rows.push_back({ Helper::text(line.item), Helper::text(line.costCode), Helper::text(line.description),
                          Helper::number(Helper::formatNumber(line.quantity, 4)), Helper::text(line.unit),
                          Helper::number(Helper::formatNumber(unitCost, 5)), Helper::text(getCostType(line.category)),
-                         Helper::number(Helper::formatNumber(markup, 4)), Helper::text("%"),
+                         Helper::number(markupText), Helper::text("%"),
                          Helper::number(Helper::formatAmount(cost)), Helper::number(Helper::formatAmount(line.amount)) });
     }
     return Helper::createCsv(rows);

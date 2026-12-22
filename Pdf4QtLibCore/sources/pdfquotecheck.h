@@ -97,6 +97,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFQuoteCheckInputs
     std::optional<PDFPoleCounts> poleCounts;    ///< Poles, bases and heads of the takeoff
     int missingSheets = 0;      ///< Sheets referenced on the drawings, which are not in the set (plan review clouds)
     int reviewProblems = 0;     ///< Other problems of the plan review marked on the sheets
+    int unscaledMeasurements = 0; ///< Lengths and areas measured on the paper, because the sheet has no scale
     QStringList circuitWarnings; ///< Warnings of the wire sizes of the circuits (see PDFVoltageDrop)
     PDFQuoteHistory history;    ///< Past quotes
     PDFReal pricePerBaseTolerance = 30.0; ///< Allowed difference of the price per base from the median of the past quotes (percent)
@@ -105,7 +106,8 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFQuoteCheckInputs
 
 /// Check of a quote before it is sent: placeholder and missing prices, missing
 /// sheets and other problems of the plan review, addenda not reviewed, open
-/// questions, drawings and revision of a lump sum quote, quantities over their
+/// questions, measurements of sheets without a scale, drawings and revision of a
+/// lump sum quote, quantities over their
 /// not-to-exceed quantities, warnings of the pole counts and the price per base
 /// compared with the past quotes.
 class PDF4QTLIBCORESHARED_EXPORT PDFQuoteCheck
@@ -117,6 +119,10 @@ public:
 
     /// Counts the clouds of the plan review in the markups: sheets not in the set and other problems
     static void countPlanReviewClouds(const PDFMarkupsListItems& markups, int* missingSheets, int* otherProblems);
+
+    /// Counts the lengths and areas measured before the scale of their sheet was set
+    /// (the scale is 1 mm = 1 mm or missing), so their quantities are sizes on the paper
+    static int countUnscaledMeasurements(const PDFMarkupsListItems& markups);
 
     /// Returns true, if an issue is an error
     static bool hasErrors(const PDFQuoteCheckIssues& issues);

@@ -49,6 +49,13 @@ class PDFDocumentBuilder;
 /// measurements and the count of the tiles of a grid. The markups list shows it as
 /// a measured length with the members and tiles as the derived properties.
 ///
+/// The members and the length of the takeoff are the strokes, which are drawn: the
+/// layout stores the real length of one unit of the page (Scale) and the quantities
+/// are read from the ink list, so a layout resized by its handles or with members
+/// removed by the eraser is counted as it is drawn. The count of the tiles can't be
+/// read from the strokes, it stays as it was computed (a resized grid has the same
+/// tiles, erased members do not change it).
+///
 /// Geometry is computed in the default user space of the page, the conversion of a
 /// real spacing to the page is done by the caller.
 class PDF4QTLIBCORESHARED_EXPORT PDFMarkupLayout
@@ -92,6 +99,7 @@ public:
         int tiles = 0;                      ///< Count of the tiles of a grid (cells, which overlap the area, partial tiles included)
         int fullTiles = 0;                  ///< Count of the whole tiles of a grid
         PDFReal angle = 0.0;                ///< Angle of the members, which was used (degrees)
+        bool isTooDense = false;            ///< The layout was refused, because the spacing gives too many members
 
         int getMemberCount() const { return int(members.size() + crossMembers.size()); }
         bool isValid() const { return !members.empty() || !crossMembers.empty(); }
@@ -108,6 +116,11 @@ public:
         PDFReal length = 0.0;       ///< Total length of the members in the unit
         int tiles = 0;
         QString unit;               ///< Unit of the length ("ft", "m")
+        PDFReal scale = 0.0;        ///< Real length of one unit of the page (0 in layouts of older versions)
+        Direction direction = Direction::Angle; ///< Direction, which was chosen (the angle is the angle used on the page)
+        bool membersAtEdges = true;
+        PDFObjectReference area;    ///< Area markup, on which the layout was laid (can be invalid or removed)
+        PDFReal pageLength = 0.0;   ///< Total length of the strokes (page units)
 
         bool isValid() const { return members > 0; }
     };
@@ -136,6 +149,8 @@ public:
     /// \param lineWidth Line width of the members
     /// \param author Author
     /// \param subject Subject (label in the takeoff); empty = default name of the layout
+    /// \param area Area markup, on which the layout is laid (the layout is computed again
+    ///        from it, when the scale of the sheet changes)
     static PDFObjectReference createAnnotation(PDFDocumentBuilder* builder,
                                                PDFObjectReference page,
                                                const Result& result,
@@ -145,9 +160,31 @@ public:
                                                QColor color,
                                                PDFReal lineWidth,
                                                const QString& author,
-                                               const QString& subject);
+                                               const QString& subject,
+                                               PDFObjectReference area = PDFObjectReference());
 
-    /// Returns the layout stored in the annotation (invalid, if it has none)
+    /// Replaces the members of a layout annotation by the result computed again (another
+    /// scale of the sheet, changed area). The subject, the color, the takeoff item and other
+    /// data of the annotation are kept, the text of the annotation is replaced, when it is
+    /// the summary written by createAnnotation.
+    /// \returns False, if the annotation is not a layout or the result is not valid
+    static bool updateAnnotation(PDFDocumentBuilder* builder,
+                                 PDFObjectReference annotation,
+                                 const Result& result,
+                                 const Settings& settings,
+                                 PDFReal realPerPageUnit,
+                                 const QString& unit);
+
+    /// Sets another scale to a layout annotation, whose members stay as they are drawn
+    /// (a layout without its area): the length and the spacings follow the new scale.
+    static bool rescaleAnnotation(PDFDocumentBuilder* builder, PDFObjectReference annotation, PDFReal realPerPageUnit);
+
+    /// Returns the strokes of an ink annotation (ink list)
+    static std::vector<QPolygonF> getStrokes(const PDFObjectStorage* storage, const PDFDictionary* annotationDictionary);
+
+    /// Returns the layout stored in the annotation (invalid, if it has none). The count
+    /// and the length of the members are read from the strokes of the annotation, when the
+    /// layout stores its scale.
     static Info getInfo(const PDFObjectStorage* storage, const PDFDictionary* annotationDictionary);
 
     /// Returns the default subject of the layout ("Joists 16 in O.C.", "Grid 2 x 4 ft")

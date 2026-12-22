@@ -88,12 +88,13 @@ private:
 /// Widget with a document, a tool manager and a window for the find dialog
 struct LongOperationFixture
 {
-    QMainWindow window;
+    // The window is destroyed first, its threads compile pages of the document until then
+    PDFDocument document;
     PDFCMSManager cms{ nullptr };
     PDFProgress progress{ nullptr };
+    QMainWindow window;
     PDFWidget* widget = nullptr;
     PDFToolManager* toolManager = nullptr;
-    PDFDocument document;
 
     explicit LongOperationFixture(PDFDocument documentToShow) :
         document(std::move(documentToShow))
@@ -343,6 +344,7 @@ void LongOperationTest::textLayoutRestartedAfterChange()
 {
     // An annotation added while the text is indexed stops the indexing of the old document,
     // the text of the new document is indexed then (Find does not wait forever)
+    PDFDocumentPointer changedDocument;
     LongOperationFixture fixture(createDocument());
     PDFAsynchronousTextLayoutCompiler* compiler = fixture.proxy()->getTextLayoutCompiler();
 
@@ -353,7 +355,7 @@ void LongOperationTest::textLayoutRestartedAfterChange()
     modifier.getBuilder()->createAnnotationSquare(fixture.document.getCatalog()->getPage(0)->getPageReference(), QRectF(10, 10, 20, 20), 1.0, Qt::black, Qt::black, "Title", "Subject", "Contents");
     modifier.markAnnotationsChanged();
     QVERIFY(modifier.finalize());
-    PDFDocumentPointer changedDocument = modifier.getDocument();
+    changedDocument = modifier.getDocument();
     fixture.setDocument(PDFModifiedDocument(changedDocument, nullptr, modifier.getFlags()));
 
     QTRY_VERIFY_WITH_TIMEOUT(compiler->isTextLayoutReady(), 20000);

@@ -54,6 +54,9 @@ public:
     pdf::PDFAccountingExportSettings getSettings() const;
     void setSettings(const pdf::PDFAccountingExportSettings& settings);
 
+    /// Sets the file name offered for the export, without the suffix
+    void setDefaultFileName(const QString& fileName) { m_defaultFileName = fileName; }
+
     /// Writes the file of the chosen format (the settings are remembered)
     bool exportFile(const QString& fileName, QString* errorMessage);
 
@@ -63,6 +66,7 @@ private:
 
     pdf::PDFWorksheetResult m_result;
     pdf::PDFWorksheetJob m_job;
+    QString m_defaultFileName;
 
     QComboBox* m_formatComboBox = nullptr;
     QLabel* m_descriptionLabel = nullptr;

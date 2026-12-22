@@ -431,7 +431,8 @@ public:
     static bool isScaledMeasurement(const PDFAnnotation* annotation);
 
     /// Sets the measure (scale) of a measurement annotation. The geometry is not changed,
-    /// the measured values displayed in the text are computed again. Returns false, if the
+    /// the measured values displayed in the text are computed again, a text written by the
+    /// user is kept ("Trench 12.50 ft" becomes "Trench 250.00 ft"). Returns false, if the
     /// annotation is not a measurement, whose value depends on the scale.
     /// \param builder Document builder
     /// \param annotation Annotation

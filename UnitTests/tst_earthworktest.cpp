@@ -61,11 +61,19 @@ private slots:
     void cutoutsAndLargeAreas();
     void invalidInput();
     void surfaceElevations();
+    void contoursOfHill();
     void guessedElevations();
     void unitsAndColors();
     void documentData();
     void controllerApply();
+    void controllerSelection();
     void controllerDialog();
+    void elevationLabels();
+    void overlappingCutouts();
+    void markupsWithNumbers();
+    void siteAreaWithNumber();
+    void invalidTypedElevation();
+    void curvedAndFreehandContours();
 };
 
 class EarthworkTestHelper
@@ -330,6 +338,13 @@ void EarthworkTest::cutoutsAndLargeAreas()
     QVERIFY(qFuzzyCompare(result.fillVolume, 9600.0));
     QCOMPARE(result.cells.size(), size_t(9600));
 
+    // Overlapping cutouts and a cutout over the edge are subtracted once and only inside of the area
+    const QPolygonF second({ QPointF(50, 40), QPointF(70, 40), QPointF(70, 60), QPointF(50, 60) });
+    const QPolygonF overhanging({ QPointF(-10, 0), QPointF(-10, 10), QPointF(10, 10), QPointF(10, 0) });
+    result = PDFEarthwork::calculate(Helper::square(100), { cutout, second, overhanging }, Helper::spot(100.0), Helper::flat(101.0), settings, 1.0);
+    QVERIFY2(qAbs(result.area - 9300.0) < 1e-3, qPrintable(QString::number(result.area)));
+    QVERIFY2(qAbs(result.fillVolume - 9300.0) < 1e-3, qPrintable(QString::number(result.fillVolume)));
+
     // Triangle: the cells are scaled to the exact area
     const QPolygonF triangle({ QPointF(0, 0), QPointF(100, 0), QPointF(0, 100) });
     settings.gridSpacing = 7.0;
@@ -390,6 +405,32 @@ void EarthworkTest::surfaceElevations()
     QCOMPARE(level.getElevation(QPointF(3, 30)), 50.0);
 }
 
+void EarthworkTest::contoursOfHill()
+{
+    auto square = [](PDFReal size, PDFReal elevation)
+    {
+        return PDFEarthworkSurfaceData::Contour{ { QPointF(-size, -size), QPointF(size, -size), QPointF(size, size), QPointF(-size, size) }, true, elevation };
+    };
+
+    // Hill of three contours: between them the elevations are interpolated
+    PDFEarthworkSurfaceData hill;
+    hill.contours = { square(50.0, 100.0), square(30.0, 101.0), square(10.0, 102.0) };
+    QVERIFY(qAbs(hill.getElevation(QPointF(40, 0)) - 100.5) < 1e-9);
+    QVERIFY(qAbs(hill.getElevation(QPointF(20, 0)) - 101.5) < 1e-9);
+    QVERIFY(qAbs(hill.getElevation(QPointF(30, 0)) - 101.0) < 1e-9);
+
+    // The top is level, it does not sink towards the lower contour behind the highest one
+    QVERIFY2(qAbs(hill.getElevation(QPointF(0, 0)) - 102.0) < 1e-9, qPrintable(QString::number(hill.getElevation(QPointF(0, 0)))));
+    QVERIFY(qAbs(hill.getElevation(QPointF(5, 3)) - 102.0) < 1e-9);
+
+    // Neither does the ground rise again outside of the lowest contour
+    QVERIFY2(qAbs(hill.getElevation(QPointF(70, 0)) - 100.0) < 1e-9, qPrintable(QString::number(hill.getElevation(QPointF(70, 0)))));
+
+    // A spot on the top is used
+    hill.spots.push_back(PDFEarthworkSurfaceData::Spot{ QPointF(0, 0), 103.0 });
+    QVERIFY(qAbs(hill.getElevation(QPointF(5, 0)) - 102.5) < 1e-9);
+}
+
 void EarthworkTest::guessedElevations()
 {
     PDFEarthworkSurface surface = PDFEarthworkSurface::None;
@@ -409,6 +450,30 @@ void EarthworkTest::guessedElevations()
     QVERIFY(!PDFEarthwork::guessElevation("Check the drainage", surface, elevation));
     QCOMPARE(surface, PDFEarthworkSurface::None);
     QVERIFY(!PDFEarthwork::guessElevation("C09.2", surface, elevation) || elevation != 9.2);
+
+    // Labels of grading plans: without a space, after the number, existing and proposed grades together
+    auto guess = [&](const char* text, PDFEarthworkSurface expectedSurface, PDFReal expectedElevation)
+    {
+        surface = PDFEarthworkSurface::None;
+        elevation = 0.0;
+        const bool ok = PDFEarthwork::guessElevation(QString::fromLatin1(text), surface, elevation);
+        const bool expected = expectedSurface != PDFEarthworkSurface::None;
+        const bool matches = ok == expected && (!ok || (surface == expectedSurface && qAbs(elevation - expectedElevation) < 1e-9));
+        if (!matches)
+        {
+            qWarning() << text << ok << int(surface) << elevation;
+        }
+        return matches;
+    };
+    QVERIFY(guess("TC101.5", PDFEarthworkSurface::Proposed, 101.5));
+    QVERIFY(guess("98.6 TC", PDFEarthworkSurface::Proposed, 98.6));
+    QVERIFY(guess("EX TC 98.25", PDFEarthworkSurface::Existing, 98.25));
+    QVERIFY(guess("EG 100.0 FG 102.5", PDFEarthworkSurface::Proposed, 102.5));
+    QVERIFY(guess("103.25 FG 101.5 EG", PDFEarthworkSurface::Proposed, 103.25));
+    QVERIFY(guess("101.5 EG 103.25 FG", PDFEarthworkSurface::Proposed, 103.25));
+    QVERIFY(guess("FL1", PDFEarthworkSurface::None, 0.0));
+    QVERIFY(guess("Lot 2", PDFEarthworkSurface::None, 0.0));
+    QVERIFY(guess("Phase 1", PDFEarthworkSurface::None, 0.0));
 }
 
 void EarthworkTest::unitsAndColors()
@@ -564,15 +629,16 @@ void EarthworkTest::controllerApply()
     QCOMPARE(PDFEarthwork::readSettings(&fixture.document->getStorage(), fixture.dictionary(sheet.area)), settings);
     QCOMPARE(fixture.maps().size(), size_t(1));
 
-    // Unchanged - nothing is written
-    QVERIFY(!fixture.controller->apply(markups, settings, false));
-    QCOMPARE(fixture.modificationCount, 1);
-
-    // Again with other settings without the map: the old map stays, nothing else is duplicated
+    // Without the map the earlier one is removed, it would show the depths of another calculation
     settings.stripDepth = 0.25;
     QVERIFY(fixture.controller->apply(markups, settings, false));
     QCOMPARE(fixture.modificationCount, 2);
-    QCOMPARE(fixture.maps().size(), size_t(1));
+    QVERIFY(fixture.maps().empty());
+
+    // Unchanged - nothing is written, also when the time has changed
+    QTest::qWait(1100);
+    QVERIFY(!fixture.controller->apply(markups, settings, false));
+    QCOMPARE(fixture.modificationCount, 2);
 
     // Read again, the stored elevations win (the area with the calculation is the site)
     std::vector<EarthworkMarkup> again = fixture.controller->getMarkups({ sheet.area, sheet.high, sheet.spot });
@@ -586,6 +652,49 @@ void EarthworkTest::controllerApply()
     }
     QVERIFY(!fixture.controller->apply(markups, settings, true));
     QCOMPARE(fixture.modificationCount, 2);
+}
+
+void EarthworkTest::controllerSelection()
+{
+    using Helper = EarthworkTestHelper;
+    Helper::Sheet sheet = Helper::createSheet();
+
+    // A contour on another sheet and a measured contour named by its elevation
+    PDFDocumentBuilder builder(&sheet.document);
+    const PDFObjectReference otherPage = builder.appendPage(QRectF(0, 0, 612, 792));
+    const PDFObjectReference other = builder.createAnnotationPolyline(otherPage, QPolygonF({ QPointF(200, 50), QPointF(200, 250) }), 1.0, QColor(), Qt::gray, "Alice",
+                                                                      "Contour", "EG 500", AnnotationLineEnding::None, AnnotationLineEnding::None);
+    const PDFObjectReference unnamed = builder.createAnnotationPolyline(sheet.page, QPolygonF({ QPointF(150, 50), QPointF(150, 250) }), 1.0, QColor(), Qt::gray, "Alice",
+                                                                        "EG 102.5", "Top of the bank", AnnotationLineEnding::None, AnnotationLineEnding::None);
+    const PDFObjectReference bare = builder.createAnnotationPolyline(sheet.page, QPolygonF({ QPointF(170, 50), QPointF(170, 250) }), 1.0, QColor(), Qt::gray, "Alice",
+                                                                     QString(), QString(), AnnotationLineEnding::None, AnnotationLineEnding::None);
+    EarthworkFixture fixture(builder.build(), 0.1);
+
+    const std::vector<EarthworkMarkup> markups = fixture.controller->getMarkups({ other, sheet.area, sheet.low, unnamed });
+    QCOMPARE(markups.size(), size_t(3));
+    for (const EarthworkMarkup& markup : markups)
+    {
+        QVERIFY(markup.annotation != other);
+        if (markup.annotation == unnamed)
+        {
+            QVERIFY(markup.hasElevation);
+            QCOMPARE(markup.elevation, 102.5);
+        }
+    }
+
+    // A selected line without an elevation is reported, a note is no elevation
+    QString resultText;
+    fixture.controller->setDialogFunction([&](EarthworkDialog* dialog)
+    {
+        resultText = dialog->findChild<QLabel*>("earthworkResultLabel")->text();
+        return false;
+    });
+    fixture.annotations.setSelectedAnnotations({ sheet.area, sheet.low, sheet.high, sheet.spot });
+    fixture.controller->showDialog();
+    QVERIFY2(!resultText.contains("without an elevation"), qPrintable(resultText));
+    fixture.annotations.setSelectedAnnotations({ sheet.area, sheet.low, sheet.high, sheet.spot, sheet.note, bare });
+    fixture.controller->showDialog();
+    QVERIFY2(resultText.contains("1 markup(s) without an elevation"), qPrintable(resultText));
 }
 
 void EarthworkTest::controllerDialog()
@@ -660,6 +769,358 @@ void EarthworkTest::controllerDialog()
     fixture.controller->showDialog();
     QCOMPARE(shownSettings, settings);
     QCOMPARE(fixture.modificationCount, 1);
+}
+
+void EarthworkTest::elevationLabels()
+{
+    PDFEarthworkSurface surface = PDFEarthworkSurface::None;
+    PDFReal elevation = 0.0;
+
+    // Texts with a number, which are no elevation labels
+    for (const char* text : { "LT-1", "Lot 12", "Verify 3 poles", "S2 - 25 ft pole", "Phase 1", "Existing 3 poles to remain",
+                              "3 new poles", "100W", "12'-6\"", "125.50 sq ft", "45.00 \302\260", "CONTOUR 100,105", "2%" })
+    {
+        QVERIFY2(!PDFEarthwork::guessElevation(QString::fromUtf8(text), surface, elevation), text);
+        QCOMPARE(surface, PDFEarthworkSurface::None);
+        QCOMPARE(elevation, 0.0);
+    }
+
+    // Notations of the elevation labels
+    struct Label
+    {
+        const char* text;
+        PDFEarthworkSurface surface;
+        PDFReal elevation;
+    };
+    for (const Label& label : { Label{ "102.5ft", PDFEarthworkSurface::Existing, 102.5 },
+                                Label{ "102.5 ft", PDFEarthworkSurface::Existing, 102.5 },
+                                Label{ "845'", PDFEarthworkSurface::Existing, 845.0 },
+                                Label{ "T.C. 98.6", PDFEarthworkSurface::Proposed, 98.6 },
+                                Label{ "F.G. 103.25", PDFEarthworkSurface::Proposed, 103.25 },
+                                Label{ "98.60TC", PDFEarthworkSurface::Proposed, 98.6 },
+                                Label{ "98.60 TC", PDFEarthworkSurface::Proposed, 98.6 },
+                                Label{ "2% FG 103", PDFEarthworkSurface::Proposed, 103.0 },
+                                Label{ "FG=103.5", PDFEarthworkSurface::Proposed, 103.5 },
+                                Label{ "FG 103.5 at the corner", PDFEarthworkSurface::Proposed, 103.5 },
+                                Label{ "EG-101", PDFEarthworkSurface::Existing, 101.0 },
+                                Label{ "EG 102,5", PDFEarthworkSurface::Existing, 102.5 },
+                                Label{ "Contour 100", PDFEarthworkSurface::Existing, 100.0 },
+                                Label{ "ELEV 845.2", PDFEarthworkSurface::Existing, 845.2 },
+                                Label{ "Existing 101.5", PDFEarthworkSurface::Existing, 101.5 },
+                                Label{ "Proposed 104 ft", PDFEarthworkSurface::Proposed, 104.0 },
+                                Label{ "Building pad 2", PDFEarthworkSurface::Proposed, 2.0 } })
+    {
+        QVERIFY2(PDFEarthwork::guessElevation(label.text, surface, elevation), label.text);
+        QVERIFY2(surface == label.surface, label.text);
+        QVERIFY2(qAbs(elevation - label.elevation) < 1e-9, label.text);
+    }
+}
+
+void EarthworkTest::overlappingCutouts()
+{
+    using Helper = EarthworkTestHelper;
+
+    // Two buildings overlapping by 10 x 20 ft: 400 + 400 - 200 sq ft are not graded
+    const QPolygonF first({ QPointF(40, 40), QPointF(60, 40), QPointF(60, 60), QPointF(40, 60) });
+    const QPolygonF second({ QPointF(50, 60), QPointF(50, 40), QPointF(70, 40), QPointF(70, 60) });   // other orientation
+    PDFEarthworkSettings settings;
+    settings.gridSpacing = 1.0;
+    PDFEarthworkResult result = PDFEarthwork::calculate(Helper::square(100), { first, second }, Helper::spot(100.0), Helper::flat(101.0), settings, 1.0);
+    QCOMPARE(result.cells.size(), size_t(9400));
+    QVERIFY2(qAbs(result.area - 9400.0) < 1e-6, qPrintable(QString::number(result.area, 'f', 6)));
+    QVERIFY2(qAbs(result.fillVolume - 9400.0) < 1e-6, qPrintable(QString::number(result.fillVolume, 'f', 6)));
+
+    // A cutout reaching out of the site and the same cutout twice
+    const QPolygonF outside({ QPointF(90, 0), QPointF(120, 0), QPointF(120, 100), QPointF(90, 100) });
+    result = PDFEarthwork::calculate(Helper::square(100), { outside, outside }, Helper::spot(100.0), Helper::flat(101.0), settings, 1.0);
+    QVERIFY2(qAbs(result.area - 9000.0) < 1e-6, qPrintable(QString::number(result.area, 'f', 6)));
+    QVERIFY2(qAbs(result.fillVolume - 9000.0) < 1e-6, qPrintable(QString::number(result.fillVolume, 'f', 6)));
+}
+
+void EarthworkTest::markupsWithNumbers()
+{
+    using Helper = EarthworkTestHelper;
+    Helper::Sheet sheet = Helper::createSheet();
+
+    // Markups of the takeoff inside of the site, whose texts hold a number: a count marker,
+    // a note, a space, a marker of a takeoff item and a curved measurement
+    PDFDocumentBuilder builder(&sheet.document);
+    const PDFObjectReference marker = builder.createAnnotationText(sheet.page, QRectF(140, 140, 20, 20), TextAnnotationIcon::Note, "Alice", "Fixture LT-1", "LT-1", false);
+    const PDFObjectReference note = builder.createAnnotationText(sheet.page, QRectF(240, 140, 20, 20), TextAnnotationIcon::Note, "Alice", "Note", "Verify 3 poles", false);
+    const PDFObjectReference space = builder.createAnnotationPolygon(sheet.page, QPolygonF({ QPointF(110, 110), QPointF(150, 110), QPointF(150, 150), QPointF(110, 150) }),
+                                                                     1.0, QColor(), Qt::green, "Alice", "Space", "12");
+    const PDFObjectReference item = builder.createAnnotationText(sheet.page, QRectF(260, 110, 20, 20), TextAnnotationIcon::Note, "Alice", "Poles", "25", false);
+    const PDFObjectReference arc = builder.createAnnotationPolyline(sheet.page, QPolygonF({ QPointF(120, 180), QPointF(180, 180) }), 1.0, QColor(), Qt::red, "Alice",
+                                                                    "Arc", "125.50", AnnotationLineEnding::None, AnnotationLineEnding::None);
+    const PDFObjectReference area = builder.createAnnotationPolygon(sheet.page, QPolygonF({ QPointF(200, 160), QPointF(240, 160), QPointF(240, 190), QPointF(200, 190) }),
+                                                                    1.0, QColor(), Qt::red, "Alice", "Area", "1200");
+    const PDFObjectReference stored = builder.createAnnotationText(sheet.page, QRectF(170, 110, 20, 20), TextAnnotationIcon::Note, "Alice", "Fixture LT-2", "LT-2", false);
+    const PDFObjectReference label = builder.createAnnotationText(sheet.page, QRectF(400, 500, 20, 20), TextAnnotationIcon::Note, "Alice", QString(), "EG 104.5", false);
+    const PDFObjectReference unnamed = builder.createAnnotationText(sheet.page, QRectF(440, 500, 20, 20), TextAnnotationIcon::Note, "Alice", QString(), QString(), false);
+    const PDFObjectReference line = builder.createAnnotationPolyline(sheet.page, QPolygonF({ QPointF(400, 600), QPointF(500, 600) }), 1.0, QColor(), Qt::gray, "Alice",
+                                                                     QString(), QString(), AnnotationLineEnding::None, AnnotationLineEnding::None);
+
+    auto setEntry = [&builder](PDFObjectReference reference, const char* key, PDFObject value)
+    {
+        PDFObjectFactory factory;
+        factory.beginDictionary();
+        factory.beginDictionaryItem(key);
+        factory << std::move(value);
+        factory.endDictionaryItem();
+        factory.endDictionary();
+        builder.mergeTo(reference, factory.takeObject());
+    };
+    auto createDictionary = []()
+    {
+        PDFObjectFactory factory;
+        factory.beginDictionary();
+        factory.beginDictionaryItem("Name");
+        factory << QString("Made up");
+        factory.endDictionaryItem();
+        factory.endDictionary();
+        return factory.takeObject();
+    };
+    auto createCurvedPath = []()
+    {
+        PDFObjectFactory factory;
+        factory.beginArray();
+        factory << std::vector<PDFReal>{ 120.0, 180.0 };
+        factory << std::vector<PDFReal>{ 130.0, 195.0, 170.0, 195.0, 180.0, 180.0 };
+        factory.endArray();
+        return factory.takeObject();
+    };
+    setEntry(space, "PDF4QT_Space", PDFObject::createBool(true));
+    setEntry(item, "PDF4QT_TakeoffItem", createDictionary());
+    setEntry(arc, "Measure", createDictionary());
+    setEntry(arc, "Path", createCurvedPath());
+    setEntry(area, "Measure", createDictionary());
+    PDFEarthwork::writeElevation(&builder, stored, PDFEarthworkSurface::Proposed, 104.0);
+    PDFDocument document = builder.build();
+
+    EarthworkFixture fixture(std::move(document), 0.1);
+    std::vector<EarthworkMarkup> markups = fixture.controller->getMarkups({ sheet.area, sheet.low, sheet.high, sheet.spot, marker, note, space, item, arc, area, stored, label, unnamed, line });
+    QCOMPARE(markups.size(), size_t(14));
+    auto find = [&markups](PDFObjectReference reference) -> EarthworkMarkup&
+    {
+        return *std::find_if(markups.begin(), markups.end(), [reference](const EarthworkMarkup& markup) { return markup.annotation == reference; });
+    };
+
+    // None of them is an elevation, they are not used
+    for (const PDFObjectReference& reference : { marker, note, space, item, arc, area, unnamed })
+    {
+        QVERIFY2(!find(reference).hasElevation, qPrintable(find(reference).name));
+        QVERIFY2(find(reference).role == EarthworkMarkup::Role::NotUsed, qPrintable(find(reference).name));
+    }
+    QCOMPARE(find(sheet.area).role, EarthworkMarkup::Role::SiteArea);
+
+    // A stored elevation and an elevation label are used
+    QCOMPARE(find(stored).role, EarthworkMarkup::Role::Proposed);
+    QCOMPARE(find(stored).elevation, 104.0);
+    QCOMPARE(find(label).role, EarthworkMarkup::Role::Existing);
+    QCOMPARE(find(label).elevation, 104.5);
+
+    // A line without a text waits for its elevation as a contour of the existing grade
+    QCOMPARE(find(line).role, EarthworkMarkup::Role::Existing);
+    QVERIFY(!find(line).hasElevation);
+
+    // The result is the result of the contours and of the spot (see controllerApply)
+    markups.erase(std::remove_if(markups.begin(), markups.end(), [stored, label](const EarthworkMarkup& markup) { return markup.annotation == stored || markup.annotation == label; }), markups.end());
+    PDFEarthworkSettings settings;
+    settings.gridSpacing = 0.5;
+    const PDFEarthworkResult result = EarthworkDialog::calculate(markups, settings, 0.1);
+    QVERIFY2(result.isValid(), qPrintable(result.errorMessage));
+    QVERIFY2(qAbs(result.cutVolume - 250.0) < 1.0, qPrintable(QString::number(result.cutVolume)));
+    QVERIFY2(qAbs(result.fillVolume - 250.0) < 1.0, qPrintable(QString::number(result.fillVolume)));
+}
+
+void EarthworkTest::siteAreaWithNumber()
+{
+    using Helper = EarthworkTestHelper;
+
+    for (const char* text : { "Phase 1", "Building pad 2", "Lot 12" })
+    {
+        Helper::Sheet sheet = Helper::createSheet();
+        PDFDocumentBuilder builder(&sheet.document);
+        const PDFObjectReference site = builder.createAnnotationPolygon(sheet.page, QPolygonF({ QPointF(100, 100), QPointF(300, 100), QPointF(300, 200), QPointF(100, 200) }),
+                                                                        1.0, QColor(), Qt::blue, "Alice", "Site", text);
+        const PDFObjectReference ring = builder.createAnnotationPolygon(sheet.page, QPolygonF({ QPointF(50, 50), QPointF(350, 50), QPointF(350, 250), QPointF(50, 250) }),
+                                                                        1.0, QColor(), Qt::gray, "Alice", "Contour", "EG 99");
+        PDFEarthwork::writeElevation(&builder, ring, PDFEarthworkSurface::Existing, 99.0);
+        PDFDocument document = builder.build();
+        EarthworkFixture fixture(std::move(document), 0.1);
+
+        // The only closed shape without a stored elevation is the site
+        std::vector<EarthworkMarkup> markups = fixture.controller->getMarkups({ sheet.low, sheet.high, site, ring, sheet.spot });
+        QCOMPARE(markups.size(), size_t(5));
+        QVERIFY2(markups[2].role == EarthworkMarkup::Role::SiteArea, text);
+        QVERIFY2(markups[3].role == EarthworkMarkup::Role::Existing, text);
+
+        // A closed shape without an elevation in its text is preferred
+        markups = fixture.controller->getMarkups({ sheet.low, sheet.high, site, sheet.area, sheet.spot });
+        if (markups[2].hasElevation)
+        {
+            QVERIFY2(markups[3].role == EarthworkMarkup::Role::SiteArea, text);
+            QVERIFY2(markups[2].role == EarthworkMarkup::Role::Proposed, text);
+        }
+        else
+        {
+            QVERIFY2(markups[2].role == EarthworkMarkup::Role::SiteArea, text);
+            QVERIFY2(markups[3].role != EarthworkMarkup::Role::SiteArea, text);
+        }
+
+        // The dialog is shown
+        fixture.annotations.setSelectedAnnotations({ sheet.low, sheet.high, site, sheet.spot });
+        bool dialogShown = false;
+        fixture.controller->setDialogFunction([&dialogShown](EarthworkDialog*) { dialogShown = true; return false; });
+        fixture.controller->showDialog();
+        QVERIFY2(dialogShown, text);
+    }
+}
+
+void EarthworkTest::curvedAndFreehandContours()
+{
+    using Helper = EarthworkTestHelper;
+    Helper::Sheet sheet = Helper::createSheet();
+
+    PDFDocumentBuilder builder(&sheet.document);
+
+    // A contour drawn by hand, interrupted by its label, so it has two strokes
+    const Polygons strokes = { QPolygonF({ QPointF(150, 50), QPointF(150, 100), QPointF(150, 140) }), QPolygonF({ QPointF(150, 160), QPointF(150, 250) }) };
+    const PDFObjectReference ink = builder.createAnnotationInk(sheet.page, strokes, 1.0, Qt::gray, "Alice", "Contour", "EG 102");
+
+    // A contour with a curve
+    const PDFObjectReference curve = builder.createAnnotationPolyline(sheet.page, QPolygonF({ QPointF(120, 180), QPointF(180, 180) }), 1.0, QColor(), Qt::gray, "Alice",
+                                                                      "Contour", "EG 103", AnnotationLineEnding::None, AnnotationLineEnding::None);
+    PDFObjectFactory factory;
+    factory.beginDictionary();
+    factory.beginDictionaryItem("Path");
+    factory.beginArray();
+    factory << std::vector<PDFReal>{ 120.0, 180.0 };
+    factory << std::vector<PDFReal>{ 130.0, 200.0, 170.0, 200.0, 180.0, 180.0 };
+    factory.endArray();
+    factory.endDictionaryItem();
+    factory.endDictionary();
+    builder.mergeTo(curve, factory.takeObject());
+
+    // A callout: the arrow is at the place of the elevation, the text next to it
+    const PDFObjectReference callout = builder.createAnnotationFreeText(sheet.page, QRectF(200, 120, 200, 100), QRectF(320, 180, 80, 40), "Alice", "Spot", "FG 104.25", TextAlignment(Qt::AlignLeft),
+                                                                        QPointF(210, 130), QPointF(300, 200), QPointF(320, 200), AnnotationLineEnding::OpenArrow, AnnotationLineEnding::None);
+    EarthworkFixture fixture(builder.build(), 0.1);
+
+    const std::vector<EarthworkMarkup> markups = fixture.controller->getMarkups({ sheet.area, ink, curve, callout });
+    QCOMPARE(markups.size(), size_t(4));
+    QCOMPARE(markups[0].role, EarthworkMarkup::Role::SiteArea);
+
+    QCOMPARE(markups[1].role, EarthworkMarkup::Role::Existing);
+    QCOMPARE(markups[1].elevation, 102.0);
+    QCOMPARE(markups[1].points, std::vector<QPointF>({ QPointF(150, 50), QPointF(150, 100), QPointF(150, 140) }));
+    QCOMPARE(markups[1].otherLines.size(), size_t(1));
+    QCOMPARE(markups[1].otherLines.front(), std::vector<QPointF>({ QPointF(150, 160), QPointF(150, 250) }));
+    QVERIFY(!markups[1].closed);
+
+    QCOMPARE(markups[2].elevation, 103.0);
+    QVERIFY(markups[2].points.size() > 5);
+    QCOMPARE(markups[2].points.front(), QPointF(120, 180));
+    QCOMPARE(markups[2].points.back(), QPointF(180, 180));
+    PDFReal top = 0.0;
+    for (const QPointF& point : markups[2].points)
+    {
+        top = qMax(top, point.y());
+    }
+    QVERIFY2(qAbs(top - 195.0) < 0.2, qPrintable(QString::number(top)));
+
+    QCOMPARE(markups[3].role, EarthworkMarkup::Role::Proposed);
+    QCOMPARE(markups[3].elevation, 104.25);
+    QCOMPARE(markups[3].points, std::vector<QPointF>({ QPointF(210, 130) }));
+}
+
+void EarthworkTest::invalidTypedElevation()
+{
+    using Helper = EarthworkTestHelper;
+    Helper::Sheet sheet = Helper::createSheet();
+    EarthworkFixture fixture(std::move(sheet.document), 0.1);
+
+    PDFEarthworkSettings settings;
+    settings.gridSpacing = 0.5;
+    QVERIFY(fixture.controller->apply(fixture.controller->getMarkups({ sheet.area, sheet.low, sheet.high, sheet.spot }), settings, false));
+    QCOMPARE(fixture.modificationCount, 1);
+
+    fixture.annotations.setSelectedAnnotations({ sheet.area, sheet.low, sheet.high, sheet.spot });
+    QStringList errors;
+    std::vector<EarthworkMarkup> typedMarkups;
+    fixture.controller->setDialogFunction([&](EarthworkDialog* dialog)
+    {
+        QTableWidget* table = dialog->getTable();
+        QPushButton* applyButton = dialog->findChild<QPushButton*>("earthworkApplyButton");
+        QLabel* resultLabel = dialog->findChild<QLabel*>("earthworkResultLabel");
+        if (table->rowCount() != 4 || !applyButton->isEnabled() || table->item(2, 2)->text() != "110")
+        {
+            errors << "start";
+            return false;
+        }
+
+        // An elevation with the unit or with a decimal comma is understood
+        table->item(2, 2)->setText("112.5 ft");
+        if (!dialog->getMarkups()[2].hasElevation || dialog->getMarkups()[2].elevation != 112.5 || !applyButton->isEnabled())
+        {
+            errors << "unit";
+        }
+        table->item(2, 2)->setText("112,5");
+        if (!dialog->getMarkups()[2].hasElevation || dialog->getMarkups()[2].elevation != 112.5 || !applyButton->isEnabled())
+        {
+            errors << "comma";
+        }
+
+        // A text, which is no number, is reported, the contour is not left out silently
+        table->item(2, 2)->setText("11o");
+        if (applyButton->isEnabled() || dialog->getResult().isValid())
+        {
+            errors << "invalid text accepted";
+        }
+        if (!resultLabel->text().contains("11o"))
+        {
+            errors << "invalid text not reported: " + resultLabel->text();
+        }
+        if (table->item(2, 2)->toolTip().isEmpty())
+        {
+            errors << "cell not marked";
+        }
+
+        // A markup, which is not used, does not block the calculation
+        QComboBox* role = qobject_cast<QComboBox*>(table->cellWidget(2, 1));
+        role->setCurrentIndex(role->findData(int(EarthworkMarkup::Role::NotUsed)));
+        if (!dialog->getResult().isValid() || !applyButton->isEnabled())
+        {
+            errors << "invalid text of a markup, which is not used";
+        }
+        role->setCurrentIndex(role->findData(int(EarthworkMarkup::Role::Existing)));
+
+        // An empty cell removes the elevation
+        table->item(2, 2)->setText(QString());
+        if (dialog->getMarkups()[2].hasElevation || !table->item(2, 2)->toolTip().isEmpty())
+        {
+            errors << "empty";
+        }
+
+        // The stored elevation is kept by the invalid text
+        table->item(2, 2)->setText("11o");
+        typedMarkups = dialog->getMarkups();
+        return false;
+    });
+    fixture.controller->showDialog();
+    QVERIFY2(errors.isEmpty(), qPrintable(errors.join("; ")));
+    QCOMPARE(typedMarkups.size(), size_t(4));
+    QVERIFY(typedMarkups[2].hasElevation);
+    QCOMPARE(typedMarkups[2].elevation, 110.0);
+    QVERIFY(!EarthworkDialog::calculate(typedMarkups, settings, 0.1).isValid());
+    QVERIFY(!fixture.controller->apply(typedMarkups, settings, false));
+
+    // The invalid elevation was not applied, the stored elevation stays
+    QCOMPARE(fixture.modificationCount, 1);
+    PDFEarthworkSurface surface = PDFEarthworkSurface::None;
+    PDFReal elevation = 0.0;
+    QVERIFY(PDFEarthwork::readElevation(&fixture.document->getStorage(), fixture.dictionary(sheet.high), surface, elevation));
+    QCOMPARE(elevation, 110.0);
 }
 
 QTEST_MAIN(EarthworkTest)

@@ -144,7 +144,7 @@ void FixtureCountToolTest::initTestCase()
             m_openedWindows << QString::fromLatin1(window->metaObject()->className());
             if (QMessageBox* messageBox = qobject_cast<QMessageBox*>(window))
             {
-                if (QAbstractButton* button = messageBox->button(QMessageBox::No))
+                if (QAbstractButton* button = messageBox->button(QMessageBox::Discard))
                 {
                     button->click();
                     return;

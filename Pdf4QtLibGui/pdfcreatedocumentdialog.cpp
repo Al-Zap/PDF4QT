@@ -50,6 +50,8 @@
 #include <QDialogButtonBox>
 #include <QtConcurrent/QtConcurrent>
 
+#include <algorithm>
+
 #include "pdfdbgheap.h"
 
 namespace pdfviewer
@@ -321,7 +323,7 @@ void PDFCreateDocumentDialog::createUi()
     filesButtonsLayout->addWidget(m_sortButton);
     filesLayout->addLayout(filesButtonsLayout);
 
-    QLabel* dropLabel = new QLabel(tr("Drop photos, images (JPEG, PNG, TIFF, ...), Word, Excel, PowerPoint or PDF files here."), filesGroupBox);
+    QLabel* dropLabel = new QLabel(tr("Drop photos, images (JPEG, PNG, TIFF, ...), Word, Excel, PowerPoint, AutoCAD (DXF, DWG) or PDF files here."), filesGroupBox);
     dropLabel->setWordWrap(true);
     filesLayout->addWidget(dropLabel);
     topLayout->addWidget(filesGroupBox, 3);
@@ -592,6 +594,17 @@ bool PDFCreateDocumentDialog::startCreation()
             showError(tr("The new PDF file would replace the file '%1' of the list.").arg(QFileInfo(file).fileName()));
             return false;
         }
+    }
+
+    // A typed CAD scale, which is not understood, is reported (the settings would hold the automatic scale)
+    const QComboBox* cadScaleComboBox = findChild<QComboBox*>(QStringLiteral("cadScaleComboBox"));
+    const QString cadScale = cadScaleComboBox ? cadScaleComboBox->currentText().trimmed() : QString();
+    const bool isAutomaticCadScale = cadScale.isEmpty() || cadScale.compare(cadScaleComboBox->itemText(0), Qt::CaseInsensitive) == 0;
+    if (!isAutomaticCadScale && !pdf::PDFCadImport::parseScale(cadScale) &&
+        std::any_of(files.cbegin(), files.cend(), [](const QString& file) { return pdf::PDFDocumentCreator::getFileKind(file) == pdf::PDFDocumentCreator::FileKind::Cad; }))
+    {
+        showError(tr("The CAD scale '%1' is not understood. Enter a scale such as 1\" = 20' or 1:100, or choose Automatic.").arg(cadScale));
+        return false;
     }
 
     if (m_outputFileCheck && !m_outputFileCheck(outputFile, outputFile == m_confirmedFileName, this))

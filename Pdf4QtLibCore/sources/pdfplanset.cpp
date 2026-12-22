@@ -24,6 +24,7 @@
 #include "pdfdocumentreader.h"
 #include "pdfbatchprocessor.h"
 #include "pdfsheetnames.h"
+#include "pdfmarkupcolumns.h"
 #include "pdfredact.h"
 #include "pdffont.h"
 #include "pdfcms.h"
@@ -64,6 +65,12 @@ QString PDFPlanSet::getDisplayName() const
     if (!m_fileName.isEmpty())
     {
         return QFileInfo(m_fileName).completeBaseName();
+    }
+
+    // A job of a single PDF, which has not been saved yet
+    if (m_files.size() == 1)
+    {
+        return QFileInfo(m_files.front().fileName).completeBaseName();
     }
 
     return tr("Plan Set");
@@ -319,6 +326,26 @@ void PDFPlanSetJob::apply(PDFMarkupsListItems& markups) const
 
     // Slopes can be job values too
     PDFTakeoffSlope::applySlopes(markups);
+
+    // Formula columns use the lengths and areas along the slopes and the names of the items
+    for (PDFMarkupsListItem& markup : markups)
+    {
+        if (markup.takeoffItemId.isEmpty() || !markup.columns || markup.columnValues.size() != markup.columns->size())
+        {
+            continue;
+        }
+
+        const PDFMarkupColumnsPtr columns = markup.columns;
+        PDFMarkupColumnSet::Values values;
+        for (size_t i = 0; i < columns->size(); ++i)
+        {
+            if (!markup.columnValues[i].raw.isEmpty())
+            {
+                values[(*columns)[i].id] = markup.columnValues[i].raw;
+            }
+        }
+        PDFMarkupColumnSet::evaluate(columns, markup, values);
+    }
 }
 
 PDFTakeoffItemList PDFPlanSetJob::getMarkupItems(const PDFMarkupsListItems& markups, const PDFTakeoffItemLibrary* library)
@@ -754,15 +781,7 @@ PDFPlanSetFileContent PDFPlanSetIndex::readContent(const PDFDocument* document, 
 
     content.pageCount = PDFInteger(document->getCatalog()->getPageCount());
     content.sheetNames = PDFMarkupsList::getSheetNames(document);
-
-    // Text of AutoCAD SHX fonts (invisible annotations) is a part of the drawing, not a markup
-    const PDFObjectStorage* storage = &document->getStorage();
-    PDFMarkupsListItems markups = PDFMarkupsList::collect(document);
-    markups.erase(std::remove_if(markups.begin(), markups.end(), [storage](const PDFMarkupsListItem& item)
-    {
-        return PDFSheetReplace::isDrawingAnnotation(storage, storage->getDictionaryFromObject(storage->getObjectByReference(item.annotation)));
-    }), markups.end());
-    content.markups = std::move(markups);
+    content.markups = PDFMarkupsList::collect(document);
     content.worksheet = PDFEstimateWorksheet::load(document);
 
     // Sheets without a sheet number in the page label get it from the title block

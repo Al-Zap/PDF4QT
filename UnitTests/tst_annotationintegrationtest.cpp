@@ -278,7 +278,14 @@ void AnnotationIntegrationTest::sidebarSelectionIsSynchronized()
     const PDFObjectReference first = builder.createAnnotationSquare(page, QRectF(50, 50, 60, 40), 1.0, Qt::yellow, Qt::black, "Alice", "Subject", "First contents");
     const PDFObjectReference second = builder.createAnnotationSquare(page, QRectF(150, 150, 40, 40), 1.0, Qt::green, Qt::black, "Bob", "Subject", "Second contents");
     const PDFObjectReference third = builder.createAnnotationCircle(page, QRectF(200, 50, 40, 40), 1.0, Qt::green, Qt::black, "Bob", "Subject", "Third contents");
+
+    // Invisible text of the drawing written by AutoCAD is neither a note nor selectable
+    const PDFObjectReference drawingText = builder.createAnnotationSquare(page, QRectF(10, 10, 30, 10), 0.0, QColor(), QColor(), "AutoCAD SHX Text", QString(), "Drawing text");
     IntegrationFixture fixture(builder.build());
+    fixture.annotations.selectAllAnnotations();
+    QCOMPARE(fixture.annotations.getSelectedAnnotations().size(), size_t(3));
+    QVERIFY(!fixture.annotations.isAnnotationSelected(drawingText));
+    fixture.annotations.clearSelection();
 
     QTreeView* notesView = fixture.sidebar->findChild<QTreeView*>("notesTreeView");
     QVERIFY(notesView);

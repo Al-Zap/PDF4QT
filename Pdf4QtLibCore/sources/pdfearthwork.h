@@ -73,7 +73,8 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEarthworkSurfaceData
 
     /// Elevation of the surface at a point of the page. With contours, the elevation is
     /// interpolated between the two nearest contours (or spots) of different elevations
-    /// by their distances; spot elevations alone are interpolated by the inverse distance
+    /// by their distances (contours and spots behind a contour of the nearest elevation are
+    /// not used, a hilltop inside of the highest contour is level); spot elevations alone are interpolated by the inverse distance
     /// weighting. Returns NaN for an empty surface.
     PDFReal getElevation(const QPointF& point) const;
 };
@@ -159,7 +160,11 @@ public:
     /// Writes (or removes for PDFEarthworkSurface::None) the elevation of a markup
     static void writeElevation(PDFDocumentBuilder* builder, PDFObjectReference annotation, PDFEarthworkSurface surface, PDFReal elevation);
 
-    /// Guesses the surface and the elevation from the text of a markup ("EG 102.5", "FG 103.25", "TC 98.6")
+    /// Guesses the surface and the elevation from the text of a markup, which looks like an
+    /// elevation label: a number with the abbreviation of a grade ("EG 102.5", "FG 103.25",
+    /// "T.C. 98.6", "98.60TC"), a word of a grade followed only by the number ("Pad 101",
+    /// "Contour 100"), or a number alone ("845", "102.5ft", existing grade). Other texts with
+    /// a number ("LT-1", "Lot 12", "Verify 3 poles", "100,105") are no elevations.
     static bool guessElevation(const QString& text, PDFEarthworkSurface& surface, PDFReal& elevation);
 
     /// Writes the settings and the result of the calculation into the site area
@@ -173,6 +178,9 @@ public:
     /// as a stamp over the area, replaces the maps of the same area. Returns the stamp.
     static PDFObjectReference createMap(PDFDocumentBuilder* builder, const PDFDocument* document, PDFInteger pageIndex,
                                         PDFObjectReference area, const PDFEarthworkResult& result, const QString& summary);
+
+    /// Removes the maps of the cut and fill of the area, returns true, if there was any
+    static bool removeMaps(PDFDocumentBuilder* builder, const PDFDocument* document, PDFInteger pageIndex, PDFObjectReference area);
 
     /// Color of the depth in the map (\p range = largest depth of the scale)
     static QColor getDepthColor(PDFReal depth, PDFReal range);

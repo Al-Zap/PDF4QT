@@ -402,12 +402,27 @@ void PDFRibbonButton::updateFromAction()
         toolTip = getCleanText(m_action->text());
     }
 
+    // Name of the command, its shortcut and the description below them. The rich text
+    // is wrapped, a plain text would be one line across the whole screen. The name is
+    // always shown, because the button can be reduced to its icon.
+    const QString label = getLabel();
     const QString shortcut = m_action->shortcut().toString(QKeySequence::NativeText);
-    if (!shortcut.isEmpty() && !toolTip.contains(QString("(%1)").arg(shortcut)))
+    QString richToolTip = QStringLiteral("<b>%1</b>").arg(label.toHtmlEscaped());
+    if (!shortcut.isEmpty())
     {
-        toolTip = QString("%1 (%2)").arg(toolTip, shortcut);
+        toolTip.remove(QStringLiteral(" (%1)").arg(shortcut));
+        richToolTip += QStringLiteral(" (%1)").arg(shortcut.toHtmlEscaped());
     }
-    setToolTip(toolTip);
+    if (toolTip.compare(label, Qt::CaseInsensitive) != 0)
+    {
+        richToolTip += QStringLiteral("<br>%1").arg(toolTip.toHtmlEscaped().replace(QChar('\n'), QStringLiteral("<br>")));
+    }
+    setToolTip(QStringLiteral("<p>%1</p>").arg(richToolTip));
+}
+
+QString PDFRibbonButton::getLabel() const
+{
+    return getCleanText(m_hasFixedText || !m_action ? m_text : m_action->text());
 }
 
 void PDFRibbonButton::onClicked()
@@ -1598,7 +1613,7 @@ std::vector<PDFRibbon::Command> PDFRibbon::getCommands() const
     std::vector<Command> commands;
     QSet<QAction*> listedActions;
 
-    auto addCommand = [&](QAction* action, PDFRibbonPage* page, PDFRibbonGroup* group)
+    auto addCommand = [&](QAction* action, const QString& label, PDFRibbonPage* page, PDFRibbonGroup* group)
     {
         if (!action || action->isSeparator() || action->menu() || qobject_cast<QWidgetAction*>(action) || listedActions.contains(action))
         {
@@ -1608,6 +1623,7 @@ std::vector<PDFRibbon::Command> PDFRibbon::getCommands() const
         listedActions.insert(action);
         Command command;
         command.action = action;
+        command.label = label;
         command.pageId = page->getId();
         command.pageTitle = getPageTitle(page->getId());
         command.groupTitle = group->getTitle();
@@ -1625,13 +1641,13 @@ std::vector<PDFRibbon::Command> PDFRibbon::getCommands() const
                     continue;
                 }
 
-                addCommand(button->getAction(), page, group);
+                addCommand(button->getAction(), button->getLabel(), page, group);
 
                 if (QMenu* menu = button->menu())
                 {
                     for (QAction* action : menu->actions())
                     {
-                        addCommand(action, page, group);
+                        addCommand(action, PDFRibbonButton::getCleanText(action->text()), page, group);
                     }
                 }
             }

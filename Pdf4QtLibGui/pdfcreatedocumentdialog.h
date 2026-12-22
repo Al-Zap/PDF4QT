@@ -135,12 +135,11 @@ public:
     /// Returns the written file after a successful creation
     const QString& getCreatedFile() const { return m_createdFile; }
 
-    /// Returns the warnings of a successful creation (objects of a CAD drawing, which were
-    /// not drawn), they must be shown to the user
-    const QStringList& getWarnings() const { return m_warnings; }
-
     /// Returns the error message of the last creation
     const QString& getErrorMessage() const { return m_errorMessage; }
+
+    /// Returns the warnings of the last creation (parts of the files missing in the document)
+    const QStringList& getWarnings() const { return m_warnings; }
 
     virtual void reject() override;
 
@@ -193,8 +192,8 @@ private:
     bool m_outputFileEdited = false;
     bool m_settingOutputFile = false;
     QString m_createdFile;
-    QStringList m_warnings;
     QString m_errorMessage;
+    QStringList m_warnings;
     QFuture<CreationResult> m_future;
     PDFOutputFileCheck m_outputFileCheck;
     QString m_confirmedFileName;    ///< File name, whose replacement was confirmed in the file dialog

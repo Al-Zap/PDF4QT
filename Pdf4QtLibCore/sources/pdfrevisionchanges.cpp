@@ -27,6 +27,7 @@
 #include "pdfencoding.h"
 #include "pdfestimate.h"
 #include "pdfjsonhelper.h"
+#include "pdfmarkupcolumns.h"
 #include "pdfmarkupslist.h"
 #include "pdfrenderer.h"
 #include "pdfsheetreplace.h"
@@ -178,6 +179,165 @@ public:
         builder->setObject(catalogReference, PDFObject::createDictionary(std::move(catalogBuilder)));
     }
 
+    static QJsonArray propertiesToJson(const PDFTakeoffPropertyList& properties)
+    {
+        QJsonArray array;
+        for (const PDFTakeoffProperty& property : properties)
+        {
+            array.append(property.toJson());
+        }
+        return array;
+    }
+
+    static PDFTakeoffPropertyList propertiesFromJson(const QJsonValue& value)
+    {
+        PDFTakeoffPropertyList properties;
+        for (const QJsonValue& propertyValue : value.toArray())
+        {
+            properties.push_back(PDFTakeoffProperty::fromJson(propertyValue.toObject()));
+        }
+        return properties;
+    }
+
+    /// Values of the markup, by which the estimate prices it. The label, the kind and the
+    /// takeoff item are the values of the row, the properties of the takeoff item are
+    /// written only when they differ from the previous markup of the row.
+    static QJsonObject markupToJson(const PDFMarkupsListItem& markup, const PDFMarkupsListItem* previousMarkup)
+    {
+        QJsonObject object;
+        auto writeNumber = [&object](const char* key, PDFReal value)
+        {
+            if (!std::isnan(value))
+            {
+                object[QLatin1String(key)] = value;
+            }
+        };
+        writeNumber("length", markup.length);
+        writeNumber("area", markup.area);
+        writeNumber("angle", markup.angle);
+        writeNumber("planLength", markup.planLength);
+        writeNumber("planArea", markup.planArea);
+
+        auto writeInteger = [&object](const char* key, int value, int defaultValue)
+        {
+            if (value != defaultValue)
+            {
+                object[QLatin1String(key)] = value;
+            }
+        };
+        writeInteger("members", markup.layoutMembers, 0);
+        writeInteger("tiles", markup.layoutTiles, 0);
+        writeInteger("multiplier", markup.multiplier, 1);
+        writeInteger("drops", markup.drops, 0);
+        if (markup.slopeGrade != 0.0)
+        {
+            object["grade"] = markup.slopeGrade;
+        }
+        if (markup.takeoffRun)
+        {
+            object["run"] = true;
+        }
+        if (!markup.takeoffAssemblyId.isEmpty())
+        {
+            object["assembly"] = markup.takeoffAssemblyId;
+        }
+        if (previousMarkup ? previousMarkup->takeoffProperties != markup.takeoffProperties : !markup.takeoffProperties.empty())
+        {
+            object["properties"] = propertiesToJson(markup.takeoffProperties);
+        }
+        if (!markup.takeoffInputs.empty())
+        {
+            object["inputs"] = propertiesToJson(markup.takeoffInputs);
+        }
+
+        // Values of the custom columns: number, or the text; null = not used for the markup
+        if (markup.columns && !markup.columnValues.empty())
+        {
+            QJsonArray valuesArray;
+            for (const PDFMarkupColumnValue& value : markup.columnValues)
+            {
+                if (!value.applies)
+                {
+                    valuesArray.append(QJsonValue());
+                }
+                else if (!value.error.isEmpty())
+                {
+                    valuesArray.append(QJsonObject{ { "error", value.error } });
+                }
+                else if (value.hasNumber())
+                {
+                    valuesArray.append(value.number);
+                }
+                else
+                {
+                    valuesArray.append(value.raw.isEmpty() ? value.text : value.raw);
+                }
+            }
+            object["columns"] = valuesArray;
+        }
+        return object;
+    }
+
+    static PDFMarkupsListItem markupFromJson(const QJsonObject& object,
+                                             const PDFRevisionQuantity& quantity,
+                                             const PDFMarkupsListItem* previousMarkup,
+                                             const PDFMarkupColumnsPtr& columns)
+    {
+        PDFMarkupsListItem markup;
+        markup.sheet = quantity.sheet;
+        markup.kind = quantity.kind;
+        markup.subject = quantity.label;
+        markup.takeoffItemId = quantity.takeoffItemId;
+        markup.length = object["length"].toDouble(qQNaN());
+        markup.area = object["area"].toDouble(qQNaN());
+        markup.lengthUnit = markup.hasLength() ? quantity.lengthUnit : QString();
+        markup.areaUnit = markup.hasArea() ? quantity.areaUnit : QString();
+        markup.angle = object["angle"].toDouble(qQNaN());
+        markup.planLength = object["planLength"].toDouble(qQNaN());
+        markup.planArea = object["planArea"].toDouble(qQNaN());
+        markup.slopeGrade = object["grade"].toDouble();
+        markup.layoutMembers = object["members"].toInt();
+        markup.layoutTiles = object["tiles"].toInt();
+        markup.multiplier = qMax(object["multiplier"].toInt(1), 1);
+        markup.drops = object["drops"].toInt();
+        markup.takeoffRun = object["run"].toBool();
+        markup.takeoffAssemblyId = object["assembly"].toString();
+        markup.takeoffInputs = propertiesFromJson(object["inputs"]);
+        if (object.contains("properties"))
+        {
+            markup.takeoffProperties = propertiesFromJson(object["properties"]);
+        }
+        else if (previousMarkup)
+        {
+            markup.takeoffProperties = previousMarkup->takeoffProperties;
+        }
+
+        if (columns && object.contains("columns"))
+        {
+            const QJsonArray valuesArray = object["columns"].toArray();
+            markup.columns = columns;
+            for (qsizetype i = 0; i < valuesArray.size() && i < qsizetype(columns->size()); ++i)
+            {
+                const QJsonValue columnValue = valuesArray[i];
+                PDFMarkupColumnValue value;
+                value.applies = !columnValue.isNull();
+                value.error = columnValue.toObject()["error"].toString();
+                if (columnValue.isDouble())
+                {
+                    value.number = columnValue.toDouble();
+                    value.raw = QString::number(value.number, 'g', QLocale::FloatingPointShortest);
+                }
+                else
+                {
+                    value.raw = columnValue.toString();
+                }
+                value.text = value.raw;
+                markup.columnValues.push_back(std::move(value));
+            }
+        }
+        return markup;
+    }
+
     /// Text of a quantity with its unit
     static QString formatQuantity(PDFReal value)
     {
@@ -252,7 +412,9 @@ QByteArray PDFTakeoffBaseline::toJson() const
     object["created"] = PDFJsonHelper::dateTimeToJson(created);
     object["revision"] = revision;
 
+    // Definitions of the custom columns are the same for all markups
     QJsonArray quantitiesArray;
+    PDFMarkupColumnsPtr columns;
     for (const PDFRevisionQuantity& quantity : quantities)
     {
         QJsonObject quantityObject;
@@ -279,9 +441,33 @@ QByteArray PDFTakeoffBaseline::toJson() const
             quantityObject["area"] = quantity.area;
             quantityObject["areaUnit"] = quantity.areaUnit;
         }
+        if (!quantity.markups.empty())
+        {
+            QJsonArray markupsArray;
+            const PDFMarkupsListItem* previousMarkup = nullptr;
+            for (const PDFMarkupsListItem& markup : quantity.markups)
+            {
+                markupsArray.append(PDFRevisionChangesHelper::markupToJson(markup, previousMarkup));
+                previousMarkup = &markup;
+                if (!columns)
+                {
+                    columns = markup.columns;
+                }
+            }
+            quantityObject["markups"] = markupsArray;
+        }
         quantitiesArray.append(quantityObject);
     }
     object["quantities"] = quantitiesArray;
+    if (columns && !columns->empty())
+    {
+        QJsonArray columnsArray;
+        for (const PDFMarkupColumn& column : *columns)
+        {
+            columnsArray.append(column.toJson());
+        }
+        object["columns"] = columnsArray;
+    }
 
     QJsonArray sheetsArray;
     for (const PDFRevisionChangedSheet& sheet : sheets)
@@ -323,6 +509,17 @@ PDFTakeoffBaseline PDFTakeoffBaseline::fromJson(const QByteArray& data, bool* ok
     baseline.created = PDFJsonHelper::dateTimeFromJson(object["created"]);
     baseline.revision = object["revision"].toString();
 
+    PDFMarkupColumnsPtr columns;
+    if (object.contains("columns"))
+    {
+        PDFMarkupColumns columnDefinitions;
+        for (const QJsonValue& value : object["columns"].toArray())
+        {
+            columnDefinitions.push_back(PDFMarkupColumn::fromJson(value.toObject()));
+        }
+        columns = std::make_shared<const PDFMarkupColumns>(std::move(columnDefinitions));
+    }
+
     for (const QJsonValue& value : object["quantities"].toArray())
     {
         const QJsonObject quantityObject = value.toObject();
@@ -343,6 +540,14 @@ PDFTakeoffBaseline PDFTakeoffBaseline::fromJson(const QByteArray& data, bool* ok
         if (quantity.label.isEmpty())
         {
             continue;
+        }
+        const QJsonArray markupsArray = quantityObject["markups"].toArray();
+        quantity.markups.reserve(size_t(markupsArray.size()));
+        for (const QJsonValue& markupValue : markupsArray)
+        {
+            const PDFMarkupsListItem* previousMarkup = !quantity.markups.empty() ? &quantity.markups.back() : nullptr;
+            PDFMarkupsListItem markup = PDFRevisionChangesHelper::markupFromJson(markupValue.toObject(), quantity, previousMarkup, columns);
+            quantity.markups.push_back(std::move(markup));
         }
         baseline.quantities.push_back(std::move(quantity));
     }
@@ -419,6 +624,11 @@ PDFRevisionQuantities PDFRevisionChanges::getQuantities(const PDFDocument* docum
             quantity.area = summaryItem.area;
             quantity.areaUnit = summaryItem.areaUnit;
             quantity.hasArea = summaryItem.hasArea;
+            quantity.markups.reserve(summaryItem.markupIndices.size());
+            for (const size_t index : summaryItem.markupIndices)
+            {
+                quantity.markups.push_back(markups[index]);
+            }
             quantities.push_back(std::move(quantity));
         }
     }
@@ -811,13 +1021,22 @@ void PDFRevisionChanges::priceRows(PDFRevisionComparison& comparison,
                                    const PDFRevisionQuantities& current,
                                    const PDFEstimateLibrary& library)
 {
-    // Quantities of the sheets are summed into the takeoff of the document
-    auto createTakeoff = [](const PDFRevisionQuantities& quantities)
+    // Quantities are priced by their markups, as the estimate prices them (the formulas of the
+    // assemblies use the properties of the takeoff items and are evaluated for each markup).
+    // The rows of the baselines of the older versions have no markups, only their totals.
+    auto calculateEstimate = [&library](const PDFRevisionQuantities& quantities)
     {
+        PDFMarkupsListItems markups;
         std::map<QString, PDFMarkupsSummaryItem> rows;
         std::vector<QString> order;
         for (const PDFRevisionQuantity& quantity : quantities)
         {
+            if (!quantity.markups.empty())
+            {
+                markups.insert(markups.end(), quantity.markups.cbegin(), quantity.markups.cend());
+                continue;
+            }
+
             const QString key = quantity.getKey();
             auto it = rows.find(key);
             if (it == rows.end())
@@ -835,16 +1054,16 @@ void PDFRevisionChanges::priceRows(PDFRevisionComparison& comparison,
             item.hasArea = item.hasArea || quantity.hasArea;
         }
 
-        PDFMarkupsSummaryItems takeoff;
+        PDFMarkupsSummaryItems takeoff = PDFMarkupsList::summarize(markups);
         for (const QString& key : order)
         {
             takeoff.push_back(rows[key]);
         }
-        return takeoff;
+        return PDFEstimator::calculate(library, takeoff, &markups);
     };
 
-    const PDFEstimate previousEstimate = PDFEstimator::calculate(library, createTakeoff(previous));
-    const PDFEstimate currentEstimate = PDFEstimator::calculate(library, createTakeoff(current));
+    const PDFEstimate previousEstimate = calculateEstimate(previous);
+    const PDFEstimate currentEstimate = calculateEstimate(current);
 
     auto getCost = [](const PDFEstimate& estimate, const PDFRevisionChangeRow& row)
     {

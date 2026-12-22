@@ -26,7 +26,10 @@
 #include "pdfdocumentbuilder.h"
 #include "pdfdrawspacecontroller.h"
 #include "pdfdrawwidget.h"
+#include "pdfmarkuplayout.h"
 #include "pdfmarkupshapes.h"
+#include "pdfspaces.h"
+#include "pdftakeoffitems.h"
 #include "pdfwidgetannotation.h"
 #include "pdfwidgettool.h"
 #include "pdfwidgetutils.h"
@@ -42,6 +45,8 @@
 #include <QLabel>
 #include <QLocale>
 #include <QPushButton>
+#include <QRegularExpression>
+#include <QSignalBlocker>
 #include <QHBoxLayout>
 #include <QMainWindow>
 #include <QMessageBox>
@@ -49,6 +54,7 @@
 #include <QTableWidget>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -82,6 +88,56 @@ public:
             default:
                 return EarthworkDialog::tr("Not used");
         }
+    }
+
+    /// Lines of the subpaths of the path, curves are approximated by short lines
+    static std::vector<std::vector<QPointF>> getLines(const QPainterPath& path)
+    {
+        // The curves are flattened in a finer scale than the points of the page
+        constexpr qreal SCALE = 4.0;
+        std::vector<std::vector<QPointF>> lines;
+        for (const QPolygonF& polygon : path.toSubpathPolygons(QTransform::fromScale(SCALE, SCALE)))
+        {
+            std::vector<QPointF> line;
+            for (const QPointF& point : polygon)
+            {
+                const QPointF pagePoint = point / SCALE;
+                if (line.empty() || line.back() != pagePoint)
+                {
+                    line.push_back(pagePoint);
+                }
+            }
+            if (line.size() > 1)
+            {
+                lines.push_back(std::move(line));
+            }
+        }
+        return lines;
+    }
+
+    /// Elevation typed by the user: a number of the locale or with a decimal point or
+    /// a decimal comma, also with the unit (102.5 ft)
+    static bool parseElevation(const QString& text, const QString& unit, pdf::PDFReal& elevation)
+    {
+        bool ok = false;
+        elevation = QLocale().toDouble(text, &ok);
+        if (!ok)
+        {
+            elevation = text.toDouble(&ok);
+        }
+        if (!ok)
+        {
+            static const QRegularExpression expression(QStringLiteral("^([-+]?\\d+(?:[.,]\\d+)?)\\s*(.*)$"));
+            const QRegularExpressionMatch match = expression.match(text);
+            const QString suffix = match.captured(2);
+            const bool isUnit = suffix.isEmpty() || suffix == QLatin1String("'") || suffix.compare(unit, Qt::CaseInsensitive) == 0 ||
+                                QStringList({ "ft", "ft.", "feet", "m", "m." }).contains(suffix, Qt::CaseInsensitive);
+            if (match.hasMatch() && isUnit)
+            {
+                elevation = match.captured(1).replace(QLatin1Char(','), QLatin1Char('.')).toDouble(&ok);
+            }
+        }
+        return ok && std::isfinite(elevation);
     }
 
     static pdf::PDFReal getPolygonArea(const std::vector<QPointF>& points)
@@ -219,7 +275,6 @@ EarthworkDialog::~EarthworkDialog()
 std::vector<EarthworkMarkup> EarthworkDialog::getMarkups() const
 {
     std::vector<EarthworkMarkup> markups = m_markups;
-    QLocale locale;
     for (int row = 0; row < int(markups.size()); ++row)
     {
         EarthworkMarkup& markup = markups[row];
@@ -229,14 +284,23 @@ std::vector<EarthworkMarkup> EarthworkDialog::getMarkups() const
         }
 
         const QString text = m_table->item(row, EarthworkDialogHelper::ElevationColumn)->text().trimmed();
-        bool ok = false;
-        pdf::PDFReal elevation = locale.toDouble(text, &ok);
-        if (!ok)
+        pdf::PDFReal elevation = 0.0;
+        markup.invalidElevation.clear();
+        if (text.isEmpty())
         {
-            elevation = text.toDouble(&ok);
+            markup.hasElevation = false;
+            markup.elevation = 0.0;
         }
-        markup.hasElevation = ok && std::isfinite(elevation);
-        markup.elevation = markup.hasElevation ? elevation : 0.0;
+        else if (EarthworkDialogHelper::parseElevation(text, m_unit, elevation))
+        {
+            markup.hasElevation = true;
+            markup.elevation = elevation;
+        }
+        else
+        {
+            // The elevation the markup had is kept, the text is reported
+            markup.invalidElevation = text;
+        }
     }
     return markups;
 }
@@ -288,6 +352,12 @@ pdf::PDFEarthworkResult EarthworkDialog::calculate(const std::vector<EarthworkMa
             case EarthworkMarkup::Role::Existing:
             case EarthworkMarkup::Role::Proposed:
             {
+                if (!markup.invalidElevation.isEmpty())
+                {
+                    pdf::PDFEarthworkResult result;
+                    result.errorMessage = tr("The elevation \"%1\" of the markup \"%2\" is not a number.").arg(markup.invalidElevation, markup.name);
+                    return result;
+                }
                 if (!markup.hasElevation || markup.points.empty())
                 {
                     break;
@@ -301,6 +371,10 @@ pdf::PDFEarthworkResult EarthworkDialog::calculate(const std::vector<EarthworkMa
                 else
                 {
                     surface.contours.push_back(pdf::PDFEarthworkSurfaceData::Contour{ markup.points, markup.closed, markup.elevation });
+                    for (const std::vector<QPointF>& line : markup.otherLines)
+                    {
+                        surface.contours.push_back(pdf::PDFEarthworkSurfaceData::Contour{ line, false, markup.elevation });
+                    }
                 }
                 break;
             }
@@ -347,7 +421,20 @@ void EarthworkDialog::recalculate()
 {
     const pdf::PDFEarthworkSettings settings = getSettings();
     m_padSpinBox->setEnabled(settings.usePad);
-    m_result = calculate(getMarkups(), settings, m_realPerPageUnit);
+    const std::vector<EarthworkMarkup> markups = getMarkups();
+    m_result = calculate(markups, settings, m_realPerPageUnit);
+
+    // Elevations, which are not numbers
+    {
+        QSignalBlocker blocker(m_table);
+        for (int row = 0; row < int(markups.size()); ++row)
+        {
+            QTableWidgetItem* item = m_table->item(row, EarthworkDialogHelper::ElevationColumn);
+            const bool isInvalid = !markups[row].invalidElevation.isEmpty();
+            item->setData(Qt::ForegroundRole, isInvalid ? QVariant(QBrush(Qt::red)) : QVariant());
+            item->setToolTip(isInvalid ? tr("This is not a number. Type the elevation as a number, for example 102.5.") : QString());
+        }
+    }
 
     QPushButton* applyButton = findChild<QPushButton*>("earthworkApplyButton");
     if (applyButton)
@@ -355,7 +442,16 @@ void EarthworkDialog::recalculate()
         applyButton->setEnabled(m_result.isValid());
     }
 
-    m_resultLabel->setText(m_result.isValid() ? getResultLines(m_result, m_unit).join(QLatin1Char('\n')) : m_result.errorMessage);
+    QStringList lines = m_result.isValid() ? getResultLines(m_result, m_unit) : QStringList(m_result.errorMessage);
+    const auto missingCount = std::count_if(markups.cbegin(), markups.cend(), [](const EarthworkMarkup& markup)
+    {
+        return (markup.role == EarthworkMarkup::Role::Existing || markup.role == EarthworkMarkup::Role::Proposed) && !markup.hasElevation;
+    });
+    if (missingCount > 0)
+    {
+        lines << tr("%n markup(s) without an elevation are not used in the calculation.", nullptr, int(missingCount));
+    }
+    m_resultLabel->setText(lines.join(QLatin1Char('\n')));
 }
 
 EarthworkController::EarthworkController(pdf::PDFWidget* widget, ScaleFunction scaleFunction, QObject* parent) :
@@ -403,6 +499,7 @@ std::vector<EarthworkMarkup> EarthworkController::getMarkups(const std::vector<p
     }
 
     const pdf::PDFObjectStorage* storage = &m_document->getStorage();
+    std::vector<bool> storedElevations;
     for (const pdf::PDFObjectReference& reference : selection)
     {
         const pdf::PDFDictionary* dictionary = m_document->getDictionaryFromObject(m_document->getObjectByReference(reference));
@@ -428,18 +525,59 @@ std::vector<EarthworkMarkup> EarthworkController::getMarkups(const std::vector<p
         const QString contents = annotation->getContents();
         markup.name = subject.isEmpty() ? contents : (contents.isEmpty() ? subject : QStringLiteral("%1: %2").arg(subject, contents));
 
+        // Measurements, markups of the takeoff items and spaces carry their own numbers
+        // (measured values, names), which are no elevations
+        const bool isSpace = pdf::PDFSpaces::isSpace(dictionary);
+        const bool isLayout = dictionary->hasKey(pdf::PDFMarkupLayout::LAYOUT_KEY);
+        const bool isTakeoffItem = dictionary->hasKey(pdf::PDFTakeoffItems::TAKEOFF_ITEM_KEY) || isSpace || isLayout;
+        const bool isTakeoffMarkup = isTakeoffItem || dictionary->hasKey("Measure");
+
         const pdf::PDFMarkupShapes::Shape shape = pdf::PDFMarkupShapes::getShape(storage, reference);
+        const pdf::PDFPolygonalGeometryAnnotation* polygon = dynamic_cast<const pdf::PDFPolygonalGeometryAnnotation*>(annotation.data());
+        const pdf::PDFInkAnnotation* ink = dynamic_cast<const pdf::PDFInkAnnotation*>(annotation.data());
+        const pdf::PDFFreeTextAnnotation* freeText = dynamic_cast<const pdf::PDFFreeTextAnnotation*>(annotation.data());
+        std::vector<std::vector<QPointF>> lines;
         if (shape.isValid())
         {
             markup.points = shape.points;
             markup.closed = shape.isClosed;
-            if (const pdf::PDFPolygonalGeometryAnnotation* polygon = dynamic_cast<const pdf::PDFPolygonalGeometryAnnotation*>(annotation.data()))
+        }
+        else if (polygon && !isSpace)
+        {
+            // Line or area with curves
+            lines = EarthworkDialogHelper::getLines(polygon->getPath());
+            markup.closed = !lines.empty() && polygon->getType() == pdf::AnnotationType::Polygon;
+        }
+        else if (ink && !isLayout)
+        {
+            // Contour drawn by hand
+            lines = EarthworkDialogHelper::getLines(ink->getInkPath());
+        }
+
+        if (!lines.empty())
+        {
+            markup.points = std::move(lines.front());
+            if (!markup.closed)
+            {
+                markup.otherLines.assign(std::make_move_iterator(std::next(lines.begin())), std::make_move_iterator(lines.end()));
+            }
+        }
+
+        const bool isLine = !markup.points.empty();
+        if (isLine)
+        {
+            if (polygon)
             {
                 for (const std::vector<QPointF>& cutout : polygon->getCutouts())
                 {
                     markup.cutouts.emplace_back(QList<QPointF>(cutout.cbegin(), cutout.cend()));
                 }
             }
+        }
+        else if (freeText && freeText->getCalloutLine().isValid())
+        {
+            // The elevation is at the arrow of the callout, not in its text
+            markup.points = { freeText->getCalloutLine().getPoint(0) };
         }
         else
         {
@@ -456,10 +594,17 @@ std::vector<EarthworkMarkup> EarthworkController::getMarkups(const std::vector<p
             markup.name = markup.points.size() == 1 ? tr("Spot elevation") : (markup.closed ? tr("Closed shape") : tr("Line"));
         }
 
+        // Only a stored elevation or a text, which looks like an elevation label, is proposed
         pdf::PDFEarthworkSurface surface = pdf::PDFEarthworkSurface::None;
         pdf::PDFReal elevation = 0.0;
-        if (pdf::PDFEarthwork::readElevation(storage, dictionary, surface, elevation) ||
-            (!shape.isMeasurement && pdf::PDFEarthwork::guessElevation(contents.isEmpty() ? subject : contents, surface, elevation)))
+        const bool isStored = pdf::PDFEarthwork::readElevation(storage, dictionary, surface, elevation);
+
+        // The text of a measurement is its measured value, the elevation can be in its name only
+        // (a contour measured as a polyline and named EG 102)
+        const bool isGuessed = !isStored &&
+                               ((!isTakeoffMarkup && pdf::PDFEarthwork::guessElevation(contents, surface, elevation)) ||
+                                (!isTakeoffItem && pdf::PDFEarthwork::guessElevation(subject, surface, elevation)));
+        if (isStored || isGuessed)
         {
             markup.role = surface == pdf::PDFEarthworkSurface::Proposed ? EarthworkMarkup::Role::Proposed : EarthworkMarkup::Role::Existing;
             markup.elevation = elevation;
@@ -467,13 +612,19 @@ std::vector<EarthworkMarkup> EarthworkController::getMarkups(const std::vector<p
         }
         else
         {
-            markup.role = EarthworkMarkup::Role::Existing;
+            // A plain line or shape is probably a contour waiting for its elevation,
+            // other markups (notes, markers, measurements) are not used
+            markup.role = (isLine && !isTakeoffMarkup) ? EarthworkMarkup::Role::Existing : EarthworkMarkup::Role::NotUsed;
         }
+        storedElevations.push_back(isStored);
         markups.push_back(std::move(markup));
     }
 
-    // The site area: an area with a calculation, otherwise the largest closed shape without an elevation
+    // The site area: an area with a calculation, otherwise the largest closed shape without an elevation,
+    // otherwise the largest closed shape with an elevation guessed from its text (a site named
+    // "Building pad 2"). A closed contour with a stored elevation is not proposed.
     int siteArea = -1;
+    int siteAreaRank = 0;
     pdf::PDFReal siteAreaSize = 0.0;
     for (int i = 0; i < int(markups.size()); ++i)
     {
@@ -484,18 +635,28 @@ std::vector<EarthworkMarkup> EarthworkController::getMarkups(const std::vector<p
         }
 
         const pdf::PDFDictionary* dictionary = m_document->getDictionaryFromObject(m_document->getObjectByReference(markup.annotation));
-        pdf::PDFReal size = EarthworkDialogHelper::getPolygonArea(markup.points);
+        const pdf::PDFReal size = EarthworkDialogHelper::getPolygonArea(markup.points);
+        int rank = 0;
         if (dictionary && dictionary->hasKey(pdf::PDFEarthwork::EARTHWORK_KEY))
         {
-            size = std::numeric_limits<pdf::PDFReal>::infinity();
+            rank = 3;
         }
-        else if (markup.hasElevation)
+        else if (!markup.hasElevation)
+        {
+            rank = 2;
+        }
+        else if (!storedElevations[i])
+        {
+            rank = 1;
+        }
+        else
         {
             continue;
         }
 
-        if (size > siteAreaSize)
+        if (rank > siteAreaRank || (rank == siteAreaRank && size > siteAreaSize))
         {
+            siteAreaRank = rank;
             siteAreaSize = size;
             siteArea = i;
         }
@@ -503,6 +664,10 @@ std::vector<EarthworkMarkup> EarthworkController::getMarkups(const std::vector<p
     if (siteArea >= 0)
     {
         markups[siteArea].role = EarthworkMarkup::Role::SiteArea;
+
+        // Markups selected on other sheets are at other places
+        const pdf::PDFInteger pageIndex = getPageIndex(markups[siteArea].annotation);
+        std::erase_if(markups, [this, pageIndex](const EarthworkMarkup& markup) { return getPageIndex(markup.annotation) != pageIndex; });
     }
 
     return markups;
@@ -566,6 +731,11 @@ bool EarthworkController::apply(const std::vector<EarthworkMarkup>& markups, con
     {
         pdf::PDFEarthwork::createMap(builder, m_document, getPageIndex(area), area, result, summary);
     }
+    else
+    {
+        // An earlier map would show other depths than the calculation
+        pdf::PDFEarthwork::removeMaps(builder, m_document, getPageIndex(area), area);
+    }
 
     if (!modifier.finalize())
     {
@@ -573,7 +743,7 @@ bool EarthworkController::apply(const std::vector<EarthworkMarkup>& markups, con
     }
 
     Q_EMIT m_widget->getToolManager()->documentModified(pdf::PDFModifiedDocument(modifier.getDocument(), nullptr, modifier.getFlags()));
-    if (QMainWindow* mainWindow = qobject_cast<QMainWindow*>(m_widget->window()))
+    if (QMainWindow* mainWindow = pdf::PDFWidgetUtils::getMainWindow(m_widget))
     {
         mainWindow->statusBar()->showMessage(tr("Earthwork: %1").arg(summary), 15000);
     }

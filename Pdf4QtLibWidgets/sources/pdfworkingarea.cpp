@@ -23,6 +23,8 @@
 #include "pdfworkingarea.h"
 #include "pdfdocument.h"
 #include "pdfcolorconvertor.h"
+#include "pdfdrawspacecontroller.h"
+#include "pdfrenderer.h"
 
 #include <QPainter>
 #include <QPainterPath>
@@ -90,9 +92,22 @@ void PDFWorkingArea::setArea(PDFInteger pageIndex, QRectF area)
     update();
 }
 
-void PDFWorkingArea::setAreaOfAllPages(QRectF area, bool replaceOwnAreas)
+void PDFWorkingArea::setAreaOfAllPages(PDFInteger pageIndex, QRectF area, bool replaceOwnAreas)
 {
-    m_areaOfAllPages = area.normalized();
+    const std::optional<PDFObjectReference> reference = getPageReference(pageIndex);
+    area = area.normalized();
+    if (!reference || area.isEmpty())
+    {
+        return;
+    }
+
+    // The same place of the displayed sheet on all sheets: the page space of another sheet
+    // can be rotated or of another size
+    const PDFPage* page = m_proxy->getDocument()->getCatalog()->getPage(size_t(pageIndex));
+    const QTransform pageToUnit = PDFRenderer::createPagePointToDevicePointMatrix(page, QRectF(0.0, 0.0, 1.0, 1.0));
+    m_areaOfAllPages = pageToUnit.mapRect(area).normalized();
+    m_areaOfAllPagesSource = *reference;
+    m_areaOfAllPagesSourceArea = area;
     m_wholePages.clear();
     if (replaceOwnAreas)
     {
@@ -115,12 +130,28 @@ QRectF PDFWorkingArea::getArea(PDFInteger pageIndex) const
         return it->second;
     }
 
-    if (m_wholePages.count(*reference))
+    if (m_wholePages.count(*reference) || m_areaOfAllPages.isEmpty())
     {
         return QRectF();
     }
 
-    return m_areaOfAllPages;
+    if (*reference == m_areaOfAllPagesSource)
+    {
+        return m_areaOfAllPagesSourceArea;
+    }
+
+    const PDFPage* page = m_proxy->getDocument()->getCatalog()->getPage(size_t(pageIndex));
+    const QTransform pageToUnit = PDFRenderer::createPagePointToDevicePointMatrix(page, QRectF(0.0, 0.0, 1.0, 1.0));
+    bool isInvertible = false;
+    const QTransform unitToPage = pageToUnit.inverted(&isInvertible);
+    if (!isInvertible)
+    {
+        return QRectF();
+    }
+
+    // A page, which the area misses, is shown whole
+    const QRectF area = unitToPage.mapRect(m_areaOfAllPages).normalized().intersected(page->getMediaBox().united(page->getCropBox()));
+    return area.isEmpty() ? QRectF() : area;
 }
 
 bool PDFWorkingArea::hasOwnArea(PDFInteger pageIndex) const
@@ -131,7 +162,28 @@ bool PDFWorkingArea::hasOwnArea(PDFInteger pageIndex) const
 
 bool PDFWorkingArea::hasAnyArea() const
 {
-    return !m_areas.empty() || !m_areaOfAllPages.isEmpty();
+    const PDFDocument* document = m_proxy ? m_proxy->getDocument() : nullptr;
+    if (!document)
+    {
+        return false;
+    }
+
+    if (!m_areaOfAllPages.isEmpty())
+    {
+        return true;
+    }
+
+    // Areas of pages, which were removed, are kept (the pages come back by an undo), but there
+    // is nothing to clear or to use on all pages, while no page of the document has an area
+    const PDFCatalog* catalog = document->getCatalog();
+    for (size_t i = 0, count = m_areas.empty() ? 0 : catalog->getPageCount(); i < count; ++i)
+    {
+        if (hasOwnArea(PDFInteger(i)))
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 void PDFWorkingArea::clearArea(PDFInteger pageIndex)
@@ -152,7 +204,7 @@ void PDFWorkingArea::clearArea(PDFInteger pageIndex)
 
 void PDFWorkingArea::clear()
 {
-    if (!hasAnyArea() && m_wholePages.empty())
+    if (m_areas.empty() && m_areaOfAllPages.isEmpty() && m_wholePages.empty())
     {
         return;
     }
@@ -160,6 +212,8 @@ void PDFWorkingArea::clear()
     m_areas.clear();
     m_wholePages.clear();
     m_areaOfAllPages = QRectF();
+    m_areaOfAllPagesSource = PDFObjectReference();
+    m_areaOfAllPagesSourceArea = QRectF();
     update();
 }
 
@@ -227,14 +281,17 @@ void PDFWorkingArea::drawPage(QPainter* painter,
     // The whole media box, so nothing of the page is seen outside of the area
     const QRectF pageRect = page->getMediaBox().united(page->getCropBox());
     const QRectF visibleArea = area.intersected(pageRect);
+    if (visibleArea.isEmpty())
+    {
+        // The area misses the page (the page was replaced by a smaller one): the page is
+        // shown whole, not as a blank sheet
+        return;
+    }
 
     QPainterPath outside;
     outside.setFillRule(Qt::OddEvenFill);
     outside.addPolygon(pagePointToDevicePointMatrix.map(QPolygonF(pageRect)));
-    if (!visibleArea.isEmpty())
-    {
-        outside.addPolygon(pagePointToDevicePointMatrix.map(QPolygonF(visibleArea)));
-    }
+    outside.addPolygon(pagePointToDevicePointMatrix.map(QPolygonF(visibleArea)));
 
     QColor paperColor = convertor.convert(QColor(Qt::white), true, false);
     QColor borderColor = convertor.convert(QColor(64, 64, 64), false, true);
@@ -250,16 +307,13 @@ void PDFWorkingArea::drawPage(QPainter* painter,
     painter->setBrush(paperColor);
     painter->drawPath(outside);
 
-    if (!visibleArea.isEmpty())
-    {
-        QPen pen(borderColor);
-        pen.setCosmetic(true);
-        pen.setWidthF(1.0);
-        pen.setStyle(Qt::DashLine);
-        painter->setPen(pen);
-        painter->setBrush(Qt::NoBrush);
-        painter->drawPolygon(pagePointToDevicePointMatrix.map(QPolygonF(visibleArea)));
-    }
+    QPen pen(borderColor);
+    pen.setCosmetic(true);
+    pen.setWidthF(1.0);
+    pen.setStyle(Qt::DashLine);
+    painter->setPen(pen);
+    painter->setBrush(Qt::NoBrush);
+    painter->drawPolygon(pagePointToDevicePointMatrix.map(QPolygonF(visibleArea)));
     painter->restore();
 }
 
@@ -274,6 +328,18 @@ PDFWorkingAreaTool::PDFWorkingAreaTool(PDFDrawWidgetProxy* proxy, QAction* actio
 
 void PDFWorkingAreaTool::onRectanglePicked(PDFInteger pageIndex, QRectF pageRectangle)
 {
+    // Two clicks at one place (a double click, a drag of a pixel) are no area: the whole sheet
+    // would be hidden and the view zoomed to the maximum. The tool waits for another rectangle.
+    const PDFWidgetSnapshot snapshot = getProxy()->getSnapshot();
+    if (const PDFWidgetSnapshot::SnapshotItem* item = snapshot.getPageSnapshot(pageIndex))
+    {
+        const QRectF deviceRectangle = item->pageToDeviceMatrix.mapRect(pageRectangle);
+        if (deviceRectangle.width() < PDFWorkingArea::MINIMAL_PICKED_SIZE || deviceRectangle.height() < PDFWorkingArea::MINIMAL_PICKED_SIZE)
+        {
+            return;
+        }
+    }
+
     QMetaObject::invokeMethod(this, [this, pageIndex, pageRectangle]()
     {
         setActive(false);

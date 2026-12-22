@@ -968,38 +968,17 @@ QByteArray PDFMarkupLegend::createContentStream(const PDFMarkupLegendTable& tabl
 
 QTransform PDFMarkupLegend::getRotationMatrix(PageRotation rotation)
 {
-    // The page is displayed rotated clockwise, so the table is rotated
-    // counterclockwise in the page coordinate system (y axis points up)
-    switch (rotation)
-    {
-        case PageRotation::Rotate90:
-            return QTransform(0.0, 1.0, -1.0, 0.0, 0.0, 0.0);
-        case PageRotation::Rotate180:
-            return QTransform(-1.0, 0.0, 0.0, -1.0, 0.0, 0.0);
-        case PageRotation::Rotate270:
-            return QTransform(0.0, -1.0, 1.0, 0.0, 0.0, 0.0);
-        default:
-            break;
-    }
-
-    return QTransform();
+    return PDFPage::getUprightMatrix(rotation);
 }
 
 QRectF PDFMarkupLegend::getAnnotationRect(const QPointF& topLeft, const QSizeF& size, PageRotation rotation)
 {
-    const QTransform matrix = getRotationMatrix(rotation);
-    const QRectF box = matrix.mapRect(QRectF(QPointF(0.0, 0.0), size));
-    const QPointF mappedTopLeft = matrix.map(QPointF(0.0, size.height()));
-    return box.translated(topLeft - mappedTopLeft);
+    return PDFPage::getUprightRectangle(topLeft, size, rotation);
 }
 
 QPointF PDFMarkupLegend::getTopLeft(const QRectF& rect, PageRotation rotation)
 {
-    const QTransform matrix = getRotationMatrix(rotation);
-    const QRectF box = matrix.mapRect(QRectF(0.0, 0.0, 1.0, 1.0));
-    const QPointF mappedTopLeft = matrix.map(QPointF(0.0, 1.0)) - box.topLeft();
-    const QRectF r = rect.normalized();
-    return QPointF(r.left() + mappedTopLeft.x() * r.width(), r.top() + mappedTopLeft.y() * r.height());
+    return PDFPage::getDisplayedTopLeft(rect, rotation);
 }
 
 PDFObjectReference PDFMarkupLegend::createLegend(PDFDocumentBuilder* builder,

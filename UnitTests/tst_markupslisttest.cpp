@@ -81,6 +81,7 @@ private slots:
     void widgetSelectionIsSynchronized();
     void widgetEstimate();
     void takeoffWorkbook();
+    void takeoffWorkbookNamesOfUnscaledSheets();
     void takeoffWorkbookUpdatesExistingWorkbook();
     void takeoffWorkbookUpdateErrors();
     void widgetExportsTakeoffWorkbook();
@@ -349,6 +350,15 @@ void MarkupsListTest::collectsMarkupsOfAllPages()
 
     QVERIFY(PDFMarkupsList::collect(nullptr).empty());
     QCOMPARE(PDFMarkupsList::getSheetNames(&test.document), QStringList({ "LT-1", "LT-2" }));
+
+    // Invisible text of the drawing written by AutoCAD (SHX fonts) is not a markup
+    PDFDocumentBuilder builder(&test.document);
+    const PDFObjectReference page = test.document.getCatalog()->getPage(0)->getPageReference();
+    const PDFObjectReference drawingText = builder.createAnnotationSquare(page, QRectF(300, 300, 40, 10), 0.0, QColor(), QColor(), "AutoCAD SHX Text", QString(), "BACK OF BOX");
+    const PDFDocument document = builder.build();
+    const PDFMarkupsListItems itemsOfDrawing = PDFMarkupsList::collect(&document);
+    QCOMPARE(itemsOfDrawing.size(), size_t(8));
+    QVERIFY(!findItem(itemsOfDrawing, drawingText));
 }
 
 void MarkupsListTest::measurementsAndCounts()
@@ -664,6 +674,25 @@ void MarkupsListTest::csvExport()
     QCOMPARE(PDFMarkupsList::escapeCsvField("plain"), QString("plain"));
     QCOMPARE(PDFMarkupsList::escapeCsvField("-45"), QString("-45"));
     QCOMPARE(PDFMarkupsList::escapeCsvField("-1+cmd"), QString("'-1+cmd"));
+
+    // Negative amounts of money and negative numbers of other locales stay numbers,
+    // other texts starting with a sign are still not formulas
+    QCOMPARE(PDFMarkupsList::escapeCsvField("-$120.00"), QString("-$120.00"));
+    QCOMPARE(PDFMarkupsList::escapeCsvField("-$1,250.50"), QString("\"-$1,250.50\""));
+    QCOMPARE(PDFMarkupsList::escapeCsvField("-12,50"), QString("\"-12,50\""));
+    QCOMPARE(PDFMarkupsList::escapeCsvField(QString::fromUtf8("-1.250,50 \u20AC")), QString::fromUtf8("\"-1.250,50 \u20AC\""));
+    QCOMPARE(PDFMarkupsList::escapeCsvField("-12.5%"), QString("-12.5%"));
+    QCOMPARE(PDFMarkupsList::escapeCsvField("-A1"), QString("'-A1"));
+    QCOMPARE(PDFMarkupsList::escapeCsvField("-$A$1"), QString("'-$A$1"));
+    QCOMPARE(PDFMarkupsList::escapeCsvField("-$"), QString("'-$"));
+    QCOMPARE(PDFMarkupsList::escapeCsvField("-"), QString("'-"));
+    QCOMPARE(PDFMarkupsList::escapeCsvField("-1-1"), QString("'-1-1"));
+    QCOMPARE(PDFMarkupsList::escapeCsvField("-12.50*2"), QString("'-12.50*2"));
+    QCOMPARE(PDFMarkupsList::escapeCsvField("--5"), QString("'--5"));
+    QCOMPARE(PDFMarkupsList::escapeCsvField("=-5"), QString("'=-5"));
+    QCOMPARE(PDFMarkupsList::escapeCsvField("@SUM(A1)"), QString("'@SUM(A1)"));
+    QCOMPARE(PDFMarkupsList::escapeCsvField("+$120.00"), QString("'+$120.00"));
+    QCOMPARE(PDFMarkupsList::createCsv({ { "-12.50", "-3" } }, QChar(';')), QString("\"-12,50\";-3\r\n"));
 
     // Locales with the decimal comma: semicolon separator and decimal commas in the numbers
     const QString semicolonCsv = PDFMarkupsList::createCsv({ { "LT-1.2", "1.75", "12", "1.5 ft" } }, QChar(';'));
@@ -1203,6 +1232,45 @@ void MarkupsListTest::takeoffWorkbook()
     // Empty takeoff is still a valid workbook
     const std::map<QString, XlsxSheet> empty = readWorkbook(PDFMarkupsList::createTakeoffWorkbook({ }, QString()).create());
     QCOMPARE(empty.size(), size_t(2));
+}
+
+void MarkupsListTest::takeoffWorkbookNamesOfUnscaledSheets()
+{
+    // A measurement of a sheet without a scale (points) on an earlier page does not take
+    // the named cell of the measured length, which the sheets of the user refer to
+    const TestDocument test = createTestDocument();
+    const PDFMarkupsListItems items = PDFMarkupsList::collect(&test.document);
+    auto conduit = std::find_if(items.cbegin(), items.cend(), [](const PDFMarkupsListItem& item) { return item.subject == "Conduit" && item.hasLength(); });
+    QVERIFY(conduit != items.cend());
+    QCOMPARE(conduit->lengthUnit, QString("ft"));
+
+    auto getNames = [](const PDFXlsxWorkbook& workbook)
+    {
+        std::map<QString, QString> units;
+        const PDFXlsxWorkbook::Sheet& summary = workbook.getSheets().front();
+        for (const PDFXlsxWorkbook::DefinedName& name : workbook.getDefinedNames())
+        {
+            units[name.name] = summary.rows[size_t(name.row)][3].text;
+        }
+        return units;
+    };
+
+    std::map<QString, QString> names = getNames(PDFMarkupsList::createTakeoffWorkbook(items, QString()));
+    QCOMPARE(names.at("Conduit_Length"), QString("ft"));
+
+    PDFMarkupsListItem unscaled = *conduit;
+    unscaled.lengthUnit = "pt";
+    unscaled.length = 500.0;
+    PDFMarkupsListItems moreItems = items;
+    moreItems.insert(moreItems.begin(), unscaled);
+    names = getNames(PDFMarkupsList::createTakeoffWorkbook(moreItems, QString()));
+    QCOMPARE(names.at("Conduit_Length"), QString("ft"));
+    QCOMPARE(names.at("Conduit_Length_pt"), QString("pt"));
+
+    // Alone, the unscaled length has the plain name
+    PDFMarkupsListItems unscaledItems = { unscaled };
+    names = getNames(PDFMarkupsList::createTakeoffWorkbook(unscaledItems, QString()));
+    QCOMPARE(names.at("Conduit_Length"), QString("pt"));
 }
 
 void MarkupsListTest::takeoffWorkbookUpdatesExistingWorkbook()

@@ -162,7 +162,7 @@ public:
     const QString& getName() const { return m_name; }
     void setName(const QString& name) { m_name = name; }
 
-    /// Returns the name of the set, or the base name of the set file, or "Plan Set"
+    /// Returns the name of the set, or the base name of the set file, or of the only PDF, or "Plan Set"
     QString getDisplayName() const;
 
     /// File name of the set file, empty, if the set was not saved yet

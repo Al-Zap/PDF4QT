@@ -1751,6 +1751,7 @@ void PDFAnnotationManager::drawAnnotationDirect(const PageAnnotation& annotation
         parameters.formManager = m_formManager;
         parameters.key = std::make_pair(annotation.appearance, annotation.annotation->getAppearanceState());
         parameters.colorConvertor = getAnnotationColorConvertor(cms);
+        parameters.pageRotation = page->getPageRotation();
 
         annotation.annotation->draw(parameters);
 
@@ -2430,7 +2431,7 @@ void PDFLineAnnotation::draw(AnnotationDrawParameters& parameters) const
 
     QLineF lineToPaintOrig = info.LCStoGCS.map(lineToPaint);
     info = LineGeometryInfo::create(lineToPaintOrig);
-    drawLine(info, painter, lineEndingSize, getStartLineEnding(), getEndLineEnding(), boundingPath, getCaptionOffset(), getContents(), getCaptionPosition() == CaptionPosition::Top);
+    drawLine(info, painter, lineEndingSize, getStartLineEnding(), getEndLineEnding(), boundingPath, getCaptionOffset(), getContents(), getCaptionPosition() == CaptionPosition::Top, parameters.pageRotation);
 
     parameters.boundingRectangle = boundingPath.boundingRect();
     parameters.boundingRectangle.adjust(-lineEndingSize, -lineEndingSize, lineEndingSize, lineEndingSize);
@@ -2447,8 +2448,9 @@ QColor PDFLineAnnotation::getFillColor() const
 /// \param painter Painter
 /// \param text Displayed text
 /// \param position Center of the text
+/// \param pageRotation Page rotation, the text is upright on the displayed page
 /// \param boundingPath Path, to which is the text added
-static void drawMeasurementCaption(QPainter& painter, const QString& text, const QPointF& position, QPainterPath& boundingPath)
+static void drawMeasurementCaption(QPainter& painter, const QString& text, const QPointF& position, PageRotation pageRotation, QPainterPath& boundingPath)
 {
     if (text.isEmpty())
     {
@@ -2460,7 +2462,7 @@ static void drawMeasurementCaption(QPainter& painter, const QString& text, const
 
     QPainterPath textPath;
     textPath.addText(0, 0, font, text);
-    textPath = QTransform(1, 0, 0, -1, 0, 0).map(textPath);
+    textPath = (QTransform(1, 0, 0, -1, 0, 0) * PDFPage::getUprightMatrix(pageRotation)).map(textPath);
     textPath.translate(position - textPath.controlPointRect().center());
 
     painter.fillPath(textPath, QBrush(painter.pen().color(), Qt::SolidPattern));
@@ -2600,7 +2602,7 @@ void PDFPolygonalGeometryAnnotation::draw(AnnotationDrawParameters& parameters) 
         }
 
         QPainterPath namePath;
-        drawSpaceName(painter, outline, namePath);
+        drawSpaceName(painter, outline, parameters.pageRotation, namePath);
         if (!namePath.isEmpty())
         {
             parameters.boundingRectangle = parameters.boundingRectangle.united(namePath.boundingRect());
@@ -2681,7 +2683,7 @@ void PDFPolygonalGeometryAnnotation::draw(AnnotationDrawParameters& parameters) 
             captionPosition = center / qreal(m_vertices.size());
         }
 
-        drawMeasurementCaption(painter, getContents(), captionPosition, captionPath);
+        drawMeasurementCaption(painter, getContents(), captionPosition, parameters.pageRotation, captionPath);
 
         if (!captionPath.isEmpty())
         {
@@ -2712,8 +2714,11 @@ QPainterPath PDFPolygonalGeometryAnnotation::getPathWithCutouts(const QPainterPa
     return path;
 }
 
-void PDFPolygonalGeometryAnnotation::drawSpaceName(QPainter& painter, const QPolygonF& polygon, QPainterPath& boundingPath) const
+void PDFPolygonalGeometryAnnotation::drawSpaceName(QPainter& painter, const QPolygonF& pagePolygon, PageRotation pageRotation, QPainterPath& boundingPath) const
 {
+    // The name is placed in the space, as it is displayed on the page
+    const QTransform uprightToPage = PDFPage::getUprightMatrix(pageRotation);
+    const QPolygonF polygon = uprightToPage.inverted().map(pagePolygon);
     const QRectF bounds = polygon.boundingRect();
     if (polygon.size() < 3 || !bounds.isValid())
     {
@@ -2775,6 +2780,7 @@ void PDFPolygonalGeometryAnnotation::drawSpaceName(QPainter& painter, const QPol
     // Page y axis points up, the text is flipped
     textPath = QTransform(scale, 0, 0, -scale, 0, 0).map(textPath);
     textPath.translate(center - textPath.controlPointRect().center());
+    textPath = uprightToPage.map(textPath);
 
     painter.fillPath(textPath, QBrush(painter.pen().color(), Qt::SolidPattern));
     boundingPath.addPath(textPath);
@@ -2930,7 +2936,8 @@ void PDFAnnotation::drawLine(const PDFAnnotation::LineGeometryInfo& info,
                              QPainterPath& boundingPath,
                              QPointF textOffset,
                              const QString& text,
-                             bool textIsAboveLine) const
+                             bool textIsAboveLine,
+                             PageRotation pageRotation) const
 {
     const PDFReal angle = 30;
     const PDFReal lineEndingHalfSize = lineEndingSize * 0.5;
@@ -2961,6 +2968,19 @@ void PDFAnnotation::drawLine(const PDFAnnotation::LineGeometryInfo& info,
     QLineF adjustedLine = info.transformedLine;
     adjustedLine.setP1(adjustedLine.p1() + QPointF(startOffset, 0));
     adjustedLine.setP2(adjustedLine.p2() - QPointF(endOffset, 0));
+
+    // The text is written along the line. If it would be upside down on the displayed page
+    // (the line is drawn from the right to the left), it is turned around the center of the line.
+    QTransform textToGCS = info.LCStoGCS;
+    const QTransform pageToUpright = PDFPage::getUprightMatrix(pageRotation).inverted();
+    const QLineF displayedLine = pageToUpright.map(info.originalLine);
+    const PDFReal tolerance = displayedLine.length() * 0.001;
+    if (displayedLine.dx() < -tolerance || (displayedLine.dx() <= tolerance && displayedLine.dy() < 0.0))
+    {
+        const QPointF textCenter = textOffset + adjustedLine.center();
+        QTransform turnMatrix(-1.0, 0.0, 0.0, -1.0, 2.0 * textCenter.x(), 2.0 * textCenter.y());
+        textToGCS = turnMatrix * info.LCStoGCS;
+    }
 
     int textVerticalOffset = 0;
     const bool drawText = !text.isEmpty();
@@ -2995,7 +3015,7 @@ void PDFAnnotation::drawLine(const PDFAnnotation::LineGeometryInfo& info,
         const qreal textStart = textBoundingRect.left() - textPadding;
         const qreal textEnd = textBoundingRect.right() + textPadding;
 
-        textPath = info.LCStoGCS.map(textPath);
+        textPath = textToGCS.map(textPath);
         painter.fillPath(textPath, QBrush(painter.pen().color(), Qt::SolidPattern));
         boundingPath.addPath(textPath);
 
@@ -3026,7 +3046,7 @@ void PDFAnnotation::drawLine(const PDFAnnotation::LineGeometryInfo& info,
             const qreal offsetX = textBoundingRect.center().x();
             textPath.translate(textOffset + adjustedLine.center() - QPointF(offsetX, offsetY));
 
-            textPath = info.LCStoGCS.map(textPath);
+            textPath = textToGCS.map(textPath);
             painter.fillPath(textPath, QBrush(painter.pen().color(), Qt::SolidPattern));
             boundingPath.addPath(textPath);
         }
@@ -3355,9 +3375,16 @@ void PDFFreeTextAnnotation::draw(AnnotationDrawParameters& parameters) const
     option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
     option.setUseDesignMetrics(true);
 
-    painter.translate(textRect.left(), textRect.bottom());
+    // The text is upright on the displayed page, it starts at the displayed top left corner
+    const QPointF topLeft = PDFPage::getDisplayedTopLeft(textRect, parameters.pageRotation);
+    const bool isTransposed = parameters.pageRotation == PageRotation::Rotate90 || parameters.pageRotation == PageRotation::Rotate270;
+    painter.translate(topLeft);
+    if (parameters.pageRotation != PageRotation::None)
+    {
+        painter.setWorldTransform(PDFPage::getUprightMatrix(parameters.pageRotation), true);
+    }
     painter.scale(1.0, -1.0);
-    painter.drawText(QRectF(QPointF(0, 0), textRect.size()), getContents(), option);
+    painter.drawText(QRectF(QPointF(0, 0), isTransposed ? textRect.size().transposed() : textRect.size()), getContents(), option);
 }
 
 void PDFCaretAnnotation::draw(AnnotationDrawParameters& parameters) const
@@ -3421,25 +3448,9 @@ void PDFInkAnnotation::draw(AnnotationDrawParameters& parameters) const
 
             case QPainterPath::LineToElement:
             {
-                const QPointF p0 = currentPath.currentPosition();
-                const QPointF p1(element.x, element.y);
-
-                QLineF line(p0, p1);
-                QPointF normal = line.normalVector().p2() - p0;
-
-                // Jakub Melka: This computation should be clarified. We use second order Bezier curves.
-                // We must calculate single control point. Let B(t) is bezier curve of second order.
-                // Then second derivation is B''(t) = 2(p0 - 2*Pc + p1). Second derivation curve is its
-                // normal. So, we calculate normal vector of the line (which has norm equal to line length),
-                // then we get following formula:
-                //
-                // Pc = (p0 + p1) / 2 - B''(t) / 4
-                //
-                // So, for bezier curves of second order, second derivative is constant (which is not surprising,
-                // because second derivative of polynomial of order 2 is also a constant). Control point is then
-                // used to paint the path.
-                QPointF controlPoint = -normal * 0.25 + (p0 + p1) * 0.5;
-                currentPath.quadTo(controlPoint, p1);
+                // Points are connected by straight lines, as other viewers do. A stroke can be
+                // a long line (joists, grids), which must not be bent.
+                currentPath.lineTo(element.x, element.y);
                 break;
             }
 
@@ -3547,7 +3558,8 @@ void PDFStampAnnotation::draw(AnnotationDrawParameters& parameters) const
     const qreal penWidth = 2.0;
 
     QRectF rectangle = getRectangle();
-    rectangle.setSize(QSizeF(rectangleWidth, rectangleHeight));
+    const bool isTransposed = parameters.pageRotation == PageRotation::Rotate90 || parameters.pageRotation == PageRotation::Rotate270;
+    rectangle.setSize(isTransposed ? QSizeF(rectangleHeight, rectangleWidth) : QSizeF(rectangleWidth, rectangleHeight));
 
     QPen pen(color);
     pen.setWidthF(penWidth);
@@ -3559,7 +3571,7 @@ void PDFStampAnnotation::draw(AnnotationDrawParameters& parameters) const
     // Draw text
     QPainterPath textPath;
     textPath.addText(0, 0, font, text);
-    textPath = QTransform(1, 0, 0, -1, 0, 0).map(textPath);
+    textPath = (QTransform(1, 0, 0, -1, 0, 0) * PDFPage::getUprightMatrix(parameters.pageRotation)).map(textPath);
 
     QPointF center = textPath.boundingRect().center();
     textPath.translate(rectangle.center() - center);

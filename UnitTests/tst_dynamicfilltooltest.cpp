@@ -139,7 +139,7 @@ void DynamicFillToolTest::openDocument()
     {
         if (QMessageBox* messageBox = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
         {
-            if (QAbstractButton* button = messageBox->button(QMessageBox::No))
+            if (QAbstractButton* button = messageBox->button(QMessageBox::Discard))
             {
                 button->click();
             }

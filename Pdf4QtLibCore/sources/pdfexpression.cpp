@@ -1039,9 +1039,10 @@ PDFExpression::Value PDFExpressionEvaluator::evaluateFunction(const Node* node, 
         {
             return Value::createNumber(x);
         }
-        // A small tolerance, so 3.0000000001 (a sum of measured values) is not rounded up to 4
+        // A small tolerance, so a measured value is not rounded up to the next piece: a run of 120 ft
+        // reads 120.00096 ft, when the scale was stored with five decimals by an older version
         const PDFReal ratio = x / step;
-        const PDFReal tolerance = 1e-9 * qMax(1.0, std::abs(ratio));
+        const PDFReal tolerance = qMin(1e-5 * qMax(1.0, std::abs(ratio)), 1e-3);
         const PDFReal rounded = name == QLatin1String("ceil") ? std::ceil(ratio - tolerance) : std::floor(ratio + tolerance);
         return createNumberChecked(rounded * step);
     }

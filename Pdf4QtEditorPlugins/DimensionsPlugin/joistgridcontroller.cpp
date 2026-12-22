@@ -28,6 +28,7 @@
 #include "pdfdrawspacecontroller.h"
 #include "pdfdrawwidget.h"
 #include "pdflengthentry.h"
+#include "pdfmeasure.h"
 #include "pdfmarkupshapes.h"
 #include "pdfwidgetannotation.h"
 #include "pdfwidgettool.h"
@@ -51,6 +52,9 @@
 #include <QSettings>
 #include <QStatusBar>
 #include <QVBoxLayout>
+#include <QtMath>
+
+#include <cmath>
 
 namespace pdfplugin
 {
@@ -106,7 +110,7 @@ JoistGridDialog::JoistGridDialog(pdf::PDFMarkupLayout::Type type, const QString&
     m_angleSpinBox->setRange(0.0, 179.99);
     m_angleSpinBox->setDecimals(2);
     m_angleSpinBox->setSuffix(tr("°"));
-    m_angleSpinBox->setToolTip(tr("0° = horizontal on the page, 90° = vertical"));
+    m_angleSpinBox->setToolTip(tr("0° = horizontal on the screen, 90° = vertical (also on rotated sheets)"));
     formLayout->addRow(tr("Angle:"), m_angleSpinBox);
 
     m_edgesCheckBox = new QCheckBox(tr("Members at both edges of the area"), this);
@@ -287,7 +291,7 @@ void JoistGridController::updateActions()
 
 void JoistGridController::showStatusMessage(const QString& text)
 {
-    if (QMainWindow* mainWindow = m_widget ? qobject_cast<QMainWindow*>(m_widget->window()) : nullptr)
+    if (QMainWindow* mainWindow = pdf::PDFWidgetUtils::getMainWindow(m_widget))
     {
         mainWindow->statusBar()->showMessage(text, 8000);
     }
@@ -315,14 +319,19 @@ pdf::PDFInteger JoistGridController::getPageIndex(pdf::PDFObjectReference markup
 
 bool JoistGridController::getArea(pdf::PDFObjectReference markup, QPolygonF& outline, std::vector<QPolygonF>& cutouts) const
 {
+    return getArea(m_document ? &m_document->getStorage() : nullptr, markup, outline, cutouts);
+}
+
+bool JoistGridController::getArea(const pdf::PDFObjectStorage* storage, pdf::PDFObjectReference markup, QPolygonF& outline, std::vector<QPolygonF>& cutouts) const
+{
     outline.clear();
     cutouts.clear();
-    if (!m_document)
+    if (!storage || !markup.isValid())
     {
         return false;
     }
 
-    const pdf::PDFMarkupShapes::Shape shape = pdf::PDFMarkupShapes::getShape(&m_document->getStorage(), markup);
+    const pdf::PDFMarkupShapes::Shape shape = pdf::PDFMarkupShapes::getShape(storage, markup);
     if (!shape.isValid() || !shape.isClosed)
     {
         return false;
@@ -331,7 +340,7 @@ bool JoistGridController::getArea(pdf::PDFObjectReference markup, QPolygonF& out
     outline = QPolygonF(QList<QPointF>(shape.points.cbegin(), shape.points.cend()));
 
     // Cutouts of an area measurement (doors, islands)
-    pdf::PDFAnnotationPtr annotation = pdf::PDFAnnotation::parse(&m_document->getStorage(), markup);
+    pdf::PDFAnnotationPtr annotation = pdf::PDFAnnotation::parse(storage, markup);
     if (const pdf::PDFPolygonalGeometryAnnotation* polygon = dynamic_cast<const pdf::PDFPolygonalGeometryAnnotation*>(annotation.data()))
     {
         for (const std::vector<QPointF>& cutout : polygon->getCutouts())
@@ -367,14 +376,76 @@ std::vector<pdf::PDFObjectReference> JoistGridController::getAreaSelection() con
 
 JoistGridController::ScaleInfo JoistGridController::getScale(pdf::PDFObjectReference markup) const
 {
+    return getScale(m_document ? &m_document->getStorage() : nullptr, markup);
+}
+
+JoistGridController::ScaleInfo JoistGridController::getScale(const pdf::PDFObjectStorage* storage, pdf::PDFObjectReference markup) const
+{
     QPolygonF outline;
     std::vector<QPolygonF> cutouts;
     const pdf::PDFInteger pageIndex = getPageIndex(markup);
-    if (!m_scaleFunction || pageIndex < 0 || !getArea(markup, outline, cutouts))
+    if (!m_scaleFunction || pageIndex < 0 || !getArea(storage, markup, outline, cutouts))
     {
         return ScaleInfo();
     }
-    return m_scaleFunction(pageIndex, outline.boundingRect().center());
+
+    // The scale at the first point, as the measurement of the area uses it (the center of
+    // the bounding box of an area around a detail lies in the viewport of the detail)
+    ScaleInfo scale = m_scaleFunction(pageIndex, outline.front());
+
+    // An area measurement is laid out at its own scale, so the members agree with the area
+    // shown for it (areas measured in another program on a sheet without a scale here too)
+    const pdf::PDFDictionary* dictionary = storage->getDictionaryFromObject(storage->getObject(markup));
+    if (dictionary && dictionary->hasKey("Measure"))
+    {
+        const pdf::PDFMeasure measure = pdf::PDFMeasure::parse(storage, dictionary->get("Measure"));
+        const pdf::PDFReal factor = measure.isRectilinear() ? measure.getUnitsPerUserSpaceUnit() : 0.0;
+        const pdf::PDFReal measurePoints = pdf::PDFLengthEntry::getPointsPerUnit(measure.getUnitLabel());
+        const pdf::PDFReal unitPoints = pdf::PDFLengthEntry::getPointsPerUnit(scale.unitSymbol);
+        const bool isIsotropic = factor > 0.0 && std::abs(measure.getUnitsPerUserSpaceUnitY() - factor) <= factor * 1e-6;
+        if (isIsotropic && std::isfinite(factor) && measurePoints > 0.0 && unitPoints > 0.0)
+        {
+            scale.realPerPageUnit = factor * measurePoints / unitPoints;
+            if (!measure.getScaleRatio().isEmpty())
+            {
+                scale.scaleText = measure.getScaleRatio();
+            }
+        }
+    }
+
+    return scale;
+}
+
+pdf::PDFReal JoistGridController::getPageAngle(pdf::PDFInteger pageIndex, pdf::PDFReal screenAngle) const
+{
+    pdf::PageRotation rotation = m_widget ? m_widget->getDrawWidgetProxy()->getPageRotation() : pdf::PageRotation::None;
+    if (m_document && pageIndex >= 0 && size_t(pageIndex) < m_document->getCatalog()->getPageCount())
+    {
+        rotation = pdf::getPageRotationCombined(m_document->getCatalog()->getPage(size_t(pageIndex))->getPageRotation(), rotation);
+    }
+
+    // The y axis of the screen goes down
+    const pdf::PDFReal radians = qDegreesToRadians(screenAngle);
+    const QPointF direction = pdf::PDFLengthEntry::mapScreenToPage(QPointF(std::cos(radians), -std::sin(radians)), rotation);
+    pdf::PDFReal angle = std::fmod(qRadiansToDegrees(std::atan2(direction.y(), direction.x())) + 360.0, 180.0);
+    if (std::abs(angle - 180.0) < 1e-9 || std::abs(angle) < 1e-9)
+    {
+        angle = 0.0;
+    }
+    return angle;
+}
+
+pdf::PDFMarkupLayout::Settings JoistGridController::getPageSettings(pdf::PDFObjectReference markup, const pdf::PDFMarkupLayout::Settings& realSettings, const ScaleInfo& scale) const
+{
+    pdf::PDFMarkupLayout::Settings settings = realSettings;
+    settings.spacing = realSettings.spacing / scale.realPerPageUnit;
+    settings.spacing2 = realSettings.spacing2 / scale.realPerPageUnit;
+    if (settings.direction == pdf::PDFMarkupLayout::Direction::Angle)
+    {
+        // The angle of the dialog is the angle seen on the screen, the layout is computed in the page space
+        settings.angle = getPageAngle(getPageIndex(markup), realSettings.angle);
+    }
+    return settings;
 }
 
 pdf::PDFMarkupLayout::Result JoistGridController::computeLayout(pdf::PDFObjectReference markup, const pdf::PDFMarkupLayout::Settings& realSettings) const
@@ -387,10 +458,145 @@ pdf::PDFMarkupLayout::Result JoistGridController::computeLayout(pdf::PDFObjectRe
         return pdf::PDFMarkupLayout::Result();
     }
 
-    pdf::PDFMarkupLayout::Settings settings = realSettings;
-    settings.spacing = realSettings.spacing / scale.realPerPageUnit;
-    settings.spacing2 = realSettings.spacing2 / scale.realPerPageUnit;
-    return pdf::PDFMarkupLayout::compute(outline, cutouts, settings);
+    return pdf::PDFMarkupLayout::compute(outline, cutouts, getPageSettings(markup, realSettings, scale));
+}
+
+std::vector<pdf::PDFObjectReference> JoistGridController::getStaleLayouts(const std::set<pdf::PDFObjectReference>& updatedAreas) const
+{
+    std::vector<pdf::PDFObjectReference> result;
+    if (!m_document || !m_scaleFunction)
+    {
+        return result;
+    }
+
+    const pdf::PDFObjectStorage* storage = &m_document->getStorage();
+    const pdf::PDFCatalog* catalog = m_document->getCatalog();
+    for (size_t pageIndex = 0; pageIndex < catalog->getPageCount(); ++pageIndex)
+    {
+        for (const pdf::PDFObjectReference& annotation : catalog->getPage(pageIndex)->getAnnotations())
+        {
+            const pdf::PDFDictionary* dictionary = storage->getDictionaryFromObject(storage->getObject(annotation));
+            if (!dictionary || !dictionary->hasKey(pdf::PDFMarkupLayout::LAYOUT_KEY))
+            {
+                continue;
+            }
+
+            const pdf::PDFMarkupLayout::Info info = pdf::PDFMarkupLayout::getInfo(storage, dictionary);
+            if (!info.isValid() || !(info.scale > 0.0))
+            {
+                // Layouts of older versions do not know their scale
+                continue;
+            }
+
+            if (info.area.isValid() && updatedAreas.count(info.area))
+            {
+                result.push_back(annotation);
+                continue;
+            }
+
+            ScaleInfo scale = getScale(storage, info.area);
+            if (!(scale.realPerPageUnit > 0.0))
+            {
+                // The area was removed: the scale at the layout itself
+                const std::vector<QPolygonF> strokes = pdf::PDFMarkupLayout::getStrokes(storage, dictionary);
+                scale = !strokes.empty() ? m_scaleFunction(pdf::PDFInteger(pageIndex), strokes.front().front()) : ScaleInfo();
+            }
+
+            // Lengths in another unit are not converted here, the layout stays in its unit
+            if (scale.realPerPageUnit > 0.0 && scale.unitSymbol == info.unit && std::abs(scale.realPerPageUnit - info.scale) > info.scale * 1e-6)
+            {
+                result.push_back(annotation);
+            }
+        }
+    }
+
+    return result;
+}
+
+int JoistGridController::updateLayouts(pdf::PDFDocumentBuilder* builder, const std::vector<pdf::PDFObjectReference>& layouts) const
+{
+    int count = 0;
+    if (!builder || !m_document || !m_scaleFunction)
+    {
+        return count;
+    }
+
+    const pdf::PDFObjectStorage* storage = builder->getStorage();
+    for (const pdf::PDFObjectReference& layout : layouts)
+    {
+        const pdf::PDFDictionary* dictionary = storage->getDictionaryFromObject(storage->getObject(layout));
+        const pdf::PDFMarkupLayout::Info info = pdf::PDFMarkupLayout::getInfo(storage, dictionary);
+        if (!info.isValid() || !(info.scale > 0.0))
+        {
+            continue;
+        }
+
+        QPolygonF outline;
+        std::vector<QPolygonF> cutouts;
+        const bool hasArea = getArea(storage, info.area, outline, cutouts);
+        ScaleInfo scale = hasArea ? getScale(storage, info.area) : ScaleInfo();
+        if (!hasArea)
+        {
+            const std::vector<QPolygonF> strokes = pdf::PDFMarkupLayout::getStrokes(storage, dictionary);
+            const pdf::PDFInteger pageIndex = getPageIndex(layout);
+            scale = (!strokes.empty() && pageIndex >= 0) ? m_scaleFunction(pageIndex, strokes.front().front()) : ScaleInfo();
+        }
+        if (!(scale.realPerPageUnit > 0.0) || scale.unitSymbol != info.unit)
+        {
+            continue;
+        }
+
+        // Members changed by hand (resized, erased) are kept as they are drawn
+        const pdf::PDFDictionary* layoutDictionary = storage->getDictionaryFromObject(dictionary->get(pdf::PDFMarkupLayout::LAYOUT_KEY));
+        pdf::PDFDocumentDataLoaderDecorator loader(storage);
+        const pdf::PDFReal storedLength = loader.readNumberFromDictionary(layoutDictionary, "Length", 0.0);
+        const bool isChangedByHand = loader.readIntegerFromDictionary(layoutDictionary, "Members", 0) != info.members ||
+                                     std::abs(storedLength - info.length) > std::max(storedLength, info.length) * 1e-4;
+
+        bool isUpdated = false;
+        if (hasArea && !isChangedByHand)
+        {
+            pdf::PDFMarkupLayout::Settings settings;
+            settings.type = info.type;
+            settings.direction = info.direction;
+            settings.angle = info.angle;
+            settings.spacing = info.spacing / scale.realPerPageUnit;
+            settings.spacing2 = info.type == pdf::PDFMarkupLayout::Type::Grid ? info.spacing2 / scale.realPerPageUnit : 0.0;
+            settings.membersAtEdges = info.membersAtEdges;
+            const pdf::PDFMarkupLayout::Result result = pdf::PDFMarkupLayout::compute(outline, cutouts, settings);
+            isUpdated = result.isValid() && pdf::PDFMarkupLayout::updateAnnotation(builder, layout, result, settings, scale.realPerPageUnit, scale.unitSymbol);
+        }
+        if (!isUpdated)
+        {
+            isUpdated = pdf::PDFMarkupLayout::rescaleAnnotation(builder, layout, scale.realPerPageUnit);
+        }
+        if (isUpdated)
+        {
+            ++count;
+        }
+    }
+
+    return count;
+}
+
+int JoistGridController::updateStaleLayouts()
+{
+    const std::vector<pdf::PDFObjectReference> layouts = getStaleLayouts();
+    if (layouts.empty() || !m_widget)
+    {
+        return 0;
+    }
+
+    pdf::PDFDocumentModifier modifier(m_document);
+    modifier.markAnnotationsChanged();
+    const int count = updateLayouts(modifier.getBuilder(), layouts);
+    if (count == 0 || !modifier.finalize())
+    {
+        return 0;
+    }
+
+    Q_EMIT m_widget->getToolManager()->documentModified(pdf::PDFModifiedDocument(modifier.getDocument(), nullptr, modifier.getFlags()));
+    return count;
 }
 
 std::vector<pdf::PDFObjectReference> JoistGridController::createLayouts(const std::vector<pdf::PDFObjectReference>& markups,
@@ -416,9 +622,7 @@ std::vector<pdf::PDFObjectReference> JoistGridController::createLayouts(const st
             continue;
         }
 
-        pdf::PDFMarkupLayout::Settings pageSettings = realSettings;
-        pageSettings.spacing = realSettings.spacing / scale.realPerPageUnit;
-        pageSettings.spacing2 = realSettings.spacing2 / scale.realPerPageUnit;
+        const pdf::PDFMarkupLayout::Settings pageSettings = getPageSettings(markup, realSettings, scale);
 
         // Members are drawn in the color of the area
         QColor color(Qt::darkCyan);
@@ -438,7 +642,7 @@ std::vector<pdf::PDFObjectReference> JoistGridController::createLayouts(const st
 
         const pdf::PDFObjectReference page = m_document->getCatalog()->getPage(size_t(pageIndex))->getPageReference();
         const pdf::PDFObjectReference layout = pdf::PDFMarkupLayout::createAnnotation(modifier.getBuilder(), page, result, pageSettings, scale.realPerPageUnit,
-                                                                                      scale.unitSymbol, color, 1.0, author, subject);
+                                                                                      scale.unitSymbol, color, 1.0, author, subject, markup);
         if (layout.isValid())
         {
             created.push_back(layout);
@@ -497,6 +701,7 @@ void JoistGridController::layoutSelection(pdf::PDFMarkupLayout::Type type)
         int tiles = 0;
         pdf::PDFReal length = 0.0;
         int areas = 0;
+        bool isTooDense = false;
 
         if (settings.spacing > 0.0 && (settings.type != pdf::PDFMarkupLayout::Type::Grid || settings.spacing2 > 0.0))
         {
@@ -505,6 +710,7 @@ void JoistGridController::layoutSelection(pdf::PDFMarkupLayout::Type type)
                 const pdf::PDFMarkupLayout::Result result = computeLayout(markup, settings);
                 if (!result.isValid())
                 {
+                    isTooDense = isTooDense || result.isTooDense;
                     continue;
                 }
 
@@ -523,9 +729,13 @@ void JoistGridController::layoutSelection(pdf::PDFMarkupLayout::Type type)
         {
             dialog.setSummary(tr("Type the spacing as a length, for example 16\", 1'-4\" or 0.4 m."), false);
         }
-        else if (areas == 0)
+        else if (areas == 0 && isTooDense)
         {
             dialog.setSummary(tr("The spacing is too small for the area (at most %1 members).").arg(pdf::PDFMarkupLayout::MAXIMAL_MEMBERS), false);
+        }
+        else if (areas == 0)
+        {
+            dialog.setSummary(tr("The spacing is larger than the area, no member fits inside. Type a smaller spacing or turn on the members at the edges."), false);
         }
         else
         {

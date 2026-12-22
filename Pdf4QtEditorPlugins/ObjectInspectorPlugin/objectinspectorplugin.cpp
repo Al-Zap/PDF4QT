@@ -49,12 +49,14 @@ void ObjectInspectorPlugin::setWidget(pdf::PDFWidget* widget)
     BaseClass::setWidget(widget);
 
     m_objectInspectorAction = new QAction(QIcon(":/pdfplugins/objectinspector/object-inspector.svg"), tr("Object &Inspector"), this);
+    m_objectInspectorAction->setToolTip(tr("Browse the internal objects of the PDF file"));
     m_objectInspectorAction->setCheckable(false);
     m_objectInspectorAction->setObjectName("actionObjectInspector_ObjectInspector");
 
     connect(m_objectInspectorAction, &QAction::triggered, this, &ObjectInspectorPlugin::onObjectInspectorTriggered);
 
     m_objectStatisticsAction = new QAction(QIcon(":/pdfplugins/objectinspector/object-statistics.svg"), tr("Object &Statistics"), this);
+    m_objectStatisticsAction->setToolTip(tr("Show what takes up space in the PDF file"));
     m_objectStatisticsAction->setCheckable(false);
     m_objectStatisticsAction->setObjectName("actionObjectInspector_ObjectStatistics");
 

@@ -62,6 +62,13 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFRevisionQuantity
     bool hasLength = false;
     bool hasArea = false;
 
+    /// Markups of the row with the values, by which the estimate prices them (measured
+    /// values, properties of the takeoff item, own values, custom columns, typical
+    /// multiplier), so the formulas of the assemblies give the same quantities as in
+    /// the estimate. Empty in the baselines recorded by the older versions, their rows
+    /// are priced by the totals of the row.
+    PDFMarkupsListItems markups;
+
     /// Returns the compared quantity: count of a count, length of a length, area of an area
     PDFReal getQuantity() const;
 

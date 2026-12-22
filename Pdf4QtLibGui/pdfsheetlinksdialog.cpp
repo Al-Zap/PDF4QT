@@ -141,7 +141,7 @@ void PDFSheetLinksDialog::updateLinks()
     }
 
     const bool canCreate = !m_links.empty();
-    m_summaryLabel->setText(tr("%1 of %2 pages have a sheet number, %3 reference(s) to other sheets will be linked.").arg(sheetCount).arg(m_sheets.size()).arg(m_links.size()));
+    m_summaryLabel->setText(tr("%1 of %2 pages have a sheet number, %n reference(s) to other sheets will be linked.", nullptr, int(m_links.size())).arg(sheetCount).arg(m_sheets.size()));
     m_buttonBox->button(QDialogButtonBox::Ok)->setEnabled(canCreate);
 }
 

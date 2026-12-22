@@ -35,6 +35,7 @@
 #include "pdfedittexttool.h"
 #include "pdfpagetextedit.h"
 #include "pdfsecurityhandler.h"
+#include "pdfwidgetutils.h"
 
 #include <QAction>
 #include <QToolButton>
@@ -76,21 +77,36 @@ void EditorPlugin::setWidget(pdf::PDFWidget* widget)
     BaseClass::setWidget(widget);
 
     QAction* activateAction = new QAction(QIcon(":/pdfplugins/editorplugin/activate.svg"), tr("&Edit page content"), this);
+    activateAction->setToolTip(tr("Select the text, images and lines of the page itself to move, resize, change or delete them"));
     QAction* createTextAction = new QAction(QIcon(":/pdfplugins/editorplugin/create-text.svg"), tr("Create &Text Label"), this);
+    createTextAction->setToolTip(tr("Write a text into the page itself, not as a comment"));
     QAction* createFreehandCurveAction = new QAction(QIcon(":/pdfplugins/editorplugin/create-freehand-curve.svg"), tr("Create &Freehand Curve"), this);
+    createFreehandCurveAction->setToolTip(tr("Draw a freehand line into the page itself"));
     QAction* createAcceptMarkAction = new QAction(QIcon(":/pdfplugins/editorplugin/create-yes-mark.svg"), tr("Create &Accept Mark"), this);
+    createAcceptMarkAction->setToolTip(tr("Put a check mark on the page"));
     QAction* createRejectMarkAction = new QAction(QIcon(":/pdfplugins/editorplugin/create-no-mark.svg"), tr("Create &Reject Mark"), this);
+    createRejectMarkAction->setToolTip(tr("Put a cross on the page"));
     QAction* createRectangleAction = new QAction(QIcon(":/pdfplugins/editorplugin/create-rectangle.svg"), tr("Create R&ectangle"), this);
+    createRectangleAction->setToolTip(tr("Drag a rectangle on the page"));
     QAction* createRoundedRectangleAction = new QAction(QIcon(":/pdfplugins/editorplugin/create-rounded-rectangle.svg"), tr("&Create Rounded Rectangle"), this);
+    createRoundedRectangleAction->setToolTip(tr("Drag a rectangle with rounded corners on the page"));
     QAction* createHorizontalLineAction = new QAction(QIcon(":/pdfplugins/editorplugin/create-horizontal-line.svg"), tr("Create &Horizontal Line"), this);
+    createHorizontalLineAction->setToolTip(tr("Drag a horizontal line on the page"));
     QAction* createVerticalLineAction = new QAction(QIcon(":/pdfplugins/editorplugin/create-vertical-line.svg"), tr("Create &Vertical Line"), this);
+    createVerticalLineAction->setToolTip(tr("Drag a vertical line on the page"));
     QAction* createLineAction = new QAction(QIcon(":/pdfplugins/editorplugin/create-line.svg"), tr("Create L&ine"), this);
+    createLineAction->setToolTip(tr("Drag a line in any direction on the page"));
     QAction* createDotAction = new QAction(QIcon(":/pdfplugins/editorplugin/create-dot.svg"), tr("Create &Dot"), this);
+    createDotAction->setToolTip(tr("Put a dot on the page"));
     QAction* createSvgImageAction = new QAction(QIcon(":/pdfplugins/editorplugin/create-svg-image.svg"), tr("Create &SVG Image"), this);
+    createSvgImageAction->setToolTip(tr("Put an image from a file on the page"));
     QAction* createMultipleElementsAction = new QAction(QIcon(":/pdfplugins/editorplugin/create-multiple.svg"), tr("Create &Multiple Elements"), this);
     QAction* undoAction = new QAction(QIcon(":/resources/undo.svg"), tr("&Undo"), this);
+    undoAction->setToolTip(tr("Take back the last change made by Edit Page Content"));
     QAction* redoAction = new QAction(QIcon(":/resources/redo.svg"), tr("&Redo"), this);
+    redoAction->setToolTip(tr("Repeat the change taken back by Undo"));
     QAction* clearAction = new QAction(QIcon(":/pdfplugins/editorplugin/clear.svg"), tr("Clear A&ll Graphics"), this);
+    clearAction->setToolTip(tr("Remove all text, images and lines of the pages being edited, the drawing of the page too. Undo brings them back."));
 
     activateAction->setObjectName("editortool_activateAction");
     createTextAction->setObjectName("editortool_createTextAction");
@@ -1102,7 +1118,7 @@ void EditorPlugin::updateDockWidget()
 
     m_editorWidget = new pdf::PDFPageContentEditorWidget(m_dataExchangeInterface->getMainWindow());
     m_editorWidget->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
-    m_dataExchangeInterface->getMainWindow()->addDockWidget(Qt::RightDockWidgetArea, m_editorWidget, Qt::Vertical);
+    pdf::PDFWidgetUtils::addPanel(m_dataExchangeInterface->getMainWindow(), Qt::RightDockWidgetArea, m_editorWidget);
     m_editorWidget->setFloating(false);
     m_editorWidget->setWindowTitle(tr("Editor Toolbox"));
     m_editorWidget->setScene(&m_scene);
