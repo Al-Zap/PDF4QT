@@ -46,6 +46,7 @@ private slots:
     void runItem();
     void geometry();
     void dropsDetected();
+    void dropsOfMarkersAtOnePlace();
     void runFormulas();
     void circuitTotals();
     void voltageDrop();
@@ -389,6 +390,73 @@ void TakeoffRunsTest::dropsDetected()
     // Fixtures touched by a polyline of the page
     QCOMPARE(PDFTakeoffRuns::findTouchedFixtures(items, 0, QPolygonF({ QPointF(90, 300), QPointF(210, 300) })).size(), size_t(2));
     QVERIFY(PDFTakeoffRuns::findTouchedFixtures(items, 1, QPolygonF({ QPointF(90, 300), QPointF(210, 300) })).empty());
+}
+
+void TakeoffRunsTest::dropsOfMarkersAtOnePlace()
+{
+    // A pole and its head are counted by two markers at the pole (fixture 0 at 100, 300),
+    // a handhole is counted on the run too
+    TestDocument test = createTestDocument();
+    PDFDocumentBuilder builder(&test.document);
+    auto createCount = [&](QPointF center, PDFReal size, const QString& type)
+    {
+        const PDFObjectReference marker = builder.createAnnotationCircle(test.page, QRectF(center - QPointF(size, size) * 0.5, QSizeF(size, size)), 1.0, Qt::yellow, Qt::black, "Alice", type, type);
+        PDFObjectFactory typeFactory;
+        typeFactory << type;
+        setEntry(builder, marker, "PDF4QT_FixtureType", typeFactory.takeObject());
+        return marker;
+    };
+    const PDFObjectReference head = createCount(QPointF(103, 302), 8.0, "Head");
+    const PDFObjectReference secondHead = createCount(QPointF(96, 298), 8.0, "Head");
+    const PDFObjectReference handhole = createCount(QPointF(150, 300), 12.0, "Handhole");
+    // A fixture next to the pole, 14 pt from it, is another place
+    const PDFObjectReference bollard = createCount(QPointF(114, 300), 12.0, "Bollard");
+    const PDFObjectReference run = addRun(builder, test.page, QPolygonF({ QPointF(100, 300), QPointF(200, 300) }));
+    const PDFObjectReference run2 = addRun(builder, test.page, QPolygonF({ QPointF(100, 300), QPointF(100, 400) }));
+    test.document = builder.build();
+
+    PDFTakeoffItem handholeItem;
+    handholeItem.id = "handhole";
+    handholeItem.name = "Handhole";
+    handholeItem.kind = PDFTakeoffItemKind::Count;
+    handholeItem.properties = { { "Drop", "No", QString() } };
+    assign(test.document, { handhole }, handholeItem);
+    assign(test.document, { run, run2 }, PDFTakeoffRuns::createRunItem("Conduit", QString()));
+    setInputs(test.document, { run, run2 }, { { "Circuit", "1", QString() } });
+
+    PDFMarkupsListItems items = PDFMarkupsList::collect(&test.document);
+    QVERIFY(PDFTakeoffRuns::isDropFixture(*findItem(items, head)));
+    QVERIFY(!PDFTakeoffRuns::isDropFixture(*findItem(items, handhole)));
+    QVERIFY(!PDFTakeoffRuns::isDropFixture(*findItem(items, run)));
+
+    // The pole with its two heads is one drop, the bollard and the second fixture the others;
+    // the handhole is no drop
+    const PDFMarkupsListItem* item = findItem(items, run);
+    QCOMPARE(item->drops, 3);
+    QCOMPARE(item->dropFixtures, std::vector<PDFObjectReference>({ test.fixtures[0], test.fixtures[1], bollard }));
+
+    // The second run of the circuit starts at the pole: none of its markers drops again
+    QCOMPARE(findItem(items, run2)->drops, 0);
+
+    // The Wire Run tool offers the same count
+    QCOMPARE(PDFTakeoffRuns::findTouchedFixtures(items, 0, QPolygonF({ QPointF(100, 300), QPointF(200, 300) })).size(), size_t(3));
+    QCOMPARE(PDFTakeoffRuns::findTouchedFixtures(items, 0, QPolygonF({ QPointF(100, 300), QPointF(100, 400) })).size(), size_t(1));
+
+    // Another circuit drops to the pole once
+    setInputs(test.document, { run2 }, { { "Circuit", "2", QString() } });
+    items = PDFMarkupsList::collect(&test.document);
+    QCOMPARE(findItem(items, run2)->drops, 1);
+
+    // Drop = Yes of the own value of the handhole marker makes it a drop
+    setInputs(test.document, { handhole }, { { "Drop", "Yes", QString() } });
+    items = PDFMarkupsList::collect(&test.document);
+    QCOMPARE(findItem(items, run)->drops, 4);
+
+    QVERIFY(PDFTakeoffRuns::isSamePlace(QRectF(0, 0, 12, 12), QRectF(2, 2, 8, 8)));
+    QVERIFY(PDFTakeoffRuns::isSamePlace(QRectF(0, 0, 12, 12), QRectF(6, 0, 12, 12)));
+    QVERIFY(!PDFTakeoffRuns::isSamePlace(QRectF(0, 0, 12, 12), QRectF(7, 0, 12, 12)));
+    QVERIFY(!PDFTakeoffRuns::isSamePlace(QRectF(0, 0, 12, 12), QRectF()));
+    Q_UNUSED(secondHead);
 }
 
 void TakeoffRunsTest::runFormulas()

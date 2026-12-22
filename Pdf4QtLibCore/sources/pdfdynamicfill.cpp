@@ -788,6 +788,22 @@ void PDFDynamicFill::addPolyline(QPolygonF polyline)
     clearRasters();
 }
 
+PDFReal PDFDynamicFill::getMinimalHoleArea(PDFReal scaleFactor)
+{
+    constexpr PDFReal MINIMAL_AREA = 40.0;
+    constexpr PDFReal MAXIMAL_AREA = 300.0;
+    constexpr PDFReal GROUND_AREA_SQUARE_FEET = 25.0;
+
+    if (scaleFactor <= 0.0)
+    {
+        return MAXIMAL_AREA;
+    }
+
+    // Feet on the ground of one unit of the page (1/72 inch)
+    const PDFReal feetPerUnit = scaleFactor / (72.0 * 12.0);
+    return qBound(MINIMAL_AREA, GROUND_AREA_SQUARE_FEET / (feetPerUnit * feetPerUnit), MAXIMAL_AREA);
+}
+
 PDFDynamicFill::Result PDFDynamicFill::findRegion(QPointF point, const Settings& settings) const
 {
     return findRegion(point, settings, { });
@@ -970,7 +986,6 @@ PDFDynamicFill::Result PDFDynamicFill::findRegionInWindow(QPointF point, const S
 
     PDFDynamicFillRegion region = PDFDynamicFillHelper::createRegion(grownTree);
 
-    // Small islands are not cut out (symbols, labels drawn by lines)
     PDFReal totalOuterArea = 0.0;
     for (const PDFDynamicFillRegion::Part& part : region.getParts())
     {
@@ -978,20 +993,34 @@ PDFDynamicFill::Result PDFDynamicFill::findRegionInWindow(QPointF point, const S
     }
     const PDFReal minimalHoleArea = qMax(settings.minimalHoleArea, settings.minimalHoleAreaRatio * totalOuterArea);
 
-    std::vector<PDFDynamicFillRegion::Part> parts = region.getParts();
-    for (PDFDynamicFillRegion::Part& part : parts)
-    {
-        part.holes.erase(std::remove_if(part.holes.begin(), part.holes.end(), [minimalHoleArea](const QPolygonF& hole) { return qAbs(PDFDynamicFillRegion::getSignedArea(hole)) < minimalHoleArea; }), part.holes.end());
-    }
-
     // Only the part around the point is the result (the growing cannot
     // create more parts, but the face can touch itself in a single point)
+    std::vector<PDFDynamicFillRegion::Part> parts = region.getParts();
     parts.erase(std::remove_if(parts.begin(), parts.end(), [&point](const PDFDynamicFillRegion::Part& part) { return part.outer.size() < 3 || !part.outer.containsPoint(point, Qt::OddEvenFill); }), parts.end());
 
     if (parts.empty())
     {
         result.status = Status::PointOnLine;
         return result;
+    }
+
+    // Small islands are not cut out (symbols, labels drawn by lines). They are
+    // counted, so the user is told about the area, which stays in the result.
+    for (PDFDynamicFillRegion::Part& part : parts)
+    {
+        auto isSmall = [&](const QPolygonF& hole)
+        {
+            const PDFReal area = qAbs(PDFDynamicFillRegion::getSignedArea(hole));
+            if (area >= minimalHoleArea)
+            {
+                return false;
+            }
+
+            ++result.ignoredIslandCount;
+            result.ignoredIslandArea += area;
+            return true;
+        };
+        part.holes.erase(std::remove_if(part.holes.begin(), part.holes.end(), isSmall), part.holes.end());
     }
 
     result.region.setParts(std::move(parts));

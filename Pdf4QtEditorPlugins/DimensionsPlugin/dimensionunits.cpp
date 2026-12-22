@@ -308,6 +308,30 @@ pdf::PDFReal DimensionScale::getScaleFactor() const
     return realLength / paperLength;
 }
 
+bool DimensionScale::hasSameRatio(const DimensionScale& other) const
+{
+    if (!isValid() || !other.isValid())
+    {
+        return false;
+    }
+
+    const pdf::PDFReal factor = getScaleFactor();
+    const pdf::PDFReal otherFactor = other.getScaleFactor();
+    return qAbs(factor - otherFactor) <= 1e-9 * qMax(qAbs(factor), qAbs(otherFactor));
+}
+
+DimensionScale DimensionScale::createEdited(const DimensionScale& original, const DimensionScale& edited)
+{
+    DimensionScale result = edited;
+    if (!original.getName().isEmpty() && original.isValid() && edited.isValid() &&
+        edited.getName().compare(original.getName(), Qt::CaseInsensitive) == 0 && !edited.hasSameRatio(original))
+    {
+        result.setName(QString());
+        result.setDescription(QString());
+    }
+    return result;
+}
+
 QString DimensionScale::getRatioText() const
 {
     return tr("%1 %2 = %3 %4").arg(formatScaleNumber(m_paperValue),

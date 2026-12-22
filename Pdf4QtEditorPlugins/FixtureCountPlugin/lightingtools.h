@@ -180,8 +180,9 @@ private:
     static void saveTakeoffSettings(const WireTakeoffSettings& settings);
 
     /// Assigns the run item of the takeoff to the new run with the circuit, the
-    /// conductors and the drops (fixtures not touched by the run are extra drops)
-    static void assignRunItem(pdf::PDFDocumentBuilder* builder, pdf::PDFObjectReference annotation, const QString& circuit, int conductors, int fixtures);
+    /// conductors and the extra drops (fixtures entered by the user above the
+    /// markers touched by the run, negative when the user entered fewer)
+    static void assignRunItem(pdf::PDFDocumentBuilder* builder, pdf::PDFObjectReference annotation, const QString& circuit, int conductors, int extraDrops);
 
     pdf::PDFWidget* m_widget;
     pdf::IPluginDataExchange* m_dataExchange;

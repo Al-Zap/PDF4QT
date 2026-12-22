@@ -36,10 +36,14 @@
 #endif
 
 #include "autoscaledialog.h"
+#include "scaledialog.h"
 
 #include <QtTest>
 #include <QComboBox>
+#include <QDoubleSpinBox>
 #include <QLabel>
+#include <QLineEdit>
+#include <QSignalBlocker>
 #include <QTableWidget>
 #include <QBuffer>
 #include <QPainter>
@@ -58,12 +62,17 @@ private slots:
     void parseImperialNotes();
     void parseMetricNotesAndRatios();
     void parseNotToScale();
+    void parseMisreadNotes();
     void titleBlockScale();
+    void detailsDoNotOutvoteThePlan();
+    void uncertainScales();
     void scaleBar();
     void scaleBarAlone();
     void notToScaleSheet();
     void rotatedPage();
     void dialog();
+    void dialogUncertainScales();
+    void scaleDialogPresetName();
     void normalizeRecognizedText();
     void recognizedNotes();
     void recognizedSheetDialog();
@@ -330,6 +339,53 @@ void SheetScaleTest::parseNotToScale()
     QVERIFY(PDFSheetScale::parseText("PLANTS NTSX").empty());
 }
 
+void SheetScaleTest::parseMisreadNotes()
+{
+    // The size of the paper after the scale is not the inches of the feet
+    QCOMPARE(parseSingle("SCALE: 1\" = 20' 24\"x36\"").getRatio(), 240.0);
+    QCOMPARE(parseSingle("SCALE: 1\" = 30' - 24x36").getRatio(), 360.0);
+    QCOMPARE(parseSingle("SCALE: 1\" = 30' - 24 X 36").getRatio(), 360.0);
+    QCOMPARE(parseSingle("SCALE: 1\" = 40' 36\" SHEET").getRatio(), 480.0);
+    QCOMPARE(parseSingle("SCALE: 3/4\" = 1'-6\"").getRatio(), 24.0);
+    QCOMPARE(parseSingle("1\" = 2' 6\"").getRatio(), 30.0);
+
+    // The number of a detail is not the whole inches of its scale
+    PDFSheetScale::Note note = parseSingle("DETAIL 5 1/2\" = 1'-0\"");
+    QCOMPARE(note.getRatio(), 24.0);
+    QCOMPARE(note.text, QString("1/2\" = 1'-0\""));
+    QCOMPARE(parseSingle("12 3/4\" = 1'-0\"").getRatio(), 16.0);
+    QCOMPARE(parseSingle("1 1/2\" = 1'-0\"").getRatio(), 8.0);
+    QCOMPARE(parseSingle("1-1/2\" = 1'-0\"").getRatio(), 8.0);
+
+    // Thousands separators of a ratio
+    note = parseSingle("SCALE: 1:1,000");
+    QCOMPARE(note.getRatio(), 1000.0);
+    QVERIFY(note.isRatio);
+    QCOMPARE(parseSingle("SCALE 1:2,500").getRatio(), 2500.0);
+    QCOMPARE(parseSingle("SCALE 1:2,5").getRatio(), 2.5);
+    QVERIFY(!parseSingle("SCALE: 1\" = 30'").isRatio);
+
+    // Vertical scales of profiles
+    for (const char* text : { "V. SCALE: 1\" = 5'", "V SCALE: 1\" = 5'", "VERT: 1\" = 5'", "V: 1\" = 5'", "1\" = 5' VERT.", "1\" = 5' (VERTICAL)", "SCALE: 1\" = 5' (V)" })
+    {
+        QVERIFY2(parseSingle(text).isVertical, text);
+    }
+    for (const char* text : { "H. SCALE: 1\" = 50'", "SCALE: 1\" = 50'", "1\" = 50' VIEW A", "HORIZ: 1\" = 50'" })
+    {
+        QVERIFY2(!parseSingle(text).isVertical, text);
+    }
+    const PDFSheetScale::Notes notes = PDFSheetScale::parseText("SCALE: H: 1\" = 50' V: 1\" = 5'");
+    QCOMPARE(notes.size(), size_t(2));
+    QVERIFY(!notes[0].isVertical);
+    QVERIFY(notes[1].isVertical);
+
+    // A note between the words of a sentence
+    QVERIFY(parseSingle("MOUNT AT 1\" = 1' OFFSET").isInSentence);
+    QVERIFY(!parseSingle("SITE PLAN 1\" = 30'").isInSentence);
+    QVERIFY(!parseSingle("1\" = 30' 2 SITE PLAN").isInSentence);
+    QVERIFY(!parseSingle("PLAN SCALE: 1\" = 30' NORTH").isInSentence);
+}
+
 void SheetScaleTest::titleBlockScale()
 {
     // Scale of the title block wins over the scales of the details; the details are reported
@@ -359,6 +415,105 @@ void SheetScaleTest::titleBlockScale()
     QVERIFY(!scales[1].proposed);
     QVERIFY(scales[1].notes.empty());
     QVERIFY(!scales[1].isNotToScale);
+}
+
+void SheetScaleTest::detailsDoNotOutvoteThePlan()
+{
+    // The scale of the title block and four details of another scale: the number
+    // of the notes does not decide, the title block is the scale of the sheet
+    PDFDocumentBuilder builder;
+    QByteArray content = "BT /F1 9 Tf 1010 90 Td (SCALE: 1\" = 30') Tj ET\n";
+    for (int i = 0; i < 4; ++i)
+    {
+        content += QString("BT /F1 12 Tf %1 300 Td (POLE BASE DETAIL %2) Tj ET\nBT /F1 9 Tf %1 285 Td (SCALE: 3/4\" = 1'-0\") Tj ET\n").arg(100 + i * 200).arg(i + 1).toLatin1();
+    }
+    addPage(&builder, QRectF(0, 0, 1224, 792), content);
+
+    // A plan and two enlarged plans, none of them in the title block: the user chooses
+    addPage(&builder, QRectF(0, 0, 1224, 792), "BT /F1 9 Tf 200 500 Td (SCALE: 1\" = 40') Tj ET\n"
+                                               "BT /F1 9 Tf 200 285 Td (SCALE: 1\" = 20') Tj ET\n"
+                                               "BT /F1 9 Tf 500 285 Td (SCALE: 1\" = 20') Tj ET\n");
+
+    // The title block says not to scale, the scale belongs to a detail
+    addPage(&builder, QRectF(0, 0, 1224, 792), "BT /F1 9 Tf 1010 90 Td (SCALE: NTS) Tj ET\n"
+                                               "BT /F1 9 Tf 200 285 Td (SCALE: 1/2\" = 1'-0\") Tj ET\n");
+
+    const PDFDocument document = builder.build();
+    const PDFSheetScale::SheetScales scales = PDFSheetScale::findSheetScales(&document, getTextLayouts(document));
+    QCOMPARE(scales.size(), size_t(3));
+
+    QVERIFY(scales[0].getProposedNote());
+    QCOMPARE(scales[0].getProposedNote()->getRatio(), 360.0);
+    QVERIFY(scales[0].hasMoreScales);
+    QVERIFY(scales[0].isReliable());
+
+    QVERIFY(scales[1].getProposedNote());
+    QVERIFY(scales[1].isAmbiguous);
+    QVERIFY(!scales[1].isReliable());
+
+    QVERIFY(!scales[2].proposed);
+    QVERIFY(scales[2].isNotToScale);
+    QVERIFY(scales[2].hasMoreScales);
+    QCOMPARE(scales[2].notes.size(), size_t(2));
+}
+
+void SheetScaleTest::uncertainScales()
+{
+    auto createNote = [](const QString& text, bool isInTitleBlock)
+    {
+        PDFSheetScale::Note note = parseSingle(text);
+        note.isInTitleBlock = isInTitleBlock;
+        return note;
+    };
+    auto createScaleBar = [](PDFReal feetPerInch)
+    {
+        PDFSheetScale::Note note;
+        note.kind = PDFSheetScale::Kind::ScaleBar;
+        note.paperValue = 1.0;
+        note.paperUnit = "in";
+        note.realValue = feetPerInch;
+        note.realUnit = "ft";
+        return note;
+    };
+
+    // A reduced print: the title block says 1" = 30', the scale bar measures 1" = 60'
+    PDFSheetScale::SheetScale scale = PDFSheetScale::proposeScale({ createNote("SCALE: 1\" = 30'", true), createScaleBar(60.0) });
+    QCOMPARE(scale.getProposedNote()->getRatio(), 360.0);
+    QVERIFY(scale.isContradictedByScaleBar);
+    QVERIFY(!scale.isConfirmedByScaleBar);
+    QVERIFY(!scale.isReliable());
+
+    // A scale bar of the same scale confirms the note, the bar of a detail does not contradict it
+    scale = PDFSheetScale::proposeScale({ createNote("SCALE: 1\" = 30'", true), createScaleBar(30.0), createScaleBar(4.0) });
+    QVERIFY(scale.isConfirmedByScaleBar);
+    QVERIFY(!scale.isContradictedByScaleBar);
+    QVERIFY(scale.isReliable());
+
+    // A scale bar wins over a note without a label, a note after a label over a scale bar
+    scale = PDFSheetScale::proposeScale({ createNote("1\" = 30'", false), createScaleBar(60.0) });
+    QCOMPARE(scale.getProposedNote()->kind, PDFSheetScale::Kind::ScaleBar);
+    scale = PDFSheetScale::proposeScale({ createNote("SCALE: 1\" = 30'", false), createScaleBar(60.0) });
+    QCOMPARE(scale.getProposedNote()->kind, PDFSheetScale::Kind::Scale);
+    QVERIFY(scale.isContradictedByScaleBar);
+
+    // A note of a sentence is weak, also in the title block; any other note wins over it
+    scale = PDFSheetScale::proposeScale({ createNote("MOUNT AT 1\" = 1' OFFSET", true) });
+    QVERIFY(scale.getProposedNote());
+    QVERIFY(scale.isWeak);
+    QVERIFY(!scale.isReliable());
+    scale = PDFSheetScale::proposeScale({ createNote("MOUNT AT 1\" = 1' OFFSET", true), createNote("1\" = 30'", false) });
+    QCOMPARE(scale.getProposedNote()->getRatio(), 360.0);
+    QVERIFY(scale.isReliable());
+
+    // Two notes of the same scale are one scale
+    scale = PDFSheetScale::proposeScale({ createNote("SCALE: 1\" = 30'", false), createNote("SCALE: 1\" = 30'-0\"", false) });
+    QVERIFY(scale.isReliable());
+    QVERIFY(!scale.hasMoreScales);
+
+    // The title block has a scale and a detail is not to scale
+    scale = PDFSheetScale::proposeScale({ createNote("SCALE: 1\" = 30'", true), createNote("SCALE: NTS", false) });
+    QVERIFY(scale.isReliable());
+    QVERIFY(!scale.isNotToScale);
 }
 
 void SheetScaleTest::scaleBar()
@@ -474,10 +629,11 @@ void SheetScaleTest::dialog()
     {
         AutoScaleDialog::Sheet sheet;
         sheet.pageIndex = pageIndex;
+        // The first note is in the title block
         PDFSheetScale::Notes notes = PDFSheetScale::parseText(text);
-        for (PDFSheetScale::Note& note : notes)
+        if (!notes.empty())
         {
-            note.isInTitleBlock = true;
+            notes.front().isInTitleBlock = true;
         }
         sheet.scale = PDFSheetScale::proposeScale(std::move(notes));
         return sheet;
@@ -544,6 +700,198 @@ void SheetScaleTest::dialog()
     QCOMPARE(spy.front().front().value<PDFInteger>(), PDFInteger(3));
 }
 
+void SheetScaleTest::dialogUncertainScales()
+{
+    using pdfplugin::AutoScaleDialog;
+
+    auto createSheet = [](PDFInteger pageIndex, QString text, bool isInTitleBlock)
+    {
+        AutoScaleDialog::Sheet sheet;
+        sheet.pageIndex = pageIndex;
+        PDFSheetScale::Notes notes = PDFSheetScale::parseText(text);
+        if (!notes.empty())
+        {
+            notes.front().isInTitleBlock = isInTitleBlock;
+        }
+        sheet.scale = PDFSheetScale::proposeScale(std::move(notes));
+        return sheet;
+    };
+
+    const QLocale locale;
+    QLocale::setDefault(QLocale(QLocale::English, QLocale::UnitedStates));
+
+    std::vector<AutoScaleDialog::Sheet> sheets;
+    // 0: two plans of different scales, none in the title block
+    sheets.push_back(createSheet(0, "SCALE: 1\" = 40' ENLARGED PLAN SCALE: 1\" = 20'", false));
+    // 1: the user has calibrated the sheet (a reduced print), the note differs
+    sheets.push_back(createSheet(1, "SCALE: 1\" = 30'", true));
+    sheets.back().currentScale = DimensionScale(1.0, "in", 60.0, "ft");
+    sheets.back().isCurrentScaleSet = true;
+    sheets.back().isCurrentScaleOfSheet = true;
+    // 2: the scale of the whole document differs from the note of the sheet
+    sheets.push_back(createSheet(2, "SCALE: 1\" = 30'", true));
+    sheets.back().currentScale = DimensionScale(1.0, "in", 20.0, "ft");
+    sheets.back().isCurrentScaleSet = true;
+    // 3: a ratio of a plan in feet
+    sheets.push_back(createSheet(3, "SCALE: 1:20", true));
+    // 4: the title block is not to scale, a detail has a scale
+    sheets.push_back(createSheet(4, "SCALE: NTS DETAIL SCALE: 1/2\" = 1'-0\"", true));
+    // 5: a note of a sentence
+    sheets.push_back(createSheet(5, "MOUNT AT 1\" = 1' OFFSET", false));
+    // 6: a ratio, which is not an engineering scale
+    sheets.push_back(createSheet(6, "SCALE: 1:250", true));
+
+    AutoScaleDialog dialog(nullptr, sheets);
+    QTableWidget* table = dialog.getTable();
+    auto getStatus = [table](int row) { return table->item(row, AutoScaleDialog::StatusColumn)->text(); };
+    const QColor warningColor(192, 0, 0);
+
+    // Equally likely scales: nothing is selected, both are offered
+    QCOMPARE(dialog.getScaleComboBox(0)->currentIndex(), 0);
+    QCOMPARE(dialog.getScaleComboBox(0)->count(), 3);
+    QVERIFY2(getStatus(0).contains("equally likely"), qPrintable(getStatus(0)));
+    QCOMPARE(table->item(0, AutoScaleDialog::StatusColumn)->foreground().color(), warningColor);
+
+    // The own scale of the sheet is kept, the scale of the document is replaced
+    QCOMPARE(dialog.getScaleComboBox(1)->currentIndex(), 0);
+    QVERIFY2(getStatus(1).contains("its own scale"), qPrintable(getStatus(1)));
+    QCOMPARE(table->item(1, AutoScaleDialog::StatusColumn)->foreground().color(), warningColor);
+    QCOMPARE(dialog.getScaleComboBox(2)->currentIndex(), 1);
+
+    // 1:20 is offered as a ratio and as 1 in = 20 ft
+    QCOMPARE(dialog.getScaleComboBox(3)->currentIndex(), 0);
+    QCOMPARE(dialog.getScaleComboBox(3)->count(), 3);
+    QVERIFY2(getStatus(3).contains("1 in = 20 ft"), qPrintable(getStatus(3)));
+    QCOMPARE(table->item(3, AutoScaleDialog::FoundColumn)->text(), QString("1:20"));
+
+    // The scale of a detail is not selected on a sheet not to scale
+    QCOMPARE(dialog.getScaleComboBox(4)->currentIndex(), 0);
+    QCOMPARE(dialog.getScaleComboBox(4)->count(), 2);
+    QVERIFY2(getStatus(4).startsWith("Not to scale"), qPrintable(getStatus(4)));
+
+    QCOMPARE(dialog.getScaleComboBox(5)->currentIndex(), 0);
+    QVERIFY2(getStatus(5).contains("sentence"), qPrintable(getStatus(5)));
+
+    QCOMPARE(dialog.getScaleComboBox(6)->currentIndex(), 1);
+    QCOMPARE(dialog.getScaleComboBox(6)->count(), 2);
+
+    // Only the certain scales are applied without a choice
+    std::vector<std::pair<PDFInteger, DimensionScale>> chosen = dialog.getChosenScales();
+    QCOMPARE(chosen.size(), size_t(2));
+    QCOMPARE(chosen[0].first, PDFInteger(2));
+    QCOMPARE(chosen[0].second.getScaleFactor(), 360.0);
+    QCOMPARE(chosen[1].first, PDFInteger(6));
+
+    QLabel* summary = dialog.findChild<QLabel*>("autoScaleSummaryLabel");
+    QVERIFY(summary);
+    QVERIFY2(summary->text().contains("The scale of 3 sheet(s) is not certain"), qPrintable(summary->text()));
+
+    // The reading in feet chosen
+    dialog.getScaleComboBox(3)->setCurrentIndex(2);
+    chosen = dialog.getChosenScales();
+    QCOMPARE(chosen.size(), size_t(3));
+    QCOMPARE(chosen[1].first, PDFInteger(3));
+    QCOMPARE(chosen[1].second.getScaleFactor(), 240.0);
+    QCOMPARE(chosen[1].second.getRealUnitId(), QByteArray("ft"));
+    QVERIFY(summary->text().contains("The scale of 2 sheet(s) is not certain"));
+
+    // A metric user and a sheet without feet: the ratio is the scale
+    QLocale::setDefault(QLocale(QLocale::German, QLocale::Germany));
+    QVERIFY(!AutoScaleDialog::isRatioInFeetPossible(sheets[3].scale));
+    PDFSheetScale::Notes notes = PDFSheetScale::parseText("SCALE: 1:20 DETAIL SCALE: 1\" = 1'");
+    notes.front().isInTitleBlock = true;
+    QVERIFY(AutoScaleDialog::isRatioInFeetPossible(PDFSheetScale::proposeScale(notes)));
+
+    QLocale::setDefault(locale);
+}
+
+void SheetScaleTest::scaleDialogPresetName()
+{
+    // Custom Scale opened with the scale of the sheet, which is a preset. The ratio
+    // is changed for this job - the result must not be saved under the name
+    // of the preset, every later job would get the changed scale.
+    const DimensionScale preset(1.0, "in", 20.0, "ft", QString("Engineering 1 in = 20 ft"), QString("Site plans"));
+
+    {
+        ScaleDialog dialog(nullptr, preset, ScaleDialog::Mode::Edit);
+        QLineEdit* nameEdit = dialog.findChild<QLineEdit*>("nameEdit");
+        QLineEdit* descriptionEdit = dialog.findChild<QLineEdit*>("descriptionEdit");
+        QDoubleSpinBox* realValueSpinBox = dialog.findChild<QDoubleSpinBox*>("realValueSpinBox");
+        QVERIFY(nameEdit && descriptionEdit && realValueSpinBox);
+
+        // Untouched dialog returns the preset
+        QCOMPARE(nameEdit->text(), preset.getName());
+        QCOMPARE(dialog.getScale().getName(), preset.getName());
+        QVERIFY(dialog.getScale().hasSameRatio(preset));
+
+        realValueSpinBox->setValue(40.0);
+        QVERIFY(nameEdit->text().isEmpty());
+        QVERIFY(descriptionEdit->text().isEmpty());
+        QVERIFY(nameEdit->placeholderText().contains(preset.getName()));
+
+        DimensionScale scale = dialog.getScale();
+        QVERIFY(scale.isValid());
+        QVERIFY(scale.getName().isEmpty());
+        QVERIFY(qFuzzyCompare(scale.getScaleFactor(), 480.0));
+
+        // The ratio set back is the preset again
+        realValueSpinBox->setValue(20.0);
+        QCOMPARE(nameEdit->text(), preset.getName());
+        QCOMPARE(descriptionEdit->text(), preset.getDescription());
+        QVERIFY(nameEdit->placeholderText().isEmpty());
+        QCOMPARE(dialog.getScale().getName(), preset.getName());
+
+        // A new name is a new preset
+        realValueSpinBox->setValue(40.0);
+        nameEdit->setText("Engineering 1 in = 40 ft");
+        realValueSpinBox->setValue(50.0);
+        scale = dialog.getScale();
+        QCOMPARE(scale.getName(), QString("Engineering 1 in = 40 ft"));
+        QVERIFY(qFuzzyCompare(scale.getScaleFactor(), 600.0));
+
+        // The name of the preset typed again by the user replaces the preset
+        nameEdit->setText(preset.getName());
+        QCOMPARE(dialog.getScale().getName(), preset.getName());
+    }
+
+    {
+        // The same ratio in other units keeps the name
+        ScaleDialog dialog(nullptr, preset, ScaleDialog::Mode::Edit);
+        QComboBox* realUnitComboBox = dialog.findChild<QComboBox*>("realUnitComboBox");
+        QDoubleSpinBox* realValueSpinBox = dialog.findChild<QDoubleSpinBox*>("realValueSpinBox");
+        QLineEdit* nameEdit = dialog.findChild<QLineEdit*>("nameEdit");
+        QVERIFY(realUnitComboBox && realValueSpinBox && nameEdit);
+
+        const int inchIndex = realUnitComboBox->findData(QByteArray("in"));
+        QVERIFY(inchIndex != -1);
+        QSignalBlocker blocker(realValueSpinBox);
+        realValueSpinBox->setValue(240.0);
+        blocker.unblock();
+        realUnitComboBox->setCurrentIndex(inchIndex);
+        QCOMPARE(nameEdit->text(), preset.getName());
+        QCOMPARE(dialog.getScale().getName(), preset.getName());
+    }
+
+    {
+        // A scale shown rounded by the dialog is not a changed scale
+        const DimensionScale fine(0.09375, "in", 1.0, "ft", QString("Architectural 3/32 in = 1 ft"));
+        ScaleDialog dialog(nullptr, fine, ScaleDialog::Mode::Edit);
+        QCOMPARE(dialog.getScale().getName(), fine.getName());
+    }
+
+    {
+        // A scale without a name stays without it, a typed name is kept
+        ScaleDialog dialog(nullptr, DimensionScale(1.0, "in", 20.0, "ft"), ScaleDialog::Mode::Edit);
+        QLineEdit* nameEdit = dialog.findChild<QLineEdit*>("nameEdit");
+        QDoubleSpinBox* realValueSpinBox = dialog.findChild<QDoubleSpinBox*>("realValueSpinBox");
+        QVERIFY(nameEdit && realValueSpinBox);
+        nameEdit->setText("Mine");
+        realValueSpinBox->setValue(40.0);
+        QCOMPARE(dialog.getScale().getName(), QString("Mine"));
+        QVERIFY(nameEdit->placeholderText().isEmpty());
+    }
+}
+
 void SheetScaleTest::normalizeRecognizedText()
 {
     QCOMPARE(PDFSheetScale::normalizeRecognizedText("SCALE: l\" = 4O'-O\""), QString("SCALE: 1\" = 40'-0\""));
@@ -551,6 +899,15 @@ void SheetScaleTest::normalizeRecognizedText()
     QCOMPARE(PDFSheetScale::normalizeRecognizedText("SCALE: AS NOTED"), QString("SCALE: AS NOTED"));
     QCOMPARE(PDFSheetScale::normalizeRecognizedText("NOTES: SITE LIGHTING"), QString("NOTES: SITE LIGHTING"));
     QCOMPARE(PDFSheetScale::parseText(PDFSheetScale::normalizeRecognizedText("SCALE: l\" = 4O'-O\"")).front().getRatio(), 480.0);
+
+    // A dash read for the equal sign, only in a scale
+    QCOMPARE(PDFSheetScale::normalizeRecognizedText("SCALE: 1\" - 30'"), QString("SCALE: 1\" = 30'"));
+    QCOMPARE(PDFSheetScale::normalizeRecognizedText("l\" - 4O'-O\""), QString("1\" = 40'-0\""));
+    QCOMPARE(PDFSheetScale::normalizeRecognizedText("SCALE 1/8\" - 1'-O\""), QString("SCALE 1/8\" = 1'-0\""));
+    QCOMPARE(PDFSheetScale::normalizeRecognizedText("MIN. COVER 18\" - 24\""), QString("MIN. COVER 18\" - 24\""));
+    QCOMPARE(PDFSheetScale::normalizeRecognizedText("POLE 6\" - 8' LONG"), QString("POLE 6\" - 8' LONG"));
+    QVERIFY(PDFSheetScale::parseText(PDFSheetScale::normalizeRecognizedText("MIN. COVER 18\" - 24\"")).empty());
+    QVERIFY(PDFSheetScale::parseText(PDFSheetScale::normalizeRecognizedText("POLE 6\" - 8' LONG")).empty());
 }
 
 void SheetScaleTest::recognizedNotes()

@@ -66,7 +66,9 @@ public:
 
     virtual ~ScaleDialog() override;
 
-    /// Returns the scale defined by the dialog
+    /// Returns the scale defined by the dialog. A scale with the name of the
+    /// scale the dialog was opened with, but with another ratio, has no name
+    /// (\p DimensionScale::createEdited), so it does not replace the preset.
     DimensionScale getScale() const;
 
     /// Shows the choice, whether the scale applies to all sheets (pages)
@@ -91,6 +93,13 @@ private:
     void initializeUnitComboBox(QComboBox* comboBox, const QByteArray& currentUnitId);
     void updateResultLabel();
 
+    /// The name of a preset is removed from the dialog, when its ratio is changed,
+    /// and returned, when the ratio is set back
+    void updatePresetName();
+
+    /// Returns the scale of the widgets
+    DimensionScale getWidgetScale() const;
+
     /// Resizes the dialog, so all its rows are readable
     void updateDialogSize();
 
@@ -107,6 +116,12 @@ private:
     pdf::PDFReal m_measuredLength;
 
     DimensionUnits m_lengthUnits;
+
+    /// Scale the dialog was opened with
+    DimensionScale m_originalScale;
+
+    /// The name of the original scale was removed, because its ratio was changed
+    bool m_isPresetNameRemoved = false;
 
     /// Choice of the sheets, to which the scale applies, it exists only,
     /// when it was requested by setApplyToSheetChoice

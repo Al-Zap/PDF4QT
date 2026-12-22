@@ -41,8 +41,11 @@ struct PDFOCRResolvedModelSet;
 /// Scales of the sheets read from the drawing text ("Auto Scale"): scale notes
 /// like SCALE: 1" = 30'-0", 1/8" = 1'-0", 1 inch = 50 ft., 1:100, and graphic
 /// scale bars, whose numbers are a text (0 15 30 60 FEET). The scale proposed
-/// for a sheet is the scale of the title block or the scale written by the most
-/// notes, confirmed by a scale bar; sheets marked NOT TO SCALE are recognized.
+/// for a sheet is the scale of its best note (title block, then a note after a
+/// SCALE label, then other notes), a scale bar confirms it. The number of the notes
+/// does not decide, so the details do not outvote the plan; scales of the same
+/// weight, a scale bar measuring another scale (a reduced print) and a note inside
+/// of a sentence are reported and the user chooses. Sheets marked NOT TO SCALE are recognized.
 class PDF4QTLIBCORESHARED_EXPORT PDFSheetScale
 {
 public:
@@ -71,6 +74,8 @@ public:
         bool isInTitleBlock = false;    ///< The note is in the title block of the displayed page
         bool isVertical = false;        ///< Vertical scale of a profile (VERT. SCALE), not a scale of the plan
         bool isRecognized = false;      ///< The note was read by OCR from a sheet without text
+        bool isRatio = false;           ///< The note is written as a ratio (1:20), which is 1" = 20' on some plans drawn in feet
+        bool isInSentence = false;      ///< The note has no label and words on both sides (MOUNT AT 1" = 1' OFFSET), it is hardly the scale of the sheet
 
         /// Returns true, if the note defines a usable scale
         bool isValid() const { return kind != Kind::NotToScale && paperValue > 0.0 && realValue > 0.0 && !paperUnit.isEmpty() && !realUnit.isEmpty(); }
@@ -89,8 +94,14 @@ public:
         bool isNotToScale = false;      ///< Sheet is marked not to scale and has no scale
         bool hasMoreScales = false;     ///< Sheet has notes of more different scales (details)
         bool isConfirmedByScaleBar = false;   ///< A scale bar of the sheet has the proposed scale
+        bool isAmbiguous = false;       ///< Another scale of the sheet is as likely as the proposed one (two plans, a sheet of details)
+        bool isContradictedByScaleBar = false;  ///< A scale bar of the sheet measures another scale than the proposed note (a reduced print)
+        bool isWeak = false;            ///< The proposed note is a part of a sentence and no scale bar confirms it
 
         const Note* getProposedNote() const { return proposed ? &notes[*proposed] : nullptr; }
+
+        /// Returns true, if the proposed scale can be used without a decision of the user
+        bool isReliable() const { return proposed && !isAmbiguous && !isContradictedByScaleBar && !isWeak; }
     };
     using SheetScales = std::vector<SheetScale>;
 
@@ -139,7 +150,9 @@ public:
 
     /// Corrects the frequent errors of the recognition of a scale note: the letter O next
     /// to a digit, a quote or a dash is a zero, the letters l and I before a quote are a one
-    /// (1" = 4O'-O" is 1" = 40'-0"). Other characters are not changed, the length stays.
+    /// (1" = 4O'-O" is 1" = 40'-0"), a dash between inches and feet is the equal sign only
+    /// in a note starting the line or following a SCALE label (MIN. COVER 18" - 24" and
+    /// POLE 6" - 8' LONG are not scales). Other characters are not changed, the length stays.
     static QString normalizeRecognizedText(const QString& text);
 
     /// Returns true, if the two ratios are the same scale (within 1 %)

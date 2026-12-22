@@ -1204,6 +1204,51 @@ bool PDFAnnotationManipulator::setEditablePoints(PDFDocumentBuilder* builder, PD
     return true;
 }
 
+bool PDFAnnotationManipulator::setCutouts(PDFDocumentBuilder* builder, PDFObjectReference annotation, const std::vector<std::vector<QPointF>>& cutouts)
+{
+    if (!builder || !annotation.isValid())
+    {
+        return false;
+    }
+
+    const PDFAnnotationPtr parsedAnnotation = PDFAnnotation::parse(builder->getStorage(), annotation);
+    if (!parsedAnnotation || parsedAnnotation->getType() != AnnotationType::Polygon)
+    {
+        return false;
+    }
+
+    PDFObjectFactory factory;
+    factory.beginDictionary();
+    factory.beginDictionaryItem(PDFPolygonalGeometryAnnotation::CUTOUTS_KEY);
+    if (cutouts.empty())
+    {
+        factory << nullptr;
+    }
+    else
+    {
+        factory.beginArray();
+        for (const std::vector<QPointF>& cutout : cutouts)
+        {
+            std::vector<PDFReal> coordinates;
+            coordinates.reserve(cutout.size() * 2);
+            for (const QPointF& point : cutout)
+            {
+                coordinates.push_back(point.x());
+                coordinates.push_back(point.y());
+            }
+            factory << coordinates;
+        }
+        factory.endArray();
+    }
+    factory.endDictionaryItem();
+    factory.endDictionary();
+    builder->mergeTo(annotation, factory.takeObject());
+
+    updateMeasurement(builder, annotation, parsedAnnotation.data());
+    builder->updateAnnotationAppearanceStreams(annotation);
+    return true;
+}
+
 QRectF PDFAnnotationManipulator::getPointsBoundingRectangle(const std::vector<QPointF>& points)
 {
     Q_ASSERT(!points.empty());

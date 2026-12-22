@@ -62,7 +62,10 @@ class AutoTakeoffController;
 /// the proposals and the pieces to keep, picks a takeoff item for each proposal
 /// (or a new item of the suggested name), and creates measured markups of the
 /// checked pieces. The selected row is shown on the sheet. The dialog is not
-/// modal, so the sheet can be zoomed and panned while reviewing.
+/// modal, so the sheet can be zoomed and panned while reviewing. Pieces, which
+/// would be taken twice, are listed, but not checked: the second line of a double
+/// line (two faces of a curb), and pieces measured by a markup already (created
+/// by an earlier pass).
 class AutoTakeoffDialog : public QDialog
 {
     Q_OBJECT
@@ -108,6 +111,7 @@ public:
     QPushButton* getCreateButton() const { return m_createButton; }
     QLabel* getSummaryLabel() const { return m_summaryLabel; }
     QLabel* getScaleLabel() const { return m_scaleLabel; }
+    QLabel* getNoteLabel() const { return m_noteLabel; }
 
     /// Text of the quantity of a piece of a proposal in the units of the measurements
     QString getQuantityText(const pdf::PDFAutoTakeoffProposal& proposal, pdf::PDFReal value, const QPointF& point) const;
@@ -140,6 +144,7 @@ private:
     QDoubleSpinBox* m_minimalAreaSpinBox;
     QPushButton* m_findButton;
     QLabel* m_scaleLabel;
+    QLabel* m_noteLabel;
     QTreeWidget* m_treeWidget;
     QComboBox* m_itemComboBox;
     QLineEdit* m_newItemNameEdit;
