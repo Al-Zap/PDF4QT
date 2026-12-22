@@ -181,7 +181,7 @@ FixtureSimilarSearch::Result FixtureSimilarSearch::run(const Job& job, const pdf
             info.settings.threshold = std::min(info.settings.threshold, TAGGED_SYMBOL_THRESHOLD);
         }
 
-        info.sample = FixtureSymbolFinder::prepareSample(*sampleCompiledPage, samplePage, sampleRect, job.features, info.settings);
+        info.sample = FixtureSymbolFinder::prepareSample(*sampleCompiledPage, samplePage, sampleRect, job.features, info.settings, control);
         if (!info.sample.isValid())
         {
             ++result.invalidSampleCount;
