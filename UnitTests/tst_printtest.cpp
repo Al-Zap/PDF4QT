@@ -64,6 +64,7 @@ private slots:
     void pagePointToDevice();
 
     void printActualSizeToPdf();
+    void printStickyNoteToPdf();
     void printTilesToPdf();
     void drawPageForPrintingFitsPaper();
     void batchPrintsSetAtHalfSize();
@@ -439,6 +440,50 @@ void PrintTest::printActualSizeToPdf()
     QCOMPARE(image.pixelColor(176, int(ARCH_D_HEIGHT) - 136).rgb(), QColor(Qt::white).rgb());
     QCOMPARE(image.pixelColor(136, int(ARCH_D_HEIGHT) - 96).rgb(), QColor(Qt::white).rgb());
     QCOMPARE(image.pixelColor(136, int(ARCH_D_HEIGHT) - 176).rgb(), QColor(Qt::white).rgb());
+}
+
+void PrintTest::printStickyNoteToPdf()
+{
+    // Icon of a sticky note has the size of the page on the paper, it does not
+    // depend on the resolution of the printer
+    const QSizeF letter(612, 792);
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page = builder.appendPage(QRectF(QPointF(0, 0), letter));
+    builder.createAnnotationText(page, QRectF(300, 400, 20, 20), TextAnnotationIcon::Note, "Title", "Subject", "Contents", false);
+    PDFDocument document = builder.build();
+    ProxyFixture fixture(&document);
+
+    for (const int resolution : { 300, 1200 })
+    {
+        const QString fileName = m_directory.filePath(QString("note-%1.pdf").arg(resolution));
+        std::unique_ptr<QPrinter> printer(createPdfPrinter(fileName, QPageSize::Letter));
+        printer->setResolution(resolution);
+
+        PDFPrintSettings settings;
+        settings.scaleMode = PDFPrintSettings::ScaleMode::ActualSize;
+        const std::vector<PDFPrintSheet> sheets = PDFPrintLayout::layoutDocument(&document, { 0 }, letter, QRectF(QPointF(0, 0), letter), settings);
+        QVERIFY(pdfviewer::PDFPrintRenderer::print(printer.get(), sheets, &document, fixture.proxy(), true, []() { return true; }));
+        printer.reset();
+
+        PDFDocument printed = readDocument(fileName);
+        const QImage image = drawPage(&printed, 0);
+        QRect ink;
+        for (int y = 0; y < image.height(); ++y)
+        {
+            for (int x = 0; x < image.width(); ++x)
+            {
+                if (qGray(image.pixel(x, y)) < 250)
+                {
+                    ink |= QRect(x, y, 1, 1);
+                }
+            }
+        }
+
+        // The drawn icon is 32 x 32 points
+        const QRect expected(300, 792 - 432, 32, 32);
+        QVERIFY2(expected.adjusted(-2, -2, 2, 2).contains(ink) && ink.width() > 24 && ink.height() > 24,
+                 qPrintable(QString("%1 dpi: %2, %3, %4 x %5").arg(resolution).arg(ink.x()).arg(ink.y()).arg(ink.width()).arg(ink.height())));
+    }
 }
 
 void PrintTest::printTilesToPdf()

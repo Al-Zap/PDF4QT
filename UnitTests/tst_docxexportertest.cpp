@@ -82,6 +82,7 @@ private slots:
     void storedPackage();
     void textLayout();
     void graphicsBackground();
+    void rotatedTextIsPainted();
     void graphicsTurnedOff();
     void invalidPages();
     void exportToFile();
@@ -580,6 +581,75 @@ void DocxExporterTest::graphicsBackground()
     const DocxTestDocument docx = parseDocument(map.at(QStringLiteral("word/document.xml")));
     QVERIFY(docx.paragraphs.front().hasDrawing);
     QVERIFY(docx.find(QStringLiteral("Scanned text")));
+}
+
+void DocxExporterTest::rotatedTextIsPainted()
+{
+    auto stream = [](const QByteArray& dictionary, const QByteArray& content)
+    {
+        return "<< " + dictionary + " /Length " + QByteArray::number(qlonglong(content.size())) + " >>\nstream\n" + content + "\nendstream";
+    };
+
+    // Horizontal text is exported as a text (also an outlined one and a Type 3 font,
+    // whose glyphs are filled squares), vertical and angled labels are in the picture
+    const QByteArray content =
+        "BT /F1 20 Tf 72 720 Td (Horizontal) Tj ET\n"
+        "BT /F1 20 Tf 1 Tr 72 660 Td (Outlined) Tj ET\n"
+        "BT /F2 20 Tf 72 600 Td (AAA) Tj ET\n"
+        "BT /F1 20 Tf 0 1 -1 0 420 300 Tm (MATCHLINE) Tj ET\n"
+        "BT /F1 20 Tf 0.866 0.5 -0.5 0.866 100 300 Tm (Main Street) Tj ET\n";
+
+    const std::vector<QByteArray> objects = {
+        /* 1 */ "<< /Type /Catalog /Pages 2 0 R >>",
+        /* 2 */ "<< /Type /Pages /Kids [ 3 0 R ] /Count 1 >>",
+        /* 3 */ "<< /Type /Page /Parent 2 0 R /MediaBox [ 0 0 612 792 ] /Resources 5 0 R /Contents 4 0 R >>",
+        /* 4 */ stream("", content),
+        /* 5 */ "<< /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> /F2 6 0 R >> >>",
+        /* 6 */ "<< /Type /Font /Subtype /Type3 /FontBBox [ 0 0 1000 1000 ] /FontMatrix [ 0.001 0 0 0.001 0 0 ] /FirstChar 65 /LastChar 65 /Widths [ 1000 ]"
+                " /Encoding << /Type /Encoding /Differences [ 65 /A ] >> /CharProcs << /A 7 0 R >> /Resources << >> /ToUnicode 8 0 R >>",
+        /* 7 */ stream("", "1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f"),
+        /* 8 */ stream("", "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CMapType 2 def\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
+                           "1 beginbfchar\n<41> <0041>\nendbfchar\nendcmap\nend\nend"),
+        /* 9 */ "null",
+        /* 10 */ "null",
+        /* 11 */ "null",
+        /* 12 */ "<< /Title (Rotated) >>",
+    };
+
+    PDFDocumentReader reader(nullptr, nullptr, false, false);
+    PDFDocument document = reader.readFromBuffer(createPdf(objects));
+    const auto map = readZipArchiveMap(exportDocx(document, PDFDocxExportSettings(), { 0 }));
+
+    const DocxTestDocument docx = parseDocument(map.at(QStringLiteral("word/document.xml")));
+    QVERIFY(docx.find(QStringLiteral("Horizontal")));
+    QVERIFY(docx.find(QStringLiteral("Outlined")));
+    QVERIFY(docx.find(QStringLiteral("AAA")));
+    QVERIFY(!docx.find(QStringLiteral("M")));
+
+    QImage image;
+    QVERIFY(map.count(QStringLiteral("word/media/page1.png")));
+    QVERIFY(image.loadFromData(map.at(QStringLiteral("word/media/page1.png")), "PNG"));
+
+    // Rectangle in the points of the page (y going up)
+    auto isPainted = [&image](const QRect& rect)
+    {
+        const double scale = 150.0 / 72.0;
+        for (int x = int(rect.left() * scale); x < int((rect.left() + rect.width()) * scale); ++x)
+        {
+            for (int y = int((792 - rect.top() - rect.height()) * scale); y < int((792 - rect.top()) * scale); ++y)
+            {
+                if (image.pixelColor(x, y) != QColor(Qt::white))
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    QVERIFY(!isPainted(QRect(60, 590, 300, 160)));
+    QVERIFY(isPainted(QRect(400, 300, 25, 20)));
+    QVERIFY(isPainted(QRect(400, 390, 25, 20)));
+    QVERIFY(isPainted(QRect(95, 300, 30, 30)));
 }
 
 void DocxExporterTest::graphicsTurnedOff()

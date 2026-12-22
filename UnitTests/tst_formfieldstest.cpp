@@ -87,6 +87,8 @@ private slots:
     void flattenRemovesHiddenValuesAndScripts();
     void autocomplete();
     void commitPendingChanges();
+    void pendingChangesAppearance_data();
+    void pendingChangesAppearance();
     void typewriter();
     void recoveryCopy();
     void recoveryCopyLockedByOtherWindow();
@@ -1728,6 +1730,64 @@ void FormFieldsTest::commitPendingChanges()
     QCOMPARE(fieldValue(), QString("Hurst Lighting"));
 
     PDFFormFieldValueHistory::clear();
+}
+
+void FormFieldsTest::pendingChangesAppearance_data()
+{
+    QTest::addColumn<FormFieldsTestHelper::TextField>("textField");
+
+    QTest::newRow("text box") << FormFieldsTestHelper::TextField::TextBox;
+    QTest::newRow("combo box") << FormFieldsTestHelper::TextField::ComboBox;
+    QTest::newRow("list box") << FormFieldsTestHelper::TextField::ListBox;
+}
+
+void FormFieldsTest::pendingChangesAppearance()
+{
+    QFETCH(FormFieldsTestHelper::TextField, textField);
+
+    // Appearance of the field written while the field is edited must be the same
+    // as if the field was left - no frame, cursor or selection of the editor
+    auto changeValue = [textField](FormFixture& fixture)
+    {
+        QWidget* target = fixture.widget.getDrawWidget()->getWidget();
+        fixture.click(FormFieldsTestHelper::TEXT_FIELD.center());
+        if (textField == FormFieldsTestHelper::TextField::TextBox)
+        {
+            QTest::keyClick(target, Qt::Key_A, Qt::ControlModifier);
+            QTest::keyClicks(target, "Changed");
+            QTest::keyClick(target, Qt::Key_A, Qt::ControlModifier);
+        }
+        else
+        {
+            // The value is Hello in the combo box and World in the list box
+            QTest::keyClick(target, textField == FormFieldsTestHelper::TextField::ComboBox ? Qt::Key_Down : Qt::Key_Up);
+        }
+    };
+    auto getAppearanceContent = [](FormFixture& fixture)
+    {
+        const PDFDictionary* appearance = fixture.document->getDictionaryFromObject(fixture.appearance(fixture.widgetReference()));
+        const PDFObject normal = appearance ? fixture.document->getObject(appearance->get("N")) : PDFObject();
+        return normal.isStream() ? fixture.document->getDecodedStream(normal.getStream()) : QByteArray();
+    };
+
+    FormFixture leftField(FormFieldsTestHelper::createTextFieldDocument(textField, "/Tx BMC EMC", false));
+    const QByteArray originalContent = getAppearanceContent(leftField);
+    changeValue(leftField);
+    leftField.forms.setFocusToEditor(nullptr);
+    const QByteArray expectedContent = getAppearanceContent(leftField);
+    QVERIFY(!expectedContent.isEmpty());
+    QVERIFY(expectedContent != originalContent);
+
+    FormFixture editedField(FormFieldsTestHelper::createTextFieldDocument(textField, "/Tx BMC EMC", false));
+    changeValue(editedField);
+    editedField.forms.commitPendingChanges();
+    QVERIFY(editedField.forms.isFocused(editedField.widgetReference()));
+    QVERIFY(editedField.forms.isEditorDrawEnabled(editedField.widgetReference()));
+    QCOMPARE(getAppearanceContent(editedField), expectedContent);
+
+    // The field is left without another change
+    editedField.forms.setFocusToEditor(nullptr);
+    QCOMPARE(getAppearanceContent(editedField), expectedContent);
 }
 
 void FormFieldsTest::typewriter()

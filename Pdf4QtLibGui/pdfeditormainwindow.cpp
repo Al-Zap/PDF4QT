@@ -734,6 +734,7 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     setFocusProxy(m_programController->getPdfWidget());
 
     m_sidebarWidget = new PDFSidebarWidget(m_programController->getPdfWidget()->getDrawWidgetProxy(), m_programController->getTextToSpeech(), m_programController->getCertificateStore(), m_programController->getBookmarkManager(), m_programController->getSettings(), true, this);
+    connect(m_sidebarWidget, &PDFSidebarWidget::trustedCertificatesChanged, m_programController, &PDFProgramController::shareTrustedCertificates);
     if (PDFPageOrganizerUI* pageOrganizer = m_sidebarWidget->getPageOrganizer())
     {
         // Insert and split start in the folder of the document
@@ -2135,6 +2136,19 @@ void PDFEditorMainWindow::createToolChest()
     pdf::PDFToolManager* toolManager = m_programController->getToolManager();
     m_toolChestWidget = new PDFToolChestWidget(m_programController->getPdfWidget()->getDrawWidgetProxy(), toolManager, this);
     m_toolChestWidget->setEstimatingEnabled(false); // the prices are kept by PDF4QT Estimator
+    m_toolChestWidget->setMeasureProvider([this](pdf::PDFInteger pageIndex, QPointF point) -> pdf::PDFObject
+    {
+        for (pdf::PDFPlugin* plugin : m_programController->getPlugins())
+        {
+            pdf::PDFObject measure = plugin->getMeasureAt(pageIndex, point);
+            if (!measure.isNull())
+            {
+                return measure;
+            }
+        }
+        return pdf::PDFObject();
+    });
+    connect(m_toolChestWidget, &PDFToolChestWidget::statusMessageRequested, this, &PDFEditorMainWindow::setStatusBarMessage, Qt::QueuedConnection);
     if (m_markupsListWidget)
     {
         // The price library is kept in the tool chest, the estimate of the markups list uses it

@@ -411,17 +411,27 @@ void PDFEditorTabWindow::closeEvent(QCloseEvent* event)
 
         if (!editor->close())
         {
+            for (int i = 0; i < getEditorCount(); ++i)
+            {
+                getEditor(i)->getProgramController()->setWindowStateWritten(true);
+            }
             event->ignore();
             return;
         }
 
         m_tabWidget->removeTab(index);
         delete editor;
+
+        // The panels are arranged after the next start as in the current tab
+        for (int i = 0; i < getEditorCount(); ++i)
+        {
+            getEditor(i)->getProgramController()->setWindowStateWritten(false);
+        }
     }
 
     if (isFactorySettingsBeingRestored)
     {
-        // The other tabs have written their settings again
+        // The other tabs could have written their settings again
         QSettings settings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName());
         settings.clear();
     }

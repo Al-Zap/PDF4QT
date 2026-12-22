@@ -28,6 +28,7 @@
 #include "pdfencoding.h"
 #include "pdfpagestamper.h"
 #include "pdfannotation.h"
+#include "pdfannotationmanipulator.h"
 #include "pdfutils.h"
 
 #include <QJsonArray>
@@ -1182,6 +1183,13 @@ bool PDFMarkupLegend::writeLegend(PDFDocumentBuilder* builder,
                     {
                         return false;
                     }
+                }
+
+                if (PDFAnnotationManipulator::isAppearanceStreamShared(document, legend.annotation, existingForm))
+                {
+                    // Copies of a legend (on the other sheets) share its appearance stream,
+                    // but each of them shows the markups of its sheet
+                    existingForm = PDFObjectReference();
                 }
             }
         }

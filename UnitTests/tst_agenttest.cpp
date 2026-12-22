@@ -999,11 +999,20 @@ void AgentTest::editorTools()
         response = callTool(server, QStringLiteral("remove_count_markers"), QJsonObject({ { "page", 1 }, { "region", QJsonArray({ 0.0, 0.0, 0.1, 0.1 }) } }));
         QVERIFY2(getText(response).contains("1 count marker(s) removed"), qPrintable(getText(response)));
 
+        // Scale of the sheet for the measurements placed by the application (tool chest)
+        auto hasMeasure = [editor]()
+        {
+            const std::vector<pdf::PDFPlugin*> plugins = editor->getProgramController()->getPlugins();
+            return std::any_of(plugins.cbegin(), plugins.cend(), [](const pdf::PDFPlugin* plugin) { return !plugin->getMeasureAt(0, QPointF(100, 100)).isNull(); });
+        };
+        QVERIFY(!hasMeasure());
+
         // Scale of the sheet and a measurement in it (17 in wide sheet, 1 in = 20 ft)
         QVERIFY(getText(callTool(server, QStringLiteral("get_sheet_scale"), QJsonObject({ { "page", 1 } }))).contains("not calibrated"));
         response = callTool(server, QStringLiteral("set_sheet_scale"), QJsonObject({ { "page", 1 }, { "paper_value", 1 }, { "paper_unit", "in" }, { "real_value", 20 }, { "real_unit", "ft" } }));
         QVERIFY2(!response.value("result").toObject().value("isError").toBool(), qPrintable(getText(response)));
         QVERIFY(getText(callTool(server, QStringLiteral("get_sheet_scale"), QJsonObject({ { "page", 1 } }))).contains("this sheet"));
+        QVERIFY(hasMeasure());
         QVERIFY(callTool(server, QStringLiteral("set_sheet_scale"), QJsonObject({ { "page", 1 }, { "paper_value", 1 }, { "paper_unit", "inch" }, { "real_value", 20 }, { "real_unit", "ft" } })).value("result").toObject().value("isError").toBool());
 
         response = callTool(server, QStringLiteral("add_measurement"), QJsonObject({ { "page", 1 }, { "kind", "length" }, { "points", QJsonArray({ QJsonArray({ 0.1, 0.5 }), QJsonArray({ 0.6, 0.5 }) }) }, { "subject", "Trench" } }));

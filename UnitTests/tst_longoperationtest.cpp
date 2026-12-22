@@ -60,6 +60,7 @@ private slots:
 
     void runOnWorkerThread();
     void runKeepsEventsFlowing();
+    void busyDialogIsShown();
     void runRethrowsException();
     void runCancelled();
     void textLayoutsAreShared();
@@ -216,6 +217,53 @@ void LongOperationTest::runKeepsEventsFlowing()
 
     QVERIFY(operation.run([]() { QThread::msleep(600); }));
     QVERIFY2(timerTicks >= 5, qPrintable(QString::number(timerTicks)));
+}
+
+void LongOperationTest::busyDialogIsShown()
+{
+    QWidget parent;
+    parent.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&parent));
+
+    // Operation without a progress shows the dialog after the default delay
+    PDFLongOperation operation(&parent, "Title", "Working...");
+    QVERIFY(!PDFLongOperation::isAnyRunning());
+
+    bool isRunning = false;
+    bool isVisible = false;
+    std::atomic_bool finish = false;
+    QTimer timer;
+    timer.setInterval(20);
+    connect(&timer, &QTimer::timeout, &timer, [&]()
+    {
+        isRunning = PDFLongOperation::isAnyRunning();
+        const QProgressDialog* dialog = parent.findChild<QProgressDialog*>("PDFLongOperationProgressDialog");
+        if (dialog && dialog->isVisible())
+        {
+            isVisible = true;
+            finish = true;
+        }
+    });
+    timer.start();
+
+    QElapsedTimer elapsed;
+    elapsed.start();
+    QVERIFY(operation.run([&]()
+    {
+        while (!finish && elapsed.elapsed() < 5000)
+        {
+            QThread::msleep(10);
+        }
+    }));
+    QVERIFY(isRunning);
+    QVERIFY(isVisible);
+    QVERIFY(elapsed.elapsed() >= 300);
+    QVERIFY(!PDFLongOperation::isAnyRunning());
+
+    // A short operation shows no dialog
+    isVisible = false;
+    QVERIFY(operation.run([]() { QThread::msleep(100); }));
+    QVERIFY(!isVisible);
 }
 
 void LongOperationTest::runRethrowsException()

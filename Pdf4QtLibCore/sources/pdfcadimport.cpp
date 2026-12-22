@@ -123,6 +123,7 @@ struct PDFCadBlock
     QByteArray name;
     QPointF base;
     std::vector<PDFCadEntity> entities;
+    QString externalReference;  ///< File (or name) of the external drawing (xref), empty for the blocks of the drawing
 };
 
 struct PDFCadLayout
@@ -521,6 +522,12 @@ PDFOperationResult PDFCadImportReader::read(const QByteArray& data, PDFCadDrawin
                 PDFCadBlock block;
                 block.name = blockEntity.getString(2).trimmed().toUpper();
                 block.base = blockEntity.getPoint(10);
+                if (blockEntity.getInt(70) & 12)
+                {
+                    // External reference (4) or its overlay (8), the path of the drawing is in the code 1
+                    const QByteArray path = blockEntity.getString(1).trimmed();
+                    block.externalReference = drawing.decode(path.isEmpty() ? blockEntity.getString(2).trimmed() : path);
+                }
                 j = readEntities(pairs, j, block.entities, "ENDBLK");
                 if (!block.name.isEmpty())
                 {
@@ -611,7 +618,9 @@ public:
     const std::map<QString, int>& getLayerIndices() const { return m_layerIndices; }
     const std::vector<QString>& getLayerNames() const { return m_layerNames; }
 
-    const std::set<QByteArray>& getSkippedTypes() const { return m_skippedTypes; }
+    /// Returns the warnings about the objects, which were not drawn: kinds of objects,
+    /// which are not supported, and external drawings, whose content is not in the file
+    QStringList getWarnings() const;
 
     void setOperationControl(const PDFOperationControl* operationControl) { m_operationControl = operationControl; }
     bool isCancelled() const { return m_operationControl && m_operationControl->isOperationCancelled(); }
@@ -666,6 +675,7 @@ private:
     std::map<QString, int> m_layerIndices;
     std::vector<QString> m_layerNames;
     std::set<QByteArray> m_skippedTypes;
+    std::set<QString> m_missingReferences;
     int m_entityCounter = 0;
 
     int m_currentLayer = -1;
@@ -1356,8 +1366,9 @@ void PDFCadImportRenderer::drawEntity(const PDFCadEntity& entity, const Context&
     {
         drawMText(entity, context);
     }
-    else if (type == "INSERT")
+    else if (type == "INSERT" || (type == "ACAD_TABLE" && m_drawing.blocks.count(entity.getString(2).trimmed().toUpper())))
     {
+        // A table is drawn by its anonymous block
         drawInsert(entity, context);
     }
     else if (type == "DIMENSION")
@@ -1766,12 +1777,21 @@ void PDFCadImportRenderer::drawInsert(const PDFCadEntity& entity, const Context&
     if (it != m_drawing.blocks.cend() && context.depth < 16)
     {
         const PDFCadBlock& block = it->second;
+        if (block.entities.empty() && !block.externalReference.isEmpty())
+        {
+            m_missingReferences.insert(block.externalReference);
+        }
+
+        // The codes of the scale and of the array have another meaning in a table,
+        // its rotation is given by the direction of its rows
+        const bool isTable = entity.type == "ACAD_TABLE";
+        const QPointF tableDirection = entity.getPoint(11, QPointF(1.0, 0.0));
         const QPointF position = entity.getPoint(10);
-        const PDFReal scaleX = entity.getReal(41, 1.0);
-        const PDFReal scaleY = entity.getReal(42, 1.0);
-        const PDFReal rotation = qDegreesToRadians(entity.getReal(50, 0.0));
-        const int columns = qBound(1, entity.getInt(70, 1), 1000);
-        const int rows = qBound(1, entity.getInt(71, 1), 1000);
+        const PDFReal scaleX = isTable ? 1.0 : entity.getReal(41, 1.0);
+        const PDFReal scaleY = isTable ? 1.0 : entity.getReal(42, 1.0);
+        const PDFReal rotation = isTable ? std::atan2(tableDirection.y(), tableDirection.x()) : qDegreesToRadians(entity.getReal(50, 0.0));
+        const int columns = isTable ? 1 : qBound(1, entity.getInt(70, 1), 1000);
+        const int rows = isTable ? 1 : qBound(1, entity.getInt(71, 1), 1000);
         const PDFReal columnSpacing = entity.getReal(44, 0.0);
         const PDFReal rowSpacing = entity.getReal(45, 0.0);
 
@@ -1807,6 +1827,29 @@ void PDFCadImportRenderer::drawInsert(const PDFCadEntity& entity, const Context&
             drawText(attribute, context, true);
         }
     }
+}
+
+QStringList PDFCadImportRenderer::getWarnings() const
+{
+    QStringList warnings;
+
+    if (!m_skippedTypes.empty())
+    {
+        QStringList types;
+        for (const QByteArray& type : m_skippedTypes)
+        {
+            types << QString::fromLatin1(type);
+        }
+        warnings << PDFTranslationContext::tr("Some objects of the drawing were not drawn: %1.").arg(types.join(QStringLiteral(", ")));
+    }
+
+    if (!m_missingReferences.empty())
+    {
+        const QStringList references(m_missingReferences.cbegin(), m_missingReferences.cend());
+        warnings << PDFTranslationContext::tr("External drawings (xrefs) are not in the file and were not drawn: %1. Bind them in the CAD program and export the drawing again.").arg(references.join(QStringLiteral(", ")));
+    }
+
+    return warnings;
 }
 
 void PDFCadImportRenderer::drawHatch(const PDFCadEntity& entity, const Context& context)
@@ -2697,7 +2740,7 @@ PDFOperationResult PDFCadImport::importDxf(const QByteArray& data,
         }
         if (!bounds.isValid() && !(bounds.width() > 0.0 || bounds.height() > 0.0))
         {
-            return tr("The drawing has no visible objects.");
+            return QStringList(QStringList(tr("The drawing has no visible objects.")) + renderer.getWarnings()).join(QChar(' '));
         }
 
         const QSizeF drawingInches(std::max(bounds.width(), 1e-6) * unitInches, std::max(bounds.height(), 1e-6) * unitInches);
@@ -2872,14 +2915,9 @@ PDFOperationResult PDFCadImport::importDxf(const QByteArray& data,
     builder.setDocumentTitle(title);
     *document = builder.build();
 
-    if (warnings && !renderer.getSkippedTypes().empty())
+    if (warnings)
     {
-        QStringList types;
-        for (const QByteArray& type : renderer.getSkippedTypes())
-        {
-            types << QString::fromLatin1(type);
-        }
-        *warnings << tr("Some objects of the drawing were not drawn: %1.").arg(types.join(QStringLiteral(", ")));
+        *warnings << renderer.getWarnings();
     }
 
     return true;

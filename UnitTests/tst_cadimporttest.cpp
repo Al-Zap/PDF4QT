@@ -46,6 +46,7 @@ private slots:
     void modelSpace();
     void layoutWithViewport();
     void entitiesOfAllKinds();
+    void tablesAndExternalReferences();
     void invalidFiles();
     void documentCreator();
 
@@ -428,6 +429,59 @@ void CadImportTest::entitiesOfAllKinds()
     const PDFPage* page = document.getCatalog()->getPage(0);
     const QByteArray content = document.getDecodedStream(page->getContents().getStream());
     QVERIFY(content.contains(QByteArray("\xD8 4\xB0").toHex()));
+}
+
+void CadImportTest::tablesAndExternalReferences()
+{
+    const std::vector<std::pair<int, QString>> head = {
+        { 0, "SECTION" }, { 2, "HEADER" }, { 9, "$INSUNITS" }, { 70, "1" }, { 0, "ENDSEC" },
+        { 0, "SECTION" }, { 2, "BLOCKS" },
+        { 0, "BLOCK" }, { 2, "*T1" }, { 70, "1" }, { 10, "0" }, { 20, "0" },
+        { 0, "LINE" }, { 8, "0" }, { 10, "0" }, { 20, "0" }, { 11, "10" }, { 21, "0" },
+        { 0, "ENDBLK" },
+        { 0, "BLOCK" }, { 2, "CIVIL-BASE" }, { 70, "4" }, { 10, "0" }, { 20, "0" }, { 1, "..\\Base\\Civil.dwg" },
+        { 0, "ENDBLK" },
+        { 0, "ENDSEC" },
+        { 0, "SECTION" }, { 2, "ENTITIES" } };
+    const std::vector<std::pair<int, QString>> reference = {
+        { 0, "INSERT" }, { 8, "0" }, { 2, "CIVIL-BASE" }, { 10, "0" }, { 20, "0" } };
+    const std::vector<std::pair<int, QString>> objects = {
+        { 0, "LINE" }, { 8, "0" }, { 10, "0" }, { 20, "0" }, { 11, "50" }, { 21, "0" },
+        // The table is turned by its direction to the vertical, the codes 41 and 70 are not a scale and an array
+        { 0, "ACAD_TABLE" }, { 8, "0" }, { 2, "*T1" }, { 10, "30" }, { 20, "10" }, { 11, "0" }, { 21, "1" }, { 41, "5" }, { 70, "3" } };
+    const std::vector<std::pair<int, QString>> end = { { 0, "ENDSEC" }, { 0, "EOF" } };
+
+    std::vector<std::pair<int, QString>> codes = head;
+    codes.insert(codes.end(), reference.cbegin(), reference.cend());
+    codes.insert(codes.end(), objects.cbegin(), objects.cend());
+    codes.insert(codes.end(), end.cbegin(), end.cend());
+
+    PDFCadImportSettings settings;
+    settings.scale = "1:1";
+    settings.paperSize = QSizeF();
+    PDFDocument document;
+    QStringList warnings;
+    PDFOperationResult result = PDFCadImport::importDxf(dxf(codes), "Table", settings, &document, &warnings);
+    QVERIFY2(result, qPrintable(result.getErrorMessage()));
+
+    // The table is drawn by its block, the external drawing is reported by its file
+    QCOMPARE(warnings.size(), 1);
+    QVERIFY2(warnings.front().contains("Civil.dwg"), qPrintable(warnings.front()));
+    QVERIFY(!warnings.front().contains("ACAD_TABLE"));
+
+    const QImage image = renderPage(document, 0);
+    auto drawingPoint = [](PDFReal x, PDFReal y) { return QPointF(36.0 + x * 72.0, 36.0 + y * 72.0); };
+    QVERIFY(isDark(image, drawingPoint(30.0, 15.0), document, 0));
+    QVERIFY(isDark(image, drawingPoint(30.0, 19.0), document, 0));
+    QVERIFY(!isDark(image, drawingPoint(35.0, 10.0), document, 0));
+
+    // A drawing with nothing else than the external drawings says why it is empty
+    codes = head;
+    codes.insert(codes.end(), reference.cbegin(), reference.cend());
+    codes.insert(codes.end(), end.cbegin(), end.cend());
+    result = PDFCadImport::importDxf(dxf(codes), "Reference", settings, &document, &warnings);
+    QVERIFY(!result);
+    QVERIFY2(result.getErrorMessage().contains("Civil.dwg"), qPrintable(result.getErrorMessage()));
 }
 
 void CadImportTest::invalidFiles()

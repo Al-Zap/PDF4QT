@@ -32,6 +32,8 @@
 #include "pdfbookmarkmanager.h"
 #include "pdfrecoverymanager.h"
 #include "pdfpagetransform.h"
+#include "pdfcms.h"
+#include "pdfviewersettings.h"
 
 #include <QObject>
 #include <QAction>
@@ -65,7 +67,6 @@ class PDFDrawWidgetProxy;
 
 namespace pdfviewer
 {
-class PDFViewerSettings;
 class PDFUndoRedoManager;
 class PDFRecentFileManager;
 class PDFTextToSpeech;
@@ -488,7 +489,26 @@ public:
     /// (wheel zooms, middle button drags), a document is opened fitted to the window
     /// and the title of the window shows the name of the file.
     void setPlanNavigation(bool enabled);
+
+    /// Writes the geometry of the window and the state of its panels. Other settings are
+    /// written, when they are changed - the settings are shared by all windows (tabs), so a
+    /// closed window must not write its own copy over the changes made in the other windows.
     void writeSettings();
+
+    /// Sets, if the state of the panels is written by \p writeSettings
+    void setWindowStateWritten(bool written) { m_isWindowStateWritten = written; }
+
+    /// Changes the settings in all windows (tabs) of the application and writes them.
+    /// Settings, which each window has on its own (rendering options, last directory,
+    /// automatic bookmarks), are changed in the other windows only when they differ
+    /// from the settings of this window.
+    /// \param newSettings Settings
+    /// \param newColorManagementSettings Settings of the color management system
+    void changeSettings(const PDFViewerSettings::Settings& newSettings, const pdf::PDFCMSSettings& newColorManagementSettings);
+
+    /// Writes the trusted certificates of this window and uses them in all windows (tabs)
+    void shareTrustedCertificates();
+
     void resetSettings();
     void clearRecentFileHistory();
 
@@ -698,6 +718,19 @@ private:
     void loadPlugins();
     void readSettings(Settings settings);
 
+    /// Uses the settings in this window, nothing is written
+    void applySettings(const PDFViewerSettings::Settings& newSettings, const pdf::PDFCMSSettings& newColorManagementSettings);
+
+    /// Changes the written settings only, settings written by the other windows are kept
+    /// \param change Function changing the settings
+    void changeWrittenSettings(const std::function<void(PDFViewerSettings&)>& change) const;
+
+    /// Writes the lists of the enabled and the known plugins
+    void writePluginSettings() const;
+
+    /// Controllers of all windows (tabs) of the application
+    static QList<PDFProgramController*> s_controllers;
+
     bool saveDocument(const QString& fileName);
     void savePageLayoutPerDocument();
 
@@ -776,6 +809,7 @@ private:
     QStringList m_enabledPlugins;
     QStringList m_knownPlugins;
     bool m_loadAllPlugins;
+    bool m_isWindowStateWritten = true;
     bool m_planNavigation = false;
     pdf::PDFPluginInfos m_plugins;
     std::vector<std::pair<pdf::PDFPluginInfo, pdf::PDFPlugin*>> m_loadedPlugins;

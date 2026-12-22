@@ -77,6 +77,7 @@ private slots:
     void test_batch_converts_images();
     void test_pdftool_create();
     void test_dialog();
+    void test_cad_warnings();
 
 private:
     static QImage createQuadrantImage(int width, int height);
@@ -895,6 +896,41 @@ void DocumentCreatorTest::test_dialog()
     batchSettings.pageSize = PDFDocumentCreatorSettings::PageSize::Legal;
     pdfviewer::PDFDocumentCreatorSettingsDialog settingsDialog(batchSettings, nullptr);
     QCOMPARE(settingsDialog.getSettings().pageSize, PDFDocumentCreatorSettings::PageSize::Legal);
+
+    QSettings().remove("CreateDocument");
+}
+
+void DocumentCreatorTest::test_cad_warnings()
+{
+    // An object, which can't be drawn, is reported by the dialog and by the batch
+    const QByteArray data = "0\r\nSECTION\r\n2\r\nENTITIES\r\n"
+                            "0\r\nLINE\r\n8\r\n0\r\n10\r\n0\r\n20\r\n0\r\n11\r\n100\r\n21\r\n50\r\n"
+                            "0\r\nMULTILEADER\r\n8\r\n0\r\n"
+                            "0\r\nENDSEC\r\n0\r\nEOF\r\n";
+    const QString drawing = m_directory.filePath("site plan.dxf");
+    QFile file(drawing);
+    QVERIFY(file.open(QFile::WriteOnly));
+    QCOMPARE(file.write(data), qint64(data.size()));
+    file.close();
+    const QString photo = writeImage("site photo.png", createQuadrantImage(20, 30), "png");
+
+    pdfviewer::PDFCreateDocumentDialog dialog(nullptr);
+    dialog.addFiles({ drawing, photo });
+    dialog.setOutputFile(m_directory.filePath("site.pdf"));
+    QVERIFY(dialog.startCreation());
+    QTRY_VERIFY_WITH_TIMEOUT(!dialog.isRunning(), 30000);
+    QVERIFY2(dialog.getErrorMessage().isEmpty(), qPrintable(dialog.getErrorMessage()));
+    QCOMPARE(dialog.getWarnings().size(), 1);
+    QVERIFY(dialog.getWarnings().front().startsWith("site plan.dxf"));
+    QVERIFY(dialog.getWarnings().front().contains("MULTILEADER"));
+
+    PDFBatchSettings settings;
+    settings.outputDirectory = m_directory.filePath("cad batch");
+    settings.actions.push_back(PDFBatchAction::create(PDFBatchAction::Type::ExportText));
+    PDFBatchProcessor processor(settings);
+    const PDFBatchProcessor::FileResult result = processor.processFile(drawing, PDFBatchProcessor::ProgressCallback(), nullptr);
+    QVERIFY2(result.isSuccess(), qPrintable(result.message));
+    QVERIFY(result.details.join(' ').contains("MULTILEADER"));
 
     QSettings().remove("CreateDocument");
 }

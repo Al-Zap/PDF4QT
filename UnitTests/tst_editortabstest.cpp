@@ -24,6 +24,7 @@
 #include "pdfrecentfilemanager.h"
 #include "pdfeditormainwindow.h"
 #include "pdfprogramcontroller.h"
+#include "pdfviewersettings.h"
 #include "pdfsplitviewwidget.h"
 #include "pdfribbon.h"
 #include "pdfdocumentbuilder.h"
@@ -57,7 +58,8 @@
 /// (an opened document is shown, empty tab reused), documents requested from an editor
 /// (open dialog, recent files, results of the dialogs) go to new tabs, own instances
 /// of the plugins for each tab, closing of the tabs, split view with the same document
-/// (follows the edits) and with another file (synchronized zoom and scrolling).
+/// (follows the edits) and with another file (synchronized zoom and scrolling), options
+/// changed in one tab used in all tabs and kept, when the window is closed.
 class EditorTabsTest : public QObject
 {
     Q_OBJECT
@@ -86,6 +88,7 @@ private slots:
     void closeActionClosesTab();
     void nextAndPreviousTab();
     void windowClosesAllTabs();
+    void optionsAreSharedByTabs();
     void splitViewShowsSameDocument();
     void splitViewFollowsEdits();
     void splitViewSynchronizesOtherFile();
@@ -569,6 +572,89 @@ void EditorTabsTest::windowClosesAllTabs()
     QSettings settings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName());
     QVERIFY(!settings.value("geometry").toByteArray().isEmpty());
     m_window.reset();
+}
+
+void EditorTabsTest::optionsAreSharedByTabs()
+{
+    using ViewerSettings = pdfviewer::PDFViewerSettings;
+
+    auto readWrittenSettings = []()
+    {
+        QSettings settings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName());
+        ViewerSettings viewerSettings(nullptr);
+        viewerSettings.readSettings(settings, pdf::PDFCMSSettings());
+        return std::make_pair(viewerSettings.getSettings(), viewerSettings.getColorManagementSystemSettings());
+    };
+
+    createWindow();
+    openAndWait(m_fileA);
+    openAndWait(m_fileB);
+    QCOMPARE(m_window->getEditorCount(), 2);
+
+    pdfviewer::PDFProgramController* first = m_window->getEditor(0)->getProgramController();
+    pdfviewer::PDFProgramController* second = m_window->getEditor(1)->getProgramController();
+    QCOMPARE(m_window->getCurrentEditor()->getProgramController(), second);
+
+    const ViewerSettings::Settings originalSettings = second->getSettings()->getSettings();
+    const pdf::PDFCMSSettings originalColorSettings = second->getSettings()->getColorManagementSystemSettings();
+
+    // Colors of the first tab are inverted, the other tab is not changed by it
+    pdf::PDFRenderer::Features features = first->getSettings()->getFeatures();
+    features.setFlag(pdf::PDFRenderer::ColorAdjust_Invert, true);
+    ViewerSettings::Settings firstSettings = first->getSettings()->getSettings();
+    firstSettings.m_features = features;
+    first->getSettings()->setSettings(firstSettings);
+
+    ViewerSettings::Settings newSettings = originalSettings;
+    newSettings.m_authorNameMode = pdf::PDFAuthorSettings::AuthorNameMode::CustomName;
+    newSettings.m_customAuthorName = "Estimator";
+    newSettings.m_mouseWheelMode = ViewerSettings::MouseWheelZooms;
+    newSettings.m_maximumUndoSteps = originalSettings.m_maximumUndoSteps + 7;
+    pdf::PDFCMSSettings newColorSettings = originalColorSettings;
+    newColorSettings.isBlackPointCompensationActive = !originalColorSettings.isBlackPointCompensationActive;
+    second->changeSettings(newSettings, newColorSettings);
+
+    // Used in both tabs, and written at once
+    for (pdfviewer::PDFProgramController* controller : { first, second })
+    {
+        QCOMPARE(controller->getSettings()->getSettings().m_customAuthorName, QString("Estimator"));
+        QCOMPARE(controller->getSettings()->getSettings().m_mouseWheelMode, ViewerSettings::MouseWheelZooms);
+        QCOMPARE(controller->getSettings()->getSettings().m_maximumUndoSteps, newSettings.m_maximumUndoSteps);
+        QVERIFY(controller->getSettings()->getColorManagementSystemSettings() == newColorSettings);
+    }
+    QVERIFY(first->getSettings()->getFeatures().testFlag(pdf::PDFRenderer::ColorAdjust_Invert));
+    QVERIFY(!second->getSettings()->getFeatures().testFlag(pdf::PDFRenderer::ColorAdjust_Invert));
+    QCOMPARE(readWrittenSettings().first.m_customAuthorName, QString("Estimator"));
+    QVERIFY(readWrittenSettings().second == newColorSettings);
+
+    // A document opened in a new tab does not bring the old author back
+    openAndWait(m_fileC);
+    QCOMPARE(m_window->getEditorCount(), 3);
+    QCOMPARE(m_window->getCurrentEditor()->getProgramController()->getSettings()->getSettings().m_customAuthorName, QString("Estimator"));
+    QCOMPARE(pdf::PDFAuthorSettings::getCustomAuthorName(), QString("Estimator"));
+
+    // Closed tabs do not write their copies over the options changed by another window
+    {
+        QSettings settings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName());
+        QVERIFY(settings.contains("Plugins/EnabledPlugins"));
+        settings.setValue("ViewerSettings/magnifierSize", originalSettings.m_magnifierSize + 11);
+        settings.setValue("Plugins/EnabledPlugins", QStringList({ "Redact" }));
+    }
+    QVERIFY(m_window->close());
+    m_window.reset();
+
+    const ViewerSettings::Settings writtenSettings = readWrittenSettings().first;
+    QCOMPARE(writtenSettings.m_customAuthorName, QString("Estimator"));
+    QCOMPARE(writtenSettings.m_mouseWheelMode, ViewerSettings::MouseWheelZooms);
+    QCOMPARE(writtenSettings.m_maximumUndoSteps, newSettings.m_maximumUndoSteps);
+    QCOMPARE(writtenSettings.m_magnifierSize, originalSettings.m_magnifierSize + 11);
+
+    QSettings settings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName());
+    QCOMPARE(settings.value("Plugins/EnabledPlugins").toStringList(), QStringList({ "Redact" }));
+
+    // The other tests use the default settings
+    settings.clear();
+    pdf::PDFAuthorSettings::setAuthorName(originalSettings.m_authorNameMode, originalSettings.m_customAuthorName);
 }
 
 void EditorTabsTest::splitViewShowsSameDocument()

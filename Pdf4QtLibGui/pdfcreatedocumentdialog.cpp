@@ -604,6 +604,7 @@ bool PDFCreateDocumentDialog::startCreation()
     m_running = true;
     m_errorMessage.clear();
     m_createdFile.clear();
+    m_warnings.clear();
     m_statusLabel->setStyleSheet(QString());
     m_statusLabel->setText(tr("Creating the document..."));
     m_progressBar->setRange(0, int(files.size()));
@@ -650,6 +651,7 @@ bool PDFCreateDocumentDialog::startCreation()
         }
 
         result.fileName = outputFile;
+        result.warnings = creationResult.warnings;
         result.pageCount = int(creationResult.document->getCatalog()->getPageCount());
         return result;
     };
@@ -701,6 +703,7 @@ void PDFCreateDocumentDialog::onCreationFinished()
     }
 
     m_createdFile = result.fileName;
+    m_warnings = result.warnings;
     m_statusLabel->setText(tr("%n page(s) written.", nullptr, result.pageCount));
     accept();
 }

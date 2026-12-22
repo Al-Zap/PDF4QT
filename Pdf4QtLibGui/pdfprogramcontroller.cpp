@@ -513,6 +513,8 @@ std::vector<QAction*> PDFActionManager::getActionList(const std::initializer_lis
     return result;
 }
 
+QList<PDFProgramController*> PDFProgramController::s_controllers;
+
 PDFProgramController::PDFProgramController(QObject* parent) :
     BaseClass(parent),
     m_actionManager(nullptr),
@@ -544,6 +546,8 @@ PDFProgramController::PDFProgramController(QObject* parent) :
 
 PDFProgramController::~PDFProgramController()
 {
+    s_controllers.removeAll(this);
+
     // A running recognition is stopped, before the widgets of the main window are destroyed
     delete m_makeSearchable;
     m_makeSearchable = nullptr;
@@ -1036,6 +1040,9 @@ void PDFProgramController::finishInitialization()
     m_mainWindowInterface->updateUI(true);
     onViewerSettingsChanged();
     updateActionsAvailability();
+
+    // From now on, the settings changed in the other windows are used also in this one
+    s_controllers.push_back(this);
 }
 
 void PDFProgramController::performPrint()
@@ -1540,6 +1547,7 @@ void PDFProgramController::onActionRenderingOptionTriggered(bool checked)
 
     features.setFlag(affectedFeature, checked);
     m_settings->setFeatures(features);
+    changeWrittenSettings([features](PDFViewerSettings& settings) { settings.setFeatures(features); });
     updateRenderingOptionActions();
 }
 
@@ -1782,7 +1790,8 @@ void PDFProgramController::onRecoveryTimerTimeout()
     if (!m_pdfDocument ||
         m_fileInfo.originalFileName.isEmpty() ||
         !m_undoRedoManager ||
-        m_recoveryFuture.isRunning())
+        m_recoveryFuture.isRunning() ||
+        pdf::PDFLongOperation::isAnyRunning())
     {
         return;
     }
@@ -2068,7 +2077,9 @@ bool PDFProgramController::canClose() const
 {
     // The reading of a document is finished, when its result is taken over
     // (onDocumentReadingFinished), not already when the reading thread ends.
-    return !m_futureWatcher && !m_isBusy;
+    // A long operation works with the document, although its progress dialog is not
+    // displayed yet.
+    return !m_futureWatcher && !m_isBusy && !pdf::PDFLongOperation::isAnyRunning();
 }
 
 bool PDFProgramController::askForSaveDocumentBeforeClose()
@@ -3421,6 +3432,10 @@ void PDFProgramController::createDocumentFromFiles(const QStringList& files)
     dialog.addFiles(files);
     if (dialog.exec() == QDialog::Accepted && !dialog.getCreatedFile().isEmpty())
     {
+        if (!dialog.getWarnings().isEmpty())
+        {
+            QMessageBox::warning(m_mainWindow, tr("Create PDF"), tr("The PDF was created, but it does not contain everything from the original:\n\n%1").arg(dialog.getWarnings().join(QStringLiteral("\n\n"))));
+        }
         requestOpenDocument(dialog.getCreatedFile());
     }
 }
@@ -4162,7 +4177,9 @@ void PDFProgramController::onDocumentReadingFinished()
         {
             // Mark current directory as this
             QFileInfo fileInfo(m_fileInfo.originalFileName);
-            m_settings->setDirectory(fileInfo.dir().absolutePath());
+            const QString directory = fileInfo.dir().absolutePath();
+            m_settings->setDirectory(directory);
+            changeWrittenSettings([&directory](PDFViewerSettings& settings) { settings.setDirectory(directory); });
 
             // We add file to recent files only, if we have successfully read the document
             m_recentFileManager->addRecentFile(m_fileInfo.originalFileName);
@@ -4632,6 +4649,9 @@ void PDFProgramController::loadPlugins()
     static_assert(false, "Implement this for another OS!");
 #endif
 
+    const QStringList oldEnabledPlugins = m_enabledPlugins;
+    const QStringList oldKnownPlugins = m_knownPlugins;
+
     for (const QString& availablePlugin : availablePlugins)
     {
         QString pluginFileName = directory.absoluteFilePath(availablePlugin);
@@ -4696,6 +4716,11 @@ void PDFProgramController::loadPlugins()
         }
     }
     m_loadAllPlugins = false;
+
+    if (m_enabledPlugins != oldEnabledPlugins || m_knownPlugins != oldKnownPlugins)
+    {
+        writePluginSettings();
+    }
 
     auto comparator = [](const std::pair<pdf::PDFPluginInfo, pdf::PDFPlugin*>& l, const std::pair<pdf::PDFPluginInfo, pdf::PDFPlugin*>& r)
     {
@@ -4782,24 +4807,124 @@ void PDFProgramController::writeSettings()
         settings.setValue("geometry", m_mainWindow->saveGeometry());
     }
 
-    settings.setValue("windowState", m_mainWindow->saveState());
+    if (m_isWindowStateWritten)
+    {
+        settings.setValue("windowState", m_mainWindow->saveState());
+    }
 
-    m_settings->writeSettings(settings);
+    // Everything else (options, shortcuts, plugins, trusted certificates, recent files) is
+    // written, when it changes. It is shared by all windows, a window must not write its old copy.
+}
 
-    // Save action shortcuts
-    PDFActionManager::writeShortcuts(settings, m_actionManager->getActions());
+void PDFProgramController::applySettings(const PDFViewerSettings::Settings& newSettings, const pdf::PDFCMSSettings& newColorManagementSettings)
+{
+    const PDFViewerSettings::Settings oldSettings = m_settings->getSettings();
 
-    // Recent files are saved by the recent file manager, when they change
-    // (the list is shared by all windows, a window must not write its old copy)
+    m_settings->setSettings(newSettings);
+    m_settings->setColorManagementSystemSettings(newColorManagementSettings);
+    m_CMSManager->setSettings(newColorManagementSettings);
 
-    // Save allowed plugins
+    const bool isSpeechChanged = oldSettings.m_speechEngine != newSettings.m_speechEngine ||
+                                 oldSettings.m_speechLocale != newSettings.m_speechLocale ||
+                                 oldSettings.m_speechVoice != newSettings.m_speechVoice ||
+                                 oldSettings.m_speechRate != newSettings.m_speechRate ||
+                                 oldSettings.m_speechPitch != newSettings.m_speechPitch ||
+                                 oldSettings.m_speechVolume != newSettings.m_speechVolume;
+    if (m_textToSpeech && isSpeechChanged)
+    {
+        // Reading of a document in another window is not stopped by an unrelated change
+        m_textToSpeech->setSettings(m_settings);
+    }
+
+    if (m_formManager)
+    {
+        m_formManager->setAppearanceFlags(newSettings.m_formAppearanceFlags);
+        m_formManager->setAutocompleteEnabled(newSettings.m_formAutocompleteEnabled);
+    }
+
+    if (oldSettings.m_autoGenerateBookmarks != newSettings.m_autoGenerateBookmarks)
+    {
+        updateBookmarkSettings();
+    }
+
+    updateMagnifierToolSettings();
+    updateUndoRedoSettings();
+}
+
+void PDFProgramController::changeSettings(const PDFViewerSettings::Settings& newSettings, const pdf::PDFCMSSettings& newColorManagementSettings)
+{
+    const PDFViewerSettings::Settings oldSettings = m_settings->getSettings();
+    const pdf::PDFCMSSettings oldColorManagementSettings = m_settings->getColorManagementSystemSettings();
+
+    // Settings of another window: what the window has on its own is kept, unless it was changed now
+    auto getSettingsOf = [&](PDFViewerSettings::Settings settings)
+    {
+        PDFViewerSettings::Settings result = newSettings;
+        if (oldSettings.m_features == newSettings.m_features)
+        {
+            result.m_features = settings.m_features;
+        }
+        if (oldSettings.m_directory == newSettings.m_directory)
+        {
+            result.m_directory = settings.m_directory;
+        }
+        if (oldSettings.m_autoGenerateBookmarks == newSettings.m_autoGenerateBookmarks)
+        {
+            result.m_autoGenerateBookmarks = settings.m_autoGenerateBookmarks;
+        }
+        return result;
+    };
+
+    applySettings(newSettings, newColorManagementSettings);
+
+    // Written at once: a newly opened tab reads them, and they are not lost by a crash
+    changeWrittenSettings([&](PDFViewerSettings& settings)
+    {
+        settings.setSettings(getSettingsOf(settings.getSettings()));
+        settings.setColorManagementSystemSettings(newColorManagementSettings);
+    });
+
+    const bool isColorManagementChanged = !(oldColorManagementSettings == newColorManagementSettings);
+    for (PDFProgramController* controller : std::as_const(s_controllers))
+    {
+        if (controller != this)
+        {
+            controller->applySettings(getSettingsOf(controller->m_settings->getSettings()),
+                                      isColorManagementChanged ? newColorManagementSettings : controller->m_settings->getColorManagementSystemSettings());
+        }
+    }
+}
+
+void PDFProgramController::changeWrittenSettings(const std::function<void(PDFViewerSettings&)>& change) const
+{
+    QSettings settings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName());
+
+    PDFViewerSettings writtenSettings(nullptr);
+    writtenSettings.readSettings(settings, m_CMSManager->getDefaultSettings());
+    change(writtenSettings);
+    writtenSettings.writeSettings(settings);
+}
+
+void PDFProgramController::writePluginSettings() const
+{
+    QSettings settings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName());
     settings.beginGroup("Plugins");
     settings.setValue("EnabledPlugins", m_enabledPlugins);
     settings.setValue("KnownPlugins", m_knownPlugins);
     settings.endGroup();
+}
 
-    // Save trusted certificates
+void PDFProgramController::shareTrustedCertificates()
+{
     m_certificateStore.saveDefaultUserCertificates();
+
+    for (PDFProgramController* controller : std::as_const(s_controllers))
+    {
+        if (controller != this)
+        {
+            controller->m_certificateStore = m_certificateStore;
+        }
+    }
 }
 
 void PDFProgramController::resetSettings()
@@ -4841,33 +4966,59 @@ void PDFProgramController::onActionOptionsTriggered()
     PDFViewerSettingsDialog dialog(m_settings->getSettings(), m_settings->getColorManagementSystemSettings(),
                                    otherSettings, m_certificateStore, m_actionManager->getActions(), m_CMSManager,
                                    m_enabledPlugins, m_plugins, m_mainWindow);
+
+    auto getShortcuts = [this]()
+    {
+        QList<QList<QKeySequence>> shortcuts;
+        for (const QAction* action : m_actionManager->getActions())
+        {
+            shortcuts << (action ? action->shortcuts() : QList<QKeySequence>());
+        }
+        return shortcuts;
+    };
+    const QList<QList<QKeySequence>> oldShortcuts = getShortcuts();
+
     if (dialog.exec() == QDialog::Accepted)
     {
         const bool pluginsChanged = m_enabledPlugins != dialog.getEnabledPlugins();
 
-        m_settings->setSettings(dialog.getSettings());
-        m_settings->setColorManagementSystemSettings(dialog.getCMSSettings());
-        m_CMSManager->setSettings(m_settings->getColorManagementSystemSettings());
-        if (m_recentFileManager)
+        changeSettings(dialog.getSettings(), dialog.getCMSSettings());
+
+        for (PDFProgramController* controller : std::as_const(s_controllers))
         {
-            m_recentFileManager->setRecentFilesLimit(dialog.getOtherSettings().maximumRecentFileCount);
+            if (controller->m_recentFileManager)
+            {
+                controller->m_recentFileManager->setRecentFilesLimit(dialog.getOtherSettings().maximumRecentFileCount);
+            }
         }
-        if (m_textToSpeech)
-        {
-            m_textToSpeech->setSettings(m_settings);
-        }
-        if (m_formManager)
-        {
-            m_formManager->setAppearanceFlags(m_settings->getSettings().m_formAppearanceFlags);
-            m_formManager->setAutocompleteEnabled(m_settings->getSettings().m_formAutocompleteEnabled);
-        }
+
         m_certificateStore = dialog.getCertificateStore();
-        m_enabledPlugins = dialog.getEnabledPlugins();
-        updateMagnifierToolSettings();
-        updateUndoRedoSettings();
+        shareTrustedCertificates();
+
+        if (getShortcuts() != oldShortcuts)
+        {
+            QSettings settings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName());
+            PDFActionManager::writeShortcuts(settings, m_actionManager->getActions());
+
+            for (PDFProgramController* controller : std::as_const(s_controllers))
+            {
+                if (controller != this)
+                {
+                    PDFActionManager::readShortcuts(settings, controller->m_actionManager->getActions());
+                }
+            }
+        }
 
         if (pluginsChanged)
         {
+            m_enabledPlugins = dialog.getEnabledPlugins();
+            writePluginSettings();
+
+            for (PDFProgramController* controller : std::as_const(s_controllers))
+            {
+                controller->m_enabledPlugins = m_enabledPlugins;
+            }
+
             QMessageBox::information(m_mainWindow, tr("Plugins"), tr("Plugin on/off state has been changed. Please restart application to apply settings."));
         }
     }
@@ -4980,6 +5131,12 @@ void PDFProgramController::onActionBookmarkGenerateAutomatically(bool checked)
     auto settings = m_settings->getSettings();
     settings.m_autoGenerateBookmarks = checked;
     m_settings->setSettings(settings);
+    changeWrittenSettings([checked](PDFViewerSettings& writtenSettings)
+    {
+        PDFViewerSettings::Settings values = writtenSettings.getSettings();
+        values.m_autoGenerateBookmarks = checked;
+        writtenSettings.setSettings(values);
+    });
     m_bookmarkManager->setGenerateBookmarksAutomatically(checked);
 }
 

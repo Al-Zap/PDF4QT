@@ -333,11 +333,19 @@ public:
     /// Creates a copy of the annotation on a page of the same document. The whole
     /// comment thread is copied - the popup annotation, the replies to the annotation
     /// and their popups. The appearance streams are shared between the original and
-    /// the copy. Returns the reference of the copy.
+    /// the copy, so the object of an appearance stream must not be changed in place,
+    /// see \ref isAppearanceStreamShared. Returns the reference of the copy.
     /// \param builder Document builder
     /// \param annotation Annotation to be copied
     /// \param targetPage Page, onto which the copy is placed
     static PDFObjectReference copyAnnotation(PDFDocumentBuilder* builder, PDFObjectReference annotation, PDFObjectReference targetPage);
+
+    /// Returns true, if the normal appearance stream is used also by another annotation
+    /// (a copy of the annotation). Such a stream must not be replaced in its object.
+    /// \param document Document
+    /// \param annotation Annotation, whose appearance stream it is
+    /// \param appearanceStream Reference of the normal appearance stream
+    static bool isAppearanceStreamShared(const PDFDocument* document, PDFObjectReference annotation, PDFObjectReference appearanceStream);
 
     /// Moves the annotation (together with its popup, with the replies to it and
     /// with their popups) from one page to another page of the same document.
@@ -417,6 +425,18 @@ public:
     /// of the default user space, if the measure is not valid. The displayed
     /// shape is measured (the path has precedence over the vertices).
     static std::vector<MeasuredValue> getMeasuredValues(const PDFAnnotation* annotation, const PDFMeasure& measure);
+
+    /// Returns true, if the value of the annotation depends on the scale of the drawing
+    /// (length, perimeter or area, not an angle)
+    static bool isScaledMeasurement(const PDFAnnotation* annotation);
+
+    /// Sets the measure (scale) of a measurement annotation. The geometry is not changed,
+    /// the measured values displayed in the text are computed again. Returns false, if the
+    /// annotation is not a measurement, whose value depends on the scale.
+    /// \param builder Document builder
+    /// \param annotation Annotation
+    /// \param measure Measure dictionary
+    static bool setMeasure(PDFDocumentBuilder* builder, PDFObjectReference annotation, const PDFObject& measure);
 
     /// Returns true, if the annotation is an angular measurement (dimension
     /// polyline with three points, the second point is the vertex of the angle)

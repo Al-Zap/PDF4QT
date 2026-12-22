@@ -1876,6 +1876,7 @@ PDFBatchProcessor::FileResult PDFBatchProcessor::processFileImpl(const QString& 
             result.message = PDFTranslationContext::tr("The file cannot be converted to PDF. %1").arg(creationResult.errorMessage);
             return result;
         }
+        context.details << creationResult.warnings;
         context.document = std::move(*creationResult.document);
     }
     else
