@@ -116,6 +116,12 @@ void EstimateWorksheetTest::initTestCase()
 {
     QVERIFY(m_temporaryDirectory.isValid());
     QLocale::setDefault(QLocale::c());
+
+    // Remembered settings of the dialogs in a file of the test (the registry of Windows needs an organization)
+    QCoreApplication::setOrganizationName("PDF4QT-Tests");
+    QCoreApplication::setApplicationName("EstimateWorksheet");
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_temporaryDirectory.path());
 }
 
 PDFEstimateLibrary EstimateWorksheetTest::createLibrary()
