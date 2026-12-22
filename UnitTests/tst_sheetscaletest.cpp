@@ -44,6 +44,7 @@
 #include <QBuffer>
 #include <QPainter>
 #include <QPainterPath>
+#include <QFontDatabase>
 #include <QPdfWriter>
 
 using namespace pdf;
@@ -165,8 +166,11 @@ PDFDocument SheetScaleTest::createSheetWithoutText(const QString& scaleText)
         painter.drawLine(QPointF(2100, 36), QPointF(2100, 1692));
         painter.drawLine(QPointF(200, 400), QPointF(1800, 1200));
 
-        // Letters of the title block drawn as paths
-        QFont font(QStringLiteral("Liberation Sans"));
+        // Letters of the title block drawn as paths (the font of the application,
+        // the build machines may have no fonts installed)
+        static const int fontId = QFontDatabase::addApplicationFont(QStringLiteral(":/fonts/liberation-fonts-ttf/LiberationSans-Regular.ttf"));
+        const QStringList families = QFontDatabase::applicationFontFamilies(fontId);
+        QFont font(!families.isEmpty() ? families.front() : QStringLiteral("Liberation Sans"));
         font.setPixelSize(20);
         QPainterPath path;
         path.addText(QPointF(2160, 1600), font, scaleText);
@@ -627,9 +631,20 @@ void SheetScaleTest::recognizedSheetDialog()
     {
         columnsWidth += table->columnWidth(column);
     }
-    QVERIFY(columnsWidth < table->viewport()->width());
+    QVERIFY2(columnsWidth < table->viewport()->width(), qPrintable(QString("%1 %2").arg(columnsWidth).arg(table->viewport()->width())));
     QVERIFY(table->columnWidth(AutoScaleDialog::StatusColumn) >= table->viewport()->width() - columnsWidth - 2);
     QVERIFY(table->wordWrap());
+
+    // A narrow dialog (small screen, large fonts) narrows the wrapped columns, the status stays visible
+    dialog.resize(table->columnWidth(AutoScaleDialog::ScaleColumn) + table->columnWidth(AutoScaleDialog::CurrentColumn) + 500, dialog.height());
+    QCoreApplication::processEvents();
+    columnsWidth = 0;
+    for (int column = 0; column < AutoScaleDialog::StatusColumn; ++column)
+    {
+        columnsWidth += table->columnWidth(column);
+    }
+    QVERIFY2(columnsWidth + 100 < table->viewport()->width(), qPrintable(QString("%1 %2").arg(columnsWidth).arg(table->viewport()->width())));
+    QVERIFY(table->columnWidth(AutoScaleDialog::SheetColumn) < 280);
 }
 
 void SheetScaleTest::recognizeByTesseract()

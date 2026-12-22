@@ -111,13 +111,22 @@ signals:
     /// The user has selected a sheet in the list
     void pageSelected(pdf::PDFInteger pageIndex);
 
+protected:
+    virtual void resizeEvent(QResizeEvent* event) override;
+
 private:
     void updateSummary();
+
+    /// Narrows the wrapped Sheet and Found columns, when the table is too narrow
+    /// for all columns, so the status column is always visible
+    void fitColumns();
 
     std::vector<Sheet> m_sheets;
     QTableWidget* m_table = nullptr;
     QLabel* m_summaryLabel = nullptr;
     QLabel* m_recognitionLabel = nullptr;
+    int m_sheetColumnWidth = 0;     ///< Width of the Sheet column, when there is enough space
+    int m_foundColumnWidth = 0;     ///< Width of the Found column, when there is enough space
 };
 
 }   // namespace pdfplugin

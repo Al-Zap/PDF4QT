@@ -204,8 +204,10 @@ AutoScaleDialog::AutoScaleDialog(QWidget* parent, std::vector<Sheet> sheets) :
     m_table->setWordWrap(true);
     m_table->setTextElideMode(Qt::ElideNone);
     m_table->resizeColumnsToContents();
-    m_table->setColumnWidth(SheetColumn, qMin(m_table->columnWidth(SheetColumn), pdf::PDFWidgetUtils::scaleDPI_x(this, 280)));
-    m_table->setColumnWidth(FoundColumn, qMin(m_table->columnWidth(FoundColumn), pdf::PDFWidgetUtils::scaleDPI_x(this, 260)));
+    m_sheetColumnWidth = qMin(m_table->columnWidth(SheetColumn), pdf::PDFWidgetUtils::scaleDPI_x(this, 280));
+    m_foundColumnWidth = qMin(m_table->columnWidth(FoundColumn), pdf::PDFWidgetUtils::scaleDPI_x(this, 260));
+    m_table->setColumnWidth(SheetColumn, m_sheetColumnWidth);
+    m_table->setColumnWidth(FoundColumn, m_foundColumnWidth);
     const int statusWidth = qMin(m_table->columnWidth(StatusColumn), pdf::PDFWidgetUtils::scaleDPI_x(this, 420));
     m_table->horizontalHeader()->setSectionResizeMode(StatusColumn, QHeaderView::Stretch);
     connect(m_table->horizontalHeader(), &QHeaderView::sectionResized, m_table, &QTableWidget::resizeRowsToContents);
@@ -252,6 +254,52 @@ AutoScaleDialog::AutoScaleDialog(QWidget* parent, std::vector<Sheet> sheets) :
     const int margins = layout->contentsMargins().left() + layout->contentsMargins().right();
     const int width = qMin(qMax(this->width(), tableWidth + margins), qMax(availableWidth, this->width()));
     resize(width, height());
+    fitColumns();
+}
+
+void AutoScaleDialog::resizeEvent(QResizeEvent* event)
+{
+    QDialog::resizeEvent(event);
+    fitColumns();
+}
+
+void AutoScaleDialog::fitColumns()
+{
+    if (!m_table || m_sheetColumnWidth <= 0)
+    {
+        return;
+    }
+
+    // Width of the viewport of the table - before the dialog is shown, the layout
+    // has not placed the table yet, so it is estimated from the width of the dialog
+    int viewportWidth = m_table->viewport()->width();
+    if (!isVisible())
+    {
+        const QMargins margins = layout()->contentsMargins();
+        viewportWidth = width() - margins.left() - margins.right() - 2 * m_table->frameWidth() - m_table->verticalHeader()->width();
+    }
+
+    const int minimalStatusWidth = pdf::PDFWidgetUtils::scaleDPI_x(this, 160);
+    const int minimalWrappedWidth = pdf::PDFWidgetUtils::scaleDPI_x(this, 80);
+    const int otherWidth = m_table->columnWidth(ScaleColumn) + m_table->columnWidth(CurrentColumn);
+    const int wrappedWidth = m_sheetColumnWidth + m_foundColumnWidth;
+    const int availableWrappedWidth = viewportWidth - otherWidth - minimalStatusWidth;
+
+    int sheetWidth = m_sheetColumnWidth;
+    int foundWidth = m_foundColumnWidth;
+    if (availableWrappedWidth < wrappedWidth)
+    {
+        // Both wrapped columns are narrowed in the ratio of their widths
+        const int available = qMax(availableWrappedWidth, 2 * minimalWrappedWidth);
+        sheetWidth = qMax(minimalWrappedWidth, m_sheetColumnWidth * available / wrappedWidth);
+        foundWidth = qMax(minimalWrappedWidth, available - sheetWidth);
+    }
+
+    if (m_table->columnWidth(SheetColumn) != sheetWidth || m_table->columnWidth(FoundColumn) != foundWidth)
+    {
+        m_table->setColumnWidth(SheetColumn, sheetWidth);
+        m_table->setColumnWidth(FoundColumn, foundWidth);
+    }
     m_table->resizeRowsToContents();
 }
 
