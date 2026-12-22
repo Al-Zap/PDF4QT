@@ -95,7 +95,7 @@ private:
     static constexpr qreal SLANT = 4.0;
 
     /// Page 1224 x 792 with a frame and a long slanted line from (100, 400) of the page space
-    static pdf::PDFDocument createDocument(int pageCount = 1);
+    static pdf::PDFDocument createDocument(int pageCount = 1, qreal penWidth = 2.0);
     static pdf::PDFDocument addLabels(const pdf::PDFDocument& document, const QStringList& labels);
     static pdf::PDFDocument addMarkups(const pdf::PDFDocument& document);
     static QPointF getLineEnd();
@@ -117,14 +117,14 @@ QPointF PageTransformTest::getLineEnd()
     return QPointF(100.0, 400.0) + 1000.0 * QPointF(std::cos(qDegreesToRadians(SLANT)), std::sin(qDegreesToRadians(SLANT)));
 }
 
-pdf::PDFDocument PageTransformTest::createDocument(int pageCount)
+pdf::PDFDocument PageTransformTest::createDocument(int pageCount, qreal penWidth)
 {
     pdf::PDFDocumentBuilder builder;
     for (int i = 0; i < pageCount; ++i)
     {
         pdf::PDFPageContentStreamBuilder contentBuilder(&builder);
         QPainter* painter = contentBuilder.beginNewPage(QRectF(0, 0, 1224, 792));
-        painter->setPen(QPen(Qt::black, 2.0));
+        painter->setPen(QPen(Qt::black, penWidth));
         painter->drawRect(QRectF(150, 150, 300, 200));
 
         // Painter coordinates go down, the page space goes up
@@ -856,7 +856,8 @@ void PageTransformTest::workingArea()
 
 void PageTransformTest::workingAreaInEditor()
 {
-    const pdf::PDFDocument document = createDocument(2);
+    // Thick lines stay dark when the panels of the editor leave a small view (Windows)
+    const pdf::PDFDocument document = createDocument(2, 8.0);
     pdf::PDFDocumentWriter writer(nullptr);
     const QString fileName = m_directory.filePath("working area.pdf");
     QVERIFY(writer.write(fileName, &document, false));
