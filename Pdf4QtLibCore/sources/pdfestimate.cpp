@@ -30,6 +30,7 @@
 #include "pdfxlsxwriter.h"
 
 #include <QDir>
+#include <QCollator>
 #include <QFile>
 #include <QUuid>
 #include <QLocale>
@@ -55,6 +56,10 @@ public:
 
     /// Returns the unit normalized for the comparison (lower case, trimmed)
     static QString normalizeUnit(const QString& unit);
+
+    /// Returns the words of a name used to match a takeoff label with the assemblies
+    /// (lower case, singular, without the short and the common words such as "with" or "in")
+    static QStringList getMatchWords(const QString& text);
 
     /// Returns meters per one unit of the length, or 0, if the unit is not known
     static PDFReal getMetersPerUnit(const QString& unit);
@@ -381,6 +386,30 @@ PDFReal PDFEstimatorHelper::evaluateFormula(const QString& formula,
 }
 
 
+QStringList PDFEstimatorHelper::getMatchWords(const QString& text)
+{
+    static const QStringList commonWords = { QStringLiteral("with"), QStringLiteral("and"), QStringLiteral("the"), QStringLiteral("of"),
+                                             QStringLiteral("in"), QStringLiteral("ft"), QStringLiteral("x"), QStringLiteral("measurement"),
+                                             QStringLiteral("length"), QStringLiteral("area"), QStringLiteral("count"), QStringLiteral("type") };
+
+    QStringList words;
+    static const QRegularExpression separator(QStringLiteral("[^\\p{L}\\p{N}]+"));
+    for (QString word : text.toLower().split(separator, Qt::SkipEmptyParts))
+    {
+        // Plurals match the singular names of the assemblies (Poles = Pole)
+        if (word.size() > 3 && word.endsWith(QLatin1Char('s')) && !word.endsWith(QLatin1String("ss")))
+        {
+            word.chop(1);
+        }
+
+        if (word.size() >= 2 && !commonWords.contains(word) && !words.contains(word))
+        {
+            words << word;
+        }
+    }
+    return words;
+}
+
 QString PDFEstimatorHelper::normalizeUnit(const QString& unit)
 {
     QString text = unit.trimmed().toLower();
@@ -695,7 +724,28 @@ QJsonObject PDFAssembly::toJson() const
         componentsArray.append(componentObject);
     }
     object["components"] = componentsArray;
+
+    if (!aliases.isEmpty())
+    {
+        object["aliases"] = QJsonArray::fromStringList(aliases);
+    }
     return object;
+}
+
+bool PDFAssembly::matchesLabel(const QString& label) const
+{
+    const QString trimmedLabel = label.trimmed();
+    if (trimmedLabel.isEmpty())
+    {
+        return false;
+    }
+
+    if (name.trimmed().compare(trimmedLabel, Qt::CaseInsensitive) == 0)
+    {
+        return true;
+    }
+
+    return std::any_of(aliases.cbegin(), aliases.cend(), [&trimmedLabel](const QString& alias) { return alias.trimmed().compare(trimmedLabel, Qt::CaseInsensitive) == 0; });
 }
 
 PDFAssembly PDFAssembly::fromJson(const QJsonObject& object)
@@ -747,6 +797,15 @@ PDFAssembly PDFAssembly::fromJson(const QJsonObject& object)
         }
     }
 
+    for (const QJsonValue& value : object["aliases"].toArray())
+    {
+        const QString alias = value.toString().trimmed();
+        if (!alias.isEmpty() && !assembly.matchesLabel(alias))
+        {
+            assembly.aliases << alias;
+        }
+    }
+
     return assembly;
 }
 
@@ -774,13 +833,100 @@ std::vector<const PDFAssembly*> PDFEstimateLibrary::findAssembliesByName(const Q
 
     for (const PDFAssembly& assembly : assemblies)
     {
-        if (assembly.name.trimmed().compare(trimmedLabel, Qt::CaseInsensitive) == 0)
+        if (assembly.matchesLabel(trimmedLabel))
         {
             result.push_back(&assembly);
         }
     }
 
     return result;
+}
+
+std::vector<const PDFAssembly*> PDFEstimateLibrary::suggestAssemblies(const QString& label, PDFMarkupKind kind, std::vector<int>* scores) const
+{
+    PDFAssemblyBasis basis = PDFAssemblyBasis::Count;
+    switch (kind)
+    {
+        case PDFMarkupKind::Count:
+            basis = PDFAssemblyBasis::Count;
+            break;
+        case PDFMarkupKind::Length:
+            basis = PDFAssemblyBasis::Length;
+            break;
+        case PDFMarkupKind::Area:
+            basis = PDFAssemblyBasis::Area;
+            break;
+        default:
+            if (scores)
+            {
+                scores->clear();
+            }
+            return { };
+    }
+
+    const QStringList labelWords = PDFEstimatorHelper::getMatchWords(label);
+    std::vector<std::pair<const PDFAssembly*, int>> candidates;
+    for (const PDFAssembly& assembly : assemblies)
+    {
+        if (assembly.basis != basis)
+        {
+            continue;
+        }
+
+        const QStringList assemblyWords = PDFEstimatorHelper::getMatchWords(assembly.name);
+        int score = 0;
+        for (const QString& word : labelWords)
+        {
+            if (assemblyWords.contains(word))
+            {
+                ++score;
+            }
+        }
+        candidates.emplace_back(&assembly, score);
+    }
+
+    QCollator collator;
+    collator.setNumericMode(true);
+    collator.setCaseSensitivity(Qt::CaseInsensitive);
+    std::stable_sort(candidates.begin(), candidates.end(), [&collator](const auto& left, const auto& right)
+    {
+        if (left.second != right.second)
+        {
+            return left.second > right.second;
+        }
+        return collator.compare(left.first->name, right.first->name) < 0;
+    });
+
+    std::vector<const PDFAssembly*> result;
+    if (scores)
+    {
+        scores->clear();
+    }
+    for (const auto& [assembly, score] : candidates)
+    {
+        result.push_back(assembly);
+        if (scores)
+        {
+            scores->push_back(score);
+        }
+    }
+    return result;
+}
+
+bool PDFEstimateLibrary::addAlias(const QString& assemblyId, const QString& label)
+{
+    const QString trimmedLabel = label.trimmed();
+    auto it = std::find_if(assemblies.begin(), assemblies.end(), [&assemblyId](const PDFAssembly& assembly) { return assembly.id == assemblyId; });
+    if (it == assemblies.end() || trimmedLabel.isEmpty())
+    {
+        return false;
+    }
+
+    if (!it->matchesLabel(trimmedLabel))
+    {
+        it->aliases << trimmedLabel;
+    }
+    return true;
 }
 
 PDFReal PDFEstimateLibrary::getUnitPrice(const PDFAssembly& assembly) const
@@ -1612,6 +1758,43 @@ PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDF
 PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDFMarkupsListItems& markups, bool bySpace)
 {
     return calculate(library, PDFMarkupsList::summarize(markups, bySpace), &markups);
+}
+
+void PDFEstimator::applyAssemblyItemProperties(const PDFEstimateLibrary& library, const PDFTakeoffItemLibrary& takeoffItems, PDFMarkupsListItems& markups)
+{
+    std::map<QString, const PDFTakeoffPropertyList*> propertiesOfLabel;
+    for (PDFMarkupsListItem& markup : markups)
+    {
+        if (!markup.takeoffItemId.isEmpty() || !markup.takeoffProperties.empty() || !markup.takeoffInputs.empty())
+        {
+            continue;
+        }
+
+        const QString label = markup.getLabel().toLower();
+        auto it = propertiesOfLabel.find(label);
+        if (it == propertiesOfLabel.end())
+        {
+            const PDFTakeoffPropertyList* properties = nullptr;
+            for (const PDFAssembly* assembly : library.findAssembliesByName(label))
+            {
+                auto itemIt = std::find_if(takeoffItems.items.cbegin(), takeoffItems.items.cend(), [assembly](const PDFTakeoffItem& item)
+                {
+                    return !item.properties.empty() && item.assemblyId == assembly->id;
+                });
+                if (itemIt != takeoffItems.items.cend())
+                {
+                    properties = &itemIt->properties;
+                    break;
+                }
+            }
+            it = propertiesOfLabel.emplace(label, properties).first;
+        }
+
+        if (it->second)
+        {
+            markup.takeoffProperties = *it->second;
+        }
+    }
 }
 
 bool PDFEstimator::convertLength(PDFReal value, const QString& fromUnit, const QString& toUnit, PDFReal& result)
