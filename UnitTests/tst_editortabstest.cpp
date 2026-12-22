@@ -148,6 +148,9 @@ QString EditorTabsTest::writeDocument(const QString& fileName, int pageCount, QS
 void EditorTabsTest::createWindow()
 {
     m_window = std::make_unique<pdfviewer::PDFEditorTabWindow>();
+
+    // The first start of the application is maximized
+    m_window->setWindowState(Qt::WindowNoState);
     m_window->resize(1400, 900);
     m_window->show();
     QVERIFY(QTest::qWaitForWindowExposed(m_window.get()));

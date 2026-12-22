@@ -49,8 +49,11 @@ void SoftProofingPlugin::setWidget(pdf::PDFWidget* widget)
     BaseClass::setWidget(widget);
 
     m_enableSoftProofingAction = new QAction(QIcon(":/pdfplugins/softproofing/soft-proofing.svg"), tr("&Soft Proofing"), this);
+    m_enableSoftProofingAction->setToolTip(tr("Show the colors as the selected printer or press prints them"));
     m_enableGamutCheckingAction = new QAction(QIcon(":/pdfplugins/softproofing/gamut-checking.svg"), tr("&Gamut Checking"), this);
+    m_enableGamutCheckingAction->setToolTip(tr("Mark the colors, which the selected printer or press can not print"));
     m_showSettingsAction = new QAction(QIcon(":/pdfplugins/softproofing/settings.svg"), tr("Soft &Proofing Settings"), this);
+    m_showSettingsAction->setToolTip(tr("Choose the color profiles used by Soft Proofing and Gamut Checking"));
 
     m_enableSoftProofingAction->setCheckable(true);
     m_enableGamutCheckingAction->setCheckable(true);

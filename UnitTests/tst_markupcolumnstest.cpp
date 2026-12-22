@@ -367,6 +367,11 @@ void MarkupColumnsTest::expressionFunctionsAndTexts()
     QCOMPARE(evaluateNumber("Floor(Length, 20)", variables), 80.0);
     QVERIFY(qAbs(evaluateNumber("Ceil(0.1 + 0.2, 0.1)") - 0.3) < 1e-9);
     QCOMPARE(evaluateNumber("Ceil(3.0000000000001)"), 3.0);
+    // 120 ft measured with the rounded scale of an older version, a real excess is rounded up
+    QCOMPARE(evaluateNumber("Ceil(120.00096 / 10)"), 12.0);
+    QCOMPARE(evaluateNumber("Floor(119.99904 / 10)"), 12.0);
+    QCOMPARE(evaluateNumber("Ceil(120.02 / 10)"), 13.0);
+    QCOMPARE(evaluateNumber("Ceil(50000.002)"), 50001.0);
     QCOMPARE(evaluateNumber("Round(2.345, 2)"), 2.35);
     QCOMPARE(evaluateNumber("Round(2.5)"), 3.0);
     QCOMPARE(evaluateNumber("Round(1234, -2)"), 1200.0);

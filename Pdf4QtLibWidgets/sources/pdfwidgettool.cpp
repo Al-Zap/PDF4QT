@@ -1862,7 +1862,26 @@ void PDFPickTool::setActiveImpl(bool active)
     {
         buildSnapData();
 
-        Q_EMIT messageDisplayRequest(tr("Use key 'C' to show/hide large cross."), 15000);
+        // General help of the picking, the tools using it can show their own
+        // message after they activate it
+        switch (m_mode)
+        {
+            case Mode::Points:
+                Q_EMIT messageDisplayRequest(tr("Click a point of the page. Esc stops the tool, C shows a large cross."), 15000);
+                break;
+
+            case Mode::Rectangles:
+                Q_EMIT messageDisplayRequest(tr("Drag a rectangle, or click two opposite corners. Esc stops the tool."), 15000);
+                break;
+
+            case Mode::Pages:
+                Q_EMIT messageDisplayRequest(tr("Click a page. Esc stops the tool."), 15000);
+                break;
+
+            case Mode::Images:
+                Q_EMIT messageDisplayRequest(tr("Click an image. Esc stops the tool."), 15000);
+                break;
+        }
     }
     else
     {

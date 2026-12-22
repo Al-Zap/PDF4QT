@@ -265,6 +265,10 @@ public:
 private:
     bool canHaveOrthogonalMode() const;
     bool isOrthogonalMode() const;
+
+    /// Returns help of the status bar: what to click and how to finish
+    QString getHelpText() const;
+
     bool isCloudType() const;
 
     /// Returns the style used, when the user has not chosen any style for the tool yet
