@@ -1601,6 +1601,24 @@ PDFTakeoffFormulaContext::PDFTakeoffFormulaContext(const PDFMarkupsListItem& mar
     {
         m_properties.push_back(std::move(volume));
     }
+
+    // Members and tiles of joists and grids are quantities of the takeoff
+    auto addQuantity = [this](const QString& name)
+    {
+        const QString key = PDFTakeoffItemsHelper::getNameKey(name);
+        if (std::none_of(m_properties.cbegin(), m_properties.cend(), [&key](const PDFTakeoffProperty& property) { return PDFTakeoffItemsHelper::getNameKey(property.name) == key; }))
+        {
+            m_properties.push_back(PDFTakeoffProperty{ name, QString("= [%1]").arg(name), PDFTranslationContext::tr("ea"), QStringList() });
+        }
+    };
+    if (markup.layoutMembers > 0)
+    {
+        addQuantity(QStringLiteral("Members"));
+    }
+    if (markup.layoutTiles > 0)
+    {
+        addQuantity(QStringLiteral("Tiles"));
+    }
 }
 
 PDFTakeoffFormulaContext::PDFTakeoffFormulaContext(const PDFMarkupsSummaryItem& row) :
