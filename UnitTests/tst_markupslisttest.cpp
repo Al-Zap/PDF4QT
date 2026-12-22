@@ -572,7 +572,8 @@ void MarkupsListTest::statusRepliesAreNotListedAsComments()
     const std::vector<PDFObjectReference> replies = PDFAnnotationManipulator::getReplies(&document.getStorage(), test.page1, test.note);
     QVERIFY(std::find(replies.cbegin(), replies.cend(), state) != replies.cend());
 
-    const PDFMarkupsListItem* note = findItem(PDFMarkupsList::collect(&document), test.note);
+    const PDFMarkupsListItems items = PDFMarkupsList::collect(&document);
+    const PDFMarkupsListItem* note = findItem(items, test.note);
     QVERIFY(note);
     QCOMPARE(note->replyCount, 0);
     QCOMPARE(note->status, PDFMarkupStatus::Accepted);
