@@ -24,6 +24,7 @@
 #include "pdfcreatedocumentdialog.h"
 #include "pdfbatchprocessor.h"
 #include "pdfdocumentwriter.h"
+#include "pdfcadimport.h"
 #include "pdfwidgetutils.h"
 
 #include <QDir>
@@ -107,8 +108,52 @@ PDFDocumentCreatorSettingsWidget::PDFDocumentCreatorSettingsWidget(QWidget* pare
     layout->addRow(tr("Image size:"), m_placementComboBox);
     layout->addRow(tr("Margins:"), m_marginSpinBox);
     layout->addRow(QString(), m_bookmarkCheckBox);
+    // CAD drawings
+    m_cadPaperComboBox = new QComboBox(this);
+    m_cadPaperComboBox->setObjectName("cadPaperComboBox");
+    m_cadPaperComboBox->addItem(tr("Size of the drawing at the scale"), QSizeF());
+    m_cadPaperComboBox->addItem(tr("ARCH D (24 x 36 in)"), QSizeF(36.0, 24.0));
+    m_cadPaperComboBox->addItem(tr("ARCH E (36 x 48 in)"), QSizeF(48.0, 36.0));
+    m_cadPaperComboBox->addItem(tr("ANSI D (22 x 34 in)"), QSizeF(34.0, 22.0));
+    m_cadPaperComboBox->addItem(tr("Tabloid (11 x 17 in)"), QSizeF(17.0, 11.0));
+    m_cadPaperComboBox->addItem(tr("A1 (594 x 841 mm)"), QSizeF(841.0 / 25.4, 594.0 / 25.4));
+    m_cadPaperComboBox->addItem(tr("A0 (841 x 1189 mm)"), QSizeF(1189.0 / 25.4, 841.0 / 25.4));
+
+    m_cadScaleComboBox = new QComboBox(this);
+    m_cadScaleComboBox->setObjectName("cadScaleComboBox");
+    m_cadScaleComboBox->setEditable(true);
+    m_cadScaleComboBox->addItem(tr("Automatic"));
+    for (const char* scale : { "1\" = 10'", "1\" = 20'", "1\" = 30'", "1\" = 40'", "1\" = 50'", "1\" = 60'", "1\" = 100'",
+                               "1/8\" = 1'-0\"", "1/4\" = 1'-0\"", "1:100", "1:200", "1:500" })
+    {
+        m_cadScaleComboBox->addItem(QString::fromLatin1(scale));
+    }
+    m_cadScaleComboBox->setToolTip(tr("Scale of the model space page, for example 1\" = 20' or 1:100. The layouts of the drawing keep the scales of their viewports."));
+
+    m_cadUnitComboBox = new QComboBox(this);
+    m_cadUnitComboBox->setObjectName("cadUnitComboBox");
+    m_cadUnitComboBox->addItem(tr("Units of the drawing"), int(pdf::PDFCadUnit::Automatic));
+    m_cadUnitComboBox->addItem(tr("Inches"), int(pdf::PDFCadUnit::Inches));
+    m_cadUnitComboBox->addItem(tr("Feet"), int(pdf::PDFCadUnit::Feet));
+    m_cadUnitComboBox->addItem(tr("Millimeters"), int(pdf::PDFCadUnit::Millimeters));
+    m_cadUnitComboBox->addItem(tr("Centimeters"), int(pdf::PDFCadUnit::Centimeters));
+    m_cadUnitComboBox->addItem(tr("Meters"), int(pdf::PDFCadUnit::Meters));
+
+    m_cadLayoutsCheckBox = new QCheckBox(tr("A page for each layout (sheet) of the drawing"), this);
+    m_cadLayoutsCheckBox->setObjectName("cadLayoutsCheckBox");
+
+    m_cadConverterLabel = new QLabel(pdf::PDFCadImport::getDwgConverterDescription(), this);
+    m_cadConverterLabel->setObjectName("cadConverterLabel");
+    m_cadConverterLabel->setWordWrap(true);
+    m_cadConverterLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+
     layout->addRow(tr("Office files:"), m_officeConverterComboBox);
     layout->addRow(QString(), m_officeConverterLabel);
+    layout->addRow(tr("CAD paper:"), m_cadPaperComboBox);
+    layout->addRow(tr("CAD scale:"), m_cadScaleComboBox);
+    layout->addRow(tr("CAD units:"), m_cadUnitComboBox);
+    layout->addRow(QString(), m_cadLayoutsCheckBox);
+    layout->addRow(QString(), m_cadConverterLabel);
 
     connect(m_pageSizeComboBox, &QComboBox::currentIndexChanged, this, &PDFDocumentCreatorSettingsWidget::updateUi);
 
@@ -124,6 +169,13 @@ pdf::PDFDocumentCreatorSettings PDFDocumentCreatorSettingsWidget::getSettings() 
     settings.marginMM = m_marginSpinBox->value() * 25.4;
     settings.bookmarkEachFile = m_bookmarkCheckBox->isChecked();
     settings.officeConverter = pdf::PDFDocumentCreatorSettings::OfficeConverter(m_officeConverterComboBox->currentData().toInt());
+
+    const QSizeF paperInches = m_cadPaperComboBox->currentData().toSizeF();
+    settings.cad.paperSize = paperInches.isValid() ? paperInches * 72.0 : QSizeF();
+    const QString scale = m_cadScaleComboBox->currentText().trimmed();
+    settings.cad.scale = pdf::PDFCadImport::parseScale(scale) ? scale : QString();
+    settings.cad.unit = pdf::PDFCadUnit(m_cadUnitComboBox->currentData().toInt());
+    settings.cad.layouts = m_cadLayoutsCheckBox->isChecked();
     return settings;
 }
 
@@ -135,6 +187,28 @@ void PDFDocumentCreatorSettingsWidget::setSettings(const pdf::PDFDocumentCreator
     m_marginSpinBox->setValue(settings.marginMM / 25.4);
     m_bookmarkCheckBox->setChecked(settings.bookmarkEachFile);
     m_officeConverterComboBox->setCurrentIndex(qMax(0, m_officeConverterComboBox->findData(int(settings.officeConverter))));
+
+    int paperIndex = 0;
+    for (int i = 0; i < m_cadPaperComboBox->count(); ++i)
+    {
+        const QSizeF paperInches = m_cadPaperComboBox->itemData(i).toSizeF();
+        if (paperInches.isValid() && settings.cad.paperSize.isValid() && std::abs(paperInches.width() * 72.0 - settings.cad.paperSize.width()) < 1.0 &&
+            std::abs(paperInches.height() * 72.0 - settings.cad.paperSize.height()) < 1.0)
+        {
+            paperIndex = i;
+        }
+    }
+    m_cadPaperComboBox->setCurrentIndex(paperIndex);
+    if (settings.cad.scale.isEmpty())
+    {
+        m_cadScaleComboBox->setCurrentIndex(0);
+    }
+    else
+    {
+        m_cadScaleComboBox->setCurrentText(settings.cad.scale);
+    }
+    m_cadUnitComboBox->setCurrentIndex(qMax(0, m_cadUnitComboBox->findData(int(settings.cad.unit))));
+    m_cadLayoutsCheckBox->setChecked(settings.cad.layouts);
     updateUi();
 }
 
