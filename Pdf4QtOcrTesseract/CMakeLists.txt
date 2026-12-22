@@ -34,7 +34,7 @@ GENERATE_EXPORT_HEADER(Pdf4QtOcrTesseract
                        PDF4QTOCRTESSERACTSHARED_EXPORT
                        EXPORT_FILE_NAME "${CMAKE_BINARY_DIR}/${INSTALL_INCLUDEDIR}/pdf4qtocrtesseract_export.h")
 
-target_link_libraries(Pdf4QtOcrTesseract PRIVATE Pdf4QtLibCore Qt6::Core Qt6::Gui Tesseract::libtesseract)
+target_link_libraries(Pdf4QtOcrTesseract PRIVATE Pdf4QtLibCore Qt6::Core Qt6::Gui Tesseract::libtesseract ${CMAKE_DL_LIBS})
 target_include_directories(Pdf4QtOcrTesseract INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
 target_include_directories(Pdf4QtOcrTesseract PUBLIC ${CMAKE_BINARY_DIR}/${INSTALL_INCLUDEDIR})
 

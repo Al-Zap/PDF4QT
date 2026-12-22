@@ -50,6 +50,8 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#else
+#include <dlfcn.h>
 #endif
 
 namespace pdf
@@ -105,6 +107,14 @@ public:
     static std::optional<QByteArray> encodeFileNameForEngine(const QString& fileName);
 
     static QString takeText(char* text);
+
+    /// Limits the OpenMP threads of Tesseract started from the calling thread to one. The
+    /// engines recognize in parallel, each in its own worker thread, and Tesseract built
+    /// with OpenMP (as the Linux distributions build it) starts its own team of threads in
+    /// each of them. The teams spent most of the time waiting at their barriers - a sheet
+    /// read by OCR took four times longer. The function is looked up at run time, the
+    /// library is not linked to OpenMP and Tesseract built without it is not affected.
+    static void limitOpenMPThreads();
 
     /// Formats the validated value of a typed parameter for the engine (REC-03).
     /// Numbers are always formatted with the '.' decimal separator.
@@ -272,6 +282,29 @@ std::optional<QByteArray> PDFTesseractOCREngineHelper::encodeFileNameForEngine(c
 #else
     return nativeFileName.toUtf8();
 #endif
+}
+
+void PDFTesseractOCREngineHelper::limitOpenMPThreads()
+{
+    using SetMaxActiveLevelsFunction = void (*)(int);
+    static const SetMaxActiveLevelsFunction setMaxActiveLevels = []() -> SetMaxActiveLevelsFunction
+    {
+#ifdef Q_OS_WIN
+        HMODULE module = GetModuleHandleW(L"vcomp140.dll");
+        return module ? reinterpret_cast<SetMaxActiveLevelsFunction>(reinterpret_cast<void*>(GetProcAddress(module, "omp_set_max_active_levels"))) : nullptr;
+#else
+        return reinterpret_cast<SetMaxActiveLevelsFunction>(dlsym(RTLD_DEFAULT, "omp_set_max_active_levels"));
+#endif
+    }();
+
+    // No active parallel region, so the parallel regions of Tesseract run in the calling
+    // thread alone (their num_threads clauses are not limited by omp_set_num_threads)
+    thread_local bool isLimited = false;
+    if (setMaxActiveLevels && !isLimited)
+    {
+        setMaxActiveLevels(0);
+        isLimited = true;
+    }
 }
 
 QString PDFTesseractOCREngineHelper::takeText(char* text)
@@ -697,6 +730,7 @@ public:
         float orientationConfidence = 0.0f;
         const char* scriptName = nullptr;
         float scriptConfidence = 0.0f;
+        PDFTesseractOCREngineHelper::limitOpenMPThreads();
         const bool detected = m_orientationApi->DetectOrientationScript(&orientationDegrees, &orientationConfidence, &scriptName, &scriptConfidence);
 
         PDFOCROrientation orientation;
@@ -818,6 +852,7 @@ public:
         QElapsedTimer timer;
         timer.start();
 
+        PDFTesseractOCREngineHelper::limitOpenMPThreads();
         const int recognitionResult = m_api->Recognize(&monitor);
 
         if (PDFOperationControl::isOperationCancelled(operationControl))
