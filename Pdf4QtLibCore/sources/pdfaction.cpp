@@ -33,8 +33,16 @@ namespace pdf
 
 PDFActionPtr PDFAction::parse(const PDFObjectStorage* storage, PDFObject object)
 {
-    std::set<PDFObjectReference> usedReferences;
-    return parseImpl(storage, qMove(object), usedReferences);
+    try
+    {
+        std::set<PDFObjectReference> usedReferences;
+        return parseImpl(storage, qMove(object), usedReferences);
+    }
+    catch (const PDFException&)
+    {
+        // A damaged action does nothing, the rest of the document can be used
+        return PDFActionPtr();
+    }
 }
 
 void PDFAction::apply(const std::function<void (const PDFAction*)>& callback)

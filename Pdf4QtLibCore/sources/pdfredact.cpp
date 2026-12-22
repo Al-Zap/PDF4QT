@@ -23,7 +23,9 @@
 
 #include "pdfredact.h"
 #include "pdfdocumentbuilder.h"
+#include "pdfocrtextlayerwriter.h"
 #include "pdfoptimizer.h"
+#include "pdfparser.h"
 #include "pdfpathboolean.h"
 #include "pdfpagecontenteditorprocessor.h"
 #include "pdfpagecontenteditorcontentstreambuilder.h"
@@ -32,12 +34,15 @@
 #include "pdfexecutionpolicy.h"
 #include "pdfstreamfilters.h"
 #include "pdfutils.h"
+#include "pdfvectorsnapshot.h"
 #include "pdfimage.h"
 #include "pdfdbgheap.h"
 
 #include <QPainter>
 #include <QPainterPathStroker>
 
+#include <algorithm>
+#include <map>
 #include <set>
 
 namespace pdf
@@ -131,6 +136,249 @@ public:
         }
 
         return marks;
+    }
+
+    /// Returns the content stream holding the drawing of the page - the largest one,
+    /// other streams are stamps, recognized text or isolation of the graphic state.
+    /// Returns invalid reference, if the page has no content.
+    /// \param document Document
+    /// \param references Content streams of the page
+    static PDFObjectReference getDrawingStream(const PDFDocument* document, const std::vector<PDFObjectReference>& references)
+    {
+        PDFObjectReference result;
+        qsizetype size = 0;
+
+        for (const PDFObjectReference& reference : references)
+        {
+            const PDFObject& object = document->getObjectByReference(reference);
+            if (object.isStream() && object.getStream()->getContent()->size() > size)
+            {
+                size = object.getStream()->getContent()->size();
+                result = reference;
+            }
+        }
+
+        return result;
+    }
+
+    /// Returns the transformation from the space, in which the content stream of the page
+    /// starts, to the page space. Streams preceding the content stream can transform it
+    /// (for example a leveled sheet).
+    /// \param document Document
+    /// \param references Content streams of the page
+    /// \param stream Content stream
+    static QTransform getStreamTransform(const PDFDocument* document, const std::vector<PDFObjectReference>& references, PDFObjectReference stream)
+    {
+        QTransform transform;
+        std::vector<QTransform> stack;
+        std::vector<PDFReal> operands;
+
+        for (const PDFObjectReference& reference : references)
+        {
+            if (reference == stream)
+            {
+                break;
+            }
+
+            const PDFObject& object = document->getObjectByReference(reference);
+            if (!object.isStream())
+            {
+                continue;
+            }
+
+            try
+            {
+                const QByteArray content = document->getDecodedStream(object.getStream());
+                PDFLexicalAnalyzer analyzer(content.constBegin(), content.constEnd());
+
+                for (PDFLexicalAnalyzer::Token token = analyzer.fetch(); token.type != PDFLexicalAnalyzer::TokenType::EndOfFile; token = analyzer.fetch())
+                {
+                    if (token.type == PDFLexicalAnalyzer::TokenType::Integer || token.type == PDFLexicalAnalyzer::TokenType::Real)
+                    {
+                        operands.push_back(token.data.toDouble());
+                        continue;
+                    }
+
+                    if (token.type == PDFLexicalAnalyzer::TokenType::Command)
+                    {
+                        const QByteArray command = token.data.toByteArray();
+                        if (command == "q")
+                        {
+                            stack.push_back(transform);
+                        }
+                        else if (command == "Q" && !stack.empty())
+                        {
+                            transform = stack.back();
+                            stack.pop_back();
+                        }
+                        else if (command == "cm" && operands.size() >= 6)
+                        {
+                            const PDFReal* values = operands.data() + operands.size() - 6;
+                            transform = QTransform(values[0], values[1], values[2], values[3], values[4], values[5]) * transform;
+                        }
+                        else if (command == "BI")
+                        {
+                            // Data of an inline image are not tokens
+                            const PDFInteger endPosition = analyzer.findSubstring("EI", analyzer.pos());
+                            if (endPosition == -1)
+                            {
+                                break;
+                            }
+                            analyzer.seek(endPosition + 2);
+                        }
+                    }
+
+                    operands.clear();
+                }
+            }
+            catch (const PDFException&)
+            {
+                // Damaged stream is skipped, as it is when the page is drawn
+            }
+        }
+
+        return transform;
+    }
+
+    /// Adds the marks of a page to the other pages with the same drawing (a part of a sheet
+    /// cropped as a new page shows the content stream of the sheet, the content outside of
+    /// the page is only hidden). Otherwise the removed content would stay in the file.
+    /// \param document Document
+    /// \param[in,out] pageMarks Marks of the pages
+    static void addMarksOfSharedDrawings(const PDFDocument* document, std::vector<std::vector<PDFRedactMark>>& pageMarks)
+    {
+        const bool hasMarks = std::any_of(pageMarks.cbegin(), pageMarks.cend(), [](const auto& marks) { return !marks.empty(); });
+        if (!hasMarks)
+        {
+            return;
+        }
+
+        std::vector<std::vector<PDFObjectReference>> pageStreams(pageMarks.size());
+        std::map<PDFObjectReference, std::vector<size_t>> drawings;
+        for (size_t pageIndex = 0; pageIndex < pageMarks.size(); ++pageIndex)
+        {
+            pageStreams[pageIndex] = PDFOCRTextLayerWriter::getPageContentReferences(document, PDFInteger(pageIndex));
+            const PDFObjectReference drawing = getDrawingStream(document, pageStreams[pageIndex]);
+            if (drawing.isValid())
+            {
+                drawings[drawing].push_back(pageIndex);
+            }
+        }
+
+        const std::vector<std::vector<PDFRedactMark>> originalMarks = pageMarks;
+        for (const auto& [drawing, pages] : drawings)
+        {
+            const bool isMarked = std::any_of(pages.cbegin(), pages.cend(), [&originalMarks](size_t pageIndex) { return !originalMarks[pageIndex].empty(); });
+            if (pages.size() < 2 || !isMarked)
+            {
+                continue;
+            }
+
+            std::map<size_t, QTransform> transforms;
+            for (const size_t pageIndex : pages)
+            {
+                transforms[pageIndex] = getStreamTransform(document, pageStreams[pageIndex], drawing);
+            }
+
+            for (const size_t source : pages)
+            {
+                if (originalMarks[source].empty() || !transforms[source].isInvertible())
+                {
+                    continue;
+                }
+
+                for (const size_t target : pages)
+                {
+                    if (source == target)
+                    {
+                        continue;
+                    }
+
+                    const QTransform transform = transforms[source].inverted() * transforms[target];
+                    for (const PDFRedactMark& mark : originalMarks[source])
+                    {
+                        PDFRedactMark targetMark;
+                        targetMark.path = transform.map(mark.path);
+                        targetMark.path.setFillRule(Qt::WindingFill);
+                        targetMark.color = mark.color;
+                        pageMarks[target].push_back(std::move(targetMark));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Returns number of the snapshots of the sheets pasted into the document. A snapshot
+    /// holds the content of the whole sheet clipped to its region.
+    /// \param document Document
+    static int getSnapshotCount(const PDFDocument* document)
+    {
+        int count = 0;
+
+        const PDFCatalog* catalog = document->getCatalog();
+        for (size_t pageIndex = 0; pageIndex < catalog->getPageCount(); ++pageIndex)
+        {
+            for (const PDFObjectReference& annotationReference : catalog->getPage(pageIndex)->getAnnotations())
+            {
+                const PDFDictionary* dictionary = document->getDictionaryFromObject(document->getObjectByReference(annotationReference));
+                if (!dictionary)
+                {
+                    continue;
+                }
+
+                const PDFObject& nameObject = document->getObject(dictionary->get("Name"));
+                if (nameObject.isName() && nameObject.getString() == PDFVectorSnapshot::ANNOTATION_NAME)
+                {
+                    ++count;
+                }
+            }
+        }
+
+        return count;
+    }
+
+    /// Removes the XFA data of the form. The data repeat the values of the fields and
+    /// the texts of the pages, the form is then filled by its ordinary fields.
+    /// \param builder Builder
+    static void removeFormXFA(PDFDocumentBuilder& builder)
+    {
+        const PDFObject catalogObject = builder.getObjectByReference(builder.getCatalogReference());
+        const PDFDictionary* catalogDictionary = builder.getDictionaryFromObject(catalogObject);
+        if (!catalogDictionary)
+        {
+            return;
+        }
+
+        const PDFObject formObject = catalogDictionary->get("AcroForm");
+        const PDFDictionary* formDictionary = builder.getDictionaryFromObject(builder.getObject(formObject));
+        if (!formDictionary || !formDictionary->hasKey("XFA"))
+        {
+            return;
+        }
+
+        PDFDictionaryBuilder updatedFormDictionary(*formDictionary);
+        updatedFormDictionary.removeEntry("XFA");
+        setForm(builder, formObject, PDFObject::createDictionary(std::move(updatedFormDictionary)));
+    }
+
+    /// Replaces the interactive form of the document
+    /// \param builder Builder
+    /// \param formObject Current form (entry of the catalog)
+    /// \param updatedForm New form
+    static void setForm(PDFDocumentBuilder& builder, const PDFObject& formObject, PDFObject updatedForm)
+    {
+        if (formObject.isReference())
+        {
+            builder.setObject(formObject.getReference(), std::move(updatedForm));
+        }
+        else
+        {
+            // The form is replaced, not merged, so the removed entries don't stay
+            const PDFObject catalogObject = builder.getObjectByReference(builder.getCatalogReference());
+            PDFDictionaryBuilder catalogDictionary(*builder.getDictionaryFromObject(catalogObject));
+            catalogDictionary.setEntry(PDFInplaceOrMemoryString("AcroForm"), std::move(updatedForm));
+            builder.setObject(builder.getCatalogReference(), PDFObject::createDictionary(std::move(catalogDictionary)));
+        }
     }
 
     /// Removes the pixels of the image under the marks. Returns false,
@@ -419,20 +667,7 @@ public:
 
         PDFObject updatedForm = PDFObject::createDictionary(std::move(updatedFormDictionary));
 
-        if (formObject.isReference())
-        {
-            builder.setObject(formObject.getReference(), std::move(updatedForm));
-        }
-        else
-        {
-            PDFObjectFactory catalogFactory;
-            catalogFactory.beginDictionary();
-            catalogFactory.beginDictionaryItem("AcroForm");
-            catalogFactory << updatedForm;
-            catalogFactory.endDictionaryItem();
-            catalogFactory.endDictionary();
-            builder.mergeTo(builder.getCatalogReference(), catalogFactory.takeObject());
-        }
+        setForm(builder, formObject, std::move(updatedForm));
     }
 };
 
@@ -714,6 +949,16 @@ PDFDocument PDFRedact::perform(Options options)
     std::set<PDFObjectReference> removedWidgets;
     const PDFCatalog* catalog = m_document->getCatalog();
 
+    std::vector<std::set<PDFObjectReference>> pageMarkReferences(catalog->getPageCount());
+    std::vector<std::vector<PDFRedactMark>> pageMarks(catalog->getPageCount());
+    for (size_t pageIndex = 0; pageIndex < catalog->getPageCount(); ++pageIndex)
+    {
+        pageMarks[pageIndex] = PDFRedactHelper::getMarks(m_document, catalog->getPage(pageIndex), m_redactFillColor, &pageMarkReferences[pageIndex]);
+    }
+    std::vector<bool> isPageMarked(catalog->getPageCount(), false);
+    std::transform(pageMarks.cbegin(), pageMarks.cend(), isPageMarked.begin(), [](const auto& marks) { return !marks.empty(); });
+    PDFRedactHelper::addMarksOfSharedDrawings(m_document, pageMarks);
+
     for (size_t pageIndex = 0; pageIndex < catalog->getPageCount(); ++pageIndex)
     {
         if (PDFOperationControl::isOperationCancelled(m_operationControl))
@@ -729,13 +974,8 @@ PDFDocument PDFRedact::perform(Options options)
         const PDFPage* page = catalog->getPage(pageIndex);
         const PDFObjectReference pageReference = page->getPageReference();
 
-        std::set<PDFObjectReference> markReferences;
-        std::vector<PDFRedactMark> marks = PDFRedactHelper::getMarks(m_document, page, m_redactFillColor, &markReferences);
-
-        if (markReferences.empty())
-        {
-            continue;
-        }
+        const std::set<PDFObjectReference>& markReferences = pageMarkReferences[pageIndex];
+        const std::vector<PDFRedactMark>& marks = pageMarks[pageIndex];
 
         m_statistics.markCount += int(markReferences.size());
 
@@ -751,6 +991,10 @@ PDFDocument PDFRedact::perform(Options options)
         }
 
         ++m_statistics.pageCount;
+        if (!isPageMarked[pageIndex])
+        {
+            ++m_statistics.sharedDrawingPageCount;
+        }
 
         QPainterPath region;
         region.setFillRule(Qt::WindingFill);
@@ -1045,6 +1289,11 @@ PDFDocument PDFRedact::perform(Options options)
         pageDictionary.removeEntry("Thumb");
         pageDictionary.removeEntry("StructParents");
 
+        // Data of the applications describe the original content (recognized text
+        // of the page, original content streams under the stamps)
+        pageDictionary.removeEntry("PieceInfo");
+        pageDictionary.removeEntry("Metadata");
+
         builder.setObject(pageReference, PDFObject::createDictionary(std::move(pageDictionary)));
 
         // 4) Remove annotations lying in the marked areas
@@ -1088,6 +1337,8 @@ PDFDocument PDFRedact::perform(Options options)
         // was not kept, and its elements can contain the redacted text (alternate
         // descriptions, actual text).
         builder.removeStructureTree();
+        PDFRedactHelper::removeFormXFA(builder);
+        m_statistics.snapshotCount = PDFRedactHelper::getSnapshotCount(m_document);
     }
 
     // Document data

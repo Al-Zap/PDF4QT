@@ -241,7 +241,7 @@ void RedactPlugin::onCreateRedactedDocumentTriggered()
         }
 
         pdf::PDFDocumentWriter writer(m_widget->getDrawWidgetProxy()->getProgress());
-        pdf::PDFOperationResult result = writer.write(dialog.getFileName(), &redactedDocument, false);
+        pdf::PDFOperationResult result = writer.write(dialog.getFileName(), &redactedDocument, true);
         if (!result)
         {
             QMessageBox::critical(m_widget, tr("Error"), result.getErrorMessage());
@@ -336,12 +336,26 @@ void RedactPlugin::onApplyRedactionsTriggered()
                       .arg(statistics.redactedImageCount)
                       .arg(statistics.redactedPathCount + statistics.redactedShadingCount);
 
+    if (statistics.sharedDrawingPageCount > 0)
+    {
+        message += QString("<br><br>") + tr("%1 of the pages had no marks, but they show the same drawing as a marked sheet (for example a page cropped from it), so the same places were removed from them too.").arg(statistics.sharedDrawingPageCount);
+    }
+
+    if (statistics.snapshotCount > 0)
+    {
+        message += QString("<br><br>") + tr("<b>The document has %1 pasted snapshot(s).</b> A snapshot holds the whole sheet it was copied from, also the parts which are not visible, and it is not redacted. Delete the snapshots of the redacted sheets before you send the document.").arg(statistics.snapshotCount);
+    }
+
     if (!redactProcessor.getErrors().isEmpty())
     {
         QStringList errors = redactProcessor.getErrors();
         const qsizetype errorCount = errors.size();
         errors = errors.mid(0, 5);
         message += QString("<br><br>") + tr("Problems occurred while processing the page content (%1):").arg(errorCount) + QString("<br>") + errors.join("<br>");
+        QMessageBox::warning(m_widget, tr("Apply Redactions"), message);
+    }
+    else if (statistics.snapshotCount > 0)
+    {
         QMessageBox::warning(m_widget, tr("Apply Redactions"), message);
     }
     else

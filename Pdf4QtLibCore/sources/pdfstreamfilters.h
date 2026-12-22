@@ -27,6 +27,7 @@
 
 #include <QByteArray>
 
+#include <limits>
 #include <memory>
 #include <functional>
 
@@ -104,6 +105,9 @@ public:
     /// \param data Data to be decoded using predictor
     QByteArray apply(const QByteArray& data) const;
 
+    /// Maximal size of a row of the predicted data in bytes
+    static constexpr int64_t MAXIMAL_STRIDE = 256 * 1024 * 1024;
+
 private:
 
     enum Predictor
@@ -126,7 +130,8 @@ private:
         m_columns(columns),
         m_stride(0)
     {
-        m_stride = (m_columns * m_components * m_bitsPerComponent + 7) / 8;
+        // The size of the row is checked in the function createPredictor
+        m_stride = static_cast<int>((int64_t(m_columns) * int64_t(m_components) * int64_t(m_bitsPerComponent) + 7) / 8);
     }
 
     /// Applies PNG predictor
@@ -147,6 +152,10 @@ class PDF4QTLIBCORESHARED_EXPORT PDFStreamFilter
 public:
     explicit PDFStreamFilter() = default;
     virtual ~PDFStreamFilter() = default;
+
+    /// Maximal size of the decoded data in bytes. A small damaged or malicious
+    /// stream can be expanded into an arbitrary amount of data.
+    static constexpr qsizetype MAXIMAL_DECODED_SIZE = qsizetype(std::numeric_limits<int32_t>::max());
 
     /// Apply with object fetcher
     /// \param data Stream data to be decoded

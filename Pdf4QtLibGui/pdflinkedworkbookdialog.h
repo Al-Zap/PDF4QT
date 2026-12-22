@@ -28,6 +28,9 @@
 #include "pdflinkedworkbook.h"
 
 #include <QDialog>
+#include <QStringList>
+
+#include <functional>
 
 class QAction;
 class QCheckBox;
@@ -121,6 +124,20 @@ public:
     /// Shows the errors of the update in a message box (default), otherwise only in the status bar
     void setShowErrors(bool showErrors) { m_showErrors = showErrors; }
 
+    using ConfirmationHandler = std::function<bool(const QString&)>;
+
+    /// Sets the function asking the user, if the workbook can be written (the argument
+    /// is the file name of the workbook). A message box is shown by default.
+    void setConfirmationHandler(ConfirmationHandler handler) { m_confirmationHandler = std::move(handler); }
+
+    /// Returns true, if the user has linked or confirmed the workbook for the document on this
+    /// computer. The link is a part of the document, so a document of somebody else, or a
+    /// copy of a document, must not write into a workbook without asking.
+    static bool isWorkbookConfirmed(const QString& documentFileName, const QString& workbookFileName);
+
+    /// Remembers, that the document can write into the workbook
+    static void setWorkbookConfirmed(const QString& documentFileName, const QString& workbookFileName);
+
     /// Opens the dialog of the linked workbook
     void showDialog();
 
@@ -131,6 +148,7 @@ private:
     void onDocumentSaved(QString fileName);
     void onUpdateTriggered();
     void updateActions();
+    bool confirmWorkbook(const QString& documentFileName, const QString& workbookFileName);
     void reportUpdate(bool updated, const QString& workbookFileName, const QString& errorMessage);
 
     PDFProgramController* m_programController;
@@ -138,6 +156,9 @@ private:
     QAction* m_linkAction = nullptr;
     QAction* m_updateAction = nullptr;
     bool m_showErrors = true;
+    ConfirmationHandler m_confirmationHandler;
+    QString m_unsavedDocumentWorkbook; ///< Workbook linked by the user to a document, which has no file yet
+    QStringList m_refusedWorkbooks; ///< Workbooks refused by the user in this window (see \ref confirmWorkbook)
 };
 
 }   // namespace pdfviewer

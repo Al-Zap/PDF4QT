@@ -34,6 +34,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
+#include <QSaveFile>
 
 #include "pdfdbgheap.h"
 
@@ -63,7 +64,7 @@ public:
     static PDFAssistantToolResult addMarkup(const PDFAgentEditor& editor, PDFAssistantToolContext& context, const QJsonObject& input);
     static PDFAssistantToolResult removeMarkups(const PDFAgentEditor& editor, PDFAssistantToolContext& context, const QJsonObject& input);
     static PDFAssistantToolResult setMarkupStatus(const PDFAgentEditor& editor, PDFAssistantToolContext& context, const QJsonObject& input);
-    static PDFAssistantToolResult exportTakeoff(PDFAssistantToolContext& context, const QJsonObject& input);
+    static PDFAssistantToolResult exportTakeoff(const PDFAgentEditor& editor, PDFAssistantToolContext& context, const QJsonObject& input);
 
     static PDFInteger getPageIndex(const PDFDocument* document, const QJsonObject& input, QString* errorMessage)
     {
@@ -219,7 +220,8 @@ PDFAssistantTools PDFAgentDocumentTools::createTools(const PDFAgentEditor& edito
         tool.description = QStringLiteral("Writes the takeoff of the document: an Excel workbook (summary with formulas and all markups), "
                                           "a CSV file of the markups, or a PDF report.");
         tool.inputSchema = PDFAssistantDocumentTools::createSchema(properties, { QStringLiteral("path") });
-        tool.handler = &Helper::exportTakeoff;
+        tool.handler = [editor](PDFAssistantToolContext& context, const QJsonObject& input) { return Helper::exportTakeoff(editor, context, input); };
+        tool.mainThread = true; // The user can be asked
         tool.writesFiles = true;
         tools.push_back(std::move(tool));
     }
@@ -465,13 +467,25 @@ PDFAssistantToolResult PDFAgentDocumentToolsHelper::setMarkupStatus(const PDFAge
     return result;
 }
 
-PDFAssistantToolResult PDFAgentDocumentToolsHelper::exportTakeoff(PDFAssistantToolContext& context, const QJsonObject& input)
+PDFAssistantToolResult PDFAgentDocumentToolsHelper::exportTakeoff(const PDFAgentEditor& editor, PDFAssistantToolContext& context, const QJsonObject& input)
 {
     const QString path = input.value("path").toString().trimmed();
     const QFileInfo fileInfo(path);
     if (path.isEmpty() || fileInfo.isRelative())
     {
         return PDFAssistantToolResult::createError(tr("Give the full path of the file."));
+    }
+
+    const QString suffix = fileInfo.suffix().toLower();
+    if (suffix != QLatin1String("xlsx") && suffix != QLatin1String("csv") && suffix != QLatin1String("pdf"))
+    {
+        return PDFAssistantToolResult::createError(tr("The extension of the file must be .xlsx, .csv or .pdf."));
+    }
+
+    // Must be the first, which touches the file
+    if (editor.confirmFileAccess && !editor.confirmFileAccess(path))
+    {
+        return PDFAssistantToolResult::createError(tr("The user did not allow the file %1.").arg(QDir::toNativeSeparators(path)));
     }
 
     if (!fileInfo.absoluteDir().exists())
@@ -484,9 +498,13 @@ PDFAssistantToolResult PDFAgentDocumentToolsHelper::exportTakeoff(PDFAssistantTo
         return PDFAssistantToolResult::createError(tr("The file %1 already exists. Use another name, or set overwrite to true.").arg(QDir::toNativeSeparators(path)));
     }
 
+    if (fileInfo.exists() && editor.confirmOverwrite && !editor.confirmOverwrite(path))
+    {
+        return PDFAssistantToolResult::createError(tr("The user did not allow to replace the file %1. Use another name.").arg(QDir::toNativeSeparators(path)));
+    }
+
     const QString title = context.getFileName().isEmpty() ? tr("Takeoff") : QFileInfo(context.getFileName()).completeBaseName();
     const PDFMarkupsListItems items = PDFMarkupsList::collect(context.getDocument());
-    const QString suffix = fileInfo.suffix().toLower();
 
     QString errorMessage;
     if (suffix == QLatin1String("xlsx"))
@@ -499,23 +517,16 @@ PDFAssistantToolResult PDFAgentDocumentToolsHelper::exportTakeoff(PDFAssistantTo
     }
     else if (suffix == QLatin1String("csv"))
     {
-        QFile file(path);
-        if (!file.open(QFile::WriteOnly | QFile::Truncate))
+        const QByteArray data = QByteArray("\xEF\xBB\xBF") + PDFMarkupsList::createCsv(PDFMarkupsList::createTable(items)).toUtf8();
+        QSaveFile file(path);
+        if (!file.open(QFile::WriteOnly) || file.write(data) != data.size() || !file.commit())
         {
             return PDFAssistantToolResult::createError(tr("The file can't be written: %1").arg(file.errorString()));
         }
-        file.write(QByteArray("\xEF\xBB\xBF") + PDFMarkupsList::createCsv(PDFMarkupsList::createTable(items)).toUtf8());
     }
-    else if (suffix == QLatin1String("pdf"))
+    else if (!PDFMarkupsList::writePdfReport(path, title, items, &errorMessage))
     {
-        if (!PDFMarkupsList::writePdfReport(path, title, items, &errorMessage))
-        {
-            return PDFAssistantToolResult::createError(errorMessage);
-        }
-    }
-    else
-    {
-        return PDFAssistantToolResult::createError(tr("The extension of the file must be .xlsx, .csv or .pdf."));
+        return PDFAssistantToolResult::createError(errorMessage);
     }
 
     PDFAssistantToolResult result;

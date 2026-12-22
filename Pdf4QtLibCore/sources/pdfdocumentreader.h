@@ -85,6 +85,11 @@ public:
     /// Returns warning messages
     const QStringList& getWarnings() const { return m_warnings; }
 
+    /// Returns true, if the document was damaged and it was reconstructed from the
+    /// objects found in the file, or some objects can't be read. Some content of the
+    /// original file can be missing, so it should not be overwritten silently.
+    bool isRepaired() const { return m_isRepaired; }
+
     static QByteArray hash(const QByteArray& sourceData);
 
 private:
@@ -184,6 +189,9 @@ private:
 
     /// Warnings
     QStringList m_warnings;
+
+    /// Document was damaged, some content can be missing
+    bool m_isRepaired = false;
 };
 
 }   // namespace pdf

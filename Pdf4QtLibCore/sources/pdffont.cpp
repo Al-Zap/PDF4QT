@@ -3041,8 +3041,12 @@ PDFFontPointer PDFFont::createFont(const PDFObject& object, QByteArray fontId, c
                         const CID endCID = arrayOrCID.getInteger();
                         const PDFReal width = fontLoader.readNumber(cidWidths->getItem(i), 0);
                         i += stride;
-                        // A wider counter avoids wrapping when the last CID is UINT_MAX.
-                        for (quint64 cid = startCID; cid <= endCID; ++cid)
+                        // A wider counter avoids wrapping when the last CID is UINT_MAX. Range of a valid
+                        // font has at most 65536 CIDs, larger ranges of damaged documents are shortened.
+                        constexpr quint64 MAXIMAL_RANGE_SIZE = 65536;
+                        constexpr size_t MAXIMAL_ADVANCE_COUNT = 1000000;
+                        const quint64 lastCID = qMin<quint64>(endCID, quint64(startCID) + MAXIMAL_RANGE_SIZE - 1);
+                        for (quint64 cid = startCID; cid <= lastCID && advances.size() < MAXIMAL_ADVANCE_COUNT; ++cid)
                         {
                             advances[static_cast<CID>(cid)] = width;
                         }
@@ -3882,8 +3886,9 @@ PDFFontCMap PDFFontCMap::createFromData(const QByteArray& data)
                         {
                             PDFLexicalAnalyzer::Token arrayToken = parser.fetch();
 
-                            // Do we have end of array?
-                            if (arrayToken.type == PDFLexicalAnalyzer::TokenType::ArrayEnd)
+                            // Do we have end of array (or is the array not terminated)?
+                            if (arrayToken.type == PDFLexicalAnalyzer::TokenType::ArrayEnd ||
+                                arrayToken.type == PDFLexicalAnalyzer::TokenType::EndOfFile)
                             {
                                 break;
                             }

@@ -211,7 +211,7 @@ public:
     /// Creates path of the cloudy border (revision cloud) around the closed polygon.
     /// Each edge is divided into arcs of similar size, which bulge outward from the
     /// polygon, regardless of the orientation of the polygon. The path is closed
-    /// and it can be filled.
+    /// and it can be filled. Count of the arcs is limited (arcs of huge polygons are larger).
     /// \param polygon Polygon (closing point is optional)
     /// \param intensity Intensity of the cloudy border
     static QPainterPath createCloudyPath(const QPolygonF& polygon, PDFReal intensity);

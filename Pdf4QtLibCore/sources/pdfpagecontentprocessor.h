@@ -40,6 +40,7 @@
 #include <QSharedPointer>
 
 #include <map>
+#include <memory>
 #include <stack>
 #include <tuple>
 #include <vector>
@@ -769,9 +770,36 @@ protected:
 
     /// Override this function to limit the complexity of the processed tiling
     /// patterns. If this function returns false, then the tiling pattern is not
-    /// painted at all. Default implementation processes all tiling patterns.
+    /// painted at all. Default implementation processes all tiling patterns, which
+    /// have a reasonable number of tiles.
     /// \param tileCount Number of tiles, which must be painted
     virtual bool isTilingPatternProcessingAllowed(PDFInteger tileCount) const;
+
+    /// Nesting of the processed content streams (forms, tiling patterns, glyphs of
+    /// Type 3 fonts, soft masks). Content streams of a damaged document can
+    /// refer to each other, so the processing would never end, or it would exhaust
+    /// the stack.
+    struct ContentNesting
+    {
+        /// Maximal depth of the nested content streams
+        static constexpr int MAXIMAL_DEPTH = 48;
+
+        /// Maximal number of content streams processed for a single page
+        static constexpr PDFInteger MAXIMAL_COUNT = 1000000;
+
+        int depth = 0;                                      ///< Current depth of nested content streams
+        PDFInteger count = 0;                               ///< Number of content streams, which were processed
+        std::vector<const PDFStream*> processedForms;       ///< Forms, which are being processed
+    };
+    using ContentNestingPointer = std::shared_ptr<ContentNesting>;
+
+    /// Returns nesting of the processed content streams
+    const ContentNestingPointer& getContentNesting() const { return m_contentNesting; }
+
+    /// Sets nesting of the processed content streams. Use it, when this processor
+    /// processes content nested in the content of another processor.
+    /// \param contentNesting Content nesting
+    void setContentNesting(ContentNestingPointer contentNesting) { m_contentNesting = qMove(contentNesting); }
 
     /// Sets current graphic state and updates data
     /// \param state New graphic state
@@ -1275,6 +1303,9 @@ private:
 
     /// Active structural parent key
     PDFInteger m_structuralParentKey;
+
+    /// Nesting of the processed content streams
+    ContentNestingPointer m_contentNesting = std::make_shared<ContentNesting>();
 };
 
 template<>

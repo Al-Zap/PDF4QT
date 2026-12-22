@@ -120,6 +120,9 @@ public:
     /// \param triangles New triangle array
     void setTriangles(std::vector<Triangle>&& triangles) { m_triangles = qMove(triangles); }
 
+    /// Returns number of triangles
+    size_t getTriangleCount() const { return m_triangles.size(); }
+
     /// Merges the vertices/triangles (renumbers triangle indices) to this mesh.
     /// Algorithm assumes that vertices/triangles are numbered from zero.
     /// \param vertices Added vertex array

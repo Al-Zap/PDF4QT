@@ -91,6 +91,8 @@ public:
         int removedPathCount = 0;       ///< Number of paths removed completely
         int redactedShadingCount = 0;   ///< Number of shadings clipped by the marks
         int removedAnnotationCount = 0; ///< Number of removed annotations (redaction marks excluded)
+        int sharedDrawingPageCount = 0; ///< Number of redacted pages without marks, which show the drawing of a marked page (sheets cropped as new pages)
+        int snapshotCount = 0;          ///< Number of pasted snapshots, they hold the whole sheets clipped to their region and are not redacted
     };
 
     /// Applies the redaction marks and returns the redacted document

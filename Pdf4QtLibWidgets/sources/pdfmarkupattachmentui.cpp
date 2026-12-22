@@ -193,6 +193,7 @@ QString PDFMarkupAttachmentUI::writeTemporaryFile(const PDFDocument* document, P
         return QString();
     }
     file.close();
+    PDFMarkupAttachmentsManager::markExtractedFile(fileName);
     return fileName;
 }
 
@@ -205,12 +206,15 @@ void PDFMarkupAttachmentUI::openAttachment(QWidget* parent, const PDFDocument* d
     }
 
     const QString title = QCoreApplication::translate("pdf::PDFMarkupAttachmentUI", "Open Attached File");
-    if (PDFMarkupAttachmentsManager::isExecutableFileName(info.fileName))
+    const QString displayedFileName = PDFMarkupAttachmentsManager::getSafeFileName(info.fileName);
+    if (!PDFMarkupAttachmentsManager::isOpenableFileName(info.fileName))
     {
         // Jakub Melka: a program or a script in a document can be harmful, it is never run
         // from the document, the user can save it and decide by himself.
-        if (QMessageBox::warning(parent, title,
-                                 QCoreApplication::translate("pdf::PDFMarkupAttachmentUI", "File '%1' can run a program, so it is not opened from the document. Do you want to save it?").arg(info.fileName),
+        const QString message = PDFMarkupAttachmentsManager::isExecutableFileName(info.fileName) ?
+                                    QCoreApplication::translate("pdf::PDFMarkupAttachmentUI", "File '%1' can run a program, so it is not opened from the document. Do you want to save it?") :
+                                    QCoreApplication::translate("pdf::PDFMarkupAttachmentUI", "Files of the type of '%1' are not opened from a document. Do you want to save it?");
+        if (QMessageBox::warning(parent, title, message.arg(displayedFileName),
                                  QMessageBox::Save | QMessageBox::Cancel) == QMessageBox::Save)
         {
             saveAttachment(parent, document, attachment);
@@ -218,8 +222,9 @@ void PDFMarkupAttachmentUI::openAttachment(QWidget* parent, const PDFDocument* d
         return;
     }
 
-    const bool isSafeType = info.isImage() || info.mimeType == "application/pdf" || QFileInfo(info.fileName).suffix().compare(QLatin1String("pdf"), Qt::CaseInsensitive) == 0;
-    if (!isSafeType && QMessageBox::question(parent, title, QCoreApplication::translate("pdf::PDFMarkupAttachmentUI", "Would you like to open the attached file '%1' in the associated application?").arg(info.fileName)) != QMessageBox::Yes)
+    // Type written in the document is not used, the application is chosen by the file name
+    const bool isSafeType = PDFMarkupAttachmentsManager::isPictureOrPdfFileName(info.fileName);
+    if (!isSafeType && QMessageBox::question(parent, title, QCoreApplication::translate("pdf::PDFMarkupAttachmentUI", "Would you like to open the attached file '%1' in the associated application?").arg(displayedFileName), QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
     {
         return;
     }
@@ -234,7 +239,7 @@ void PDFMarkupAttachmentUI::openAttachment(QWidget* parent, const PDFDocument* d
 
     if (!QDesktopServices::openUrl(QUrl::fromLocalFile(fileName)))
     {
-        QMessageBox::warning(parent, title, QCoreApplication::translate("pdf::PDFMarkupAttachmentUI", "Opening of the attached file '%1' failed.").arg(info.fileName));
+        QMessageBox::warning(parent, title, QCoreApplication::translate("pdf::PDFMarkupAttachmentUI", "Opening of the attached file '%1' failed.").arg(displayedFileName));
     }
 }
 
@@ -247,7 +252,7 @@ void PDFMarkupAttachmentUI::saveAttachment(QWidget* parent, const PDFDocument* d
     }
 
     const QString title = QCoreApplication::translate("pdf::PDFMarkupAttachmentUI", "Save Attached File");
-    const QString fileName = QFileDialog::getSaveFileName(parent, title, info.fileName);
+    const QString fileName = QFileDialog::getSaveFileName(parent, title, PDFMarkupAttachmentsManager::getSafeFileName(info.fileName));
     if (fileName.isEmpty())
     {
         return;
@@ -258,7 +263,9 @@ void PDFMarkupAttachmentUI::saveAttachment(QWidget* parent, const PDFDocument* d
     if (!file.open(QFile::WriteOnly) || file.write(data) != data.size() || !file.commit())
     {
         QMessageBox::critical(parent, title, QCoreApplication::translate("pdf::PDFMarkupAttachmentUI", "File '%1' can't be written: %2").arg(fileName, file.errorString()));
+        return;
     }
+    PDFMarkupAttachmentsManager::markExtractedFile(fileName);
 }
 
 QImage PDFMarkupAttachmentUI::getThumbnail(const PDFDocument* document, const PDFMarkupAttachment& attachment, int size)

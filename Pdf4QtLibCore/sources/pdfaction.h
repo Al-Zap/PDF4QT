@@ -162,8 +162,8 @@ public:
     /// Returns container with next actions
     const std::vector<PDFActionPtr>& getNextActions() const { return m_nextActions; }
 
-    /// Tries to parse the action. If serious error occurs, then exception is thrown.
-    /// If \p object is null object, then nullptr is returned.
+    /// Tries to parse the action. If \p object is null object, or the action
+    /// is damaged (for example, it is not a dictionary), then nullptr is returned.
     /// \param storage Object storage
     /// \param object Object containing the action
     static PDFActionPtr parse(const PDFObjectStorage* storage, PDFObject object);

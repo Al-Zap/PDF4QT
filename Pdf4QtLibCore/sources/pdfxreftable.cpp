@@ -31,6 +31,7 @@
 
 #include "pdfdbgheap.h"
 
+#include <algorithm>
 #include <stack>
 
 namespace pdf
@@ -45,6 +46,15 @@ void PDFXRefTable::readXRefTable(PDFParsingContext* context, const QByteArray& b
     std::set<PDFInteger> processedOffsets;
     std::stack<PDFInteger> workSet;
     workSet.push(startTableOffset);
+
+    // Damaged table can have any numbers, the entries are allocated by them
+    auto checkSubsection = [](PDFInteger firstObjectNumber, PDFInteger count)
+    {
+        if (firstObjectNumber < 0 || count < 0 || firstObjectNumber > MAXIMAL_OBJECT_NUMBER + 1 || count > MAXIMAL_OBJECT_NUMBER + 1 - firstObjectNumber)
+        {
+            throw PDFException(tr("Invalid format of reference table."));
+        }
+    };
 
     while (!workSet.empty())
     {
@@ -80,6 +90,7 @@ void PDFXRefTable::readXRefTable(PDFParsingContext* context, const QByteArray& b
 
                 PDFInteger firstObjectNumber = firstObject.getInteger();
                 PDFInteger count = countObject.getInteger();
+                checkSubsection(firstObjectNumber, count);
 
                 const PDFInteger lastObjectIndex = firstObjectNumber + count - 1;
                 const PDFInteger desiredSize = lastObjectIndex + 1;
@@ -191,7 +202,7 @@ void PDFXRefTable::readXRefTable(PDFParsingContext* context, const QByteArray& b
                 if (typeObject.isName() && typeObject.getString() == "XRef")
                 {
                     PDFObject sizeObject = crossReferenceStreamDictionary->get("Size");
-                    if (!sizeObject.isInt() || sizeObject.getInteger() < 0)
+                    if (!sizeObject.isInt() || sizeObject.getInteger() < 0 || sizeObject.getInteger() > MAXIMAL_OBJECT_NUMBER + 1)
                     {
                         throw PDFException(tr("Invalid format of cross-reference stream."));
                     }
@@ -253,6 +264,11 @@ void PDFXRefTable::readXRefTable(PDFParsingContext* context, const QByteArray& b
                         throw PDFException(tr("Invalid format of cross-reference stream."));
                     }
 
+                    if (std::any_of(wArray.cbegin(), wArray.cend(), [](PDFInteger width) { return width < 0 || width > 8; }))
+                    {
+                        throw PDFException(tr("Invalid format of cross-reference stream."));
+                    }
+
                     const int columnTypeBytes = wArray[0];
                     const int columnObjectNumberOrByteOffsetBytes = wArray[1];
                     const int columnGenerationNumberOrObjectIndexBytes = wArray[2];
@@ -291,6 +307,7 @@ void PDFXRefTable::readXRefTable(PDFParsingContext* context, const QByteArray& b
                     {
                         PDFInteger firstObjectNumber = indexArray[2 * i];
                         PDFInteger count = indexArray[2 * i + 1];
+                        checkSubsection(firstObjectNumber, count);
 
                         const PDFInteger lastObjectIndex = firstObjectNumber + count - 1;
                         const PDFInteger currentDesiredSize = lastObjectIndex + 1;
@@ -302,9 +319,9 @@ void PDFXRefTable::readXRefTable(PDFParsingContext* context, const QByteArray& b
 
                         for (PDFInteger objectNumber = firstObjectNumber; objectNumber <= lastObjectIndex; ++ objectNumber)
                         {
-                            int itemType = readNumber(columnTypeBytes, 1);
-                            int itemObjectNumberOfObjectStreamOrByteOffset = readNumber(columnObjectNumberOrByteOffsetBytes, 0);
-                            int itemGenerationNumberOrObjectIndex = readNumber(columnGenerationNumberOrObjectIndexBytes, 0);
+                            const PDFInteger itemType = readNumber(columnTypeBytes, 1);
+                            const PDFInteger itemObjectNumberOfObjectStreamOrByteOffset = readNumber(columnObjectNumberOrByteOffsetBytes, 0);
+                            const PDFInteger itemGenerationNumberOrObjectIndex = readNumber(columnGenerationNumberOrObjectIndexBytes, 0);
 
                             switch (itemType)
                             {

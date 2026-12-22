@@ -23,6 +23,7 @@
 #include "pdfparser.h"
 #include "pdfconstants.h"
 #include "pdfexception.h"
+#include "pdfutils.h"
 
 #include <QFile>
 #include <QThread>
@@ -938,6 +939,12 @@ PDFObject PDFParser::getObject()
         {
             shift();
 
+            PDFTemporaryValueChange nestingGuard(&m_nestingDepth, m_nestingDepth + 1);
+            if (m_nestingDepth > MAXIMAL_NESTING_DEPTH)
+            {
+                error(tr("Objects are nested too deeply."));
+            }
+
             // Collect items on the scratch stack (if the exception is thrown, items
             // will be properly destroyed by the frame destructor)
             PDFParserScratchFrame items(m_arrayItemStack);
@@ -967,6 +974,12 @@ PDFObject PDFParser::getObject()
         case PDFLexicalAnalyzer::TokenType::DictionaryStart:
         {
             shift();
+
+            PDFTemporaryValueChange nestingGuard(&m_nestingDepth, m_nestingDepth + 1);
+            if (m_nestingDepth > MAXIMAL_NESTING_DEPTH)
+            {
+                error(tr("Objects are nested too deeply."));
+            }
 
             // Start reading the dictionary. BEWARE! It can also be a stream. In this case,
             // we must load also the stream content. Entries are collected on the scratch

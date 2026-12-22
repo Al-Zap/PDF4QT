@@ -93,7 +93,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [CustomMessages]
 english.DefaultAppTask=Make {#AppName} my default PDF app (opens Windows Settings to confirm)
 english.ToolsGroup={#AppName} tools
-english.RemoveUserData=Also remove your settings and downloaded OCR language models of {#AppName}?%n%nChoose No to keep them for a later installation.
+english.RemoveUserData=Also delete everything you have set up in {#AppName}?%n%nThis deletes your price library (rates and assemblies), takeoff items, tool chest, stamps, takeoff and report templates, quote history, workspace profiles, settings and downloaded OCR language models. It can't be undone. Your PDF files and plan sets are not deleted.%n%nChoose No to keep them for a later installation.
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked

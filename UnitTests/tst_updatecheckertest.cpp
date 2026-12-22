@@ -121,6 +121,8 @@ class UpdateCheckerTest : public QObject
 {
     Q_OBJECT
 
+    static constexpr const char* GITHUB_INSTALLER_URL = "https://github.com/al-zap/pdf4qt/releases/download/build-5/PDF4QT-Setup-1.7.0.0.exe";
+
 private slots:
     void initTestCase();
     void cleanupTestCase();
@@ -257,10 +259,8 @@ void UpdateCheckerTest::test_parseRelease()
     QCOMPARE(info->publishedAt, QDateTime(QDate(2026, 12, 6), QTime(3, 41, 25), QTimeZone::UTC));
     QCOMPARE(info->pageUrl, QUrl("https://github.com/al-zap/pdf4qt/releases/tag/build-57"));
 
-    // Without the digest of GitHub, the installer is checked by its size only
-    info = PDFUpdateChecker::parseRelease(QJsonDocument(createRelease(58, "https://example.com/a.exe", m_installer, false)).toJson(), &errorMessage);
+    info = PDFUpdateChecker::parseRelease(QJsonDocument(createRelease(58, GITHUB_INSTALLER_URL, m_installer, true)).toJson(), &errorMessage);
     QVERIFY(info.has_value());
-    QVERIFY(info->installerSha256.isEmpty());
 
     PDFUpdateChecker checker(56);
     QVERIFY(checker.isNewer(*info));
@@ -278,18 +278,18 @@ void UpdateCheckerTest::test_parseRelease_invalid()
     QVERIFY(!PDFUpdateChecker::parseRelease("[1, 2]", &errorMessage));
 
     // Not a build of the daily build
-    QJsonObject release = createRelease(5, "https://example.com/a.exe", m_installer, true);
+    QJsonObject release = createRelease(5, GITHUB_INSTALLER_URL, m_installer, true);
     release["tag_name"] = QStringLiteral("v1.7.0");
     QVERIFY(!PDFUpdateChecker::parseRelease(QJsonDocument(release).toJson(), &errorMessage));
     QVERIFY(errorMessage.contains("v1.7.0"));
 
     // Draft
-    release = createRelease(5, "https://example.com/a.exe", m_installer, true);
+    release = createRelease(5, GITHUB_INSTALLER_URL, m_installer, true);
     release["draft"] = true;
     QVERIFY(!PDFUpdateChecker::parseRelease(QJsonDocument(release).toJson(), &errorMessage));
 
     // No installer, only the archive
-    release = createRelease(5, "https://example.com/a.exe", m_installer, true);
+    release = createRelease(5, GITHUB_INSTALLER_URL, m_installer, true);
     QJsonArray assets = release["assets"].toArray();
     assets.removeLast();
     release["assets"] = assets;
@@ -299,7 +299,7 @@ void UpdateCheckerTest::test_parseRelease_invalid()
     // Name of the installer with a path, or an empty asset, is never used
     for (const QString& name : { QStringLiteral("../PDF4QT-Setup-1.exe"), QStringLiteral("PDF4QT-Setup-1.exe.bat"), QStringLiteral("other.exe") })
     {
-        release = createRelease(5, "https://example.com/a.exe", m_installer, true);
+        release = createRelease(5, GITHUB_INSTALLER_URL, m_installer, true);
         assets = release["assets"].toArray();
         QJsonObject asset = assets.last().toObject();
         asset["name"] = name;
@@ -308,8 +308,34 @@ void UpdateCheckerTest::test_parseRelease_invalid()
         QVERIFY2(!PDFUpdateChecker::parseRelease(QJsonDocument(release).toJson(), &errorMessage), qPrintable(name));
     }
 
-    release = createRelease(5, "https://example.com/a.exe", QByteArray(), true);
+    release = createRelease(5, GITHUB_INSTALLER_URL, QByteArray(), true);
     QVERIFY(!PDFUpdateChecker::parseRelease(QJsonDocument(release).toJson(), &errorMessage));
+
+    // An installer, which can't be verified, is refused
+    release = createRelease(5, GITHUB_INSTALLER_URL, m_installer, false);
+    QVERIFY(!PDFUpdateChecker::parseRelease(QJsonDocument(release).toJson(), &errorMessage));
+    QVERIFY2(errorMessage.contains("checksum"), qPrintable(errorMessage));
+
+    // Only installers stored on GitHub
+    for (const QString url : { "https://example.com/a.exe", "http://github.com/a.exe", "https://github.com.example.com/a.exe", "file:///a.exe", "" })
+    {
+        release = createRelease(5, url, m_installer, true);
+        QVERIFY2(!PDFUpdateChecker::parseRelease(QJsonDocument(release).toJson(), &errorMessage), qPrintable(url));
+    }
+
+    // A foreign page is not opened
+    release = createRelease(5, GITHUB_INSTALLER_URL, m_installer, true);
+    release["html_url"] = QStringLiteral("https://example.com/download");
+    const std::optional<PDFUpdateInfo> info = PDFUpdateChecker::parseRelease(QJsonDocument(release).toJson(), &errorMessage);
+    QVERIFY(info.has_value());
+    QVERIFY(info->pageUrl.isEmpty());
+
+    // The address of the releases can be replaced only by an address of this computer
+    const QByteArray testUrl = qgetenv("PDF4QT_UPDATE_URL");
+    qputenv("PDF4QT_UPDATE_URL", "https://example.com/latest");
+    QCOMPARE(PDFUpdateChecker::getLatestReleaseUrl().host(), QStringLiteral("api.github.com"));
+    QVERIFY(!PDFUpdateChecker::isTrustedUrl(QUrl("http://127.0.0.1/a.exe")));
+    qputenv("PDF4QT_UPDATE_URL", testUrl);
 }
 
 void UpdateCheckerTest::test_automaticCheckDue()
@@ -507,8 +533,7 @@ void UpdateCheckerTest::test_download_damaged()
     QVERIFY2(errorMessage.contains("damaged"), qPrintable(errorMessage));
     QVERIFY(QDir(directory.path()).entryList(QDir::Files).isEmpty());
 
-    // Without the digest, the changed content is not recognized, but the size is checked
-    QVERIFY(download(m_installer.left(1000), false, &errorMessage).isEmpty());
+    QVERIFY(download(m_installer.left(1000), true, &errorMessage).isEmpty());
     QVERIFY2(errorMessage.contains("incomplete"), qPrintable(errorMessage));
     QVERIFY(QDir(directory.path()).entryList(QDir::Files).isEmpty());
 

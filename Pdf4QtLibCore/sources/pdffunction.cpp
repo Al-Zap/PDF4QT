@@ -156,7 +156,17 @@ PDFFunctionPtr PDFFunction::createFunctionImpl(const PDFDocument* document, cons
             const PDFReal sampleMaxValue = sampleMaxValueInteger;
 
             // Load samples - first see, how much of them will be needed.
-            const PDFInteger sampleCount = std::accumulate(size.cbegin(), size.cend(), 1, [](PDFInteger a, PDFInteger b) { return a * b; } ) * n;
+            // Damaged function can have any size, so it is compared with the size of the data.
+            const uint64_t availableSampleCount = uint64_t(streamData.size()) * 8 / bitsPerSample;
+            uint64_t sampleCount = n;
+            for (const PDFInteger dimension : size)
+            {
+                if (sampleCount > availableSampleCount || uint64_t(dimension) > availableSampleCount / sampleCount)
+                {
+                    throw PDFException(PDFParsingContext::tr("Not enough samples for sampled function."));
+                }
+                sampleCount *= uint64_t(dimension);
+            }
             std::vector<PDFReal> samples;
             samples.resize(sampleCount, 0.0);
 
@@ -1739,6 +1749,12 @@ PDFPostScriptFunction::Program PDFPostScriptFunction::parseProgram(const QByteAr
                 throw PDFException(PDFTranslationContext::tr("Invalid program (PostScript function)."));
             }
         }
+    }
+
+    if (!blockCallStack.empty())
+    {
+        // A block is not closed
+        throw PDFException(PDFTranslationContext::tr("Invalid program - bad enclosing brackets (PostScript function)."));
     }
 
     if (result.empty())

@@ -32,6 +32,7 @@
 #include "pdfwidgetutils.h"
 
 #include <QBuffer>
+#include <QSaveFile>
 #include <QAction>
 #include <QApplication>
 #include <QToolButton>
@@ -537,15 +538,10 @@ void SignaturePlugin::onSignDigitally()
         QString fileName = QFileDialog::getSaveFileName(m_dataExchangeInterface->getMainWindow(), tr("Save Signed Document"), getSignedFileName(), tr("Portable Document (*.pdf);;All files (*.*)"));
         if (!fileName.isEmpty())
         {
-            QFile signedFile(fileName);
-            if (signedFile.open(QFile::WriteOnly | QFile::Truncate))
+            QSaveFile signedFile(fileName);
+            if (!signedFile.open(QFile::WriteOnly) || signedFile.write(signedDocument) != signedDocument.size() || !signedFile.commit())
             {
-                signedFile.write(signedDocument);
-                signedFile.close();
-            }
-            else
-            {
-                QMessageBox::critical(m_widget, tr("Error"), tr("Failed to save the signed document."));
+                QMessageBox::critical(m_widget, tr("Error"), tr("Failed to save the signed document. %1").arg(signedFile.errorString()));
             }
         }
     }
