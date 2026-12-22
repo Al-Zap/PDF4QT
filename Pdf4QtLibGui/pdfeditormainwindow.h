@@ -121,10 +121,14 @@ public:
                                           const std::vector<QAction*>& toolbarActions,
                                           bool& toolbarActionsPlaced) override;
     virtual bool openDocumentElsewhere(const QString& fileName) override;
+    virtual PDFProgramController* findDocumentElsewhere(const QString& fileName) const override;
 
     /// Sets the handler of the documents opened by the user (see IMainWindow::openDocumentElsewhere),
     /// the window with the tabs opens them in other tabs.
     void setOpenDocumentElsewhereHandler(std::function<bool(const QString&)> handler) { m_openDocumentElsewhereHandler = std::move(handler); }
+
+    /// Sets the search of the documents opened in the other tabs (see IMainWindow::findDocumentElsewhere)
+    void setFindDocumentElsewhereHandler(std::function<PDFProgramController*(const QString&)> handler) { m_findDocumentElsewhereHandler = std::move(handler); }
 
     /// Shows or hides the second pane of the split view
     void setSplitViewVisible(bool visible);
@@ -277,6 +281,7 @@ private:
     QToolBar* m_revisionOverlayToolBar = nullptr;
     PDFRevisionOverlayWidget* m_revisionOverlayWidget = nullptr;
     std::function<bool(const QString&)> m_openDocumentElsewhereHandler;
+    std::function<PDFProgramController*(const QString&)> m_findDocumentElsewhereHandler;
 
     QPointer<QAction> m_lastMeasureAction;
     int m_sidebarWidth;

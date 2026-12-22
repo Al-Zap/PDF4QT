@@ -196,6 +196,9 @@ public:
     /// Cancels the typed text
     void cancelText();
 
+    virtual void commitPendingInput() override { commitText(); }
+    virtual void discardPendingInput() override { cancelText(); }
+
     /// Returns editor of the typed text, or nullptr, if no text is being typed
     QPlainTextEdit* getEditor() const { return m_editor; }
 

@@ -33,6 +33,7 @@
 #include <QAction>
 #include <QScreen>
 #include <QMimeData>
+#include <QMessageBox>
 #include <QSettings>
 #include <QFileInfo>
 #include <QTabWidget>
@@ -160,6 +161,12 @@ PDFEditorMainWindow* PDFEditorTabWindow::addEditor()
 {
     PDFEditorMainWindow* editor = new PDFEditorMainWindow(m_tabWidget, true);
     editor->setOpenDocumentElsewhereHandler([this, editor](const QString& fileName) { return openDocumentElsewhere(editor, fileName); });
+    editor->setFindDocumentElsewhereHandler([this, editor](const QString& fileName) -> PDFProgramController*
+    {
+        const int editorIndex = findEditor(fileName);
+        PDFEditorMainWindow* otherEditor = editorIndex >= 0 ? getEditor(editorIndex) : nullptr;
+        return otherEditor && otherEditor != editor ? otherEditor->getProgramController() : nullptr;
+    });
     connect(editor->getProgramController(), &PDFProgramController::documentChanged, this, [this, editor]() { Q_EMIT documentChanged(editor); });
 
     // Plan set panel belongs to the window, the action of each tab shows it
@@ -219,6 +226,7 @@ PDFEditorMainWindow* PDFEditorTabWindow::openDocumentInTab(const QString& fileNa
     if (index >= 0)
     {
         m_tabWidget->setCurrentIndex(index);
+        reloadChangedFile(getEditor(index));
         return getEditor(index);
     }
 
@@ -234,8 +242,10 @@ PDFEditorMainWindow* PDFEditorTabWindow::openDocumentInTab(const QString& fileNa
 
 void PDFEditorTabWindow::openDocument(const QString& fileName, std::function<void(PDFEditorMainWindow*)> onOpened)
 {
-    if (PDFEditorMainWindow* editor = findEditorOfFile(fileName))
+    PDFEditorMainWindow* openEditor = findEditorOfFile(fileName);
+    if (openEditor && !openEditor->getProgramController()->isFileChangedOnDisk())
     {
+        PDFEditorMainWindow* editor = openEditor;
         m_tabWidget->setCurrentIndex(m_tabWidget->indexOf(editor));
         if (onOpened)
         {
@@ -487,6 +497,7 @@ bool PDFEditorTabWindow::openDocumentElsewhere(PDFEditorMainWindow* editor, cons
     {
         // The document is already opened in another tab
         m_tabWidget->setCurrentIndex(index);
+        reloadChangedFile(getEditor(index));
         return true;
     }
 
@@ -502,37 +513,40 @@ bool PDFEditorTabWindow::openDocumentElsewhere(PDFEditorMainWindow* editor, cons
     return true;
 }
 
+void PDFEditorTabWindow::reloadChangedFile(PDFEditorMainWindow* editor)
+{
+    PDFProgramController* programController = editor->getProgramController();
+    if (!programController->canClose() || !programController->isFileChangedOnDisk())
+    {
+        return;
+    }
+
+    const QString fileName = programController->getOriginalFileName();
+    if (programController->isDocumentModified())
+    {
+        const QString message = tr("The file '%1' was changed since it was opened, but its tab has unsaved changes. Do you want to discard the unsaved changes and show the new file?").arg(QFileInfo(fileName).fileName());
+        if (QMessageBox::question(this, tr("File Changed"), message, QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+        {
+            return;
+        }
+        programController->discardChanges();
+    }
+
+    programController->openDocument(fileName);
+}
+
 int PDFEditorTabWindow::findEditor(const QString& fileName) const
 {
-    auto normalizedPath = [](const QString& path)
-    {
-        QFileInfo fileInfo(path);
-        QString result = fileInfo.canonicalFilePath();
-        if (result.isEmpty())
-        {
-            result = fileInfo.absoluteFilePath();
-        }
-        return QDir::cleanPath(result);
-    };
-
     if (fileName.isEmpty())
     {
         return -1;
     }
 
-#ifdef Q_OS_WIN
-    const Qt::CaseSensitivity caseSensitivity = Qt::CaseInsensitive;
-#else
-    const Qt::CaseSensitivity caseSensitivity = Qt::CaseSensitive;
-#endif
-
-    const QString path = normalizedPath(fileName);
     for (int i = 0; i < getEditorCount(); ++i)
     {
         PDFProgramController* programController = getEditor(i)->getProgramController();
-        const QString editorFileName = programController->getOriginalFileName();
         const bool hasDocument = programController->getDocument() || !programController->canClose();
-        if (hasDocument && !editorFileName.isEmpty() && normalizedPath(editorFileName).compare(path, caseSensitivity) == 0)
+        if (hasDocument && PDFProgramController::isSameFile(programController->getOriginalFileName(), fileName))
         {
             return i;
         }

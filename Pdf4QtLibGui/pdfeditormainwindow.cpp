@@ -2059,7 +2059,9 @@ void PDFEditorMainWindow::onProgressFinished()
     m_progressBarOnStatusBar->hide();
     m_progressTaskbarIndicator->hide();
 
-    if (!m_isBackgroundProgress)
+    // A background task can be started, while another operation is running (both report
+    // by the same progress), so the window is never left busy.
+    if (!m_isBackgroundProgress || m_programController->getIsBusy())
     {
         m_programController->setIsBusy(false);
         m_programController->updateActionsAvailability();
@@ -2473,6 +2475,7 @@ void PDFEditorMainWindow::closeEvent(QCloseEvent* event)
     {
         // Jakub Melka: Do not allow to close the application, if document
         // reading is running.
+        setStatusBarMessage(tr("The document is being processed. Close it, when the operation is finished."), 5000);
         event->ignore();
     }
     else
@@ -2565,6 +2568,11 @@ void PDFEditorMainWindow::dropEvent(QDropEvent* event)
 bool PDFEditorMainWindow::openDocumentElsewhere(const QString& fileName)
 {
     return m_openDocumentElsewhereHandler && m_openDocumentElsewhereHandler(fileName);
+}
+
+PDFProgramController* PDFEditorMainWindow::findDocumentElsewhere(const QString& fileName) const
+{
+    return m_findDocumentElsewhereHandler ? m_findDocumentElsewhereHandler(fileName) : nullptr;
 }
 
 void PDFEditorMainWindow::setSplitViewVisible(bool visible)

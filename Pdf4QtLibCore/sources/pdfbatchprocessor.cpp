@@ -106,7 +106,29 @@ public:
     /// a thousand or more pages and only for the selected pages, so any image
     /// "name-<number>.png" counts.
     static bool isOutputExisting(const QString& file);
+
+    /// Returns true, if the writing of the planned output replaces the file (the same file,
+    /// or any image "name-<number>.png" for the planned images of the pages)
+    static bool isOutputReplacing(const QString& output, const QString& file);
 };
+
+bool PDFBatchProcessorHelper::isOutputReplacing(const QString& output, const QString& file)
+{
+    if (isSameFile(output, file))
+    {
+        return true;
+    }
+
+    static const QRegularExpression imagePattern(QStringLiteral("^(.*)-\\d{3,}(\\.[A-Za-z0-9]+)$"));
+    const QFileInfo outputInfo(output);
+    const QFileInfo fileInfo(file);
+    const QRegularExpressionMatch match = imagePattern.match(outputInfo.fileName());
+    const QRegularExpressionMatch fileMatch = imagePattern.match(fileInfo.fileName());
+    return match.hasMatch() && match.captured(0).contains(QLatin1String("-001.")) && fileMatch.hasMatch() &&
+           match.captured(1).compare(fileMatch.captured(1), Qt::CaseInsensitive) == 0 &&
+           match.captured(2).compare(fileMatch.captured(2), Qt::CaseInsensitive) == 0 &&
+           isSameFile(outputInfo.absolutePath(), fileInfo.absolutePath());
+}
 
 bool PDFBatchProcessorHelper::isOutputExisting(const QString& file)
 {
@@ -1778,14 +1800,20 @@ PDFBatchProcessor::FileResult PDFBatchProcessor::processFileImpl(const QString& 
         return std::any_of(m_runOutputFiles.cbegin(), m_runOutputFiles.cend(), [&file](const QString& writtenFile) { return PDFBatchProcessorHelper::isSameFile(file, writtenFile); });
     };
 
+    // Originals of the batch are never replaced, not even by the output of another original
+    auto isOriginal = [this](const QString& file)
+    {
+        return std::any_of(m_inputFiles.cbegin(), m_inputFiles.cend(), [&file](const QString& original) { return PDFBatchProcessorHelper::isOutputReplacing(file, original); });
+    };
+
     context.baseName = getOutputBaseName(inputFile);
     const bool anyExists = std::any_of(plannedFiles.cbegin(), plannedFiles.cend(), &PDFBatchProcessorHelper::isOutputExisting);
-    const bool anyWrittenInRun = std::any_of(plannedFiles.cbegin(), plannedFiles.cend(), isWrittenInRun);
-    if (anyExists || anyWrittenInRun)
+    const bool anyReserved = std::any_of(plannedFiles.cbegin(), plannedFiles.cend(), [&](const QString& file) { return isWrittenInRun(file) || isOriginal(file); });
+    if (anyExists || anyReserved)
     {
-        // An output of another original of this batch (same name in another subfolder)
-        // is neither overwritten nor a reason to skip this original
-        const PDFBatchSettings::ExistingFilePolicy policy = anyWrittenInRun ? PDFBatchSettings::ExistingFilePolicy::Rename : m_settings.existingFilePolicy;
+        // An output of another original of this batch (same name in another subfolder), or another
+        // original is neither overwritten nor a reason to skip this original
+        const PDFBatchSettings::ExistingFilePolicy policy = anyReserved ? PDFBatchSettings::ExistingFilePolicy::Rename : m_settings.existingFilePolicy;
         switch (policy)
         {
             case PDFBatchSettings::ExistingFilePolicy::Skip:
@@ -1806,7 +1834,7 @@ PDFBatchProcessor::FileResult PDFBatchProcessor::processFileImpl(const QString& 
                     const bool free = std::none_of(plannedFiles.cbegin(), plannedFiles.cend(), [&](const QString& file)
                     {
                         const QString candidateFile = candidate + file.mid(originalBase.size());
-                        return PDFBatchProcessorHelper::isOutputExisting(candidateFile) || isWrittenInRun(candidateFile);
+                        return PDFBatchProcessorHelper::isOutputExisting(candidateFile) || isWrittenInRun(candidateFile) || isOriginal(candidateFile);
                     });
                     if (free)
                     {

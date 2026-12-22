@@ -317,6 +317,7 @@ void PDFVisualCompareDialog::browseReport()
     {
         m_reportFileEdit->setText(QDir::toNativeSeparators(fileName));
         m_reportFileEdited = true;
+        m_confirmedFileName = m_reportFileEdit->text().trimmed();
     }
 }
 
@@ -498,6 +499,11 @@ void PDFVisualCompareDialog::startComparison()
             showError(tr("The report must be saved into another file than the compared documents."));
             return;
         }
+    }
+
+    if (m_outputFileCheck && !m_outputFileCheck(reportFileName, reportFileName == m_confirmedFileName, this))
+    {
+        return;
     }
 
     const pdf::PDFVisualCompareSettings settings = getSettings();

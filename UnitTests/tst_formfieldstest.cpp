@@ -1780,6 +1780,13 @@ void FormFieldsTest::typewriter()
     // No border is drawn around the text
     QVERIFY(!fixture.hasDarkPixels(QRectF(rectangle.left(), rectangle.top(), rectangle.width(), 1.0).adjusted(0, -0.5, 0, 0.5)));
 
+    // The text being typed is written before the document is saved, or another command is started
+    QVERIFY(tool->beginText(fixture.device(QPointF(40, 80))));
+    tool->getEditor()->setPlainText("Saved");
+    fixture.tools.commitPendingInput();
+    QVERIFY(!tool->getEditor());
+    QCOMPARE(fixture.document->getCatalog()->getPage(0)->getAnnotations().size(), size_t(2));
+
     // Escape without text finishes the tool
     QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
     tool->keyPressEvent(fixture.widget.getDrawWidget()->getWidget(), &escape);

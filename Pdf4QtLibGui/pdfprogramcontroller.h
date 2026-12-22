@@ -74,6 +74,8 @@ class PDFActionComboBox;
 class PDFFullscreenWidget;
 class PDFOCRMakeSearchable;
 
+class PDFProgramController;
+
 class IMainWindow
 {
 public:
@@ -117,6 +119,15 @@ public:
     {
         Q_UNUSED(fileName);
         return false;
+    }
+
+    /// Returns the program controller of another tab of the window, in which the document
+    /// of the file is opened, or nullptr, if the file is not opened in another tab.
+    /// \param fileName File name of the document
+    virtual PDFProgramController* findDocumentElsewhere(const QString& fileName) const
+    {
+        Q_UNUSED(fileName);
+        return nullptr;
     }
 };
 
@@ -400,6 +411,25 @@ public:
     /// Opens the document requested by the user. The main window can open it
     /// elsewhere (in another tab), otherwise it replaces the current document.
     void requestOpenDocument(const QString& fileName);
+
+    /// Returns true, if the file of the document was changed (by another program, or by
+    /// a command writing a new document), since it was read or saved.
+    bool isFileChangedOnDisk() const;
+
+    /// The changes of the document will not be saved, the next opening of a document
+    /// or closing doesn't ask for them.
+    void discardChanges();
+
+    /// Checks, if a command can write a new document into the file. The file of the document
+    /// of this tab and of a document with unsaved changes in another tab is refused,
+    /// an existing file is replaced only, when the user agrees with it.
+    /// \param fileName File to be written
+    /// \param isReplaceConfirmed The user has already confirmed the replacement of the file
+    /// \param parent Parent of the message boxes
+    bool checkOutputFile(const QString& fileName, bool isReplaceConfirmed, QWidget* parent) const;
+
+    /// Returns true, if both file names refer to the same file
+    static bool isSameFile(const QString& left, const QString& right);
 
     /// Shows the dialog, which creates a PDF document from images, Office files and PDF
     /// files, the created document is opened (the files are added to the list of the dialog)
@@ -688,6 +718,10 @@ private:
 
     /// Writes the value being typed into the focused form field into the document
     void commitPendingFormChanges();
+
+    /// Commits the changes of the form fields and also the text being typed
+    /// into an editor of a tool (page text, typewriter)
+    void commitPendingChanges();
 
     /// Asks the user, where the recovered copy should be saved
     /// \param originalFileName File name of the original document

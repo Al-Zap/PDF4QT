@@ -556,6 +556,19 @@ PDFProgramController::~PDFProgramController()
     m_ownPlugins.clear();
     m_loadedPlugins.clear();
 
+    // The reading thread uses this object. It can wait for the answer of the question for
+    // the password, which nobody gives now, so the question is removed from the queue.
+    while (m_future.isRunning())
+    {
+        QCoreApplication::removePostedEvents(this, QEvent::MetaCall);
+        QThread::msleep(5);
+    }
+    if (m_futureWatcher)
+    {
+        QApplication::restoreOverrideCursor();
+        delete m_futureWatcher;
+        m_futureWatcher = nullptr;
+    }
 
     // Application is closed normally, recovery copy is not needed
     removeRecoveryCopy(m_fileInfo.originalFileName);
@@ -1027,7 +1040,7 @@ void PDFProgramController::finishInitialization()
 
 void PDFProgramController::performPrint()
 {
-    commitPendingFormChanges();
+    commitPendingChanges();
 
     // Are we allowed to print in high resolution? If yes, then print in high resolution,
     // otherwise print in low resolution. If this action is triggered, then print operation
@@ -1539,10 +1552,19 @@ void PDFProgramController::performSaveAs()
 
     QFileInfo fileInfo(m_fileInfo.originalFileName);
     QString saveFileName = QFileDialog::getSaveFileName(m_mainWindow, tr("Save As"), fileInfo.dir().absoluteFilePath(m_fileInfo.originalFileName), tr("Portable Document (*.pdf);;All files (*.*)"));
-    if (!saveFileName.isEmpty())
+    if (saveFileName.isEmpty())
     {
-        saveDocument(saveFileName);
+        return;
     }
+
+    if (m_mainWindowInterface->findDocumentElsewhere(saveFileName))
+    {
+        // Two tabs would hold different documents of the same file
+        QMessageBox::critical(m_mainWindow, tr("Save As"), tr("The file '%1' is open in another tab. Close it first, or choose another file name.").arg(QDir::toNativeSeparators(saveFileName)));
+        return;
+    }
+
+    saveDocument(saveFileName);
 }
 
 void PDFProgramController::performSaveFlattenedCopy()
@@ -1576,6 +1598,11 @@ void PDFProgramController::performSaveFlattenedCopy()
     if (QFileInfo(saveFileName) == fileInfo)
     {
         QMessageBox::critical(m_mainWindow, tr("Error"), tr("Flattened copy can't replace the opened document. Choose another file name."));
+        return;
+    }
+
+    if (!checkOutputFile(saveFileName, true, m_mainWindow))
+    {
         return;
     }
 
@@ -1634,7 +1661,7 @@ void PDFProgramController::performSave()
 
 bool PDFProgramController::askForWriteUnwrittenChanges()
 {
-    commitPendingFormChanges();
+    commitPendingChanges();
 
     // Changes, which are held by a plugin (for example the edited page content),
     // are not a part of the document - they would be lost in the saved file.
@@ -1728,6 +1755,17 @@ bool PDFProgramController::saveDocument(const QString& fileName)
     return static_cast<bool>(result);
 }
 
+void PDFProgramController::commitPendingChanges()
+{
+    commitPendingFormChanges();
+
+    // Text typed by a tool into an editor placed over the page
+    if (m_toolManager && m_pdfDocument)
+    {
+        m_toolManager->commitPendingInput();
+    }
+}
+
 void PDFProgramController::commitPendingFormChanges()
 {
     // Value typed into the focused form field is written into the document,
@@ -1749,6 +1787,7 @@ void PDFProgramController::onRecoveryTimerTimeout()
         return;
     }
 
+    // The user can be typing a text into an editor of a tool now, it stays open
     commitPendingFormChanges();
 
     if (m_undoRedoManager->isCurrentSaved() ||
@@ -1807,6 +1846,11 @@ bool PDFProgramController::saveRecoveredCopy(const PDFRecoveryManager::RecoveryI
     if (QFileInfo(copyFileName) == QFileInfo(item.originalFileName))
     {
         QMessageBox::critical(m_mainWindow, tr("Error"), tr("Recovered copy can't replace the original document. Choose another file name."));
+        return false;
+    }
+
+    if (!checkOutputFile(copyFileName, true, m_mainWindow))
+    {
         return false;
     }
 
@@ -2022,7 +2066,9 @@ void PDFProgramController::setIsBusy(bool isBusy)
 
 bool PDFProgramController::canClose() const
 {
-    return !(m_futureWatcher && m_futureWatcher->isRunning()) || !m_isBusy;
+    // The reading of a document is finished, when its result is taken over
+    // (onDocumentReadingFinished), not already when the reading thread ends.
+    return !m_futureWatcher && !m_isBusy;
 }
 
 bool PDFProgramController::askForSaveDocumentBeforeClose()
@@ -2033,7 +2079,7 @@ bool PDFProgramController::askForSaveDocumentBeforeClose()
         return true;
     }
 
-    commitPendingFormChanges();
+    commitPendingChanges();
 
     if (m_undoRedoManager && !m_undoRedoManager->isCurrentSaved())
     {
@@ -2131,7 +2177,7 @@ void PDFProgramController::onActionAboutTriggered()
 void PDFProgramController::onActionSendByEMailTriggered()
 {
     Q_ASSERT(m_pdfDocument);
-    commitPendingFormChanges();
+    commitPendingChanges();
 
     QString subject = m_pdfDocument->getInfo()->title;
     if (subject.isEmpty())
@@ -2433,7 +2479,7 @@ void PDFProgramController::onActionSheetLinksTriggered()
         return;
     }
 
-    commitPendingFormChanges();
+    commitPendingChanges();
 
     // Text of all pages is needed to find the sheet numbers and the references. The text
     // of the search is used (it is created only once), the window is not frozen meanwhile.
@@ -2513,7 +2559,7 @@ void PDFProgramController::onActionNameSheetsTriggered()
         return;
     }
 
-    commitPendingFormChanges();
+    commitPendingChanges();
 
     // Text of all pages is needed to read the title blocks. The text of the search
     // is used, if it is ready, otherwise it is created now.
@@ -2593,7 +2639,7 @@ void PDFProgramController::onLevelPageRequested(pdf::PDFInteger pageIndex, QPoin
         return;
     }
 
-    commitPendingFormChanges();
+    commitPendingChanges();
     const pdf::PDFPageTransform::Result result = pdf::PDFPageTransform::level(m_pdfDocument.data(), pageIndex, first, second);
     applyPageTransform(result, tr("Drawing leveled: rotated by %1°, %2 markup(s) moved with it.").arg(QLocale().toString(result.angle, 'f', 2)).arg(result.movedMarkupCount));
 }
@@ -2605,7 +2651,7 @@ void PDFProgramController::onCropAsNewPageRequested(pdf::PDFInteger pageIndex, Q
         return;
     }
 
-    commitPendingFormChanges();
+    commitPendingChanges();
     bool ok = false;
     const QString name = QInputDialog::getText(m_mainWindow, tr("Crop as New Page"), tr("Name of the new page:"), QLineEdit::Normal,
                                                pdf::PDFPageTransform::getDefaultCropName(m_pdfDocument.data(), pageIndex), &ok);
@@ -2665,7 +2711,7 @@ void PDFProgramController::onActionFlipPageTriggered(bool horizontal)
         return;
     }
 
-    commitPendingFormChanges();
+    commitPendingChanges();
     const pdf::PDFPageTransform::Result result = pdf::PDFPageTransform::flip(m_pdfDocument.data(), currentPages.front(), horizontal ? pdf::PDFPageTransform::Flip::Horizontal : pdf::PDFPageTransform::Flip::Vertical);
     applyPageTransform(result, horizontal ? tr("Page flipped horizontally.") : tr("Page flipped vertically."));
 }
@@ -2677,7 +2723,7 @@ void PDFProgramController::onActionStitchSheetsTriggered()
         return;
     }
 
-    commitPendingFormChanges();
+    commitPendingChanges();
 
     // Matchline notes and sheet numbers are read from the text of the search
     pdf::PDFDrawWidgetProxy* proxy = m_pdfWidget->getDrawWidgetProxy();
@@ -2777,6 +2823,7 @@ void PDFProgramController::onActionStitchSheetsTriggered()
 
     proxy->getFontCache()->setCacheShrinkEnabled(this, false);
     PDFSheetStitchDialog dialog(sheetNumbers, sheetNames, pageNotes, currentPageIndex, defaultFileName, m_fileInfo.originalFileName, provider, m_mainWindow);
+    dialog.setOutputFileCheck([this](const QString& fileName, bool isReplaceConfirmed, QWidget* parent) { return checkOutputFile(fileName, isReplaceConfirmed, parent); });
     const int dialogResult = dialog.exec();
     proxy->getFontCache()->setCacheShrinkEnabled(this, true);
     if (dialogResult != QDialog::Accepted)
@@ -2912,7 +2959,7 @@ void PDFProgramController::onActionWriteBackToSheetsTriggered()
         return;
     }
 
-    commitPendingFormChanges();
+    commitPendingChanges();
 
     const pdf::PDFSheetStitchInfo info = pdf::PDFSheetStitch::getStitchInfo(m_pdfDocument.data());
     if (!info.isValid())
@@ -3010,6 +3057,7 @@ void PDFProgramController::onActionCompareDocumentsTriggered()
     // in the memory is used), only the Diff application needs the saved file
     const QString openFileName = m_pdfDocument ? m_fileInfo.originalFileName : QString();
     PDFVisualCompareDialog dialog(m_pdfDocument.data(), openFileName, m_mainWindow);
+    dialog.setOutputFileCheck([this](const QString& fileName, bool isReplaceConfirmed, QWidget* parent) { return checkOutputFile(fileName, isReplaceConfirmed, parent); });
     if (dialog.exec() != QDialog::Accepted)
     {
         return;
@@ -3337,7 +3385,7 @@ void PDFProgramController::onActionCreateDocumentFromSnapshotTriggered()
     }
 
     const QString fileName = QFileDialog::getSaveFileName(m_mainWindow, tr("New PDF from Snapshot"), QDir(directory).absoluteFilePath(tr("Snapshot.pdf")), tr("Portable Document (*.pdf);;All files (*.*)"));
-    if (!fileName.isEmpty())
+    if (!fileName.isEmpty() && checkOutputFile(fileName, true, m_mainWindow))
     {
         createDocumentFromSnapshot(fileName);
     }
@@ -3369,6 +3417,7 @@ void PDFProgramController::createDocumentFromFiles(const QStringList& files)
 {
     // The new document is written into a new file, the current document is not changed
     PDFCreateDocumentDialog dialog(m_mainWindow);
+    dialog.setOutputFileCheck([this](const QString& fileName, bool isReplaceConfirmed, QWidget* parent) { return checkOutputFile(fileName, isReplaceConfirmed, parent); });
     dialog.addFiles(files);
     if (dialog.exec() == QDialog::Accepted && !dialog.getCreatedFile().isEmpty())
     {
@@ -3950,6 +3999,73 @@ void PDFProgramController::requestOpenDocument(const QString& fileName)
     openDocument(fileName);
 }
 
+bool PDFProgramController::isSameFile(const QString& left, const QString& right)
+{
+    auto normalizedPath = [](const QString& path)
+    {
+        QFileInfo fileInfo(path);
+        QString result = fileInfo.canonicalFilePath();
+        if (result.isEmpty())
+        {
+            result = fileInfo.absoluteFilePath();
+        }
+        return QDir::cleanPath(result);
+    };
+
+#ifdef Q_OS_WIN
+    const Qt::CaseSensitivity caseSensitivity = Qt::CaseInsensitive;
+#else
+    const Qt::CaseSensitivity caseSensitivity = Qt::CaseSensitive;
+#endif
+
+    return !left.isEmpty() && !right.isEmpty() && normalizedPath(left).compare(normalizedPath(right), caseSensitivity) == 0;
+}
+
+bool PDFProgramController::isFileChangedOnDisk() const
+{
+    if (!m_pdfDocument || m_fileInfo.originalFileName.isEmpty())
+    {
+        return false;
+    }
+
+    const QFileInfo fileInfo(m_fileInfo.originalFileName);
+    return fileInfo.exists() && (fileInfo.size() != m_fileInfo.fileSize || fileInfo.lastModified() != m_fileInfo.lastModifiedTime);
+}
+
+void PDFProgramController::discardChanges()
+{
+    if (m_undoRedoManager)
+    {
+        m_undoRedoManager->setIsCurrentSaved(true);
+    }
+}
+
+bool PDFProgramController::checkOutputFile(const QString& fileName, bool isReplaceConfirmed, QWidget* parent) const
+{
+    const QString title = parent ? parent->windowTitle() : QString();
+    const QString nativeFileName = QDir::toNativeSeparators(fileName);
+
+    if (m_pdfDocument && isSameFile(fileName, m_fileInfo.originalFileName))
+    {
+        QMessageBox::warning(parent, title, tr("The file '%1' is the open document. Choose another file name.").arg(nativeFileName));
+        return false;
+    }
+
+    PDFProgramController* controller = m_mainWindowInterface ? m_mainWindowInterface->findDocumentElsewhere(fileName) : nullptr;
+    if (controller && controller->isDocumentModified())
+    {
+        QMessageBox::warning(parent, title, tr("The file '%1' is open in another tab and it has unsaved changes. Save or close it first, or choose another file name.").arg(nativeFileName));
+        return false;
+    }
+
+    if (!isReplaceConfirmed && QFileInfo::exists(fileName))
+    {
+        return QMessageBox::question(parent, title, tr("The file '%1' already exists. Do you want to replace it?").arg(nativeFileName), QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes;
+    }
+
+    return true;
+}
+
 bool PDFProgramController::openDocumentFromPlugin(const QString& fileName)
 {
     requestOpenDocument(fileName);
@@ -3966,6 +4082,13 @@ void PDFProgramController::openDocument(const QString& fileName)
     if (pdf::PDFDocumentCreator::isConvertibleFile(fileName))
     {
         createDocumentFromFiles(QStringList(fileName));
+        return;
+    }
+
+    if (m_futureWatcher)
+    {
+        // Another document is being read, its result would be mixed with this one
+        m_mainWindowInterface->setStatusBarMessage(tr("Another document is being opened, '%1' was not opened.").arg(QFileInfo(fileName).fileName()), 5000);
         return;
     }
 

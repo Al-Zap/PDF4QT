@@ -111,6 +111,7 @@ private slots:
     void measurementAngle();
     void measurementPointCount();
     void measurementIsNotGuessed();
+    void indirectAnnotationArray();
     void findAnnotationPage();
     void findAnnotationPageInDamagedTree();
     void replies();
@@ -2280,6 +2281,60 @@ void AnnotationManipulatorTest::measurementIsNotGuessed()
     setMeasurement(builder, line, "LineDimension", "0 pt", PDFObject());
     setEntry(builder, line, "L", numberArray({ 50.0, 150.0, 50.0, 150.0 }));
     QCOMPARE(transformedContents(builder.build(), line, scaling), QString("0 pt"));
+}
+
+void AnnotationManipulatorTest::indirectAnnotationArray()
+{
+    // Many programs write the array of the annotations of the page as an own object
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 400, 400));
+    std::vector<PDFObjectReference> annotations;
+    for (int i = 0; i < 3; ++i)
+    {
+        annotations.push_back(builder.createAnnotationSquare(page, QRectF(50 + 100 * i, 100, 50, 30), 2.0, Qt::yellow, Qt::black, "Title", "Subject", "Contents"));
+    }
+    PDFObjectFactory factory;
+    factory << annotations;
+    const PDFObjectReference array = builder.addObject(factory.takeObject());
+    setEntry(builder, page, "Annots", PDFObject::createReference(array));
+    const PDFDocument document = builder.build();
+    QVERIFY(entry(document, page, "Annots").isReference());
+    QVERIFY(pageAnnotations(document, 0) == annotations);
+
+    // A new markup is added to the others
+    PDFDocumentBuilder addingBuilder(&document);
+    const PDFObjectReference square = addingBuilder.createAnnotationSquare(page, QRectF(50, 200, 50, 30), 2.0, Qt::yellow, Qt::black, "Title", "Subject", "Contents");
+    annotations.push_back(square);
+    const PDFDocument added = addingBuilder.build();
+    QVERIFY(pageAnnotations(added, 0) == annotations);
+
+    // Again, and with a reply
+    PDFDocumentBuilder replyBuilder(&added);
+    annotations.push_back(replyBuilder.createAnnotationSquare(page, QRectF(150, 200, 50, 30), 2.0, Qt::yellow, Qt::black, "Title", "Subject", "Contents"));
+    const PDFDocument addedAgain = replyBuilder.build();
+    QVERIFY(pageAnnotations(addedAgain, 0) == annotations);
+
+    // The appended array can be an own object too
+    PDFDocumentBuilder arrayBuilder(&document);
+    const PDFObjectReference first = arrayBuilder.createAnnotationSquare(page, QRectF(50, 300, 50, 30), 2.0, Qt::yellow, Qt::black, "Title", "Subject", "Contents");
+    PDFObjectFactory appendedFactory;
+    appendedFactory << std::vector<PDFObjectReference>{ first };
+    const PDFObjectReference appendedArray = arrayBuilder.addObject(appendedFactory.takeObject());
+    setEntry(arrayBuilder, page, "Annots", PDFObject::createReference(array));
+    PDFObjectFactory updateFactory;
+    updateFactory.beginDictionary();
+    updateFactory.beginDictionaryItem("Annots");
+    updateFactory << appendedArray;
+    updateFactory.endDictionaryItem();
+    updateFactory.endDictionary();
+    arrayBuilder.appendTo(page, updateFactory.takeObject());
+    QCOMPARE(pageAnnotations(arrayBuilder.build(), 0).size(), size_t(4));
+
+    // Written and read back
+    PDFDocumentReader reader(nullptr, nullptr, false, false);
+    const PDFDocument readDocument = reader.readFromBuffer(write(addedAgain));
+    QCOMPARE(reader.getReadingResult(), PDFDocumentReader::Result::OK);
+    QCOMPARE(pageAnnotations(readDocument, 0).size(), size_t(5));
 }
 
 void AnnotationManipulatorTest::findAnnotationPage()

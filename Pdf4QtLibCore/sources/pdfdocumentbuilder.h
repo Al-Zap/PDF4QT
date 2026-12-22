@@ -452,7 +452,9 @@ public:
     void setAnnotationCloudyBorder(PDFObjectReference annotation, PDFReal intensity);
 
     /// Appends object to target object. Targed object reference must be valid.
-    /// Arrays are concatenated.
+    /// Arrays are concatenated. Entries of the target object, which are indirect
+    /// arrays or dictionaries (for example indirect /Annots of a page), are replaced
+    /// by the direct ones, so their content is kept.
     /// \param reference Target object reference
     /// \param object Object to be appended
     void appendTo(PDFObjectReference reference, PDFObject object);
@@ -1686,6 +1688,14 @@ private:
     static void appendPDFPoint(QByteArray& data, const QPointF& point);
     static QColor getAnnotationDrawColor(const std::vector<PDFReal>& color, PDFReal opacity);
     static QByteArray getBlendModeNameForAppearance(BlendMode blendMode);
+
+    /// Replaces the references to arrays and dictionaries in the entries, which are
+    /// about to be merged, by their direct values. Otherwise an indirect array
+    /// of the target would be replaced by the appended array.
+    /// \param[in,out] target Target object
+    /// \param[in,out] object Object to be appended to the target object
+    void resolveReferencesForAppend(PDFObject& target, PDFObject& object) const;
+
     static void appendHighlightQuadrilateralPath(QByteArray& data, const PDFAnnotationQuadrilaterals::Quadrilateral& quadrilateral);
 
     PDFFreeTextStyle createDefaultFreeTextStyle(TextAlignment alignment) const;

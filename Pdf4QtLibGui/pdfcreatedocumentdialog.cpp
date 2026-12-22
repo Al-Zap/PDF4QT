@@ -556,6 +556,7 @@ void PDFCreateDocumentDialog::onBrowseOutput()
     if (!fileName.isEmpty())
     {
         setOutputFile(fileName);
+        m_confirmedFileName = getOutputFile();
     }
 }
 
@@ -591,6 +592,11 @@ bool PDFCreateDocumentDialog::startCreation()
             showError(tr("The new PDF file would replace the file '%1' of the list.").arg(QFileInfo(file).fileName()));
             return false;
         }
+    }
+
+    if (m_outputFileCheck && !m_outputFileCheck(outputFile, outputFile == m_confirmedFileName, this))
+    {
+        return false;
     }
 
     saveSettings();

@@ -2493,7 +2493,53 @@ void PDFDocumentBuilder::mergeNames(PDFObjectReference a, PDFObjectReference b)
 
 void PDFDocumentBuilder::appendTo(PDFObjectReference reference, PDFObject object)
 {
-    m_storage.setObject(reference, PDFObjectManipulator::merge(m_storage.getObject(reference), qMove(object), PDFObjectManipulator::ConcatenateArrays));
+    PDFObject target = m_storage.getObject(reference);
+    resolveReferencesForAppend(target, object);
+    m_storage.setObject(reference, PDFObjectManipulator::merge(qMove(target), qMove(object), PDFObjectManipulator::ConcatenateArrays));
+}
+
+void PDFDocumentBuilder::resolveReferencesForAppend(PDFObject& target, PDFObject& object) const
+{
+    if (!target.isDictionary() || !object.isDictionary())
+    {
+        return;
+    }
+
+    PDFDictionaryBuilder targetBuilder(*target.getDictionary());
+    PDFDictionaryBuilder objectBuilder(*object.getDictionary());
+
+    const PDFDictionary& sourceDictionary = *object.getDictionary();
+    for (size_t i = 0, count = sourceDictionary.getCount(); i < count; ++i)
+    {
+        const PDFInplaceOrMemoryString& key = sourceDictionary.getKey(i);
+        PDFObject targetValue = targetBuilder.get(key);
+        PDFObject objectValue = sourceDictionary.getValue(i);
+
+        const PDFObject resolvedTargetValue = m_storage.getObject(targetValue);
+        const PDFObject resolvedObjectValue = m_storage.getObject(objectValue);
+
+        if (resolvedTargetValue.isArray() && resolvedObjectValue.isArray())
+        {
+            if (targetValue.isReference() && targetValue == objectValue)
+            {
+                // Both entries are the same array, nothing is appended
+                continue;
+            }
+
+            targetBuilder.setEntry(key, PDFObject(resolvedTargetValue));
+            objectBuilder.setEntry(key, PDFObject(resolvedObjectValue));
+        }
+        else if (resolvedTargetValue.isDictionary() && objectValue.isDictionary())
+        {
+            targetValue = resolvedTargetValue;
+            resolveReferencesForAppend(targetValue, objectValue);
+            targetBuilder.setEntry(key, qMove(targetValue));
+            objectBuilder.setEntry(key, qMove(objectValue));
+        }
+    }
+
+    target = PDFObject::createDictionary(qMove(targetBuilder));
+    object = PDFObject::createDictionary(qMove(objectBuilder));
 }
 
 QRectF PDFDocumentBuilder::getPopupWindowRect(const QRectF& rectangle) const

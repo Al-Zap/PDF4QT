@@ -40,6 +40,8 @@ class QTimer;
 namespace pdf
 {
 
+class PDFWidgetToolPendingInputFilter;
+
 /// Base class for various widget tools (for example, searching, text selection,
 /// screenshots, zoom tool etc.). Each tool can have subtools (for example,
 /// screenshot tool is picking screenshot rectangle).
@@ -90,6 +92,15 @@ public:
     /// length). Escape cancels the input first and the tool stays active, the next
     /// Escape stops the tool. Returns true, if there was an input to cancel.
     virtual bool cancelPendingInput() { return false; }
+
+    /// Writes the text being typed into an editor of the tool, which is placed over
+    /// the page, into the document. It is called before a command changes, saves
+    /// or closes the document, so the typed text is a part of it.
+    virtual void commitPendingInput() { }
+
+    /// Closes the editor of the tool without writing the typed text. It is called,
+    /// when the document is replaced: the text belongs to the old document.
+    virtual void discardPendingInput() { }
 
     /// Handles mouse press event from widget, over which tool operates
     /// \param widget Widget, over which tool operates
@@ -159,13 +170,22 @@ protected:
     void addTool(PDFWidgetTool* tool);
     void removeTool();
 
+    /// Sets the editor, into which the user types (nullptr, when it is closed). While
+    /// the editor is open, the typed text is written by commitPendingInput, before
+    /// a click outside of the editor or a keyboard shortcut starts another command.
+    /// \param editor Editor (its child widgets and popups belong to the editor)
+    void setPendingInputEditor(QWidget* editor);
+
 private:
+    friend class PDFWidgetToolPendingInputFilter;
+
     bool m_active;
     const PDFDocument* m_document;
     QAction* m_action;
     PDFDrawWidgetProxy* m_proxy;
     std::vector<PDFWidgetTool*> m_toolStack;
     std::optional<QCursor> m_cursor;
+    PDFWidgetToolPendingInputFilter* m_pendingInputFilter = nullptr;
 };
 
 class PDFFindTextToolDialog : public QDialog
@@ -758,6 +778,10 @@ public:
     /// Sets document
     /// \param document Document
     void setDocument(const PDFModifiedDocument& document);
+
+    /// Writes the text being typed into the editors of the tools into the document
+    /// (see PDFWidgetTool::commitPendingInput)
+    void commitPendingInput();
 
     enum PredefinedTools
     {

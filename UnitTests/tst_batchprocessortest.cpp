@@ -66,11 +66,13 @@ private slots:
     void outputFileNames();
     void existingFilePolicies();
     void originalNeverOverwritten();
+    void otherOriginalsNeverOverwritten();
     void sameNamesInSubfolders();
     void batesContinuesOverFiles();
     void headerFooterAndWatermark();
     void removeStamps();
     void flattenForms();
+    void flattenFormsWithoutAppearances();
     void flattenMarkups();
     void rotatePages();
     void optimizeAndSanitize();
@@ -843,6 +845,47 @@ void BatchProcessorTest::existingFilePolicies()
     QVERIFY(old.readAll().contains("Plan 1"));
 }
 
+void BatchProcessorTest::otherOriginalsNeverOverwritten()
+{
+    // The output folder holds an original of the same name as the output of another original
+    QVERIFY(m_input.mkpath("Rev"));
+    QVERIFY(writeDocument(inputPath("Rev/E-101.pdf"), createDocument(1, "Revision")).isEmpty());
+    QVERIFY(writeDocument(inputPath("E-101.pdf"), createDocument(1, "Original")).isEmpty());
+    const QStringList inputFiles = { inputPath("Rev/E-101.pdf"), inputPath("E-101.pdf") };
+
+    for (const PDFBatchSettings::ExistingFilePolicy policy : { PDFBatchSettings::ExistingFilePolicy::Overwrite, PDFBatchSettings::ExistingFilePolicy::Skip, PDFBatchSettings::ExistingFilePolicy::Rename })
+    {
+        QFile::remove(inputPath("E-101 (2).pdf"));
+        PDFBatchSettings settings = folderSettings(m_input.path(), { PDFBatchAction::create(PDFBatchAction::Type::RotatePages) });
+        settings.existingFilePolicy = policy;
+        PDFBatchProcessor processor(settings);
+        processor.setInputFiles(inputFiles);
+
+        const PDFBatchProcessor::FileResult result = processor.processFile(inputFiles.front(), PDFBatchProcessor::ProgressCallback(), nullptr);
+        QVERIFY2(result.isSuccess(), qPrintable(result.message));
+        QCOMPARE(result.outputFiles, QStringList({ inputPath("E-101 (2).pdf") }));
+        QVERIFY(pageText(readDocument(inputPath("E-101.pdf")), 0).contains("Original"));
+        QVERIFY(pageText(readDocument(inputPath("E-101 (2).pdf")), 0).contains("Revision"));
+    }
+
+    // Images of the pages: any image of the series can be an original
+    QImage image(20, 20, QImage::Format_RGB32);
+    image.fill(Qt::red);
+    QVERIFY(image.save(inputPath("Photo-003.png")));
+    QVERIFY(writeDocument(inputPath("Rev/Photo.pdf"), createDocument(4, "Photo")).isEmpty());
+    PDFBatchAction exportImages = PDFBatchAction::create(PDFBatchAction::Type::ExportImages);
+    exportImages.imageFormat = "png";
+    PDFBatchSettings settings = folderSettings(m_input.path(), { exportImages });
+    settings.existingFilePolicy = PDFBatchSettings::ExistingFilePolicy::Overwrite;
+    PDFBatchProcessor processor(settings);
+    processor.setInputFiles({ inputPath("Rev/Photo.pdf"), inputPath("Photo-003.png") });
+    const PDFBatchProcessor::FileResult result = processor.processFile(inputPath("Rev/Photo.pdf"), PDFBatchProcessor::ProgressCallback(), nullptr);
+    QVERIFY2(result.isSuccess(), qPrintable(result.message));
+    QCOMPARE(result.outputFiles.size(), 4);
+    QCOMPARE(QFileInfo(result.outputFiles.front()).fileName(), QString("Photo (2)-001.png"));
+    QCOMPARE(QImage(inputPath("Photo-003.png")).size(), QSize(20, 20));
+}
+
 void BatchProcessorTest::sameNamesInSubfolders()
 {
     // Add Folder with subfolders: two originals of the same name write into one output folder
@@ -1033,6 +1076,94 @@ void BatchProcessorTest::flattenForms()
     result = processor.processFile(inputPath("plain.pdf"), PDFBatchProcessor::ProgressCallback(), nullptr);
     QVERIFY(result.isSuccess());
     QVERIFY(result.details.join(' ').contains("no form fields"));
+}
+
+void BatchProcessorTest::flattenFormsWithoutAppearances()
+{
+    // A program filled the values and left the drawing of the fields to the viewer
+    // (NeedAppearances): the fields have an old appearance stream or none at all
+    PDFDocument document = createFormDocument();
+    PDFDocumentBuilder builder(&document);
+    PDFFormManager sourceManager(nullptr);
+    sourceManager.setDocument(PDFModifiedDocument(&document, nullptr));
+    const PDFObjectReference textWidget = sourceManager.getWidgets().front().getWidget();
+    sourceManager.setDocument(PDFModifiedDocument());
+    const PDFObjectReference page = document.getCatalog()->getPage(0)->getPageReference();
+
+    auto update = [&builder](PDFObjectReference reference, const std::vector<std::pair<const char*, PDFObject>>& entries)
+    {
+        PDFDictionaryBuilder dictionary;
+        for (const auto& [key, value] : entries)
+        {
+            dictionary.setEntry(PDFInplaceOrMemoryString(key), PDFObject(value));
+        }
+        builder.mergeTo(reference, PDFObject::createDictionary(std::move(dictionary)));
+    };
+
+    auto createField = [&](const char* type, const char* name, QRectF rectangle, const std::vector<std::pair<const char*, PDFObject>>& entries)
+    {
+        PDFObjectFactory rectangleFactory;
+        rectangleFactory << rectangle;
+        const PDFObjectReference widget = builder.addObject(PDFObject::createDictionary(PDFDictionaryBuilder()));
+        update(widget, { { "Type", PDFObject::createName("Annot") }, { "Subtype", PDFObject::createName("Widget") }, { "FT", PDFObject::createName(type) },
+                         { "T", PDFObject::createString(name) }, { "Rect", rectangleFactory.takeObject() }, { "P", PDFObject::createReference(page) }, { "F", PDFObject::createInteger(4) } });
+        update(widget, entries);
+        return widget;
+    };
+
+    auto createOptions = [](const std::vector<std::pair<const char*, const char*>>& options)
+    {
+        PDFArrayBuilder array;
+        for (const auto& [exportValue, text] : options)
+        {
+            PDFArrayBuilder option;
+            option.appendItem(PDFObject::createString(exportValue));
+            option.appendItem(PDFObject::createString(text));
+            array.appendItem(PDFObject::createArray(std::move(option)));
+        }
+        return PDFObject::createArray(std::move(array));
+    };
+
+    const PDFObjectReference combo = createField("Ch", "Pole", QRectF(72, 500, 300, 30), { { "Ff", PDFObject::createInteger(1 << 17) }, { "V", PDFObject::createString("P25") },
+                                                                                            { "Opt", createOptions({ { "P20", "Pole20ft" }, { "P25", "Pole25ft" } }) } });
+    const PDFObjectReference listBox = createField("Ch", "Color", QRectF(72, 400, 300, 60), { { "V", PDFObject::createString("BZ") },
+                                                                                               { "Opt", createOptions({ { "BK", "Black" }, { "BZ", "Bronze" } }) } });
+    const PDFObjectReference comb = createField("Tx", "Zip", QRectF(72, 300, 300, 30), { { "Ff", PDFObject::createInteger(1 << 24) }, { "MaxLen", PDFObject::createInteger(5) }, { "V", PDFObject::createString("97531") } });
+    const PDFObjectReference notes = createField("Tx", "Notes", QRectF(72, 200, 300, 60), { { "Ff", PDFObject::createInteger(1 << 12) }, { "V", PDFObject::createString("Alpha\nBravo") } });
+
+    // Text field of an Acrobat form: the font has a dictionary of the encoding and own widths
+    PDFDictionaryBuilder encoding;
+    encoding.setEntry(PDFInplaceOrMemoryString("Type"), PDFObject::createName("Encoding"));
+    PDFDictionaryBuilder font;
+    font.setEntry(PDFInplaceOrMemoryString("Type"), PDFObject::createName("Font"));
+    font.setEntry(PDFInplaceOrMemoryString("Subtype"), PDFObject::createName("Type1"));
+    font.setEntry(PDFInplaceOrMemoryString("BaseFont"), PDFObject::createName("Helvetica"));
+    font.setEntry(PDFInplaceOrMemoryString("Encoding"), PDFObject::createDictionary(std::move(encoding)));
+    PDFDictionaryBuilder fonts;
+    fonts.setEntry(PDFInplaceOrMemoryString("Helv"), PDFObject::createReference(builder.addObject(PDFObject::createDictionary(std::move(font)))));
+    PDFDictionaryBuilder resources;
+    resources.setEntry(PDFInplaceOrMemoryString("Font"), PDFObject::createDictionary(std::move(fonts)));
+    update(textWidget, { { "V", PDFObject::createString("LED-77") } });
+
+    PDFObjectFactory fields;
+    fields << std::vector<PDFObjectReference>{ textWidget, combo, listBox, comb, notes };
+    const PDFObject fieldsObject = fields.takeObject();
+    update(page, { { "Annots", fieldsObject } });
+    update(document.getCatalog()->getFormObject().getReference(), { { "Fields", fieldsObject }, { "NeedAppearances", PDFObject::createBool(true) }, { "DR", PDFObject::createDictionary(std::move(resources)) } });
+    QVERIFY(writeDocument(inputPath("filled.pdf"), builder.build()).isEmpty());
+
+    PDFBatchProcessor processor(folderSettings(m_output.path(), { PDFBatchAction::create(PDFBatchAction::Type::FlattenForms) }));
+    const PDFBatchProcessor::FileResult result = processor.processFile(inputPath("filled.pdf"), PDFBatchProcessor::ProgressCallback(), nullptr);
+    QVERIFY2(result.isSuccess(), qPrintable(result.message));
+
+    QString text = pageText(readDocument(outputPath("filled.pdf")), 0);
+    text.remove(QRegularExpression("\\s"));
+    for (const char* expected : { "LED-77", "Pole25ft", "Black", "Bronze", "7531", "Alpha", "Bravo" })
+    {
+        QVERIFY2(text.contains(expected), qPrintable(QString("%1 in %2").arg(expected, text)));
+    }
+    QVERIFY(!text.contains("LED-42"));
+    QVERIFY(!text.contains("Pole20ft"));
 }
 
 void BatchProcessorTest::flattenMarkups()
