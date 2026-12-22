@@ -159,7 +159,11 @@ public:
     /// Writes (or removes for PDFEarthworkSurface::None) the elevation of a markup
     static void writeElevation(PDFDocumentBuilder* builder, PDFObjectReference annotation, PDFEarthworkSurface surface, PDFReal elevation);
 
-    /// Guesses the surface and the elevation from the text of a markup ("EG 102.5", "FG 103.25", "TC 98.6")
+    /// Guesses the surface and the elevation from the text of a markup, which looks like an
+    /// elevation label: a number with the abbreviation of a grade ("EG 102.5", "FG 103.25",
+    /// "T.C. 98.6", "98.60TC"), a word of a grade followed only by the number ("Pad 101",
+    /// "Contour 100"), or a number alone ("845", "102.5ft", existing grade). Other texts with
+    /// a number ("LT-1", "Lot 12", "Verify 3 poles", "100,105") are no elevations.
     static bool guessElevation(const QString& text, PDFEarthworkSurface& surface, PDFReal& elevation);
 
     /// Writes the settings and the result of the calculation into the site area

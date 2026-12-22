@@ -27,10 +27,13 @@
 #include "pdfexecutionpolicy.h"
 #include "pdfutils.h"
 
+#include "clipper2/clipper.h"
+
 #include <QLocale>
 #include <QRegularExpression>
 #include <QCoreApplication>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <numeric>
@@ -85,6 +88,77 @@ public:
             area += a.x() * b.y() - b.x() * a.y();
         }
         return std::abs(area) * 0.5;
+    }
+
+    /// Path of a polygon for Clipper2, always of the positive orientation, so the
+    /// overlapping polygons are united by the non-zero fill rule
+    static Clipper2Lib::PathD getPath(const QPolygonF& polygon)
+    {
+        Clipper2Lib::PathD path;
+        path.reserve(size_t(polygon.size()));
+        for (const QPointF& point : polygon)
+        {
+            path.emplace_back(point.x(), point.y());
+        }
+        if (!Clipper2Lib::IsPositive(path))
+        {
+            std::reverse(path.begin(), path.end());
+        }
+        return path;
+    }
+
+    /// Area of the cutouts inside of the area, overlapping cutouts are counted once
+    static PDFReal getCutoutArea(const QPolygonF& area, const std::vector<QPolygonF>& cutouts)
+    {
+        if (cutouts.empty())
+        {
+            return 0.0;
+        }
+
+        try
+        {
+            Clipper2Lib::PathsD cutoutPaths;
+            for (const QPolygonF& cutout : cutouts)
+            {
+                if (cutout.size() >= 3)
+                {
+                    cutoutPaths.push_back(getPath(cutout));
+                }
+            }
+            const Clipper2Lib::PathsD paths = Clipper2Lib::Intersect(Clipper2Lib::PathsD{ getPath(area) }, cutoutPaths, Clipper2Lib::FillRule::NonZero, 6);
+            return std::abs(Clipper2Lib::Area(paths));
+        }
+        catch (const Clipper2Lib::Clipper2Exception&)
+        {
+            // Coordinates out of the range - each cutout alone
+            PDFReal cutoutArea = 0.0;
+            for (const QPolygonF& cutout : cutouts)
+            {
+                cutoutArea += getArea(cutout.intersected(area));
+            }
+            return cutoutArea;
+        }
+    }
+
+    /// Number of an elevation label: 102.5, 1,203.25 (thousands) or 102,5 (decimal comma)
+    static bool parseLabelNumber(QString text, PDFReal& value)
+    {
+        const qsizetype comma = text.indexOf(QLatin1Char(','));
+        if (comma >= 0)
+        {
+            if (text.size() - comma - 1 <= 2)
+            {
+                text[comma] = QLatin1Char('.');
+            }
+            else
+            {
+                text.remove(QLatin1Char(','));
+            }
+        }
+
+        bool ok = false;
+        value = text.toDouble(&ok);
+        return ok && std::isfinite(value);
     }
 
     static QByteArray number(PDFReal value)
@@ -239,12 +313,7 @@ PDFEarthworkResult PDFEarthwork::calculate(const QPolygonF& area,
     }
 
     // Exact area of the site in the page space
-    PDFReal pageArea = PDFEarthworkHelper::getArea(area);
-    for (const QPolygonF& cutout : cutouts)
-    {
-        pageArea -= PDFEarthworkHelper::getArea(cutout.intersected(area));
-    }
-    pageArea = qMax(pageArea, 0.0);
+    const PDFReal pageArea = qMax(PDFEarthworkHelper::getArea(area) - PDFEarthworkHelper::getCutoutArea(area, cutouts), 0.0);
 
     // Grid of the bounding rectangle, enlarged when there would be too many cells
     const QRectF bounds = area.boundingRect();
@@ -415,30 +484,147 @@ bool PDFEarthwork::guessElevation(const QString& text, PDFEarthworkSurface& surf
     surface = PDFEarthworkSurface::None;
     elevation = 0.0;
 
-    static const QRegularExpression numberExpression(QStringLiteral("(?<![\\w.])(-?\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?|-?\\d+(?:\\.\\d+)?)(?![\\w.])"));
-    const QRegularExpressionMatch match = numberExpression.match(text);
-    if (!match.hasMatch())
+    // Abbreviations written with dots (T.C. 98.6, F.G. 103)
+    QString label = text.simplified();
+    static const QRegularExpression dottedExpression(QStringLiteral("(?<![A-Za-z])(?:[A-Z]\\.){2,}"));
+    for (QRegularExpressionMatch match = dottedExpression.match(label); match.hasMatch(); match = dottedExpression.match(label, match.capturedStart() + 1))
     {
+        label.replace(match.capturedStart(), match.capturedLength(), match.captured().remove(QLatin1Char('.')) + QLatin1Char(' '));
+    }
+
+    // A number, which is not a part of a longer number, of a list of numbers or a percentage,
+    // and its unit
+    const QString number = QStringLiteral("(-?(?:\\d{1,2},\\d{3}(?:\\.\\d+)?|\\d+,\\d{1,2}|\\d+(?:\\.\\d+)?))(?![\\d%]|[.,]\\d)");
+    const QString unit = QStringLiteral("(?:\\s?(?:(?:ft|feet|foot|m)(?![A-Za-z])|['\\x{2032}])\\.?)?");
+
+    // Abbreviations of the grades are labels also with other words around them, common words
+    // (existing, new...) only when the number ends the text, so "Existing 3 poles to remain"
+    // is no elevation. Proposed: finished grade / floor / surface, top of curb / wall, flow line, pad
+    const QString proposedAbbreviations = QStringLiteral("FG|FGL|FFE|FF|FS|TC|TOC|TW|BW|FL");
+    const QString existingAbbreviations = QStringLiteral("EG|EGL|OG|NG|EL|ELEV");
+    const QString proposedWords = QStringLiteral("PAD|PROP|PROPOSED|DESIGN|FINISH|FINISHED|NEW");
+    const QString existingWords = QStringLiteral("EX|EXIST|EXISTING|ELEVATION|CONTOUR");
+    static const QRegularExpression proposedExpression(QStringLiteral("^(?:%1|%2)$").arg(proposedAbbreviations, proposedWords), QRegularExpression::CaseInsensitiveOption);
+
+    QString numberText;
+    QString keyword;
+
+    // EG 102.5, FG=103, EG-101, Pad -3, Contour 100
+    static const QRegularExpression keywordNumberExpression(QStringLiteral("\\b(?:(%1|%2)|(%3|%4))\\b(?:-(?=\\d))?[\\s.:=@]*%5%6")
+                                                            .arg(proposedAbbreviations, existingAbbreviations, proposedWords, existingWords, number, unit),
+                                                            QRegularExpression::CaseInsensitiveOption);
+    QRegularExpressionMatchIterator it = keywordNumberExpression.globalMatch(label);
+    while (it.hasNext() && numberText.isEmpty())
+    {
+        const QRegularExpressionMatch match = it.next();
+        const bool isAbbreviation = !match.captured(1).isEmpty();
+        if (isAbbreviation || QStringView(label).mid(match.capturedEnd()).trimmed().isEmpty())
+        {
+            keyword = isAbbreviation ? match.captured(1) : match.captured(2);
+            numberText = match.captured(3);
+        }
+    }
+
+    if (numberText.isEmpty())
+    {
+        // 98.60TC, 103.25 FG
+        static const QRegularExpression numberKeywordExpression(QStringLiteral("(?<![\\w.,])%1%2\\s*(%3|%4)\\b").arg(number, unit, proposedAbbreviations, existingAbbreviations),
+                                                                QRegularExpression::CaseInsensitiveOption);
+        const QRegularExpressionMatch match = numberKeywordExpression.match(label);
+        if (match.hasMatch())
+        {
+            numberText = match.captured(1);
+            keyword = match.captured(2);
+        }
+    }
+
+    if (numberText.isEmpty())
+    {
+        // The text is only a number: 845, 102.5ft
+        static const QRegularExpression numberOnlyExpression(QStringLiteral("^%1%2$").arg(number, unit), QRegularExpression::CaseInsensitiveOption);
+        const QRegularExpressionMatch match = numberOnlyExpression.match(label);
+        if (match.hasMatch())
+        {
+            numberText = match.captured(1);
+        }
+    }
+
+    if (numberText.isEmpty() || !PDFEarthworkHelper::parseLabelNumber(numberText, elevation))
+    {
+        elevation = 0.0;
         return false;
     }
 
-    bool ok = false;
-    elevation = QString(match.captured(1)).remove(QLatin1Char(',')).toDouble(&ok);
-    if (!ok)
-    {
-        return false;
-    }
-
-    // Proposed: finished grade, top of curb, finished surface, pad, design, proposed
-    static const QRegularExpression proposedExpression(QStringLiteral("\\b(FG|FFE|FF|FS|TC|TOC|TW|BW|FL|PAD|PROP|PROPOSED|DESIGN|FINISH|FINISHED|NEW)\\b"),
-                                                       QRegularExpression::CaseInsensitiveOption);
-    surface = proposedExpression.match(text).hasMatch() ? PDFEarthworkSurface::Proposed : PDFEarthworkSurface::Existing;
+    surface = proposedExpression.match(keyword).hasMatch() ? PDFEarthworkSurface::Proposed : PDFEarthworkSurface::Existing;
     return true;
 }
 
 void PDFEarthwork::writeCalculation(PDFDocumentBuilder* builder, PDFObjectReference area, const PDFEarthworkSettings& settings,
                                     const PDFEarthworkResult& result, const QString& unit)
 {
+    auto createCalculation = [&settings, &result, &unit](const PDFObject* time)
+    {
+        PDFObjectFactory factory;
+        auto addNumber = [&factory](const char* key, PDFReal value)
+        {
+            factory.beginDictionaryItem(key);
+            factory << value;
+            factory.endDictionaryItem();
+        };
+
+        factory.beginDictionary();
+        addNumber("Grid", settings.gridSpacing);
+        addNumber("Strip", settings.stripDepth);
+        addNumber("Shrink", settings.shrinkPercent);
+        addNumber("Swell", settings.swellPercent);
+        if (settings.usePad)
+        {
+            addNumber("Pad", settings.padElevation);
+        }
+        addNumber("Area", result.area);
+        addNumber("Cut", result.cutVolume);
+        addNumber("Fill", result.fillVolume);
+        addNumber("StripVolume", result.stripVolume);
+        addNumber("AdjustedFill", result.adjustedFillVolume);
+        addNumber("Net", result.netVolume);
+        factory.beginDictionaryItem("Unit");
+        factory << unit;
+        factory.endDictionaryItem();
+        factory.beginDictionaryItem("M");
+        if (time)
+        {
+            factory << *time;
+        }
+        else
+        {
+            factory << WrapCurrentDateTime();
+        }
+        factory.endDictionaryItem();
+        factory.endDictionary();
+        return factory.takeObject();
+    };
+
+    // The same calculation keeps its time, so a calculation repeated without a change
+    // does not change the document
+    PDFObject calculation;
+    if (const PDFDictionary* areaDictionary = builder->getDictionaryFromObject(builder->getObjectByReference(area)))
+    {
+        const PDFObject oldCalculation = builder->getObject(areaDictionary->get(EARTHWORK_KEY));
+        if (oldCalculation.isDictionary() && oldCalculation.getDictionary()->hasKey("M"))
+        {
+            const PDFObject oldTime = oldCalculation.getDictionary()->get("M");
+            calculation = createCalculation(&oldTime);
+            if (calculation != oldCalculation)
+            {
+                calculation = PDFObject();
+            }
+        }
+    }
+    if (calculation.isNull())
+    {
+        calculation = createCalculation(nullptr);
+    }
+
     PDFObjectFactory factory;
     factory.beginDictionary();
     factory.beginDictionaryItem(EARTHWORK_KEY);
@@ -447,37 +633,9 @@ void PDFEarthwork::writeCalculation(PDFDocumentBuilder* builder, PDFObjectRefere
     factory.endDictionary();
     builder->mergeTo(area, factory.takeObject());
 
-    auto addNumber = [&factory](const char* key, PDFReal value)
-    {
-        factory.beginDictionaryItem(key);
-        factory << value;
-        factory.endDictionaryItem();
-    };
-
     factory.beginDictionary();
     factory.beginDictionaryItem(EARTHWORK_KEY);
-    factory.beginDictionary();
-    addNumber("Grid", settings.gridSpacing);
-    addNumber("Strip", settings.stripDepth);
-    addNumber("Shrink", settings.shrinkPercent);
-    addNumber("Swell", settings.swellPercent);
-    if (settings.usePad)
-    {
-        addNumber("Pad", settings.padElevation);
-    }
-    addNumber("Area", result.area);
-    addNumber("Cut", result.cutVolume);
-    addNumber("Fill", result.fillVolume);
-    addNumber("StripVolume", result.stripVolume);
-    addNumber("AdjustedFill", result.adjustedFillVolume);
-    addNumber("Net", result.netVolume);
-    factory.beginDictionaryItem("Unit");
-    factory << unit;
-    factory.endDictionaryItem();
-    factory.beginDictionaryItem("M");
-    factory << WrapCurrentDateTime();
-    factory.endDictionaryItem();
-    factory.endDictionary();
+    factory << calculation;
     factory.endDictionaryItem();
     factory.endDictionary();
     builder->mergeTo(area, factory.takeObject());

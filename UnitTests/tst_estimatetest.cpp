@@ -64,6 +64,7 @@ private slots:
     void libraryLoadAndSave();
     void exampleLibrary();
     void unitConversion();
+    void blankFormula();
     void estimateOfCounts();
     void estimateOfLengthsAndAreas();
     void estimateOfMarkups();
@@ -497,7 +498,75 @@ void EstimateTest::unitConversion()
     QVERIFY(PDFEstimator::convertArea(1.0, "m^2", "sqm", result));
     QVERIFY(qAbs(result - 1.0) < 1e-12);
     QVERIFY(!PDFEstimator::convertArea(1.0, "sq pt", "sq ft", result));
-    QVERIFY(!PDFEstimator::convertArea(1.0, "acre", "sq ft", result));
+    QVERIFY(!PDFEstimator::convertArea(1.0, "furlong", "sq ft", result));
+
+    // Acres and hectares of the site areas
+    QVERIFY(PDFEstimator::convertArea(1.0, "acre", "sq ft", result));
+    QVERIFY(qAbs(result - 43560.0) < 1e-6);
+    QVERIFY(PDFEstimator::convertArea(2.0, "Acres", "sq yd", result));
+    QVERIFY(qAbs(result - 9680.0) < 1e-6);
+    QVERIFY(PDFEstimator::convertArea(87120.0, "sq ft", "ac", result));
+    QVERIFY(qAbs(result - 2.0) < 1e-9);
+    QVERIFY(PDFEstimator::convertArea(1.0, "ha", "sq m", result));
+    QVERIFY(qAbs(result - 10000.0) < 1e-6);
+    QVERIFY(PDFEstimator::convertArea(1.0, "hectare", "acre", result));
+    QVERIFY(qAbs(result - 2.4710538147) < 1e-9);
+    QVERIFY(!PDFEstimator::convertArea(1.0, "acre", "ft", result));
+    QVERIFY(!PDFEstimator::convertLength(1.0, "acre", "ft", result));
+}
+
+void EstimateTest::blankFormula()
+{
+    // A formula without a value (here the area of a counted marker) is not a quantity 0:
+    // the line is not priced and the error is counted, as for an unknown name
+    PDFEstimateLibrary library = createLibrary();
+    PDFAssemblyComponent blank{ "fixture", 1.0 };
+    blank.formula = "[AreaSqFt] * 2";
+    PDFAssemblyComponent zero{ "pole", 1.0 };
+    zero.formula = "IfBlank([AreaSqFt], 0) * 2";
+    library.assemblies[0].components = { blank, zero };
+
+    const PDFEstimate estimate = PDFEstimator::calculate(library, PDFMarkupsSummaryItems{ createCount("A1", 4) });
+    QCOMPARE(estimate.lines.size(), size_t(2));
+    QVERIFY(!estimate.lines[0].priced);
+    QVERIFY2(estimate.lines[0].note.startsWith("Formula error"), qPrintable(estimate.lines[0].note));
+    QCOMPARE(estimate.lines[0].itemId, QString("fixture"));
+    QCOMPARE(estimate.formulaErrorCount, 1);
+
+    // IfBlank asks for the zero
+    QVERIFY(estimate.lines[1].priced);
+    QVERIFY(estimate.lines[1].note.isEmpty());
+    QCOMPARE(estimate.lines[1].quantity, 0.0);
+
+    // Markups: the value is missing in one of two, the line is priced by the other and has a note
+    PDFMarkupsListItems markups(2);
+    for (PDFMarkupsListItem& markup : markups)
+    {
+        markup.kind = PDFMarkupKind::Count;
+        markup.subject = "A1";
+    }
+    markups[1].takeoffInputs = { PDFTakeoffProperty{ "Depth", "3" } };
+    markups[0].takeoffInputs = { PDFTakeoffProperty{ "Depth", QString() } };
+    library.assemblies[0].components.resize(1);
+    library.assemblies[0].components[0].formula = "[Depth] * 2";
+    const PDFEstimate markupEstimate = PDFEstimator::calculate(library, markups);
+    QCOMPARE(markupEstimate.lines.size(), size_t(1));
+    QVERIFY(markupEstimate.lines[0].priced);
+    QCOMPARE(markupEstimate.lines[0].quantity, 6.0);
+    QCOMPARE(markupEstimate.lines[0].formulaErrorCount, 1);
+    QVERIFY(!markupEstimate.lines[0].note.isEmpty());
+    QCOMPARE(markupEstimate.formulaErrorCount, 1);
+
+    // An area in acres has its square feet
+    PDFAssembly lawn{ "lawn", "Lawn", PDFAssemblyBasis::Area, "sq ft", { { "fixture", 1.0 } } };
+    lawn.components[0].formula = "[AreaSqFt] / 1000";
+    library.assemblies.push_back(lawn);
+    const PDFEstimate acres = PDFEstimator::calculate(library, PDFMarkupsSummaryItems{ createArea("Lawn", 2.0, "acre") });
+    QCOMPARE(acres.lines.size(), size_t(1));
+    QVERIFY(acres.lines[0].priced);
+    QVERIFY(qAbs(acres.lines[0].takeoffQuantity - 87120.0) < 1e-6);
+    QVERIFY(qAbs(acres.lines[0].quantity - 87.12) < 1e-9);
+    QCOMPARE(acres.formulaErrorCount, 0);
 }
 
 void EstimateTest::estimateOfCounts()
@@ -639,10 +708,10 @@ void EstimateTest::unpricedTakeoff()
 
     // An area assembly needs an area
     library.assemblies.push_back(PDFAssembly{ "lawn", "Lawn", PDFAssemblyBasis::Area, "sq ft", { { "fixture", 1.0 } } });
-    const PDFEstimate area = PDFEstimator::calculate(library, PDFMarkupsSummaryItems{ createCount("Lawn", 1), createArea("Lawn", 2.0, "acre") });
+    const PDFEstimate area = PDFEstimator::calculate(library, PDFMarkupsSummaryItems{ createCount("Lawn", 1), createArea("Lawn", 2.0, "sq pt") });
     QCOMPARE(area.unpricedCount, 2);
     QCOMPARE(area.lines[0].note, QString("No area measured"));
-    QCOMPARE(area.lines[1].note, QString("Can't convert acre to sq ft"));
+    QCOMPARE(area.lines[1].note, QString("Can't convert sq pt to sq ft"));
 }
 
 void EstimateTest::itemTotals()
@@ -791,6 +860,29 @@ void EstimateTest::xlsxWorkbook()
         const int lastRow = 1 + int(estimate.getItemTotals().size());
         QCOMPARE(itemCells.at(QString("F%1").arg(lastRow + 2)), QString("=SUM(F2:F%1)").arg(lastRow));
     }
+
+    // Subtotals of the spaces: a name with a wildcard or an operator is an exact criterion
+    PDFMarkupsSummaryItem first = createCount("A1", 1);
+    first.space = "Lot *";
+    PDFMarkupsSummaryItem second = createCount("A1", 2);
+    second.space = "Lot 1";
+    PDFMarkupsSummaryItem third = createCount("A1", 3);
+    third.space = ">5";
+    const PDFEstimate spaceEstimate = PDFEstimator::calculate(library, PDFMarkupsSummaryItems{ first, second, third });
+    QCOMPARE(spaceEstimate.spaceSubtotals.size(), size_t(3));
+    const std::map<QString, QString> spaceCells = readSheet(readZipArchive(PDFEstimator::createXlsx(spaceEstimate, QString(), false)).at("xl/worksheets/sheet1.xml"));
+    QStringList spaceFormulas;
+    for (const auto& [reference, text] : spaceCells)
+    {
+        if (text.startsWith("=SUMIF($J"))
+        {
+            spaceFormulas << text;
+        }
+    }
+    QCOMPARE(spaceFormulas.size(), 3);
+    QVERIFY2(spaceFormulas.contains("=SUMIF($J$4:$J$12,\"=Lot ~*\",$I$4:$I$12)"), qPrintable(spaceFormulas.join(' ')));
+    QVERIFY2(spaceFormulas.contains("=SUMIF($J$4:$J$12,\"=Lot 1\",$I$4:$I$12)"), qPrintable(spaceFormulas.join(' ')));
+    QVERIFY2(spaceFormulas.contains("=SUMIF($J$4:$J$12,\"=>5\",$I$4:$I$12)"), qPrintable(spaceFormulas.join(' ')));
 
     // Estimate without lines is still a valid workbook
     const std::map<QString, QByteArray> empty = readZipArchive(PDFEstimator::createXlsx(PDFEstimate(), QString(), false));

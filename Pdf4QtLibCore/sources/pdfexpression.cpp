@@ -25,6 +25,7 @@
 
 
 #include <QLocale>
+#include <QRegularExpression>
 
 #include <cmath>
 #include <numbers>
@@ -632,6 +633,21 @@ bool PDFExpression::Value::toNumber(PDFReal& result) const
             const QString trimmed = text.trimmed();
             bool ok = false;
             PDFReal value = trimmed.toDouble(&ok);
+            if (!ok)
+            {
+                // A comma is a separator of the thousands (en-US), when the number starts
+                // with one to three digits (not with a zero) followed by groups of exactly
+                // three digits: 1,250 is 1250 and 1,250,000.5 is 1250000.5. Every other
+                // single comma is a decimal comma: 1,5 and 1,25 (too few digits), 1,2500
+                // (too many), 0,125 (nobody groups after a zero) and 1250,125 (four digits
+                // before the comma). A text with a decimal comma and three decimals, such
+                // as 1,250 meant as 1.25, is read as 1250 - write it as 1.25 or 1,25.
+                static const QRegularExpression groupedNumber(QStringLiteral("^[+-]?[1-9][0-9]{0,2}(,[0-9]{3})+(\\.[0-9]+)?$"));
+                if (groupedNumber.match(trimmed).hasMatch())
+                {
+                    value = QString(trimmed).remove(QChar(',')).toDouble(&ok);
+                }
+            }
             if (!ok)
             {
                 value = QString(trimmed).replace(QChar(','), QChar('.')).toDouble(&ok);

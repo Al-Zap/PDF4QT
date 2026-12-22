@@ -827,6 +827,44 @@ void PlanSetTest::markupsAndTakeoffOfTheSet()
     QVERIFY2(workbook.writeFile(fileName, false, &errorMessage), qPrintable(errorMessage));
     QVERIFY(QFileInfo(fileName).size() > 0);
 
+    // The first page of the second file is not merged with the first page of the first file
+    QStringList workbookSheets;
+    for (const pdf::PDFXlsxWorkbook::Sheet& workbookSheet : workbook.getSheets())
+    {
+        workbookSheets << workbookSheet.name;
+    }
+    QCOMPARE(workbookSheets, QStringList({ "Takeoff Summary", "All Markups", "E-101", "E-102", "C-101" }));
+    const std::vector<pdf::PDFXlsxWorkbook::Row>& summaryRows = workbook.getSheets().front().rows;
+    QStringList summaryHeader;
+    for (const pdf::PDFXlsxWorkbook::Cell& cell : summaryRows[2])
+    {
+        summaryHeader << cell.text;
+    }
+    QCOMPARE(summaryHeader, QStringList({ "Item", "Type", "Quantity", "Unit", "E-101", "E-102", "C-101", "Total", "Named Cell" }));
+    int checkedCells = 0;
+    for (const pdf::PDFXlsxWorkbook::Row& row : summaryRows)
+    {
+        if (row.size() < 8 || row[2].text != "Count")
+        {
+            continue;
+        }
+
+        // Counts of each sheet as the markups have them
+        for (int column = 4; column < 7; ++column)
+        {
+            const QString label = row[0].text;
+            const QString sheetName = summaryHeader[column];
+            const qsizetype expected = std::count_if(items.cbegin(), items.cend(), [&](const pdf::PDFMarkupsListItem& item) { return item.getLabel() == label && item.sheet == sheetName; });
+            QCOMPARE(row[size_t(column)].type == pdf::PDFXlsxWorkbook::Cell::Type::Formula ? row[size_t(column)].value : 0.0, double(expected));
+            ++checkedCells;
+        }
+        QCOMPARE(row[7].value, double(std::count_if(items.cbegin(), items.cend(), [&](const pdf::PDFMarkupsListItem& item) { return item.getLabel() == row[0].text; })));
+    }
+    QCOMPARE(checkedCells, 6);
+    const std::vector<pdf::PDFXlsxWorkbook::Row>& civilRows = workbook.getSheets()[4].rows;
+    QCOMPARE(std::count_if(civilRows.cbegin(), civilRows.cend(), [](const pdf::PDFXlsxWorkbook::Row& row) { return !row.empty() && row[0].text == "C-101"; }), qsizetype(2));
+    QCOMPARE(std::count_if(civilRows.cbegin(), civilRows.cend(), [](const pdf::PDFXlsxWorkbook::Row& row) { return !row.empty() && row[0].text == "E-101"; }), qsizetype(0));
+
     const std::vector<QStringList> table = pdf::PDFMarkupsList::createTable(items);
     QCOMPARE(table.size(), items.size() + 1);
     QCOMPARE(table[5][0], QString("C-101"));

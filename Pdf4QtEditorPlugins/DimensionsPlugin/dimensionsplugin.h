@@ -141,6 +141,10 @@ private:
     void createJoistGridController();
     void createEarthworkController();
 
+    /// Returns the unit of the elevations and of the grid of the earthwork for the length
+    /// unit of the measurements: feet for the imperial units, meters for the metric ones
+    static DimensionUnit getElevationUnit(const DimensionUnit& lengthUnit);
+
     /// Creates the controller of Auto Takeoff (proposals of runs and areas of the drawing)
     void createAutoTakeoffController();
 

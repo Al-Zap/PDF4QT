@@ -2637,7 +2637,7 @@ void PDFProgramController::onActionWorkingAreaAllPagesTriggered()
         const QRectF area = m_workingArea->getArea(pageIndex);
         if (!area.isEmpty())
         {
-            m_workingArea->setAreaOfAllPages(area, true);
+            m_workingArea->setAreaOfAllPages(pageIndex, area, true);
             return;
         }
     }
@@ -4230,6 +4230,9 @@ void PDFProgramController::setDocument(pdf::PDFModifiedDocument document, std::v
 
     updateTitle();
     m_mainWindowInterface->updateUI(true);
+
+    // The pages with the working areas can be removed (or come back by an undo)
+    updateWorkingAreaActions();
 
     for (const auto& plugin : m_loadedPlugins)
     {

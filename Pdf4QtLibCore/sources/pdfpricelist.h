@@ -30,6 +30,7 @@
 #include <QStringList>
 
 #include <array>
+#include <set>
 #include <vector>
 
 namespace pdf
@@ -40,6 +41,11 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFPriceListSheet
 {
     QString name;
     std::vector<QStringList> rows;      ///< Cells of the rows as texts (numbers in the invariant format)
+
+    /// Number cells of a workbook shown as a percent (the cell holds 0.08 for 8%) and
+    /// as a date or a time (the cell holds the serial number), by row and column
+    std::set<std::pair<int, int>> percentCells;
+    std::set<std::pair<int, int>> dateCells;
 };
 
 /// Column of a price list, which the import reads

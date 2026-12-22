@@ -81,6 +81,9 @@ private slots:
     void widgetSelectionIsSynchronized();
     void widgetEstimate();
     void takeoffWorkbook();
+    void takeoffWorkbookOfMoreFiles();
+    void takeoffWorkbookLabelCase();
+    void takeoffWorkbookNamesOfUnscaledSheets();
     void takeoffWorkbookUpdatesExistingWorkbook();
     void takeoffWorkbookUpdateErrors();
     void widgetExportsTakeoffWorkbook();
@@ -665,6 +668,25 @@ void MarkupsListTest::csvExport()
     QCOMPARE(PDFMarkupsList::escapeCsvField("-45"), QString("-45"));
     QCOMPARE(PDFMarkupsList::escapeCsvField("-1+cmd"), QString("'-1+cmd"));
 
+    // Negative amounts of money and negative numbers of other locales stay numbers,
+    // other texts starting with a sign are still not formulas
+    QCOMPARE(PDFMarkupsList::escapeCsvField("-$120.00"), QString("-$120.00"));
+    QCOMPARE(PDFMarkupsList::escapeCsvField("-$1,250.50"), QString("\"-$1,250.50\""));
+    QCOMPARE(PDFMarkupsList::escapeCsvField("-12,50"), QString("\"-12,50\""));
+    QCOMPARE(PDFMarkupsList::escapeCsvField(QString::fromUtf8("-1.250,50 \u20AC")), QString::fromUtf8("\"-1.250,50 \u20AC\""));
+    QCOMPARE(PDFMarkupsList::escapeCsvField("-12.5%"), QString("-12.5%"));
+    QCOMPARE(PDFMarkupsList::escapeCsvField("-A1"), QString("'-A1"));
+    QCOMPARE(PDFMarkupsList::escapeCsvField("-$A$1"), QString("'-$A$1"));
+    QCOMPARE(PDFMarkupsList::escapeCsvField("-$"), QString("'-$"));
+    QCOMPARE(PDFMarkupsList::escapeCsvField("-"), QString("'-"));
+    QCOMPARE(PDFMarkupsList::escapeCsvField("-1-1"), QString("'-1-1"));
+    QCOMPARE(PDFMarkupsList::escapeCsvField("-12.50*2"), QString("'-12.50*2"));
+    QCOMPARE(PDFMarkupsList::escapeCsvField("--5"), QString("'--5"));
+    QCOMPARE(PDFMarkupsList::escapeCsvField("=-5"), QString("'=-5"));
+    QCOMPARE(PDFMarkupsList::escapeCsvField("@SUM(A1)"), QString("'@SUM(A1)"));
+    QCOMPARE(PDFMarkupsList::escapeCsvField("+$120.00"), QString("'+$120.00"));
+    QCOMPARE(PDFMarkupsList::createCsv({ { "-12.50", "-3" } }, QChar(';')), QString("\"-12,50\";-3\r\n"));
+
     // Locales with the decimal comma: semicolon separator and decimal commas in the numbers
     const QString semicolonCsv = PDFMarkupsList::createCsv({ { "LT-1.2", "1.75", "12", "1.5 ft" } }, QChar(';'));
     QCOMPARE(semicolonCsv, QString("LT-1.2;\"1,75\";12;1.5 ft\r\n"));
@@ -1203,6 +1225,154 @@ void MarkupsListTest::takeoffWorkbook()
     // Empty takeoff is still a valid workbook
     const std::map<QString, XlsxSheet> empty = readWorkbook(PDFMarkupsList::createTakeoffWorkbook({ }, QString()).create());
     QCOMPARE(empty.size(), size_t(2));
+}
+
+void MarkupsListTest::takeoffWorkbookOfMoreFiles()
+{
+    // Markups of a plan set: each file has its page 1, the sheets are told apart by their names
+    const TestDocument test = createTestDocument();
+    PDFMarkupsListItems items = PDFMarkupsList::collect(&test.document);
+    PDFMarkupsListItems otherItems;
+    for (const PDFMarkupsListItem& item : items)
+    {
+        if (item.pageIndex == 0 && item.kind == PDFMarkupKind::Count)
+        {
+            PDFMarkupsListItem other = item;
+            other.sheet = "C-101";
+            otherItems.push_back(other);
+            otherItems.push_back(other);
+        }
+    }
+    QCOMPARE(otherItems.size(), size_t(2));
+    items.insert(items.end(), otherItems.cbegin(), otherItems.cend());
+
+    QStringList sheetNames;
+    const std::map<QString, XlsxSheet> sheets = readWorkbook(PDFMarkupsList::createTakeoffWorkbook(items, "Set").create(), &sheetNames);
+    QCOMPARE(sheetNames, QStringList({ "Takeoff Summary", "All Markups", "LT-1", "LT-2", "C-101" }));
+
+    // A column for each sheet
+    const XlsxSheet& summary = sheets.at("Takeoff Summary");
+    QCOMPARE(summary.at("E3").value, QString("LT-1"));
+    QCOMPARE(summary.at("F3").value, QString("LT-2"));
+    QCOMPARE(summary.at("G3").value, QString("C-101"));
+    QCOMPARE(summary.at("H3").value, QString("Total"));
+    QCOMPARE(summary.at("A4").value, QString("A1"));
+    QCOMPARE(summary.at("E4").value, QString("1"));
+    QCOMPARE(summary.at("F4").value, QString("1"));
+    QCOMPARE(summary.at("G4").value, QString("2"));
+    QCOMPARE(summary.at("H4").value, QString("4"));
+    QCOMPARE(summary.at("H4").formula, QString("SUM(E4:G4)"));
+
+    // The formulas select the sheet by its name too, the page number alone is used by more sheets
+    QCOMPARE(summary.at("E4").formula, QString("COUNTIFS('All Markups'!$A:$A,\"=LT-1\",'All Markups'!$B:$B,1,'All Markups'!$C:$C,\"=Count\",'All Markups'!$D:$D,\"=A1\")"));
+    QCOMPARE(summary.at("G4").formula, QString("COUNTIFS('All Markups'!$A:$A,\"=C-101\",'All Markups'!$B:$B,1,'All Markups'!$C:$C,\"=Count\",'All Markups'!$D:$D,\"=A1\")"));
+
+    // Tabs of the sheets hold their own markups
+    auto countSheetCells = [](const XlsxSheet& sheet, const QString& text)
+    {
+        int count = 0;
+        for (const auto& [reference, cell] : sheet)
+        {
+            if (reference.startsWith(QChar('A')) && reference != "A1" && cell.value == text)
+            {
+                ++count;
+            }
+        }
+        return count;
+    };
+    const XlsxSheet& other = sheets.at("C-101");
+    QCOMPARE(other.at("A1").value, QString("C-101"));
+    QCOMPARE(findRow(other, "A1", "Count"), 4);
+    QCOMPARE(other.at("E4").value, QString("2"));
+    QCOMPARE(countSheetCells(other, "C-101"), 2);
+    QCOMPARE(countSheetCells(other, "LT-1"), 0);
+    const XlsxSheet& first = sheets.at("LT-1");
+    QCOMPARE(first.at("E4").value, QString("1"));
+    QCOMPARE(countSheetCells(first, "C-101"), 0);
+    QVERIFY(countSheetCells(first, "LT-1") > 0);
+
+    // With the typical multipliers the sheet is a condition of SUMPRODUCT
+    items.back().multiplier = 3;
+    const std::map<QString, XlsxSheet> multiplied = readWorkbook(PDFMarkupsList::createTakeoffWorkbook(items, "Set").create());
+    const XlsxSheet& multipliedSummary = multiplied.at("Takeoff Summary");
+    QCOMPARE(multipliedSummary.at("G4").value, QString("4"));
+    QVERIFY2(multipliedSummary.at("G4").formula.startsWith(QString("SUMPRODUCT(('All Markups'!$A$2:$A$%1=\"C-101\")*('All Markups'!$B$2:$B$%1=1)*").arg(items.size() + 1)),
+             qPrintable(multipliedSummary.at("G4").formula));
+    QCOMPARE(multipliedSummary.at("E4").value, QString("1"));
+}
+
+void MarkupsListTest::takeoffWorkbookLabelCase()
+{
+    // The criteria of COUNTIFS / SUMIFS ignore the letter case, so labels differing
+    // only by the case are one row (two rows would both show the sum of both)
+    const TestDocument test = createTestDocument();
+    PDFMarkupsListItems items = PDFMarkupsList::collect(&test.document);
+    const size_t originalCount = items.size();
+    for (size_t i = 0; i < originalCount; ++i)
+    {
+        if (items[i].subject == "Conduit" && items[i].hasLength())
+        {
+            PDFMarkupsListItem lower = items[i];
+            lower.subject = "conduit";
+            items.push_back(lower);
+        }
+    }
+    QCOMPARE(items.size(), originalCount + 1);
+
+    const std::map<QString, XlsxSheet> sheets = readWorkbook(PDFMarkupsList::createTakeoffWorkbook(items, QString(), false).create());
+    const XlsxSheet& summary = sheets.at("Takeoff Summary");
+    int rowCount = 0;
+    int conduitRow = 0;
+    for (const auto& [reference, cell] : summary)
+    {
+        if (reference.startsWith(QChar('A')) && reference != "A1" && cell.value.compare("Conduit", Qt::CaseInsensitive) == 0)
+        {
+            ++rowCount;
+            conduitRow = reference.mid(1).toInt();
+        }
+    }
+    QCOMPARE(rowCount, 1);
+    QCOMPARE(summary.at(QString("E%1").arg(conduitRow)).value.toDouble(), 3.5);
+    QCOMPARE(summary.at(QString("G%1").arg(conduitRow)).value.toDouble(), 3.5);
+}
+
+void MarkupsListTest::takeoffWorkbookNamesOfUnscaledSheets()
+{
+    // A measurement of a sheet without a scale (points) on an earlier page does not take
+    // the named cell of the measured length, which the sheets of the user refer to
+    const TestDocument test = createTestDocument();
+    const PDFMarkupsListItems items = PDFMarkupsList::collect(&test.document);
+    auto conduit = std::find_if(items.cbegin(), items.cend(), [](const PDFMarkupsListItem& item) { return item.subject == "Conduit" && item.hasLength(); });
+    QVERIFY(conduit != items.cend());
+    QCOMPARE(conduit->lengthUnit, QString("ft"));
+
+    auto getNames = [](const PDFXlsxWorkbook& workbook)
+    {
+        std::map<QString, QString> units;
+        const PDFXlsxWorkbook::Sheet& summary = workbook.getSheets().front();
+        for (const PDFXlsxWorkbook::DefinedName& name : workbook.getDefinedNames())
+        {
+            units[name.name] = summary.rows[size_t(name.row)][3].text;
+        }
+        return units;
+    };
+
+    std::map<QString, QString> names = getNames(PDFMarkupsList::createTakeoffWorkbook(items, QString()));
+    QCOMPARE(names.at("Conduit_Length"), QString("ft"));
+
+    PDFMarkupsListItem unscaled = *conduit;
+    unscaled.lengthUnit = "pt";
+    unscaled.length = 500.0;
+    PDFMarkupsListItems moreItems = items;
+    moreItems.insert(moreItems.begin(), unscaled);
+    names = getNames(PDFMarkupsList::createTakeoffWorkbook(moreItems, QString()));
+    QCOMPARE(names.at("Conduit_Length"), QString("ft"));
+    QCOMPARE(names.at("Conduit_Length_pt"), QString("pt"));
+
+    // Alone, the unscaled length has the plain name
+    PDFMarkupsListItems unscaledItems = { unscaled };
+    names = getNames(PDFMarkupsList::createTakeoffWorkbook(unscaledItems, QString()));
+    QCOMPARE(names.at("Conduit_Length"), QString("pt"));
 }
 
 void MarkupsListTest::takeoffWorkbookUpdatesExistingWorkbook()

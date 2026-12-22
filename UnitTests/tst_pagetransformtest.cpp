@@ -87,6 +87,7 @@ private slots:
     void writeAndRead();
     void toolsInEditor();
     void workingArea();
+    void workingAreaOnAllPages();
     void workingAreaInEditor();
     void realDocument();
 
@@ -810,7 +811,7 @@ void PageTransformTest::workingArea()
     QCOMPARE(changedSpy.count(), 1);
 
     // Area of all pages, own areas kept or replaced
-    area.setAreaOfAllPages(QRectF(10, 20, 30, 40), false);
+    area.setAreaOfAllPages(0, QRectF(10, 20, 30, 40), false);
     QCOMPARE(area.getArea(0), QRectF(10, 20, 30, 40));
     QCOMPARE(area.getArea(2), QRectF(10, 20, 30, 40));
     QCOMPARE(area.getArea(1), QRectF(100, 100, 400, 300));
@@ -824,7 +825,7 @@ void PageTransformTest::workingArea()
     area.setArea(2, QRectF());
     QCOMPARE(area.getArea(2), QRectF(10, 20, 30, 40));
 
-    area.setAreaOfAllPages(QRectF(50, 60, 70, 80), true);
+    area.setAreaOfAllPages(0, QRectF(50, 60, 70, 80), true);
     QCOMPARE(area.getArea(1), QRectF(50, 60, 70, 80));
     QVERIFY(!area.hasOwnArea(1));
 
@@ -852,6 +853,92 @@ void PageTransformTest::workingArea()
     area.setMode(pdf::PDFWorkingArea::Mode::Hide);
     QCOMPARE(area.getMode(), pdf::PDFWorkingArea::Mode::Hide);
     QVERIFY(area.getDrawPriority() > 0);
+}
+
+void PageTransformTest::workingAreaOnAllPages()
+{
+    // Sheets of one set: landscape, stored portrait and shown landscape (/Rotate 90), another origin and size
+    pdf::PDFDocumentBuilder builder;
+    builder.appendPage(QRectF(0, 0, 600, 400));
+    const pdf::PDFObjectReference rotatedPage = builder.appendPage(QRectF(0, 0, 400, 600));
+    builder.setPageRotation(rotatedPage, pdf::PageRotation::Rotate90);
+    builder.appendPage(QRectF(50, 50, 300, 200));
+    pdf::PDFDocument document = builder.build();
+
+    pdf::PDFCMSManager cms(nullptr);
+    pdf::PDFWidget widget(&cms, pdf::RendererEngine::QPainter, nullptr);
+    pdf::PDFDrawWidgetProxy* proxy = widget.getDrawWidgetProxy();
+    widget.setDocument(pdf::PDFModifiedDocument(&document, nullptr), {});
+
+    pdf::PDFWorkingArea area(proxy, nullptr);
+    area.setArea(0, QRectF(100, 100, 300, 200));
+    area.setAreaOfAllPages(0, area.getArea(0), true);
+    QCOMPARE(area.getArea(0), QRectF(100, 100, 300, 200));
+    QVERIFY(!area.hasOwnArea(0));
+
+    // The same part of the displayed sheet on every sheet
+    const QRectF displayed(0, 0, 600, 400);
+    auto getDisplayedArea = [&](pdf::PDFInteger pageIndex)
+    {
+        const QTransform matrix = pdf::PDFRenderer::createPagePointToDevicePointMatrix(document.getCatalog()->getPage(size_t(pageIndex)), displayed);
+        return matrix.mapRect(area.getArea(pageIndex));
+    };
+    auto isSame = [](const QRectF& a, const QRectF& b)
+    {
+        return qAbs(a.left() - b.left()) < 1e-6 && qAbs(a.top() - b.top()) < 1e-6 && qAbs(a.right() - b.right()) < 1e-6 && qAbs(a.bottom() - b.bottom()) < 1e-6;
+    };
+    const QRectF expected = getDisplayedArea(0);
+    QVERIFY(isSame(expected, QRectF(100, 100, 300, 200)));
+    for (pdf::PDFInteger pageIndex : { 1, 2 })
+    {
+        const QRectF actual = getDisplayedArea(pageIndex);
+        QVERIFY2(isSame(actual, expected), qPrintable(QString("page %1: %2 %3 %4 %5").arg(pageIndex).arg(actual.left()).arg(actual.top()).arg(actual.right()).arg(actual.bottom())));
+    }
+    QVERIFY(isSame(area.getArea(1), QRectF(100, 100, 200, 300)));
+    QVERIFY(isSame(area.getArea(2), QRectF(100, 100, 150, 100)));
+
+    // An area, which misses its page, does not hide the page: nothing is drawn over it
+    area.clear();
+    area.setMode(pdf::PDFWorkingArea::Mode::Hide);
+    auto getCoveredPixels = [&](pdf::PDFInteger pageIndex)
+    {
+        QImage image(60, 40, QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::transparent);
+        QPainter painter(&image);
+        pdf::PDFTextLayoutGetter layoutGetter(nullptr, pageIndex);
+        QList<pdf::PDFRenderError> errors;
+        const QTransform matrix = pdf::PDFRenderer::createPagePointToDevicePointMatrix(document.getCatalog()->getPage(size_t(pageIndex)), QRectF(0, 0, 60, 40));
+        area.drawPage(&painter, pageIndex, nullptr, layoutGetter, matrix, pdf::PDFColorConvertor(), errors);
+        painter.end();
+        int covered = 0;
+        for (int y = 0; y < image.height(); ++y)
+        {
+            for (int x = 0; x < image.width(); ++x)
+            {
+                covered += qAlpha(image.pixel(x, y)) > 200 ? 1 : 0;
+            }
+        }
+        return covered;
+    };
+    area.setArea(0, QRectF(100, 100, 300, 200));
+    const int covered = getCoveredPixels(0);
+    QVERIFY2(covered > 60 * 40 / 2 && covered < 60 * 40, qPrintable(QString::number(covered)));
+    area.setArea(2, QRectF(700, 700, 100, 100));
+    QCOMPARE(getCoveredPixels(2), 0);
+
+    // Areas of removed pages are not areas of the document (Clear Area has nothing to clear),
+    // they are back with their pages (undo)
+    area.clear();
+    area.setArea(0, QRectF(100, 100, 300, 200));
+    QVERIFY(area.hasAnyArea());
+    pdf::PDFDocumentBuilder removeBuilder(&document);
+    removeBuilder.setPages({ document.getCatalog()->getPage(1)->getPageReference(), document.getCatalog()->getPage(2)->getPageReference() });
+    pdf::PDFDocument removed = removeBuilder.build();
+    widget.setDocument(pdf::PDFModifiedDocument(&removed, nullptr), {});
+    QVERIFY(!area.hasAnyArea());
+    widget.setDocument(pdf::PDFModifiedDocument(&document, nullptr), {});
+    QVERIFY(area.hasAnyArea());
+    QCOMPARE(area.getArea(0), QRectF(100, 100, 300, 200));
 }
 
 void PageTransformTest::workingAreaInEditor()
@@ -963,6 +1050,14 @@ void PageTransformTest::workingAreaInEditor()
     const pdf::PDFReal zoomBefore = widget->getDrawWidgetProxy()->getZoom();
     areaAction->trigger();
     QVERIFY(areaAction->isChecked());
+
+    // Two clicks at one place are no area (the whole sheet would be hidden), the tool waits for a rectangle
+    click(areaRect.topLeft());
+    click(areaRect.topLeft());
+    QTest::qWait(100);
+    QVERIFY(!workingArea->hasAnyArea());
+    QVERIFY(areaAction->isChecked());
+    QCOMPARE(widget->getDrawWidgetProxy()->getZoom(), zoomBefore);
     click(areaRect.topLeft());
     click(areaRect.bottomRight());
     QTRY_VERIFY_WITH_TIMEOUT(workingArea->hasAnyArea(), 10000);

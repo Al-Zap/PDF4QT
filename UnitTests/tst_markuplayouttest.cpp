@@ -23,6 +23,7 @@
 #include "joistgridcontroller.h"
 
 #include "pdfannotation.h"
+#include "pdfannotationmanipulator.h"
 #include "pdfcms.h"
 #include "pdfcompiler.h"
 #include "pdfdocumentbuilder.h"
@@ -51,6 +52,7 @@
 #include <QTimer>
 
 #include <cmath>
+#include <set>
 
 using namespace pdf;
 using namespace pdfplugin;
@@ -69,6 +71,12 @@ private slots:
     void annotationInTakeoff();
     void controllerCreatesLayouts();
     void controllerDialog();
+    void edgeMembersOfSkewedArea();
+    void spacingLargerThanArea();
+    void quantitiesFollowDrawnMembers();
+    void scaleChangeUpdatesLayouts();
+    void angleOnRotatedSheet();
+    void scaleOfTheArea();
 };
 
 class MarkupLayoutTestHelper
@@ -369,10 +377,13 @@ struct MarkupLayoutFixture
           &actions[6], &actions[7], &actions[8], &actions[9] }, nullptr, &widget };
     JoistGridController* controller = nullptr;
     int modificationCount = 0;
+    PDFReal realPerPageUnit = 0.0;     ///< Scale of the sheet (feet per point), can be changed
+    JoistGridController::ScaleFunction scaleFunction;   ///< Scale by the place, when set
 
-    /// \param realPerPageUnit Scale of the sheet (feet per point)
-    explicit MarkupLayoutFixture(PDFDocument initialDocument, PDFReal realPerPageUnit) :
-        document(new PDFDocument(std::move(initialDocument)))
+    /// \param initialRealPerPageUnit Scale of the sheet (feet per point)
+    explicit MarkupLayoutFixture(PDFDocument initialDocument, PDFReal initialRealPerPageUnit) :
+        document(new PDFDocument(std::move(initialDocument))),
+        realPerPageUnit(initialRealPerPageUnit)
     {
         widget.resize(800, 800);
         widget.getDrawWidget()->getWidget()->resize(800, 800);
@@ -380,8 +391,12 @@ struct MarkupLayoutFixture
         widget.setToolManager(&tools);
         widget.getDrawWidgetProxy()->setProgress(&progress);
 
-        controller = new JoistGridController(&widget, [realPerPageUnit](PDFInteger, const QPointF&)
+        controller = new JoistGridController(&widget, [this](PDFInteger pageIndex, const QPointF& point)
         {
+            if (scaleFunction)
+            {
+                return scaleFunction(pageIndex, point);
+            }
             JoistGridController::ScaleInfo info;
             info.realPerPageUnit = realPerPageUnit;
             info.unitSymbol = "ft";
@@ -551,6 +566,390 @@ void MarkupLayoutTest::controllerDialog()
     QMenu emptyMenu;
     fixture.controller->addContextMenuItems(&emptyMenu);
     QVERIFY(emptyMenu.actions().isEmpty());
+}
+
+void MarkupLayoutTest::edgeMembersOfSkewedArea()
+{
+    // A room clicked by hand: the bottom edge is 1 unit out of square. The member at that
+    // edge (rim joist) is laid too, the area is only a corner at the exact edge position.
+    PDFMarkupLayout::Settings settings;
+    settings.spacing = 10.0;
+    settings.direction = PDFMarkupLayout::Direction::Angle;
+    settings.angle = 0.0;
+    PDFMarkupLayout::Result result = PDFMarkupLayout::compute(QPolygonF({ QPointF(0, 1), QPointF(100, 0), QPointF(100, 50), QPointF(0, 50) }), { }, settings);
+    QCOMPARE(result.members.size(), size_t(6));
+    QVERIFY2(result.length > 590.0 && result.length < 600.0 + 1e-6, qPrintable(QString::number(result.length)));
+    for (const QLineF& member : result.members)
+    {
+        QVERIFY(qAbs(member.dy()) < 1e-9);
+        QVERIFY(member.y1() > -1e-9 && member.y1() < 50.0 + 1e-9);
+    }
+
+    // Both edges out of square
+    result = PDFMarkupLayout::compute(QPolygonF({ QPointF(0, 1), QPointF(100, 0), QPointF(100, 50), QPointF(0, 49) }), { }, settings);
+    QCOMPARE(result.members.size(), size_t(6));
+    QVERIFY2(result.length > 580.0, qPrintable(QString::number(result.length)));
+
+    // The exact rectangle keeps its members on the edges
+    result = PDFMarkupLayout::compute(QPolygonF({ QPointF(0, 0), QPointF(100, 0), QPointF(100, 50), QPointF(0, 50) }), { }, settings);
+    QCOMPARE(result.members.size(), size_t(6));
+    QVERIFY(qAbs(result.length - 600.0) < 1e-6);
+    QCOMPARE(result.members.front().y1(), 0.0);
+    QCOMPARE(result.members.back().y1(), 50.0);
+
+    // Without the members at the edges nothing is added
+    settings.membersAtEdges = false;
+    result = PDFMarkupLayout::compute(QPolygonF({ QPointF(0, 1), QPointF(100, 0), QPointF(100, 50), QPointF(0, 50) }), { }, settings);
+    QCOMPARE(result.members.size(), size_t(4));
+}
+
+void MarkupLayoutTest::spacingLargerThanArea()
+{
+    // Corridor 30 x 400: the grid has no member along the corridor (spacing 40 across 30),
+    // the members across it and the tiles are there
+    const QPolygonF corridor({ QPointF(0, 0), QPointF(30, 0), QPointF(30, 400), QPointF(0, 400) });
+    PDFMarkupLayout::Settings settings;
+    settings.type = PDFMarkupLayout::Type::Grid;
+    settings.direction = PDFMarkupLayout::Direction::AlongLongestSide;
+    settings.spacing = 40.0;
+    settings.spacing2 = 20.0;
+    settings.membersAtEdges = false;
+    PDFMarkupLayout::Result result = PDFMarkupLayout::compute(corridor, { }, settings);
+    QVERIFY(result.isValid());
+    QVERIFY(result.members.empty());
+    QCOMPARE(result.crossMembers.size(), size_t(19));
+    QVERIFY(qAbs(result.crossLength - 19 * 30.0) < 1e-6);
+    QCOMPARE(result.tiles, 20);
+    QCOMPARE(result.fullTiles, 0);
+
+    // No member at all: refused, but not as a too small spacing
+    settings.spacing2 = 500.0;
+    result = PDFMarkupLayout::compute(corridor, { }, settings);
+    QVERIFY(!result.isValid());
+    QVERIFY(!result.isTooDense);
+
+    settings.type = PDFMarkupLayout::Type::Joists;
+    result = PDFMarkupLayout::compute(corridor, { }, settings);
+    QVERIFY(!result.isValid());
+    QVERIFY(!result.isTooDense);
+
+    settings.spacing = 0.001;
+    result = PDFMarkupLayout::compute(corridor, { }, settings);
+    QVERIFY(!result.isValid());
+    QVERIFY(result.isTooDense);
+
+    // The dialog says, what is wrong
+    using Helper = MarkupLayoutTestHelper;
+    Helper::Sheet sheet = Helper::createSheet();
+    MarkupLayoutFixture fixture(std::move(sheet.document), 0.1);
+    fixture.annotations.setSelectedAnnotations({ sheet.area });
+    QString tooLarge;
+    QString tooSmall;
+    bool isOkEnabled = true;
+    QVERIFY(fixture.runDialog<JoistGridDialog>([&]() { fixture.controller->layoutSelection(PDFMarkupLayout::Type::Joists); }, [&](JoistGridDialog* dialog)
+    {
+        dialog->getEdgesCheckBox()->setChecked(false);
+        dialog->getSpacingEdit()->setText("30'");
+        tooLarge = dialog->findChild<QLabel*>("summaryLabel")->text();
+        isOkEnabled = dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->isEnabled();
+        dialog->getSpacingEdit()->setText("0.001\"");
+        tooSmall = dialog->findChild<QLabel*>("summaryLabel")->text();
+        dialog->reject();
+    }));
+    QVERIFY(!isOkEnabled);
+    QVERIFY2(tooLarge.contains("larger than the area"), qPrintable(tooLarge));
+    QVERIFY2(tooSmall.contains("too small"), qPrintable(tooSmall));
+}
+
+void MarkupLayoutTest::quantitiesFollowDrawnMembers()
+{
+    using Helper = MarkupLayoutTestHelper;
+    Helper::Sheet sheet = Helper::createSheet();
+    MarkupLayoutFixture fixture(std::move(sheet.document), 0.1); // 1 point = 0.1 ft
+
+    PDFMarkupLayout::Settings settings;
+    settings.spacing = 2.0;
+    const std::vector<PDFObjectReference> created = fixture.controller->createLayouts({ sheet.area }, settings, "Rafters");
+    QCOMPARE(created.size(), size_t(1));
+    const PDFObjectReference layout = created.front();
+
+    auto getItem = [&layout](const PDFDocument& document)
+    {
+        const PDFMarkupsListItems items = PDFMarkupsList::collect(&document);
+        auto it = std::find_if(items.cbegin(), items.cend(), [&](const PDFMarkupsListItem& item) { return item.annotation == layout; });
+        return it != items.cend() ? *it : PDFMarkupsListItem();
+    };
+    QCOMPARE(getItem(*fixture.document).layoutMembers, 11);
+    QVERIFY(qAbs(getItem(*fixture.document).length - 110.0) < 1e-6);
+
+    // The layout knows its scale, its area and its settings (written and read back)
+    {
+        const PDFDocument document = Helper::writeAndRead(*fixture.document);
+        const PDFMarkupLayout::Info info = PDFMarkupLayout::getInfo(&document.getStorage(), document.getStorage().getDictionaryFromObject(document.getStorage().getObject(layout)));
+        QVERIFY(info.isValid());
+        QVERIFY(qAbs(info.scale - 0.1) < 1e-9);
+        QCOMPARE(info.area, sheet.area);
+        QCOMPARE(info.direction, PDFMarkupLayout::Direction::AcrossLongestSide);
+        QVERIFY(info.membersAtEdges);
+        QCOMPARE(info.members, 11);
+        QVERIFY(qAbs(info.length - 110.0) < 1e-4);
+    }
+
+    // Resized by the handles to the double size: the members are twice as long
+    {
+        PDFDocumentBuilder builder(fixture.document.data());
+        QVERIFY(PDFAnnotationManipulator::transformAnnotation(&builder, layout, QTransform::fromScale(2.0, 2.0)));
+        const PDFDocument document = builder.build();
+        const PDFMarkupsListItem item = getItem(document);
+        QCOMPARE(item.layoutMembers, 11);
+        QVERIFY2(qAbs(item.length - 220.0) < 1e-6, qPrintable(QString::number(item.length)));
+        QVERIFY(qAbs(item.planLength - 220.0) < 1e-6);
+    }
+
+    // Moved: nothing changes
+    {
+        PDFDocumentBuilder builder(fixture.document.data());
+        QVERIFY(PDFAnnotationManipulator::transformAnnotation(&builder, layout, QTransform::fromTranslate(30.0, 40.0)));
+        const PDFDocument document = builder.build();
+        QCOMPARE(getItem(document).layoutMembers, 11);
+        QVERIFY(qAbs(getItem(document).length - 110.0) < 1e-6);
+    }
+
+    // Members removed by the eraser (a stair opening): the members at x = 100 and 120 are
+    // removed, the member at x = 140 is cut into two parts
+    {
+        PDFDocumentBuilder builder(fixture.document.data());
+        QVERIFY(PDFAnnotationManipulator::eraseInk(&builder, layout, QPointF(100.0, 150.0), 60.0));
+        const PDFDocument document = builder.build();
+        const PDFDictionary* dictionary = document.getStorage().getDictionaryFromObject(document.getStorage().getObject(layout));
+        const std::vector<QPolygonF> strokes = PDFMarkupLayout::getStrokes(&document.getStorage(), dictionary);
+        QVERIFY(strokes.size() < size_t(11));
+        const PDFMarkupsListItem item = getItem(document);
+        QCOMPARE(item.layoutMembers, int(strokes.size()));
+        QVERIFY2(item.length < 110.0 - 28.0 && item.length > 110.0 - 30.0, qPrintable(QString::number(item.length)));
+        const PDFMarkupsSummaryItems summary = PDFMarkupsList::summarize(PDFMarkupsList::collect(&document));
+        auto row = std::find_if(summary.cbegin(), summary.cend(), [](const PDFMarkupsSummaryItem& summaryItem) { return summaryItem.label == "Rafters"; });
+        QVERIFY(row != summary.cend());
+        QVERIFY(qAbs(row->length - item.length) < 1e-9);
+    }
+
+    // A layout of an older version (without the scale) keeps the stored quantities
+    {
+        PDFDocumentBuilder builder(fixture.document.data());
+        PDFObjectFactory factory;
+        factory.beginDictionary();
+        factory.beginDictionaryItem(PDFMarkupLayout::LAYOUT_KEY);
+        factory.beginDictionary();
+        factory.beginDictionaryItem("Scale");
+        factory << PDFObject();
+        factory.endDictionaryItem();
+        factory.endDictionary();
+        factory.endDictionaryItem();
+        factory.endDictionary();
+        builder.mergeTo(layout, factory.takeObject());
+        QVERIFY(PDFAnnotationManipulator::transformAnnotation(&builder, layout, QTransform::fromScale(2.0, 2.0)));
+        const PDFDocument document = builder.build();
+        QCOMPARE(getItem(document).layoutMembers, 11);
+        QVERIFY(qAbs(getItem(document).length - 110.0) < 1e-6);
+    }
+}
+
+void MarkupLayoutTest::scaleChangeUpdatesLayouts()
+{
+    using Helper = MarkupLayoutTestHelper;
+    Helper::Sheet sheet = Helper::createSheet();
+    MarkupLayoutFixture fixture(std::move(sheet.document), 0.1); // 1 point = 0.1 ft: the area is 20 x 10 ft
+
+    PDFMarkupLayout::Settings settings;
+    settings.spacing = 2.0;
+    const std::vector<PDFObjectReference> created = fixture.controller->createLayouts({ sheet.area }, settings, "Rafters");
+    QCOMPARE(created.size(), size_t(1));
+    const PDFObjectReference layout = created.front();
+    QVERIFY(fixture.controller->getStaleLayouts().empty());
+    QCOMPARE(fixture.controller->updateStaleLayouts(), 0);
+    QCOMPARE(fixture.modificationCount, 1);
+
+    auto getItem = [&]()
+    {
+        const PDFMarkupsListItems items = PDFMarkupsList::collect(fixture.document.data());
+        auto it = std::find_if(items.cbegin(), items.cend(), [&](const PDFMarkupsListItem& item) { return item.annotation == layout; });
+        return it != items.cend() ? *it : PDFMarkupsListItem();
+    };
+
+    // The sheet was at another scale: 1 point = 0.2 ft, the area is 40 x 20 ft. The rafters
+    // 2 ft on center are 21 of 20 ft, not 11 of 10 ft.
+    fixture.realPerPageUnit = 0.2;
+    QCOMPARE(fixture.controller->getStaleLayouts(), created);
+    QCOMPARE(fixture.controller->updateStaleLayouts(), 1);
+    QCOMPARE(fixture.modificationCount, 2);
+    PDFMarkupsListItem item = getItem();
+    QCOMPARE(item.layoutMembers, 21);
+    QVERIFY2(qAbs(item.length - 420.0) < 1e-6, qPrintable(QString::number(item.length)));
+    QCOMPARE(item.getLabel(), QString("Rafters"));
+    QCOMPARE(item.contents, QString("21 joists, 420.00 ft"));
+    QCOMPARE(item.color, QColor(Qt::blue));
+    QVERIFY(fixture.controller->getStaleLayouts().empty());
+    {
+        const PDFObjectStorage& storage = fixture.document->getStorage();
+        const PDFMarkupLayout::Info info = PDFMarkupLayout::getInfo(&storage, storage.getDictionaryFromObject(storage.getObject(layout)));
+        QVERIFY(qAbs(info.scale - 0.2) < 1e-9);
+        QVERIFY(qAbs(info.spacing - 2.0) < 1e-9);
+        const std::vector<QPolygonF> strokes = PDFMarkupLayout::getStrokes(&storage, storage.getDictionaryFromObject(storage.getObject(layout)));
+        QCOMPARE(strokes.size(), size_t(21));
+        QVERIFY(qAbs(std::abs(strokes[1].front().x() - strokes[0].front().x()) - 10.0) < 1e-6);
+    }
+
+    // An area measurement, which is going to be updated, makes its layouts stale too
+    QCOMPARE(fixture.controller->getStaleLayouts({ sheet.area }), created);
+
+    // A layout changed by hand keeps its members, the length follows the scale
+    {
+        PDFDocumentBuilder builder(fixture.document.data());
+        QVERIFY(PDFAnnotationManipulator::eraseInk(&builder, layout, QPointF(100.0, 150.0), 8.0));
+        fixture.document.reset(new PDFDocument(builder.build()));
+        fixture.apply(PDFModifiedDocument(fixture.document, nullptr));
+    }
+    item = getItem();
+    const int members = item.layoutMembers;
+    const PDFReal length = item.length;
+    QVERIFY(length < 420.0 - 1.0);
+    fixture.realPerPageUnit = 0.4;
+    QCOMPARE(fixture.controller->updateStaleLayouts(), 1);
+    item = getItem();
+    QCOMPARE(item.layoutMembers, members);
+    QVERIFY2(qAbs(item.length - 2.0 * length) < 1e-6, qPrintable(QString::number(item.length)));
+    QVERIFY(fixture.controller->getStaleLayouts().empty());
+}
+
+void MarkupLayoutTest::angleOnRotatedSheet()
+{
+    // Sheet stored portrait and shown landscape (/Rotate 90)
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 612, 792));
+    builder.setPageRotation(page, PageRotation::Rotate90);
+    const PDFObjectReference area = builder.createAnnotationPolygon(page, QPolygonF({ QPointF(100, 100), QPointF(220, 100), QPointF(220, 400), QPointF(100, 400) }),
+                                                                    1.0, QColor(), Qt::blue, "Alice", "Room", QString());
+    MarkupLayoutFixture fixture(builder.build(), 0.1);
+
+    // The x axis of the page goes down on the screen, so a horizontal line of the screen is vertical on the page
+    QVERIFY(qAbs(fixture.controller->getPageAngle(0, 0.0) - 90.0) < 1e-9);
+    QVERIFY(qAbs(fixture.controller->getPageAngle(0, 90.0)) < 1e-9);
+    QVERIFY(qAbs(fixture.controller->getPageAngle(0, 30.0) - 120.0) < 1e-9);
+
+    // The room is 30 ft wide and 12 ft high on the screen. Members at 0 degrees run left - right:
+    // 12 ft / 2 ft + 1 = 7 members of 30 ft
+    PDFMarkupLayout::Settings settings;
+    settings.direction = PDFMarkupLayout::Direction::Angle;
+    settings.angle = 0.0;
+    settings.spacing = 2.0;
+    const PDFMarkupLayout::Result result = fixture.controller->computeLayout(area, settings);
+    QCOMPARE(result.members.size(), size_t(7));
+    for (const QLineF& member : result.members)
+    {
+        QVERIFY2(qAbs(member.dx()) < 1e-6, qPrintable(QString::number(member.dx())));
+        QVERIFY(qAbs(std::abs(member.dy()) - 300.0) < 1e-6);
+    }
+
+    // The created layout stores the angle of the page
+    const std::vector<PDFObjectReference> created = fixture.controller->createLayouts({ area }, settings, QString());
+    QCOMPARE(created.size(), size_t(1));
+    const PDFObjectStorage& storage = fixture.document->getStorage();
+    const PDFMarkupLayout::Info info = PDFMarkupLayout::getInfo(&storage, storage.getDictionaryFromObject(storage.getObject(created.front())));
+    QCOMPARE(info.members, 7);
+    QVERIFY(qAbs(info.angle - 90.0) < 1e-9);
+    QVERIFY(qAbs(info.length - 210.0) < 1e-6);
+
+    // Unrotated sheet: the angle of the screen is the angle of the page
+    using Helper = MarkupLayoutTestHelper;
+    Helper::Sheet sheet = Helper::createSheet();
+    MarkupLayoutFixture plainFixture(std::move(sheet.document), 0.1);
+    QVERIFY(qAbs(plainFixture.controller->getPageAngle(0, 0.0)) < 1e-9);
+    QVERIFY(qAbs(plainFixture.controller->getPageAngle(0, 30.0) - 30.0) < 1e-9);
+}
+
+void MarkupLayoutTest::scaleOfTheArea()
+{
+    // An area around an enlarged detail: its first point lies in the plan (0.1 ft / point),
+    // the center of its bounding box in the detail (0.5 ft / point)
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 612, 792));
+    const PDFObjectReference area = builder.createAnnotationPolygon(page, QPolygonF({ QPointF(0, 0), QPointF(150, 0), QPointF(150, 100), QPointF(100, 100), QPointF(100, 20), QPointF(0, 20) }),
+                                                                    1.0, QColor(), Qt::blue, "Alice", "Slab", QString());
+    const PDFObjectReference measured = builder.createAnnotationPolygon(page, QPolygonF({ QPointF(300, 300), QPointF(500, 300), QPointF(500, 400), QPointF(300, 400) }),
+                                                                        1.0, QColor(), Qt::blue, "Alice", "Area", QString());
+
+    // Area measured at 0.6 in = 0.05 ft per point (another program, or a scale changed later)
+    PDFObjectFactory factory;
+    factory.beginDictionary();
+    factory.beginDictionaryItem("Measure");
+    factory.beginDictionary();
+    factory.beginDictionaryItem("Type");
+    factory << WrapName("Measure");
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("Subtype");
+    factory << WrapName("RL");
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("R");
+    factory << QString("1 in = 3.6 ft");
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("X");
+    factory.beginArray();
+    factory.beginDictionary();
+    factory.beginDictionaryItem("U");
+    factory << QString("in");
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("C");
+    factory << 0.6;
+    factory.endDictionaryItem();
+    factory.endDictionary();
+    factory.endArray();
+    factory.endDictionaryItem();
+    factory.endDictionary();
+    factory.endDictionaryItem();
+    factory.endDictionary();
+    builder.mergeTo(measured, factory.takeObject());
+
+    MarkupLayoutFixture fixture(builder.build(), 0.1);
+    fixture.scaleFunction = [](PDFInteger, const QPointF& point)
+    {
+        JoistGridController::ScaleInfo info;
+        info.realPerPageUnit = point.x() < 60.0 ? 0.1 : 0.5;
+        info.unitSymbol = "ft";
+        info.scaleText = "test";
+        return info;
+    };
+
+    QVERIFY(qAbs(fixture.controller->getScale(area).realPerPageUnit - 0.1) < 1e-9);
+
+    // Members 2 ft on center are 20 points apart: rows 0, 20, ..., 100
+    PDFMarkupLayout::Settings settings;
+    settings.direction = PDFMarkupLayout::Direction::Angle;
+    settings.angle = 0.0;
+    settings.spacing = 2.0;
+    const PDFMarkupLayout::Result result = fixture.controller->computeLayout(area, settings);
+    std::set<int> rows;
+    for (const QLineF& member : result.members)
+    {
+        rows.insert(qRound(member.y1()));
+    }
+    QCOMPARE(rows, std::set<int>({ 0, 20, 40, 60, 80, 100 }));
+
+    // The area measurement is laid out at its own scale, in the unit of the measurements
+    const JoistGridController::ScaleInfo scale = fixture.controller->getScale(measured);
+    QVERIFY2(qAbs(scale.realPerPageUnit - 0.05) < 1e-9, qPrintable(QString::number(scale.realPerPageUnit)));
+    QCOMPARE(scale.unitSymbol, QString("ft"));
+    QCOMPARE(scale.scaleText, QString("1 in = 3.6 ft"));
+
+    // 200 x 100 points = 10 x 5 ft: joists 1 ft on center across the long side = 11 of 5 ft
+    settings = PDFMarkupLayout::Settings();
+    settings.spacing = 1.0;
+    const std::vector<PDFObjectReference> created = fixture.controller->createLayouts({ measured }, settings, QString());
+    QCOMPARE(created.size(), size_t(1));
+    const PDFMarkupsListItems items = PDFMarkupsList::collect(fixture.document.data());
+    auto it = std::find_if(items.cbegin(), items.cend(), [&](const PDFMarkupsListItem& item) { return item.annotation == created.front(); });
+    QVERIFY(it != items.cend());
+    QCOMPARE(it->layoutMembers, 11);
+    QVERIFY2(qAbs(it->length - 55.0) < 1e-6, qPrintable(QString::number(it->length)));
 }
 
 QTEST_MAIN(MarkupLayoutTest)

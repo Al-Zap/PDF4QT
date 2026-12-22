@@ -403,6 +403,25 @@ void MarkupColumnsTest::expressionFunctionsAndTexts()
     QVERIFY(Value::createText(" 3.5 ").toNumber(number));
     QCOMPARE(number, 3.5);
     QVERIFY(!Value::createText("abc").toNumber(number));
+
+    // A comma before exactly three digits groups the thousands (1,250 feet of wire),
+    // other commas are decimal commas
+    auto toNumber = [](const char* text)
+    {
+        PDFReal result = qQNaN();
+        return Value::createText(text).toNumber(result) ? result : qQNaN();
+    };
+    QCOMPARE(toNumber("1,250"), 1250.0);
+    QCOMPARE(toNumber("12,500"), 12500.0);
+    QCOMPARE(toNumber("1,250,000"), 1250000.0);
+    QCOMPARE(toNumber("-1,250"), -1250.0);
+    QCOMPARE(toNumber("1,250.5"), 1250.5);
+    QCOMPARE(toNumber("1,5"), 1.5);
+    QCOMPARE(toNumber("1,25"), 1.25);
+    QCOMPARE(toNumber("0,125"), 0.125);
+    QCOMPARE(toNumber("1,2500"), 1.25);
+    QCOMPARE(toNumber("1250,125"), 1250.125);
+    QVERIFY(qIsNaN(toNumber("1,25,000")));
     QVERIFY(!Value::createBlank().toNumber(number));
     QVERIFY(Value::createText("abc").toBool());
     QVERIFY(!Value::createText("0").toBool());
@@ -492,6 +511,8 @@ void MarkupColumnsTest::normalizeValues()
     QCOMPARE(value, QString("24"));
     QVERIFY(PDFMarkupColumnSet::normalizeValue(number, "1,5", value));
     QCOMPARE(value, QString("1.5"));
+    QVERIFY(PDFMarkupColumnSet::normalizeValue(number, "1,250", value));
+    QCOMPARE(value, QString("1250"));
     QVERIFY(!PDFMarkupColumnSet::normalizeValue(number, "deep", value));
     QVERIFY(PDFMarkupColumnSet::normalizeValue(number, "", value));
     QVERIFY(value.isEmpty());

@@ -42,23 +42,40 @@ public:
     PDFMarkupLayoutHelper() = delete;
 
     /// Returns the positions of the members between the bounds at the spacing
-    static std::vector<PDFReal> getPositions(PDFReal minimum, PDFReal maximum, PDFReal spacing, bool atEdges);
+    /// \param[out] isTooDense The spacing gives more members than allowed
+    static std::vector<PDFReal> getPositions(PDFReal minimum, PDFReal maximum, PDFReal spacing, bool atEdges, bool* isTooDense);
+
+    /// Returns the total length of the intervals
+    static PDFReal getTotalLength(const std::vector<std::pair<PDFReal, PDFReal>>& intervals);
+
+    /// Returns the result of a layout refused for too many members
+    static PDFMarkupLayout::Result getTooDenseResult();
+
+    /// Writes the entries of the layout dictionary, which follow the members
+    static void writeLayoutEntries(PDFObjectFactory& factory, const PDFMarkupLayout::Result& result, const PDFMarkupLayout::Settings& settings, PDFReal realPerPageUnit, const QString& unit);
+
+    /// Returns the name of the direction stored in the layout
+    static QByteArray getDirectionName(PDFMarkupLayout::Direction direction);
 
     /// Returns the parts of the horizontal line at y inside of the area (even-odd rule over all rings)
     static std::vector<std::pair<PDFReal, PDFReal>> getIntervals(const std::vector<QPolygonF>& rings, PDFReal y, PDFReal minimumLength);
 
     /// Lays the members across the rotated rings (members are horizontal there)
-    static void layMembers(const std::vector<QPolygonF>& rings, const std::vector<PDFReal>& positions, PDFReal tolerance, PDFReal minimumLength, const QTransform& toPage, std::vector<QLineF>& members, PDFReal& length);
+    /// \param edgeDepth Members at the edges: an edge, which is not exactly parallel to the members,
+    ///        has no piece at the edge position, the edge member is then looked for up to this depth
+    ///        inside of the area (0 = positions are not edges)
+    static void layMembers(const std::vector<QPolygonF>& rings, const std::vector<PDFReal>& positions, PDFReal tolerance, PDFReal minimumLength, PDFReal edgeDepth, const QTransform& toPage, std::vector<QLineF>& members, PDFReal& length);
 
     /// Returns the bounds of the rings
     static QRectF getBounds(const std::vector<QPolygonF>& rings);
 };
 
-std::vector<PDFReal> PDFMarkupLayoutHelper::getPositions(PDFReal minimum, PDFReal maximum, PDFReal spacing, bool atEdges)
+std::vector<PDFReal> PDFMarkupLayoutHelper::getPositions(PDFReal minimum, PDFReal maximum, PDFReal spacing, bool atEdges, bool* isTooDense)
 {
     std::vector<PDFReal> positions;
     const PDFReal size = maximum - minimum;
-    if (spacing <= 0.0 || size <= 0.0 || size / spacing > PDFMarkupLayout::MAXIMAL_MEMBERS)
+    *isTooDense = spacing > 0.0 && size > 0.0 && size / spacing > PDFMarkupLayout::MAXIMAL_MEMBERS;
+    if (spacing <= 0.0 || size <= 0.0 || *isTooDense)
     {
         return positions;
     }
@@ -109,24 +126,86 @@ std::vector<std::pair<PDFReal, PDFReal>> PDFMarkupLayoutHelper::getIntervals(con
 
 QRectF PDFMarkupLayoutHelper::getBounds(const std::vector<QPolygonF>& rings)
 {
-    QRectF bounds;
+    // Not QRectF::united - the bounds of a horizontal or vertical line have no area
+    bool isFirst = true;
+    QPointF minimum;
+    QPointF maximum;
     for (const QPolygonF& ring : rings)
     {
-        bounds = bounds.isNull() ? ring.boundingRect() : bounds.united(ring.boundingRect());
+        for (const QPointF& point : ring)
+        {
+            if (isFirst)
+            {
+                minimum = maximum = point;
+                isFirst = false;
+            }
+            minimum = QPointF(std::min(minimum.x(), point.x()), std::min(minimum.y(), point.y()));
+            maximum = QPointF(std::max(maximum.x(), point.x()), std::max(maximum.y(), point.y()));
+        }
     }
-    return bounds;
+    return QRectF(minimum, maximum);
 }
 
-void PDFMarkupLayoutHelper::layMembers(const std::vector<QPolygonF>& rings, const std::vector<PDFReal>& positions, PDFReal tolerance, PDFReal minimumLength, const QTransform& toPage, std::vector<QLineF>& members, PDFReal& length)
+PDFReal PDFMarkupLayoutHelper::getTotalLength(const std::vector<std::pair<PDFReal, PDFReal>>& intervals)
+{
+    PDFReal length = 0.0;
+    for (const auto& [x1, x2] : intervals)
+    {
+        length += x2 - x1;
+    }
+    return length;
+}
+
+PDFMarkupLayout::Result PDFMarkupLayoutHelper::getTooDenseResult()
+{
+    PDFMarkupLayout::Result result;
+    result.isTooDense = true;
+    return result;
+}
+
+void PDFMarkupLayoutHelper::layMembers(const std::vector<QPolygonF>& rings, const std::vector<PDFReal>& positions, PDFReal tolerance, PDFReal minimumLength, PDFReal edgeDepth, const QTransform& toPage, std::vector<QLineF>& members, PDFReal& length)
 {
     const QRectF bounds = getBounds(rings);
-    for (const PDFReal position : positions)
+    auto getRowY = [&bounds, tolerance](PDFReal position) { return qBound(bounds.top() + tolerance, position, bounds.bottom() - tolerance); };
+
+    for (size_t i = 0; i < positions.size(); ++i)
     {
         // Members at the edges are found just inside of the area (a horizontal edge has no crossing)
-        const PDFReal y = qBound(bounds.top() + tolerance, position, bounds.bottom() - tolerance);
-        for (const auto& [x1, x2] : getIntervals(rings, y, minimumLength))
+        const PDFReal position = positions[i];
+        PDFReal memberY = position;
+        std::vector<std::pair<PDFReal, PDFReal>> intervals = getIntervals(rings, getRowY(position), minimumLength);
+
+        const bool isEdge = edgeDepth > 0.0 && positions.size() >= 2 && (i == 0 || i + 1 == positions.size());
+        if (intervals.empty() && isEdge)
         {
-            const QLineF member = toPage.map(QLineF(x1, position, x2, position));
+            // The edge is not exactly parallel to the members (an area clicked by hand, a scanned
+            // sheet), so the area is only a corner at the edge position. The edge member (rim joist)
+            // is laid at the first place inside, where the area has nearly its width of the depth.
+            // An apex of a triangle is no edge: the area is still narrow there.
+            const PDFReal neighbour = positions[i == 0 ? 1 : positions.size() - 2];
+            const PDFReal direction = neighbour > position ? 1.0 : -1.0;
+            const PDFReal depth = std::min(edgeDepth, std::abs(neighbour - position) * 0.5);
+            const PDFReal deepLength = getTotalLength(getIntervals(rings, position + direction * depth, minimumLength));
+            const PDFReal neighbourLength = getTotalLength(getIntervals(rings, getRowY(neighbour), minimumLength));
+            if (deepLength > 0.0 && deepLength >= neighbourLength * 0.5)
+            {
+                for (const PDFReal fraction : { 0.02, 0.05, 0.1, 0.2, 0.4, 0.7, 1.0 })
+                {
+                    const PDFReal y = position + direction * depth * fraction;
+                    std::vector<std::pair<PDFReal, PDFReal>> edgeIntervals = getIntervals(rings, y, minimumLength);
+                    if (getTotalLength(edgeIntervals) >= deepLength * 0.9)
+                    {
+                        intervals = std::move(edgeIntervals);
+                        memberY = y;
+                        break;
+                    }
+                }
+            }
+        }
+
+        for (const auto& [x1, x2] : intervals)
+        {
+            const QLineF member = toPage.map(QLineF(x1, memberY, x2, memberY));
             members.push_back(member);
             length += member.length();
         }
@@ -197,20 +276,33 @@ PDFMarkupLayout::Result PDFMarkupLayout::compute(const QPolygonF& outline, const
         return Result();
     }
 
-    const std::vector<PDFReal> rows = PDFMarkupLayoutHelper::getPositions(bounds.top(), bounds.bottom(), settings.spacing, settings.membersAtEdges);
-    if (rows.empty())
+    bool isTooDense = false;
+    const std::vector<PDFReal> rows = PDFMarkupLayoutHelper::getPositions(bounds.top(), bounds.bottom(), settings.spacing, settings.membersAtEdges, &isTooDense);
+    if (isTooDense)
     {
+        return PDFMarkupLayoutHelper::getTooDenseResult();
+    }
+    if (rows.empty() && settings.type != Type::Grid)
+    {
+        // The spacing is larger than the area and no member is at the edges
         return Result();
     }
     // Pieces shorter than a hundredth of the spacing (an apex of a triangle) are no members
-    PDFMarkupLayoutHelper::layMembers(rings, rows, tolerance, std::max(tolerance, settings.spacing * 0.01), toPage, result.members, result.length);
+    const PDFReal edgeDepthFactor = settings.membersAtEdges ? 0.25 : 0.0;
+    PDFMarkupLayoutHelper::layMembers(rings, rows, tolerance, std::max(tolerance, settings.spacing * 0.01), settings.spacing * edgeDepthFactor, toPage, result.members, result.length);
 
     if (settings.type == Type::Grid)
     {
         const PDFReal spacing2 = settings.spacing2 > 0.0 ? settings.spacing2 : settings.spacing;
-        const std::vector<PDFReal> columns = PDFMarkupLayoutHelper::getPositions(bounds.left(), bounds.right(), spacing2, settings.membersAtEdges);
-        if (columns.empty() || rows.size() * columns.size() > size_t(MAXIMAL_MEMBERS) * size_t(MAXIMAL_MEMBERS) / 50)
+        const std::vector<PDFReal> columns = PDFMarkupLayoutHelper::getPositions(bounds.left(), bounds.right(), spacing2, settings.membersAtEdges, &isTooDense);
+        if (isTooDense || rows.size() * columns.size() > size_t(MAXIMAL_MEMBERS) * size_t(MAXIMAL_MEMBERS) / 50)
         {
+            return PDFMarkupLayoutHelper::getTooDenseResult();
+        }
+        if (rows.empty() && columns.empty())
+        {
+            // Both spacings are larger than the area. One direction without a member is
+            // a grid too (a corridor narrower than the tiles has the members of the other direction).
             return Result();
         }
 
@@ -227,7 +319,7 @@ PDFMarkupLayout::Result PDFMarkupLayout::compute(const QPolygonF& outline, const
         {
             turnedColumns.push_back(-*it);
         }
-        PDFMarkupLayoutHelper::layMembers(turnedRings, turnedColumns, tolerance, std::max(tolerance, spacing2 * 0.01), turn.inverted() * toPage, result.crossMembers, result.crossLength);
+        PDFMarkupLayoutHelper::layMembers(turnedRings, turnedColumns, tolerance, std::max(tolerance, spacing2 * 0.01), spacing2 * edgeDepthFactor, turn.inverted() * toPage, result.crossMembers, result.crossLength);
 
         // Tiles - cells of the grid overlapping the area (partial tiles at the edges count as tiles)
         const PDFReal scale = 1000.0 / std::max(bounds.width(), bounds.height());
@@ -280,6 +372,10 @@ PDFMarkupLayout::Result PDFMarkupLayout::compute(const QPolygonF& outline, const
 
     if (result.getMemberCount() > MAXIMAL_MEMBERS)
     {
+        return PDFMarkupLayoutHelper::getTooDenseResult();
+    }
+    if (!result.isValid())
+    {
         return Result();
     }
     return result;
@@ -314,6 +410,62 @@ QString PDFMarkupLayout::getSummaryText(Type type, int members, PDFReal length, 
     return PDFTranslationContext::tr("%1 joists, %2 %3").arg(members).arg(lengthText, unit);
 }
 
+QByteArray PDFMarkupLayoutHelper::getDirectionName(PDFMarkupLayout::Direction direction)
+{
+    switch (direction)
+    {
+        case PDFMarkupLayout::Direction::AlongLongestSide:
+            return "Along";
+        case PDFMarkupLayout::Direction::AcrossLongestSide:
+            return "Across";
+        case PDFMarkupLayout::Direction::Angle:
+            break;
+    }
+    return "Angle";
+}
+
+void PDFMarkupLayoutHelper::writeLayoutEntries(PDFObjectFactory& factory, const PDFMarkupLayout::Result& result, const PDFMarkupLayout::Settings& settings, PDFReal realPerPageUnit, const QString& unit)
+{
+    const bool isGrid = settings.type == PDFMarkupLayout::Type::Grid;
+    factory.beginDictionaryItem("Type");
+    factory << WrapName(isGrid ? "Grid" : "Joists");
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("Spacing");
+    factory << settings.spacing * realPerPageUnit;
+    factory.endDictionaryItem();
+    if (isGrid)
+    {
+        factory.beginDictionaryItem("Spacing2");
+        factory << (settings.spacing2 > 0.0 ? settings.spacing2 : settings.spacing) * realPerPageUnit;
+        factory.endDictionaryItem();
+        factory.beginDictionaryItem("Tiles");
+        factory << PDFInteger(result.tiles);
+        factory.endDictionaryItem();
+    }
+    factory.beginDictionaryItem("Angle");
+    factory << result.angle;
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("Direction");
+    factory << WrapName(getDirectionName(settings.direction));
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("Edges");
+    factory << settings.membersAtEdges;
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("Members");
+    factory << PDFInteger(result.getMemberCount());
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("Length");
+    factory << (result.length + result.crossLength) * realPerPageUnit;
+    factory.endDictionaryItem();
+    // Real length of one unit of the page: the quantities are read from the strokes with it
+    factory.beginDictionaryItem("Scale");
+    factory << realPerPageUnit;
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("Unit");
+    factory << unit;
+    factory.endDictionaryItem();
+}
+
 PDFObjectReference PDFMarkupLayout::createAnnotation(PDFDocumentBuilder* builder,
                                                      PDFObjectReference page,
                                                      const Result& result,
@@ -323,7 +475,8 @@ PDFObjectReference PDFMarkupLayout::createAnnotation(PDFDocumentBuilder* builder
                                                      QColor color,
                                                      PDFReal lineWidth,
                                                      const QString& author,
-                                                     const QString& subject)
+                                                     const QString& subject,
+                                                     PDFObjectReference area)
 {
     if (!result.isValid() || !page.isValid())
     {
@@ -352,39 +505,170 @@ PDFObjectReference PDFMarkupLayout::createAnnotation(PDFDocumentBuilder* builder
     factory.beginDictionary();
     factory.beginDictionaryItem(LAYOUT_KEY);
     factory.beginDictionary();
-    factory.beginDictionaryItem("Type");
-    factory << WrapName(settings.type == Type::Grid ? "Grid" : "Joists");
-    factory.endDictionaryItem();
-    factory.beginDictionaryItem("Spacing");
-    factory << spacing;
-    factory.endDictionaryItem();
-    if (settings.type == Type::Grid)
+    PDFMarkupLayoutHelper::writeLayoutEntries(factory, result, settings, realPerPageUnit, unit);
+    if (area.isValid())
     {
-        factory.beginDictionaryItem("Spacing2");
-        factory << spacing2;
-        factory.endDictionaryItem();
-        factory.beginDictionaryItem("Tiles");
-        factory << PDFInteger(result.tiles);
+        factory.beginDictionaryItem("Area");
+        factory << area;
         factory.endDictionaryItem();
     }
-    factory.beginDictionaryItem("Angle");
-    factory << result.angle;
-    factory.endDictionaryItem();
-    factory.beginDictionaryItem("Members");
-    factory << PDFInteger(members);
-    factory.endDictionaryItem();
-    factory.beginDictionaryItem("Length");
-    factory << length;
-    factory.endDictionaryItem();
-    factory.beginDictionaryItem("Unit");
-    factory << unit;
-    factory.endDictionaryItem();
     factory.endDictionary();
     factory.endDictionaryItem();
     factory.endDictionary();
     builder->mergeTo(annotation, factory.takeObject());
     builder->updateAnnotationAppearanceStreams(annotation);
     return annotation;
+}
+
+bool PDFMarkupLayout::updateAnnotation(PDFDocumentBuilder* builder,
+                                       PDFObjectReference annotation,
+                                       const Result& result,
+                                       const Settings& settings,
+                                       PDFReal realPerPageUnit,
+                                       const QString& unit)
+{
+    const PDFObjectStorage* storage = builder ? builder->getStorage() : nullptr;
+    const PDFDictionary* dictionary = storage ? storage->getDictionaryFromObject(storage->getObject(annotation)) : nullptr;
+    if (!dictionary || !result.isValid() || !storage->getDictionaryFromObject(dictionary->get(LAYOUT_KEY)))
+    {
+        return false;
+    }
+
+    PDFDocumentDataLoaderDecorator loader(storage);
+    const Info oldInfo = getInfo(storage, dictionary);
+    const QString oldContents = loader.readTextStringFromDictionary(dictionary, "Contents", QString());
+    const QString oldSummary = getSummaryText(oldInfo.type, oldInfo.members, oldInfo.length, oldInfo.tiles, oldInfo.unit);
+    const QString storedSummary = getSummaryText(oldInfo.type,
+                                                 int(loader.readIntegerFromDictionary(storage->getDictionaryFromObject(dictionary->get(LAYOUT_KEY)), "Members", 0)),
+                                                 loader.readNumberFromDictionary(storage->getDictionaryFromObject(dictionary->get(LAYOUT_KEY)), "Length", 0.0),
+                                                 oldInfo.tiles, oldInfo.unit);
+
+    Polygons strokes;
+    for (const std::vector<QLineF>* lines : { &result.members, &result.crossMembers })
+    {
+        for (const QLineF& line : *lines)
+        {
+            strokes.push_back(QPolygonF({ line.p1(), line.p2() }));
+        }
+    }
+
+    PDFObjectFactory factory;
+    factory.beginDictionary();
+    factory.beginDictionaryItem("InkList");
+    factory << strokes;
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("Rect");
+    factory << PDFMarkupLayoutHelper::getBounds(strokes);
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("M");
+    factory << WrapCurrentDateTime();
+    factory.endDictionaryItem();
+    if (oldContents.isEmpty() || oldContents == oldSummary || oldContents == storedSummary)
+    {
+        factory.beginDictionaryItem("Contents");
+        factory << getSummaryText(settings.type, result.getMemberCount(), (result.length + result.crossLength) * realPerPageUnit, result.tiles, unit);
+        factory.endDictionaryItem();
+    }
+    factory.beginDictionaryItem(LAYOUT_KEY);
+    factory.beginDictionary();
+    PDFMarkupLayoutHelper::writeLayoutEntries(factory, result, settings, realPerPageUnit, unit);
+    factory.endDictionary();
+    factory.endDictionaryItem();
+    factory.endDictionary();
+    builder->mergeTo(annotation, factory.takeObject());
+    builder->updateAnnotationAppearanceStreams(annotation);
+    return true;
+}
+
+bool PDFMarkupLayout::rescaleAnnotation(PDFDocumentBuilder* builder, PDFObjectReference annotation, PDFReal realPerPageUnit)
+{
+    const PDFObjectStorage* storage = builder ? builder->getStorage() : nullptr;
+    const PDFDictionary* dictionary = storage ? storage->getDictionaryFromObject(storage->getObject(annotation)) : nullptr;
+    const Info oldInfo = getInfo(storage, dictionary);
+    if (!oldInfo.isValid() || !(oldInfo.scale > 0.0) || !(realPerPageUnit > 0.0))
+    {
+        return false;
+    }
+
+    PDFDocumentDataLoaderDecorator loader(storage);
+    const PDFReal ratio = realPerPageUnit / oldInfo.scale;
+    const PDFReal length = oldInfo.pageLength * realPerPageUnit;
+    const QString oldContents = loader.readTextStringFromDictionary(dictionary, "Contents", QString());
+    const QString oldSubject = loader.readTextStringFromDictionary(dictionary, "Subj", QString());
+    const bool isGrid = oldInfo.type == Type::Grid;
+
+    PDFObjectFactory factory;
+    factory.beginDictionary();
+    if (oldContents.isEmpty() || oldContents == getSummaryText(oldInfo.type, oldInfo.members, oldInfo.length, oldInfo.tiles, oldInfo.unit))
+    {
+        factory.beginDictionaryItem("Contents");
+        factory << getSummaryText(oldInfo.type, oldInfo.members, length, oldInfo.tiles, oldInfo.unit);
+        factory.endDictionaryItem();
+    }
+    if (oldSubject == getDefaultSubject(oldInfo.type, oldInfo.spacing, isGrid ? oldInfo.spacing2 : 0.0, oldInfo.unit))
+    {
+        // The members stay where they are drawn, so their real spacing is another one
+        factory.beginDictionaryItem("Subj");
+        factory << getDefaultSubject(oldInfo.type, oldInfo.spacing * ratio, isGrid ? oldInfo.spacing2 * ratio : 0.0, oldInfo.unit);
+        factory.endDictionaryItem();
+    }
+    factory.beginDictionaryItem(LAYOUT_KEY);
+    factory.beginDictionary();
+    factory.beginDictionaryItem("Spacing");
+    factory << oldInfo.spacing * ratio;
+    factory.endDictionaryItem();
+    if (isGrid)
+    {
+        factory.beginDictionaryItem("Spacing2");
+        factory << oldInfo.spacing2 * ratio;
+        factory.endDictionaryItem();
+    }
+    factory.beginDictionaryItem("Members");
+    factory << PDFInteger(oldInfo.members);
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("Length");
+    factory << length;
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("Scale");
+    factory << realPerPageUnit;
+    factory.endDictionaryItem();
+    factory.endDictionary();
+    factory.endDictionaryItem();
+    factory.endDictionary();
+    builder->mergeTo(annotation, factory.takeObject());
+    return true;
+}
+
+std::vector<QPolygonF> PDFMarkupLayout::getStrokes(const PDFObjectStorage* storage, const PDFDictionary* annotationDictionary)
+{
+    std::vector<QPolygonF> strokes;
+    if (!storage || !annotationDictionary)
+    {
+        return strokes;
+    }
+
+    const PDFObject& inkList = storage->getObject(annotationDictionary->get("InkList"));
+    if (!inkList.isArray())
+    {
+        return strokes;
+    }
+
+    PDFDocumentDataLoaderDecorator loader(storage);
+    const PDFArray* inkListArray = inkList.getArray();
+    for (size_t i = 0, count = inkListArray->getCount(); i < count; ++i)
+    {
+        const std::vector<PDFReal> coordinates = loader.readNumberArray(inkListArray->getItem(i));
+        QPolygonF stroke;
+        for (size_t j = 0; j + 1 < coordinates.size(); j += 2)
+        {
+            stroke << QPointF(coordinates[j], coordinates[j + 1]);
+        }
+        if (stroke.size() >= 2)
+        {
+            strokes.push_back(std::move(stroke));
+        }
+    }
+    return strokes;
 }
 
 PDFMarkupLayout::Info PDFMarkupLayout::getInfo(const PDFObjectStorage* storage, const PDFDictionary* annotationDictionary)
@@ -410,6 +694,37 @@ PDFMarkupLayout::Info PDFMarkupLayout::getInfo(const PDFObjectStorage* storage, 
     info.length = loader.readNumberFromDictionary(layout, "Length", 0.0);
     info.tiles = int(qMax<PDFInteger>(0, loader.readIntegerFromDictionary(layout, "Tiles", 0)));
     info.unit = loader.readTextStringFromDictionary(layout, "Unit", QString());
+    info.scale = loader.readNumberFromDictionary(layout, "Scale", 0.0);
+    info.membersAtEdges = loader.readBooleanFromDictionary(layout, "Edges", true);
+    const QByteArray direction = loader.readNameFromDictionary(layout, "Direction");
+    info.direction = direction == "Along" ? Direction::AlongLongestSide : (direction == "Across" ? Direction::AcrossLongestSide : Direction::Angle);
+    if (layout->get("Area").isReference())
+    {
+        info.area = layout->get("Area").getReference();
+    }
+
+    if (std::isfinite(info.scale) && info.scale > 0.0)
+    {
+        // The takeoff is what is drawn: a layout resized by its handles has longer members,
+        // members removed by the eraser are not counted (a member cut into two parts is two
+        // members, as a member interrupted by a cutout is)
+        const std::vector<QPolygonF> strokes = getStrokes(storage, annotationDictionary);
+        info.pageLength = 0.0;
+        for (const QPolygonF& stroke : strokes)
+        {
+            for (qsizetype i = 1; i < stroke.size(); ++i)
+            {
+                info.pageLength += QLineF(stroke[i - 1], stroke[i]).length();
+            }
+        }
+        info.members = int(std::min(strokes.size(), size_t(MAXIMAL_MEMBERS) * 2));
+        info.length = info.pageLength * info.scale;
+    }
+    else
+    {
+        info.scale = 0.0;
+    }
+
     if (!std::isfinite(info.length) || info.length < 0.0)
     {
         info = Info();

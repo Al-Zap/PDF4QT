@@ -530,6 +530,26 @@ void ReportTemplateTest::workbook()
     QVERIFY(last.back().text.startsWith("H"));
     QVERIFY(last.back().text.contains("+SUM(H"));
 
+    // Without the column of the total, the total of the estimate is not a formula over another column (labor hours)
+    library.markupPercent = 20.0;
+    for (const QStringList& columns : { QStringList{ "takeoffItem", "costItem", "laborHours" }, QStringList{ "takeoffItem", "costItem" } })
+    {
+        PDFReportTemplate withoutTotal = createTemplate(PDFReportKind::Estimate, PDFReportGrouping::None);
+        withoutTotal.columns = columns;
+        const PDFReport withoutTotalReport = createReport(withoutTotal, library);
+        QCOMPARE(withoutTotalReport.summaryLines.size(), size_t(3));
+        const std::vector<PDFXlsxWorkbook::Row>& rows = PDFReportGenerator::createWorkbook(withoutTotalReport).getSheets().front().rows;
+        const PDFXlsxWorkbook::Row& totalLine = rows.back();
+        QCOMPARE(totalLine.front().text, QString("Total"));
+        QCOMPARE(totalLine.back().type, PDFXlsxWorkbook::Cell::Type::Number);
+        QCOMPARE(totalLine.back().value, withoutTotalReport.summaryLines.back().second);
+        QCOMPARE(totalLine.back().value, (5975.0 + 487.5) * 1.2);
+        for (size_t i = rows.size() - 3; i < rows.size(); ++i)
+        {
+            QCOMPARE(rows[i].back().type, PDFXlsxWorkbook::Cell::Type::Number);
+        }
+    }
+
     // The file is a valid package
     const QString fileName = m_temporaryDirectory.filePath("report.xlsx");
     QString errorMessage;
