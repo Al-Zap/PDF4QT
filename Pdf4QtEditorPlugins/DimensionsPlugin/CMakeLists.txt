@@ -38,6 +38,7 @@ add_library(DimensionsPlugin SHARED
     multiplytool.cpp
     markupshapecontroller.cpp
     joistgridcontroller.cpp
+    earthworkcontroller.cpp
     drawinglinetool.cpp
     autotakeoffcontroller.cpp
     icons.qrc
