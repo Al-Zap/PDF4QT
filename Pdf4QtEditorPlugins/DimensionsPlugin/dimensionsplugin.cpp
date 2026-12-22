@@ -2786,6 +2786,13 @@ bool DimensionsPlugin::createDimensionAnnotation(pdf::PDFDocumentBuilder* builde
     return true;
 }
 
+pdf::PDFObject DimensionsPlugin::getMeasureAt(pdf::PDFInteger pageIndex, QPointF point) const
+{
+    ScaleSource source = ScaleSource::Default;
+    const DimensionScale scale = getScaleForPoint(pageIndex, point, &source);
+    return source != ScaleSource::Default && scale.isValid() ? createMeasureDictionary(scale, getUserUnit(pageIndex)) : pdf::PDFObject();
+}
+
 pdf::PDFObject DimensionsPlugin::createMeasureDictionary(const Dimension& dimension) const
 {
     return createMeasureDictionary(getEffectiveScale(dimension), getUserUnit(dimension.getPageIndex()));

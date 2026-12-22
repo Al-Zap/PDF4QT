@@ -125,7 +125,9 @@ void PDFFormFieldDetectorContentReader::performPathPainting(const QPainterPath& 
     constexpr PDFReal epsilon = 0.6;
     constexpr PDFReal thin = 2.5;
 
-    for (const QPolygonF& polygon : path.toSubpathPolygons())
+    // Lines and boxes are compared with the text, which is in the page coordinates. Many
+    // programs scale or flip the whole page, or draw it as a form.
+    for (const QPolygonF& polygon : path.toSubpathPolygons(getCurrentWorldMatrix()))
     {
         if (polygon.size() < 2)
         {

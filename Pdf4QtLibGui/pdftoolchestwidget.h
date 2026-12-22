@@ -33,6 +33,8 @@
 
 #include <QWidget>
 
+#include <functional>
+
 class QLabel;
 class QListWidget;
 class QToolButton;
@@ -150,6 +152,14 @@ public:
     /// Starts the placing of the item of the tool chest. Returns false, if it can't be placed.
     bool activateItem(int index);
 
+    /// Returns the measure dictionary of the scale at the point of the page, or a null
+    /// object, if the sheet has no scale
+    using MeasureProvider = std::function<pdf::PDFObject(pdf::PDFInteger pageIndex, QPointF point)>;
+
+    /// Sets the scales of the sheets. Measurements placed from the tool chest are
+    /// measured by the scale of the sheet, not by the scale, with which they were saved.
+    void setMeasureProvider(MeasureProvider measureProvider) { m_measureProvider = std::move(measureProvider); }
+
     /// Shows the editor of the custom stamps. Returns true, if the stamps were changed.
     bool editStamps();
 
@@ -176,6 +186,7 @@ public:
 signals:
     void stampsChanged();
     void estimateLibraryChanged();
+    void statusMessageRequested(QString message, int timeout);
 
 private:
     QString getToolChestFileName() const;
@@ -218,6 +229,7 @@ private:
     QString m_estimateLibraryFileName;
     QString m_sequencesFileName;
     QString m_activeSequenceId;
+    MeasureProvider m_measureProvider;
     pdf::PDFSequences m_sequences;
     pdf::PDFEstimateLibrary m_estimateLibrary;
     pdf::PDFCustomStamps m_stamps;

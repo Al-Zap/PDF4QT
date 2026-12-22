@@ -100,6 +100,13 @@ PDFPluginInfo PDFPluginInfo::loadFromJson(const QJsonObject* json)
     return result;
 }
 
+PDFObject PDFPlugin::getMeasureAt(PDFInteger pageIndex, QPointF point) const
+{
+    Q_UNUSED(pageIndex);
+    Q_UNUSED(point);
+    return PDFObject();
+}
+
 PDFAssistantTools PDFPlugin::getAssistantTools() const
 {
     return PDFAssistantTools();

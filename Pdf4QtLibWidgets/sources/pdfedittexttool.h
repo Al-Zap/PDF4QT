@@ -91,6 +91,9 @@ public:
     /// Closes the editor without a change
     void cancelEdit();
 
+    virtual void commitPendingInput() override { commitEdit(); }
+    virtual void discardPendingInput() override;
+
     /// Returns the editor of the line (or nullptr, if no line is being edited)
     QLineEdit* getLineEdit() const;
 
@@ -126,6 +129,7 @@ private:
     PDFInteger m_editLineIndex = -1;
     PDFInteger m_editParagraphIndex = -1;
     bool m_isCommitting = false;
+    QString m_originalText;
     PDFPageTextEditor::Alignment m_alignment = PDFPageTextEditor::Alignment::Left;
 
     QPointer<QFrame> m_editorFrame;
@@ -180,6 +184,9 @@ public:
 
     /// Closes the editor without a change
     void cancelText();
+
+    virtual void commitPendingInput() override { commitText(); }
+    virtual void discardPendingInput() override;
 
     /// Returns the editor of the text (or nullptr, if no text is being added)
     QPlainTextEdit* getTextEdit() const;
