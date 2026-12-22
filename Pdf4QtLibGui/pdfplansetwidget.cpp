@@ -1088,10 +1088,17 @@ void PDFPlanSetWidget::setJob(const pdf::PDFPlanSetJob& job)
     rebuildViews();
 }
 
+pdf::PDFMarkupsListItems PDFPlanSetWidget::getPricedMarkups(const pdf::PDFEstimateLibrary& library) const
+{
+    pdf::PDFMarkupsListItems markups = m_markups;
+    pdf::PDFEstimator::applyAssemblyItemProperties(library, pdf::PDFTakeoffItemLibrary::load(m_takeoffItemLibraryFileName), markups);
+    return markups;
+}
+
 pdf::PDFEstimate PDFPlanSetWidget::calculateEstimate() const
 {
     const pdf::PDFEstimateLibrary library = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName);
-    return pdf::PDFEstimator::calculate(library, m_markups, true);
+    return pdf::PDFEstimator::calculate(library, getPricedMarkups(library), true);
 }
 
 pdf::PDFWorksheetResult PDFPlanSetWidget::calculateBid() const
@@ -1155,7 +1162,7 @@ int PDFPlanSetWidget::importFileWorksheets()
 PDFEstimateWorksheetDialog* PDFPlanSetWidget::createWorksheetDialog()
 {
     pdf::PDFEstimateLibrary library = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName);
-    pdf::PDFEstimate estimate = pdf::PDFEstimator::calculate(library, m_markups, true);
+    pdf::PDFEstimate estimate = pdf::PDFEstimator::calculate(library, getPricedMarkups(library), true);
     pdf::PDFEstimateWorksheet worksheet = m_planSet.getJob().worksheet;
     if (worksheet.isEmpty())
     {
@@ -1441,7 +1448,7 @@ void PDFPlanSetWidget::rebuildJob()
     }
     else
     {
-        const pdf::PDFEstimate estimate = pdf::PDFEstimator::calculate(library, m_markups, true);
+        const pdf::PDFEstimate estimate = pdf::PDFEstimator::calculate(library, getPricedMarkups(library), true);
         text = tr("Estimate of %n file(s): %1", nullptr, int(m_planSet.getFileCount())).arg(pdf::PDFEstimator::formatCurrency(estimate.total));
         if (estimate.laborHours > 0.0)
         {

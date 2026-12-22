@@ -36,6 +36,7 @@
 
 namespace pdf
 {
+struct PDFTakeoffItemLibrary;
 
 /// Category of a cost item. The estimate shows a subtotal of each category,
 /// the sales tax is added to the material only.
@@ -144,6 +145,10 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFAssembly
     QString unit;               ///< Unit of the length (ft, m, ...) or of the area (sq ft, sq m); empty for counts
     std::vector<PDFAssemblyComponent> components;
     QString column;             ///< Name of the custom column of PDFAssemblyBasis::Column (its total is the quantity)
+    QStringList aliases;        ///< Other takeoff labels priced by the assembly (a subject or fixture type of a plan, e.g. "Length Measurement" or "A")
+
+    /// Returns true, if the assembly prices the takeoff label (its name or one of its aliases, case ignored)
+    bool matchesLabel(const QString& label) const;
 
     bool operator==(const PDFAssembly&) const = default;
 
@@ -239,8 +244,23 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateLibrary
     /// Returns the assembly with the id, or nullptr
     const PDFAssembly* findAssembly(const QString& id) const;
 
-    /// Returns the assemblies, whose name is the label of the takeoff
+    /// Returns the assemblies, whose name or alias is the label of the takeoff
     std::vector<const PDFAssembly*> findAssembliesByName(const QString& label) const;
+
+    /// Returns the assemblies, which can price a takeoff row of the kind (count assemblies
+    /// for counts, length assemblies for lengths, area assemblies for areas). Assemblies
+    /// sharing more words with the label come first (Conduit -> Conduit 1 in PVC), then
+    /// the others in the natural order of the names. The scores (number of the shared
+    /// words) are written into scores, if given.
+    /// \param label Takeoff label (fixture type or subject of the markups)
+    /// \param kind Kind of the takeoff row
+    /// \param scores Scores of the returned assemblies (parallel to the result)
+    std::vector<const PDFAssembly*> suggestAssemblies(const QString& label, PDFMarkupKind kind, std::vector<int>* scores = nullptr) const;
+
+    /// Adds the takeoff label as an alias of the assembly, so the assembly prices the
+    /// takeoff rows of the label. Returns false, if the assembly is missing or the label
+    /// is empty; the label is not added twice.
+    bool addAlias(const QString& assemblyId, const QString& label);
 
     /// Returns the price of one unit of the assembly (sum of the components with
     /// their waste; components with a formula are not included, their quantity
@@ -385,6 +405,16 @@ public:
     /// \param bySpace Takeoff is priced for each space separately (see PDFMarkupsList::summarize),
     ///        the estimate has the subtotals of the spaces
     static PDFEstimate calculate(const PDFEstimateLibrary& library, const PDFMarkupsListItems& markups, bool bySpace = false);
+
+    /// Gives the markups without a takeoff item (plain markups of a plan, which are priced
+    /// by the name or an alias of an assembly) the properties of the takeoff item of the
+    /// library linked to that assembly, so the formulas of the assembly get their values
+    /// (Heads, Concrete of a pole base) instead of an error. Markups with a takeoff item
+    /// or with own properties are not changed.
+    /// \param library Price library
+    /// \param takeoffItems Library of the takeoff items
+    /// \param markups Markups to be priced
+    static void applyAssemblyItemProperties(const PDFEstimateLibrary& library, const PDFTakeoffItemLibrary& takeoffItems, PDFMarkupsListItems& markups);
 
     /// Converts a length between the units (ft, in, yd, mi, mm, cm, m, km).
     /// Returns false, if a unit is not known. Equal units need no conversion.
