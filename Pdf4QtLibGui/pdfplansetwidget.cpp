@@ -327,19 +327,19 @@ PDFPlanSetWidget::PDFPlanSetWidget(PDFEditorTabWindow* tabWindow, QWidget* paren
     QAction* jobValuesAction = jobToolBar->addAction(tr("Job Values"), this, &PDFPlanSetWidget::onEditJobValuesTriggered);
     jobValuesAction->setObjectName("actionPlanSetJobValues");
     jobValuesAction->setToolTip(tr("Values of the properties of the selected item for the whole job (depth, labor factor...); own values of a markup still win"));
-    QAction* worksheetAction = jobToolBar->addAction(tr("Estimate Worksheet"), this, &PDFPlanSetWidget::onEditWorksheetTriggered);
+    QAction* worksheetAction = jobToolBar->addAction(tr("Job Details"), this, &PDFPlanSetWidget::onEditWorksheetTriggered);
     worksheetAction->setObjectName("actionPlanSetJobWorksheet");
-    worksheetAction->setToolTip(tr("Estimate worksheet of all files of the set: extra lines, quantities and costs of the job, alternates, markups and the bid"));
+    worksheetAction->setToolTip(tr("Everything special about this job, for all files of the set: extra lines, quantities and costs of the job, alternates, markups and the bid"));
     m_estimatingActions.push_back(worksheetAction);
 
     QToolButton* bidButton = new QToolButton(jobToolBar);
     bidButton->setText(tr("Bid"));
     bidButton->setPopupMode(QToolButton::InstantPopup);
     QMenu* bidMenu = new QMenu(bidButton);
-    QAction* importAction = bidMenu->addAction(tr("Import Worksheets of the Files"), this, [this]()
+    QAction* importAction = bidMenu->addAction(tr("Import Job Details of the Files"), this, [this]()
     {
         const int count = importFileWorksheets();
-        m_jobStatusLabel->setText(count > 0 ? tr("Worksheets of %n file(s) merged into the worksheet of the job.", nullptr, count) : tr("No file of the set has an estimate worksheet."));
+        m_jobStatusLabel->setText(count > 0 ? tr("Job details of %n file(s) merged into the job.", nullptr, count) : tr("No file of the set has job details."));
     });
     importAction->setObjectName("actionPlanSetJobImportWorksheets");
     importAction->setToolTip(tr("Extra lines, changes and alternates of the worksheets stored in the files are added to the worksheet of the job"));
@@ -1282,7 +1282,7 @@ PDFEstimateWorksheetDialog* PDFPlanSetWidget::createWorksheetDialog()
     PDFEstimateWorksheetDialog* dialog = new PDFEstimateWorksheetDialog(std::move(estimate), std::move(worksheet), std::move(library), this);
     dialog->setQuoteCheckInputs(getQuoteCheckInputs());
     dialog->setExportDirectory(QFileInfo(getDefaultExportFileName(QString())).absolutePath());
-    dialog->setWindowTitle(tr("Estimate Worksheet - %1").arg(m_planSet.getDisplayName()));
+    dialog->setWindowTitle(tr("Job Details - %1").arg(m_planSet.getDisplayName()));
     return dialog;
 }
 
@@ -1290,7 +1290,7 @@ void PDFPlanSetWidget::onEditWorksheetTriggered()
 {
     if (m_planSet.isEmpty())
     {
-        QMessageBox::information(this, tr("Estimate Worksheet"), tr("Add the PDF files of the job to the plan set first."));
+        QMessageBox::information(this, tr("Job Details"), tr("Add the PDF files of the job to the plan set first."));
         return;
     }
 
@@ -1414,6 +1414,7 @@ pdf::PDFQuoteCheckInputs PDFPlanSetWidget::getQuoteCheckInputs() const
     inputs.poleCounts = pdf::PDFPoleCounts::calculate(pricedMarkups);
     inputs.circuitWarnings = pdf::PDFVoltageDrop::getWarnings(pdf::PDFVoltageDrop::sizeCircuits(pricedMarkups, library.wireSizing));
     pdf::PDFQuoteCheck::countPlanReviewClouds(m_markups, &inputs.missingSheets, &inputs.reviewProblems);
+    inputs.unscaledMeasurements = pdf::PDFQuoteCheck::countUnscaledMeasurements(m_markups);
     inputs.history = pdf::PDFQuoteHistory::load();
     return inputs;
 }

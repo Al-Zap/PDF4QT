@@ -1952,6 +1952,18 @@ void TakeoffItemsTest::editorWindow()
             {
                 return button->getAction();
             }
+
+            // Variants of a tool (Rectangle Area) are in the menu of its button
+            if (QMenu* menu = button->menu())
+            {
+                for (QAction* action : menu->actions())
+                {
+                    if (action->objectName() == QLatin1String(name))
+                    {
+                        return action;
+                    }
+                }
+            }
         }
         return nullptr;
     };

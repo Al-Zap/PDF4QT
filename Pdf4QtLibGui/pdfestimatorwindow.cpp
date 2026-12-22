@@ -22,6 +22,7 @@
 
 
 #include "pdfestimatorwindow.h"
+#include "pdfstartpagewidget.h"
 #include "pdfpolecountsdialog.h"
 #include "pdfplansetwidget.h"
 #include "pdfmarkupslistwidget.h"
@@ -395,8 +396,24 @@ PDFEstimatorMainWindow::PDFEstimatorMainWindow(QWidget* parent) :
 
         m_recentJobsList = new QListWidget(m_startWidget);
         m_recentJobsList->setObjectName("estimatorRecentJobsList");
-        m_recentJobsList->setToolTip(tr("Double-click a job to open it"));
-        connect(m_recentJobsList, &QListWidget::itemActivated, this, [this](QListWidgetItem* item) { openRecentFile(item->data(Qt::UserRole).toString()); });
+        m_recentJobsList->setItemDelegate(new PDFFileListDelegate(m_recentJobsList));
+        m_recentJobsList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        m_recentJobsList->setMouseTracking(true);
+        m_recentJobsList->viewport()->setCursor(Qt::PointingHandCursor);
+        connect(m_recentJobsList, &QListWidget::itemClicked, this, [this](QListWidgetItem* item)
+        {
+            // The list is cleared by the opened job, so the job is opened after the click is processed.
+            // Some styles activate the item by the same click.
+            const QString fileName = item->data(PDFFileListDelegate::FileNameRole).toString();
+            QMetaObject::invokeMethod(this, [this, fileName]()
+            {
+                if (m_planSetWidget->getPlanSet().isEmpty())
+                {
+                    openRecentFile(fileName);
+                }
+            }, Qt::QueuedConnection);
+        });
+        connect(m_recentJobsList, &QListWidget::itemActivated, this, [this](QListWidgetItem* item) { openRecentFile(item->data(PDFFileListDelegate::FileNameRole).toString()); });
 
         QHBoxLayout* openLayout = new QHBoxLayout();
         openLayout->addWidget(openButton);
@@ -575,7 +592,7 @@ void PDFEstimatorMainWindow::createActions()
     QAction* saveAction = fileMenu->addAction(tr("&Save Job"), this, [this]() { saveJob(false); });
     saveAction->setObjectName("actionEstimatorSave");
     saveAction->setShortcut(QKeySequence::Save);
-    saveAction->setToolTip(tr("Save the job (files, takeoff items, job values and the estimate worksheet) into the set file"));
+    saveAction->setToolTip(tr("Save the job (files, takeoff items, job values and the job details) into the set file"));
     fileMenu->addAction(tr("Save Job &As..."), this, [this]() { saveJob(true); })->setObjectName("actionEstimatorSaveAs");
     m_recentFilesMenu = fileMenu->addMenu(tr("Open &Recent"));
     m_recentFilesMenu->setObjectName("menuEstimatorRecentFiles");
@@ -603,9 +620,9 @@ void PDFEstimatorMainWindow::createActions()
     priceRowsAction->setToolTip(tr("Pick the assemblies pricing the takeoff rows, which have no price"));
     estimateMenu->addAction(tr("P&oles, Bases and Heads..."), this, &PDFEstimatorMainWindow::showPoleCounts)->setObjectName("actionEstimatorPoleCounts");
     estimateMenu->addAction(tr("&Circuits and Wire Sizes..."), this, &PDFEstimatorMainWindow::showCircuitSizes)->setObjectName("actionEstimatorCircuitSizes");
-    QAction* worksheetAction = estimateMenu->addAction(tr("Estimate &Worksheet..."), m_planSetWidget, &PDFPlanSetWidget::onEditWorksheetTriggered);
+    QAction* worksheetAction = estimateMenu->addAction(tr("&Job Details..."), m_planSetWidget, &PDFPlanSetWidget::onEditWorksheetTriggered);
     worksheetAction->setObjectName("actionEstimatorWorksheet");
-    worksheetAction->setToolTip(tr("Estimate worksheet of the job: lines not on the plan, quantities and prices of this job, alternates, markups, bond, contingency and the bid"));
+    worksheetAction->setToolTip(tr("Everything special about this job: lines not on the plan, quantities and prices of this job, alternates, markups, bond, contingency and the bid"));
     QAction* reportsAction = estimateMenu->addAction(tr("&Reports..."), this, &PDFEstimatorMainWindow::showReports);
     reportsAction->setObjectName("actionEstimatorReports");
     reportsAction->setToolTip(tr("Reports from templates - material list, labor summary, quantities by sheet, space or phase, estimate - as PDF or Excel"));
@@ -831,8 +848,7 @@ void PDFEstimatorMainWindow::updateStartPage()
     {
         const QFileInfo fileInfo(fileName);
         const bool isJob = fileInfo.suffix().compare(pdf::PDFPlanSet::getFileSuffix(), Qt::CaseInsensitive) == 0;
-        QListWidgetItem* item = new QListWidgetItem(QString("%1    %2").arg(fileInfo.completeBaseName(), QDir::toNativeSeparators(fileInfo.absolutePath())), m_recentJobsList);
-        item->setData(Qt::UserRole, fileName);
+        QListWidgetItem* item = PDFFileListDelegate::addFile(m_recentJobsList, fileName, fileInfo.completeBaseName());
         item->setToolTip(isJob ? tr("Job: %1").arg(QDir::toNativeSeparators(fileName)) : tr("PDF plan: %1").arg(QDir::toNativeSeparators(fileName)));
         if (!fileInfo.exists())
         {
@@ -1290,7 +1306,7 @@ void PDFEstimatorMainWindow::onEstimateContextMenu(const QPoint& point)
             menu.addAction(tr("Edit Assembly '%1'...").arg(line.assemblyName), this, [this, line]() { editPriceLibrary(&line); });
         }
         menu.addAction(tr("Change Quantity or Price for This Job..."), m_planSetWidget, &PDFPlanSetWidget::onEditWorksheetTriggered)
-            ->setToolTip(tr("The estimate worksheet changes this job only, the price library stays as it is"));
+            ->setToolTip(tr("Job Details change this job only, the price library stays as it is"));
         menu.addSeparator();
     }
     menu.addAction(tr("Open All Rows"), this, [this]() { setDetailsVisible(true); });
@@ -1343,7 +1359,7 @@ QWidget* PDFEstimatorMainWindow::createStepBar()
 
     m_stepButtons[size_t(Step::Plans)]->setToolTip(tr("The PDF files of the job and their takeoff, counted and measured in PDF4QT Editor"));
     m_stepButtons[size_t(Step::Prices)]->setToolTip(tr("Every takeoff item needs an assembly of the price library with real prices"));
-    m_stepButtons[size_t(Step::JobDetails)]->setToolTip(tr("Estimate worksheet of this job: lines not on the plan, quantities and prices of this job, alternates and options, "
+    m_stepButtons[size_t(Step::JobDetails)]->setToolTip(tr("Everything special about this job: lines not on the plan, quantities and prices of this job, alternates and options, "
                                                            "markups, bond and contingency, and the texts of the proposal"));
     m_stepButtons[size_t(Step::Check)]->setToolTip(tr("What to look at before the quote goes out"));
     m_stepButtons[size_t(Step::Quote)]->setToolTip(tr("Proposal as a PDF file, the quote text for QuickBooks, the bid and the estimate in Excel, reports"));
@@ -1373,7 +1389,7 @@ void PDFEstimatorMainWindow::updateSteps()
     StepInfo& plans = m_stepInfos[size_t(Step::Plans)];
     if (isEmpty)
     {
-        plans = { StepState::ToDo, tr("Open the plans with the takeoff") };
+        plans = { StepState::ToDo, tr("Open the plans") };
     }
     else if (m_planSetWidget->isRefreshing())
     {
@@ -1596,7 +1612,7 @@ void PDFEstimatorMainWindow::showQuoteCheck()
     {
         addButton(tr("Fix Prices..."), "estimatorQuoteCheckPricesButton", tr("Pick the assemblies of the items without a price, or enter the real prices in the price library"), Action::Prices);
     }
-    addButton(tr("Job Details..."), "estimatorQuoteCheckWorksheetButton", tr("Addenda, open questions, drawings and revision, not-to-exceed quantities and excluded lines are in the estimate worksheet"), Action::Worksheet);
+    addButton(tr("Job Details..."), "estimatorQuoteCheckWorksheetButton", tr("Addenda, open questions, drawings and revision, not-to-exceed quantities and excluded lines are in the job details"), Action::Worksheet);
     addButton(tr("Plans and Takeoff"), "estimatorQuoteCheckPlansButton", tr("Sheets, markups and counts of the job"), Action::Plans);
     addButton(tr("Write Proposal..."), "estimatorQuoteCheckProposalButton", tr("Proposal as a PDF file"), Action::Proposal);
     connect(buttonBox, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);

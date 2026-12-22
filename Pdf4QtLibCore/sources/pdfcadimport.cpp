@@ -3088,7 +3088,7 @@ PDFOperationResult PDFCadImport::importDxf(const QByteArray& data,
         const QRectF bounds = PDFCadImportHelper::getRobustBounds(modelRectangles, leftOutCount);
         if (leftOutCount > 0 && warnings)
         {
-            *warnings << tr("%n object(s) far away from the drawing are outside of the page, with them the drawing would be too small to read.", nullptr, leftOutCount);
+            *warnings << tr("The page leaves out %n object(s) far away from the drawing, with them the drawing would be too small to read.", nullptr, leftOutCount);
         }
         if (!bounds.isValid() && !(bounds.width() > 0.0 || bounds.height() > 0.0))
         {

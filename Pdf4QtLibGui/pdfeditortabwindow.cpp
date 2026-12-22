@@ -600,10 +600,13 @@ void PDFEditorTabWindow::readGeometry()
     QByteArray geometry = settings.value("geometry", QByteArray()).toByteArray();
     if (geometry.isEmpty() || !restoreGeometry(geometry))
     {
-        QRect availableGeometry = QApplication::primaryScreen()->availableGeometry();
-        QRect windowRect(0, 0, availableGeometry.width() / 2, availableGeometry.height() / 2);
+        // First start: plan sheets and the ribbon get the whole screen. The size of the window,
+        // which is not maximized, is a large part of the screen.
+        const QRect availableGeometry = QApplication::primaryScreen()->availableGeometry();
+        QRect windowRect(0, 0, availableGeometry.width() * 4 / 5, availableGeometry.height() * 4 / 5);
         windowRect = windowRect.translated(availableGeometry.center() - windowRect.center());
         setGeometry(windowRect);
+        setWindowState(windowState() | Qt::WindowMaximized);
     }
 }
 

@@ -541,6 +541,7 @@ void PDFMarkupLayersController::updateLayersMenu()
     m_layersMenu->addSeparator();
     QAction* manageAction = m_layersMenu->addAction(tr("Manage Markup Layers..."), this, &PDFMarkupLayersController::manageLayers);
     manageAction->setObjectName("actionManageMarkupLayers");
+    manageAction->setToolTip(tr("Add, rename, hide and remove the layers of the markups"));
     manageAction->setEnabled(document);
 }
 

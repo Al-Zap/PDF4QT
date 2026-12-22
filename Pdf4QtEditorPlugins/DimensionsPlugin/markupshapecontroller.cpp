@@ -259,7 +259,7 @@ void MarkupShapeController::updateActions()
 
 void MarkupShapeController::showStatusMessage(const QString& text)
 {
-    if (QMainWindow* mainWindow = m_widget ? qobject_cast<QMainWindow*>(m_widget->window()) : nullptr)
+    if (QMainWindow* mainWindow = pdf::PDFWidgetUtils::getMainWindow(m_widget))
     {
         mainWindow->statusBar()->showMessage(text, 8000);
     }

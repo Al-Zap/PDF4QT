@@ -322,7 +322,12 @@ bool PDFRecentFileManager::eventFilter(QObject* watched, QEvent* event)
         QAction* action = menu ? menu->actionAt(contextMenuEvent->pos()) : nullptr;
         if (action && std::find(m_actions.cbegin(), m_actions.cend(), action) != m_actions.cend() && action->data().typeId() == QMetaType::QString)
         {
-            showContextMenu(menu, action, contextMenuEvent->globalPos());
+            const QString fileName = action->data().toString();
+            if (showFileContextMenu(menu, fileName, contextMenuEvent->globalPos()))
+            {
+                menu->close();
+                Q_EMIT fileOpenRequest(fileName);
+            }
             return true;
         }
     }
@@ -330,12 +335,11 @@ bool PDFRecentFileManager::eventFilter(QObject* watched, QEvent* event)
     return BaseClass::eventFilter(watched, event);
 }
 
-void PDFRecentFileManager::showContextMenu(QMenu* menu, QAction* action, const QPoint& globalPosition)
+bool PDFRecentFileManager::showFileContextMenu(QWidget* parent, const QString& fileName, const QPoint& globalPosition)
 {
-    const QString fileName = action->data().toString();
     const bool pinned = isPinned(fileName);
 
-    QMenu contextMenu(menu);
+    QMenu contextMenu(parent);
     QAction* openAction = contextMenu.addAction(tr("Open"));
     QAction* pinAction = contextMenu.addAction(pinned ? tr("Unpin from the List") : tr("Pin to the List"));
     QAction* folderAction = contextMenu.addAction(tr("Open Containing Folder"));
@@ -344,12 +348,7 @@ void PDFRecentFileManager::showContextMenu(QMenu* menu, QAction* action, const Q
     folderAction->setEnabled(QFileInfo(fileName).absoluteDir().exists());
 
     QAction* selectedAction = contextMenu.exec(globalPosition);
-    if (selectedAction == openAction)
-    {
-        menu->close();
-        Q_EMIT fileOpenRequest(fileName);
-    }
-    else if (selectedAction == pinAction)
+    if (selectedAction == pinAction)
     {
         setPinned(fileName, !pinned);
     }
@@ -368,6 +367,8 @@ void PDFRecentFileManager::showContextMenu(QMenu* menu, QAction* action, const Q
     {
         removeFile(fileName);
     }
+
+    return selectedAction && selectedAction == openAction;
 }
 
 QAction* PDFRecentFileManager::getClearRecentFileHistoryAction() const

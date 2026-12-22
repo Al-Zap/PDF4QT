@@ -29,7 +29,9 @@
 #include <QFile>
 #include <QBuffer>
 #include <QSaveFile>
+#include <QtMath>
 
+#include <cmath>
 #include <map>
 
 #include "pdfdbgheap.h"
@@ -93,7 +95,29 @@ void PDFWriteObjectVisitor::visitReal(PDFReal value)
     // Jakub Melka: we use 5 digits, because they are specified
     // in PDF 1.7 specification, appendix C, Table C.1, where it is defined,
     // that number of significant digits of precision is 5.
-    m_device->write(QString::number(value, 'f', 5).toLatin1());
+    constexpr int DECIMALS = 5;
+    constexpr int SIGNIFICANT_DIGITS = 9;
+    int decimals = DECIMALS;
+
+    // Five decimals are not enough for the scales of the measurements. The conversion factor
+    // of square feet to acres (1 / 43560) would be written as 0.00002, so the measured areas
+    // would be 13 % smaller in the saved document, and a run of 120 ft would be 120.00096 ft
+    // long. Rounding errors of the calculations (6e-17 of a cosine) are still written as zero.
+    const PDFReal magnitude = qAbs(value);
+    if (magnitude > 1e-10)
+    {
+        decimals = qMax(DECIMALS, SIGNIFICANT_DIGITS - 1 - qFloor(std::log10(magnitude)));
+    }
+
+    QByteArray text = QByteArray::number(value, 'f', decimals);
+    qsizetype size = text.size();
+    for (; decimals > DECIMALS && text.at(size - 1) == '0'; --decimals)
+    {
+        --size;
+    }
+    text.truncate(size);
+
+    m_device->write(text);
     m_device->write(" ");
 }
 

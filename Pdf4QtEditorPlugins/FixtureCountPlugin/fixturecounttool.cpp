@@ -249,7 +249,7 @@ void FixtureCountTool::mouseReleaseEvent(QWidget* widget, QMouseEvent* event)
             // Shift adds the sample and waits for more samples
             if (event->modifiers().testFlag(Qt::ShiftModifier))
             {
-                Q_EMIT messageDisplayRequest(tr("%1 sample(s) selected. Shift + drag adds another fixture, a drag without Shift adds the last one and finds them all. Esc cancels.").arg(m_pendingSamples.size()), 0);
+                Q_EMIT messageDisplayRequest(tr("%n sample(s) selected. Shift + drag adds another fixture, a drag without Shift adds the last one and finds them all. Esc cancels.", nullptr, int(m_pendingSamples.size())), 0);
                 return;
             }
 

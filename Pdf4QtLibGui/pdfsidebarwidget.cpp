@@ -2062,7 +2062,7 @@ void PDFSidebarWidget::onOutlineActionInheritZoomForAllChapters()
 
     const QMessageBox::StandardButton result = QMessageBox::warning(this,
                                                                     tr("Inherit Zoom for All Chapters"),
-                                                                    tr("%1 link(s) will be fixed to inherit zoom.\n\nDo you want to perform this action?").arg(linksToFix),
+                                                                    tr("%n link(s) will be fixed to inherit zoom.\n\nDo you want to perform this action?", nullptr, int(linksToFix)),
                                                                     QMessageBox::Yes | QMessageBox::No,
                                                                     QMessageBox::No);
     if (result != QMessageBox::Yes)

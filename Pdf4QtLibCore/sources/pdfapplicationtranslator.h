@@ -32,6 +32,32 @@ class QSettings;
 namespace pdf
 {
 
+/// Plural forms of the English texts of the application. The texts with a count
+/// are written as "%n page(s)" in the source code, and they are shown as "1 page"
+/// or "3 pages" by this translator, when no other translation of the text exists.
+/// It is installed before the translation of the selected language, so it is used
+/// only as a fallback.
+class PDF4QTLIBCORESHARED_EXPORT PDFEnglishPluralTranslator : public QTranslator
+{
+    Q_OBJECT
+
+private:
+    using BaseClass = QTranslator;
+
+public:
+    using BaseClass::BaseClass;
+
+    virtual QString translate(const char* context, const char* sourceText, const char* disambiguation = nullptr, int n = -1) const override;
+    virtual bool isEmpty() const override { return false; }
+
+    /// Returns the text with the plural form for the count \p n (the text "%n" is kept,
+    /// it is replaced by the application). A null string is returned, if the text
+    /// has no optional plural.
+    /// \param text Text from the source code
+    /// \param n Count
+    static QString getPluralForm(const QString& text, int n);
+};
+
 class PDF4QTLIBCORESHARED_EXPORT PDFApplicationTranslator
 {
     Q_GADGET
@@ -75,6 +101,7 @@ private:
     QString getLanguageFileName() const;
 
     QTranslator* m_translator = nullptr;
+    PDFEnglishPluralTranslator* m_pluralTranslator = nullptr;
     ELanguage m_language = E_LANGUAGE_AUTOMATIC_SELECTION;
 };
 
