@@ -282,6 +282,13 @@ void DimensionsPlugin::setWidget(pdf::PDFWidget* widget)
         previewDimension.setScale(getScaleFromViewport(dimension.getPageIndex(), scalePoint));
         return getDimensionText(previewDimension);
     });
+    m_dynamicFillTool->setScaleProvider([this](pdf::PDFInteger pageIndex, QPointF point)
+    {
+        // A sheet without any scale has no size on the ground
+        ScaleSource source = ScaleSource::Default;
+        const DimensionScale scale = getScaleForPoint(pageIndex, point, &source);
+        return source == ScaleSource::Default ? 0.0 : scale.getScaleFactor() * getUserUnit(pageIndex);
+    });
 
     for (DimensionTool* tool : m_dimensionTools)
     {
