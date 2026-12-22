@@ -41,6 +41,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QDockWidget>
+#include <QFontMetrics>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
@@ -508,9 +509,14 @@ void UserInterfaceTest::measuringToolsHaveNames()
         QSKIP("Dimensions plugin is not built");
     }
 
-    // The names are shown in a window of a common laptop
+    // The names are shown in a window of a common laptop. The width is given for a font
+    // 14 pixels high with characters 6 pixels wide, platforms with a larger font (the
+    // offscreen platform of Windows has no real fonts) get a wider window.
     pdfviewer::PDFRibbonPage* page = editor()->getRibbon()->getPage("measure");
     QVERIFY(page);
+    const QFontMetrics ribbonFontMetrics(editor()->getRibbon()->font());
+    const double fontScale = qMax(1.0, qMax(ribbonFontMetrics.height() / 14.0, ribbonFontMetrics.averageCharWidth() / 6.0));
+    m_window->resize(qRound(1600 * fontScale), 900);
     editor()->getRibbon()->setCurrentPage("measure");
     QCoreApplication::processEvents();
     QStringList names;
