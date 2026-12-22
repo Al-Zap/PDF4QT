@@ -143,6 +143,21 @@ public:
     const QString& getDescription() const { return m_description; }
     void setDescription(QString description) { m_description = qMove(description); }
 
+    /// Returns true, if both scales have the same ratio of the real distance
+    /// to the distance on the paper (1 in = 20 ft and 1 in = 240 in). Names
+    /// are not compared.
+    bool hasSameRatio(const DimensionScale& other) const;
+
+    /// Returns the scale as it is used after the user edited the original scale
+    /// in a dialog. A scale, which keeps the name of the original scale, but has
+    /// another ratio, is not that preset anymore: its name and description are
+    /// dropped. Otherwise the preset would be overwritten by another scale under
+    /// its old name ("Engineering 1 in = 20 ft" would apply 1 in = 40 ft on every
+    /// later job). A scale renamed by the user keeps its new name.
+    /// \param original Scale the dialog was opened with
+    /// \param edited Scale of the dialog
+    static DimensionScale createEdited(const DimensionScale& original, const DimensionScale& edited);
+
     /// Returns the scale as a human readable text, for example "1 mm = 50 mm"
     QString getRatioText() const;
 

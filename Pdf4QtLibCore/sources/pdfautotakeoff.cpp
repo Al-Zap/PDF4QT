@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "pdfautotakeoff.h"
+#include "pdfannotation.h"
 #include "pdfcms.h"
 #include "pdfconstants.h"
 #include "pdfdocument.h"
@@ -344,6 +345,106 @@ public:
         return a.x() * b.x() + a.y() * b.y();
     }
 
+    /// Distance of the point from the line going through two points
+    static PDFReal getLineDistance(const QPointF& point, const QPointF& a, const QPointF& b)
+    {
+        const QPointF direction = b - a;
+        const PDFReal length = std::hypot(direction.x(), direction.y());
+        const QPointF vector = point - a;
+        return length > 0.0 ? std::abs(vector.x() * direction.y() - vector.y() * direction.x()) / length : std::hypot(vector.x(), vector.y());
+    }
+
+    /// Distance of the point from the segment
+    static PDFReal getSegmentDistance(const QPointF& point, const QPointF& a, const QPointF& b)
+    {
+        const QPointF direction = b - a;
+        const PDFReal squaredLength = dot(direction, direction);
+        const PDFReal t = squaredLength > 0.0 ? qBound(0.0, dot(point - a, direction) / squaredLength, 1.0) : 0.0;
+        const QPointF nearest = a + direction * t;
+        return std::hypot(point.x() - nearest.x(), point.y() - nearest.y());
+    }
+
+    /// Geometry of the measured markups of a page (lines, polylines, polygons)
+    struct MarkupGeometry
+    {
+        std::vector<QPointF> points;
+        bool isClosed = false;
+        QRectF rect;
+    };
+
+    /// Returns true, if the rectangle lies in the other one enlarged by the margin
+    /// (a straight horizontal or vertical line has a rectangle without a height
+    /// or a width, for which QRectF::contains fails)
+    static bool isInside(const QRectF& rect, const QRectF& other, PDFReal margin)
+    {
+        return rect.left() >= other.left() - margin && rect.right() <= other.right() + margin &&
+               rect.top() >= other.top() - margin && rect.bottom() <= other.bottom() + margin;
+    }
+
+    static QRectF getBoundingRect(const std::vector<QPointF>& points)
+    {
+        PDFAutoTakeoffPiece piece;
+        piece.points = points;
+        return piece.getBoundingRect();
+    }
+
+    static std::vector<MarkupGeometry> getMarkupGeometry(const PDFDocument* document, PDFInteger pageIndex)
+    {
+        std::vector<MarkupGeometry> result;
+        const PDFCatalog* catalog = document->getCatalog();
+        if (pageIndex < 0 || pageIndex >= PDFInteger(catalog->getPageCount()))
+        {
+            return result;
+        }
+
+        const PDFObjectStorage* storage = &document->getStorage();
+        for (const PDFObjectReference& reference : catalog->getPage(size_t(pageIndex))->getAnnotations())
+        {
+            MarkupGeometry geometry;
+            try
+            {
+                PDFAnnotationPtr annotation = PDFAnnotation::parse(storage, reference);
+                if (const PDFPolygonalGeometryAnnotation* polygonal = dynamic_cast<const PDFPolygonalGeometryAnnotation*>(annotation.data()))
+                {
+                    geometry.isClosed = polygonal->getType() == AnnotationType::Polygon;
+                    if (!polygonal->getPath().isEmpty())
+                    {
+                        const QList<QPolygonF> subpaths = polygonal->getPath().toSubpathPolygons();
+                        if (!subpaths.isEmpty())
+                        {
+                            geometry.points.assign(subpaths.front().cbegin(), subpaths.front().cend());
+                        }
+                    }
+                    else
+                    {
+                        geometry.points = polygonal->getVertices();
+                    }
+                }
+                else if (const PDFLineAnnotation* line = dynamic_cast<const PDFLineAnnotation*>(annotation.data()))
+                {
+                    geometry.points = { line->getLine().p1(), line->getLine().p2() };
+                }
+            }
+            catch (const PDFException&)
+            {
+                continue;
+            }
+
+            if (geometry.isClosed && geometry.points.size() > 1 && geometry.points.front() == geometry.points.back())
+            {
+                geometry.points.pop_back();
+            }
+
+            if (geometry.points.size() >= 2)
+            {
+                geometry.rect = getBoundingRect(geometry.points);
+                result.push_back(std::move(geometry));
+            }
+        }
+
+        return result;
+    }
+
     static qint64 getCellKey(qint64 x, qint64 y)
     {
         return (x << 32) ^ (y & 0xFFFFFFFF);
@@ -399,6 +500,16 @@ public:
         return proposal;
     }
 };
+
+int PDFAutoTakeoffProposal::getSecondLineCount() const
+{
+    return int(std::count_if(pieces.cbegin(), pieces.cend(), [](const PDFAutoTakeoffPiece& piece) { return piece.isSecondLine; }));
+}
+
+int PDFAutoTakeoffProposal::getMeasuredCount() const
+{
+    return int(std::count_if(pieces.cbegin(), pieces.cend(), [](const PDFAutoTakeoffPiece& piece) { return piece.isMeasured; }));
+}
 
 QRectF PDFAutoTakeoffPiece::getBoundingRect() const
 {
@@ -760,7 +871,8 @@ PDFAutoTakeoffProposals PDFAutoTakeoff::createProposals(const std::vector<DrawnP
 
                 for (PDFAutoTakeoffPiece& run : runs)
                 {
-                    const bool isDashed = run.gapCount >= 2 && run.gapLength >= 0.1 * run.value;
+                    // Only the gaps of dashed lines are bridged
+                    const bool isDashed = run.gapCount > 0;
                     (isDashed ? dashed : continuous).pieces.push_back(std::move(run));
                 }
 
@@ -769,6 +881,10 @@ PDFAutoTakeoffProposals PDFAutoTakeoff::createProposals(const std::vector<DrawnP
                     if (!proposal->pieces.empty())
                     {
                         std::sort(proposal->pieces.begin(), proposal->pieces.end(), [](const auto& l, const auto& r) { return l.value > r.value; });
+                        if (settings.doubleLineDistance > 0.0)
+                        {
+                            markSecondLines(proposal->pieces, settings.doubleLineDistance);
+                        }
                         result.push_back(std::move(*proposal));
                     }
                 }
@@ -964,28 +1080,132 @@ std::vector<PDFAutoTakeoffPiece> PDFAutoTakeoff::joinLines(const std::vector<std
         int node2 = -1;
     };
 
-    std::vector<Segment> segments;
-    std::set<std::pair<int, int>> usedSegments;
-    for (const std::vector<QPointF>& line : lines)
+    std::vector<Segment> drawnSegments;
     {
-        if (line.size() == 1)
+        std::set<std::pair<int, int>> usedSegments;
+        for (const std::vector<QPointF>& line : lines)
         {
-            getNode(line.front());
-        }
-
-        for (size_t i = 1; i < line.size(); ++i)
-        {
-            const int node1 = getNode(line[i - 1]);
-            const int node2 = getNode(line[i]);
-            if (node1 == node2)
+            if (line.size() == 1)
             {
-                continue;
+                getNode(line.front());
             }
 
-            if (usedSegments.insert(std::minmax(node1, node2)).second)
+            for (size_t i = 1; i < line.size(); ++i)
+            {
+                const int node1 = getNode(line[i - 1]);
+                const int node2 = getNode(line[i]);
+                if (node1 != node2 && usedSegments.insert(std::minmax(node1, node2)).second)
+                {
+                    drawnSegments.push_back({ node1, node2 });
+                }
+            }
+        }
+    }
+
+    // Lines drawn over each other (a line drawn once whole and once in parts, lines
+    // overlapping in a part of their length) are split at the ends of the other
+    // lines lying on them. Their common parts are the same segments then, taken once.
+    std::vector<Segment> segments;
+    {
+        std::vector<std::vector<int>> nodeSegments(nodes.size());
+        for (int i = 0; i < int(drawnSegments.size()); ++i)
+        {
+            nodeSegments[drawnSegments[i].node1].push_back(i);
+            nodeSegments[drawnSegments[i].node2].push_back(i);
+        }
+
+        const PDFReal cellSize = 16.0 * joinTolerance;
+        QHash<qint64, std::vector<int>> nodeGrid;
+        for (int node = 0; node < int(nodes.size()); ++node)
+        {
+            nodeGrid[Helper::getCellKey(qint64(std::floor(nodes[node].x() / cellSize)), qint64(std::floor(nodes[node].y() / cellSize)))].push_back(node);
+        }
+
+        std::set<std::pair<int, int>> usedSegments;
+        auto addSegment = [&](int node1, int node2)
+        {
+            if (node1 != node2 && usedSegments.insert(std::minmax(node1, node2)).second)
             {
                 segments.push_back({ node1, node2 });
             }
+        };
+
+        std::vector<qint64> cells;
+        std::vector<std::pair<PDFReal, int>> splits;
+        for (const Segment& segment : drawnSegments)
+        {
+            const QPointF a = nodes[segment.node1];
+            const QPointF b = nodes[segment.node2];
+            const QPointF direction = b - a;
+            const PDFReal length = std::hypot(direction.x(), direction.y());
+
+            // Cells of the nodes along the segment
+            cells.clear();
+            const int steps = qMax(1, int(std::ceil(length / cellSize)));
+            for (int step = 0; step <= steps; ++step)
+            {
+                const QPointF point = a + direction * (PDFReal(step) / PDFReal(steps));
+                const qint64 cellX = qint64(std::floor(point.x() / cellSize));
+                const qint64 cellY = qint64(std::floor(point.y() / cellSize));
+                for (qint64 dx = -1; dx <= 1; ++dx)
+                {
+                    for (qint64 dy = -1; dy <= 1; ++dy)
+                    {
+                        cells.push_back(Helper::getCellKey(cellX + dx, cellY + dy));
+                    }
+                }
+            }
+            std::sort(cells.begin(), cells.end());
+            cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
+
+            splits.clear();
+            for (qint64 cell : cells)
+            {
+                auto it = nodeGrid.constFind(cell);
+                if (it == nodeGrid.cend())
+                {
+                    continue;
+                }
+
+                for (int node : *it)
+                {
+                    if (node == segment.node1 || node == segment.node2)
+                    {
+                        continue;
+                    }
+
+                    // A node inside of the segment
+                    const QPointF point = nodes[node];
+                    const PDFReal position = Helper::dot(point - a, direction) / length;
+                    if (position <= joinTolerance || position >= length - joinTolerance || Helper::getLineDistance(point, a, b) > joinTolerance)
+                    {
+                        continue;
+                    }
+
+                    // ... of a line going along the segment (a line crossing or
+                    // touching the segment at the node does not split it)
+                    for (int other : nodeSegments[node])
+                    {
+                        const Segment& otherSegment = drawnSegments[other];
+                        const QPointF otherPoint = nodes[otherSegment.node1 == node ? otherSegment.node2 : otherSegment.node1];
+                        if (Helper::getLineDistance(otherPoint, a, b) <= joinTolerance ||
+                            (Helper::getLineDistance(a, point, otherPoint) <= joinTolerance && Helper::getLineDistance(b, point, otherPoint) <= joinTolerance))
+                        {
+                            splits.emplace_back(position, node);
+                            break;
+                        }
+                    }
+                }
+            }
+
+            std::sort(splits.begin(), splits.end());
+            int previousNode = segment.node1;
+            for (const auto& split : splits)
+            {
+                addSegment(previousNode, split.second);
+                previousNode = split.second;
+            }
+            addSegment(previousNode, segment.node2);
         }
     }
 
@@ -1205,7 +1425,7 @@ std::vector<PDFAutoTakeoffPiece> PDFAutoTakeoff::joinLines(const std::vector<std
 
     // 5) Runs: chains joined by the bridges
     std::vector<bool> usedChains(chains.size(), false);
-    auto assemble = [&](int startChain, bool startAtStart)
+    auto assemble = [&](int startChain, bool startAtStart, std::vector<std::pair<int, bool>>& parts)
     {
         PDFAutoTakeoffPiece piece;
         int chain = startChain;
@@ -1216,6 +1436,7 @@ std::vector<PDFAutoTakeoffPiece> PDFAutoTakeoff::joinLines(const std::vector<std
         while (chain >= 0 && !usedChains[chain])
         {
             usedChains[chain] = true;
+            parts.emplace_back(chain, !enterAtStart);
             std::vector<QPointF> points = getChainPoints(chains[chain]);
             if (!enterAtStart)
             {
@@ -1258,6 +1479,31 @@ std::vector<PDFAutoTakeoffPiece> PDFAutoTakeoff::joinLines(const std::vector<std
         return piece;
     };
 
+    // Only the gaps of a dashed line are a part of its length. An opening of
+    // a continuous line (a driveway in a curb) is not: its parts are runs of their own.
+    auto addRun = [&](int startChain, bool startAtStart)
+    {
+        std::vector<std::pair<int, bool>> parts;
+        PDFAutoTakeoffPiece piece = assemble(startChain, startAtStart, parts);
+        if (piece.gapCount == 0 || isDashedRun(piece))
+        {
+            pieces.push_back(std::move(piece));
+            return;
+        }
+
+        for (const auto& [chain, isReversed] : parts)
+        {
+            PDFAutoTakeoffPiece part;
+            part.points = getChainPoints(chains[chain]);
+            if (isReversed)
+            {
+                std::reverse(part.points.begin(), part.points.end());
+            }
+            part.value = getPolylineLength(part.points);
+            pieces.push_back(std::move(part));
+        }
+    };
+
     for (int i = 0; i < int(chains.size()); ++i)
     {
         if (usedChains[i])
@@ -1279,11 +1525,11 @@ std::vector<PDFAutoTakeoffPiece> PDFAutoTakeoff::joinLines(const std::vector<std
         // Start at an end without a bridge
         if (bridges[i][0] < 0)
         {
-            pieces.push_back(assemble(i, true));
+            addRun(i, true);
         }
         else if (bridges[i][1] < 0)
         {
-            pieces.push_back(assemble(i, false));
+            addRun(i, false);
         }
     }
 
@@ -1292,11 +1538,162 @@ std::vector<PDFAutoTakeoffPiece> PDFAutoTakeoff::joinLines(const std::vector<std
         if (!usedChains[i])
         {
             // Bridged chains going around
-            pieces.push_back(assemble(i, true));
+            addRun(i, true);
         }
     }
 
     return pieces;
+}
+
+bool PDFAutoTakeoff::isDashedRun(const PDFAutoTakeoffPiece& piece)
+{
+    if (piece.gapCount <= 0 || piece.gapLength < 0.1 * piece.value)
+    {
+        return false;
+    }
+
+    return piece.gapCount >= 2 || piece.value - piece.gapLength <= 8.0 * piece.gapLength;
+}
+
+bool PDFAutoTakeoff::isAlong(const std::vector<QPointF>& points,
+                             bool isClosed,
+                             const std::vector<QPointF>& otherPoints,
+                             bool isOtherClosed,
+                             PDFReal distance)
+{
+    using Helper = PDFAutoTakeoffHelper;
+
+    if (points.size() < 2 || otherPoints.size() < 2)
+    {
+        return false;
+    }
+
+    const PDFReal length = getPolylineLength(points, isClosed);
+    if (length <= 0.0)
+    {
+        return false;
+    }
+
+    auto isNear = [&](const QPointF& point)
+    {
+        const size_t count = isOtherClosed ? otherPoints.size() : otherPoints.size() - 1;
+        for (size_t i = 0; i < count; ++i)
+        {
+            if (Helper::getSegmentDistance(point, otherPoints[i], otherPoints[(i + 1) % otherPoints.size()]) <= distance)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    // Samples along the polyline, at most 2 units of the page apart for short
+    // lines and 64 samples for long ones
+    const PDFReal step = qMax(length / 64.0, qMin(2.0, length / 8.0));
+    int sampleCount = 0;
+    int nearCount = 0;
+    const size_t count = isClosed ? points.size() : points.size() - 1;
+    for (size_t i = 0; i < count; ++i)
+    {
+        const QPointF a = points[i];
+        const QPointF b = points[(i + 1) % points.size()];
+        const PDFReal segmentLength = std::hypot(b.x() - a.x(), b.y() - a.y());
+        const int steps = qMax(1, int(std::ceil(segmentLength / step)));
+        for (int j = (i == 0 ? 0 : 1); j <= steps; ++j)
+        {
+            ++sampleCount;
+            if (isNear(a + (b - a) * (PDFReal(j) / PDFReal(steps))))
+            {
+                ++nearCount;
+            }
+        }
+    }
+
+    return sampleCount > 0 && nearCount >= 0.9 * sampleCount;
+}
+
+int PDFAutoTakeoff::markSecondLines(std::vector<PDFAutoTakeoffPiece>& pieces, PDFReal distance)
+{
+    // The longest runs first, a run is the second line of a longer one
+    std::vector<size_t> order(pieces.size());
+    std::iota(order.begin(), order.end(), size_t(0));
+    std::stable_sort(order.begin(), order.end(), [&](size_t l, size_t r) { return pieces[l].value > pieces[r].value; });
+
+    std::vector<QRectF> rects;
+    rects.reserve(pieces.size());
+    for (const PDFAutoTakeoffPiece& piece : pieces)
+    {
+        rects.push_back(piece.getBoundingRect());
+    }
+
+    int count = 0;
+    for (size_t i = 1; i < order.size(); ++i)
+    {
+        PDFAutoTakeoffPiece& piece = pieces[order[i]];
+        piece.isSecondLine = false;
+        for (size_t j = 0; j < i; ++j)
+        {
+            const PDFAutoTakeoffPiece& longer = pieces[order[j]];
+            if (longer.isSecondLine || !PDFAutoTakeoffHelper::isInside(rects[order[i]], rects[order[j]], distance))
+            {
+                continue;
+            }
+
+            if (isAlong(piece.points, piece.isClosed, longer.points, longer.isClosed, distance))
+            {
+                piece.isSecondLine = true;
+                ++count;
+                break;
+            }
+        }
+    }
+
+    return count;
+}
+
+int PDFAutoTakeoff::markMeasuredPieces(PDFAutoTakeoffProposals& proposals, const PDFDocument* document, PDFReal tolerance)
+{
+    using Helper = PDFAutoTakeoffHelper;
+
+    int count = 0;
+    if (!document)
+    {
+        return count;
+    }
+
+    std::map<PDFInteger, std::vector<Helper::MarkupGeometry>> markups;
+    for (PDFAutoTakeoffProposal& proposal : proposals)
+    {
+        auto it = markups.find(proposal.pageIndex);
+        if (it == markups.end())
+        {
+            it = markups.emplace(proposal.pageIndex, Helper::getMarkupGeometry(document, proposal.pageIndex)).first;
+        }
+
+        const bool isArea = proposal.kind == PDFAutoTakeoffKind::Area;
+        for (PDFAutoTakeoffPiece& piece : proposal.pieces)
+        {
+            piece.isMeasured = false;
+            const QRectF rect = piece.getBoundingRect();
+            for (const Helper::MarkupGeometry& markup : it->second)
+            {
+                // An area is measured by a polygon of its size, a run by a line or a polyline along it
+                if (isArea != markup.isClosed || !Helper::isInside(rect, markup.rect, tolerance) || (isArea && !Helper::isInside(markup.rect, rect, 2.0 * tolerance)))
+                {
+                    continue;
+                }
+
+                if (isAlong(piece.points, isArea || piece.isClosed, markup.points, markup.isClosed, tolerance))
+                {
+                    piece.isMeasured = true;
+                    ++count;
+                    break;
+                }
+            }
+        }
+    }
+
+    return count;
 }
 
 std::vector<PDFAutoTakeoffPiece> PDFAutoTakeoff::uniteFills(const std::vector<std::vector<QPolygonF>>& fills,

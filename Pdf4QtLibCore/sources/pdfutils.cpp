@@ -31,6 +31,8 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QStandardPaths>
+#include <QLocale>
+#include <QRegularExpression>
 #include "pdfdbgheap.h"
 
 #include <jpeglib.h>
@@ -581,6 +583,40 @@ bool PDFClosedIntervalSet::overlapsOrAdjacent(ClosedInterval a, ClosedInterval b
     // b1 <= a2 + 1, because we can have intervals [1,2], [3,4] - these should be merged
 
     return b.first <= a.second + 1;
+}
+
+bool PDFStringUtils::parseNumber(const QString& text, PDFReal& number)
+{
+    const QString trimmed = text.trimmed();
+    bool ok = false;
+    PDFReal value = trimmed.toDouble(&ok);
+
+    if (!ok && trimmed.contains(QChar(',')))
+    {
+        static const QRegularExpression thousandsExpression(QStringLiteral("^[+-]?[1-9]\\d{0,2}(?:,\\d{3})+(?:\\.\\d*)?$"));
+        const bool isSingleComma = trimmed.count(QChar(',')) == 1 && !trimmed.contains(QChar('.'));
+        const bool isDecimalCommaLocale = QLocale().decimalPoint() == QLatin1String(",");
+
+        if (thousandsExpression.match(trimmed).hasMatch() && !(isSingleComma && isDecimalCommaLocale))
+        {
+            value = QString(trimmed).remove(QChar(',')).toDouble(&ok);
+        }
+        else if (isSingleComma)
+        {
+            value = QString(trimmed).replace(QChar(','), QChar('.')).toDouble(&ok);
+        }
+    }
+
+    if (!ok)
+    {
+        value = QLocale().toDouble(trimmed, &ok);
+    }
+
+    if (ok)
+    {
+        number = value;
+    }
+    return ok;
 }
 
 bool PDFStringUtils::isNaturallyLess(const QString& left, const QString& right)

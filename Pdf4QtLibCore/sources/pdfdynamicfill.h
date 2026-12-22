@@ -162,7 +162,18 @@ public:
         PDFDynamicFillRegion region;
         QRectF window;      ///< Last window used by the search (page coordinates)
         size_t polylineCount = 0; ///< Count of the polylines of the last window
+        size_t ignoredIslandCount = 0;      ///< Count of the islands of the area, which are not cut out, because they are too small
+        PDFReal ignoredIslandArea = 0.0;    ///< Area of these islands (square page units), it is a part of the area of the region
     };
+
+    /// Smallest island cut out of an area on a sheet of the scale: islands of
+    /// 25 square feet on the ground (a landscape island, a column are larger,
+    /// a pole base, a symbol and a label drawn by lines are smaller), but not
+    /// smaller than 40 and not larger than 300 square units of the page. A ratio
+    /// of the area is not used with it: a parking island is 0.1 % of a large lot.
+    /// \param scaleFactor Real length of the unit of the page in the units of the page
+    ///        (360 for 1 in = 30 ft), zero or negative if the scale is not known
+    static PDFReal getMinimalHoleArea(PDFReal scaleFactor);
 
     /// Creates the object from the vector graphics of a compiled page. Text is
     /// not included (glyphs of real fonts are not lines of the drawing).

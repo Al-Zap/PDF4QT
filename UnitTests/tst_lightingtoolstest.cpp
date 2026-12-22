@@ -139,6 +139,7 @@ private slots:
     void scheduleToolOpensSubmittalPackage();
     void scheduleCheckTool();
     void wireRunToolCreatesRun();
+    void wireRunToolDropsOfSharedFixture();
     void spaceToolCreatesSpace();
 
     void footcandleDialog();
@@ -2820,6 +2821,58 @@ void LightingToolsTest::wireRunToolCreatesRun()
     fixture.click(fixture.activeTool(), QPointF(50, 650));
     QCOMPARE(fixture.modificationCount, 2);
     QCOMPARE(LightingTableWriter::scan(fixture.document.data(), LightingTableKind::WireTakeoff).size(), size_t(2));
+}
+
+void LightingToolsTest::wireRunToolDropsOfSharedFixture()
+{
+    // Two runs of one circuit meet at a counted fixture: the fixture is one drop of the
+    // circuit, the second run does not get it back as an extra drop
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 720, 720));
+    FixtureCountEditor::createMarker(&builder, page, QPointF(360, 72), 12.0, type("A1", FixtureMarkerShape::Circle, Qt::red));
+    LightingFixture fixture(builder.build());
+
+    fixture.action("lighting_WireRunAction")->trigger();
+    LightingShapeTool* tool = fixture.activeTool();
+    QVERIFY(tool);
+
+    int offeredFixtures = -1;
+    auto acceptDialog = [&offeredFixtures](QDialog* dialog)
+    {
+        dialog->findChild<QComboBox*>("circuitComboBox")->setCurrentText("LP-3");
+        offeredFixtures = dialog->findChild<QSpinBox*>("fixturesSpinBox")->value();
+        if (QDoubleSpinBox* paperInches = dialog->findChild<QDoubleSpinBox*>("paperInchesSpinBox"))
+        {
+            paperInches->setValue(1.0);
+            dialog->findChild<QDoubleSpinBox*>("realLengthSpinBox")->setValue(10.0);
+        }
+        dialog->accept();
+    };
+
+    handleNextDialog(acceptDialog);
+    fixture.click(tool, QPointF(72, 72));
+    fixture.click(tool, QPointF(360, 72));
+    fixture.key(tool, Qt::Key_Return);
+    QCOMPARE(offeredFixtures, 1);
+
+    offeredFixtures = -1;
+    handleNextDialog(acceptDialog);
+    fixture.click(tool, QPointF(360, 72));
+    fixture.click(tool, QPointF(360, 400));
+    fixture.key(tool, Qt::Key_Return);
+    QCOMPARE(offeredFixtures, 1);
+
+    const WireRuns runs = WireTakeoff::scan(fixture.document.data());
+    QCOMPARE(runs.size(), size_t(2));
+    for (const WireRun& run : runs)
+    {
+        const PDFTakeoffItemAssignment assignment = PDFTakeoffItems::getAssignment(fixture.document.data(), run.annotation);
+        QVERIFY(std::none_of(assignment.inputs.cbegin(), assignment.inputs.cend(), [](const PDFTakeoffProperty& property) { return property.name == "Extra Drops"; }));
+    }
+
+    const PDFTakeoffCircuitTotals circuitTotals = PDFTakeoffRuns::createCircuitTotals(PDFMarkupsList::collect(fixture.document.data()));
+    QCOMPARE(circuitTotals.size(), size_t(1));
+    QCOMPARE(circuitTotals.front().drops, 1);
 }
 
 void LightingToolsTest::spaceToolCreatesSpace()

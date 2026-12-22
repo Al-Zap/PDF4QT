@@ -220,6 +220,15 @@ public:
     /// \returns true, if the annotation has been modified
     static bool setEditablePoints(PDFDocumentBuilder* builder, PDFObjectReference annotation, const std::vector<QPointF>& points);
 
+    /// Sets the cutouts (holes) of a polygon, see PDFPolygonalGeometryAnnotation::CUTOUTS_KEY.
+    /// An empty list removes them. The measured value of a measured area is recomputed
+    /// and the appearance stream is regenerated.
+    /// \param builder Document builder
+    /// \param annotation Polygon annotation
+    /// \param cutouts Cutouts, points of each of them in the page coordinates
+    /// \returns true, if the annotation is a polygon (and has been modified)
+    static bool setCutouts(PDFDocumentBuilder* builder, PDFObjectReference annotation, const std::vector<std::vector<QPointF>>& cutouts);
+
     /// Parts of an annotation, which can be removed one by one - regions marked by
     /// a text markup annotation or by a redaction, strokes of an ink annotation.
     struct Parts

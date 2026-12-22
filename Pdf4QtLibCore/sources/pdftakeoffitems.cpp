@@ -1645,13 +1645,20 @@ int PDFTakeoffItems::setInputs(PDFDocumentBuilder* builder,
                                const std::vector<PDFObjectReference>& annotations,
                                const PDFTakeoffPropertyList& inputs)
 {
-    if (!builder || !document)
+    return document ? setInputs(builder, &document->getStorage(), annotations, inputs) : 0;
+}
+
+int PDFTakeoffItems::setInputs(PDFDocumentBuilder* builder,
+                               const PDFObjectStorage* storage,
+                               const std::vector<PDFObjectReference>& annotations,
+                               const PDFTakeoffPropertyList& inputs)
+{
+    if (!builder || !storage)
     {
         return 0;
     }
 
     int count = 0;
-    const PDFObjectStorage* storage = &document->getStorage();
     for (const PDFObjectReference& annotation : annotations)
     {
         const PDFDictionary* dictionary = storage->getDictionaryFromObject(storage->getObject(annotation));

@@ -69,6 +69,7 @@ private slots:
     void test_feet_and_inches_format();
     void test_feet_and_inches_unit();
     void test_default_presets();
+    void test_edited_preset_keeps_its_ratio();
     void test_page_scales();
     void test_page_scales_persistence();
     void test_copy_document_scales();
@@ -619,6 +620,44 @@ void DimensionsTest::test_default_presets()
         QVERIFY(preset.isValid());
         QVERIFY(!preset.getName().isEmpty());
     }
+}
+
+void DimensionsTest::test_edited_preset_keeps_its_ratio()
+{
+    const DimensionScale preset(1.0, "in", 20.0, "ft", QString("Engineering 1 in = 20 ft"), QString("Site plans"));
+
+    // The same ratio written in another way is the same scale
+    QVERIFY(preset.hasSameRatio(DimensionScale(1.0, "in", 240.0, "in")));
+    QVERIFY(preset.hasSameRatio(DimensionScale(2.0, "in", 40.0, "ft")));
+    QVERIFY(!preset.hasSameRatio(DimensionScale(1.0, "in", 40.0, "ft")));
+    QVERIFY(!preset.hasSameRatio(DimensionScale()));
+
+    // The preset was opened in the scale dialog and 20 was changed to 40: it is
+    // a custom scale without a name, not the preset
+    DimensionScale edited = DimensionScale::createEdited(preset, DimensionScale(1.0, "in", 40.0, "ft", preset.getName(), preset.getDescription()));
+    QVERIFY(edited.isValid());
+    QVERIFY(edited.getName().isEmpty());
+    QVERIFY(edited.getDescription().isEmpty());
+    QVERIFY(qFuzzyCompare(edited.getScaleFactor(), 480.0));
+    QCOMPARE(edited.getDisplayName(), edited.getRatioText());
+
+    // The name in another case is still the name of the preset
+    QVERIFY(DimensionScale::createEdited(preset, DimensionScale(1.0, "in", 40.0, "ft", QString("ENGINEERING 1 IN = 20 FT"))).getName().isEmpty());
+
+    // The same ratio keeps the name, so does a scale renamed by the user
+    QCOMPARE(DimensionScale::createEdited(preset, DimensionScale(1.0, "in", 240.0, "in", preset.getName())).getName(), preset.getName());
+    QCOMPARE(DimensionScale::createEdited(preset, DimensionScale(1.0, "in", 40.0, "ft", QString("Engineering 1 in = 40 ft"))).getName(), QString("Engineering 1 in = 40 ft"));
+    QCOMPARE(DimensionScale::createEdited(DimensionScale(1.0, "in", 20.0, "ft"), DimensionScale(1.0, "in", 40.0, "ft", QString("Mine"))).getName(), QString("Mine"));
+
+    // So the preset is not overwritten by the scale of one job
+    pdfplugin::DimensionsSettingsStorage storage;
+    storage.setPresets({ preset });
+    if (!edited.getName().isEmpty())
+    {
+        storage.addPreset(edited);
+    }
+    QCOMPARE(storage.getPresets().size(), size_t(1));
+    QVERIFY(qFuzzyCompare(storage.getPresets().front().getScaleFactor(), 240.0));
 }
 
 void DimensionsTest::test_page_scales()
