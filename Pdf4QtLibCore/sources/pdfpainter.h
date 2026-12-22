@@ -302,6 +302,13 @@ public:
     /// \param maximalSize Maximal width and height of a path or subpath
     void removeLargePaths(PDFReal maximalSize);
 
+    /// Removes the vector paths lying outside of all rectangles (page coordinates), so
+    /// a part of a page with millions of paths is drawn quickly for an analysis. Images
+    /// and text stay. Clipping paths keep their subpaths in the rectangles, a clipping
+    /// path of more than 1024 points is replaced by its bounds.
+    /// \param rectangles Rectangles of the page, whose paths are kept
+    void removePathsOutside(const std::vector<QRectF>& rectangles);
+
     /// Removes the paths (also the text), whose color differs from the given color
     /// (the largest difference of the red, green and blue channels is larger than
     /// the tolerance). Paths, which are stroked or filled by the given color,
@@ -426,6 +433,10 @@ private:
                   PDFReal opacity,
                   PDFScaledImageCache* scaledImageCache,
                   const DrawContext& context) const;
+
+    /// Returns the subpaths of the path, whose bounds (transformed by the matrix and
+    /// enlarged by the margin) intersect any of the rectangles
+    static QPainterPath getSubpathsIntersecting(const QPainterPath& path, const QTransform& matrix, PDFReal margin, const std::vector<QRectF>& rectangles);
 
     struct ClipData
     {

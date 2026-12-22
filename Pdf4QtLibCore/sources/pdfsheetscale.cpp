@@ -23,6 +23,15 @@
 #include "pdfsheetscale.h"
 #include "pdfexecutionpolicy.h"
 #include "pdfrenderer.h"
+#include "pdfocrengine.h"
+#include "pdfocrpagepreparer.h"
+#include "pdfcms.h"
+#include "pdffont.h"
+#include "pdfoptionalcontent.h"
+#include "pdfcolorspaces.h"
+#include "pdfpainter.h"
+#include "pdfmeshqualitysettings.h"
+#include "pdfconstants.h"
 
 #include <QRegularExpression>
 
@@ -413,9 +422,8 @@ PDFSheetScale::Notes PDFSheetScale::findNotes(const PDFPage* page, const PDFText
                 note.rectangle = getRectangle(match.start, match.length, nullptr);
 
                 const QRectF displayed = matrix.mapRect(note.rectangle);
-                const QPointF center(displayed.center().x() / displayedRectangle.width(), displayed.center().y() / displayedRectangle.height());
-                const PDFReal right = displayed.right() / displayedRectangle.width();
-                note.isInTitleBlock = right > 0.82 || (center.x() > 0.5 && center.y() > 0.8);
+                note.isInTitleBlock = isInTitleBlock(QRectF(displayed.left() / displayedRectangle.width(), displayed.top() / displayedRectangle.height(),
+                                                            displayed.width() / displayedRectangle.width(), displayed.height() / displayedRectangle.height()));
                 notes.push_back(std::move(note));
             }
 
@@ -436,6 +444,374 @@ PDFSheetScale::Notes PDFSheetScale::findNotes(const PDFPage* page, const PDFText
 
     Notes scaleBars = findScaleBars(words);
     notes.insert(notes.end(), std::make_move_iterator(scaleBars.begin()), std::make_move_iterator(scaleBars.end()));
+    return notes;
+}
+
+bool PDFSheetScale::isInTitleBlock(const QRectF& displayedFraction)
+{
+    const QPointF center = displayedFraction.center();
+    return displayedFraction.right() > 0.82 || (center.x() > 0.5 && center.y() > 0.8);
+}
+
+std::vector<QRectF> PDFSheetScale::getRecognizedAreas()
+{
+    // Right strip of the title block and the bottom band with the titles of the drawings
+    return { QRectF(0.78, 0.0, 0.22, 1.0), QRectF(0.0, 0.75, 0.78, 0.25) };
+}
+
+QString PDFSheetScale::normalizeRecognizedText(const QString& text)
+{
+    auto isDigit = [&text](qsizetype index) { return index >= 0 && index < text.size() && text[index].isDigit(); };
+    auto isMark = [&text](qsizetype index)
+    {
+        if (index < 0 || index >= text.size())
+        {
+            return false;
+        }
+
+        switch (text[index].unicode())
+        {
+            case '\'':
+            case '"':
+            case '-':
+            case 0x2018:
+            case 0x2019:
+            case 0x201C:
+            case 0x201D:
+            case 0x2032:
+            case 0x2033:
+                return true;
+
+            default:
+                return false;
+        }
+    };
+
+    QString result = text;
+    for (qsizetype i = 0; i < text.size(); ++i)
+    {
+        const QChar character = text[i];
+        if ((character == QChar('O') || character == QChar('o') || character == QChar('Q')) && (isDigit(i - 1) || isDigit(i + 1) || isMark(i - 1) || isMark(i + 1)))
+        {
+            // 4O' is 40', O" after a dash is 0"
+            result[i] = QChar('0');
+        }
+        else if ((character == QChar('-') || character == QChar(0x2013) || character == QChar(0x2014) || character == QChar('~')) &&
+                 i > 1 && i + 1 < text.size() && text[i - 1].isSpace() && text[i + 1].isSpace() && isMark(i - 2))
+        {
+            // The equal sign of 1" = 30' is often read as a dash
+            result[i] = QChar('=');
+        }
+        else if ((character == QChar('l') || character == QChar('I') || character == QChar('|')) && isMark(i + 1) && (i == 0 || text[i - 1].isSpace() || text[i - 1] == QChar(':')))
+        {
+            // l" = 30' is 1" = 30'
+            result[i] = QChar('1');
+        }
+    }
+    return result;
+}
+
+void PDFSheetScale::joinRecognizedLines(std::vector<RecognizedLine>& lines)
+{
+    auto getRectangle = [](const RecognizedLine& line)
+    {
+        QRectF rectangle;
+        for (const RecognizedWord& word : line)
+        {
+            rectangle = rectangle.united(word.rect);
+        }
+        return rectangle;
+    };
+
+    std::sort(lines.begin(), lines.end(), [&getRectangle](const RecognizedLine& l, const RecognizedLine& r) { return getRectangle(l).left() < getRectangle(r).left(); });
+
+    bool joined = true;
+    while (joined)
+    {
+        joined = false;
+        for (size_t i = 0; i < lines.size() && !joined; ++i)
+        {
+            const QRectF first = getRectangle(lines[i]);
+            for (size_t j = 0; j < lines.size(); ++j)
+            {
+                if (i == j)
+                {
+                    continue;
+                }
+
+                // The next line starts right of the end of the first one, within two heights
+                // of the letters, and both lines have the same vertical extent (a dash or
+                // an equal sign is lower than the letters, it lies within them)
+                const QRectF second = getRectangle(lines[j]);
+                const PDFReal height = qMax(first.height(), second.height());
+                const PDFReal gap = second.left() - first.right();
+                const PDFReal overlap = qMin(first.bottom(), second.bottom()) - qMax(first.top(), second.top());
+                if (gap < -0.25 * height || gap > 2.0 * height || overlap < 0.6 * qMin(first.height(), second.height()))
+                {
+                    continue;
+                }
+
+                lines[i].insert(lines[i].end(), lines[j].begin(), lines[j].end());
+                lines.erase(lines.begin() + j);
+                joined = true;
+                break;
+            }
+        }
+    }
+}
+
+PDFSheetScale::Notes PDFSheetScale::recognizeNotes(const PDFDocument* document,
+                                                   PDFInteger pageIndex,
+                                                   PDFOCREngine* engine,
+                                                   const PDFOCRConfiguration& configuration,
+                                                   const PDFOCRResolvedModelSet& models,
+                                                   const PDFOperationControl* operationControl,
+                                                   PDFOCRError* error)
+{
+    Notes notes;
+
+    auto setError = [error](PDFOCRError value)
+    {
+        if (error)
+        {
+            *error = std::move(value);
+        }
+    };
+    setError(PDFOCRError::none());
+
+    // Tiles of 8 x 8 inches overlapping by 1.5 inch (a note lies whole in the tile of its
+    // center), paths larger than 1 inch are the lines of the drawing, not the letters
+    constexpr double TileInches = 8.0;
+    constexpr double OverlapInches = 1.5;
+    constexpr double MaximalPathInches = 1.0;
+    constexpr int MinimumInkPixels = 64;
+    constexpr qint64 MaximalAreaPixels = qint64(64) * 1000 * 1000;
+
+    const PDFCatalog* catalog = document ? document->getCatalog() : nullptr;
+    if (!engine || !catalog || pageIndex < 0 || size_t(pageIndex) >= catalog->getPageCount())
+    {
+        setError(PDFOCRError::create(PDFOCRErrorCode::InvalidConfiguration, PDFTranslationContext::tr("Invalid page or OCR engine.")));
+        return notes;
+    }
+
+    const PDFPage* page = catalog->getPage(pageIndex);
+    const double dpi = configuration.dpi > 0.0 ? configuration.dpi : 300.0;
+    const PDFOCRPageGeometry geometry = PDFOCRPagePreparer::createPageGeometry(page, dpi, dpi);
+    const QSize rasterSize = geometry.rasterSize;
+    if (rasterSize.isEmpty() || !geometry.pageToRaster.isInvertible())
+    {
+        setError(PDFOCRError::create(PDFOCRErrorCode::RasterizationFailed, PDFTranslationContext::tr("Page %1 has invalid size.").arg(pageIndex + 1)));
+        return notes;
+    }
+    const QTransform rasterToPage = geometry.pageToRaster.inverted();
+
+    // Rendering environment of the page
+    PDFOptionalContentActivity optionalContentActivity(const_cast<PDFDocument*>(document), OCUsage::View, nullptr);
+    PDFCMSGeneric cms;
+    PDFMeshQualitySettings meshQualitySettings;
+    PDFFontCache fontCache(DEFAULT_FONT_CACHE_LIMIT, DEFAULT_REALIZED_FONT_CACHE_LIMIT);
+    PDFICCProfileCache iccProfileCache;
+    PDFModifiedDocument modifiedDocument(const_cast<PDFDocument*>(document), &optionalContentActivity);
+    fontCache.setDocument(modifiedDocument);
+    iccProfileCache.setDocument(modifiedDocument);
+    PDFFontCacheShrinkGuard fontCacheGuard(&fontCache);
+
+    PDFOCRPagePreparer preparer(document, &fontCache, &iccProfileCache, &cms, &optionalContentActivity, meshQualitySettings, RendererEngine::QPainter);
+    const double userUnit = page->getUserUnit() > 0.0 && std::isfinite(page->getUserUnit()) ? page->getUserUnit() : 1.0;
+    PDFPrecompiledPage compiledPage;
+    if (PDFOCRError compileError = preparer.compileDrawing(pageIndex, &compiledPage, MaximalPathInches * 72.0 / userUnit, operationControl))
+    {
+        setError(std::move(compileError));
+        return notes;
+    }
+
+    // Only the paths of the recognized areas are drawn
+    std::vector<QRect> areaRects;
+    std::vector<QRectF> pageAreas;
+    for (const QRectF& area : getRecognizedAreas())
+    {
+        const QRect areaRect = QRectF(area.left() * rasterSize.width(), area.top() * rasterSize.height(),
+                                      area.width() * rasterSize.width(), area.height() * rasterSize.height()).toAlignedRect().intersected(QRect(QPoint(0, 0), rasterSize));
+        if (!areaRect.isEmpty())
+        {
+            areaRects.push_back(areaRect);
+            pageAreas.push_back(rasterToPage.mapRect(QRectF(areaRect)));
+        }
+    }
+    compiledPage.removePathsOutside(pageAreas);
+
+    const PDFOCREngineCapabilities capabilities = engine->getCapabilities();
+    int tileSize = qRound(dpi * TileInches);
+    if (!capabilities.maximumImageSize.isEmpty())
+    {
+        tileSize = qMin(tileSize, qMin(capabilities.maximumImageSize.width(), capabilities.maximumImageSize.height()));
+    }
+    tileSize = qMax(tileSize, 256);
+    const int overlap = qMin(qRound(dpi * OverlapInches), tileSize / 4);
+
+    // Words of the recognized lines for the scale bars (displayed page in points)
+    std::vector<Word> words;
+    const PDFReal pointsPerPixel = 72.0 / dpi;
+    for (const QRect& areaRect : areaRects)
+    {
+
+        // Drawing of a sheet with millions of paths takes seconds, the whole area is drawn
+        // at once and the tiles are cut from it (unless the area is too large)
+        QImage areaImage;
+        if (qint64(areaRect.width()) * qint64(areaRect.height()) <= MaximalAreaPixels)
+        {
+            areaImage = preparer.rasterizeDrawingTile(compiledPage, page, geometry.pageToRaster, areaRect, {});
+        }
+
+        for (PDFOCRPagePreparer::DrawingTile tile : PDFOCRPagePreparer::getDrawingTiles(areaRect.size(), tileSize, overlap))
+        {
+            if (PDFOperationControl::isOperationCancelled(operationControl))
+            {
+                setError(PDFOCRError::create(PDFOCRErrorCode::Cancelled, PDFTranslationContext::tr("Recognition was stopped.")));
+                return notes;
+            }
+
+            tile.rect.translate(areaRect.topLeft());
+            tile.core.translate(areaRect.topLeft());
+
+            const QImage tileImage = !areaImage.isNull() ? areaImage.copy(tile.rect.translated(-areaRect.topLeft()))
+                                                         : preparer.rasterizeDrawingTile(compiledPage, page, geometry.pageToRaster, tile.rect, {});
+            if (tileImage.isNull())
+            {
+                setError(PDFOCRError::create(PDFOCRErrorCode::OutOfMemory, PDFTranslationContext::tr("Not enough memory for a tile of the page %1.").arg(pageIndex + 1)));
+                return notes;
+            }
+
+            // Empty tiles are not recognized
+            int inkPixels = 0;
+            for (int y = 0; y < tileImage.height() && inkPixels < MinimumInkPixels; ++y)
+            {
+                const uchar* line = tileImage.constScanLine(y);
+                for (int x = 0; x < tileImage.width(); ++x)
+                {
+                    inkPixels += line[x] < 128 ? 1 : 0;
+                }
+            }
+            if (inkPixels < MinimumInkPixels)
+            {
+                continue;
+            }
+
+            PDFOCRRecognitionInput input;
+            input.image = tileImage;
+            input.dpi = dpi;
+            input.region = tileImage.rect();
+            input.configuration = configuration;
+            input.models = models;
+
+            const PDFOCRRecognitionOutput output = engine->recognize(input, operationControl, PDFOCRProgressCallback());
+            if (output.cancelled)
+            {
+                setError(PDFOCRError::create(PDFOCRErrorCode::Cancelled, PDFTranslationContext::tr("Recognition was stopped.")));
+                return notes;
+            }
+            if (output.error)
+            {
+                setError(output.error);
+                return notes;
+            }
+
+            // The sparse text splits a note into more lines (1" | = | 40'-0"), the words
+            // of one baseline following each other closely are joined into one line
+            std::vector<RecognizedLine> recognizedLines;
+            for (const PDFOCRRawBlock& block : output.blocks)
+            {
+                for (const PDFOCRRawLine& line : block.lines)
+                {
+                    RecognizedLine lineWords;
+                    for (const PDFOCRRawWord& word : line.words)
+                    {
+                        const QString wordText = word.text.trimmed();
+                        if (!wordText.isEmpty() && word.rect.isValid())
+                        {
+                            lineWords.push_back({ wordText, word.rect.translated(tile.rect.topLeft()) });
+                        }
+                    }
+                    if (!lineWords.empty())
+                    {
+                        recognizedLines.push_back(std::move(lineWords));
+                    }
+                }
+            }
+            joinRecognizedLines(recognizedLines);
+
+            for (const RecognizedLine& recognizedLine : recognizedLines)
+            {
+                // Text of the line and the raster rectangles of its words
+                QString text;
+                std::vector<std::pair<qsizetype, QRectF>> lineWords;
+                for (const RecognizedWord& word : recognizedLine)
+                {
+                    if (!text.isEmpty())
+                    {
+                        text += QChar(' ');
+                    }
+                    lineWords.emplace_back(text.size(), word.rect);
+                    text += word.text;
+                }
+
+                // A line belongs to the tile of the center of its first word
+                if (lineWords.empty() || !QRectF(tile.core).contains(lineWords.front().second.center()))
+                {
+                    continue;
+                }
+
+                text = normalizeRecognizedText(text);
+                auto getRasterRectangle = [&](qsizetype start, qsizetype length)
+                {
+                    QRectF rectangle;
+                    for (size_t i = 0; i < lineWords.size(); ++i)
+                    {
+                        const qsizetype wordStart = lineWords[i].first;
+                        const qsizetype wordEnd = (i + 1 < lineWords.size()) ? lineWords[i + 1].first - 1 : text.size();
+                        if (wordStart < start + length && start < wordEnd)
+                        {
+                            rectangle = rectangle.united(lineWords[i].second);
+                        }
+                    }
+                    return rectangle;
+                };
+
+                for (Match& match : parseMatches(text))
+                {
+                    Note note = std::move(match.note);
+                    const QRectF noteRectangle = getRasterRectangle(match.start, match.length);
+                    note.rectangle = rasterToPage.mapRect(noteRectangle);
+                    note.isRecognized = true;
+                    note.isInTitleBlock = isInTitleBlock(QRectF(noteRectangle.left() / rasterSize.width(), noteRectangle.top() / rasterSize.height(),
+                                                                noteRectangle.width() / rasterSize.width(), noteRectangle.height() / rasterSize.height()));
+                    notes.push_back(std::move(note));
+                }
+
+                for (size_t i = 0; i < lineWords.size(); ++i)
+                {
+                    const qsizetype wordEnd = (i + 1 < lineWords.size()) ? lineWords[i + 1].first - 1 : text.size();
+                    Word word;
+                    word.text = text.mid(lineWords[i].first, wordEnd - lineWords[i].first);
+                    word.rectangle = rasterToPage.mapRect(lineWords[i].second);
+                    const QRectF& rect = lineWords[i].second;
+                    word.displayedRectangle = QRectF(rect.left() * pointsPerPixel, rect.top() * pointsPerPixel, rect.width() * pointsPerPixel, rect.height() * pointsPerPixel);
+
+                    // The height of the digits is about 70 % of the font size
+                    word.fontSize = word.displayedRectangle.height() / 0.7;
+                    word.isHorizontal = true;
+                    words.push_back(std::move(word));
+                }
+            }
+        }
+    }
+
+    Notes scaleBars = findScaleBars(words);
+    for (Note& note : scaleBars)
+    {
+        note.isRecognized = true;
+        notes.push_back(std::move(note));
+    }
     return notes;
 }
 

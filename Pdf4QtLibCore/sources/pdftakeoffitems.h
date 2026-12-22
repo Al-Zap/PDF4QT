@@ -142,6 +142,35 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFTakeoffItemLibrary
     QByteArray toJson() const;
     static PDFTakeoffItemLibrary fromJson(const QByteArray& data, bool* ok = nullptr);
 
+    /// Creates the table of the items (header + one row for each item) for a
+    /// spreadsheet: Folder, Name, Kind, Unit, Color, Assembly, Description and a
+    /// column for each property of the items ("Depth (in)"). The table can be
+    /// edited in Excel and imported again by \ref fromTable.
+    /// \param estimateLibrary Price library (names of the linked assemblies), can be nullptr
+    std::vector<QStringList> toTable(const PDFEstimateLibrary* estimateLibrary) const;
+
+    /// Reads the items from a table of a spreadsheet (Excel or CSV, the first
+    /// rows are searched for the header). Columns are found by their captions:
+    /// Name (Item, Takeoff Item, Description when there is no name), Folder
+    /// (Category, Group, Path), Kind (Type: count / each, length / linear / LF,
+    /// area / SF), Unit (EA, LF, SF decide the kind, when there is no kind),
+    /// Color (#rrggbb or a color name), Assembly (name of an assembly of the price
+    /// library), Description, Shape and Size of the markers. Every other column is
+    /// a property of the items ("Depth (in)" = property Depth in inches, values
+    /// starting with = are formulas). Items get ids derived from their folder and
+    /// name, so a table imported again replaces nothing and adds no copies.
+    /// \param rows Rows of the table
+    /// \param estimateLibrary Price library (assemblies are linked by the name), can be nullptr
+    /// \param errorMessage Error, if the table has no column of the names
+    /// \param skippedRows Count of the rows without a name or repeating an item
+    static PDFTakeoffItemLibrary fromTable(const std::vector<QStringList>& rows,
+                                           const PDFEstimateLibrary* estimateLibrary,
+                                           QString* errorMessage = nullptr,
+                                           int* skippedRows = nullptr);
+
+    /// Returns the id of an item imported from a table (derived from its folder and name)
+    static QString getTableItemId(const QString& folder, const QString& name);
+
     /// Returns the path of the file of the takeoff items of the user
     static QString getDefaultFileName();
 

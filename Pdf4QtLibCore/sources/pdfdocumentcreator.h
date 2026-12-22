@@ -28,6 +28,7 @@
 #include "pdfdocument.h"
 #include "pdfoperationcontrol.h"
 #include "pdfutils.h"
+#include "pdfcadimport.h"
 
 #include <QSizeF>
 #include <QJsonObject>
@@ -91,6 +92,9 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFDocumentCreatorSettings
     /// Time limit of the conversion of one Office file, in seconds
     int officeTimeoutSeconds = 300;
 
+    /// Settings of the CAD drawings (DXF, DWG)
+    PDFCadImportSettings cad;
+
     /// Returns the size of the paper (portrait) in points, invalid size for FitImage
     static QSizeF getPaperSize(PageSize pageSize);
 
@@ -128,7 +132,8 @@ public:
         Image,
         Word,
         Excel,
-        PowerPoint
+        PowerPoint,
+        Cad         ///< AutoCAD drawings (DXF, DWG)
     };
 
     struct Result
@@ -163,6 +168,12 @@ public:
 
     /// Converts an Office file into a PDF document
     PDFOperationResult createOfficeDocument(const QString& fileName, PDFDocument* document, const PDFOperationControl* operationControl) const;
+
+    /// Creates a document of a CAD drawing (DXF; DWG by the ODA File Converter)
+    PDFOperationResult createCadDocument(const QString& fileName, PDFDocument* document, QStringList* warnings, const PDFOperationControl* operationControl) const;
+
+    /// Returns the extensions (lower case, without the dot) of the CAD drawings
+    static QStringList getCadExtensions();
 
     /// Returns the kind of the file (by its extension)
     static FileKind getFileKind(const QString& fileName);

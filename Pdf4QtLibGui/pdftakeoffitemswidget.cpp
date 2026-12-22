@@ -34,6 +34,8 @@
 #include "pdfwidgetutils.h"
 #include "pdfcatalog.h"
 #include "pdfutils.h"
+#include "pdfpricelist.h"
+#include "pdfxlsxwriter.h"
 
 #include <QAction>
 #include <QApplication>
@@ -62,9 +64,11 @@
 #include <QToolButton>
 #include <QStyle>
 #include <QTableWidget>
+#include <QTimer>
 #include <QTreeWidget>
 #include <QTreeWidgetItemIterator>
 
+#include <algorithm>
 #include <functional>
 #include <set>
 
@@ -112,7 +116,43 @@ public:
 
     /// Creates the tree item of the takeoff item
     static QTreeWidgetItem* createTreeItem(const pdf::PDFTakeoffItem& item, const pdf::PDFEstimateLibrary* estimateLibrary);
+
+    /// Formats a quantity for the tree: thousands separated, decimals only for small values ("1,250", "12.5", "0.75")
+    static QString formatQuantity(pdf::PDFReal value);
+
+    /// Formats the totals by their units ("727 ft", "120 ft + 15 m")
+    static QString formatTotals(const std::map<QString, pdf::PDFReal>& totals);
 };
+
+QString PDFTakeoffItemsWidgetHelper::formatQuantity(pdf::PDFReal value)
+{
+    const pdf::PDFReal absoluteValue = qAbs(value);
+    const int decimals = absoluteValue >= 100.0 ? 0 : (absoluteValue >= 10.0 ? 1 : 2);
+    QString text = QLocale().toString(value, 'f', decimals);
+    const QString decimalPoint = QLocale().decimalPoint();
+    if (decimals > 0 && text.contains(decimalPoint))
+    {
+        while (text.endsWith(QChar('0')))
+        {
+            text.chop(1);
+        }
+        if (text.endsWith(decimalPoint))
+        {
+            text.chop(decimalPoint.size());
+        }
+    }
+    return text;
+}
+
+QString PDFTakeoffItemsWidgetHelper::formatTotals(const std::map<QString, pdf::PDFReal>& totals)
+{
+    QStringList parts;
+    for (const auto& [unit, total] : totals)
+    {
+        parts << (unit.isEmpty() ? formatQuantity(total) : QString("%1 %2").arg(formatQuantity(total), unit));
+    }
+    return parts.join(QLatin1String(" + "));
+}
 
 void PDFTakeoffItemsWidgetHelper::drawSymbol(QPainter* painter, const QRectF& rect, const pdf::PDFTakeoffItem& item)
 {
@@ -1180,9 +1220,12 @@ PDFTakeoffItemsWidget::PDFTakeoffItemsWidget(PDFProgramController* programContro
 
     m_treeWidget = new QTreeWidget(this);
     m_treeWidget->setObjectName("takeoffItemsTreeWidget");
-    m_treeWidget->setHeaderLabels({ tr("Item"), tr("Kind") });
+    m_treeWidget->setHeaderLabels({ tr("Item"), tr("Kind"), tr("Quantity") });
     m_treeWidget->header()->setSectionResizeMode(0, QHeaderView::Stretch);
     m_treeWidget->header()->setStretchLastSection(false);
+    m_treeWidget->headerItem()->setTextAlignment(QuantityColumn, Qt::AlignRight | Qt::AlignVCenter);
+    m_treeWidget->headerItem()->setToolTip(QuantityColumn, tr("Quantity of the item in this document: the count of its markers, "
+                                                               "the measured length or area of its markups (with the typical multipliers)"));
     m_treeWidget->setContextMenuPolicy(Qt::CustomContextMenu);
     m_treeWidget->setToolTip(tr("Double click an item to draw it: a count item places a marker by each click, "
                                 "a length or an area item starts the measuring tool"));
@@ -1265,6 +1308,42 @@ PDFTakeoffItemsWidget::PDFTakeoffItemsWidget(PDFProgramController* programContro
     activeLayout->addWidget(m_activeLabel, 1);
     activeLayout->addWidget(m_stopButton);
 
+    // Ways to draw the active length or area item (polygon, rectangle, dynamic fill...)
+    m_drawModesWidget = new QWidget(this);
+    m_drawModesWidget->setObjectName("takeoffDrawModesWidget");
+    QHBoxLayout* drawModesLayout = new QHBoxLayout(m_drawModesWidget);
+    drawModesLayout->setContentsMargins(0, 0, 0, 0);
+    drawModesLayout->setSpacing(2);
+    m_drawModesWidget->setVisible(false);
+
+    // Library without items: the first steps are offered instead of an empty tree
+    m_emptyLibraryWidget = new QWidget(this);
+    m_emptyLibraryWidget->setObjectName("takeoffEmptyLibraryWidget");
+    {
+        QVBoxLayout* emptyLayout = new QVBoxLayout(m_emptyLibraryWidget);
+        emptyLayout->setContentsMargins(8, 16, 8, 16);
+        QLabel* emptyLabel = new QLabel(tr("<b>No takeoff items yet.</b><br>Takeoff items are the things you count and measure (poles, conduit, trench, paving). "
+                                           "Pick one, then click on the sheet: counts, lengths and areas are summed per item and priced in the estimate."), m_emptyLibraryWidget);
+        emptyLabel->setWordWrap(true);
+        QPushButton* starterButton = new QPushButton(tr("Load Starter Library..."), m_emptyLibraryWidget);
+        starterButton->setObjectName("takeoffEmptyStarterButton");
+        starterButton->setToolTip(tr("Site lighting and electrical items with their assemblies and prices, ready to draw"));
+        QPushButton* newItemButton = new QPushButton(tr("Create an Item..."), m_emptyLibraryWidget);
+        newItemButton->setObjectName("takeoffEmptyNewItemButton");
+        QPushButton* exampleButton = new QPushButton(tr("Add Example Items"), m_emptyLibraryWidget);
+        exampleButton->setObjectName("takeoffEmptyExampleButton");
+        connect(starterButton, &QPushButton::clicked, this, &PDFTakeoffItemsWidget::showTemplates);
+        connect(newItemButton, &QPushButton::clicked, this, [this]() { newItem(QString()); });
+        connect(exampleButton, &QPushButton::clicked, this, &PDFTakeoffItemsWidget::loadExample);
+        emptyLayout->addWidget(emptyLabel);
+        emptyLayout->addSpacing(8);
+        emptyLayout->addWidget(starterButton);
+        emptyLayout->addWidget(newItemButton);
+        emptyLayout->addWidget(exampleButton);
+        emptyLayout->addStretch(1);
+    }
+    m_emptyLibraryWidget->setVisible(false);
+
     QHBoxLayout* buttonsLayout = new QHBoxLayout();
     buttonsLayout->setContentsMargins(0, 0, 0, 0);
     buttonsLayout->addWidget(m_drawButton);
@@ -1279,7 +1358,15 @@ PDFTakeoffItemsWidget::PDFTakeoffItemsWidget(PDFProgramController* programContro
     layout->addWidget(m_searchEdit);
     layout->addLayout(buttonsLayout);
     layout->addWidget(m_treeWidget, 1);
+    layout->addWidget(m_emptyLibraryWidget, 1);
     layout->addLayout(activeLayout);
+    layout->addWidget(m_drawModesWidget);
+
+    // Quantities are collected once after a series of changes (each click of a count places a marker)
+    m_quantityTimer = new QTimer(this);
+    m_quantityTimer->setSingleShot(true);
+    m_quantityTimer->setInterval(150);
+    connect(m_quantityTimer, &QTimer::timeout, this, &PDFTakeoffItemsWidget::updateQuantities);
 
     connect(m_searchEdit, &QLineEdit::textChanged, this, &PDFTakeoffItemsWidget::updateTree);
     connect(m_treeWidget, &QTreeWidget::currentItemChanged, this, &PDFTakeoffItemsWidget::updateActions);
@@ -1335,6 +1422,220 @@ void PDFTakeoffItemsWidget::setDocument(const pdf::PDFModifiedDocument& document
 
     updateDocumentItems();
     updateActions();
+
+    // Quantities of the items follow the markups. Collecting the markups of all pages
+    // on every edit of a large plan set would slow down the editing while the panel is
+    // hidden, so the quantities are collected when it is shown again.
+    if (!m_document)
+    {
+        m_quantityTimer->stop();
+        m_quantitiesPending = false;
+        if (!m_quantities.empty())
+        {
+            m_quantities.clear();
+            applyQuantities();
+        }
+    }
+    else if (parentWidget() && !isVisible())
+    {
+        m_quantityTimer->stop();
+        m_quantitiesPending = true;
+    }
+    else
+    {
+        m_quantityTimer->start();
+    }
+}
+
+void PDFTakeoffItemsWidget::showEvent(QShowEvent* event)
+{
+    BaseClass::showEvent(event);
+
+    if (m_quantitiesPending)
+    {
+        updateQuantities();
+    }
+}
+
+void PDFTakeoffItemsWidget::updateQuantities()
+{
+    m_quantityTimer->stop();
+    m_quantitiesPending = false;
+
+    std::map<QString, ItemQuantity> quantities;
+    for (const pdf::PDFMarkupsListItem& markup : pdf::PDFMarkupsList::collect(m_document))
+    {
+        if (markup.takeoffItemId.isEmpty())
+        {
+            continue;
+        }
+
+        // Typical multiplier - the markup counts so many times (as in the takeoff summary)
+        const int multiplier = std::max(markup.multiplier, 1);
+        ItemQuantity& quantity = quantities[markup.takeoffItemId];
+        quantity.count += multiplier;
+        ++quantity.markupCount;
+        quantity.hasMultiplier = quantity.hasMultiplier || multiplier != 1;
+        quantity.pages.insert(markup.pageIndex);
+        if (markup.hasLength())
+        {
+            quantity.lengths[markup.lengthUnit] += markup.length * multiplier;
+        }
+        if (markup.hasArea())
+        {
+            quantity.areas[markup.areaUnit] += markup.area * multiplier;
+        }
+    }
+
+    m_quantities = std::move(quantities);
+    applyQuantities();
+}
+
+const pdf::PDFTakeoffItem* PDFTakeoffItemsWidget::findItem(const QString& itemId) const
+{
+    if (const pdf::PDFTakeoffItem* item = m_library.findItem(itemId))
+    {
+        return item;
+    }
+
+    auto it = std::find_if(m_documentItems.cbegin(), m_documentItems.cend(), [&itemId](const pdf::PDFTakeoffItem& item) { return item.id == itemId; });
+    return it != m_documentItems.cend() ? &*it : nullptr;
+}
+
+QString PDFTakeoffItemsWidget::getQuantityText(const QString& itemId) const
+{
+    auto it = m_quantities.find(itemId);
+    if (it == m_quantities.cend())
+    {
+        return QString();
+    }
+
+    const ItemQuantity& quantity = it->second;
+    const pdf::PDFTakeoffItem* item = findItem(itemId);
+    const pdf::PDFTakeoffItemKind kind = item ? item->kind : pdf::PDFTakeoffItemKind::Count;
+
+    // Markups of a length or an area item without a scale have no measured value, they are counted
+    if (kind == pdf::PDFTakeoffItemKind::Length && !quantity.lengths.empty())
+    {
+        return PDFTakeoffItemsWidgetHelper::formatTotals(quantity.lengths);
+    }
+    if (kind == pdf::PDFTakeoffItemKind::Area && !quantity.areas.empty())
+    {
+        return PDFTakeoffItemsWidgetHelper::formatTotals(quantity.areas);
+    }
+    return QLocale().toString(quantity.count);
+}
+
+void PDFTakeoffItemsWidget::applyQuantities()
+{
+    // Totals of a folder are shown only when all its items with a quantity have the same kind and unit
+    struct FolderTotal
+    {
+        QString unitKey;
+        bool isMixed = false;
+        pdf::PDFReal total = 0.0;
+        QString unit;
+    };
+    std::map<QTreeWidgetItem*, FolderTotal> folderTotals;
+
+    for (QTreeWidgetItemIterator it(m_treeWidget); *it; ++it)
+    {
+        QTreeWidgetItem* treeItem = *it;
+        const QString itemId = treeItem->data(0, PDFTakeoffItemsWidgetHelper::ItemIdRole).toString();
+        treeItem->setTextAlignment(QuantityColumn, Qt::AlignRight | Qt::AlignVCenter);
+        if (itemId.isEmpty())
+        {
+            continue;
+        }
+
+        const QString text = getQuantityText(itemId);
+        treeItem->setText(QuantityColumn, text);
+
+        auto quantityIt = m_quantities.find(itemId);
+        if (quantityIt == m_quantities.cend())
+        {
+            treeItem->setToolTip(QuantityColumn, tr("No markup of this item in the document"));
+            continue;
+        }
+
+        const ItemQuantity& quantity = quantityIt->second;
+        QStringList toolTip;
+        const QString markupsText = quantity.markupCount == 1 ? tr("1 markup") : tr("%1 markups").arg(quantity.markupCount);
+        const QString sheetsText = quantity.pages.size() == 1 ? tr("on 1 sheet") : tr("on %1 sheets").arg(quantity.pages.size());
+        toolTip << QString("%1 %2").arg(markupsText, sheetsText);
+        if (quantity.hasMultiplier)
+        {
+            toolTip << tr("Count with the typical multipliers: %1").arg(quantity.count);
+        }
+        if (!quantity.lengths.empty())
+        {
+            toolTip << tr("Length: %1").arg(PDFTakeoffItemsWidgetHelper::formatTotals(quantity.lengths));
+        }
+        if (!quantity.areas.empty())
+        {
+            toolTip << tr("Area: %1").arg(PDFTakeoffItemsWidgetHelper::formatTotals(quantity.areas));
+        }
+        toolTip << tr("Right click > Select Markups of Item shows them");
+        treeItem->setToolTip(QuantityColumn, toolTip.join(QChar('\n')));
+
+        // Folder totals of the same kind and unit
+        const pdf::PDFTakeoffItem* item = findItem(itemId);
+        const pdf::PDFTakeoffItemKind kind = item ? item->kind : pdf::PDFTakeoffItemKind::Count;
+        QString unit;
+        pdf::PDFReal value = quantity.count;
+        if (kind == pdf::PDFTakeoffItemKind::Length && quantity.lengths.size() == 1)
+        {
+            unit = quantity.lengths.begin()->first;
+            value = quantity.lengths.begin()->second;
+        }
+        else if (kind == pdf::PDFTakeoffItemKind::Area && quantity.areas.size() == 1)
+        {
+            unit = quantity.areas.begin()->first;
+            value = quantity.areas.begin()->second;
+        }
+        const bool hasSingleValue = kind == pdf::PDFTakeoffItemKind::Count || !unit.isEmpty();
+        const QString unitKey = QString("%1/%2").arg(int(kind)).arg(unit);
+
+        for (QTreeWidgetItem* parent = treeItem->parent(); parent; parent = parent->parent())
+        {
+            auto [folderIt, isNew] = folderTotals.try_emplace(parent);
+            FolderTotal& folderTotal = folderIt->second;
+            if (isNew)
+            {
+                folderTotal.unitKey = unitKey;
+                folderTotal.unit = unit;
+            }
+            folderTotal.isMixed = folderTotal.isMixed || !hasSingleValue || folderTotal.unitKey != unitKey;
+            folderTotal.total += value;
+        }
+    }
+
+    for (QTreeWidgetItemIterator it(m_treeWidget); *it; ++it)
+    {
+        QTreeWidgetItem* treeItem = *it;
+        if (!treeItem->data(0, PDFTakeoffItemsWidgetHelper::ItemIdRole).toString().isEmpty())
+        {
+            continue;
+        }
+
+        auto folderIt = folderTotals.find(treeItem);
+        if (folderIt == folderTotals.cend() || folderIt->second.isMixed)
+        {
+            treeItem->setText(QuantityColumn, QString());
+            treeItem->setToolTip(QuantityColumn, folderIt != folderTotals.cend() ? tr("The items of the folder have different kinds or units") : QString());
+            continue;
+        }
+
+        const FolderTotal& folderTotal = folderIt->second;
+        const QString total = PDFTakeoffItemsWidgetHelper::formatQuantity(folderTotal.total);
+        treeItem->setText(QuantityColumn, folderTotal.unit.isEmpty() ? total : QString("%1 %2").arg(total, folderTotal.unit));
+        treeItem->setToolTip(QuantityColumn, tr("Total of the items of the folder"));
+        QFont font = treeItem->font(QuantityColumn);
+        font.setBold(true);
+        treeItem->setFont(QuantityColumn, font);
+    }
+
+    m_treeWidget->resizeColumnToContents(QuantityColumn);
 }
 
 void PDFTakeoffItemsWidget::updateDocumentItems()
@@ -1355,26 +1656,51 @@ void PDFTakeoffItemsWidget::updateDocumentItems()
     }
 }
 
-void PDFTakeoffItemsWidget::setMeasureActions(QAction* lengthAction, QAction* areaAction)
+void PDFTakeoffItemsWidget::setMeasureActions(std::vector<QAction*> lengthActions, std::vector<QAction*> areaActions)
 {
-    for (QAction* action : { m_lengthAction, m_areaAction })
+    for (const std::vector<QAction*>* actions : { &m_lengthActions, &m_areaActions })
     {
-        if (action)
+        for (QAction* action : *actions)
         {
             disconnect(action, &QAction::toggled, this, &PDFTakeoffItemsWidget::onMeasureActionToggled);
         }
     }
 
-    m_lengthAction = lengthAction;
-    m_areaAction = areaAction;
+    auto removeNull = [](std::vector<QAction*>& actions) { actions.erase(std::remove(actions.begin(), actions.end(), nullptr), actions.end()); };
+    removeNull(lengthActions);
+    removeNull(areaActions);
+    m_lengthActions = std::move(lengthActions);
+    m_areaActions = std::move(areaActions);
 
-    for (QAction* action : { m_lengthAction, m_areaAction })
+    for (const std::vector<QAction*>* actions : { &m_lengthActions, &m_areaActions })
     {
-        if (action)
+        for (QAction* action : *actions)
         {
             connect(action, &QAction::toggled, this, &PDFTakeoffItemsWidget::onMeasureActionToggled);
         }
     }
+
+    updateDrawModes();
+}
+
+const std::vector<QAction*>& PDFTakeoffItemsWidget::getMeasureActions(pdf::PDFTakeoffItemKind kind) const
+{
+    static const std::vector<QAction*> noActions;
+    switch (kind)
+    {
+        case pdf::PDFTakeoffItemKind::Length:
+            return m_lengthActions;
+        case pdf::PDFTakeoffItemKind::Area:
+            return m_areaActions;
+        default:
+            return noActions;
+    }
+}
+
+bool PDFTakeoffItemsWidget::isAnyMeasureActionChecked(pdf::PDFTakeoffItemKind kind) const
+{
+    const std::vector<QAction*>& actions = getMeasureActions(kind);
+    return std::any_of(actions.cbegin(), actions.cend(), [](QAction* action) { return action->isChecked(); });
 }
 
 void PDFTakeoffItemsWidget::setLibrary(pdf::PDFTakeoffItemLibrary library)
@@ -1472,15 +1798,18 @@ bool PDFTakeoffItemsWidget::activateItem(const QString& itemId)
         case pdf::PDFTakeoffItemKind::Length:
         case pdf::PDFTakeoffItemKind::Area:
         {
-            QAction* action = item->kind == pdf::PDFTakeoffItemKind::Length ? m_lengthAction : m_areaAction;
+            const std::vector<QAction*>& actions = getMeasureActions(item->kind);
+            QAction* action = !actions.empty() ? actions.front() : nullptr;
             if (!action || !action->isEnabled())
             {
                 QMessageBox::information(this, tr("Takeoff Items"), tr("The measuring tools are not available. Turn on the Dimensions plugin in the settings."));
                 return false;
             }
 
+            // A tool of the kind already chosen by the user (a rectangle, dynamic fill)
+            // stays, otherwise the default tool of the kind starts
             m_activeItemId = item->id;
-            if (!action->isChecked())
+            if (!isAnyMeasureActionChecked(item->kind))
             {
                 action->trigger();
             }
@@ -1516,11 +1845,14 @@ void PDFTakeoffItemsWidget::deactivate()
         {
             toolManager->setActiveTool(nullptr);
         }
-        else if (QAction* action = kind == pdf::PDFTakeoffItemKind::Length ? m_lengthAction : (kind == pdf::PDFTakeoffItemKind::Area ? m_areaAction : nullptr))
+        else
         {
-            if (action->isChecked())
+            for (QAction* action : getMeasureActions(kind))
             {
-                action->trigger();
+                if (action->isChecked())
+                {
+                    action->trigger();
+                }
             }
         }
     }
@@ -2036,6 +2368,11 @@ void PDFTakeoffItemsWidget::updateTree()
 
     PDFTakeoffItemsWidgetHelper::fillTree(m_treeWidget, m_library, m_searchEdit->text(), m_documentItems, &estimateLibrary);
     m_treeWidget->resizeColumnToContents(1);
+    applyQuantities();
+
+    const bool isLibraryEmpty = m_library.items.empty() && m_documentItems.empty() && m_searchEdit->text().isEmpty();
+    m_treeWidget->setVisible(!isLibraryEmpty);
+    m_emptyLibraryWidget->setVisible(isLibraryEmpty);
 
     QTreeWidgetItem* current = PDFTakeoffItemsWidgetHelper::findTreeItem(m_treeWidget, currentId);
     if (!current && !currentFolder.isEmpty())
@@ -2080,6 +2417,7 @@ void PDFTakeoffItemsWidget::updateActiveLabel()
     {
         m_activeLabel->setText(tr("Pick an item, then draw it on the sheet."));
         m_stopButton->setVisible(false);
+        updateDrawModes();
         return;
     }
 
@@ -2099,6 +2437,47 @@ void PDFTakeoffItemsWidget::updateActiveLabel()
 
     m_activeLabel->setText(tr("<b>Drawing %1</b> - %2").arg(item->name.toHtmlEscaped(), hint));
     m_stopButton->setVisible(true);
+    updateDrawModes();
+}
+
+void PDFTakeoffItemsWidget::updateDrawModes()
+{
+    const pdf::PDFTakeoffItem* item = getActiveItem();
+    const std::vector<QAction*>& actions = item ? getMeasureActions(item->kind) : getMeasureActions(pdf::PDFTakeoffItemKind::LastKind);
+
+    // Buttons of the actions of the kind; an action shows its checked state itself
+    QLayout* layout = m_drawModesWidget->layout();
+    while (QLayoutItem* layoutItem = layout->takeAt(0))
+    {
+        if (QWidget* widget = layoutItem->widget())
+        {
+            // The button may be just handling its click
+            widget->hide();
+            widget->setParent(nullptr);
+            widget->deleteLater();
+        }
+        delete layoutItem;
+    }
+
+    if (actions.size() < 2)
+    {
+        m_drawModesWidget->setVisible(false);
+        return;
+    }
+
+    QLabel* label = new QLabel(tr("Draw as:"), m_drawModesWidget);
+    layout->addWidget(label);
+    for (QAction* action : actions)
+    {
+        QToolButton* button = new QToolButton(m_drawModesWidget);
+        button->setObjectName(QString("takeoffDrawMode_%1").arg(action->objectName()));
+        button->setDefaultAction(action);
+        button->setAutoRaise(true);
+        button->setToolButtonStyle(action->icon().isNull() ? Qt::ToolButtonTextOnly : Qt::ToolButtonIconOnly);
+        layout->addWidget(button);
+    }
+    static_cast<QHBoxLayout*>(layout)->addStretch(1);
+    m_drawModesWidget->setVisible(true);
 }
 
 void PDFTakeoffItemsWidget::onTreeContextMenu(const QPoint& pos)
@@ -2175,12 +2554,19 @@ void PDFTakeoffItemsWidget::onMeasureActionToggled(bool checked)
         return;
     }
 
-    // The measuring tool of the active item was stopped (Esc, another tool)
+    // The measuring tool of the active item was stopped (Esc, another tool). The item
+    // stays active, when the user switched to another way of drawing it (a rectangle
+    // area instead of a polygon) - the new action is checked before the old one is
+    // unchecked by the tool manager.
     const pdf::PDFTakeoffItem* item = getActiveItem();
     QAction* action = qobject_cast<QAction*>(sender());
-    if (item && action && action == (item->kind == pdf::PDFTakeoffItemKind::Length ? m_lengthAction : m_areaAction))
+    if (item && action)
     {
-        deactivate();
+        const std::vector<QAction*>& actions = getMeasureActions(item->kind);
+        if (std::find(actions.cbegin(), actions.cend(), action) != actions.cend() && !isAnyMeasureActionChecked(item->kind))
+        {
+            deactivate();
+        }
     }
 }
 
@@ -2264,28 +2650,140 @@ void PDFTakeoffItemsWidget::removeFolder(const QString& folder)
 
 void PDFTakeoffItemsWidget::importLibrary()
 {
-    const QString fileName = QFileDialog::getOpenFileName(this, tr("Import Takeoff Items"), QString(), tr("Takeoff items (*.json)"));
+    const QString fileName = QFileDialog::getOpenFileName(this, tr("Import Takeoff Items"), QString(),
+                                                          tr("Takeoff items and spreadsheets (*.json *.xlsx *.csv *.txt);;Takeoff items (*.json);;Excel workbooks (*.xlsx);;CSV files (*.csv *.txt)"));
     if (fileName.isEmpty())
     {
         return;
     }
 
-    QFile file(fileName);
-    bool ok = false;
-    pdf::PDFTakeoffItemLibrary importedLibrary;
-    if (file.open(QFile::ReadOnly))
+    QString message;
+    if (!importLibraryFile(fileName, &message))
     {
-        importedLibrary = pdf::PDFTakeoffItemLibrary::fromJson(file.readAll(), &ok);
-    }
-
-    if (!ok)
-    {
-        QMessageBox::warning(this, tr("Import Takeoff Items"), tr("The file %1 is not a file of takeoff items.").arg(QFileInfo(fileName).fileName()));
+        QMessageBox::warning(this, tr("Import Takeoff Items"), message);
         return;
+    }
+    QMessageBox::information(this, tr("Import Takeoff Items"), message);
+}
+
+bool PDFTakeoffItemsWidget::importLibraryFile(const QString& fileName, QString* message)
+{
+    pdf::PDFTakeoffItemLibrary importedLibrary;
+    int skippedRows = 0;
+    const QString suffix = QFileInfo(fileName).suffix().toLower();
+    if (suffix == QLatin1String("json"))
+    {
+        QFile file(fileName);
+        bool ok = false;
+        if (file.open(QFile::ReadOnly))
+        {
+            importedLibrary = pdf::PDFTakeoffItemLibrary::fromJson(file.readAll(), &ok);
+        }
+
+        if (!ok)
+        {
+            *message = tr("The file %1 is not a file of takeoff items.").arg(QFileInfo(fileName).fileName());
+            return false;
+        }
+    }
+    else
+    {
+        // Spreadsheet: the first sheet with a column of the names of the items
+        std::vector<pdf::PDFPriceListSheet> sheets;
+        QString errorMessage;
+        if (!pdf::PDFPriceListImport::readFile(fileName, sheets, &errorMessage))
+        {
+            *message = errorMessage.isEmpty() ? tr("The file %1 can't be read.").arg(QFileInfo(fileName).fileName()) : errorMessage;
+            return false;
+        }
+
+        const pdf::PDFEstimateLibrary estimateLibrary = loadEstimateLibrary();
+        for (const pdf::PDFPriceListSheet& sheet : sheets)
+        {
+            importedLibrary = pdf::PDFTakeoffItemLibrary::fromTable(sheet.rows, &estimateLibrary, &errorMessage, &skippedRows);
+            if (!importedLibrary.items.empty())
+            {
+                break;
+            }
+        }
+
+        if (importedLibrary.items.empty())
+        {
+            *message = tr("No takeoff items were found in %1. %2").arg(QFileInfo(fileName).fileName(), errorMessage);
+            return false;
+        }
     }
 
     pdf::PDFTakeoffItemLibrary library = loadCurrentLibrary();
-    const int count = library.merge(importedLibrary.items);
+    int count = 0;
+    int updatedCount = 0;
+    if (suffix == QLatin1String("json"))
+    {
+        count = library.merge(importedLibrary.items);
+    }
+    else
+    {
+        // Rows of a spreadsheet update the items of the same folder and name
+        // (the table was edited in Excel), other items are added
+        for (pdf::PDFTakeoffItem item : importedLibrary.items)
+        {
+            const QString path = item.getPath().toCaseFolded();
+            auto it = std::find_if(library.items.cbegin(), library.items.cend(), [&path, &item](const pdf::PDFTakeoffItem& existingItem)
+            {
+                return existingItem.id == item.id || existingItem.getPath().toCaseFolded() == path;
+            });
+
+            if (it == library.items.cend())
+            {
+                library.setItem(item);
+                ++count;
+                continue;
+            }
+
+            pdf::PDFTakeoffItem updatedItem = *it;
+            updatedItem.name = item.name;
+            updatedItem.folder = item.folder;
+            updatedItem.kind = item.kind;
+            if (item.color.isValid())
+            {
+                updatedItem.color = item.color;
+            }
+            if (!item.description.isEmpty())
+            {
+                updatedItem.description = item.description;
+            }
+            if (!item.assemblyId.isEmpty())
+            {
+                updatedItem.assemblyId = item.assemblyId;
+            }
+            updatedItem.shape = item.shape;
+            updatedItem.markerSize = item.markerSize;
+            for (const pdf::PDFTakeoffProperty& property : item.properties)
+            {
+                auto propertyIt = std::find_if(updatedItem.properties.begin(), updatedItem.properties.end(), [&property](const pdf::PDFTakeoffProperty& existingProperty)
+                {
+                    return existingProperty.name.compare(property.name, Qt::CaseInsensitive) == 0;
+                });
+
+                if (propertyIt != updatedItem.properties.end())
+                {
+                    propertyIt->value = property.value;
+                    propertyIt->unit = property.unit;
+                }
+                else
+                {
+                    updatedItem.properties.push_back(property);
+                }
+            }
+
+            if (!(updatedItem == *it))
+            {
+                ++updatedCount;
+                library.setItem(updatedItem);
+            }
+        }
+    }
+
     for (const QString& folder : std::as_const(importedLibrary.folders))
     {
         if (!library.folders.contains(folder))
@@ -2294,21 +2792,104 @@ void PDFTakeoffItemsWidget::importLibrary()
         }
     }
     setLibrary(std::move(library));
-    QMessageBox::information(this, tr("Import Takeoff Items"), tr("%1 takeoff items imported.").arg(count));
+
+    *message = tr("%1 takeoff items imported.").arg(count);
+    if (updatedCount > 0)
+    {
+        *message += QChar(' ') + tr("%1 takeoff items updated.").arg(updatedCount);
+    }
+    if (skippedRows > 0)
+    {
+        *message += QChar(' ') + tr("%1 rows without a name or repeating an item were skipped.").arg(skippedRows);
+    }
+    return true;
 }
 
 void PDFTakeoffItemsWidget::exportLibrary()
 {
-    QString fileName = QFileDialog::getSaveFileName(this, tr("Export Takeoff Items"), tr("takeoff-items.json"), tr("Takeoff items (*.json)"));
+    QString selectedFilter;
+    QString fileName = QFileDialog::getSaveFileName(this, tr("Export Takeoff Items"), tr("takeoff-items.json"),
+                                                    tr("Takeoff items (*.json);;Excel workbook (*.xlsx);;CSV file (*.csv)"), &selectedFilter);
     if (fileName.isEmpty())
     {
         return;
     }
 
-    if (!pdf::PDFTakeoffItemLibrary::save(m_library, fileName))
+    QString errorMessage;
+    if (!exportLibraryFile(fileName, &errorMessage))
     {
-        QMessageBox::warning(this, tr("Export Takeoff Items"), tr("The file %1 can't be written.").arg(QFileInfo(fileName).fileName()));
+        QMessageBox::warning(this, tr("Export Takeoff Items"), errorMessage);
     }
+}
+
+bool PDFTakeoffItemsWidget::exportLibraryFile(const QString& fileName, QString* errorMessage) const
+{
+    const QString suffix = QFileInfo(fileName).suffix().toLower();
+    bool ok = false;
+    if (suffix == QLatin1String("xlsx") || suffix == QLatin1String("csv"))
+    {
+        const pdf::PDFEstimateLibrary estimateLibrary = loadEstimateLibrary();
+        const std::vector<QStringList> table = m_library.toTable(&estimateLibrary);
+        if (suffix == QLatin1String("csv"))
+        {
+            QFile file(fileName);
+            if (file.open(QFile::WriteOnly | QFile::Truncate))
+            {
+                const QByteArray data = QByteArray("\xEF\xBB\xBF") + pdf::PDFMarkupsList::createCsv(table).toUtf8();
+                ok = file.write(data) == data.size();
+                file.close();
+            }
+        }
+        else
+        {
+            std::vector<pdf::PDFXlsxWorkbook::Row> rows;
+            std::vector<int> columnWidths;
+            for (size_t i = 0; i < table.size(); ++i)
+            {
+                pdf::PDFXlsxWorkbook::Row row;
+                for (int column = 0; column < table[i].size(); ++column)
+                {
+                    const QString& text = table[i][column];
+                    if (size_t(column) >= columnWidths.size())
+                    {
+                        columnWidths.push_back(10);
+                    }
+                    columnWidths[column] = std::clamp(int(text.size()) + 2, columnWidths[column], 50);
+
+                    bool isNumber = false;
+                    const double value = text.toDouble(&isNumber);
+                    if (i == 0)
+                    {
+                        row.push_back(pdf::PDFXlsxWorkbook::Cell::createText(text, pdf::PDFXlsxWorkbook::StyleBold));
+                    }
+                    else if (isNumber)
+                    {
+                        row.push_back(pdf::PDFXlsxWorkbook::Cell::createNumber(value));
+                    }
+                    else
+                    {
+                        row.push_back(pdf::PDFXlsxWorkbook::Cell::createText(text));
+                    }
+                }
+                rows.push_back(std::move(row));
+            }
+
+            pdf::PDFXlsxWorkbook workbook;
+            workbook.addSheet(tr("Takeoff Items"), std::move(rows), std::move(columnWidths), 1);
+            QString writeError;
+            ok = workbook.writeFile(fileName, false, &writeError);
+        }
+    }
+    else
+    {
+        ok = pdf::PDFTakeoffItemLibrary::save(m_library, fileName);
+    }
+
+    if (!ok && errorMessage)
+    {
+        *errorMessage = tr("The file %1 can't be written.").arg(QFileInfo(fileName).fileName());
+    }
+    return ok;
 }
 
 void PDFTakeoffItemsWidget::loadExample()

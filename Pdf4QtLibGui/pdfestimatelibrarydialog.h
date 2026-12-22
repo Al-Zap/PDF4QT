@@ -112,6 +112,9 @@ public:
     /// and returns the number of the changed or added items
     int importPriceList(const pdf::PDFPriceListImportResult& result, const pdf::PDFPriceListImportSettings& settings);
 
+    /// Opens the import of a price list of a supplier (file dialog, columns, matched items)
+    void startPriceListImport();
+
     /// Shows only the items, whose price is older than the number of days (or not dated)
     void setOldPricesFilter(bool enabled, int days);
 
@@ -124,6 +127,7 @@ public:
     QListWidget* getAssembliesList() const { return m_assembliesList; }
     QTableWidget* getComponentsTable() const { return m_componentsTable; }
     QLineEdit* getAssemblyNameEdit() const { return m_assemblyNameEdit; }
+    QLineEdit* getAliasesEdit() const { return m_aliasesEdit; }
     QComboBox* getBasisComboBox() const { return m_basisComboBox; }
     QComboBox* getUnitComboBox() const { return m_unitComboBox; }
     QComboBox* getColumnComboBox() const { return m_columnComboBox; }
@@ -156,6 +160,7 @@ private:
     void onItemCellChanged(int row, int column);
     void onAssemblySelectionChanged();
     void onAssemblyNameEdited(const QString& text);
+    void onAliasesEdited(const QString& text);
     void onBasisChanged(int index);
     void onUnitEdited(const QString& text);
     void onColumnEdited(const QString& text);
@@ -170,6 +175,7 @@ private:
     QListWidget* m_assembliesList = nullptr;
     QWidget* m_assemblyEditor = nullptr;
     QLineEdit* m_assemblyNameEdit = nullptr;
+    QLineEdit* m_aliasesEdit = nullptr;
     QComboBox* m_basisComboBox = nullptr;
     QComboBox* m_unitComboBox = nullptr;
     QComboBox* m_columnComboBox = nullptr;

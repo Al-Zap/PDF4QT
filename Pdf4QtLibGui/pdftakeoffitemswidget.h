@@ -33,6 +33,8 @@
 #include <QWidget>
 
 #include <functional>
+#include <map>
+#include <set>
 
 class QAction;
 class QCheckBox;
@@ -42,7 +44,9 @@ class QLabel;
 class QLineEdit;
 class QMenu;
 class QPushButton;
+class QShowEvent;
 class QTableWidget;
+class QTimer;
 class QToolButton;
 class QTreeWidget;
 class QTreeWidgetItem;
@@ -254,8 +258,14 @@ public:
 
     void setDocument(const pdf::PDFModifiedDocument& document);
 
-    /// Sets the actions of the measuring tools of length and area items (Dimensions plugin)
-    void setMeasureActions(QAction* lengthAction, QAction* areaAction);
+    /// Sets the actions of the measuring tools of length and area items (Dimensions plugin).
+    /// The first action of each kind starts, when an item of the kind is drawn, the other
+    /// actions are further ways to draw the item (rectangle, cutouts, dynamic fill, arc...),
+    /// the item stays active, when the user switches between them.
+    void setMeasureActions(std::vector<QAction*> lengthActions, std::vector<QAction*> areaActions);
+
+    /// Returns the actions, which draw the items of the kind (the first one is the default)
+    const std::vector<QAction*>& getMeasureActions(pdf::PDFTakeoffItemKind kind) const;
 
     /// Returns the library of the items
     const pdf::PDFTakeoffItemLibrary& getLibrary() const { return m_library; }
@@ -348,8 +358,53 @@ public:
     /// Saves the libraries of the user as a job template (the dialog of the name and the folders is shown)
     bool saveAsTemplate();
 
+    /// Imports the items of a file into the library of the user: a file of the
+    /// takeoff items (*.json) or a spreadsheet (*.xlsx, *.csv) with a row for each
+    /// item (see PDFTakeoffItemLibrary::fromTable). Items imported again from the
+    /// same table are updated, not added twice.
+    /// \param fileName File
+    /// \param message Result (count of the items) or the error
+    /// \returns true, if the items were imported
+    bool importLibraryFile(const QString& fileName, QString* message);
+
+    /// Exports the library of the user into a file of the takeoff items (*.json),
+    /// an Excel workbook (*.xlsx) or a CSV file (*.csv) by the suffix of the file
+    bool exportLibraryFile(const QString& fileName, QString* errorMessage) const;
+
     /// Returns the tree of the items (used by the tests)
     QTreeWidget* getTreeWidget() const { return m_treeWidget; }
+
+    /// Returns the widget shown instead of the tree, when the library is empty (used by the tests)
+    QWidget* getEmptyLibraryWidget() const { return m_emptyLibraryWidget; }
+
+    /// Returns the buttons of the ways to draw the active item (used by the tests)
+    QWidget* getDrawModesWidget() const { return m_drawModesWidget; }
+
+    /// Column of the quantities of the tree (count, length or area of the markups of the item)
+    static constexpr int QuantityColumn = 2;
+
+    /// Quantities of the takeoff items in the document: sums over the markups
+    /// of each item, multiplied by their typical multipliers (as in the takeoff summary)
+    struct ItemQuantity
+    {
+        int count = 0;                      ///< Count of the markups multiplied by their typical multipliers
+        int markupCount = 0;                ///< Count of the drawn markups
+        bool hasMultiplier = false;         ///< A markup has a typical multiplier other than 1
+        std::set<pdf::PDFInteger> pages;    ///< Pages (sheets) of the markups
+        std::map<QString, pdf::PDFReal> lengths;   ///< Total lengths by their units
+        std::map<QString, pdf::PDFReal> areas;     ///< Total areas by their units
+    };
+
+    /// Collects the quantities of the items from the markups of the document and
+    /// shows them in the tree (done automatically after each change of the markups)
+    void updateQuantities();
+
+    /// Returns the text of the quantity of the item ("14", "727 ft", "1,250 sq ft"),
+    /// empty when the document has no markup of the item
+    QString getQuantityText(const QString& itemId) const;
+
+protected:
+    virtual void showEvent(QShowEvent* event) override;
 
 signals:
     void libraryChanged();
@@ -365,6 +420,10 @@ private:
     void updateTree();
     void updateActions();
     void updateActiveLabel();
+    void updateDrawModes();
+    bool isAnyMeasureActionChecked(pdf::PDFTakeoffItemKind kind) const;
+    void applyQuantities();
+    const pdf::PDFTakeoffItem* findItem(const QString& itemId) const;
     void onTreeContextMenu(const QPoint& pos);
     void onItemDoubleClicked(QTreeWidgetItem* item, int column);
     void onMeasureActionToggled(bool checked);
@@ -388,6 +447,9 @@ private:
     bool m_isLibraryFileValid = true;  ///< False, when the file of the library exists and can't be read
     pdf::PDFTakeoffItemList m_documentItems;   ///< Items used by the document, which the library does not have
     const pdf::PDFDocument* m_document = nullptr;
+    std::map<QString, ItemQuantity> m_quantities;   ///< Quantities of the items in the document by the item id
+    bool m_quantitiesPending = false;               ///< Quantities must be collected again (the panel was hidden)
+    QTimer* m_quantityTimer = nullptr;              ///< Collects the quantities once after a series of changes
 
     QLineEdit* m_searchEdit;
     QTreeWidget* m_treeWidget;
@@ -400,8 +462,10 @@ private:
     QToolButton* m_moreButton;
     QAction* m_assignAction;
     QAction* m_countToolAction;
-    QAction* m_lengthAction = nullptr;
-    QAction* m_areaAction = nullptr;
+    std::vector<QAction*> m_lengthActions;
+    std::vector<QAction*> m_areaActions;
+    QWidget* m_drawModesWidget;
+    QWidget* m_emptyLibraryWidget;
     pdf::PDFPlaceMarkupTool* m_countTool = nullptr;
 
     QString m_activeItemId;
