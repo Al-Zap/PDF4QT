@@ -57,6 +57,7 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfdiff.h
     sources/pdfdocumentbuilder.cpp
     sources/pdfdocumentbuilder.h
+    sources/pdfcadimport.cpp
     sources/pdfdocumentcreator.cpp
     sources/pdfdocumentcreator.h
     sources/pdfdocumentmanipulator.cpp
