@@ -51,6 +51,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetExtraLine
     QString space;              ///< Space (empty = no space)
     QString alternateId;        ///< Alternate, which contains the line (empty = base bid)
     QString note;
+    bool placeholder = false;   ///< Unit cost is a placeholder of the price library (cleared, when the cost is typed)
 
     bool operator==(const PDFWorksheetExtraLine&) const = default;
 
@@ -90,8 +91,12 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetAlternate
     QString name;
     bool deduct = false;        ///< Deduct alternate - its lines are subtracted from the bid
     bool accepted = false;      ///< Alternate is accepted - it is in the total of the bid
+    bool option = false;        ///< Option of the quote - priced separately, never in the total of the bid (accepted is ignored)
 
     bool operator==(const PDFWorksheetAlternate&) const = default;
+
+    /// Returns true, if the amount of the alternate is in the total of the bid
+    bool isInTotal() const { return accepted && !option; }
 
     QJsonObject toJson() const;
     static PDFWorksheetAlternate fromJson(const QJsonObject& object);
@@ -156,6 +161,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetRow
     bool excluded = false;
     bool quantityOverridden = false;
     bool unitCostOverridden = false;
+    bool placeholder = false;   ///< Unit cost is a placeholder price (not overridden for the job)
 
     bool isExtraLine() const { return !extraLineId.isEmpty(); }
     bool isInBid() const { return priced && !excluded; }
@@ -198,6 +204,14 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetResult
     PDFReal contingencyPercent = 0.0;
     PDFReal bondPercent = 0.0;
     int unpricedCount = 0;      ///< Takeoff rows without a price
+    QStringList placeholderItems; ///< Descriptions of the rows in the bid priced by a placeholder price (each once)
+
+    /// Returns true, if a row of the bid (base bid or an alternate) has a placeholder price,
+    /// a final quote is refused then
+    bool hasPlaceholders() const { return !placeholderItems.isEmpty(); }
+
+    /// Returns the error message of a final quote with placeholder prices (empty, if there are none)
+    QString getPlaceholderError() const;
     QStringList staleOverrides; ///< Keys of the overrides, whose lines are no longer in the takeoff
 };
 
@@ -276,10 +290,12 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateWorksheet
     static QByteArray createXlsx(const PDFWorksheetResult& result, const PDFWorksheetJob& job, bool compress = true);
 
     /// Text of the proposal letter as HTML
-    static QString createProposalHtml(const PDFWorksheetResult& result, const PDFWorksheetJob& job, const QDate& date);
+    /// \param draft Draft of the proposal (marked as a draft, placeholder prices allowed)
+    static QString createProposalHtml(const PDFWorksheetResult& result, const PDFWorksheetJob& job, const QDate& date, bool draft = false);
 
     /// Writes the proposal letter as a PDF file
-    static bool writeProposal(const QString& fileName, const PDFWorksheetResult& result, const PDFWorksheetJob& job, const QDate& date, QString* errorMessage);
+    /// A final proposal (not a draft) is refused, while the bid has placeholder prices.
+    static bool writeProposal(const QString& fileName, const PDFWorksheetResult& result, const PDFWorksheetJob& job, const QDate& date, QString* errorMessage, bool draft = false);
 
     /// Writes the workbook of the worksheet
     static bool writeXlsx(const QString& fileName, const PDFWorksheetResult& result, const PDFWorksheetJob& job, QString* errorMessage);

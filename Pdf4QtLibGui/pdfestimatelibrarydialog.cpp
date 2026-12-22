@@ -28,6 +28,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QLabel>
 #include <QLineEdit>
 #include <QLocale>
@@ -69,6 +70,8 @@ public:
         ItemColumnCatalogNumber,
         ItemColumnSupplier,
         ItemColumnPriceDate,
+        ItemColumnSellPrice,
+        ItemColumnPlaceholder,
         ItemColumnCount
     };
 
@@ -182,7 +185,7 @@ PDFEstimateLibraryDialog::PDFEstimateLibraryDialog(pdf::PDFEstimateLibrary libra
     m_itemsTable = new QTableWidget(itemsPage);
     m_itemsTable->setObjectName("costItemsTable");
     m_itemsTable->setColumnCount(PDFEstimateLibraryDialogHelper::ItemColumnCount);
-    m_itemsTable->setHorizontalHeaderLabels({ tr("Name"), tr("Category"), tr("Unit"), tr("Unit Cost"), tr("Labor hr / Unit"), tr("Crew"), tr("Catalog No."), tr("Supplier"), tr("Price Date") });
+    m_itemsTable->setHorizontalHeaderLabels({ tr("Name"), tr("Category"), tr("Unit"), tr("Unit Cost"), tr("Labor hr / Unit"), tr("Crew"), tr("Catalog No."), tr("Source"), tr("Price Date"), tr("Sell Price"), tr("Placeholder") });
     m_itemsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_itemsTable->setSelectionMode(QAbstractItemView::SingleSelection);
     m_itemsTable->verticalHeader()->hide();
@@ -196,6 +199,11 @@ PDFEstimateLibraryDialog::PDFEstimateLibraryDialog(pdf::PDFEstimateLibrary libra
     m_itemsTable->setColumnWidth(PDFEstimateLibraryDialogHelper::ItemColumnCatalogNumber, characterWidth * 20);
     m_itemsTable->setColumnWidth(PDFEstimateLibraryDialogHelper::ItemColumnSupplier, characterWidth * 14);
     m_itemsTable->setColumnWidth(PDFEstimateLibraryDialogHelper::ItemColumnPriceDate, characterWidth * 14);
+    m_itemsTable->setColumnWidth(PDFEstimateLibraryDialogHelper::ItemColumnSellPrice, characterWidth * 14);
+    m_itemsTable->setColumnWidth(PDFEstimateLibraryDialogHelper::ItemColumnPlaceholder, characterWidth * 12);
+    m_itemsTable->horizontalHeaderItem(PDFEstimateLibraryDialogHelper::ItemColumnSupplier)->setToolTip(tr("Supplier, quote or rate sheet, which the price comes from"));
+    m_itemsTable->horizontalHeaderItem(PDFEstimateLibraryDialogHelper::ItemColumnSellPrice)->setToolTip(tr("Sell price of one unit (all-in unit price), used when the estimate is priced by the sell prices. Empty = cost plus overhead and profit."));
+    m_itemsTable->horizontalHeaderItem(PDFEstimateLibraryDialogHelper::ItemColumnPlaceholder)->setToolTip(tr("The price is a placeholder. A final quote is refused, while it uses a placeholder price. Entering a price clears the mark."));
     m_itemsTable->horizontalHeaderItem(PDFEstimateLibraryDialogHelper::ItemColumnLaborHours)->setToolTip(tr("Labor unit - hours to install one unit of the item. The estimate adds the labor of its crew."));
 
     QPushButton* addItemButton = new QPushButton(tr("Add Item"), itemsPage);
@@ -445,7 +453,55 @@ PDFEstimateLibraryDialog::PDFEstimateLibraryDialog(pdf::PDFEstimateLibrary libra
     m_markupSpinBox->setSuffix(tr(" %"));
     m_markupSpinBox->setValue(m_library.markupPercent);
 
+    m_pricingComboBox = new QComboBox(this);
+    m_pricingComboBox->setObjectName("pricingComboBox");
+    m_pricingComboBox->addItem(tr("Cost + tax + overhead and profit"), int(pdf::PDFEstimatePricing::Cost));
+    m_pricingComboBox->addItem(tr("Sell prices (all-in)"), int(pdf::PDFEstimatePricing::Sell));
+    m_pricingComboBox->setToolTip(tr("Sell prices are all-in unit prices: no tax and no overhead and profit are added. "
+                                     "Items without a sell price are priced by their cost plus overhead and profit."));
+    connect(m_pricingComboBox, &QComboBox::currentIndexChanged, this, [this](int)
+    {
+        if (!m_updating)
+        {
+            m_library.pricing = pdf::PDFEstimatePricing(m_pricingComboBox->currentData().toInt());
+            updateRates();
+            updateComponentsTable();
+            updateAssembliesList();
+        }
+    });
+
+    // File of the price library (a private rate file can be kept anywhere, for example in a shared folder)
+    m_libraryFile = pdf::PDFEstimateLibrary::getChosenLibraryFile();
+    m_libraryFileLabel = new QLabel(this);
+    m_libraryFileLabel->setObjectName("libraryFileLabel");
+    m_libraryFileLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    QPushButton* libraryFileButton = new QPushButton(tr("Use Library File..."), this);
+    libraryFileButton->setObjectName("libraryFileButton");
+    libraryFileButton->setToolTip(tr("Keep the price library in a file of your choice (your private rate file, for example in a shared folder). All programs use it."));
+    m_defaultLibraryFileButton = new QPushButton(tr("Default File"), this);
+    m_defaultLibraryFileButton->setObjectName("defaultLibraryFileButton");
+    m_defaultLibraryFileButton->setToolTip(tr("Keep the price library next to the tool chest again"));
+    connect(libraryFileButton, &QPushButton::clicked, this, [this]()
+    {
+        const QString fileName = QFileDialog::getSaveFileName(this, tr("Price Library File"), pdf::PDFEstimateLibrary::getDefaultFileName(), tr("Price library (*.json)"),
+                                                              nullptr, QFileDialog::DontConfirmOverwrite);
+        if (!fileName.isEmpty())
+        {
+            setLibraryFile(fileName);
+        }
+    });
+    connect(m_defaultLibraryFileButton, &QPushButton::clicked, this, [this]() { setLibraryFile(QString()); });
+
+    QHBoxLayout* fileLayout = new QHBoxLayout();
+    fileLayout->addWidget(new QLabel(tr("Library file:"), this));
+    fileLayout->addWidget(m_libraryFileLabel, 1);
+    fileLayout->addWidget(libraryFileButton);
+    fileLayout->addWidget(m_defaultLibraryFileButton);
+
     QHBoxLayout* ratesLayout = new QHBoxLayout();
+    ratesLayout->addWidget(new QLabel(tr("Prices:"), this));
+    ratesLayout->addWidget(m_pricingComboBox);
+    ratesLayout->addSpacing(characterWidth * 3);
     ratesLayout->addWidget(new QLabel(tr("Sales tax on material:"), this));
     ratesLayout->addWidget(m_taxSpinBox);
     ratesLayout->addSpacing(characterWidth * 3);
@@ -463,7 +519,10 @@ PDFEstimateLibraryDialog::PDFEstimateLibraryDialog(pdf::PDFEstimateLibrary libra
     QVBoxLayout* layout = new QVBoxLayout(this);
     layout->addWidget(m_tabWidget, 1);
     layout->addLayout(ratesLayout);
+    layout->addLayout(fileLayout);
     layout->addWidget(buttonBox);
+    updateRates();
+    updateLibraryFileLabel();
 
     connect(buttonBox, &QDialogButtonBox::accepted, this, &PDFEstimateLibraryDialog::accept);
     connect(buttonBox, &QDialogButtonBox::rejected, this, &PDFEstimateLibraryDialog::reject);
@@ -743,6 +802,11 @@ void PDFEstimateLibraryDialog::updateItemsTable()
         QTableWidgetItem* dateCell = PDFEstimateLibraryDialogHelper::createReadOnlyCell(PDFEstimateLibraryDialogHelper::getPriceDateText(item.priceDate));
         dateCell->setToolTip(PDFEstimateLibraryDialogHelper::getPriceToolTip(item));
         m_itemsTable->setItem(row, PDFEstimateLibraryDialogHelper::ItemColumnPriceDate, dateCell);
+        m_itemsTable->setItem(row, PDFEstimateLibraryDialogHelper::ItemColumnSellPrice, new QTableWidgetItem(item.hasSellPrice() ? QLocale().toString(item.sellPrice, 'f', pdf::PDFPriceListImport::getUnitCostDecimals(item.sellPrice)) : QString()));
+        QTableWidgetItem* placeholderCell = new QTableWidgetItem();
+        placeholderCell->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable);
+        placeholderCell->setCheckState(item.placeholder ? Qt::Checked : Qt::Unchecked);
+        m_itemsTable->setItem(row, PDFEstimateLibraryDialogHelper::ItemColumnPlaceholder, placeholderCell);
 
         QComboBox* categoryComboBox = new QComboBox(m_itemsTable);
         categoryComboBox->setFrame(false);
@@ -780,6 +844,7 @@ void PDFEstimateLibraryDialog::updateItemsTable()
                 {
                     it->unitCost = value;
                 }
+                it->placeholder = false;
                 updateItemPriceCells(int(std::distance(m_library.items.begin(), it)));
                 updateComponentsTable();
                 updateAssembliesList();
@@ -1123,6 +1188,29 @@ void PDFEstimateLibraryDialog::onItemCellChanged(int row, int column)
         case PDFEstimateLibraryDialogHelper::ItemColumnSupplier:
             item.supplier = text;
             updateItemPriceCells(row);
+            return;
+
+        case PDFEstimateLibraryDialogHelper::ItemColumnSellPrice:
+        {
+            bool ok = false;
+            QString number = text;
+            number.remove(QLocale().currencySymbol()).remove(QLatin1Char('$')).remove(QLocale().groupSeparator());
+            const double value = QLocale().toDouble(number.trimmed(), &ok);
+            if (text.isEmpty())
+            {
+                item.sellPrice = qQNaN();
+            }
+            else if (ok && std::isfinite(value) && value >= 0.0)
+            {
+                item.sellPrice = value;
+                item.placeholder = false;
+            }
+            updateItemPriceCells(row);
+            break;
+        }
+
+        case PDFEstimateLibraryDialogHelper::ItemColumnPlaceholder:
+            item.placeholder = m_itemsTable->item(row, column)->checkState() == Qt::Checked;
             return;
 
         default:
@@ -1564,7 +1652,80 @@ void PDFEstimateLibraryDialog::updateItemPriceCells(int row)
     {
         costWidget->setToolTip(toolTip);
     }
+    if (QTableWidgetItem* sellCell = m_itemsTable->item(row, PDFEstimateLibraryDialogHelper::ItemColumnSellPrice))
+    {
+        sellCell->setText(item.hasSellPrice() ? QLocale().toString(item.sellPrice, 'f', pdf::PDFPriceListImport::getUnitCostDecimals(item.sellPrice)) : QString());
+    }
+    if (QTableWidgetItem* placeholderCell = m_itemsTable->item(row, PDFEstimateLibraryDialogHelper::ItemColumnPlaceholder))
+    {
+        placeholderCell->setCheckState(item.placeholder ? Qt::Checked : Qt::Unchecked);
+    }
     updateOldPrices();
+}
+
+void PDFEstimateLibraryDialog::updateRates()
+{
+    pdf::PDFTemporaryValueChange<bool> guard(&m_updating, true);
+    m_pricingComboBox->setCurrentIndex(qMax(0, m_pricingComboBox->findData(int(m_library.pricing))));
+    m_taxSpinBox->setValue(m_library.materialTaxPercent);
+    m_markupSpinBox->setValue(m_library.markupPercent);
+
+    // Sell prices are all-in prices, the tax is in them; the markup prices the items without a sell price
+    const bool sellPricing = m_library.pricing == pdf::PDFEstimatePricing::Sell;
+    m_taxSpinBox->setEnabled(!sellPricing);
+    m_markupSpinBox->setToolTip(sellPricing ? tr("Overhead and profit of the items without a sell price (the cost is increased by it)")
+                                            : tr("Overhead and profit added to the cost and the tax"));
+}
+
+void PDFEstimateLibraryDialog::updateLibraryFileLabel()
+{
+    const QString fileName = m_libraryFile.isEmpty() ? pdf::PDFEstimateLibrary::getBuiltInFileName() : m_libraryFile;
+    m_libraryFileLabel->setText(QDir::toNativeSeparators(fileName));
+    m_defaultLibraryFileButton->setEnabled(!m_libraryFile.isEmpty());
+}
+
+void PDFEstimateLibraryDialog::setLibraryFile(const QString& fileName)
+{
+    const QString newFile = fileName.isEmpty() ? QString() : QDir::cleanPath(QFileInfo(fileName).absoluteFilePath());
+    const QString effectiveFile = newFile.isEmpty() ? pdf::PDFEstimateLibrary::getBuiltInFileName() : newFile;
+
+    // An existing library of the file is used, a new file gets the library of the dialog
+    if (QFile::exists(effectiveFile))
+    {
+        QFile file(effectiveFile);
+        bool ok = false;
+        pdf::PDFEstimateLibrary library;
+        if (file.open(QFile::ReadOnly))
+        {
+            library = pdf::PDFEstimateLibrary::fromJson(file.readAll(), &ok);
+        }
+        if (!ok)
+        {
+            QMessageBox::critical(this, tr("Price Library File"), tr("The file '%1' is not a price library.").arg(QDir::toNativeSeparators(effectiveFile)));
+            return;
+        }
+        m_library = std::move(library);
+        m_pricedItemIds.clear();
+        updateItemsTable();
+        updateAssembliesList();
+        updateLaborPage();
+        updateRates();
+    }
+
+    m_libraryFile = newFile;
+    m_libraryFileChanged = true;
+    updateLibraryFileLabel();
+}
+
+void PDFEstimateLibraryDialog::accept()
+{
+    if (m_libraryFileChanged && !pdf::PDFEstimateLibrary::setLibraryFile(m_libraryFile))
+    {
+        QMessageBox::critical(this, tr("Price Library File"), tr("The choice of the price library file can't be saved."));
+        return;
+    }
+
+    BaseClass::accept();
 }
 
 void PDFEstimateLibraryDialog::updateOldPrices()

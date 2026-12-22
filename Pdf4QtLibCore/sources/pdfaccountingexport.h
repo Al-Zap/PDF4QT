@@ -102,7 +102,8 @@ public:
     /// Creates the file of the format of the settings
     static QByteArray createFile(const PDFWorksheetResult& result, const PDFWorksheetJob& job, const PDFAccountingExportSettings& settings);
 
-    /// Writes the file of the format of the settings
+    /// Writes the file of the format of the settings. An estimate with placeholder
+    /// prices is refused (the list of the products and services is written).
     static bool writeFile(const QString& fileName, const PDFWorksheetResult& result, const PDFWorksheetJob& job,
                           const PDFAccountingExportSettings& settings, QString* errorMessage);
 

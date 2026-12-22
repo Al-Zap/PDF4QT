@@ -67,6 +67,12 @@ struct FixtureScheduleCheckRow
     bool inSchedule = false;
     int scheduleQuantity = -1;
 
+    /// Heads of a pole of the type by the description of the schedule (twin-arm = 2), 0 if not given
+    int headsPerPole = 0;
+
+    /// Explanation of a difference of the quantity (twin-arm poles counted as one head)
+    QString note;
+
     /// Fixtures counted by the markers of the count
     int countedTotal = 0;
     std::map<pdf::PDFInteger, int> countedPerPage;

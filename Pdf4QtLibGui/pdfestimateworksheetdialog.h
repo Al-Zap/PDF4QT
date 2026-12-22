@@ -116,13 +116,13 @@ public:
     void resetRow(int rowIndex);
 
     /// Adds an alternate and returns its id
-    QString addAlternate(const QString& name, bool deduct);
+    QString addAlternate(const QString& name, bool deduct, bool option = false);
 
     /// Returns the row of the model of the row of the result
     QModelIndex findIndex(int rowIndex, int column) const;
 
     bool exportXlsx(const QString& fileName, QString* errorMessage) const;
-    bool exportProposal(const QString& fileName, QString* errorMessage) const;
+    bool exportProposal(const QString& fileName, QString* errorMessage, bool draft = false) const;
 
 private:
     void createWorksheetPage(QTabWidget* tabWidget);

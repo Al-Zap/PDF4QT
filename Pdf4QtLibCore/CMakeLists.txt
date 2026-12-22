@@ -144,6 +144,8 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdftypicalmultipliers.h
     sources/pdftakeoffruns.cpp
     sources/pdftakeoffruns.h
+    sources/pdfpolecounts.cpp
+    sources/pdfpolecounts.h
     sources/pdfcustomstamp.cpp
     sources/pdfcustomstamp.h
     sources/pdftoolchest.cpp

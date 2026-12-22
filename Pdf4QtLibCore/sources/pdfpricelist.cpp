@@ -845,11 +845,12 @@ PDFPriceListImportResult PDFPriceListImport::createChanges(const PDFEstimateLibr
             if (change.itemIds.size() == 1)
             {
                 change.itemName = item->name;
-                change.oldUnitCost = item->unitCost;
+                change.oldUnitCost = settings.sellPrices ? (item->hasSellPrice() ? item->sellPrice : 0.0) : item->unitCost;
                 change.unitCost = itemUnitCost;
             }
 
-            const bool samePrice = std::abs(item->unitCost - itemUnitCost) < 1e-6;
+            const PDFReal oldPrice = settings.sellPrices ? item->sellPrice : item->unitCost;
+            const bool samePrice = std::abs(oldPrice - itemUnitCost) < 1e-6 && !item->placeholder;
             const bool sameSupplier = settings.supplier.isEmpty() || item->supplier == settings.supplier;
             if (!samePrice || item->priceDate != change.date || !sameSupplier)
             {
@@ -889,7 +890,19 @@ int PDFPriceListImport::apply(PDFEstimateLibrary& library, const PDFPriceListImp
 
                 const qsizetype index = change.itemIds.indexOf(item.id);
                 const PDFReal unitCost = (index >= 0 && size_t(index) < change.itemUnitCosts.size()) ? change.itemUnitCosts[index] : change.unitCost;
-                item.setPrice(unitCost, change.date, settings.supplier.isEmpty() ? item.supplier : settings.supplier);
+                const QString supplier = settings.supplier.isEmpty() ? item.supplier : settings.supplier;
+                if (settings.sellPrices)
+                {
+                    // Sell price of the rate sheet, the cost stays
+                    item.sellPrice = unitCost;
+                    item.priceDate = change.date;
+                    item.supplier = supplier;
+                }
+                else
+                {
+                    item.setPrice(unitCost, change.date, supplier);
+                }
+                item.placeholder = false;
                 if (item.catalogNumber.isEmpty())
                 {
                     item.catalogNumber = change.catalogNumber;
@@ -915,7 +928,14 @@ int PDFPriceListImport::apply(PDFEstimateLibrary& library, const PDFPriceListImp
                 item.unit = PDFEstimator::getDefaultUnit(PDFAssemblyBasis::Count);
             }
 
-            item.unitCost = change.unitCost;
+            if (settings.sellPrices)
+            {
+                item.sellPrice = change.unitCost;
+            }
+            else
+            {
+                item.unitCost = change.unitCost;
+            }
             item.priceDate = change.date;
             item.supplier = settings.supplier;
             library.items.push_back(std::move(item));

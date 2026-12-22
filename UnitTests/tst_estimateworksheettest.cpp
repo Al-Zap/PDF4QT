@@ -578,6 +578,24 @@ void EstimateWorksheetTest::alternates()
     QVERIFY(std::any_of(summary.cbegin(), summary.cend(), [](const QStringList& row) { return row.value(0) == "Deduct Alternate: Owner restoration (accepted)"; }));
     QVERIFY(std::any_of(summary.cbegin(), summary.cend(), [](const QStringList& row) { return row.value(0) == "Total with Accepted Alternates"; }));
 
+    // An option is priced separately and never added into the total, even when accepted
+    {
+        PDFEstimateWorksheet optionWorksheet = worksheet;
+        optionWorksheet.alternates[0].option = true;
+        QVERIFY(!optionWorksheet.alternates[0].isInTotal());
+        QCOMPARE(PDFWorksheetAlternate::fromJson(optionWorksheet.alternates[0].toJson()), optionWorksheet.alternates[0]);
+        const PDFWorksheetResult optionResult = optionWorksheet.calculate(estimate);
+        QVERIFY(qFuzzyCompare(optionResult.base.total, base));
+        QVERIFY(qFuzzyCompare(optionResult.alternates[0].amount, 1000.0 * 1.1));
+        QVERIFY(qFuzzyCompare(optionResult.total, base - 200.0));
+        const std::vector<QStringList> optionSummary = PDFEstimateWorksheet::createSummaryTable(optionResult);
+        QVERIFY(std::any_of(optionSummary.cbegin(), optionSummary.cend(), [](const QStringList& row) { return row.value(0) == "Option: LED upgrade (not in the total)"; }));
+        const QString html = PDFEstimateWorksheet::createProposalHtml(optionResult, optionWorksheet.job, QDate(2026, 3, 2));
+        QVERIFY(html.contains("Options are priced separately and are not included in the base bid."));
+        QVERIFY(html.contains("Option 1 - LED upgrade (add)"));
+        QVERIFY(html.contains("Alternate 1 - Owner restoration (deduct)"));
+    }
+
     // Removed alternate - its lines go back to the base bid
     worksheet.removeAlternate("rest");
     QVERIFY(!worksheet.findOverride(original.rows[trencher].key));

@@ -1797,6 +1797,19 @@ void LightingToolsTest::scheduleCheckCompare()
     QCOMPARE(table[6][5], QString("Tag not in schedule"));
     QCOMPARE(FixtureScheduleCheck::getStatusColor(FixtureScheduleCheckStatus::Ok), QColor(0, 128, 0));
     QCOMPARE(FixtureScheduleCheck::getStatusColor(FixtureScheduleCheckStatus::NotPlaced), QColor(200, 0, 0));
+    QVERIFY(result.rows[3].note.isEmpty());
+
+    // Twin-arm poles: the schedule counts the heads, the plan has one marker per pole
+    {
+        const FixtureScheduleEntries twinEntries = { { "A1", "AREA LIGHT TYPE III 2@180", 4 } };
+        const FixtureScheduleCheckResult twin = FixtureScheduleCheck::check(twinEntries, data, std::map<PDFInteger, FixtureTag::Tags>());
+        QCOMPARE(twin.rows[0].type, QString("A1"));
+        QCOMPARE(twin.rows[0].headsPerPole, 2);
+        QCOMPARE(twin.rows[0].status, FixtureScheduleCheckStatus::QuantityMismatch);
+        QVERIFY2(twin.rows[0].note.contains("2 heads per pole"), qPrintable(twin.rows[0].note));
+        const std::vector<QStringList> twinTable = FixtureScheduleCheck::createTable(twin, { "E-101", "E-102" });
+        QVERIFY(twinTable[1][5].startsWith("Quantity differs - "));
+    }
 }
 
 void LightingToolsTest::scheduleCheckWithoutCount()

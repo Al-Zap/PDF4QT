@@ -1106,6 +1106,12 @@ void PDFMarkupsListWidget::fillEstimateModel(QStandardItemModel* model, const pd
                 cell->setToolTip(line.formula.isEmpty() ? tr("Assembly '%1' - double-click to edit it").arg(line.assemblyName)
                                                         : tr("Assembly '%1', quantity = %2 for each markup - double-click to edit it").arg(line.assemblyName, line.formula));
             }
+            if (line.placeholder && column == UnitCostColumn)
+            {
+                cell->setForeground(unpricedColor);
+                cell->setText(tr("%1 (placeholder)").arg(cell->text()));
+                cell->setToolTip(tr("The price of '%1' is a placeholder - enter the real price in the price library").arg(line.itemName));
+            }
             row << cell;
         }
         model->appendRow(row);

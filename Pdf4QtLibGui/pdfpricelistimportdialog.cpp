@@ -179,7 +179,15 @@ PDFPriceListImportDialog::PDFPriceListImportDialog(const pdf::PDFEstimateLibrary
     newItemsLayout->addWidget(m_categoryComboBox);
     newItemsLayout->addStretch();
 
+    m_priceKindComboBox = new QComboBox(this);
+    m_priceKindComboBox->setObjectName("priceListPriceKindComboBox");
+    m_priceKindComboBox->addItem(tr("Costs"), false);
+    m_priceKindComboBox->addItem(tr("Sell prices (all-in unit prices)"), true);
+    m_priceKindComboBox->setCurrentIndex(settings.value("sellPrices", false).toBool() ? 1 : 0);
+    m_priceKindComboBox->setToolTip(tr("Prices of a supplier quote are costs, a rate sheet of your company has the sell prices"));
+
     QFormLayout* pricesLayout = new QFormLayout();
+    pricesLayout->addRow(tr("Prices are:"), m_priceKindComboBox);
     pricesLayout->addRow(tr("Supplier:"), m_supplierEdit);
     pricesLayout->addRow(tr("Price date:"), m_dateEdit);
     pricesLayout->addRow(newItemsLayout);
@@ -226,12 +234,14 @@ PDFPriceListImportDialog::PDFPriceListImportDialog(const pdf::PDFEstimateLibrary
     connect(m_dateEdit, &QDateEdit::dateChanged, this, [this]() { readSettings(); updatePreview(); });
     connect(m_addNewItemsCheckBox, &QCheckBox::toggled, this, [this]() { readSettings(); updatePreview(); });
     connect(m_categoryComboBox, &QComboBox::currentIndexChanged, this, [this]() { readSettings(); });
+    connect(m_priceKindComboBox, &QComboBox::currentIndexChanged, this, [this]() { readSettings(); updatePreview(); });
     connect(buttonBox, &QDialogButtonBox::accepted, this, [this]()
     {
         QSettings lastSettings;
         lastSettings.beginGroup("PriceListImport");
         lastSettings.setValue("supplier", m_supplierEdit->text().trimmed());
         lastSettings.setValue("addNewItems", m_addNewItemsCheckBox->isChecked());
+        lastSettings.setValue("sellPrices", m_priceKindComboBox->currentData().toBool());
         accept();
     });
     connect(buttonBox, &QDialogButtonBox::rejected, this, &PDFPriceListImportDialog::reject);
@@ -392,6 +402,7 @@ void PDFPriceListImportDialog::readSettings()
     m_settings.priceDate = m_dateEdit->date();
     m_settings.addNewItems = m_addNewItemsCheckBox->isChecked();
     m_settings.newItemCategory = pdf::PDFCostCategory(qMax(m_categoryComboBox->currentIndex(), 0));
+    m_settings.sellPrices = m_priceKindComboBox->currentData().toBool();
     m_categoryComboBox->setEnabled(m_settings.addNewItems);
 }
 

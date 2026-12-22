@@ -22,6 +22,7 @@
 
 
 #include "fixtureschedulecheck.h"
+#include "pdfpolecounts.h"
 
 #include <QCoreApplication>
 #include <QRegularExpression>
@@ -283,6 +284,7 @@ FixtureScheduleCheckResult FixtureScheduleCheck::check(const FixtureScheduleEntr
         FixtureScheduleCheckRow row;
         row.type = entry.type;
         row.description = entry.description;
+        row.headsPerPole = pdf::PDFPoleCounts::getHeadsFromDescription(entry.description);
         row.inSchedule = true;
         row.scheduleQuantity = entry.quantity;
         rowIndices[getTypeKey(entry.type)] = result.rows.size();
@@ -377,6 +379,19 @@ FixtureScheduleCheckResult FixtureScheduleCheck::check(const FixtureScheduleEntr
         else if (row.scheduleQuantity >= 0 && row.scheduleQuantity != row.countedTotal)
         {
             row.status = FixtureScheduleCheckStatus::QuantityMismatch;
+
+            // Twin-arm poles are the usual cause: one marker per pole, the schedule counts the heads
+            if (row.headsPerPole > 1 && row.countedTotal * row.headsPerPole == row.scheduleQuantity)
+            {
+                row.note = FixtureScheduleCheckHelper::tr("The schedule describes %1 with %2 heads per pole: %3 poles are %4 heads. Count the heads, or set Heads of the pole to %2.")
+                           .arg(row.type).arg(row.headsPerPole).arg(row.countedTotal).arg(row.scheduleQuantity);
+            }
+        }
+        else if (row.headsPerPole > 1 && row.scheduleQuantity < 0)
+        {
+            row.status = FixtureScheduleCheckStatus::Ok;
+            row.note = FixtureScheduleCheckHelper::tr("The schedule describes %1 with %2 heads per pole - %3 markers are %4 heads, if each marker is a pole.")
+                       .arg(row.type).arg(row.headsPerPole).arg(row.countedTotal).arg(row.countedTotal * row.headsPerPole);
         }
         else
         {
@@ -495,7 +510,7 @@ std::vector<QStringList> FixtureScheduleCheck::createTable(const FixtureSchedule
                           scheduleQuantity,
                           result.hasCount ? QString::number(row.countedTotal) : QString(),
                           QString::number(row.tagTotal),
-                          getStatusText(row.status),
+                          row.note.isEmpty() ? getStatusText(row.status) : QString("%1 - %2").arg(getStatusText(row.status), row.note),
                           getSheetsText(row.countedPerPage, sheetNames),
                           getSheetsText(row.tagsPerPage, sheetNames) });
     }

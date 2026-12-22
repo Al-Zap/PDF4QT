@@ -1384,9 +1384,9 @@ bool PDFPlanSetWidget::exportBidXlsx(const QString& fileName, QString* errorMess
     return pdf::PDFEstimateWorksheet::writeXlsx(fileName, calculateBid(), m_planSet.getJob().worksheet.job, errorMessage);
 }
 
-bool PDFPlanSetWidget::exportProposal(const QString& fileName, QString* errorMessage) const
+bool PDFPlanSetWidget::exportProposal(const QString& fileName, QString* errorMessage, bool draft) const
 {
-    return pdf::PDFEstimateWorksheet::writeProposal(fileName, calculateBid(), m_planSet.getJob().worksheet.job, QDate::currentDate(), errorMessage);
+    return pdf::PDFEstimateWorksheet::writeProposal(fileName, calculateBid(), m_planSet.getJob().worksheet.job, QDate::currentDate(), errorMessage, draft);
 }
 
 void PDFPlanSetWidget::onExportBidXlsxTriggered()
@@ -1401,9 +1401,20 @@ void PDFPlanSetWidget::onExportBidXlsxTriggered()
 
 void PDFPlanSetWidget::onExportProposalTriggered()
 {
+    bool draft = false;
+    const pdf::PDFWorksheetResult bid = calculateBid();
+    if (bid.hasPlaceholders())
+    {
+        if (QMessageBox::question(this, tr("Proposal"), tr("%1\n\nWrite a draft marked as not for sending?").arg(bid.getPlaceholderError())) != QMessageBox::Yes)
+        {
+            return;
+        }
+        draft = true;
+    }
+
     const QString fileName = QFileDialog::getSaveFileName(this, tr("Proposal"), getDefaultExportFileName(tr(" Proposal") + QStringLiteral(".pdf")), tr("PDF files (*.pdf)"));
     QString errorMessage;
-    if (!fileName.isEmpty() && !exportProposal(fileName, &errorMessage))
+    if (!fileName.isEmpty() && !exportProposal(fileName, &errorMessage, draft))
     {
         QMessageBox::critical(this, tr("Proposal"), errorMessage);
     }

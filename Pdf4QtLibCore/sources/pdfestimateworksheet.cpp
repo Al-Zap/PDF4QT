@@ -178,6 +178,10 @@ QJsonObject PDFWorksheetExtraLine::toJson() const
     {
         object["note"] = note;
     }
+    if (placeholder)
+    {
+        object["placeholder"] = true;
+    }
     return object;
 }
 
@@ -194,6 +198,7 @@ PDFWorksheetExtraLine PDFWorksheetExtraLine::fromJson(const QJsonObject& object)
     line.space = object["space"].toString();
     line.alternateId = object["alternate"].toString();
     line.note = object["note"].toString();
+    line.placeholder = object["placeholder"].toBool();
     return line;
 }
 
@@ -253,6 +258,10 @@ QJsonObject PDFWorksheetAlternate::toJson() const
     object["name"] = name;
     object["deduct"] = deduct;
     object["accepted"] = accepted;
+    if (option)
+    {
+        object["option"] = true;
+    }
     return object;
 }
 
@@ -263,6 +272,7 @@ PDFWorksheetAlternate PDFWorksheetAlternate::fromJson(const QJsonObject& object)
     alternate.name = object["name"].toString();
     alternate.deduct = object["deduct"].toBool();
     alternate.accepted = object["accepted"].toBool();
+    alternate.option = object["option"].toBool();
     return alternate;
 }
 
@@ -497,6 +507,7 @@ PDFWorksheetResult PDFEstimateWorksheet::calculate(const PDFEstimate& estimate) 
             row.unitCost = lineOverride->unitCost;
             row.unitCostOverridden = true;
         }
+        row.placeholder = line.placeholder && !row.unitCostOverridden;
 
         const PDFReal ratio = qFuzzyIsNull(line.quantity) ? 1.0 : row.quantity / line.quantity;
         row.laborHours = line.laborHours * ratio;
@@ -548,6 +559,7 @@ PDFWorksheetResult PDFEstimateWorksheet::calculate(const PDFEstimate& estimate) 
         row.phase = line.phase;
         row.alternateId = getAlternateId(line.alternateId);
         row.note = line.note;
+        row.placeholder = line.placeholder;
         result.rows.push_back(std::move(row));
     }
 
@@ -557,6 +569,11 @@ PDFWorksheetResult PDFEstimateWorksheet::calculate(const PDFEstimate& estimate) 
         if (!row.isInBid())
         {
             continue;
+        }
+
+        if (row.placeholder && !result.placeholderItems.contains(row.description))
+        {
+            result.placeholderItems << row.description;
         }
 
         if (row.alternateId.isEmpty())
@@ -582,7 +599,7 @@ PDFWorksheetResult PDFEstimateWorksheet::calculate(const PDFEstimate& estimate) 
     {
         PDFEstimateWorksheetHelper::finish(alternate.totals, result);
         alternate.amount = alternate.alternate.deduct ? -alternate.totals.total : alternate.totals.total;
-        if (alternate.alternate.accepted)
+        if (alternate.alternate.isInTotal())
         {
             result.acceptedAlternates += alternate.amount;
         }
@@ -896,7 +913,12 @@ std::vector<QStringList> PDFEstimateWorksheet::createSummaryTable(const PDFWorks
     {
         QString label = alternate.alternate.deduct ? PDFTranslationContext::tr("Deduct Alternate: %1").arg(alternate.alternate.name)
                                                    : PDFTranslationContext::tr("Add Alternate: %1").arg(alternate.alternate.name);
-        if (alternate.alternate.accepted)
+        if (alternate.alternate.option)
+        {
+            label = alternate.alternate.deduct ? PDFTranslationContext::tr("Deduct Option: %1 (not in the total)").arg(alternate.alternate.name)
+                                               : PDFTranslationContext::tr("Option: %1 (not in the total)").arg(alternate.alternate.name);
+        }
+        else if (alternate.alternate.accepted)
         {
             label = PDFTranslationContext::tr("%1 (accepted)").arg(label);
         }
@@ -1042,7 +1064,7 @@ QByteArray PDFEstimateWorksheet::createXlsx(const PDFWorksheetResult& result, co
     for (const PDFWorksheetResult::AlternateTotal& alternate : result.alternates)
     {
         const int alternateRow = addPart(alternate.alternate.name, alternate.totals, alternate.alternate.deduct ? -1.0 : 1.0);
-        if (alternate.alternate.accepted)
+        if (alternate.alternate.isInTotal())
         {
             totalFormula += QString("+C%1").arg(alternateRow);
         }
@@ -1057,7 +1079,23 @@ QByteArray PDFEstimateWorksheet::createXlsx(const PDFWorksheetResult& result, co
     return workbook.create(compress);
 }
 
-QString PDFEstimateWorksheet::createProposalHtml(const PDFWorksheetResult& result, const PDFWorksheetJob& job, const QDate& date)
+QString PDFWorksheetResult::getPlaceholderError() const
+{
+    if (!hasPlaceholders())
+    {
+        return QString();
+    }
+
+    constexpr int MAX_LISTED = 8;
+    QStringList listed = placeholderItems.mid(0, MAX_LISTED);
+    if (placeholderItems.size() > MAX_LISTED)
+    {
+        listed << PDFTranslationContext::tr("and %1 more").arg(placeholderItems.size() - MAX_LISTED);
+    }
+    return PDFTranslationContext::tr("The quote uses %n placeholder price(s): %1. Enter the real prices in the price library or in the worksheet first.", nullptr, int(placeholderItems.size())).arg(listed.join(QStringLiteral(", ")));
+}
+
+QString PDFEstimateWorksheet::createProposalHtml(const PDFWorksheetResult& result, const PDFWorksheetJob& job, const QDate& date, bool draft)
 {
     auto escape = [](const QString& text) { return text.toHtmlEscaped().replace(QLatin1Char('\n'), QLatin1String("<br>")); };
     auto addList = [&escape](QString& html, const QString& title, const QString& text)
@@ -1078,6 +1116,14 @@ QString PDFEstimateWorksheet::createProposalHtml(const PDFWorksheetResult& resul
 
     QString html;
     html += QLatin1String("<html><body style=\"font-family: sans-serif; font-size: 10pt;\">");
+    if (draft)
+    {
+        html += QString("<p style=\"font-size: 14pt; font-weight: bold; color: #c00000;\">%1</p>").arg(escape(PDFTranslationContext::tr("DRAFT - not for sending")));
+        if (result.hasPlaceholders())
+        {
+            html += QString("<p style=\"color: #c00000;\">%1</p>").arg(escape(result.getPlaceholderError()));
+        }
+    }
     if (!job.company.isEmpty())
     {
         html += QString("<p style=\"font-size: 16pt; font-weight: bold;\">%1</p>").arg(escape(job.company));
@@ -1152,15 +1198,40 @@ QString PDFEstimateWorksheet::createProposalHtml(const PDFWorksheetResult& resul
     addAmountRow(PDFTranslationContext::tr("Base Bid"), result.base.total, true);
     html += QLatin1String("</table>");
 
-    if (!result.alternates.empty())
+    const bool hasAlternates = std::any_of(result.alternates.cbegin(), result.alternates.cend(), [](const PDFWorksheetResult::AlternateTotal& alternate) { return !alternate.alternate.option; });
+    const bool hasOptions = std::any_of(result.alternates.cbegin(), result.alternates.cend(), [](const PDFWorksheetResult::AlternateTotal& alternate) { return alternate.alternate.option; });
+    if (hasAlternates)
     {
         html += QString("<h3>%1</h3>").arg(escape(PDFTranslationContext::tr("Alternates")));
         html += QLatin1String("<table cellspacing=\"0\" cellpadding=\"4\" width=\"100%\">");
         int number = 1;
         for (const PDFWorksheetResult::AlternateTotal& alternate : result.alternates)
         {
+            if (alternate.alternate.option)
+            {
+                continue;
+            }
             const QString label = alternate.alternate.deduct ? PDFTranslationContext::tr("Alternate %1 - %2 (deduct)").arg(number).arg(alternate.alternate.name)
                                                              : PDFTranslationContext::tr("Alternate %1 - %2 (add)").arg(number).arg(alternate.alternate.name);
+            addAmountRow(label, alternate.amount, false);
+            ++number;
+        }
+        html += QLatin1String("</table>");
+    }
+    if (hasOptions)
+    {
+        html += QString("<h3>%1</h3>").arg(escape(PDFTranslationContext::tr("Options")));
+        html += QString("<p>%1</p>").arg(escape(PDFTranslationContext::tr("Options are priced separately and are not included in the base bid.")));
+        html += QLatin1String("<table cellspacing=\"0\" cellpadding=\"4\" width=\"100%\">");
+        int number = 1;
+        for (const PDFWorksheetResult::AlternateTotal& alternate : result.alternates)
+        {
+            if (!alternate.alternate.option)
+            {
+                continue;
+            }
+            const QString label = alternate.alternate.deduct ? PDFTranslationContext::tr("Option %1 - %2 (deduct)").arg(number).arg(alternate.alternate.name)
+                                                             : PDFTranslationContext::tr("Option %1 - %2 (add)").arg(number).arg(alternate.alternate.name);
             addAmountRow(label, alternate.amount, false);
             ++number;
         }
@@ -1183,8 +1254,17 @@ QString PDFEstimateWorksheet::createProposalHtml(const PDFWorksheetResult& resul
     return html;
 }
 
-bool PDFEstimateWorksheet::writeProposal(const QString& fileName, const PDFWorksheetResult& result, const PDFWorksheetJob& job, const QDate& date, QString* errorMessage)
+bool PDFEstimateWorksheet::writeProposal(const QString& fileName, const PDFWorksheetResult& result, const PDFWorksheetJob& job, const QDate& date, QString* errorMessage, bool draft)
 {
+    if (!draft && result.hasPlaceholders())
+    {
+        if (errorMessage)
+        {
+            *errorMessage = result.getPlaceholderError();
+        }
+        return false;
+    }
+
     QFile file(fileName);
     if (!file.open(QFile::WriteOnly | QFile::Truncate))
     {
@@ -1203,7 +1283,7 @@ bool PDFEstimateWorksheet::writeProposal(const QString& fileName, const PDFWorks
         writer.setCreator(QStringLiteral("PDF4QT"));
 
         QTextDocument document;
-        document.setHtml(createProposalHtml(result, job, date));
+        document.setHtml(createProposalHtml(result, job, date, draft));
         document.print(&writer);
     }
 

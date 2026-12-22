@@ -456,7 +456,9 @@ void EstimatorTest::priceLibraryAndExports()
     QVERIFY(csv.open(QFile::ReadOnly));
     QVERIFY(csv.readAll().contains("SL1"));
     QVERIFY2(window->getPlanSetWidget()->exportBidXlsx(m_directory.filePath("exports/bid.xlsx"), &errorMessage), qPrintable(errorMessage));
-    QVERIFY2(window->getPlanSetWidget()->exportProposal(m_directory.filePath("exports/proposal.pdf"), &errorMessage), qPrintable(errorMessage));
+    QVERIFY(!window->getPlanSetWidget()->exportProposal(m_directory.filePath("exports/proposal.pdf"), &errorMessage));   // example prices are placeholders
+    QVERIFY(errorMessage.contains("placeholder"));
+    QVERIFY2(window->getPlanSetWidget()->exportProposal(m_directory.filePath("exports/proposal.pdf"), &errorMessage, true), qPrintable(errorMessage));
 
     // Menu commands of the estimator
     for (const char* name : { "actionEstimatorOpen", "actionEstimatorSave", "actionEstimatorReload", "actionEstimatorPriceLibrary", "actionEstimatorWorksheet",

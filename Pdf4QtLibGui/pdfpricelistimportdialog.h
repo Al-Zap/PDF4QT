@@ -101,6 +101,7 @@ private:
     QLineEdit* m_supplierEdit = nullptr;
     QDateEdit* m_dateEdit = nullptr;
     QCheckBox* m_addNewItemsCheckBox = nullptr;
+    QComboBox* m_priceKindComboBox = nullptr;
     QComboBox* m_categoryComboBox = nullptr;
     QTableWidget* m_previewTable = nullptr;
     QLabel* m_summaryLabel = nullptr;

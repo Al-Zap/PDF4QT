@@ -54,6 +54,13 @@ enum class PDFCostCategory
 /// (fixtures of a type, pole bases), their total length (trench, conduit, wire)
 /// or their total area (concrete, restoration), or the total of a custom column
 /// of the markups list (trench volume in cu yd, labor hours)
+/// Prices of the estimate
+enum class PDFEstimatePricing
+{
+    Cost,       ///< Cost prices, the sales tax and the overhead and profit are added to them
+    Sell        ///< Sell prices of the items (all-in unit prices), no tax and no markup are added
+};
+
 enum class PDFAssemblyBasis
 {
     Count,
@@ -89,11 +96,21 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFCostItem
     QString supplier;           ///< Supplier of the current price
     QDate priceDate;            ///< Date of the current price (invalid, if not known)
     std::vector<PDFCostItemPrice> priceHistory; ///< Earlier prices, the oldest first
+    PDFReal sellPrice = qQNaN();///< Sell price of one unit (NaN = no sell price), used by PDFEstimatePricing::Sell
+    bool placeholder = false;   ///< Price is a placeholder (made-up value), a final quote is refused while it is used
+
+    bool hasSellPrice() const { return !std::isnan(sellPrice); }
+
+    /// Returns the price of one unit for the pricing. Sell prices without a sell
+    /// price of the item are the cost increased by the markup.
+    /// \param pricing Pricing of the estimate
+    /// \param markupPercent Markup of the cost (used only for the sell prices of items without a sell price)
+    PDFReal getPrice(PDFEstimatePricing pricing, PDFReal markupPercent) const;
 
     /// Maximal number of the earlier prices kept in the history
     static constexpr size_t MAX_PRICE_HISTORY = 50;
 
-    bool operator==(const PDFCostItem&) const = default;
+    bool operator==(const PDFCostItem& other) const;
 
     /// Sets a new price, its date and supplier. The current price goes to the history,
     /// if it is different from the new price.
@@ -200,8 +217,12 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateLibrary
     std::vector<PDFLaborCrew> crews;
     QString defaultCrewId;              ///< Crew of the cost items without a crew (empty = the first crew)
     std::vector<PDFLaborFactor> laborFactors;
+    PDFEstimatePricing pricing = PDFEstimatePricing::Cost;  ///< Prices used by the estimate
 
     bool operator==(const PDFEstimateLibrary&) const = default;
+
+    /// Returns the cost items, whose price is a placeholder
+    std::vector<const PDFCostItem*> getPlaceholderItems() const;
 
     /// Returns the crew with the id, or nullptr
     const PDFLaborCrew* findCrew(const QString& id) const;
@@ -267,6 +288,9 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateLibrary
     /// depends on the markups)
     PDFReal getUnitPrice(const PDFAssembly& assembly) const;
 
+    /// Returns the rate of the crew for the pricing (sell prices: the rate increased by the markup)
+    PDFReal getCrewRate(const PDFLaborCrew& crew) const;
+
     /// Removes the item and its use in the assemblies
     void removeItem(const QString& itemId);
 
@@ -276,8 +300,23 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateLibrary
     QByteArray toJson() const;
     static PDFEstimateLibrary fromJson(const QByteArray& data, bool* ok = nullptr);
 
-    /// Returns the path of the file of the price library of the user (next to the tool chest)
+    /// Returns the path of the file of the price library of the user. It is the file
+    /// chosen by setLibraryFile (a private rate file outside of the program, for example
+    /// in a shared folder), or the environment variable PDF4QT_PRICE_LIBRARY, otherwise
+    /// estimate-library.json next to the tool chest.
     static QString getDefaultFileName();
+
+    /// Returns the file of the price library next to the tool chest (the file used,
+    /// when no other file is chosen)
+    static QString getBuiltInFileName();
+
+    /// Returns the file chosen by setLibraryFile (empty, if none)
+    static QString getChosenLibraryFile();
+
+    /// Chooses the file of the price library for all programs (stored in
+    /// price-library-location.json of the shared data directory). An empty
+    /// file name returns to the file next to the tool chest.
+    static bool setLibraryFile(const QString& fileName);
 
     /// Loads the library (empty file name means the default file)
     static PDFEstimateLibrary load(const QString& fileName = QString());
@@ -307,9 +346,11 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateLine
     PDFCostCategory category = PDFCostCategory::Other;
     PDFReal quantity = 0.0;         ///< Quantity of the item
     QString unit;                   ///< Unit of the item
-    PDFReal unitCost = 0.0;
+    PDFReal unitCost = 0.0;         ///< Price of one unit (sell price for PDFEstimatePricing::Sell)
     PDFReal total = 0.0;
+    PDFReal cost = 0.0;             ///< Cost of the line (equal to the total for PDFEstimatePricing::Cost)
     bool priced = false;            ///< False for a takeoff row without a price
+    bool placeholder = false;       ///< Price of the item is a placeholder
     QString note;                   ///< Why the row is not priced, or the error of the formula of a priced row
     QString formula;                ///< Formula of the component, which gave the quantity (empty, if none)
     int formulaErrorCount = 0;      ///< Number of markups, for which the formula gave an error (they are not in the quantity)
@@ -341,6 +382,9 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimate
     PDFReal markup = 0.0;
     PDFReal total = 0.0;
     int unpricedCount = 0;          ///< Number of takeoff rows without a price
+    int placeholderCount = 0;       ///< Number of lines priced by a placeholder price
+    PDFEstimatePricing pricing = PDFEstimatePricing::Cost;
+    PDFReal cost = 0.0;             ///< Cost of all lines (without the tax and the markup)
     int formulaErrorCount = 0;      ///< Number of lines, whose formula gave an error
     PDFReal laborHours = 0.0;       ///< Labor hours of all lines
     PDFReal laborMultiplier = 1.0;  ///< Multiplier of the labor factors of the whole job

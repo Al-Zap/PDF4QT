@@ -200,7 +200,7 @@ public:
     bool exportBidXlsx(const QString& fileName, QString* errorMessage) const;
 
     /// Writes the proposal letter of the job as a PDF file
-    bool exportProposal(const QString& fileName, QString* errorMessage) const;
+    bool exportProposal(const QString& fileName, QString* errorMessage, bool draft = false) const;
 
     /// Enables the estimating of the job (estimate, estimate worksheet, bid and proposal,
     /// on by default). The editor turns it off and offers Open in Estimator instead.

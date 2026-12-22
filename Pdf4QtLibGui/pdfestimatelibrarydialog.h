@@ -61,6 +61,16 @@ public:
 
     const pdf::PDFEstimateLibrary& getLibrary() const { return m_library; }
 
+    /// Chooses the file of the price library (empty = the file next to the tool chest).
+    /// The library of an existing file replaces the library of the dialog, a new file
+    /// gets the library of the dialog. The choice is stored, when the dialog is accepted.
+    void setLibraryFile(const QString& fileName);
+
+    /// Returns the chosen library file (empty = the file next to the tool chest)
+    const QString& getLibraryFile() const { return m_libraryFile; }
+
+    virtual void accept() override;
+
     /// Adds a new cost item and returns its id
     QString addItem(const QString& name = QString(), pdf::PDFCostCategory category = pdf::PDFCostCategory::Material, const QString& unit = QString(), pdf::PDFReal unitCost = 0.0);
 
@@ -148,6 +158,8 @@ private:
     void updateComponentsTable();
     void updateUnitPrice();
     void updateItemPriceCells(int row);
+    void updateRates();
+    void updateLibraryFileLabel();
     void updateOldPrices();
     void onImportPriceListClicked();
     void updateUnitComboBox();
@@ -185,6 +197,11 @@ private:
     QLabel* m_unitPriceLabel = nullptr;
     QDoubleSpinBox* m_taxSpinBox = nullptr;
     QDoubleSpinBox* m_markupSpinBox = nullptr;
+    QComboBox* m_pricingComboBox = nullptr;
+    QLabel* m_libraryFileLabel = nullptr;
+    QPushButton* m_defaultLibraryFileButton = nullptr;
+    QString m_libraryFile;
+    bool m_libraryFileChanged = false;
     QTableWidget* m_crewsTable = nullptr;
     QTableWidget* m_factorsTable = nullptr;
     QComboBox* m_defaultCrewComboBox = nullptr;
