@@ -36,6 +36,10 @@
         <file>resources/rotate-right.svg</file>
         <file>resources/ribbon-page-level.svg</file>
         <file>resources/ribbon-page-crop.svg</file>
+        <file>resources/ribbon-working-area.svg</file>
+        <file>resources/ribbon-working-area-all.svg</file>
+        <file>resources/ribbon-working-area-clear.svg</file>
+        <file>resources/ribbon-working-area-hide.svg</file>
         <file>resources/ribbon-page-flip-horizontal.svg</file>
         <file>resources/ribbon-page-flip-vertical.svg</file>
         <file>resources/print.svg</file>
