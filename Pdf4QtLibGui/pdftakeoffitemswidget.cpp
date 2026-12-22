@@ -34,6 +34,8 @@
 #include "pdfwidgetutils.h"
 #include "pdfcatalog.h"
 #include "pdfutils.h"
+#include "pdfpricelist.h"
+#include "pdfxlsxwriter.h"
 
 #include <QAction>
 #include <QApplication>
@@ -2264,28 +2266,140 @@ void PDFTakeoffItemsWidget::removeFolder(const QString& folder)
 
 void PDFTakeoffItemsWidget::importLibrary()
 {
-    const QString fileName = QFileDialog::getOpenFileName(this, tr("Import Takeoff Items"), QString(), tr("Takeoff items (*.json)"));
+    const QString fileName = QFileDialog::getOpenFileName(this, tr("Import Takeoff Items"), QString(),
+                                                          tr("Takeoff items and spreadsheets (*.json *.xlsx *.csv *.txt);;Takeoff items (*.json);;Excel workbooks (*.xlsx);;CSV files (*.csv *.txt)"));
     if (fileName.isEmpty())
     {
         return;
     }
 
-    QFile file(fileName);
-    bool ok = false;
-    pdf::PDFTakeoffItemLibrary importedLibrary;
-    if (file.open(QFile::ReadOnly))
+    QString message;
+    if (!importLibraryFile(fileName, &message))
     {
-        importedLibrary = pdf::PDFTakeoffItemLibrary::fromJson(file.readAll(), &ok);
-    }
-
-    if (!ok)
-    {
-        QMessageBox::warning(this, tr("Import Takeoff Items"), tr("The file %1 is not a file of takeoff items.").arg(QFileInfo(fileName).fileName()));
+        QMessageBox::warning(this, tr("Import Takeoff Items"), message);
         return;
+    }
+    QMessageBox::information(this, tr("Import Takeoff Items"), message);
+}
+
+bool PDFTakeoffItemsWidget::importLibraryFile(const QString& fileName, QString* message)
+{
+    pdf::PDFTakeoffItemLibrary importedLibrary;
+    int skippedRows = 0;
+    const QString suffix = QFileInfo(fileName).suffix().toLower();
+    if (suffix == QLatin1String("json"))
+    {
+        QFile file(fileName);
+        bool ok = false;
+        if (file.open(QFile::ReadOnly))
+        {
+            importedLibrary = pdf::PDFTakeoffItemLibrary::fromJson(file.readAll(), &ok);
+        }
+
+        if (!ok)
+        {
+            *message = tr("The file %1 is not a file of takeoff items.").arg(QFileInfo(fileName).fileName());
+            return false;
+        }
+    }
+    else
+    {
+        // Spreadsheet: the first sheet with a column of the names of the items
+        std::vector<pdf::PDFPriceListSheet> sheets;
+        QString errorMessage;
+        if (!pdf::PDFPriceListImport::readFile(fileName, sheets, &errorMessage))
+        {
+            *message = errorMessage.isEmpty() ? tr("The file %1 can't be read.").arg(QFileInfo(fileName).fileName()) : errorMessage;
+            return false;
+        }
+
+        const pdf::PDFEstimateLibrary estimateLibrary = loadEstimateLibrary();
+        for (const pdf::PDFPriceListSheet& sheet : sheets)
+        {
+            importedLibrary = pdf::PDFTakeoffItemLibrary::fromTable(sheet.rows, &estimateLibrary, &errorMessage, &skippedRows);
+            if (!importedLibrary.items.empty())
+            {
+                break;
+            }
+        }
+
+        if (importedLibrary.items.empty())
+        {
+            *message = tr("No takeoff items were found in %1. %2").arg(QFileInfo(fileName).fileName(), errorMessage);
+            return false;
+        }
     }
 
     pdf::PDFTakeoffItemLibrary library = loadCurrentLibrary();
-    const int count = library.merge(importedLibrary.items);
+    int count = 0;
+    int updatedCount = 0;
+    if (suffix == QLatin1String("json"))
+    {
+        count = library.merge(importedLibrary.items);
+    }
+    else
+    {
+        // Rows of a spreadsheet update the items of the same folder and name
+        // (the table was edited in Excel), other items are added
+        for (pdf::PDFTakeoffItem item : importedLibrary.items)
+        {
+            const QString path = item.getPath().toCaseFolded();
+            auto it = std::find_if(library.items.cbegin(), library.items.cend(), [&path, &item](const pdf::PDFTakeoffItem& existingItem)
+            {
+                return existingItem.id == item.id || existingItem.getPath().toCaseFolded() == path;
+            });
+
+            if (it == library.items.cend())
+            {
+                library.setItem(item);
+                ++count;
+                continue;
+            }
+
+            pdf::PDFTakeoffItem updatedItem = *it;
+            updatedItem.name = item.name;
+            updatedItem.folder = item.folder;
+            updatedItem.kind = item.kind;
+            if (item.color.isValid())
+            {
+                updatedItem.color = item.color;
+            }
+            if (!item.description.isEmpty())
+            {
+                updatedItem.description = item.description;
+            }
+            if (!item.assemblyId.isEmpty())
+            {
+                updatedItem.assemblyId = item.assemblyId;
+            }
+            updatedItem.shape = item.shape;
+            updatedItem.markerSize = item.markerSize;
+            for (const pdf::PDFTakeoffProperty& property : item.properties)
+            {
+                auto propertyIt = std::find_if(updatedItem.properties.begin(), updatedItem.properties.end(), [&property](const pdf::PDFTakeoffProperty& existingProperty)
+                {
+                    return existingProperty.name.compare(property.name, Qt::CaseInsensitive) == 0;
+                });
+
+                if (propertyIt != updatedItem.properties.end())
+                {
+                    propertyIt->value = property.value;
+                    propertyIt->unit = property.unit;
+                }
+                else
+                {
+                    updatedItem.properties.push_back(property);
+                }
+            }
+
+            if (!(updatedItem == *it))
+            {
+                ++updatedCount;
+                library.setItem(updatedItem);
+            }
+        }
+    }
+
     for (const QString& folder : std::as_const(importedLibrary.folders))
     {
         if (!library.folders.contains(folder))
@@ -2294,21 +2408,104 @@ void PDFTakeoffItemsWidget::importLibrary()
         }
     }
     setLibrary(std::move(library));
-    QMessageBox::information(this, tr("Import Takeoff Items"), tr("%1 takeoff items imported.").arg(count));
+
+    *message = tr("%1 takeoff items imported.").arg(count);
+    if (updatedCount > 0)
+    {
+        *message += QChar(' ') + tr("%1 takeoff items updated.").arg(updatedCount);
+    }
+    if (skippedRows > 0)
+    {
+        *message += QChar(' ') + tr("%1 rows without a name or repeating an item were skipped.").arg(skippedRows);
+    }
+    return true;
 }
 
 void PDFTakeoffItemsWidget::exportLibrary()
 {
-    QString fileName = QFileDialog::getSaveFileName(this, tr("Export Takeoff Items"), tr("takeoff-items.json"), tr("Takeoff items (*.json)"));
+    QString selectedFilter;
+    QString fileName = QFileDialog::getSaveFileName(this, tr("Export Takeoff Items"), tr("takeoff-items.json"),
+                                                    tr("Takeoff items (*.json);;Excel workbook (*.xlsx);;CSV file (*.csv)"), &selectedFilter);
     if (fileName.isEmpty())
     {
         return;
     }
 
-    if (!pdf::PDFTakeoffItemLibrary::save(m_library, fileName))
+    QString errorMessage;
+    if (!exportLibraryFile(fileName, &errorMessage))
     {
-        QMessageBox::warning(this, tr("Export Takeoff Items"), tr("The file %1 can't be written.").arg(QFileInfo(fileName).fileName()));
+        QMessageBox::warning(this, tr("Export Takeoff Items"), errorMessage);
     }
+}
+
+bool PDFTakeoffItemsWidget::exportLibraryFile(const QString& fileName, QString* errorMessage) const
+{
+    const QString suffix = QFileInfo(fileName).suffix().toLower();
+    bool ok = false;
+    if (suffix == QLatin1String("xlsx") || suffix == QLatin1String("csv"))
+    {
+        const pdf::PDFEstimateLibrary estimateLibrary = loadEstimateLibrary();
+        const std::vector<QStringList> table = m_library.toTable(&estimateLibrary);
+        if (suffix == QLatin1String("csv"))
+        {
+            QFile file(fileName);
+            if (file.open(QFile::WriteOnly | QFile::Truncate))
+            {
+                const QByteArray data = QByteArray("\xEF\xBB\xBF") + pdf::PDFMarkupsList::createCsv(table).toUtf8();
+                ok = file.write(data) == data.size();
+                file.close();
+            }
+        }
+        else
+        {
+            std::vector<pdf::PDFXlsxWorkbook::Row> rows;
+            std::vector<int> columnWidths;
+            for (size_t i = 0; i < table.size(); ++i)
+            {
+                pdf::PDFXlsxWorkbook::Row row;
+                for (int column = 0; column < table[i].size(); ++column)
+                {
+                    const QString& text = table[i][column];
+                    if (size_t(column) >= columnWidths.size())
+                    {
+                        columnWidths.push_back(10);
+                    }
+                    columnWidths[column] = std::clamp(int(text.size()) + 2, columnWidths[column], 50);
+
+                    bool isNumber = false;
+                    const double value = text.toDouble(&isNumber);
+                    if (i == 0)
+                    {
+                        row.push_back(pdf::PDFXlsxWorkbook::Cell::createText(text, pdf::PDFXlsxWorkbook::StyleBold));
+                    }
+                    else if (isNumber)
+                    {
+                        row.push_back(pdf::PDFXlsxWorkbook::Cell::createNumber(value));
+                    }
+                    else
+                    {
+                        row.push_back(pdf::PDFXlsxWorkbook::Cell::createText(text));
+                    }
+                }
+                rows.push_back(std::move(row));
+            }
+
+            pdf::PDFXlsxWorkbook workbook;
+            workbook.addSheet(tr("Takeoff Items"), std::move(rows), std::move(columnWidths), 1);
+            QString writeError;
+            ok = workbook.writeFile(fileName, false, &writeError);
+        }
+    }
+    else
+    {
+        ok = pdf::PDFTakeoffItemLibrary::save(m_library, fileName);
+    }
+
+    if (!ok && errorMessage)
+    {
+        *errorMessage = tr("The file %1 can't be written.").arg(QFileInfo(fileName).fileName());
+    }
+    return ok;
 }
 
 void PDFTakeoffItemsWidget::loadExample()
