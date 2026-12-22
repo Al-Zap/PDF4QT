@@ -27,13 +27,16 @@
 #include "pdfpathboolean.h"
 #include "pdfexecutionpolicy.h"
 
+#include <QLineF>
 #include <QPainter>
 #include <QCryptographicHash>
 #include <QtMath>
 
 #include <cmath>
+#include <limits>
 #include <map>
 #include <numeric>
+#include <set>
 #include <tuple>
 #include <unordered_map>
 
@@ -2157,25 +2160,7 @@ void PDFPrecompiledPage::removeLargePaths(PDFReal maximalSize)
                 continue;
             }
 
-            for (int elementIndex = subpaths[subpathIndex].first; elementIndex < subpaths[subpathIndex].second; ++elementIndex)
-            {
-                const QPainterPath::Element element = path.elementAt(elementIndex);
-                if (elementIndex == subpaths[subpathIndex].first)
-                {
-                    smallPath.moveTo(element.x, element.y);
-                }
-                else if (element.isCurveTo() && elementIndex + 2 < subpaths[subpathIndex].second)
-                {
-                    const QPainterPath::Element control2 = path.elementAt(elementIndex + 1);
-                    const QPainterPath::Element end = path.elementAt(elementIndex + 2);
-                    smallPath.cubicTo(element.x, element.y, control2.x, control2.y, end.x, end.y);
-                    elementIndex += 2;
-                }
-                else
-                {
-                    smallPath.lineTo(element.x, element.y);
-                }
-            }
+            appendSubpath(smallPath, path, subpaths[subpathIndex].first, subpaths[subpathIndex].second);
         }
 
         if (smallPath.isEmpty())
@@ -2234,25 +2219,7 @@ QPainterPath PDFPrecompiledPage::getSubpathsIntersecting(const QPainterPath& pat
 
         if (std::any_of(rectangles.cbegin(), rectangles.cend(), [&subpathRect](const QRectF& rectangle) { return rectangle.intersects(subpathRect); }))
         {
-            for (int elementIndex = subpathStart; elementIndex < subpathEnd; ++elementIndex)
-            {
-                const QPainterPath::Element element = path.elementAt(elementIndex);
-                if (elementIndex == subpathStart)
-                {
-                    keptPath.moveTo(element.x, element.y);
-                }
-                else if (element.isCurveTo() && elementIndex + 2 < subpathEnd)
-                {
-                    const QPainterPath::Element control2 = path.elementAt(elementIndex + 1);
-                    const QPainterPath::Element end = path.elementAt(elementIndex + 2);
-                    keptPath.cubicTo(element.x, element.y, control2.x, control2.y, end.x, end.y);
-                    elementIndex += 2;
-                }
-                else
-                {
-                    keptPath.lineTo(element.x, element.y);
-                }
-            }
+            appendSubpath(keptPath, path, subpathStart, subpathEnd);
         }
         subpathStart = subpathEnd;
     }
@@ -2392,6 +2359,389 @@ void PDFPrecompiledPage::removePathsOfOtherColors(const QColor& color, int toler
     };
 
     m_instructions.erase(std::remove_if(m_instructions.begin(), m_instructions.end(), isRemoved), m_instructions.end());
+}
+
+PDFPrecompiledPage::VectorShapes PDFPrecompiledPage::getVectorShapes(PDFReal maximalSize) const
+{
+    /// Subpath not larger than the maximal size
+    struct Subpath
+    {
+        std::vector<QPointF> points;
+        QRectF rect;
+        size_t style = 0;
+        size_t pathIndex = 0;
+        size_t subpathIndex = 0;
+        size_t parent = 0;
+    };
+
+    auto getRect = [](const std::vector<QPointF>& points)
+    {
+        PDFReal left = points.front().x();
+        PDFReal right = left;
+        PDFReal top = points.front().y();
+        PDFReal bottom = top;
+        for (const QPointF& point : points)
+        {
+            left = qMin(left, point.x());
+            right = qMax(right, point.x());
+            top = qMin(top, point.y());
+            bottom = qMax(bottom, point.y());
+        }
+        return QRectF(QPointF(left, top), QPointF(right, bottom));
+    };
+    auto isSmall = [maximalSize](const QRectF& rect) { return rect.width() <= maximalSize && rect.height() <= maximalSize; };
+
+    std::vector<Subpath> subpaths;
+    std::map<VectorShapeStyle, size_t> styleIndices;
+    std::vector<VectorShapeStyle> styles;
+    std::vector<QTransform> matrixStack(1, QTransform());
+    for (const Instruction& instruction : m_instructions)
+    {
+        switch (instruction.type)
+        {
+            case InstructionType::SaveGraphicState:
+                matrixStack.push_back(matrixStack.back());
+                break;
+
+            case InstructionType::RestoreGraphicState:
+                if (matrixStack.size() > 1)
+                {
+                    matrixStack.pop_back();
+                }
+                break;
+
+            case InstructionType::SetWorldMatrix:
+                matrixStack.back() = m_matrices[instruction.dataIndex];
+                break;
+
+            case InstructionType::DrawPath:
+            {
+                // The paths are shared with the copies of the page drawn by other
+                // threads, so only their elements are read
+                const PathPaintData& pathData = m_paths[instruction.dataIndex];
+                if (pathData.isText)
+                {
+                    break;
+                }
+
+                VectorShapeStyle style;
+                if (pathData.pen.style() != Qt::NoPen)
+                {
+                    style.penColor = pathData.pen.color().rgba();
+                    style.penWidth = pathData.pen.widthF();
+                    style.penStyle = int(pathData.pen.style());
+                }
+                if (pathData.brush.style() != Qt::NoBrush)
+                {
+                    style.brushColor = pathData.brush.color().rgba();
+                    style.brushStyle = int(pathData.brush.style());
+                }
+                const auto [styleIt, isNewStyle] = styleIndices.emplace(style, styles.size());
+                if (isNewStyle)
+                {
+                    styles.push_back(style);
+                }
+
+                const QTransform& matrix = matrixStack.back();
+                const int elementCount = pathData.path.elementCount();
+                size_t subpathIndex = 0;
+                for (int begin = 0; begin < elementCount; ++subpathIndex)
+                {
+                    int end = begin + 1;
+                    while (end < elementCount && !pathData.path.elementAt(end).isMoveTo())
+                    {
+                        ++end;
+                    }
+
+                    Subpath subpath;
+                    subpath.points.reserve(end - begin);
+                    for (int i = begin; i < end; ++i)
+                    {
+                        const QPainterPath::Element element = pathData.path.elementAt(i);
+                        subpath.points.push_back(matrix.map(QPointF(element.x, element.y)));
+                    }
+                    subpath.rect = getRect(subpath.points);
+                    begin = end;
+
+                    if (subpath.points.size() > 1 && isSmall(subpath.rect))
+                    {
+                        subpath.style = styleIt->second;
+                        subpath.pathIndex = instruction.dataIndex;
+                        subpath.subpathIndex = subpathIndex;
+                        subpath.parent = subpaths.size();
+                        subpaths.push_back(std::move(subpath));
+                    }
+                }
+                break;
+            }
+
+            default:
+                break;
+        }
+    }
+
+    auto findRoot = [&subpaths](size_t index)
+    {
+        while (subpaths[index].parent != index)
+        {
+            subpaths[index].parent = subpaths[subpaths[index].parent].parent;
+            index = subpaths[index].parent;
+        }
+        return index;
+    };
+
+    // Subpaths of the same style, whose ends meet, are joined
+    constexpr PDFReal endTolerance = 0.05;
+    constexpr PDFReal cellSize = 2.0 * endTolerance;
+    std::unordered_map<quint64, std::vector<std::pair<size_t, QPointF>>> cells;
+    auto getCellKey = [](size_t style, qint64 cellX, qint64 cellY)
+    {
+        constexpr qint64 offset = qint64(1) << 20;
+        constexpr qint64 mask = (qint64(1) << 21) - 1;
+        return (quint64(style) << 42) ^ (quint64((cellX + offset) & mask) << 21) ^ quint64((cellY + offset) & mask);
+    };
+    for (size_t i = 0; i < subpaths.size(); ++i)
+    {
+        for (const QPointF& point : { subpaths[i].points.front(), subpaths[i].points.back() })
+        {
+            const qint64 cellX = qint64(std::floor(point.x() / cellSize));
+            const qint64 cellY = qint64(std::floor(point.y() / cellSize));
+            for (qint64 y = cellY - 1; y <= cellY + 1; ++y)
+            {
+                for (qint64 x = cellX - 1; x <= cellX + 1; ++x)
+                {
+                    auto it = cells.find(getCellKey(subpaths[i].style, x, y));
+                    if (it == cells.cend())
+                    {
+                        continue;
+                    }
+
+                    for (const auto& [index, end] : it->second)
+                    {
+                        if (subpaths[index].style == subpaths[i].style && std::abs(end.x() - point.x()) <= endTolerance && std::abs(end.y() - point.y()) <= endTolerance)
+                        {
+                            subpaths[findRoot(index)].parent = findRoot(i);
+                        }
+                    }
+                }
+            }
+            cells[getCellKey(subpaths[i].style, cellX, cellY)].emplace_back(i, point);
+        }
+    }
+    cells.clear();
+
+    // Properties of the shape from its lines
+    auto addSubpath = [](VectorShape& shape, const std::vector<QPointF>& points)
+    {
+        // The center is weighted by the length of the lines, so it does not depend on
+        // the number of the points nor on the rotation
+        for (size_t i = 1; i < points.size(); ++i)
+        {
+            const PDFReal length = QLineF(points[i - 1], points[i]).length();
+            shape.center += (points[i - 1] + points[i]) * (0.5 * length);
+            shape.length += length;
+        }
+        shape.points.insert(shape.points.end(), points.cbegin(), points.cend());
+    };
+    auto finishShape = [](VectorShape& shape)
+    {
+        shape.center = shape.length > 0.0 ? shape.center / shape.length : shape.points.front();
+
+        QPointF farthestPoint = shape.center;
+        for (const QPointF& point : shape.points)
+        {
+            const PDFReal distance = QLineF(shape.center, point).length();
+            if (distance > shape.radius)
+            {
+                shape.radius = distance;
+                farthestPoint = point;
+            }
+        }
+
+        const QPointF direction = shape.radius > 0.0 ? (farthestPoint - shape.center) / shape.radius : QPointF(1.0, 0.0);
+        shape.isLine = std::all_of(shape.points.cbegin(), shape.points.cend(), [&](const QPointF& point)
+        {
+            const QPointF difference = point - shape.center;
+            return std::abs(difference.x() * direction.y() - difference.y() * direction.x()) <= 0.1 * shape.radius;
+        });
+    };
+
+    VectorShapes shapes;
+    std::vector<size_t> shapeIndices(subpaths.size(), std::numeric_limits<size_t>::max());
+    for (size_t i = 0; i < subpaths.size(); ++i)
+    {
+        size_t& shapeIndex = shapeIndices[findRoot(i)];
+        if (shapeIndex == std::numeric_limits<size_t>::max())
+        {
+            shapeIndex = shapes.size();
+            shapes.emplace_back();
+            shapes.back().style = styles[subpaths[i].style];
+        }
+        addSubpath(shapes[shapeIndex], subpaths[i].points);
+        shapes[shapeIndex].subpaths.emplace_back(subpaths[i].pathIndex, subpaths[i].subpathIndex);
+    }
+    subpaths.clear();
+
+    shapes.erase(std::remove_if(shapes.begin(), shapes.end(), [&](const VectorShape& shape) { return !isSmall(getRect(shape.points)); }), shapes.end());
+    for (VectorShape& shape : shapes)
+    {
+        finishShape(shape);
+    }
+
+    // Two lines crossing in their centers are a cross. Lines are searched by their
+    // centers in the order of the horizontal position.
+    std::vector<size_t> lines;
+    for (size_t i = 0; i < shapes.size(); ++i)
+    {
+        if (shapes[i].isLine && shapes[i].radius > 0.0)
+        {
+            lines.push_back(i);
+        }
+    }
+    auto getDirection = [](const VectorShape& shape)
+    {
+        // The line can return to its first point
+        QPointF direction;
+        for (const QPointF& point : shape.points)
+        {
+            const QPointF difference = point - shape.center;
+            if (QPointF::dotProduct(difference, difference) > QPointF::dotProduct(direction, direction))
+            {
+                direction = difference;
+            }
+        }
+        return direction;
+    };
+    std::sort(lines.begin(), lines.end(), [&shapes](size_t l, size_t r) { return shapes[l].center.x() < shapes[r].center.x(); });
+
+    std::vector<bool> isMerged(shapes.size(), false);
+    for (size_t a = 0; a < lines.size(); ++a)
+    {
+        VectorShape& line = shapes[lines[a]];
+        const PDFReal tolerance = 0.2 * line.radius;
+        for (size_t b = a + 1; b < lines.size() && !isMerged[lines[a]]; ++b)
+        {
+            const VectorShape& other = shapes[lines[b]];
+            if (other.center.x() - line.center.x() > tolerance)
+            {
+                break;
+            }
+
+            if (isMerged[lines[b]] || std::abs(other.center.y() - line.center.y()) > tolerance || other.style != line.style ||
+                other.radius < 0.5 * line.radius || other.radius > 2.0 * line.radius)
+            {
+                continue;
+            }
+
+            const QPointF lineDirection = getDirection(line);
+            const QPointF otherDirection = getDirection(other);
+            const PDFReal lengths = line.radius * other.radius;
+            if (lengths > 0.0 && std::abs(lineDirection.x() * otherDirection.y() - lineDirection.y() * otherDirection.x()) >= 0.5 * lengths)
+            {
+                VectorShape cross;
+                cross.style = line.style;
+                cross.isCross = true;
+                cross.points = line.points;
+                cross.points.insert(cross.points.end(), other.points.cbegin(), other.points.cend());
+                cross.center = 0.5 * (line.center + other.center);
+                cross.length = line.length + other.length;
+                cross.radius = qMax(line.radius, other.radius);
+                cross.subpaths = line.subpaths;
+                cross.subpaths.insert(cross.subpaths.end(), other.subpaths.cbegin(), other.subpaths.cend());
+                line = std::move(cross);
+                isMerged[lines[b]] = true;
+                break;
+            }
+        }
+    }
+
+    size_t keptCount = 0;
+    for (size_t i = 0; i < shapes.size(); ++i)
+    {
+        if (!isMerged[i])
+        {
+            if (keptCount != i)
+            {
+                shapes[keptCount] = std::move(shapes[i]);
+            }
+            ++keptCount;
+        }
+    }
+    shapes.resize(keptCount);
+    return shapes;
+}
+
+void PDFPrecompiledPage::removeVectorShapes(const VectorShapes& shapes)
+{
+    std::map<size_t, std::set<size_t>> removedSubpaths;
+    for (const VectorShape& shape : shapes)
+    {
+        for (const auto& [pathIndex, subpathIndex] : shape.subpaths)
+        {
+            removedSubpaths[pathIndex].insert(subpathIndex);
+        }
+    }
+
+    // Paths are shared with the copies of the page, so new paths are created
+    std::set<size_t> emptyPaths;
+    for (const auto& [pathIndex, subpathIndices] : removedSubpaths)
+    {
+        const PathPaintData& pathData = m_paths[pathIndex];
+        const int elementCount = pathData.path.elementCount();
+        QPainterPath keptPath;
+        keptPath.setFillRule(pathData.path.fillRule());
+        size_t subpathIndex = 0;
+        for (int begin = 0; begin < elementCount; ++subpathIndex)
+        {
+            int end = begin + 1;
+            while (end < elementCount && !pathData.path.elementAt(end).isMoveTo())
+            {
+                ++end;
+            }
+
+            if (!subpathIndices.count(subpathIndex))
+            {
+                appendSubpath(keptPath, pathData.path, begin, end);
+            }
+            begin = end;
+        }
+
+        if (keptPath.isEmpty())
+        {
+            emptyPaths.insert(pathIndex);
+        }
+        else
+        {
+            PathPaintData keptPathData(pathData.pen, pathData.brush, std::move(keptPath), pathData.isText);
+            m_paths[pathIndex] = std::move(keptPathData);
+        }
+    }
+
+    auto isRemoved = [&emptyPaths](const Instruction& instruction) { return instruction.type == InstructionType::DrawPath && emptyPaths.count(instruction.dataIndex) > 0; };
+    m_instructions.erase(std::remove_if(m_instructions.begin(), m_instructions.end(), isRemoved), m_instructions.end());
+}
+
+void PDFPrecompiledPage::appendSubpath(QPainterPath& target, const QPainterPath& path, int begin, int end)
+{
+    for (int i = begin; i < end; ++i)
+    {
+        const QPainterPath::Element element = path.elementAt(i);
+        if (i == begin)
+        {
+            target.moveTo(element.x, element.y);
+        }
+        else if (element.isCurveTo() && i + 2 < end)
+        {
+            const QPainterPath::Element control2 = path.elementAt(i + 1);
+            const QPainterPath::Element endPoint = path.elementAt(i + 2);
+            target.cubicTo(element.x, element.y, control2.x, control2.y, endPoint.x, endPoint.y);
+            i += 2;
+        }
+        else
+        {
+            target.lineTo(element.x, element.y);
+        }
+    }
 }
 
 void PDFPrecompiledPage::computeClipContentMargins()

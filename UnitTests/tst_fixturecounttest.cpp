@@ -91,6 +91,11 @@ private slots:
     void findOnPageWithoutMirrors();
     void findOnPageSampleCrossedByLine();
     void findOnPageDoubleHeadsNotSingle();
+    void findOnPageDoubleHeadWithCoveredHead();
+    void findOnPageSampleWithForeignMark_data();
+    void findOnPageSampleWithForeignMark();
+    void findOnPageKeepsMarksOfSymbol();
+    void vectorShapes();
     void findLargeSample();
     void preparedSampleSameAsSinglePage();
     void similarSearchAllSheets();
@@ -110,6 +115,9 @@ private:
     static int countMatchesNear(const std::vector<FixtureSymbolFinder::Match>& matches, const std::vector<QPointF>& points, qreal tolerance);
     static std::vector<QPointF> getFixturePositions(bool rotated);
     static void addPoleSymbol(pdf::PDFPrecompiledPage& page, QPointF center, qreal angle, qreal scale = 1.0, bool mirrored = false);
+    static void addHeadSymbol(pdf::PDFPrecompiledPage& page, QPointF pole, qreal angle);
+    static void addCross(pdf::PDFPrecompiledPage& page, QPointF center);
+    static void addCircle(pdf::PDFPrecompiledPage& page, QPointF center, qreal radius);
     static void addLine(pdf::PDFPrecompiledPage& page, const std::vector<QPointF>& points, QColor color, qreal width, bool asSegments);
     static std::vector<FixtureSymbolFinder::Match> findOnPage(const pdf::PDFPrecompiledPage& compiledPage, QRectF sampleRect, const FixtureSymbolFinder::Settings& settings = FixtureSymbolFinder::Settings());
     static PDFDocument modify(const PDFDocument& document, const std::function<void(PDFDocumentBuilder*)>& function);
@@ -1443,51 +1451,269 @@ void FixtureCountTest::findOnPageSampleCrossedByLine()
     QCOMPARE(matches.size(), fixtures.size());
 }
 
+void FixtureCountTest::addHeadSymbol(pdf::PDFPrecompiledPage& page, QPointF pole, qreal angle)
+{
+    // Single head: a square on a short arm with the pole dot
+    QTransform transform;
+    transform.translate(pole.x(), pole.y());
+    transform.rotate(angle);
+
+    QPainterPath head;
+    head.addRect(QRectF(-7.5, -2.5, 5.0, 5.0));
+    page.addPath(QPen(Qt::black, 0.6), QBrush(Qt::NoBrush), transform.map(head), false);
+
+    QPainterPath arm;
+    arm.moveTo(-2.5, 0.0);
+    arm.lineTo(-0.9, 0.0);
+    page.addPath(QPen(Qt::black, 0.6), QBrush(Qt::NoBrush), transform.map(arm), false);
+
+    QPainterPath dot;
+    dot.addEllipse(QPointF(0.0, 0.0), 0.9, 0.9);
+    page.addPath(QPen(Qt::NoPen), QBrush(Qt::black), transform.map(dot), false);
+}
+
+void FixtureCountTest::addCross(pdf::PDFPrecompiledPage& page, QPointF center)
+{
+    // Calculation point of a lighting plan, its lines are separate paths
+    for (const QPointF& arm : { QPointF(2.5, 0.0), QPointF(0.0, 2.5) })
+    {
+        QPainterPath path;
+        path.moveTo(center - arm);
+        path.lineTo(center + arm);
+        page.addPath(QPen(Qt::black, 0.5), QBrush(Qt::NoBrush), path, false);
+    }
+}
+
+void FixtureCountTest::addCircle(pdf::PDFPrecompiledPage& page, QPointF center, qreal radius)
+{
+    QPainterPath path;
+    path.addEllipse(center, radius, radius);
+    page.addPath(QPen(Qt::black, 0.5), QBrush(Qt::NoBrush), path, false);
+}
+
 void FixtureCountTest::findOnPageDoubleHeadsNotSingle()
 {
-    // Lot B: a single head is a square on a short arm with the pole dot, a double head
+    // A single head is a square on a short arm with the pole dot, a double head
     // is two single heads back to back sharing the pole dot. The halves of the double
     // heads are not single heads.
-    auto addHead = [](pdf::PDFPrecompiledPage& page, QPointF pole, qreal angle)
-    {
-        QTransform transform;
-        transform.translate(pole.x(), pole.y());
-        transform.rotate(angle);
-
-        QPainterPath head;
-        head.addRect(QRectF(-7.5, -2.5, 5.0, 5.0));
-        page.addPath(QPen(Qt::black, 0.6), QBrush(Qt::NoBrush), transform.map(head), false);
-
-        QPainterPath arm;
-        arm.moveTo(-2.5, 0.0);
-        arm.lineTo(-0.9, 0.0);
-        page.addPath(QPen(Qt::black, 0.6), QBrush(Qt::NoBrush), transform.map(arm), false);
-
-        QPainterPath dot;
-        dot.addEllipse(QPointF(0.0, 0.0), 0.9, 0.9);
-        page.addPath(QPen(Qt::NoPen), QBrush(Qt::black), transform.map(dot), false);
-    };
-
     pdf::PDFPrecompiledPage page;
     page.addSetWorldMatrix(QTransform());
     const std::vector<std::pair<QPointF, qreal>> singles = { { QPointF(60, 60), 0.0 }, { QPointF(160, 60), 90.0 }, { QPointF(360, 60), 270.0 } };
     std::vector<QPointF> singleCenters;
     for (const auto& single : singles)
     {
-        addHead(page, single.first, single.second);
+        addHeadSymbol(page, single.first, single.second);
         singleCenters.push_back(QTransform().translate(single.first.x(), single.first.y()).rotate(single.second).map(QPointF(-4.2, 0.0)));
     }
 
     const std::vector<std::pair<QPointF, qreal>> doubles = { { QPointF(60, 200), 90.0 }, { QPointF(200, 200), 270.0 }, { QPointF(340, 200), 45.0 }, { QPointF(480, 200), 135.0 } };
     for (const auto& pair : doubles)
     {
-        addHead(page, pair.first, pair.second);
-        addHead(page, pair.first, pair.second + 180.0);
+        addHeadSymbol(page, pair.first, pair.second);
+        addHeadSymbol(page, pair.first, pair.second + 180.0);
     }
 
     const std::vector<FixtureSymbolFinder::Match> matches = findOnPage(page, QRectF(51.5, 56.5, 10.5, 7.0));
     QCOMPARE(countMatchesNear(matches, singleCenters, 2.0), int(singleCenters.size()));
     QCOMPARE(matches.size(), singleCenters.size());
+}
+
+void FixtureCountTest::findOnPageDoubleHeadWithCoveredHead()
+{
+    // Horizontal double heads. One of the heads is covered by other drawing, so only the
+    // other head looks like a single head - it is still a half of the double head.
+    pdf::PDFPrecompiledPage page;
+    page.addSetWorldMatrix(QTransform());
+    const std::vector<std::pair<QPointF, qreal>> singles = { { QPointF(60, 60), 0.0 }, { QPointF(160, 60), 90.0 }, { QPointF(360, 60), 270.0 } };
+    std::vector<QPointF> singleCenters;
+    for (const auto& single : singles)
+    {
+        addHeadSymbol(page, single.first, single.second);
+        singleCenters.push_back(QTransform().translate(single.first.x(), single.first.y()).rotate(single.second).map(QPointF(-4.2, 0.0)));
+    }
+
+    // Lines over the right head relative to the pole (the first double head is not covered)
+    using Lines = std::vector<QLineF>;
+    const std::vector<std::pair<QPointF, Lines>> doubles =
+    {
+        { QPointF(60, 200), Lines() },
+        { QPointF(160, 200), { QLineF(5.0, -4.0, 5.0, 4.0) } },
+        { QPointF(260, 200), { QLineF(2.5, -3.0, 2.5, 3.0) } },
+        { QPointF(360, 200), { QLineF(2.5, 2.5, 7.5, 2.5) } },
+        { QPointF(460, 200), { QLineF(3.0, -3.0, 7.0, 3.0), QLineF(3.0, 3.0, 7.0, -3.0) } }
+    };
+    for (const auto& [pole, lines] : doubles)
+    {
+        addHeadSymbol(page, pole, 0.0);
+        addHeadSymbol(page, pole, 180.0);
+        for (const QLineF& line : lines)
+        {
+            addLine(page, { pole + line.p1(), pole + line.p2() }, Qt::black, 0.8, false);
+        }
+    }
+
+    const std::vector<FixtureSymbolFinder::Match> matches = findOnPage(page, QRectF(51.5, 56.5, 10.5, 7.0));
+    QCOMPARE(countMatchesNear(matches, singleCenters, 2.0), int(singleCenters.size()));
+    QCOMPARE(matches.size(), singleCenters.size());
+}
+
+void FixtureCountTest::findOnPageSampleWithForeignMark_data()
+{
+    QTest::addColumn<bool>("isCross");
+
+    QTest::newRow("calculation point") << true;
+    QTest::newRow("survey marker") << false;
+}
+
+void FixtureCountTest::findOnPageSampleWithForeignMark()
+{
+    // The rectangle of the sample catches also a mark of the drawing, which stands
+    // alone at other places of the sheet. It is not a part of the symbol.
+    QFETCH(bool, isCross);
+
+    auto addMark = [isCross](pdf::PDFPrecompiledPage& page, QPointF center)
+    {
+        if (isCross)
+        {
+            addCross(page, center);
+        }
+        else
+        {
+            addCircle(page, center, 2.5);
+        }
+    };
+
+    const std::vector<QPointF> fixtures = { QPointF(60, 60), QPointF(160, 120), QPointF(260, 180), QPointF(360, 240), QPointF(460, 300), QPointF(120, 320) };
+    pdf::PDFPrecompiledPage page;
+    page.addSetWorldMatrix(QTransform());
+    for (size_t i = 0; i < fixtures.size(); ++i)
+    {
+        addPoleSymbol(page, fixtures[i], 41.0 * i);
+    }
+
+    addMark(page, QPointF(62.0, 65.7));
+    for (int i = 0; i < 12; ++i)
+    {
+        addMark(page, QPointF(40.0 + 45.0 * i, 370.0));
+    }
+
+    const QRectF sampleRect(52, 54, 16, 15);
+    const std::vector<FixtureSymbolFinder::Match> matches = findOnPage(page, sampleRect);
+    QCOMPARE(countMatchesNear(matches, fixtures, 2.0), int(fixtures.size()));
+    QCOMPARE(matches.size(), fixtures.size());
+
+    // The mark hides the other symbols without the removal
+    FixtureSymbolFinder::Settings settings;
+    settings.removeForeignShapes = false;
+    QVERIFY(findOnPage(page, sampleRect, settings).size() < fixtures.size());
+}
+
+void FixtureCountTest::findOnPageKeepsMarksOfSymbol()
+{
+    // A pole with a circle is another symbol than the pole without it, although
+    // the same circle is used alone too: it lies at the same place of each symbol
+    const QPointF circleOffset(2.0, 5.7);
+    const std::vector<std::pair<QPointF, qreal>> fixtures = { { QPointF(60, 60), 0.0 }, { QPointF(160, 120), 70.0 }, { QPointF(260, 180), 140.0 }, { QPointF(360, 240), 210.0 } };
+    pdf::PDFPrecompiledPage page;
+    page.addSetWorldMatrix(QTransform());
+    std::vector<QPointF> centers;
+    for (const auto& [center, angle] : fixtures)
+    {
+        const QTransform transform = QTransform().translate(center.x(), center.y()).rotate(angle);
+        addPoleSymbol(page, center, angle);
+        addCircle(page, transform.map(circleOffset), 2.5);
+        centers.push_back(transform.map(QPointF(0.0, 3.0)));
+    }
+
+    for (const QPointF& center : { QPointF(460, 60), QPointF(460, 160), QPointF(100, 300) })
+    {
+        addPoleSymbol(page, center, 20.0);
+    }
+    for (int i = 0; i < 12; ++i)
+    {
+        addCircle(page, QPointF(40.0 + 45.0 * i, 370.0), 2.5);
+    }
+
+    const std::vector<FixtureSymbolFinder::Match> matches = findOnPage(page, QRectF(52, 54, 16, 15));
+    QCOMPARE(countMatchesNear(matches, centers, 2.5), int(centers.size()));
+    QCOMPARE(matches.size(), centers.size());
+}
+
+void FixtureCountTest::vectorShapes()
+{
+    pdf::PDFPrecompiledPage page;
+    page.addSetWorldMatrix(QTransform());
+
+    // Cross of two paths, a square drawn by separate lines, two circles in one
+    // path, a text and a line larger than the size
+    addCross(page, QPointF(50, 50));
+    addLine(page, { QPointF(100, 100), QPointF(110, 100), QPointF(110, 110), QPointF(100, 110), QPointF(100, 100) }, Qt::black, 0.5, true);
+    QPainterPath circles;
+    circles.addEllipse(QPointF(200, 200), 3.0, 3.0);
+    circles.addEllipse(QPointF(300, 200), 3.0, 3.0);
+    page.addPath(QPen(Qt::red, 0.5), QBrush(Qt::NoBrush), circles, false);
+    QPainterPath text;
+    text.addRect(QRectF(400, 100, 5, 5));
+    page.addPath(QPen(Qt::NoPen), QBrush(Qt::black), text, true);
+    addLine(page, { QPointF(10, 300), QPointF(500, 300) }, Qt::black, 0.5, false);
+
+    const pdf::PDFPrecompiledPage::VectorShapes shapes = page.getVectorShapes(20.0);
+    QCOMPARE(shapes.size(), size_t(4));
+
+    auto findShape = [&shapes](QPointF center)
+    {
+        auto it = std::find_if(shapes.cbegin(), shapes.cend(), [center](const pdf::PDFPrecompiledPage::VectorShape& shape) { return QLineF(shape.center, center).length() < 0.1; });
+        return it != shapes.cend() ? *it : pdf::PDFPrecompiledPage::VectorShape();
+    };
+
+    const pdf::PDFPrecompiledPage::VectorShape cross = findShape(QPointF(50, 50));
+    QVERIFY(cross.isCross);
+    QCOMPARE(cross.subpaths.size(), size_t(2));
+    QVERIFY(qAbs(cross.length - 10.0) < 0.01);
+
+    const pdf::PDFPrecompiledPage::VectorShape square = findShape(QPointF(105, 105));
+    QVERIFY(!square.isCross);
+    QVERIFY(!square.isLine);
+    QCOMPARE(square.subpaths.size(), size_t(4));
+    QVERIFY(qAbs(square.length - 40.0) < 0.01);
+
+    const pdf::PDFPrecompiledPage::VectorShape circle = findShape(QPointF(200, 200));
+    QCOMPARE(circle.subpaths.size(), size_t(1));
+    QCOMPARE(QColor(circle.style.penColor), QColor(Qt::red));
+    QVERIFY(qAbs(circle.length - findShape(QPointF(300, 200)).length) < 0.01);
+
+    // Only the shapes are removed, the copy of the page is not changed
+    pdf::PDFPrecompiledPage cleanPage = page;
+    cleanPage.removeVectorShapes({ cross, circle });
+    auto isInkAt = [](const pdf::PDFPrecompiledPage& drawnPage, int x, int y)
+    {
+        QImage image(600, 400, QImage::Format_Grayscale8);
+        image.fill(Qt::white);
+        QPainter painter(&image);
+        drawnPage.draw(&painter, QRectF(0, 0, 600, 400), QTransform(), pdf::PDFRenderer::None, 1.0);
+        painter.end();
+
+        for (int dy = -1; dy <= 1; ++dy)
+        {
+            for (int dx = -1; dx <= 1; ++dx)
+            {
+                if (qGray(image.pixel(x + dx, y + dy)) < 250)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    QVERIFY(isInkAt(page, 50, 50));
+    QVERIFY(isInkAt(page, 203, 200));
+    QVERIFY(!isInkAt(cleanPage, 50, 50));
+    QVERIFY(!isInkAt(cleanPage, 203, 200));
+    QVERIFY(isInkAt(cleanPage, 303, 200));
+    QVERIFY(isInkAt(cleanPage, 105, 100));
+    QVERIFY(isInkAt(cleanPage, 402, 102));
+    QVERIFY(isInkAt(cleanPage, 250, 300));
+    QCOMPARE(cleanPage.getVectorShapes(20.0).size(), size_t(2));
 }
 
 void FixtureCountTest::findLargeSample()
