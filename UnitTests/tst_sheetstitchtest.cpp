@@ -37,6 +37,9 @@
 #include "pdfmarkupslist.h"
 #include "pdfannotation.h"
 #include "pdfannotationmanipulator.h"
+#include "pdfmarkupcolumns.h"
+#include "pdftakeoffitems.h"
+#include "pdftakeoffruns.h"
 
 #ifdef PDF4QT_SHEET_STITCH_DIALOG_TESTS
 #include "pdfsheetstitchdialog.h"
@@ -76,6 +79,7 @@ private slots:
     void threeSheetsInLoop();
     void clipPolyline();
     void writeBack();
+    void writeBackOfSplitQuantities();
     void pickedJoins();
     void pickDialog();
     void realDocument();
@@ -1008,6 +1012,198 @@ void SheetStitchTest::writeBack()
     QCOMPARE(emptied.createdCount, 0);
     QVERIFY(getWrittenMarkups(*emptied.document, 0).empty());
     QVERIFY(getWrittenMarkups(*emptied.document, 1).empty());
+}
+
+void SheetStitchTest::writeBackOfSplitQuantities()
+{
+    // An area and a run crossing the matchline are written back as two markups each.
+    // What the markup has once - the islands cut out of the area, the homerun and the
+    // extra drops of the run, a number typed into a summed column - must not be taken
+    // with each of the parts.
+    const PDFDocument document = createTwoSheets(0.5);
+    const PDFTextLayoutStorage storage = getTextLayouts(document);
+    const std::map<PDFInteger, PDFSheetStitchGeometry> geometries = getGeometries(document);
+    const std::vector<PDFSheetStitchMatchline> matchlines = PDFSheetStitch::findMatchlines(PDFSheetStitch::findNotes(storage), geometries);
+    const PDFSheetStitchLayout layout = PDFSheetStitch::createLayout(&document, { 0, 1 }, { "C1", "C2" }, matchlines, geometries);
+    QVERIFY(layout.isValid());
+
+    const PDFDocument stitched = writeAndRead(PDFSheetStitch::createDocument(&document, layout, QStringLiteral("site.pdf"), QStringLiteral("Stitched")));
+    const QTransform modelToStitchedA = getFirstSheet().modelToPage * layout.sheets[0].matrix;
+    const QTransform modelToStitchedB = getSecondSheet(0.5, true).modelToPage * layout.sheets[1].matrix;
+
+    // The matchline is at the model x = 1000, the stitched page has 0.5 ft per point
+    auto toStitched = [&](qreal x, qreal y) { return (x <= 1000.0 ? modelToStitchedA : modelToStitchedB).map(QPointF(x, y)); };
+    auto createCutout = [&](PDFObjectFactory& factory, qreal left, qreal bottom, qreal size)
+    {
+        std::vector<PDFReal> coordinates;
+        for (const QPointF& point : { toStitched(left, bottom), toStitched(left + size, bottom), toStitched(left + size, bottom + size), toStitched(left, bottom + size) })
+        {
+            coordinates.push_back(point.x());
+            coordinates.push_back(point.y());
+        }
+        factory << coordinates;
+    };
+
+    PDFDocumentModifier modifier(&stitched);
+    PDFDocumentBuilder* builder = modifier.getBuilder();
+    const PDFObjectReference stitchedPage = stitched.getCatalog()->getPage(0)->getPageReference();
+
+    // Paving 100 x 50 ft = 5000 sq ft, a half on each sheet, with two islands of 100 sq ft:
+    // one on the first sheet, one in the middle of the matchline. Net 4800 sq ft.
+    QPolygonF area;
+    area << toStitched(900, 500) << toStitched(1100, 500) << toStitched(1100, 600) << toStitched(900, 600);
+    const PDFObjectReference areaReference = builder->createAnnotationPolygon(stitchedPage, area, 1.0, Qt::green, Qt::green, QStringLiteral("Estimator"), QStringLiteral("Paving"), QStringLiteral("4800 sq ft"));
+    PDFObjectFactory cutoutsFactory;
+    cutoutsFactory.beginArray();
+    createCutout(cutoutsFactory, 920, 520, 20);
+    createCutout(cutoutsFactory, 990, 560, 20);
+    cutoutsFactory.endArray();
+    builder->mergeTo(areaReference, createDictionary({ { "IT", PDFObject::createName("PolygonDimension") },
+                                                       { "Measure", createMeasure(0.5) },
+                                                       { PDFPolygonalGeometryAnnotation::CUTOUTS_KEY, cutoutsFactory.takeObject() } }));
+
+    // Conduit run of 100 ft, a half on each sheet
+    QPolygonF polyline;
+    polyline << toStitched(900, 400) << toStitched(1100, 400);
+    const PDFObjectReference runReference = builder->createAnnotationPolyline(stitchedPage, polyline, 1.0, Qt::transparent, Qt::red, QStringLiteral("Estimator"), QStringLiteral("Conduit"), QStringLiteral("100 ft"),
+                                                                              AnnotationLineEnding::None, AnnotationLineEnding::None);
+    builder->mergeTo(runReference, createDictionary({ { "IT", PDFObject::createName("PolyLineDimension") },
+                                                      { PDFPolygonalGeometryAnnotation::MEASURED_QUANTITY_KEY, PDFObject::createName(PDFPolygonalGeometryAnnotation::MEASURED_LENGTH) },
+                                                      { "Measure", createMeasure(0.5) } }));
+
+    // Summed column of typed numbers and a column of a value used with each foot
+    PDFMarkupColumn extraColumn;
+    extraColumn.id = QStringLiteral("C1");
+    extraColumn.name = QStringLiteral("Extra Feet");
+    extraColumn.type = PDFMarkupColumnType::Number;
+    extraColumn.total = PDFMarkupColumnTotal::Sum;
+    PDFMarkupColumn depthColumn;
+    depthColumn.id = QStringLiteral("C2");
+    depthColumn.name = QStringLiteral("Depth");
+    depthColumn.type = PDFMarkupColumnType::Number;
+    PDFMarkupColumnSet::setColumns(builder, { extraColumn, depthColumn });
+    PDFMarkupColumnSet::setValue(builder, runReference, extraColumn.id, QStringLiteral("10"));
+    PDFMarkupColumnSet::setValue(builder, runReference, depthColumn.id, QStringLiteral("24"));
+    modifier.markAnnotationsChanged();
+    QVERIFY(modifier.finalize());
+    PDFDocument marked = writeAndRead(*modifier.getDocument());
+
+    // The run is a conduit run with a homerun of 50 ft and two extra drops: 150 ft of conduit
+    {
+        PDFDocumentBuilder itemBuilder(&marked);
+        QCOMPARE(PDFTakeoffItems::assignItem(&itemBuilder, &marked, { runReference }, PDFTakeoffRuns::createRunItem("Conduit", QString())).size(), size_t(1));
+        marked = itemBuilder.build();
+    }
+    {
+        PDFDocumentBuilder inputsBuilder(&marked);
+        QCOMPARE(PDFTakeoffItems::setInputs(&inputsBuilder, &marked, { runReference }, { { "Homerun", "1", QString(), QStringList() },
+                                                                                        { "Homerun Length", "50", QString(), QStringList() },
+                                                                                        { "Extra Drops", "2", QString(), QStringList() },
+                                                                                        { "Circuit", "7", QString(), QStringList() } }), 1);
+        marked = writeAndRead(inputsBuilder.build());
+    }
+
+    auto isNear = [](PDFReal value, PDFReal expected) { return std::abs(value - expected) < 0.5; };
+
+    struct Quantities
+    {
+        std::vector<PDFReal> areas;
+        std::vector<size_t> cutoutCounts;
+        std::vector<PDFTakeoffRuns::RunValues> runs;
+        std::vector<QString> extraFeet;
+        std::vector<QString> depths;
+    };
+    auto getQuantities = [&](const PDFDocument& quantitiesDocument, PDFInteger pageIndex)
+    {
+        Quantities quantities;
+        for (const PDFMarkupsListItem& item : PDFMarkupsList::collect(&quantitiesDocument))
+        {
+            if (item.pageIndex != pageIndex)
+            {
+                continue;
+            }
+
+            if (item.hasArea())
+            {
+                const PDFAnnotationPtr annotation = PDFAnnotation::parse(&quantitiesDocument.getStorage(), item.annotation);
+                const PDFPolygonalGeometryAnnotation* polygon = dynamic_cast<const PDFPolygonalGeometryAnnotation*>(annotation.get());
+                quantities.areas.push_back(item.area);
+                quantities.cutoutCounts.push_back(polygon ? polygon->getCutouts().size() : 0);
+            }
+            else
+            {
+                const PDFMarkupColumnSet::Values values = PDFMarkupColumnSet::getValues(&quantitiesDocument.getStorage(), item.annotation);
+                quantities.runs.push_back(PDFTakeoffRuns::getRunValues(item));
+                quantities.extraFeet.push_back(values.count("C1") ? values.at("C1") : QString());
+                quantities.depths.push_back(values.count("C2") ? values.at("C2") : QString());
+            }
+        }
+        return quantities;
+    };
+
+    // The stitched page
+    const Quantities stitchedQuantities = getQuantities(marked, 0);
+    QCOMPARE(stitchedQuantities.areas.size(), size_t(1));
+    QVERIFY2(isNear(stitchedQuantities.areas[0], 4800.0), qPrintable(QString::number(stitchedQuantities.areas[0])));
+    QCOMPARE(stitchedQuantities.runs.size(), size_t(1));
+    QVERIFY(stitchedQuantities.runs[0].error.isEmpty());
+    QVERIFY(stitchedQuantities.runs[0].homerun);
+    QCOMPARE(stitchedQuantities.runs[0].drops, 2);
+    QVERIFY2(isNear(stitchedQuantities.runs[0].conduitLength, 150.0), qPrintable(QString::number(stitchedQuantities.runs[0].conduitLength)));
+
+    const PDFSheetStitchWriteBack result = PDFSheetStitch::writeBack(&marked, &document);
+    QVERIFY(result.document);
+    QCOMPARE(result.markupCount, 2);
+    QCOMPARE(result.createdCount, 4);
+    QCOMPARE(result.splitCount, 2);
+    const PDFDocument written = writeAndRead(*result.document);
+
+    // First sheet: 2500 sq ft without the island (100 sq ft) and a half of the island
+    // of the matchline (50 sq ft); the run with the homerun and the extra drops
+    const Quantities quantitiesA = getQuantities(written, 0);
+    QCOMPARE(quantitiesA.areas.size(), size_t(1));
+    QCOMPARE(quantitiesA.cutoutCounts[0], size_t(2));
+    QVERIFY2(isNear(quantitiesA.areas[0], 2350.0), qPrintable(QString::number(quantitiesA.areas[0])));
+    QCOMPARE(quantitiesA.runs.size(), size_t(1));
+    QVERIFY(quantitiesA.runs[0].error.isEmpty());
+    QVERIFY(quantitiesA.runs[0].homerun);
+    QCOMPARE(quantitiesA.runs[0].drops, 2);
+    QCOMPARE(quantitiesA.runs[0].circuit, QString("7"));
+    QVERIFY2(isNear(quantitiesA.runs[0].measuredLength, 50.0), qPrintable(QString::number(quantitiesA.runs[0].measuredLength)));
+    QVERIFY2(isNear(quantitiesA.runs[0].conduitLength, 100.0), qPrintable(QString::number(quantitiesA.runs[0].conduitLength)));
+    QCOMPARE(quantitiesA.extraFeet[0], QString("10"));
+    QCOMPARE(quantitiesA.depths[0], QString("24"));
+
+    // Second sheet: 2500 sq ft without the other half of the island of the matchline; the rest
+    // of the run without a homerun and extra drops, the circuit and the depth are kept
+    const Quantities quantitiesB = getQuantities(written, 1);
+    QCOMPARE(quantitiesB.areas.size(), size_t(1));
+    QCOMPARE(quantitiesB.cutoutCounts[0], size_t(1));
+    QVERIFY2(isNear(quantitiesB.areas[0], 2450.0), qPrintable(QString::number(quantitiesB.areas[0])));
+    QCOMPARE(quantitiesB.runs.size(), size_t(1));
+    QVERIFY(quantitiesB.runs[0].error.isEmpty());
+    QVERIFY(!quantitiesB.runs[0].homerun);
+    QCOMPARE(quantitiesB.runs[0].drops, 0);
+    QCOMPARE(quantitiesB.runs[0].circuit, QString("7"));
+    QVERIFY2(isNear(quantitiesB.runs[0].conduitLength, 50.0), qPrintable(QString::number(quantitiesB.runs[0].conduitLength)));
+    QCOMPARE(quantitiesB.extraFeet[0], QString("0"));
+    QCOMPARE(quantitiesB.depths[0], QString("24"));
+
+    // The sheets together have the quantities of the stitched page
+    QVERIFY(isNear(quantitiesA.areas[0] + quantitiesB.areas[0], stitchedQuantities.areas[0]));
+    QVERIFY(isNear(quantitiesA.runs[0].conduitLength + quantitiesB.runs[0].conduitLength, stitchedQuantities.runs[0].conduitLength));
+
+    // The texts of the areas show their own values
+    for (const PDFInteger pageIndex : { PDFInteger(0), PDFInteger(1) })
+    {
+        for (const WrittenMarkup& markup : getWrittenMarkups(written, pageIndex))
+        {
+            if (markup.type == AnnotationType::Polygon)
+            {
+                QVERIFY2(markup.contents.startsWith(pageIndex == 0 ? QStringLiteral("2350") : QStringLiteral("2450")), qPrintable(markup.contents));
+            }
+        }
+    }
 }
 
 void SheetStitchTest::pickedJoins()

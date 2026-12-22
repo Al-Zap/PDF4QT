@@ -3184,6 +3184,29 @@ void AnnotationManipulatorTest::measurementOfCurvesAndCutouts()
     QCOMPARE(text(transform(document, circle, QTransform::fromScale(2.0, 2.0)), circle, "Contents"), QString("C = 62.83 m, A = 314.16 sq m"));
     QCOMPARE(text(transform(document, arc, QTransform::fromScale(3.0, 3.0)), arc, "Contents"), QString("L = 47.12 m"));
 
+    // Cutouts set by the manipulator replace the old ones, the measured values follow them
+    PDFDocumentBuilder cutoutsBuilder(&document);
+    QVERIFY(PDFAnnotationManipulator::setCutouts(&cutoutsBuilder, cutouts, { { QPointF(120, 120), QPointF(140, 120), QPointF(140, 140), QPointF(120, 140) } }));
+    const PDFDocument oneCutout = cutoutsBuilder.build();
+    QCOMPARE(text(oneCutout, cutouts, "Contents"), QString("A = 96.00 sq m, P = 48.00 m"));
+    const PDFObject oneCutoutEntry = entry(oneCutout, cutouts, PDFPolygonalGeometryAnnotation::CUTOUTS_KEY);
+    QVERIFY(oneCutoutEntry.isArray());
+    QCOMPARE(oneCutoutEntry.getArray()->getCount(), size_t(1));
+
+    // No cutouts remove the entry
+    PDFDocumentBuilder noCutoutsBuilder(&oneCutout);
+    QVERIFY(PDFAnnotationManipulator::setCutouts(&noCutoutsBuilder, cutouts, { }));
+    const PDFDocument noCutouts = noCutoutsBuilder.build();
+    QCOMPARE(text(noCutouts, cutouts, "Contents"), QString("A = 100.00 sq m, P = 40.00 m"));
+    QVERIFY(entry(noCutouts, cutouts, PDFPolygonalGeometryAnnotation::CUTOUTS_KEY).isNull());
+
+    // Only a polygon has cutouts
+    PDFDocumentBuilder invalidBuilder(&document);
+    QVERIFY(!PDFAnnotationManipulator::setCutouts(nullptr, cutouts, { }));
+    QVERIFY(!PDFAnnotationManipulator::setCutouts(&invalidBuilder, PDFObjectReference(), { }));
+    QVERIFY(!PDFAnnotationManipulator::setCutouts(&invalidBuilder, polyline, { }));
+    QVERIFY(!PDFAnnotationManipulator::setCutouts(&invalidBuilder, page, { }));
+
     // A cutout larger than the area does not make the area negative
     PDFDocumentBuilder largeBuilder;
     const PDFObjectReference largePage = largeBuilder.appendPage(QRectF(0, 0, 400, 400));

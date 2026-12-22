@@ -322,6 +322,13 @@ public:
                          const std::vector<PDFObjectReference>& annotations,
                          const PDFTakeoffPropertyList& inputs);
 
+    /// Sets the own values of the properties of the markups of a storage, for
+    /// example of markups just created in the builder (\p builder->getStorage())
+    static int setInputs(PDFDocumentBuilder* builder,
+                         const PDFObjectStorage* storage,
+                         const std::vector<PDFObjectReference>& annotations,
+                         const PDFTakeoffPropertyList& inputs);
+
     /// Returns the error of the property list (empty name, duplicate name, invalid
     /// formula), or an empty string, if the properties are valid
     static QString validateProperties(const PDFTakeoffPropertyList& properties);

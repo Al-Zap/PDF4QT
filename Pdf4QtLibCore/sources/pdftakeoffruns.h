@@ -30,6 +30,7 @@
 namespace pdf
 {
 class PDFDocument;
+class PDFDocumentBuilder;
 class PDFObjectStorage;
 struct PDFTakeoffItem;
 struct PDFTakeoffItemLibrary;
@@ -147,6 +148,16 @@ public:
     /// Returns true, if a run touching the markup drops to it: a count marker,
     /// unless its property Drop is No
     static bool isDropFixture(const PDFMarkupsListItem& item);
+
+    /// Switches off the quantities, which a run has once as a whole - the homerun
+    /// and the extra drops - by own values of the markup (0). It is used for the
+    /// further parts of a run, which was split into more markups (a run crossing
+    /// a matchline written back to its sheets by PDFSheetStitch::writeBack), so
+    /// the homerun to the panel is not counted with each part.
+    /// \param builder Builder with the markup
+    /// \param annotation Markup with a takeoff item
+    /// \returns true, if the markup has been changed
+    static bool clearQuantitiesOfWholeRun(PDFDocumentBuilder* builder, PDFObjectReference annotation);
 
     /// Returns true, if the two markers are at one place (one pole): the center
     /// of one of them lies within the half of the size of the larger one

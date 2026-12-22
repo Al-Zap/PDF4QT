@@ -20,6 +20,7 @@
 #include "pdftakeoffitems.h"
 #include "pdfestimate.h"
 #include "pdfdocument.h"
+#include "pdfdocumentbuilder.h"
 #include "pdfutils.h"
 
 #include <QLineF>
@@ -318,6 +319,42 @@ bool PDFTakeoffRuns::isDropFixture(const PDFMarkupsListItem& item)
     // No, False and 0 switch the drop off
     PDFReal number = 0.0;
     return !value.toNumber(number) || number != 0.0;
+}
+
+bool PDFTakeoffRuns::clearQuantitiesOfWholeRun(PDFDocumentBuilder* builder, PDFObjectReference annotation)
+{
+    if (!builder || !annotation.isValid())
+    {
+        return false;
+    }
+
+    const PDFObjectStorage* storage = builder->getStorage();
+    const PDFTakeoffItemAssignment assignment = PDFTakeoffItems::getAssignment(storage, storage->getDictionaryFromObject(storage->getObject(annotation)));
+    if (!assignment.isValid())
+    {
+        return false;
+    }
+
+    auto hasProperty = [](const PDFTakeoffPropertyList& properties, const QString& name)
+    {
+        const QString key = PDFTakeoffRunsHelper::getNameKey(name);
+        return std::any_of(properties.cbegin(), properties.cend(), [&key](const PDFTakeoffProperty& property) { return PDFTakeoffRunsHelper::getNameKey(property.name) == key; });
+    };
+
+    PDFTakeoffPropertyList inputs;
+    for (const Property property : { Property::Homerun, Property::ExtraDrops })
+    {
+        const QString name = getPropertyName(property);
+        if (hasProperty(assignment.properties, name) || hasProperty(assignment.inputs, name))
+        {
+            PDFTakeoffProperty input;
+            input.name = name;
+            input.value = QStringLiteral("0");
+            inputs.push_back(std::move(input));
+        }
+    }
+
+    return !inputs.empty() && PDFTakeoffItems::setInputs(builder, storage, { annotation }, inputs) > 0;
 }
 
 bool PDFTakeoffRuns::isSamePlace(const QRectF& first, const QRectF& second)
