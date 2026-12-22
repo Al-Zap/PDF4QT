@@ -210,6 +210,7 @@ int PDFToolBatch::execute(const PDFToolOptions& options)
     }
 
     pdf::PDFBatchProcessor processor(settings);
+    processor.setInputFiles(files);
     const QStringList errors = processor.validate();
     if (!errors.isEmpty())
     {

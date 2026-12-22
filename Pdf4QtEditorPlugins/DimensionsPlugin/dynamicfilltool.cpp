@@ -562,7 +562,7 @@ QString DynamicFillTool::getCursorText() const
         const size_t holeCount = m_state.region.getHoleCount();
         if (holeCount > 0)
         {
-            lines << tr("%1 cutout(s)").arg(holeCount);
+            lines << tr("%n cutout(s)", nullptr, int(holeCount));
         }
 
         if (m_state.ignoredIslandCount > 0)

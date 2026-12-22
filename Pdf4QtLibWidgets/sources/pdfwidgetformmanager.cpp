@@ -541,7 +541,7 @@ public:
     virtual void reloadValue() override;
     virtual bool isEditorDrawEnabled() const override { return m_hasFocus; }
     virtual void draw(AnnotationDrawParameters& parameters, bool edit) const override;
-    virtual void commitPendingChanges() override { commit(); }
+    virtual void commitPendingChanges() override;
 
     /// Initializes list box using actual form field value,
     /// font, color for text edit appearance.
@@ -959,6 +959,7 @@ void PDFWidgetFormManager::commitPendingChanges()
 {
     if (m_focusedEditor && !isCommitDisabled())
     {
+        PDFTemporaryValueChange change(&m_isCommittingPendingChanges, true);
         m_focusedEditor->commitPendingChanges();
     }
 }
@@ -2450,7 +2451,7 @@ void PDFListBoxPseudowidget::setCurrentItem(int index, Qt::KeyboardModifiers mod
 {
     index = getValidIndex(index);
 
-    if (m_currentIndex == index)
+    if (m_currentIndex == index && m_selection.count(index))
     {
         return;
     }
@@ -2692,6 +2693,14 @@ void PDFFormFieldListBoxEditor::setFocusImpl(bool focused)
     }
 }
 
+void PDFFormFieldListBoxEditor::commitPendingChanges()
+{
+    if (!m_listBox.isReadonly())
+    {
+        commit();
+    }
+}
+
 std::set<int> PDFFormFieldListBoxEditor::getSelectedItems(PDFObject value, PDFObject indices) const
 {
     std::set<int> result;
@@ -2792,8 +2801,7 @@ void PDFFormFieldListBoxEditor::commit()
 
 bool PDFWidgetFormManager::isEditorDrawEnabled(const PDFObjectReference& reference) const
 {
-    const PDFFormFieldWidgetEditor* editor = getEditor(getFormFieldForWidget(reference));
-    return editor && editor->isEditorDrawEnabled();
+    return isEditorDrawEnabled(getFormFieldForWidget(reference));
 }
 
 void PDFWidgetFormManager::onDocumentReset()
@@ -2810,6 +2818,11 @@ void PDFWidgetFormManager::onAppearanceFlagsChanged()
 bool PDFWidgetFormManager::isEditorDrawEnabled(const PDFFormField* formField) const
 {
     const PDFFormFieldWidgetEditor* editor = getEditor(formField);
+    if (editor && editor == m_focusedEditor && m_isCommittingPendingChanges)
+    {
+        return false;
+    }
+
     return editor && editor->isEditorDrawEnabled();
 }
 

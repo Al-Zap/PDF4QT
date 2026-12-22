@@ -393,11 +393,13 @@ bool PDFEditPageTextTool::beginEdit(PDFInteger pageIndex, PDFInteger lineIndex)
     m_lineEdit = new QLineEdit(m_editorFrame);
     m_lineEdit->setObjectName("pdfEditPageTextLineEdit");
     m_lineEdit->setText(line.text);
+    m_originalText = line.text;
     createEditorFrame(m_lineEdit, tr("Font: %1. Enter writes the text into the page, Escape cancels the change.").arg(line.fontName));
     connect(m_lineEdit, &QLineEdit::returnPressed, this, [this]() { commitEdit(); });
 
     updateEditorGeometry();
     m_editorFrame->show();
+    setPendingInputEditor(m_editorFrame);
     m_lineEdit->setFocus(Qt::MouseFocusReason);
     m_lineEdit->selectAll();
 
@@ -441,12 +443,14 @@ bool PDFEditPageTextTool::beginParagraphEdit(PDFInteger pageIndex, PDFInteger pa
     m_paragraphEdit = new QPlainTextEdit(m_editorFrame);
     m_paragraphEdit->setObjectName("pdfEditPageTextParagraphEdit");
     m_paragraphEdit->setPlainText(paragraph.text);
+    m_originalText = paragraph.text;
     m_paragraphEdit->setLineWrapMode(QPlainTextEdit::WidgetWidth);
     m_paragraphEdit->setTabChangesFocus(true);
     createEditorFrame(m_paragraphEdit, tr("Font: %1. The text is wrapped in the width of the paragraph. Enter starts a new line, Ctrl + Enter or a click outside writes the text into the page, Escape cancels the change.").arg(firstLine.fontName));
 
     updateEditorGeometry();
     m_editorFrame->show();
+    setPendingInputEditor(m_editorFrame);
     m_paragraphEdit->setFocus(Qt::MouseFocusReason);
     m_paragraphEdit->selectAll();
 
@@ -643,8 +647,18 @@ bool PDFEditPageTextTool::eventFilter(QObject* watched, QEvent* event)
     return BaseClass::eventFilter(watched, event);
 }
 
+void PDFEditPageTextTool::discardPendingInput()
+{
+    if (isEditing())
+    {
+        cancelEdit();
+    }
+}
+
 void PDFEditPageTextTool::cancelEdit()
 {
+    setPendingInputEditor(nullptr);
+
     if (m_editorFrame)
     {
         m_editorFrame->hide();
@@ -681,6 +695,7 @@ bool PDFEditPageTextTool::commitEdit()
     const PDFInteger lineIndex = m_editLineIndex;
     const PDFInteger paragraphIndex = m_editParagraphIndex;
     const PDFPageTextEditor::Alignment alignment = m_alignment;
+    const QString originalText = m_originalText;
     cancelEdit();
 
     const PDFPageTextEditor* editor = getPageTextEditor(pageIndex);
@@ -698,6 +713,12 @@ bool PDFEditPageTextTool::commitEdit()
         }
 
         const PDFPageTextEditor::Paragraph& paragraph = editor->getParagraphs()[paragraphIndex];
+        if (paragraph.text != originalText)
+        {
+            Q_EMIT messageDisplayRequest(tr("The text of the page was changed by another command, the typed text was not written."), 8000);
+            return false;
+        }
+
         if (paragraph.text == text && paragraph.alignment == alignment)
         {
             return false;
@@ -708,6 +729,12 @@ bool PDFEditPageTextTool::commitEdit()
     }
     else
     {
+        if (editor->getLines()[lineIndex].text != originalText)
+        {
+            Q_EMIT messageDisplayRequest(tr("The text of the page was changed by another command, the typed text was not written."), 8000);
+            return false;
+        }
+
         if (editor->getLines()[lineIndex].text == text)
         {
             return false;
@@ -1131,6 +1158,7 @@ bool PDFAddPageTextTool::beginText(PDFInteger pageIndex, QPointF position, PDFRe
     readStyleFromWidgets();
     updateEditorGeometry();
     m_editorFrame->show();
+    setPendingInputEditor(m_editorFrame);
     m_textEdit->setFocus(Qt::MouseFocusReason);
 
     Q_EMIT getProxy()->repaintNeeded();
@@ -1287,8 +1315,18 @@ bool PDFAddPageTextTool::eventFilter(QObject* watched, QEvent* event)
     return BaseClass::eventFilter(watched, event);
 }
 
+void PDFAddPageTextTool::discardPendingInput()
+{
+    if (m_textEdit)
+    {
+        cancelText();
+    }
+}
+
 void PDFAddPageTextTool::cancelText()
 {
+    setPendingInputEditor(nullptr);
+
     if (m_editorFrame)
     {
         m_editorFrame->hide();

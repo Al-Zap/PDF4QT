@@ -26,6 +26,7 @@
 #include "pdfviewerglobal.h"
 #include "pdfvisualcompare.h"
 #include "pdfoperationcontrol.h"
+#include "pdfoutputfilecheck.h"
 
 #include <QDialog>
 
@@ -84,6 +85,10 @@ public:
 
     /// Result of the last finished comparison
     const pdf::PDFVisualCompareResult& getResult() const { return m_result; }
+
+    /// Sets the check of the output file, which is called before the file is written
+    /// (see PDFProgramController::checkOutputFile)
+    void setOutputFileCheck(PDFOutputFileCheck check) { m_outputFileCheck = std::move(check); }
 
     /// File name of the written report
     QString getReportFileName() const;
@@ -172,6 +177,8 @@ private:
     pdf::PDFVisualCompareResult m_result;
     QString m_workerError;
     bool m_closeAfterCancel = false;
+    PDFOutputFileCheck m_outputFileCheck;
+    QString m_confirmedFileName;    ///< File name, whose replacement was confirmed in the file dialog
 };
 
 }   // namespace pdfviewer

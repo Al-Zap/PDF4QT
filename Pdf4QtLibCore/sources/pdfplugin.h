@@ -29,6 +29,7 @@
 
 #include <QObject>
 #include <QJsonObject>
+#include <QPointF>
 
 #include <vector>
 
@@ -130,6 +131,13 @@ public:
     /// before the document is saved, when the user confirms it.
     /// \returns False, if the changes were not written into the document
     virtual bool writeUnwrittenChanges();
+
+    /// Returns the measure dictionary of the scale of the drawing at the point of the page,
+    /// or a null object, if the plugin does not know the scale (or it is not a measuring
+    /// plugin). Measurements placed by the application get it (tool chest).
+    /// \param pageIndex Page index
+    /// \param point Point in the default user space of the page
+    virtual PDFObject getMeasureAt(PDFInteger pageIndex, QPointF point) const;
 
     /// Returns the tools, which the AI assistant can use (they must only read
     /// the document, the context of the tools holds its own copy of it)

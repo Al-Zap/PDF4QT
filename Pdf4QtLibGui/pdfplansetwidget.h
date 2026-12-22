@@ -99,6 +99,15 @@ public:
     /// Saves the set into the file
     bool savePlanSet(const QString& fileName, QString* errorMessage);
 
+    /// Reads the changes, which another program (the editor or the estimator) saved into the
+    /// set file, and merges them with the changes made here (PDFPlanSet::merge). Returns
+    /// true, if the set has been changed.
+    bool mergeSavedChanges();
+
+    /// Returns the plan files, whose takeoff is not in the estimate (names with the reason):
+    /// files, which can't be read, and files, which are still being read
+    QStringList getUnreadFiles() const;
+
     /// Adds the files to the set (files already in the set are skipped), returns count of the added files
     int addFiles(const QStringList& fileNames);
 
@@ -126,11 +135,6 @@ public:
     void waitForBackgroundWork();
 
     const pdf::PDFPlanSetFileContents& getContents() const { return m_contents; }
-
-    /// Returns the names of the files of the set, which could not be read (missing,
-    /// locked, with a password). Their takeoff is not in the markups, in the estimate
-    /// and in the bid of the set. Empty while the files are being read.
-    QStringList getUnreadFiles() const;
     const pdf::PDFPlanSetSheets& getSheets() const { return m_sheets; }
     const pdf::PDFMarkupsListItems& getMarkups() const { return m_markups; }
 
@@ -179,6 +183,9 @@ public:
 
     /// Estimate of all files of the set (by spaces, the same as the estimate worksheet uses)
     pdf::PDFEstimate calculateEstimate() const;
+
+    /// Estimate of all files of the set priced by another price library (not saved yet)
+    pdf::PDFEstimate calculateEstimate(const pdf::PDFEstimateLibrary& library) const;
 
     /// Bid of the estimate worksheet of the job
     pdf::PDFWorksheetResult calculateBid() const;
@@ -267,6 +274,7 @@ private:
     void onExportReportTriggered();
     void onFindTriggered();
     void onRefreshFinished();
+    void alignContents();
     void onFindResultsReady(quint64 generation, pdf::PDFPlanSetFindResults results, int filesDone);
     void onItemActivated(QTreeWidgetItem* item);
     void scheduleRefresh();
@@ -291,6 +299,7 @@ private:
     std::vector<QAction*> m_estimatingActions;
     QAction* m_openInEstimatorAction = nullptr;
     pdf::PDFPlanSet m_planSet;
+    pdf::PDFPlanSet m_savedPlanSet;     ///< Set, as it was in its file, when it was read or written here (see mergeSavedChanges)
     bool m_modified = false;
     QString m_estimateLibraryFileName;
     QString m_takeoffItemLibraryFileName;

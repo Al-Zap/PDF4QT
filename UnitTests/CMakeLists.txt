@@ -273,6 +273,7 @@ add_test(UnitTestsDimensions  "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/Uni
 add_executable(UnitTestsFixtureCount
 	tst_fixturecounttest.cpp
 	../Pdf4QtEditorPlugins/FixtureCountPlugin/fixturecount.cpp
+	../Pdf4QtEditorPlugins/FixtureCountPlugin/fixtureblockfinder.cpp
 	../Pdf4QtEditorPlugins/FixtureCountPlugin/fixturesymbolfinder.cpp
 	../Pdf4QtEditorPlugins/FixtureCountPlugin/fixturesimilarsearch.cpp
 	../Pdf4QtEditorPlugins/FixtureCountPlugin/fixturetag.cpp
@@ -914,6 +915,16 @@ if(NOT PDF4QT_BUILD_ONLY_CORE_LIBRARY)
     )
     add_test(UnitTestsThumbnailsDragDrop "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsThumbnailsDragDrop")
     set_tests_properties(UnitTestsThumbnailsDragDrop PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    add_executable(UnitTestsUserInterface tst_userinterfacetest.cpp)
+    target_link_libraries(UnitTestsUserInterface PRIVATE Pdf4QtLibGui Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)
+    set_target_properties(UnitTestsUserInterface PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE OFF
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}
+    )
+    add_test(UnitTestsUserInterface "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsUserInterface")
+    set_tests_properties(UnitTestsUserInterface PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
     add_executable(UnitTestsEditorTabs tst_editortabstest.cpp)
     target_link_libraries(UnitTestsEditorTabs PRIVATE Pdf4QtLibGui Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)

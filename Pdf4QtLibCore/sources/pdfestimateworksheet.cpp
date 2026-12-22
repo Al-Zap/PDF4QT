@@ -33,6 +33,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QTextDocument>
+#include <QRegularExpression>
 #include <QPageLayout>
 #include <QPageSize>
 
@@ -103,7 +104,15 @@ QStringList PDFEstimateWorksheetHelper::getAssumptions(const PDFWorksheetJob& jo
     QStringList assumptions;
     const QString drawings = job.drawings.simplified();
     const QString revision = job.revision.simplified();
-    if (!drawings.isEmpty() && !revision.isEmpty())
+
+    // The user can write the word too (Rev 2, Revision B)
+    static const QRegularExpression revisionExpression(QStringLiteral("^rev(ision)?\\b"), QRegularExpression::CaseInsensitiveOption);
+    if (revision.contains(revisionExpression))
+    {
+        assumptions << (!drawings.isEmpty() ? PDFTranslationContext::tr("Based on drawings %1, %2.").arg(drawings, revision)
+                                            : PDFTranslationContext::tr("Based on the drawings of %1.").arg(revision));
+    }
+    else if (!drawings.isEmpty() && !revision.isEmpty())
     {
         assumptions << PDFTranslationContext::tr("Based on drawings %1, revision %2.").arg(drawings, revision);
     }
@@ -259,7 +268,8 @@ bool PDFWorksheetOverride::operator==(const PDFWorksheetOverride& other) const
            excluded == other.excluded &&
            phase == other.phase &&
            alternateId == other.alternateId &&
-           note == other.note;
+           note == other.note &&
+           separateLabor == other.separateLabor;
 }
 
 QJsonObject PDFWorksheetOverride::toJson() const
@@ -284,6 +294,11 @@ QJsonObject PDFWorksheetOverride::toJson() const
     {
         object["note"] = note;
     }
+    if (separateLabor)
+    {
+        object["separateLabor"] = true;
+    }
+
     return object;
 }
 
@@ -297,6 +312,7 @@ PDFWorksheetOverride PDFWorksheetOverride::fromJson(const QJsonObject& object)
     result.phase = object["phase"].toString();
     result.alternateId = object["alternate"].toString();
     result.note = object["note"].toString();
+    result.separateLabor = object["separateLabor"].toBool();
     return result;
 }
 
@@ -529,6 +545,95 @@ void PDFEstimateWorksheet::removeAlternate(const QString& id)
     removeEmptyOverrides();
 }
 
+QString PDFEstimateWorksheet::getUniqueAlternateName(const QString& name, const QString& ignoredId) const
+{
+    auto isUsed = [this, &ignoredId](const QString& text)
+    {
+        return text.compare(PDFTranslationContext::tr("Base Bid"), Qt::CaseInsensitive) == 0 ||
+               std::any_of(alternates.cbegin(), alternates.cend(), [&](const PDFWorksheetAlternate& alternate) { return alternate.id != ignoredId && alternate.name.compare(text, Qt::CaseInsensitive) == 0; });
+    };
+
+    QString result = name;
+    for (int i = 2; isUsed(result); ++i)
+    {
+        result = QString("%1 (%2)").arg(name).arg(i);
+    }
+    return result;
+}
+
+void PDFEstimateWorksheet::makeAlternateNamesUnique()
+{
+    // The first one of the same name keeps it
+    PDFEstimateWorksheet used;
+    for (PDFWorksheetAlternate& alternate : alternates)
+    {
+        alternate.name = used.getUniqueAlternateName(alternate.name);
+        used.alternates.push_back(alternate);
+        used.alternates.back().id = QString::number(used.alternates.size());
+    }
+}
+
+void PDFEstimateWorksheet::setLineState(const PDFEstimate& estimate,
+                                        const std::vector<int>& rowIndices,
+                                        const std::optional<bool>& excluded,
+                                        const std::optional<QString>& phase,
+                                        const std::optional<QString>& alternateId)
+{
+    PDFWorksheetResult result = calculate(estimate);
+    std::vector<int> laborRowIndices;
+    for (const int rowIndex : rowIndices)
+    {
+        if (rowIndex < 0 || size_t(rowIndex) >= result.rows.size())
+        {
+            continue;
+        }
+
+        const PDFWorksheetRow& row = result.rows[rowIndex];
+        if (row.isExtraLine())
+        {
+            if (PDFWorksheetExtraLine* line = findExtraLine(row.extraLineId))
+            {
+                line->phase = phase.value_or(line->phase);
+                line->alternateId = alternateId.value_or(line->alternateId);
+            }
+            continue;
+        }
+        if (row.laborItemRowIndex >= 0)
+        {
+            laborRowIndices.push_back(rowIndex);
+            continue;
+        }
+
+        PDFWorksheetOverride& lineOverride = getOverride(row.key);
+        lineOverride.excluded = excluded.value_or(lineOverride.excluded);
+        lineOverride.phase = phase.value_or(lineOverride.phase);
+        lineOverride.alternateId = alternateId.value_or(lineOverride.alternateId);
+    }
+
+    if (!laborRowIndices.empty())
+    {
+        // The items could be changed together with their labor
+        result = calculate(estimate);
+        for (const int rowIndex : laborRowIndices)
+        {
+            const PDFWorksheetRow& row = result.rows[rowIndex];
+            const PDFWorksheetRow& itemRow = result.rows[row.laborItemRowIndex];
+            PDFWorksheetOverride& lineOverride = getOverride(row.key);
+            lineOverride.excluded = excluded.value_or(row.excluded);
+            lineOverride.phase = phase.value_or(row.phase);
+            lineOverride.alternateId = alternateId.value_or(row.alternateId);
+            lineOverride.separateLabor = lineOverride.excluded != itemRow.excluded || lineOverride.phase != itemRow.phase || lineOverride.alternateId != itemRow.alternateId;
+            if (!lineOverride.separateLabor)
+            {
+                lineOverride.excluded = false;
+                lineOverride.phase.clear();
+                lineOverride.alternateId.clear();
+            }
+        }
+    }
+    removeEmptyOverrides();
+}
+
 QString PDFEstimateWorksheet::getLineKey(const PDFEstimateLine& line, const QString& previousItemKey)
 {
     if (line.itemId.startsWith(QLatin1String(PDFEstimator::LABOR_LINE_PREFIX)) && !previousItemKey.isEmpty())
@@ -547,8 +652,13 @@ PDFWorksheetResult PDFEstimateWorksheet::calculate(const PDFEstimate& estimate) 
     result.categoryMarkupPercents = categoryMarkupPercents;
     result.contingencyPercent = contingencyPercent;
     result.bondPercent = bondPercent;
+    result.unreadFiles = estimate.unreadFiles;
+    result.multiplePricedRows = estimate.multiplePricedRows;
 
-    for (const PDFWorksheetAlternate& alternate : alternates)
+    PDFEstimateWorksheet uniqueWorksheet;
+    uniqueWorksheet.alternates = alternates;
+    uniqueWorksheet.makeAlternateNamesUnique();
+    for (const PDFWorksheetAlternate& alternate : uniqueWorksheet.alternates)
     {
         PDFWorksheetResult::AlternateTotal alternateTotal;
         alternateTotal.alternate = alternate;
@@ -561,6 +671,7 @@ PDFWorksheetResult PDFEstimateWorksheet::calculate(const PDFEstimate& estimate) 
     std::set<QString> usedKeys;
     QString previousItemKey;
     PDFReal previousItemRatio = 1.0;
+    int previousItemRowIndex = -1;
     for (size_t i = 0; i < estimate.lines.size(); ++i)
     {
         const PDFEstimateLine& line = estimate.lines[i];
@@ -606,6 +717,7 @@ PDFWorksheetResult PDFEstimateWorksheet::calculate(const PDFEstimate& estimate) 
             }
             result.rows.push_back(std::move(row));
             previousItemKey.clear();
+            previousItemRowIndex = -1;
             continue;
         }
 
@@ -650,10 +762,24 @@ PDFWorksheetResult PDFEstimateWorksheet::calculate(const PDFEstimate& estimate) 
             }
         }
 
+        if (isLaborLine && previousItemRowIndex >= 0)
+        {
+            // Labor belongs to its item, unless it was separated from it
+            row.laborItemRowIndex = previousItemRowIndex;
+            if (!lineOverride || !lineOverride->separateLabor)
+            {
+                const PDFWorksheetRow& itemRow = result.rows[previousItemRowIndex];
+                row.excluded = row.excluded || itemRow.excluded;
+                row.phase = row.phase.isEmpty() ? itemRow.phase : row.phase;
+                row.alternateId = row.alternateId.isEmpty() ? itemRow.alternateId : row.alternateId;
+            }
+        }
+
         if (!isLaborLine)
         {
             previousItemKey = key;
             previousItemRatio = ratio;
+            previousItemRowIndex = int(result.rows.size());
         }
 
         result.rows.push_back(std::move(row));
@@ -759,8 +885,11 @@ PDFWorksheetResult PDFEstimateWorksheet::calculate(const PDFEstimate& estimate) 
     {
         if (row.isInBid() && row.alternateId.isEmpty() && row.laborHours > 0.0)
         {
+            // Labor included in the sell price of its item counts with the rate of its crew
+            const PDFEstimateLine* estimateLine = row.estimateLineIndex >= 0 ? &estimate.lines[row.estimateLineIndex] : nullptr;
+            const bool isInSellPrice = estimateLine && estimateLine->laborInSellPrice && !row.unitCostOverridden;
             baseLaborHours += row.laborHours;
-            baseLaborCost += row.total;
+            baseLaborCost += isInSellPrice ? row.laborHours * estimateLine->laborRate : row.total;
         }
     }
     result.crewDays = rules.getCrewDays(baseLaborHours);
@@ -795,6 +924,25 @@ PDFWorksheetResult PDFEstimateWorksheet::calculate(const PDFEstimate& estimate) 
         if (row.placeholder && !result.placeholderItems.contains(row.description))
         {
             result.placeholderItems << row.description;
+        }
+
+        // Prices and quantities, which are probably not finished. A price changed to $0
+        // for this job is wanted.
+        const PDFEstimateLine* estimateLine = row.estimateLineIndex >= 0 ? &estimate.lines[row.estimateLineIndex] : nullptr;
+        if (row.quantity > 0.0 && qFuzzyIsNull(row.unitCost) && !row.unitCostOverridden && !row.rule && !(estimateLine && estimateLine->laborInSellPrice))
+        {
+            if (estimateLine && estimateLine->itemId.startsWith(QLatin1String(PDFEstimator::LABOR_LINE_PREFIX)))
+            {
+                result.laborHoursWithoutRate += row.laborHours;
+            }
+            else if (!result.zeroPriceItems.contains(row.description))
+            {
+                result.zeroPriceItems << row.description;
+            }
+        }
+        if (estimateLine && estimateLine->formulaErrorCount > 0 && !row.quantityOverridden && !result.formulaErrorItems.contains(row.description))
+        {
+            result.formulaErrorItems << row.description;
         }
 
         if (row.alternateId.isEmpty())
@@ -1381,6 +1529,20 @@ QString PDFWorksheetResult::getPlaceholderError() const
     return PDFTranslationContext::tr("The quote uses %n placeholder price(s): %1. Enter the real prices in the price library or in the worksheet first.", nullptr, int(placeholderItems.size())).arg(listed.join(QStringLiteral(", ")));
 }
 
+QString PDFWorksheetResult::getFinalQuoteError() const
+{
+    QStringList errors;
+    if (!unreadFiles.isEmpty())
+    {
+        errors << PDFEstimator::getUnreadFilesError(unreadFiles);
+    }
+    if (hasPlaceholders())
+    {
+        errors << getPlaceholderError();
+    }
+    return errors.join(QLatin1Char('\n'));
+}
+
 QString PDFEstimateWorksheet::createProposalHtml(const PDFWorksheetResult& result, const PDFWorksheetJob& job, const QDate& date, bool draft)
 {
     auto escape = [](const QString& text) { return text.toHtmlEscaped().replace(QLatin1Char('\n'), QLatin1String("<br>")); };
@@ -1405,9 +1567,9 @@ QString PDFEstimateWorksheet::createProposalHtml(const PDFWorksheetResult& resul
     if (draft)
     {
         html += QString("<p style=\"font-size: 14pt; font-weight: bold; color: #c00000;\">%1</p>").arg(escape(PDFTranslationContext::tr("DRAFT - not for sending")));
-        if (result.hasPlaceholders())
+        if (!result.isFinalQuoteAllowed())
         {
-            html += QString("<p style=\"color: #c00000;\">%1</p>").arg(escape(result.getPlaceholderError()));
+            html += QString("<p style=\"color: #c00000;\">%1</p>").arg(escape(result.getFinalQuoteError()));
         }
     }
     if (!job.company.isEmpty())
@@ -1635,11 +1797,11 @@ QString PDFEstimateWorksheet::createQuoteText(const PDFWorksheetResult& result, 
 
 bool PDFEstimateWorksheet::writeProposal(const QString& fileName, const PDFWorksheetResult& result, const PDFWorksheetJob& job, const QDate& date, QString* errorMessage, bool draft)
 {
-    if (!draft && result.hasPlaceholders())
+    if (!draft && !result.isFinalQuoteAllowed())
     {
         if (errorMessage)
         {
-            *errorMessage = result.getPlaceholderError();
+            *errorMessage = result.getFinalQuoteError();
         }
         return false;
     }
@@ -1656,7 +1818,8 @@ bool PDFEstimateWorksheet::writeProposal(const QString& fileName, const PDFWorks
 
     {
         QPdfWriter writer(&file);
-        writer.setPageLayout(QPageLayout(QPageSize(QPageSize::Letter), QPageLayout::Portrait, QMarginsF(54, 54, 54, 54), QPageLayout::Point));
+        // The document adds its own margin of 2 cm with the page number
+        writer.setPageLayout(QPageLayout(QPageSize(QPageSize::Letter), QPageLayout::Portrait, QMarginsF(0, 0, 0, 0), QPageLayout::Point));
         writer.setResolution(300);
         writer.setTitle(job.projectName.isEmpty() ? PDFTranslationContext::tr("Proposal") : PDFTranslationContext::tr("Proposal - %1").arg(job.projectName));
         writer.setCreator(QStringLiteral("PDF4QT"));
@@ -1681,6 +1844,15 @@ bool PDFEstimateWorksheet::writeProposal(const QString& fileName, const PDFWorks
 
 bool PDFEstimateWorksheet::writeXlsx(const QString& fileName, const PDFWorksheetResult& result, const PDFWorksheetJob& job, QString* errorMessage)
 {
+    if (!result.unreadFiles.isEmpty())
+    {
+        if (errorMessage)
+        {
+            *errorMessage = PDFEstimator::getUnreadFilesError(result.unreadFiles);
+        }
+        return false;
+    }
+
     QSaveFile file(fileName);
     if (!file.open(QFile::WriteOnly) || file.write(createXlsx(result, job)) < 0 || !file.commit())
     {

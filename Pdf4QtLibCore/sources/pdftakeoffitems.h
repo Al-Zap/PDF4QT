@@ -100,20 +100,39 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFTakeoffItem
 
 using PDFTakeoffItemList = std::vector<PDFTakeoffItem>;
 
+/// Formats of the cells of a spreadsheet for PDFTakeoffItemLibrary::fromTable and
+/// what the table gives for each of its items: the values of the items of the
+/// library are replaced only by the values the table has.
+struct PDF4QTLIBCORESHARED_EXPORT PDFTakeoffTableInfo
+{
+    /// Values of the row of an item
+    struct ItemFields
+    {
+        bool kind = false;          ///< Kind or unit of the row is known (the item is a count item otherwise)
+        bool color = false;         ///< Row has a color
+        bool shape = false;         ///< Row has a shape of the markers
+        bool markerSize = false;    ///< Row has a size of the markers
+        bool lineWidth = false;     ///< Row has a line width
+        bool run = false;           ///< Table has the column of the runs
+        bool description = false;   ///< Table has the column of the descriptions (an empty cell clears the description)
+        bool assembly = false;      ///< Table has the column of the assemblies and the cell is empty or names an assembly
+        bool assemblyEmpty = false; ///< Cell of the assembly is empty (the assembly of a new item is found by its name)
+        QStringList emptyProperties;    ///< Properties, whose columns are in the table and whose cells are empty
+        QStringList defaultProperties;  ///< Properties of a run added with their default values (not in the table)
+    };
+
+    using Cell = std::pair<int, int>;   ///< Row and column of a cell (indices into the rows)
+
+    std::set<Cell> percentCells;    ///< Input: numbers shown as a percent (0.08 shown as 8%)
+    std::set<Cell> dateCells;       ///< Input: numbers shown as a date or a time (6/12 typed into Excel)
+    std::vector<ItemFields> items;  ///< Output: values of the rows of the items of the returned library
+    QStringList notes;              ///< Output: columns and values, which were not imported, and why
+};
+
 /// Library of the takeoff items of the user, kept next to the tool chest and to
 /// the price library (takeoff-items.json). Items are organized in folders.
 struct PDF4QTLIBCORESHARED_EXPORT PDFTakeoffItemLibrary
 {
-    /// Attributes of an item given by its row of a table, the others have their default values
-    struct TableFields
-    {
-        bool kind = false;
-        bool color = false;
-        bool assembly = false;
-        bool shape = false;
-        bool markerSize = false;
-    };
-
     PDFTakeoffItemList items;
     QStringList folders;        ///< Folders created by the user (also empty ones); folders of the items are always present
 
@@ -154,8 +173,9 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFTakeoffItemLibrary
 
     /// Creates the table of the items (header + one row for each item) for a
     /// spreadsheet: Folder, Name, Kind, Unit, Color, Assembly, Description and a
-    /// column for each property of the items ("Depth (in)"). The table can be
-    /// edited in Excel and imported again by \ref fromTable.
+    /// column for each property of the items and each of its units ("Depth (in)",
+    /// "Depth (ft)"), followed by its pick list ("Wire [pick list]"), when an item
+    /// has one. The table can be edited in Excel and imported again by \ref fromTable.
     /// \param estimateLibrary Price library (names of the linked assemblies), can be nullptr
     std::vector<QStringList> toTable(const PDFEstimateLibrary* estimateLibrary) const;
 
@@ -167,18 +187,41 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFTakeoffItemLibrary
     /// Color (#rrggbb or a color name), Assembly (name of an assembly of the price
     /// library), Description, Shape and Size of the markers. Every other column is
     /// a property of the items ("Depth (in)" = property Depth in inches, values
-    /// starting with = are formulas). Items get ids derived from their folder and
+    /// starting with = are formulas, "Wire [pick list]" = values of the pick list
+    /// of the property Wire separated by semicolons), Run (yes for a conduit / wire
+    /// run) and Line Width. Columns named as the built-in quantities of the formulas
+    /// (Qty, Length, ...) and values, which are no valid formulas or slopes, are
+    /// not imported and noted in \p info. Items get ids derived from their folder and
     /// name, so a table imported again replaces nothing and adds no copies.
     /// \param rows Rows of the table
     /// \param estimateLibrary Price library (assemblies are linked by the name), can be nullptr
     /// \param errorMessage Error, if the table has no column of the names
     /// \param skippedRows Count of the rows without a name or repeating an item
-    /// \param tableFields Attributes given by the table for each of the returned items
+    /// \param info Formats of the cells (input), values of the rows and notes (output), can be nullptr
     static PDFTakeoffItemLibrary fromTable(const std::vector<QStringList>& rows,
                                            const PDFEstimateLibrary* estimateLibrary,
                                            QString* errorMessage = nullptr,
                                            int* skippedRows = nullptr,
-                                           std::vector<TableFields>* tableFields = nullptr);
+                                           PDFTakeoffTableInfo* info = nullptr);
+
+    /// Updates the item of the library by the item of a table read by \ref fromTable.
+    /// Only the values the row has are changed: a table without the columns of the
+    /// kind, of the markers or of the assembly keeps them, a property keeps its unit,
+    /// when its column has none. An empty cell of a property clears its value, an
+    /// empty cell of the description or of the assembly clears them. The kind of an
+    /// item with markups is not changed. An item, whose properties would not be valid,
+    /// is not changed at all.
+    /// \param item Item of the library
+    /// \param tableItem Item of the table
+    /// \param fields Values of the row of the table item
+    /// \param isUsed Item has markups in the document
+    /// \param notes Notes of what was not changed are added, can be nullptr
+    /// \returns True, if the item was changed
+    static bool updateItemFromTable(PDFTakeoffItem& item,
+                                    const PDFTakeoffItem& tableItem,
+                                    const PDFTakeoffTableInfo::ItemFields& fields,
+                                    bool isUsed,
+                                    QStringList* notes = nullptr);
 
     /// Returns the id of an item imported from a table (derived from its folder and name)
     static QString getTableItemId(const QString& folder, const QString& name);
@@ -441,8 +484,9 @@ public:
 /// of an area markup is the area of the pitched surface (a roof, an embankment).
 /// The plan length and area stay in PDFMarkupsListItem::planLength / planArea.
 /// A slope is written as a percent (8%, a plain number is a percent too), an angle
-/// (15°, 15 deg), a pitch rise/run (6/12) or a ratio horizontal:vertical as on
-/// civil drawings (3:1 is 3 ft horizontal to 1 ft vertical).
+/// (15°, 15 deg), a pitch rise/run (6/12) or a ratio as on civil drawings, whose
+/// larger number is the horizontal run (3:1 is 3 ft horizontal to 1 ft vertical,
+/// 1:12 is 1 ft vertical to 12 ft horizontal).
 /// The property Depth (of an area item, or Depth and Width of a length item) gives
 /// the derived formula property Volume in cubic yards (or cubic meters for metric
 /// depths), unless the item has its own Volume or another formula in a volume unit.
@@ -465,7 +509,7 @@ public:
 
     /// Parses the slope. Returns true, if the text is a valid slope (an empty
     /// text is a valid flat slope with grade 0).
-    /// \param text Slope (8%, 15°, 6/12, 3:1)
+    /// \param text Slope (8%, 15°, 6/12, 3:1, 1:12)
     /// \param grade Rise per unit of the horizontal run (0.08 for 8 %)
     static bool parseSlope(const QString& text, PDFReal& grade);
 
@@ -485,7 +529,8 @@ public:
     /// \param properties Effective properties (own values of the markup applied)
     /// \param hasLength Markup measures a length
     /// \param hasArea Markup measures an area
-    /// \param metric Measured units are metric (an empty depth unit is meters)
+    /// \param metric Measured units are metric (an empty depth unit is meters); a depth
+    ///        or a width in a unit of the other system is converted (cm on a sheet in feet)
     static PDFTakeoffProperty getVolumeProperty(const PDFTakeoffPropertyList& properties, bool hasLength, bool hasArea, bool metric);
 
     /// Returns true, if the unit is a unit of a volume (CY, cu yd, m³, ...)

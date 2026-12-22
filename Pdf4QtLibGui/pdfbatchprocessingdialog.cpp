@@ -1305,6 +1305,13 @@ QStringList PDFBatchProcessingDialog::startBatch()
         tasks.emplace_back(row, m_filesTable->item(row, ColumnFile)->data(InputFileRole).toString());
     }
 
+    QStringList inputFiles;
+    for (const auto& task : tasks)
+    {
+        inputFiles << task.second;
+    }
+    processor->setInputFiles(std::move(inputFiles));
+
     m_results.clear();
     m_finishedFiles = 0;
     m_totalFiles = int(tasks.size());

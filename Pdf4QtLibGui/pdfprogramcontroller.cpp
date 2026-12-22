@@ -513,6 +513,8 @@ std::vector<QAction*> PDFActionManager::getActionList(const std::initializer_lis
     return result;
 }
 
+QList<PDFProgramController*> PDFProgramController::s_controllers;
+
 PDFProgramController::PDFProgramController(QObject* parent) :
     BaseClass(parent),
     m_actionManager(nullptr),
@@ -544,6 +546,8 @@ PDFProgramController::PDFProgramController(QObject* parent) :
 
 PDFProgramController::~PDFProgramController()
 {
+    s_controllers.removeAll(this);
+
     // A running recognition is stopped, before the widgets of the main window are destroyed
     delete m_makeSearchable;
     m_makeSearchable = nullptr;
@@ -556,6 +560,19 @@ PDFProgramController::~PDFProgramController()
     m_ownPlugins.clear();
     m_loadedPlugins.clear();
 
+    // The reading thread uses this object. It can wait for the answer of the question for
+    // the password, which nobody gives now, so the question is removed from the queue.
+    while (m_future.isRunning())
+    {
+        QCoreApplication::removePostedEvents(this, QEvent::MetaCall);
+        QThread::msleep(5);
+    }
+    if (m_futureWatcher)
+    {
+        QApplication::restoreOverrideCursor();
+        delete m_futureWatcher;
+        m_futureWatcher = nullptr;
+    }
 
     // Application is closed normally, recovery copy is not needed
     removeRecoveryCopy(m_fileInfo.originalFileName);
@@ -1000,6 +1017,16 @@ void PDFProgramController::initActionComboBox(PDFActionComboBox* comboBox)
         }
 
         m_actionComboBox->setUpdatesEnabled(updatesEnabled);
+        updateActionComboBoxHint();
+    }
+}
+
+void PDFProgramController::updateActionComboBoxHint()
+{
+    if (m_actionComboBox)
+    {
+        // Most of the commands can't be used only because there is no document
+        m_actionComboBox->setUnavailableHint(m_pdfDocument ? QString() : tr("open a document first"));
     }
 }
 
@@ -1023,11 +1050,14 @@ void PDFProgramController::finishInitialization()
     m_mainWindowInterface->updateUI(true);
     onViewerSettingsChanged();
     updateActionsAvailability();
+
+    // From now on, the settings changed in the other windows are used also in this one
+    s_controllers.push_back(this);
 }
 
 void PDFProgramController::performPrint()
 {
-    commitPendingFormChanges();
+    commitPendingChanges();
 
     // Are we allowed to print in high resolution? If yes, then print in high resolution,
     // otherwise print in low resolution. If this action is triggered, then print operation
@@ -1060,7 +1090,7 @@ void PDFProgramController::performPrint()
 
     // Sheets are drawn on a worker thread (QPainter can paint onto a QPrinter in
     // a worker thread), the window is not frozen and printing can be cancelled.
-    pdf::PDFLongOperation operation(m_mainWindow, tr("Print"), tr("Printing %1 sheet(s)...").arg(sheets.size()));
+    pdf::PDFLongOperation operation(m_mainWindow, tr("Print"), tr("Printing %n sheet(s)...", nullptr, int(sheets.size())));
     operation.setMaximum(qint64(sheets.size()));
     QPrinter* printer = printDialog.getPrinter();
     const bool tileMarks = printDialog.getPrintSettings().tileMarks;
@@ -1527,6 +1557,7 @@ void PDFProgramController::onActionRenderingOptionTriggered(bool checked)
 
     features.setFlag(affectedFeature, checked);
     m_settings->setFeatures(features);
+    changeWrittenSettings([features](PDFViewerSettings& settings) { settings.setFeatures(features); });
     updateRenderingOptionActions();
 }
 
@@ -1539,10 +1570,19 @@ void PDFProgramController::performSaveAs()
 
     QFileInfo fileInfo(m_fileInfo.originalFileName);
     QString saveFileName = QFileDialog::getSaveFileName(m_mainWindow, tr("Save As"), fileInfo.dir().absoluteFilePath(m_fileInfo.originalFileName), tr("Portable Document (*.pdf);;All files (*.*)"));
-    if (!saveFileName.isEmpty())
+    if (saveFileName.isEmpty())
     {
-        saveDocument(saveFileName);
+        return;
     }
+
+    if (m_mainWindowInterface->findDocumentElsewhere(saveFileName))
+    {
+        // Two tabs would hold different documents of the same file
+        QMessageBox::critical(m_mainWindow, tr("Save As"), tr("The file '%1' is open in another tab. Close it first, or choose another file name.").arg(QDir::toNativeSeparators(saveFileName)));
+        return;
+    }
+
+    saveDocument(saveFileName);
 }
 
 void PDFProgramController::performSaveFlattenedCopy()
@@ -1576,6 +1616,11 @@ void PDFProgramController::performSaveFlattenedCopy()
     if (QFileInfo(saveFileName) == fileInfo)
     {
         QMessageBox::critical(m_mainWindow, tr("Error"), tr("Flattened copy can't replace the opened document. Choose another file name."));
+        return;
+    }
+
+    if (!checkOutputFile(saveFileName, true, m_mainWindow))
+    {
         return;
     }
 
@@ -1634,7 +1679,7 @@ void PDFProgramController::performSave()
 
 bool PDFProgramController::askForWriteUnwrittenChanges()
 {
-    commitPendingFormChanges();
+    commitPendingChanges();
 
     // Changes, which are held by a plugin (for example the edited page content),
     // are not a part of the document - they would be lost in the saved file.
@@ -1728,6 +1773,17 @@ bool PDFProgramController::saveDocument(const QString& fileName)
     return static_cast<bool>(result);
 }
 
+void PDFProgramController::commitPendingChanges()
+{
+    commitPendingFormChanges();
+
+    // Text typed by a tool into an editor placed over the page
+    if (m_toolManager && m_pdfDocument)
+    {
+        m_toolManager->commitPendingInput();
+    }
+}
+
 void PDFProgramController::commitPendingFormChanges()
 {
     // Value typed into the focused form field is written into the document,
@@ -1744,11 +1800,13 @@ void PDFProgramController::onRecoveryTimerTimeout()
     if (!m_pdfDocument ||
         m_fileInfo.originalFileName.isEmpty() ||
         !m_undoRedoManager ||
-        m_recoveryFuture.isRunning())
+        m_recoveryFuture.isRunning() ||
+        pdf::PDFLongOperation::isAnyRunning())
     {
         return;
     }
 
+    // The user can be typing a text into an editor of a tool now, it stays open
     commitPendingFormChanges();
 
     if (m_undoRedoManager->isCurrentSaved() ||
@@ -1807,6 +1865,11 @@ bool PDFProgramController::saveRecoveredCopy(const PDFRecoveryManager::RecoveryI
     if (QFileInfo(copyFileName) == QFileInfo(item.originalFileName))
     {
         QMessageBox::critical(m_mainWindow, tr("Error"), tr("Recovered copy can't replace the original document. Choose another file name."));
+        return false;
+    }
+
+    if (!checkOutputFile(copyFileName, true, m_mainWindow))
+    {
         return false;
     }
 
@@ -2022,7 +2085,11 @@ void PDFProgramController::setIsBusy(bool isBusy)
 
 bool PDFProgramController::canClose() const
 {
-    return !(m_futureWatcher && m_futureWatcher->isRunning()) || !m_isBusy;
+    // The reading of a document is finished, when its result is taken over
+    // (onDocumentReadingFinished), not already when the reading thread ends.
+    // A long operation works with the document, although its progress dialog is not
+    // displayed yet.
+    return !m_futureWatcher && !m_isBusy && !pdf::PDFLongOperation::isAnyRunning();
 }
 
 bool PDFProgramController::askForSaveDocumentBeforeClose()
@@ -2033,21 +2100,26 @@ bool PDFProgramController::askForSaveDocumentBeforeClose()
         return true;
     }
 
-    commitPendingFormChanges();
+    commitPendingChanges();
 
     if (m_undoRedoManager && !m_undoRedoManager->isCurrentSaved())
     {
-        QString title = tr("Save Document");
-        QString message = tr("Do you wish to save modified document before it is closed?");
-        switch (QMessageBox::question(m_mainWindow, title, message, QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel, QMessageBox::Cancel))
+        // The name of the document tells apart the documents of several tabs
+        const QString documentName = m_fileInfo.fileName.isEmpty() ? tr("this document") : QStringLiteral("\"%1\"").arg(m_fileInfo.fileName);
+        QMessageBox messageBox(QMessageBox::Question, tr("Save Document"), tr("Save the changes to %1 before closing?").arg(documentName),
+                               QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, m_mainWindow);
+        messageBox.setInformativeText(tr("If you don't save, the changes made since the last save are lost."));
+        messageBox.button(QMessageBox::Discard)->setText(tr("Do&n't Save"));
+        messageBox.setDefaultButton(QMessageBox::Save);
+        switch (messageBox.exec())
         {
-            case QMessageBox::Yes:
+            case QMessageBox::Save:
             {
                 performSave();
                 return m_undoRedoManager->isCurrentSaved();
             }
 
-            case QMessageBox::No:
+            case QMessageBox::Discard:
                 return true;
 
             case QMessageBox::Cancel:
@@ -2131,7 +2203,7 @@ void PDFProgramController::onActionAboutTriggered()
 void PDFProgramController::onActionSendByEMailTriggered()
 {
     Q_ASSERT(m_pdfDocument);
-    commitPendingFormChanges();
+    commitPendingChanges();
 
     QString subject = m_pdfDocument->getInfo()->title;
     if (subject.isEmpty())
@@ -2141,7 +2213,7 @@ void PDFProgramController::onActionSendByEMailTriggered()
 
     if (!PDFSendMail::sendMail(m_mainWindow, subject, m_fileInfo.originalFileName))
     {
-        QMessageBox::critical(m_mainWindow, tr("Error"), tr("Error while starting email client occured!"));
+        QMessageBox::critical(m_mainWindow, tr("Send by E-Mail"), tr("The e-mail program could not be started. Check, that an e-mail program is installed and set as the default one, or attach the file to the message by hand."));
     }
 }
 
@@ -2433,7 +2505,7 @@ void PDFProgramController::onActionSheetLinksTriggered()
         return;
     }
 
-    commitPendingFormChanges();
+    commitPendingChanges();
 
     // Text of all pages is needed to find the sheet numbers and the references. The text
     // of the search is used (it is created only once), the window is not frozen meanwhile.
@@ -2513,7 +2585,7 @@ void PDFProgramController::onActionNameSheetsTriggered()
         return;
     }
 
-    commitPendingFormChanges();
+    commitPendingChanges();
 
     // Text of all pages is needed to read the title blocks. The text of the search
     // is used, if it is ready, otherwise it is created now.
@@ -2593,7 +2665,7 @@ void PDFProgramController::onLevelPageRequested(pdf::PDFInteger pageIndex, QPoin
         return;
     }
 
-    commitPendingFormChanges();
+    commitPendingChanges();
     const pdf::PDFPageTransform::Result result = pdf::PDFPageTransform::level(m_pdfDocument.data(), pageIndex, first, second);
     applyPageTransform(result, tr("Drawing leveled: rotated by %1°, %2 markup(s) moved with it.").arg(QLocale().toString(result.angle, 'f', 2)).arg(result.movedMarkupCount));
 }
@@ -2605,7 +2677,7 @@ void PDFProgramController::onCropAsNewPageRequested(pdf::PDFInteger pageIndex, Q
         return;
     }
 
-    commitPendingFormChanges();
+    commitPendingChanges();
     bool ok = false;
     const QString name = QInputDialog::getText(m_mainWindow, tr("Crop as New Page"), tr("Name of the new page:"), QLineEdit::Normal,
                                                pdf::PDFPageTransform::getDefaultCropName(m_pdfDocument.data(), pageIndex), &ok);
@@ -2637,7 +2709,7 @@ void PDFProgramController::onActionWorkingAreaAllPagesTriggered()
         const QRectF area = m_workingArea->getArea(pageIndex);
         if (!area.isEmpty())
         {
-            m_workingArea->setAreaOfAllPages(area, true);
+            m_workingArea->setAreaOfAllPages(pageIndex, area, true);
             return;
         }
     }
@@ -2665,7 +2737,7 @@ void PDFProgramController::onActionFlipPageTriggered(bool horizontal)
         return;
     }
 
-    commitPendingFormChanges();
+    commitPendingChanges();
     const pdf::PDFPageTransform::Result result = pdf::PDFPageTransform::flip(m_pdfDocument.data(), currentPages.front(), horizontal ? pdf::PDFPageTransform::Flip::Horizontal : pdf::PDFPageTransform::Flip::Vertical);
     applyPageTransform(result, horizontal ? tr("Page flipped horizontally.") : tr("Page flipped vertically."));
 }
@@ -2677,7 +2749,7 @@ void PDFProgramController::onActionStitchSheetsTriggered()
         return;
     }
 
-    commitPendingFormChanges();
+    commitPendingChanges();
 
     // Matchline notes and sheet numbers are read from the text of the search
     pdf::PDFDrawWidgetProxy* proxy = m_pdfWidget->getDrawWidgetProxy();
@@ -2777,6 +2849,7 @@ void PDFProgramController::onActionStitchSheetsTriggered()
 
     proxy->getFontCache()->setCacheShrinkEnabled(this, false);
     PDFSheetStitchDialog dialog(sheetNumbers, sheetNames, pageNotes, currentPageIndex, defaultFileName, m_fileInfo.originalFileName, provider, m_mainWindow);
+    dialog.setOutputFileCheck([this](const QString& fileName, bool isReplaceConfirmed, QWidget* parent) { return checkOutputFile(fileName, isReplaceConfirmed, parent); });
     const int dialogResult = dialog.exec();
     proxy->getFontCache()->setCacheShrinkEnabled(this, true);
     if (dialogResult != QDialog::Accepted)
@@ -2912,7 +2985,7 @@ void PDFProgramController::onActionWriteBackToSheetsTriggered()
         return;
     }
 
-    commitPendingFormChanges();
+    commitPendingChanges();
 
     const pdf::PDFSheetStitchInfo info = pdf::PDFSheetStitch::getStitchInfo(m_pdfDocument.data());
     if (!info.isValid())
@@ -3010,6 +3083,7 @@ void PDFProgramController::onActionCompareDocumentsTriggered()
     // in the memory is used), only the Diff application needs the saved file
     const QString openFileName = m_pdfDocument ? m_fileInfo.originalFileName : QString();
     PDFVisualCompareDialog dialog(m_pdfDocument.data(), openFileName, m_mainWindow);
+    dialog.setOutputFileCheck([this](const QString& fileName, bool isReplaceConfirmed, QWidget* parent) { return checkOutputFile(fileName, isReplaceConfirmed, parent); });
     if (dialog.exec() != QDialog::Accepted)
     {
         return;
@@ -3337,7 +3411,7 @@ void PDFProgramController::onActionCreateDocumentFromSnapshotTriggered()
     }
 
     const QString fileName = QFileDialog::getSaveFileName(m_mainWindow, tr("New PDF from Snapshot"), QDir(directory).absoluteFilePath(tr("Snapshot.pdf")), tr("Portable Document (*.pdf);;All files (*.*)"));
-    if (!fileName.isEmpty())
+    if (!fileName.isEmpty() && checkOutputFile(fileName, true, m_mainWindow))
     {
         createDocumentFromSnapshot(fileName);
     }
@@ -3369,10 +3443,16 @@ void PDFProgramController::createDocumentFromFiles(const QStringList& files)
 {
     // The new document is written into a new file, the current document is not changed
     PDFCreateDocumentDialog dialog(m_mainWindow);
+    dialog.setOutputFileCheck([this](const QString& fileName, bool isReplaceConfirmed, QWidget* parent) { return checkOutputFile(fileName, isReplaceConfirmed, parent); });
     dialog.addFiles(files);
     if (dialog.exec() == QDialog::Accepted && !dialog.getCreatedFile().isEmpty())
     {
         requestOpenDocument(dialog.getCreatedFile());
+
+        if (!dialog.getWarnings().isEmpty())
+        {
+            QMessageBox::warning(m_mainWindow, tr("Create PDF from Files"), tr("The PDF file was created, but check it:") + QStringLiteral("\n\n") + dialog.getWarnings().join(QStringLiteral("\n\n")));
+        }
     }
 }
 
@@ -3743,6 +3823,7 @@ void PDFProgramController::updateActionsAvailability()
     const bool hasValidDocument = !isBusy && hasDocument;
     bool canPrint = false;
     bool canModify = false;
+    updateActionComboBoxHint();
     if (m_pdfDocument)
     {
         const pdf::PDFObjectStorage& storage = m_pdfDocument->getStorage();
@@ -3950,6 +4031,73 @@ void PDFProgramController::requestOpenDocument(const QString& fileName)
     openDocument(fileName);
 }
 
+bool PDFProgramController::isSameFile(const QString& left, const QString& right)
+{
+    auto normalizedPath = [](const QString& path)
+    {
+        QFileInfo fileInfo(path);
+        QString result = fileInfo.canonicalFilePath();
+        if (result.isEmpty())
+        {
+            result = fileInfo.absoluteFilePath();
+        }
+        return QDir::cleanPath(result);
+    };
+
+#ifdef Q_OS_WIN
+    const Qt::CaseSensitivity caseSensitivity = Qt::CaseInsensitive;
+#else
+    const Qt::CaseSensitivity caseSensitivity = Qt::CaseSensitive;
+#endif
+
+    return !left.isEmpty() && !right.isEmpty() && normalizedPath(left).compare(normalizedPath(right), caseSensitivity) == 0;
+}
+
+bool PDFProgramController::isFileChangedOnDisk() const
+{
+    if (!m_pdfDocument || m_fileInfo.originalFileName.isEmpty())
+    {
+        return false;
+    }
+
+    const QFileInfo fileInfo(m_fileInfo.originalFileName);
+    return fileInfo.exists() && (fileInfo.size() != m_fileInfo.fileSize || fileInfo.lastModified() != m_fileInfo.lastModifiedTime);
+}
+
+void PDFProgramController::discardChanges()
+{
+    if (m_undoRedoManager)
+    {
+        m_undoRedoManager->setIsCurrentSaved(true);
+    }
+}
+
+bool PDFProgramController::checkOutputFile(const QString& fileName, bool isReplaceConfirmed, QWidget* parent) const
+{
+    const QString title = parent ? parent->windowTitle() : QString();
+    const QString nativeFileName = QDir::toNativeSeparators(fileName);
+
+    if (m_pdfDocument && isSameFile(fileName, m_fileInfo.originalFileName))
+    {
+        QMessageBox::warning(parent, title, tr("The file '%1' is the open document. Choose another file name.").arg(nativeFileName));
+        return false;
+    }
+
+    PDFProgramController* controller = m_mainWindowInterface ? m_mainWindowInterface->findDocumentElsewhere(fileName) : nullptr;
+    if (controller && controller->isDocumentModified())
+    {
+        QMessageBox::warning(parent, title, tr("The file '%1' is open in another tab and it has unsaved changes. Save or close it first, or choose another file name.").arg(nativeFileName));
+        return false;
+    }
+
+    if (!isReplaceConfirmed && QFileInfo::exists(fileName))
+    {
+        return QMessageBox::question(parent, title, tr("The file '%1' already exists. Do you want to replace it?").arg(nativeFileName), QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes;
+    }
+
+    return true;
+}
+
 bool PDFProgramController::openDocumentFromPlugin(const QString& fileName)
 {
     requestOpenDocument(fileName);
@@ -3963,9 +4111,22 @@ bool PDFProgramController::isDocumentModified() const
 
 void PDFProgramController::openDocument(const QString& fileName)
 {
+    if (m_futureWatcher)
+    {
+        // Another document is being read, its result would be lost
+        return;
+    }
+
     if (pdf::PDFDocumentCreator::isConvertibleFile(fileName))
     {
         createDocumentFromFiles(QStringList(fileName));
+        return;
+    }
+
+    if (m_futureWatcher)
+    {
+        // Another document is being read, its result would be mixed with this one
+        m_mainWindowInterface->setStatusBarMessage(tr("Another document is being opened, '%1' was not opened.").arg(QFileInfo(fileName).fileName()), 5000);
         return;
     }
 
@@ -4039,7 +4200,9 @@ void PDFProgramController::onDocumentReadingFinished()
         {
             // Mark current directory as this
             QFileInfo fileInfo(m_fileInfo.originalFileName);
-            m_settings->setDirectory(fileInfo.dir().absolutePath());
+            const QString directory = fileInfo.dir().absolutePath();
+            m_settings->setDirectory(directory);
+            changeWrittenSettings([&directory](PDFViewerSettings& settings) { settings.setDirectory(directory); });
 
             // We add file to recent files only, if we have successfully read the document
             m_recentFileManager->addRecentFile(m_fileInfo.originalFileName);
@@ -4100,7 +4263,7 @@ void PDFProgramController::onDocumentReadingFinished()
 
         case pdf::PDFDocumentReader::Result::Failed:
         {
-            QMessageBox::critical(m_mainWindow, QApplication::applicationDisplayName(), tr("Document read error: %1").arg(result.errorMessage));
+            showDocumentReadError(m_fileInfo.originalFileName, result.errorMessage);
             break;
         }
 
@@ -4108,6 +4271,42 @@ void PDFProgramController::onDocumentReadingFinished()
             break; // Do nothing, user cancelled the document reading
     }
     updateActionsAvailability();
+}
+
+void PDFProgramController::showDocumentReadError(const QString& fileName, const QString& errorMessage)
+{
+    const QFileInfo fileInfo(fileName);
+    QMessageBox messageBox(QMessageBox::Warning, tr("Open Document"), tr("\"%1\" could not be opened.").arg(fileInfo.fileName()), QMessageBox::Ok, m_mainWindow);
+    QPushButton* removeButton = nullptr;
+    constexpr qint64 PDF_HEADER_SEARCH_LENGTH = 1024;
+
+    QFile file(fileName);
+    if (!fileInfo.exists())
+    {
+        messageBox.setInformativeText(tr("The file is not in the folder %1 any more. It was moved, renamed or deleted, or the drive is not connected.").arg(QDir::toNativeSeparators(fileInfo.absolutePath())));
+        if (m_recentFileManager && (m_recentFileManager->isPinned(fileName) || m_recentFileManager->getRecentFiles().contains(fileName)))
+        {
+            removeButton = messageBox.addButton(tr("Remove from Recent Files"), QMessageBox::ActionRole);
+        }
+    }
+    else if (!file.open(QFile::ReadOnly))
+    {
+        messageBox.setInformativeText(tr("The file can't be read. Another program may be using it, or you may not have the permission to open it.\n\nReason: %1").arg(file.errorString()));
+    }
+    else if (!file.read(PDF_HEADER_SEARCH_LENGTH).contains("%PDF"))
+    {
+        messageBox.setInformativeText(tr("The file is not a PDF document, or it is damaged. If it came by e-mail or from a web page, try to download it again."));
+    }
+    else
+    {
+        messageBox.setInformativeText(tr("Reason: %1").arg(errorMessage));
+    }
+
+    messageBox.exec();
+    if (removeButton && messageBox.clickedButton() == removeButton)
+    {
+        m_recentFileManager->removeFile(fileName);
+    }
 }
 
 void PDFProgramController::onDocumentModified(pdf::PDFModifiedDocument document)
@@ -4230,6 +4429,9 @@ void PDFProgramController::setDocument(pdf::PDFModifiedDocument document, std::v
 
     updateTitle();
     m_mainWindowInterface->updateUI(true);
+
+    // The pages with the working areas can be removed (or come back by an undo)
+    updateWorkingAreaActions();
 
     for (const auto& plugin : m_loadedPlugins)
     {
@@ -4509,6 +4711,9 @@ void PDFProgramController::loadPlugins()
     static_assert(false, "Implement this for another OS!");
 #endif
 
+    const QStringList oldEnabledPlugins = m_enabledPlugins;
+    const QStringList oldKnownPlugins = m_knownPlugins;
+
     for (const QString& availablePlugin : availablePlugins)
     {
         QString pluginFileName = directory.absoluteFilePath(availablePlugin);
@@ -4573,6 +4778,11 @@ void PDFProgramController::loadPlugins()
         }
     }
     m_loadAllPlugins = false;
+
+    if (m_enabledPlugins != oldEnabledPlugins || m_knownPlugins != oldKnownPlugins)
+    {
+        writePluginSettings();
+    }
 
     auto comparator = [](const std::pair<pdf::PDFPluginInfo, pdf::PDFPlugin*>& l, const std::pair<pdf::PDFPluginInfo, pdf::PDFPlugin*>& r)
     {
@@ -4659,24 +4869,124 @@ void PDFProgramController::writeSettings()
         settings.setValue("geometry", m_mainWindow->saveGeometry());
     }
 
-    settings.setValue("windowState", m_mainWindow->saveState());
+    if (m_isWindowStateWritten)
+    {
+        settings.setValue("windowState", m_mainWindow->saveState());
+    }
 
-    m_settings->writeSettings(settings);
+    // Everything else (options, shortcuts, plugins, trusted certificates, recent files) is
+    // written, when it changes. It is shared by all windows, a window must not write its old copy.
+}
 
-    // Save action shortcuts
-    PDFActionManager::writeShortcuts(settings, m_actionManager->getActions());
+void PDFProgramController::applySettings(const PDFViewerSettings::Settings& newSettings, const pdf::PDFCMSSettings& newColorManagementSettings)
+{
+    const PDFViewerSettings::Settings oldSettings = m_settings->getSettings();
 
-    // Recent files are saved by the recent file manager, when they change
-    // (the list is shared by all windows, a window must not write its old copy)
+    m_settings->setSettings(newSettings);
+    m_settings->setColorManagementSystemSettings(newColorManagementSettings);
+    m_CMSManager->setSettings(newColorManagementSettings);
 
-    // Save allowed plugins
+    const bool isSpeechChanged = oldSettings.m_speechEngine != newSettings.m_speechEngine ||
+                                 oldSettings.m_speechLocale != newSettings.m_speechLocale ||
+                                 oldSettings.m_speechVoice != newSettings.m_speechVoice ||
+                                 oldSettings.m_speechRate != newSettings.m_speechRate ||
+                                 oldSettings.m_speechPitch != newSettings.m_speechPitch ||
+                                 oldSettings.m_speechVolume != newSettings.m_speechVolume;
+    if (m_textToSpeech && isSpeechChanged)
+    {
+        // Reading of a document in another window is not stopped by an unrelated change
+        m_textToSpeech->setSettings(m_settings);
+    }
+
+    if (m_formManager)
+    {
+        m_formManager->setAppearanceFlags(newSettings.m_formAppearanceFlags);
+        m_formManager->setAutocompleteEnabled(newSettings.m_formAutocompleteEnabled);
+    }
+
+    if (oldSettings.m_autoGenerateBookmarks != newSettings.m_autoGenerateBookmarks)
+    {
+        updateBookmarkSettings();
+    }
+
+    updateMagnifierToolSettings();
+    updateUndoRedoSettings();
+}
+
+void PDFProgramController::changeSettings(const PDFViewerSettings::Settings& newSettings, const pdf::PDFCMSSettings& newColorManagementSettings)
+{
+    const PDFViewerSettings::Settings oldSettings = m_settings->getSettings();
+    const pdf::PDFCMSSettings oldColorManagementSettings = m_settings->getColorManagementSystemSettings();
+
+    // Settings of another window: what the window has on its own is kept, unless it was changed now
+    auto getSettingsOf = [&](PDFViewerSettings::Settings settings)
+    {
+        PDFViewerSettings::Settings result = newSettings;
+        if (oldSettings.m_features == newSettings.m_features)
+        {
+            result.m_features = settings.m_features;
+        }
+        if (oldSettings.m_directory == newSettings.m_directory)
+        {
+            result.m_directory = settings.m_directory;
+        }
+        if (oldSettings.m_autoGenerateBookmarks == newSettings.m_autoGenerateBookmarks)
+        {
+            result.m_autoGenerateBookmarks = settings.m_autoGenerateBookmarks;
+        }
+        return result;
+    };
+
+    applySettings(newSettings, newColorManagementSettings);
+
+    // Written at once: a newly opened tab reads them, and they are not lost by a crash
+    changeWrittenSettings([&](PDFViewerSettings& settings)
+    {
+        settings.setSettings(getSettingsOf(settings.getSettings()));
+        settings.setColorManagementSystemSettings(newColorManagementSettings);
+    });
+
+    const bool isColorManagementChanged = !(oldColorManagementSettings == newColorManagementSettings);
+    for (PDFProgramController* controller : std::as_const(s_controllers))
+    {
+        if (controller != this)
+        {
+            controller->applySettings(getSettingsOf(controller->m_settings->getSettings()),
+                                      isColorManagementChanged ? newColorManagementSettings : controller->m_settings->getColorManagementSystemSettings());
+        }
+    }
+}
+
+void PDFProgramController::changeWrittenSettings(const std::function<void(PDFViewerSettings&)>& change) const
+{
+    QSettings settings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName());
+
+    PDFViewerSettings writtenSettings(nullptr);
+    writtenSettings.readSettings(settings, m_CMSManager->getDefaultSettings());
+    change(writtenSettings);
+    writtenSettings.writeSettings(settings);
+}
+
+void PDFProgramController::writePluginSettings() const
+{
+    QSettings settings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName());
     settings.beginGroup("Plugins");
     settings.setValue("EnabledPlugins", m_enabledPlugins);
     settings.setValue("KnownPlugins", m_knownPlugins);
     settings.endGroup();
+}
 
-    // Save trusted certificates
+void PDFProgramController::shareTrustedCertificates()
+{
     m_certificateStore.saveDefaultUserCertificates();
+
+    for (PDFProgramController* controller : std::as_const(s_controllers))
+    {
+        if (controller != this)
+        {
+            controller->m_certificateStore = m_certificateStore;
+        }
+    }
 }
 
 void PDFProgramController::resetSettings()
@@ -4718,33 +5028,59 @@ void PDFProgramController::onActionOptionsTriggered()
     PDFViewerSettingsDialog dialog(m_settings->getSettings(), m_settings->getColorManagementSystemSettings(),
                                    otherSettings, m_certificateStore, m_actionManager->getActions(), m_CMSManager,
                                    m_enabledPlugins, m_plugins, m_mainWindow);
+
+    auto getShortcuts = [this]()
+    {
+        QList<QList<QKeySequence>> shortcuts;
+        for (const QAction* action : m_actionManager->getActions())
+        {
+            shortcuts << (action ? action->shortcuts() : QList<QKeySequence>());
+        }
+        return shortcuts;
+    };
+    const QList<QList<QKeySequence>> oldShortcuts = getShortcuts();
+
     if (dialog.exec() == QDialog::Accepted)
     {
         const bool pluginsChanged = m_enabledPlugins != dialog.getEnabledPlugins();
 
-        m_settings->setSettings(dialog.getSettings());
-        m_settings->setColorManagementSystemSettings(dialog.getCMSSettings());
-        m_CMSManager->setSettings(m_settings->getColorManagementSystemSettings());
-        if (m_recentFileManager)
+        changeSettings(dialog.getSettings(), dialog.getCMSSettings());
+
+        for (PDFProgramController* controller : std::as_const(s_controllers))
         {
-            m_recentFileManager->setRecentFilesLimit(dialog.getOtherSettings().maximumRecentFileCount);
+            if (controller->m_recentFileManager)
+            {
+                controller->m_recentFileManager->setRecentFilesLimit(dialog.getOtherSettings().maximumRecentFileCount);
+            }
         }
-        if (m_textToSpeech)
-        {
-            m_textToSpeech->setSettings(m_settings);
-        }
-        if (m_formManager)
-        {
-            m_formManager->setAppearanceFlags(m_settings->getSettings().m_formAppearanceFlags);
-            m_formManager->setAutocompleteEnabled(m_settings->getSettings().m_formAutocompleteEnabled);
-        }
+
         m_certificateStore = dialog.getCertificateStore();
-        m_enabledPlugins = dialog.getEnabledPlugins();
-        updateMagnifierToolSettings();
-        updateUndoRedoSettings();
+        shareTrustedCertificates();
+
+        if (getShortcuts() != oldShortcuts)
+        {
+            QSettings settings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName());
+            PDFActionManager::writeShortcuts(settings, m_actionManager->getActions());
+
+            for (PDFProgramController* controller : std::as_const(s_controllers))
+            {
+                if (controller != this)
+                {
+                    PDFActionManager::readShortcuts(settings, controller->m_actionManager->getActions());
+                }
+            }
+        }
 
         if (pluginsChanged)
         {
+            m_enabledPlugins = dialog.getEnabledPlugins();
+            writePluginSettings();
+
+            for (PDFProgramController* controller : std::as_const(s_controllers))
+            {
+                controller->m_enabledPlugins = m_enabledPlugins;
+            }
+
             QMessageBox::information(m_mainWindow, tr("Plugins"), tr("Plugin on/off state has been changed. Please restart application to apply settings."));
         }
     }
@@ -4857,6 +5193,12 @@ void PDFProgramController::onActionBookmarkGenerateAutomatically(bool checked)
     auto settings = m_settings->getSettings();
     settings.m_autoGenerateBookmarks = checked;
     m_settings->setSettings(settings);
+    changeWrittenSettings([checked](PDFViewerSettings& writtenSettings)
+    {
+        PDFViewerSettings::Settings values = writtenSettings.getSettings();
+        values.m_autoGenerateBookmarks = checked;
+        writtenSettings.setSettings(values);
+    });
     m_bookmarkManager->setGenerateBookmarksAutomatically(checked);
 }
 

@@ -26,6 +26,7 @@
 
 #include "pdfviewerglobal.h"
 #include "pdfdocumentcreator.h"
+#include "pdfoutputfilecheck.h"
 
 #include <QDialog>
 #include <QFuture>
@@ -121,6 +122,10 @@ public:
     pdf::PDFDocumentCreatorSettings getSettings() const;
     void setSettings(const pdf::PDFDocumentCreatorSettings& settings);
 
+    /// Sets the check of the output file, which is called before the file is written
+    /// (see PDFProgramController::checkOutputFile)
+    void setOutputFileCheck(PDFOutputFileCheck check) { m_outputFileCheck = std::move(check); }
+
     /// Starts the creation (in a worker thread), returns false, if it can't be started
     bool startCreation();
 
@@ -132,6 +137,9 @@ public:
 
     /// Returns the error message of the last creation
     const QString& getErrorMessage() const { return m_errorMessage; }
+
+    /// Returns the warnings of the last creation (parts of the files missing in the document)
+    const QStringList& getWarnings() const { return m_warnings; }
 
     virtual void reject() override;
 
@@ -145,6 +153,7 @@ private:
     {
         QString fileName;
         QString errorMessage;
+        QStringList warnings;
         bool cancelled = false;
         int pageCount = 0;
     };
@@ -184,7 +193,10 @@ private:
     bool m_settingOutputFile = false;
     QString m_createdFile;
     QString m_errorMessage;
+    QStringList m_warnings;
     QFuture<CreationResult> m_future;
+    PDFOutputFileCheck m_outputFileCheck;
+    QString m_confirmedFileName;    ///< File name, whose replacement was confirmed in the file dialog
     std::shared_ptr<pdf::PDFBatchCancelToken> m_cancelToken;
 };
 

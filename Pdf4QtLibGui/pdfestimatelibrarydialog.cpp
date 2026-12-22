@@ -51,6 +51,8 @@
 #include <QStandardPaths>
 #include <QDialogButtonBox>
 
+#include <map>
+
 namespace pdfviewer
 {
 
@@ -755,12 +757,37 @@ void PDFEstimateLibraryDialog::addExample()
     }
     updateLaborPage();
 
+    // Items of the same name and unit are used with the prices of the user
+    std::map<QString, QString> existingItemIds;
     for (pdf::PDFCostItem& item : example.items)
     {
-        m_library.items.push_back(std::move(item));
+        auto it = std::find_if(m_library.items.cbegin(), m_library.items.cend(), [&item](const pdf::PDFCostItem& existingItem)
+        {
+            return existingItem.name.trimmed().compare(item.name, Qt::CaseInsensitive) == 0 && existingItem.unit.trimmed().compare(item.unit, Qt::CaseInsensitive) == 0;
+        });
+        if (it != m_library.items.cend())
+        {
+            existingItemIds[item.id] = it->id;
+        }
+        else
+        {
+            m_library.items.push_back(std::move(item));
+        }
     }
     for (pdf::PDFAssembly& assembly : example.assemblies)
     {
+        if (hasAssemblyOfName(assembly))
+        {
+            continue;
+        }
+        for (pdf::PDFAssemblyComponent& component : assembly.components)
+        {
+            if (auto it = existingItemIds.find(component.itemId); it != existingItemIds.cend())
+            {
+                component.itemId = it->second;
+            }
+        }
+
         m_library.assemblies.push_back(std::move(assembly));
     }
 
@@ -771,6 +798,14 @@ void PDFEstimateLibraryDialog::addExample()
         m_assembliesList->setCurrentRow(0);
     }
     updateAssemblyEditor();
+}
+
+bool PDFEstimateLibraryDialog::hasAssemblyOfName(const pdf::PDFAssembly& assembly) const
+{
+    return std::any_of(m_library.assemblies.cbegin(), m_library.assemblies.cend(), [&assembly](const pdf::PDFAssembly& existingAssembly)
+    {
+        return existingAssembly.id != assembly.id && existingAssembly.basis == assembly.basis && existingAssembly.column == assembly.column && existingAssembly.matchesLabel(assembly.name.trimmed());
+    });
 }
 
 const pdf::PDFAssembly* PDFEstimateLibraryDialog::getSelectedAssembly() const
@@ -917,7 +952,7 @@ void PDFEstimateLibraryDialog::updateItemsTable()
 
 QString PDFEstimateLibraryDialog::getAssemblyText(const pdf::PDFAssembly& assembly) const
 {
-    return tr("%1 - %2 / %3").arg(assembly.name, pdf::PDFEstimator::formatCurrency(m_library.getUnitPrice(assembly)), pdf::PDFEstimator::getAssemblyUnit(assembly));
+    return tr("%1 - %2").arg(assembly.name, pdf::PDFEstimator::formatUnitPrice(m_library, assembly));
 }
 
 void PDFEstimateLibraryDialog::updateAssembliesList()
@@ -1146,10 +1181,14 @@ void PDFEstimateLibraryDialog::updateUnitPrice()
     }
 
     QString text = tr("Price per %1: %2").arg(pdf::PDFEstimator::getAssemblyUnit(*assembly), pdf::PDFEstimator::formatCurrency(m_library.getUnitPrice(*assembly)));
+    if (assembly->hasFormula())
+    {
+        text += QStringLiteral(" ") + tr("+ parts by formula");
+    }
     const pdf::PDFReal laborHours = m_library.getLaborHours(*assembly);
     if (laborHours > 0.0)
     {
-        text += QStringLiteral("    ") + tr("Labor: %1 hr per %2").arg(pdf::PDFMarkupsList::formatValue(laborHours), pdf::PDFEstimator::getAssemblyUnit(*assembly));
+        text += QStringLiteral("    ") + tr("Labor: %1 hr per %2").arg(pdf::PDFEstimator::formatLaborUnit(laborHours), pdf::PDFEstimator::getAssemblyUnit(*assembly));
     }
     m_unitPriceLabel->setText(text);
 
@@ -1319,6 +1358,17 @@ void PDFEstimateLibraryDialog::onImportClicked()
         return;
     }
 
+    const QStringList skippedAssemblies = importLibrary(library);
+    if (!skippedAssemblies.isEmpty())
+    {
+        QMessageBox::information(this, tr("Import Price Library"),
+                                 tr("%n assembly(ies) of the file have the name of an assembly of your library and were not imported, because the takeoff would be priced twice:", nullptr, int(skippedAssemblies.size())) +
+                                 QStringLiteral("\n\n") + skippedAssemblies.mid(0, 20).join(QChar('\n')) + (skippedAssemblies.size() > 20 ? QStringLiteral("\n...") : QString()));
+    }
+}
+
+QStringList PDFEstimateLibraryDialog::importLibrary(const pdf::PDFEstimateLibrary& library)
+{
     // Items and assemblies of the file are added, the ones already in the library (same id) are replaced
     for (const pdf::PDFCostItem& item : library.items)
     {
@@ -1357,12 +1407,17 @@ void PDFEstimateLibraryDialog::onImportClicked()
     }
     updateLaborPage();
 
+    QStringList skippedAssemblies;
     for (const pdf::PDFAssembly& assembly : library.assemblies)
     {
         auto it = std::find_if(m_library.assemblies.begin(), m_library.assemblies.end(), [&assembly](const pdf::PDFAssembly& existingAssembly) { return existingAssembly.id == assembly.id; });
         if (it != m_library.assemblies.end())
         {
             *it = assembly;
+        }
+        else if (hasAssemblyOfName(assembly))
+        {
+            skippedAssemblies << assembly.name;
         }
         else
         {
@@ -1373,6 +1428,7 @@ void PDFEstimateLibraryDialog::onImportClicked()
     updateItemsTable();
     updateAssembliesList();
     updateAssemblyEditor();
+    return skippedAssemblies;
 }
 
 void PDFEstimateLibraryDialog::onExportClicked()

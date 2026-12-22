@@ -24,6 +24,7 @@
 #include "pdfdocumentreader.h"
 #include "pdfbatchprocessor.h"
 #include "pdfsheetnames.h"
+#include "pdfmarkupcolumns.h"
 #include "pdfredact.h"
 #include "pdffont.h"
 #include "pdfcms.h"
@@ -64,6 +65,12 @@ QString PDFPlanSet::getDisplayName() const
     if (!m_fileName.isEmpty())
     {
         return QFileInfo(m_fileName).completeBaseName();
+    }
+
+    // A job of a single PDF, which has not been saved yet
+    if (m_files.size() == 1)
+    {
+        return QFileInfo(m_files.front().fileName).completeBaseName();
     }
 
     return tr("Plan Set");
@@ -319,6 +326,26 @@ void PDFPlanSetJob::apply(PDFMarkupsListItems& markups) const
 
     // Slopes can be job values too
     PDFTakeoffSlope::applySlopes(markups);
+
+    // Formula columns use the lengths and areas along the slopes and the names of the items
+    for (PDFMarkupsListItem& markup : markups)
+    {
+        if (markup.takeoffItemId.isEmpty() || !markup.columns || markup.columnValues.size() != markup.columns->size())
+        {
+            continue;
+        }
+
+        const PDFMarkupColumnsPtr columns = markup.columns;
+        PDFMarkupColumnSet::Values values;
+        for (size_t i = 0; i < columns->size(); ++i)
+        {
+            if (!markup.columnValues[i].raw.isEmpty())
+            {
+                values[(*columns)[i].id] = markup.columnValues[i].raw;
+            }
+        }
+        PDFMarkupColumnSet::evaluate(columns, markup, values);
+    }
 }
 
 PDFTakeoffItemList PDFPlanSetJob::getMarkupItems(const PDFMarkupsListItems& markups, const PDFTakeoffItemLibrary* library)
@@ -647,6 +674,131 @@ std::optional<PDFPlanSet> PDFPlanSet::fromJson(const QJsonObject& object, const 
     extraData.remove(QStringLiteral("files"));
     set.m_extraData = extraData;
     return set;
+}
+
+PDFPlanSet PDFPlanSet::merge(const PDFPlanSet& base, const PDFPlanSet& own, const PDFPlanSet& other)
+{
+    // Value changed by one program only is taken from it, this program wins otherwise
+    auto mergeValue = [](const auto& baseValue, const auto& ownValue, const auto& otherValue) { return ownValue == baseValue ? otherValue : ownValue; };
+
+    // Entries of a list or of a map found by their key: entries removed by one of the
+    // programs are removed, entries added by one of them are added
+    auto mergeEntry = [&mergeValue](const auto* baseEntry, const auto* ownEntry, const auto* otherEntry)
+    {
+        using Entry = std::remove_cv_t<std::remove_pointer_t<decltype(ownEntry)>>;
+        auto toOptional = [](const Entry* entry) { return entry ? std::optional<Entry>(*entry) : std::optional<Entry>(); };
+        return mergeValue(toOptional(baseEntry), toOptional(ownEntry), toOptional(otherEntry));
+    };
+
+    if (other == base || other == own)
+    {
+        return own;
+    }
+    if (own == base)
+    {
+        return other;
+    }
+
+    PDFPlanSet result = own;
+    result.m_name = mergeValue(base.m_name, own.m_name, other.m_name);
+
+    // Files
+    if (own.m_files == base.m_files)
+    {
+        result.m_files = other.m_files;
+    }
+    else if (other.m_files != base.m_files)
+    {
+        result.m_files.clear();
+        for (const PDFPlanSetFile& file : own.m_files)
+        {
+            if (std::optional<PDFPlanSetFile> merged = mergeEntry(base.getFile(base.indexOf(file.fileName)), &file, other.getFile(other.indexOf(file.fileName))))
+            {
+                result.m_files.push_back(std::move(*merged));
+            }
+        }
+        for (const PDFPlanSetFile& file : other.m_files)
+        {
+            if (own.indexOf(file.fileName) < 0 && base.indexOf(file.fileName) < 0)
+            {
+                result.m_files.push_back(file);
+            }
+        }
+    }
+
+    // Entries of the set unknown to this class
+    auto mergeObjects = [](const QJsonObject& baseObject, const QJsonObject& ownObject, const QJsonObject& otherObject)
+    {
+        QJsonObject object = ownObject;
+        QStringList keys = ownObject.keys() + otherObject.keys();
+        keys.removeDuplicates();
+        for (const QString& key : keys)
+        {
+            // A missing entry is an undefined value
+            if (ownObject.value(key) != baseObject.value(key))
+            {
+                continue;
+            }
+            if (otherObject.contains(key))
+            {
+                object.insert(key, otherObject.value(key));
+            }
+            else
+            {
+                object.remove(key);
+            }
+        }
+        return object;
+    };
+    const QString jobKey = QStringLiteral("job");
+    QJsonObject baseData = base.m_extraData;
+    QJsonObject ownData = own.m_extraData;
+    QJsonObject otherData = other.m_extraData;
+    baseData.remove(jobKey);
+    ownData.remove(jobKey);
+    otherData.remove(jobKey);
+    result.m_extraData = mergeObjects(baseData, ownData, otherData);
+
+    // Job
+    const PDFPlanSetJob baseJob = base.getJob();
+    const PDFPlanSetJob ownJob = own.getJob();
+    const PDFPlanSetJob otherJob = other.getJob();
+    PDFPlanSetJob job;
+    job.worksheet = mergeValue(baseJob.worksheet, ownJob.worksheet, otherJob.worksheet);
+    job.extraData = mergeObjects(baseJob.extraData, ownJob.extraData, otherJob.extraData);
+    for (const PDFTakeoffItem& item : ownJob.items)
+    {
+        if (std::optional<PDFTakeoffItem> merged = mergeEntry(baseJob.findItem(item.id), &item, otherJob.findItem(item.id)))
+        {
+            job.items.push_back(std::move(*merged));
+        }
+    }
+    for (const PDFTakeoffItem& item : otherJob.items)
+    {
+        if (!ownJob.findItem(item.id) && !baseJob.findItem(item.id))
+        {
+            job.items.push_back(item);
+        }
+    }
+
+    std::set<QString> inputIds;
+    for (const PDFPlanSetJob* source : { &ownJob, &otherJob })
+    {
+        for (const auto& [id, inputs] : source->inputs)
+        {
+            inputIds.insert(id);
+        }
+    }
+    for (const QString& id : inputIds)
+    {
+        PDFTakeoffPropertyList inputs = mergeValue(baseJob.getInputs(id), ownJob.getInputs(id), otherJob.getInputs(id));
+        if (!inputs.empty())
+        {
+            job.inputs[id] = std::move(inputs);
+        }
+    }
+    result.setJob(job);
+    return result;
 }
 
 bool PDFPlanSet::save(const QString& fileName, QString* errorMessage)

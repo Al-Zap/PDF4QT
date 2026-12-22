@@ -1316,8 +1316,16 @@ PDFDocumentCreator::Result PDFDocumentCreator::createDocument(const QStringList&
                 break;
 
             case FileKind::Cad:
-                fileResult = createCadDocument(fileName, &document, &result.warnings, operationControl);
+            {
+                QStringList warnings;
+                fileResult = createCadDocument(fileName, &document, &warnings, operationControl);
+                for (const QString& warning : warnings)
+                {
+                    // More drawings can be converted at once
+                    result.warnings << (fileCount > 1 ? tr("%1: %2").arg(QFileInfo(fileName).fileName(), warning) : warning);
+                }
                 break;
+            }
 
             case FileKind::Unsupported:
                 fileResult = tr("The file '%1' has an unsupported type.").arg(QDir::toNativeSeparators(fileName));

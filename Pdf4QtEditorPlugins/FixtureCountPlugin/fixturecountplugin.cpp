@@ -38,6 +38,7 @@
 #include "pdfrenderer.h"
 #include "pdfsecurityhandler.h"
 #include "pdfutils.h"
+#include "pdfwidgetutils.h"
 
 #include <QApplication>
 #include <QCoreApplication>
@@ -103,6 +104,7 @@ void FixtureCountPlugin::setWidget(pdf::PDFWidget* widget)
     m_removeTypeAction = new QAction(QIcon(":/pdfplugins/fixturecount/remove-type.svg"), tr("&Remove Type"), this);
     m_exportAction = new QAction(QIcon(":/pdfplugins/fixturecount/export.svg"), tr("E&xport Count..."), this);
     m_showPanelAction = new QAction(QIcon(":/pdfplugins/fixturecount/panel.svg"), tr("&Show Count Panel"), this);
+    m_showPanelAction->setToolTip(tr("Show the panel with the fixture types and their counts on each sheet"));
     m_findSimilarAction = new QAction(QIcon(":/pdfplugins/fixturecount/find-similar.svg"), tr("&Find Similar"), this);
     m_findAllSheetsAction = new QAction(QIcon(":/pdfplugins/fixturecount/find-all-sheets.svg"), tr("Find on &All Sheets"), this);
     m_sameTagAction = new QAction(QIcon(":/pdfplugins/fixturecount/same-tag.svg"), tr("Same &Tag Only"), this);
@@ -492,7 +494,7 @@ pdf::PDFAssistantToolResult FixtureCountPlugin::agentRemoveCountMarkers(const QJ
     }
 
     pdf::PDFAssistantToolResult result;
-    result.text = tr("%1 count marker(s) removed.").arg(removedCount);
+    result.text = tr("%n count marker(s) removed.", nullptr, int(removedCount));
     result.activity = result.text;
     return result;
 }
@@ -723,7 +725,7 @@ void FixtureCountPlugin::onRemoveTypeTriggered()
         }
 
         if (QMessageBox::question(m_widget, tr("Remove Type"),
-                                  tr("Remove type %1 and its %2 marker(s) from the document?").arg(type.name).arg(markers.size())) != QMessageBox::Yes)
+                                  tr("Remove type %1 and its %n marker(s) from the document?", nullptr, int(markers.size())).arg(type.name)) != QMessageBox::Yes)
         {
             return;
         }
@@ -1264,7 +1266,7 @@ void FixtureCountPlugin::showPanel()
 
         m_panel = new FixtureCountPanel({ m_countAction, m_findSimilarAction, m_findAllSheetsAction, m_sameTagAction, nullptr, m_addTypeAction, m_editTypeAction, m_removeTypeAction, nullptr, m_exportAction }, mainWindow);
         m_panel->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
-        mainWindow->addDockWidget(Qt::RightDockWidgetArea, m_panel);
+        pdf::PDFWidgetUtils::addPanel(mainWindow, Qt::RightDockWidgetArea, m_panel);
         m_panel->setFloating(false);
 
         // The sheet needs the space, the panel is a narrow column

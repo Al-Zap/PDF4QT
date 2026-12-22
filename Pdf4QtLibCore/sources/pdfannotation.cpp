@@ -1509,7 +1509,9 @@ QTransform PDFAnnotationManager::prepareTransformations(const QTransform& pagePo
         userSpaceToDeviceSpace = finalMatrix * userSpaceToDeviceSpace;
     }
 
-    if (annotationFlags.testFlag(PDFAnnotation::NoZoom))
+    // Annotation on the paper has its size on the page. Logical dpi of a printer is
+    // its resolution, which is already included in the matrix of the page.
+    if (annotationFlags.testFlag(PDFAnnotation::NoZoom) && m_target != Target::Print)
     {
         // Jakub Melka: we must adjust annotation rectangle to disable zoom. We calculate
         // inverse zoom as square root of absolute value of determinant of scale matrix.

@@ -108,6 +108,8 @@ public:
     /// \param source If not nullptr, the origin of the scale is returned in it
     DimensionScale getScaleForPage(pdf::PDFInteger pageIndex, ScaleSource* source = nullptr) const;
 
+    virtual pdf::PDFObject getMeasureAt(pdf::PDFInteger pageIndex, QPointF point) const override;
+
 private:
     void onShowDimensionsTriggered();
     void onClearDimensionsTriggered();
@@ -140,6 +142,10 @@ private:
     void createMarkupShapeController();
     void createJoistGridController();
     void createEarthworkController();
+
+    /// Returns the unit of the elevations and of the grid of the earthwork for the length
+    /// unit of the measurements: feet for the imperial units, meters for the metric ones
+    static DimensionUnit getElevationUnit(const DimensionUnit& lengthUnit);
 
     /// Creates the controller of Auto Takeoff (proposals of runs and areas of the drawing)
     void createAutoTakeoffController();
@@ -252,24 +258,52 @@ private:
     /// Returns the text describing the scale of the sheet without the scale regions
     QString getSheetScaleText(pdf::PDFInteger pageIndex) const;
 
-    /// Measurement annotation created by this plugin, which displays a value
-    /// computed with the scale in effect
+    /// Measurement annotation, which should follow the scale in effect
     struct MeasurementAnnotation
     {
         pdf::PDFObjectReference reference;
-        Dimension dimension;    ///< Dimension, which the annotation displays
-        QString contents;       ///< Displayed text
+        Dimension dimension;            ///< Dimension, which the annotation displays
+        QString contents;               ///< Displayed text
+        bool isTextRecognized = true;   ///< Text is exactly the value written by this plugin
+        bool isUnscaled = false;        ///< The annotation was drawn before any scale was set
     };
 
-    /// Returns the measurement annotations of the document, which display
-    /// exactly the value computed with the scale currently in effect, i.e.
-    /// the annotations created by this plugin and not edited by the user
-    std::vector<MeasurementAnnotation> getMeasurementAnnotations() const;
+    /// Measurement annotations selected by \ref getMeasurementAnnotations
+    enum class MeasurementSelection
+    {
+        CurrentScale,   ///< Measured with the scale currently in effect, or without any scale
+        All             ///< All measurements of the document
+    };
 
-    /// Offers the user to update the measurement annotations, whose displayed
+    /// Returns the measurement annotations of the document
+    /// \param selection Selection of the annotations
+    std::vector<MeasurementAnnotation> getMeasurementAnnotations(MeasurementSelection selection = MeasurementSelection::CurrentScale) const;
+
+    /// Returns the scale factor stored in the measure of the annotation (1.0 is the real
+    /// size of the paper), or zero, if the annotation has no measure in a known unit
+    pdf::PDFReal getStoredScaleFactor(pdf::PDFObjectReference annotation, pdf::PDFInteger pageIndex) const;
+
+    /// Returns true, if the measure of the annotation gives other values, than the scale of the dimension
+    bool isStoredMeasureDifferent(pdf::PDFObjectReference annotation, const Dimension& dimension) const;
+
+    /// Returns the annotations, whose values differ from the values measured with the scale in effect
+    std::vector<MeasurementAnnotation> getOutdatedMeasurements(const std::vector<MeasurementAnnotation>& annotations) const;
+
+    /// Offers the user to update the measurement annotations, whose measured
     /// value has changed by the change of the scale
     /// \param annotations Annotations collected before the scale was changed
     void offerMeasurementAnnotationsUpdate(const std::vector<MeasurementAnnotation>& annotations);
+
+    /// Returns the layouts of joists and grids laid at another scale than their sheet has now,
+    /// and the layouts of the measurements, which are going to be measured again
+    std::vector<pdf::PDFObjectReference> getStaleLayouts(const std::vector<MeasurementAnnotation>& changedAnnotations) const;
+
+    /// Measures the annotations again with the scale in effect and lays the stale layouts
+    /// of joists and grids again (a single step of the undo history)
+    void updateMeasurementAnnotations(const std::vector<MeasurementAnnotation>& annotations);
+
+    /// Returns the measurements of the sheets with a scale, which were not measured with it
+    std::vector<MeasurementAnnotation> getMeasurementsWithOtherScale() const;
 
     /// Returns the text describing the scale of the current sheet, which
     /// is displayed in the status bar, for example "1 in = 20 ft (from drawing)"

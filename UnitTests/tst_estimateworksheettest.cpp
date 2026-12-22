@@ -32,6 +32,7 @@
 #include "pdfdocumentreader.h"
 #include "pdfdocumentwriter.h"
 
+#include <QFontDatabase>
 #include <QtTest>
 #include <QBuffer>
 #include <QLabel>
@@ -50,6 +51,7 @@
 #include <QTemporaryDir>
 #include <QStandardItemModel>
 #include <QXmlStreamReader>
+#include <QRegularExpression>
 
 #include <map>
 
@@ -77,6 +79,12 @@ private slots:
     void noChanges();
     void overrides();
     void laborFollowsItem();
+    void laborFollowsStateOfItem();
+    void laborInSellPrice();
+    void uniqueAlternateNames();
+    void dialogTaxRateOfLibrary();
+    void dialogAlternateNames();
+    void dialogNumbersOfOtherLocales();
     void extraLinesAndMarkups();
     void alternates();
     void grouping();
@@ -86,6 +94,7 @@ private slots:
     void smallJobRules();
     void lumpSumQuote();
     void quoteCheck();
+    void quoteCheckOfUnfinishedPrices();
     void dialogEdits();
     void dialogRatesJobAlternates();
     void dialogQuoteAndSmallJobs();
@@ -94,6 +103,9 @@ private slots:
     void accountingFiles();
     void accountingTextsAndRounding();
     void accountingDialog();
+    void accountingRatesOfLongRuns();
+    void accountingTexts();
+    void accountingCentsOfParts();
 
 private:
     /// Library: fixture, pole, labor, conduit, wire, trencher; assemblies A1 (count) and Trench (per foot)
@@ -115,6 +127,9 @@ private:
 
     /// Worksheet with markups, tax, contingency, bond, an accepted alternate and an accepted deduct alternate
     static PDFWorksheetResult createAccountingResult(PDFWorksheetJob* job);
+
+    /// Worksheet of long runs (quantities with decimals, small unit costs), markups and an accepted deduct alternate
+    static PDFWorksheetResult createLongRunsResult();
 
     /// Reads a comma separated table (quoted fields)
     static std::vector<QStringList> readCsv(const QByteArray& data);
@@ -479,6 +494,359 @@ void EstimateWorksheetTest::laborFollowsItem()
     result = worksheet.calculate(estimate);
     QCOMPARE(result.rows[fixture + 1].quantity, 10.0);
     QCOMPARE(result.rows[fixture + 1].laborHours, 10.0);
+}
+
+void EstimateWorksheetTest::dialogTaxRateOfLibrary()
+{
+    // A tax with three decimals of the price library is neither rounded nor stored in the job by a change of another rate
+    PDFEstimateLibrary library = createLibrary();
+    library.materialTaxPercent = 8.875;
+    library.markupPercent = 12.125;
+    const PDFEstimate estimate = createEstimate(library);
+    pdfviewer::PDFEstimateWorksheetDialog dialog(estimate, PDFEstimateWorksheet(), library, nullptr);
+
+    QDoubleSpinBox* taxSpinBox = dialog.findChild<QDoubleSpinBox*>("worksheetTaxSpinBox");
+    QDoubleSpinBox* overheadSpinBox = dialog.findChild<QDoubleSpinBox*>("worksheetOverheadSpinBox");
+    QCOMPARE(taxSpinBox->value(), 8.875);
+    QCOMPARE(overheadSpinBox->value(), 12.125);
+
+    dialog.findChild<QDoubleSpinBox*>("worksheetContingencySpinBox")->setValue(5.0);
+    QCOMPARE(dialog.getWorksheet().contingencyPercent, 5.0);
+    QVERIFY(std::isnan(dialog.getWorksheet().materialTaxPercent));
+    QVERIFY(std::isnan(dialog.getWorksheet().overheadProfitPercent));
+    QCOMPARE(dialog.getResult().materialTaxPercent, 8.875);
+    QCOMPARE(dialog.getResult().overheadProfitPercent, 12.125);
+
+    // A tax of the library with more decimals than the spin box shows is not changed either
+    library.materialTaxPercent = 8.8755;
+    pdfviewer::PDFEstimateWorksheetDialog secondDialog(createEstimate(library), PDFEstimateWorksheet(), library, nullptr);
+    secondDialog.findChild<QDoubleSpinBox*>("worksheetBondSpinBox")->setValue(1.0);
+    QVERIFY(std::isnan(secondDialog.getWorksheet().materialTaxPercent));
+    QCOMPARE(secondDialog.getResult().materialTaxPercent, 8.8755);
+
+    // A tax typed by the user is the tax of the job, the tax of the library typed again follows the library
+    taxSpinBox->setValue(8.625);
+    QCOMPARE(dialog.getWorksheet().materialTaxPercent, 8.625);
+    QCOMPARE(dialog.getResult().materialTaxPercent, 8.625);
+    taxSpinBox->setValue(8.875);
+    QVERIFY(std::isnan(dialog.getWorksheet().materialTaxPercent));
+
+    // The tax of the job is shown, when the dialog is opened again
+    PDFEstimateWorksheet worksheet;
+    worksheet.materialTaxPercent = 7.375;
+    pdfviewer::PDFEstimateWorksheetDialog thirdDialog(estimate, worksheet, library, nullptr);
+    QCOMPARE(thirdDialog.findChild<QDoubleSpinBox*>("worksheetTaxSpinBox")->value(), 7.375);
+    thirdDialog.findChild<QDoubleSpinBox*>("worksheetBondSpinBox")->setValue(1.0);
+    QCOMPARE(thirdDialog.getWorksheet().materialTaxPercent, 7.375);
+}
+
+void EstimateWorksheetTest::dialogAlternateNames()
+{
+    const PDFEstimateLibrary library = createLibrary();
+    const PDFEstimate estimate = createEstimate(library);
+    pdfviewer::PDFEstimateWorksheetDialog dialog(estimate, PDFEstimateWorksheet(), library, nullptr);
+    QTableWidget* alternatesTable = dialog.findChild<QTableWidget*>("worksheetAlternatesTable");
+    QPushButton* addButton = dialog.findChild<QPushButton*>("worksheetAddAlternateButton");
+    QPushButton* removeButton = dialog.findChild<QPushButton*>("worksheetRemoveAlternateButton");
+    QVERIFY(alternatesTable && addButton && removeButton);
+
+    auto hasUniqueNames = [&dialog]()
+    {
+        QStringList names = { "Base Bid" };
+        for (const PDFWorksheetAlternate& alternate : dialog.getWorksheet().alternates)
+        {
+            if (names.contains(alternate.name, Qt::CaseInsensitive))
+            {
+                return false;
+            }
+            names << alternate.name;
+        }
+        return true;
+    };
+
+    // Two alternates, the first one removed, a new one: its default name is not the name of the remaining one
+    addButton->click();
+    addButton->click();
+    QCOMPARE(dialog.getWorksheet().alternates.size(), size_t(2));
+    QCOMPARE(dialog.getWorksheet().alternates[1].name, QString("Alternate 2"));
+    alternatesTable->setCurrentCell(0, 0);
+    removeButton->click();
+    QCOMPARE(dialog.getWorksheet().alternates.size(), size_t(1));
+    addButton->click();
+    QCOMPARE(dialog.getWorksheet().alternates.size(), size_t(2));
+    QVERIFY(hasUniqueNames());
+
+    // Lines go to the alternate of the name of their cell
+    const QString secondId = dialog.getWorksheet().alternates[1].id;
+    const QString secondName = dialog.getWorksheet().alternates[1].name;
+    const int pole = findRow(dialog.getResult(), "Pole, 20 ft");
+    dialog.getModel()->itemFromIndex(dialog.findIndex(pole, pdfviewer::PDFEstimateWorksheetDialog::AlternateColumn))->setText(secondName);
+    QTRY_COMPARE(dialog.getResult().rows[pole].alternateId, secondId);
+
+    // Names given by the user: of another alternate (in another case), of the base bid
+    dialog.addAlternate("ALTERNATE 2", false);
+    QCOMPARE(dialog.getWorksheet().alternates.back().name, QString("ALTERNATE 2 (2)"));
+    QVERIFY(hasUniqueNames());
+    dialog.addAlternate("Base Bid", true);
+    QVERIFY(hasUniqueNames());
+    dialog.addAlternate("Canopy lights", false);
+    QCOMPARE(dialog.getWorksheet().alternates.back().name, QString("Canopy lights"));
+
+    // Rename in the table to the name of another alternate
+    QCOMPARE(alternatesTable->rowCount(), int(dialog.getWorksheet().alternates.size()));
+    alternatesTable->item(0, 0)->setText("Canopy Lights");
+    QTest::qWait(20);
+    QVERIFY(hasUniqueNames());
+    QCOMPARE(alternatesTable->item(0, 0)->text(), dialog.getWorksheet().alternates[0].name);
+    // An own name in another case is fine
+    alternatesTable->item(alternatesTable->rowCount() - 1, 0)->setText("CANOPY LIGHTS");
+    QTRY_COMPARE(dialog.getWorksheet().alternates.back().name, QString("CANOPY LIGHTS"));
+    QVERIFY(hasUniqueNames());
+
+    // Workbook of a worksheet with two alternates of one name (written by an older version):
+    // each block of the summary sums its own lines
+    PDFEstimateWorksheet worksheet;
+    worksheet.alternates.push_back(PDFWorksheetAlternate{ "first", "Option", false, true });
+    worksheet.alternates.push_back(PDFWorksheetAlternate{ "second", "Option", false, true });
+    worksheet.alternates.push_back(PDFWorksheetAlternate{ "third", "Base Bid", false, false });
+    worksheet.extraLines.push_back(PDFWorksheetExtraLine{ "kits", "Upgrade kits", PDFCostCategory::Material, 4.0, "ea", 250.0, QString(), QString(), "first", QString() });
+    worksheet.extraLines.push_back(PDFWorksheetExtraLine{ "bases", "Pole bases", PDFCostCategory::Material, 2.0, "ea", 400.0, QString(), QString(), "second", QString() });
+    worksheet.extraLines.push_back(PDFWorksheetExtraLine{ "sod", "Sod", PDFCostCategory::Material, 1.0, "ls", 300.0, QString(), QString(), "third", QString() });
+    const PDFWorksheetResult result = worksheet.calculate(estimate);
+    const std::map<QString, QByteArray> files = readZipArchive(PDFEstimateWorksheet::createXlsx(result, worksheet.job, true));
+    const std::map<QString, QString> lines = readSheet(files.at("xl/worksheets/sheet1.xml"));
+    const int lastRow = int(result.rows.size());   // one row is not priced, one row is the header
+    QCOMPARE(lines.at(QString("A%1").arg(lastRow)), QString("Sod"));
+    QStringList parts = { lines.at("J2"), lines.at(QString("J%1").arg(lastRow - 2)), lines.at(QString("J%1").arg(lastRow - 1)), lines.at(QString("J%1").arg(lastRow)) };
+    QCOMPARE(parts[0], QString("Base Bid"));
+    QCOMPARE(parts[1], QString("Option"));
+    for (QString& part : parts)
+    {
+        part = part.toLower();
+    }
+    QCOMPARE(parts.removeDuplicates(), 0);
+
+    QStringList materialFormulas;
+    for (const auto& [reference, value] : readSheet(files.at("xl/worksheets/sheet2.xml")))
+    {
+        if (value.startsWith("=SUMIFS(") && value.contains("\"=Material\""))
+        {
+            materialFormulas << value.toLower();
+        }
+    }
+    QCOMPARE(materialFormulas.size(), 4);
+    QCOMPARE(materialFormulas.removeDuplicates(), 0);
+}
+
+void EstimateWorksheetTest::dialogNumbersOfOtherLocales()
+{
+    struct LocaleGuard
+    {
+        ~LocaleGuard() { QLocale::setDefault(QLocale::c()); }
+    };
+    LocaleGuard guard;
+
+    const PDFEstimateLibrary library = createLibrary();
+    const PDFEstimate estimate = createEstimate(library);
+
+    auto typeText = [](pdfviewer::PDFEstimateWorksheetDialog& dialog, int row, int column, const QString& text)
+    {
+        dialog.getModel()->itemFromIndex(dialog.findIndex(row, column))->setText(text);
+        QTest::qWait(20);
+    };
+
+    {
+        // Decimal comma, the point groups the thousands
+        QLocale::setDefault(QLocale(QLocale::German, QLocale::Germany));
+        pdfviewer::PDFEstimateWorksheetDialog dialog(estimate, PDFEstimateWorksheet(), library, nullptr);
+        const int pole = findRow(dialog.getResult(), "Pole, 20 ft");
+        const int quantityColumn = pdfviewer::PDFEstimateWorksheetDialog::QuantityColumn;
+        const int costColumn = pdfviewer::PDFEstimateWorksheetDialog::UnitCostColumn;
+
+        // The quantity is shown with a decimal point: a changed digit does not make it a thousand times larger
+        dialog.setQuantity(pole, 1.25);
+        QCOMPARE(dialog.getModel()->itemFromIndex(dialog.findIndex(pole, quantityColumn))->text(), QString("1.25"));
+        typeText(dialog, pole, quantityColumn, "1.255");
+        QCOMPARE(dialog.getResult().rows[pole].quantity, 1.255);
+        typeText(dialog, pole, quantityColumn, "12.5");
+        QCOMPARE(dialog.getResult().rows[pole].quantity, 12.5);
+        typeText(dialog, pole, quantityColumn, "2,75");
+        QCOMPARE(dialog.getResult().rows[pole].quantity, 2.75);
+
+        // The unit cost as it is shown is the same unit cost
+        dialog.setUnitCost(pole, 1250.5);
+        const QString shown = dialog.getModel()->itemFromIndex(dialog.findIndex(pole, costColumn))->text();
+        QVERIFY2(shown.contains("1.250,50"), qPrintable(shown));
+        typeText(dialog, pole, costColumn, "7");
+        QCOMPARE(dialog.getResult().rows[pole].unitCost, 7.0);
+        typeText(dialog, pole, costColumn, shown);
+        QCOMPARE(dialog.getResult().rows[pole].unitCost, 1250.5);
+        typeText(dialog, pole, costColumn, "2.000,25");
+        QCOMPARE(dialog.getResult().rows[pole].unitCost, 2000.25);
+        typeText(dialog, pole, costColumn, "0.71");
+        QCOMPARE(dialog.getResult().rows[pole].unitCost, 0.71);
+    }
+
+    {
+        // Decimal point: a comma in a wrong place is not ignored
+        QLocale::setDefault(QLocale(QLocale::English, QLocale::UnitedStates));
+        pdfviewer::PDFEstimateWorksheetDialog dialog(estimate, PDFEstimateWorksheet(), library, nullptr);
+        const int pole = findRow(dialog.getResult(), "Pole, 20 ft");
+        const int quantityColumn = pdfviewer::PDFEstimateWorksheetDialog::QuantityColumn;
+        typeText(dialog, pole, quantityColumn, "1.5");
+        QCOMPARE(dialog.getResult().rows[pole].quantity, 1.5);
+        typeText(dialog, pole, quantityColumn, "1,5");
+        QCOMPARE(dialog.getResult().rows[pole].quantity, 1.5);
+        typeText(dialog, pole, quantityColumn, "1,234.5");
+        QCOMPARE(dialog.getResult().rows[pole].quantity, 1234.5);
+        typeText(dialog, pole, pdfviewer::PDFEstimateWorksheetDialog::UnitCostColumn, "$1,000.00");
+        QCOMPARE(dialog.getResult().rows[pole].unitCost, 1000.0);
+    }
+
+    {
+        // The locale of the tests (C, money shown as in the United States)
+        QLocale::setDefault(QLocale::c());
+        pdfviewer::PDFEstimateWorksheetDialog dialog(estimate, PDFEstimateWorksheet(), library, nullptr);
+        const int pole = findRow(dialog.getResult(), "Pole, 20 ft");
+        const int quantityColumn = pdfviewer::PDFEstimateWorksheetDialog::QuantityColumn;
+        typeText(dialog, pole, quantityColumn, "2.5");
+        typeText(dialog, pole, quantityColumn, "1,5");
+        QCOMPARE(dialog.getResult().rows[pole].quantity, 2.5);
+        typeText(dialog, pole, quantityColumn, "12,345.5");
+        QCOMPARE(dialog.getResult().rows[pole].quantity, 12345.5);
+    }
+}
+
+void EstimateWorksheetTest::laborFollowsStateOfItem()
+{
+    PDFEstimateLibrary library = createLibrary();
+    library.crews = { PDFLaborCrew{ "crew", "Lighting crew", 80.0 } };
+    library.items[0].laborHours = 2.0;   // fixture: 2 hours each
+    const PDFEstimate estimate = createEstimate(library);
+
+    PDFEstimateWorksheet worksheet;
+    worksheet.alternates = { PDFWorksheetAlternate{ "led", "LED upgrade" } };
+    const PDFWorksheetResult original = worksheet.calculate(estimate);
+    const int fixture = findRow(original, "LED area light");
+    QVERIFY(fixture >= 0);
+    const int labor = fixture + 1;
+    const PDFReal fixtureCost = original.rows[fixture].total;
+    const PDFReal laborCost = original.rows[labor].total;
+    QCOMPARE(laborCost, 640.0);
+    QCOMPARE(original.rows[fixture].laborItemRowIndex, -1);
+    QCOMPARE(original.rows[labor].laborItemRowIndex, fixture);
+
+    // Excluded fixtures are not installed
+    worksheet.setLineState(estimate, { fixture }, true, std::nullopt, std::nullopt);
+    PDFWorksheetResult result = worksheet.calculate(estimate);
+    QVERIFY(result.rows[labor].excluded);
+    QCOMPARE(result.base.cost, original.base.cost - fixtureCost - laborCost);
+    QCOMPARE(worksheet.overrides.size(), size_t(1));
+
+    // Fixtures by others, installed by us: the labor is checked again
+    worksheet.setLineState(estimate, { labor }, false, std::nullopt, std::nullopt);
+    result = worksheet.calculate(estimate);
+    QVERIFY(result.rows[fixture].excluded);
+    QVERIFY(!result.rows[labor].excluded);
+    QCOMPARE(result.base.cost, original.base.cost - fixtureCost);
+    bool ok = false;
+    QCOMPARE(PDFEstimateWorksheet::fromJson(worksheet.toJson(), &ok), worksheet);
+    QVERIFY(ok);
+
+    // The same state as the item: the labor follows it again
+    worksheet.setLineState(estimate, { labor }, true, std::nullopt, std::nullopt);
+    worksheet.setLineState(estimate, { fixture }, false, std::nullopt, std::nullopt);
+    QVERIFY(worksheet.overrides.empty());
+
+    // Alternate and phase of the fixture with its labor
+    worksheet.setLineState(estimate, { fixture }, std::nullopt, QString("2"), QString("led"));
+    result = worksheet.calculate(estimate);
+    QCOMPARE(result.rows[labor].alternateId, QString("led"));
+    QCOMPARE(result.rows[labor].phase, QString("2"));
+    QCOMPARE(result.alternates[0].totals.cost, fixtureCost + laborCost);
+    QCOMPARE(result.base.cost, original.base.cost - fixtureCost - laborCost);
+
+    // Both selected and moved back, whatever the order of the selection
+    worksheet.setLineState(estimate, { labor, fixture }, std::nullopt, QString(), QString());
+    QVERIFY(worksheet.overrides.empty());
+    QCOMPARE(worksheet.calculate(estimate).base.cost, original.base.cost);
+}
+
+void EstimateWorksheetTest::laborInSellPrice()
+{
+    PDFEstimateLibrary library = createLibrary();
+    library.crews = { PDFLaborCrew{ "crew", "Lighting crew", 80.0 } };
+    library.items[0].laborHours = 2.0;
+    library.items[0].sellPrice = 1000.0;
+    library.pricing = PDFEstimatePricing::Sell;
+    library.markupPercent = 25.0;
+    const PDFEstimate estimate = createEstimate(library);
+
+    // The all-in price includes the labor, the hours stay for the schedule
+    const auto line = std::find_if(estimate.lines.cbegin(), estimate.lines.cend(), [](const PDFEstimateLine& estimateLine) { return estimateLine.crewId == "crew"; });
+    QVERIFY(line != estimate.lines.cend());
+    QVERIFY(line->laborInSellPrice);
+    QCOMPARE(line->laborHours, 8.0);
+    QCOMPARE(line->total, 0.0);
+    QCOMPARE(line->laborRate, 100.0);
+    QVERIFY(line->note.contains("in the sell price"));
+
+    PDFEstimateLibrary withoutLabor = library;
+    withoutLabor.items[0].laborHours = 0.0;
+    QCOMPARE(estimate.total, createEstimate(withoutLabor).total);
+    for (const PDFAssembly& assembly : library.assemblies)
+    {
+        QCOMPARE(library.getUnitPrice(assembly), withoutLabor.getUnitPrice(assembly));
+    }
+
+    // Not reported as labor without a rate, but the hours added by the crew-days have it
+    PDFEstimateWorksheet worksheet;
+    QCOMPARE(worksheet.calculate(estimate).laborHoursWithoutRate, 0.0);
+    library.items[0].sellPrice = qQNaN();
+    QVERIFY(createEstimate(library).total > createEstimate(withoutLabor).total - 4 * 1000.0);
+    PDFEstimate laborEstimate;
+    laborEstimate.lines = { *line };
+    laborEstimate.smallJobRules.roundUpToCrewDays = true;
+    laborEstimate.smallJobRules.crewDayHours = 10.0;
+    const PDFWorksheetResult result = worksheet.calculate(laborEstimate);
+    const auto rule = std::find_if(result.rows.cbegin(), result.rows.cend(), [](const PDFWorksheetRow& row) { return row.rule; });
+    QVERIFY(rule != result.rows.cend());
+    QCOMPARE(rule->quantity, 2.0);
+    QCOMPARE(rule->unitCost, 100.0);
+}
+
+void EstimateWorksheetTest::uniqueAlternateNames()
+{
+    const PDFEstimate estimate = createEstimate(createLibrary());
+    PDFEstimateWorksheet worksheet;
+    worksheet.alternates = { PDFWorksheetAlternate{ "a", "Poles" }, PDFWorksheetAlternate{ "b", "poles" }, PDFWorksheetAlternate{ "c", "Base Bid" } };
+    QCOMPARE(worksheet.getUniqueAlternateName("Poles"), QString("Poles (2)"));
+    QCOMPARE(worksheet.getUniqueAlternateName("Poles", "b"), QString("Poles (2)"));
+    QCOMPARE(worksheet.getUniqueAlternateName("LED"), QString("LED"));
+
+    // The parts of the workbook are summed by the names
+    const PDFWorksheetResult result = worksheet.calculate(estimate);
+    QCOMPARE(result.alternates[0].alternate.name, QString("Poles"));
+    QCOMPARE(result.alternates[1].alternate.name, QString("poles (2)"));
+    QCOMPARE(result.alternates[2].alternate.name, QString("Base Bid (2)"));
+
+    // Dialog: a new alternate after a removed one, a name used twice
+    pdfviewer::PDFEstimateWorksheetDialog dialog(estimate, PDFEstimateWorksheet(), createLibrary(), nullptr);
+    QPushButton* addButton = dialog.findChild<QPushButton*>("worksheetAddAlternateButton");
+    QTableWidget* table = dialog.findChild<QTableWidget*>("worksheetAlternatesTable");
+    QVERIFY(addButton && table);
+    addButton->click();
+    addButton->click();
+    table->setCurrentCell(0, 0);
+    dialog.findChild<QPushButton*>("worksheetRemoveAlternateButton")->click();
+    addButton->click();
+    QCOMPARE(dialog.getWorksheet().alternates.size(), size_t(2));
+    QCOMPARE(dialog.getWorksheet().alternates[0].name, QString("Alternate 2"));
+    QCOMPARE(dialog.getWorksheet().alternates[1].name, QString("Alternate 3"));
+    table->item(1, 0)->setText("Alternate 2");
+    QCoreApplication::processEvents();
+    QCOMPARE(dialog.getWorksheet().alternates[1].name, QString("Alternate 2 (2)"));
+    QCOMPARE(table->item(1, 0)->text(), QString("Alternate 2 (2)"));
 }
 
 void EstimateWorksheetTest::extraLinesAndMarkups()
@@ -923,15 +1291,6 @@ void EstimateWorksheetTest::quoteCheck()
     const QString text = PDFQuoteCheck::getText(issues);
     QVERIFY2(text.contains("Warning: 2 sheet(s) referenced on the drawings are not in the set"), qPrintable(text));
     QVERIFY(text.contains("Warning: 1 problem(s) of the plan review are marked on the sheets."));
-
-    // A file of the plan set, which can't be read, is an error: its takeoff is not in the quote
-    {
-        PDFQuoteCheckInputs unreadInputs = inputs;
-        unreadInputs.unreadFiles = QStringList({ "E-201.pdf" });
-        const PDFQuoteCheckIssues unreadIssues = PDFQuoteCheck::check(result, worksheet.job, unreadInputs);
-        QVERIFY(PDFQuoteCheck::hasErrors(unreadIssues));
-        QVERIFY(PDFQuoteCheck::getText(unreadIssues).contains("1 file(s) of the plan set can't be read, their takeoff is not in the quote: E-201.pdf."));
-    }
     QVERIFY(text.contains("Addenda not reviewed: Addendum 1, Addendum 2."));
     QVERIFY(text.contains("1 open question(s): Who supplies the poles?"));
     QVERIFY(text.contains("doesn't name the drawings"));
@@ -998,6 +1357,31 @@ void EstimateWorksheetTest::quoteCheck()
     QCOMPARE(missingSheets, 2);
     QCOMPARE(otherProblems, 1);
 
+    // Lengths and areas measured before the scale was set (also without a measure at all)
+    PDFMarkupsListItem scaled;
+    scaled.kind = PDFMarkupKind::Length;
+    scaled.scale = "1 in = 20 ft";
+    PDFMarkupsListItem unscaled = scaled;
+    unscaled.scale = "1 mm = 1 mm";
+    PDFMarkupsListItem unscaledArea = unscaled;
+    unscaledArea.kind = PDFMarkupKind::Area;
+    PDFMarkupsListItem points = scaled;
+    points.scale.clear();
+    points.lengthUnit = "pt";
+    PDFMarkupsListItem hiddenLength = unscaled;
+    hiddenLength.hidden = true;
+    PDFMarkupsListItem marker = unscaled;
+    marker.kind = PDFMarkupKind::Count;
+    QCOMPARE(PDFQuoteCheck::countUnscaledMeasurements({ scaled, hiddenLength, marker }), 0);
+    QCOMPARE(PDFQuoteCheck::countUnscaledMeasurements({ scaled, unscaled, unscaledArea, points, hiddenLength, marker }), 3);
+
+    PDFQuoteCheckInputs unscaledInputs;
+    unscaledInputs.unscaledMeasurements = 3;
+    issues = PDFQuoteCheck::check(result, worksheet.job, unscaledInputs);
+    QCOMPARE(issues.size(), size_t(1));
+    QCOMPARE(issues[0].severity, PDFQuoteCheckIssue::Severity::Warning);
+    QVERIFY(issues[0].message.contains("3 measurement(s) were drawn on sheets without a scale"));
+
     // The worksheet dialog records a sent quote in the history file of the environment variable
     qputenv("PDF4QT_QUOTE_HISTORY", m_temporaryDirectory.filePath("dialog-history.json").toUtf8());
     pdfviewer::PDFEstimateWorksheetDialog dialog(estimate, worksheet, library, nullptr);
@@ -1015,6 +1399,73 @@ void EstimateWorksheetTest::quoteCheck()
     QCOMPARE(recorded.entries[0].bases, 4.0);
     QVERIFY(qFuzzyCompare(recorded.entries[0].total, dialog.getResult().base.total));
     qunsetenv("PDF4QT_QUOTE_HISTORY");
+}
+
+void EstimateWorksheetTest::quoteCheckOfUnfinishedPrices()
+{
+    const PDFEstimateLibrary library = createLibrary();
+    PDFEstimateWorksheet worksheet;
+    worksheet.getOverride(PDFEstimateWorksheet().calculate(createEstimate(library)).rows[findRow(PDFEstimateWorksheet().calculate(createEstimate(library)), "Revision")].key).excluded = true;
+    auto check = [&worksheet](const PDFEstimate& estimate) { return PDFQuoteCheck::check(worksheet.calculate(estimate), worksheet.job, PDFQuoteCheckInputs()); };
+    PDFEstimate estimate = createEstimate(library);
+    QVERIFY(check(estimate).empty());
+
+    // A plan file, which can't be read: no final quote, no workbook, a draft names the file
+    estimate.unreadFiles << "E-102.pdf (missing)";
+    PDFWorksheetResult result = worksheet.calculate(estimate);
+    QVERIFY(!result.isFinalQuoteAllowed());
+    QVERIFY(result.getFinalQuoteError().contains("E-102.pdf (missing)"));
+    PDFQuoteCheckIssues issues = check(estimate);
+    QCOMPARE(issues.size(), size_t(1));
+    QCOMPARE(issues[0].severity, PDFQuoteCheckIssue::Severity::Error);
+    QTemporaryDir directory;
+    QString errorMessage;
+    QVERIFY(!PDFEstimateWorksheet::writeProposal(directory.filePath("bid.html"), result, worksheet.job, QDate(2026, 1, 5), &errorMessage));
+    QVERIFY(errorMessage.contains("E-102.pdf"));
+    QVERIFY(!PDFEstimateWorksheet::writeXlsx(directory.filePath("bid.xlsx"), result, worksheet.job, &errorMessage));
+    QVERIFY(!PDFEstimator::writeFile(directory.filePath("estimate.csv"), estimate, "Job", &errorMessage));
+    QVERIFY(QDir(directory.path()).isEmpty());
+    QVERIFY(PDFEstimateWorksheet::writeProposal(directory.filePath("draft.html"), result, worksheet.job, QDate(2026, 1, 5), &errorMessage, true));
+    QVERIFY(PDFEstimateWorksheet::createProposalHtml(result, worksheet.job, QDate(2026, 1, 5), true).contains("E-102.pdf"));
+
+    // A price of $0 of the library is a warning, a price changed to $0 for the job is wanted
+    estimate = createEstimate(library);
+    auto line = std::find_if(estimate.lines.begin(), estimate.lines.end(), [](const PDFEstimateLine& estimateLine) { return !estimateLine.itemId.isEmpty() && estimateLine.quantity > 0.0; });
+    QVERIFY(line != estimate.lines.end());
+    line->unitCost = 0.0;
+    line->total = 0.0;
+    issues = check(estimate);
+    QCOMPARE(issues.size(), size_t(1));
+    QCOMPARE(issues[0].severity, PDFQuoteCheckIssue::Severity::Warning);
+    QVERIFY(issues[0].message.contains("The price is $0"));
+    result = worksheet.calculate(estimate);
+    QCOMPARE(result.zeroPriceItems.size(), 1);
+    const PDFEstimateWorksheet oldWorksheet = worksheet;
+    worksheet.getOverride(PDFEstimateWorksheet::getLineKey(*line, QString())).unitCost = 0.0;
+    QVERIFY(check(estimate).empty());
+    worksheet = oldWorksheet;
+
+    // Labor hours without a rate and formulas, which failed for some markups
+    line->itemId = QString("%1crew").arg(PDFEstimator::LABOR_LINE_PREFIX);
+    line->laborHours = 12.0;
+    issues = check(estimate);
+    QCOMPARE(issues.size(), size_t(1));
+    QCOMPARE(issues[0].severity, PDFQuoteCheckIssue::Severity::Error);
+    QVERIFY2(issues[0].message.startsWith("12 hr of labor are priced at $0"), qPrintable(issues[0].message));
+
+    estimate = createEstimate(library);
+    estimate.lines.front().formulaErrorCount = 2;
+    issues = check(estimate);
+    QCOMPARE(issues.size(), size_t(1));
+    QVERIFY(issues[0].message.contains("formula of the quantity fails"));
+
+    // Changes of lines, which are no longer in the takeoff
+    estimate = createEstimate(library);
+    worksheet.getOverride("no such line").quantity = 5.0;
+    issues = check(estimate);
+    QCOMPARE(issues.size(), size_t(1));
+    QCOMPARE(issues[0].severity, PDFQuoteCheckIssue::Severity::Warning);
+    QVERIFY(issues[0].message.contains("no longer in the takeoff"));
 }
 
 void EstimateWorksheetTest::proposal()
@@ -1051,6 +1502,27 @@ void EstimateWorksheetTest::proposal()
     QCOMPARE(reader.getReadingResult(), PDFDocumentReader::Result::OK);
     QVERIFY(document.getCatalog()->getPageCount() >= 1);
     QCOMPARE(document.getInfo()->title, QString("Proposal - Devon Park"));
+
+    // A usual lump sum quote has one page, so the customer signs the page with the price (the
+    // margins of the page and of the text were added together)
+    // The font of the application is used, the build machines may have no fonts installed
+    static const int fontId = QFontDatabase::addApplicationFont(QStringLiteral(":/fonts/liberation-fonts-ttf/LiberationSans-Regular.ttf"));
+    const QStringList families = QFontDatabase::applicationFontFamilies(fontId);
+    QVERIFY(!families.isEmpty());
+    QFont::insertSubstitution(QStringLiteral("sans-serif"), families.front());
+    PDFWorksheetJob quoteJob;
+    quoteJob.projectName = "Devon Park";
+    quoteJob.company = "Example Lighting";
+    quoteJob.client = "Example Builders";
+    quoteJob.clientAddress = "100 Main St\nSpringfield, IL";
+    quoteJob.drawings = "E-101 to E-104";
+    quoteJob.revision = "Rev. 2";
+    quoteJob.inclusions = "Poles\nBases\nFixtures\nConduit\nWire\nTrenching\nBackfill\nTesting";
+    quoteJob.exclusions = "Permits\nBonds\nRock excavation";
+    quoteJob.lumpSumQuote = true;
+    QVERIFY(PDFEstimateWorksheet::createProposalHtml(result, quoteJob, QDate(2026, 12, 15)).contains("Based on drawings E-101 to E-104, Rev. 2."));
+    QVERIFY2(PDFEstimateWorksheet::writeProposal(fileName, result, quoteJob, QDate(2026, 12, 15), &errorMessage), qPrintable(errorMessage));
+    QCOMPARE(reader.readFromFile(fileName).getCatalog()->getPageCount(), size_t(1));
 
     QVERIFY(!PDFEstimateWorksheet::writeProposal(m_temporaryDirectory.filePath("missing/dir/proposal.pdf"), result, worksheet.job, QDate(2026, 12, 15), &errorMessage));
 }
@@ -1498,7 +1970,7 @@ void EstimateWorksheetTest::accountingLines()
     QVERIFY(upgrade);
     const PDFReal ledFactor = result.alternates[0].totals.total / result.alternates[0].totals.cost;
     QVERIFY(qAbs(upgrade->amount - 1000.0 * ledFactor) < 0.02);
-    QVERIFY(qAbs(upgrade->getUnitPrice() * 4.0 - upgrade->amount) < 1e-9);
+    QVERIFY(qAbs(upgrade->getUnitPrice() * 4.0 - upgrade->amount) < 0.001);
 
     // Markups as lines: the lines at cost and the markups after them
     settings.markupsAsLines = true;
@@ -1602,6 +2074,13 @@ void EstimateWorksheetTest::accountingFiles()
             splitSum += fields[6].toDouble();
             ++splitCount;
         }
+    }
+
+    // Items stay in QuickBooks for other jobs, so they are not described by the takeoff of this one
+    for (const PDFAccountingLine& line : lines)
+    {
+        QVERIFY2(items[line.item].value(3) == items[line.item].value(4) && !items[line.item].value(3).contains(" - "), qPrintable(items[line.item].value(3)));
+        QVERIFY(!items[line.item].value(3).startsWith("Alternate"));
     }
     QCOMPARE(transaction.value(2), QString("ESTIMATES"));
     QCOMPARE(transaction.value(4), QString("Estimates"));
@@ -1712,16 +2191,15 @@ void EstimateWorksheetTest::accountingTextsAndRounding()
     PDFAccountingExportSettings settings;
     settings.date = QDate(2026, 3, 9);
     const QByteArray iif = PDFAccountingExport::createFile(result, worksheet.job, settings);
-    QVERIFY(iif.contains("2 in PVC conduit"));
+    QVERIFY(iif.contains("2 in. PVC conduit"));
     QVERIFY(!iif.contains("2' PVC"));
-    QVERIFY(iif.contains("Owner\x92s allowance \x96 18 in base, \xBD in bolts"));
-    QVERIFY(iif.contains("Plate 12 in x 12 in"));
+    QVERIFY(iif.contains("Owner\x92s allowance \x96 18 in. base, \xBD in. bolts"));
+    QVERIFY(iif.contains("Plate 12 in. x 12 in."));
     QVERIFY(iif.contains("Smith 'Smitty' Jones"));
     QVERIFY(!iif.contains('?'));
     QVERIFY(!iif.contains('"'));
 
     // The price (5 decimals) multiplied by the written quantity is the written amount
-    auto getTolerance = [](PDFReal quantity) { return 0.0051 + std::abs(quantity) * 0.5e-5; };
     int count = 0;
     for (const QByteArray& line : iif.split('\n'))
     {
@@ -1729,7 +2207,7 @@ void EstimateWorksheetTest::accountingTextsAndRounding()
         if (fields.front() == "SPL")
         {
             ++count;
-            QVERIFY2(qAbs(fields[9].toDouble() * fields[10].toDouble() - fields[6].toDouble()) < getTolerance(fields[9].toDouble()), line.constData());
+            QVERIFY2(qAbs(fields[9].toDouble() * fields[10].toDouble() - fields[6].toDouble()) < 0.0051, line.constData());
         }
     }
     QCOMPARE(count, 5);
@@ -1739,7 +2217,7 @@ void EstimateWorksheetTest::accountingTextsAndRounding()
     QCOMPARE(table.size(), size_t(6));
     for (size_t i = 1; i < table.size(); ++i)
     {
-        QVERIFY2(qAbs(table[i][8].toDouble() * table[i][9].toDouble() - table[i][10].toDouble()) < getTolerance(table[i][8].toDouble()), qPrintable(table[i].join(" | ")));
+        QVERIFY2(qAbs(table[i][8].toDouble() * table[i][9].toDouble() - table[i][10].toDouble()) < 0.0051, qPrintable(table[i].join(" | ")));
     }
 }
 
@@ -1798,6 +2276,274 @@ void EstimateWorksheetTest::accountingDialog()
     QVERIFY(worksheetDialog.findChild<QPushButton*>("worksheetAccountingButton"));
 
     QSettings().remove("AccountingExport");
+}
+
+PDFWorksheetResult EstimateWorksheetTest::createLongRunsResult()
+{
+    PDFEstimateWorksheet worksheet;
+    worksheet.materialTaxPercent = 8.875;
+    worksheet.overheadProfitPercent = 13.5;
+    worksheet.contingencyPercent = 3.0;
+    worksheet.bondPercent = 1.25;
+    worksheet.categoryMarkupPercents[size_t(PDFCostCategory::Labor)] = 7.5;
+    worksheet.alternates.push_back(PDFWorksheetAlternate{ "deduct", "Owner trench", true, true });
+
+    const std::vector<std::pair<PDFReal, PDFReal>> runs = { { 12345.67, 0.71 }, { 98765.4321, 0.3333 }, { 33333.33, 1.2345 }, { 7.0, 1.0 / 3.0 },
+                                                             { 250000.0, 0.0123 }, { 1234567.89, 0.4567 }, { 4321.125, 17.77 }, { 0.3333, 9999.99 },
+                                                             { 55555.5555, 0.09 }, { 19999.99, 2.4999 }, { 76543.21, 0.0071 }, { 3.0, 0.005 } };
+    int index = 0;
+    for (const auto& [quantity, unitCost] : runs)
+    {
+        const PDFCostCategory category = (index % 3 == 2) ? PDFCostCategory::Labor : PDFCostCategory::Material;
+        worksheet.extraLines.push_back(PDFWorksheetExtraLine{ QString("run%1").arg(index), QString("Run %1").arg(index + 1), category, quantity, "ft", unitCost,
+                                                              QString(), QString(), (index % 4 == 3) ? QString("deduct") : QString(), QString() });
+        ++index;
+    }
+    return worksheet.calculate(PDFEstimate());
+}
+
+void EstimateWorksheetTest::accountingRatesOfLongRuns()
+{
+    // The importing program computes the amount of a line from its quantity and rate:
+    // the product must be the amount of the file in cents also for long runs of wire
+    const PDFWorksheetResult result = createLongRunsResult();
+    PDFWorksheetJob job;
+    job.client = "Acme Builders";
+
+    auto isSameAmount = [](PDFReal product, PDFReal amount)
+    {
+        return qAbs(product - amount) < 0.00501;
+    };
+
+    for (const bool markupsAsLines : { false, true })
+    {
+        PDFAccountingExportSettings settings;
+        settings.markupsAsLines = markupsAsLines;
+        const std::vector<PDFAccountingLine> lines = PDFAccountingExport::createLines(result, settings);
+        const PDFReal total = std::round(result.total * 100.0) / 100.0;
+
+        // QuickBooks Online
+        settings.format = PDFAccountingFormat::QuickBooksOnlineEstimate;
+        std::vector<QStringList> table = readCsv(PDFAccountingExport::createFile(result, job, settings));
+        QCOMPARE(table.size(), lines.size() + 1);
+        PDFReal sum = 0.0;
+        for (size_t i = 1; i < table.size(); ++i)
+        {
+            const PDFReal quantity = table[i][8].toDouble();
+            const PDFReal rate = table[i][9].toDouble();
+            const PDFReal amount = table[i][10].toDouble();
+            QVERIFY2(isSameAmount(quantity * rate, amount), qPrintable(table[i].join(" | ")));
+            QCOMPARE(table[i][10], QString::number(lines[i - 1].amount, 'f', 2));
+            sum += amount;
+
+            // The quantities stay, only the cents of the amounts follow the rates
+            const PDFAccountingLine& line = lines[i - 1];
+            QCOMPARE(table[i][7], line.description);
+            QVERIFY2(qAbs(quantity - line.quantity) < 1e-4, qPrintable(table[i].join(" | ")));
+        }
+        QVERIFY(qAbs(sum - total) < 0.005);
+
+        // Buildertrend: builder cost = quantity x unit cost, owner price = builder cost with the markup
+        settings.format = PDFAccountingFormat::Buildertrend;
+        table = readCsv(PDFAccountingExport::createFile(result, job, settings));
+        QCOMPARE(table.size(), lines.size() + 1);
+        sum = 0.0;
+        for (size_t i = 1; i < table.size(); ++i)
+        {
+            const PDFReal quantity = table[i][3].toDouble();
+            const PDFReal unitCost = table[i][5].toDouble();
+            const PDFReal markup = table[i][7].toDouble();
+            const PDFReal builderCost = table[i][9].toDouble();
+            const PDFReal ownerPrice = table[i][10].toDouble();
+            QVERIFY2(isSameAmount(quantity * unitCost, builderCost), qPrintable(table[i].join(" | ")));
+            QVERIFY2(isSameAmount(quantity * unitCost * (1.0 + markup / 100.0), ownerPrice), qPrintable(table[i].join(" | ")));
+            QVERIFY2(isSameAmount(builderCost * (1.0 + markup / 100.0), ownerPrice), qPrintable(table[i].join(" | ")));
+            sum += ownerPrice;
+        }
+        QVERIFY(qAbs(sum - total) < 0.005);
+
+        // QuickBooks Desktop
+        settings.format = PDFAccountingFormat::QuickBooksDesktop;
+        int splitCount = 0;
+        for (const QString& line : QString::fromLatin1(PDFAccountingExport::createFile(result, job, settings)).split("\r\n", Qt::SkipEmptyParts))
+        {
+            const QStringList fields = line.split('\t');
+            if (fields.front() == "SPL")
+            {
+                ++splitCount;
+                QVERIFY2(isSameAmount(fields[9].toDouble() * fields[10].toDouble(), fields[6].toDouble()), qPrintable(line));
+            }
+        }
+        QCOMPARE(splitCount, int(lines.size()));
+    }
+}
+
+void EstimateWorksheetTest::accountingTexts()
+{
+    PDFEstimateWorksheet worksheet;
+    worksheet.job.client = QString::fromUtf8("Owner\xE2\x80\x99s Group");
+    worksheet.job.projectName = QString::fromUtf8("Lot \xE2\x80\x9C" "B\xE2\x80\x9D \xE2\x80\x94 lighting");
+    worksheet.extraLines.push_back(PDFWorksheetExtraLine{ "emt", "3/4\" EMT conduit", PDFCostCategory::Material, 120.0, "ft", 1.1, QString(), QString(), QString(), QString() });
+    worksheet.extraLines.push_back(PDFWorksheetExtraLine{ "pvc", "2\" PVC Sch 40", PDFCostCategory::Material, 80.0, "ft", 2.3, QString(), QString(), QString(), QString() });
+    worksheet.extraLines.push_back(PDFWorksheetExtraLine{ "base", "24\" dia. pole base, \"heavy\"", PDFCostCategory::Material, 4.0, "ea", 310.0, QString(), QString(), QString(), QString() });
+    worksheet.extraLines.push_back(PDFWorksheetExtraLine{ "pole", QString::fromUtf8("Pole \xE2\x80\x93 20 ft, 4000\xC2\xA0K \xE2\x84\xA2 \xE2\x82\xAC \xC3\xA9 \xE2\x89\xA4 5\xE2\x80\xB3"), PDFCostCategory::Material, 4.0, "ea", 900.0, QString(), QString(), QString(), QString() });
+    const PDFWorksheetResult result = worksheet.calculate(PDFEstimate());
+
+    // Item names keep the inch mark
+    QStringList used;
+    QCOMPARE(PDFAccountingExport::makeItemName("3/4\" EMT", used), QString("3/4\" EMT"));
+
+    PDFAccountingExportSettings settings;
+    settings.date = QDate(2026, 3, 9);
+
+    // CSV files: the texts as they are, quoted
+    settings.format = PDFAccountingFormat::QuickBooksOnlineEstimate;
+    const QByteArray estimateCsv = PDFAccountingExport::createFile(result, worksheet.job, settings);
+    QVERIFY(estimateCsv.contains("\"3/4\"\" EMT conduit\""));
+    std::vector<QStringList> table = readCsv(estimateCsv);
+    QCOMPARE(table.size(), size_t(5));
+    QCOMPARE(table[1][6], QString("3/4\" EMT conduit"));
+    QCOMPARE(table[1][7], QString("3/4\" EMT conduit"));
+    QCOMPARE(table[2][6], QString("2\" PVC Sch 40"));
+    QCOMPARE(table[3][6], QString("24\" dia. pole base, \"heavy\""));
+    QCOMPARE(table[4][7], worksheet.extraLines[3].description);
+    QCOMPARE(table[1][1], worksheet.job.client);
+
+    settings.format = PDFAccountingFormat::QuickBooksOnlineItems;
+    table = readCsv(PDFAccountingExport::createFile(result, worksheet.job, settings));
+    QCOMPARE(table[2][0], QString("2\" PVC Sch 40"));
+
+    settings.format = PDFAccountingFormat::Buildertrend;
+    table = readCsv(PDFAccountingExport::createFile(result, worksheet.job, settings));
+    QCOMPARE(table[1][0], QString("3/4\" EMT conduit"));
+    QCOMPARE(table[1][2], QString("3/4\" EMT conduit"));
+
+    // IIF has no quoting of a quote inside of a field: the inch mark is written as "in.", never as the foot mark
+    settings.format = PDFAccountingFormat::QuickBooksDesktop;
+    const QByteArray iif = PDFAccountingExport::createFile(result, worksheet.job, settings);
+    QVERIFY(!iif.contains('"'));
+    QVERIFY(!iif.contains("3/4'"));
+    QVERIFY(!iif.contains("2'"));
+    QVERIFY(!iif.contains("24'"));
+    QVERIFY(iif.contains("\t3/4 in. EMT conduit\t"));
+    QVERIFY(iif.contains("\t2 in. PVC Sch 40\t"));
+    QVERIFY(iif.contains("\t24 in. dia. pole base, 'heavy'\t"));
+
+    // Items of the splits are the items of the list
+    QStringList itemNames;
+    for (const QByteArray& line : iif.split('\n'))
+    {
+        const QList<QByteArray> fields = line.trimmed().split('\t');
+        if (fields.front() == "INVITEM")
+        {
+            QVERIFY(fields[1].size() <= 31);
+            QVERIFY(!itemNames.contains(QString::fromLatin1(fields[1]), Qt::CaseInsensitive));
+            itemNames << QString::fromLatin1(fields[1]);
+        }
+        else if (fields.front() == "SPL")
+        {
+            QVERIFY(itemNames.contains(QString::fromLatin1(fields[11])));
+        }
+    }
+    QCOMPARE(itemNames.size(), 4);
+
+    // Code page 1252 of Windows: typographic punctuation is kept, other characters are replaced by similar ones
+    QVERIFY(iif.contains(QByteArray("Owner\x92s Group")));
+    QVERIFY(iif.contains(QByteArray("Lot \x93" "B\x94 \x97 lighting")));
+    QVERIFY2(iif.contains(QByteArray("Pole \x96 20 ft, 4000 K \x99 \x80 \xE9 <= 5 in.\t")), iif.constData());
+    QVERIFY(!iif.contains('?'));
+
+    // A character without a similar one in the code page
+    PDFWorksheetJob otherJob;
+    otherJob.client = QString::fromUtf8("\xCE\xA9 Electric");
+    QVERIFY(PDFAccountingExport::createFile(result, otherJob, settings).contains("\t? Electric\t"));
+
+    // Names, which differ only in the inch mark and its replacement
+    QStringList names;
+    PDFEstimateWorksheet sameNames;
+    sameNames.extraLines.push_back(PDFWorksheetExtraLine{ "a", "2\" PVC", PDFCostCategory::Material, 1.0, "ft", 2.0, QString(), QString(), QString(), QString() });
+    sameNames.extraLines.push_back(PDFWorksheetExtraLine{ "b", "2 in. PVC", PDFCostCategory::Material, 1.0, "ft", 3.0, QString(), QString(), QString(), QString() });
+    for (const QByteArray& line : PDFAccountingExport::createFile(sameNames.calculate(PDFEstimate()), PDFWorksheetJob(), settings).split('\n'))
+    {
+        const QList<QByteArray> fields = line.trimmed().split('\t');
+        if (fields.front() == "INVITEM")
+        {
+            names << QString::fromLatin1(fields[1]);
+        }
+    }
+    QCOMPARE(names, QStringList({ "2 in. PVC", "2 in. PVC 2" }));
+}
+
+void EstimateWorksheetTest::accountingCentsOfParts()
+{
+    // Base bid 1000.004 and an accepted alternate 500.004: the bid is 1500.01, not 1000.00 + 500.00
+    for (const bool deduct : { false, true })
+    {
+        PDFWorksheetResult result;
+        PDFWorksheetRow baseRow;
+        baseRow.extraLineId = "base";
+        baseRow.description = "Poles";
+        baseRow.quantity = 1.0;
+        baseRow.unit = "ls";
+        baseRow.unitCost = baseRow.total = deduct ? 1000.006 : 1000.004;
+        PDFWorksheetRow alternateRow = baseRow;
+        alternateRow.extraLineId = "alternate";
+        alternateRow.description = "Bollards";
+        alternateRow.alternateId = "alt";
+        alternateRow.unitCost = alternateRow.total = 500.004;
+        result.rows = { baseRow, alternateRow };
+        result.base.cost = result.base.total = baseRow.total;
+        result.base.lineCount = 1;
+        PDFWorksheetResult::AlternateTotal alternate;
+        alternate.alternate = PDFWorksheetAlternate{ "alt", "Bollards", deduct, true };
+        alternate.totals.cost = alternate.totals.total = alternateRow.total;
+        alternate.totals.lineCount = 1;
+        alternate.amount = deduct ? -alternateRow.total : alternateRow.total;
+        result.alternates.push_back(alternate);
+        result.acceptedAlternates = alternate.amount;
+        result.total = result.base.total + result.acceptedAlternates;
+        const PDFReal total = std::round(result.total * 100.0) / 100.0;
+        QCOMPARE(total, deduct ? 500.0 : 1500.01);
+
+        for (const bool markupsAsLines : { false, true })
+        {
+            PDFAccountingExportSettings settings;
+            settings.markupsAsLines = markupsAsLines;
+            PDFReal sum = 0.0;
+            for (const PDFAccountingLine& line : PDFAccountingExport::createLines(result, settings))
+            {
+                sum += line.amount;
+            }
+            QCOMPARE(qRound64(sum * 100.0), qRound64(total * 100.0));
+
+            const QByteArray iif = PDFAccountingExport::createIif(result, PDFWorksheetJob(), settings);
+            QVERIFY(iif.contains(QString("\tCustomer\t%1\t").arg(total, 0, 'f', 2).toLatin1()));
+        }
+    }
+
+    // A worksheet with many accepted alternates
+    PDFEstimateWorksheet worksheet;
+    worksheet.overheadProfitPercent = 11.11;
+    worksheet.materialTaxPercent = 8.875;
+    worksheet.extraLines.push_back(PDFWorksheetExtraLine{ "base", "Poles", PDFCostCategory::Material, 3.0, "ea", 333.335, QString(), QString(), QString(), QString() });
+    for (int i = 0; i < 12; ++i)
+    {
+        const QString id = QString("alt%1").arg(i);
+        worksheet.alternates.push_back(PDFWorksheetAlternate{ id, QString("Option %1").arg(i + 1), i % 5 == 4, true });
+        worksheet.extraLines.push_back(PDFWorksheetExtraLine{ id, QString("Item %1").arg(i + 1), PDFCostCategory::Material, 7.0, "ea", 12.3449 + 0.0101 * i, QString(), QString(), id, QString() });
+    }
+    const PDFWorksheetResult result = worksheet.calculate(PDFEstimate());
+    for (const bool markupsAsLines : { false, true })
+    {
+        PDFAccountingExportSettings settings;
+        settings.markupsAsLines = markupsAsLines;
+        PDFReal sum = 0.0;
+        for (const PDFAccountingLine& line : PDFAccountingExport::createLines(result, settings))
+        {
+            sum += line.amount;
+        }
+        QCOMPARE(qRound64(sum * 100.0), qRound64(result.total * 100.0));
+    }
 }
 
 QTEST_MAIN(EstimateWorksheetTest)

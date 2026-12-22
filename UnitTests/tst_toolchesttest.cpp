@@ -28,6 +28,7 @@
 #include "pdfsequencedialog.h"
 #include "pdfannotation.h"
 #include "pdfannotationmanipulator.h"
+#include "pdfmarkupslist.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfdocumentreader.h"
 #include "pdfdocumentwriter.h"
@@ -94,6 +95,7 @@ private slots:
     void toolChestRenderItem();
     void toolChestJson();
     void widgetSavesAndPlacesMarkups();
+    void widgetMeasuresByScaleOfSheet();
     void widgetPlacesStamp();
     void widgetEditsItems();
     void widgetShowsAssemblies();
@@ -784,6 +786,74 @@ void ToolChestTest::widgetSavesAndPlacesMarkups()
                                                   QDir(directory.path()).filePath("stamps.json"));
     QCOMPARE(secondToolChest.getItems().size(), size_t(1));
     QVERIFY(!secondToolChest.activateItem(0)); // no document
+}
+
+void ToolChestTest::widgetMeasuresByScaleOfSheet()
+{
+    auto createMeasure = [](PDFReal feetPerPoint)
+    {
+        auto addFormat = [](PDFObjectFactory& factory, const char* key, const char* unit, PDFReal conversion)
+        {
+            factory.beginDictionaryItem(key);
+            factory.beginArray();
+            factory.beginDictionary();
+            factory.beginDictionaryItem("U");
+            factory << QString::fromLatin1(unit);
+            factory.endDictionaryItem();
+            factory.beginDictionaryItem("C");
+            factory << conversion;
+            factory.endDictionaryItem();
+            factory.endDictionary();
+            factory.endArray();
+            factory.endDictionaryItem();
+        };
+
+        PDFObjectFactory factory;
+        factory.beginDictionary();
+        addFormat(factory, "X", "ft", feetPerPoint);
+        addFormat(factory, "D", "ft", 1.0);
+        addFormat(factory, "A", "sq ft", 1.0);
+        factory.endDictionary();
+        return factory.takeObject();
+    };
+
+    QTemporaryDir directory;
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 792, 612));
+    builder.appendPage(QRectF(0, 0, 792, 612));
+    const PDFObjectReference trench = builder.createAnnotationLine(page, QRectF(0, 0, 792, 612), QPointF(100, 100), QPointF(200, 100), 1.0, Qt::red, Qt::blue,
+                                                                   "Alice", "Trench", "50 ft", AnnotationLineEnding::None, AnnotationLineEnding::None);
+    setEntry(builder, trench, "IT", PDFObject::createName("LineDimension"));
+    setEntry(builder, trench, "Measure", createMeasure(0.5));
+    builder.updateAnnotationAppearanceStreams(trench);
+
+    ToolChestFixture fixture(builder.build(), directory.path());
+    pdfviewer::PDFToolChestWidget* toolChest = fixture.toolChest.get();
+    QVERIFY(toolChest->addMarkups({ trench }));
+    QSignalSpy messageSpy(toolChest, &pdfviewer::PDFToolChestWidget::statusMessageRequested);
+
+    // Only the first sheet has a scale, twice as large as the scale of the saved markup
+    toolChest->setMeasureProvider([&](PDFInteger pageIndex, QPointF) { return pageIndex == 0 ? createMeasure(1.0) : PDFObject(); });
+
+    QVERIFY(toolChest->activateItem(0));
+    std::vector<PDFObjectReference> placed = toolChest->getPlaceTool()->placeMarkup(0, QPointF(400, 300));
+    QCOMPARE(placed.size(), size_t(1));
+    QCOMPARE(messageSpy.count(), 0);
+    PDFMarkupsListItems items = PDFMarkupsList::collect(fixture.document.data());
+    QCOMPARE(items.size(), size_t(2));
+    QCOMPARE(items[0].length, 50.0);
+    QCOMPARE(items[1].length, 100.0);
+    QCOMPARE(PDFAnnotation::parse(&fixture.document->getStorage(), placed.front())->getContents(), QString("100 ft"));
+
+    // The scale of the tool is used on a sheet without a scale, the user is told about it
+    QVERIFY(toolChest->activateItem(0));
+    placed = toolChest->getPlaceTool()->placeMarkup(1, QPointF(400, 300));
+    QCOMPARE(placed.size(), size_t(1));
+    QCOMPARE(messageSpy.count(), 1);
+    QVERIFY(messageSpy.front().front().toString().contains("no scale"));
+    items = PDFMarkupsList::collect(fixture.document.data());
+    QCOMPARE(items.size(), size_t(3));
+    QCOMPARE(items[2].length, 50.0);
 }
 
 void ToolChestTest::widgetPlacesStamp()

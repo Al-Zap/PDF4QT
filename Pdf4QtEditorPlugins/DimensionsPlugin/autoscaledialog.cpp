@@ -262,6 +262,7 @@ AutoScaleDialog::AutoScaleDialog(QWidget* parent, std::vector<Sheet> sheets) :
     // The long texts are wrapped, the status takes the rest of the width
     m_table->setWordWrap(true);
     m_table->setTextElideMode(Qt::ElideNone);
+    m_table->setMinimumHeight(pdf::PDFWidgetUtils::scaleDPI_y(this, 160));
     m_table->resizeColumnsToContents();
     m_sheetColumnWidth = qMin(m_table->columnWidth(SheetColumn), pdf::PDFWidgetUtils::scaleDPI_x(this, 280));
     m_foundColumnWidth = qMin(m_table->columnWidth(FoundColumn), pdf::PDFWidgetUtils::scaleDPI_x(this, 260));
@@ -580,6 +581,12 @@ void AutoScaleDialog::updateSummary()
         text += QChar(' ') + tr("The scale of %n sheet(s) is not certain, choose it in the column Scale.", nullptr, undecided);
     }
     m_summaryLabel->setText(text);
+
+    // Without a chosen scale, there is nothing to apply
+    if (QDialogButtonBox* buttonBox = findChild<QDialogButtonBox*>())
+    {
+        buttonBox->button(QDialogButtonBox::Ok)->setEnabled(!getChosenScales().empty());
+    }
 }
 
 }   // namespace pdfplugin

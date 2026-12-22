@@ -26,11 +26,63 @@
 #include <QSettings>
 #include <QMetaEnum>
 #include <QCoreApplication>
+#include <QRegularExpression>
 
 #include "config.h"
 
 namespace pdf
 {
+
+QString PDFEnglishPluralTranslator::translate(const char* context, const char* sourceText, const char* disambiguation, int n) const
+{
+    Q_UNUSED(context);
+    Q_UNUSED(disambiguation);
+
+    if (n < 0 || !sourceText)
+    {
+        return QString();
+    }
+
+    return getPluralForm(QString::fromUtf8(sourceText), n);
+}
+
+QString PDFEnglishPluralTranslator::getPluralForm(const QString& text, int n)
+{
+    // Word with the optional plural, which belongs to the count: "%n page(s)", "%n saved measurement(s)".
+    // Other words "(s)" of the text belong to other numbers. A verb after the word follows the count.
+    static const QRegularExpression expression(QStringLiteral("(%n(?:\\s+[^\\s()%.,:;]+){1,5})\\(s\\)((?:,? which| that)? (?:are|were|have)\\b)?"));
+
+    QString result;
+    qsizetype position = 0;
+    QRegularExpressionMatchIterator it = expression.globalMatch(text);
+    while (it.hasNext())
+    {
+        const QRegularExpressionMatch match = it.next();
+        QString verb = match.captured(2);
+        if (n == 1)
+        {
+            verb.replace(QStringLiteral(" are"), QStringLiteral(" is"));
+            verb.replace(QStringLiteral(" were"), QStringLiteral(" was"));
+            verb.replace(QStringLiteral(" have"), QStringLiteral(" has"));
+        }
+
+        result += text.mid(position, match.capturedStart() - position);
+        result += match.captured(1);
+        if (n != 1)
+        {
+            result += QChar('s');
+        }
+        result += verb;
+        position = match.capturedEnd();
+    }
+
+    if (position == 0)
+    {
+        return QString();
+    }
+
+    return result + text.mid(position);
+}
 
 PDFApplicationTranslator::PDFApplicationTranslator()
 {
@@ -52,6 +104,13 @@ void PDFApplicationTranslator::installTranslator()
     QDir applicationDirectory(QCoreApplication::applicationDirPath());
     applicationDirectory.cd(PDF4QT_TRANSLATIONS_RELATIVE_PATH);
     QString translationPath = applicationDirectory.absolutePath();
+
+    // Translators are searched from the last installed one, the plural forms are the fallback
+    if (!m_pluralTranslator)
+    {
+        m_pluralTranslator = new PDFEnglishPluralTranslator();
+        QCoreApplication::installTranslator(m_pluralTranslator);
+    }
 
     Q_ASSERT(!m_translator);
     m_translator = new QTranslator();
@@ -116,6 +175,14 @@ void PDFApplicationTranslator::uninstallTranslator()
 
         delete m_translator;
         m_translator = nullptr;
+    }
+
+    if (m_pluralTranslator)
+    {
+        QCoreApplication::removeTranslator(m_pluralTranslator);
+
+        delete m_pluralTranslator;
+        m_pluralTranslator = nullptr;
     }
 }
 

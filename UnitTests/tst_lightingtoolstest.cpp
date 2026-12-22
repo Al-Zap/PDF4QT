@@ -41,6 +41,7 @@
 #include "pdfconstants.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfmarkupslist.h"
+#include "pdfannotationmanipulator.h"
 #include "pdftakeoffitems.h"
 #include "pdftakeoffruns.h"
 #include "pdfdocumentreader.h"
@@ -903,6 +904,21 @@ void LightingToolsTest::legendsFollowTheCount()
     legends = LightingTableWriter::scan(&document, LightingTableKind::Legend);
     QCOMPARE(contents(document, legends[1].annotation), QString("FIXTURE COUNT - PAGE 2\nType\tDescription\tQty\nA1\tArea light\t1\nB2\tWall pack\t2\nTotal\t\t3"));
     QCOMPARE(getAppearance(legends[1].annotation), appearanceBefore);
+
+    // A legend copied to the other sheet shares the appearance stream only until it is written
+    PDFObjectReference copy;
+    document = modify(document, [&](PDFDocumentBuilder* modifyBuilder)
+    {
+        copy = PDFAnnotationManipulator::copyAnnotation(modifyBuilder, legends[1].annotation, page1);
+    });
+    QCOMPARE(getAppearance(copy), appearanceBefore);
+    document = modify(document, [&](PDFDocumentBuilder* modifyBuilder)
+    {
+        LightingTools::updateTables(modifyBuilder, { a1, b2 }, WireTakeoffSettings());
+    });
+    QCOMPARE(contents(document, copy), QString("FIXTURE COUNT - PAGE 1\nType\tDescription\tQty\nA1\tArea light\t1\nTotal\t\t1"));
+    QCOMPARE(getAppearance(legends[1].annotation), appearanceBefore);
+    QVERIFY(getAppearance(copy) != appearanceBefore);
 
     // Document without tables is not changed
     PDFDocumentBuilder emptyBuilder;

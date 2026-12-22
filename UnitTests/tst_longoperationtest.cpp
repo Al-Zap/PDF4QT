@@ -60,6 +60,7 @@ private slots:
 
     void runOnWorkerThread();
     void runKeepsEventsFlowing();
+    void busyDialogIsShown();
     void runRethrowsException();
     void runCancelled();
     void textLayoutsAreShared();
@@ -87,12 +88,13 @@ private:
 /// Widget with a document, a tool manager and a window for the find dialog
 struct LongOperationFixture
 {
-    QMainWindow window;
+    // The window is destroyed first, its threads compile pages of the document until then
+    PDFDocument document;
     PDFCMSManager cms{ nullptr };
     PDFProgress progress{ nullptr };
+    QMainWindow window;
     PDFWidget* widget = nullptr;
     PDFToolManager* toolManager = nullptr;
-    PDFDocument document;
 
     explicit LongOperationFixture(PDFDocument documentToShow) :
         document(std::move(documentToShow))
@@ -218,6 +220,53 @@ void LongOperationTest::runKeepsEventsFlowing()
     QVERIFY2(timerTicks >= 5, qPrintable(QString::number(timerTicks)));
 }
 
+void LongOperationTest::busyDialogIsShown()
+{
+    QWidget parent;
+    parent.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&parent));
+
+    // Operation without a progress shows the dialog after the default delay
+    PDFLongOperation operation(&parent, "Title", "Working...");
+    QVERIFY(!PDFLongOperation::isAnyRunning());
+
+    bool isRunning = false;
+    bool isVisible = false;
+    std::atomic_bool finish = false;
+    QTimer timer;
+    timer.setInterval(20);
+    connect(&timer, &QTimer::timeout, &timer, [&]()
+    {
+        isRunning = PDFLongOperation::isAnyRunning();
+        const QProgressDialog* dialog = parent.findChild<QProgressDialog*>("PDFLongOperationProgressDialog");
+        if (dialog && dialog->isVisible())
+        {
+            isVisible = true;
+            finish = true;
+        }
+    });
+    timer.start();
+
+    QElapsedTimer elapsed;
+    elapsed.start();
+    QVERIFY(operation.run([&]()
+    {
+        while (!finish && elapsed.elapsed() < 5000)
+        {
+            QThread::msleep(10);
+        }
+    }));
+    QVERIFY(isRunning);
+    QVERIFY(isVisible);
+    QVERIFY(elapsed.elapsed() >= 300);
+    QVERIFY(!PDFLongOperation::isAnyRunning());
+
+    // A short operation shows no dialog
+    isVisible = false;
+    QVERIFY(operation.run([]() { QThread::msleep(100); }));
+    QVERIFY(!isVisible);
+}
+
 void LongOperationTest::runRethrowsException()
 {
     QWidget parent;
@@ -295,6 +344,7 @@ void LongOperationTest::textLayoutRestartedAfterChange()
 {
     // An annotation added while the text is indexed stops the indexing of the old document,
     // the text of the new document is indexed then (Find does not wait forever)
+    PDFDocumentPointer changedDocument;
     LongOperationFixture fixture(createDocument());
     PDFAsynchronousTextLayoutCompiler* compiler = fixture.proxy()->getTextLayoutCompiler();
 
@@ -305,7 +355,7 @@ void LongOperationTest::textLayoutRestartedAfterChange()
     modifier.getBuilder()->createAnnotationSquare(fixture.document.getCatalog()->getPage(0)->getPageReference(), QRectF(10, 10, 20, 20), 1.0, Qt::black, Qt::black, "Title", "Subject", "Contents");
     modifier.markAnnotationsChanged();
     QVERIFY(modifier.finalize());
-    PDFDocumentPointer changedDocument = modifier.getDocument();
+    changedDocument = modifier.getDocument();
     fixture.setDocument(PDFModifiedDocument(changedDocument, nullptr, modifier.getFlags()));
 
     QTRY_VERIFY_WITH_TIMEOUT(compiler->isTextLayoutReady(), 20000);

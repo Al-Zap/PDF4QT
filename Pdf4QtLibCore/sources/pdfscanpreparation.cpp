@@ -521,18 +521,18 @@ QTransform PDFScanPreparation::getDeskewMatrix(const QRectF& region, double desk
 QString PDFScanPreparation::Result::getSummary() const
 {
     QStringList parts;
-    parts << PDFTranslationContext::tr("%1 page(s) straightened").arg(deskewedPages);
-    parts << PDFTranslationContext::tr("%1 page(s) split").arg(splitPages);
-    parts << PDFTranslationContext::tr("%1 page(s) cropped").arg(croppedPages);
+    parts << PDFTranslationContext::tr("%n page(s) straightened", nullptr, int(deskewedPages));
+    parts << PDFTranslationContext::tr("%n page(s) split", nullptr, int(splitPages));
+    parts << PDFTranslationContext::tr("%n page(s) cropped", nullptr, int(croppedPages));
     QString summary = parts.join(QStringLiteral(", ")) + QChar('.');
-    summary += QChar(' ') + PDFTranslationContext::tr("The document has %1 page(s).").arg(pageCount);
+    summary += QChar(' ') + PDFTranslationContext::tr("The document has %n page(s).", nullptr, int(pageCount));
     if (!removedLayers.empty())
     {
-        summary += QChar(' ') + PDFTranslationContext::tr("OCR layer removed from %1 page(s).").arg(removedLayers.size());
+        summary += QChar(' ') + PDFTranslationContext::tr("OCR layer removed from %n page(s).", nullptr, int(removedLayers.size()));
     }
     if (!skippedPages.empty())
     {
-        summary += QChar(' ') + PDFTranslationContext::tr("%1 page(s) with an OCR layer were not changed.").arg(skippedPages.size());
+        summary += QChar(' ') + PDFTranslationContext::tr("%n page(s) with an OCR layer were not changed.", nullptr, int(skippedPages.size()));
     }
     return summary;
 }

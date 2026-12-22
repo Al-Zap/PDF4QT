@@ -37,6 +37,7 @@
 #include <QElapsedTimer>
 
 #include <atomic>
+#include <compare>
 #include <unordered_map>
 
 namespace pdf
@@ -317,6 +318,78 @@ public:
     /// \param tolerance Tolerance of the channels (0 - 255)
     void removePathsOfOtherColors(const QColor& color, int tolerance);
 
+    /// Pen and brush, by which a shape is painted
+    struct VectorShapeStyle
+    {
+        QRgb penColor = 0;
+        PDFReal penWidth = 0.0;
+        int penStyle = 0;
+        QRgb brushColor = 0;
+        int brushStyle = 0;
+
+        auto operator<=>(const VectorShapeStyle&) const = default;
+    };
+
+    /// Subpath of the vector graphics
+    struct VectorPath
+    {
+        VectorShapeStyle style;
+
+        /// Points of the subpath (also the control points of the curves) in the page coordinates
+        std::vector<QPointF> points;
+
+        /// Index of the path and index of its subpath
+        std::pair<size_t, size_t> subpath;
+    };
+
+    using VectorPaths = std::vector<VectorPath>;
+
+    /// Returns the subpaths of the vector graphics (without the text) in the order,
+    /// in which they are drawn
+    VectorPaths getVectorPaths() const;
+
+    /// Shape of the vector graphics: subpaths of the same style, whose ends meet
+    /// (an outline drawn by separate lines), or a cross of two lines. Its length
+    /// and its radius do not depend on its rotation, so the same marks of
+    /// a drawing are recognized by them.
+    struct VectorShape
+    {
+        VectorShapeStyle style;
+
+        /// Points of the shape (also the control points of the curves) in the page coordinates
+        std::vector<QPointF> points;
+
+        /// Center of the lines of the shape in the page coordinates
+        QPointF center;
+
+        /// Length of the lines of the shape
+        PDFReal length = 0.0;
+
+        /// Distance of the farthest point from the center
+        PDFReal radius = 0.0;
+
+        /// All points lie on a line
+        bool isLine = false;
+
+        /// Two lines crossing in their centers
+        bool isCross = false;
+
+        /// Subpaths of the shape (index of the path and index of its subpath)
+        std::vector<std::pair<size_t, size_t>> subpaths;
+    };
+
+    using VectorShapes = std::vector<VectorShape>;
+
+    /// Returns the shapes of the vector graphics (without the text) not larger
+    /// than the given size in the page coordinates
+    /// \param maximalSize Maximal width and height of a shape
+    VectorShapes getVectorShapes(PDFReal maximalSize) const;
+
+    /// Removes the shapes returned by \ref getVectorShapes of this page (the page
+    /// must not be changed between the calls)
+    /// \param shapes Shapes
+    void removeVectorShapes(const VectorShapes& shapes);
+
     /// Optimizes page memory allocation to contain less space
     void optimize();
 
@@ -437,6 +510,13 @@ private:
                   PDFReal opacity,
                   PDFScaledImageCache* scaledImageCache,
                   const DrawContext& context) const;
+
+    /// Appends the elements of the path (a whole subpath) to another path
+    /// \param target Path, to which the subpath is added
+    /// \param path Path
+    /// \param begin First element of the subpath
+    /// \param end Element after the last element of the subpath
+    static void appendSubpath(QPainterPath& target, const QPainterPath& path, int begin, int end);
 
     /// Returns the subpaths of the path, whose bounds (transformed by the matrix and
     /// enlarged by the margin) intersect any of the rectangles

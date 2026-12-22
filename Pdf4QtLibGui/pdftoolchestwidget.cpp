@@ -23,6 +23,8 @@
 
 #include "pdftoolchestwidget.h"
 #include "pdfbluebeam.h"
+#include "pdfannotation.h"
+#include "pdfannotationmanipulator.h"
 #include "pdfcustomstampdialog.h"
 #include "pdfsequencedialog.h"
 #include "pdfdocumentbuilder.h"
@@ -591,8 +593,7 @@ void PDFToolChestWidget::updateAssembliesList()
 
     for (const pdf::PDFAssembly& assembly : m_estimateLibrary.assemblies)
     {
-        const QString unitPrice = pdf::PDFEstimator::formatCurrency(m_estimateLibrary.getUnitPrice(assembly));
-        QListWidgetItem* item = new QListWidgetItem(tr("%1 - %2 / %3").arg(assembly.name, unitPrice, pdf::PDFEstimator::getAssemblyUnit(assembly)), m_assembliesListWidget);
+        QListWidgetItem* item = new QListWidgetItem(tr("%1 - %2").arg(assembly.name, pdf::PDFEstimator::formatUnitPrice(m_estimateLibrary, assembly)), m_assembliesListWidget);
         item->setData(Qt::UserRole, assembly.id);
 
         QStringList toolTip;
@@ -629,6 +630,14 @@ bool PDFToolChestWidget::setEstimateLibrary(pdf::PDFEstimateLibrary library)
 
 bool PDFToolChestWidget::editEstimateLibrary(const QString& assemblyId)
 {
+    const QString libraryError = pdf::PDFEstimateLibrary::getFileError(m_estimateLibraryFileName);
+    if (!libraryError.isEmpty())
+    {
+        // An empty library would be edited and written over the prices of the user
+        QMessageBox::critical(this, tr("Price Library"), libraryError);
+        return false;
+    }
+
     // Start from the current content of the file (it can be changed in another window)
     reloadEstimateLibrary();
 
@@ -900,10 +909,26 @@ bool PDFToolChestWidget::activateItem(int index)
         return false;
     }
 
-    auto creator = [item](pdf::PDFDocumentBuilder* builder, pdf::PDFObjectReference page, pdf::PDFInteger pageIndex, QPointF center) -> std::vector<pdf::PDFObjectReference>
+    auto creator = [this, item](pdf::PDFDocumentBuilder* builder, pdf::PDFObjectReference page, pdf::PDFInteger pageIndex, QPointF center) -> std::vector<pdf::PDFObjectReference>
     {
-        Q_UNUSED(pageIndex);
-        return pdf::PDFToolChest::placeItem(builder, page, center, item, pdf::PDFAuthorSettings::getAuthorName());
+        const std::vector<pdf::PDFObjectReference> annotations = pdf::PDFToolChest::placeItem(builder, page, center, item, pdf::PDFAuthorSettings::getAuthorName());
+
+        bool isScaleMissing = false;
+        for (const pdf::PDFObjectReference& reference : annotations)
+        {
+            const pdf::PDFAnnotationPtr annotation = pdf::PDFAnnotation::parse(builder->getStorage(), reference);
+            if (pdf::PDFAnnotationManipulator::isScaledMeasurement(annotation.data()))
+            {
+                const pdf::PDFObject measure = m_measureProvider ? m_measureProvider(pageIndex, annotation->getRectangle().center()) : pdf::PDFObject();
+                isScaleMissing = !pdf::PDFAnnotationManipulator::setMeasure(builder, reference, measure) || isScaleMissing;
+            }
+        }
+
+        if (isScaleMissing)
+        {
+            Q_EMIT statusMessageRequested(tr("This sheet has no scale. '%1' is measured by the scale, with which it was saved to the tool chest.").arg(item.name), 15000);
+        }
+        return annotations;
     };
 
     // Preview at 2 pixels per point, but not larger than 1500 pixels

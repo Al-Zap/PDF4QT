@@ -32,6 +32,8 @@
 #include "pdfbookmarkmanager.h"
 #include "pdfrecoverymanager.h"
 #include "pdfpagetransform.h"
+#include "pdfcms.h"
+#include "pdfviewersettings.h"
 
 #include <QObject>
 #include <QAction>
@@ -65,7 +67,6 @@ class PDFDrawWidgetProxy;
 
 namespace pdfviewer
 {
-class PDFViewerSettings;
 class PDFUndoRedoManager;
 class PDFRecentFileManager;
 class PDFTextToSpeech;
@@ -73,6 +74,8 @@ class PDFRevisionChangesDialog;
 class PDFActionComboBox;
 class PDFFullscreenWidget;
 class PDFOCRMakeSearchable;
+
+class PDFProgramController;
 
 class IMainWindow
 {
@@ -117,6 +120,15 @@ public:
     {
         Q_UNUSED(fileName);
         return false;
+    }
+
+    /// Returns the program controller of another tab of the window, in which the document
+    /// of the file is opened, or nullptr, if the file is not opened in another tab.
+    /// \param fileName File name of the document
+    virtual PDFProgramController* findDocumentElsewhere(const QString& fileName) const
+    {
+        Q_UNUSED(fileName);
+        return nullptr;
     }
 };
 
@@ -401,6 +413,25 @@ public:
     /// elsewhere (in another tab), otherwise it replaces the current document.
     void requestOpenDocument(const QString& fileName);
 
+    /// Returns true, if the file of the document was changed (by another program, or by
+    /// a command writing a new document), since it was read or saved.
+    bool isFileChangedOnDisk() const;
+
+    /// The changes of the document will not be saved, the next opening of a document
+    /// or closing doesn't ask for them.
+    void discardChanges();
+
+    /// Checks, if a command can write a new document into the file. The file of the document
+    /// of this tab and of a document with unsaved changes in another tab is refused,
+    /// an existing file is replaced only, when the user agrees with it.
+    /// \param fileName File to be written
+    /// \param isReplaceConfirmed The user has already confirmed the replacement of the file
+    /// \param parent Parent of the message boxes
+    bool checkOutputFile(const QString& fileName, bool isReplaceConfirmed, QWidget* parent) const;
+
+    /// Returns true, if both file names refer to the same file
+    static bool isSameFile(const QString& left, const QString& right);
+
     /// Shows the dialog, which creates a PDF document from images, Office files and PDF
     /// files, the created document is opened (the files are added to the list of the dialog)
     void createDocumentFromFiles(const QStringList& files);
@@ -458,7 +489,26 @@ public:
     /// (wheel zooms, middle button drags), a document is opened fitted to the window
     /// and the title of the window shows the name of the file.
     void setPlanNavigation(bool enabled);
+
+    /// Writes the geometry of the window and the state of its panels. Other settings are
+    /// written, when they are changed - the settings are shared by all windows (tabs), so a
+    /// closed window must not write its own copy over the changes made in the other windows.
     void writeSettings();
+
+    /// Sets, if the state of the panels is written by \p writeSettings
+    void setWindowStateWritten(bool written) { m_isWindowStateWritten = written; }
+
+    /// Changes the settings in all windows (tabs) of the application and writes them.
+    /// Settings, which each window has on its own (rendering options, last directory,
+    /// automatic bookmarks), are changed in the other windows only when they differ
+    /// from the settings of this window.
+    /// \param newSettings Settings
+    /// \param newColorManagementSettings Settings of the color management system
+    void changeSettings(const PDFViewerSettings::Settings& newSettings, const pdf::PDFCMSSettings& newColorManagementSettings);
+
+    /// Writes the trusted certificates of this window and uses them in all windows (tabs)
+    void shareTrustedCertificates();
+
     void resetSettings();
     void clearRecentFileHistory();
 
@@ -631,6 +681,15 @@ private:
     void onDrawSpaceChanged();
     void onPageLayoutChanged();
     void onDocumentReadingFinished();
+
+    /// Tells the user, why the document can't be opened. A file, which doesn't exist
+    /// any more, can be removed from the recent files.
+    /// \param fileName File
+    /// \param errorMessage Error of the reader
+    void showDocumentReadError(const QString& fileName, const QString& errorMessage);
+
+    /// Updates the reason shown at the unavailable commands of the search box
+    void updateActionComboBoxHint();
     void onDocumentUndoRedo(pdf::PDFModifiedDocument document);
     void onQueryPasswordRequest(QString* password, bool* ok);
     void onPageRenderingErrorsChanged(pdf::PDFInteger pageIndex, int errorsCount);
@@ -668,6 +727,19 @@ private:
     void loadPlugins();
     void readSettings(Settings settings);
 
+    /// Uses the settings in this window, nothing is written
+    void applySettings(const PDFViewerSettings::Settings& newSettings, const pdf::PDFCMSSettings& newColorManagementSettings);
+
+    /// Changes the written settings only, settings written by the other windows are kept
+    /// \param change Function changing the settings
+    void changeWrittenSettings(const std::function<void(PDFViewerSettings&)>& change) const;
+
+    /// Writes the lists of the enabled and the known plugins
+    void writePluginSettings() const;
+
+    /// Controllers of all windows (tabs) of the application
+    static QList<PDFProgramController*> s_controllers;
+
     bool saveDocument(const QString& fileName);
     void savePageLayoutPerDocument();
 
@@ -688,6 +760,10 @@ private:
 
     /// Writes the value being typed into the focused form field into the document
     void commitPendingFormChanges();
+
+    /// Commits the changes of the form fields and also the text being typed
+    /// into an editor of a tool (page text, typewriter)
+    void commitPendingChanges();
 
     /// Asks the user, where the recovered copy should be saved
     /// \param originalFileName File name of the original document
@@ -742,6 +818,7 @@ private:
     QStringList m_enabledPlugins;
     QStringList m_knownPlugins;
     bool m_loadAllPlugins;
+    bool m_isWindowStateWritten = true;
     bool m_planNavigation = false;
     pdf::PDFPluginInfos m_plugins;
     std::vector<std::pair<pdf::PDFPluginInfo, pdf::PDFPlugin*>> m_loadedPlugins;

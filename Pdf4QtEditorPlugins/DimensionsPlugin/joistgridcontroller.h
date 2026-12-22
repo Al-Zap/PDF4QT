@@ -33,6 +33,7 @@
 
 #include <functional>
 #include <map>
+#include <set>
 
 class QAction;
 class QCheckBox;
@@ -45,7 +46,9 @@ class QPushButton;
 
 namespace pdf
 {
+class PDFDocumentBuilder;
 class PDFDocumentModifier;
+class PDFObjectStorage;
 class PDFWidget;
 }
 
@@ -154,7 +157,9 @@ public:
     /// Returns the outline and the cutouts of an area markup
     bool getArea(pdf::PDFObjectReference markup, QPolygonF& outline, std::vector<QPolygonF>& cutouts) const;
 
-    /// Computes the layout of the area markup; the spacings are real spacings in the unit of the measurements
+    /// Computes the layout of the area markup; the spacings are real spacings in the unit of the
+    /// measurements, the angle of Direction::Angle is the angle on the screen (0 = horizontal
+    /// as the sheet is displayed, also on rotated pages)
     pdf::PDFMarkupLayout::Result computeLayout(pdf::PDFObjectReference markup, const pdf::PDFMarkupLayout::Settings& realSettings) const;
 
     /// Creates the layouts of the areas (one undo step). The spacings of the settings
@@ -163,6 +168,32 @@ public:
     std::vector<pdf::PDFObjectReference> createLayouts(const std::vector<pdf::PDFObjectReference>& markups,
                                                        const pdf::PDFMarkupLayout::Settings& realSettings,
                                                        const QString& subject);
+
+    /// Returns the angle on the page (degrees, 0 to 180) of a line, which has the angle
+    /// on the screen (counterclockwise, 0 = horizontal) on the displayed page
+    pdf::PDFReal getPageAngle(pdf::PDFInteger pageIndex, pdf::PDFReal screenAngle) const;
+
+    /// Returns the scale, at which the layout of the area markup is laid: the measure of
+    /// the area itself, when it is a measurement, otherwise the scale of the sheet at the
+    /// first point of the area (as the measurements do)
+    ScaleInfo getScale(pdf::PDFObjectReference markup) const;
+
+    /// Returns the layouts of the document laid at another scale than their sheet has now
+    /// (the scale of the sheet was changed after the layout was laid)
+    /// \param updatedAreas Area measurements, which are going to be updated to the scale of the
+    ///        sheet - their layouts are stale too
+    std::vector<pdf::PDFObjectReference> getStaleLayouts(const std::set<pdf::PDFObjectReference>& updatedAreas = { }) const;
+
+    /// Lays the layouts again at the scale in effect: the members of a layout, whose area
+    /// still exists, are computed again with its spacing (a layout changed by hand or without
+    /// its area keeps its members and gets the lengths of the scale). The areas are read from
+    /// the builder, so measurements updated in the same modification are used.
+    /// \returns Count of the changed layouts
+    int updateLayouts(pdf::PDFDocumentBuilder* builder, const std::vector<pdf::PDFObjectReference>& layouts) const;
+
+    /// Updates the stale layouts in one modification of the document
+    /// \returns Count of the changed layouts
+    int updateStaleLayouts();
 
     /// Adds the commands for the selected areas to the context menu
     void addContextMenuItems(QMenu* menu);
@@ -182,7 +213,9 @@ private:
     void updateActions();
     void showStatusMessage(const QString& text);
     void setPreview(std::map<pdf::PDFInteger, std::vector<QLineF>> preview);
-    ScaleInfo getScale(pdf::PDFObjectReference markup) const;
+    bool getArea(const pdf::PDFObjectStorage* storage, pdf::PDFObjectReference markup, QPolygonF& outline, std::vector<QPolygonF>& cutouts) const;
+    ScaleInfo getScale(const pdf::PDFObjectStorage* storage, pdf::PDFObjectReference markup) const;
+    pdf::PDFMarkupLayout::Settings getPageSettings(pdf::PDFObjectReference markup, const pdf::PDFMarkupLayout::Settings& realSettings, const ScaleInfo& scale) const;
 
     QPointer<pdf::PDFWidget> m_widget;
     ScaleFunction m_scaleFunction;
