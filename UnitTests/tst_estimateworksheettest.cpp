@@ -947,6 +947,25 @@ void EstimateWorksheetTest::alternates()
     QVERIFY(qFuzzyCompare(result.acceptedAlternates, 1100.0));
     QVERIFY(qFuzzyCompare(result.total, base + 1100.0));
 
+    // The quote marks the accepted alternates and gives the total with them, the base bid stays
+    auto getQuote = [&worksheet](const PDFWorksheetResult& quoteResult) { return PDFEstimateWorksheet::createProposalHtml(quoteResult, worksheet.job, QDate(2026, 3, 2)); };
+    QVERIFY(getQuote(result).contains("Alternate 1 - LED upgrade (add) - accepted<"));
+    QVERIFY(getQuote(result).contains("Alternate 2 - Owner restoration (deduct)<"));
+    QVERIFY(getQuote(result).contains(QString("Total with Accepted Alternates</td><td align=\"right\" style=\"font-weight: bold;\">%1<").arg(PDFEstimator::formatCurrency(base + 1100.0))));
+    const QStringList quoteLines = PDFEstimateWorksheet::createQuoteText(result, worksheet.job).split('\n');
+    QCOMPARE(quoteLines.value(0), QString("Base bid\t%1").arg(PDFEstimator::formatCurrency(base)));
+    QCOMPARE(quoteLines.value(1), QString("Alternate 1 - LED upgrade: %1 - accepted\t").arg(PDFEstimator::formatCurrency(1100.0)));
+    QCOMPARE(quoteLines.value(2), QString("Alternate 2 - Owner restoration: %1\t").arg(PDFEstimator::formatCurrency(-200.0)));
+    QCOMPARE(quoteLines.value(3), QString("Total with accepted alternates: %1\t").arg(PDFEstimator::formatCurrency(base + 1100.0)));
+
+    // Without an accepted alternate there is no other total than the base bid
+    worksheet.alternates[0].accepted = false;
+    const PDFWorksheetResult notAccepted = worksheet.calculate(estimate);
+    QVERIFY(!getQuote(notAccepted).contains("ccepted Alternates"));
+    QVERIFY(!getQuote(notAccepted).contains("- accepted"));
+    QVERIFY(!PDFEstimateWorksheet::createQuoteText(notAccepted, worksheet.job).contains("accepted"));
+    worksheet.alternates[0].accepted = true;
+
     // Accepted deduct alternate
     worksheet.alternates[1].accepted = true;
     result = worksheet.calculate(estimate);
@@ -970,8 +989,9 @@ void EstimateWorksheetTest::alternates()
         QVERIFY(std::any_of(optionSummary.cbegin(), optionSummary.cend(), [](const QStringList& row) { return row.value(0) == "Option: LED upgrade (not in the total)"; }));
         const QString html = PDFEstimateWorksheet::createProposalHtml(optionResult, optionWorksheet.job, QDate(2026, 3, 2));
         QVERIFY(html.contains("Options are priced separately and are not included in the base bid."));
-        QVERIFY(html.contains("Option 1 - LED upgrade (add)"));
-        QVERIFY(html.contains("Alternate 1 - Owner restoration (deduct)"));
+        QVERIFY(html.contains("Option 1 - LED upgrade (add)<"));
+        QVERIFY(html.contains("Alternate 1 - Owner restoration (deduct) - accepted<"));
+        QVERIFY(html.contains(PDFEstimator::formatCurrency(base - 200.0)));
     }
 
     // Removed alternate - its lines go back to the base bid
