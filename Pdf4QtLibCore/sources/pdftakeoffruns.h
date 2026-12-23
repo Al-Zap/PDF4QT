@@ -146,7 +146,7 @@ public:
     static QString getDropPropertyName();
 
     /// Returns true, if a run touching the markup drops to it: a count marker,
-    /// unless its property Drop is No
+    /// unless it is rejected or its property Drop is No
     static bool isDropFixture(const PDFMarkupsListItem& item);
 
     /// Switches off the quantities, which a run has once as a whole - the homerun

@@ -677,6 +677,28 @@ void EstimateTest::estimateOfMarkups()
     QCOMPARE(estimate.lines.front().takeoffQuantity, 3.0);
     QCOMPARE(estimate.lines.back().takeoffQuantity, 100.0);
     QCOMPARE(estimate.subtotal, 3 * 1850.0 + 100.0 * 4.25);
+    QCOMPARE(estimate.rejectedCount, 0);
+
+    // Rejected markups are not priced (also the last one of a row, a rejected note is not a
+    // takeoff), hidden markups and markups with another status are
+    markups[0].status = PDFMarkupStatus::Rejected;
+    markups[1].status = PDFMarkupStatus::Accepted;
+    markups[2].hidden = true;
+    markups[3].status = PDFMarkupStatus::Rejected;
+    PDFMarkupsListItem note;
+    note.kind = PDFMarkupKind::Other;
+    note.status = PDFMarkupStatus::Rejected;
+    markups.push_back(note);
+    const PDFEstimate reviewed = PDFEstimator::calculate(createLibrary(), markups);
+    QCOMPARE(reviewed.rejectedCount, 2);
+    QCOMPARE(reviewed.lines.front().takeoffQuantity, 2.0);
+    QCOMPARE(reviewed.lines.back().takeoffQuantity, 60.0);
+    QCOMPARE(reviewed.subtotal, 2 * 1850.0 + 60.0 * 4.25);
+
+    markups[4].status = PDFMarkupStatus::Rejected;
+    const PDFEstimate withoutTrench = PDFEstimator::calculate(createLibrary(), markups);
+    QCOMPARE(withoutTrench.subtotal, 2 * 1850.0);
+    QCOMPARE(withoutTrench.unpricedCount, 0);
 }
 
 void EstimateTest::unpricedTakeoff()

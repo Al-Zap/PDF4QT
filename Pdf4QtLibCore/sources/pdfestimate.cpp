@@ -2220,7 +2220,27 @@ PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDF
 
 PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDFMarkupsListItems& markups, bool bySpace)
 {
-    return calculate(library, PDFMarkupsList::summarize(markups, bySpace), &markups);
+    const PDFMarkupsListItems pricedMarkups = getPricedMarkups(markups);
+    PDFEstimate estimate = calculate(library, PDFMarkupsList::summarize(pricedMarkups, bySpace), &pricedMarkups);
+    estimate.rejectedCount = getRejectedCount(markups);
+    return estimate;
+}
+
+PDFMarkupsListItems PDFEstimator::getPricedMarkups(const PDFMarkupsListItems& markups)
+{
+    PDFMarkupsListItems result;
+    result.reserve(markups.size());
+    std::copy_if(markups.cbegin(), markups.cend(), std::back_inserter(result), &PDFEstimator::isPriced);
+    return result;
+}
+
+int PDFEstimator::getRejectedCount(const PDFMarkupsListItems& markups)
+{
+    return int(std::count_if(markups.cbegin(), markups.cend(), [](const PDFMarkupsListItem& markup)
+    {
+        const bool isTakeoff = markup.kind == PDFMarkupKind::Count || markup.kind == PDFMarkupKind::Length || markup.kind == PDFMarkupKind::Area;
+        return isTakeoff && !isPriced(markup);
+    }));
 }
 
 void PDFEstimator::applyAssemblyItemProperties(const PDFEstimateLibrary& library, const PDFTakeoffItemLibrary& takeoffItems, PDFMarkupsListItems& markups)

@@ -1213,6 +1213,10 @@ void PDFMarkupsListWidget::updateEstimate()
         {
             text += QStringLiteral("    ") + tr("%n takeoff item(s) without a price - double-click to add an assembly", nullptr, m_estimate.unpricedCount);
         }
+        if (m_estimate.rejectedCount > 0)
+        {
+            text += QStringLiteral("    ") + tr("%n rejected markup(s) are not priced", nullptr, m_estimate.rejectedCount);
+        }
         if (m_estimate.formulaErrorCount > 0)
         {
             text += QStringLiteral("    ") + tr("%n formula error(s) - see the lines marked with the error", nullptr, m_estimate.formulaErrorCount);
