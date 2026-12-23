@@ -54,6 +54,7 @@
 #include <QRegularExpression>
 
 #include <map>
+#include <numeric>
 
 #include <zlib.h>
 
@@ -92,6 +93,9 @@ private slots:
     void xlsxWorkbook();
     void proposal();
     void smallJobRules();
+    void smallJobRulesWithAlternates();
+    void scopeFollowsWorksheet();
+    void itemizedProposal();
     void lumpSumQuote();
     void quoteCheck();
     void quoteCheckOfUnfinishedPrices();
@@ -1194,6 +1198,126 @@ void EstimateWorksheetTest::smallJobRules()
     result = worksheet.calculate(createEstimate(library));
     const std::vector<QStringList> table = PDFEstimateWorksheet::createTable(result);
     QVERIFY(std::any_of(table.cbegin(), table.cend(), [](const QStringList& row) { return row.contains("Minimum charge"); }));
+}
+
+void EstimateWorksheetTest::smallJobRulesWithAlternates()
+{
+    // Base cost 7825; an accepted alternate of 1000 counts into the minimum charge
+    PDFEstimateLibrary library = createLibrary();
+    library.smallJobRules.minimumCharge = 10000.0;
+    PDFEstimateWorksheet worksheet;
+    worksheet.alternates.push_back(PDFWorksheetAlternate{ "alt", "Extra poles", false, true });
+    worksheet.extraLines.push_back(PDFWorksheetExtraLine{ "poles", "Extra poles", PDFCostCategory::Material, 1.0, "ls", 1000.0, QString(), QString(), "alt", QString() });
+    PDFWorksheetResult result = worksheet.calculate(createEstimate(library));
+    int minimum = findRow(result, "Minimum charge");
+    QVERIFY(minimum >= 0);
+    QVERIFY(qAbs(result.rows[minimum].total - 1175.0) < 0.001);
+    QVERIFY(qAbs(result.total - 10000.0) < 0.001);
+    QVERIFY(qAbs(result.base.total - 9000.0) < 0.001);
+
+    // Above the minimum with the alternate
+    worksheet.extraLines.front().unitCost = 3000.0;
+    result = worksheet.calculate(createEstimate(library));
+    QCOMPARE(findRow(result, "Minimum charge"), -1);
+    QVERIFY(qAbs(result.total - 10825.0) < 0.001);
+
+    // An alternate, which is not accepted, doesn't count
+    worksheet.alternates.front().accepted = false;
+    result = worksheet.calculate(createEstimate(library));
+    QVERIFY(findRow(result, "Minimum charge") >= 0);
+    QVERIFY(qAbs(result.total - 10000.0) < 0.001);
+
+    // Crew-days: 12 hr of the base bid and 8 hr of the accepted alternate, a deduct is subtracted
+    library.smallJobRules = PDFSmallJobRules();
+    library.smallJobRules.crewDayHours = 8.0;
+    library.smallJobRules.travelPerCrewDay = 100.0;
+    worksheet.extraLines = { PDFWorksheetExtraLine{ "hours", "Electrician hours", PDFCostCategory::Labor, 8.0, "hr", 100.0, QString(), QString(), "alt", QString() } };
+    QCOMPARE(worksheet.calculate(createEstimate(library)).crewDays, 2);
+    worksheet.alternates.front().accepted = true;
+    result = worksheet.calculate(createEstimate(library));
+    QCOMPARE(result.crewDays, 3);
+    QVERIFY(qFuzzyCompare(result.rows[findRow(result, "Travel")].total, 300.0));
+    worksheet.alternates.front().deduct = true;
+    QCOMPARE(worksheet.calculate(createEstimate(library)).crewDays, 1);
+}
+
+void EstimateWorksheetTest::scopeFollowsWorksheet()
+{
+    const PDFEstimate estimate = createEstimate(createLibrary());
+    PDFEstimateWorksheet worksheet;
+    worksheet.job.lumpSumQuote = true;
+    auto findScope = [](const PDFWorksheetResult& result, const QString& label)
+    {
+        auto it = std::find_if(result.scopeLines.cbegin(), result.scopeLines.cend(), [&label](const PDFWorksheetScopeLine& line) { return line.label == label; });
+        return it != result.scopeLines.cend() ? *it : PDFWorksheetScopeLine();
+    };
+    PDFWorksheetResult result = worksheet.calculate(estimate);
+    QCOMPARE(findScope(result, "A1").quantity, 4.0);
+    QVERIFY(!findScope(result, "A1").partlyChanged);
+
+    // Six A1 in place of the four of the takeoff: the scope of the quote says six
+    for (const PDFWorksheetRow& row : result.rows)
+    {
+        if (row.takeoffLabel == "A1")
+        {
+            worksheet.getOverride(row.key).quantity = row.quantity * 1.5;
+        }
+    }
+    result = worksheet.calculate(estimate);
+    QVERIFY(qFuzzyCompare(findScope(result, "A1").quantity, 6.0));
+    QVERIFY(!findScope(result, "A1").partlyChanged);
+    QCOMPARE(findScope(result, "Trench").quantity, 100.0);
+    QVERIFY(PDFEstimateWorksheet::createQuoteText(result, worksheet.job).contains("(6) A1"));
+
+    // Only the poles changed: the takeoff quantity stays and the check asks for it
+    worksheet.overrides.clear();
+    worksheet.getOverride(result.rows[findRow(result, "Pole, 20 ft")].key).quantity = 5.0;
+    result = worksheet.calculate(estimate);
+    QCOMPARE(findScope(result, "A1").quantity, 4.0);
+    QVERIFY(findScope(result, "A1").partlyChanged);
+    const QString partlyChanged = "A1: the quantity of some of its cost lines was changed";
+    QVERIFY(PDFQuoteCheck::getText(PDFQuoteCheck::check(result, worksheet.job, PDFQuoteCheckInputs())).contains(partlyChanged));
+    worksheet.job.lumpSumQuote = false;
+    QVERIFY(!PDFQuoteCheck::getText(PDFQuoteCheck::check(result, worksheet.job, PDFQuoteCheckInputs())).contains(partlyChanged));
+}
+
+void EstimateWorksheetTest::itemizedProposal()
+{
+    PDFEstimateLibrary library = createLibrary();
+    library.materialTaxPercent = 7.0;
+    library.markupPercent = 13.0;
+    PDFEstimateWorksheet worksheet;
+    worksheet.contingencyPercent = 3.0;
+    worksheet.bondPercent = 1.5;
+    worksheet.job.projectName = "Devon Park";
+    worksheet.job.itemizedProposal = true;
+    const PDFWorksheetResult result = worksheet.calculate(createEstimate(library));
+    const QString html = PDFEstimateWorksheet::createProposalHtml(result, worksheet.job, QDate(2026, 12, 15));
+
+    // The customer sees no overhead and profit, the rows of the categories add up to the price
+    QVERIFY(!html.contains("Overhead"));
+    QVERIFY(!html.contains("profit", Qt::CaseInsensitive));
+    QVERIFY(!html.contains("Contingency"));
+    QVERIFY(html.contains("Material (sales tax included)"));
+    QVERIFY(html.contains("Bond"));
+    const QString table = html.mid(html.indexOf("<table"), html.indexOf("</table>") - html.indexOf("<table"));
+    const QRegularExpression amountExpression("\\$([0-9,]+\\.[0-9]{2})");
+    std::vector<PDFReal> amounts;
+    QRegularExpressionMatchIterator it = amountExpression.globalMatch(table);
+    while (it.hasNext())
+    {
+        amounts.push_back(it.next().captured(1).remove(',').toDouble());
+    }
+    QCOMPARE(amounts.size(), size_t(5));     // material, labor, equipment, bond, base bid
+    QVERIFY(qAbs(amounts.back() - result.base.total) < 0.006);
+    QVERIFY(qAbs(std::accumulate(amounts.cbegin(), std::prev(amounts.cend()), 0.0) - amounts.back()) < 0.001);
+
+    // A proposal, which can't be written, leaves no file
+    QString errorMessage;
+    const QString fileName = m_temporaryDirectory.filePath("missing-directory/proposal.pdf");
+    QVERIFY(!PDFEstimateWorksheet::writeProposal(fileName, result, worksheet.job, QDate(2026, 12, 15), &errorMessage));
+    QVERIFY(!errorMessage.isEmpty());
+    QVERIFY(!QFile::exists(fileName));
 }
 
 void EstimateWorksheetTest::lumpSumQuote()

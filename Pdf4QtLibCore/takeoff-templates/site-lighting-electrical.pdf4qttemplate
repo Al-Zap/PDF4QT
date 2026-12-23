@@ -102,7 +102,7 @@
                     },
                     {
                         "name": "Concrete",
-                        "value": "= Pi * ([Base Diameter] / 24) ^ 2 * [Embed Depth] / 27",
+                        "value": "= Pi * ([Base Diameter] / 24) ^ 2 * ([Embed Depth] + [Form Height]) / 27",
                         "unit": "CY"
                     }
                 ]
@@ -115,7 +115,7 @@
                 "color": "#dc1e1e",
                 "lineWidth": 1.5,
                 "assembly": "starter-assembly-pole20",
-                "description": "Square steel pole with a drilled concrete base. Concrete from the diameter and the depth of the base. Poles, Bases and Heads are counted for the check against the fixture schedule - set Heads to 2 for a twin-arm pole. The depth of the base follows the pole height.",
+                "description": "Square steel pole with a drilled concrete base. Concrete from the diameter, the depth of the base below grade and the formed part above grade. Poles, Bases and Heads are counted for the check against the fixture schedule - set Heads to 2 for a twin-arm pole. The depth of the base follows the pole height.",
                 "shape": "Circle",
                 "markerSize": 12.0,
                 "properties": [
@@ -158,7 +158,7 @@
                     },
                     {
                         "name": "Concrete",
-                        "value": "= Pi * ([Base Diameter] / 24) ^ 2 * [Base Depth] / 27",
+                        "value": "= Pi * ([Base Diameter] / 24) ^ 2 * ([Base Depth] + [Form Height]) / 27",
                         "unit": "CY"
                     }
                 ]
@@ -171,7 +171,7 @@
                 "color": "#b4141e",
                 "lineWidth": 1.5,
                 "assembly": "starter-assembly-pole25",
-                "description": "Square steel pole with a drilled concrete base. Concrete from the diameter and the depth of the base. Poles, Bases and Heads are counted for the check against the fixture schedule - set Heads to 2 for a twin-arm pole. The depth of the base follows the pole height.",
+                "description": "Square steel pole with a drilled concrete base. Concrete from the diameter, the depth of the base below grade and the formed part above grade. Poles, Bases and Heads are counted for the check against the fixture schedule - set Heads to 2 for a twin-arm pole. The depth of the base follows the pole height.",
                 "shape": "Circle",
                 "markerSize": 12.0,
                 "properties": [
@@ -214,7 +214,7 @@
                     },
                     {
                         "name": "Concrete",
-                        "value": "= Pi * ([Base Diameter] / 24) ^ 2 * [Base Depth] / 27",
+                        "value": "= Pi * ([Base Diameter] / 24) ^ 2 * ([Base Depth] + [Form Height]) / 27",
                         "unit": "CY"
                     }
                 ]
@@ -227,7 +227,7 @@
                 "color": "#8c0a1e",
                 "lineWidth": 1.5,
                 "assembly": "starter-assembly-pole30",
-                "description": "Square steel pole with a drilled concrete base. Concrete from the diameter and the depth of the base. Poles, Bases and Heads are counted for the check against the fixture schedule - set Heads to 2 for a twin-arm pole. The depth of the base follows the pole height.",
+                "description": "Square steel pole with a drilled concrete base. Concrete from the diameter, the depth of the base below grade and the formed part above grade. Poles, Bases and Heads are counted for the check against the fixture schedule - set Heads to 2 for a twin-arm pole. The depth of the base follows the pole height.",
                 "shape": "Circle",
                 "markerSize": 12.0,
                 "properties": [
@@ -270,7 +270,7 @@
                     },
                     {
                         "name": "Concrete",
-                        "value": "= Pi * ([Base Diameter] / 24) ^ 2 * [Base Depth] / 27",
+                        "value": "= Pi * ([Base Diameter] / 24) ^ 2 * ([Base Depth] + [Form Height]) / 27",
                         "unit": "CY"
                     }
                 ]
@@ -484,7 +484,7 @@
                 "color": "#e67800",
                 "lineWidth": 2.0,
                 "assembly": "starter-assembly-trench",
-                "description": "Machine trench with sand bedding, warning tape and backfill. Spoil, bedding, backfill and haul-off from the width and the depth. Surface: Grass adds seed over the trench, Paved adds the removal, sawcut and asphalt patch. Spoils are left on site unless Haul Spoils is Yes.",
+                "description": "Machine trench with sand bedding, warning tape and backfill. Spoil, bedding, backfill and haul-off from the width and the depth. Surface: Grass adds seed over the trench, Paved adds the removal, sawcut and asphalt patch. Spoils are left on site unless Haul Spoils is Yes - then the soil replaced by the bedding is hauled off, loose with its swell.",
                 "properties": [
                     {
                         "name": "Width",
@@ -539,8 +539,13 @@
                         "unit": "CY"
                     },
                     {
+                        "name": "Swell",
+                        "value": "25",
+                        "unit": "%"
+                    },
+                    {
                         "name": "Haul Off",
-                        "value": "= [Bedding]",
+                        "value": "= [Bedding] * (1 + [Swell] / 100)",
                         "unit": "CY"
                     }
                 ]
@@ -553,7 +558,7 @@
                 "color": "#c85a00",
                 "lineWidth": 2.0,
                 "assembly": "starter-assembly-trench",
-                "description": "Machine trench with sand bedding, warning tape and backfill. Spoil, bedding, backfill and haul-off from the width and the depth. Surface: Grass adds seed over the trench, Paved adds the removal, sawcut and asphalt patch. Spoils are left on site unless Haul Spoils is Yes.",
+                "description": "Machine trench with sand bedding, warning tape and backfill. Spoil, bedding, backfill and haul-off from the width and the depth. Surface: Grass adds seed over the trench, Paved adds the removal, sawcut and asphalt patch. Spoils are left on site unless Haul Spoils is Yes - then the soil replaced by the bedding is hauled off, loose with its swell.",
                 "properties": [
                     {
                         "name": "Width",
@@ -608,8 +613,13 @@
                         "unit": "CY"
                     },
                     {
+                        "name": "Swell",
+                        "value": "25",
+                        "unit": "%"
+                    },
+                    {
                         "name": "Haul Off",
-                        "value": "= [Bedding]",
+                        "value": "= [Bedding] * (1 + [Swell] / 100)",
                         "unit": "CY"
                     }
                 ]
@@ -622,7 +632,7 @@
                 "color": "#a04600",
                 "lineWidth": 2.0,
                 "assembly": "starter-assembly-trench",
-                "description": "Machine trench with sand bedding, warning tape and backfill. Spoil, bedding, backfill and haul-off from the width and the depth. Surface: Grass adds seed over the trench, Paved adds the removal, sawcut and asphalt patch. Spoils are left on site unless Haul Spoils is Yes.",
+                "description": "Machine trench with sand bedding, warning tape and backfill. Spoil, bedding, backfill and haul-off from the width and the depth. Surface: Grass adds seed over the trench, Paved adds the removal, sawcut and asphalt patch. Spoils are left on site unless Haul Spoils is Yes - then the soil replaced by the bedding is hauled off, loose with its swell.",
                 "properties": [
                     {
                         "name": "Width",
@@ -677,8 +687,13 @@
                         "unit": "CY"
                     },
                     {
+                        "name": "Swell",
+                        "value": "25",
+                        "unit": "%"
+                    },
+                    {
                         "name": "Haul Off",
-                        "value": "= [Bedding]",
+                        "value": "= [Bedding] * (1 + [Swell] / 100)",
                         "unit": "CY"
                     }
                 ]
@@ -1729,7 +1744,7 @@
                     {
                         "item": "starter-item-pole30",
                         "quantity": 1.0,
-                        "formula": "If([Pole Height] > 25, 1, 0)"
+                        "formula": "If([Pole Height] > 30, Error(\"No price for a pole over 30 ft\"), If([Pole Height] > 25, 1, 0))"
                     },
                     {
                         "item": "starter-item-anchor",
@@ -2571,17 +2586,20 @@
             {
                 "id": "starter-crew-electrician",
                 "name": "Electrician",
-                "rate": 95.0
+                "rate": 95.0,
+                "placeholder": true
             },
             {
                 "id": "starter-crew-laborer",
                 "name": "Laborer",
-                "rate": 55.0
+                "rate": 55.0,
+                "placeholder": true
             },
             {
                 "id": "starter-crew-operator",
                 "name": "Equipment Operator",
-                "rate": 85.0
+                "rate": 85.0,
+                "placeholder": true
             }
         ],
         "defaultCrew": "starter-crew-electrician",

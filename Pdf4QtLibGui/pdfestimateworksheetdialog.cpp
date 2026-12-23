@@ -419,6 +419,7 @@ void PDFEstimateWorksheetDialog::createJobPage(QTabWidget* tabWidget)
     connect(m_validitySpinBox, &QSpinBox::valueChanged, this, &PDFEstimateWorksheetDialog::saveJob);
     m_itemizedCheckBox = new QCheckBox(tr("Show the costs by category in the proposal"), page);
     m_itemizedCheckBox->setObjectName("worksheetItemizedCheckBox");
+    m_itemizedCheckBox->setToolTip(tr("Prices by category. Sales tax, overhead and profit and contingency are spread into them, only the bond has its own line."));
     m_itemizedCheckBox->setChecked(job.itemizedProposal);
     connect(m_itemizedCheckBox, &QCheckBox::toggled, this, &PDFEstimateWorksheetDialog::saveJob);
     m_lumpSumCheckBox = new QCheckBox(tr("Lump sum quote (scope with quantities, no prices, exclusions at $0.00)"), page);

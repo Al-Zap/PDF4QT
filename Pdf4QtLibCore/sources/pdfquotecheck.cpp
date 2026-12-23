@@ -262,6 +262,11 @@ PDFQuoteCheckIssues PDFQuoteCheck::check(const PDFWorksheetResult& result, const
     // Quantities
     for (const PDFWorksheetScopeLine& line : result.scopeLines)
     {
+        if (line.partlyChanged && job.lumpSumQuote)
+        {
+            add(PDFQuoteCheckIssue::Severity::Warning, PDFTranslationContext::tr("%1: the quantity of some of its cost lines was changed in the job details, the scope of the quote still says %2 %3.")
+                .arg(line.label, PDFMarkupsList::formatValue(line.quantity), line.unit));
+        }
         if (line.isOverNotToExceed())
         {
             add(PDFQuoteCheckIssue::Severity::Warning, PDFTranslationContext::tr("%1: %2 %3 on the plan, more than the not-to-exceed %4 %3.")

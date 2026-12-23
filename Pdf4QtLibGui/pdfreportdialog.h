@@ -95,6 +95,12 @@ public:
     /// Sets the logo of the company (image data), empty data removes it
     void setLogo(const QByteArray& data);
 
+    /// Sets the notice shown above the preview and written as a note into the reports
+    /// (what the reports leave out), empty text removes it
+    /// \param notice Text of the notice
+    /// \param estimateOnly Notice of the priced reports only
+    void setNotice(const QString& notice, bool estimateOnly);
+
     /// Saves the templates, the company and the job
     bool saveLibrary();
 
@@ -143,6 +149,9 @@ private:
     QPlainTextEdit* m_notesEdit;
     QTableWidget* m_previewTable;
     QLabel* m_previewLabel;
+    QLabel* m_noticeLabel;
+    QString m_notice;
+    bool m_noticeEstimateOnly = false;
 };
 
 }   // namespace pdfviewer

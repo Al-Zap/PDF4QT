@@ -135,6 +135,7 @@ PDFCircuitSizingDialog::PDFCircuitSizingDialog(const pdf::PDFCircuitSizings& siz
     {
         m_summaryLabel->setText(tr("%1 V, %2, %3 conductors, voltage drop up to %4 %, wire from %5 to %6. The load of a circuit is the property Load (A) of its runs, "
                                    "otherwise %7 W for each fixture. The whole load is taken at the end of the run, which is on the safe side. "
+                                   "The wire also has to carry 125 % of the load (ampacity at 75 C, without corrections for heat or more than three conductors in a conduit). "
                                    "The settings are in the price library (Quote && Small Jobs).")
                                 .arg(pdf::PDFMarkupsList::formatValue(settings.voltage),
                                      settings.phases == 3 ? tr("three phases") : tr("one phase"),

@@ -57,6 +57,23 @@ namespace pdfviewer
 {
 
 /// Helper functions of the editor of the price library
+/// Spin box of a unit cost: up to four decimals can be typed (wire of $0.152 per foot),
+/// only the used ones are shown
+class PDFUnitCostSpinBox : public QDoubleSpinBox
+{
+public:
+    explicit PDFUnitCostSpinBox(QWidget* parent) :
+        QDoubleSpinBox(parent)
+    {
+        setDecimals(4);
+    }
+
+    virtual QString textFromValue(double value) const override
+    {
+        return locale().toString(value, 'f', pdf::PDFPriceListImport::getUnitCostDecimals(value));
+    }
+};
+
 class PDFEstimateLibraryDialogHelper
 {
 public:
@@ -93,6 +110,12 @@ public:
 
     /// Creates a spin box of an amount of money
     static QDoubleSpinBox* createMoneySpinBox(QWidget* parent);
+
+    /// Creates a spin box of a unit cost (up to four decimals)
+    static QDoubleSpinBox* createUnitCostSpinBox(QWidget* parent);
+
+    /// Sets the look of a spin box of money in a table
+    static void setupMoneySpinBox(QDoubleSpinBox* spinBox);
 
     /// Creates a read only cell of a table
     static QTableWidgetItem* createReadOnlyCell(const QString& text);
@@ -142,13 +165,25 @@ QString PDFEstimateLibraryDialogHelper::getPriceToolTip(const pdf::PDFCostItem& 
 QDoubleSpinBox* PDFEstimateLibraryDialogHelper::createMoneySpinBox(QWidget* parent)
 {
     QDoubleSpinBox* spinBox = new QDoubleSpinBox(parent);
-    spinBox->setRange(0.0, 1.0e9);
     spinBox->setDecimals(2);
+    setupMoneySpinBox(spinBox);
+    return spinBox;
+}
+
+QDoubleSpinBox* PDFEstimateLibraryDialogHelper::createUnitCostSpinBox(QWidget* parent)
+{
+    QDoubleSpinBox* spinBox = new PDFUnitCostSpinBox(parent);
+    setupMoneySpinBox(spinBox);
+    return spinBox;
+}
+
+void PDFEstimateLibraryDialogHelper::setupMoneySpinBox(QDoubleSpinBox* spinBox)
+{
+    spinBox->setRange(0.0, 1.0e9);
     spinBox->setGroupSeparatorShown(true);
     spinBox->setFrame(false);
     spinBox->setButtonSymbols(QAbstractSpinBox::NoButtons);
     spinBox->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    return spinBox;
 }
 
 QTableWidgetItem* PDFEstimateLibraryDialogHelper::createReadOnlyCell(const QString& text)
@@ -351,13 +386,15 @@ PDFEstimateLibraryDialog::PDFEstimateLibraryDialog(pdf::PDFEstimateLibrary libra
     QWidget* laborPage = new QWidget(m_tabWidget);
     m_crewsTable = new QTableWidget(laborPage);
     m_crewsTable->setObjectName("crewsTable");
-    m_crewsTable->setColumnCount(2);
-    m_crewsTable->setHorizontalHeaderLabels({ tr("Crew"), tr("Rate per Hour") });
+    m_crewsTable->setColumnCount(3);
+    m_crewsTable->setHorizontalHeaderLabels({ tr("Crew"), tr("Rate per Hour"), tr("Placeholder") });
+    m_crewsTable->horizontalHeaderItem(2)->setToolTip(tr("Example rate, which is not yours yet. A quote with it is not final, changing the rate removes the mark."));
     m_crewsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_crewsTable->setSelectionMode(QAbstractItemView::SingleSelection);
     m_crewsTable->verticalHeader()->hide();
     m_crewsTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
     m_crewsTable->setColumnWidth(1, characterWidth * 16);
+    m_crewsTable->setColumnWidth(2, characterWidth * 14);
     QPushButton* addCrewButton = new QPushButton(tr("Add Crew"), laborPage);
     addCrewButton->setObjectName("addCrewButton");
     QPushButton* removeCrewButton = new QPushButton(tr("Delete Crew"), laborPage);
@@ -862,8 +899,7 @@ void PDFEstimateLibraryDialog::updateItemsTable()
         });
         m_itemsTable->setCellWidget(row, PDFEstimateLibraryDialogHelper::ItemColumnCategory, categoryComboBox);
 
-        QDoubleSpinBox* costSpinBox = PDFEstimateLibraryDialogHelper::createMoneySpinBox(m_itemsTable);
-        costSpinBox->setDecimals(pdf::PDFPriceListImport::getUnitCostDecimals(item.unitCost));  // wire of $0.152 per foot
+        QDoubleSpinBox* costSpinBox = PDFEstimateLibraryDialogHelper::createUnitCostSpinBox(m_itemsTable);
         costSpinBox->setValue(item.unitCost);
         costSpinBox->setToolTip(PDFEstimateLibraryDialogHelper::getPriceToolTip(item));
         connect(costSpinBox, &QDoubleSpinBox::valueChanged, this, [this, itemId](double value)
@@ -1358,7 +1394,18 @@ void PDFEstimateLibraryDialog::onImportClicked()
         return;
     }
 
-    const QStringList skippedAssemblies = importLibrary(library);
+    // Rates and rules are not added to the ones of the user, one of them is used
+    bool useSettings = false;
+    if (!hasSameSettings(library, m_library) && !hasSameSettings(library, pdf::PDFEstimateLibrary()))
+    {
+        useSettings = hasSameSettings(m_library, pdf::PDFEstimateLibrary()) ||
+                      QMessageBox::question(this, tr("Import Price Library"),
+                                            tr("The file has other settings than your price library: the way of pricing, sales tax, overhead and profit, "
+                                               "small job rules, quote wording or wire sizes.\n\nReplace your settings by the settings of the file?"),
+                                            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes;
+    }
+
+    const QStringList skippedAssemblies = importLibrary(library, useSettings);
     if (!skippedAssemblies.isEmpty())
     {
         QMessageBox::information(this, tr("Import Price Library"),
@@ -1367,8 +1414,28 @@ void PDFEstimateLibraryDialog::onImportClicked()
     }
 }
 
-QStringList PDFEstimateLibraryDialog::importLibrary(const pdf::PDFEstimateLibrary& library)
+bool PDFEstimateLibraryDialog::hasSameSettings(const pdf::PDFEstimateLibrary& left, const pdf::PDFEstimateLibrary& right)
 {
+    return left.pricing == right.pricing &&
+           left.materialTaxPercent == right.materialTaxPercent &&
+           left.markupPercent == right.markupPercent &&
+           left.smallJobRules == right.smallJobRules &&
+           left.quoteWording == right.quoteWording &&
+           left.wireSizing == right.wireSizing;
+}
+
+QStringList PDFEstimateLibraryDialog::importLibrary(const pdf::PDFEstimateLibrary& library, bool useSettings)
+{
+    if (useSettings)
+    {
+        m_library.pricing = library.pricing;
+        m_library.materialTaxPercent = library.materialTaxPercent;
+        m_library.markupPercent = library.markupPercent;
+        m_library.smallJobRules = library.smallJobRules;
+        m_library.quoteWording = library.quoteWording;
+        m_library.wireSizing = library.wireSizing;
+        updateRates();
+    }
     // Items and assemblies of the file are added, the ones already in the library (same id) are replaced
     for (const pdf::PDFCostItem& item : library.items)
     {
@@ -1571,11 +1638,23 @@ void PDFEstimateLibraryDialog::updateLaborPage()
             if (it != m_library.crews.end())
             {
                 it->rate = value;
+                it->placeholder = false;
+                const int crewRow = int(std::distance(m_library.crews.begin(), it));
+                if (QTableWidgetItem* placeholderItem = m_crewsTable->item(crewRow, 2))
+                {
+                    pdf::PDFTemporaryValueChange<bool> updatingGuard(&m_updating, true);
+                    placeholderItem->setCheckState(Qt::Unchecked);
+                }
                 updateComponentsTable();
                 updateAssembliesList();
             }
         });
         m_crewsTable->setCellWidget(row, 1, rateSpinBox);
+
+        QTableWidgetItem* placeholderItem = new QTableWidgetItem();
+        placeholderItem->setFlags((placeholderItem->flags() | Qt::ItemIsUserCheckable) & ~Qt::ItemIsEditable);
+        placeholderItem->setCheckState(crew.placeholder ? Qt::Checked : Qt::Unchecked);
+        m_crewsTable->setItem(row, 2, placeholderItem);
     }
 
     m_defaultCrewComboBox->clear();
@@ -1625,7 +1704,18 @@ void PDFEstimateLibraryDialog::updateLaborPage()
 
 void PDFEstimateLibraryDialog::onCrewCellChanged(int row, int column)
 {
-    if (m_updating || row < 0 || size_t(row) >= m_library.crews.size() || column != 0)
+    if (m_updating || row < 0 || size_t(row) >= m_library.crews.size())
+    {
+        return;
+    }
+
+    if (column == 2 && m_crewsTable->item(row, column))
+    {
+        m_library.crews[row].placeholder = m_crewsTable->item(row, column)->checkState() == Qt::Checked;
+        return;
+    }
+
+    if (column != 0)
     {
         return;
     }

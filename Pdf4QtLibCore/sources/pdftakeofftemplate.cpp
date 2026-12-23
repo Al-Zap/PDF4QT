@@ -442,6 +442,7 @@ PDFTakeoffTemplateApplyResult PDFTakeoffTemplateManager::apply(const PDFTakeoffT
             if (update)
             {
                 it->rate = crew.rate;
+                it->placeholder = crew.placeholder;
             }
             crewMap[crew.id] = it->id;
         }

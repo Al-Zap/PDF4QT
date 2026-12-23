@@ -106,8 +106,14 @@ public:
     /// already in the library (same id) are replaced. Assemblies of another id, whose name
     /// is already used by an assembly of the same basis, are not added, because the takeoff
     /// of the name would be priced twice.
+    /// \param library Imported library
+    /// \param useSettings Use also the settings of the library (pricing, tax, overhead and
+    ///        profit, small job rules, quote wording, wire sizes) in place of the own ones
     /// \returns Names of the assemblies, which were not added
-    QStringList importLibrary(const pdf::PDFEstimateLibrary& library);
+    QStringList importLibrary(const pdf::PDFEstimateLibrary& library, bool useSettings = false);
+
+    /// Returns true, if the settings, which are not items, crews or assemblies, are the same
+    static bool hasSameSettings(const pdf::PDFEstimateLibrary& left, const pdf::PDFEstimateLibrary& right);
 
     /// Adds a crew and returns its id
     QString addCrew(const QString& name, pdf::PDFReal rate);

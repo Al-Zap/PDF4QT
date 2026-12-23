@@ -49,6 +49,7 @@
 #include <QRegularExpression>
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <set>
 
@@ -426,6 +427,27 @@ int PDFPlanSetJob::updateItemsFromLibrary(const PDFTakeoffItemLibrary& library)
 
 PDFEstimateWorksheet PDFPlanSetJob::mergeWorksheets(const std::vector<PDFEstimateWorksheet>& worksheets)
 {
+    // Adds the lines of the source, which the target doesn't have yet
+    auto mergeLines = [](QString& target, const QString& source)
+    {
+        QStringList lines = target.split(QChar('\n'), Qt::SkipEmptyParts);
+        bool isChanged = false;
+        for (const QString& line : source.split(QChar('\n'), Qt::SkipEmptyParts))
+        {
+            const QString text = line.trimmed();
+            const bool isKnown = std::any_of(lines.cbegin(), lines.cend(), [&text](const QString& existing) { return existing.trimmed().compare(text, Qt::CaseInsensitive) == 0; });
+            if (!text.isEmpty() && !isKnown)
+            {
+                lines << text;
+                isChanged = true;
+            }
+        }
+        if (isChanged)
+        {
+            target = lines.join(QChar('\n'));
+        }
+    };
+
     PDFEstimateWorksheet result;
     bool first = true;
     for (const PDFEstimateWorksheet& worksheet : worksheets)
@@ -480,8 +502,39 @@ PDFEstimateWorksheet PDFPlanSetJob::mergeWorksheets(const std::vector<PDFEstimat
         fill(job.estimator, worksheet.job.estimator);
         fill(job.bidDate, worksheet.job.bidDate);
         fill(job.scope, worksheet.job.scope);
-        fill(job.inclusions, worksheet.job.inclusions);
-        fill(job.exclusions, worksheet.job.exclusions);
+        fill(job.intro, worksheet.job.intro);
+        fill(job.terms, worksheet.job.terms);
+        fill(job.drawings, worksheet.job.drawings);
+        fill(job.revision, worksheet.job.revision);
+
+        // Lists have the lines of all worksheets, nothing the user wrote is lost
+        const bool hasAddenda = !job.addenda.trimmed().isEmpty();
+        const bool hasOtherAddenda = !worksheet.job.addenda.trimmed().isEmpty();
+        if (hasOtherAddenda)
+        {
+            job.addendaReviewed = (!hasAddenda || job.addendaReviewed) && worksheet.job.addendaReviewed;
+        }
+        mergeLines(job.inclusions, worksheet.job.inclusions);
+        mergeLines(job.exclusions, worksheet.job.exclusions);
+        mergeLines(job.assumptions, worksheet.job.assumptions);
+        mergeLines(job.addenda, worksheet.job.addenda);
+        mergeLines(job.openQuestions, worksheet.job.openQuestions);
+        job.itemizedProposal = job.itemizedProposal || worksheet.job.itemizedProposal;
+        job.lumpSumQuote = job.lumpSumQuote || worksheet.job.lumpSumQuote;
+
+        // Rates, which are not set yet
+        auto fillRate = [](PDFReal& target, PDFReal source) { if (std::isnan(target)) { target = source; } };
+        auto fillPercent = [](PDFReal& target, PDFReal source) { if (target == 0.0) { target = source; } };
+        fillRate(result.materialTaxPercent, worksheet.materialTaxPercent);
+        fillRate(result.overheadProfitPercent, worksheet.overheadProfitPercent);
+        for (size_t i = 0; i < result.categoryMarkupPercents.size(); ++i)
+        {
+            fillPercent(result.categoryMarkupPercents[i], worksheet.categoryMarkupPercents[i]);
+        }
+        fillPercent(result.contingencyPercent, worksheet.contingencyPercent);
+        fillPercent(result.bondPercent, worksheet.bondPercent);
+        result.extraMobilizations = qMax(result.extraMobilizations, worksheet.extraMobilizations);
+        result.notToExceed.insert(worksheet.notToExceed.cbegin(), worksheet.notToExceed.cend());
     }
 
     return result;

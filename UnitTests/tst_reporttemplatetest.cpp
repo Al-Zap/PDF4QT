@@ -27,6 +27,7 @@
 
 #include <QtTest>
 #include <QBuffer>
+#include <QLabel>
 #include <QComboBox>
 #include <QPushButton>
 #include <QLineEdit>
@@ -624,6 +625,16 @@ void ReportTemplateTest::dialog()
         QLineEdit* jobNameEdit = dialog.findChild<QLineEdit*>("reportJobNameEdit");
         QVERIFY(jobNameEdit);
         QCOMPARE(jobNameEdit->text(), QString("Lighting Plans"));
+
+        // What the reports leave out is a note of the reports
+        QVERIFY(!dialog.findChild<QLabel*>("reportNoticeLabel")->isVisibleTo(&dialog));
+        dialog.setNotice("Without the job details.", false);
+        QVERIFY(dialog.findChild<QLabel*>("reportNoticeLabel")->isVisibleTo(&dialog));
+        QVERIFY(dialog.createReport().notes.contains("Without the job details."));
+        dialog.setNotice("Without the job details.", true);
+        QCOMPARE(dialog.createReport().notes.contains("Without the job details."), dialog.getCurrentTemplate()->kind == PDFReportKind::Estimate);
+        dialog.setNotice(QString(), false);
+        QVERIFY(!dialog.createReport().notes.contains("Without the job details."));
 
         // Preview of the material list by category
         dialog.selectTemplate("material-by-category");

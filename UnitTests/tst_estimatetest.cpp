@@ -83,6 +83,7 @@ private slots:
     void dialogAssemblies();
     void repeatedAssemblies();
     void laborJson();
+    void placeholderCrews();
     void laborUnits();
     void laborImport();
     void laborDialog();
@@ -581,6 +582,27 @@ void EstimateTest::unitConversion()
     QVERIFY(PDFEstimator::convertArea(1.0, "m^2", "sqm", result));
     QVERIFY(qAbs(result - 1.0) < 1e-12);
     QVERIFY(!PDFEstimator::convertArea(1.0, "sq pt", "sq ft", result));
+
+    // An assembly without a unit prices feet and square feet as the dialog shows it
+    {
+        PDFEstimateLibrary library = createLibrary();
+        PDFAssembly assembly;
+        assembly.id = "fence";
+        assembly.name = "Fence";
+        assembly.basis = PDFAssemblyBasis::Length;
+        assembly.components = { { library.items.front().id, 1.0 } };
+        library.assemblies.push_back(assembly);
+        PDFMarkupsSummaryItem fence;
+        fence.label = "Fence";
+        fence.kind = PDFMarkupKind::Length;
+        fence.count = 1;
+        fence.length = 10.0;
+        fence.lengthUnit = "yd";
+        fence.hasLength = true;
+        const PDFEstimate estimate = PDFEstimator::calculate(library, PDFMarkupsSummaryItems{ fence });
+        QVERIFY(!estimate.lines.empty());
+        QVERIFY(qAbs(estimate.lines.front().quantity - 30.0) < 1e-9);
+    }
 
     // Units of the settings of the measurements without a length unit
     QVERIFY(PDFEstimator::convertArea(1.0, "acre", "sq ft", result));
@@ -1122,6 +1144,20 @@ void EstimateTest::repeatedAssemblies()
     QCOMPARE(dialog.getLibrary().findAssembly(updated.id)->name, updated.name);
     QVERIFY(dialog.getLibrary().findItem("other-item"));
 
+    // The settings of the file are used only when the user wants them
+    other.pricing = PDFEstimatePricing::Sell;
+    other.markupPercent = 18.0;
+    other.smallJobRules.minimumCharge = 2500.0;
+    other.quoteWording.terms = "Net 30.";
+    QVERIFY(!pdfviewer::PDFEstimateLibraryDialog::hasSameSettings(other, dialog.getLibrary()));
+    dialog.importLibrary(other);
+    QCOMPARE(dialog.getLibrary().markupPercent, example.markupPercent);
+    QVERIFY(dialog.getLibrary().quoteWording.isEmpty());
+    dialog.importLibrary(other, true);
+    QVERIFY(pdfviewer::PDFEstimateLibraryDialog::hasSameSettings(other, dialog.getLibrary()));
+    QCOMPARE(dialog.getLibrary().pricing, PDFEstimatePricing::Sell);
+    QCOMPARE(dialog.getLibrary().smallJobRules.minimumCharge, 2500.0);
+
     // Libraries with two assemblies of one name are reported
     PDFEstimateLibrary library = createLibrary();
     const PDFMarkupsSummaryItems takeoff{ createCount("A1", 2) };
@@ -1177,6 +1213,39 @@ void EstimateTest::laborJson()
     QCOMPARE(invalidLibrary.crews.size(), size_t(1));
     QCOMPARE(invalidLibrary.crews.front().rate, 0.0);
     QCOMPARE(invalidLibrary.laborFactors.front().percent, 0.0);
+}
+
+void EstimateTest::placeholderCrews()
+{
+    // The rate of the crew is a price as any other
+    PDFEstimateLibrary library = createLibrary();
+    library.items[0].laborHours = 1.5;
+    library.crews = { { "crew-1", "Electrician", 95.0, true } };
+    library.defaultCrewId = "crew-1";
+    bool ok = false;
+    QCOMPARE(PDFEstimateLibrary::fromJson(library.toJson(), &ok), library);
+    QVERIFY(ok);
+
+    const PDFMarkupsSummaryItems takeoff{ createCount("A1", 2) };
+    PDFEstimate estimate = PDFEstimator::calculate(library, takeoff);
+    auto isPlaceholderLabor = [](const PDFEstimateLine& line) { return line.placeholder && line.itemId.startsWith(PDFEstimator::LABOR_LINE_PREFIX); };
+    QCOMPARE(std::count_if(estimate.lines.cbegin(), estimate.lines.cend(), isPlaceholderLabor), std::ptrdiff_t(1));
+    QCOMPARE(estimate.placeholderCount, 1);
+    QVERIFY(!PDFEstimateWorksheet().calculate(estimate).isFinalQuoteAllowed());
+
+    library.crews.front().placeholder = false;
+    estimate = PDFEstimator::calculate(library, takeoff);
+    QCOMPARE(estimate.placeholderCount, 0);
+    QVERIFY(PDFEstimateWorksheet().calculate(estimate).isFinalQuoteAllowed());
+
+    // Libraries written before the mark: the starter rates are placeholders, changed rates are not
+    const QByteArray older = R"({ "items": [ ], "crews": [ { "id": "starter-crew-electrician", "name": "Electrician", "rate": 95 }, { "id": "starter-crew-laborer", "name": "Laborer", "rate": 61 },
+                                             { "id": "mine", "name": "My crew", "rate": 95 } ] })";
+    const PDFEstimateLibrary olderLibrary = PDFEstimateLibrary::fromJson(older, &ok);
+    QVERIFY(ok);
+    QVERIFY(olderLibrary.crews[0].placeholder);
+    QVERIFY(!olderLibrary.crews[1].placeholder);
+    QVERIFY(!olderLibrary.crews[2].placeholder);
 }
 
 void EstimateTest::laborUnits()
@@ -1418,6 +1487,13 @@ void EstimateTest::laborDialog()
     QCOMPARE(dialog.getLibrary().items[4].laborHours, 0.01);
     QCOMPARE(qobject_cast<QDoubleSpinBox*>(items->cellWidget(4, 4))->value(), 0.01);
     QVERIFY(!dialog.importLaborUnits(QDir(m_temporaryDirectory.path()).filePath("missing.csv"), &message));
+
+    // Placeholder rate of a crew: checked by the user, removed by a typed rate
+    dialog.getCrewsTable()->item(1, 2)->setCheckState(Qt::Checked);
+    QVERIFY(dialog.getLibrary().crews[1].placeholder);
+    qobject_cast<QDoubleSpinBox*>(dialog.getCrewsTable()->cellWidget(1, 1))->setValue(58.0);
+    QVERIFY(!dialog.getLibrary().crews[1].placeholder);
+    QCOMPARE(dialog.getCrewsTable()->item(1, 2)->checkState(), Qt::Unchecked);
 
     // Removed crew
     dialog.removeCrew(0);
