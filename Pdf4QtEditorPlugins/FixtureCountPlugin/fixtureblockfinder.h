@@ -25,10 +25,13 @@
 
 #include "pdfpainter.h"
 
+#include <QLineF>
 #include <QPointF>
 #include <QRectF>
 #include <QTransform>
 
+#include <cmath>
+#include <unordered_map>
 #include <vector>
 
 namespace pdf
@@ -147,6 +150,38 @@ public:
     /// \param settings Settings
     /// \param control Cancellation of the search (can be nullptr)
     static Result find(const Block& block, const Drawing& drawing, const Settings& settings, const pdf::PDFOperationControl* control);
+
+    /// Lines of the paths of the page grouped by their places
+    class Lines
+    {
+    public:
+        /// \param drawing Paths of the page
+        /// \param cellSize Size of the groups (about the size of the symbol)
+        explicit Lines(const Drawing& drawing, double cellSize);
+
+        /// Returns true, if a line of the direction goes through the place
+        /// \param point Place
+        /// \param direction Direction (unit vector)
+        /// \param tolerance Tolerance of the position
+        bool contains(const QPointF& point, const QPointF& direction, double tolerance) const;
+
+    private:
+        qint64 getCell(double value) const { return qint64(std::floor(value / m_cellSize)); }
+        static quint64 getKey(qint64 x, qint64 y) { return (quint64(quint32(qint32(x))) << 32) | quint32(qint32(y)); }
+
+        double m_cellSize = 1.0;
+        std::vector<QLineF> m_lines;
+        std::unordered_map<quint64, std::vector<quint32>> m_cells;
+    };
+
+    /// Returns the part of the lines of the symbol, which are drawn at the place (0 - 1).
+    /// The order, in which they are drawn, and the paths, to which they belong, are not
+    /// important, so it is 1 also for a symbol drawn in another way than the block.
+    /// \param block Symbol
+    /// \param lines Lines of the page
+    /// \param transform Transformation from the block to the place
+    /// \param isExactPlace The transformation is accurate, places around it are not tried
+    static double getDrawnPart(const Block& block, const Lines& lines, const QTransform& transform, bool isExactPlace = false);
 };
 
 }   // namespace pdfplugin

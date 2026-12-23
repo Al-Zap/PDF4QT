@@ -41,6 +41,7 @@
 #include <map>
 #include <numbers>
 #include <numeric>
+#include <optional>
 #include <unordered_map>
 
 namespace pdfplugin
@@ -510,6 +511,13 @@ struct FixtureSymbolFinderSampleData
     /// (relative to the ink of the sample drawn by all paths)
     static constexpr double MINIMAL_INK_OF_INK_COLOR = 0.5;
 
+    /// Part of the lines of the block drawn at the place, whose image is similar to the sample
+    static constexpr double MINIMAL_DRAWN_PART = 0.85;
+
+    /// Threshold of the similarity of the symbols of a scanned or rasterized sheet, their
+    /// pixels are blurred and the lines of the drawing can't be removed from them
+    static constexpr double SCANNED_SYMBOL_THRESHOLD = 0.8;
+
     /// Pixels of the image of the search per point of the page
     double scale = 1.0;
 
@@ -553,17 +561,22 @@ struct FixtureSymbolFinderSampleData
     /// Transformation of the sheet of the sample into the image of the search
     QTransform samplePagePointToImagePoint;
 
+    /// Center of the ink of the sample in the image of the search
+    QPointF inkCenter;
+
     /// Sample as a block of a CAD drawing (invalid, if the sample is not a block)
     FixtureBlockFinder::Block block;
 
     /// Adds the copies of the block, whose image is not similar enough to the sample
     /// (they lie on other lines of the drawing), and removes the matches, which are
-    /// another symbol with the same lines
+    /// another symbol with the same lines or where the lines of the symbol are not drawn
     /// \param matches Symbols found in the image
     /// \param blocks Symbols found by the vector graphics
+    /// \param drawing Paths of the page
     /// \param page Page
     std::vector<FixtureSymbolFinder::Match> combineMatches(const std::vector<FixtureSymbolFinder::Match>& matches,
                                                            const FixtureBlockFinder::Result& blocks,
+                                                           const FixtureBlockFinder::Drawing& drawing,
                                                            const pdf::PDFPage* page) const;
 
     /// Returns the transformation of the page into the image of the search
@@ -2914,6 +2927,7 @@ std::shared_ptr<FixtureSymbolFinderSampleData> FixtureSymbolFinderSampleData::cr
         return data;
     }
     fineInkRect = fineInkRect.adjusted(-1, -1, 1, 1);
+    data->inkCenter = (QRectF(fineInkRect).center() + QPointF(fineSampleArea.topLeft())) / data->fineScale;
     data->fineSample = FixtureSymbolFinderHelper::blur(FixtureSymbolFinderHelper::copyArea(fineSampleImage, fineInkRect.adjusted(-1, -1, 1, 1))).copy(1, 1, fineInkRect.width(), fineInkRect.height());
 
     return data;
@@ -2921,6 +2935,7 @@ std::shared_ptr<FixtureSymbolFinderSampleData> FixtureSymbolFinderSampleData::cr
 
 std::vector<FixtureSymbolFinder::Match> FixtureSymbolFinderSampleData::combineMatches(const std::vector<FixtureSymbolFinder::Match>& matches,
                                                                                       const FixtureBlockFinder::Result& blocks,
+                                                                                      const FixtureBlockFinder::Drawing& drawing,
                                                                                       const pdf::PDFPage* page) const
 {
     const QTransform imagePointToSamplePagePoint = samplePagePointToImagePoint.inverted();
@@ -2939,8 +2954,8 @@ std::vector<FixtureSymbolFinder::Match> FixtureSymbolFinderSampleData::combineMa
         return distance;
     };
 
-    // The copies are certain, the other symbols found in the image are kept, unless
-    // they are known to be something else
+    // The copies are certain, the other symbols found in the image are kept, if the lines
+    // of the symbol are drawn there and they are not known to be something else
     std::vector<FixtureSymbolFinder::Match> result;
     for (const FixtureBlockFinder::Match& blockMatch : blocks.matches)
     {
@@ -2955,12 +2970,29 @@ std::vector<FixtureSymbolFinder::Match> FixtureSymbolFinderSampleData::combineMa
         match.angle = std::fmod(qRadiansToDegrees(std::atan2(sign * transform.m12(), sign * transform.m11())) + 360.0, 360.0);
         result.push_back(match);
     }
+    std::optional<FixtureBlockFinder::Lines> lines;
     for (const FixtureSymbolFinder::Match& match : matches)
     {
-        if (getDistance(match, blocks.matches) > maximalDistance && getDistance(match, blocks.otherSymbols) > maximalDistance)
+        if (getDistance(match, blocks.matches) <= maximalDistance || getDistance(match, blocks.otherSymbols) <= maximalDistance)
         {
-            result.push_back(match);
+            continue;
         }
+
+        // An arrowhead, a dash or a letter can look as the symbol, but the lines of
+        // the symbol are not drawn there
+        if (!lines)
+        {
+            lines.emplace(drawing, std::max(block.rect.width(), block.rect.height()));
+        }
+        const QPointF imageCenter = pagePointToImagePoint.map(match.center);
+        const QTransform transform = samplePagePointToImagePoint * QTransform::fromTranslate(-inkCenter.x(), -inkCenter.y()) *
+                                     QTransform::fromScale(match.mirrored ? -match.scale : match.scale, match.scale) * QTransform().rotate(match.angle) *
+                                     QTransform::fromTranslate(imageCenter.x(), imageCenter.y()) * pagePointToImagePoint.inverted();
+        if (FixtureBlockFinder::getDrawnPart(block, *lines, transform) < MINIMAL_DRAWN_PART)
+        {
+            continue;
+        }
+        result.push_back(match);
     }
     return result;
 }
@@ -2980,12 +3012,13 @@ std::vector<FixtureSymbolFinder::Match> FixtureSymbolFinder::findOnPage(const Sa
         return result;
     }
 
-    const FixtureBlockFinder::Result blocks = FixtureBlockFinder::find(data->block, FixtureBlockFinder::createDrawing(compiledPage), { settings.rotations, settings.mirrors }, control);
+    const FixtureBlockFinder::Drawing drawing = FixtureBlockFinder::createDrawing(compiledPage);
+    const FixtureBlockFinder::Result blocks = FixtureBlockFinder::find(data->block, drawing, { settings.rotations, settings.mirrors }, control);
     if (pdf::PDFOperationControl::isOperationCancelled(control))
     {
         return std::vector<Match>();
     }
-    return data->combineMatches(result, blocks, page);
+    return data->combineMatches(result, blocks, drawing, page);
 }
 
 std::vector<FixtureSymbolFinder::Match> FixtureSymbolFinder::findInImage(const Sample& sample,
@@ -3063,7 +3096,13 @@ std::vector<FixtureSymbolFinder::Match> FixtureSymbolFinder::findInImage(const S
     {
         return FixtureSymbolFinderHelper::applyInkColor(FixtureSymbolFinderSampleData::drawPage(pageToSearch, page, pagePointToImagePoint, area, data->fineScale, features), data->inkColor);
     };
-    std::vector<FixtureSymbolFinderHelper::Candidate> confirmed = FixtureSymbolFinderHelper::confirm(data->fineSample, data->fineScale, coarse, renderer, settings, control);
+    Settings confirmSettings = settings;
+    if (!data->removeImages)
+    {
+        // The sample is a part of a picture
+        confirmSettings.threshold = std::min(confirmSettings.threshold, FixtureSymbolFinderSampleData::SCANNED_SYMBOL_THRESHOLD);
+    }
+    std::vector<FixtureSymbolFinderHelper::Candidate> confirmed = FixtureSymbolFinderHelper::confirm(data->fineSample, data->fineScale, coarse, renderer, confirmSettings, control);
     if (pdf::PDFOperationControl::isOperationCancelled(control))
     {
         return result;
