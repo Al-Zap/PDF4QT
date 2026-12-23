@@ -12,8 +12,17 @@
 # See installer/SIGNING.md.
 #
 # Every green build of master (build and tests passed) is published by the job publish_build as the release
-# build-<run number> with the installer and the ZIP archive. The editor finds it by Help > Check for Updates
-# and once a day at the start (Pdf4QtLibGui/pdfupdatechecker.h), the run number is compiled into the editor.
+# build-<build number> with the installer and the ZIP archive. The editor finds it by Help > Check for Updates
+# and once a day at the start (Pdf4QtLibGui/pdfupdatechecker.h), the build number is compiled into the editor.
+#
+# The code is in a private repository, so the releases go to the public repository RELEASES_REPOSITORY, which
+# holds only the installers (an anonymous editor can't read the releases of a private repository). The job
+# needs the secret RELEASES_TOKEN: a fine-grained token limited to that repository with Contents read and write.
+# The build number is the run number plus BUILD_NUMBER_OFFSET, above the last build of the public repository
+# al-zap/pdf4qt (build-558), so the installed editors see the new builds as newer.
+#
+# The Windows job runs on the self-hosted runner of the PC Mapusaurus (label mapusaurus, a standard Windows
+# account of its own, see installer/RUNNER.md). Pull requests from forks never run there.
 name: Windows build
 
 on:
@@ -32,6 +41,8 @@ permissions:
   contents: read
 
 env:
+  BUILD_NUMBER_OFFSET: '1000'
+  RELEASES_REPOSITORY: 'Al-Zap/PDF4QT-Releases'
   QT_VERSION: '6.11.3'
   QT_MODULES: 'qtspeech qtmultimedia qtimageformats'
   # aqtinstall 3.3 cannot read the Windows repository layout of Qt 6.11+, use a commit of its master until a
@@ -42,12 +53,15 @@ env:
 
 jobs:
   build_windows:
-    # The image contains Visual Studio 2022 (redistributables of MSVC) and WiX Toolset v3
-    runs-on: windows-2022
+    # Self-hosted runner on Mapusaurus: Visual Studio 2022 Build Tools, Inno Setup 6, Ninja, Git Bash, 7-Zip
+    runs-on: [self-hosted, windows, mapusaurus]
     timeout-minutes: 150
+    # Code of a fork never runs on the PC
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
 
     outputs:
       version: ${{ steps.version.outputs.version }}
+      build: ${{ steps.version.outputs.build }}
       signed: ${{ steps.signing.outputs.enabled }}
 
     defaults:
@@ -158,6 +172,9 @@ jobs:
           modules: ${{ env.QT_MODULES }}
           aqtsource: ${{ env.AQT_SOURCE }}
           cache: 'false'
+          # Python of the runner (installed for all users on Mapusaurus); setup-python would need administrator
+          # rights to install one on a self-hosted Windows runner
+          setup-python: 'false'
           # The environment is set by the step below, the same for an installed and for a restored Qt
           set-env: 'false'
 
@@ -233,7 +250,7 @@ jobs:
         working-directory: pdf4qt
         run: |
           # The dependencies are already installed, CMake must not run vcpkg install again into the build tree
-          cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=$VCPKG_TRIPLET -DVCPKG_HOST_TRIPLET=$VCPKG_TRIPLET -DVCPKG_INSTALLED_DIR="$VCPKG_INSTALLED_DIR" -DVCPKG_MANIFEST_INSTALL=OFF -DPDF4QT_INSTALL_QT_DEPENDENCIES=ON -DPDF4QT_INSTALL_DEPENDENCIES=ON -DPDF4QT_QT_ROOT="$QT_ROOT_DIR" -DPDF4QT_INSTALL_MSVC_REDISTRIBUTABLE=ON -DPDF4QT_INSTALL_PREPARE_WIX_INSTALLER=OFF -DPDF4QT_INSTALL_TO_USR=ON -DPDF4QT_BUILD_NUMBER=${{ github.run_number }} -DPDF4QT_BUILD_COMMIT=${{ github.sha }}
+          cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=$VCPKG_TRIPLET -DVCPKG_HOST_TRIPLET=$VCPKG_TRIPLET -DVCPKG_INSTALLED_DIR="$VCPKG_INSTALLED_DIR" -DVCPKG_MANIFEST_INSTALL=OFF -DPDF4QT_INSTALL_QT_DEPENDENCIES=ON -DPDF4QT_INSTALL_DEPENDENCIES=ON -DPDF4QT_QT_ROOT="$QT_ROOT_DIR" -DPDF4QT_INSTALL_MSVC_REDISTRIBUTABLE=ON -DPDF4QT_INSTALL_PREPARE_WIX_INSTALLER=OFF -DPDF4QT_INSTALL_TO_USR=ON -DPDF4QT_BUILD_NUMBER=$((GITHUB_RUN_NUMBER + BUILD_NUMBER_OFFSET)) -DPDF4QT_BUILD_COMMIT=${{ github.sha }}
           cmake --build build --target release_translations --config Release -j6
           cmake --build build --config Release -j6
           cmake --install build --config Release
@@ -276,6 +293,9 @@ jobs:
           Write-Host "Version: $version"
           echo "pdf4qt_version=$version" >> $env:GITHUB_ENV
           echo "version=$version" >> $env:GITHUB_OUTPUT
+          $build = [int]$env:GITHUB_RUN_NUMBER + [int]$env:BUILD_NUMBER_OFFSET
+          Write-Host "Build: $build"
+          echo "build=$build" >> $env:GITHUB_OUTPUT
 
       # Signing is used, when all of its settings exist, and only for pushes to master and manual runs
       - name: 'Signing: Check configuration'
@@ -457,13 +477,18 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
           VERSION: ${{ needs.build_windows.outputs.version }}
           SIGNED: ${{ needs.build_windows.outputs.signed }}
-          BUILD: ${{ github.run_number }}
+          BUILD: ${{ needs.build_windows.outputs.build }}
         run: |
           set -euo pipefail
+          if [ -z "$RELEASES_TOKEN" ]; then
+            echo "::error::The secret RELEASES_TOKEN is missing, the build can't be published to $RELEASES_REPOSITORY"
+            exit 1
+          fi
           tag="build-$BUILD"
-          if gh release view "$tag" >/dev/null 2>&1; then
+          if GH_TOKEN="$RELEASES_TOKEN" gh release view "$tag" -R "$RELEASES_REPOSITORY" >/dev/null 2>&1; then
             echo "Release $tag exists already"
             exit 0
           fi
@@ -475,34 +500,23 @@ jobs:
           test -s "$installer"
           test -s "$archive"
 
-          # Changes since the previous published build: titles of the merged pull requests and commits pushed
-          # directly to master (first parent history)
-          previous="$(gh release list --limit 50 --exclude-drafts --json tagName --jq '[.[] | select(.tagName | test("^build-[0-9]+$")) | .tagName][0] // ""')"
-          range="$GITHUB_SHA"
-          if [ -n "$previous" ] && git rev-parse -q --verify "refs/tags/$previous" >/dev/null; then
-            range="$previous..$GITHUB_SHA"
+          # The tag of the build in this (private) repository, so the published build can be found in the code
+          if ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            git tag "$tag" "$GITHUB_SHA"
+            git push origin "refs/tags/$tag"
           fi
+
+          # The public repository gets no list of the changes: commit messages and titles of the pull requests
+          # can name customers and projects, which is why the code is private
           {
-            echo "## Changes"
-            echo
-            git log --first-parent --max-count=40 --format='%H' "$range" | while read -r commit; do
-              subject="$(git log -1 --format='%s' "$commit")"
-              if [[ "$subject" =~ ^Merge\ pull\ request\ \#([0-9]+) ]]; then
-                title="$(git log -1 --format='%b' "$commit" | sed -n '/./{p;q}')"
-                echo "- ${title:-$subject} (#${BASH_REMATCH[1]})"
-              else
-                echo "- $subject"
-              fi
-            done
+            echo "PDF4QT version $VERSION, build $BUILD."
             echo
             if [ "$SIGNED" = "true" ]; then
               echo "The installer is code signed."
             else
               echo "The installer is not code signed yet, Windows SmartScreen may warn before it runs."
             fi
-            echo
-            echo "Commit $GITHUB_SHA, [build log]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
           } > notes.md
           cat notes.md
 
-          gh release create "$tag" "$installer" "$archive" --target "$GITHUB_SHA" --title "Build $BUILD ($(date -u +%Y-%m-%d))" --notes-file notes.md --latest
+          GH_TOKEN="$RELEASES_TOKEN" gh release create "$tag" "$installer" "$archive" -R "$RELEASES_REPOSITORY" --title "Build $BUILD ($(date -u +%Y-%m-%d))" --notes-file notes.md --latest

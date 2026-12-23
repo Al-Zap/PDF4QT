@@ -534,6 +534,17 @@ if(PDF4QT_INSTALL_DEPENDENCIES AND NOT PDF4QT_BUILD_ONLY_CORE_LIBRARY)
             PATTERN "*.pdb" EXCLUDE
         )
 
+        # Backend of https (QSslSocket): without it the update check, the AI assistant and the downloads of
+        # the OCR models fail in an installed editor. OpenSSL is not distributed, so only Schannel on Windows.
+        install(DIRECTORY ${PDF4QT_QT_ROOT}/plugins/tls/
+            RUNTIME DESTINATION ${PDF4QT_INSTALL_LIB_DIR}/tls/
+            FILES_MATCHING
+            PATTERN "qschannelbackend.dll"
+            PATTERN "*.so"
+            PATTERN "*.dylib"
+            PATTERN "*.pdb" EXCLUDE
+        )
+
         install(DIRECTORY ${PDF4QT_QT_ROOT}/plugins/texttospeech/
             RUNTIME DESTINATION ${PDF4QT_INSTALL_LIB_DIR}/texttospeech/
             FILES_MATCHING

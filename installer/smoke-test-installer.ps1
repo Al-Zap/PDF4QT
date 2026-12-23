@@ -83,7 +83,10 @@ Check ($relaunchLog -match '-- Run entry --[\s\S]*?Filename: .*\\Pdf4QtEditor\.e
 $normalLog = Get-Content (Join-Path $logDir 'update.log') -Raw
 Check (-not ($normalLog -match '-- Run entry --')) 'editor not started by a silent install without /RELAUNCH'
 Start-Sleep -Seconds 2
-Get-Process -Name 'Pdf4QtEditor' -ErrorAction SilentlyContinue | Stop-Process -Force
+# Only the editor started by this test (session of the test): on a self-hosted runner the user of the PC may
+# have the editor open in another session
+$session = (Get-Process -Id $PID).SessionId
+Get-Process -Name 'Pdf4QtEditor' -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session -and $_.Path -and $_.Path.StartsWith($appDir, [StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force
 Start-Sleep -Seconds 2
 
 Write-Host 'Uninstallation'

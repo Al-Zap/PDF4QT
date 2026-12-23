@@ -323,6 +323,20 @@ void UpdateCheckerTest::test_parseRelease_invalid()
         QVERIFY2(!PDFUpdateChecker::parseRelease(QJsonDocument(release).toJson(), &errorMessage), qPrintable(url));
     }
 
+    // Only installers of the releases of the repository of the updates, not of another repository on GitHub
+    for (const QString url : { "https://github.com/someone/pdf4qt/releases/download/build-5/PDF4QT-Setup-1.7.0.0.exe",
+                               "https://github.com/al-zap/pdf4qt-other/releases/download/build-5/PDF4QT-Setup-1.7.0.0.exe",
+                               "https://github.com/al-zap/pdf4qt/raw/master/PDF4QT-Setup-1.7.0.0.exe" })
+    {
+        release = createRelease(5, url, m_installer, true);
+        QVERIFY2(!PDFUpdateChecker::parseRelease(QJsonDocument(release).toJson(), &errorMessage), qPrintable(url));
+        QVERIFY2(errorMessage.contains("not a release"), qPrintable(errorMessage));
+    }
+
+    // The owner and the repository are compared without the case, as GitHub does
+    release = createRelease(5, "https://github.com/Al-Zap/PDF4QT/releases/download/build-5/PDF4QT-Setup-1.7.0.0.exe", m_installer, true);
+    QVERIFY(PDFUpdateChecker::parseRelease(QJsonDocument(release).toJson(), &errorMessage).has_value());
+
     // A foreign page is not opened
     release = createRelease(5, GITHUB_INSTALLER_URL, m_installer, true);
     release["html_url"] = QStringLiteral("https://example.com/download");

@@ -91,6 +91,29 @@ public:
         return address.isLoopback() || url.host().compare(QLatin1String("localhost"), Qt::CaseInsensitive) == 0;
     }
 
+    /// Path of the installers of the releases of the repository of getLatestReleaseUrl()
+    /// (/<owner>/<repository>/releases/download/), empty when the address is not an address of the GitHub API
+    static QString getReleaseDownloadPath()
+    {
+        static const QRegularExpression expression(QStringLiteral("^/repos/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/releases/latest$"));
+        const QRegularExpressionMatch match = expression.match(PDFUpdateChecker::getLatestReleaseUrl().path());
+        return match.hasMatch() ? QStringLiteral("/%1/%2/releases/download/").arg(match.captured(1), match.captured(2)) : QString();
+    }
+
+    /// Returns true, if the installer belongs to the releases of the repository of the updates (another GitHub
+    /// repository is not trusted), an address of this computer is checked by isTrustedUrl only (tests)
+    static bool isReleaseInstallerUrl(const QUrl& url)
+    {
+        if (isLoopback(url))
+        {
+            return true;
+        }
+
+        const QString path = getReleaseDownloadPath();
+        return !path.isEmpty() && url.host().compare(QLatin1String("github.com"), Qt::CaseInsensitive) == 0 &&
+               url.path().startsWith(path, Qt::CaseInsensitive);
+    }
+
     static QString getNetworkErrorMessage(QNetworkReply* reply)
     {
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -234,6 +257,11 @@ std::optional<PDFUpdateInfo> PDFUpdateChecker::parseRelease(const QByteArray& da
         if (!isTrustedUrl(url))
         {
             return fail(tr("The installer of the build %1 is not stored on GitHub.").arg(info.buildNumber));
+        }
+
+        if (!PDFUpdateCheckerHelper::isReleaseInstallerUrl(url))
+        {
+            return fail(tr("The installer of the build %1 is not a release of PDF4QT.").arg(info.buildNumber));
         }
 
         // The installer runs without questions, so it must be verified after the download
