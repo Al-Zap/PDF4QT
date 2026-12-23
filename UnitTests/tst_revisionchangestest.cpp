@@ -393,6 +393,15 @@ void RevisionChangesTest::quantities()
 
     QCOMPARE(quantities[2].sheet, QString("E-102"));
     QCOMPARE(quantities[2].count, 1);
+
+    // Rejected markups are not priced, so they are not in the quantities
+    PDFMarkupsListItems items = PDFMarkupsList::collect(&document);
+    auto it = std::find_if(items.begin(), items.end(), [](const PDFMarkupsListItem& item) { return item.kind == PDFMarkupKind::Count; });
+    QVERIFY(it != items.end());
+    it->status = PDFMarkupStatus::Rejected;
+    const PDFRevisionQuantities accepted = PDFRevisionChanges::getQuantities(&document, items);
+    QCOMPARE(accepted.size(), size_t(3));
+    QCOMPARE(accepted[0].count, 1);
 }
 
 void RevisionChangesTest::compareRows()

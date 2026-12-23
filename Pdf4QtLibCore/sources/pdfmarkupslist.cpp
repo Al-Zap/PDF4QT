@@ -515,9 +515,6 @@ PDFMarkupsListItems PDFMarkupsList::collect(const PDFDocument* document)
         }
     }
 
-    // Drops of the conduit / wire runs at the fixtures they touch
-    PDFTakeoffRuns::detectDrops(items);
-
     // Lengths along the slopes and areas of the pitched surfaces of the takeoff items
     PDFTakeoffSlope::applySlopes(items);
 
@@ -586,6 +583,10 @@ PDFMarkupsListItems PDFMarkupsList::collect(const PDFDocument* document)
         const QString text = markupAnnotation->getContents().trimmed();
         item.replies << (author.isEmpty() ? text : QString("%1: %2").arg(author, text));
     }
+
+    // Drops of the conduit / wire runs at the fixtures they touch, rejected markups
+    // are not priced, so the status is needed
+    PDFTakeoffRuns::detectDrops(items);
 
     // Custom columns - formulas can use the status, so they are evaluated after the replies
     if (columns)

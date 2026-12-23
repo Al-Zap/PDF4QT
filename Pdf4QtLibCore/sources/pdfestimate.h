@@ -454,6 +454,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimate
     PDFReal markup = 0.0;
     PDFReal total = 0.0;
     int unpricedCount = 0;          ///< Number of takeoff rows without a price
+    int rejectedCount = 0;          ///< Number of takeoff markups left out, because their review status is Rejected
     int placeholderCount = 0;       ///< Number of lines priced by a placeholder price
     PDFEstimatePricing pricing = PDFEstimatePricing::Cost;
     PDFSmallJobRules smallJobRules; ///< Rules of small jobs of the price library (used by the worksheet)
@@ -517,7 +518,20 @@ public:
     /// \param markups Markups, which have been summarized (can be nullptr)
     static PDFEstimate calculate(const PDFEstimateLibrary& library, const PDFMarkupsSummaryItems& takeoff, const PDFMarkupsListItems* markups = nullptr);
 
-    /// Prices the markups (takeoff summary of the markups)
+    /// Returns true, if the markup is priced by the estimate. Markups with the review status
+    /// Rejected are not, hidden markups are (they are hidden to see the drawing better).
+    /// \param markup Markup
+    static bool isPriced(const PDFMarkupsListItem& markup) { return markup.status != PDFMarkupStatus::Rejected; }
+
+    /// Returns the markups, which are priced by the estimate, see isPriced
+    /// \param markups Markups
+    static PDFMarkupsListItems getPricedMarkups(const PDFMarkupsListItems& markups);
+
+    /// Returns the number of the takeoff markups (counts, lengths, areas), which are not priced, see isPriced
+    /// \param markups Markups
+    static int getRejectedCount(const PDFMarkupsListItems& markups);
+
+    /// Prices the markups (takeoff summary of the markups), rejected markups are left out
     /// \param library Price library
     /// \param markups Markups
     /// \param bySpace Takeoff is priced for each space separately (see PDFMarkupsList::summarize),

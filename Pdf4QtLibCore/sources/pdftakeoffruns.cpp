@@ -304,7 +304,7 @@ QString PDFTakeoffRuns::getDropPropertyName()
 
 bool PDFTakeoffRuns::isDropFixture(const PDFMarkupsListItem& item)
 {
-    if (item.kind != PDFMarkupKind::Count)
+    if (item.kind != PDFMarkupKind::Count || !PDFEstimator::isPriced(item))
     {
         return false;
     }
@@ -408,7 +408,7 @@ void PDFTakeoffRuns::detectDrops(PDFMarkupsListItems& items)
     {
         item.drops = 0;
         item.dropFixtures.clear();
-        if (!item.takeoffRun || item.runPoints.size() < 2)
+        if (!item.takeoffRun || item.runPoints.size() < 2 || !PDFEstimator::isPriced(item))
         {
             continue;
         }

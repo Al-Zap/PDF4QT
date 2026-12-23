@@ -589,11 +589,12 @@ PDFRevisionQuantities PDFRevisionChanges::getQuantities(const PDFDocument* docum
 {
     PDFRevisionQuantities quantities;
 
-    // Markups of each page, in the order of the pages
+    // Markups of each page, in the order of the pages. A rejected markup is not priced,
+    // so rejecting it is a change of the quantity.
     std::map<PDFInteger, PDFMarkupsListItems> pageItems;
     for (const PDFMarkupsListItem& item : items)
     {
-        if (PDFRevisionChangesHelper::isTakeoffKind(item.kind))
+        if (PDFRevisionChangesHelper::isTakeoffKind(item.kind) && PDFEstimator::isPriced(item))
         {
             pageItems[item.pageIndex].push_back(item);
         }

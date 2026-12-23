@@ -22,6 +22,7 @@
 
 
 #include "pdfpolecounts.h"
+#include "pdfestimate.h"
 #include "pdftakeoffitems.h"
 #include "pdfutils.h"
 
@@ -90,7 +91,7 @@ PDFPoleCounts PDFPoleCounts::calculate(const PDFMarkupsListItems& markups)
 
     for (const PDFMarkupsListItem& markup : markups)
     {
-        if (markup.kind != PDFMarkupKind::Count || markup.hidden)
+        if (markup.kind != PDFMarkupKind::Count || !PDFEstimator::isPriced(markup))
         {
             continue;
         }
