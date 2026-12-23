@@ -461,6 +461,10 @@ void MarkupColumnsTest::expressionErrors()
 
     // Errors of the evaluation
     QVERIFY(evaluate("1 / 0").isError());
+    QVERIFY(evaluate("Error(\"No price\")").isError());
+    QCOMPARE(evaluate("Error(\"No price\")").text, QString("No price"));
+    QVERIFY(evaluate("If(2 > 1, Error(\"Too tall\"), 1)").isError());
+    QCOMPARE(evaluateNumber("If(1 > 2, Error(\"Too tall\"), 1)"), 1.0);
     QVERIFY(evaluate("1 / 0").text.contains("Division by zero"));
     QVERIFY(evaluate("5 % 0").isError());
     QVERIFY(evaluate("\"abc\" * 2").text.contains("is not a number"));

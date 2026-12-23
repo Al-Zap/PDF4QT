@@ -481,6 +481,42 @@ void PlanSetTest::jobOfTheSet()
     const pdf::PDFWorksheetResult bid = job.worksheet.calculate(estimate);
     QVERIFY(bid.base.cost > estimate.subtotal + 500.0 + 600.0 - 0.01);
 
+    // Nothing the user wrote in one of the files is lost
+    {
+        pdf::PDFEstimateWorksheet firstWorksheet;
+        firstWorksheet.job.projectName = "Devon Park";
+        firstWorksheet.job.addenda = "Addendum 1";
+        firstWorksheet.job.addendaReviewed = true;
+        firstWorksheet.job.exclusions = "Permits\nRock excavation";
+        firstWorksheet.materialTaxPercent = 6.0;
+        firstWorksheet.notToExceed["Trench"] = 500.0;
+        pdf::PDFEstimateWorksheet secondWorksheet;
+        secondWorksheet.job.addenda = "Addendum 1\nAddendum 2";
+        secondWorksheet.job.openQuestions = "Who supplies the poles?";
+        secondWorksheet.job.exclusions = "permits\nBonds";
+        secondWorksheet.job.terms = "Net 30.";
+        secondWorksheet.job.drawings = "E-201";
+        secondWorksheet.materialTaxPercent = 8.0;
+        secondWorksheet.overheadProfitPercent = 15.0;
+        secondWorksheet.bondPercent = 1.5;
+        secondWorksheet.extraMobilizations = 2;
+        secondWorksheet.notToExceed["Trench"] = 900.0;
+        secondWorksheet.notToExceed["Conduit"] = 700.0;
+        const pdf::PDFEstimateWorksheet merged = pdf::PDFPlanSetJob::mergeWorksheets({ firstWorksheet, secondWorksheet });
+        QCOMPARE(merged.job.addenda, QString("Addendum 1\nAddendum 2"));
+        QVERIFY(!merged.job.addendaReviewed);
+        QCOMPARE(merged.job.openQuestions, QString("Who supplies the poles?"));
+        QCOMPARE(merged.job.exclusions, QString("Permits\nRock excavation\nBonds"));
+        QCOMPARE(merged.job.terms, QString("Net 30."));
+        QCOMPARE(merged.job.drawings, QString("E-201"));
+        QCOMPARE(merged.materialTaxPercent, 6.0);
+        QCOMPARE(merged.overheadProfitPercent, 15.0);
+        QCOMPARE(merged.bondPercent, 1.5);
+        QCOMPARE(merged.extraMobilizations, 2);
+        QCOMPARE(merged.notToExceed.at("Trench"), 500.0);
+        QCOMPARE(merged.notToExceed.at("Conduit"), 700.0);
+    }
+
     // Stored in the set file, unknown entries of the job kept
     job.extraData.insert("phases", QJsonArray({ "Rough-in", "Trim" }));
     set.setJob(job);

@@ -185,6 +185,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFLaborCrew
     QString id;
     QString name;
     PDFReal rate = 0.0;         ///< Cost of one hour
+    bool placeholder = false;   ///< The rate is only an example (starter library), a final quote is refused while it uses it
 
     bool operator==(const PDFLaborCrew&) const = default;
 

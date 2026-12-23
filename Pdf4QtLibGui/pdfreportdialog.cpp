@@ -255,6 +255,11 @@ PDFReportDialog::PDFReportDialog(pdf::PDFMarkupsListItems markups,
     QWidget* previewWidget = new QWidget(this);
     QVBoxLayout* previewLayout = new QVBoxLayout(previewWidget);
     previewLayout->setContentsMargins(0, 0, 0, 0);
+    m_noticeLabel = new QLabel(this);
+    m_noticeLabel->setObjectName("reportNoticeLabel");
+    m_noticeLabel->setWordWrap(true);
+    m_noticeLabel->hide();
+    previewLayout->addWidget(m_noticeLabel);
     previewLayout->addWidget(m_previewLabel);
     previewLayout->addWidget(m_previewTable, 1);
 
@@ -442,7 +447,21 @@ pdf::PDFReport PDFReportDialog::createReport() const
         return pdf::PDFReport();
     }
 
-    return pdf::PDFReportGenerator::create(*reportTemplate, m_library.company, m_library.job, m_markups, m_estimateLibrary, m_documentTitle);
+    pdf::PDFReport report = pdf::PDFReportGenerator::create(*reportTemplate, m_library.company, m_library.job, m_markups, m_estimateLibrary, m_documentTitle);
+    if (!m_notice.isEmpty() && (!m_noticeEstimateOnly || reportTemplate->kind == pdf::PDFReportKind::Estimate))
+    {
+        report.notes << m_notice;
+    }
+    return report;
+}
+
+void PDFReportDialog::setNotice(const QString& notice, bool estimateOnly)
+{
+    m_notice = notice;
+    m_noticeEstimateOnly = estimateOnly;
+    m_noticeLabel->setText(notice);
+    m_noticeLabel->setVisible(!notice.isEmpty());
+    updatePreview();
 }
 
 bool PDFReportDialog::exportReport(const QString& fileName, QString* errorMessage)

@@ -125,7 +125,9 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFPlanSetJob
     /// Merges the worksheets of the files of the set into one worksheet of the job:
     /// extra lines, overrides and alternates of all worksheets (the first worksheet
     /// wins, when a line or an alternate is in more of them), the job header and the
-    /// rates of the first non-empty worksheet.
+    /// rates of the first worksheet, which has them, the lines of the inclusions,
+    /// exclusions, assumptions, addenda and open questions of all worksheets. The
+    /// addenda are reviewed only when they are reviewed in all worksheets having them.
     static PDFEstimateWorksheet mergeWorksheets(const std::vector<PDFEstimateWorksheet>& worksheets);
 
     QJsonObject toJson() const;

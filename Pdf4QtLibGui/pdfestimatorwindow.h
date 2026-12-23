@@ -136,6 +136,10 @@ public:
     /// (the set file of the same name first), or an empty string
     static QString findJobFile(const QString& pdfFileName);
 
+    /// Returns all set files in the directory of the first PDF file, which list all of
+    /// the PDF files (the set file of the name of the first PDF file first)
+    static QStringList findJobFiles(const QStringList& pdfFileNames);
+
     /// Saves the job (asks for the set file name, when the job has none). Returns false, if it was not saved.
     bool saveJob(bool saveAs);
 
@@ -211,7 +215,8 @@ public:
     void showQuoteCheck();
 
     /// Copies the text of the quote for QuickBooks into the clipboard. Returns false
-    /// (and shows the reason), if the bid has placeholder prices.
+    /// (and shows the reason), if the bid has placeholder prices. The user is asked,
+    /// if the check of the quote found something.
     bool copyQuoteText();
 
     /// Shows the cost lines below the takeoff rows of the estimate (or only the rows)
@@ -266,6 +271,11 @@ private:
     void openRecentFile(const QString& fileName);
     static QStringList getDroppedFiles(const QMimeData* mimeData);
     void updateGuide();
+    QString chooseJobFile(const QStringList& pdfFileNames, bool& isCancelled);
+
+    /// Returns the estimate without the lines excluded in the worksheet of the job and
+    /// with the counts of what is still to be solved in the lines of the bid
+    static pdf::PDFEstimate createBidEstimate(const pdf::PDFEstimate& estimate, const pdf::PDFEstimateWorksheet& worksheet);
     void updateSteps();
     void updateSummary();
     void fillEstimateTree();
@@ -310,6 +320,7 @@ private:
     QString m_reportLibraryFileName;
     QString m_takeoffItemLibraryFileName;
     pdf::PDFEstimate m_estimate;
+    pdf::PDFEstimate m_bidEstimate;     ///< Estimate without the lines excluded in the job details (what is left to be priced)
     bool m_importWorksheetsPending = false;
 };
 

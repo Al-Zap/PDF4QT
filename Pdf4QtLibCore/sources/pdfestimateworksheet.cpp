@@ -38,6 +38,8 @@
 #include <QPageSize>
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <map>
 #include <set>
 #include <tuple>
@@ -817,6 +819,29 @@ PDFWorksheetResult PDFEstimateWorksheet::calculate(const PDFEstimate& estimate) 
 
     // Scope of the base bid: takeoff labels with their quantities (once for each space)
     {
+        // Quantities changed for the job: when every cost line of the label is changed in the
+        // same way (12 fixtures instead of 10), the scope has the changed quantity too. When
+        // only some of the lines are changed, the check before sending warns of them.
+        struct LabelChange
+        {
+            PDFReal minimum = std::numeric_limits<PDFReal>::infinity();
+            PDFReal maximum = -std::numeric_limits<PDFReal>::infinity();
+        };
+        std::map<std::tuple<QString, QString, QString>, LabelChange> changes;
+        for (const PDFWorksheetRow& row : result.rows)
+        {
+            if (row.estimateLineIndex < 0 || !row.isInBid() || !row.alternateId.isEmpty() || row.takeoffLabel.isEmpty() ||
+                row.laborItemRowIndex >= 0 || qFuzzyIsNull(row.takeoffQuantity))
+            {
+                continue;
+            }
+            const PDFEstimateLine& line = estimate.lines[row.estimateLineIndex];
+            LabelChange& change = changes[std::make_tuple(line.space, line.takeoffLabel, line.takeoffUnit)];
+            const PDFReal ratio = row.quantity / row.takeoffQuantity;
+            change.minimum = qMin(change.minimum, ratio);
+            change.maximum = qMax(change.maximum, ratio);
+        }
+
         std::set<std::tuple<QString, QString, QString>> usedLabels;
         for (const PDFWorksheetRow& row : result.rows)
         {
@@ -835,7 +860,21 @@ PDFWorksheetResult PDFEstimateWorksheet::calculate(const PDFEstimate& estimate) 
                 result.scopeLines.push_back(PDFWorksheetScopeLine{ line.takeoffLabel, 0.0, line.takeoffUnit });
                 it = std::prev(result.scopeLines.end());
             }
-            it->quantity += line.takeoffQuantity;
+            PDFReal ratio = 1.0;
+            auto changeIt = changes.find(std::make_tuple(line.space, line.takeoffLabel, line.takeoffUnit));
+            if (changeIt != changes.end())
+            {
+                const LabelChange& change = changeIt->second;
+                if (change.maximum - change.minimum <= 1e-9 * qMax(1.0, qAbs(change.maximum)))
+                {
+                    ratio = change.maximum;
+                }
+                else
+                {
+                    it->partlyChanged = true;
+                }
+            }
+            it->quantity += line.takeoffQuantity * ratio;
         }
     }
 
@@ -879,28 +918,42 @@ PDFWorksheetResult PDFEstimateWorksheet::calculate(const PDFEstimate& estimate) 
         result.rows.push_back(std::move(row));
     };
 
-    PDFReal baseLaborHours = 0.0;
-    PDFReal baseLaborCost = 0.0;
+    // Accepted alternates are built in the same trips as the base bid (work of a deduct alternate is not done)
+    auto getAlternateSign = [this](const PDFWorksheetRow& row)
+    {
+        const PDFWorksheetAlternate* alternate = row.alternateId.isEmpty() ? nullptr : findAlternate(row.alternateId);
+        return !alternate ? 1.0 : (!alternate->isInTotal() ? 0.0 : (alternate->deduct ? -1.0 : 1.0));
+    };
+
+    PDFReal jobLaborHours = 0.0;
+    PDFReal ratedLaborHours = 0.0;
+    PDFReal ratedLaborCost = 0.0;
     for (const PDFWorksheetRow& row : result.rows)
     {
-        if (row.isInBid() && row.alternateId.isEmpty() && row.laborHours > 0.0)
+        const PDFReal sign = getAlternateSign(row);
+        if (row.isInBid() && sign != 0.0 && row.laborHours > 0.0)
         {
             // Labor included in the sell price of its item counts with the rate of its crew
             const PDFEstimateLine* estimateLine = row.estimateLineIndex >= 0 ? &estimate.lines[row.estimateLineIndex] : nullptr;
             const bool isInSellPrice = estimateLine && estimateLine->laborInSellPrice && !row.unitCostOverridden;
-            baseLaborHours += row.laborHours;
-            baseLaborCost += isInSellPrice ? row.laborHours * estimateLine->laborRate : row.total;
+            jobLaborHours += sign * row.laborHours;
+            if (sign > 0.0)
+            {
+                ratedLaborHours += row.laborHours;
+                ratedLaborCost += isInSellPrice ? row.laborHours * estimateLine->laborRate : row.total;
+            }
         }
     }
-    result.crewDays = rules.getCrewDays(baseLaborHours);
+    jobLaborHours = qMax(jobLaborHours, 0.0);
+    result.crewDays = rules.getCrewDays(jobLaborHours);
     if (rules.roundUpToCrewDays && result.crewDays > 0)
     {
-        const PDFReal extraHours = result.crewDays * rules.crewDayHours - baseLaborHours;
+        const PDFReal extraHours = result.crewDays * rules.crewDayHours - jobLaborHours;
         if (extraHours > 0.01)
         {
             addRuleRow("crewdays", PDFTranslationContext::tr("Labor rounded up to %n crew-day(s)", nullptr, result.crewDays), PDFCostCategory::Labor,
-                       extraHours, PDFTranslationContext::tr("hr"), baseLaborCost / baseLaborHours,
-                       PDFTranslationContext::tr("%1 hr of labor, crew-days of %2 hr").arg(PDFMarkupsList::formatValue(baseLaborHours), PDFMarkupsList::formatValue(rules.crewDayHours)));
+                       extraHours, PDFTranslationContext::tr("hr"), ratedLaborHours > 0.0 ? ratedLaborCost / ratedLaborHours : 0.0,
+                       PDFTranslationContext::tr("%1 hr of labor, crew-days of %2 hr").arg(PDFMarkupsList::formatValue(jobLaborHours), PDFMarkupsList::formatValue(rules.crewDayHours)));
         }
     }
     if (rules.travelPerCrewDay > 0.0 && result.crewDays > 0)
@@ -964,8 +1017,20 @@ PDFWorksheetResult PDFEstimateWorksheet::calculate(const PDFEstimate& estimate) 
 
     PDFEstimateWorksheetHelper::finish(result.base, result);
 
-    // Minimum charge: a line of the base bid, which brings it to the minimum with all markups
-    if (rules.minimumCharge > 0.0 && result.base.total > 0.0 && result.base.total < rules.minimumCharge - 0.005)
+    for (PDFWorksheetResult::AlternateTotal& alternate : result.alternates)
+    {
+        PDFEstimateWorksheetHelper::finish(alternate.totals, result);
+        alternate.amount = alternate.alternate.deduct ? -alternate.totals.total : alternate.totals.total;
+        if (alternate.alternate.isInTotal())
+        {
+            result.acceptedAlternates += alternate.amount;
+        }
+    }
+
+    // Minimum charge: a line of the base bid, which brings the job (with the accepted
+    // alternates) to the minimum with all markups
+    const PDFReal jobTotal = result.base.total + result.acceptedAlternates;
+    if (rules.minimumCharge > 0.0 && result.base.total > 0.0 && jobTotal < rules.minimumCharge - 0.005)
     {
         const size_t otherIndex = size_t(PDFCostCategory::Other);
         const PDFReal multiplier = (1.0 + result.categoryMarkupPercents[otherIndex] / 100.0) * (1.0 + result.overheadProfitPercent / 100.0) *
@@ -973,7 +1038,7 @@ PDFWorksheetResult PDFEstimateWorksheet::calculate(const PDFEstimate& estimate) 
         if (multiplier > 0.0)
         {
             addRuleRow("minimum", PDFTranslationContext::tr("Minimum charge"), PDFCostCategory::Other, 1.0, PDFTranslationContext::tr("ls"),
-                       (rules.minimumCharge - result.base.total) / multiplier,
+                       (rules.minimumCharge - jobTotal) / multiplier,
                        PDFTranslationContext::tr("Minimum charge %1").arg(PDFEstimator::formatCurrency(rules.minimumCharge)));
             const PDFWorksheetRow& minimumRow = result.rows.back();
             if (minimumRow.isInBid())
@@ -983,7 +1048,7 @@ PDFWorksheetResult PDFEstimateWorksheet::calculate(const PDFEstimate& estimate) 
             }
         }
     }
-    result.total = result.base.total;
+    result.total = result.base.total + result.acceptedAlternates;
 
     // Not-to-exceed quantities and the prices of the units of the scope with the markups of the base bid
     const PDFReal baseMarkupRatio = result.base.cost > 0.0 ? result.base.total / result.base.cost : 1.0;
@@ -1005,17 +1070,6 @@ PDFWorksheetResult PDFEstimateWorksheet::calculate(const PDFEstimate& estimate) 
             scopeLine.notToExceed = it->second;
         }
     }
-
-    for (PDFWorksheetResult::AlternateTotal& alternate : result.alternates)
-    {
-        PDFEstimateWorksheetHelper::finish(alternate.totals, result);
-        alternate.amount = alternate.alternate.deduct ? -alternate.totals.total : alternate.totals.total;
-        if (alternate.alternate.isInTotal())
-        {
-            result.acceptedAlternates += alternate.amount;
-        }
-    }
-    result.total += result.acceptedAlternates;
 
     return result;
 }
@@ -1643,26 +1697,35 @@ QString PDFEstimateWorksheet::createProposalHtml(const PDFWorksheetResult& resul
 
     if (job.itemizedProposal && !job.lumpSumQuote)
     {
+        // Prices for the customer: the tax is in the material, the overhead and profit and the
+        // contingency are spread into the categories, they are not the business of the customer
         const PDFWorksheetTotals& base = result.base;
+        const PDFReal subtotal = base.cost + base.categoryMarkup + base.tax;
+        const PDFReal multiplier = !qFuzzyIsNull(subtotal) ? (subtotal + base.overheadProfit + base.contingency) / subtotal : 1.0;
+        std::vector<std::pair<QString, PDFReal>> amounts;
         for (size_t i = 0; i < base.categoryCosts.size(); ++i)
         {
-            const PDFReal value = base.categoryCosts[i] + base.categoryMarkups[i];
+            const bool isMaterial = PDFCostCategory(i) == PDFCostCategory::Material;
+            const PDFReal value = (base.categoryCosts[i] + base.categoryMarkups[i] + (isMaterial ? base.tax : 0.0)) * multiplier;
             if (!qFuzzyIsNull(value))
             {
-                addAmountRow(PDFEstimator::getCategoryName(PDFCostCategory(i)), value, false);
+                const QString name = PDFEstimator::getCategoryName(PDFCostCategory(i));
+                amounts.emplace_back(isMaterial && !qFuzzyIsNull(base.tax) ? PDFTranslationContext::tr("%1 (sales tax included)").arg(name) : name, std::round(value * 100.0) / 100.0);
             }
         }
-        if (!qFuzzyIsNull(base.tax))
+        if (!amounts.empty())
         {
-            addAmountRow(PDFTranslationContext::tr("Sales Tax"), base.tax, false);
+            // The rows add up to the printed total, the cent of the rounding is in the largest row
+            PDFReal difference = std::round(base.total * 100.0) / 100.0 - std::round(base.bond * 100.0) / 100.0;
+            for (const auto& [name, amount] : amounts)
+            {
+                difference -= amount;
+            }
+            std::max_element(amounts.begin(), amounts.end(), [](const auto& left, const auto& right) { return left.second < right.second; })->second += difference;
         }
-        if (!qFuzzyIsNull(base.overheadProfit))
+        for (const auto& [name, amount] : amounts)
         {
-            addAmountRow(PDFTranslationContext::tr("Overhead & Profit"), base.overheadProfit, false);
-        }
-        if (!qFuzzyIsNull(base.contingency))
-        {
-            addAmountRow(PDFTranslationContext::tr("Contingency"), base.contingency, false);
+            addAmountRow(name, amount, false);
         }
         if (!qFuzzyIsNull(base.bond))
         {
@@ -1818,8 +1881,9 @@ bool PDFEstimateWorksheet::writeProposal(const QString& fileName, const PDFWorks
         return false;
     }
 
-    QFile file(fileName);
-    if (!file.open(QFile::WriteOnly | QFile::Truncate))
+    // An earlier proposal is replaced only by a completely written one
+    QSaveFile file(fileName);
+    if (!file.open(QFile::WriteOnly))
     {
         if (errorMessage)
         {
@@ -1841,8 +1905,7 @@ bool PDFEstimateWorksheet::writeProposal(const QString& fileName, const PDFWorks
         document.print(&writer);
     }
 
-    file.close();
-    if (file.error() != QFile::NoError)
+    if (file.error() != QFile::NoError || !file.commit())
     {
         if (errorMessage)
         {

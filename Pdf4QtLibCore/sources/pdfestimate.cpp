@@ -717,6 +717,7 @@ QJsonObject PDFLaborCrew::toJson() const
     object["id"] = id;
     object["name"] = name;
     object["rate"] = rate;
+    object["placeholder"] = placeholder;
     return object;
 }
 
@@ -729,6 +730,19 @@ PDFLaborCrew PDFLaborCrew::fromJson(const QJsonObject& object)
     if (!std::isfinite(crew.rate) || crew.rate < 0.0)
     {
         crew.rate = 0.0;
+    }
+    if (object.contains("placeholder"))
+    {
+        crew.placeholder = object["placeholder"].toBool();
+    }
+    else
+    {
+        // Older libraries have no mark - a crew of the starter library with its rate unchanged is an example
+        static const std::map<QString, PDFReal> starterRates = { { QStringLiteral("starter-crew-electrician"), 95.0 },
+                                                                 { QStringLiteral("starter-crew-laborer"), 55.0 },
+                                                                 { QStringLiteral("starter-crew-operator"), 85.0 } };
+        const auto it = starterRates.find(crew.id);
+        crew.placeholder = it != starterRates.cend() && qFuzzyCompare(it->second, crew.rate);
     }
     return crew;
 }
@@ -1754,8 +1768,8 @@ PDFEstimateLibrary PDFEstimateLibrary::createExample()
     PDFEstimateLibrary library;
 
     // Crews and the difficulty factors of the labor
-    PDFLaborCrew electricianCrew{ createId(), PDFTranslationContext::tr("Electrician"), 95.0 };
-    PDFLaborCrew laborerCrew{ createId(), PDFTranslationContext::tr("Laborer"), 55.0 };
+    PDFLaborCrew electricianCrew{ createId(), PDFTranslationContext::tr("Electrician"), 95.0, true };
+    PDFLaborCrew laborerCrew{ createId(), PDFTranslationContext::tr("Laborer"), 55.0, true };
     library.crews = { electricianCrew, laborerCrew };
     library.defaultCrewId = electricianCrew.id;
     library.laborFactors = { { createId(), PDFTranslationContext::tr("Night Work"), 25.0, false },
@@ -2023,9 +2037,10 @@ PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDF
                         continue;
                     }
 
-                    if (!convertLength(row.length, row.lengthUnit, assembly->unit, quantity))
+                    // An assembly without a unit is priced per the default unit shown for it
+                    if (!convertLength(row.length, row.lengthUnit, unit, quantity))
                     {
-                        addUnpricedLine(row, assembly, row.length, row.lengthUnit, PDFTranslationContext::tr("Can't convert %1 to %2").arg(row.lengthUnit, assembly->unit));
+                        addUnpricedLine(row, assembly, row.length, row.lengthUnit, PDFTranslationContext::tr("Can't convert %1 to %2").arg(row.lengthUnit, unit));
                         continue;
                     }
                     break;
@@ -2039,9 +2054,9 @@ PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDF
                         continue;
                     }
 
-                    if (!convertArea(row.area, row.areaUnit, assembly->unit, quantity))
+                    if (!convertArea(row.area, row.areaUnit, unit, quantity))
                     {
-                        addUnpricedLine(row, assembly, row.area, row.areaUnit, PDFTranslationContext::tr("Can't convert %1 to %2").arg(row.areaUnit, assembly->unit));
+                        addUnpricedLine(row, assembly, row.area, row.areaUnit, PDFTranslationContext::tr("Can't convert %1 to %2").arg(row.areaUnit, unit));
                         continue;
                     }
                     break;
@@ -2165,7 +2180,11 @@ PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDF
                     laborLine.unitCost = laborLine.laborInSellPrice ? 0.0 : laborLine.laborRate;
                     laborLine.total = laborLine.quantity * laborLine.unitCost;
                     laborLine.cost = laborLine.quantity * (crew ? crew->rate : 0.0);
-                    laborLine.placeholder = false;
+                    laborLine.placeholder = crew && crew->placeholder && !laborLine.laborInSellPrice;
+                    if (laborLine.placeholder)
+                    {
+                        ++estimate.placeholderCount;
+                    }
                     estimate.cost += laborLine.cost;
                     laborLine.laborHours = laborLine.quantity;
                     laborLine.crewId = crew ? crew->id : QString();

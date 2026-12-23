@@ -296,10 +296,10 @@ void TakeoffTemplateTest::starterEstimate()
         QVERIFY2(std::any_of(estimate.lines.cbegin(), estimate.lines.cend(), [&item](const PDFEstimateLine& line) { return line.takeoffLabel == item.name; }), qPrintable(item.name));
     }
 
-    // Concrete of the base 24 in x 6 ft: Pi x 1 x 1 x 6 / 27 CY with 5 % of the waste
+    // Concrete of the base 24 in x 6 ft with 2 ft above grade: Pi x 1 x 1 x 8 / 27 CY with 5 % of the waste
     const PDFEstimateLine* concrete = findLine(estimate, "Pole 20 ft with Base", "Concrete, 3000 psi ready mix");
     QVERIFY(concrete);
-    QVERIFY(qAbs(concrete->quantity - std::numbers::pi * 6.0 / 27.0 * 1.05) < 1e-6);
+    QVERIFY(qAbs(concrete->quantity - std::numbers::pi * 8.0 / 27.0 * 1.05) < 1e-6);
 
     // Trench 12 x 24, 100 ft: spoil 100 x 1 x 2 / 27, bedding 100 x 1 x 0.5 / 27 + 10 %,
     // backfill = spoil - bedding, spoils left on site (no haul-off), tape 100 ft + 5 %
@@ -320,7 +320,7 @@ void TakeoffTemplateTest::starterEstimate()
         paved->takeoffInputs.push_back(PDFTakeoffProperty{ "Surface", "Paved", QString(), QStringList() });
         paved->takeoffInputs.push_back(PDFTakeoffProperty{ "Haul Spoils", "Yes", QString(), QStringList() });
         const PDFEstimate pavedEstimate = PDFEstimator::calculate(priceLibrary, pavedMarkups);
-        QVERIFY(qAbs(findLine(pavedEstimate, trench, "Spoil haul-off")->quantity - 50.0 / 27.0) < 1e-6);
+        QVERIFY(qAbs(findLine(pavedEstimate, trench, "Spoil haul-off")->quantity - 50.0 / 27.0 * 1.25) < 1e-6);    // with the swell
         QVERIFY(qAbs(findLine(pavedEstimate, trench, "Remove pavement over the trench")->quantity - 200.0) < 1e-6);
         QVERIFY(qAbs(findLine(pavedEstimate, trench, "Sawcut asphalt or concrete")->quantity - 200.0) < 1e-6);
         QVERIFY(qAbs(findLine(pavedEstimate, trench, "Asphalt, hot mix")->quantity - 200.0 * 3.0 / 12.0 * 145.0 / 2000.0 * 1.05) < 1e-6);
@@ -416,12 +416,33 @@ void TakeoffTemplateTest::poleLightAndCounts()
     const PDFEstimate estimate = PDFEstimator::calculate(priceLibrary, markups);
     QCOMPARE(estimate.formulaErrorCount, 0);
 
-    // The pole by the height, the embed depth from the height (25 ft: 7 ft, 30 ft: 8 ft)
+    // The pole by the height, the embed depth from the height (25 ft: 7 ft, 30 ft: 8 ft) with 2 ft above grade
     QCOMPARE(findLine(estimate, "Pole Light", "Square steel pole, 25 ft")->quantity, 1.0);
     QCOMPARE(findLine(estimate, "Pole Light", "Square steel pole, 30 ft")->quantity, 1.0);
     QCOMPARE(findLine(estimate, "Pole Light", "Square steel pole, 20 ft")->quantity, 0.0);
-    const PDFReal concrete = std::numbers::pi * (7.0 + 8.0) / 27.0 * 1.05;
+    const PDFReal concrete = std::numbers::pi * (9.0 + 10.0) / 27.0 * 1.05;
     QVERIFY(qAbs(findLine(estimate, "Pole Light", "Concrete, 3000 psi ready mix")->quantity - concrete) < 1e-6);
+
+    // A pole of 35 ft is not priced as a pole of 30 ft
+    {
+        PDFMarkupsListItems tallMarkups = markups;
+        for (PDFMarkupsListItem& markup : tallMarkups)
+        {
+            for (PDFTakeoffProperty& input : markup.takeoffInputs)
+            {
+                if (input.name == "Pole Height")
+                {
+                    input.value = "35";
+                }
+            }
+        }
+        const PDFEstimate tallEstimate = PDFEstimator::calculate(priceLibrary, tallMarkups);
+        QCOMPARE(tallEstimate.formulaErrorCount, 1);
+        QVERIFY(std::any_of(tallEstimate.lines.cbegin(), tallEstimate.lines.cend(), [](const PDFEstimateLine& line) { return line.formulaErrorCount == 1 && line.note.contains("No price for a pole over 30 ft"); }));
+    }
+
+    // The rates of the starter crews are not the rates of the user
+    QVERIFY(std::all_of(priceLibrary.crews.cbegin(), priceLibrary.crews.cend(), [](const PDFLaborCrew& crew) { return crew.placeholder; }));
 
     // Heads: one Type III of the first pole, the twin-arm fixtures are supplied by others
     QCOMPARE(findLine(estimate, "Pole Light", "LED area light, Type III, 150 W")->quantity, 1.0);
