@@ -108,6 +108,8 @@ public:
     /// \param source If not nullptr, the origin of the scale is returned in it
     DimensionScale getScaleForPage(pdf::PDFInteger pageIndex, ScaleSource* source = nullptr) const;
 
+    virtual pdf::PDFObject getMeasureAt(pdf::PDFInteger pageIndex, QPointF point) const override;
+
 private:
     void onShowDimensionsTriggered();
     void onClearDimensionsTriggered();

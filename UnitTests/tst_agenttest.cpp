@@ -33,10 +33,12 @@
 #include "pdfeditortabwindow.h"
 #include "pdfmarkupslist.h"
 #include "pdfprogramcontroller.h"
+#include "pdfutils.h"
 
 #include <QtTest>
 #include <QBuffer>
 #include <QCheckBox>
+#include <QCryptographicHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLocalSocket>
@@ -726,6 +728,19 @@ void AgentTest::documentTools()
     QVERIFY(csv.open(QFile::ReadOnly));
     QVERIFY(csv.readAll().contains("Pole P-3"));
 
+    // The user is asked before a file is replaced and before a file of another computer is used
+    QStringList questions;
+    editor.confirmOverwrite = [&questions](const QString& fileName) { questions << fileName; return false; };
+    editor.confirmFileAccess = [&questions](const QString& fileName) { questions << fileName; return !pdf::PDFSysUtils::isNetworkPath(fileName); };
+    tools = pdf::PDFAgentDocumentTools::createTools(editor);
+    const QString csvFileName = m_directory.filePath(QStringLiteral("takeoff.csv"));
+    QVERIFY(run(QStringLiteral("export_takeoff"), QJsonObject({ { "path", csvFileName }, { "overwrite", true } })).error);
+    QCOMPARE(questions, QStringList({ csvFileName, csvFileName }));
+    questions.clear();
+    const QString networkFileName = QStringLiteral("//server.invalid/share/takeoff.csv");
+    QVERIFY(run(QStringLiteral("export_takeoff"), QJsonObject({ { "path", networkFileName } })).error);
+    QCOMPARE(questions, QStringList({ networkFileName }));
+
     QVERIFY(run(QStringLiteral("export_takeoff"), QJsonObject({ { "path", QStringLiteral("takeoff.xlsx") } })).error);
     QVERIFY(run(QStringLiteral("export_takeoff"), QJsonObject({ { "path", m_directory.filePath(QStringLiteral("takeoff.txt")) } })).error);
     QVERIFY(run(QStringLiteral("export_takeoff"), QJsonObject({ { "path", m_directory.filePath(QStringLiteral("missing/takeoff.xlsx")) } })).error);
@@ -1013,11 +1028,20 @@ void AgentTest::editorTools()
         response = callTool(server, QStringLiteral("remove_count_markers"), QJsonObject({ { "page", 1 }, { "region", QJsonArray({ 0.0, 0.0, 0.1, 0.1 }) } }));
         QVERIFY2(getText(response).contains("1 count marker(s) removed"), qPrintable(getText(response)));
 
+        // Scale of the sheet for the measurements placed by the application (tool chest)
+        auto hasMeasure = [editor]()
+        {
+            const std::vector<pdf::PDFPlugin*> plugins = editor->getProgramController()->getPlugins();
+            return std::any_of(plugins.cbegin(), plugins.cend(), [](const pdf::PDFPlugin* plugin) { return !plugin->getMeasureAt(0, QPointF(100, 100)).isNull(); });
+        };
+        QVERIFY(!hasMeasure());
+
         // Scale of the sheet and a measurement in it (17 in wide sheet, 1 in = 20 ft)
         QVERIFY(getText(callTool(server, QStringLiteral("get_sheet_scale"), QJsonObject({ { "page", 1 } }))).contains("not calibrated"));
         response = callTool(server, QStringLiteral("set_sheet_scale"), QJsonObject({ { "page", 1 }, { "paper_value", 1 }, { "paper_unit", "in" }, { "real_value", 20 }, { "real_unit", "ft" } }));
         QVERIFY2(!response.value("result").toObject().value("isError").toBool(), qPrintable(getText(response)));
         QVERIFY(getText(callTool(server, QStringLiteral("get_sheet_scale"), QJsonObject({ { "page", 1 } }))).contains("this sheet"));
+        QVERIFY(hasMeasure());
         QVERIFY(callTool(server, QStringLiteral("set_sheet_scale"), QJsonObject({ { "page", 1 }, { "paper_value", 1 }, { "paper_unit", "inch" }, { "real_value", 20 }, { "real_unit", "ft" } })).value("result").toObject().value("isError").toBool());
 
         response = callTool(server, QStringLiteral("add_measurement"), QJsonObject({ { "page", 1 }, { "kind", "length" }, { "points", QJsonArray({ QJsonArray({ 0.1, 0.5 }), QJsonArray({ 0.6, 0.5 }) }) }, { "subject", "Trench" } }));
@@ -1045,6 +1069,40 @@ void AgentTest::editorTools()
     QVERIFY(QFileInfo::exists(savedFileName));
     QVERIFY(callTool(server, QStringLiteral("save_document"), QJsonObject({ { "path", planFileName } })).value("result").toObject().value("isError").toBool());
     QVERIFY(!callTool(server, QStringLiteral("save_document"), QJsonObject()).value("result").toObject().value("isError").toBool());
+
+    // Another existing file is replaced only when the user allows it
+    int questionCount = 0;
+    bool answer = false;
+    controller->setConfirmationHandler([&](const QString&) { ++questionCount; return answer; });
+    auto getFileHash = [](const QString& fileName)
+    {
+        QFile file(fileName);
+        return file.open(QFile::ReadOnly) ? QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256) : QByteArray();
+    };
+    const QByteArray planHash = getFileHash(planFileName);
+    const QJsonObject overwrite({ { "path", planFileName }, { "overwrite", true } });
+    QVERIFY(callTool(server, QStringLiteral("save_document"), overwrite).value("result").toObject().value("isError").toBool());
+    QCOMPARE(questionCount, 1);
+    QCOMPARE(getFileHash(planFileName), planHash);
+    answer = true;
+    response = callTool(server, QStringLiteral("save_document"), overwrite);
+    QVERIFY2(!response.value("result").toObject().value("isError").toBool(), qPrintable(getText(response)));
+    QVERIFY(getText(response).contains("plan.pdf"));
+    QCOMPARE(questionCount, 2);
+    QVERIFY(getFileHash(planFileName) != planHash);
+
+    // A server is confirmed once, files on this computer are not asked
+    answer = false;
+    QVERIFY(controller->confirmFileAccess(planFileName));
+    QCOMPARE(questionCount, 2);
+    QVERIFY(!controller->confirmFileAccess("//server.invalid/share/a.pdf"));
+    QVERIFY(callTool(server, QStringLiteral("open_document"), QJsonObject({ { "path", "\\\\server.invalid\\share\\a.pdf" } })).value("result").toObject().value("isError").toBool());
+    QCOMPARE(questionCount, 4);
+    answer = true;
+    QVERIFY(controller->confirmFileAccess("//server.invalid/share/a.pdf"));
+    answer = false;
+    QVERIFY(controller->confirmFileAccess("//SERVER.invalid/other/b.pdf"));
+    QVERIFY(!controller->confirmFileAccess("//other.invalid/share/b.pdf"));
 
     pdf::PDFDocumentReader reader(nullptr, nullptr, false, false);
     const pdf::PDFDocument savedDocument = reader.readFromFile(savedFileName);

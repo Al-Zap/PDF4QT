@@ -26,6 +26,7 @@
 #include "pdfdocument.h"
 
 #include <map>
+#include <set>
 #include <functional>
 
 namespace pdf
@@ -49,13 +50,20 @@ public:
     static MappedObjects parse(const PDFObjectStorage* storage, const PDFObject& root, const LoadMethod& loadMethod)
     {
         MappedObjects result;
-        parseImpl(result, storage, root, loadMethod);
+        std::set<PDFObjectReference> visitedNodes;
+        parseImpl(result, storage, root, loadMethod, visitedNodes);
         return result;
     }
 
 private:
-    static void parseImpl(MappedObjects& objects, const PDFObjectStorage* storage, const PDFObject& root, const LoadMethod& loadMethod)
+    static void parseImpl(MappedObjects& objects, const PDFObjectStorage* storage, const PDFObject& root, const LoadMethod& loadMethod, std::set<PDFObjectReference>& visitedNodes)
     {
+        if (root.isReference() && !visitedNodes.insert(root.getReference()).second)
+        {
+            // Node of a damaged tree is used more than once
+            return;
+        }
+
         if (const PDFDictionary* dictionary = storage->getDictionaryFromObject(root))
         {
             // Jakub Melka: First, load the objects into the map
@@ -87,7 +95,7 @@ private:
                 const size_t count = kidsArray->getCount();
                 for (size_t i = 0; i < count; ++i)
                 {
-                    parseImpl(objects, storage, kidsArray->getItem(i), loadMethod);
+                    parseImpl(objects, storage, kidsArray->getItem(i), loadMethod, visitedNodes);
                 }
             }
         }

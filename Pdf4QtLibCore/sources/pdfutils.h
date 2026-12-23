@@ -710,6 +710,15 @@ public:
     /// example the unit tests) keep their own application data directory.
     static QString getSharedApplicationDataDirectory();
 
+    /// Returns true, if the file name is a path of another computer (\\\\server\\share or
+    /// //server/share). Windows signs in to the server with the account of the user as soon
+    /// as such a path is touched (also when only its existence is checked), so a path which
+    /// comes from a document or from an agent must be confirmed by the user first.
+    static bool isNetworkPath(const QString& fileName);
+
+    /// Returns the name of the server of a network path (lower case), an empty string for other paths
+    static QString getNetworkPathServer(const QString& fileName);
+
     static constexpr qint64 MINIMAL_RELEASE_INTERVAL_MS = 1000;
 };
 
@@ -724,6 +733,16 @@ public:
     /// Unlike QCollator, the result does not depend on the platform (numeric mode of
     /// QCollator is not supported without ICU).
     static bool isNaturallyLess(const QString& left, const QString& right);
+
+    /// Reads a number typed by a person: 1250, 1250.5, a decimal comma (1,5 and 0,25)
+    /// and commas of thousands (1,250 and 12,345,678.5 - groups of three digits after
+    /// a group not starting by zero), then a number of the locale. With a locale using
+    /// the decimal comma, a number with one comma and no dot is a decimal number (1,250
+    /// is 1.25), otherwise it is a thousand (typed 1,250 feet are not 1.25 feet).
+    /// \param text Text of the number, spaces around it are ignored
+    /// \param[out] number Number, unchanged when the text is not a number
+    /// \returns True, if the text is a number
+    static bool parseNumber(const QString& text, PDFReal& number);
 };
 
 /// Settings of the author name, which is used, when new user generated content

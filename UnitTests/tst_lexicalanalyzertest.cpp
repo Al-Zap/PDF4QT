@@ -336,6 +336,11 @@ void LexicalAnalyzerTest::test_parser_scratch_stacks()
     pdf::PDFObject dictionary = parse("<< /A 1 >>", nullptr);
     QCOMPARE(dictionary.getDictionary()->getCount(), size_t(1));
 
+    // Nesting of the objects is limited, an object after a refused one is parsed
+    QVERIFY(parse(QByteArray(200, '[') + QByteArray(200, ']'), nullptr).isArray());
+    QVERIFY_THROWS_EXCEPTION(pdf::PDFException, parse(QByteArray(1000, '[') + QByteArray(1000, ']'), nullptr));
+    QVERIFY(parse("[[1] [2]]", nullptr).isArray());
+
     // Large array exceeds the inline capacity of the scratch stack
     QByteArray largeArrayData("[");
     for (int i = 0; i < 5000; ++i)

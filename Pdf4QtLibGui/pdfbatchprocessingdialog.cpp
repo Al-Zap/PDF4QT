@@ -214,7 +214,8 @@ PDFBatchActionDialog::PDFBatchActionDialog(const pdf::PDFBatchAction& action, QW
                 { tr("Comments and markups"), pdf::PDFDocumentSanitizer::MarkupAnnotations },
                 { tr("Page thumbnails"), pdf::PDFDocumentSanitizer::PageThumbnails },
                 { tr("Page labels"), pdf::PDFDocumentSanitizer::PageLabels },
-                { tr("Invisible text (also an OCR text layer)"), pdf::PDFDocumentSanitizer::InvisibleText }
+                { tr("Invisible text (also an OCR text layer)"), pdf::PDFDocumentSanitizer::InvisibleText },
+                { tr("Estimate and takeoff data (prices, linked workbook, custom columns)"), pdf::PDFDocumentSanitizer::TakeoffData }
             };
 
             bool first = true;
@@ -1304,6 +1305,13 @@ QStringList PDFBatchProcessingDialog::startBatch()
         setRowStatus(row, tr("Waiting"), QString());
         tasks.emplace_back(row, m_filesTable->item(row, ColumnFile)->data(InputFileRole).toString());
     }
+
+    QStringList inputFiles;
+    for (const auto& task : tasks)
+    {
+        inputFiles << task.second;
+    }
+    processor->setInputFiles(std::move(inputFiles));
 
     m_results.clear();
     m_finishedFiles = 0;

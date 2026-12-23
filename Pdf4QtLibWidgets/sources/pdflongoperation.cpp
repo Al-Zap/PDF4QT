@@ -28,6 +28,7 @@
 #include "pdfcms.h"
 #include "pdfprogress.h"
 #include "pdffont.h"
+#include "pdfutils.h"
 
 #include <QApplication>
 #include <QCoreApplication>
@@ -44,6 +45,8 @@
 
 namespace pdf
 {
+
+int PDFLongOperation::s_runningCount = 0;
 
 PDFLongOperation::PDFLongOperation(QWidget* parent, QString title, QString labelText) :
     m_parent(parent),
@@ -87,8 +90,37 @@ void PDFLongOperation::setLabelText(const QString& text)
     m_labelTextChanged = true;
 }
 
+bool PDFLongOperation::isAnyRunning()
+{
+    return s_runningCount > 0;
+}
+
+void PDFLongOperation::waitForFinished(QEventLoop& eventLoop, QProgressDialog& progressDialog, int minimumDuration, const bool& finished)
+{
+    // The progress dialog itself appears only after a progress is reported, and never
+    // when it shows a busy indicator, so it is shown by an own timer.
+    bool isDialogNeeded = false;
+    QTimer timer;
+    timer.setSingleShot(true);
+    QObject::connect(&timer, &QTimer::timeout, &eventLoop, [&eventLoop, &isDialogNeeded]()
+    {
+        isDialogNeeded = true;
+        eventLoop.quit();
+    });
+    timer.start(minimumDuration);
+
+    eventLoop.exec(QEventLoop::ExcludeUserInputEvents);
+
+    if (isDialogNeeded && !finished)
+    {
+        progressDialog.show();
+        eventLoop.exec();
+    }
+}
+
 bool PDFLongOperation::run(const std::function<void(void)>& function)
 {
+    PDFTemporaryValueChange runningChange(&s_runningCount, s_runningCount + 1);
     m_cancelled.store(false, std::memory_order_relaxed);
 
     std::exception_ptr exception;
@@ -155,13 +187,15 @@ bool PDFLongOperation::run(const std::function<void(void)>& function)
             {
                 progressDialog.setRange(0, 0);
             }
-
-            // Value of the busy indicator must be changed, so the dialog is shown after the minimum duration
-            progressDialog.setValue(progressDialog.value() == 0 ? 1 : 0);
         }
     };
 
-    QObject::connect(thread.get(), &QThread::finished, &eventLoop, &QEventLoop::quit, Qt::QueuedConnection);
+    bool finished = false;
+    QObject::connect(thread.get(), &QThread::finished, &eventLoop, [&eventLoop, &finished]()
+    {
+        finished = true;
+        eventLoop.quit();
+    }, Qt::QueuedConnection);
     QObject::connect(&timer, &QTimer::timeout, &progressDialog, updateProgress);
     auto cancel = [this, &progressDialog]()
     {
@@ -177,10 +211,7 @@ bool PDFLongOperation::run(const std::function<void(void)>& function)
     thread->start();
     timer.start();
 
-    if (!thread->isFinished())
-    {
-        eventLoop.exec();
-    }
+    waitForFinished(eventLoop, progressDialog, m_minimumDuration, finished);
 
     thread->wait();
     timer.stop();
@@ -256,28 +287,36 @@ const PDFTextLayoutStorage* PDFLongOperation::getTextLayouts(PDFDrawWidgetProxy*
     progressDialog.setMinimumDuration(400);
     progressDialog.setValue(0);
 
+    PDFTemporaryValueChange runningChange(&s_runningCount, s_runningCount + 1);
+
     QEventLoop eventLoop;
     bool cancelled = false;
-    QMetaObject::Connection layoutConnection = QObject::connect(compiler, &PDFAsynchronousTextLayoutCompiler::textLayoutChanged, &eventLoop, &QEventLoop::quit);
+    bool finished = false;
+    auto finish = [&eventLoop, &finished]()
+    {
+        finished = true;
+        eventLoop.quit();
+    };
+    QMetaObject::Connection layoutConnection = QObject::connect(compiler, &PDFAsynchronousTextLayoutCompiler::textLayoutChanged, &eventLoop, finish);
     QMetaObject::Connection progressConnection = QObject::connect(proxy->getProgress(), &PDFProgress::progressStep, &progressDialog, [&progressDialog](int percentage) { progressDialog.setValue(qBound(0, percentage, 99)); });
-    QObject::connect(&progressDialog, &QProgressDialog::canceled, &eventLoop, [&eventLoop, &cancelled]() { cancelled = true; eventLoop.quit(); });
-    QObject::connect(&progressDialog, &QDialog::rejected, &eventLoop, [&eventLoop, &cancelled]() { cancelled = true; eventLoop.quit(); });
+    QObject::connect(&progressDialog, &QProgressDialog::canceled, &eventLoop, [&finish, &cancelled]() { cancelled = true; finish(); });
+    QObject::connect(&progressDialog, &QDialog::rejected, &eventLoop, [&finish, &cancelled]() { cancelled = true; finish(); });
 
     // The text layout compilation can be stopped (the document was changed), then it is not waited for
     QTimer timer;
     timer.setInterval(250);
-    QObject::connect(&timer, &QTimer::timeout, &eventLoop, [&eventLoop, compiler]()
+    QObject::connect(&timer, &QTimer::timeout, &eventLoop, [&finish, compiler]()
     {
         if (compiler->isTextLayoutReady() || !compiler->isTextLayoutRunning())
         {
-            eventLoop.quit();
+            finish();
         }
     });
     timer.start();
 
     if (!compiler->isTextLayoutReady())
     {
-        eventLoop.exec();
+        waitForFinished(eventLoop, progressDialog, 400, finished);
     }
 
     timer.stop();

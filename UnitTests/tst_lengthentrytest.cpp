@@ -236,6 +236,26 @@ void LengthEntryTest::parseLength()
     compareLength(".5", "ft", 0.5);
     compareLength("120", "ftin", 120.0);
 
+    // Commas of thousands: a typed 1,250 is not 1.25
+    compareLength("1,250", "ft", 1250.0);
+    compareLength("1,250'", "ft", 1250.0);
+    compareLength("1,250.5 ft", "ft", 1250.5);
+    compareLength("12,345,678", "ft", 12345678.0);
+    compareLength("1,250'-6\"", "ft", 1250.5);
+    compareLength("1,25", "ft", 1.25);
+    compareLength("0,250", "ft", 0.25);
+    compareLength("1,2505", "ft", 1.2505);
+    compareLength("12,5 m", "m", 12.5);
+    {
+        // A user with the decimal comma types 1,250 for 1.25
+        const QLocale locale;
+        QLocale::setDefault(QLocale(QLocale::German, QLocale::Germany));
+        compareLength("1,250", "m", 1.25);
+        compareLength("1,250,000", "m", 1250000.0);
+        compareLength("35,5", "m", 35.5);
+        QLocale::setDefault(locale);
+    }
+
     // Feet and inches
     compareLength("120'", "ft", 120.0);
     compareLength("12'-6\"", "ft", 12.5);

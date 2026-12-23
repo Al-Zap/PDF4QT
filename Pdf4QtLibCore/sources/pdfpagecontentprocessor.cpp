@@ -654,8 +654,10 @@ bool PDFPageContentProcessor::isContentKindSuppressed(ContentKind kind) const
 
 bool PDFPageContentProcessor::isTilingPatternProcessingAllowed(PDFInteger tileCount) const
 {
-    Q_UNUSED(tileCount);
-    return true;
+    // Larger number of tiles is found only in damaged files (step of the
+    // pattern is close to zero), painting would never end.
+    constexpr PDFInteger MAXIMAL_TILE_COUNT = 500000;
+    return tileCount <= MAXIMAL_TILE_COUNT;
 }
 
 void PDFPageContentProcessor::setGraphicsState(const PDFPageContentProcessorState& state)
@@ -1345,6 +1347,14 @@ void PDFPageContentProcessor::processContentCommand(const QByteArray& command)
 
 void PDFPageContentProcessor::processContent(const QByteArray& content)
 {
+    PDFTemporaryValueChange nestingGuard(&m_contentNesting->depth, m_contentNesting->depth + 1);
+    if (m_contentNesting->depth > ContentNesting::MAXIMAL_DEPTH || m_contentNesting->count >= ContentNesting::MAXIMAL_COUNT)
+    {
+        reportRenderErrorOnce(RenderErrorType::Error, PDFTranslationContext::tr("Content of the page is nested too deeply or it is too complex, part of it was not processed."));
+        return;
+    }
+    ++m_contentNesting->count;
+
     if (processContentWithTokenizer(content))
     {
         return;
@@ -1452,6 +1462,11 @@ void PDFPageContentProcessor::processContentStream(const PDFStream* stream)
     {
         m_operands.clear();
         m_errorList.append(PDFRenderError(RenderErrorType::Error, exception.getMessage()));
+    }
+    catch (const std::bad_alloc&)
+    {
+        m_operands.clear();
+        m_errorList.append(PDFRenderError(RenderErrorType::Error, PDFTranslationContext::tr("Not enough memory to process the content of the page.")));
     }
 }
 
@@ -1811,8 +1826,19 @@ void PDFPageContentProcessor::processTillingPatternPainting(const PDFTilingPatte
     boundingPath.addRect(boundingBox);
 
     // Draw the tiling
-    const PDFInteger columns = qMax<PDFInteger>(qCeil(tilingArea.width() / xStep), 1);
-    const PDFInteger rows = qMax<PDFInteger>(qCeil(tilingArea.height() / yStep), 1);
+    const PDFReal columnsReal = std::ceil(tilingArea.width() / xStep);
+    const PDFReal rowsReal = std::ceil(tilingArea.height() / yStep);
+
+    constexpr PDFReal MAXIMAL_COUNT = std::numeric_limits<int>::max();
+    if (!(columnsReal <= MAXIMAL_COUNT) || !(rowsReal <= MAXIMAL_COUNT))
+    {
+        // Step of the pattern is zero, or it is too close to the zero
+        reportRenderError(RenderErrorType::Warning, PDFTranslationContext::tr("Tiling pattern has invalid step and it was not painted."));
+        return;
+    }
+
+    const PDFInteger columns = qMax<PDFInteger>(static_cast<PDFInteger>(columnsReal), 1);
+    const PDFInteger rows = qMax<PDFInteger>(static_cast<PDFInteger>(rowsReal), 1);
 
     if (!isTilingPatternProcessingAllowed(columns * rows))
     {
@@ -3795,6 +3821,15 @@ void PDFPageContentProcessor::processForm(const PDFStream* stream)
         return;
     }
 
+    std::vector<const PDFStream*>& processedForms = m_contentNesting->processedForms;
+    if (std::find(processedForms.cbegin(), processedForms.cend(), stream) != processedForms.cend())
+    {
+        reportRenderErrorOnce(RenderErrorType::Error, PDFTranslationContext::tr("Form paints itself, it was not processed."));
+        return;
+    }
+    processedForms.push_back(stream);
+    auto processedFormsGuard = qScopeGuard([&processedForms]() { processedForms.pop_back(); });
+
     PDFDocumentDataLoaderDecorator loader(getDocument());
     const PDFDictionary* streamDictionary = stream->getDictionary();
 
@@ -4042,10 +4077,18 @@ void PDFPageContentProcessor::drawText(const PDFRealizedFontPointer& font, const
                         QTransform textRenderingMatrix = adjustMatrix * textMatrix;
                         QTransform toDeviceSpaceTransform = textRenderingMatrix * m_graphicState.getCurrentTransformationMatrix();
 
+                        PDFTextCharacterInfo info;
+                        info.character = item.character;
+                        info.isVerticalWritingSystem = !isHorizontalWritingSystem;
+                        info.advance = item.advance;
+                        info.fontSize = fontSize;
+                        info.outline = &glyphOutline;
+                        info.matrix = toDeviceSpaceTransform;
+
                         if (!glyphOutline.isEmpty())
                         {
-                            bool handledAsRealText = false;
-                            if (fill && !stroke && isHorizontalWritingSystem && !item.character.isNull() &&
+                            bool handledAsRealText = isTextCharacterSuppressed(info);
+                            if (!handledAsRealText && fill && !stroke && isHorizontalWritingSystem && !item.character.isNull() &&
                                 !getGraphicState()->getFillColorSpace()->asPatternColorSpace())
                             {
                                 PDFRealTextDrawInfo realTextDrawInfo{ item.character, m_graphicState.getTextFont(), fontSize, textRenderingMatrix };
@@ -4072,13 +4115,6 @@ void PDFPageContentProcessor::drawText(const PDFRealizedFontPointer& font, const
                         if (!item.character.isNull())
                         {
                             // Output character
-                            PDFTextCharacterInfo info;
-                            info.character = item.character;
-                            info.isVerticalWritingSystem = !isHorizontalWritingSystem;
-                            info.advance = item.advance;
-                            info.fontSize = fontSize;
-                            info.outline = &glyphOutline;
-                            info.matrix = toDeviceSpaceTransform;
                             performOutputCharacter(info);
                         }
                     }
@@ -4152,17 +4188,21 @@ void PDFPageContentProcessor::drawText(const PDFRealizedFontPointer& font, const
                     m_graphicState.setCurrentTransformationMatrix(worldMatrix);
                     updateGraphicState();
 
-                    processContent(*item.characterContentStream);
+                    PDFTextCharacterInfo info;
+                    info.character = item.character;
+                    info.isVerticalWritingSystem = !isHorizontalWritingSystem;
+                    info.advance = item.advance;
+                    info.fontSize = fontSize;
+                    info.matrix = worldMatrix;
+
+                    if (!isTextCharacterSuppressed(info))
+                    {
+                        processContent(*item.characterContentStream);
+                    }
 
                     if (!item.character.isNull())
                     {
                         // Output character
-                        PDFTextCharacterInfo info;
-                        info.character = item.character;
-                        info.isVerticalWritingSystem = !isHorizontalWritingSystem;
-                        info.advance = item.advance;
-                        info.fontSize = fontSize;
-                        info.matrix = worldMatrix;
                         performOutputCharacter(info);
                     }
                 }

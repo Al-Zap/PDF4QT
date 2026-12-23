@@ -31,6 +31,8 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QStandardPaths>
+#include <QLocale>
+#include <QRegularExpression>
 #include "pdfdbgheap.h"
 
 #include <jpeglib.h>
@@ -583,6 +585,40 @@ bool PDFClosedIntervalSet::overlapsOrAdjacent(ClosedInterval a, ClosedInterval b
     return b.first <= a.second + 1;
 }
 
+bool PDFStringUtils::parseNumber(const QString& text, PDFReal& number)
+{
+    const QString trimmed = text.trimmed();
+    bool ok = false;
+    PDFReal value = trimmed.toDouble(&ok);
+
+    if (!ok && trimmed.contains(QChar(',')))
+    {
+        static const QRegularExpression thousandsExpression(QStringLiteral("^[+-]?[1-9]\\d{0,2}(?:,\\d{3})+(?:\\.\\d*)?$"));
+        const bool isSingleComma = trimmed.count(QChar(',')) == 1 && !trimmed.contains(QChar('.'));
+        const bool isDecimalCommaLocale = QLocale().decimalPoint() == QLatin1String(",");
+
+        if (thousandsExpression.match(trimmed).hasMatch() && !(isSingleComma && isDecimalCommaLocale))
+        {
+            value = QString(trimmed).remove(QChar(',')).toDouble(&ok);
+        }
+        else if (isSingleComma)
+        {
+            value = QString(trimmed).replace(QChar(','), QChar('.')).toDouble(&ok);
+        }
+    }
+
+    if (!ok)
+    {
+        value = QLocale().toDouble(trimmed, &ok);
+    }
+
+    if (ok)
+    {
+        number = value;
+    }
+    return ok;
+}
+
 bool PDFStringUtils::isNaturallyLess(const QString& left, const QString& right)
 {
     qsizetype i = 0;
@@ -714,6 +750,25 @@ QString PDFSysUtils::getSharedApplicationDataDirectory()
     }
 
     return location;
+}
+
+bool PDFSysUtils::isNetworkPath(const QString& fileName)
+{
+    auto isSeparator = [](QChar character) { return character == QChar('/') || character == QChar('\\'); };
+    const QString path = fileName.trimmed();
+    return path.size() > 2 && isSeparator(path[0]) && isSeparator(path[1]);
+}
+
+QString PDFSysUtils::getNetworkPathServer(const QString& fileName)
+{
+    if (!isNetworkPath(fileName))
+    {
+        return QString();
+    }
+
+    QString path = fileName.trimmed().mid(2);
+    path.replace(QChar('\\'), QChar('/'));
+    return path.section(QChar('/'), 0, 0).toLower();
 }
 
 QChar PDFSysUtils::getListSeparator(const QLocale& locale)

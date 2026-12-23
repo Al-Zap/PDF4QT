@@ -889,6 +889,14 @@
                         "name": "Stone",
                         "value": "0.15",
                         "unit": "CY"
+                    },
+                    {
+                        "name": "Drop",
+                        "value": "No",
+                        "choices": [
+                            "No",
+                            "Yes"
+                        ]
                     }
                 ]
             },
@@ -908,6 +916,14 @@
                         "name": "Stone",
                         "value": "0.25",
                         "unit": "CY"
+                    },
+                    {
+                        "name": "Drop",
+                        "value": "No",
+                        "choices": [
+                            "No",
+                            "Yes"
+                        ]
                     }
                 ]
             },
@@ -926,6 +942,14 @@
                     {
                         "name": "Breakers",
                         "value": "6"
+                    },
+                    {
+                        "name": "Drop",
+                        "value": "No",
+                        "choices": [
+                            "No",
+                            "Yes"
+                        ]
                     }
                 ]
             },
@@ -939,7 +963,17 @@
                 "assembly": "starter-assembly-contactor",
                 "description": "Lighting contactor in a NEMA 3R enclosure",
                 "shape": "Square",
-                "markerSize": 12.0
+                "markerSize": 12.0,
+                "properties": [
+                    {
+                        "name": "Drop",
+                        "value": "No",
+                        "choices": [
+                            "No",
+                            "Yes"
+                        ]
+                    }
+                ]
             },
             {
                 "id": "starter-takeoff-photocell",
@@ -951,7 +985,17 @@
                 "assembly": "starter-assembly-photocell",
                 "description": "Twist lock photocell",
                 "shape": "Diamond",
-                "markerSize": 12.0
+                "markerSize": 12.0,
+                "properties": [
+                    {
+                        "name": "Drop",
+                        "value": "No",
+                        "choices": [
+                            "No",
+                            "Yes"
+                        ]
+                    }
+                ]
             },
             {
                 "id": "starter-takeoff-timeclock",
@@ -963,7 +1007,17 @@
                 "assembly": "starter-assembly-timeclock",
                 "description": "Astronomic time clock",
                 "shape": "Diamond",
-                "markerSize": 12.0
+                "markerSize": 12.0,
+                "properties": [
+                    {
+                        "name": "Drop",
+                        "value": "No",
+                        "choices": [
+                            "No",
+                            "Yes"
+                        ]
+                    }
+                ]
             },
             {
                 "id": "starter-takeoff-ductbank2",

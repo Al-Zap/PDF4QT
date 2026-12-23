@@ -32,6 +32,8 @@
 #include "pdfbookmarkmanager.h"
 #include "pdfrecoverymanager.h"
 #include "pdfpagetransform.h"
+#include "pdfcms.h"
+#include "pdfviewersettings.h"
 
 #include <QObject>
 #include <QAction>
@@ -41,8 +43,10 @@
 #include <QFuture>
 #include <QTimer>
 #include <QPointer>
+#include <QUrl>
 
 #include <functional>
+#include <future>
 
 #include <array>
 
@@ -54,6 +58,7 @@ class QSettings;
 namespace pdf
 {
 class PDFAction;
+class PDFActionLaunch;
 class PDFWidget;
 class PDFCMSManager;
 class PDFToolManager;
@@ -65,7 +70,6 @@ class PDFDrawWidgetProxy;
 
 namespace pdfviewer
 {
-class PDFViewerSettings;
 class PDFUndoRedoManager;
 class PDFRecentFileManager;
 class PDFTextToSpeech;
@@ -73,6 +77,8 @@ class PDFRevisionChangesDialog;
 class PDFActionComboBox;
 class PDFFullscreenWidget;
 class PDFOCRMakeSearchable;
+
+class PDFProgramController;
 
 class IMainWindow
 {
@@ -117,6 +123,15 @@ public:
     {
         Q_UNUSED(fileName);
         return false;
+    }
+
+    /// Returns the program controller of another tab of the window, in which the document
+    /// of the file is opened, or nullptr, if the file is not opened in another tab.
+    /// \param fileName File name of the document
+    virtual PDFProgramController* findDocumentElsewhere(const QString& fileName) const
+    {
+        Q_UNUSED(fileName);
+        return nullptr;
     }
 };
 
@@ -401,6 +416,26 @@ public:
     /// elsewhere (in another tab), otherwise it replaces the current document.
     void requestOpenDocument(const QString& fileName);
 
+    /// Returns true, if the file of the document was changed (by another program, or by
+    /// a command writing a new document), since it was read or saved.
+    /// A file with the same content and another time is not changed.
+    bool isFileChangedOnDisk() const;
+
+    /// The changes of the document will not be saved, the next opening of a document
+    /// or closing doesn't ask for them.
+    void discardChanges();
+
+    /// Checks, if a command can write a new document into the file. The file of the document
+    /// of this tab and of a document with unsaved changes in another tab is refused,
+    /// an existing file is replaced only, when the user agrees with it.
+    /// \param fileName File to be written
+    /// \param isReplaceConfirmed The user has already confirmed the replacement of the file
+    /// \param parent Parent of the message boxes
+    bool checkOutputFile(const QString& fileName, bool isReplaceConfirmed, QWidget* parent) const;
+
+    /// Returns true, if both file names refer to the same file
+    static bool isSameFile(const QString& left, const QString& right);
+
     /// Shows the dialog, which creates a PDF document from images, Office files and PDF
     /// files, the created document is opened (the files are added to the list of the dialog)
     void createDocumentFromFiles(const QStringList& files);
@@ -458,7 +493,26 @@ public:
     /// (wheel zooms, middle button drags), a document is opened fitted to the window
     /// and the title of the window shows the name of the file.
     void setPlanNavigation(bool enabled);
+
+    /// Writes the geometry of the window and the state of its panels. Other settings are
+    /// written, when they are changed - the settings are shared by all windows (tabs), so a
+    /// closed window must not write its own copy over the changes made in the other windows.
     void writeSettings();
+
+    /// Sets, if the state of the panels is written by \p writeSettings
+    void setWindowStateWritten(bool written) { m_isWindowStateWritten = written; }
+
+    /// Changes the settings in all windows (tabs) of the application and writes them.
+    /// Settings, which each window has on its own (rendering options, last directory,
+    /// automatic bookmarks), are changed in the other windows only when they differ
+    /// from the settings of this window.
+    /// \param newSettings Settings
+    /// \param newColorManagementSettings Settings of the color management system
+    void changeSettings(const PDFViewerSettings::Settings& newSettings, const pdf::PDFCMSSettings& newColorManagementSettings);
+
+    /// Writes the trusted certificates of this window and uses them in all windows (tabs)
+    void shareTrustedCertificates();
+
     void resetSettings();
     void clearRecentFileHistory();
 
@@ -484,12 +538,26 @@ public:
     /// \returns true, if the document has been saved
     bool saveDocumentTo(const QString& fileName);
 
+    /// Reasons, for which the user should confirm, that the document is saved to the
+    /// file: the opened file was damaged and only a part of it could be read, the file was
+    /// changed by another program since it was opened, or the document is signed and the
+    /// signatures will not be valid in the saved file. The list is empty, if the document
+    /// can be saved without a question.
+    /// \param fileName File name, to which will be the document saved
+    QStringList getSaveWarnings(const QString& fileName) const;
+
     /// Returns true, if the document has changes, which are not saved
     bool hasUnsavedChanges() const;
     void performSaveAs();
     void performSaveFlattenedCopy();
 
     void onActionTriggered(const pdf::PDFAction* action);
+
+    /// Returns address from a document, which can be opened by the web browser, or by
+    /// the mail client. Only addresses http, https and mailto are opened, because other
+    /// addresses can start programs. Invalid url is returned for other addresses.
+    /// \param address Address from the document
+    static QUrl getSafeUrl(const QString& address);
     void onDocumentModified(pdf::PDFModifiedDocument document);
     void updateActionsAvailability();
 
@@ -531,6 +599,7 @@ private:
         QString errorMessage;
         pdf::PDFDocumentReader::Result result = pdf::PDFDocumentReader::Result::Cancelled;
         std::vector<pdf::PDFSignatureVerificationResult> signatures;
+        bool isRepaired = false;
     };
 
     void initializeToolManager();
@@ -677,7 +746,56 @@ private:
     void loadPlugins();
     void readSettings(Settings settings);
 
+    /// Uses the settings in this window, nothing is written
+    void applySettings(const PDFViewerSettings::Settings& newSettings, const pdf::PDFCMSSettings& newColorManagementSettings);
+
+    /// Changes the written settings only, settings written by the other windows are kept
+    /// \param change Function changing the settings
+    void changeWrittenSettings(const std::function<void(PDFViewerSettings&)>& change) const;
+
+    /// Writes the lists of the enabled and the known plugins
+    void writePluginSettings() const;
+
+    /// Controllers of all windows (tabs) of the application
+    static QList<PDFProgramController*> s_controllers;
+
     bool saveDocument(const QString& fileName);
+
+    /// Asks the user, if the document should be saved, when there is a reason not
+    /// to do it (see \ref getSaveWarnings).
+    /// \param fileName File name, to which will be the document saved. It is changed,
+    ///        if the user has chosen another file.
+    /// \returns False, if the document should not be saved
+    bool confirmSaveWarnings(QString& fileName);
+
+    /// Performs the actions of a document
+    /// \param action First action
+    /// \param isUserAction The user has clicked on something. Other files and addresses
+    ///        are not opened by the document itself, for example when it is opened.
+    void performActions(const pdf::PDFAction* action, bool isUserAction);
+
+    /// Opens the file, to which the document refers, if the user agrees
+    /// \param action Launch action
+    void performLaunchAction(const pdf::PDFActionLaunch* action);
+
+    /// Opens the address, to which the document refers, if the user agrees
+    /// \param address Address
+    void performURIAction(const QString& address);
+
+    /// Asks the user about something, what the document wants to do. The text from the
+    /// document is displayed as a plain text, and the default answer is no.
+    /// \param title Title
+    /// \param question Question
+    /// \param documentText Text from the document (address, file name)
+    bool askForDocumentRequest(const QString& title, const QString& question, const QString& documentText);
+
+    /// Returns true, if the opened document contains a digital signature
+    bool isDocumentSigned() const;
+
+    /// Verifies signatures of the document according to the settings
+    /// \param document Document
+    /// \param source Source data of the document
+    std::vector<pdf::PDFSignatureVerificationResult> verifySignatures(const pdf::PDFDocument& document, const QByteArray& source) const;
     void savePageLayoutPerDocument();
 
     /// Asks the user, if the changes, which are held by the plugins and are not
@@ -697,6 +815,10 @@ private:
 
     /// Writes the value being typed into the focused form field into the document
     void commitPendingFormChanges();
+
+    /// Commits the changes of the form fields and also the text being typed
+    /// into an editor of a tool (page text, typewriter)
+    void commitPendingChanges();
 
     /// Asks the user, where the recovered copy should be saved
     /// \param originalFileName File name of the original document
@@ -744,6 +866,15 @@ private:
     pdf::PDFCertificateStore m_certificateStore;
     std::vector<pdf::PDFSignatureVerificationResult> m_signatures;
 
+    /// Hash of the opened (or saved) file, it is computed in the background
+    std::shared_future<QByteArray> m_openedFileHash;
+
+    /// Opened file was damaged, some of its content can be missing in the document
+    bool m_isOpenedFileRepaired = false;
+
+    /// User has confirmed, that the signatures will not be valid in the saved file
+    bool m_isSignatureLossConfirmed = false;
+
     bool m_isBusy;
     bool m_isFactorySettingsBeingRestored;
     pdf::PDFProgress* m_progress;
@@ -751,6 +882,7 @@ private:
     QStringList m_enabledPlugins;
     QStringList m_knownPlugins;
     bool m_loadAllPlugins;
+    bool m_isWindowStateWritten = true;
     bool m_planNavigation = false;
     pdf::PDFPluginInfos m_plugins;
     std::vector<std::pair<pdf::PDFPluginInfo, pdf::PDFPlugin*>> m_loadedPlugins;

@@ -562,6 +562,8 @@ if(NOT PDF4QT_BUILD_ONLY_CORE_LIBRARY)
         tst_sheetscaletest.cpp
         ../Pdf4QtEditorPlugins/DimensionsPlugin/autoscaledialog.cpp
         ../Pdf4QtEditorPlugins/DimensionsPlugin/dimensionunits.cpp
+        ../Pdf4QtEditorPlugins/DimensionsPlugin/scaledialog.cpp
+        ../Pdf4QtEditorPlugins/DimensionsPlugin/scaledialog.ui
     )
     target_include_directories(UnitTestsSheetScale PRIVATE ${CMAKE_SOURCE_DIR}/Pdf4QtEditorPlugins/DimensionsPlugin)
     target_link_libraries(UnitTestsSheetScale PRIVATE Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)
@@ -783,6 +785,16 @@ if(NOT PDF4QT_BUILD_ONLY_CORE_LIBRARY)
     )
     add_test(UnitTestsLinkedWorkbook "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsLinkedWorkbook")
     set_tests_properties(UnitTestsLinkedWorkbook PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    add_executable(UnitTestsFileSafety tst_filesafetytest.cpp)
+    target_link_libraries(UnitTestsFileSafety PRIVATE Pdf4QtLibGui Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)
+    set_target_properties(UnitTestsFileSafety PROPERTIES
+        WIN32_EXECUTABLE OFF
+        MACOSX_BUNDLE OFF
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}
+    )
+    add_test(UnitTestsFileSafety "${CMAKE_BINARY_DIR}/${PDF4QT_INSTALL_BIN_DIR}/UnitTestsFileSafety")
+    set_tests_properties(UnitTestsFileSafety PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
     add_executable(UnitTestsTakeoffItems tst_takeoffitemstest.cpp)
     target_link_libraries(UnitTestsTakeoffItems PRIVATE Pdf4QtLibGui Pdf4QtLibWidgets Pdf4QtLibCore Qt6::Widgets Qt6::Test)

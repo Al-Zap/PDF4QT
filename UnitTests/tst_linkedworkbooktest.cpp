@@ -672,6 +672,31 @@ void LinkedWorkbookTest::editorUpdatesOnSave()
     QVERIFY(statusSpy.last().at(0).toString().contains("was not updated"));
     QVERIFY(!controller->isDocumentModified());
 
+    // A copy of the document writes into the workbook only when the user agrees, a refused
+    // workbook is not asked again until Update Workbook
+    settings.fileName = workbookFileName;
+    workbookController->setLink(settings);
+    QVERIFY(controller->saveDocumentTo(fileName));
+    QStringList questions;
+    bool answer = false;
+    workbookController->setConfirmationHandler([&](const QString& name) { questions << name; return answer; });
+    const QString copyFileName = m_temporaryDirectory.filePath("editor/Plan Copy.pdf");
+    addPole();
+    const QByteArray workbookBefore = readFile(workbookFileName);
+    QVERIFY(controller->saveDocumentTo(copyFileName));
+    QCOMPARE(questions, QStringList({ workbookFileName }));
+    QCOMPARE(readFile(workbookFileName), workbookBefore);
+    QVERIFY(controller->saveDocumentTo(copyFileName));
+    QCOMPARE(questions.size(), 1);
+    answer = true;
+    updateAction->trigger();
+    QCOMPARE(questions.size(), 2);
+    QVERIFY(readFile(workbookFileName) != workbookBefore);
+    QVERIFY(pdfviewer::PDFLinkedWorkbookController::isWorkbookConfirmed(copyFileName, workbookFileName));
+    QVERIFY(controller->saveDocumentTo(copyFileName));
+    QVERIFY(controller->saveDocumentTo(fileName));
+    QCOMPARE(questions.size(), 2);
+
     // Unlinked
     workbookController->setLink(PDFLinkedWorkbookSettings());
     QVERIFY(!workbookController->getLink().isValid());

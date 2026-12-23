@@ -460,7 +460,7 @@ void BatchProcessingDialogTest::actionDialogWidgets()
         pdfviewer::PDFBatchActionDialog dialog(pdf::PDFBatchAction::create(pdf::PDFBatchAction::Type::Sanitize), nullptr);
         child<QCheckBox>(&dialog, QStringLiteral("sanitizeCheckBox%1").arg(int(pdf::PDFDocumentSanitizer::Metadata)).toLatin1().constData())->setChecked(false);
         child<QCheckBox>(&dialog, QStringLiteral("sanitizeCheckBox%1").arg(int(pdf::PDFDocumentSanitizer::MarkupAnnotations)).toLatin1().constData())->setChecked(true);
-        QCOMPARE(dialog.getAction().sanitizationFlags, pdf::PDFDocumentSanitizer::SanitizationFlags(pdf::PDFDocumentSanitizer::DocumentInfo | pdf::PDFDocumentSanitizer::MarkupAnnotations));
+        QCOMPARE(dialog.getAction().sanitizationFlags, pdf::PDFDocumentSanitizer::SanitizationFlags(pdf::PDFDocumentSanitizer::DocumentInfo | pdf::PDFDocumentSanitizer::MarkupAnnotations | pdf::PDFDocumentSanitizer::TakeoffData));
     }
 
     {

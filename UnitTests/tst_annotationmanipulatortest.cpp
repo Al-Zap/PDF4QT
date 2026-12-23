@@ -97,6 +97,8 @@ private slots:
     void reviewMeasurementAmbiguousArea();
     void reviewMeasurementPreservesCommentNumber();
     void reviewMeasurementUsesPath();
+    void measureOfAnotherSheet();
+    void sharedAppearanceStream();
     void measurementField();
     void measurementFieldOfPolygon();
     void measurementOfEditedShape();
@@ -112,6 +114,7 @@ private slots:
     void measurementAngle();
     void measurementPointCount();
     void measurementIsNotGuessed();
+    void indirectAnnotationArray();
     void findAnnotationPage();
     void findAnnotationPageInDamagedTree();
     void replies();
@@ -2283,6 +2286,60 @@ void AnnotationManipulatorTest::measurementIsNotGuessed()
     QCOMPARE(transformedContents(builder.build(), line, scaling), QString("0 pt"));
 }
 
+void AnnotationManipulatorTest::indirectAnnotationArray()
+{
+    // Many programs write the array of the annotations of the page as an own object
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 400, 400));
+    std::vector<PDFObjectReference> annotations;
+    for (int i = 0; i < 3; ++i)
+    {
+        annotations.push_back(builder.createAnnotationSquare(page, QRectF(50 + 100 * i, 100, 50, 30), 2.0, Qt::yellow, Qt::black, "Title", "Subject", "Contents"));
+    }
+    PDFObjectFactory factory;
+    factory << annotations;
+    const PDFObjectReference array = builder.addObject(factory.takeObject());
+    setEntry(builder, page, "Annots", PDFObject::createReference(array));
+    const PDFDocument document = builder.build();
+    QVERIFY(entry(document, page, "Annots").isReference());
+    QVERIFY(pageAnnotations(document, 0) == annotations);
+
+    // A new markup is added to the others
+    PDFDocumentBuilder addingBuilder(&document);
+    const PDFObjectReference square = addingBuilder.createAnnotationSquare(page, QRectF(50, 200, 50, 30), 2.0, Qt::yellow, Qt::black, "Title", "Subject", "Contents");
+    annotations.push_back(square);
+    const PDFDocument added = addingBuilder.build();
+    QVERIFY(pageAnnotations(added, 0) == annotations);
+
+    // Again, and with a reply
+    PDFDocumentBuilder replyBuilder(&added);
+    annotations.push_back(replyBuilder.createAnnotationSquare(page, QRectF(150, 200, 50, 30), 2.0, Qt::yellow, Qt::black, "Title", "Subject", "Contents"));
+    const PDFDocument addedAgain = replyBuilder.build();
+    QVERIFY(pageAnnotations(addedAgain, 0) == annotations);
+
+    // The appended array can be an own object too
+    PDFDocumentBuilder arrayBuilder(&document);
+    const PDFObjectReference first = arrayBuilder.createAnnotationSquare(page, QRectF(50, 300, 50, 30), 2.0, Qt::yellow, Qt::black, "Title", "Subject", "Contents");
+    PDFObjectFactory appendedFactory;
+    appendedFactory << std::vector<PDFObjectReference>{ first };
+    const PDFObjectReference appendedArray = arrayBuilder.addObject(appendedFactory.takeObject());
+    setEntry(arrayBuilder, page, "Annots", PDFObject::createReference(array));
+    PDFObjectFactory updateFactory;
+    updateFactory.beginDictionary();
+    updateFactory.beginDictionaryItem("Annots");
+    updateFactory << appendedArray;
+    updateFactory.endDictionaryItem();
+    updateFactory.endDictionary();
+    arrayBuilder.appendTo(page, updateFactory.takeObject());
+    QCOMPARE(pageAnnotations(arrayBuilder.build(), 0).size(), size_t(4));
+
+    // Written and read back
+    PDFDocumentReader reader(nullptr, nullptr, false, false);
+    const PDFDocument readDocument = reader.readFromBuffer(write(addedAgain));
+    QCOMPARE(reader.getReadingResult(), PDFDocumentReader::Result::OK);
+    QCOMPARE(pageAnnotations(readDocument, 0).size(), size_t(5));
+}
+
 void AnnotationManipulatorTest::findAnnotationPage()
 {
     PDFDocumentBuilder builder;
@@ -2859,6 +2916,83 @@ void AnnotationManipulatorTest::reviewMeasurementPreservesCommentNumber()
     QCOMPARE(text(modified, line, "Contents"), QString("Wall 100: 200.00 mm"));
 }
 
+void AnnotationManipulatorTest::measureOfAnotherSheet()
+{
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 400, 400));
+    auto addLine = [&](const QString& contents, PDFObject lineMeasure)
+    {
+        const PDFObjectReference line = builder.createAnnotationLine(page, QRectF(0, 0, 400, 400), QPointF(50, 150), QPointF(150, 150),
+            1.0, Qt::red, Qt::blue, "Title", "Subject", "", AnnotationLineEnding::None, AnnotationLineEnding::None);
+        setMeasurement(builder, line, "LineDimension", contents, lineMeasure);
+        return line;
+    };
+    const PDFObject oldMeasure = measureOf({ { "X", numberFormat("ft", 0.5) }, { "D", numberFormat("ft", 1.0) }, { "A", numberFormat("sq ft", 1.0) } });
+    const PDFObject newMeasure = measureOf({ { "X", numberFormat("ft", 1.0) }, { "D", numberFormat("ft", 1.0) }, { "A", numberFormat("sq ft", 1.0) } });
+    const PDFObject meterMeasure = measureOf({ { "X", numberFormat("m", 0.3) }, { "D", numberFormat("m", 1.0) }, { "A", numberFormat("sq m", 1.0) } });
+
+    const PDFObjectReference line = addLine("Trench 50.0 ft", oldMeasure);
+    const PDFObjectReference commented = addLine("See detail 4", oldMeasure);
+    const PDFObjectReference withoutMeasure = addLine("50 ft", PDFObject());
+    const PDFObjectReference polygon = builder.createAnnotationPolygon(page, { QPointF(100, 100), QPointF(200, 100), QPointF(200, 200), QPointF(100, 200) }, 1.0, Qt::yellow, Qt::black, "Title", "Area", "");
+    setMeasurement(builder, polygon, "PolygonDimension", "A = 2500 sq ft", oldMeasure);
+    const PDFObjectReference angle = builder.createAnnotationPolyline(page, { QPointF(150, 100), QPointF(100, 100), QPointF(100, 150) }, 1.0, QColor(), Qt::black, "Title", "Subject", "",
+                                                                      AnnotationLineEnding::None, AnnotationLineEnding::None);
+    setMeasurement(builder, angle, "PolyLineDimension", "90.00 deg", oldMeasure);
+    const PDFObjectReference square = builder.createAnnotationSquare(page, QRectF(300, 300, 50, 50), 1.0, QColor(), Qt::red, "Title", "Subject", "50 ft");
+    const PDFDocument document = builder.build();
+
+    auto isScaled = [&document](PDFObjectReference annotation) { return PDFAnnotationManipulator::isScaledMeasurement(PDFAnnotation::parse(&document.getStorage(), annotation).data()); };
+    QVERIFY(isScaled(line));
+    QVERIFY(isScaled(polygon));
+    QVERIFY(!isScaled(angle));
+    QVERIFY(!isScaled(square));
+    QVERIFY(!PDFAnnotationManipulator::isScaledMeasurement(nullptr));
+
+    // The geometry stays, the displayed value follows the new scale
+    PDFDocumentBuilder modifiedBuilder(&document);
+    QVERIFY(PDFAnnotationManipulator::setMeasure(&modifiedBuilder, line, newMeasure));
+    QVERIFY(PDFAnnotationManipulator::setMeasure(&modifiedBuilder, commented, newMeasure));
+    QVERIFY(PDFAnnotationManipulator::setMeasure(&modifiedBuilder, withoutMeasure, newMeasure));
+    QVERIFY(PDFAnnotationManipulator::setMeasure(&modifiedBuilder, polygon, meterMeasure));
+    QVERIFY(!PDFAnnotationManipulator::setMeasure(&modifiedBuilder, angle, newMeasure));
+    QVERIFY(!PDFAnnotationManipulator::setMeasure(&modifiedBuilder, square, newMeasure));
+    QVERIFY(!PDFAnnotationManipulator::setMeasure(&modifiedBuilder, line, PDFObject()));
+    const PDFDocument modified = modifiedBuilder.build();
+    QCOMPARE(numbers(modified, line, "L"), numbers(document, line, "L"));
+    QCOMPARE(text(modified, line, "Contents"), QString("Trench 100.0 ft"));
+    QCOMPARE(text(modified, commented, "Contents"), QString("See detail 4"));
+    QCOMPARE(text(modified, withoutMeasure, "Contents"), QString("50 ft"));
+    QCOMPARE(text(modified, polygon, "Contents"), QString("A = 900 sq m"));
+
+    const PDFAnnotationPtr parsed = PDFAnnotation::parse(&modified.getStorage(), line);
+    const PDFMeasure parsedMeasure = PDFMeasure::parse(&modified.getStorage(), modified.getDictionaryFromObject(modified.getObjectByReference(line))->get("Measure"));
+    QCOMPARE(PDFAnnotationManipulator::getMeasuredValues(parsed.data(), parsedMeasure).front().value, 100.0);
+}
+
+void AnnotationManipulatorTest::sharedAppearanceStream()
+{
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 400, 400));
+    const PDFObjectReference page2 = builder.appendPage(QRectF(0, 0, 400, 400));
+    const PDFObjectReference square = builder.createAnnotationSquare(page, QRectF(100, 100, 50, 50), 1.0, QColor(), Qt::red, "Title", "Subject", "Text");
+    builder.updateAnnotationAppearanceStreams(square);
+    builder.createAnnotationSquare(page, QRectF(200, 100, 50, 50), 1.0, QColor(), Qt::red, "Title", "Subject", "Text");
+    const PDFDocument document = builder.build();
+    auto getAppearance = [](const PDFDocument& source, PDFObjectReference annotation)
+    {
+        return source.getDictionaryFromObject(source.getDictionaryFromObject(source.getObjectByReference(annotation))->get("AP"))->get("N").getReference();
+    };
+    QVERIFY(!PDFAnnotationManipulator::isAppearanceStreamShared(&document, square, getAppearance(document, square)));
+
+    PDFDocumentBuilder copyBuilder(&document);
+    const PDFObjectReference copy = PDFAnnotationManipulator::copyAnnotation(&copyBuilder, square, page2);
+    const PDFDocument copied = copyBuilder.build();
+    QCOMPARE(getAppearance(copied, copy), getAppearance(copied, square));
+    QVERIFY(PDFAnnotationManipulator::isAppearanceStreamShared(&copied, square, getAppearance(copied, square)));
+    QVERIFY(PDFAnnotationManipulator::isAppearanceStreamShared(&copied, copy, getAppearance(copied, copy)));
+}
+
 void AnnotationManipulatorTest::reviewMeasurementUsesPath()
 {
     PDFDocumentBuilder builder;
@@ -3184,6 +3318,29 @@ void AnnotationManipulatorTest::measurementOfCurvesAndCutouts()
 
     QCOMPARE(text(transform(document, circle, QTransform::fromScale(2.0, 2.0)), circle, "Contents"), QString("C = 62.83 m, A = 314.16 sq m"));
     QCOMPARE(text(transform(document, arc, QTransform::fromScale(3.0, 3.0)), arc, "Contents"), QString("L = 47.12 m"));
+
+    // Cutouts set by the manipulator replace the old ones, the measured values follow them
+    PDFDocumentBuilder cutoutsBuilder(&document);
+    QVERIFY(PDFAnnotationManipulator::setCutouts(&cutoutsBuilder, cutouts, { { QPointF(120, 120), QPointF(140, 120), QPointF(140, 140), QPointF(120, 140) } }));
+    const PDFDocument oneCutout = cutoutsBuilder.build();
+    QCOMPARE(text(oneCutout, cutouts, "Contents"), QString("A = 96.00 sq m, P = 48.00 m"));
+    const PDFObject oneCutoutEntry = entry(oneCutout, cutouts, PDFPolygonalGeometryAnnotation::CUTOUTS_KEY);
+    QVERIFY(oneCutoutEntry.isArray());
+    QCOMPARE(oneCutoutEntry.getArray()->getCount(), size_t(1));
+
+    // No cutouts remove the entry
+    PDFDocumentBuilder noCutoutsBuilder(&oneCutout);
+    QVERIFY(PDFAnnotationManipulator::setCutouts(&noCutoutsBuilder, cutouts, { }));
+    const PDFDocument noCutouts = noCutoutsBuilder.build();
+    QCOMPARE(text(noCutouts, cutouts, "Contents"), QString("A = 100.00 sq m, P = 40.00 m"));
+    QVERIFY(entry(noCutouts, cutouts, PDFPolygonalGeometryAnnotation::CUTOUTS_KEY).isNull());
+
+    // Only a polygon has cutouts
+    PDFDocumentBuilder invalidBuilder(&document);
+    QVERIFY(!PDFAnnotationManipulator::setCutouts(nullptr, cutouts, { }));
+    QVERIFY(!PDFAnnotationManipulator::setCutouts(&invalidBuilder, PDFObjectReference(), { }));
+    QVERIFY(!PDFAnnotationManipulator::setCutouts(&invalidBuilder, polyline, { }));
+    QVERIFY(!PDFAnnotationManipulator::setCutouts(&invalidBuilder, page, { }));
 
     // A cutout larger than the area does not make the area negative
     PDFDocumentBuilder largeBuilder;

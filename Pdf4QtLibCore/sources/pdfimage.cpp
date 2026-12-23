@@ -897,6 +897,16 @@ std::optional<PDFImage::DCTImage> PDFImage::decodeDCT(const QByteArray& content,
         }
         else
         {
+            try
+            {
+                PDFImageData::checkSize(codec.image_width, codec.image_height);
+            }
+            catch (const PDFException&)
+            {
+                jpeg_destroy_decompress(&codec);
+                throw;
+            }
+
             jpeg_start_decompress(&codec);
 
             const JDIMENSION rowStride = codec.output_width * codec.output_components;
@@ -1487,7 +1497,8 @@ PDFImage PDFImage::createImage(const PDFDocument* document,
         }
 
         // Calculate stride
-        const unsigned int stride = (components * bitsPerComponent * width + 7) / 8;
+        PDFImageData::checkSize(width, height);
+        const unsigned int stride = PDFImageData::calculateStride(width, components, bitsPerComponent);
 
         QByteArray imageDataBuffer = document->getDecodedStream(stream);
         image.m_imageData = PDFImageData(components, bitsPerComponent, width, height, stride, maskingType, qMove(imageDataBuffer), qMove(mask), qMove(decode), qMove(matte));
@@ -1512,7 +1523,8 @@ PDFImage PDFImage::createImage(const PDFDocument* document,
         }
 
         // Calculate stride
-        const unsigned int stride = (width + 7) / 8;
+        PDFImageData::checkSize(width, height);
+        const unsigned int stride = PDFImageData::calculateStride(width, 1, 1);
 
         QByteArray imageDataBuffer = document->getDecodedStream(stream);
         image.m_imageData = PDFImageData(1, bitsPerComponent, width, height, stride, maskingType, qMove(imageDataBuffer), qMove(mask), qMove(decode), qMove(matte));
@@ -1701,14 +1713,19 @@ QImage PDFImage::getImage(const PDFCMS* cms,
             throw PDFRendererException(RenderErrorType::Error, PDFTranslationContext::tr("Invalid size of image (%1x%2)").arg(m_imageData.getWidth()).arg(m_imageData.getHeight()));
         }
 
+        PDFImageData::checkSize(m_imageData.getWidth(), m_imageData.getHeight());
         QImage image(m_imageData.getWidth(), m_imageData.getHeight(), QImage::Format_Alpha8);
+        if (image.isNull())
+        {
+            throw PDFRendererException(RenderErrorType::Error, PDFTranslationContext::tr("Not enough memory for image of size %1x%2.").arg(m_imageData.getWidth()).arg(m_imageData.getHeight()));
+        }
 
         const bool flip01 = !m_imageData.getDecode().empty() && qFuzzyCompare(m_imageData.getDecode().front(), 1.0);
         PDFBitReader reader(&m_imageData.getData(), m_imageData.getBitsPerComponent());
 
         for (unsigned int i = 0, rowCount = m_imageData.getHeight(); i < rowCount; ++i)
         {
-            reader.seek(i * m_imageData.getStride());
+            reader.seek(qint64(i) * m_imageData.getStride());
             unsigned char* outputLine = image.scanLine(i);
 
             for (unsigned int j = 0; j < m_imageData.getWidth(); ++j)

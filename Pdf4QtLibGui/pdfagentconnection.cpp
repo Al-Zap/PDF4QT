@@ -27,8 +27,10 @@
 #include "pdfdocumentbuilder.h"
 #include "pdfdrawwidget.h"
 #include "pdfeditormainwindow.h"
+#include "pdflongoperation.h"
 #include "pdfplugin.h"
 #include "pdfprogramcontroller.h"
+#include "pdfutils.h"
 #include "pdfwidgettool.h"
 
 #include <QApplication>
@@ -283,6 +285,24 @@ pdf::PDFAssistantTools PDFAgentController::getAgentTools()
             }
         }
     }
+
+    if (pdf::PDFLongOperation::isAnyRunning())
+    {
+        // A command of the editor works with the document, its result replaces the
+        // document, so a change made meanwhile would be lost.
+        for (pdf::PDFAssistantTool& tool : tools)
+        {
+            if (tool.mainThread || tool.asyncHandler)
+            {
+                tool.asyncHandler = nullptr;
+                tool.handler = [](pdf::PDFAssistantToolContext&, const QJsonObject&)
+                {
+                    return pdf::PDFAssistantToolResult::createError(QStringLiteral("The editor is working on a long command. Try it again, when the command is finished."));
+                };
+            }
+        }
+    }
+
     return tools;
 }
 
@@ -348,6 +368,11 @@ pdf::PDFAssistantTools PDFAgentController::createApplicationTools()
                 finished(pdf::PDFAssistantToolResult::createError(QStringLiteral("The editor is not available.")));
                 return;
             }
+            if (!controller->confirmFileAccess(path))
+            {
+                finished(pdf::PDFAssistantToolResult::createError(QStringLiteral("The user did not allow the file %1.").arg(QDir::toNativeSeparators(path))));
+                return;
+            }
             if (path.isEmpty() || fileInfo.isRelative() || !fileInfo.isFile())
             {
                 finished(pdf::PDFAssistantToolResult::createError(QStringLiteral("The file %1 doesn't exist, give its full path.").arg(QDir::toNativeSeparators(path))));
@@ -397,10 +422,54 @@ pdf::PDFAssistantTools PDFAgentController::createApplicationTools()
     return tools;
 }
 
+bool PDFAgentController::confirm(const QString& question)
+{
+    if (m_confirmationHandler)
+    {
+        return m_confirmationHandler(question);
+    }
+
+    QMessageBox messageBox(QMessageBox::Warning, tr("Agent Connection"), question, QMessageBox::Yes | QMessageBox::No, QApplication::activeWindow());
+    messageBox.setTextFormat(Qt::PlainText);
+    messageBox.setDefaultButton(QMessageBox::No);
+
+    // Nobody can be at the computer, the agent must get an answer
+    QTimer::singleShot(120000, &messageBox, &QMessageBox::reject);
+    return messageBox.exec() == QMessageBox::Yes;
+}
+
+bool PDFAgentController::confirmFileAccess(const QString& fileName)
+{
+    if (!pdf::PDFSysUtils::isNetworkPath(fileName))
+    {
+        return true;
+    }
+
+    const QString server = pdf::PDFSysUtils::getNetworkPathServer(fileName);
+    if (m_confirmedServers.contains(server))
+    {
+        return true;
+    }
+
+    if (!confirm(tr("An AI agent wants to use a file on another computer:\n\n%1\n\nAllow the agent to use the files of '%2' until the editor is closed?").arg(QDir::toNativeSeparators(fileName), server)))
+    {
+        return false;
+    }
+
+    m_confirmedServers << server;
+    return true;
+}
+
+bool PDFAgentController::confirmOverwrite(const QString& fileName)
+{
+    return confirm(tr("An AI agent wants to replace an existing file:\n\n%1\n\nReplace the file?").arg(QDir::toNativeSeparators(fileName)));
+}
+
 pdf::PDFAssistantTools PDFAgentController::createEditorTools(PDFEditorMainWindow* editor)
 {
     using Tools = pdf::PDFAssistantDocumentTools;
     QPointer<PDFEditorMainWindow> editorPointer(editor);
+    QPointer<PDFAgentController> agentController(this);
     PDFProgramController* programController = editor->getProgramController();
 
     pdf::PDFAssistantTools tools = Tools::createTools();
@@ -420,7 +489,8 @@ pdf::PDFAssistantTools PDFAgentController::createEditorTools(PDFEditorMainWindow
                                           "Ask the user before overwriting the original drawing set.");
         tool.inputSchema = Tools::createSchema(properties);
         tool.mainThread = true;
-        tool.handler = [editorPointer](pdf::PDFAssistantToolContext&, const QJsonObject& input)
+        tool.writesFiles = true;
+        tool.handler = [editorPointer, agentController](pdf::PDFAssistantToolContext&, const QJsonObject& input)
         {
             if (!editorPointer)
             {
@@ -444,15 +514,28 @@ pdf::PDFAssistantTools PDFAgentController::createEditorTools(PDFEditorMainWindow
             {
                 return pdf::PDFAssistantToolResult::createError(QStringLiteral("The file must have the extension .pdf."));
             }
+            const bool isOriginal = !originalFileName.isEmpty() && QFileInfo(originalFileName).absoluteFilePath() == fileInfo.absoluteFilePath();
+            if (!isOriginal && agentController && !agentController->confirmFileAccess(path))
+            {
+                return pdf::PDFAssistantToolResult::createError(QStringLiteral("The user did not allow the file %1.").arg(QDir::toNativeSeparators(path)));
+            }
             if (!fileInfo.absoluteDir().exists())
             {
                 return pdf::PDFAssistantToolResult::createError(QStringLiteral("The folder %1 doesn't exist.").arg(QDir::toNativeSeparators(fileInfo.absolutePath())));
             }
 
-            const bool isOriginal = !originalFileName.isEmpty() && QFileInfo(originalFileName) == fileInfo;
             if (!isOriginal && fileInfo.exists() && !input.value("overwrite").toBool(false))
             {
                 return pdf::PDFAssistantToolResult::createError(QStringLiteral("The file %1 already exists. Use another name, or set overwrite to true.").arg(QDir::toNativeSeparators(path)));
+            }
+
+            if (!isOriginal && fileInfo.exists() && agentController && !agentController->confirmOverwrite(path))
+            {
+                return pdf::PDFAssistantToolResult::createError(QStringLiteral("The user did not allow to replace the file %1. Use another name.").arg(QDir::toNativeSeparators(path)));
+            }
+            if (!editorPointer)
+            {
+                return pdf::PDFAssistantToolResult::createError(QStringLiteral("The document was closed."));
             }
 
             if (!controller->saveDocumentTo(fileInfo.absoluteFilePath()))
@@ -460,9 +543,12 @@ pdf::PDFAssistantTools PDFAgentController::createEditorTools(PDFEditorMainWindow
                 return pdf::PDFAssistantToolResult::createError(QStringLiteral("The document was not saved."));
             }
 
+            // The user can choose another file, when the program warns before the save
+            const QFileInfo savedFileInfo(controller->getOriginalFileName());
+
             pdf::PDFAssistantToolResult result;
-            result.text = QStringLiteral("Saved to %1.").arg(QDir::toNativeSeparators(fileInfo.absoluteFilePath()));
-            result.activity = tr("Saved %1").arg(fileInfo.fileName());
+            result.text = QStringLiteral("Saved to %1.").arg(QDir::toNativeSeparators(savedFileInfo.absoluteFilePath()));
+            result.activity = tr("Saved %1").arg(savedFileInfo.fileName());
             return result;
         };
         tools.push_back(std::move(tool));
@@ -481,6 +567,8 @@ pdf::PDFAssistantTools PDFAgentController::createEditorTools(PDFEditorMainWindow
             Q_EMIT toolManager->documentModified(pdf::PDFModifiedDocument(modifier.getDocument(), nullptr, modifier.getFlags()));
         }
     };
+    agentEditor.confirmFileAccess = [agentController](const QString& fileName) { return !agentController || agentController->confirmFileAccess(fileName); };
+    agentEditor.confirmOverwrite = [agentController](const QString& fileName) { return !agentController || agentController->confirmOverwrite(fileName); };
     pdf::PDFAssistantTools documentTools = pdf::PDFAgentDocumentTools::createTools(agentEditor);
     std::move(documentTools.begin(), documentTools.end(), std::back_inserter(tools));
 

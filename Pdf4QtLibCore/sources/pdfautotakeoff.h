@@ -70,6 +70,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFAutoTakeoffSettings
     PDFReal minimalArea = 144.0;            ///< Smaller areas are not proposed (1/6 x 1/6 in)
     PDFReal hatchClosing = 0.0;             ///< Elements of a hatch are grown and shrunk back by this distance, 0 = automatic (3/4 of their spacing)
     int minimalHatchElements = 30;          ///< A hatch has at least so many elements
+    PDFReal doubleLineDistance = 4.0;       ///< A run lying along a longer run of the proposal closer than this is its second line (two faces of a curb), 0 = not looked for
     bool findRuns = true;
     bool findAreas = true;
 };
@@ -83,6 +84,8 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFAutoTakeoffPiece
     PDFReal value = 0.0;                        ///< Length of a run, area without the holes (page units)
     int gapCount = 0;                           ///< Gaps of a dashed run, which were bridged
     PDFReal gapLength = 0.0;                    ///< Length of the bridged gaps (a part of the value)
+    bool isSecondLine = false;                  ///< A run drawn along a longer run of the proposal (the second face of a curb, of a trench): the length would be taken twice
+    bool isMeasured = false;                    ///< A measured markup of the page lies on the piece already (\p PDFAutoTakeoff::markMeasuredPieces)
 
     QRectF getBoundingRect() const;
 };
@@ -106,6 +109,12 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFAutoTakeoffProposal
 
     /// Sum of the values of the pieces (page units)
     PDFReal getTotal() const;
+
+    /// Count of the pieces, which are the second line of a double line
+    int getSecondLineCount() const;
+
+    /// Count of the pieces measured by a markup already
+    int getMeasuredCount() const;
 
     /// Key of the way the proposal is drawn (the same on all sheets of a set),
     /// used to remember the takeoff item chosen for it
@@ -179,10 +188,14 @@ public:
                                                    const PDFOperationControl* operationControl = nullptr);
 
     /// Joins lines into runs. Lines are split into segments (repeated segments
-    /// are removed), the segments are joined at their ends closer than the join
-    /// tolerance, a run ends at a junction of three or more lines. Then the free
-    /// ends of the runs are joined across a gap up to the gap tolerance, when
-    /// both runs continue in the direction of the gap (dashes of a dashed line).
+    /// are removed, lines drawn over each other are split at the ends of the
+    /// other line, so their common part is taken once), the segments are joined
+    /// at their ends closer than the join tolerance, a run ends at a junction of
+    /// three or more lines. Then the free ends of the runs are joined across a gap
+    /// up to the gap tolerance, when both runs continue in the direction of the
+    /// gap (dashes of a dashed line). Only the gaps of a dashed line are bridged
+    /// (\p isDashedRun) - an opening of a continuous line (a driveway in a curb)
+    /// is not a part of its length, the line is two runs.
     /// \param lines Lines (polylines)
     /// \param joinTolerance Ends closer than this are joined
     /// \param gapTolerance Largest gap of a dashed line (0 = gaps are not bridged)
@@ -191,6 +204,37 @@ public:
                                                       PDFReal joinTolerance,
                                                       PDFReal gapTolerance,
                                                       std::vector<QPointF>* dots = nullptr);
+
+    /// Returns true, if the bridged gaps of the run are the gaps of a dashed line:
+    /// they are at least a tenth of its length, and there are more of them, or the
+    /// dashes are short (not longer than 8 gaps together)
+    static bool isDashedRun(const PDFAutoTakeoffPiece& piece);
+
+    /// Marks the runs drawn along a longer run of the pieces closer than the
+    /// distance (\p PDFAutoTakeoffPiece::isSecondLine): a curb, a trench or a duct
+    /// drawn by its two faces is one length, not two.
+    /// \param pieces Runs
+    /// \param distance Largest distance of the two lines
+    /// \returns Count of the marked runs
+    static int markSecondLines(std::vector<PDFAutoTakeoffPiece>& pieces, PDFReal distance);
+
+    /// Marks the pieces, on which a measured markup of their page lies already
+    /// (\p PDFAutoTakeoffPiece::isMeasured): runs along a line or a polyline
+    /// markup, areas with the outline of a polygon markup. The markups created by
+    /// an earlier pass of the automatic takeoff are found this way.
+    /// \param proposals Proposals
+    /// \param document Document
+    /// \param tolerance Largest distance of the piece from the markup
+    /// \returns Count of the marked pieces
+    static int markMeasuredPieces(PDFAutoTakeoffProposals& proposals, const PDFDocument* document, PDFReal tolerance = 1.0);
+
+    /// Returns true, if the polyline lies along the other polyline: nine tenths
+    /// of its length are closer to the other polyline than the distance
+    static bool isAlong(const std::vector<QPointF>& points,
+                        bool isClosed,
+                        const std::vector<QPointF>& otherPoints,
+                        bool isOtherClosed,
+                        PDFReal distance);
 
     /// Unites the filled polygons into areas with holes. Areas smaller than
     /// the minimal area are left out.

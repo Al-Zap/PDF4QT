@@ -289,6 +289,13 @@ void DimensionsPlugin::setWidget(pdf::PDFWidget* widget)
         previewDimension.setScale(getScaleFromViewport(dimension.getPageIndex(), scalePoint));
         return getDimensionText(previewDimension);
     });
+    m_dynamicFillTool->setScaleProvider([this](pdf::PDFInteger pageIndex, QPointF point)
+    {
+        // A sheet without any scale has no size on the ground
+        ScaleSource source = ScaleSource::Default;
+        const DimensionScale scale = getScaleForPoint(pageIndex, point, &source);
+        return source == ScaleSource::Default ? 0.0 : scale.getScaleFactor() * getUserUnit(pageIndex);
+    });
 
     for (DimensionTool* tool : m_dimensionTools)
     {
@@ -1775,6 +1782,7 @@ void DimensionsPlugin::onAutoScaleTriggered()
             ScaleSource source = ScaleSource::Default;
             sheet.currentScale = getScaleForDisplay(getScaleForPage(pageIndex, &source));
             sheet.isCurrentScaleSet = source != ScaleSource::Default;
+            sheet.isCurrentScaleOfSheet = source == ScaleSource::Sheet;
         }
 
         if (sheet.name == QString::number(i + 1))
@@ -2784,6 +2792,13 @@ bool DimensionsPlugin::createDimensionAnnotation(pdf::PDFDocumentBuilder* builde
     m_lastCreatedAnnotation = annotation;
 
     return true;
+}
+
+pdf::PDFObject DimensionsPlugin::getMeasureAt(pdf::PDFInteger pageIndex, QPointF point) const
+{
+    ScaleSource source = ScaleSource::Default;
+    const DimensionScale scale = getScaleForPoint(pageIndex, point, &source);
+    return source != ScaleSource::Default && scale.isValid() ? createMeasureDictionary(scale, getUserUnit(pageIndex)) : pdf::PDFObject();
 }
 
 pdf::PDFObject DimensionsPlugin::createMeasureDictionary(const Dimension& dimension) const

@@ -38,6 +38,7 @@
 #include <QFontDatabase>
 #include <QLineEdit>
 #include <QPlainTextEdit>
+#include <QPushButton>
 #include <QPainter>
 #include <QPdfWriter>
 
@@ -63,11 +64,14 @@ private slots:
     void embeddedSubsetFallback();
     void notRepresentableCharacters();
     void formXObjectIsCopied();
+    void formPaintedSeveralTimes();
     void replaceAll();
     void replaceInString();
     void writtenAndReadBack();
     void toolEditsTextInPlace();
     void toolEscapeCancels();
+    void toolCommitsBeforeOtherCommands();
+    void toolDropsTextOfReplacedDocument();
     void paragraphsAreDetected();
     void paragraphIsReflowed();
     void paragraphAlignmentAndWidth();
@@ -543,6 +547,48 @@ void PageTextEditTest::formXObjectIsCopied()
 
     // Page content is not changed, only the resources of the page
     QCOMPARE(getPageContent(result.document.data(), 0), getPageContent(&document, 0));
+}
+
+void PageTextEditTest::formPaintedSeveralTimes()
+{
+    // Revision tag, which is a form painted three times on the page
+    const QByteArray formContent = "BT /F1 10 Tf 40 60 Td (REV A) Tj ET\nBT /F1 10 Tf 40 20 Td (REV A NOTE) Tj ET\n";
+    const PDFDocument document = createDocument({ { "q /Fm1 Do Q q 1 0 0 1 200 0 cm /Fm1 Do Q q 1 0 0 1 200 300 cm /Fm1 Do Q\n", true } }, formContent);
+    QCOMPARE(getLineTexts(&document, 0).count("REV A"), 3);
+
+    PDFInteger replaced = 0;
+    PDFInteger fallbacks = 0;
+    PDFPageTextEditor::Result result = PDFPageTextEditor::replaceAll(&document, { }, "REV A", "REV 10", Qt::CaseSensitive, true, &replaced, &fallbacks);
+    QVERIFY2(result.success, qPrintable(result.errorMessage));
+    QVERIFY(result.document);
+    QStringList texts = getLineTexts(result.document.data(), 0);
+    QCOMPARE(texts.count("REV 10"), 3);
+    QCOMPARE(texts.count("REV 10 NOTE"), 3);
+    QCOMPARE(texts.size(), 6);
+    QCOMPARE(replaced, PDFInteger(6));
+
+    // Shorter and empty text
+    result = PDFPageTextEditor::replaceAll(&document, { }, "REV A", "R", Qt::CaseSensitive, true, &replaced, &fallbacks);
+    QVERIFY(result.success && result.document);
+    texts = getLineTexts(result.document.data(), 0);
+    QCOMPARE(texts.count("R"), 3);
+    QCOMPARE(texts.count("R NOTE"), 3);
+
+    // Only one text of the form can't be two texts, nothing is changed
+    PDFPageTextEditor editor(&document, 0);
+    std::vector<size_t> lineIndices;
+    for (size_t i = 0; i < editor.getLines().size(); ++i)
+    {
+        if (editor.getLines()[i].text == "REV A")
+        {
+            lineIndices.push_back(i);
+        }
+    }
+    QCOMPARE(lineIndices.size(), size_t(3));
+    result = editor.replaceText({ { lineIndices[0], "REV B", PDFPageTextEditor::Alignment::Left }, { lineIndices[1], "REV C", PDFPageTextEditor::Alignment::Left } });
+    QVERIFY(!result.success);
+    QVERIFY(!result.document);
+    QVERIFY(!result.errorMessage.isEmpty());
 }
 
 void PageTextEditTest::replaceAll()
@@ -1182,6 +1228,61 @@ void PageTextEditTest::textBoxOnRotatedPage()
     const PDFPageTextLine& line = editor.getLines()[lineIndex];
     QVERIFY(line.baselineEnd.y() - line.baselineStart.y() > 20.0);
     QVERIFY(qAbs(line.baselineEnd.x() - line.baselineStart.x()) < 0.01);
+}
+
+void PageTextEditTest::toolCommitsBeforeOtherCommands()
+{
+    EditTextFixture fixture(createDocument({ { "BT /F1 24 Tf 72 700 Td (Hello World) Tj ET\n", false } }));
+    fixture.editTextAction.trigger();
+    fixture.widget.show();
+
+    // A press of a button of another command writes the text first (the buttons of the ribbon don't take the focus)
+    QPushButton otherCommand;
+    otherCommand.setFocusPolicy(Qt::NoFocus);
+    otherCommand.show();
+    QStringList textsOfCommand;
+    QObject::connect(&otherCommand, &QPushButton::clicked, &otherCommand, [&]() { textsOfCommand = getLineTexts(fixture.document.data(), 0); });
+
+    QVERIFY(fixture.tool->beginEdit(0, 0));
+    fixture.tool->getLineEdit()->setText("Hello Plan");
+    QTest::mouseClick(&otherCommand, Qt::LeftButton);
+    QCOMPARE(textsOfCommand, QStringList({ "Hello Plan" }));
+    QCOMPARE(fixture.modificationCount, 1);
+    QVERIFY(!fixture.tool->getLineEdit());
+
+    // A click into the editor doesn't write the text
+    QVERIFY(fixture.tool->beginEdit(0, 0));
+    fixture.tool->getLineEdit()->setText("Hello Sheet");
+    QTest::mouseClick(fixture.tool->getLineEdit(), Qt::LeftButton);
+    QVERIFY(fixture.tool->getLineEdit());
+    QCOMPARE(fixture.modificationCount, 1);
+
+    // Commit before saving
+    fixture.tools.commitPendingInput();
+    QCOMPARE(fixture.modificationCount, 2);
+    QVERIFY(!fixture.tool->getLineEdit());
+    QCOMPARE(getLineTexts(fixture.document.data(), 0), QStringList({ "Hello Sheet" }));
+
+    fixture.tools.commitPendingInput();
+    QCOMPARE(fixture.modificationCount, 2);
+}
+
+void PageTextEditTest::toolDropsTextOfReplacedDocument()
+{
+    EditTextFixture fixture(createDocument({ { "BT /F1 24 Tf 72 700 Td (Hello World) Tj ET\n", false } }));
+    fixture.editTextAction.trigger();
+    QVERIFY(fixture.tool->beginEdit(0, 0));
+    fixture.tool->getLineEdit()->setText("Hello Plan");
+
+    // The document is replaced by another command, the old document with the text must not return
+    // (the old document lives in the undo stack of the application)
+    const PDFDocumentPointer oldDocument = fixture.document;
+    fixture.document = PDFDocumentPointer(new PDFDocument(createDocument({ { "BT /F1 24 Tf 72 700 Td (New sheet) Tj ET\n", false } })));
+    fixture.apply(PDFModifiedDocument(fixture.document, nullptr));
+    QCoreApplication::processEvents();
+    QVERIFY(!fixture.tool->getLineEdit());
+    QCOMPARE(fixture.modificationCount, 0);
+    QCOMPARE(getLineTexts(fixture.document.data(), 0), QStringList({ "New sheet" }));
 }
 
 void PageTextEditTest::toolAddsText()

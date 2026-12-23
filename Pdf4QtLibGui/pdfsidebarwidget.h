@@ -154,6 +154,9 @@ signals:
     void navigationCollapsedChanged(bool collapsed);
 
     void actionTriggered(const pdf::PDFAction* action);
+
+    /// Emitted, when a certificate is added to the trusted certificates
+    void trustedCertificatesChanged();
     void documentModified(pdf::PDFModifiedDocument document);
 
     /// Emitted, when the sidebar must become visible, because the user is about
@@ -258,6 +261,7 @@ private:
 
     bool saveAttachmentToFile(const pdf::PDFFileSpecification* fileSpecification, const QString& fileName);
     void openAttachment(const pdf::PDFFileSpecification* fileSpecification);
+    void saveAttachment(const pdf::PDFFileSpecification* fileSpecification);
 
     Ui::PDFSidebarWidget* ui;
     pdf::PDFDrawWidgetProxy* m_proxy;

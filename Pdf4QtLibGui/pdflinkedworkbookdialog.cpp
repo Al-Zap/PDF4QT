@@ -28,6 +28,7 @@
 #include <QAction>
 #include <QCheckBox>
 #include <QClipboard>
+#include <QCoreApplication>
 #include <QDesktopServices>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -40,12 +41,35 @@
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QSettings>
 #include <QTableWidget>
 #include <QUrl>
 #include <QVBoxLayout>
 
 namespace pdfviewer
 {
+
+/// Workbooks confirmed by the user, stored in the settings of the application
+class PDFLinkedWorkbookControllerHelper
+{
+public:
+    PDFLinkedWorkbookControllerHelper() = delete;
+
+    static constexpr const char* SETTINGS_KEY = "LinkedWorkbook/Confirmed";
+    static constexpr int MAXIMAL_CONFIRMED_COUNT = 500;
+
+    static QString getKey(const QString& documentFileName, const QString& workbookFileName)
+    {
+        // The character | can't be a part of a file name on Windows
+        return QDir::cleanPath(documentFileName) + QChar('|') + QDir::cleanPath(workbookFileName);
+    }
+
+    static QStringList getConfirmed()
+    {
+        const QSettings settings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName());
+        return settings.value(QLatin1String(SETTINGS_KEY)).toStringList();
+    }
+};
 
 PDFLinkedWorkbookDialog::PDFLinkedWorkbookDialog(const pdf::PDFLinkedWorkbookSettings& settings,
                                                  const QString& suggestedFileName,
@@ -279,14 +303,77 @@ void PDFLinkedWorkbookController::setLink(const pdf::PDFLinkedWorkbookSettings& 
         return;
     }
 
+    // The user has chosen the workbook, so there is nothing to ask when the document is saved
+    const QString documentFileName = m_programController->getOriginalFileName();
+    m_unsavedDocumentWorkbook = documentFileName.isEmpty() ? settings.fileName : QString();
+    if (settings.isValid() && !documentFileName.isEmpty())
+    {
+        setWorkbookConfirmed(documentFileName, settings.fileName);
+    }
+
     pdf::PDFDocumentModifier modifier(document);
-    pdf::PDFLinkedWorkbook::setLink(modifier.getBuilder(), settings, m_programController->getOriginalFileName());
+    pdf::PDFLinkedWorkbook::setLink(modifier.getBuilder(), settings, documentFileName);
     modifier.markAnnotationsChanged();
     if (modifier.finalize())
     {
         m_programController->onDocumentModified(pdf::PDFModifiedDocument(modifier.getDocument(), m_programController->getOptionalContentActivity(), modifier.getFlags()));
     }
     updateActions();
+}
+
+bool PDFLinkedWorkbookController::isWorkbookConfirmed(const QString& documentFileName, const QString& workbookFileName)
+{
+    return PDFLinkedWorkbookControllerHelper::getConfirmed().contains(PDFLinkedWorkbookControllerHelper::getKey(documentFileName, workbookFileName));
+}
+
+void PDFLinkedWorkbookController::setWorkbookConfirmed(const QString& documentFileName, const QString& workbookFileName)
+{
+    const QString key = PDFLinkedWorkbookControllerHelper::getKey(documentFileName, workbookFileName);
+    QStringList confirmed = PDFLinkedWorkbookControllerHelper::getConfirmed();
+    if (confirmed.contains(key))
+    {
+        return;
+    }
+
+    confirmed << key;
+    while (confirmed.size() > PDFLinkedWorkbookControllerHelper::MAXIMAL_CONFIRMED_COUNT)
+    {
+        confirmed.removeFirst();
+    }
+
+    QSettings settings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName());
+    settings.setValue(QLatin1String(PDFLinkedWorkbookControllerHelper::SETTINGS_KEY), confirmed);
+}
+
+bool PDFLinkedWorkbookController::confirmWorkbook(const QString& documentFileName, const QString& workbookFileName)
+{
+    if (isWorkbookConfirmed(documentFileName, workbookFileName))
+    {
+        return true;
+    }
+
+    bool isConfirmed = !m_unsavedDocumentWorkbook.isEmpty() && QDir::cleanPath(m_unsavedDocumentWorkbook) == QDir::cleanPath(workbookFileName);
+    if (!isConfirmed && m_confirmationHandler)
+    {
+        isConfirmed = m_confirmationHandler(workbookFileName);
+    }
+    else if (!isConfirmed)
+    {
+        QMessageBox messageBox(QMessageBox::Question, tr("Linked Workbook"),
+                               tr("This document is linked to an Excel workbook, and you have not used this document with it on this computer yet:\n\n%1\n\n"
+                                  "Write the takeoff of this document into the workbook now and each time it is saved?").arg(QDir::toNativeSeparators(workbookFileName)),
+                               QMessageBox::Yes | QMessageBox::No, m_dialogParent);
+        messageBox.setTextFormat(Qt::PlainText);
+        messageBox.setInformativeText(tr("Choose No if the document is a copy, or if it comes from somebody else. Use Linked Workbook on the Measure tab to choose another workbook."));
+        messageBox.setDefaultButton(QMessageBox::No);
+        isConfirmed = messageBox.exec() == QMessageBox::Yes;
+    }
+
+    if (isConfirmed)
+    {
+        setWorkbookConfirmed(documentFileName, workbookFileName);
+    }
+    return isConfirmed;
 }
 
 bool PDFLinkedWorkbookController::updateWorkbook(QString* errorMessage)
@@ -332,6 +419,11 @@ void PDFLinkedWorkbookController::showDialog()
     {
         setLink(newSettings);
     }
+    else if (!documentFileName.isEmpty())
+    {
+        setWorkbookConfirmed(documentFileName, newSettings.fileName);
+    }
+    m_refusedWorkbooks.removeAll(PDFLinkedWorkbookControllerHelper::getKey(documentFileName, newSettings.fileName));
 
     QString errorMessage;
     const bool updated = pdf::PDFLinkedWorkbook::write(m_programController->getDocument(), documentFileName, newSettings.fileName, &errorMessage);
@@ -344,6 +436,20 @@ void PDFLinkedWorkbookController::onDocumentSaved(QString fileName)
     const pdf::PDFLinkedWorkbookSettings settings = pdf::PDFLinkedWorkbook::getLink(document, fileName);
     if (!settings.isValid() || !settings.updateOnSave)
     {
+        return;
+    }
+
+    const QString key = PDFLinkedWorkbookControllerHelper::getKey(fileName, settings.fileName);
+    if (m_refusedWorkbooks.contains(key))
+    {
+        return;
+    }
+
+    if (!confirmWorkbook(fileName, settings.fileName))
+    {
+        // Do not ask again each time the document is saved
+        m_refusedWorkbooks << key;
+        Q_EMIT statusMessageRequested(tr("The linked workbook %1 was not updated.").arg(QFileInfo(settings.fileName).fileName()), 5000);
         return;
     }
 
@@ -360,6 +466,13 @@ void PDFLinkedWorkbookController::onUpdateTriggered()
         showDialog();
         return;
     }
+
+    const QString documentFileName = m_programController->getOriginalFileName();
+    if (!confirmWorkbook(documentFileName, settings.fileName))
+    {
+        return;
+    }
+    m_refusedWorkbooks.removeAll(PDFLinkedWorkbookControllerHelper::getKey(documentFileName, settings.fileName));
 
     QString errorMessage;
     const bool updated = updateWorkbook(&errorMessage);

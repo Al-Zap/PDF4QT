@@ -46,6 +46,11 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFAgentEditor
 
     /// Applies the finalized modification to the editor (one step of the undo history)
     std::function<void(PDFDocumentModifier&)> applyModification;
+
+    /// Asks the user, if the agent can use a file (files on another computer), and if
+    /// it can replace an existing file. Nothing is asked, when the functions are not set.
+    std::function<bool(const QString& fileName)> confirmFileAccess;
+    std::function<bool(const QString& fileName)> confirmOverwrite;
 };
 
 /// Tools of the agent connection, which change the markups of the document

@@ -74,6 +74,8 @@ private slots:
     void existingFormIsKept();
     void detectorLabelColumn();
     void detectorPrimitives();
+    void detectorTransformedContent_data();
+    void detectorTransformedContent();
     void detectorDocument();
     void detectorSkipsExistingFields();
     void propertiesDialog();
@@ -1142,6 +1144,76 @@ void FormDesignerTest::detectorPrimitives()
         QVERIFY2(!design.rect.intersects(QRectF(50, 199, 110, 14)), qPrintable(design.name));
     }
     QCOMPARE(designs.size(), size_t(8));
+}
+
+void FormDesignerTest::detectorTransformedContent_data()
+{
+    QTest::addColumn<QByteArray>("transformation");
+    QTest::addColumn<bool>("isTextFlipped");
+
+    QTest::newRow("shifted") << QByteArray("1 0 0 1 40 30 cm") << false;
+    QTest::newRow("scaled") << QByteArray("0.1 0 0 0.1 0 0 cm 10 0 0 10 400 300 cm") << false;
+    QTest::newRow("flipped") << QByteArray("0.75 0 0 -0.75 0 792 cm") << true;
+}
+
+void FormDesignerTest::detectorTransformedContent()
+{
+    QFETCH(QByteArray, transformation);
+    QFETCH(bool, isTextFlipped);
+
+    // Many programs scale or flip the whole page, the fields must be found at the drawn places
+    const QByteArray text = isTextFlipped ? QByteArray("BT /F1 10 Tf 1 0 0 -1 %1 %2 Tm (%3) Tj ET\n") : QByteArray("BT /F1 10 Tf 1 0 0 1 %1 %2 Tm (%3) Tj ET\n");
+    auto drawText = [&text](int x, int y, const char* string) { return QString::fromLatin1(text).arg(x).arg(y).arg(QLatin1String(string)).toLatin1(); };
+
+    const QByteArray content = transformation + "\n" + drawText(50, 600, "Name:") + "0.5 w 90 " + (isTextFlipped ? "602" : "598") + " m 300 " + (isTextFlipped ? "602" : "598") + " l S\n" +
+                               drawText(66, 502, "Approved") + "50 500 12 12 re S\n";
+
+    QTransform matrix;
+    if (isTextFlipped)
+    {
+        matrix = QTransform(0.75, 0, 0, -0.75, 0, 792);
+    }
+    else
+    {
+        matrix = QTransform::fromTranslate(40, 30);
+    }
+
+    PDFDocument document = createDocument(1, content);
+
+    PDFCMSGeneric cms;
+    PDFFontCache fontCache(DEFAULT_FONT_CACHE_LIMIT, DEFAULT_REALIZED_FONT_CACHE_LIMIT);
+    PDFICCProfileCache iccProfileCache;
+    PDFOptionalContentActivity activity(&document, OCUsage::View, nullptr);
+    PDFModifiedDocument modifiedDocument(&document, &activity);
+    fontCache.setDocument(modifiedDocument);
+    iccProfileCache.setDocument(modifiedDocument);
+    fontCache.setCacheShrinkEnabled(nullptr, false);
+
+    const std::vector<PDFFormFieldDesign> designs = PDFFormFieldDetector::detect(&document, 0, &fontCache, &iccProfileCache, &cms, &activity, PDFMeshQualitySettings());
+
+    QRectF nameRect;
+    QRectF approvedRect;
+    for (const PDFFormFieldDesign& design : designs)
+    {
+        if (design.name == "Name")
+        {
+            nameRect = design.rect;
+        }
+        else if (design.name == "Approved")
+        {
+            approvedRect = design.rect;
+        }
+    }
+
+    // Text field stands on the line, the check box is in the drawn box
+    const QRectF line = matrix.mapRect(QRectF(90, isTextFlipped ? 602 : 598, 210, 0.01));
+    QVERIFY(nameRect.isValid());
+    QVERIFY2(qAbs(nameRect.top() - line.center().y()) < 4.0, qPrintable(QString::number(nameRect.top())));
+    QVERIFY2(nameRect.left() > line.left() - 3.0 && nameRect.right() < line.right() + 3.0 && nameRect.width() > line.width() * 0.8, qPrintable(QString::number(nameRect.width())));
+
+    const QRectF box = matrix.mapRect(QRectF(50, 500, 12, 12));
+    QVERIFY(approvedRect.isValid());
+    QVERIFY(box.adjusted(-2, -2, 2, 2).contains(approvedRect));
 }
 
 void FormDesignerTest::detectorDocument()

@@ -25,7 +25,13 @@
 #include "pdfdocumentbuilder.h"
 #include "pdfpainterutils.h"
 #include "pdfoptimizer.h"
+#include "pdfformfieldformat.h"
 #include "pdfdbgheap.h"
+
+#include <QFont>
+#include <QPainter>
+#include <QTextLayout>
+#include <QFontMetricsF>
 
 #include <algorithm>
 #include <limits>
@@ -34,6 +40,307 @@
 
 namespace pdf
 {
+
+/// Drawing of the values of the text and choice fields without the form editors of the widgets
+/// (batch processing, command line tool). The result corresponds to the drawing of the editors,
+/// when the field is not being edited.
+class PDFFormFieldValuePainter
+{
+public:
+    PDFFormFieldValuePainter() = delete;
+
+    static void draw(const PDFFormManager* formManager, const PDFFormField* formField, AnnotationDrawParameters& parameters);
+
+private:
+    struct Style
+    {
+        QFont font;
+        QColor color = Qt::black;
+        Qt::Alignment alignment = Qt::AlignLeft;
+        bool isAutomaticFontSize = false;
+    };
+
+    static void drawText(const PDFFormFieldText* formField, PDFFormField::FieldFlags flags, QString text, Style style, QRectF rectangle, QPainter* painter);
+    static void drawTextLayout(const QString& text, const Style& style, bool isMultiline, QRectF rectangle, QPainter* painter);
+    static void drawComb(const QString& text, const Style& style, int cellCount, QRectF rectangle, QPainter* painter);
+    static void drawListBox(const PDFDocument* document, const PDFFormFieldChoice* formField, Style style, QRectF rectangle, const PDFColorConvertor& colorConvertor, QPainter* painter);
+
+    /// Returns the action of the widget, or of the field (it is inherited from the parent fields)
+    static const PDFAction* getAction(const PDFFormField* formField, PDFObjectReference widget, PDFAnnotationAdditionalActions::Action actionType);
+
+    static void setFontSize(Style& style, PDFReal fontSize);
+};
+
+const PDFAction* PDFFormFieldValuePainter::getAction(const PDFFormField* formField, PDFObjectReference widget, PDFAnnotationAdditionalActions::Action actionType)
+{
+    for (const PDFFormWidget& formWidget : formField->getWidgets())
+    {
+        if (formWidget.getWidget() == widget)
+        {
+            if (const PDFAction* action = formWidget.getAction(actionType))
+            {
+                return action;
+            }
+        }
+    }
+
+    for (const PDFFormField* field = formField; field; field = field->getParentField())
+    {
+        if (const PDFAction* action = field->getAction(actionType))
+        {
+            return action;
+        }
+    }
+
+    return nullptr;
+}
+
+void PDFFormFieldValuePainter::setFontSize(Style& style, PDFReal fontSize)
+{
+    style.font.setPixelSize(qMax(1, qCeil(fontSize)));
+}
+
+void PDFFormFieldValuePainter::draw(const PDFFormManager* formManager, const PDFFormField* formField, AnnotationDrawParameters& parameters)
+{
+    const PDFDocument* document = formManager->getDocument();
+    if (!document || !formField || !parameters.annotation || !parameters.painter)
+    {
+        return;
+    }
+
+    const PDFFormFieldText* textField = dynamic_cast<const PDFFormFieldText*>(formField);
+    const PDFFormFieldChoice* choiceField = dynamic_cast<const PDFFormFieldChoice*>(formField);
+    const QRectF rectangle = parameters.annotation->getRectangle().normalized();
+    if ((!textField && !choiceField) || rectangle.isEmpty())
+    {
+        return;
+    }
+
+    QByteArray defaultAppearanceString = textField ? textField->getDefaultAppearance() : choiceField->getDefaultAppearance();
+    if (defaultAppearanceString.isEmpty())
+    {
+        defaultAppearanceString = formManager->getForm()->getDefaultAppearance().value_or(QByteArray());
+    }
+    const PDFAnnotationDefaultAppearance defaultAppearance = PDFAnnotationDefaultAppearance::parse(defaultAppearanceString);
+
+    Style style;
+    style.font = QFont(QString::fromLatin1(defaultAppearance.getFontName()));
+    style.font.setHintingPreference(QFont::PreferNoHinting);
+    style.font.setStyleStrategy(QFont::ForceOutline);
+    style.isAutomaticFontSize = qFuzzyIsNull(defaultAppearance.getFontSize());
+    style.alignment = formManager->getForm()->getDefaultAlignment();
+    setFontSize(style, style.isAutomaticFontSize ? (rectangle.height() - 4.0) * 0.7 : defaultAppearance.getFontSize());
+
+    if (textField && (textField->getAlignment() & Qt::AlignHorizontal_Mask))
+    {
+        style.alignment = textField->getAlignment();
+    }
+
+    if (defaultAppearance.getFontColor().isValid())
+    {
+        style.color = defaultAppearance.getFontColor();
+    }
+
+    PDFDocumentDataLoaderDecorator loader(document);
+    PDFPainterStateGuard guard(parameters.painter);
+    parameters.boundingRectangle = rectangle;
+    parameters.painter->setClipRect(rectangle, Qt::IntersectClip);
+
+    // Origin is the upper left corner of the field, y axis goes down
+    parameters.painter->translate(rectangle.left(), rectangle.bottom());
+    parameters.painter->scale(1.0, -1.0);
+    const QRectF fieldRectangle(0.0, 0.0, rectangle.width(), rectangle.height());
+
+    if (choiceField && choiceField->isListBox())
+    {
+        if (style.isAutomaticFontSize)
+        {
+            setFontSize(style, qMax<PDFReal>(rectangle.height() / qMax<size_t>(choiceField->getOptions().size(), 1), 12.0));
+        }
+
+        style.color = parameters.colorConvertor.convert(style.color, false, true);
+        drawListBox(document, choiceField, style, fieldRectangle, parameters.colorConvertor, parameters.painter);
+        return;
+    }
+
+    QString text = loader.readTextString(formField->getValue(), QString());
+    if (choiceField)
+    {
+        // Value of the field is the export value of the option
+        const PDFFormFieldChoice::Options& options = choiceField->getOptions();
+        auto it = std::find_if(options.cbegin(), options.cend(), [&text](const PDFFormFieldChoice::Option& option) { return option.exportString == text; });
+        if (it != options.cend() && !it->userString.isEmpty())
+        {
+            text = it->userString;
+        }
+    }
+    else
+    {
+        const PDFObjectReference widget = parameters.annotation->getSelfReference();
+        const PDFFormFieldFormat format = PDFFormFieldFormat::parse(getAction(formField, widget, PDFAnnotationAdditionalActions::FormFieldFormatted));
+        if (format.isFormat())
+        {
+            PDFFormFieldFormat::FormattedText formattedText = format.format(text);
+            text = formattedText.text;
+
+            if (formattedText.textColor.isValid())
+            {
+                style.color = formattedText.textColor;
+            }
+        }
+        else
+        {
+            text = PDFFormFieldFormat::parse(getAction(formField, widget, PDFAnnotationAdditionalActions::FormFieldModified)).getEditText(text);
+        }
+    }
+
+    style.color = parameters.colorConvertor.convert(style.color, false, true);
+    drawText(textField, formManager->getEffectiveFieldFlags(formField), text, style, fieldRectangle, parameters.painter);
+}
+
+void PDFFormFieldValuePainter::drawText(const PDFFormFieldText* formField, PDFFormField::FieldFlags flags, QString text, Style style, QRectF rectangle, QPainter* painter)
+{
+    const bool isPassword = formField && flags.testFlag(PDFFormField::Password);
+    const bool isMultiline = formField && flags.testFlag(PDFFormField::Multiline);
+    const PDFInteger maximalLength = formField ? formField->getTextMaximalLength() : 0;
+    const bool isComb = formField && maximalLength > 0 && flags.testFlag(PDFFormField::Comb) && !isMultiline && !isPassword && !flags.testFlag(PDFFormField::FileSelect);
+
+    text.replace(QLatin1String("\r\n"), QLatin1String("\n"));
+    text.replace(QChar('\r'), QChar('\n'));
+    text.replace(QChar('\n'), isMultiline ? QChar(QChar::LineSeparator) : QChar(' '));
+
+    if (isPassword)
+    {
+        text = QString(text.size(), QChar('*'));
+    }
+
+    if (isComb)
+    {
+        drawComb(text, style, int(qMin<PDFInteger>(maximalLength, 10000)), rectangle, painter);
+        return;
+    }
+
+    if (style.isAutomaticFontSize)
+    {
+        if (isMultiline)
+        {
+            setFontSize(style, qMin(style.font.pixelSize(), 12));
+        }
+        else
+        {
+            // Text of a single line is shrunk to the width of the field
+            const PDFReal textWidth = QFontMetricsF(style.font).horizontalAdvance(text);
+            if (textWidth > rectangle.width())
+            {
+                style.font.setPixelSize(qMax(1, qFloor(style.font.pixelSize() * rectangle.width() / textWidth)));
+            }
+        }
+    }
+
+    drawTextLayout(text, style, isMultiline, rectangle, painter);
+}
+
+void PDFFormFieldValuePainter::drawTextLayout(const QString& text, const Style& style, bool isMultiline, QRectF rectangle, QPainter* painter)
+{
+    QTextOption option(style.alignment);
+    option.setWrapMode(isMultiline ? QTextOption::WrapAtWordBoundaryOrAnywhere : QTextOption::NoWrap);
+    option.setUseDesignMetrics(true);
+
+    QTextLayout layout(text, style.font);
+    layout.setTextOption(option);
+    layout.beginLayout();
+
+    PDFReal position = 0.0;
+    for (QTextLine line = layout.createLine(); line.isValid(); line = layout.createLine())
+    {
+        position += line.leading();
+        line.setLineWidth(rectangle.width());
+        line.setPosition(QPointF(0.0, position));
+        position += line.height();
+    }
+    layout.endLayout();
+
+    // Single line is centered vertically
+    const PDFReal offset = isMultiline ? 0.0 : (rectangle.height() - position) * 0.5;
+    painter->setPen(style.color);
+    layout.draw(painter, QPointF(0.0, offset));
+}
+
+void PDFFormFieldValuePainter::drawComb(const QString& text, const Style& style, int cellCount, QRectF rectangle, QPainter* painter)
+{
+    // Characters of the text (a character can consist of more code units)
+    QTextLayout layout(text, style.font);
+    QStringList characters;
+    for (int position = 0; position < text.size() && characters.size() < cellCount;)
+    {
+        const int nextPosition = layout.nextCursorPosition(position, QTextLayout::SkipCharacters);
+        if (nextPosition <= position)
+        {
+            break;
+        }
+        characters << text.mid(position, nextPosition - position);
+        position = nextPosition;
+    }
+
+    const int emptyCellCount = cellCount - int(characters.size());
+    int cellOffset = 0;
+    if (style.alignment.testFlag(Qt::AlignRight))
+    {
+        cellOffset = emptyCellCount;
+    }
+    else if (style.alignment.testFlag(Qt::AlignHCenter))
+    {
+        cellOffset = emptyCellCount / 2;
+    }
+
+    const PDFReal cellWidth = rectangle.width() / cellCount;
+    QRectF cellRectangle(cellWidth * cellOffset, 0.0, cellWidth, rectangle.height());
+    painter->setFont(style.font);
+    painter->setPen(style.color);
+    for (const QString& character : std::as_const(characters))
+    {
+        painter->drawText(cellRectangle, Qt::AlignCenter, character);
+        cellRectangle.translate(cellWidth, 0.0);
+    }
+}
+
+void PDFFormFieldValuePainter::drawListBox(const PDFDocument* document, const PDFFormFieldChoice* formField, Style style, QRectF rectangle, const PDFColorConvertor& colorConvertor, QPainter* painter)
+{
+    PDFDocumentDataLoaderDecorator loader(document);
+    const PDFFormFieldChoice::Options& options = formField->getOptions();
+    const std::vector<PDFInteger> selectedIndices = loader.readIntegerArray(formField->getSelection());
+
+    QStringList selectedValues;
+    const PDFObject& value = document->getObject(formField->getValue());
+    if (value.isArray())
+    {
+        selectedValues = loader.readTextStringList(value);
+    }
+    else if (value.isString())
+    {
+        selectedValues << loader.readTextString(value, QString());
+    }
+
+    const QColor highlightColor = colorConvertor.convert(QColor(153, 193, 218), false, false);
+    const PDFReal lineSpacing = qMax<PDFReal>(QFontMetricsF(style.font).lineSpacing(), 1.0);
+    painter->setFont(style.font);
+    painter->setPen(style.color);
+
+    QRectF lineRectangle(0.0, 0.0, rectangle.width(), lineSpacing);
+    for (size_t i = size_t(qMax<PDFInteger>(formField->getTopIndex(), 0)); i < options.size() && lineRectangle.top() < rectangle.height(); ++i)
+    {
+        const PDFFormFieldChoice::Option& option = options[i];
+        const bool isSelected = selectedIndices.empty() ? selectedValues.contains(option.exportString) || selectedValues.contains(option.userString)
+                                                        : std::find(selectedIndices.cbegin(), selectedIndices.cend(), PDFInteger(i)) != selectedIndices.cend();
+        if (isSelected)
+        {
+            painter->fillRect(lineRectangle, highlightColor);
+        }
+
+        painter->drawText(lineRectangle, style.alignment | Qt::TextSingleLine, option.userString);
+        lineRectangle.translate(0.0, lineSpacing);
+    }
+}
 
 PDFForm PDFForm::parse(const PDFDocument* document, PDFObject object)
 {
@@ -80,6 +387,12 @@ PDFForm PDFForm::parse(const PDFDocument* document, PDFObject object)
             for (PDFObjectReference annotationReference : page->getAnnotations())
             {
                 const PDFDictionary* annotationDictionary = document->getDictionaryFromObject(document->getObjectByReference(annotationReference));
+
+                if (!annotationDictionary)
+                {
+                    // Annotation is missing in the document
+                    continue;
+                }
 
                 if (form.m_widgetToFormField.count(annotationReference))
                 {
@@ -224,7 +537,14 @@ void PDFFormField::modify(const std::function<void (PDFFormField*)>& functor)
 
 PDFFormFieldPointer PDFFormField::parse(const PDFObjectStorage* storage, PDFObjectReference reference, PDFFormField* parentField)
 {
+    std::set<PDFObjectReference> parsedFields;
+    return parseImpl(storage, reference, parentField, parsedFields, 0);
+}
+
+PDFFormFieldPointer PDFFormField::parseImpl(const PDFObjectStorage* storage, PDFObjectReference reference, PDFFormField* parentField, std::set<PDFObjectReference>& parsedFields, size_t depth)
+{
     PDFFormFieldPointer result;
+    parsedFields.insert(reference);
 
     if (const PDFDictionary* fieldDictionary = storage->getDictionaryFromObject(storage->getObjectByReference(reference)))
     {
@@ -453,7 +773,10 @@ PDFFormFieldPointer PDFFormField::parse(const PDFObjectStorage* storage, PDFObje
                     if (isField)
                     {
                         // This is form field (potentially merged with widget)
-                        formField->m_childFields.emplace_back(PDFFormField::parse(storage, kid, formField));
+                        if (depth < MAXIMAL_DEPTH && !parsedFields.count(kid))
+                        {
+                            formField->m_childFields.emplace_back(parseImpl(storage, kid, formField, parsedFields, depth + 1));
+                        }
                     }
                     else if (isWidget)
                     {
@@ -1471,9 +1794,9 @@ bool PDFFormManager::isEditorDrawEnabled(const PDFFormField* formField) const
 
 void PDFFormManager::drawFormField(const PDFFormField* formField, AnnotationDrawParameters& parameters, bool edit) const
 {
-    Q_UNUSED(formField);
-    Q_UNUSED(parameters);
+    // There are no editors here, the values of the fields are always just drawn
     Q_UNUSED(edit);
+    PDFFormFieldValuePainter::draw(this, formField, parameters);
 }
 
 void PDFFormManager::updateFieldValues()

@@ -32,6 +32,8 @@
 #include "pdfannotation.h"
 #include "pdfannotationmanipulator.h"
 #include "pdfmarkupslist.h"
+#include "pdfmarkupcolumns.h"
+#include "pdftakeoffruns.h"
 
 #include <QPainterPath>
 #include <QUuid>
@@ -803,6 +805,53 @@ public:
         }
 
         return result;
+    }
+
+    /// Returns the cutouts of an area cut to its part: the parts of the cutouts
+    /// lying in the part, transformed by the matrix. The cutouts of the whole
+    /// area subtracted from each of its parts would be subtracted more times.
+    /// \param cutouts Cutouts of the area
+    /// \param part Points of the part of the area
+    /// \param matrix Transformation of the result
+    static std::vector<std::vector<QPointF>> clipCutouts(const std::vector<std::vector<QPointF>>& cutouts, const std::vector<QPointF>& part, const QTransform& matrix)
+    {
+        std::vector<std::vector<QPointF>> result;
+        const QPolygonF region(QList<QPointF>(part.begin(), part.end()));
+        for (const std::vector<QPointF>& cutout : cutouts)
+        {
+            for (std::vector<QPointF>& clipped : clipPolygon(cutout, region))
+            {
+                for (QPointF& point : clipped)
+                {
+                    point = matrix.map(point);
+                }
+                result.push_back(std::move(clipped));
+            }
+        }
+        return result;
+    }
+
+    /// Quantities, which a markup has once as a whole, are switched off for a further
+    /// part of the markup: the homerun and the extra drops of a run and the numbers
+    /// typed into the summed custom columns (extra length, hours of the markup).
+    /// Values, by which the measured quantity is multiplied (depth, conductors),
+    /// and texts stay in each part.
+    /// \param builder Builder with the part
+    /// \param annotation Part of the markup
+    /// \param columns Custom columns of the markups
+    static void clearQuantitiesOfWholeMarkup(PDFDocumentBuilder* builder, PDFObjectReference annotation, const PDFMarkupColumns& columns)
+    {
+        PDFTakeoffRuns::clearQuantitiesOfWholeRun(builder, annotation);
+
+        const PDFMarkupColumnSet::Values values = PDFMarkupColumnSet::getValues(builder->getStorage(), annotation);
+        for (const PDFMarkupColumn& column : columns)
+        {
+            const bool isSummedNumber = column.type == PDFMarkupColumnType::Number && column.total == PDFMarkupColumnTotal::Sum;
+            if (isSummedNumber && (values.count(column.id) || !column.defaultValue.trimmed().isEmpty()))
+            {
+                PDFMarkupColumnSet::setValue(builder, annotation, column.id, QStringLiteral("0"));
+            }
+        }
     }
 
     /// Returns index of the sheet, whose region contains the point, or -1
@@ -2243,6 +2292,7 @@ PDFSheetStitchWriteBack PDFSheetStitch::writeBack(const PDFDocument* stitchedDoc
 
     // 2) Markups of the stitched page are copied to the sheets
     std::set<PDFInteger> changedPages;
+    const PDFMarkupColumns columns = PDFMarkupColumnSet::getColumns(stitchedDocument);
     const PDFMarkupsListItems items = PDFMarkupsList::collect(stitchedDocument);
     for (const PDFMarkupsListItem& item : items)
     {
@@ -2365,6 +2415,22 @@ PDFSheetStitchWriteBack PDFSheetStitch::writeBack(const PDFDocument* stitchedDoc
             PDFAnnotationManipulator::transformAnnotation(builder, copy, toSheet);
             if (!piece.points.empty())
             {
+                // Each part of an area has only its parts of the cutouts (islands). With all
+                // the cutouts of the area in each part an island would be subtracted from
+                // the area once for each sheet. The cutouts are set before the points:
+                // the area with less cutouts is never negative, so the measured value
+                // in the text is followed in both steps.
+                if (isPolygon && polygonalAnnotation && !polygonalAnnotation->getCutouts().empty())
+                {
+                    PDFAnnotationManipulator::setCutouts(builder, copy, PDFSheetStitchHelper::clipCutouts(polygonalAnnotation->getCutouts(), piece.points, toSheet));
+                }
+
+                // The homerun of a run and other quantities of the whole markup belong to its first part
+                if (&piece != &pieces.front())
+                {
+                    PDFSheetStitchHelper::clearQuantitiesOfWholeMarkup(builder, copy, columns);
+                }
+
                 // A part of three points of a measured polyline is still a length, not an angle
                 if (isLengthPolyline && piece.points.size() == 3)
                 {

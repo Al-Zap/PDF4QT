@@ -25,6 +25,7 @@
 #include "pdfstartpagewidget.h"
 #include "pdfpolecountsdialog.h"
 #include "pdfplansetwidget.h"
+#include "pdflongoperation.h"
 #include "pdfmarkupslistwidget.h"
 #include "pdfestimatelibrarydialog.h"
 #include "pdfestimateworksheetdialog.h"
@@ -2077,7 +2078,7 @@ QString PDFEstimatorMainWindow::getEstimateLibraryFileName() const
 
 void PDFEstimatorMainWindow::closeEvent(QCloseEvent* event)
 {
-    if (!askToSaveChanges())
+    if (pdf::PDFLongOperation::isAnyRunning() || !askToSaveChanges())
     {
         event->ignore();
         return;

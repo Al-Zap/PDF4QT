@@ -21,7 +21,9 @@
 // SOFTWARE.
 
 
+#include "pdfpagetransform.h"
 #include "pdfredact.h"
+#include "pdfvectorsnapshot.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfdocumentreader.h"
 #include "pdfdocumentwriter.h"
@@ -80,6 +82,9 @@ private slots:
     void test_no_marks();
     void test_write_read_round_trip();
     void test_secret_not_in_written_file();
+    void test_shared_drawing_of_cropped_page();
+    void test_application_data_and_xfa_removed();
+    void test_snapshots_reported();
 
     // Command line
     void test_pdftool();
@@ -1375,6 +1380,82 @@ void RedactTest::test_secret_not_in_written_file()
     QVERIFY(!written.contains("OCRSECRET"));
     QVERIFY(!documentContains(readDocument, "FORMSECRET"));
     QVERIFY(!documentContains(readDocument, "OCRSECRET"));
+}
+
+void RedactTest::test_shared_drawing_of_cropped_page()
+{
+    TestDocument test = createTestDocument();
+    const QRectF form = getWordBoundingBox(test.document, 0, "FORMSECRET");
+
+    // Detail page without the secret shares the drawing of the sheet, which holds it
+    pdf::PDFPageTransform::Result cropped = pdf::PDFPageTransform::cropAsNewPage(&test.document, 0, QRectF(50, 600, 400, 150), "Detail");
+    QVERIFY2(cropped.isSuccess(), qPrintable(cropped.errorMessage));
+    QCOMPARE(cropped.document->getCatalog()->getPageCount(), size_t(3));
+
+    pdf::PDFRedact::Statistics statistics;
+    pdf::PDFDocument redacted = redact(addMarks(*cropped.document, 0, { form }), Qt::black, pdf::PDFRedact::KeepDocumentData, &statistics);
+    QCOMPARE(statistics.pageCount, 2);
+    QCOMPARE(statistics.sharedDrawingPageCount, 1);
+    QVERIFY(!documentContains(redacted, "FORMSECRET"));
+    QVERIFY(getPageText(redacted, 1).contains("Public line stays"));
+    QVERIFY(getPageText(redacted, 2).contains("Page two untouched"));
+
+    // The sheet is leveled after the crop, so the drawing has another position on
+    // each of the pages. Only the marked text is removed from both of them.
+    pdf::PDFPageTransform::Result leveled = pdf::PDFPageTransform::level(cropped.document.data(), 0, QPointF(100, 100), QPointF(500, 130));
+    QVERIFY2(leveled.isSuccess(), qPrintable(leveled.errorMessage));
+
+    const QRectF detailWord = getWordBoundingBox(*leveled.document, 1, "Smith");
+    QVERIFY(detailWord.isValid());
+    redacted = redact(addMarks(*leveled.document, 1, { detailWord }), Qt::black, pdf::PDFRedact::KeepDocumentData, &statistics);
+    QCOMPARE(statistics.sharedDrawingPageCount, 1);
+    for (pdf::PDFInteger pageIndex : { 0, 1 })
+    {
+        const QString text = getPageText(redacted, pageIndex);
+        QVERIFY(!text.contains("Smith"));
+        QVERIFY(text.contains("John"));
+        QVERIFY(text.contains("Public line stays"));
+    }
+}
+
+void RedactTest::test_application_data_and_xfa_removed()
+{
+    TestDocument test = createTestDocument();
+    pdf::PDFDocumentBuilder builder(&test.document);
+    const pdf::PDFObjectReference recognizedText = builder.addObject(createStream({ }, "RECOGNIZEDSECRET"));
+    const pdf::PDFObject pieceInfo = createDictionary({ { "PDF4QT_OCR", createDictionary({ { "Private", pdf::PDFObject::createReference(recognizedText) } }) } });
+    builder.mergeTo(test.page1, createDictionary({ { "PieceInfo", pieceInfo } }));
+
+    const pdf::PDFObjectReference xfa = builder.addObject(createStream({ }, "<xfa>XFASECRET</xfa>"));
+    builder.mergeTo(builder.getCatalogReference(), createDictionary({ { "AcroForm", createDictionary({ { "XFA", pdf::PDFObject::createReference(xfa) } }) } }));
+    pdf::PDFDocument document = builder.build();
+    QVERIFY(documentContains(document, "RECOGNIZEDSECRET"));
+    QVERIFY(documentContains(document, "XFASECRET"));
+
+    pdf::PDFDocument redacted = redact(addMarks(document, 0, { getWordBoundingBox(document, 0, "FORMSECRET") }), Qt::black);
+    QVERIFY(!documentContains(redacted, "RECOGNIZEDSECRET"));
+    QVERIFY(!documentContains(redacted, "XFASECRET"));
+
+    // Fields outside of the marks are kept
+    QVERIFY(documentContains(redacted, "FIELDSECRET"));
+}
+
+void RedactTest::test_snapshots_reported()
+{
+    TestDocument test = createTestDocument();
+    const pdf::PDFDocument snapshot = pdf::PDFVectorSnapshot::createSnapshot(&test.document, 0, QRectF(50, 600, 400, 150), nullptr, false);
+    QVERIFY(pdf::PDFVectorSnapshot::isValid(snapshot));
+
+    pdf::PDFDocumentBuilder builder(&test.document);
+    QVERIFY(pdf::PDFVectorSnapshot::insertSnapshot(&builder, test.page2, snapshot, QPointF(300, 300), 0, 1.0, "Author").isValid());
+    pdf::PDFDocument document = builder.build();
+
+    pdf::PDFRedact::Statistics statistics;
+    redact(addMarks(document, 0, { getWordBoundingBox(document, 0, "FORMSECRET") }), Qt::black, pdf::PDFRedact::KeepDocumentData, &statistics);
+    QCOMPARE(statistics.snapshotCount, 1);
+
+    redact(addMarks(test.document, 0, { getWordBoundingBox(test.document, 0, "FORMSECRET") }), Qt::black, pdf::PDFRedact::KeepDocumentData, &statistics);
+    QCOMPARE(statistics.snapshotCount, 0);
 }
 
 void RedactTest::test_pdftool()

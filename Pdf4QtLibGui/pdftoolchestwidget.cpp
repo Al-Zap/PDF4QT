@@ -23,6 +23,8 @@
 
 #include "pdftoolchestwidget.h"
 #include "pdfbluebeam.h"
+#include "pdfannotation.h"
+#include "pdfannotationmanipulator.h"
 #include "pdfcustomstampdialog.h"
 #include "pdfsequencedialog.h"
 #include "pdfdocumentbuilder.h"
@@ -907,10 +909,26 @@ bool PDFToolChestWidget::activateItem(int index)
         return false;
     }
 
-    auto creator = [item](pdf::PDFDocumentBuilder* builder, pdf::PDFObjectReference page, pdf::PDFInteger pageIndex, QPointF center) -> std::vector<pdf::PDFObjectReference>
+    auto creator = [this, item](pdf::PDFDocumentBuilder* builder, pdf::PDFObjectReference page, pdf::PDFInteger pageIndex, QPointF center) -> std::vector<pdf::PDFObjectReference>
     {
-        Q_UNUSED(pageIndex);
-        return pdf::PDFToolChest::placeItem(builder, page, center, item, pdf::PDFAuthorSettings::getAuthorName());
+        const std::vector<pdf::PDFObjectReference> annotations = pdf::PDFToolChest::placeItem(builder, page, center, item, pdf::PDFAuthorSettings::getAuthorName());
+
+        bool isScaleMissing = false;
+        for (const pdf::PDFObjectReference& reference : annotations)
+        {
+            const pdf::PDFAnnotationPtr annotation = pdf::PDFAnnotation::parse(builder->getStorage(), reference);
+            if (pdf::PDFAnnotationManipulator::isScaledMeasurement(annotation.data()))
+            {
+                const pdf::PDFObject measure = m_measureProvider ? m_measureProvider(pageIndex, annotation->getRectangle().center()) : pdf::PDFObject();
+                isScaleMissing = !pdf::PDFAnnotationManipulator::setMeasure(builder, reference, measure) || isScaleMissing;
+            }
+        }
+
+        if (isScaleMissing)
+        {
+            Q_EMIT statusMessageRequested(tr("This sheet has no scale. '%1' is measured by the scale, with which it was saved to the tool chest.").arg(item.name), 15000);
+        }
+        return annotations;
     };
 
     // Preview at 2 pixels per point, but not larger than 1500 pixels

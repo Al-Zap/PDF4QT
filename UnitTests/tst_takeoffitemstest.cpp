@@ -1319,6 +1319,64 @@ void TakeoffItemsTest::estimateFormulas()
     QCOMPARE(badEstimate.unpricedCount, estimate.unpricedCount); // the row has its assembly, the error is a formula error
     QCOMPARE(badEstimate.formulaErrorCount, 1);
 
+    // A value, which is not filled in, is not priced as zero silently: the markup without
+    // the slack is an error of the line, the markup with it is priced
+    {
+        PDFTakeoffItem trenchWithSlack = trench;
+        trenchWithSlack.properties.push_back({ "Slack", QString(), "ft" });
+        PDFDocument slackDocument = document;
+        {
+            PDFDocumentBuilder assignBuilder(&slackDocument);
+            PDFTakeoffItems::assignItem(&assignBuilder, &slackDocument, { test.length, length2 }, trenchWithSlack);
+            slackDocument = assignBuilder.build();
+        }
+        {
+            PDFDocumentBuilder inputBuilder(&slackDocument);
+            PDFTakeoffItems::setInputs(&inputBuilder, &slackDocument, { length2 }, { { "Slack", "10", QString() } });
+            slackDocument = inputBuilder.build();
+        }
+        const PDFMarkupsListItems slackMarkups = PDFMarkupsList::collect(&slackDocument);
+
+        PDFEstimateLibrary slackLibrary = library;
+        PDFAssemblyComponent slackWire{ "wire", 1.0 };
+        slackWire.formula = "([LengthFt] + [Slack]) * 3";
+        slackLibrary.assemblies.front().components = { slackWire };
+        PDFEstimate slackEstimate = PDFEstimator::calculate(slackLibrary, slackMarkups);
+        auto slackLine = std::find_if(slackEstimate.lines.cbegin(), slackEstimate.lines.cend(), [](const PDFEstimateLine& line) { return line.takeoffLabel == "Trench"; });
+        QVERIFY(slackLine != slackEstimate.lines.cend() && slackLine->priced);
+        QVERIFY(qAbs(slackLine->quantity - 96.0) < 1e-6);
+        QCOMPARE(slackLine->formulaErrorCount, 1);
+        QVERIFY2(slackLine->note.contains("Slack"), qPrintable(slackLine->note));
+        QCOMPARE(slackEstimate.formulaErrorCount, 1);
+
+        // IfBlank says, that zero is meant
+        slackLibrary.assemblies.front().components.front().formula = "([LengthFt] + IfBlank([Slack], 0)) * 3";
+        slackEstimate = PDFEstimator::calculate(slackLibrary, slackMarkups);
+        slackLine = std::find_if(slackEstimate.lines.cbegin(), slackEstimate.lines.cend(), [](const PDFEstimateLine& line) { return line.takeoffLabel == "Trench"; });
+        QVERIFY(qAbs(slackLine->quantity - 102.0) < 1e-6);
+        QCOMPARE(slackLine->formulaErrorCount, 0);
+        QCOMPARE(slackEstimate.formulaErrorCount, 0);
+
+        // The slack of no markup: an unpriced line naming the value
+        slackLibrary.assemblies.front().components.front().formula = "[Slack] * 3";
+        {
+            PDFDocumentBuilder inputBuilder(&slackDocument);
+            PDFTakeoffItems::setInputs(&inputBuilder, &slackDocument, { length2 }, { { "Slack", QString(), QString() } });
+            slackDocument = inputBuilder.build();
+        }
+        slackEstimate = PDFEstimator::calculate(slackLibrary, PDFMarkupsList::collect(&slackDocument));
+        slackLine = std::find_if(slackEstimate.lines.cbegin(), slackEstimate.lines.cend(), [](const PDFEstimateLine& line) { return line.takeoffLabel == "Trench"; });
+        QVERIFY(!slackLine->priced);
+        QVERIFY2(slackLine->note.contains("Slack"), qPrintable(slackLine->note));
+        QCOMPARE(slackEstimate.formulaErrorCount, 1);
+
+        // A percentage in a formula: 10 % of the length and 5 ft for each run
+        slackLibrary.assemblies.front().components.front().formula = "[LengthFt] * 10% + 5";
+        slackEstimate = PDFEstimator::calculate(slackLibrary, slackMarkups);
+        slackLine = std::find_if(slackEstimate.lines.cbegin(), slackEstimate.lines.cend(), [](const PDFEstimateLine& line) { return line.takeoffLabel == "Trench"; });
+        QVERIFY(qAbs(slackLine->quantity - 12.4) < 1e-6);
+    }
+
     // Without the markups the formula uses the totals of the row: Ceil(24 / 10)
     const PDFEstimate rowEstimate = PDFEstimator::calculate(library, PDFMarkupsList::summarize(markups));
     auto rowCoupling = std::find_if(rowEstimate.lines.cbegin(), rowEstimate.lines.cend(), [](const PDFEstimateLine& line) { return line.itemId == "coupling"; });

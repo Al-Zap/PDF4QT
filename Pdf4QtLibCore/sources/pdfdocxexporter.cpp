@@ -187,7 +187,9 @@ private:
     int m_lastStyle = -1;
 };
 
-/// Paints the page without the text (graphics of the background picture)
+/// Paints the page without the exported text (graphics of the background picture).
+/// Characters, which are not exported as a text (vertical and angled labels, characters
+/// without unicode), are painted, otherwise they would be missing in the document.
 class PDFDocxGraphicsPainter : public PDFPainter
 {
     using BaseClass = PDFPainter;
@@ -195,9 +197,14 @@ class PDFDocxGraphicsPainter : public PDFPainter
 public:
     using BaseClass::BaseClass;
 
+    /// Sets the matrix, by which the text is exported (user space to points of the page)
+    void setPageMatrix(const QTransform& pageMatrix) { m_pageMatrix = pageMatrix; }
+
 protected:
-    virtual bool isContentKindSuppressed(ContentKind kind) const override { return kind == ContentKind::Text; }
-    virtual bool performTextCharacterDrawing(const PDFRealTextDrawInfo& info) override { Q_UNUSED(info); return true; }
+    virtual bool isTextCharacterSuppressed(const PDFTextCharacterInfo& info) const override;
+
+private:
+    QTransform m_pageMatrix;
 };
 
 /// Helper functions of the export
@@ -220,6 +227,19 @@ public:
 
     /// Appends text of the characters as runs into the paragraph
     static void appendRuns(PDFDocxParagraph& paragraph, const PDFDocxCharacter* begin, const PDFDocxCharacter* end, bool spaceAtStart);
+
+    /// Returns true, if the character is exported as a text. Only horizontal text (in the
+    /// visible page) is exported, rotated labels would be broken into single characters.
+    /// \param info Character
+    /// \param font Font of the character
+    /// \param pageMatrix Matrix from the user space to the points of the visible page
+    static bool isExportedCharacter(const PDFTextCharacterInfo& info, const PDFFont* font, const QTransform& pageMatrix);
+
+    /// Font size of the character in the points of the visible page
+    static PDFReal getFontSize(const PDFTextCharacterInfo& info, const PDFFont* font, const QTransform& matrix);
+
+    /// Line of the advance of the character in the points of the visible page
+    static QLineF getAdvanceLine(const PDFTextCharacterInfo& info, const QTransform& matrix);
 
     /// Returns true, if the character can be written into the XML
     static bool isValidCharacter(QChar character);
@@ -352,32 +372,22 @@ void PDFDocxTextCollector::performOutputCharacter(const PDFTextCharacterInfo& in
         return;
     }
 
-    // Matrix of the character maps to the user space of the page, page matrix
-    // then maps the user space to the visible page.
-    const QTransform matrix = info.matrix * m_pageMatrix;
-
-    // Only horizontal text (in the visible page) is exported, rotated
-    // labels would be broken into single characters.
-    const QLineF advanceLine = matrix.map(QLineF(QPointF(0.0, 0.0), QPointF(info.advance != 0.0 ? info.advance : 1.0, 0.0)));
-    PDFReal angle = advanceLine.angle();
-    if (angle > 180.0)
-    {
-        angle -= 360.0;
-    }
-
-    if (std::abs(angle) > 3.0)
+    if (!PDFDocxExporterHelper::isExportedCharacter(info, getGraphicState()->getTextFont().get(), m_pageMatrix))
     {
         m_spaceBefore = false;
         return;
     }
 
-    const QLineF fontLine = matrix.map(QLineF(QPointF(0.0, 0.0), QPointF(0.0, info.fontSize)));
+    // Matrix of the character maps to the user space of the page, page matrix
+    // then maps the user space to the visible page.
+    const QTransform matrix = info.matrix * m_pageMatrix;
+    const QLineF advanceLine = PDFDocxExporterHelper::getAdvanceLine(info, matrix);
 
     PDFDocxCharacter character;
     character.character = info.character;
     character.position = matrix.map(QPointF(0.0, 0.0));
     character.advance = info.advance != 0.0 ? advanceLine.length() : 0.0;
-    character.fontSize = fontLine.length();
+    character.fontSize = PDFDocxExporterHelper::getFontSize(info, getGraphicState()->getTextFont().get(), matrix);
     character.style = getCurrentStyle();
     character.spaceBefore = m_spaceBefore;
 
@@ -385,14 +395,48 @@ void PDFDocxTextCollector::performOutputCharacter(const PDFTextCharacterInfo& in
     character.invisible = renderingMode == TextRenderingMode::Invisible || renderingMode == TextRenderingMode::Clip;
 
     m_spaceBefore = false;
+    m_characters->push_back(character);
+}
 
-    if (character.fontSize < 0.5)
+bool PDFDocxGraphicsPainter::isTextCharacterSuppressed(const PDFTextCharacterInfo& info) const
+{
+    return PDFDocxExporterHelper::isExportedCharacter(info, getGraphicState()->getTextFont().get(), m_pageMatrix);
+}
+
+QLineF PDFDocxExporterHelper::getAdvanceLine(const PDFTextCharacterInfo& info, const QTransform& matrix)
+{
+    return matrix.map(QLineF(QPointF(0.0, 0.0), QPointF(info.advance != 0.0 ? info.advance : 1.0, 0.0)));
+}
+
+PDFReal PDFDocxExporterHelper::getFontSize(const PDFTextCharacterInfo& info, const PDFFont* font, const QTransform& matrix)
+{
+    PDFReal size = info.fontSize;
+    if (const PDFType3Font* type3Font = dynamic_cast<const PDFType3Font*>(font))
     {
-        // Text of zero size can't be read
-        return;
+        // Matrix of the character contains also the font matrix and the font size
+        const QTransform fontMatrix = type3Font->getFontMatrix();
+        const PDFReal scale = std::hypot(fontMatrix.m21(), fontMatrix.m22());
+        size = scale > 0.0 ? 1.0 / scale : 0.0;
+    }
+    return matrix.map(QLineF(QPointF(0.0, 0.0), QPointF(0.0, size))).length();
+}
+
+bool PDFDocxExporterHelper::isExportedCharacter(const PDFTextCharacterInfo& info, const PDFFont* font, const QTransform& pageMatrix)
+{
+    if (info.isVerticalWritingSystem || !isValidCharacter(info.character))
+    {
+        return false;
     }
 
-    m_characters->push_back(character);
+    const QTransform matrix = info.matrix * pageMatrix;
+    PDFReal angle = getAdvanceLine(info, matrix).angle();
+    if (angle > 180.0)
+    {
+        angle -= 360.0;
+    }
+
+    // Text of zero size can't be read
+    return std::abs(angle) <= 3.0 && getFontSize(info, font, matrix) >= 0.5;
 }
 
 bool PDFDocxExporterHelper::isValidCharacter(QChar character)
@@ -1730,6 +1774,7 @@ void PDFDocxExporterHelper::processPage(const PDFDocument* document,
             {
                 PDFDocxGraphicsPainter graphicsPainter(&painter, features, imageMatrix, page, document, fontCache, iccProfileCache, cms, optionalContentActivity, meshQualitySettings);
                 graphicsPainter.setOperationControl(operationControl);
+                graphicsPainter.setPageMatrix(pageMatrix);
                 graphicsPainter.processContents();
             }
 
@@ -1739,6 +1784,7 @@ void PDFDocxExporterHelper::processPage(const PDFDocument* document,
                 {
                     auto processor = std::make_unique<PDFDocxGraphicsPainter>(&painter, features, imageMatrix, page, document, fontCache, iccProfileCache, cms, optionalContentActivity, meshQualitySettings);
                     processor->setOperationControl(operationControl);
+                    processor->setPageMatrix(pageMatrix);
                     return processor;
                 };
 
