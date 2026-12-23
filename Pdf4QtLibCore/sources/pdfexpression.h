@@ -48,7 +48,7 @@ namespace pdf
 ///    = == <> != < <= > >=; and &&; or ||,
 ///  - functions: Abs, Sqrt, Ceil(x [, step]), Floor(x [, step]), Round(x [, decimals]),
 ///    Min, Max, Sum, Avg, If(condition, then [, else]), IsBlank(x), IfBlank(x, value),
-///    Pi(); constants Pi, True, False.
+///    Pi(), Error(text) - the formula fails with the text; constants Pi, True, False.
 ///
 /// A blank value (a quantity the markup doesn't measure, an empty column) makes
 /// the arithmetic blank too, so a formula over Length gives nothing for a count

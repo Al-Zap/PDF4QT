@@ -653,9 +653,19 @@ void PriceListTest::importPrices()
     {
         pdfviewer::PDFEstimateLibraryDialog dialog(library, nullptr);
         QDoubleSpinBox* wireCost = qobject_cast<QDoubleSpinBox*>(dialog.getItemsTable()->cellWidget(2, 3));
-        QCOMPARE(wireCost->decimals(), 3);
+        QCOMPARE(wireCost->text(), QString("0.065"));
         QCOMPARE(wireCost->value(), 0.065);
         QCOMPARE(dialog.getLibrary(), library);
+
+        // A fraction of a cent can be typed also for an item priced in whole cents
+        QDoubleSpinBox* poleCost = qobject_cast<QDoubleSpinBox*>(dialog.getItemsTable()->cellWidget(0, 3));
+        QCOMPARE(poleCost->text(), QString("910.00"));
+        poleCost->selectAll();
+        QTest::keyClicks(poleCost, "0.152");
+        poleCost->interpretText();
+        QCOMPARE(poleCost->value(), 0.152);
+        QCOMPARE(poleCost->text(), QString("0.152"));
+        QCOMPARE(dialog.getLibrary().items[0].unitCost, 0.152);
     }
     QCOMPARE(library.findItem("labor")->unitCost, 95.0);
     QCOMPARE(library.items.size(), size_t(5));

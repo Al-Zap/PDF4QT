@@ -120,7 +120,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetJob
     QString inclusions;         ///< One inclusion per line
     QString exclusions;         ///< One exclusion per line
     int validityDays = 30;
-    bool itemizedProposal = false; ///< Proposal shows the costs by category
+    bool itemizedProposal = false; ///< Proposal shows the prices by category (tax, overhead and profit and contingency spread into them)
     bool lumpSumQuote = false;  ///< Quote of one lump sum: scope lines with quantities, no prices, exclusions at $0.00
     QString intro;              ///< First paragraph of the quote (empty = standard text)
     QString assumptions;        ///< One assumption per line
@@ -208,6 +208,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetScopeLine
     QString unit;
     PDFReal notToExceed = qQNaN(); ///< Not-to-exceed quantity of the quote (NaN = none)
     PDFReal unitPrice = 0.0;    ///< Price of one unit in the base bid with its markups (price of additional footage)
+    bool partlyChanged = false; ///< The quantity of some cost lines was changed for the job, so the quantity of the scope is not certain
 
     bool hasNotToExceed() const { return std::isfinite(notToExceed); }
 
@@ -266,7 +267,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetResult
     PDFReal laborHoursWithoutRate = 0.0; ///< Labor hours in the bid without a crew or with a crew without a rate
     QStringList staleOverrides; ///< Keys of the overrides, whose lines are no longer in the takeoff
     std::vector<PDFWorksheetScopeLine> scopeLines; ///< Takeoff of the base bid with quantities, in the order of the takeoff
-    int crewDays = 0;           ///< Crew-days of the labor of the base bid (crew-day hours of the small job rules)
+    int crewDays = 0;           ///< Crew-days of the labor of the base bid and the accepted alternates (crew-day hours of the small job rules)
     PDFReal minimumCharge = 0.0; ///< Minimum charge of the small job rules
 };
 

@@ -317,6 +317,52 @@ void EstimatorTest::openPdfUsesJobFile()
     QVERIFY(pdf::PDFPlanSet::isSameFile(pdfviewer::PDFEstimatorMainWindow::findJobFile(first), m_directory.filePath("jobs/sheet-2.pdf4qtset")) ||
             pdf::PDFPlanSet::isSameFile(pdfviewer::PDFEstimatorMainWindow::findJobFile(first), setFileName));
 
+    QCOMPARE(pdfviewer::PDFEstimatorMainWindow::findJobFiles({ first }).size(), 2);
+    QCOMPARE(pdfviewer::PDFEstimatorMainWindow::findJobFiles({ first, second }).size(), 1);
+
+    // The first sheet is in two jobs, the user picks one of them, a new job or nothing
+    auto chooseJob = [](int row)
+    {
+        QTimer::singleShot(0, [row]()
+        {
+            QDialog* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (dialog && dialog->objectName() == "estimatorChooseJobDialog")
+            {
+                QListWidget* list = dialog->findChild<QListWidget*>("estimatorChooseJobList");
+                if (row >= 0 && list->count() == 3)
+                {
+                    list->setCurrentRow(row);
+                    dialog->accept();
+                    return;
+                }
+                dialog->reject();
+            }
+        });
+    };
+    for (int row = -1; row < 3; ++row)
+    {
+        std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> chooseWindow = createEstimator();
+        chooseJob(row);
+        QCOMPARE(chooseWindow->openFile(first), row >= 0);
+        chooseWindow->getPlanSetWidget()->waitForBackgroundWork();
+        const pdf::PDFPlanSet& openedSet = chooseWindow->getPlanSetWidget()->getPlanSet();
+        QCOMPARE(openedSet.isEmpty(), row < 0);
+        if (row >= 0)
+        {
+            const QStringList jobFiles = pdfviewer::PDFEstimatorMainWindow::findJobFiles({ first });
+            QVERIFY(row == 2 ? openedSet.getFileName().isEmpty() : pdf::PDFPlanSet::isSameFile(openedSet.getFileName(), jobFiles[row]));
+        }
+    }
+
+    // Both sheets opened at once open their job, not a new one
+    {
+        std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> filesWindow = createEstimator();
+        QVERIFY(filesWindow->openFiles({ first, second }));
+        filesWindow->getPlanSetWidget()->waitForBackgroundWork();
+        QVERIFY(pdf::PDFPlanSet::isSameFile(filesWindow->getPlanSetWidget()->getPlanSet().getFileName(), setFileName));
+        QCOMPARE(filesWindow->getPlanSetWidget()->getJob().worksheet.job.projectName, QString("Warehouse"));
+    }
+
     std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> window = createEstimator();
     QVERIFY(window->openFile(second));
     window->getPlanSetWidget()->waitForBackgroundWork();
@@ -782,6 +828,10 @@ void EstimatorTest::stepsAndEstimateTree()
     {
         item.placeholder = false;
     }
+    for (pdf::PDFLaborCrew& crew : library.crews)
+    {
+        crew.placeholder = false;
+    }
     const QString libraryFileName = m_directory.filePath("steps/estimate-library.json");
     QVERIFY(pdf::PDFEstimateLibrary::save(library, libraryFileName));
     qputenv("PDF4QT_QUOTE_HISTORY", m_directory.filePath("steps/quote-history.json").toUtf8());
@@ -865,6 +915,11 @@ void EstimatorTest::stepsAndEstimateTree()
     job.worksheet.job.openQuestions = "Who supplies the fixtures?";
     window->getPlanSetWidget()->setJob(job);
     window->updateEstimate();
+    QCOMPARE(window->getStepInfo(Window::Step::JobDetails).state, Window::StepState::ToDo);
+    QVERIFY(window->getStepInfo(Window::Step::JobDetails).text.contains("no client yet"));
+    job.worksheet.job.client = "Sample Builders";
+    window->getPlanSetWidget()->setJob(job);
+    window->updateEstimate();
     QCOMPARE(window->getStepInfo(Window::Step::JobDetails).state, Window::StepState::Done);
     QVERIFY(window->getStepInfo(Window::Step::JobDetails).text.startsWith("Bid $"));
     QVERIFY(window->getSummaryLabel()->text().contains("Bid of this job"));
@@ -893,8 +948,25 @@ void EstimatorTest::stepsAndEstimateTree()
     window->activateStep(Window::Step::Check);
     QVERIFY(dialogSeen);
 
-    // Quote text for QuickBooks
+    // Quote text for QuickBooks: the open question is shown before the text is copied
     QGuiApplication::clipboard()->clear();
+    QString question;
+    auto answer = [&question](QMessageBox::StandardButton button)
+    {
+        QTimer::singleShot(0, [&question, button]()
+        {
+            if (QMessageBox* messageBox = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+            {
+                question = messageBox->text();
+                messageBox->button(button)->click();
+            }
+        });
+    };
+    answer(QMessageBox::No);
+    QVERIFY(!window->copyQuoteText());
+    QVERIFY2(question.contains("Who supplies the fixtures?"), qPrintable(question));
+    QVERIFY(QGuiApplication::clipboard()->text().isEmpty());
+    answer(QMessageBox::Yes);
     QVERIFY(window->copyQuoteText());
     QVERIFY(!QGuiApplication::clipboard()->text().isEmpty());
     QMenu* quoteMenu = window->findChild<QMenu*>("menuEstimatorQuote");
@@ -934,6 +1006,24 @@ void EstimatorTest::stepsAndEstimateTree()
         });
         window->activateStep(Window::Step::Prices);
         QVERIFY(priceDialogSeen);
+
+        // A row excluded in the job details needs no price
+        const pdf::PDFPlanSetJob originalJob = window->getPlanSetWidget()->getJob();
+        pdf::PDFPlanSetJob excludedJob = originalJob;
+        for (const pdf::PDFWorksheetRow& row : excludedJob.worksheet.calculate(window->getEstimate()).rows)
+        {
+            if (row.estimateLineIndex >= 0)
+            {
+                excludedJob.worksheet.getOverride(row.key).excluded = true;
+            }
+        }
+        window->getPlanSetWidget()->setJob(excludedJob);
+        window->updateEstimate();
+        QCOMPARE(window->getEstimate().unpricedCount, 1);
+        QCOMPARE(window->getStepInfo(Window::Step::Prices).state, Window::StepState::Done);
+        QVERIFY(!window->getSummaryLabel()->text().contains("without a price"));
+        QVERIFY(!window->getGuideFrame()->isVisibleTo(window.get()));
+        window->getPlanSetWidget()->setJob(originalJob);
     }
 
     // Placeholder prices of the example library

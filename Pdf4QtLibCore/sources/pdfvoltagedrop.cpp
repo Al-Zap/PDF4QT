@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <numbers>
 
 namespace pdf
@@ -75,20 +76,21 @@ PDFWireSizingSettings PDFWireSizingSettings::fromJson(const QJsonObject& object)
 
 QString PDFCircuitSizing::getName() const
 {
-    const QString circuitName = circuit.isEmpty() ? PDFTranslationContext::tr("(no circuit)") : circuit;
+    const QString circuitName = circuit.isEmpty() ? QString("%1 %2").arg(PDFTranslationContext::tr("(no circuit)"), run).trimmed() : circuit;
     return panel.isEmpty() ? circuitName : PDFTranslationContext::tr("%1 / %2").arg(panel, circuitName);
 }
 
 const std::vector<PDFVoltageDrop::WireSize>& PDFVoltageDrop::getWireSizes()
 {
-    // Areas of the conductors of NEC chapter 9, table 8
-    static const std::vector<WireSize> sizes = { { QStringLiteral("#14"), 4110.0 }, { QStringLiteral("#12"), 6530.0 }, { QStringLiteral("#10"), 10380.0 },
-                                                 { QStringLiteral("#8"), 16510.0 }, { QStringLiteral("#6"), 26240.0 }, { QStringLiteral("#4"), 41740.0 },
-                                                 { QStringLiteral("#3"), 52620.0 }, { QStringLiteral("#2"), 66360.0 }, { QStringLiteral("#1"), 83690.0 },
-                                                 { QStringLiteral("1/0"), 105600.0 }, { QStringLiteral("2/0"), 133100.0 }, { QStringLiteral("3/0"), 167800.0 },
-                                                 { QStringLiteral("4/0"), 211600.0 }, { QStringLiteral("250 kcmil"), 250000.0 }, { QStringLiteral("300 kcmil"), 300000.0 },
-                                                 { QStringLiteral("350 kcmil"), 350000.0 }, { QStringLiteral("400 kcmil"), 400000.0 }, { QStringLiteral("500 kcmil"), 500000.0 },
-                                                 { QStringLiteral("600 kcmil"), 600000.0 }, { QStringLiteral("750 kcmil"), 750000.0 }, { QStringLiteral("1000 kcmil"), 1000000.0 } };
+    // Areas of the conductors of NEC chapter 9, table 8, ampacities at 75 deg C of table 310.16,
+    // #14 to #10 limited by the overcurrent protection of 240.4(D)
+    static const std::vector<WireSize> sizes = { { QStringLiteral("#14"), 4110.0, 15.0, 0.0 }, { QStringLiteral("#12"), 6530.0, 20.0, 15.0 }, { QStringLiteral("#10"), 10380.0, 30.0, 25.0 },
+                                                 { QStringLiteral("#8"), 16510.0, 50.0, 40.0 }, { QStringLiteral("#6"), 26240.0, 65.0, 50.0 }, { QStringLiteral("#4"), 41740.0, 85.0, 65.0 },
+                                                 { QStringLiteral("#3"), 52620.0, 100.0, 75.0 }, { QStringLiteral("#2"), 66360.0, 115.0, 90.0 }, { QStringLiteral("#1"), 83690.0, 130.0, 100.0 },
+                                                 { QStringLiteral("1/0"), 105600.0, 150.0, 120.0 }, { QStringLiteral("2/0"), 133100.0, 175.0, 135.0 }, { QStringLiteral("3/0"), 167800.0, 200.0, 155.0 },
+                                                 { QStringLiteral("4/0"), 211600.0, 230.0, 180.0 }, { QStringLiteral("250 kcmil"), 250000.0, 255.0, 205.0 }, { QStringLiteral("300 kcmil"), 300000.0, 285.0, 230.0 },
+                                                 { QStringLiteral("350 kcmil"), 350000.0, 310.0, 250.0 }, { QStringLiteral("400 kcmil"), 400000.0, 335.0, 270.0 }, { QStringLiteral("500 kcmil"), 500000.0, 380.0, 310.0 },
+                                                 { QStringLiteral("600 kcmil"), 600000.0, 420.0, 340.0 }, { QStringLiteral("750 kcmil"), 750000.0, 475.0, 385.0 }, { QStringLiteral("1000 kcmil"), 1000000.0, 545.0, 445.0 } };
     return sizes;
 }
 
@@ -141,12 +143,27 @@ PDFReal PDFVoltageDrop::getDropPercent(const PDFWireSizingSettings& settings, in
     return settings.voltage > 0.0 ? getDropVolts(settings, sizeIndex, amps, length) / settings.voltage * 100.0 : qQNaN();
 }
 
+PDFReal PDFVoltageDrop::getAmpacity(const PDFWireSizingSettings& settings, int sizeIndex)
+{
+    const std::vector<WireSize>& sizes = getWireSizes();
+    if (sizeIndex < 0 || size_t(sizeIndex) >= sizes.size())
+    {
+        return qQNaN();
+    }
+    return settings.aluminum ? sizes[sizeIndex].aluminumAmps : sizes[sizeIndex].copperAmps;
+}
+
+bool PDFVoltageDrop::isAmpacitySufficient(const PDFWireSizingSettings& settings, int sizeIndex, PDFReal amps)
+{
+    return CONTINUOUS_LOAD_FACTOR * amps <= getAmpacity(settings, sizeIndex) + 1e-9;
+}
+
 int PDFVoltageDrop::getSmallestSize(const PDFWireSizingSettings& settings, PDFReal amps, PDFReal length)
 {
     const std::vector<WireSize>& sizes = getWireSizes();
     for (int i = qMax(0, findWireSize(settings.smallestSize)); i < int(sizes.size()); ++i)
     {
-        if (getDropPercent(settings, i, amps, length) <= settings.maxDropPercent + 1e-9)
+        if (getDropPercent(settings, i, amps, length) <= settings.maxDropPercent + 1e-9 && isAmpacitySufficient(settings, i, amps))
         {
             return i;
         }
@@ -160,6 +177,7 @@ void PDFVoltageDrop::sizeCircuit(const PDFWireSizingSettings& settings, PDFCircu
     sizing.recommendedDropPercent = qQNaN();
     sizing.drawnDropPercent = qQNaN();
     sizing.beyondLargest = false;
+    sizing.ampacityGoverns = false;
     sizing.warning.clear();
     if (!(sizing.amps > 0.0) || !(sizing.length > 0.0))
     {
@@ -182,12 +200,24 @@ void PDFVoltageDrop::sizeCircuit(const PDFWireSizingSettings& settings, PDFCircu
         sizing.recommendedDropPercent = getDropPercent(settings, recommendedIndex, sizing.amps, sizing.length);
     }
 
+    const int smallestIndex = qMax(0, findWireSize(settings.smallestSize));
+    const int previousIndex = (recommendedIndex >= 0 ? recommendedIndex : int(sizes.size())) - 1;
+    sizing.ampacityGoverns = previousIndex >= smallestIndex && getDropPercent(settings, previousIndex, sizing.amps, sizing.length) <= settings.maxDropPercent + 1e-9;
+
     if (recommendedIndex < 0 || (largestIndex >= 0 && recommendedIndex > largestIndex))
     {
         sizing.beyondLargest = true;
         const QString needed = recommendedIndex >= 0 ? sizes[recommendedIndex].name : PDFTranslationContext::tr("more than %1").arg(sizes.back().name);
-        sizing.warning = PDFTranslationContext::tr("Circuit %1: %2 needs %3 for a voltage drop of %4 %, larger than the largest wire %5 - split the circuit, shorten the run or raise the voltage.")
-                         .arg(sizing.getName(), loadText, needed, PDFMarkupsList::formatValue(settings.maxDropPercent), settings.largestSize);
+        sizing.warning = sizing.ampacityGoverns ? PDFTranslationContext::tr("Circuit %1: %2 needs %3 to carry the load, larger than the largest wire %4 - split the circuit or raise the voltage.")
+                                                  .arg(sizing.getName(), loadText, needed, settings.largestSize)
+                                                : PDFTranslationContext::tr("Circuit %1: %2 needs %3 for a voltage drop of %4 %, larger than the largest wire %5 - split the circuit, shorten the run or raise the voltage.")
+                                                  .arg(sizing.getName(), loadText, needed, PDFMarkupsList::formatValue(settings.maxDropPercent), settings.largestSize);
+    }
+    else if (drawnIndex >= 0 && !isAmpacitySufficient(settings, drawnIndex, sizing.amps))
+    {
+        sizing.warning = PDFTranslationContext::tr("Circuit %1: %2 is more than %3 carries (%4 A, continuous load x %5) - use %6.")
+                         .arg(sizing.getName(), loadText, sizes[drawnIndex].name, PDFMarkupsList::formatValue(getAmpacity(settings, drawnIndex)),
+                              PDFMarkupsList::formatValue(CONTINUOUS_LOAD_FACTOR), sizing.recommendedSize);
     }
     else if (drawnIndex >= 0 && sizing.drawnDropPercent > settings.maxDropPercent + 1e-9)
     {
@@ -202,9 +232,24 @@ PDFCircuitSizings PDFVoltageDrop::sizeCircuits(const PDFMarkupsListItems& markup
     PDFCircuitSizings sizings;
     auto getKey = [](const QString& panel, const QString& circuit) { return panel.simplified().toCaseFolded() + QLatin1Char('\n') + circuit.simplified().toCaseFolded(); };
 
+    // Own load of a run in amperes (0 = none)
+    auto getLoad = [](const PDFMarkupsListItem& item)
+    {
+        const PDFTakeoffFormulaContext context(item);
+        bool found = false;
+        const PDFTakeoffFormulaContext::Value value = context.getPropertyValue(QString::fromLatin1(LOAD_PROPERTY), found);
+        PDFReal load = 0.0;
+        return found && value.toNumber(load) && std::isfinite(load) && load > 0.0 ? load : 0.0;
+    };
+
     // Circuits in the order of their totals (panel and circuit in the natural order)
     for (const PDFTakeoffCircuitTotal& total : PDFTakeoffRuns::createCircuitTotals(markups))
     {
+        if (total.circuit.trimmed().isEmpty())
+        {
+            // Runs, which nobody has numbered yet, are not one circuit
+            continue;
+        }
         PDFCircuitSizing sizing;
         sizing.panel = total.panel;
         sizing.circuit = total.circuit;
@@ -223,11 +268,13 @@ PDFCircuitSizings PDFVoltageDrop::sizeCircuits(const PDFMarkupsListItems& markup
         }
 
         const PDFTakeoffRuns::RunValues values = PDFTakeoffRuns::getRunValues(item);
-        const PDFTakeoffFormulaContext context(item);
-        bool found = false;
-        const PDFTakeoffFormulaContext::Value value = context.getPropertyValue(QString::fromLatin1(LOAD_PROPERTY), found);
-        PDFReal load = 0.0;
-        if (!found || !value.toNumber(load) || !std::isfinite(load) || !(load > 0.0))
+        const PDFReal load = getLoad(item);
+        if (!(load > 0.0))
+        {
+            continue;
+        }
+
+        if (values.circuit.trimmed().isEmpty())
         {
             continue;
         }
@@ -242,6 +289,34 @@ PDFCircuitSizings PDFVoltageDrop::sizeCircuits(const PDFMarkupsListItems& markup
                 break;
             }
         }
+    }
+
+    // Runs without a circuit number one by one
+    std::map<QString, int> runNumbers;
+    for (const PDFMarkupsListItem& item : markups)
+    {
+        if (!item.takeoffRun)
+        {
+            continue;
+        }
+
+        const PDFTakeoffRuns::RunValues values = PDFTakeoffRuns::getRunValues(item);
+        if (!values.circuit.trimmed().isEmpty())
+        {
+            continue;
+        }
+
+        const QString sheet = item.sheet.isEmpty() ? PDFTranslationContext::tr("page %1").arg(item.pageIndex + 1) : item.sheet;
+        PDFCircuitSizing sizing;
+        sizing.panel = values.panel;
+        sizing.run = PDFTranslationContext::tr("%1, run %2").arg(sheet).arg(++runNumbers[sheet]);
+        sizing.fixtures = values.drops;
+        sizing.length = values.conduitLength;
+        sizing.drawnSize = values.conductorSize;
+        const PDFReal load = getLoad(item);
+        sizing.ownLoad = load > 0.0;
+        sizing.amps = load;
+        sizings.push_back(std::move(sizing));
     }
 
     for (PDFCircuitSizing& sizing : sizings)
@@ -272,7 +347,7 @@ std::vector<QStringList> PDFVoltageDrop::createTable(const PDFCircuitSizings& si
             needed = PDFTranslationContext::tr("more than %1").arg(getWireSizes().back().name);
         }
         table.push_back({ sizing.panel,
-                          sizing.circuit.isEmpty() ? PDFTranslationContext::tr("(no circuit)") : sizing.circuit,
+                          sizing.circuit.isEmpty() ? QString("%1 %2").arg(PDFTranslationContext::tr("(no circuit)"), sizing.run).trimmed() : sizing.circuit,
                           QString::number(sizing.fixtures),
                           QString::number(sizing.length, 'f', 0),
                           sizing.amps > 0.0 ? QString::number(sizing.amps, 'f', 1) : QString(),

@@ -555,7 +555,7 @@ PDFExpressionParser::NodePtr PDFExpressionParser::parsePrimary()
                 {
                     countOk = count == 0;
                 }
-                else if (name == QLatin1String("abs") || name == QLatin1String("sqrt") || name == QLatin1String("isblank"))
+                else if (name == QLatin1String("abs") || name == QLatin1String("sqrt") || name == QLatin1String("isblank") || name == QLatin1String("error"))
                 {
                     countOk = count == 1;
                 }
@@ -988,6 +988,13 @@ PDFExpression::Value PDFExpressionEvaluator::evaluateFunction(const Node* node, 
         return value;
     }
 
+    // The author of the formula says, what is wrong (a height without a price, for example)
+    if (name == QLatin1String("error"))
+    {
+        const Value value = evaluate(node->children[0].get(), resolver);
+        return value.isError() ? value : Value::createError(value.toString());
+    }
+
     // Numeric functions
     std::vector<PDFReal> arguments;
     bool hasBlank = false;
@@ -1146,7 +1153,7 @@ PDFExpression::Value PDFExpression::evaluate(const VariableResolver& resolver) c
 
 QStringList PDFExpression::getFunctionNames()
 {
-    return { "abs", "sqrt", "ceil", "floor", "round", "min", "max", "sum", "avg", "if", "isblank", "ifblank", "pi" };
+    return { "abs", "sqrt", "ceil", "floor", "round", "min", "max", "sum", "avg", "if", "isblank", "ifblank", "error", "pi" };
 }
 
 }   // namespace pdf

@@ -40,6 +40,7 @@
 #include <QMenu>
 #include <QFrame>
 #include <QLabel>
+#include <QLocale>
 #include <QPushButton>
 #include <QTimer>
 #include <QAction>
@@ -77,6 +78,7 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <set>
 
@@ -713,7 +715,12 @@ bool PDFEstimatorMainWindow::openFile(const QString& fileName)
         return isOpened;
     }
 
-    const QString jobFileName = findJobFile(fileInfo.absoluteFilePath());
+    bool isCancelled = false;
+    const QString jobFileName = chooseJobFile({ fileInfo.absoluteFilePath() }, isCancelled);
+    if (isCancelled)
+    {
+        return false;
+    }
     if (!jobFileName.isEmpty())
     {
         const bool isOpened = m_planSetWidget->openPlanSet(jobFileName);
@@ -772,6 +779,29 @@ bool PDFEstimatorMainWindow::openFiles(const QStringList& fileNames)
     if (planSet.isEmpty())
     {
         return false;
+    }
+
+    // The job of these files, if there is one
+    QStringList pdfFileNames;
+    for (const pdf::PDFPlanSetFile& file : planSet.getFiles())
+    {
+        pdfFileNames << file.fileName;
+    }
+    bool isCancelled = false;
+    const QString jobFileName = chooseJobFile(pdfFileNames, isCancelled);
+    if (isCancelled)
+    {
+        return false;
+    }
+    if (!jobFileName.isEmpty())
+    {
+        m_importWorksheetsPending = false;
+        const bool isOpened = m_planSetWidget->openPlanSet(jobFileName);
+        if (isOpened)
+        {
+            addRecentFile(jobFileName);
+        }
+        return isOpened;
     }
 
     m_importWorksheetsPending = true;
@@ -904,7 +934,65 @@ void PDFEstimatorMainWindow::dropEvent(QDropEvent* event)
 
 QString PDFEstimatorMainWindow::findJobFile(const QString& pdfFileName)
 {
-    const QFileInfo fileInfo(pdfFileName);
+    const QStringList jobFileNames = findJobFiles({ pdfFileName });
+    return jobFileNames.isEmpty() ? QString() : jobFileNames.front();
+}
+
+QString PDFEstimatorMainWindow::chooseJobFile(const QStringList& pdfFileNames, bool& isCancelled)
+{
+    isCancelled = false;
+    const QStringList jobFileNames = findJobFiles(pdfFileNames);
+    if (jobFileNames.size() < 2)
+    {
+        return jobFileNames.isEmpty() ? QString() : jobFileNames.front();
+    }
+
+    QDialog dialog(this);
+    dialog.setObjectName("estimatorChooseJobDialog");
+    dialog.setWindowTitle(tr("Open Job"));
+
+    QLabel* label = new QLabel(tr("%n plan(s) are in more than one job. Which one do you want to open?", nullptr, int(pdfFileNames.size())), &dialog);
+    label->setWordWrap(true);
+    QListWidget* list = new QListWidget(&dialog);
+    list->setObjectName("estimatorChooseJobList");
+    for (const QString& jobFileName : jobFileNames)
+    {
+        const QFileInfo jobInfo(jobFileName);
+        QListWidgetItem* item = new QListWidgetItem(tr("%1 - saved %2").arg(jobInfo.completeBaseName(), QLocale().toString(jobInfo.lastModified(), QLocale::ShortFormat)), list);
+        item->setData(Qt::UserRole, jobFileName);
+        item->setToolTip(QDir::toNativeSeparators(jobFileName));
+    }
+    new QListWidgetItem(tr("New job"), list);
+    list->setCurrentRow(0);
+
+    QDialogButtonBox* buttonBox = new QDialogButtonBox(QDialogButtonBox::Open | QDialogButtonBox::Cancel, &dialog);
+    connect(buttonBox, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttonBox, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(list, &QListWidget::itemActivated, &dialog, &QDialog::accept);
+
+    QVBoxLayout* layout = new QVBoxLayout(&dialog);
+    layout->addWidget(label);
+    layout->addWidget(list, 1);
+    layout->addWidget(buttonBox);
+    dialog.resize(pdf::PDFWidgetUtils::scaleDPI(this, QSize(420, 240)));
+
+    if (dialog.exec() != QDialog::Accepted || !list->currentItem())
+    {
+        isCancelled = true;
+        return QString();
+    }
+
+    return list->currentItem()->data(Qt::UserRole).toString();
+}
+
+QStringList PDFEstimatorMainWindow::findJobFiles(const QStringList& pdfFileNames)
+{
+    if (pdfFileNames.isEmpty())
+    {
+        return QStringList();
+    }
+
+    const QFileInfo fileInfo(pdfFileNames.front());
     const QDir directory = fileInfo.absoluteDir();
     const QString suffix = pdf::PDFPlanSet::getFileSuffix();
 
@@ -923,16 +1011,17 @@ QString PDFEstimatorMainWindow::findJobFile(const QString& pdfFileName)
         }
     }
 
+    QStringList result;
     for (const QString& candidate : candidates)
     {
-        std::optional<pdf::PDFPlanSet> planSet = pdf::PDFPlanSet::load(candidate, nullptr);
-        if (planSet && planSet->indexOf(fileInfo.absoluteFilePath()) >= 0)
+        const std::optional<pdf::PDFPlanSet> planSet = pdf::PDFPlanSet::load(candidate, nullptr);
+        if (planSet && std::all_of(pdfFileNames.cbegin(), pdfFileNames.cend(), [&planSet](const QString& pdfFileName) { return planSet->indexOf(QFileInfo(pdfFileName).absoluteFilePath()) >= 0; }))
         {
-            return candidate;
+            result << candidate;
         }
     }
 
-    return QString();
+    return result;
 }
 
 bool PDFEstimatorMainWindow::saveJob(bool saveAs)
@@ -1007,9 +1096,11 @@ void PDFEstimatorMainWindow::updateEstimate()
     m_estimate = m_planSetWidget->calculateEstimate();
     fillEstimateTree();
 
+    const pdf::PDFPlanSet& planSet = m_planSetWidget->getPlanSet();
+    m_bidEstimate = createBidEstimate(m_estimate, planSet.getJob().worksheet);
+
     // Check of the quote, as the proposal does it
     m_checkIssues.clear();
-    const pdf::PDFPlanSet& planSet = m_planSetWidget->getPlanSet();
     if (!planSet.isEmpty())
     {
         const pdf::PDFWorksheetJob job = planSet.getJob().worksheet.job.withWording(pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName).quoteWording);
@@ -1020,6 +1111,40 @@ void PDFEstimatorMainWindow::updateEstimate()
     updateSummary();
     updateSteps();
     updateStartPage();
+}
+
+pdf::PDFEstimate PDFEstimatorMainWindow::createBidEstimate(const pdf::PDFEstimate& estimate, const pdf::PDFEstimateWorksheet& worksheet)
+{
+    pdf::PDFEstimate result = estimate;
+    result.lines.clear();
+    result.unpricedCount = 0;
+    result.formulaErrorCount = 0;
+    result.placeholderCount = 0;
+
+    for (const pdf::PDFWorksheetRow& row : worksheet.calculate(estimate).rows)
+    {
+        if (row.excluded || row.estimateLineIndex < 0 || size_t(row.estimateLineIndex) >= estimate.lines.size())
+        {
+            continue;
+        }
+
+        const pdf::PDFEstimateLine& line = estimate.lines[row.estimateLineIndex];
+        result.lines.push_back(line);
+        if (line.formulaErrorCount > 0)
+        {
+            result.formulaErrorCount += row.quantityOverridden ? 0 : 1;
+        }
+        else if (!line.priced)
+        {
+            ++result.unpricedCount;
+        }
+        if (row.placeholder)
+        {
+            ++result.placeholderCount;
+        }
+    }
+
+    return result;
 }
 
 void PDFEstimatorMainWindow::fillEstimateTree()
@@ -1425,17 +1550,17 @@ void PDFEstimatorMainWindow::updateSteps()
     {
         prices = { StepState::ToDo, tr("Price library") };
     }
-    else if (m_estimate.unpricedCount > 0)
+    else if (m_bidEstimate.unpricedCount > 0)
     {
-        prices = { StepState::Attention, tr("%n item(s) without a price", nullptr, m_estimate.unpricedCount) };
+        prices = { StepState::Attention, tr("%n item(s) without a price", nullptr, m_bidEstimate.unpricedCount) };
     }
-    else if (m_estimate.formulaErrorCount > 0)
+    else if (m_bidEstimate.formulaErrorCount > 0)
     {
-        prices = { StepState::Attention, tr("%n formula error(s)", nullptr, m_estimate.formulaErrorCount) };
+        prices = { StepState::Attention, tr("%n formula error(s)", nullptr, m_bidEstimate.formulaErrorCount) };
     }
-    else if (m_estimate.placeholderCount > 0)
+    else if (m_bidEstimate.placeholderCount > 0)
     {
-        prices = { StepState::Attention, tr("%n placeholder price(s)", nullptr, m_estimate.placeholderCount) };
+        prices = { StepState::Attention, tr("%n placeholder price(s)", nullptr, m_bidEstimate.placeholderCount) };
     }
     else
     {
@@ -1455,7 +1580,20 @@ void PDFEstimatorMainWindow::updateSteps()
     }
     else
     {
-        details = { StepState::Done, tr("Bid %1").arg(pdf::PDFEstimator::formatCurrency(worksheet.calculate(m_estimate).total)) };
+        // The quote needs to know the job and who gets it
+        const QString bid = pdf::PDFEstimator::formatCurrency(worksheet.calculate(m_estimate).total);
+        if (worksheet.job.projectName.trimmed().isEmpty())
+        {
+            details = { StepState::ToDo, tr("Bid %1, no project name yet").arg(bid) };
+        }
+        else if (worksheet.job.client.trimmed().isEmpty())
+        {
+            details = { StepState::ToDo, tr("Bid %1, no client yet").arg(bid) };
+        }
+        else
+        {
+            details = { StepState::Done, tr("Bid %1").arg(bid) };
+        }
     }
 
     // Check
@@ -1523,7 +1661,7 @@ void PDFEstimatorMainWindow::activateStep(Step step)
         case Step::Prices:
         {
             m_tabWidget->setCurrentIndex(0);
-            if (!pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName).isEmpty() && !PDFPriceTakeoffDialog::getUnpricedRows(m_estimate).empty())
+            if (!pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName).isEmpty() && !PDFPriceTakeoffDialog::getUnpricedRows(m_bidEstimate).empty())
             {
                 priceTakeoffRows();
             }
@@ -1623,7 +1761,7 @@ void PDFEstimatorMainWindow::showQuoteCheck()
         button->setToolTip(toolTip);
         connect(button, &QPushButton::clicked, &dialog, [&action, &dialog, buttonAction]() { action = buttonAction; dialog.accept(); });
     };
-    if (m_estimate.unpricedCount > 0 || m_estimate.placeholderCount > 0)
+    if (m_bidEstimate.unpricedCount > 0 || m_bidEstimate.placeholderCount > 0)
     {
         addButton(tr("Fix Prices..."), "estimatorQuoteCheckPricesButton", tr("Pick the assemblies of the items without a price, or enter the real prices in the price library"), Action::Prices);
     }
@@ -1679,6 +1817,13 @@ bool PDFEstimatorMainWindow::copyQuoteText()
     if (!bid.isFinalQuoteAllowed())
     {
         QMessageBox::warning(this, tr("Copy Quote Text"), bid.getFinalQuoteError());
+        return false;
+    }
+
+    // The text goes to the customer as the proposal does, so it is checked as well
+    if (!m_checkIssues.empty() &&
+        QMessageBox::question(this, tr("Copy Quote Text"), tr("%1\n\nCopy the quote text anyway?").arg(pdf::PDFQuoteCheck::getText(m_checkIssues))) != QMessageBox::Yes)
+    {
         return false;
     }
 
@@ -1739,17 +1884,17 @@ void PDFEstimatorMainWindow::updateSummary()
         warnings << (m_planSetWidget->isRefreshing() ? tr("The plans are being read...") : pdf::PDFEstimator::getUnreadFilesError(m_estimate.unreadFiles).toHtmlEscaped());
     }
 
-    if (m_estimate.unpricedCount > 0)
+    if (m_bidEstimate.unpricedCount > 0)
     {
-        warnings << tr("%n takeoff item(s) without a price - <a href=\"prices\">pick their prices</a>", nullptr, m_estimate.unpricedCount);
+        warnings << tr("%n takeoff item(s) without a price - <a href=\"prices\">pick their prices</a>", nullptr, m_bidEstimate.unpricedCount);
     }
-    if (m_estimate.formulaErrorCount > 0)
+    if (m_bidEstimate.formulaErrorCount > 0)
     {
-        warnings << tr("%n formula error(s) - see the orange lines", nullptr, m_estimate.formulaErrorCount);
+        warnings << tr("%n formula error(s) - see the orange lines", nullptr, m_bidEstimate.formulaErrorCount);
     }
-    if (m_estimate.placeholderCount > 0)
+    if (m_bidEstimate.placeholderCount > 0)
     {
-        warnings << tr("%n line(s) priced by placeholder prices - no final quote until they are <a href=\"prices\">replaced</a>", nullptr, m_estimate.placeholderCount);
+        warnings << tr("%n line(s) priced by placeholder prices - no final quote until they are <a href=\"prices\">replaced</a>", nullptr, m_bidEstimate.placeholderCount);
     }
     if (m_estimate.rejectedCount > 0)
     {
@@ -1795,17 +1940,17 @@ void PDFEstimatorMainWindow::updateTotal()
         {
             text += QStringLiteral("    ") + tr("Labor: %1 hr").arg(pdf::PDFMarkupsList::formatValue(m_estimate.laborHours));
         }
-        if (m_estimate.unpricedCount > 0)
+        if (m_bidEstimate.unpricedCount > 0)
         {
-            text += QStringLiteral("    ") + tr("%n takeoff item(s) without a price - double-click to add an assembly", nullptr, m_estimate.unpricedCount);
+            text += QStringLiteral("    ") + tr("%n takeoff item(s) without a price - double-click to add an assembly", nullptr, m_bidEstimate.unpricedCount);
         }
-        if (m_estimate.formulaErrorCount > 0)
+        if (m_bidEstimate.formulaErrorCount > 0)
         {
-            text += QStringLiteral("    ") + tr("%n formula error(s) - see the lines marked with the error", nullptr, m_estimate.formulaErrorCount);
+            text += QStringLiteral("    ") + tr("%n formula error(s) - see the lines marked with the error", nullptr, m_bidEstimate.formulaErrorCount);
         }
-        if (m_estimate.placeholderCount > 0)
+        if (m_bidEstimate.placeholderCount > 0)
         {
-            text += QStringLiteral("    ") + tr("%n line(s) priced by placeholder prices - no final quote until they are replaced", nullptr, m_estimate.placeholderCount);
+            text += QStringLiteral("    ") + tr("%n line(s) priced by placeholder prices - no final quote until they are replaced", nullptr, m_bidEstimate.placeholderCount);
         }
 
         const pdf::PDFEstimateWorksheet worksheet = planSet.getJob().worksheet;
@@ -1822,7 +1967,7 @@ void PDFEstimatorMainWindow::updateGuide()
 {
     const pdf::PDFPlanSet& planSet = m_planSetWidget->getPlanSet();
     const bool libraryEmpty = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName).isEmpty();
-    const std::vector<PDFPriceTakeoffDialog::Row> unpricedRows = PDFPriceTakeoffDialog::getUnpricedRows(m_estimate);
+    const std::vector<PDFPriceTakeoffDialog::Row> unpricedRows = PDFPriceTakeoffDialog::getUnpricedRows(m_bidEstimate);
 
     const QString libraryError = pdf::PDFEstimateLibrary::getFileError(m_estimateLibraryFileName);
 
@@ -1957,7 +2102,7 @@ void PDFEstimatorMainWindow::priceTakeoffRows()
         return;
     }
 
-    const std::vector<PDFPriceTakeoffDialog::Row> rows = PDFPriceTakeoffDialog::getUnpricedRows(m_estimate);
+    const std::vector<PDFPriceTakeoffDialog::Row> rows = PDFPriceTakeoffDialog::getUnpricedRows(m_bidEstimate);
     if (rows.empty())
     {
         QMessageBox::information(this, tr("Price Takeoff Rows"), tr("Every takeoff row of the estimate has an assembly."));
@@ -2032,6 +2177,14 @@ void PDFEstimatorMainWindow::showReports()
 
     const pdf::PDFEstimateLibrary library = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName);
     PDFReportDialog dialog(m_planSetWidget->getPricedMarkups(library), library, planSet.isEmpty() ? QString() : planSet.getDisplayName(), m_reportLibraryFileName, this);
+
+    // The reports are made from the takeoff and the price library only
+    const pdf::PDFEstimateWorksheet worksheet = planSet.getJob().worksheet;
+    const bool hasChangedLines = !worksheet.extraLines.empty() || !worksheet.overrides.empty();
+    if (hasChangedLines || std::abs(worksheet.calculate(m_estimate).total - m_estimate.total) >= 0.005)
+    {
+        dialog.setNotice(tr("Made from the takeoff and the price library. The changes in the job details (added and excluded lines, quantities and prices of the job, markups, bond) are not included."), !hasChangedLines);
+    }
     dialog.exec();
 }
 
