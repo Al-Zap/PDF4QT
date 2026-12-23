@@ -85,6 +85,17 @@ public:
 
     static Block createBlock(const Drawing& drawing, const std::vector<int>& indices, double tolerance);
 
+    /// Returns true, if the block has enough lines for a symbol and lies in the middle
+    /// of the rectangle of the sample
+    static bool isInCenterOfSample(const Block& block, const QRectF& sampleRect);
+
+    /// Returns true, if the block is a whole symbol, not a part of another shape
+    /// \param block Block
+    /// \param indices Indices of the paths of the block in the drawing
+    /// \param groups Indices of all paths in the rectangle
+    /// \param drawing Drawing
+    static bool isWholeSymbol(const Block& block, const std::vector<int>& indices, const std::vector<std::vector<int>>& groups, const Drawing& drawing);
+
     /// Place, where the block or a part of it was found
     struct Candidate
     {
@@ -141,8 +152,13 @@ public:
     static std::optional<Candidate> createCandidate(const Block& block, const Drawing& drawing, Motion motion, int begin, int end);
 
     /// Returns the lines attached to the found block. Lines of the other copies
-    /// of the block (without a common line) are not among them.
-    static AttachedLines getAttachedLines(const Block& block, const Drawing& drawing, const Candidate& candidate, const std::vector<Candidate>& candidates);
+    /// of the block (without a common line) are not among them, and also lines drawn
+    /// over the lines of the block, when it is drawn in another way.
+    static AttachedLines getAttachedLines(const Block& block, const Drawing& drawing, const Candidate& candidate, const std::vector<Candidate>& candidates, bool isDrawnInOtherWay);
+
+    /// Returns true, if all points of the path (in the coordinates of the block) lie
+    /// on the lines of the block
+    static bool isOnLinesOfBlock(const Block& block, const Path& path, const QTransform& transform);
 
     /// Paths of the block, by which it is searched
     static constexpr size_t MAXIMAL_ANCHORS = 8;
@@ -162,6 +178,11 @@ public:
     /// replace the missing ones, and without them
     static constexpr double COMPLETE_SCORE = 0.95;
     static constexpr double MINIMAL_COMPLETE_SCORE = 0.8;
+
+    /// A copy, some of whose lines are drawn in another way (as outlines of thick lines):
+    /// part of the lines found in it, and part of the missing lines, at whose places something is drawn
+    static constexpr double MINIMAL_SCORE_OF_OTHER_WAY = 0.6;
+    static constexpr double DRAWN_PART_OF_OTHER_WAY = 0.95;
 
     /// Distance of a line from the line, which it replaces, relative to the size of the block
     static constexpr double MAXIMAL_REPLACED_DISTANCE = 0.1;
@@ -183,10 +204,14 @@ public:
     /// Size of the block relative to the rectangle of the sample
     static constexpr double MINIMAL_SIZE = 0.3;
 
+    /// Distance of the block from the center of the rectangle of the sample relative to its size
+    static constexpr double MAXIMAL_OFFSET_FROM_CENTER = 0.1;
+
     /// Lines of the block, which can be cut by the rectangle of the sample
     static constexpr double MAXIMAL_CUT = 0.1;
 
-    /// Part of the lines in the rectangle of the sample, which belong to the symbol
+    /// Part of the lines in the rectangle of the sample or at least at the place of
+    /// the symbol, which belong to it
     static constexpr double MINIMAL_PART_OF_SAMPLE = 0.3;
 
     /// Number of the copies of the block, from which the sample doesn't hold a line
@@ -199,6 +224,20 @@ public:
 
     /// Paths of other shapes drawn between the paths of a block
     static constexpr int MAXIMAL_GAP = 3;
+
+    /// Inaccuracy of the place, at which the drawn lines are searched (relative to
+    /// the size of the block, in degrees)
+    static constexpr double MAXIMAL_SHIFT = 0.15;
+    static constexpr double MAXIMAL_TURN = 6.0;
+
+    /// Number of the points of the block, at which the drawn lines are searched
+    static constexpr int DRAWN_POINTS = 64;
+
+    /// Number of the cells, in which a line of the drawing is registered
+    static constexpr int MAXIMAL_CELLS_OF_LINE = 20000;
+
+    /// Cosine of the angle between a line of the block and the drawn line
+    static constexpr double MINIMAL_DIRECTION_COSINE = 0.94;
 };
 
 QRectF FixtureBlockFinderHelper::getRect(const std::vector<QPointF>& points)
@@ -352,6 +391,56 @@ FixtureBlockFinder::Block FixtureBlockFinderHelper::createBlock(const Drawing& d
     }
     block.rect = getRect(points);
     return block;
+}
+
+bool FixtureBlockFinderHelper::isInCenterOfSample(const Block& block, const QRectF& sampleRect)
+{
+    const double size = std::max(sampleRect.width(), sampleRect.height());
+    const size_t points = std::accumulate(block.paths.cbegin(), block.paths.cend(), size_t(0), [](size_t count, const Path& path) { return count + path.points.size(); });
+
+    // The rectangle is drawn by hand, so the symbol doesn't have to lie in its center
+    const double centerTolerance = MAXIMAL_OFFSET_FROM_CENTER * size;
+    return block.paths.size() >= MINIMAL_PATHS && points >= MINIMAL_POINTS && std::max(block.rect.width(), block.rect.height()) >= MINIMAL_SIZE * size &&
+           block.rect.adjusted(-centerTolerance, -centerTolerance, centerTolerance, centerTolerance).contains(sampleRect.center());
+}
+
+bool FixtureBlockFinderHelper::isWholeSymbol(const Block& block, const std::vector<int>& indices, const std::vector<std::vector<int>>& groups, const Drawing& drawing)
+{
+    // Is the symbol drawn by other lines at the same place?
+    double lengthAtPlace = 0.0;
+    double sampleLength = 0.0;
+    for (const std::vector<int>& group : groups)
+    {
+        for (const int index : group)
+        {
+            sampleLength += drawing[index].length;
+            if (block.rect.contains(drawing[index].center))
+            {
+                lengthAtPlace += drawing[index].length;
+            }
+        }
+    }
+    if (block.length < MINIMAL_PART_OF_SAMPLE * lengthAtPlace)
+    {
+        return false;
+    }
+
+    // Lines of a larger shape (a pattern, an outline), which the rectangle cuts. If there
+    // are mostly other lines in the rectangle, it can be a row of a pattern, so its
+    // continuation is searched also farther from it.
+    double cutLength = 0.0;
+    const double margin = block.length >= MINIMAL_PART_OF_SAMPLE * sampleLength ? 0.01 : 0.25 * std::max(block.rect.width(), block.rect.height());
+    const QRectF blockRect = block.rect.adjusted(-margin, -margin, margin, margin);
+    const int first = std::max(indices.front() - MAXIMAL_GAP, 0);
+    const int last = std::min(indices.back() + MAXIMAL_GAP, int(drawing.size()) - 1);
+    for (int i = first; i <= last; ++i)
+    {
+        if (!std::binary_search(indices.cbegin(), indices.cend(), i) && drawing[i].rect.adjusted(-0.01, -0.01, 0.01, 0.01).intersects(blockRect))
+        {
+            cutLength += drawing[i].length;
+        }
+    }
+    return cutLength <= MAXIMAL_CUT * block.length;
 }
 
 FixtureBlockFinder::Drawing FixtureBlockFinder::createDrawing(const pdf::PDFPrecompiledPage& compiledPage)
@@ -557,7 +646,31 @@ std::vector<FixtureBlockFinderHelper::Candidate> FixtureBlockFinderHelper::findC
     return result;
 }
 
-FixtureBlockFinderHelper::AttachedLines FixtureBlockFinderHelper::getAttachedLines(const Block& block, const Drawing& drawing, const Candidate& candidate, const std::vector<Candidate>& candidates)
+bool FixtureBlockFinderHelper::isOnLinesOfBlock(const Block& block, const Path& path, const QTransform& transform)
+{
+    const double maximalDistance = 2.0 * block.tolerance;
+    return std::all_of(path.points.cbegin(), path.points.cend(), [&](const QPointF& pathPoint)
+    {
+        const QPointF point = transform.map(pathPoint);
+        return std::any_of(block.paths.cbegin(), block.paths.cend(), [&](const Path& blockPath)
+        {
+            for (size_t i = 1; i < blockPath.points.size(); ++i)
+            {
+                const QPointF start = blockPath.points[i - 1];
+                const QPointF vector = blockPath.points[i] - start;
+                const double squaredLength = QPointF::dotProduct(vector, vector);
+                const double position = squaredLength > 0.0 ? std::clamp(QPointF::dotProduct(point - start, vector) / squaredLength, 0.0, 1.0) : 0.0;
+                if (QLineF(start + position * vector, point).length() <= maximalDistance)
+                {
+                    return true;
+                }
+            }
+            return false;
+        });
+    });
+}
+
+FixtureBlockFinderHelper::AttachedLines FixtureBlockFinderHelper::getAttachedLines(const Block& block, const Drawing& drawing, const Candidate& candidate, const std::vector<Candidate>& candidates, bool isDrawnInOtherWay)
 {
     AttachedLines result;
 
@@ -587,7 +700,7 @@ FixtureBlockFinderHelper::AttachedLines FixtureBlockFinderHelper::getAttachedLin
     const int last = std::min(sortedIndices.back() + MAXIMAL_ATTACHED_BLOCKS * blockSize, int(drawing.size()) - 1);
     for (int i = first; i <= last; ++i)
     {
-        if (std::binary_search(sortedIndices.cbegin(), sortedIndices.cend(), i))
+        if (std::binary_search(sortedIndices.cbegin(), sortedIndices.cend(), i) || (isDrawnInOtherWay && isOnLinesOfBlock(block, drawing[i], inverseTransform)))
         {
             continue;
         }
@@ -696,41 +809,20 @@ FixtureBlockFinder::Block FixtureBlockFinder::createBlock(const Drawing& drawing
         groups.back().push_back(i);
     }
 
+    // The rectangle can catch also other lines (a dashed wall, a ladder next to a fixture),
+    // which can be longer than the lines of the symbol
     Block block;
-    double sampleLength = 0.0;
     std::vector<int> indices;
     for (const std::vector<int>& group : groups)
     {
         Block groupBlock = FixtureBlockFinderHelper::createBlock(drawing, group, tolerance);
-        sampleLength += groupBlock.length;
-        if (groupBlock.length > block.length)
+        if (groupBlock.length > block.length && FixtureBlockFinderHelper::isInCenterOfSample(groupBlock, sampleRect))
         {
             block = std::move(groupBlock);
             indices = group;
         }
     }
-
-    const size_t points = std::accumulate(block.paths.cbegin(), block.paths.cend(), size_t(0), [](size_t count, const Path& path) { return count + path.points.size(); });
-    if (block.paths.size() < FixtureBlockFinderHelper::MINIMAL_PATHS || points < FixtureBlockFinderHelper::MINIMAL_POINTS ||
-        block.length < FixtureBlockFinderHelper::MINIMAL_PART_OF_SAMPLE * sampleLength ||
-        std::max(block.rect.width(), block.rect.height()) < FixtureBlockFinderHelper::MINIMAL_SIZE * size || !block.rect.contains(sampleRect.center()))
-    {
-        return Block();
-    }
-
-    // Lines of a larger shape (a pattern, an outline), which the rectangle cuts
-    double cutLength = 0.0;
-    const QRectF blockRect = block.rect.adjusted(-0.01, -0.01, 0.01, 0.01);
-    const int first = std::max(indices.front() - FixtureBlockFinderHelper::MAXIMAL_GAP, 0);
-    const int last = std::min(indices.back() + FixtureBlockFinderHelper::MAXIMAL_GAP, int(drawing.size()) - 1);
-    for (int i = first; i <= last; ++i)
-    {
-        if (!std::binary_search(indices.cbegin(), indices.cend(), i) && drawing[i].rect.adjusted(-0.01, -0.01, 0.01, 0.01).intersects(blockRect))
-        {
-            cutLength += drawing[i].length;
-        }
-    }
-    if (cutLength > FixtureBlockFinderHelper::MAXIMAL_CUT * block.length)
+    if (!block.isValid() || !FixtureBlockFinderHelper::isWholeSymbol(block, indices, groups, drawing))
     {
         return Block();
     }
@@ -739,7 +831,7 @@ FixtureBlockFinder::Block FixtureBlockFinder::createBlock(const Drawing& drawing
     sample.indices = indices;
     sample.sortedIndices = indices;
     sample.match.score = 1.0;
-    const FixtureBlockFinderHelper::AttachedLines attachedLines = FixtureBlockFinderHelper::getAttachedLines(block, drawing, sample, {});
+    const FixtureBlockFinderHelper::AttachedLines attachedLines = FixtureBlockFinderHelper::getAttachedLines(block, drawing, sample, {}, false);
     block.attachedLength = attachedLines.length;
     block.hasAttachedFill = attachedLines.hasFill;
     return block;
@@ -757,6 +849,7 @@ FixtureBlockFinder::Result FixtureBlockFinder::find(const Block& block, const Dr
 
     const std::vector<Candidate> candidates = FixtureBlockFinderHelper::findCandidates(block, drawing, settings, control);
     std::map<std::vector<bool>, std::vector<Match>> incompleteMatches;
+    std::map<std::vector<bool>, std::vector<const Candidate*>> incompleteCandidates;
     std::map<std::vector<int>, std::vector<Match>> extendedMatches;
     for (const Candidate& candidate : candidates)
     {
@@ -770,6 +863,7 @@ FixtureBlockFinder::Result FixtureBlockFinder::find(const Block& block, const Dr
             std::vector<bool> missingPaths;
             std::transform(candidate.indices.cbegin(), candidate.indices.cend(), std::back_inserter(missingPaths), [](int index) { return index < 0; });
             incompleteMatches[missingPaths].push_back(candidate.match);
+            incompleteCandidates[missingPaths].push_back(&candidate);
             continue;
         }
 
@@ -781,7 +875,7 @@ FixtureBlockFinder::Result FixtureBlockFinder::find(const Block& block, const Dr
 
         // Is it a part of a larger symbol? If the lines next to it are different from
         // the lines of the symbol, they can be also other lines of the drawing.
-        const FixtureBlockFinderHelper::AttachedLines attachedLines = FixtureBlockFinderHelper::getAttachedLines(block, drawing, candidate, candidates);
+        const FixtureBlockFinderHelper::AttachedLines attachedLines = FixtureBlockFinderHelper::getAttachedLines(block, drawing, candidate, candidates, false);
         if (attachedLines.similarLength > block.attachedLength + FixtureBlockFinderHelper::MAXIMAL_SIMILAR_ATTACHED * block.length)
         {
             result.otherSymbols.push_back(candidate.match);
@@ -811,8 +905,197 @@ FixtureBlockFinder::Result FixtureBlockFinder::find(const Block& block, const Dr
         };
         addRepeatedMatches(incompleteMatches);
         addRepeatedMatches(extendedMatches);
+
+        // Some lines of a copy can be drawn in another way (as outlines of thick lines), then
+        // they are not found, but other lines are drawn at their places
+        const int nearPaths = FixtureBlockFinderHelper::MAXIMAL_ATTACHED_BLOCKS * int(block.paths.size());
+        for (const auto& [missingPaths, repeatedCandidates] : incompleteCandidates)
+        {
+            if (repeatedCandidates.size() >= FixtureBlockFinderHelper::MINIMAL_REPEATED)
+            {
+                continue;
+            }
+
+            for (const Candidate* candidate : repeatedCandidates)
+            {
+                if (candidate->match.score < FixtureBlockFinderHelper::MINIMAL_SCORE_OF_OTHER_WAY || candidate->match.extra > FixtureBlockFinderHelper::MAXIMAL_EXTRA)
+                {
+                    continue;
+                }
+
+                const FixtureBlockFinderHelper::AttachedLines attachedLines = FixtureBlockFinderHelper::getAttachedLines(block, drawing, *candidate, candidates, true);
+                if (attachedLines.hasCopy || (attachedLines.hasFill && !block.hasAttachedFill) ||
+                    attachedLines.length > block.attachedLength + FixtureBlockFinderHelper::MAXIMAL_ATTACHED * block.length)
+                {
+                    continue;
+                }
+
+                // Only the lines drawn together with the found ones, other lines can be there by chance
+                const int first = std::max(candidate->sortedIndices.front() - nearPaths, 0);
+                const int last = std::min(candidate->sortedIndices.back() + nearPaths, int(drawing.size()) - 1);
+                const Lines lines(Drawing(std::next(drawing.cbegin(), first), std::next(drawing.cbegin(), last + 1)), std::max(block.rect.width(), block.rect.height()));
+
+                Block missingBlock = block;
+                missingBlock.paths.clear();
+                missingBlock.length = 0.0;
+                for (size_t i = 0; i < missingPaths.size(); ++i)
+                {
+                    if (missingPaths[i])
+                    {
+                        missingBlock.paths.push_back(block.paths[i]);
+                        missingBlock.length += block.paths[i].length;
+                    }
+                }
+                if (getDrawnPart(missingBlock, lines, candidate->match.transform, true) >= FixtureBlockFinderHelper::DRAWN_PART_OF_OTHER_WAY)
+                {
+                    result.matches.push_back(candidate->match);
+                }
+            }
+        }
     }
     return result;
+}
+
+FixtureBlockFinder::Lines::Lines(const Drawing& drawing, double cellSize) :
+    m_cellSize(std::max(cellSize, 0.1))
+{
+    for (const Path& path : drawing)
+    {
+        for (size_t i = 1; i < path.points.size(); ++i)
+        {
+            const QLineF line(path.points[i - 1], path.points[i]);
+            const double length = line.length();
+            if (!(length > 0.0) || !std::isfinite(length))
+            {
+                continue;
+            }
+
+            // A long line goes through a cell at each step (a damaged drawing can have
+            // a line much longer than the sheet, it isn't registered in each cell)
+            const quint32 index = quint32(m_lines.size());
+            m_lines.push_back(line);
+            const int steps = qCeil(std::clamp(2.0 * length / m_cellSize, 1.0, double(FixtureBlockFinderHelper::MAXIMAL_CELLS_OF_LINE)));
+            quint64 lastKey = 0;
+            for (int step = 0; step <= steps; ++step)
+            {
+                const QPointF point = line.pointAt(double(step) / steps);
+                const quint64 key = getKey(getCell(point.x()), getCell(point.y()));
+                if (step == 0 || key != lastKey)
+                {
+                    m_cells[key].push_back(index);
+                }
+                lastKey = key;
+            }
+        }
+    }
+}
+
+bool FixtureBlockFinder::Lines::contains(const QPointF& point, const QPointF& direction, double tolerance) const
+{
+    // The step of the lines is a half of the cell, so a line can miss a cell, through
+    // whose corner it goes
+    const double reach = tolerance + 0.25 * m_cellSize;
+    for (qint64 y = getCell(point.y() - reach); y <= getCell(point.y() + reach); ++y)
+    {
+        for (qint64 x = getCell(point.x() - reach); x <= getCell(point.x() + reach); ++x)
+        {
+            const auto it = m_cells.find(getKey(x, y));
+            if (it == m_cells.cend())
+            {
+                continue;
+            }
+
+            for (const quint32 index : it->second)
+            {
+                const QLineF& line = m_lines[index];
+                const double length = line.length();
+                const QPointF unit((line.x2() - line.x1()) / length, (line.y2() - line.y1()) / length);
+                const QPointF vector = point - line.p1();
+                const double position = QPointF::dotProduct(vector, unit);
+                if (position >= -tolerance && position <= length + tolerance && std::abs(vector.x() * unit.y() - vector.y() * unit.x()) <= tolerance &&
+                    std::abs(QPointF::dotProduct(direction, unit)) >= FixtureBlockFinderHelper::MINIMAL_DIRECTION_COSINE)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+double FixtureBlockFinder::getDrawnPart(const Block& block, const Lines& lines, const QTransform& transform, bool isExactPlace)
+{
+    if (!block.isValid() || block.length <= 0.0)
+    {
+        return 0.0;
+    }
+
+    // Points distributed regularly on the lines of the block
+    struct Point
+    {
+        QPointF position;
+        QPointF direction;
+    };
+    std::vector<Point> points;
+    const QPointF center = block.rect.center();
+    const double step = block.length / FixtureBlockFinderHelper::DRAWN_POINTS;
+    double next = 0.5 * step;
+    for (const Path& path : block.paths)
+    {
+        for (size_t i = 1; i < path.points.size(); ++i)
+        {
+            const QLineF line(path.points[i - 1], path.points[i]);
+            const double length = line.length();
+            for (; next < length; next += step)
+            {
+                points.push_back({ line.pointAt(next / length) - center, (line.p2() - line.p1()) / length });
+            }
+            next -= length;
+        }
+    }
+    if (points.empty())
+    {
+        return 0.0;
+    }
+
+    const double size = std::max(block.rect.width(), block.rect.height());
+    const double tolerance = block.tolerance;
+    const int shifts = isExactPlace ? 0 : qCeil(FixtureBlockFinderHelper::MAXIMAL_SHIFT * size / tolerance);
+    const double turnStep = qRadiansToDegrees(tolerance / (0.5 * size));
+    const int turns = isExactPlace ? 0 : qCeil(FixtureBlockFinderHelper::MAXIMAL_TURN / turnStep);
+    const QPointF place = transform.map(center);
+    const QTransform linearTransform(transform.m11(), transform.m12(), transform.m21(), transform.m22(), 0.0, 0.0);
+
+    size_t best = 0;
+    std::vector<Point> movedPoints(points.size());
+    for (int turn = -turns; turn <= turns; ++turn)
+    {
+        const QTransform turnedTransform = linearTransform * QTransform().rotate(turn * turnStep);
+        const double scale = std::sqrt(std::abs(turnedTransform.determinant()));
+        for (size_t i = 0; i < points.size(); ++i)
+        {
+            movedPoints[i] = { place + turnedTransform.map(points[i].position), turnedTransform.map(points[i].direction) / scale };
+        }
+
+        for (int y = -shifts; y <= shifts; ++y)
+        {
+            for (int x = -shifts; x <= shifts; ++x)
+            {
+                const QPointF shift(x * tolerance, y * tolerance);
+                size_t count = 0;
+                for (size_t i = 0; i < movedPoints.size() && count + movedPoints.size() - i > best; ++i)
+                {
+                    count += lines.contains(movedPoints[i].position + shift, movedPoints[i].direction, tolerance) ? 1 : 0;
+                }
+                best = std::max(best, count);
+            }
+        }
+        if (best == points.size())
+        {
+            break;
+        }
+    }
+    return double(best) / points.size();
 }
 
 }   // namespace pdfplugin
