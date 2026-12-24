@@ -1078,6 +1078,12 @@ PDFEditorMainWindow::~PDFEditorMainWindow()
     m_revisionOverlayWidget = nullptr;
     delete revisionOverlayToolBar;
 
+    // The CAD commands remove their command line from the draw widget of the program
+    // controller, so they are destroyed before it (the QWidget destructor deleted them
+    // after the program controller)
+    PDFCadInterface* cadInterface = m_cadInterface;
+    m_cadInterface = nullptr;
+    delete cadInterface;
 
     delete m_programController;
     m_programController = nullptr;
