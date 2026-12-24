@@ -97,6 +97,7 @@ public:
 
 private:
     QAction* createAction(const QString& name, const QString& text, const QString& icon, const QString& toolTip, bool checkable);
+    void createDrawCommands();
     void createModifyCommands();
     void createDraftingSwitches();
     void createCommandLine();
@@ -116,6 +117,7 @@ private:
     PDFActionComboBox* m_actionComboBox;
     PDFCommandLine* m_commandLine = nullptr;
     QToolBar* m_commandLineBar = nullptr;
+    QAction* m_circleAction = nullptr;
     QAction* m_moveAction = nullptr;
     QAction* m_eraseAction = nullptr;
     QAction* m_objectSnapAction = nullptr;

@@ -35,6 +35,7 @@
         <file>resources/rotate-left.svg</file>
         <file>resources/rotate-right.svg</file>
         <file>resources/ribbon-page-level.svg</file>
+        <file>resources/cad-circle.svg</file>
         <file>resources/cad-move.svg</file>
         <file>resources/cad-copy.svg</file>
         <file>resources/cad-rotate.svg</file>

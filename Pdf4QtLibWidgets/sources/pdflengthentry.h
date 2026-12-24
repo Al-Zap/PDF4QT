@@ -73,6 +73,9 @@ public:
     /// Sets the function, which returns the scale of the sheet at the given place
     void setScaleProvider(ScaleProvider scaleProvider) { m_scaleProvider = std::move(scaleProvider); }
 
+    /// Returns the scale of the sheet at the place (an invalid scale, if it is not known)
+    Scale getScale(PDFInteger pageIndex, const QPointF& point) const { return m_scaleProvider ? m_scaleProvider(pageIndex, point) : Scale(); }
+
     /// Enables the angle field (it is disabled for the lines with a fixed direction)
     void setAngleEnabled(bool angleEnabled);
     bool isAngleEnabled() const { return m_isAngleEnabled; }

@@ -1078,9 +1078,11 @@ void PDFSnapper::buildGeometryPages(const PDFWidgetSnapshot& snapshot)
         geometryPage.rect = item.rect;
 
         // The index depends only on the compiled page, not on the zoom, so the
-        // index of a page, which was not compiled again, is reused
+        // index of a page, which was not compiled again, is reused. A page without
+        // an index (the cursor was not over it yet) gets it below.
         auto it = m_geometryPages.find(item.pageIndex);
         if (it != m_geometryPages.end() &&
+            it->second.index &&
             it->second.compiledPage == geometryPage.compiledPage &&
             it->second.pathCount == geometryPage.pathCount)
         {

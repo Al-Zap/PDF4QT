@@ -28,6 +28,7 @@
 #include "pdfribbon.h"
 #include "pdfdraftingsettings.h"
 #include "pdfmodifytool.h"
+#include "pdfadvancedtools.h"
 #include "pdfwidgetannotation.h"
 #include "pdfdrawwidget.h"
 #include "pdfdrawspacecontroller.h"
@@ -107,9 +108,16 @@ void PDFCadInterface::initialize()
         draftingSettings->setProperty("pdf4qtSettingsRead", true);
     }
 
+    createDrawCommands();
     createModifyCommands();
     createDraftingSwitches();
     createCommandLine();
+
+    // Lengths typed into the markup lines are lengths at the scale of the sheet
+    for (pdf::PDFCreateLineTypeTool* tool : m_programController->findChildren<pdf::PDFCreateLineTypeTool*>())
+    {
+        tool->setLengthScaleProvider([this](pdf::PDFInteger pageIndex, const QPointF& point) { return getLengthScale(pageIndex, point); });
+    }
 
     // Shortcuts of the new commands, as the user has changed them
     m_actionManager->recordDefaultShortcuts();
@@ -170,6 +178,27 @@ pdf::PDFLengthEntry::Scale PDFCadInterface::getLengthScale(pdf::PDFInteger pageI
     scale.unitsPerPagePoint = 1.0 / 72.0;
     scale.unit = QStringLiteral("in");
     return scale;
+}
+
+void PDFCadInterface::createDrawCommands()
+{
+    pdf::PDFToolManager* toolManager = m_programController->getToolManager();
+    pdf::PDFDrawWidgetProxy* proxy = m_programController->getPdfWidget()->getDrawWidgetProxy();
+
+    // Circle by its center and radius, the ellipse of the markups is drawn by its box
+    m_circleAction = createAction(QStringLiteral("actionCreateCircle"), tr("&Circle"), QStringLiteral("cad-circle"),
+                                  tr("Draw a circle by its center and radius: click the center, then a point of the circle, or type the radius. The points snap to the drawing."), true);
+    m_circleAction->setShortcut(QKeySequence(Qt::Key_C));
+    m_circleAction->setEnabled(m_programController->getDocument() != nullptr);
+
+    pdf::PDFCreateCircleTool* circleTool = new pdf::PDFCreateCircleTool(proxy, toolManager, m_circleAction, this);
+    circleTool->setLengthScaleProvider([this](pdf::PDFInteger pageIndex, const QPointF& point) { return getLengthScale(pageIndex, point); });
+    toolManager->addTool(circleTool);
+
+    if (m_ribbon)
+    {
+        m_ribbon->getGroup("comment", "drawing", tr("Drawing"))->addSmallAction(m_circleAction);
+    }
 }
 
 void PDFCadInterface::createModifyCommands()
@@ -405,6 +434,7 @@ void PDFCadInterface::createCommandLine()
 
     // Keys typed in the page go to the command line
     m_programController->getPdfWidget()->addInputInterface(m_commandLine);
+    m_commandLine->setPageWidget(m_programController->getPdfWidget()->getDrawWidget()->getWidget());
     connect(m_commandLine, &PDFCommandLine::pageFocusRequested, this, &PDFCadInterface::focusPage);
     connect(m_commandLine, &PDFCommandLine::commandExecuted, this, &PDFCadInterface::focusPage);
 
@@ -468,7 +498,14 @@ void PDFCadInterface::focusPage()
 {
     if (pdf::PDFWidget* widget = m_programController->getPdfWidget())
     {
-        widget->getDrawWidget()->getWidget()->setFocus(Qt::OtherFocusReason);
+        // A window of a tool (style of the markups) must not keep the keyboard
+        QWidget* pageWidget = widget->getDrawWidget()->getWidget();
+        if (QWidget* window = pageWidget->window(); window && !window->isActiveWindow() && window->isVisible())
+        {
+            window->activateWindow();
+        }
+
+        pageWidget->setFocus(Qt::OtherFocusReason);
     }
 }
 

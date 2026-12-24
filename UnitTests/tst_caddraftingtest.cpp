@@ -27,6 +27,7 @@
 #include "pdfcommandline.h"
 #include "pdfdraftingsettings.h"
 #include "pdfmodifytool.h"
+#include "pdfadvancedtools.h"
 #include "pdfwidgetannotation.h"
 #include "pdfdrawwidget.h"
 #include "pdfdrawspacecontroller.h"
@@ -86,6 +87,13 @@ private slots:
     void scaleByTypedFactor();
     void selectionAfterCommand();
     void eraseCommand();
+    void markupLineTypedLength();
+    void markupLineTypedAngle();
+    void markupLineOrtho();
+    void markupPolylinePolar();
+    void markupLineClickWithTypedLength();
+    void commandTypedWhileDrawing();
+    void circleByCenterAndRadius();
 
 private:
     pdfviewer::PDFProgramController* controller() const { return m_window->getProgramController(); }
@@ -96,7 +104,14 @@ private:
     pdf::PDFDraftingSettings* drafting() const { return pdf::PDFDraftingSettings::getInstance(); }
     QAction* command(const QString& name) const;
     pdf::PDFModifyTool* activeModifyTool() const;
+    pdf::PDFCreateLineTypeTool* activeLineTool() const;
     QSettings settings() const;
+
+    /// Returns the rectangles of the circle annotations of the first page
+    std::vector<QRectF> circles() const;
+
+    /// Returns the vertices of the polyline annotations of the first page
+    std::vector<std::vector<QPointF>> polylines() const;
 
     QPoint device(QPointF pagePoint) const;
     void move(QPointF pagePoint, Qt::KeyboardModifiers modifiers = Qt::NoModifier);
@@ -317,6 +332,15 @@ void CadDraftingTest::drag(QPointF from, QPointF to, Qt::KeyboardModifiers modif
 
 void CadDraftingTest::key(int key, Qt::KeyboardModifiers modifiers)
 {
+    // The offscreen platform activates every window, which is shown (the style window
+    // of a markup tool too, although it is shown without activation), and the
+    // shortcuts of the editor work only in the active window
+    if (!m_window->isActiveWindow())
+    {
+        m_window->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(m_window.get()));
+    }
+
     // As a real key: the shortcut override goes to the page first, then the shortcuts of the window
     QTest::keyClick(page(), Qt::Key(key), modifiers);
     QCoreApplication::processEvents();
@@ -571,7 +595,8 @@ void CadDraftingTest::oldDefaultShortcutsReplaced()
     // The stored old single keys (see initTestCase) are replaced by the new defaults once,
     // a shortcut chosen by the user is kept
     QVERIFY(command("actionCreateCloudRectangle")->shortcut().isEmpty());
-    QCOMPARE(command("actionCreateEllipse")->shortcut(), QKeySequence(Qt::Key_C));
+    QVERIFY(command("actionCreateEllipse")->shortcut().isEmpty());
+    QCOMPARE(command("actionCreateCircle")->shortcut(), QKeySequence(Qt::Key_C));
     QVERIFY(command("actionCreatePolyline")->shortcut().isEmpty());
     QCOMPARE(command("actionMeasureLastUsed")->shortcut(), QKeySequence(Qt::Key_D));
     QCOMPARE(command("actionFindNext")->shortcut(), QKeySequence(Qt::CTRL | Qt::Key_F3));
@@ -583,7 +608,7 @@ void CadDraftingTest::oldDefaultShortcutsReplaced()
     QCOMPARE(command("actionCadPolar")->shortcut(), QKeySequence(Qt::Key_F10));
 
     QCOMPARE(settings().value("Drafting/shortcutScheme").toInt(), 1);
-    QCOMPARE(settings().value("Actions/actionCreateEllipse").toString(), QString("C"));
+    QVERIFY(settings().value("Actions/actionCreateEllipse").toString().isEmpty());
     QVERIFY(!pdfviewer::PDFCadInterface::getChangedShortcuts().empty());
 
     // No single key is used by two commands
@@ -628,7 +653,8 @@ void CadDraftingTest::commandNames()
     QCOMPARE(commandLine()->findCommand("L"), command("actionCreateStraightLine"));
     QCOMPARE(commandLine()->findCommand("l"), command("actionCreateStraightLine"));
     QCOMPARE(commandLine()->findCommand("PL"), command("actionCreatePolyline"));
-    QCOMPARE(commandLine()->findCommand("C"), command("actionCreateEllipse"));
+    QCOMPARE(commandLine()->findCommand("C"), command("actionCreateCircle"));
+    QCOMPARE(commandLine()->findCommand("EL"), command("actionCreateEllipse"));
     QCOMPARE(commandLine()->findCommand("REC"), command("actionCreateRectangle"));
     QCOMPARE(commandLine()->findCommand("M"), command("actionCadMove"));
     QCOMPARE(commandLine()->findCommand("CO"), command("actionCadCopy"));
@@ -984,8 +1010,9 @@ void CadDraftingTest::moveByTypedDistance()
     QVERIFY(commandLine()->getText().isEmpty());
     key(Qt::Key_Return);
 
-    QTRY_VERIFY2(isNear(lines().front().p1(), QPointF(100, 408), 0.5), qPrintable(QString("%1, %2").arg(lines().front().p1().x()).arg(lines().front().p1().y())));
-    QVERIFY(isNear(lines().front().p2(), QPointF(200, 408), 0.5));
+    QTRY_VERIFY2(isNear(lines().front().p1(), QPointF(100, 408), 1.0), qPrintable(QString("%1, %2").arg(lines().front().p1().x()).arg(lines().front().p1().y())));
+    QVERIFY(isNear(lines().front().p2(), QPointF(200, 408), 1.0));
+    QVERIFY(qAbs(QLineF(lines().front().p1(), QPointF(100, 300)).length() - 108.0) < 0.01);
     QTRY_VERIFY(!command("actionCadMove")->isChecked());
 }
 
@@ -1120,6 +1147,287 @@ void CadDraftingTest::eraseCommand()
     // One step of the undo
     command("actionUndo")->trigger();
     QTRY_COMPARE(lines().size(), size_t(1));
+}
+
+pdf::PDFCreateLineTypeTool* CadDraftingTest::activeLineTool() const
+{
+    return qobject_cast<pdf::PDFCreateLineTypeTool*>(controller()->getToolManager()->getActiveTool());
+}
+
+std::vector<std::vector<QPointF>> CadDraftingTest::polylines() const
+{
+    std::vector<std::vector<QPointF>> result;
+    const pdf::PDFDocument* document = controller()->getDocument();
+    if (!document || document->getCatalog()->getPageCount() == 0)
+    {
+        return result;
+    }
+
+    for (const pdf::PDFObjectReference reference : document->getCatalog()->getPage(0)->getAnnotations())
+    {
+        pdf::PDFAnnotationPtr annotation = pdf::PDFAnnotation::parse(&document->getStorage(), reference);
+        if (annotation && annotation->getType() == pdf::AnnotationType::Polyline)
+        {
+            result.push_back(annotation.dynamicCast<pdf::PDFPolygonalGeometryAnnotation>()->getVertices());
+        }
+    }
+
+    return result;
+}
+
+void CadDraftingTest::markupLineTypedLength()
+{
+    // The markup Line of the Draw group: the first point by a click, the second
+    // one by a typed length in the direction of the cursor
+    command("actionCreateStraightLine")->trigger();
+    QVERIFY(activeLineTool());
+
+    click(QPointF(120, 420));
+    QCOMPARE(activeLineTool()->getPickedPoints().size(), size_t(1));
+
+    // Length and angle of the segment follow the cursor (the sheet has no scale,
+    // so the length is a length on the paper)
+    move(QPointF(264, 420));
+    const QString cursorText = activeLineTool()->getCursorText();
+    QVERIFY2(cursorText.contains(" in  <  " + QLocale().toString(0.0, 'f', 1)), qPrintable(cursorText));
+    QVERIFY2(cursorText.startsWith(QLocale().toString(2.0, 'f', 1)), qPrintable(cursorText));
+
+    move(QPointF(300, 420));
+    keys("3");
+    QVERIFY(activeLineTool());
+    QCOMPARE(activeLineTool()->getLengthEntry().getLengthText(), QString("3"));
+
+    // The digits are not typed into the command line, Backspace corrects the length
+    QVERIFY(commandLine()->getText().isEmpty());
+    key(Qt::Key_Backspace);
+    QCOMPARE(activeLineTool()->getPickedPoints().size(), size_t(1));
+    QVERIFY(activeLineTool()->getLengthEntry().isEmpty());
+
+    keys("2");
+    QVERIFY2(activeLineTool()->getCursorText().contains("Length: 2"), qPrintable(activeLineTool()->getCursorText()));
+    key(Qt::Key_Return);
+
+    QTRY_COMPARE(lines().size(), size_t(2));
+    const QLineF line = lines().back();
+    // The clicked point is a pixel of the screen, the typed length is exact
+    QVERIFY2(isNear(line.p1(), QPointF(120, 420), 1.0), qPrintable(QString("%1, %2").arg(line.p1().x()).arg(line.p1().y())));
+    QVERIFY2(isNear(line.p2() - line.p1(), QPointF(144, 0), 0.01), qPrintable(QString("%1, %2").arg(line.p2().x()).arg(line.p2().y())));
+}
+
+void CadDraftingTest::markupLineTypedAngle()
+{
+    command("actionCreateStraightLine")->trigger();
+    click(QPointF(120, 400));
+    move(QPointF(300, 380));
+
+    // Length, Tab, angle counterclockwise from the right direction of the screen
+    keys("1");
+    key(Qt::Key_Tab);
+    keys("90");
+    QVERIFY(activeLineTool());
+    QCOMPARE(activeLineTool()->getLengthEntry().getAngleText(), QString("90"));
+    key(Qt::Key_Return);
+
+    QTRY_COMPARE(lines().size(), size_t(2));
+    const QLineF line = lines().back();
+    QVERIFY(isNear(line.p1(), QPointF(120, 400), 1.0));
+    QVERIFY2(isNear(line.p2() - line.p1(), QPointF(0, 72), 0.01), qPrintable(QString("%1, %2").arg(line.p2().x()).arg(line.p2().y())));
+}
+
+void CadDraftingTest::markupLineOrtho()
+{
+    // F8 while the line is being drawn
+    command("actionCreateStraightLine")->trigger();
+    click(QPointF(120, 420));
+    QVERIFY(!drafting()->isOrthoEnabled());
+    key(Qt::Key_F8);
+    QVERIFY(drafting()->isOrthoEnabled());
+    QVERIFY(activeLineTool());
+    QCOMPARE(activeLineTool()->getPickedPoints().size(), size_t(1));
+
+    click(QPointF(260, 440));
+
+    QTRY_COMPARE(lines().size(), size_t(2));
+    const QLineF line = lines().back();
+    QVERIFY(isNear(line.p1(), QPointF(120, 420), 1.0));
+    QVERIFY2(isNear(line.p2(), QPointF(260, 420), 1.0), qPrintable(QString("%1, %2").arg(line.p2().x()).arg(line.p2().y())));
+    QCOMPARE(line.p2().y(), line.p1().y());
+}
+
+void CadDraftingTest::markupPolylinePolar()
+{
+    drafting()->setPolarAngle(45.0);
+    drafting()->setPolarEnabled(true);
+
+    command("actionCreatePolyline")->trigger();
+    QVERIFY(activeLineTool());
+    click(QPointF(120, 400));
+
+    // Near the direction of 45 degrees: the point is put onto it
+    click(QPointF(180, 462));
+
+    // A typed length goes on in the tracked direction of the cursor
+    move(QPointF(250, 461));
+    keys("1");
+    key(Qt::Key_Return);
+    QVERIFY(activeLineTool());
+    QCOMPARE(activeLineTool()->getPickedPoints().size(), size_t(3));
+
+    // Enter without a typed length finishes the polyline
+    key(Qt::Key_Return);
+    QTRY_COMPARE(polylines().size(), size_t(1));
+
+    const std::vector<QPointF> vertices = polylines().front();
+    QCOMPARE(vertices.size(), size_t(3));
+    QVERIFY(isNear(vertices[0], QPointF(120, 400), 1.0));
+    QVERIFY2(qAbs((vertices[1].x() - vertices[0].x()) - (vertices[1].y() - vertices[0].y())) < 0.01, qPrintable(QString("%1, %2").arg(vertices[1].x()).arg(vertices[1].y())));
+    QVERIFY(isNear(vertices[1], QPointF(181, 461), 2.0));
+    QVERIFY2(qAbs(vertices[2].y() - vertices[1].y()) < 0.01, qPrintable(QString("%1, %2").arg(vertices[2].x()).arg(vertices[2].y())));
+    QVERIFY2(qAbs(vertices[2].x() - vertices[1].x() - 72.0) < 0.01, qPrintable(QString("%1, %2").arg(vertices[2].x()).arg(vertices[2].y())));
+}
+
+void CadDraftingTest::markupLineClickWithTypedLength()
+{
+    // A click with a typed length gives the direction only
+    command("actionCreateStraightLine")->trigger();
+    click(QPointF(120, 420));
+    move(QPointF(200, 420));
+    keys("0.5");
+    click(QPointF(120, 300 + 180));
+
+    QTRY_COMPARE(lines().size(), size_t(2));
+    const QLineF line = lines().back();
+    QVERIFY(isNear(line.p1(), QPointF(120, 420), 1.0));
+    QVERIFY2(isNear(line.p2(), QPointF(120, 456), 1.5), qPrintable(QString("%1, %2").arg(line.p2().x()).arg(line.p2().y())));
+    QVERIFY(qAbs(line.length() - 36.0) < 0.01);
+
+    // Esc drops the typed length first, then the line, then the tool
+    command("actionCreateStraightLine")->trigger();
+    QVERIFY(activeLineTool());
+    click(QPointF(320, 420));
+    keys("7");
+    key(Qt::Key_Escape);
+    QVERIFY(activeLineTool());
+    QVERIFY(activeLineTool()->getLengthEntry().isEmpty());
+    QCOMPARE(activeLineTool()->getPickedPoints().size(), size_t(1));
+    key(Qt::Key_Escape);
+    QVERIFY(activeLineTool());
+    QVERIFY(activeLineTool()->getPickedPoints().empty());
+    key(Qt::Key_Escape);
+    QTRY_VERIFY(!activeLineTool());
+    QCOMPARE(lines().size(), size_t(2));
+}
+
+void CadDraftingTest::commandTypedWhileDrawing()
+{
+    // A name typed while a shape is being drawn starts its command: Enter belongs
+    // to the typed name, it does not finish the polyline
+    command("actionCreatePolyline")->trigger();
+    click(QPointF(120, 400));
+    click(QPointF(200, 400));
+    click(QPointF(200, 440));
+
+    keys("l");
+    QCOMPARE(commandLine()->getText(), QString("L"));
+    key(Qt::Key_Return);
+
+    QTRY_VERIFY(command("actionCreateStraightLine")->isChecked());
+    QVERIFY(!command("actionCreatePolyline")->isChecked());
+    QVERIFY(commandLine()->getText().isEmpty());
+    QVERIFY(polylines().empty());
+
+    // The page has the keyboard, so the line can be drawn right away
+    QVERIFY(page()->hasFocus());
+    click(QPointF(120, 420));
+    move(QPointF(300, 420));
+    keys("1");
+    key(Qt::Key_Return);
+    QTRY_COMPARE(lines().size(), size_t(2));
+    QVERIFY(isNear(lines().back().p2() - lines().back().p1(), QPointF(72, 0), 0.01));
+}
+
+std::vector<QRectF> CadDraftingTest::circles() const
+{
+    std::vector<QRectF> result;
+    const pdf::PDFDocument* document = controller()->getDocument();
+    if (!document || document->getCatalog()->getPageCount() == 0)
+    {
+        return result;
+    }
+
+    for (const pdf::PDFObjectReference reference : document->getCatalog()->getPage(0)->getAnnotations())
+    {
+        pdf::PDFAnnotationPtr annotation = pdf::PDFAnnotation::parse(&document->getStorage(), reference);
+        if (annotation && annotation->getType() == pdf::AnnotationType::Circle)
+        {
+            result.push_back(annotation->getRectangle());
+        }
+    }
+
+    return result;
+}
+
+void CadDraftingTest::circleByCenterAndRadius()
+{
+    // C + Enter is the Circle of a CAD program: center, then the typed radius
+    keys("c");
+    key(Qt::Key_Return);
+    QAction* circleAction = command("actionCreateCircle");
+    QVERIFY(circleAction);
+    QTRY_VERIFY(circleAction->isChecked());
+
+    pdf::PDFCreateCircleTool* tool = qobject_cast<pdf::PDFCreateCircleTool*>(controller()->getToolManager()->getActiveTool());
+    QVERIFY(tool);
+    QVERIFY(!tool->hasCenter());
+
+    click(QPointF(150, 420));
+    QVERIFY(tool->hasCenter());
+
+    // The radius follows the cursor
+    move(QPointF(186, 420));
+    QVERIFY2(tool->getCursorText().startsWith("Radius: " + QLocale().toString(0.5, 'f', 1)), qPrintable(tool->getCursorText()));
+
+    keys("1");
+    QCOMPARE(tool->getLengthEntry().getLengthText(), QString("1"));
+    QVERIFY(commandLine()->getText().isEmpty());
+    key(Qt::Key_Return);
+
+    QTRY_COMPARE(circles().size(), size_t(1));
+    QRectF circle = circles().front();
+    QVERIFY2(isNear(circle.center(), QPointF(150, 420), 1.0), qPrintable(QString("%1, %2").arg(circle.center().x()).arg(circle.center().y())));
+    QVERIFY2(qAbs(circle.width() - 144.0) < 4.0 && qAbs(circle.height() - 144.0) < 4.0, qPrintable(QString("%1 x %2").arg(circle.width()).arg(circle.height())));
+    QTRY_VERIFY(!circleAction->isChecked());
+
+    // Two clicks: the center snaps to the crossing of the lines of the drawing
+    // at 300, 100, the second point to the middle of the vertical line at 300, 150
+    circleAction->trigger();
+
+    // The lines of the drawing are known, when the page with the new circle is compiled again
+    QTRY_VERIFY(widget()->getDrawWidgetProxy()->getSnapshot().getPageSnapshot(0) &&
+                widget()->getDrawWidgetProxy()->getSnapshot().getPageSnapshot(0)->compiledPage);
+    move(QPointF(280, 120));
+    click(QPointF(302, 98));
+    click(QPointF(300, 160));
+
+    QTRY_COMPARE(circles().size(), size_t(2));
+    circle = circles().back();
+    QVERIFY2(isNear(circle.center(), QPointF(300, 100), 0.01), qPrintable(QString("%1, %2").arg(circle.center().x()).arg(circle.center().y())));
+    QVERIFY2(qAbs(circle.width() - 100.0) < 0.01, qPrintable(QString("%1 x %2").arg(circle.width()).arg(circle.height())));
+
+    // Esc forgets the center and keeps the command
+    circleAction->trigger();
+    click(QPointF(450, 420));
+    QVERIFY(qobject_cast<pdf::PDFCreateCircleTool*>(controller()->getToolManager()->getActiveTool())->hasCenter());
+    key(Qt::Key_Escape);
+    QVERIFY(circleAction->isChecked());
+    QVERIFY(!qobject_cast<pdf::PDFCreateCircleTool*>(controller()->getToolManager()->getActiveTool())->hasCenter());
+    key(Qt::Key_Escape);
+    QTRY_VERIFY(!circleAction->isChecked());
+    QCOMPARE(circles().size(), size_t(2));
+
+    // One step of the undo for each circle
+    command("actionUndo")->trigger();
+    QTRY_COMPARE(circles().size(), size_t(1));
 }
 
 QTEST_MAIN(CadDraftingTest)

@@ -1570,7 +1570,6 @@ void PDFEditorMainWindow::setRibbonShortcuts()
     ui->actionStickyNoteComment->setShortcut(QKeySequence(Qt::Key_N));
     ui->actionCreateStraightLine->setShortcut(QKeySequence(Qt::Key_L));
     ui->actionCreateRectangle->setShortcut(QKeySequence(Qt::Key_R));
-    ui->actionCreateEllipse->setShortcut(QKeySequence(Qt::Key_C));
 }
 
 void PDFEditorMainWindow::createRibbonStatusBar()

@@ -108,7 +108,7 @@ bool PDFLengthEntry::isKeyUsed(const QKeyEvent* event) const
 
     if (m_lengthText.isEmpty())
     {
-        // Only a number starts the length, other keys stay for the tool (C hides the cross, ...)
+        // Only a number starts the length, other keys stay for the tool and the command line
         return character.isDigit() || character == '.';
     }
 

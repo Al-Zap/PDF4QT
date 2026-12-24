@@ -27,6 +27,7 @@
 #include "pdfwidgettool.h"
 #include "pdfannotation.h"
 #include "pdfannotationstyle.h"
+#include "pdflengthentry.h"
 
 #include <QPointer>
 #include <QPlainTextEdit>
@@ -330,6 +331,7 @@ public:
 
     explicit PDFCreateLineTypeTool(PDFDrawWidgetProxy* proxy, PDFToolManager* toolManager, Type type, QAction* action, QObject* parent);
 
+    virtual void shortcutOverrideEvent(QWidget* widget, QKeyEvent* event) override;
     virtual void keyPressEvent(QWidget* widget, QKeyEvent* event) override;
     virtual void keyReleaseEvent(QWidget* widget, QKeyEvent* event) override;
     virtual void mousePressEvent(QWidget* widget, QMouseEvent* event) override;
@@ -343,6 +345,7 @@ public:
                           const QTransform& pagePointToDevicePointMatrix,
                           const PDFColorConvertor& convertor,
                           QList<PDFRenderError>& errors) const override;
+    virtual void drawPostRendering(QPainter* painter, QRect rect) const override;
     virtual void setActiveImpl(bool active) override;
 
     PDFReal getPenWidth() const;
@@ -354,9 +357,37 @@ public:
     QColor getFillColor() const;
     void setFillColor(const QColor& fillColor);
 
+    /// Sets the function returning the scale of the sheet at a place, so the length
+    /// of the next segment can be typed in the units of the drawing (without it,
+    /// the typed lengths are inches on the paper)
+    void setLengthScaleProvider(PDFLengthEntry::ScaleProvider scaleProvider);
+
+    /// Returns the typed length and angle of the next point
+    const PDFLengthEntry& getLengthEntry() const { return m_lengthEntry; }
+
+    /// Returns the text shown next to the cursor while a shape is being drawn:
+    /// length and angle of the segment to the cursor, and the typed length
+    QString getCursorText() const;
+
+    /// Returns the points picked so far
+    const std::vector<QPointF>& getPickedPoints() const;
+
 private:
-    bool canHaveOrthogonalMode() const;
-    bool isOrthogonalMode() const;
+    /// Returns true for the shapes, whose next point can be given by a typed length
+    /// and angle (lines, arrows, polylines and polygons)
+    bool isLengthEntryType() const;
+
+    /// Returns true, if the key belongs to the typed length of the next point
+    bool isLengthEntryKey(const QKeyEvent* event) const;
+
+    /// Places the next point by the typed length (and angle)
+    bool placeTypedPoint();
+
+    /// Returns the rotation of the page of the shape on the screen
+    PageRotation getScreenRotation() const;
+
+    /// Returns the point under the cursor in the page coordinates, moved as the picked point will be moved
+    bool getCursorPoint(QPointF& point) const;
 
     /// Returns help of the status bar: what to click and how to finish
     QString getHelpText() const;
@@ -374,8 +405,9 @@ private:
 
     /// Returns the next point of the shape for a point under the cursor: with the angle
     /// lock (Shift) the line from the reference point is a multiple of 45 degrees on
-    /// the screen (a rectangle becomes a square), in the orthogonal mode it is horizontal
-    /// or vertical.
+    /// the screen (a rectangle becomes a square), a typed length gives its distance
+    /// (and a typed angle its direction). Ortho and polar tracking of the drafting
+    /// settings are applied before by the picking tool.
     QPointF getConstrainedPoint(const QPointF& referencePoint, const QPointF& point, bool isAngleLocked) const;
 
     /// Returns true, if two points of the page are (nearly) at the same place of the screen
@@ -407,8 +439,9 @@ private:
     Type m_type;
     PDFInteger m_rectPageIndex = 0;
     QRectF m_rectOnPage;
-    bool m_orthogonalMode = false;
     bool m_isAngleLocked = false;
+    bool m_isTypedPointPlaced = false;
+    PDFLengthEntry m_lengthEntry;
 };
 
 /// Tool that creates ellipse annotation. Shift draws a circle.
@@ -457,6 +490,68 @@ private:
     PDFPickTool* m_pickTool;
     PDFAnnotationStyleManager* m_styleManager;
     bool m_isCircleLocked = false;
+};
+
+/// Tool that creates a circle by its center and its radius, as the Circle command
+/// of a CAD program: the center is clicked (it snaps to the drawing), then a point
+/// of the circle, or the radius is typed at the scale of the sheet and Enter draws
+/// the circle. The circle can be also dragged from its center.
+class PDF4QTLIBWIDGETSSHARED_EXPORT PDFCreateCircleTool : public PDFCreateAnnotationTool
+{
+    Q_OBJECT
+
+private:
+    using BaseClass = PDFCreateAnnotationTool;
+
+public:
+    explicit PDFCreateCircleTool(PDFDrawWidgetProxy* proxy, PDFToolManager* toolManager, QAction* action, QObject* parent);
+
+    virtual void shortcutOverrideEvent(QWidget* widget, QKeyEvent* event) override;
+    virtual void keyPressEvent(QWidget* widget, QKeyEvent* event) override;
+    virtual void mousePressEvent(QWidget* widget, QMouseEvent* event) override;
+    virtual void mouseDoubleClickEvent(QWidget* widget, QMouseEvent* event) override;
+    virtual bool cancelPendingInput() override;
+    virtual void drawPage(QPainter* painter,
+                          PDFInteger pageIndex,
+                          const PDFPrecompiledPage* compiledPage,
+                          PDFTextLayoutGetter& layoutGetter,
+                          const QTransform& pagePointToDevicePointMatrix,
+                          const PDFColorConvertor& convertor,
+                          QList<PDFRenderError>& errors) const override;
+    virtual void drawPostRendering(QPainter* painter, QRect rect) const override;
+    virtual void setActiveImpl(bool active) override;
+
+    /// Sets the function returning the scale of the sheet at a place, so the radius
+    /// can be typed in the units of the drawing (without it, in inches on the paper)
+    void setLengthScaleProvider(PDFLengthEntry::ScaleProvider scaleProvider);
+
+    /// Returns the typed radius
+    const PDFLengthEntry& getLengthEntry() const { return m_lengthEntry; }
+
+    /// Returns true, if the center of the circle is picked
+    bool hasCenter() const;
+
+    /// Returns the text shown next to the cursor: the radius, and the typed radius
+    QString getCursorText() const;
+
+private:
+    /// Returns true, if the key belongs to the typed radius
+    bool isLengthEntryKey(const QKeyEvent* event) const;
+
+    /// Returns the radius of the circle being drawn in the page units (the typed
+    /// radius, otherwise the distance of the cursor from the center)
+    bool getRadius(PDFReal& radius) const;
+
+    /// Writes the circle and finishes the markup
+    void createCircle(PDFInteger pageIndex, const QPointF& center, PDFReal radius);
+
+    void onPointPicked(pdf::PDFInteger pageIndex, QPointF pagePoint);
+    void onStyleChanged(const pdf::PDFAnnotationStyle& style);
+
+    PDFToolManager* m_toolManager;
+    PDFPickTool* m_pickTool;
+    PDFAnnotationStyleManager* m_styleManager;
+    PDFLengthEntry m_lengthEntry;
 };
 
 /// Tool that draws by hand. The tool stays active, so more strokes can be drawn

@@ -111,6 +111,12 @@ public:
     /// belong to the tool and do not repeat the last command)
     void setToolActiveFunction(std::function<bool()> function) { m_isToolActive = std::move(function); }
 
+    /// Sets the widget of the page. While a name is being typed, its keys (the next
+    /// characters, Enter, Space, Backspace, Esc) belong to the command line before
+    /// the running tool gets them, so Enter runs the typed command instead of
+    /// finishing the shape of the tool.
+    void setPageWidget(QWidget* pageWidget);
+
     /// Returns the commands offered for the text, the first one is run by Enter.
     /// Commands, which can't be used now, are not offered.
     /// \param text Typed text
@@ -206,6 +212,7 @@ private:
     ActionProvider m_actionProvider;
     ActionSearch m_actionSearch;
     std::function<bool()> m_isToolActive;
+    QPointer<QWidget> m_pageWidget;
     QPointer<QAction> m_lastCommand;
     QString m_unknownText;
     bool m_isCaptureEnabled = true;

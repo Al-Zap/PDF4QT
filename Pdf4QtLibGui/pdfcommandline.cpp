@@ -92,8 +92,8 @@ const std::vector<PDFCommandLine::Alias>& PDFCommandLine::getAliases()
         { "REC", "actionCreateRectangle" },
         { "RECTANG", "actionCreateRectangle" },
         { "RECTANGLE", "actionCreateRectangle" },
-        { "C", "actionCreateEllipse" },
-        { "CIRCLE", "actionCreateEllipse" },
+        { "C", "actionCreateCircle" },
+        { "CIRCLE", "actionCreateCircle" },
         { "EL", "actionCreateEllipse" },
         { "ELLIPSE", "actionCreateEllipse" },
         { "POL", "actionCreatePolygon" },
@@ -662,8 +662,40 @@ void PDFCommandLine::wheelEvent(QWidget* widget, QWheelEvent* event)
     Q_UNUSED(event);
 }
 
+void PDFCommandLine::setPageWidget(QWidget* pageWidget)
+{
+    if (m_pageWidget)
+    {
+        m_pageWidget->removeEventFilter(this);
+    }
+
+    m_pageWidget = pageWidget;
+
+    if (m_pageWidget)
+    {
+        m_pageWidget->installEventFilter(this);
+    }
+}
+
 bool PDFCommandLine::eventFilter(QObject* watched, QEvent* event)
 {
+    if (watched == m_pageWidget && !m_lineEdit->text().isEmpty() &&
+        (event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress))
+    {
+        // A name is being typed: its keys are taken before the tools
+        QKeyEvent* keyEvent = static_cast<QKeyEvent*>(event);
+        if (getKeyKind(keyEvent) != KeyKind::None)
+        {
+            if (event->type() == QEvent::KeyPress)
+            {
+                keyPressEvent(m_pageWidget, keyEvent);
+            }
+
+            keyEvent->accept();
+            return true;
+        }
+    }
+
     if (watched == m_lineEdit && event->type() == QEvent::KeyPress)
     {
         QKeyEvent* keyEvent = static_cast<QKeyEvent*>(event);

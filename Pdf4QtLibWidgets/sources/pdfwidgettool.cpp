@@ -1954,7 +1954,8 @@ void PDFPickTool::mouseMoveEvent(QWidget* widget, QMouseEvent* event)
 
 void PDFPickTool::keyPressEvent(QWidget* widget, QKeyEvent* event)
 {
-    if (event->key() == Qt::Key_C)
+    // F6, not a letter: the letters are typed into the command line (C is Circle)
+    if (event->key() == Qt::Key_F6)
     {
         m_hideLargeCross = !m_hideLargeCross;
         Q_EMIT getProxy()->repaintNeeded();
@@ -2207,7 +2208,7 @@ void PDFPickTool::setActiveImpl(bool active)
         switch (m_mode)
         {
             case Mode::Points:
-                Q_EMIT messageDisplayRequest(tr("Click a point of the page. Esc stops the tool, C shows a large cross."), 15000);
+                Q_EMIT messageDisplayRequest(tr("Click a point of the page. Esc stops the tool, F6 shows a large cross."), 15000);
                 break;
 
             case Mode::Rectangles:
