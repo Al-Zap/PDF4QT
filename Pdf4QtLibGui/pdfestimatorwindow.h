@@ -26,6 +26,7 @@
 
 #include "pdfviewerglobal.h"
 #include "pdfestimate.h"
+#include "pdfrequestforquote.h"
 #include "pdfquotecheck.h"
 
 #include <QMainWindow>
@@ -166,6 +167,13 @@ public:
     /// Shows the price library with the import of a price list of a supplier
     void importPriceList();
 
+    /// Material of the bid of the job to ask the suppliers for prices (see PDFRequestForQuote)
+    pdf::PDFRequestForQuoteLines getRequestForQuoteLines() const;
+
+    /// Shows the request for quote to the suppliers (PDFRequestForQuoteDialog) with the
+    /// material of the bid and the project of the job details
+    void requestQuotes();
+
     /// Shows the dialog of the reports of the takeoff of the job
     void showPoleCounts();
     void showCircuitSizes();
@@ -219,6 +227,18 @@ public:
     /// if the check of the quote found something.
     bool copyQuoteText();
 
+    /// Shows the bid log (PDFBidLogDialog): jobs with their due dates, amounts and outcomes.
+    /// A job picked by Open Job is opened.
+    void showBidLog();
+
+    /// Writes the job into the bid log: project, client and bid date of the job details and
+    /// the bid total. Called when the job is saved. Returns false, if the log can't be
+    /// read or written (the saved job is not affected).
+    bool recordJobInBidLog();
+
+    /// File of the bid log (empty = the bid log of the user)
+    void setBidLogFileName(const QString& fileName);
+
     /// Shows the cost lines below the takeoff rows of the estimate (or only the rows)
     void setDetailsVisible(bool visible);
 
@@ -246,6 +266,7 @@ public:
     QLabel* getTotalLabel() const { return m_totalLabel; }
     QWidget* getStartWidget() const { return m_startWidget; }
     QListWidget* getRecentJobsList() const { return m_recentJobsList; }
+    QLabel* getBidsDueLabel() const { return m_bidsDueLabel; }
     QFrame* getGuideFrame() const { return m_guideFrame; }
     QLabel* getGuideLabel() const { return m_guideLabel; }
     QPushButton* getLoadStarterButton() const { return m_loadStarterButton; }
@@ -267,6 +288,7 @@ private:
     void updateTitle();
     void updateTotal();
     void updateStartPage();
+    void updateBidsDue();
     void updateRecentFilesMenu();
     void openRecentFile(const QString& fileName);
     static QStringList getDroppedFiles(const QMimeData* mimeData);
@@ -306,6 +328,8 @@ private:
     QLabel* m_totalLabel = nullptr;
     QWidget* m_startWidget = nullptr;
     QListWidget* m_recentJobsList = nullptr;
+    QLabel* m_bidsDueLabel = nullptr;
+    QString m_bidLogFileName;
     QMenu* m_recentFilesMenu = nullptr;
     QFrame* m_guideFrame = nullptr;
     QLabel* m_guideLabel = nullptr;

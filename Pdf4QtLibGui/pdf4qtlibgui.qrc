@@ -36,6 +36,10 @@
         <file>resources/rotate-right.svg</file>
         <file>resources/ribbon-page-level.svg</file>
         <file>resources/ribbon-page-crop.svg</file>
+        <file>resources/ribbon-view-previous.svg</file>
+        <file>resources/ribbon-view-next.svg</file>
+        <file>resources/ribbon-go-to-sheet.svg</file>
+        <file>resources/ribbon-dim-drawing.svg</file>
         <file>resources/ribbon-working-area.svg</file>
         <file>resources/ribbon-working-area-all.svg</file>
         <file>resources/ribbon-working-area-clear.svg</file>

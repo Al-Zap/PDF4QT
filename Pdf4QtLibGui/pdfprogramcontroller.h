@@ -63,6 +63,8 @@ class PDFWidget;
 class PDFCMSManager;
 class PDFToolManager;
 class PDFWorkingArea;
+class PDFViewHistory;
+class PDFDrawingDimmer;
 class PDFWidgetFormManager;
 class PDFWidgetAnnotationManager;
 class PDFDrawWidgetProxy;
@@ -224,6 +226,10 @@ public:
         GoToPreviousPage,
         GoToNextLine,
         GoToPreviousLine,
+        PreviousView,
+        NextView,
+        GoToSheet,
+        DimDrawing,
         CreateStickyNoteComment,
         CreateStickyNoteHelp,
         CreateStickyNoteInsert,
@@ -451,6 +457,8 @@ public:
     pdf::PDFWidget* getPdfWidget() const { return m_pdfWidget; }
     pdf::PDFToolManager* getToolManager() const { return  m_toolManager; }
     pdf::PDFWorkingArea* getWorkingArea() const { return m_workingArea; }
+    pdf::PDFViewHistory* getViewHistory() const { return m_viewHistory; }
+    pdf::PDFDrawingDimmer* getDrawingDimmer() const { return m_drawingDimmer; }
     PDFRecentFileManager* getRecentFileManager() const { return m_recentFileManager; }
     PDFViewerSettings* getSettings() const { return m_settings; }
     pdf::PDFDocument* getDocument() const { return m_pdfDocument.data(); }
@@ -613,6 +621,8 @@ private:
     void onActionGoToPreviousPageTriggered();
     void onActionGoToNextLineTriggered();
     void onActionGoToPreviousLineTriggered();
+    void onActionGoToSheetTriggered();
+    void updateViewHistoryActions();
     void onActionZoomIn();
     void onActionZoomOut();
     void onActionRotateRightTriggered();
@@ -855,6 +865,8 @@ private:
     pdf::PDFCMSManager* m_CMSManager;
     pdf::PDFToolManager* m_toolManager;
     pdf::PDFWorkingArea* m_workingArea = nullptr;
+    pdf::PDFViewHistory* m_viewHistory = nullptr;
+    pdf::PDFDrawingDimmer* m_drawingDimmer = nullptr;
     pdf::PDFWidgetAnnotationManager* m_annotationManager;
     DocumentModifiedFilter m_documentModifiedFilter;
     pdf::PDFWidgetFormManager* m_formManager;

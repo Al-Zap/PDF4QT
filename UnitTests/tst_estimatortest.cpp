@@ -23,6 +23,10 @@
 
 #include "pdfestimatorwindow.h"
 #include "pdfpricetakeoffdialog.h"
+#include "pdfrequestforquotedialog.h"
+#include "pdfrequestforquote.h"
+#include "pdfbidlogdialog.h"
+#include "pdfbidlog.h"
 #include "pdfplansetwidget.h"
 #include "pdfmarkupslistwidget.h"
 #include "pdftoolchestwidget.h"
@@ -92,6 +96,8 @@ private slots:
     void openInEditorFromEstimator();
     void editorHasNoEstimating();
     void editorPlanSetKeepsWorksheet();
+    void requestForQuote();
+    void bidLog();
     void screenshot();
 
 private:
@@ -191,6 +197,7 @@ std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> EstimatorTest::createEstimato
     window->setEstimateLibraryFileName(m_estimateLibraryFileName);
     window->setReportLibraryFileName(m_reportLibraryFileName);
     window->setTakeoffItemLibraryFileName(m_directory.filePath("takeoff-items.json"));
+    window->setBidLogFileName(m_directory.filePath("bid-log.json"));
     window->resize(1200, 800);
     window->show();
     return window;
@@ -1218,6 +1225,249 @@ void EstimatorTest::editorPlanSetKeepsWorksheet()
     editorPanel->waitForBackgroundWork();
 }
 
+void EstimatorTest::requestForQuote()
+{
+    QDir(m_directory.path()).mkpath("rfq");
+    const QString fileName = writeJobDocument(m_directory.filePath("rfq/plan.pdf"), 3, pdf::PDFEstimateWorksheet());
+    std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> window = createEstimator();
+
+    QAction* action = window->findChild<QAction*>("actionEstimatorRequestForQuote");
+    QVERIFY(action);
+    QVERIFY(action->toolTip().size() > action->text().size());
+
+    // Without a job there is no material
+    QVERIFY(window->getRequestForQuoteLines().empty());
+
+    QVERIFY(window->openFile(fileName));
+    window->getPlanSetWidget()->waitForBackgroundWork();
+
+    // Material of the three SL1 fixtures: the material cost items of the estimate, each once
+    const pdf::PDFEstimateLibrary library = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName);
+    const pdf::PDFEstimate& estimate = window->getEstimate();
+    const pdf::PDFRequestForQuoteLines lines = window->getRequestForQuoteLines();
+    QVERIFY(!lines.empty());
+    std::map<QString, pdf::PDFReal> quantities;
+    for (const pdf::PDFEstimateLine& line : estimate.lines)
+    {
+        if (line.priced && line.category == pdf::PDFCostCategory::Material && line.quantity > 0.0)
+        {
+            quantities[line.itemId] += line.quantity;
+        }
+    }
+    QCOMPARE(lines.size(), quantities.size());
+    for (const pdf::PDFRequestForQuoteLine& line : lines)
+    {
+        QVERIFY2(quantities.count(line.itemId), qPrintable(line.description));
+        QCOMPARE(line.quantity, quantities[line.itemId]);
+        QCOMPARE(line.description, library.findItem(line.itemId)->name);
+        QVERIFY(line.included);
+    }
+
+    // A line excluded from the bid is not asked for, a material line typed for the job is
+    pdf::PDFPlanSetJob job = window->getPlanSetWidget()->getJob();
+    job.worksheet.job.projectName = "Devon Park Lighting";
+    job.worksheet.job.company = "Site Lighting LLC";
+    job.worksheet.job.estimator = "Pat Estimator";
+    job.worksheet.job.bidDate = QDate::currentDate().addDays(10).toString(Qt::ISODate);
+    job.worksheet.extraLines.push_back(pdf::PDFWorksheetExtraLine{ "x1", "Anchor bolt kit", pdf::PDFCostCategory::Material, 3.0, "ea", 85.0 });
+    const pdf::PDFWorksheetResult bid = window->getPlanSetWidget()->calculateBid();
+    QString excludedItemId;
+    for (const pdf::PDFWorksheetRow& row : bid.rows)
+    {
+        if (row.category == pdf::PDFCostCategory::Material && row.estimateLineIndex >= 0)
+        {
+            excludedItemId = estimate.lines[row.estimateLineIndex].itemId;
+            job.worksheet.getOverride(row.key).excluded = true;
+            break;
+        }
+    }
+    QVERIFY(!excludedItemId.isEmpty());
+    window->getPlanSetWidget()->setJob(job);
+
+    const pdf::PDFRequestForQuoteLines jobLines = window->getRequestForQuoteLines();
+    QCOMPARE(jobLines.size(), lines.size());
+    QVERIFY(std::none_of(jobLines.cbegin(), jobLines.cend(), [&](const auto& line) { return line.itemId == excludedItemId; }));
+    auto kit = std::find_if(jobLines.cbegin(), jobLines.cend(), [](const auto& line) { return line.description == "Anchor bolt kit"; });
+    QVERIFY(kit != jobLines.cend());
+    QCOMPARE(kit->quantity, 3.0);
+
+    // The command opens the dialog with the header of the job details
+    bool dialogChecked = false;
+    QTimer::singleShot(0, this, [&]()
+    {
+        pdfviewer::PDFRequestForQuoteDialog* dialog = qobject_cast<pdfviewer::PDFRequestForQuoteDialog*>(QApplication::activeModalWidget());
+        if (!dialog)
+        {
+            if (QWidget* widget = QApplication::activeModalWidget())
+            {
+                widget->close();
+            }
+            return;
+        }
+
+        const pdf::PDFRequestForQuoteSettings settings = dialog->getSettings();
+        dialogChecked = settings.projectName == "Devon Park Lighting" &&
+                        settings.company == "Site Lighting LLC" &&
+                        settings.contact == "Pat Estimator" &&
+                        settings.dueDate == QDate::currentDate().addDays(9) &&
+                        settings.requestDate == QDate::currentDate() &&
+                        dialog->getLines().size() == jobLines.size();
+        dialog->reject();
+    });
+    action->trigger();
+    QVERIFY(dialogChecked);
+}
+
+void EstimatorTest::bidLog()
+{
+    QDir(m_directory.path()).mkpath("bidlog");
+    const QString bidLogFileName = m_directory.filePath("bidlog/bid-log.json");
+    const QString fileName = writeJobDocument(m_directory.filePath("bidlog/plan.pdf"), 2, pdf::PDFEstimateWorksheet());
+    pdf::PDFPlanSet set;
+    set.addFile(fileName);
+    const QString setFileName = m_directory.filePath("bidlog/Devon Park.pdf4qtset");
+    QVERIFY(set.save(setFileName, nullptr));
+
+    std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> window = createEstimator();
+    window->setBidLogFileName(bidLogFileName);
+
+    QAction* action = window->findChild<QAction*>("actionEstimatorBidLog");
+    QVERIFY(action);
+    QVERIFY(action->toolTip().size() > action->text().size());
+
+    // An empty log shows nothing on the start page
+    QVERIFY(window->getBidsDueLabel()->isHidden());
+    QVERIFY(!window->recordJobInBidLog());      // no job
+
+    QVERIFY(window->openFile(setFileName));
+    window->getPlanSetWidget()->waitForBackgroundWork();
+    QVERIFY(!QFileInfo::exists(bidLogFileName));    // a job only looked at is not logged
+
+    // The saved job is in the log with the job details and the bid
+    pdf::PDFPlanSetJob job = window->getPlanSetWidget()->getJob();
+    job.worksheet.job.projectName = "Devon Park Lighting";
+    job.worksheet.job.client = "Turner";
+    job.worksheet.job.bidDate = QDate::currentDate().addDays(2).toString("M/d/yyyy");
+    window->getPlanSetWidget()->setJob(job);
+    QVERIFY(window->saveJob(false));
+
+    const pdf::PDFReal bidTotal = window->getPlanSetWidget()->calculateBid().total;
+    QVERIFY(bidTotal > 0.0);
+    pdf::PDFBidLog log = pdf::PDFBidLog::load(bidLogFileName);
+    QCOMPARE(log.entries.size(), size_t(1));
+    QCOMPARE(log.entries[0].project, QString("Devon Park Lighting"));
+    QCOMPARE(log.entries[0].client, QString("Turner"));
+    QCOMPARE(log.entries[0].dueDate, QDate::currentDate().addDays(2));
+    QCOMPARE(log.entries[0].amount, bidTotal);
+    QCOMPARE(log.entries[0].status, pdf::PDFBidStatus::Estimating);
+    QVERIFY(pdf::PDFPlanSet::isSameFile(log.entries[0].jobFile, setFileName));
+
+    // Saved again with another bid: the same entry follows
+    job.worksheet.contingencyPercent = 10.0;
+    window->getPlanSetWidget()->setJob(job);
+    QVERIFY(window->saveJob(false));
+    log = pdf::PDFBidLog::load(bidLogFileName);
+    QCOMPARE(log.entries.size(), size_t(1));
+    QVERIFY(log.entries[0].amount > bidTotal);
+    QCOMPARE(log.entries[0].amount, window->getPlanSetWidget()->calculateBid().total);
+
+    // The dialog of the command: the status set there is saved
+    bool dialogChecked = false;
+    QTimer::singleShot(0, this, [&]()
+    {
+        pdfviewer::PDFBidLogDialog* dialog = qobject_cast<pdfviewer::PDFBidLogDialog*>(QApplication::activeModalWidget());
+        if (!dialog)
+        {
+            if (QWidget* widget = QApplication::activeModalWidget())
+            {
+                widget->close();
+            }
+            return;
+        }
+
+        QTableWidget* table = dialog->findChild<QTableWidget*>("bidLogTable");
+        dialogChecked = table->rowCount() == 1 && table->item(0, pdfviewer::PDFBidLogDialog::ColumnProject)->text() == "Devon Park Lighting";
+        QComboBox* statusComboBox = qobject_cast<QComboBox*>(table->cellWidget(0, pdfviewer::PDFBidLogDialog::ColumnStatus));
+        statusComboBox->setCurrentIndex(int(pdf::PDFBidStatus::Sent));
+        Q_EMIT statusComboBox->activated(int(pdf::PDFBidStatus::Sent));
+        dialog->reject();
+    });
+    action->trigger();
+    QVERIFY(dialogChecked);
+    log = pdf::PDFBidLog::load(bidLogFileName);
+    QCOMPARE(log.entries[0].status, pdf::PDFBidStatus::Sent);
+    QCOMPARE(log.entries[0].sentDate, QDate::currentDate());
+
+    // A won bid keeps its amount, when the estimate is changed later
+    const pdf::PDFReal sentAmount = log.entries[0].amount;
+    QVERIFY(log.setStatus(log.entries[0].id, pdf::PDFBidStatus::Won, QDate::currentDate()));
+    QVERIFY(pdf::PDFBidLog::save(log, bidLogFileName));
+    job.worksheet.contingencyPercent = 25.0;
+    window->getPlanSetWidget()->setJob(job);
+    QVERIFY(window->saveJob(false));
+    log = pdf::PDFBidLog::load(bidLogFileName);
+    QCOMPARE(log.entries[0].amount, sentAmount);
+    QCOMPARE(log.entries[0].status, pdf::PDFBidStatus::Won);
+
+    // A bid being prepared and due soon is on the start page of a new window; its link opens the log
+    pdf::PDFBidLogEntry entry;
+    entry.project = "Mall <Phase 2>";
+    entry.dueDate = QDate::currentDate().addDays(-1);
+    log.addEntry(entry);
+    entry.project = "School";
+    entry.dueDate = QDate::currentDate().addDays(3);
+    log.addEntry(entry);
+    entry.project = "Far away";
+    entry.dueDate = QDate::currentDate().addDays(60);
+    log.addEntry(entry);
+    QVERIFY(pdf::PDFBidLog::save(log, bidLogFileName));
+
+    std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> startWindow = createEstimator();
+    startWindow->setBidLogFileName(bidLogFileName);
+    QVERIFY(startWindow->getBidsDueLabel()->isVisibleTo(startWindow.get()));
+    const QString dueText = startWindow->getBidsDueLabel()->text();
+    QVERIFY2(dueText.contains("Mall &lt;Phase 2&gt; - 1 day overdue"), qPrintable(dueText));
+    QVERIFY(dueText.contains("School - due in 3 days"));
+    QVERIFY(!dueText.contains("Far away"));
+    QVERIFY(!dueText.contains("Devon"));
+    QVERIFY(dueText.indexOf("Mall") < dueText.indexOf("School"));
+
+    // Open Job of the log opens the job in the window
+    bool jobPicked = false;
+    QTimer::singleShot(0, this, [&]()
+    {
+        pdfviewer::PDFBidLogDialog* dialog = qobject_cast<pdfviewer::PDFBidLogDialog*>(QApplication::activeModalWidget());
+        if (!dialog)
+        {
+            return;
+        }
+
+        dialog->setFilter(pdfviewer::PDFBidLogDialog::Filter::Won);
+        QTableWidget* table = dialog->findChild<QTableWidget*>("bidLogTable");
+        table->setCurrentCell(0, 0);
+        QPushButton* openJobButton = dialog->findChild<QPushButton*>("openJobButton");
+        jobPicked = openJobButton->isEnabled();
+        openJobButton->click();
+        if (dialog->isVisible())
+        {
+            dialog->reject();
+        }
+    });
+    Q_EMIT startWindow->getBidsDueLabel()->linkActivated("bidlog");
+    QVERIFY(jobPicked);
+    startWindow->getPlanSetWidget()->waitForBackgroundWork();
+    QVERIFY(pdf::PDFPlanSet::isSameFile(startWindow->getPlanSetWidget()->getPlanSet().getFileName(), setFileName));
+
+    // A damaged log is not replaced by the saved job
+    QFile file(bidLogFileName);
+    QVERIFY(file.open(QFile::WriteOnly | QFile::Truncate));
+    file.write("{ damaged");
+    file.close();
+    QVERIFY(!window->recordJobInBidLog());
+    QVERIFY(file.open(QFile::ReadOnly));
+    QCOMPARE(file.readAll(), QByteArray("{ damaged"));
+}
+
 void EstimatorTest::screenshot()
 {
     const QString screenshotFileName = qEnvironmentVariable("PDF4QT_ESTIMATOR_SCREENSHOT");
@@ -1309,6 +1559,75 @@ void EstimatorTest::screenshot()
     });
     window->showQuoteCheck();
     QVERIFY(isSaved);
+
+    // Request for quote of the material of the bid
+    job = window->getPlanSetWidget()->getJob();
+    job.worksheet.job.client = "Keystone Builders";
+    job.worksheet.job.company = "Sample Site Lighting, LLC";
+    job.worksheet.job.estimator = "Alice";
+    job.worksheet.job.bidDate = QDate::currentDate().addDays(6).toString("M/d/yyyy");
+    window->getPlanSetWidget()->setJob(job);
+    window->updateEstimate();
+    isSaved = false;
+    QTimer::singleShot(0, [&]()
+    {
+        if (QDialog* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget()))
+        {
+            dialog->resize(1100, 640);
+            isSaved = save(dialog, "request-for-quote");
+            dialog->reject();
+        }
+    });
+    window->requestQuotes();
+    QVERIFY(isSaved);
+
+    // Bid log: this job being estimated, and bids sent, won and lost
+    const QString bidLogFileName = m_directory.filePath("screenshot/bid-log.json");
+    window->setBidLogFileName(bidLogFileName);
+    pdf::PDFBidLog log;
+    const QDate today = QDate::currentDate();
+    const auto addBid = [&log, &today](const QString& project, const QString& client, int dueDays, pdf::PDFReal amount, pdf::PDFBidStatus status)
+    {
+        pdf::PDFBidLogEntry entry;
+        entry.project = project;
+        entry.client = client;
+        entry.dueDate = today.addDays(dueDays);
+        entry.amount = amount;
+        const QString id = log.addEntry(entry);
+        if (status != pdf::PDFBidStatus::Estimating)
+        {
+            log.setStatus(id, status, today.addDays(qMin(dueDays + 5, 0)));
+        }
+    };
+    addBid("Sample Parking Lot", "Keystone Builders", 6, window->getPlanSetWidget()->calculateBid().total, pdf::PDFBidStatus::Estimating);
+    addBid("Maple Street Retail", "Hartman Construction", -2, 18250.0, pdf::PDFBidStatus::Estimating);
+    addBid("Riverside Apartments", "Keystone Builders", 3, 64800.0, pdf::PDFBidStatus::Estimating);
+    addBid("County Park Trail Lighting", "Lancaster County", -6, 41300.0, pdf::PDFBidStatus::Sent);
+    addBid("Oak Hill Elementary", "Wohlsen", -30, 87500.0, pdf::PDFBidStatus::Won);
+    addBid("Route 30 Car Wash", "D&S Contractors", -44, 12900.0, pdf::PDFBidStatus::Won);
+    addBid("Warehouse Addition", "Benchmark", -52, 55200.0, pdf::PDFBidStatus::Lost);
+    QVERIFY(pdf::PDFBidLog::save(log, bidLogFileName));
+
+    isSaved = false;
+    QTimer::singleShot(0, [&]()
+    {
+        if (pdfviewer::PDFBidLogDialog* dialog = qobject_cast<pdfviewer::PDFBidLogDialog*>(QApplication::activeModalWidget()))
+        {
+            dialog->setFilter(pdfviewer::PDFBidLogDialog::Filter::All);
+            dialog->resize(1100, 520);
+            QTest::qWait(100);
+            isSaved = save(dialog, "bid-log");
+            dialog->reject();
+        }
+    });
+    window->showBidLog();
+    QVERIFY(isSaved);
+
+    // The bids due on the start page
+    std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> startWindow = createEstimator();
+    startWindow->setBidLogFileName(bidLogFileName);
+    startWindow->resize(1300, 700);
+    QVERIFY(save(startWindow.get(), "bids-due"));
     qunsetenv("PDF4QT_QUOTE_HISTORY");
 }
 

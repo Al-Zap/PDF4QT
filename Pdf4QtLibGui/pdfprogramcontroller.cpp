@@ -24,6 +24,8 @@
 #include "pdfprintdialog.h"
 #include "pdfdrawwidget.h"
 #include "pdfworkingarea.h"
+#include "pdfviewhistory.h"
+#include "pdfgotosheetdialog.h"
 #include "pdfannotation.h"
 #include "pdfform.h"
 #include "pdfmarkupattachments.h"
@@ -353,6 +355,9 @@ void PDFActionManager::initActions(QSize iconSize, bool initializeStampActions)
     setShortcut(FullscreenMode, QKeySequence("Ctrl+L"));
     setShortcut(PageGeometry, QKeySequence("Ctrl+Shift+R"));
     setShortcut(ToolZoomBox, QKeySequence(Qt::Key_Z));
+    setShortcut(PreviousView, QKeySequence(Qt::ALT | Qt::Key_Left));
+    setShortcut(NextView, QKeySequence(Qt::ALT | Qt::Key_Right));
+    setShortcut(GoToSheet, QKeySequence(Qt::CTRL | Qt::Key_G));
 
     if (hasActions({ CreateStickyNoteComment, CreateStickyNoteHelp, CreateStickyNoteInsert, CreateStickyNoteKey, CreateStickyNoteNewParagraph, CreateStickyNoteNote, CreateStickyNoteParagraph }))
     {
@@ -1483,6 +1488,40 @@ void PDFProgramController::initializeToolManager()
         connect(action, &QAction::toggled, this, [this](bool checked) { m_workingArea->setMode(checked ? pdf::PDFWorkingArea::Mode::Hide : pdf::PDFWorkingArea::Mode::Dim); });
     }
     updateWorkingAreaActions();
+
+    // Previous View / Next View: the places shown before the view went elsewhere
+    m_viewHistory = new pdf::PDFViewHistory(m_pdfWidget->getDrawWidgetProxy(), this);
+    connect(m_viewHistory, &pdf::PDFViewHistory::historyChanged, this, &PDFProgramController::updateViewHistoryActions);
+    if (QAction* action = m_actionManager->getAction(PDFActionManager::PreviousView))
+    {
+        connect(action, &QAction::triggered, m_viewHistory, &pdf::PDFViewHistory::goBack);
+    }
+    if (QAction* action = m_actionManager->getAction(PDFActionManager::NextView))
+    {
+        connect(action, &QAction::triggered, m_viewHistory, &pdf::PDFViewHistory::goForward);
+    }
+    if (QAction* action = m_actionManager->getAction(PDFActionManager::GoToSheet))
+    {
+        connect(action, &QAction::triggered, this, &PDFProgramController::onActionGoToSheetTriggered);
+    }
+    updateViewHistoryActions();
+
+    // Dim Drawing: the drawing is faded, the markups keep their colors
+    m_drawingDimmer = new pdf::PDFDrawingDimmer(m_pdfWidget->getDrawWidgetProxy(), this);
+    if (QAction* action = m_actionManager->getAction(PDFActionManager::DimDrawing))
+    {
+        QSettings dimmerSettings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName());
+        const bool isDimmed = dimmerSettings.value("View/DimDrawing", false).toBool();
+        m_drawingDimmer->setStrength(dimmerSettings.value("View/DimDrawingStrength", pdf::PDFDrawingDimmer::DEFAULT_STRENGTH).toDouble());
+        m_drawingDimmer->setEnabled(isDimmed);
+        action->setChecked(isDimmed);
+        connect(action, &QAction::toggled, this, [this](bool checked)
+        {
+            m_drawingDimmer->setEnabled(checked);
+            QSettings settings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName());
+            settings.setValue("View/DimDrawing", checked);
+        });
+    }
     if (QAction* action = m_actionManager->getAction(PDFActionManager::CropAsNewPage))
     {
         pdf::PDFCropAsNewPageTool* cropAsNewPageTool = new pdf::PDFCropAsNewPageTool(m_pdfWidget->getDrawWidgetProxy(), action, this);
@@ -1559,6 +1598,36 @@ void PDFProgramController::onActionGoToDocumentStartTriggered()
 void PDFProgramController::onActionGoToDocumentEndTriggered()
 {
     m_pdfWidget->getDrawWidgetProxy()->performOperation(pdf::PDFDrawWidgetProxy::NavigateDocumentEnd);
+}
+
+void PDFProgramController::onActionGoToSheetTriggered()
+{
+    if (!m_pdfDocument)
+    {
+        return;
+    }
+
+    const std::vector<pdf::PDFInteger> currentPages = m_pdfWidget->getDrawWidget()->getCurrentPages();
+    const pdf::PDFInteger currentPage = !currentPages.empty() ? currentPages.front() : -1;
+
+    const QStringList sheetNames = pdf::PDFMarkupsList::getSheetNames(m_pdfDocument.data());
+    PDFGoToSheetDialog dialog(sheetNames, currentPage, m_mainWindow);
+    if (sheetNames.size() > 1 && !PDFGoToSheetDialog::hasSheetNames(sheetNames) && m_actionManager->getAction(PDFActionManager::NameSheets))
+    {
+        dialog.setHint(tr("The sheets of this file have no names yet. Pages > Name Sheets reads the sheet numbers and titles from the title blocks, so a sheet can be found by typing E-101 or lighting."));
+    }
+    if (dialog.exec() == QDialog::Accepted && dialog.getSelectedPage() >= 0)
+    {
+        m_pdfWidget->getDrawWidgetProxy()->goToPage(dialog.getSelectedPage());
+        m_pdfWidget->setFocus();
+    }
+}
+
+void PDFProgramController::updateViewHistoryActions()
+{
+    const bool hasDocument = m_pdfDocument != nullptr;
+    m_actionManager->setEnabled(PDFActionManager::PreviousView, hasDocument && m_viewHistory && m_viewHistory->canGoBack());
+    m_actionManager->setEnabled(PDFActionManager::NextView, hasDocument && m_viewHistory && m_viewHistory->canGoForward());
 }
 
 void PDFProgramController::onActionGoToNextPageTriggered()
@@ -4047,6 +4116,9 @@ void PDFProgramController::updateActionsAvailability()
     m_actionManager->setEnabled(PDFActionManager::FitWidth, hasValidDocument);
     m_actionManager->setEnabled(PDFActionManager::FitHeight, hasValidDocument);
     m_actionManager->setEnabled(PDFActionManager::ShowRenderingErrors, hasValidDocument);
+    m_actionManager->setEnabled(PDFActionManager::GoToSheet, hasValidDocument);
+    m_actionManager->setEnabled(PDFActionManager::DimDrawing, hasValidDocument);
+    updateViewHistoryActions();
     m_actionManager->setEnabled(PDFActionManager::Find, hasValidDocument);
     m_actionManager->setEnabled(PDFActionManager::Print, hasValidDocument && canPrint);
     m_actionManager->setEnabled(PDFActionManager::RenderToImages, hasValidDocument && canPrint);
@@ -4451,6 +4523,12 @@ void PDFProgramController::onDocumentReadingFinished()
                 m_pdfWidget->getDrawWidgetProxy()->goToPage(lastOpenedPage.toInt());
             }
 
+            if (m_viewHistory)
+            {
+                // The page shown when the document was closed is where the user starts
+                m_viewHistory->clear();
+            }
+
             if (m_isOpenedFileRepaired)
             {
                 m_mainWindowInterface->setStatusBarMessage(tr("Document '%1' is damaged. It was repaired, but some of its content can be missing.").arg(m_fileInfo.fileName), 30000);
@@ -4621,6 +4699,10 @@ void PDFProgramController::setDocument(pdf::PDFModifiedDocument document, std::v
 
     std::vector<pdf::PDFSignatureVerificationResult> fullscreenSignatureVerificationResult = signatureVerificationResult;
     m_pdfWidget->setDocument(document, std::move(signatureVerificationResult));
+    if (m_viewHistory)
+    {
+        m_viewHistory->setDocument(document);
+    }
     if (m_fullscreenWidget)
     {
         m_fullscreenWidget->setDocument(document, std::move(fullscreenSignatureVerificationResult));

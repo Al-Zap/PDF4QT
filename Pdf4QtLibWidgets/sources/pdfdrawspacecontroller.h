@@ -306,6 +306,35 @@ public:
     /// \param rectangle Rectangle in the page coordinates
     void zoomToPageRectangle(PDFInteger pageIndex, const QRectF& rectangle);
 
+    /// Place shown by the view: the page and its point in the center of the view,
+    /// and the zoom. It is used to return to a place (Previous View / Next View).
+    struct ViewState
+    {
+        bool isValid() const { return pageIndex >= 0; }
+
+        PDFInteger pageIndex = -1;  ///< Page in the center of the view
+        QPointF pagePoint;          ///< Point of the page shown in the center of the view (page space)
+        PDFReal zoom = 1.0;         ///< Zoom of the view
+        int zoomMode = 0;           ///< Fit mode of the zoom (0 = the zoom is used)
+    };
+
+    /// Returns the place shown by the view (invalid without a document)
+    ViewState getViewState() const;
+
+    /// Shows the place: the zoom is set and the point of the page is moved
+    /// to the center of the view (as far as the page can be scrolled).
+    /// The view history is not informed (see beginViewJump).
+    void setViewState(const ViewState& state);
+
+    /// The view is going to another place (link, bookmark, search result, page
+    /// of the thumbnails, zoom box) - signal viewJumpStarted is emitted. Functions
+    /// goToPage, goToDestination, goToPageAndEnsureVisible and zoomToPageRectangle call
+    /// it by themselves. Calls can be nested, only the outer one emits the signals.
+    void beginViewJump();
+
+    /// The view has reached the other place, signal viewJumpFinished is emitted
+    void endViewJump();
+
     /// Returns current zoom from widget space to device space. So, for example 2.00 corresponds to 200% zoom,
     /// and each 1 cm of widget area corresponds to 0.5 cm of the device space area.
     PDFReal getZoom() const { return m_zoom; }
@@ -413,6 +442,8 @@ signals:
     void repaintNeeded();
     void pageImageChanged(bool all, const std::vector<pdf::PDFInteger>& pages);
     void textLayoutChanged();
+    void viewJumpStarted();
+    void viewJumpFinished();
 
 private:
     struct LayoutItem
@@ -587,6 +618,9 @@ private:
     /// and each 1 cm of widget area corresponds to 0.5 cm of the device space area.
     PDFReal m_zoom;
     ZoomMode m_zoomMode;
+
+    /// Depth of the nested jumps of the view (see beginViewJump)
+    int m_viewJumpDepth = 0;
 
     /// Converts pixel to device space units (mm) using zoom
     PDFReal m_pixelToDeviceSpaceUnit;

@@ -31,6 +31,10 @@
 #include "pdfestimateworksheetdialog.h"
 #include "pdfreportdialog.h"
 #include "pdfpricetakeoffdialog.h"
+#include "pdfrequestforquotedialog.h"
+#include "pdfbidlogdialog.h"
+#include "pdfbidlog.h"
+#include "pdfpricelist.h"
 #include "pdftakeofftemplate.h"
 #include "pdftakeoffitems.h"
 #include "pdfsettings.h"
@@ -425,6 +429,14 @@ PDFEstimatorMainWindow::PDFEstimatorMainWindow(QWidget* parent) :
         startLayout->addWidget(startLabel);
         startLayout->addLayout(openLayout);
         startLayout->addSpacing(pdf::PDFWidgetUtils::scaleDPI_y(this, 8));
+        // Bids of the bid log, which are due soon
+        m_bidsDueLabel = new QLabel(m_startWidget);
+        m_bidsDueLabel->setObjectName("estimatorBidsDueLabel");
+        m_bidsDueLabel->setWordWrap(true);
+        m_bidsDueLabel->setTextFormat(Qt::RichText);
+        m_bidsDueLabel->hide();
+        connect(m_bidsDueLabel, &QLabel::linkActivated, this, [this](const QString&) { showBidLog(); });
+        startLayout->addWidget(m_bidsDueLabel);
         startLayout->addWidget(new QLabel(tr("<b>Recent jobs</b>"), m_startWidget));
         startLayout->addWidget(m_recentJobsList, 1);
     }
@@ -602,6 +614,10 @@ void PDFEstimatorMainWindow::createActions()
     m_recentFilesMenu = fileMenu->addMenu(tr("Open &Recent"));
     m_recentFilesMenu->setObjectName("menuEstimatorRecentFiles");
     connect(m_recentFilesMenu, &QMenu::aboutToShow, this, &PDFEstimatorMainWindow::updateRecentFilesMenu);
+    QAction* bidLogAction = fileMenu->addAction(tr("&Bid Log..."), this, &PDFEstimatorMainWindow::showBidLog);
+    bidLogAction->setObjectName("actionEstimatorBidLog");
+    bidLogAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_L));
+    bidLogAction->setToolTip(tr("All jobs with their due dates and the amounts of their bids: what is due, what was sent, what was won and lost"));
     fileMenu->addSeparator();
     QAction* reloadAction = fileMenu->addAction(tr("&Reload Takeoff"), this, &PDFEstimatorMainWindow::reloadJob);
     reloadAction->setObjectName("actionEstimatorReload");
@@ -623,6 +639,9 @@ void PDFEstimatorMainWindow::createActions()
     QAction* priceRowsAction = estimateMenu->addAction(tr("Price &Takeoff Rows..."), this, &PDFEstimatorMainWindow::priceTakeoffRows);
     priceRowsAction->setObjectName("actionEstimatorPriceRows");
     priceRowsAction->setToolTip(tr("Pick the assemblies pricing the takeoff rows, which have no price"));
+    QAction* requestForQuoteAction = estimateMenu->addAction(tr("Request for Quote to &Suppliers..."), this, &PDFEstimatorMainWindow::requestQuotes);
+    requestForQuoteAction->setObjectName("actionEstimatorRequestForQuote");
+    requestForQuoteAction->setToolTip(tr("Material of the bid with the catalog numbers and quantities to send to a supplier for prices - as a PDF letter, an Excel file to fill in, or an e-mail"));
     estimateMenu->addAction(tr("P&oles, Bases and Heads..."), this, &PDFEstimatorMainWindow::showPoleCounts)->setObjectName("actionEstimatorPoleCounts");
     estimateMenu->addAction(tr("&Circuits and Wire Sizes..."), this, &PDFEstimatorMainWindow::showCircuitSizes)->setObjectName("actionEstimatorCircuitSizes");
     QAction* worksheetAction = estimateMenu->addAction(tr("&Job Details..."), m_planSetWidget, &PDFPlanSetWidget::onEditWorksheetTriggered);
@@ -876,6 +895,11 @@ void PDFEstimatorMainWindow::updateStartPage()
     // The start page, the guide and the summary tell, what the line of the total did
     m_totalLabel->hide();
 
+    if (isEmpty)
+    {
+        updateBidsDue();
+    }
+
     m_recentJobsList->clear();
     for (const QString& fileName : getRecentFiles())
     {
@@ -1064,7 +1088,109 @@ bool PDFEstimatorMainWindow::saveJob(bool saveAs)
 
     addRecentFile(fileName);
 
+    // The bid log follows the saved jobs; a log, which can't be written, does not stop the work
+    recordJobInBidLog();
+
     return true;
+}
+
+bool PDFEstimatorMainWindow::recordJobInBidLog()
+{
+    const pdf::PDFPlanSet& planSet = m_planSetWidget->getPlanSet();
+    if (planSet.isEmpty() || planSet.getFileName().isEmpty())
+    {
+        return false;
+    }
+
+    bool ok = false;
+    pdf::PDFBidLog log = pdf::PDFBidLog::load(m_bidLogFileName, &ok);
+    if (!ok)
+    {
+        return false;
+    }
+
+    const pdf::PDFWorksheetJob job = m_planSetWidget->getJob().worksheet.job;
+    const pdf::PDFWorksheetResult bid = m_planSetWidget->calculateBid();
+    const QString project = job.projectName.trimmed().isEmpty() ? planSet.getDisplayName() : job.projectName.trimmed();
+    if (!log.recordJob(planSet.getFileName(), project, job.client, pdf::PDFPriceListImport::parseDate(job.bidDate.trimmed()), bid.total, QDate::currentDate()))
+    {
+        return true;
+    }
+
+    const bool isSaved = pdf::PDFBidLog::save(log, m_bidLogFileName);
+    updateBidsDue();
+    return isSaved;
+}
+
+void PDFEstimatorMainWindow::setBidLogFileName(const QString& fileName)
+{
+    m_bidLogFileName = fileName;
+    updateBidsDue();
+}
+
+void PDFEstimatorMainWindow::showBidLog()
+{
+    bool ok = false;
+    const pdf::PDFBidLog log = pdf::PDFBidLog::load(m_bidLogFileName, &ok);
+    if (!ok)
+    {
+        const QString fileName = m_bidLogFileName.isEmpty() ? pdf::PDFBidLog::getDefaultFileName() : m_bidLogFileName;
+        QMessageBox::critical(this, tr("Bid Log"), tr("The bid log '%1' can't be read. It is not changed, so nothing in it is lost.").arg(QDir::toNativeSeparators(fileName)));
+        return;
+    }
+
+    PDFBidLogDialog dialog(log, this);
+    const int result = dialog.exec();
+
+    if (dialog.isModified() && !pdf::PDFBidLog::save(dialog.getLog(), m_bidLogFileName))
+    {
+        const QString fileName = m_bidLogFileName.isEmpty() ? pdf::PDFBidLog::getDefaultFileName() : m_bidLogFileName;
+        QMessageBox::critical(this, tr("Bid Log"), tr("Can't write the file '%1'.").arg(QDir::toNativeSeparators(fileName)));
+    }
+    updateBidsDue();
+
+    if (result == QDialog::Accepted && !dialog.getJobFileToOpen().isEmpty())
+    {
+        openFile(dialog.getJobFileToOpen());
+    }
+}
+
+void PDFEstimatorMainWindow::updateBidsDue()
+{
+    if (!m_bidsDueLabel)
+    {
+        return;
+    }
+
+    const pdf::PDFBidLog log = pdf::PDFBidLog::load(m_bidLogFileName);
+    const QDate today = QDate::currentDate();
+    const std::vector<const pdf::PDFBidLogEntry*> dueSoon = log.getDueSoon(today);
+
+    QStringList bids;
+    for (const pdf::PDFBidLogEntry* entry : dueSoon)
+    {
+        int days = 0;
+        entry->getDaysToDue(today, days);
+        const QString text = tr("%1 - %2").arg(entry->project.toHtmlEscaped(), pdf::PDFBidLog::getDueText(*entry, today).toHtmlEscaped());
+        bids << (days < 0 ? QStringLiteral("<span style=\"color: #c00000;\">%1</span>").arg(text) : text);
+    }
+
+    if (log.entries.empty())
+    {
+        m_bidsDueLabel->hide();
+        return;
+    }
+
+    const QString link = QStringLiteral("<a href=\"bidlog\">%1</a>").arg(tr("Bid Log").toHtmlEscaped());
+    if (bids.isEmpty())
+    {
+        m_bidsDueLabel->setText(tr("No bid is due in the next %1 days. %2").arg(pdf::PDFBidLog::DUE_SOON_DAYS).arg(link));
+    }
+    else
+    {
+        m_bidsDueLabel->setText(tr("<b>Bids due:</b> %1. %2").arg(bids.join(QStringLiteral("; ")), link));
+    }
+    m_bidsDueLabel->show();
 }
 
 bool PDFEstimatorMainWindow::askToSaveChanges()
@@ -2115,6 +2241,50 @@ void PDFEstimatorMainWindow::priceTakeoffRows()
     {
         setPriceLibrary(dialog.getLibrary());
     }
+}
+
+pdf::PDFRequestForQuoteLines PDFEstimatorMainWindow::getRequestForQuoteLines() const
+{
+    const pdf::PDFEstimateLibrary library = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName);
+    const pdf::PDFEstimate estimate = m_planSetWidget->calculateEstimate(library);
+    const pdf::PDFWorksheetResult bid = m_planSetWidget->getJob().worksheet.calculate(estimate);
+    return pdf::PDFRequestForQuote::createLines(bid, estimate, library);
+}
+
+void PDFEstimatorMainWindow::requestQuotes()
+{
+    if (!checkPriceLibraryFile())
+    {
+        return;
+    }
+
+    const pdf::PDFRequestForQuoteLines lines = getRequestForQuoteLines();
+    if (lines.empty())
+    {
+        QMessageBox::information(this, tr("Request for Quote"), tr("The bid has no material yet. Material comes from the takeoff rows priced by assemblies with material cost items, and from the material lines of the job details."));
+        return;
+    }
+
+    // Header of the request from the job details
+    const pdf::PDFWorksheetJob job = m_planSetWidget->getJob().worksheet.job;
+    pdf::PDFRequestForQuoteSettings settings;
+    settings.projectName = job.projectName.trimmed().isEmpty() ? m_planSetWidget->getPlanSet().getDisplayName() : job.projectName.trimmed();
+    settings.projectAddress = job.projectAddress;
+    settings.company = job.company;
+    settings.companyAddress = job.companyAddress;
+    settings.contact = job.estimator;
+    settings.requestDate = QDate::currentDate();
+
+    // The prices are needed before the bid goes out
+    const QDate bidDate = pdf::PDFPriceListImport::parseDate(job.bidDate.trimmed());
+    if (bidDate.isValid() && bidDate > QDate::currentDate())
+    {
+        settings.dueDate = bidDate.addDays(-1);
+    }
+
+    PDFRequestForQuoteDialog dialog(lines, settings, this);
+    dialog.setDefaultFileName(getDefaultExportFileName(QString()));
+    dialog.exec();
 }
 
 void PDFEstimatorMainWindow::importPriceList()

@@ -26,6 +26,9 @@
 #include <QWidget>
 #include <QFileInfo>
 
+#include <array>
+#include <vector>
+
 #include "pdfdbgheap.h"
 
 #ifdef Q_OS_WIN
@@ -39,13 +42,26 @@ namespace pdfviewer
 
 bool PDFSendMail::sendMail(QWidget* parent, QString subject, QString fileName)
 {
+    return sendMail(parent, std::move(subject), QStringList(fileName), QString());
+}
+
+bool PDFSendMail::sendMail(QWidget* parent, QString subject, QStringList fileNames, QString text)
+{
 #ifdef Q_OS_WIN
 
 #if !defined(PDF4QT_COMPILER_MINGW)
-    QFileInfo fileInfo(fileName);
     std::wstring subjectString = subject.toStdWString();
-    std::wstring fileNameString = fileInfo.fileName().toStdWString();
-    std::wstring filePathString = QDir::toNativeSeparators(fileInfo.absoluteFilePath()).toStdWString();
+    std::wstring textString = text.replace(QStringLiteral("\r\n"), QStringLiteral("\n")).replace(QLatin1Char('\n'), QStringLiteral("\r\n")).toStdWString();
+
+    // Names and paths of the attached files (the strings must live until the message is sent)
+    std::vector<std::wstring> fileNameStrings;
+    std::vector<std::wstring> filePathStrings;
+    for (const QString& fileName : fileNames)
+    {
+        QFileInfo fileInfo(fileName);
+        fileNameStrings.push_back(fileInfo.fileName().toStdWString());
+        filePathStrings.push_back(QDir::toNativeSeparators(fileInfo.absoluteFilePath()).toStdWString());
+    }
 
     std::array<wchar_t, MAX_PATH> systemDirectoryBuffer = { };
     if (!::GetSystemDirectoryW(systemDirectoryBuffer.data(), uint(systemDirectoryBuffer.size())))
@@ -78,19 +94,27 @@ bool PDFSendMail::sendMail(QWidget* parent, QString subject, QString fileName)
 
     // Jakub Melka: now, we have function for mail sending, we can use it!
     // First, we must fill the info structures.
-    MapiFileDescW fileDesc;
-    ::ZeroMemory(&fileDesc, sizeof(fileDesc));
+    std::vector<MapiFileDescW> fileDescs(fileNameStrings.size());
+    for (size_t i = 0; i < fileDescs.size(); ++i)
+    {
+        MapiFileDescW& fileDesc = fileDescs[i];
+        ::ZeroMemory(&fileDesc, sizeof(fileDesc));
 
-    fileDesc.nPosition = ULONG(-1);
-    fileDesc.lpszFileName = const_cast<PWSTR>(fileNameString.c_str());
-    fileDesc.lpszPathName = const_cast<PWSTR>(filePathString.c_str());
+        fileDesc.nPosition = ULONG(-1);
+        fileDesc.lpszFileName = const_cast<PWSTR>(fileNameStrings[i].c_str());
+        fileDesc.lpszPathName = const_cast<PWSTR>(filePathStrings[i].c_str());
+    }
 
     MapiMessageW message;
     ::ZeroMemory(&message, sizeof(message));
 
     message.lpszSubject = const_cast<PWSTR>(subjectString.c_str());
-    message.nFileCount = 1;
-    message.lpFiles = &fileDesc;
+    if (!textString.empty())
+    {
+        message.lpszNoteText = const_cast<PWSTR>(textString.c_str());
+    }
+    message.nFileCount = ULONG(fileDescs.size());
+    message.lpFiles = fileDescs.empty() ? nullptr : fileDescs.data();
 
     const int returnCode = SendMail(0, parent->winId(), &message, MAPI_LOGON_UI | MAPI_DIALOG, 0);
 
@@ -111,6 +135,10 @@ bool PDFSendMail::sendMail(QWidget* parent, QString subject, QString fileName)
     return false;
 #elif defined(Q_OS_UNIX)
     // TODO
+    Q_UNUSED(parent);
+    Q_UNUSED(subject);
+    Q_UNUSED(fileNames);
+    Q_UNUSED(text);
     return false;
 #else
     static_assert(false, "Implement this for another OS!");

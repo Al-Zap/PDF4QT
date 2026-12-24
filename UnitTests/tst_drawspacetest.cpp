@@ -1373,7 +1373,6 @@ void DrawSpaceTest::zoomBoxFitsAndCentersRectangle()
         DrawSpaceFixture fixture(builder.build(), layout, QSize(1000, 700));
         fixture.performOperation(pdf::PDFDrawWidgetProxy::ZoomFit);
         pdf::PDFDrawWidgetProxy* proxy = fixture.widget.getDrawWidgetProxy();
-        const QRect view = fixture.widget.getDrawWidget()->getWidget()->rect();
 
         for (pdf::PDFInteger pageIndex : { 0, 1, 2 })
         {
@@ -1382,6 +1381,9 @@ void DrawSpaceTest::zoomBoxFitsAndCentersRectangle()
             const pdf::PDFReal zoomBefore = proxy->getZoom();
             proxy->zoomToPageRectangle(pageIndex, detail);
             fixture.settle();
+
+            // The view as it is displayed: the zoom shows the scroll bars, which make it smaller
+            const QRect view = fixture.widget.getDrawWidget()->getWidget()->rect();
 
             const pdf::PDFWidgetSnapshot snapshot = proxy->getSnapshot();
             const pdf::PDFWidgetSnapshot::SnapshotItem* item = snapshot.getPageSnapshot(pageIndex);
