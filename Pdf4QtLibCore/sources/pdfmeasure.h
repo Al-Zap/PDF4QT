@@ -25,6 +25,7 @@
 
 #include "pdfglobal.h"
 #include "pdfobject.h"
+#include "pdfpage.h"
 
 #include <QRectF>
 #include <QString>
@@ -229,9 +230,29 @@ public:
     /// \param object Array of viewport dictionaries
     static std::vector<PDFViewport> parseViewports(const PDFObjectStorage* storage, PDFObject object);
 
+    /// Parses the viewports of the page (VP entry). The bounding boxes are in the
+    /// default user space of the page; a viewport of a page rotated by 90 or 270
+    /// degrees, whose box lies outside of the page, but fits it in the displayed
+    /// orientation (Bluebeam writes [0 0 2592 1728] for a sheet 1728 x 2592 rotated
+    /// by 270 degrees), is converted from the displayed orientation to the user space.
+    /// \param storage Object storage
+    /// \param page Page
+    static std::vector<PDFViewport> parseViewports(const PDFObjectStorage* storage, const PDFPage* page);
+
+    /// Returns the bounding box of a viewport in the default user space of the page,
+    /// see parseViewports(storage, page): a box outside of a page rotated by 90 or 270
+    /// degrees, which fits the page in the displayed orientation, is converted from
+    /// the displayed orientation, other boxes are returned unchanged.
+    /// \param boundingBox Bounding box of the viewport
+    /// \param cropBox Crop box of the page
+    /// \param rotation Rotation of the page
+    static QRectF getUserSpaceBoundingBox(const QRectF& boundingBox, const QRectF& cropBox, PageRotation rotation);
+
     /// Returns viewport, which applies to the given point, or nullptr, if no
     /// viewport contains the point. If the viewports overlap, then the last one
-    /// in the array is used, as required by the specification.
+    /// in the array is used, as required by the specification; a viewport with
+    /// a valid measure wins over viewports without a measure (the viewport of
+    /// the whole sheet plotted by a CAD application).
     /// \param viewports Viewports
     /// \param point Point in the default user space
     static const PDFViewport* findViewportForPoint(const std::vector<PDFViewport>& viewports, const QPointF& point);

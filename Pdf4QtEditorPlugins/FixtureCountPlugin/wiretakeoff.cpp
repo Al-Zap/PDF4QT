@@ -296,7 +296,7 @@ WireScale WireTakeoff::findScale(const pdf::PDFDocument* document, pdf::PDFInteg
     const pdf::PDFObjectStorage* storage = &document->getStorage();
 
     // Scale of the drawing defined by the document itself
-    const std::vector<pdf::PDFViewport> viewports = pdf::PDFViewport::parseViewports(storage, page->getViewports(storage));
+    const std::vector<pdf::PDFViewport> viewports = pdf::PDFViewport::parseViewports(storage, page);
     if (const pdf::PDFViewport* viewport = pdf::PDFViewport::findViewportForPoint(viewports, point))
     {
         WireScale scale;
