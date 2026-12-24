@@ -539,12 +539,29 @@ void TakeoffItemsTest::assignItem()
     QCOMPARE(findItem(markups, test.cloud)->kind, PDFMarkupKind::Cloud);
     QCOMPARE(findItem(markups, test.cloud)->takeoffItemId, paving.id);
 
-    // The count marker is a fixture of the item now, the other marker stays A1
+    // The count marker is priced as the item, but it stays a fixture of its own type A1
+    // (a generic item - Pole Light - assigned to the markers of more types keeps their counts)
     PDFDocumentDataLoaderDecorator loader(&document);
     const PDFDictionary* countDictionary = document.getDictionaryFromObject(document.getObjectByReference(test.count));
-    QCOMPARE(loader.readTextStringFromDictionary(countDictionary, "PDF4QT_FixtureType", QString()), QString("SL1"));
+    QCOMPARE(loader.readTextStringFromDictionary(countDictionary, "PDF4QT_FixtureType", QString()), QString("A1"));
     QCOMPARE(findItem(markups, test.count)->getLabel(), QString("SL1"));
     QCOMPARE(findItem(markups, test.count2)->getLabel(), QString("A1"));
+
+    // A marker placed by the item follows the item
+    {
+        PDFDocument placedDocument = document;
+        PDFDocumentBuilder placeBuilder(&placedDocument);
+        const PDFObjectReference placed = PDFTakeoffItems::createCountMarker(&placeBuilder, test.page, QPointF(450, 300), pole, 0, "Carol");
+        placedDocument = placeBuilder.build();
+        PDFDocumentBuilder changeBuilder(&placedDocument);
+        const PDFTakeoffItem pole2 = createItem("SL2", PDFTakeoffItemKind::Count);
+        QCOMPARE(PDFTakeoffItems::assignItem(&changeBuilder, &placedDocument, { placed, test.count }, pole2).size(), size_t(2));
+        const PDFDocument changedDocument = changeBuilder.build();
+        PDFDocumentDataLoaderDecorator changedLoader(&changedDocument);
+        auto getType = [&](PDFObjectReference reference) { return changedLoader.readTextStringFromDictionary(changedDocument.getDictionaryFromObject(changedDocument.getObjectByReference(reference)), "PDF4QT_FixtureType", QString()); };
+        QCOMPARE(getType(placed), QString("SL2"));
+        QCOMPARE(getType(test.count), QString("A1"));
+    }
 
     // Width of the lines of a length, the marker keeps its border
     const PDFDictionary* lengthDictionary = document.getDictionaryFromObject(document.getObjectByReference(test.length));
@@ -749,7 +766,7 @@ void TakeoffItemsTest::keptDataAndSafeLinks()
     PDFDocumentDataLoaderDecorator loader(&document);
     const PDFDictionary* countDictionary = document.getDictionaryFromObject(document.getObjectByReference(test.count));
     QCOMPARE(loader.readTextStringFromDictionary(countDictionary, "PDF4QT_FixtureDescription", QString()), QString("Pole light 20 ft"));
-    QCOMPARE(loader.readTextStringFromDictionary(countDictionary, "PDF4QT_FixtureType", QString()), QString("SL1"));
+    QCOMPARE(loader.readTextStringFromDictionary(countDictionary, "PDF4QT_FixtureType", QString()), QString("A1"));
 
     // A new item is linked only to the single assembly of its name and kind
     PDFEstimateLibrary estimateLibrary;

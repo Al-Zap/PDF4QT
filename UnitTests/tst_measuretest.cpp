@@ -48,6 +48,7 @@ private slots:
     void test_viewport_overlapping();
     void test_viewport_missing();
     void test_viewport_editing();
+    void test_viewport_rotated_page();
 
 private:
     /// Creates a number format dictionary. Items are given as pairs of the key
@@ -628,6 +629,70 @@ void MeasureTest::test_viewport_editing()
     const pdf::PDFDictionary* pageDictionary = readBuilder.getDictionaryFromObject(readBuilder.getObjectByReference(readPage->getPageReference()));
     QVERIFY(!pageDictionary->hasKey("VP"));
     QVERIFY(pageDictionary->hasKey("MediaBox"));
+}
+
+void MeasureTest::test_viewport_rotated_page()
+{
+    // Sheet 1728 x 2592 rotated by 270 degrees (displayed 2592 x 1728) as Bluebeam writes
+    // it: the viewport of the drawing in the displayed orientation [0 0 2592 1728], then
+    // the viewport of the whole sheet (paper space) without a measure
+    pdf::PDFDocumentBuilder builder;
+    const pdf::PDFObjectReference page = builder.appendPage(QRectF(0, 0, 1728, 2592));
+    builder.setPageRotation(page, pdf::PageRotation::Rotate270);
+
+    pdf::PDFObjectFactory measureFactory;
+    measureFactory.beginDictionary();
+    measureFactory.beginDictionaryItem("Type");
+    measureFactory << pdf::WrapName("Measure");
+    measureFactory.endDictionaryItem();
+    measureFactory.beginDictionaryItem("Subtype");
+    measureFactory << pdf::WrapName("RL");
+    measureFactory.endDictionaryItem();
+    measureFactory.beginDictionaryItem("R");
+    measureFactory << QString("1 in = 30 ft");
+    measureFactory.endDictionaryItem();
+    measureFactory.beginDictionaryItem("X");
+    measureFactory << createArray({ createNumberFormat("ft", 30.0 / 72.0) });
+    measureFactory.endDictionaryItem();
+    measureFactory.endDictionary();
+    const pdf::PDFObject measure = measureFactory.takeObject();
+
+    QVERIFY(pdf::PDFViewport::addViewport(&builder, page, pdf::PDFViewport::createViewport(QRectF(0, 0, 2592, 1728), "Drawing", measure, false)));
+    QVERIFY(pdf::PDFViewport::addViewport(&builder, page, pdf::PDFViewport::createViewport(QRectF(0, 0, 1727, 2592), "Paper", pdf::PDFObject(), false)));
+    const pdf::PDFDocument document = builder.build();
+    const pdf::PDFPage* rotatedPage = document.getCatalog()->getPage(0);
+    QCOMPARE(rotatedPage->getPageRotation(), pdf::PageRotation::Rotate270);
+
+    // The box of the drawing covers the whole page in the user space
+    const std::vector<pdf::PDFViewport> viewports = pdf::PDFViewport::parseViewports(&document.getStorage(), rotatedPage);
+    QCOMPARE(viewports.size(), size_t(2));
+    QCOMPARE(viewports[0].getBoundingBox(), QRectF(0, 0, 1728, 2592));
+    QCOMPARE(viewports[1].getBoundingBox(), QRectF(0, 0, 1727, 2592));
+
+    // Points in the left third of the displayed sheet (user y over 1728) get the scale
+    // of the drawing, not the viewport of the paper without a measure
+    for (const QPointF& point : { QPointF(800, 2000), QPointF(800, 1000), QPointF(100, 2500) })
+    {
+        const pdf::PDFViewport* viewport = pdf::PDFViewport::findViewportForPoint(viewports, point);
+        QVERIFY(viewport);
+        QCOMPARE(viewport->getName(), QString("Drawing"));
+    }
+
+    // Only viewports without a measure: the last one is returned
+    const std::vector<pdf::PDFViewport> paperOnly(viewports.begin() + 1, viewports.end());
+    QCOMPARE(pdf::PDFViewport::findViewportForPoint(paperOnly, QPointF(800, 1000))->getName(), QString("Paper"));
+
+    // A part of the displayed sheet wider than the page in the user space
+    const QRectF displayed(QPointF(100, 200), QPointF(2400, 400));
+    const QRectF page270(0, 0, 1728, 2592);
+    QCOMPARE(pdf::PDFViewport::getUserSpaceBoundingBox(displayed, page270, pdf::PageRotation::Rotate270), QRectF(QPointF(200, 192), QPointF(400, 2492)));
+    QCOMPARE(pdf::PDFViewport::getUserSpaceBoundingBox(displayed, page270, pdf::PageRotation::Rotate90), QRectF(QPointF(1328, 100), QPointF(1528, 2400)));
+
+    // Boxes inside of the page, boxes of pages not turned and boxes fitting neither are kept
+    QCOMPARE(pdf::PDFViewport::getUserSpaceBoundingBox(QRectF(100, 100, 500, 500), page270, pdf::PageRotation::Rotate270), QRectF(100, 100, 500, 500));
+    QCOMPARE(pdf::PDFViewport::getUserSpaceBoundingBox(QRectF(0, 0, 2592, 1728), page270, pdf::PageRotation::None), QRectF(0, 0, 2592, 1728));
+    QCOMPARE(pdf::PDFViewport::getUserSpaceBoundingBox(QRectF(0, 0, 3000, 3000), page270, pdf::PageRotation::Rotate270), QRectF(0, 0, 3000, 3000));
+
 }
 
 QTEST_APPLESS_MAIN(MeasureTest)

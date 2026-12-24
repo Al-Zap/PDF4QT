@@ -428,18 +428,90 @@ std::vector<PDFViewport> PDFViewport::parseViewports(const PDFObjectStorage* sto
     return result;
 }
 
+std::vector<PDFViewport> PDFViewport::parseViewports(const PDFObjectStorage* storage, const PDFPage* page)
+{
+    if (!page)
+    {
+        return std::vector<PDFViewport>();
+    }
+
+    std::vector<PDFViewport> viewports = parseViewports(storage, page->getViewports(storage));
+    for (PDFViewport& viewport : viewports)
+    {
+        viewport.m_boundingBox = getUserSpaceBoundingBox(viewport.m_boundingBox, page->getCropBox(), page->getPageRotation());
+    }
+    return viewports;
+}
+
+QRectF PDFViewport::getUserSpaceBoundingBox(const QRectF& boundingBox, const QRectF& cropBox, PageRotation rotation)
+{
+    if (rotation != PageRotation::Rotate90 && rotation != PageRotation::Rotate270)
+    {
+        return boundingBox;
+    }
+
+    const QRectF page = cropBox.normalized();
+    const QRectF box = boundingBox.normalized();
+    if (page.isEmpty() || box.isEmpty())
+    {
+        return boundingBox;
+    }
+
+    // Tolerance of a point, CAD programs round the boxes
+    constexpr PDFReal tolerance = 1.0;
+    const QRectF tolerantPage = page.adjusted(-tolerance, -tolerance, tolerance, tolerance);
+    if (tolerantPage.contains(box))
+    {
+        return boundingBox;
+    }
+
+    // The box in the displayed orientation: origin in the lower left corner of the
+    // displayed page, the page is page.height() wide and page.width() tall
+    const QRectF displayedPage(0.0, 0.0, page.height(), page.width());
+    if (!displayedPage.adjusted(-tolerance, -tolerance, tolerance, tolerance).contains(box))
+    {
+        return boundingBox;
+    }
+
+    // Rotate270 (displayed turned by 90 degrees counterclockwise): user x = displayed y,
+    // user y = height - displayed x. Rotate90: user x = width - displayed y, user y = displayed x.
+    QRectF result;
+    if (rotation == PageRotation::Rotate270)
+    {
+        result = QRectF(QPointF(page.left() + box.top(), page.top() + page.height() - box.right()),
+                        QPointF(page.left() + box.bottom(), page.top() + page.height() - box.left()));
+    }
+    else
+    {
+        result = QRectF(QPointF(page.left() + page.width() - box.bottom(), page.top() + box.left()),
+                        QPointF(page.left() + page.width() - box.top(), page.top() + box.right()));
+    }
+    return result.normalized();
+}
+
 const PDFViewport* PDFViewport::findViewportForPoint(const std::vector<PDFViewport>& viewports, const QPointF& point)
 {
-    // If the viewports overlap, then the last one in the array takes precedence
+    // If the viewports overlap, then the last one in the array takes precedence. Viewports
+    // without a valid measure are skipped, drawings plotted by CAD applications contain
+    // a viewport of the whole sheet (paper space), which would hide the scale of the drawing.
+    const PDFViewport* withoutMeasure = nullptr;
     for (auto it = viewports.rbegin(); it != viewports.rend(); ++it)
     {
         if (it->getBoundingBox().contains(point))
         {
-            return &*it;
+            if (it->getMeasure().isValid())
+            {
+                return &*it;
+            }
+
+            if (!withoutMeasure)
+            {
+                withoutMeasure = &*it;
+            }
         }
     }
 
-    return nullptr;
+    return withoutMeasure;
 }
 
 PDFObject PDFViewport::createViewport(const QRectF& boundingBox, const QString& name, PDFObject measure, bool isUserRegion)

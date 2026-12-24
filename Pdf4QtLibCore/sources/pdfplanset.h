@@ -110,6 +110,16 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFPlanSetJob
     /// so they still win).
     void apply(PDFMarkupsListItems& markups) const;
 
+    /// Returns the key of the job values of a takeoff label (the inputs map), which
+    /// is priced by an assembly with the properties of its takeoff item, but whose
+    /// markups have no takeoff item (fixture types A, B counted by Find Similar and
+    /// priced as Pole Light in the estimator, see PDFEstimator::applyAssemblyItemProperties)
+    static QString getLabelKey(const QString& label);
+
+    /// Applies the job values of the takeoff labels (see getLabelKey) to the markups
+    /// without a takeoff item, which have the properties of the item of their assembly
+    void applyLabelValues(PDFMarkupsListItems& markups) const;
+
     /// Returns the takeoff items used by the markups (each item once; the item of the
     /// library, if the library has the id, otherwise the item as written in the markups)
     static PDFTakeoffItemList getMarkupItems(const PDFMarkupsListItems& markups, const PDFTakeoffItemLibrary* library);

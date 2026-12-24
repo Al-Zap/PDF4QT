@@ -655,7 +655,7 @@ DimensionScale DimensionsPlugin::getSingleRawViewportScale(pdf::PDFInteger pageI
     const pdf::PDFPage* page = m_document->getCatalog()->getPage(size_t(pageIndex));
 
     DimensionScale result;
-    for (const pdf::PDFViewport& viewport : pdf::PDFViewport::parseViewports(&storage, page->getViewports(&storage)))
+    for (const pdf::PDFViewport& viewport : pdf::PDFViewport::parseViewports(&storage, page))
     {
         if (viewport.isUserRegion())
         {
@@ -3648,7 +3648,7 @@ std::vector<DimensionScale> DimensionsPlugin::getViewportScales(pdf::PDFInteger 
 
     const pdf::PDFReal correction = getDrawingCorrection(pageIndex);
 
-    for (const pdf::PDFViewport& viewport : pdf::PDFViewport::parseViewports(&storage, page->getViewports(&storage)))
+    for (const pdf::PDFViewport& viewport : pdf::PDFViewport::parseViewports(&storage, page))
     {
         if (viewport.isUserRegion() && !includeUserRegions)
         {
@@ -3772,7 +3772,7 @@ DimensionScale DimensionsPlugin::getScaleFromDocument() const
     for (size_t pageIndex = 0; pageIndex < catalog->getPageCount(); ++pageIndex)
     {
         const pdf::PDFPage* page = catalog->getPage(pageIndex);
-        const std::vector<pdf::PDFViewport> viewports = pdf::PDFViewport::parseViewports(&storage, page->getViewports(&storage));
+        const std::vector<pdf::PDFViewport> viewports = pdf::PDFViewport::parseViewports(&storage, page);
 
         for (const pdf::PDFViewport& viewport : viewports)
         {
@@ -3840,7 +3840,7 @@ DimensionScale DimensionsPlugin::getRawScaleFromViewport(pdf::PDFInteger pageInd
     const pdf::PDFPage* page = catalog->getPage(size_t(pageIndex));
 
     const pdf::PDFObjectStorage& storage = m_document->getStorage();
-    const std::vector<pdf::PDFViewport> viewports = pdf::PDFViewport::parseViewports(&storage, page->getViewports(&storage));
+    const std::vector<pdf::PDFViewport> viewports = pdf::PDFViewport::parseViewports(&storage, page);
 
     // Overlapping viewports are resolved by the specification rule - the last
     // viewport of the array wins. Viewports without a usable scale are skipped,
@@ -4004,7 +4004,7 @@ std::vector<DimensionsPlugin::ScaleRegion> DimensionsPlugin::getScaleRegions(pdf
     const pdf::PDFObjectStorage& storage = m_document->getStorage();
     const pdf::PDFPage* page = m_document->getCatalog()->getPage(size_t(pageIndex));
 
-    for (const pdf::PDFViewport& viewport : pdf::PDFViewport::parseViewports(&storage, page->getViewports(&storage)))
+    for (const pdf::PDFViewport& viewport : pdf::PDFViewport::parseViewports(&storage, page))
     {
         if (viewport.isUserRegion())
         {
@@ -4024,7 +4024,7 @@ std::optional<DimensionsPlugin::ScaleRegion> DimensionsPlugin::getScaleRegionAt(
 
     const pdf::PDFObjectStorage& storage = m_document->getStorage();
     const pdf::PDFPage* page = m_document->getCatalog()->getPage(size_t(pageIndex));
-    const std::vector<pdf::PDFViewport> viewports = pdf::PDFViewport::parseViewports(&storage, page->getViewports(&storage));
+    const std::vector<pdf::PDFViewport> viewports = pdf::PDFViewport::parseViewports(&storage, page);
 
     // The same rule as in getRawScaleFromViewport - the last viewport with a usable
     // scale wins, so the region is returned only, if its scale applies at the point
@@ -4128,7 +4128,7 @@ void DimensionsPlugin::drawScaleRegions(QPainter* painter,
 
     const pdf::PDFObjectStorage& storage = m_document->getStorage();
     const pdf::PDFPage* page = m_document->getCatalog()->getPage(size_t(pageIndex));
-    const std::vector<pdf::PDFViewport> viewports = pdf::PDFViewport::parseViewports(&storage, page->getViewports(&storage));
+    const std::vector<pdf::PDFViewport> viewports = pdf::PDFViewport::parseViewports(&storage, page);
 
     if (viewports.empty())
     {

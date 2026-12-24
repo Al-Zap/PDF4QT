@@ -85,7 +85,7 @@ void PDFSpacesHelper::computeMeasuredValues(const PDFObjectStorage* storage, con
         return;
     }
 
-    const std::vector<PDFViewport> viewports = PDFViewport::parseViewports(storage, page->getViewports(storage));
+    const std::vector<PDFViewport> viewports = PDFViewport::parseViewports(storage, page);
     if (viewports.empty())
     {
         return;

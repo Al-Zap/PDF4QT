@@ -36,6 +36,7 @@
 #include <QTemporaryDir>
 #include <QTreeWidget>
 
+#include <array>
 #include <numbers>
 
 using namespace pdf;
@@ -441,6 +442,34 @@ void TakeoffTemplateTest::poleLightAndCounts()
         QVERIFY(std::any_of(tallEstimate.lines.cbegin(), tallEstimate.lines.cend(), [](const PDFEstimateLine& line) { return line.formulaErrorCount == 1 && line.note.contains("No price for a pole over 30 ft"); }));
     }
 
+    // Short poles are priced by their own size (a pedestrian pole of 10 ft or 16 ft is not
+    // priced as a pole of 20 ft), heights between the sizes by the next size up
+    auto estimateOfHeight = [&markups, &priceLibrary](const QString& height)
+    {
+        PDFMarkupsListItems heightMarkups = markups;
+        for (PDFMarkupsListItem& markup : heightMarkups)
+        {
+            if (markup.takeoffItemId == "starter-takeoff-polelight")
+            {
+                std::erase_if(markup.takeoffInputs, [](const PDFTakeoffProperty& input) { return input.name == "Pole Height"; });
+                markup.takeoffInputs.push_back(PDFTakeoffProperty{ "Pole Height", height });
+            }
+        }
+        return PDFEstimator::calculate(priceLibrary, heightMarkups);
+    };
+    const std::array<std::pair<const char*, const char*>, 4> shortPoles = { std::make_pair("10", "Square steel pole, 10 ft"), std::make_pair("16", "Square steel pole, 16 ft"), std::make_pair("17", "Square steel pole, 18 ft"), std::make_pair("20", "Square steel pole, 20 ft") };
+    for (const auto& [height, poleName] : shortPoles)
+    {
+        const PDFEstimate shortEstimate = estimateOfHeight(height);
+        QCOMPARE(shortEstimate.formulaErrorCount, 0);
+        QCOMPARE(findLine(shortEstimate, "Pole Light", poleName)->quantity, 2.0); // Both pole lights of the page
+        QCOMPARE(findLine(shortEstimate, "Pole Light", "Square steel pole, 25 ft")->quantity, 0.0);
+        QCOMPARE(std::count_if(shortEstimate.lines.cbegin(), shortEstimate.lines.cend(), [](const PDFEstimateLine& line) { return line.takeoffLabel == "Pole Light" && line.itemName.startsWith("Square steel pole") && line.quantity > 0.0; }), 1);
+    }
+    const PDFEstimate lowEstimate = estimateOfHeight("8");
+    QCOMPARE(lowEstimate.formulaErrorCount, 1);
+    QVERIFY(std::any_of(lowEstimate.lines.cbegin(), lowEstimate.lines.cend(), [](const PDFEstimateLine& line) { return line.formulaErrorCount > 0 && line.note.contains("No price for a pole under 10 ft"); }));
+
     // The rates of the starter crews are not the rates of the user
     QVERIFY(std::all_of(priceLibrary.crews.cbegin(), priceLibrary.crews.cend(), [](const PDFLaborCrew& crew) { return crew.placeholder; }));
 
@@ -714,7 +743,7 @@ void TakeoffTemplateTest::templateFiles()
 
     // Validation finds broken links
     PDFTakeoffTemplate broken = getStarter();
-    broken.priceLibrary.items.erase(broken.priceLibrary.items.begin());
+    std::erase_if(broken.priceLibrary.items, [](const PDFCostItem& item) { return item.id == "starter-item-pole20"; });
     broken.takeoffItems.items.front().assemblyId = "missing";
     broken.takeoffItems.items.back().assemblyId = "starter-assembly-trench";
     broken.priceLibrary.assemblies.back().components.push_back({ "starter-item-w10", 1.0, "Ceil(" });

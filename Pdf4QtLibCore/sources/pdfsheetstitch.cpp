@@ -1304,7 +1304,7 @@ QRectF PDFSheetStitch::getDrawingArea(const PDFDocument* document, PDFInteger pa
     PDFReal drawingAreaSize = 0.0;
     if (const PDFDictionary* pageDictionary = document->getDictionaryFromObject(PDFObject::createReference(page->getPageReference())))
     {
-        for (const PDFViewport& viewport : PDFViewport::parseViewports(&document->getStorage(), pageDictionary->get("VP")))
+        for (const PDFViewport& viewport : PDFViewport::parseViewports(&document->getStorage(), page))
         {
             const QRectF area = viewport.getBoundingBox().normalized().intersected(cropBox);
             const PDFReal size = area.width() * area.height();
@@ -1339,7 +1339,7 @@ PDFReal PDFSheetStitch::getUnitsPerPoint(const PDFDocument* document, PDFInteger
         return 0.0;
     }
 
-    const std::vector<PDFViewport> viewports = PDFViewport::parseViewports(&document->getStorage(), pageDictionary->get("VP"));
+    const std::vector<PDFViewport> viewports = PDFViewport::parseViewports(&document->getStorage(), page);
     const PDFViewport* viewport = PDFViewport::findViewportForPoint(viewports, point);
     if (!viewport || !viewport->getMeasure().isValid() || viewport->getMeasure().getUnitsPerUserSpaceUnit() <= 0.0)
     {
