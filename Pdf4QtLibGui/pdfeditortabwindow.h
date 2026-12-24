@@ -30,7 +30,7 @@
 #include <functional>
 
 class QTabWidget;
-class QToolButton;
+class QTabBar;
 class QDockWidget;
 
 namespace pdfviewer
@@ -68,6 +68,9 @@ public:
     int getEditorCount() const;
 
     QTabWidget* getTabWidget() const { return m_tabWidget; }
+
+    /// Returns the tabs of the documents shown under the ribbon of the editor
+    static QTabBar* getDocumentTabBar(const PDFEditorMainWindow* editor);
 
     /// Opens the document. A document, which is already opened in a tab,
     /// is shown. The document is opened in the current tab, if it is empty,
@@ -128,6 +131,10 @@ private:
     /// if the tab has unsaved changes.
     void reloadChangedFile(PDFEditorMainWindow* editor);
     void updateTab(PDFEditorMainWindow* editor);
+    void createDocumentTabBar(PDFEditorMainWindow* editor);
+
+    /// Makes the tabs under the ribbon of each editor equal to the tabs of the tab widget
+    void updateDocumentTabBars();
     void updateWindowTitle();
     void onNewTabTriggered();
     void selectNextTab(int step);
@@ -135,7 +142,6 @@ private:
     void writeGeometry();
 
     QTabWidget* m_tabWidget;
-    QToolButton* m_newTabButton;
     QDockWidget* m_planSetDock;
     PDFPlanSetWidget* m_planSetWidget;
     PDFAgentController* m_agentController;

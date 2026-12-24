@@ -94,11 +94,12 @@ int main(int argc, char *argv[])
     pdfviewer::PDFEstimatorMainWindow mainWindow;
     mainWindow.show();
 
-    // The editor starts the estimator with its document or its plan set
+    // The editor starts the estimator with its document or its plan set, more files
+    // (selected in the file manager and opened by the estimator) become one job
     const QStringList arguments = parser.positionalArguments();
     if (!arguments.isEmpty())
     {
-        mainWindow.openFile(arguments.front());
+        mainWindow.openFiles(arguments);
     }
 
     return application.exec();

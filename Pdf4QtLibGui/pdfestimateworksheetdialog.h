@@ -88,6 +88,12 @@ public:
     /// Worksheet with the changes of the user
     pdf::PDFEstimateWorksheet getWorksheet() const;
 
+    /// Returns true, if the job details were changed in the dialog
+    bool isModified() const;
+
+    /// Asks to keep the changes, when there are any (Escape, Cancel, close button)
+    virtual void reject() override;
+
     const pdf::PDFWorksheetResult& getResult() const { return m_result; }
 
     QTreeView* getView() const { return m_view; }
@@ -126,6 +132,10 @@ public:
     /// Returns the row of the model of the row of the result
     QModelIndex findIndex(int rowIndex, int column) const;
 
+    /// Selects and shows the row of the worksheet of the line of the estimate, of the line not
+    /// on the plan (by its id) or of a small job rule (by its key). Returns false, if there is none.
+    bool selectRow(int estimateLineIndex, const QString& extraLineId = QString(), const QString& rowKey = QString());
+
     bool exportXlsx(const QString& fileName, QString* errorMessage) const;
     bool exportProposal(const QString& fileName, QString* errorMessage, bool draft = false) const;
 
@@ -155,6 +165,9 @@ public:
 
     /// Records the quote in the history of the sent quotes
     void recordSentQuote(const QDate& date);
+
+protected:
+    virtual void keyPressEvent(QKeyEvent* event) override;
 
 private:
     void createWorksheetPage(QTabWidget* tabWidget);
@@ -190,6 +203,7 @@ private:
 
     pdf::PDFEstimate m_estimate;
     pdf::PDFEstimateWorksheet m_worksheet;
+    pdf::PDFEstimateWorksheet m_originalWorksheet;  ///< Worksheet as the dialog was opened
     pdf::PDFEstimateLibrary m_library;
     pdf::PDFWorksheetResult m_result;
     pdf::PDFWorksheetGrouping m_grouping = pdf::PDFWorksheetGrouping::Item;

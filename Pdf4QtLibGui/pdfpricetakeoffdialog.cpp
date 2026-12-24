@@ -99,6 +99,7 @@ PDFPriceTakeoffDialog::PDFPriceTakeoffDialog(const pdf::PDFEstimateLibrary& libr
                                  .arg(takeoffRow.kind == pdf::PDFMarkupKind::Length ? tr("length") : (takeoffRow.kind == pdf::PDFMarkupKind::Area ? tr("area") : tr("count"))));
         }
 
+        pdf::PDFWidgetUtils::ignoreWheelWithoutFocus(comboBox);
         m_table->setCellWidget(row, ColumnAssembly, comboBox);
         connect(comboBox, &QComboBox::currentIndexChanged, this, [this]() { updateUnitPrices(); });
     }
