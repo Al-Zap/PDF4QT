@@ -266,8 +266,29 @@ public:
     /// \param offset Offset in pixels
     QPoint scrollByPixels(QPoint offset);
 
-    /// Sets the zoom. Tries to preserve current offsets (so the current visible
-    /// area will be visible after the zoom).
+    /// Steps of the view done by the keys
+    enum class ScrollStep
+    {
+        Left,
+        Right,
+        Up,
+        Down,
+        PageUp,
+        PageDown
+    };
+
+    /// Scrolls the view by a step (a tenth of the view, Page Up / Page Down by nine
+    /// tenths of its height). In the layouts showing single pages (block mode), where
+    /// the vertical scrollbar switches the pages, Up / Down scroll the zoomed page first
+    /// and show the previous / next page at its end, as the mouse wheel does. Page Up /
+    /// Page Down scroll a document of one page; with more pages they are not used
+    /// (they switch the pages by NavigatePreviousPage / NavigateNextPage).
+    /// \param step Step
+    /// \returns True, if the view was changed
+    bool scrollByStep(ScrollStep step);
+
+    /// Sets the zoom. Without a position of the mouse, the center of the view
+    /// stays at its place.
     /// \param zoom New zoom
     /// \param widgetPosition Position of the mouse during zooming
     void zoom(PDFReal zoom, std::optional<QPointF> widgetPosition = std::nullopt);

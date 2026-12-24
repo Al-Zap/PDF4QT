@@ -54,6 +54,7 @@ private slots:
     void pageObjectsAreResizedByHandles();
     void pageObjectsAreResizedBySize();
     void replacedImageKeepsItsProportions();
+    void sceneClaimsOnlyKeysItUses();
 };
 
 /// Widget with a single page document, on which the page content editing tools
@@ -501,6 +502,60 @@ void PageContentEditorToolsTest::replacedImageKeepsItsProportions()
 
     // An empty image does not change the placement
     QCOMPARE(pdf::PDFPageContentElementEdited::getReplacedImageTransform(wide, QSize()), wide);
+}
+
+void PageContentEditorToolsTest::sceneClaimsOnlyKeysItUses()
+{
+    // The scene of a plugin is an input interface of the page all the time. An empty scene
+    // must leave the shortcuts to the application: Ctrl + A of Select Text did nothing,
+    // because the scene claimed it by the shortcut override and then ignored the key.
+    EditorToolsFixture fixture(createSinglePageDocument());
+
+    auto sendKey = [&fixture](QEvent::Type type, QKeySequence::StandardKey standardKey)
+    {
+        const QKeySequence sequence(standardKey);
+        if (sequence.isEmpty())
+        {
+            // The key has no binding on this platform
+            return false;
+        }
+
+        const QKeyCombination combination = sequence[0];
+        QKeyEvent event(type, combination.key(), combination.keyboardModifiers());
+        event.ignore();
+        if (type == QEvent::ShortcutOverride)
+        {
+            fixture.scene.shortcutOverrideEvent(&fixture.widget, &event);
+        }
+        else
+        {
+            fixture.scene.keyPressEvent(&fixture.widget, &event);
+        }
+        return event.isAccepted();
+    };
+
+    for (QKeySequence::StandardKey key : { QKeySequence::SelectAll, QKeySequence::Delete, QKeySequence::Deselect, QKeySequence::Cancel })
+    {
+        QVERIFY2(!sendKey(QEvent::ShortcutOverride, key), qPrintable(QKeySequence(key).toString()));
+        QVERIFY2(!sendKey(QEvent::KeyPress, key), qPrintable(QKeySequence(key).toString()));
+    }
+
+    // A scene with an element selects it by Ctrl + A, then Delete removes it
+    QAction action;
+    pdf::PDFCreatePCElementRectangleTool tool(fixture.widget.getDrawWidgetProxy(), &fixture.scene, &action, false, nullptr);
+    tool.setActive(true);
+    fixture.click(&tool, QPointF(50, 50));
+    fixture.click(&tool, QPointF(150, 100));
+    QCOMPARE(fixture.scene.getElementIds().size(), size_t(1));
+
+    QVERIFY(sendKey(QEvent::ShortcutOverride, QKeySequence::SelectAll));
+    QVERIFY(sendKey(QEvent::KeyPress, QKeySequence::SelectAll));
+    QVERIFY(sendKey(QEvent::ShortcutOverride, QKeySequence::Delete));
+    QVERIFY(!sendKey(QEvent::ShortcutOverride, QKeySequence::Cancel));
+    QVERIFY(sendKey(QEvent::KeyPress, QKeySequence::Delete));
+    QVERIFY(fixture.scene.getElementIds().empty());
+    QVERIFY(!sendKey(QEvent::ShortcutOverride, QKeySequence::SelectAll));
+    QVERIFY(!sendKey(QEvent::ShortcutOverride, QKeySequence::Delete));
 }
 
 QTEST_MAIN(PageContentEditorToolsTest)
