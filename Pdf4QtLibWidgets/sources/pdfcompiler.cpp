@@ -732,6 +732,7 @@ PDFTextLayout PDFAsynchronousTextLayoutCompiler::createTextLayout(PDFInteger pag
         PDFCMSPointer cms = m_proxy->getCMSManager()->getCurrentCMS();
         PDFTextLayoutGenerator generator(m_proxy->getFeatures(), page, m_proxy->getDocument(), m_proxy->getFontCache(), m_proxy->getIccProfileCache(), cms.data(), m_proxy->getOptionalContentActivity(), QTransform(), m_proxy->getMeshQualitySettings());
         generator.processContents();
+        generator.addDrawingAnnotationText();
         result = generator.createTextLayout();
         m_proxy->getFontCache()->setCacheShrinkEnabled(&guard, true);
     }
@@ -870,6 +871,7 @@ void PDFAsynchronousTextLayoutCompiler::makeTextLayout()
             PDFTextLayoutGenerator generator(m_proxy->getFeatures(), page, m_proxy->getDocument(), m_proxy->getFontCache(), m_proxy->getIccProfileCache(), cms.data(), m_proxy->getOptionalContentActivity(), QTransform(), m_proxy->getMeshQualitySettings());
             generator.setOperationControl(&operationControl);
             generator.processContents();
+            generator.addDrawingAnnotationText();
             result.setTextLayout(pageIndex, generator.createTextLayout());
             m_proxy->getProgress()->step();
         };

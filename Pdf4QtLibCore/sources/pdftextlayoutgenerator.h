@@ -48,6 +48,14 @@ public:
     /// Creates text layout from the text
     PDFTextLayout createTextLayout();
 
+    /// Adds the text of the drawing written into the invisible annotations (AutoCAD
+    /// draws the text of the SHX fonts by lines and writes the text into invisible
+    /// annotations "AutoCAD SHX Text", see PDFSheetReplace::isDrawingAnnotation),
+    /// so the text of the drawing can be found and selected. The characters fill the
+    /// rectangle of the annotation, reading from the left to the right of the displayed
+    /// page (or upwards, when the rectangle suits a vertical text better).
+    void addDrawingAnnotationText();
+
 protected:
     virtual bool isContentSuppressedByOC(PDFObjectReference ocgOrOcmd) override;
     virtual bool isContentKindSuppressed(ContentKind kind) const override;
