@@ -447,6 +447,11 @@ void LongOperationTest::findDrawingText()
     builder.setPageRotation(rotatedPage, PageRotation::Rotate270);
     builder.createAnnotationSquare(rotatedPage, QRectF(285, 175, 17, 175), 0.0, QColor(), QColor(), "AutoCAD SHX Text", QString(), "LANCASTER COUNTY, PA");
 
+    // A note of more lines is one annotation around all lines (multiline text of AutoCAD)
+    const QRectF noteRect(1030, 776, 66, 106);
+    builder.createAnnotationSquare(rotatedPage, noteRect, 0.0, QColor(), QColor(), "AutoCAD SHX Text", QString(),
+                                   "LIGHT POLE BASES THAT ARE WITHIN 3' FROM FACE OF CURB OR EDGE OF PAVING/ GRAVEL SHALL HAVE CONCRETE BASE 30\" ABOVE GRADE");
+
     LongOperationFixture fixture(builder.build());
     PDFAsynchronousTextLayoutCompiler* compiler = fixture.proxy()->getTextLayoutCompiler();
     compiler->makeTextLayout();
@@ -502,6 +507,39 @@ void LongOperationTest::findDrawingText()
     const std::map<QString, QRectF> rotatedLines = getLines(1);
     QVERIFY2(rotatedLines.count("LANCASTER COUNTY, PA"), qPrintable(rotatedLines.empty() ? QString() : rotatedLines.begin()->first));
     QVERIFY(QRectF(284, 174, 19, 177).contains(rotatedLines.at("LANCASTER COUNTY, PA")));
+
+    // The words of the note are wrapped into lines over the note, read from the left to the
+    // right of the displayed sheet (along the y axis of the page rotated by 270 degrees) and
+    // from its top (the largest x). As one line, the characters were thin bars next to the note.
+    QCOMPARE(storage->find("CONCRETE", Qt::CaseSensitive, PDFTextFlow::SeparateBlocks).size(), size_t(1));
+    QCOMPARE(storage->find("light pole", Qt::CaseInsensitive, PDFTextFlow::SeparateBlocks).size(), size_t(1));
+
+    std::vector<std::pair<QString, QRectF>> noteLines;
+    for (const auto& line : rotatedLines)
+    {
+        if (line.first != "LANCASTER COUNTY, PA")
+        {
+            noteLines.emplace_back(line.first, line.second);
+        }
+    }
+    std::sort(noteLines.begin(), noteLines.end(), [](const auto& l, const auto& r) { return l.second.center().x() > r.second.center().x(); });
+    QVERIFY2(noteLines.size() >= 4 && noteLines.size() <= 8, qPrintable(QString::number(noteLines.size())));
+    QVERIFY2(noteLines.front().first.startsWith("LIGHT POLE"), qPrintable(noteLines.front().first));
+    QVERIFY2(noteLines.back().first.endsWith("GRADE"), qPrintable(noteLines.back().first));
+
+    QStringList noteWords;
+    for (const auto& line : noteLines)
+    {
+        QVERIFY2(noteRect.adjusted(-1, -1, 1, 1).contains(line.second), qPrintable(line.first));
+        QVERIFY2(line.second.height() > 2.0 * line.second.width(), qPrintable(line.first));
+        QVERIFY2(line.second.width() > 3.0 && line.second.width() < 66.0 / 4.0, qPrintable(QString("%1: %2").arg(line.first).arg(line.second.width())));
+        noteWords << line.first;
+    }
+    QCOMPARE(noteWords.join(QChar(' ')), QString("LIGHT POLE BASES THAT ARE WITHIN 3' FROM FACE OF CURB OR EDGE OF PAVING/ GRAVEL SHALL HAVE CONCRETE BASE 30\" ABOVE GRADE"));
+
+    // The found word lies inside of the note
+    const PDFFindResults noteResults = storage->find("CONCRETE", Qt::CaseSensitive, PDFTextFlow::SeparateBlocks);
+    QCOMPARE(noteResults.front().textSelectionItems.front().first.pageIndex, PDFInteger(1));
 }
 
 void LongOperationTest::findShowAllResults()

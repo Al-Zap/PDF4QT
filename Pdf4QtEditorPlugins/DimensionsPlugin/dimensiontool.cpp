@@ -824,6 +824,19 @@ void DimensionTool::drawCursorText(QPainter* painter, const QString& text) const
     QFontMetricsF fontMetrics(painter->font());
     QRectF textRect = fontMetrics.boundingRect(QRectF(0, 0, 10000, 10000), Qt::AlignLeft | Qt::AlignTop, text);
     textRect.moveTopLeft(cursorPoint + QPointF(offset, offset));
+
+    // The text stays inside of the view also near its right and bottom edges,
+    // where it was cut off
+    const QRectF bounds = painter->window();
+    if (textRect.right() + 4 > bounds.right())
+    {
+        textRect.moveRight(qMax(cursorPoint.x() - offset, bounds.left() + 4 + textRect.width()));
+    }
+    if (textRect.bottom() + 2 > bounds.bottom())
+    {
+        textRect.moveBottom(qMax(cursorPoint.y() - offset, bounds.top() + 2 + textRect.height()));
+    }
+
     const QRectF backgroundRect = textRect.adjusted(-4, -2, 4, 2);
     painter->setPen(Qt::NoPen);
     painter->setBrush(QColor(255, 255, 225, 235));

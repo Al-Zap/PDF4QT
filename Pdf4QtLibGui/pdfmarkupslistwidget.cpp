@@ -475,7 +475,9 @@ PDFMarkupsListWidget::PDFMarkupsListWidget(pdf::PDFDrawWidgetProxy* proxy, QWidg
     m_tableView->setColumnWidth(pdf::PDFMarkupsList::ColumnMeasurement, characterWidth * 22);
     m_tableView->setColumnWidth(pdf::PDFMarkupsList::ColumnStatus, characterWidth * 13);
     m_tableView->setColumnWidth(pdf::PDFMarkupsList::ColumnAuthor, characterWidth * 14);
-    m_tableView->setColumnWidth(pdf::PDFMarkupsList::ColumnDate, characterWidth * 19);
+    // Digits are wider than the average character, the date was cut off ("2026-12-24 1...")
+    const int dateWidth = m_tableView->fontMetrics().horizontalAdvance(QStringLiteral("0000-00-00 00:00")) + characterWidth * 4;
+    m_tableView->setColumnWidth(pdf::PDFMarkupsList::ColumnDate, qMax(characterWidth * 19, dateWidth));
     m_tableView->setColumnWidth(pdf::PDFMarkupsList::ColumnReplies, characterWidth * 8);
     m_tableView->setColumnWidth(pdf::PDFMarkupsList::ColumnAttachments, characterWidth * 18);
     m_tableView->setColumnWidth(pdf::PDFMarkupsList::ColumnLayer, characterWidth * 16);

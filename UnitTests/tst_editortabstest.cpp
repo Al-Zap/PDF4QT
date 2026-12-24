@@ -35,6 +35,8 @@
 #include "pdfdrawspacecontroller.h"
 #include "pdfplugin.h"
 
+#include <QDockWidget>
+#include <QStatusBar>
 #include <QtTest>
 #include <QAction>
 #include <QCheckBox>
@@ -91,6 +93,7 @@ private slots:
     void eachTabHasOwnPlugins();
     void closeActionClosesTab();
     void nextAndPreviousTab();
+    void panelsStayOpenInOtherTabs();
     void windowClosesAllTabs();
     void optionsAreSharedByTabs();
     void splitViewShowsSameDocument();
@@ -550,6 +553,9 @@ void EditorTabsTest::typedTextIsSaved()
     QVERIFY2(texts.contains("Typed text"), qPrintable(texts.join(QChar(','))));
     QVERIFY(!programController->isDocumentModified());
 
+    // The status bar says that the document was written
+    QVERIFY2(editor->statusBar()->currentMessage().contains("text.pdf"), qPrintable(editor->statusBar()->currentMessage()));
+
     // The file written by the tab itself is not a changed file
     QVERIFY(!programController->isFileChangedOnDisk());
 }
@@ -654,6 +660,54 @@ void EditorTabsTest::nextAndPreviousTab()
         {
             QVERIFY2(sequence != newTab->shortcut() && sequence != nextTab->shortcut() && sequence != previousTab->shortcut(), qPrintable(action->objectName()));
         }
+    }
+}
+
+void EditorTabsTest::panelsStayOpenInOtherTabs()
+{
+    // The editor of a tab, which is not the current one, is hidden with its panels. The
+    // panels opened by a button of the ribbon (Markups List, AI Assistant) were closed
+    // by that, so the markups list was gone after a look at another sheet set.
+    createWindow();
+    openAndWait(m_fileA);
+    openAndWait(m_fileB);
+    QCOMPARE(m_window->getEditorCount(), 2);
+
+    m_window->getTabWidget()->setCurrentIndex(0);
+    pdfviewer::PDFEditorMainWindow* editor = m_window->getEditor(0);
+    for (const char* name : { "MarkupsListDockWidget", "AssistantDockWidget" })
+    {
+        QDockWidget* panel = editor->findChild<QDockWidget*>(name);
+        QAction* action = editor->findChild<QAction*>(QString(name) == "MarkupsListDockWidget" ? "actionMarkupsList" : "actionAssistant");
+        QVERIFY2(panel && action, name);
+        QVERIFY(!panel->isVisible());
+        QVERIFY(!action->isChecked());
+
+        action->trigger();
+        QTRY_VERIFY(panel->isVisible());
+        QVERIFY(action->isChecked());
+
+        m_window->getTabWidget()->setCurrentIndex(1);
+        QTRY_VERIFY(!panel->isVisible());
+        QVERIFY2(action->isChecked(), name);
+        m_window->getTabWidget()->setCurrentIndex(0);
+        QTRY_VERIFY2(panel->isVisible(), name);
+        QVERIFY(action->isChecked());
+
+        // Closed by the user (close button of the panel), the button of the ribbon follows
+        panel->close();
+        QTRY_VERIFY(!action->isChecked());
+        QVERIFY(!panel->isVisible());
+        m_window->getTabWidget()->setCurrentIndex(1);
+        m_window->getTabWidget()->setCurrentIndex(0);
+        QVERIFY(!panel->isVisible());
+
+        // And opened again by the button
+        action->trigger();
+        QTRY_VERIFY(panel->isVisible());
+        action->trigger();
+        QTRY_VERIFY(!panel->isVisible());
+        QVERIFY(!action->isChecked());
     }
 }
 
