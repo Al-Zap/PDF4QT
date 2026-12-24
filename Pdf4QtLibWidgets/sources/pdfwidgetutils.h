@@ -28,6 +28,7 @@
 
 #include <QIcon>
 #include <QWidget>
+#include <QCoreApplication>
 
 class QDockWidget;
 class QMainWindow;
@@ -37,6 +38,8 @@ namespace pdf
 
 class PDF4QTLIBWIDGETSSHARED_EXPORT PDFWidgetUtils
 {
+    Q_DECLARE_TR_FUNCTIONS(pdf::PDFWidgetUtils)
+
 public:
     PDFWidgetUtils() = delete;
 
@@ -57,6 +60,20 @@ public:
     /// \param mainWindow Main window
     /// \param area Area of the panels
     static void tabifyPanels(QMainWindow* mainWindow, Qt::DockWidgetArea area);
+
+    /// Protects the value of a spin box, of a combo box or of a similar widget lying in a
+    /// scrolled area (such as a cell of a table) from the mouse wheel. The wheel changes
+    /// the value only when the widget has the focus, otherwise the area is scrolled, so
+    /// a price is not changed by scrolling the table with the cursor over it.
+    /// \param widget Widget
+    static void ignoreWheelWithoutFocus(QWidget* widget);
+
+    /// Tells the user, that the file has been written, and offers to open it or to show
+    /// its folder, so an export does not end without any answer.
+    /// \param parent Parent widget of the message
+    /// \param title Title of the message
+    /// \param fileName Written file
+    static void showWrittenFile(QWidget* parent, const QString& title, const QString& fileName);
 
     /// Converts size in MM to pixel size
     static int getPixelSize(const QPaintDevice* device, pdf::PDFReal sizeMM);

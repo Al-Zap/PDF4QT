@@ -39,9 +39,14 @@
 #include <QTabWidget>
 #include <QTabBar>
 #include <QToolButton>
+#include <QToolBar>
+#include <QHBoxLayout>
+#include <QSignalBlocker>
 #include <QCloseEvent>
 #include <QDockWidget>
 #include <QApplication>
+
+#include <algorithm>
 
 #include "pdfdbgheap.h"
 
@@ -51,7 +56,6 @@ namespace pdfviewer
 PDFEditorTabWindow::PDFEditorTabWindow(QWidget* parent) :
     BaseClass(parent),
     m_tabWidget(new QTabWidget(this)),
-    m_newTabButton(new QToolButton(m_tabWidget)),
     m_planSetDock(new QDockWidget(tr("Plan Set"), this)),
     m_planSetWidget(nullptr),
     m_agentController(nullptr)
@@ -66,14 +70,11 @@ PDFEditorTabWindow::PDFEditorTabWindow(QWidget* parent) :
     m_tabWidget->setMovable(true);
     m_tabWidget->setElideMode(Qt::ElideMiddle);
     m_tabWidget->tabBar()->setExpanding(false);
-    setCentralWidget(m_tabWidget);
 
-    m_newTabButton->setObjectName("newTabButton");
-    m_newTabButton->setText(QStringLiteral("+"));
-    m_newTabButton->setAutoRaise(true);
-    m_newTabButton->setToolTip(tr("Open a document in a new tab (Ctrl+T)"));
-    m_tabWidget->setCornerWidget(m_newTabButton, Qt::TopRightCorner);
-    connect(m_newTabButton, &QToolButton::clicked, this, &PDFEditorTabWindow::onNewTabTriggered);
+    // The tabs of the documents are shown under the ribbon of each editor (see addEditor),
+    // the tab bar of the tab widget above the ribbon is not shown.
+    m_tabWidget->tabBar()->hide();
+    setCentralWidget(m_tabWidget);
 
     QAction* newTabAction = new QAction(tr("New Tab"), this);
     newTabAction->setObjectName("actionNewTab");
@@ -96,6 +97,7 @@ PDFEditorTabWindow::PDFEditorTabWindow(QWidget* parent) :
     connect(m_tabWidget, &QTabWidget::tabCloseRequested, this, &PDFEditorTabWindow::closeEditor);
     connect(m_tabWidget, &QTabWidget::currentChanged, this, [this](int index)
     {
+        updateDocumentTabBars();
         updateWindowTitle();
         if (PDFEditorMainWindow* editor = getEditor(index))
         {
@@ -188,10 +190,137 @@ PDFEditorMainWindow* PDFEditorTabWindow::addEditor()
         }
     });
 
+    createDocumentTabBar(editor);
+
     const int index = m_tabWidget->addTab(editor, QString());
     updateTab(editor);
     m_tabWidget->setCurrentIndex(index);
+    updateDocumentTabBars();
     return editor;
+}
+
+void PDFEditorTabWindow::createDocumentTabBar(PDFEditorMainWindow* editor)
+{
+    // The tabs of the documents are a toolbar of the editor on its own line just under
+    // the ribbon (as in Kofax Power PDF), above the panels and the page. Each editor has
+    // its own copy of the tabs, they are kept equal to the tabs of the tab widget.
+    QToolBar* toolBar = new QToolBar(tr("Documents"), editor);
+    toolBar->setObjectName("documentTabsToolBar");
+    toolBar->setMovable(false);
+    toolBar->setFloatable(false);
+    toolBar->setContextMenuPolicy(Qt::PreventContextMenu);
+    toolBar->toggleViewAction()->setVisible(false);
+    toolBar->setContentsMargins(0, 0, 0, 0);
+    toolBar->setStyleSheet(QStringLiteral("QToolBar#documentTabsToolBar { border: 0px; padding: 0px; spacing: 0px; }"));
+
+    QWidget* container = new QWidget(toolBar);
+    container->setObjectName("documentTabsContainer");
+    QHBoxLayout* layout = new QHBoxLayout(container);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+
+    QTabBar* tabBar = new QTabBar(container);
+    tabBar->setObjectName("documentTabBar");
+    tabBar->setDocumentMode(true);
+    tabBar->setTabsClosable(true);
+    tabBar->setMovable(true);
+    tabBar->setElideMode(Qt::ElideMiddle);
+    tabBar->setExpanding(false);
+    tabBar->setUsesScrollButtons(true);
+    tabBar->setFocusPolicy(Qt::NoFocus);
+    tabBar->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    layout->addWidget(tabBar);
+
+    QToolButton* newTabButton = new QToolButton(container);
+    newTabButton->setObjectName("newTabButton");
+    newTabButton->setText(QStringLiteral("+"));
+    newTabButton->setAutoRaise(true);
+    newTabButton->setFocusPolicy(Qt::NoFocus);
+    newTabButton->setToolTip(tr("Open a document in a new tab (Ctrl+T)"));
+    connect(newTabButton, &QToolButton::clicked, this, &PDFEditorTabWindow::onNewTabTriggered);
+    layout->addWidget(newTabButton);
+    layout->addStretch(1);
+
+    toolBar->addWidget(container);
+
+    // Own line under the ribbon (classic layout: under the toolbars); toolbars
+    // added later (Overlay Revision) go to the next line
+    const QList<QToolBar*> toolBars = editor->findChildren<QToolBar*>(QString(), Qt::FindDirectChildrenOnly);
+    const bool hasTopToolBar = std::any_of(toolBars.cbegin(), toolBars.cend(), [editor](QToolBar* existingToolBar)
+    {
+        return !existingToolBar->isHidden() && editor->toolBarArea(existingToolBar) == Qt::TopToolBarArea;
+    });
+    if (hasTopToolBar)
+    {
+        editor->addToolBarBreak(Qt::TopToolBarArea);
+    }
+    editor->addToolBar(Qt::TopToolBarArea, toolBar);
+    editor->addToolBarBreak(Qt::TopToolBarArea);
+
+    connect(tabBar, &QTabBar::currentChanged, this, [this](int index)
+    {
+        if (index >= 0 && index < m_tabWidget->count())
+        {
+            m_tabWidget->setCurrentIndex(index);
+        }
+    });
+    connect(tabBar, &QTabBar::tabCloseRequested, this, [this](int index)
+    {
+        // The tab bar can be destroyed together with its editor, so the tab is closed later
+        QMetaObject::invokeMethod(this, [this, index]() { closeEditor(index); }, Qt::QueuedConnection);
+    });
+    connect(tabBar, &QTabBar::tabMoved, this, [this](int from, int to)
+    {
+        m_tabWidget->tabBar()->moveTab(from, to);
+        updateDocumentTabBars();
+    });
+}
+
+QTabBar* PDFEditorTabWindow::getDocumentTabBar(const PDFEditorMainWindow* editor)
+{
+    return editor ? editor->findChild<QTabBar*>("documentTabBar") : nullptr;
+}
+
+void PDFEditorTabWindow::updateDocumentTabBars()
+{
+    const int count = m_tabWidget->count();
+    const int currentIndex = m_tabWidget->currentIndex();
+
+    for (int i = 0; i < count; ++i)
+    {
+        QTabBar* tabBar = getDocumentTabBar(getEditor(i));
+        if (!tabBar)
+        {
+            continue;
+        }
+
+        QSignalBlocker blocker(tabBar);
+        while (tabBar->count() > count)
+        {
+            tabBar->removeTab(tabBar->count() - 1);
+        }
+        while (tabBar->count() < count)
+        {
+            tabBar->addTab(QString());
+        }
+
+        for (int j = 0; j < count; ++j)
+        {
+            if (tabBar->tabText(j) != m_tabWidget->tabText(j))
+            {
+                tabBar->setTabText(j, m_tabWidget->tabText(j));
+            }
+            if (tabBar->tabToolTip(j) != m_tabWidget->tabToolTip(j))
+            {
+                tabBar->setTabToolTip(j, m_tabWidget->tabToolTip(j));
+            }
+        }
+
+        if (tabBar->currentIndex() != currentIndex)
+        {
+            tabBar->setCurrentIndex(currentIndex);
+        }
+    }
 }
 
 PDFEditorMainWindow* PDFEditorTabWindow::getCurrentEditor() const
@@ -365,6 +494,7 @@ bool PDFEditorTabWindow::closeEditor(int index)
     }
 
     m_tabWidget->removeTab(m_tabWidget->indexOf(editor));
+    updateDocumentTabBars();
 
     // The closing can be requested by the editor itself (Close action)
     editor->deleteLater();
@@ -421,6 +551,7 @@ void PDFEditorTabWindow::closeEvent(QCloseEvent* event)
 
         m_tabWidget->removeTab(index);
         delete editor;
+        updateDocumentTabBars();
 
         // The panels are arranged after the next start as in the current tab
         for (int i = 0; i < getEditorCount(); ++i)
@@ -577,6 +708,7 @@ void PDFEditorTabWindow::updateTab(PDFEditorMainWindow* editor)
 
     const QString fileName = editor->getProgramController()->getOriginalFileName();
     m_tabWidget->setTabToolTip(index, editor->getProgramController()->getDocument() ? QDir::toNativeSeparators(fileName) : QString());
+    updateDocumentTabBars();
 
     if (index == m_tabWidget->currentIndex())
     {

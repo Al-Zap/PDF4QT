@@ -76,10 +76,11 @@ public:
 
     }
 
-    void setEditor(QWidget* editor)
+    void setEditor(QWidget* editor, QWidget* companion)
     {
         qApp->removeEventFilter(this);
         m_editor = editor;
+        m_companion = editor ? companion : nullptr;
 
         if (editor)
         {
@@ -119,7 +120,7 @@ private:
 
         for (; object; object = object->parent())
         {
-            if (object == m_editor)
+            if (object == m_editor || (m_companion && object == m_companion))
             {
                 return true;
             }
@@ -130,6 +131,7 @@ private:
 
     PDFWidgetTool* m_tool;
     QPointer<QWidget> m_editor;
+    QPointer<QWidget> m_companion;
 };
 
 PDFWidgetTool::PDFWidgetTool(PDFDrawWidgetProxy* proxy, QObject* parent) :
@@ -353,7 +355,7 @@ void PDFWidgetTool::addTool(PDFWidgetTool* tool)
     m_toolStack.push_back(tool);
 }
 
-void PDFWidgetTool::setPendingInputEditor(QWidget* editor)
+void PDFWidgetTool::setPendingInputEditor(QWidget* editor, QWidget* companion)
 {
     if (!m_pendingInputFilter)
     {
@@ -365,7 +367,7 @@ void PDFWidgetTool::setPendingInputEditor(QWidget* editor)
         m_pendingInputFilter = new PDFWidgetToolPendingInputFilter(this);
     }
 
-    m_pendingInputFilter->setEditor(editor);
+    m_pendingInputFilter->setEditor(editor, companion);
 }
 
 void PDFWidgetTool::removeTool()
@@ -1712,11 +1714,21 @@ void PDFPickTool::drawPostRendering(QPainter* painter, QRect rect) const
 void PDFPickTool::mousePressEvent(QWidget* widget, QMouseEvent* event)
 {
     Q_UNUSED(widget);
+
+    if (event->button() == Qt::MiddleButton)
+    {
+        // The middle button is left to the view, so the page can be dragged
+        // while a shape is being drawn (the picked points stay)
+        event->ignore();
+        return;
+    }
+
     event->accept();
 
     if (event->button() == Qt::LeftButton)
     {
         m_lastPickModifiers = event->modifiers();
+        m_isClickRectangle = false;
 
         switch (m_mode)
         {
@@ -1771,6 +1783,13 @@ void PDFPickTool::mousePressEvent(QWidget* widget, QMouseEvent* event)
 void PDFPickTool::mouseReleaseEvent(QWidget* widget, QMouseEvent* event)
 {
     Q_UNUSED(widget);
+
+    if (event->button() == Qt::MiddleButton)
+    {
+        event->ignore();
+        return;
+    }
+
     event->accept();
 
     if (event->button() == Qt::LeftButton && m_isDragPickPossible)
@@ -1810,6 +1829,7 @@ void PDFPickTool::mouseReleaseEvent(QWidget* widget, QMouseEvent* event)
             }
 
             m_lastPickModifiers = event->modifiers();
+            m_isClickRectangle = true;
             const QPointF first = m_pickedPoints.front();
             addPickedPoint(m_pageIndex, first + right * m_clickRectangleSize.width() + down * m_clickRectangleSize.height());
         }
@@ -1923,6 +1943,12 @@ void PDFPickTool::mouseMoveEvent(QWidget* widget, QMouseEvent* event)
         }
 
         Q_EMIT getProxy()->repaintNeeded();
+    }
+
+    if (event->buttons().testFlag(Qt::MiddleButton))
+    {
+        // The page is being dragged by the middle button (see mousePressEvent)
+        event->ignore();
     }
 }
 

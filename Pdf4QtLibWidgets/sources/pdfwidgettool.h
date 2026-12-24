@@ -175,7 +175,9 @@ protected:
     /// the editor is open, the typed text is written by commitPendingInput, before
     /// a click outside of the editor or a keyboard shortcut starts another command.
     /// \param editor Editor (its child widgets and popups belong to the editor)
-    void setPendingInputEditor(QWidget* editor);
+    /// \param companion Another widget of the editor, which is not its child (a bar
+    ///        with the style of the text next to it), or nullptr
+    void setPendingInputEditor(QWidget* editor, QWidget* companion = nullptr);
 
 private:
     friend class PDFWidgetToolPendingInputFilter;
@@ -482,6 +484,10 @@ public:
     /// \param size Size in page points, width in the direction of the displayed sheet
     void setClickRectangleSize(QSizeF size) { m_clickRectangleSize = size; }
 
+    /// Returns true, if the rectangle picked as the last one was picked by a single
+    /// click (it has the size set by setClickRectangleSize), not by its two corners.
+    bool isClickRectangle() const { return m_isClickRectangle; }
+
     /// Enables snapping to the vector geometry of the page (end points,
     /// intersections, midpoints and points of the lines of the drawing)
     /// \param snapToPageGeometry Snap to the page geometry
@@ -589,6 +595,7 @@ private:
     QPoint m_mousePosition;
     QPoint m_dragPickStartPosition;
     bool m_isDragPickPossible = false;
+    bool m_isClickRectangle = false;
     QSizeF m_clickRectangleSize;
     PDFInteger m_pageIndex;
     std::vector<QPointF> m_pickedPoints;

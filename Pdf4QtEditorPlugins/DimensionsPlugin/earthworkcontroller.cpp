@@ -190,6 +190,7 @@ EarthworkDialog::EarthworkDialog(std::vector<EarthworkMarkup> markups, const pdf
         }
         roleComboBox->setCurrentIndex(qMax(0, roleComboBox->findData(int(markup.role))));
         connect(roleComboBox, &QComboBox::currentIndexChanged, this, &EarthworkDialog::recalculate);
+        pdf::PDFWidgetUtils::ignoreWheelWithoutFocus(roleComboBox);
         m_table->setCellWidget(row, EarthworkDialogHelper::RoleColumn, roleComboBox);
 
         QTableWidgetItem* elevationItem = new QTableWidgetItem(markup.hasElevation ? QLocale().toString(markup.elevation, 'g', 10) : QString());

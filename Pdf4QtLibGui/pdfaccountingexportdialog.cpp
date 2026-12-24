@@ -256,6 +256,8 @@ void PDFAccountingExportDialog::onExport()
         QMessageBox::critical(this, tr("Export to Accounting"), errorMessage);
         return;
     }
+
+    pdf::PDFWidgetUtils::showWrittenFile(this, tr("Export to Accounting"), fileName);
     accept();
 }
 

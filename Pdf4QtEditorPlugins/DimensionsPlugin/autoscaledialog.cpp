@@ -247,6 +247,7 @@ AutoScaleDialog::AutoScaleDialog(QWidget* parent, std::vector<Sheet> sheets) :
         comboBox->setCurrentIndex((comboBox->count() > 1 && proposed && !isSameAsCurrent && !sheet.hasDrawingScale && !isOwnScaleKept && !needsChoice) ? 1 : 0);
         comboBox->setEnabled(comboBox->count() > 1);
         connect(comboBox, &QComboBox::currentIndexChanged, this, &AutoScaleDialog::updateSummary);
+        pdf::PDFWidgetUtils::ignoreWheelWithoutFocus(comboBox);
         m_table->setCellWidget(row, ScaleColumn, comboBox);
 
         m_table->setItem(row, CurrentColumn, new QTableWidgetItem(sheet.isCurrentScaleSet ? sheet.currentScale.getDisplayName() : tr("Not set")));
