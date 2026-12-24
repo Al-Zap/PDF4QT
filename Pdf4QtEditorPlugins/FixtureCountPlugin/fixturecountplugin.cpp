@@ -1158,16 +1158,17 @@ void FixtureCountPlugin::onSearchFinished()
         }
         else
         {
-            Q_EMIT m_countTool->messageDisplayRequest(tr("Found %1 matching symbol(s) in %2 s, %3 new marker(s) of %4 added. "
-                                                         "Shift + click removes a wrong marker, Ctrl + Z undoes the whole search.")
-                                                      .arg(foundCount).arg(time).arg(addedCount).arg(typeText) + tagMessage, 20000);
+            // Each count has its own text, so both get their plural form ("1 symbol", "3 markers")
+            Q_EMIT m_countTool->messageDisplayRequest(tr("Found %n matching symbol(s) in %1 s, ", nullptr, int(foundCount)).arg(time) +
+                                                      tr("%n new marker(s) of %1 added. ", nullptr, int(addedCount)).arg(typeText) +
+                                                      tr("Shift + click removes a wrong marker, Ctrl + Z undoes the whole search.") + tagMessage, 20000);
         }
         return;
     }
 
-    QString message = tr("Found %1 matching symbol(s) on %2 of %3 searched sheets in %4 s, %5 new marker(s) of %6 added. "
-                         "The count of each sheet is in the count panel, Ctrl + Z undoes the whole search.")
-                      .arg(foundCount).arg(sheetsWithSymbols).arg(result.pages.size()).arg(time).arg(addedCount).arg(typeText);
+    QString message = tr("Found %n matching symbol(s) on %1 of %2 searched sheets in %3 s, ", nullptr, int(foundCount)).arg(sheetsWithSymbols).arg(result.pages.size()).arg(time) +
+                      tr("%n new marker(s) of %1 added. ", nullptr, int(addedCount)).arg(typeText) +
+                      tr("The count of each sheet is in the count panel, Ctrl + Z undoes the whole search.");
     if (result.isCancelled)
     {
         message = tr("Search stopped after %1 of %2 sheets. ").arg(result.pages.size()).arg(result.pageCount) + message;

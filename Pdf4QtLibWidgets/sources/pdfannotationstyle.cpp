@@ -86,6 +86,44 @@ void PDFAnnotationStyleSettings::setStyle(const QString& styleId, const PDFAnnot
     settings.endGroup();
 }
 
+bool PDFAnnotationStyleSettings::isToolKeptActive()
+{
+    QSettings settings = createSettings();
+    settings.beginGroup("AnnotationStyles");
+    const bool keepActive = settings.value("keepToolActive", false).toBool();
+    settings.endGroup();
+    return keepActive;
+}
+
+void PDFAnnotationStyleSettings::setToolKeptActive(bool keepActive)
+{
+    QSettings settings = createSettings();
+    settings.beginGroup("AnnotationStyles");
+    settings.setValue("keepToolActive", keepActive);
+    settings.endGroup();
+}
+
+QVariant PDFAnnotationStyleSettings::getValue(const QString& styleId, const QString& key, const QVariant& defaultValue)
+{
+    QSettings settings = createSettings();
+    settings.beginGroup("AnnotationStyles");
+    settings.beginGroup(styleId);
+    const QVariant value = settings.value(key, defaultValue);
+    settings.endGroup();
+    settings.endGroup();
+    return value;
+}
+
+void PDFAnnotationStyleSettings::setValue(const QString& styleId, const QString& key, const QVariant& value)
+{
+    QSettings settings = createSettings();
+    settings.beginGroup("AnnotationStyles");
+    settings.beginGroup(styleId);
+    settings.setValue(key, value);
+    settings.endGroup();
+    settings.endGroup();
+}
+
 PDFAnnotationStyleWidget::PDFAnnotationStyleWidget(QWidget* parent, StyleItems items, const PDFAnnotationStyle& style) :
     BaseClass(parent, Qt::Tool | Qt::CustomizeWindowHint | Qt::WindowTitleHint),
     m_items(items),
@@ -93,7 +131,8 @@ PDFAnnotationStyleWidget::PDFAnnotationStyleWidget(QWidget* parent, StyleItems i
     m_strokeColorButton(nullptr),
     m_fillColorButton(nullptr),
     m_fillEnabledCheckBox(nullptr),
-    m_penWidthEdit(nullptr)
+    m_penWidthEdit(nullptr),
+    m_keepToolCheckBox(nullptr)
 {
     setWindowTitle(tr("Annotation Style"));
 
@@ -130,6 +169,16 @@ PDFAnnotationStyleWidget::PDFAnnotationStyleWidget(QWidget* parent, StyleItems i
         m_penWidthEdit->setValue(m_style.penWidth);
         connect(m_penWidthEdit, &QDoubleSpinBox::valueChanged, this, &PDFAnnotationStyleWidget::onPenWidthChanged);
         layout->addRow(tr("Pen width"), m_penWidthEdit);
+    }
+
+    if (m_items.testFlag(KeepTool))
+    {
+        m_keepToolCheckBox = new QCheckBox(tr("Keep drawing"), this);
+        m_keepToolCheckBox->setObjectName("keepToolCheckBox");
+        m_keepToolCheckBox->setToolTip(tr("The tool stays on after a markup is drawn, so you can draw more of them in a row. Esc stops the tool."));
+        m_keepToolCheckBox->setChecked(PDFAnnotationStyleSettings::isToolKeptActive());
+        connect(m_keepToolCheckBox, &QCheckBox::toggled, this, &PDFAnnotationStyleWidget::onKeepToolToggled);
+        layout->addRow(m_keepToolCheckBox);
     }
 
     updateColorButtons();
@@ -249,6 +298,11 @@ void PDFAnnotationStyleWidget::onPenWidthChanged(double value)
         m_style.penWidth = value;
         Q_EMIT styleChanged(m_style);
     }
+}
+
+void PDFAnnotationStyleWidget::onKeepToolToggled(bool checked)
+{
+    PDFAnnotationStyleSettings::setToolKeptActive(checked);
 }
 
 void PDFAnnotationStyleWidget::updateColorButton(QPushButton* button, QColor color)

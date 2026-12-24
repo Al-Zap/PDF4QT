@@ -449,6 +449,13 @@ void PDFDrawWidget::keyPressEvent(QKeyEvent* event)
         return;
     }
 
+    if (scrollByKey(event))
+    {
+        event->accept();
+        updateCursor();
+        return;
+    }
+
     // Vertical navigation
     QScrollBar* verticalScrollbar = m_widget->getVerticalScrollbar();
     if (verticalScrollbar->isVisible())
@@ -474,6 +481,59 @@ void PDFDrawWidget::keyPressEvent(QKeyEvent* event)
     }
 
     updateCursor();
+}
+
+bool PDFDrawWidget::scrollByKey(QKeyEvent* event)
+{
+    // Keys of the numeric keypad arrive with the keypad modifier
+    const Qt::KeyboardModifiers modifiers = event->modifiers() & ~Qt::KeypadModifier;
+    if (modifiers != Qt::NoModifier)
+    {
+        return false;
+    }
+
+    PDFDrawWidgetProxy* proxy = m_widget->getDrawWidgetProxy();
+    switch (event->key())
+    {
+        case Qt::Key_Left:
+            // The view is moved sideways (zoomed sheet of a drawing). When there
+            // is nothing to scroll, the key is left to the others.
+            return proxy->scrollByStep(PDFDrawWidgetProxy::ScrollStep::Left);
+
+        case Qt::Key_Right:
+            return proxy->scrollByStep(PDFDrawWidgetProxy::ScrollStep::Right);
+
+        default:
+            break;
+    }
+
+    if (!proxy->isBlockMode())
+    {
+        // Vertical keys of the continuous layouts are handled by the scrollbar
+        return false;
+    }
+
+    // The same keys are usually shortcuts of the navigation actions of the
+    // application, which do the same by PDFDrawWidgetProxy::performOperation
+    switch (event->key())
+    {
+        case Qt::Key_Up:
+            return proxy->scrollByStep(PDFDrawWidgetProxy::ScrollStep::Up);
+
+        case Qt::Key_Down:
+            return proxy->scrollByStep(PDFDrawWidgetProxy::ScrollStep::Down);
+
+        case Qt::Key_PageUp:
+            return proxy->scrollByStep(PDFDrawWidgetProxy::ScrollStep::PageUp);
+
+        case Qt::Key_PageDown:
+            return proxy->scrollByStep(PDFDrawWidgetProxy::ScrollStep::PageDown);
+
+        default:
+            break;
+    }
+
+    return false;
 }
 
 void PDFDrawWidget::keyReleaseEvent(QKeyEvent* event)
