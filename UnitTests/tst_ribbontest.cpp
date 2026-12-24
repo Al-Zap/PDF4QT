@@ -101,6 +101,7 @@ private slots:
     void statusBarMessageIsNotCutOff();
     void bookmarkListOutlivesBookmarkManager();
     void tabsAreOrganized();
+    void homeTabFollowsTheWork();
 
 private:
     pdfviewer::PDFProgramController* controller() const { return m_window->getProgramController(); }
@@ -1146,7 +1147,7 @@ void RibbonTest::tabsAreOrganized()
     {
         tabs << tabBar->tabText(i).remove('&');
     }
-    QCOMPARE(tabs, QStringList({ "Home", "Edit", "Comment", "Measure", "Lighting", "Pages", "Forms", "Convert", "Protect", "View", "Advanced", "Help" }));
+    QCOMPARE(tabs, QStringList({ "Home", "Markup", "Measure", "Lighting", "Pages", "Edit PDF", "Forms", "Convert", "Protect", "View", "Advanced", "Help" }));
 
     auto pageActions = [ribbon](const QString& pageId)
     {
@@ -1230,6 +1231,176 @@ void RibbonTest::tabsAreOrganized()
             const QFontMetrics fontMetrics(ribbon->font());
             QFAIL(qPrintable(QString("View tab reduced at the width %1: %2 (font %3, average character width %4, height %5)").arg(ribbon->width()).arg(widths.join(", "), ribbon->font().toString()).arg(fontMetrics.averageCharWidth()).arg(fontMetrics.height())));
         }
+    }
+    ribbon->setCurrentPage(currentPageId);
+}
+
+void RibbonTest::homeTabFollowsTheWork()
+{
+    using Reduction = pdfviewer::PDFRibbonGroup::Reduction;
+
+    pdfviewer::PDFRibbon* ribbon = m_window->getRibbon();
+    pdfviewer::PDFRibbonPage* page = ribbon->getPage("home");
+    QVERIFY(page);
+
+    auto groupActions = [](pdfviewer::PDFRibbonGroup* group)
+    {
+        QStringList names;
+        for (pdfviewer::PDFRibbonButton* button : group->findChildren<pdfviewer::PDFRibbonButton*>())
+        {
+            if (button->getAction())
+            {
+                names << button->getAction()->objectName();
+            }
+        }
+        return names;
+    };
+
+    // The groups of the Home tab are the panels of a CAD program in the order of the work:
+    // select, set the scale, measure and count, draw, annotate, modify, layers. The groups
+    // of the plugins are missing, when the plugins are not loaded.
+    // (the commands of the plugins are not children of the window, they are found on their tabs)
+    auto pageHasAction = [ribbon](const QString& pageId, const QString& name)
+    {
+        for (pdfviewer::PDFRibbonButton* button : ribbon->getPage(pageId)->findChildren<pdfviewer::PDFRibbonButton*>())
+        {
+            if (button->getAction() && button->getAction()->objectName() == name)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+    const bool hasMeasuring = pageHasAction("measure", "dimensiontool_LinearAction");
+    const bool hasCount = pageHasAction("lighting", "fixturecount_CountAction");
+
+    QStringList groupTitles;
+    for (pdfviewer::PDFRibbonGroup* group : page->getGroups())
+    {
+        if (!group->isEmpty())
+        {
+            groupTitles << group->getTitle();
+        }
+    }
+
+    QStringList expectedIds = { "file", "select" };
+    QStringList expectedTitles = { "File", "Select" };
+    if (hasMeasuring)
+    {
+        expectedIds << "scale";
+        expectedTitles << "Scale";
+    }
+    if (hasMeasuring || hasCount)
+    {
+        expectedIds << "measure";
+        expectedTitles << "Measure";
+    }
+    expectedIds << "draw" << "annotate" << "modify" << "layers" << "takeoff" << "find";
+    expectedTitles << "Draw" << "Annotate" << "Modify" << "Layers" << "Takeoff" << "Find";
+    QCOMPARE(groupTitles, expectedTitles);
+
+    QHash<QString, pdfviewer::PDFRibbonGroup*> groups;
+    for (const QString& id : expectedIds)
+    {
+        pdfviewer::PDFRibbonGroup* group = page->findGroup(id);
+        QVERIFY2(group && !group->isEmpty(), qPrintable(id));
+        groups.insert(id, group);
+    }
+
+    // Select is the state without a tool, the first button after the file commands
+    QCOMPARE(groupActions(groups.value("select")).value(0), QString("actionHandTool"));
+    QAction* selectAction = m_window->findChild<QAction*>("actionHandTool");
+    QVERIFY(selectAction);
+    QVERIFY(selectAction->isChecked());
+
+    // Commands of a takeoff used every day are on the Home tab
+    if (hasMeasuring)
+    {
+        QVERIFY(groupActions(groups.value("scale")).contains("dimensiontool_ScaleAction"));
+        QVERIFY(groupActions(groups.value("scale")).contains("dimensiontool_CalibrateAction"));
+        QVERIFY(groupActions(groups.value("measure")).contains("dimensiontool_LinearAction"));
+        QVERIFY(groupActions(groups.value("measure")).contains("dimensiontool_PolylineAction"));
+        QVERIFY(groupActions(groups.value("measure")).contains("dimensiontool_AreaAction"));
+        QVERIFY(groupActions(groups.value("modify")).contains("dimensiontool_OffsetAction"));
+    }
+    if (hasCount)
+    {
+        QVERIFY(groupActions(groups.value("measure")).contains("fixturecount_CountAction"));
+    }
+    QVERIFY(groupActions(groups.value("draw")).contains("actionCreateCloudRectangle"));
+    QVERIFY(groupActions(groups.value("draw")).contains("actionCreateStraightLine"));
+    QVERIFY(groupActions(groups.value("draw")).contains("actionCreateArrow"));
+    QVERIFY(groupActions(groups.value("annotate")).contains("actionInlineText"));
+    QVERIFY(groupActions(groups.value("modify")).contains("actionDeleteAnnotation"));
+    QVERIFY(groupActions(groups.value("layers")).contains("actionDrawingLayers"));
+    QVERIFY(groupActions(groups.value("takeoff")).contains("actionTakeoffItems"));
+    QVERIFY(groupActions(groups.value("takeoff")).contains("actionMarkupsList"));
+
+    // Every button of the Home tab has a name (a label shown under or next to the icon)
+    for (pdfviewer::PDFRibbonButton* button : page->findChildren<pdfviewer::PDFRibbonButton*>())
+    {
+        QVERIFY2(!pdfviewer::PDFRibbonButton::getCleanText(button->text()).trimmed().isEmpty() || !button->toolTip().isEmpty(),
+                 qPrintable(QString("A button of the Home tab has no name (%1)").arg(button->getAction() ? button->getAction()->objectName() : QString())));
+    }
+
+    // Drawing Layers shows a message for a drawing without layers
+    QAction* drawingLayersAction = m_window->findChild<QAction*>("actionDrawingLayers");
+    QVERIFY(drawingLayersAction);
+    QVERIFY(!drawingLayersAction->toolTip().isEmpty());
+    drawingLayersAction->trigger();
+    QVERIFY(m_window->statusBar()->currentMessage().contains("no layers"));
+    m_window->statusBar()->clearMessage();
+
+    // The Home tab shows the names of its tools in a maximized full HD window: the groups
+    // of the tools (up to Layers) are neither reduced to icons nor collapsed. The last groups
+    // only show panels, they are reduced first. The width is given for a font 14 pixels high
+    // with characters 6 pixels wide.
+    const QString currentPageId = ribbon->getCurrentPageId();
+    const QFontMetrics ribbonFontMetrics(ribbon->font());
+    const double fontScale = qMax(1.0, qMax(ribbonFontMetrics.height() / 14.0, ribbonFontMetrics.averageCharWidth() / 6.0));
+    const int fullHdWidth = qRound(1920.0 * fontScale);
+    m_window->resize(fullHdWidth, 1000);
+    ribbon->setCurrentPage("home");
+    QCoreApplication::processEvents();
+    if (ribbon->width() >= fullHdWidth - 20)
+    {
+        auto isFitted = [page]()
+        {
+            for (pdfviewer::PDFRibbonGroup* group : page->getGroups())
+            {
+                if (group->isEmpty())
+                {
+                    continue;
+                }
+
+                if (group->getTitle() == "Takeoff")
+                {
+                    break;
+                }
+
+                const Reduction reduction = group->getReduction();
+                if (reduction == Reduction::IconButtons || reduction == Reduction::Collapsed)
+                {
+                    return false;
+                }
+            }
+            return true;
+        };
+        const bool fitted = QTest::qWaitFor(isFitted, 2000);
+
+        QStringList widths;
+        for (pdfviewer::PDFRibbonGroup* group : page->getGroups())
+        {
+            if (!group->isEmpty())
+            {
+                widths << QString("%1=%2 (reduction %3)").arg(group->getTitle()).arg(group->getReducedWidth(Reduction::None)).arg(int(group->getReduction()));
+            }
+        }
+        if (qEnvironmentVariableIsSet("PDF4QT_RIBBON_DUMP"))
+        {
+            qInfo().noquote() << QString("Home tab at the width %1: %2").arg(ribbon->width()).arg(widths.join(", "));
+        }
+        QVERIFY2(fitted, qPrintable(QString("Home tab reduced at the width %1: %2").arg(ribbon->width()).arg(widths.join(", "))));
     }
     ribbon->setCurrentPage(currentPageId);
 }

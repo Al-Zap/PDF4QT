@@ -45,6 +45,7 @@
 #include "pdfworkspace.h"
 
 #include <QFuture>
+#include <QHash>
 #include <QTreeView>
 #include <QMainWindow>
 #include <QFutureWatcher>
@@ -188,6 +189,7 @@ private:
     void createClassicToolbar(QToolButton* insertStickyNoteButton);
     void createStartPage();
     void createRibbon();
+    void createHomeTab();
     void createRibbonStatusBar();
     void createToolChest();
     void updateToolChestActions();
@@ -200,6 +202,7 @@ private:
     void setRibbonShortcuts();
     void onNavigationCollapsedChanged(bool collapsed);
     void onCommentsListTriggered();
+    void onDrawingLayersTriggered();
     void onZoomSliderValueChanged(int value);
     void updateZoomSlider();
     void updateHandToolAction();
@@ -264,6 +267,8 @@ private:
     QAction* m_measureShortcutAction;
     QAction* m_navigationPaneAction;
     QAction* m_commentsListAction = nullptr;
+    QAction* m_drawingLayersAction = nullptr;
+    QHash<QString, QAction*> m_pluginActions; ///< Commands of the plugins by their names, for the Home tab
     QAction* m_compareDocumentsAction = nullptr;
     QAction* m_exportToExcelAction = nullptr;
     QAction* m_exportToPowerPointAction = nullptr;

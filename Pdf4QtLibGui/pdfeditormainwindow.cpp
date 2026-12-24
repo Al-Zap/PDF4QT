@@ -797,6 +797,7 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
         connect(m_sidebarWidget, &PDFSidebarWidget::navigationCollapsedChanged, this, &PDFEditorMainWindow::onNavigationCollapsedChanged);
         connect(m_navigationPaneAction, &QAction::triggered, this, [this](bool checked) { m_sidebarWidget->setNavigationCollapsed(!checked); });
         connect(m_commentsListAction, &QAction::triggered, this, &PDFEditorMainWindow::onCommentsListTriggered);
+        connect(m_drawingLayersAction, &QAction::triggered, this, &PDFEditorMainWindow::onDrawingLayersTriggered);
         onNavigationCollapsedChanged(true);
         m_sidebarDockWidget->show();
     }
@@ -884,11 +885,6 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     toggleAdvancedFindAction->setIcon(QIcon(":/resources/find-advanced.svg"));
     ui->menuEdit->insertAction(nullptr, toggleAdvancedFindAction);
     m_actionManager->addAdditionalAction(m_advancedFindDockWidget->toggleViewAction());
-    if (m_ribbon)
-    {
-        m_ribbon->getGroup("home", "find", tr("Find"))->addSmallAction(toggleAdvancedFindAction, tr("Advanced Find"));
-    }
-
     // List All Results of the Find box shows the results in the Advanced Find panel
     if (pdf::PDFToolManager* toolManager = m_programController->getToolManager())
     {
@@ -1044,6 +1040,9 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
 
     if (m_ribbon)
     {
+        // Commands of the plugins and of the panels exist now
+        createHomeTab();
+
         // Plugins have placed their widgets on the status bar, page and zoom controls are the last ones
         createRibbonStatusBar();
         createWorkspace();
@@ -1174,7 +1173,7 @@ void PDFEditorMainWindow::createRibbon()
     Helper::setActionIcon(ui->actionBatchProcessing, QStringLiteral("ribbon-batch"));
     Helper::setActionIcon(ui->actionManageOCRLanguages, QStringLiteral("ribbon-ocr-languages"));
     Helper::setActionIcon(ui->actionPrepareScannedPages, QStringLiteral("ribbon-scan-prepare"));
-    Helper::setActionIcon(ui->actionDeleteAnnotation, QStringLiteral("ribbon-annot-delete"));
+    Helper::setActionIcon(ui->actionDeleteAnnotation, QStringLiteral("ribbon-erase"));
     Helper::setActionIcon(ui->actionRemoveExternalLinks, QStringLiteral("ribbon-link-remove"));
     Helper::setActionIcon(ui->actionAutomaticDocumentRefresh, QStringLiteral("ribbon-auto-refresh"));
     Helper::setActionIcon(ui->actionResetToFactorySettings, QStringLiteral("ribbon-reset-settings"));
@@ -1206,12 +1205,15 @@ void PDFEditorMainWindow::createRibbon()
     ui->menuFile->insertSeparator(ui->actionQuit);
     m_ribbon->setFileMenu(tr("&File"), ui->menuFile);
 
+    // Tabs in the order of the work on a plan set: the everyday commands, markups,
+    // measuring and counting, then the tools changing the file itself. The identifiers
+    // of the tabs are stored in the workspace profiles, only their titles can change.
     m_ribbon->addPage("home", tr("Home"));
-    m_ribbon->addPage("edit", tr("Edit"));
-    m_ribbon->addPage("comment", tr("Comment"));
+    m_ribbon->addPage("comment", tr("Markup"));
     m_ribbon->addPage("measure", tr("Measure"));
     m_ribbon->addPage("lighting", tr("Lighting"));
     m_ribbon->addPage("pages", tr("Pages"));
+    m_ribbon->addPage("edit", tr("Edit PDF"));
     m_ribbon->addPage("forms", tr("Forms"));
     m_ribbon->addPage("convert", tr("Convert"));
     m_ribbon->addPage("protect", tr("Protect"));
@@ -1220,11 +1222,12 @@ void PDFEditorMainWindow::createRibbon()
     m_ribbon->addPage("help", tr("Help"));
 
     // Hand: the state without an active tool
-    m_handToolAction = new QAction(QIcon(":/resources/hand-tool.svg"), tr("&Hand"), this);
+    m_handToolAction = new QAction(Helper::getIcon(QStringLiteral("ribbon-select")), tr("&Select (Hand)"), this);
     m_handToolAction->setObjectName("actionHandTool");
     m_handToolAction->setCheckable(true);
     m_handToolAction->setChecked(true);
-    m_handToolAction->setToolTip(tr("Hand: drag to pan, click to fill form fields and follow links"));
+    m_handToolAction->setToolTip(tr("Select: click a markup to select it, hold Shift and drag a box to select several, drag the sheet to pan. "
+                                    "A click also fills form fields and follows links. Esc ends a tool and returns here."));
     connect(m_handToolAction, &QAction::triggered, this, &PDFEditorMainWindow::onHandToolTriggered);
     m_actionManager->addAdditionalAction(m_handToolAction);
 
@@ -1239,6 +1242,11 @@ void PDFEditorMainWindow::createRibbon()
     m_commentsListAction->setObjectName("actionCommentsList");
     m_commentsListAction->setToolTip(tr("Show the list of all comments and markups in the navigation pane"));
     m_actionManager->addAdditionalAction(m_commentsListAction);
+
+    m_drawingLayersAction = new QAction(Helper::getIcon(QStringLiteral("ribbon-drawing-layers")), tr("&Drawing Layers"), this);
+    m_drawingLayersAction->setObjectName("actionDrawingLayers");
+    m_drawingLayersAction->setToolTip(tr("Turn the layers of the drawing on and off (the layers kept by AutoCAD and other CAD programs when the sheet was plotted)"));
+    m_actionManager->addAdditionalAction(m_drawingLayersAction);
 
     m_markupsListAction = new QAction(Helper::getIcon(QStringLiteral("ribbon-markups-list")), tr("&Markups List"), this);
     m_markupsListAction->setObjectName("actionMarkupsList");
@@ -1291,7 +1299,6 @@ void PDFEditorMainWindow::createRibbon()
     });
     m_actionManager->addAdditionalAction(m_measureShortcutAction);
 
-    const QList<QAction*> highlightActions = { ui->actionCreateTextHighlight, ui->actionCreateTextUnderline, ui->actionCreateTextStrikeout, ui->actionCreateTextSquiggly };
     QList<QAction*> stickyNoteActions;
     if (QActionGroup* stickyNoteGroup = m_actionManager->getActionGroup(PDFActionManager::CreateStickyNoteGroup))
     {
@@ -1303,95 +1310,43 @@ void PDFEditorMainWindow::createRibbon()
         stampActions = stampGroup->actions();
     }
 
-    // Home
-    PDFRibbonGroup* group = m_ribbon->getGroup("home", "file", tr("File"));
-    group->addLargeAction(ui->actionOpen);
-    group->addActionList(Size::Large, { ui->actionSave, ui->actionSave_As, ui->actionSaveFlattenedCopy }, false);
-    group->addLargeAction(ui->actionPrint);
-    group->addSmallAction(ui->actionSend_by_E_Mail, tr("E-Mail"));
-    group->addSmallAction(ui->actionProperties);
-    group->addSmallAction(ui->actionClose);
+    // Home: the commands of a takeoff used most, grouped as the panels of a CAD program
+    // and ordered as the work goes (scale, measure and count, draw, annotate, modify).
+    // The groups are created here, so they keep their order, and they are filled by
+    // createHomeTab, when the commands of the plugins and of the panels exist. Groups on
+    // the right are reduced first in a narrow window.
+    m_ribbon->getGroup("home", "file", tr("File"));
+    m_ribbon->getGroup("home", "select", tr("Select"));
+    m_ribbon->getGroup("home", "scale", tr("Scale"));
+    m_ribbon->getGroup("home", "measure", tr("Measure"));
+    m_ribbon->getGroup("home", "draw", tr("Draw"));
+    m_ribbon->getGroup("home", "annotate", tr("Annotate"));
+    m_ribbon->getGroup("home", "modify", tr("Modify"));
+    m_ribbon->getGroup("home", "layers", tr("Layers"));
+    m_ribbon->getGroup("home", "takeoff", tr("Takeoff"));
+    m_ribbon->getGroup("home", "find", tr("Find"));
 
-    group = m_ribbon->getGroup("home", "tools", tr("Tools"));
-    group->addLargeAction(m_handToolAction);
-    group->addLargeAction(ui->actionSelectText, tr("Select Text"));
-    group->addSmallAction(ui->actionSelectTable, tr("Select Table"));
-    group->addSmallAction(ui->actionScreenshot, tr("Snapshot"));
-    group->addSmallAction(ui->actionMagnifier);
-
-    group = m_ribbon->getGroup("home", "find", tr("Find"));
-    group->addLargeAction(ui->actionFind);
-    group->addSmallAction(ui->actionFindNext);
-    group->addSmallAction(ui->actionFindPrevious);
-
-    group = m_ribbon->getGroup("home", "zoom", tr("View"));
-    group->addLargeAction(ui->actionFitPage);
-    group->addLargeAction(ui->actionFitWidth);
-    group->addSmallAction(ui->actionFitHeight);
-    group->addSmallAction(m_actionManager->getAction(PDFActionManager::ToolZoomBox));
-    group->addSmallAction(ui->actionRotateLeft, tr("Rotate View Left"));
-    group->addSmallAction(ui->actionRotateRight, tr("Rotate View Right"));
-
-    group = m_ribbon->getGroup("home", "comment", tr("Comment"));
-    group->addActionList(Size::Large, highlightActions);
-    group->addActionList(Size::Large, stickyNoteActions, true, tr("Sticky Note"));
-    group->addLargeAction(ui->actionInlineText, tr("Text Box"));
-    group->addActionList(Size::Large, { ui->actionCreateCloudRectangle, ui->actionCreateCloudPolygon });
-
-    group = m_ribbon->getGroup("home", "convert", tr("Convert"));
-    group->addLargeAction(m_createDocumentAction, tr("Create PDF"));
-    group->addLargeAction(ui->actionMakeSearchable, tr("Make Searchable"));
-    group->addLargeAction(ui->actionExport_to_Word, tr("To Word"));
-
-    group = m_ribbon->getGroup("home", "assistant", tr("Assistant"));
-    group->addLargeAction(m_assistantAction, tr("AI Assistant"));
-    group->addLargeAction(m_agentConnectionAction, tr("Agent Connection"));
-
-    // Edit
-    group = m_ribbon->getGroup("edit", "undo", tr("Undo"));
-    group->addLargeAction(ui->actionUndo);
-    group->addLargeAction(ui->actionRedo);
-
-    group = m_ribbon->getGroup("edit", "text", tr("Text"));
-    group->addLargeAction(ui->actionSelectText, tr("Select Text"));
-    group->addSmallAction(ui->actionCopyText, tr("Copy"));
-    group->addSmallAction(ui->actionSelectTextAll);
-    group->addSmallAction(ui->actionDeselectText);
-
-    group = m_ribbon->getGroup("edit", "insert", tr("Insert"));
-    group->addLargeAction(ui->actionCreateTypewriter);
-    group->addLargeAction(ui->actionInlineText, tr("Text Box"));
-    group->addLargeAction(ui->actionCreateHyperlink, tr("Web Link"));
-    group->addMenu(Size::Large, tr("Link to Page"), Helper::getThemedIcon(QStringLiteral("hyperlink")), ui->menuHyperlinkToThisPDF);
-    group->addSmallAction(m_removeSheetLinksAction, tr("Remove Sheet Links"));
-
-    // Group of the page content editor (plugin) is in front of the document group
-    m_ribbon->getGroup("edit", "content", tr("Page Content"));
-
-    group = m_ribbon->getGroup("edit", "document", tr("Document"));
-    group->addLargeAction(ui->actionRemoveExternalLinks, tr("Remove Links"));
-
-    // Comment
-    group = m_ribbon->getGroup("comment", "markup", tr("Text Markup"));
-    group->addLargeAction(ui->actionCreateTextHighlight);
-    group->addSmallAction(ui->actionCreateTextUnderline);
-    group->addSmallAction(ui->actionCreateTextStrikeout);
-    group->addSmallAction(ui->actionCreateTextSquiggly);
-
-    group = m_ribbon->getGroup("comment", "notes", tr("Notes"));
-    group->addActionList(Size::Large, stickyNoteActions, true, tr("Sticky Note"));
-    group->addLargeAction(ui->actionInlineText, tr("Text Box"));
-    group->addLargeAction(ui->actionCreateTypewriter);
-
-    group = m_ribbon->getGroup("comment", "drawing", tr("Drawing"));
-    group->addActionList(Size::Large, { ui->actionCreateCloudRectangle, ui->actionCreateCloudPolygon });
-    group->addSmallAction(ui->actionCreateStraightLine, tr("Line"));
-    group->addSmallAction(ui->actionCreateArrow);
+    // Markup: shapes first (clouds, lines, arrows), then the texts, as on a drawing
+    PDFRibbonGroup* group = m_ribbon->getGroup("comment", "drawing", tr("Draw"));
+    group->addActionList(Size::Large, { ui->actionCreateCloudRectangle, ui->actionCreateCloudPolygon }, true, tr("Cloud"));
+    group->addLargeAction(ui->actionCreateStraightLine, tr("Line"));
+    group->addLargeAction(ui->actionCreateArrow);
     group->addSmallAction(ui->actionCreatePolyline);
     group->addSmallAction(ui->actionCreateRectangle);
     group->addSmallAction(ui->actionCreateEllipse);
     group->addSmallAction(ui->actionCreatePolygon);
     group->addSmallAction(ui->actionCreateFreehandCurve, tr("Freehand"));
+
+    group = m_ribbon->getGroup("comment", "notes", tr("Text"));
+    group->addLargeAction(ui->actionInlineText, tr("Text Box"));
+    group->addLargeAction(ui->actionCreateTypewriter, tr("Text"));
+    group->addActionList(Size::Large, stickyNoteActions, true, tr("Sticky Note"));
+
+    group = m_ribbon->getGroup("comment", "markup", tr("Highlight"));
+    group->addLargeAction(ui->actionCreateTextHighlight);
+    group->addSmallAction(ui->actionCreateTextUnderline);
+    group->addSmallAction(ui->actionCreateTextStrikeout);
+    group->addSmallAction(ui->actionCreateTextSquiggly, tr("Wavy Underline"));
 
     group = m_ribbon->getGroup("comment", "stamps", tr("Stamps"));
     m_stampMenu = new QMenu(this);
@@ -1405,14 +1360,39 @@ void PDFEditorMainWindow::createRibbon()
     group = m_ribbon->getGroup("comment", "manage", tr("Manage"));
     group->addLargeAction(m_markupsListAction);
     group->addLargeAction(m_commentsListAction);
-    group->addLargeAction(ui->actionDeleteAnnotation, tr("Delete Comments"));
+    group->addLargeAction(ui->actionDeleteAnnotation, tr("Erase"));
     group->addLargeAction(ui->actionSaveFlattenedCopy, tr("Flatten"));
 
-    group = m_ribbon->getGroup("comment", "compare", tr("Compare"));
+    group = m_ribbon->getGroup("comment", "compare", tr("Revisions"));
     group->addLargeAction(m_compareDocumentsAction, tr("Compare Documents"));
     group->addLargeAction(m_revisionOverlayAction, tr("Overlay Revision"));
     group->addLargeAction(m_replaceSheetsAction, tr("Replace Sheets"));
     group->addLargeAction(m_revisionChangesAction, tr("Revision Changes"));
+
+    // Edit PDF: changes of the content of the file
+    group = m_ribbon->getGroup("edit", "undo", tr("Undo"));
+    group->addLargeAction(ui->actionUndo);
+    group->addLargeAction(ui->actionRedo);
+
+    group = m_ribbon->getGroup("edit", "text", tr("Copy Text"));
+    group->addLargeAction(ui->actionSelectText, tr("Select Text"));
+    group->addLargeAction(ui->actionSelectTable, tr("Select Table"));
+    group->addSmallAction(ui->actionCopyText, tr("Copy"));
+    group->addSmallAction(ui->actionSelectTextAll);
+    group->addSmallAction(ui->actionDeselectText);
+
+    group = m_ribbon->getGroup("edit", "find", tr("Find"));
+    group->addSmallAction(ui->actionFindNext);
+    group->addSmallAction(ui->actionFindPrevious);
+
+    // Group of the page content editor (plugin) is in front of the links
+    m_ribbon->getGroup("edit", "content", tr("Page Content"));
+
+    group = m_ribbon->getGroup("edit", "insert", tr("Links"));
+    group->addLargeAction(ui->actionCreateHyperlink, tr("Web Link"));
+    group->addMenu(Size::Large, tr("Link to Page"), Helper::getThemedIcon(QStringLiteral("hyperlink")), ui->menuHyperlinkToThisPDF);
+    group->addSmallAction(m_removeSheetLinksAction, tr("Remove Sheet Links"));
+    group->addSmallAction(ui->actionRemoveExternalLinks, tr("Remove Web Links"));
 
     // Measure: filled by the measuring plugin (scale, lengths, areas, angles). The takeoff
     // items are picked first (as in PlanSwift), so their group is next to the scale and
@@ -1420,6 +1400,7 @@ void PDFEditorMainWindow::createRibbon()
     m_ribbon->getGroup("measure", "scale", tr("Scale"));
     m_ribbon->getGroup("measure", "takeoff", tr("Takeoff"));
     m_ribbon->getGroup("measure", "measure", tr("Measure"));
+    m_ribbon->getGroup("measure", "multiply", tr("Modify"));
     m_ribbon->getGroup("measure", "results", tr("Measurements"));
 
     // Lighting: tools made for the lighting plans (fixture count plugin)
@@ -1466,7 +1447,7 @@ void PDFEditorMainWindow::createRibbon()
 
     group = m_ribbon->getGroup("forms", "fill", tr("Fill In"));
     group->addLargeAction(m_handToolAction, tr("Fill Form"));
-    group->addLargeAction(ui->actionCreateTypewriter);
+    group->addLargeAction(ui->actionCreateTypewriter, tr("Text"));
 
     group = m_ribbon->getGroup("forms", "finish", tr("Finish"));
     group->addLargeAction(ui->actionSave);
@@ -1496,14 +1477,14 @@ void PDFEditorMainWindow::createRibbon()
     group->addLargeAction(ui->actionBatchProcessing, tr("Batch Process"));
 
     group = m_ribbon->getGroup("convert", "optimize", tr("Reduce Size"));
-    group->addLargeAction(ui->actionOptimize);
-    group->addLargeAction(ui->actionOptimizeImages);
+    group->addLargeAction(ui->actionOptimize, tr("Compress File"));
+    group->addLargeAction(ui->actionOptimizeImages, tr("Compress Images"));
     group->addLargeAction(ui->actionCreateBitonalDocument, tr("Black and White"));
 
     // Protect
     group = m_ribbon->getGroup("protect", "security", tr("Security"));
     group->addLargeAction(ui->actionEncryption, tr("Password"));
-    group->addLargeAction(ui->actionSanitize);
+    group->addLargeAction(ui->actionSanitize, tr("Remove Hidden Data"));
     group->addLargeAction(ui->actionCertificateManager);
 
     // View
@@ -1523,12 +1504,17 @@ void PDFEditorMainWindow::createRibbon()
     group = m_ribbon->getGroup("view", "zoom", tr("Zoom"));
     group->addSmallAction(ui->actionZoom_In);
     group->addSmallAction(ui->actionZoom_Out);
+    group->addSmallAction(m_actionManager->getAction(PDFActionManager::ToolZoomBox));
     group->addSmallAction(ui->actionFitPage);
     group->addSmallAction(ui->actionFitWidth);
     group->addSmallAction(ui->actionFitHeight);
+    group->addSmallAction(ui->actionMagnifier);
+    group->addSmallAction(ui->actionRotateLeft, tr("Rotate View Left"));
+    group->addSmallAction(ui->actionRotateRight, tr("Rotate View Right"));
 
     group = m_ribbon->getGroup("view", "navigate", tr("Go To"));
-    group->addLargeAction(m_actionManager->getAction(PDFActionManager::GoToSheet), tr("Go to Sheet"));
+    // Small buttons in one column: the View tab has to fit a window of 1920 px without a reduced group
+    group->addSmallAction(m_actionManager->getAction(PDFActionManager::GoToSheet), tr("Go to Sheet"));
     group->addSmallAction(m_actionManager->getAction(PDFActionManager::PreviousView), tr("Previous View"));
     group->addSmallAction(m_actionManager->getAction(PDFActionManager::NextView), tr("Next View"));
 
@@ -1565,6 +1551,7 @@ void PDFEditorMainWindow::createRibbon()
     group = m_ribbon->getGroup("help", "settings", tr("Settings"));
     group->addLargeAction(ui->actionOptions);
     group->addLargeAction(ui->actionResetToFactorySettings, tr("Factory Settings"));
+    group->addLargeAction(m_agentConnectionAction, tr("Agent Connection"));
 
     group = m_ribbon->getGroup("help", "about", tr("About"));
     group->addLargeAction(ui->actionAbout);
@@ -1573,6 +1560,121 @@ void PDFEditorMainWindow::createRibbon()
     group->addLargeAction(ui->actionBecomeASponsor, tr("Sponsor"));
 
     setRibbonShortcuts();
+}
+
+void PDFEditorMainWindow::createHomeTab()
+{
+    using Size = PDFRibbonButton::Size;
+    using Helper = PDFEditorMainWindowHelper;
+
+    // Commands of the plugins, which are not loaded, are left out
+    auto pluginAction = [this](const char* name) -> QAction*
+    {
+        return m_pluginActions.value(QLatin1String(name), nullptr);
+    };
+
+    // A button for the tools of one kind: it starts the tool used last and lists the others
+    auto addTools = [&pluginAction](PDFRibbonGroup* group, Size size, const QString& text, std::initializer_list<const char*> names)
+    {
+        QList<QAction*> actions;
+        for (const char* name : names)
+        {
+            if (QAction* action = pluginAction(name))
+            {
+                actions << action;
+            }
+        }
+
+        if (actions.size() > 1)
+        {
+            group->addActionList(size, actions, true, text);
+        }
+        else if (!actions.isEmpty() && size == Size::Large)
+        {
+            group->addLargeAction(actions.front(), text);
+        }
+        else if (!actions.isEmpty())
+        {
+            group->addSmallAction(actions.front(), text);
+        }
+    };
+
+    QList<QAction*> stickyNoteActions;
+    if (QActionGroup* stickyNoteGroup = m_actionManager->getActionGroup(PDFActionManager::CreateStickyNoteGroup))
+    {
+        stickyNoteActions = stickyNoteGroup->actions();
+    }
+
+    // The file commands are small, Save is also above the ribbon and all of them in the File menu
+    PDFRibbonGroup* group = m_ribbon->getGroup("home", "file", tr("File"));
+    group->addSmallAction(ui->actionOpen);
+    group->addActionList(Size::Small, { ui->actionSave, ui->actionSave_As, ui->actionSaveFlattenedCopy }, false);
+    group->addSmallAction(ui->actionPrint);
+
+    // Select is the state without a tool, as the pick cursor of a CAD program
+    group = m_ribbon->getGroup("home", "select", tr("Select"));
+    group->addLargeAction(m_handToolAction, tr("Select"));
+    group->addSmallAction(ui->actionSelectText, tr("Select Text"));
+    group->addSmallAction(ui->actionScreenshot, tr("Snapshot"));
+    group->addSmallAction(m_actionManager->getAction(PDFActionManager::ToolZoomBox));
+
+    // The scale comes before the measuring: a sheet without a scale measures nothing
+    group = m_ribbon->getGroup("home", "scale", tr("Scale"));
+    group->addSmallAction(pluginAction("dimensiontool_ScaleAction"), tr("Drawing Scale"));
+    group->addSmallAction(pluginAction("dimensiontool_CalibrateAction"), tr("Calibrate"));
+    group->addSmallAction(pluginAction("dimensiontool_AutoScaleAction"), tr("Auto Scale"));
+
+    group = m_ribbon->getGroup("home", "measure", tr("Measure"));
+    addTools(group, Size::Large, tr("Length"), { "dimensiontool_LinearAction", "dimensiontool_LinearHorizontalAction", "dimensiontool_LinearVerticalAction" });
+    addTools(group, Size::Large, tr("Polyline"), { "dimensiontool_PolylineAction" });
+    addTools(group, Size::Large, tr("Area"), { "dimensiontool_AreaAction", "dimensiontool_RectangleAreaAction", "dimensiontool_AreaWithCutoutsAction" });
+    group->addLargeAction(pluginAction("fixturecount_CountAction"), tr("Count"));
+    group->addSmallAction(pluginAction("fixturecount_FindSimilarAction"), tr("Find Similar"));
+    addTools(group, Size::Small, tr("Dynamic Fill"), { "dimensiontool_DynamicFillAction" });
+    addTools(group, Size::Small, tr("Perimeter"), { "dimensiontool_PerimeterAction", "dimensiontool_RectanglePerimeterAction" });
+
+    group = m_ribbon->getGroup("home", "draw", tr("Draw"));
+    group->addActionList(Size::Large, { ui->actionCreateCloudRectangle, ui->actionCreateCloudPolygon }, true, tr("Cloud"));
+    group->addLargeAction(ui->actionCreateStraightLine, tr("Line"));
+    group->addSmallAction(ui->actionCreateArrow);
+    group->addSmallAction(ui->actionCreatePolyline);
+    group->addActionList(Size::Small, { ui->actionCreateRectangle, ui->actionCreateEllipse, ui->actionCreatePolygon, ui->actionCreateFreehandCurve });
+
+    group = m_ribbon->getGroup("home", "annotate", tr("Annotate"));
+    group->addLargeAction(ui->actionInlineText, tr("Text Box"));
+    group->addSmallAction(ui->actionCreateTypewriter, tr("Text"));
+    group->addActionList(Size::Small, stickyNoteActions, true, tr("Sticky Note"));
+    group->addActionList(Size::Small, { ui->actionCreateTextHighlight, ui->actionCreateTextUnderline, ui->actionCreateTextStrikeout, ui->actionCreateTextSquiggly });
+
+    // Commands changing the markups, which are on the sheet
+    group = m_ribbon->getGroup("home", "modify", tr("Modify"));
+    group->addLargeAction(ui->actionDeleteAnnotation, tr("Erase"));
+    group->addSmallAction(pluginAction("dimensiontool_MultiplyAction"), tr("Multiply"));
+    group->addSmallAction(pluginAction("dimensiontool_OffsetAction"), tr("Offset"));
+    group->addSmallAction(pluginAction("dimensiontool_RoundCornersAction"), tr("Round Corners"));
+
+    group = m_ribbon->getGroup("home", "layers", tr("Layers"));
+    if (m_markupLayersController)
+    {
+        group->addMenu(Size::Small, tr("Markup Layers"), Helper::getThemedIcon(QStringLiteral("ribbon-markup-layers")), m_markupLayersController->getLayersMenu());
+    }
+    group->addSmallAction(m_drawingLayersAction, tr("Drawing Layers"));
+
+    // Panels of the takeoff. The last two groups only show panels, they are the first
+    // to lose the names of their buttons in a narrow window.
+    group = m_ribbon->getGroup("home", "takeoff", tr("Takeoff"));
+    group->addSmallAction(m_takeoffItemsAction, tr("Takeoff Items"));
+    group->addSmallAction(m_markupsListAction);
+    group->addSmallAction(pluginAction("fixturecount_ShowPanelAction"), tr("Count Panel"));
+
+    // Find in the text of the sheets, and the assistant answering questions about them
+    group = m_ribbon->getGroup("home", "find", tr("Find"));
+    group->addSmallAction(ui->actionFind);
+    if (m_advancedFindDockWidget)
+    {
+        group->addSmallAction(m_advancedFindDockWidget->toggleViewAction(), tr("Advanced Find"));
+    }
+    group->addSmallAction(m_assistantAction, tr("AI Assistant"));
 }
 
 void PDFEditorMainWindow::setRibbonShortcuts()
@@ -1779,6 +1881,18 @@ void PDFEditorMainWindow::onCommentsListTriggered()
     m_sidebarWidget->selectPage(PDFSidebarWidget::Notes);
 }
 
+void PDFEditorMainWindow::onDrawingLayersTriggered()
+{
+    if (m_sidebarWidget->isEmpty(PDFSidebarWidget::OptionalContent))
+    {
+        statusBar()->showMessage(tr("This drawing has no layers. A sheet has layers only when the CAD program kept them in the PDF."), 8000);
+        return;
+    }
+
+    m_sidebarWidget->setNavigationCollapsed(false);
+    m_sidebarWidget->selectPage(PDFSidebarWidget::OptionalContent);
+}
+
 void PDFEditorMainWindow::onZoomSliderValueChanged(int value)
 {
     if (m_isLoadingUI)
@@ -1898,6 +2012,15 @@ QMenu* PDFEditorMainWindow::addPluginUserInterface(pdf::PDFPlugin* plugin,
 
     const std::vector<QAction*> actions = plugin->getActions();
     const QString pluginTitle = PDFRibbonButton::getCleanText(plugin->getPluginMenuName());
+
+    // The Home tab is filled with the commands used most, when all plugins are loaded
+    for (QAction* action : actions)
+    {
+        if (action && !action->objectName().isEmpty())
+        {
+            m_pluginActions.insert(action->objectName(), action);
+        }
+    }
     const QIcon moreIcon = Helper::getThemedIcon(QStringLiteral("ribbon-comments-list"));
 
     if (pluginName == QLatin1String("Dimensions"))
@@ -1969,7 +2092,7 @@ QMenu* PDFEditorMainWindow::addPluginUserInterface(pdf::PDFPlugin* plugin,
                 measureGroup->addSmallAction(buttonActions.front(), measureButton.text);
             }
         }
-        Helper::placeActions(m_ribbon->getGroup("measure", "multiply", tr("Shapes")), remainingActions,
+        Helper::placeActions(m_ribbon->getGroup("measure", "multiply", tr("Modify")), remainingActions,
                              { "dimensiontool_MultiplyAction", "dimensiontool_DrawingLineAction" },
                              { "dimensiontool_OffsetAction", "dimensiontool_RoundCornersAction", "dimensiontool_ConvertMarkupAction",
                                "dimensiontool_JoistsAction", "dimensiontool_GridAction" },
