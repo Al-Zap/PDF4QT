@@ -67,6 +67,10 @@ public:
     static constexpr PDFReal MARKER_FILL_OPACITY = 0.35;
 
     /// Writes the item entry (and the subject, the style) into the annotation
+    /// Returns true, if the fixture type of the count marker follows its item: the
+    /// marker has no type or the type is the name of its current item
+    static bool isFixtureTypeOfItem(const PDFObjectStorage* storage, const PDFDictionary* dictionary);
+
     static void writeItem(PDFDocumentBuilder* builder, const PDFDictionary* dictionary, PDFObjectReference annotation, const PDFTakeoffItem& item, bool restyle);
 
     /// Returns the key of a name for comparing (case and spaces ignored)
@@ -206,6 +210,19 @@ QPolygonF PDFTakeoffItemsHelper::getShapePolygon(PDFTakeoffMarkerShape shape, co
     return polygon;
 }
 
+bool PDFTakeoffItemsHelper::isFixtureTypeOfItem(const PDFObjectStorage* storage, const PDFDictionary* dictionary)
+{
+    PDFDocumentDataLoaderDecorator loader(storage);
+    const QString fixtureType = loader.readTextStringFromDictionary(dictionary, FIXTURE_TYPE_KEY, QString()).trimmed();
+    if (fixtureType.isEmpty())
+    {
+        return true;
+    }
+
+    const PDFTakeoffItemAssignment assignment = PDFTakeoffItems::getAssignment(storage, dictionary);
+    return assignment.isValid() && assignment.name.trimmed().compare(fixtureType, Qt::CaseInsensitive) == 0;
+}
+
 void PDFTakeoffItemsHelper::writeItem(PDFDocumentBuilder* builder, const PDFDictionary* dictionary, PDFObjectReference annotation, const PDFTakeoffItem& item, bool restyle)
 {
     PDFObjectFactory factory;
@@ -274,8 +291,12 @@ void PDFTakeoffItemsHelper::writeItem(PDFDocumentBuilder* builder, const PDFDict
     factory << item.name.trimmed();
     factory.endDictionaryItem();
 
-    // Count markers of the fixture count are counted by the fixture type
-    if (dictionary->hasKey(FIXTURE_TYPE_KEY))
+    // Count markers of the fixture count are counted by the fixture type. A marker
+    // placed by the count tool of an item has the name of the item as its type and
+    // follows the item. A marker of its own type (A, B, W of the luminaire schedule,
+    // found by Find Similar) keeps it, so a generic item (Pole Light) assigned to
+    // the markers of more types does not merge their counts.
+    if (dictionary->hasKey(FIXTURE_TYPE_KEY) && PDFTakeoffItemsHelper::isFixtureTypeOfItem(builder->getStorage(), dictionary))
     {
         factory.beginDictionaryItem(FIXTURE_TYPE_KEY);
         factory << item.name.trimmed();
