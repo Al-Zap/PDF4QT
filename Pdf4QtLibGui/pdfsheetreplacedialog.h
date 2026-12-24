@@ -73,6 +73,9 @@ public:
     /// Opens the revision. Returns false and shows an error, if it can't be opened.
     bool setRevisionFileName(const QString& fileName);
 
+    /// Sets the file of the document, the revision is searched in its folder first
+    void setDocumentFileName(const QString& fileName) { m_documentFileName = fileName; }
+
     /// Settings read from the widgets
     pdf::PDFSheetReplaceSettings getSettings() const;
 
@@ -122,6 +125,7 @@ private:
     pdf::PDFInteger m_currentPageIndex;
     std::optional<pdf::PDFDocument> m_revision;
     QString m_revisionFileName;
+    QString m_documentFileName;
 
     QLineEdit* m_fileEdit = nullptr;
     QPushButton* m_browseButton = nullptr;

@@ -34,6 +34,8 @@
 #include "pdfrevisionchanges.h"
 
 #include <QHash>
+#include <QRegularExpression>
+#include <QSet>
 
 #include <array>
 #include <cmath>
@@ -103,6 +105,46 @@ public:
             }
         }
         return names;
+    }
+
+    /// Returns the names with the drawing name removed from the default names of the
+    /// AutoCAD layouts ("LOT B 2025-7-21-LAYOUT1" is "LAYOUT1"). AutoCAD names the sheet
+    /// by the drawing file and the layout, and the drawing file of a revision often has
+    /// another date or revision number in its name.
+    static QStringList getLayoutNames(const QStringList& names)
+    {
+        static const QRegularExpression expression(QStringLiteral("^.+?[-_ ]+((?:LAYOUT|MODEL)\\s*\\d*)$"));
+
+        QStringList result = names;
+        for (QString& name : result)
+        {
+            const QRegularExpressionMatch match = expression.match(name);
+            if (match.hasMatch())
+            {
+                name = match.captured(1).remove(QChar(' '));
+            }
+        }
+        return result;
+    }
+
+    /// Returns true, if the names (other than empty ones) are unique
+    static bool hasUniqueNames(const QStringList& names)
+    {
+        QSet<QString> uniqueNames;
+        for (const QString& name : names)
+        {
+            if (name.isEmpty())
+            {
+                continue;
+            }
+
+            if (uniqueNames.contains(name))
+            {
+                return false;
+            }
+            uniqueNames.insert(name);
+        }
+        return true;
     }
 
     /// Moves the popup window to the transformed position (its size is kept)
@@ -311,8 +353,20 @@ PDFSheetReplacePairs PDFSheetReplace::createPairs(const PDFDocument* document, c
         return pairs;
     }
 
-    const QStringList names = PDFSheetReplaceHelper::getPairingNames(document);
-    const QStringList revisionNames = PDFSheetReplaceHelper::getPairingNames(revision);
+    QStringList names = PDFSheetReplaceHelper::getPairingNames(document);
+    QStringList revisionNames = PDFSheetReplaceHelper::getPairingNames(revision);
+
+    // Sheets named by AutoCAD by the drawing and the default layout name are paired by
+    // the layout name, if it is unique in both documents (a revision of the drawing has
+    // another file name, so the whole names differ)
+    const QStringList layoutNames = PDFSheetReplaceHelper::getLayoutNames(names);
+    const QStringList revisionLayoutNames = PDFSheetReplaceHelper::getLayoutNames(revisionNames);
+    if ((layoutNames != names || revisionLayoutNames != revisionNames) &&
+        PDFSheetReplaceHelper::hasUniqueNames(layoutNames) && PDFSheetReplaceHelper::hasUniqueNames(revisionLayoutNames))
+    {
+        names = layoutNames;
+        revisionNames = revisionLayoutNames;
+    }
     const PDFInteger pageCount = PDFInteger(names.size());
     const PDFInteger revisionPageCount = PDFInteger(revisionNames.size());
 

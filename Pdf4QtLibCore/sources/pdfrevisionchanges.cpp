@@ -66,6 +66,35 @@ public:
 
     static constexpr PDFReal EPSILON = 0.005;
 
+    /// Renames the sheets of the quantities of the previous document to the names of the
+    /// paired sheets of the current document, so the sheets are compared under the names
+    /// of the current sheets (the sheets of a drawing of another revision can be named
+    /// by the file name of the drawing, see \ref PDFSheetReplace::createPairs)
+    static void renameSheets(PDFTakeoffBaseline& baseline, const PDFDocument* previousDocument, const PDFDocument* document, const PDFSheetReplacePairs& pairs)
+    {
+        const QStringList previousSheetNames = PDFMarkupsList::getSheetNames(previousDocument);
+        const QStringList sheetNames = PDFMarkupsList::getSheetNames(document);
+
+        std::map<QString, QString> currentSheetNames;
+        for (const PDFSheetReplacePair& pair : pairs)
+        {
+            const QString previousSheetName = previousSheetNames.value(pair.pageIndex);
+            if (previousSheetNames.count(previousSheetName) == 1)
+            {
+                currentSheetNames[previousSheetName] = sheetNames.value(pair.revisionPageIndex);
+            }
+        }
+
+        for (PDFRevisionQuantity& quantity : baseline.quantities)
+        {
+            auto it = currentSheetNames.find(quantity.sheet);
+            if (it != currentSheetNames.cend())
+            {
+                quantity.sheet = it->second;
+            }
+        }
+    }
+
     static QJsonArray referenceToJson(PDFObjectReference reference)
     {
         return QJsonArray({ QJsonValue(qint64(reference.objectNumber)), QJsonValue(qint64(reference.generation)) });
@@ -658,6 +687,10 @@ PDFTakeoffBaseline PDFRevisionChanges::createBaseline(const PDFDocument* previou
     baseline.revision.clear();
     if (!findChangedAreas || !previousDocument || !document)
     {
+        if (previousDocument && document)
+        {
+            PDFRevisionChangesHelper::renameSheets(baseline, previousDocument, document, PDFSheetReplace::createPairs(previousDocument, document));
+        }
         return baseline;
     }
 
@@ -719,6 +752,7 @@ PDFTakeoffBaseline PDFRevisionChanges::createBaseline(const PDFDocument* previou
         baseline.sheets.push_back(std::move(sheet));
     }
 
+    PDFRevisionChangesHelper::renameSheets(baseline, previousDocument, document, pairs);
     return baseline;
 }
 

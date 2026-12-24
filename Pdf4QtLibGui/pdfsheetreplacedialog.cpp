@@ -288,8 +288,13 @@ void PDFSheetReplaceDialog::browse()
 {
     QSettings settings;
     settings.beginGroup("SheetReplace");
-    const QString directory = settings.value("directory").toString();
+    QString directory = settings.value("directory").toString();
     settings.endGroup();
+
+    if (directory.isEmpty() && !m_documentFileName.isEmpty())
+    {
+        directory = QFileInfo(m_documentFileName).absolutePath();
+    }
 
     const QString fileName = QFileDialog::getOpenFileName(this, tr("Open New Revision"), directory, tr("Portable Document (*.pdf);;All files (*.*)"));
     if (!fileName.isEmpty() && setRevisionFileName(fileName))
@@ -511,19 +516,19 @@ QString PDFSheetReplaceDialog::getResultSummary() const
         }
     }
 
-    QString summary = tr("%1 sheets replaced, %2 markups kept").arg(replaced).arg(m_result.getKeptMarkupCount());
+    QString summary = tr("%n sheet(s) replaced", nullptr, replaced) + tr(", %n markup(s) kept", nullptr, m_result.getKeptMarkupCount());
     if (moved > 0)
     {
-        summary += tr(", %1 moved with the drawing (largest shift %2 mm)").arg(moved).arg(QString::number(largestShift, 'f', 1));
+        summary += tr(", %n moved with the drawing", nullptr, moved) + tr(" (largest shift %1 mm)").arg(QString::number(largestShift, 'f', 1));
     }
     summary += QStringLiteral(".");
     if (notAligned > 0)
     {
-        summary += QStringLiteral(" ") + tr("%1 sheets could not be aligned and were placed at the page corner.").arg(notAligned);
+        summary += QStringLiteral(" ") + tr("%n sheet(s) could not be aligned and were placed at the page corner.", nullptr, notAligned);
     }
     if (!m_result.baselineId.isEmpty())
     {
-        summary += QStringLiteral(" ") + tr("%1 changed areas found. Update the takeoff on the new sheets, then Revision Changes shows what changed.").arg(m_result.getChangedAreaCount());
+        summary += QStringLiteral(" ") + tr("%n changed area(s) found. Update the takeoff on the new sheets, then Revision Changes shows what changed.", nullptr, m_result.getChangedAreaCount());
     }
     return summary;
 }

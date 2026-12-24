@@ -722,6 +722,22 @@ void SheetReplaceTest::pairs()
     QCOMPARE(orderPairs[0], (pdf::PDFSheetReplacePair{ 0, 0 }));
     QCOMPARE(orderPairs[1], (pdf::PDFSheetReplacePair{ 1, 1 }));
 
+    // AutoCAD names the sheets by the drawing file and the default layout name, the drawing
+    // of a revision has another date in its file name ("[1] Plan 2025-7-21-Layout1")
+    const pdf::PDFDocument cadDocument = createDocument({ Sheet(), Sheet() }, { "[1] Quarry Lighting Plan 2025-7-21-Layout1", "[2] Quarry Lighting Plan 2025-7-21-Layout2" });
+    const pdf::PDFDocument cadRevision = createDocument({ Sheet(), Sheet() }, { "[1] Quarry Lighting Plan 2025-9-3-Layout2", "[2] Quarry Lighting Plan 2025-9-3-Layout1" });
+    const pdf::PDFSheetReplacePairs cadPairs = pdf::PDFSheetReplace::createPairs(&cadDocument, &cadRevision);
+    QCOMPARE(cadPairs.size(), size_t(2));
+    QCOMPARE(cadPairs[0], (pdf::PDFSheetReplacePair{ 0, 1 }));
+    QCOMPARE(cadPairs[1], (pdf::PDFSheetReplacePair{ 1, 0 }));
+
+    // Layouts of the same name of more drawings in one set are not paired by the layout name
+    const pdf::PDFDocument cadSet = createDocument({ Sheet(), Sheet() }, { "Site Plan-Layout1", "Pump Station-Layout1" });
+    const pdf::PDFDocument cadSetRevision = createDocument({ Sheet() }, { "Pump Station-Layout1" });
+    const pdf::PDFSheetReplacePairs cadSetPairs = pdf::PDFSheetReplace::createPairs(&cadSet, &cadSetRevision);
+    QCOMPARE(cadSetPairs.size(), size_t(1));
+    QCOMPARE(cadSetPairs[0], (pdf::PDFSheetReplacePair{ 1, 0 }));
+
     const pdf::PDFSheetReplacePairs listPairs = pdf::PDFSheetReplace::createPairs({ 4, 5, 6 }, { 1, 0 });
     QCOMPARE(listPairs.size(), size_t(2));
     QCOMPARE(listPairs[1], (pdf::PDFSheetReplacePair{ 5, 0 }));
@@ -811,7 +827,7 @@ void SheetReplaceTest::dialog()
     QVERIFY2(dialog.getResult().isSuccess(), qPrintable(dialog.getErrorMessage()));
     QCOMPARE(dialog.result(), int(QDialog::Accepted));
     QCOMPARE(dialog.getResult().getReplacedCount(), 1);
-    QVERIFY(dialog.getResultSummary().contains("1 sheets replaced"));
+    QVERIFY(dialog.getResultSummary().contains("1 sheet(s) replaced"));
 
     // Settings are remembered
     QCOMPARE(QSettings().value("SheetReplace/moveMarkups").toBool(), true);
