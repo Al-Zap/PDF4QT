@@ -95,6 +95,94 @@ void PDFTextLayoutGenerator::addDrawingAnnotationText()
         const PDFReal verticalError = std::abs(std::log((extentUp / extentRight) / expectedAspect));
         const bool isVertical = verticalError < horizontalError;
 
+        auto addLine = [this](const QString& line, QPointF start, QPointF direction, QPointF normal, PDFReal advance, PDFReal height)
+        {
+            const PDFReal angle = qRound(QLineF(QPointF(0.0, 0.0), direction).angle());
+
+            for (int i = 0; i < line.size(); ++i)
+            {
+                const QPointF bottomLeft = start + direction * (advance * i);
+                if (line[i].isSpace())
+                {
+                    continue;
+                }
+
+                TextCharacter character;
+                character.character = line[i];
+                character.position = bottomLeft;
+                character.angle = angle;
+                character.fontSize = height;
+                character.advance = advance;
+                character.boundingBox = PDFTextBoundingBox(PDFTextBoundingBox::Points{ bottomLeft,
+                                                                                       bottomLeft + direction * advance,
+                                                                                       bottomLeft + direction * advance + normal * height,
+                                                                                       bottomLeft + normal * height });
+                m_textLayout.addCharacter(qMove(character));
+            }
+        };
+
+        // A note of more lines (multiline text of AutoCAD) is one annotation with the
+        // rectangle around all lines. Its rectangle has the proportions of the text in
+        // neither direction, it is too short for them. The lines are not known, the words are wrapped into the
+        // number of lines estimated from the rectangle, so they lie about over the words
+        // of the drawing (as one line, the characters were thin bars next to the note).
+        constexpr PDFReal CHARACTER_ASPECT = 0.7;
+        constexpr PDFReal LINE_SPACING = 1.5;
+        const QStringList words = text.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        const PDFReal rectangleAspect = std::max(extentRight, extentUp) / std::min(extentRight, extentUp);
+        if (words.size() > 1 && rectangleAspect * 4.0 < expectedAspect)
+        {
+            const PDFReal estimatedLineCount = std::sqrt(CHARACTER_ASPECT * text.size() * extentUp / (LINE_SPACING * extentRight));
+            const qsizetype lineCount = qBound(qsizetype(2), qsizetype(qRound(estimatedLineCount)), qsizetype(words.size()));
+
+            // The narrowest wrapping with at most the estimated number of the lines
+            QStringList lines;
+            for (qsizetype lineLength = (text.size() + lineCount - 1) / lineCount; lineLength <= text.size(); ++lineLength)
+            {
+                lines.clear();
+                QString line;
+                for (const QString& word : words)
+                {
+                    if (!line.isEmpty() && line.size() + 1 + word.size() > lineLength)
+                    {
+                        lines << line;
+                        line.clear();
+                    }
+
+                    if (!line.isEmpty())
+                    {
+                        line += QLatin1Char(' ');
+                    }
+                    line += word;
+                }
+                lines << line;
+
+                if (lines.size() <= lineCount)
+                {
+                    break;
+                }
+            }
+
+            qsizetype longestLine = 1;
+            for (const QString& line : lines)
+            {
+                longestLine = qMax(longestLine, line.size());
+            }
+
+            const PDFReal lineHeight = extentUp / lines.size();
+            const PDFReal characterHeight = lineHeight / LINE_SPACING;
+            const PDFReal advance = extentRight / longestLine;
+            const QPointF topLeft = rectangle.center() - right * (extentRight * 0.5) + up * (extentUp * 0.5);
+
+            for (qsizetype i = 0; i < lines.size(); ++i)
+            {
+                const QPointF start = topLeft - up * (lineHeight * (i + 1) - (lineHeight - characterHeight) * 0.5);
+                addLine(lines[i], start, right, up, advance, characterHeight);
+            }
+
+            continue;
+        }
+
         const QPointF direction = isVertical ? up : right;
         const QPointF normal = isVertical ? -right : up;
         const PDFReal length = isVertical ? extentUp : extentRight;
@@ -102,30 +190,8 @@ void PDFTextLayoutGenerator::addDrawingAnnotationText()
 
         // Start of the text is the corner of the rectangle at the beginning of the
         // text and at its bottom
-        QPointF start = rectangle.center() - direction * (length * 0.5) - normal * (height * 0.5);
-        const PDFReal advance = length / text.size();
-        const PDFReal angle = qRound(QLineF(QPointF(0.0, 0.0), direction).angle());
-
-        for (int i = 0; i < text.size(); ++i)
-        {
-            const QPointF bottomLeft = start + direction * (advance * i);
-            if (text[i].isSpace())
-            {
-                continue;
-            }
-
-            TextCharacter character;
-            character.character = text[i];
-            character.position = bottomLeft;
-            character.angle = angle;
-            character.fontSize = height;
-            character.advance = advance;
-            character.boundingBox = PDFTextBoundingBox(PDFTextBoundingBox::Points{ bottomLeft,
-                                                                                   bottomLeft + direction * advance,
-                                                                                   bottomLeft + direction * advance + normal * height,
-                                                                                   bottomLeft + normal * height });
-            m_textLayout.addCharacter(qMove(character));
-        }
+        const QPointF start = rectangle.center() - direction * (length * 0.5) - normal * (height * 0.5);
+        addLine(text, start, direction, normal, length / text.size(), height);
     }
 }
 

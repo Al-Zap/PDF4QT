@@ -637,9 +637,45 @@ PDFTextSelection PDFTextLayout::createTextSelection(PDFInteger pageIndex, const 
             const PDFTextLines& lines = block.getLines();
             auto itLineA = std::find_if(lines.cbegin(), lines.cend(), [pointA](const PDFTextLine& line) { return line.getBoundingBox().contains(pointA); });
             auto itLineB = std::find_if(lines.cbegin(), lines.cend(), [pointB](const PDFTextLine& line) { return line.getBoundingBox().contains(pointB); });
-            if (itLineA == itLineB && itLineA != lines.cend())
+
+            // A drag along a single line often starts or ends next to the line, not inside
+            // of its box (labels of a drawing are short lines). Both points are then at
+            // the height of the same line, or only one line lies at the height of the drag
+            // and one of the points is at its height. Such points are ordered from the left
+            // to the right too - ordered from the top, a drag going slightly upwards selected nothing.
+            bool isSingleLine = itLineA == itLineB && itLineA != lines.cend();
+            if (!isSingleLine)
             {
-                // Both points are in the same line. We consider point with lesser
+                size_t lineCountAtDragHeight = 0;
+                bool isPointAtLineHeight = false;
+                for (const PDFTextLine& line : lines)
+                {
+                    const QRectF lineBoundingRect = line.getBoundingBox().boundingRect();
+                    const bool isPointAAtLineHeight = lineBoundingRect.top() <= pointA.y() && pointA.y() <= lineBoundingRect.bottom();
+                    const bool isPointBAtLineHeight = lineBoundingRect.top() <= pointB.y() && pointB.y() <= lineBoundingRect.bottom();
+
+                    if (isPointAAtLineHeight && isPointBAtLineHeight)
+                    {
+                        isSingleLine = true;
+                        break;
+                    }
+
+                    if (lineBoundingRect.bottom() >= yMin && lineBoundingRect.top() <= yMax)
+                    {
+                        ++lineCountAtDragHeight;
+                        isPointAtLineHeight = isPointAAtLineHeight || isPointBAtLineHeight;
+                    }
+                }
+
+                if (!isSingleLine && lineCountAtDragHeight == 1 && isPointAtLineHeight)
+                {
+                    isSingleLine = true;
+                }
+            }
+
+            if (isSingleLine)
+            {
+                // Both points are on the same line. We consider point with lesser
                 // horizontal coordinate as start selection point, and point with greater
                 // horizontal coordinate as end selection point.
                 if (pointA.x() > pointB.x())
@@ -684,10 +720,10 @@ PDFTextSelection PDFTextLayout::createTextSelection(PDFInteger pageIndex, const 
                 const PDFTextLine& line = lines[lineId];
                 QRectF lineBoundingRect = line.getBoundingBox().boundingRect();
 
-                // We skip lines, which are not in the range (pointB.y(), pointA.y),
+                // We skip lines, which are not in the vertical range of the points,
                 // i.e. are above or below.
-                if (lineBoundingRect.bottom() < pointB.y() ||
-                    lineBoundingRect.top() > pointA.y())
+                if (lineBoundingRect.bottom() < yMin ||
+                    lineBoundingRect.top() > yMax)
                 {
                     continue;
                 }
