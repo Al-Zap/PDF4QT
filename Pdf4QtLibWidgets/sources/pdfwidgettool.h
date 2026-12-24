@@ -475,6 +475,12 @@ public:
     /// \param snapToAnnotations Snap to annotation geometry
     void setSnapToAnnotations(bool snapToAnnotations);
 
+    /// Sets the size of the rectangle picked by a single click (without a drag) in the
+    /// rectangles mode, the clicked point is its top left corner as displayed. Invalid
+    /// size (default) means, that the second corner is picked by the second click.
+    /// \param size Size in page points, width in the direction of the displayed sheet
+    void setClickRectangleSize(QSizeF size) { m_clickRectangleSize = size; }
+
     /// Enables snapping to the vector geometry of the page (end points,
     /// intersections, midpoints and points of the lines of the drawing)
     /// \param snapToPageGeometry Snap to the page geometry
@@ -550,6 +556,7 @@ private:
     QPoint m_mousePosition;
     QPoint m_dragPickStartPosition;
     bool m_isDragPickPossible = false;
+    QSizeF m_clickRectangleSize;
     PDFInteger m_pageIndex;
     std::vector<QPointF> m_pickedPoints;
     Qt::KeyboardModifiers m_lastPickModifiers;

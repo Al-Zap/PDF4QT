@@ -1779,6 +1779,35 @@ void PDFPickTool::mouseReleaseEvent(QWidget* widget, QMouseEvent* event)
             m_lastPickModifiers = event->modifiers();
             pickSnappedPoint();
         }
+        else if (!isDragged && m_mode == Mode::Rectangles && m_pickedPoints.size() == 1 && m_clickRectangleSize.isValid() && !m_clickRectangleSize.isEmpty())
+        {
+            // A single click picks the rectangle of the default size, the clicked
+            // point is its top left corner on the displayed sheet
+            const PDFPage* page = getDocument() ? getDocument()->getCatalog()->getPage(m_pageIndex) : nullptr;
+            QPointF right(1.0, 0.0);
+            QPointF down(0.0, -1.0);
+            switch (page ? page->getPageRotation() : PageRotation::None)
+            {
+                case PageRotation::None:
+                    break;
+                case PageRotation::Rotate90:
+                    right = QPointF(0.0, 1.0);
+                    down = QPointF(1.0, 0.0);
+                    break;
+                case PageRotation::Rotate180:
+                    right = QPointF(-1.0, 0.0);
+                    down = QPointF(0.0, 1.0);
+                    break;
+                case PageRotation::Rotate270:
+                    right = QPointF(0.0, -1.0);
+                    down = QPointF(-1.0, 0.0);
+                    break;
+            }
+
+            m_lastPickModifiers = event->modifiers();
+            const QPointF first = m_pickedPoints.front();
+            addPickedPoint(m_pageIndex, first + right * m_clickRectangleSize.width() + down * m_clickRectangleSize.height());
+        }
     }
 }
 
