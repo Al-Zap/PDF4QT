@@ -1331,7 +1331,11 @@ void RibbonTest::homeTabFollowsTheWork()
     QVERIFY(groupActions(groups.value("draw")).contains("actionCreateStraightLine"));
     QVERIFY(groupActions(groups.value("draw")).contains("actionCreateArrow"));
     QVERIFY(groupActions(groups.value("annotate")).contains("actionInlineText"));
-    QVERIFY(groupActions(groups.value("modify")).contains("actionDeleteAnnotation"));
+    QVERIFY(groupActions(groups.value("modify")).contains("actionCadMove"));
+    QVERIFY(groupActions(groups.value("modify")).contains("actionCadCopy"));
+    QVERIFY(groupActions(groups.value("modify")).contains("actionCadRotate"));
+    QVERIFY(groupActions(groups.value("modify")).contains("actionCadErase"));
+    QVERIFY(!groupActions(groups.value("modify")).contains("actionDeleteAnnotation"));
     QVERIFY(groupActions(groups.value("layers")).contains("actionDrawingLayers"));
     QVERIFY(groupActions(groups.value("takeoff")).contains("actionTakeoffItems"));
     QVERIFY(groupActions(groups.value("takeoff")).contains("actionMarkupsList"));

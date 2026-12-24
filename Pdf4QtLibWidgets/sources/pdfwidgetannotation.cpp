@@ -40,6 +40,7 @@
 #include "pdfsheetreplace.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <QImage>
 #include <QMenu>
@@ -2256,7 +2257,7 @@ void PDFWidgetAnnotationManager::mousePressEvent(QWidget* widget, QMouseEvent* e
         return;
     }
 
-    const bool isSelectionModifier = event->modifiers().testFlag(Qt::ControlModifier) || event->modifiers().testFlag(Qt::ShiftModifier);
+    const bool isSelectionModifier = m_isSelectionModeEnabled || event->modifiers().testFlag(Qt::ControlModifier) || event->modifiers().testFlag(Qt::ShiftModifier);
 
     if (event->button() == Qt::LeftButton)
     {
@@ -4335,8 +4336,11 @@ void PDFWidgetAnnotationManager::finishInteraction()
                 break;
             }
 
-            // The rubber band is compared with the annotations, as they are displayed
+            // The rubber band is compared with the annotations, as they are displayed. As in the CAD
+            // programs, a rubber band dragged to the right is a window (annotations whole inside),
+            // a rubber band dragged to the left is a crossing (also annotations, which it touches).
             const QRectF rubberBand = QRectF(QPointF(interaction.startDevicePosition), QPointF(interaction.currentDevicePosition)).normalized();
+            const bool isCrossing = isCrossingRubberBand(interaction.startDevicePosition, interaction.currentDevicePosition);
 
             std::vector<PDFObjectReference> selection = interaction.isAdditive ? getSelectedAnnotations() : std::vector<PDFObjectReference>();
             const PageAnnotations& pageAnnotations = getPageAnnotations(interaction.pageIndex);
@@ -4350,7 +4354,8 @@ void PDFWidgetAnnotationManager::finishInteraction()
                 const PDFObjectReference annotation = pageAnnotation.annotation->getSelfReference();
                 const QTransform matrix = getAnnotationToDeviceMatrix(pageAnnotation, interaction.pageIndex, interaction.pageToDeviceBase);
                 const QRectF rectangle = matrix.mapRect(pageAnnotation.annotation->getRectangle().normalized()).normalized();
-                if (rubberBand.contains(rectangle) && std::find(selection.cbegin(), selection.cend(), annotation) == selection.cend())
+                const bool isSelected = rubberBand.contains(rectangle) || (isCrossing && isAnnotationTouchedByRectangle(pageAnnotation, matrix, rubberBand));
+                if (isSelected && std::find(selection.cbegin(), selection.cend(), annotation) == selection.cend())
                 {
                     selection.push_back(annotation);
                 }
@@ -4512,6 +4517,246 @@ void PDFWidgetAnnotationManager::transformSelectedAnnotations(const std::functio
     {
         Q_EMIT documentModified(PDFModifiedDocument(modifier.getDocument(), nullptr, modifier.getFlags()));
     }
+}
+
+std::vector<PDFInteger> PDFWidgetAnnotationManager::getTransformableSelectionPages() const
+{
+    std::vector<PDFInteger> pages;
+
+    for (const SelectedAnnotation& item : m_selection)
+    {
+        if (std::find(pages.cbegin(), pages.cend(), item.pageIndex) != pages.cend())
+        {
+            continue;
+        }
+
+        if (!getSelectedAnnotations(item.pageIndex, true).empty())
+        {
+            pages.push_back(item.pageIndex);
+        }
+    }
+
+    return pages;
+}
+
+QRectF PDFWidgetAnnotationManager::getTransformableSelectionRectangle(PDFInteger pageIndex) const
+{
+    return getSelectionBoundingRectangle(pageIndex, true);
+}
+
+bool PDFWidgetAnnotationManager::transformSelection(PDFInteger pageIndex, const QTransform& transform, bool isCopy)
+{
+    if (!m_document || !isModificationAllowed())
+    {
+        return false;
+    }
+
+    if (!isCopy && transform.type() == QTransform::TxNone)
+    {
+        return false;
+    }
+
+    const std::vector<const PageAnnotation*> annotations = getSelectedAnnotations(pageIndex, true);
+    if (annotations.empty())
+    {
+        return false;
+    }
+
+    PDFDocumentModifier modifier(m_document);
+    modifier.markAnnotationsChanged();
+
+    bool isModified = false;
+    for (const PageAnnotation* pageAnnotation : annotations)
+    {
+        PDFObjectReference annotation = pageAnnotation->annotation->getSelfReference();
+
+        if (isCopy)
+        {
+            annotation = PDFAnnotationManipulator::copyAnnotation(modifier.getBuilder(), annotation, getPageReference(pageIndex, *pageAnnotation));
+            if (!annotation.isValid())
+            {
+                continue;
+            }
+
+            isModified = true;
+        }
+
+        if (transform.type() != QTransform::TxNone)
+        {
+            isModified = PDFAnnotationManipulator::transformAnnotation(modifier.getBuilder(), annotation, transform) || isModified;
+        }
+    }
+
+    if (!isModified || !modifier.finalize())
+    {
+        return false;
+    }
+
+    // The selection is kept (references of the selected annotations do not change)
+    const std::vector<PDFObjectReference> selection = getSelectedAnnotations();
+    Q_EMIT documentModified(PDFModifiedDocument(modifier.getDocument(), nullptr, modifier.getFlags()));
+    setSelectedAnnotations(selection);
+    return true;
+}
+
+void PDFWidgetAnnotationManager::drawSelectionPreview(QPainter* painter,
+                                                      PDFInteger pageIndex,
+                                                      const QTransform& pagePointToDevicePointMatrix,
+                                                      const QTransform& transform) const
+{
+    if (!m_document)
+    {
+        return;
+    }
+
+    const std::vector<const PageAnnotation*> annotations = getSelectedAnnotations(pageIndex, true);
+    if (annotations.empty())
+    {
+        return;
+    }
+
+    QPen pen(QColor(0, 120, 215), 1.0);
+    pen.setCosmetic(true);
+    pen.setStyle(Qt::DashLine);
+
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing, true);
+
+    for (const PageAnnotation* pageAnnotation : annotations)
+    {
+        const QRectF rectangle = pageAnnotation->annotation->getRectangle().normalized();
+        if (!rectangle.isValid())
+        {
+            continue;
+        }
+
+        // An annotation, which does not support the transformation (a sticky note is
+        // not rotated), is moved only - the preview shows, what will really happen
+        const AnnotationType type = pageAnnotation->annotation->getType();
+        const QTransform effectiveTransform = PDFAnnotationManipulator::getEffectiveTransform(type, rectangle, transform);
+        drawAnnotationPreview(painter, *pageAnnotation, pageIndex, effectiveTransform * pagePointToDevicePointMatrix);
+
+        painter->setPen(pen);
+        painter->setBrush(Qt::NoBrush);
+        painter->drawPolygon(pagePointToDevicePointMatrix.map(PDFAnnotationManipulator::getTransformedOutline(type, rectangle, transform)));
+    }
+
+    painter->restore();
+}
+
+bool PDFWidgetAnnotationManager::isCrossingRubberBand(QPoint startDevicePosition, QPoint currentDevicePosition)
+{
+    return currentDevicePosition.x() < startDevicePosition.x();
+}
+
+bool PDFWidgetAnnotationManager::isSegmentTouchingRectangle(const QPointF& start, const QPointF& end, const QRectF& rectangle)
+{
+    if (rectangle.contains(start) || rectangle.contains(end))
+    {
+        return true;
+    }
+
+    // Liang-Barsky clipping of the segment by the rectangle
+    const qreal dx = end.x() - start.x();
+    const qreal dy = end.y() - start.y();
+    const std::array<qreal, 4> p = { -dx, dx, -dy, dy };
+    const std::array<qreal, 4> q = { start.x() - rectangle.left(), rectangle.right() - start.x(), start.y() - rectangle.top(), rectangle.bottom() - start.y() };
+
+    qreal tMin = 0.0;
+    qreal tMax = 1.0;
+    for (size_t i = 0; i < p.size(); ++i)
+    {
+        if (qFuzzyIsNull(p[i]))
+        {
+            if (q[i] < 0.0)
+            {
+                return false;
+            }
+            continue;
+        }
+
+        const qreal t = q[i] / p[i];
+        if (p[i] < 0.0)
+        {
+            tMin = qMax(tMin, t);
+        }
+        else
+        {
+            tMax = qMin(tMax, t);
+        }
+
+        if (tMin > tMax)
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool PDFWidgetAnnotationManager::isAnnotationTouchedByRectangle(const PageAnnotation& annotation, const QTransform& annotationToDevice, const QRectF& deviceRectangle) const
+{
+    const QRectF rectangle = annotationToDevice.mapRect(annotation.annotation->getRectangle().normalized()).normalized();
+    if (!rectangle.intersects(deviceRectangle))
+    {
+        return false;
+    }
+
+    const PDFAnnotationManipulator::EditablePoints points = PDFAnnotationManipulator::getEditablePoints(annotation.annotation.data());
+    if (!points.isValid() || points.isCalloutLine || points.isQuadEnds || points.points.size() < 2)
+    {
+        // Annotation drawn as a box (rectangle, ellipse, text box, stamp, text markup...)
+        return true;
+    }
+
+    // Segments of each stroke (an ink has more of them, other annotations just one)
+    std::vector<size_t> strokeSizes = points.strokeSizes;
+    if (strokeSizes.empty())
+    {
+        strokeSizes.push_back(points.points.size());
+    }
+
+    size_t offset = 0;
+    for (const size_t strokeSize : strokeSizes)
+    {
+        if (offset + strokeSize > points.points.size())
+        {
+            break;
+        }
+
+        for (size_t i = 0; i < strokeSize; ++i)
+        {
+            const bool isLast = i + 1 == strokeSize;
+            if (isLast && (!points.isClosed || strokeSize < 3))
+            {
+                break;
+            }
+
+            const QPointF start = annotationToDevice.map(points.points[offset + i]);
+            const QPointF end = annotationToDevice.map(points.points[offset + (isLast ? 0 : i + 1)]);
+            if (isSegmentTouchingRectangle(start, end, deviceRectangle))
+            {
+                return true;
+            }
+        }
+
+        offset += strokeSize;
+    }
+
+    if (points.isClosed && points.points.size() >= 3)
+    {
+        // A rectangle whole inside of a closed shape touches it too (the shape
+        // is selected by a click inside of it as well)
+        QPolygonF polygon;
+        for (const QPointF& point : points.points)
+        {
+            polygon << annotationToDevice.map(point);
+        }
+
+        return polygon.containsPoint(deviceRectangle.center(), Qt::OddEvenFill);
+    }
+
+    return false;
 }
 
 void PDFWidgetAnnotationManager::translateSelectedAnnotations(const QPointF& offset)
@@ -5972,8 +6217,27 @@ void PDFWidgetAnnotationManager::drawSelection(QPainter* painter,
         const QRectF rubberBand = getRubberBandRectangle();
         if (rubberBand.isValid())
         {
-            painter->setPen(dashedPen);
-            painter->setBrush(QBrush(fillColor));
+            if (isCrossingRubberBand(m_interaction.startDevicePosition, m_interaction.currentDevicePosition))
+            {
+                // Crossing selection (also the touched annotations): dashed green rectangle
+                const QColor crossingColor = convertor.convert(QColor(0, 150, 60), false, true);
+                QColor crossingFillColor = crossingColor;
+                crossingFillColor.setAlphaF(0.12f);
+
+                QPen crossingPen(crossingColor, 1.0);
+                crossingPen.setCosmetic(true);
+                crossingPen.setStyle(Qt::DashLine);
+
+                painter->setPen(crossingPen);
+                painter->setBrush(QBrush(crossingFillColor));
+            }
+            else
+            {
+                // Window selection (annotations whole inside): solid blue rectangle
+                painter->setPen(solidPen);
+                painter->setBrush(QBrush(fillColor));
+            }
+
             painter->drawRect(pagePointToDevicePointMatrix.mapRect(rubberBand));
         }
     }

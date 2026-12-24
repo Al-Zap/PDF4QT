@@ -338,6 +338,46 @@ public:
 
         return QLineF(item->pageToDeviceMatrix.map(point1), item->pageToDeviceMatrix.map(point2)).length() < 2.0;
     }
+
+    /// Draws a text next to the cursor (length and angle of the segment being drawn,
+    /// the typed length). The label stays inside of the view.
+    static void drawCursorText(QPainter* painter, QRect rect, const QWidget* widget, QPoint cursor, const QString& text)
+    {
+        if (text.isEmpty())
+        {
+            return;
+        }
+
+        painter->save();
+        painter->setClipRect(rect);
+        painter->setRenderHint(QPainter::Antialiasing, true);
+
+        QFont font = painter->font();
+        font.setPointSizeF(qMax(font.pointSizeF() - 1.0, 7.0));
+        painter->setFont(font);
+
+        const QFontMetrics fontMetrics(font);
+        const int margin = PDFWidgetUtils::scaleDPI_x(widget, 3);
+        QRect textRect = fontMetrics.boundingRect(QRect(), Qt::AlignLeft, text).adjusted(-margin, -margin, margin, margin);
+        textRect.moveTopLeft(cursor + QPoint(6 * margin, 8 * margin));
+
+        if (textRect.right() > rect.right())
+        {
+            textRect.moveRight(cursor.x() - 6 * margin);
+        }
+        if (textRect.bottom() > rect.bottom())
+        {
+            textRect.moveBottom(cursor.y() - 8 * margin);
+        }
+
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(QColor(255, 255, 255, 235));
+        painter->drawRoundedRect(textRect, margin, margin);
+        painter->setPen(QColor(Qt::black));
+        painter->drawText(textRect.adjusted(margin, margin, -margin, -margin), Qt::AlignLeft | Qt::AlignVCenter, text);
+
+        painter->restore();
+    }
 };
 
 PDFCreateStickyNoteTool::PDFCreateStickyNoteTool(PDFDrawWidgetProxy* proxy, PDFToolManager* toolManager, QActionGroup* actionGroup, QObject* parent) :
@@ -1718,7 +1758,23 @@ PDFCreateLineTypeTool::PDFCreateLineTypeTool(PDFDrawWidgetProxy* proxy, PDFToolM
     PDFPickTool::Mode mode = (type != Type::Rectangle && type != Type::CloudRectangle) ? PDFPickTool::Mode::Points : PDFPickTool::Mode::Rectangles;
     m_pickTool = new PDFPickTool(proxy, mode, this);
     m_pickTool->setSnapToAnnotations(true);
+
+    // The points snap to the lines of the drawing as in a CAD program (ends, middles,
+    // crossings... of the object snap, switched by F3), ortho and polar tracking
+    // of the drafting settings (F8, F10) keep the lines straight
+    m_pickTool->setSnapToPageGeometry(true);
+    m_pickTool->setDraftingAidsEnabled(mode == PDFPickTool::Mode::Points);
     addTool(m_pickTool);
+
+    // Without a scale of the sheet, a typed length is a length on the paper
+    m_lengthEntry.setScaleProvider([](PDFInteger, const QPointF&)
+    {
+        PDFLengthEntry::Scale scale;
+        scale.unitsPerPagePoint = 1.0 / 72.0;
+        scale.unit = QStringLiteral("in");
+        return scale;
+    });
+
     connect(m_pickTool, &PDFPickTool::pointPicked, this, &PDFCreateLineTypeTool::onPointPicked);
     connect(m_pickTool, &PDFPickTool::rectanglePicked, this, &PDFCreateLineTypeTool::onRectanglePicked);
     m_pickTool->setDrawSelectionRectangle(false);
@@ -1747,6 +1803,7 @@ void PDFCreateLineTypeTool::setActiveImpl(bool active)
 {
     BaseClass::setActiveImpl(active);
     m_isAngleLocked = false;
+    m_lengthEntry.clear();
 
     if (active)
     {
@@ -1764,17 +1821,17 @@ QString PDFCreateLineTypeTool::getHelpText() const
     switch (m_type)
     {
         case Type::Line:
-            return tr("Click the start and the end of the line, or drag it. Shift keeps the angle at steps of 45 degrees, Esc stops.");
+            return tr("Click the start and the end of the line, or drag it. After the start a length can be typed (Tab for an angle, Enter places the end). Shift keeps the angle at steps of 45 degrees, F8 draws straight, Esc stops.");
 
         case Type::Arrow:
-            return tr("Click the start of the arrow, then the point it shows to, or drag it. Shift keeps the angle at steps of 45 degrees, Esc stops.");
+            return tr("Click the start of the arrow, then the point it shows to, or drag it. After the start a length can be typed (Tab for an angle). Shift keeps the angle at steps of 45 degrees, F8 draws straight, Esc stops.");
 
         case Type::PolyLine:
-            return tr("Click the points of the line, double click or press Enter to finish. Shift locks the angle, Backspace removes a point, Esc drops the line.");
+            return tr("Click the points of the line, double click or press Enter to finish. A length can be typed for the next point (Tab for an angle, Enter places it). Shift locks the angle, F8 draws straight, Backspace removes a point, Esc drops the line.");
 
         case Type::Polygon:
         case Type::CloudPolygon:
-            return tr("Click the corners, double click or press Enter to finish. Shift locks the angle, Backspace removes a corner, Esc drops the shape.");
+            return tr("Click the corners, double click or press Enter to finish. A length can be typed for the next corner (Tab for an angle, Enter places it). Shift locks the angle, F8 draws straight, Backspace removes a corner, Esc drops the shape.");
 
         case Type::Rectangle:
         case Type::CloudRectangle:
@@ -1833,25 +1890,159 @@ QPointF PDFCreateLineTypeTool::getConstrainedPoint(const QPointF& referencePoint
         return PDFCreateShapeToolHelper::getSquareCorner(referencePoint, point);
     }
 
-    if (isAngleLocked)
+    if (!m_lengthEntry.isEmpty())
     {
-        PageRotation rotation = getProxy()->getPageRotation();
-        const PDFDocument* document = getDocument();
-        const PDFInteger pageIndex = m_pickTool->getPageIndex();
-        if (document && pageIndex >= 0 && pageIndex < PDFInteger(document->getCatalog()->getPageCount()))
-        {
-            rotation = getPageRotationCombined(document->getCatalog()->getPage(pageIndex)->getPageRotation(), rotation);
-        }
-
-        return PDFLengthEntry::lockAngle(referencePoint, point, rotation);
+        // A typed length gives the distance, a typed angle the direction
+        return m_lengthEntry.getNextPoint(m_pickTool->getPageIndex(), referencePoint, point, getScreenRotation(), isAngleLocked);
     }
 
-    if (isOrthogonalMode())
+    if (isAngleLocked)
     {
-        return PDFPickTool::getStaticOrthogonalPoint(referencePoint, point);
+        return PDFLengthEntry::lockAngle(referencePoint, point, getScreenRotation());
     }
 
     return point;
+}
+
+PageRotation PDFCreateLineTypeTool::getScreenRotation() const
+{
+    PageRotation rotation = getProxy()->getPageRotation();
+    const PDFDocument* document = getDocument();
+    const PDFInteger pageIndex = m_pickTool->getPageIndex();
+    if (document && pageIndex >= 0 && pageIndex < PDFInteger(document->getCatalog()->getPageCount()))
+    {
+        rotation = getPageRotationCombined(document->getCatalog()->getPage(pageIndex)->getPageRotation(), rotation);
+    }
+
+    return rotation;
+}
+
+void PDFCreateLineTypeTool::setLengthScaleProvider(PDFLengthEntry::ScaleProvider scaleProvider)
+{
+    m_lengthEntry.setScaleProvider(std::move(scaleProvider));
+}
+
+const std::vector<QPointF>& PDFCreateLineTypeTool::getPickedPoints() const
+{
+    return m_pickTool->getPickedPoints();
+}
+
+bool PDFCreateLineTypeTool::isLengthEntryType() const
+{
+    return !isRectangleType();
+}
+
+bool PDFCreateLineTypeTool::isLengthEntryKey(const QKeyEvent* event) const
+{
+    // A length can be typed only after the first point is picked
+    return isLengthEntryType() && !m_pickTool->getPickedPoints().empty() && m_lengthEntry.isKeyUsed(event);
+}
+
+bool PDFCreateLineTypeTool::getCursorPoint(QPointF& point) const
+{
+    const std::vector<QPointF>& points = m_pickTool->getPickedPoints();
+    const PDFInteger pageIndex = m_pickTool->getPageIndex();
+    if (points.empty() || pageIndex < 0)
+    {
+        return false;
+    }
+
+    QPointF cursorPagePoint;
+    PDFInteger cursorPageIndex = -1;
+    if (!m_pickTool->getSnappedPagePoint(cursorPageIndex, cursorPagePoint) || cursorPageIndex != pageIndex)
+    {
+        return false;
+    }
+
+    point = getConstrainedPoint(points.back(), cursorPagePoint, m_isAngleLocked);
+    return true;
+}
+
+bool PDFCreateLineTypeTool::placeTypedPoint()
+{
+    const std::vector<QPointF>& points = m_pickTool->getPickedPoints();
+    const PDFInteger pageIndex = m_pickTool->getPageIndex();
+    if (points.empty() || pageIndex < 0)
+    {
+        return false;
+    }
+
+    const QPointF previousPoint = points.back();
+    if (!m_lengthEntry.isValid(pageIndex, previousPoint))
+    {
+        Q_EMIT messageDisplayRequest(tr("'%1' is not a length.").arg(m_lengthEntry.getLengthText()), 4000);
+        return false;
+    }
+
+    // Without a typed angle, the point lies in the direction of the cursor
+    QPointF point = previousPoint + QPointF(1.0, 0.0);
+    if (!getCursorPoint(point))
+    {
+        point = m_lengthEntry.getNextPoint(pageIndex, previousPoint, point, getScreenRotation(), m_isAngleLocked);
+    }
+
+    // The point is placed as it is, a Shift of the last click does not turn it
+    m_lengthEntry.clear();
+    m_isTypedPointPlaced = true;
+    m_pickTool->pickPoint(pageIndex, point);
+    m_isTypedPointPlaced = false;
+    Q_EMIT getProxy()->repaintNeeded();
+    return true;
+}
+
+QString PDFCreateLineTypeTool::getCursorText() const
+{
+    if (!isLengthEntryType())
+    {
+        return QString();
+    }
+
+    const std::vector<QPointF>& points = m_pickTool->getPickedPoints();
+    const PDFInteger pageIndex = m_pickTool->getPageIndex();
+    QPointF cursorPoint;
+    if (!getCursorPoint(cursorPoint))
+    {
+        return QString();
+    }
+
+    QStringList lines;
+
+    // Length and angle of the segment to the cursor, as they are seen on the screen
+    const QPointF pageVector = cursorPoint - points.back();
+    const QPointF screenVector = PDFLengthEntry::mapPageToScreen(pageVector, getScreenRotation());
+    const PDFReal pageLength = std::hypot(pageVector.x(), pageVector.y());
+    if (pageLength > 0.0)
+    {
+        PDFReal degrees = qRadiansToDegrees(std::atan2(-screenVector.y(), screenVector.x()));
+        if (degrees < -0.05)
+        {
+            degrees += 360.0;
+        }
+        degrees = qAbs(degrees);
+
+        const PDFLengthEntry::Scale scale = m_lengthEntry.getScale(pageIndex, points.back());
+        const QLocale locale;
+        if (scale.isValid())
+        {
+            lines << tr("%1 %2  <  %3°").arg(locale.toString(pageLength * scale.unitsPerPagePoint, 'f', 2), scale.unit, locale.toString(degrees, 'f', 1));
+        }
+        else
+        {
+            lines << tr("<  %1°").arg(locale.toString(degrees, 'f', 1));
+        }
+    }
+
+    if (!m_lengthEntry.isEmpty())
+    {
+        QString text = m_lengthEntry.getText();
+        if (!m_lengthEntry.isValid(pageIndex, points.back()))
+        {
+            text += tr("  (not a length)");
+        }
+        lines << text;
+    }
+
+    return lines.join(QChar('\n'));
 }
 
 void PDFCreateLineTypeTool::updateAngleLock(Qt::KeyboardModifiers modifiers)
@@ -1873,11 +2064,22 @@ void PDFCreateLineTypeTool::onPointPicked(PDFInteger pageIndex, QPointF pagePoin
     const bool isAngleLocked = m_pickTool->getLastPickModifiers().testFlag(Qt::ShiftModifier);
     const size_t count = m_pickTool->getPickedPoints().size();
 
-    if (count >= 2)
+    if (count >= 2 && m_isTypedPointPlaced)
     {
-        // The picked point is moved the same way as its preview was
+        // The point placed by a typed length is final
+        if (isSamePlace(m_pickTool->getPickedPoints()[count - 2], m_pickTool->getPickedPoints().back()))
+        {
+            m_pickTool->removeLastPickedPoint();
+            return;
+        }
+    }
+    else if (count >= 2)
+    {
+        // The picked point is moved the same way as its preview was (a click
+        // with a typed length places the point at the length in its direction)
         const QPointF referencePoint = m_pickTool->getPickedPoints()[count - 2];
         const QPointF point = getConstrainedPoint(referencePoint, m_pickTool->getPickedPoints().back(), isAngleLocked);
+        m_lengthEntry.clear();
         if (point != m_pickTool->getPickedPoints().back())
         {
             m_pickTool->replaceLastPickedPoint(point);
@@ -2123,30 +2325,6 @@ void PDFCreateLineTypeTool::setFillColor(const QColor& fillColor)
     m_styleManager->setStyle(style);
 }
 
-bool PDFCreateLineTypeTool::canHaveOrthogonalMode() const
-{
-    switch (m_type)
-    {
-    case Type::Line:
-    case Type::PolyLine:
-    case Type::Polygon:
-    case Type::Arrow:
-    case Type::CloudPolygon:
-        return true;
-
-    case Type::Rectangle:
-    case Type::CloudRectangle:
-        break;
-    }
-
-    return false;
-}
-
-bool PDFCreateLineTypeTool::isOrthogonalMode() const
-{
-    return canHaveOrthogonalMode() && m_orthogonalMode;
-}
-
 QColor PDFCreateLineTypeTool::getStrokeColor() const
 {
     return m_styleManager->getStyle().strokeColor;
@@ -2171,6 +2349,18 @@ void PDFCreateLineTypeTool::setPenWidth(PDFReal penWidth)
     m_styleManager->setStyle(style);
 }
 
+void PDFCreateLineTypeTool::shortcutOverrideEvent(QWidget* widget, QKeyEvent* event)
+{
+    // Keys of the typed length must not trigger the shortcuts
+    if (isLengthEntryKey(event))
+    {
+        event->accept();
+        return;
+    }
+
+    BaseClass::shortcutOverrideEvent(widget, event);
+}
+
 void PDFCreateLineTypeTool::keyPressEvent(QWidget* widget, QKeyEvent* event)
 {
     if (event->key() == Qt::Key_Shift)
@@ -2178,19 +2368,18 @@ void PDFCreateLineTypeTool::keyPressEvent(QWidget* widget, QKeyEvent* event)
         updateAngleLock(event->modifiers() | Qt::ShiftModifier);
     }
 
-    if (event->key() == Qt::Key_O && canHaveOrthogonalMode())
+    // Typed length and angle of the next point (Enter places the point,
+    // Esc clears the typed text, Backspace removes the last character)
+    if (isLengthEntryKey(event))
     {
-        m_orthogonalMode = !m_orthogonalMode;
-        Q_EMIT getProxy()->repaintNeeded();
+        if (m_lengthEntry.keyPressEvent(event) == PDFLengthEntry::KeyResult::Commit)
+        {
+            placeTypedPoint();
+        }
 
-        if (m_orthogonalMode)
-        {
-            Q_EMIT messageDisplayRequest(tr("Orthogonal mode is enabled."), 5000);
-        }
-        else
-        {
-            Q_EMIT messageDisplayRequest(tr("Orthogonal mode is disabled."), 5000);
-        }
+        event->accept();
+        Q_EMIT getProxy()->repaintNeeded();
+        return;
     }
 
     event->ignore();
@@ -2254,6 +2443,12 @@ void PDFCreateLineTypeTool::mousePressEvent(QWidget* widget, QMouseEvent* event)
 {
     updateAngleLock(event->modifiers());
 
+    if (event->button() == Qt::RightButton)
+    {
+        // The right button ends the picking, the typed length too
+        m_lengthEntry.clear();
+    }
+
     if (event->button() == Qt::RightButton && isMultiPointType() && getShapePoints().size() >= ((m_type == Type::PolyLine) ? 2u : 3u))
     {
         // The right button finishes the shape, so the clicked points are not lost
@@ -2294,10 +2489,26 @@ bool PDFCreateLineTypeTool::cancelPendingInput()
         return false;
     }
 
+    if (!m_lengthEntry.isEmpty())
+    {
+        // Escape drops the typed length first, the picked points stay
+        m_lengthEntry.clear();
+        Q_EMIT getProxy()->repaintNeeded();
+        return true;
+    }
+
     // Escape drops the shape being drawn, the tool stays
     m_pickTool->resetTool();
     Q_EMIT getProxy()->repaintNeeded();
     return true;
+}
+
+void PDFCreateLineTypeTool::drawPostRendering(QPainter* painter, QRect rect) const
+{
+    BaseClass::drawPostRendering(painter, rect);
+
+    // Length and angle of the segment being drawn, and the typed length
+    PDFCreateShapeToolHelper::drawCursorText(painter, rect, getProxy()->getWidget(), m_pickTool->getSnappedPoint().toPoint(), getCursorText());
 }
 
 void PDFCreateLineTypeTool::drawPage(QPainter* painter,
@@ -2687,6 +2898,354 @@ void PDFCreateEllipseTool::onRectanglePicked(PDFInteger pageIndex, QRectF pageRe
     }
 
     finishMarkup(this, getProxy(), annotation);
+}
+
+PDFCreateCircleTool::PDFCreateCircleTool(PDFDrawWidgetProxy* proxy, PDFToolManager* toolManager, QAction* action, QObject* parent) :
+    BaseClass(proxy, action, parent),
+    m_toolManager(toolManager),
+    m_pickTool(nullptr),
+    m_styleManager(nullptr)
+{
+    m_pickTool = new PDFPickTool(proxy, PDFPickTool::Mode::Points, this);
+    m_pickTool->setSnapToAnnotations(true);
+    m_pickTool->setSnapToPageGeometry(true);
+    addTool(m_pickTool);
+    connect(m_pickTool, &PDFPickTool::pointPicked, this, &PDFCreateCircleTool::onPointPicked);
+
+    // The radius has no direction; without a scale of the sheet it is a length on the paper
+    m_lengthEntry.setAngleEnabled(false);
+    m_lengthEntry.setScaleProvider([](PDFInteger, const QPointF&)
+    {
+        PDFLengthEntry::Scale scale;
+        scale.unitsPerPagePoint = 1.0 / 72.0;
+        scale.unit = QStringLiteral("in");
+        return scale;
+    });
+
+    m_styleManager = new PDFAnnotationStyleManager(this,
+                                                   PDFAnnotationStyleWidget::StrokeColor | PDFAnnotationStyleWidget::FillColor | PDFAnnotationStyleWidget::PenWidth | PDFAnnotationStyleWidget::KeepTool,
+                                                   getDefaultShapeStyle(),
+                                                   PDFAnnotationStyleSettings::STYLE_SHAPE);
+    connect(m_styleManager, &PDFAnnotationStyleManager::styleChanged, this, &PDFCreateCircleTool::onStyleChanged);
+
+    updateActions();
+}
+
+void PDFCreateCircleTool::setActiveImpl(bool active)
+{
+    BaseClass::setActiveImpl(active);
+    m_lengthEntry.clear();
+
+    if (active)
+    {
+        Q_EMIT messageDisplayRequest(tr("Click the center of the circle, then a point of the circle, or type the radius and press Enter. The circle can be also dragged from its center. Esc stops."), 25000);
+        m_styleManager->showStyleWindow(getProxy()->getWidget());
+    }
+    else
+    {
+        m_styleManager->closeStyleWindow();
+    }
+}
+
+void PDFCreateCircleTool::setLengthScaleProvider(PDFLengthEntry::ScaleProvider scaleProvider)
+{
+    m_lengthEntry.setScaleProvider(std::move(scaleProvider));
+}
+
+bool PDFCreateCircleTool::hasCenter() const
+{
+    return !m_pickTool->getPickedPoints().empty();
+}
+
+bool PDFCreateCircleTool::isLengthEntryKey(const QKeyEvent* event) const
+{
+    // The radius can be typed only after the center is picked
+    return hasCenter() && m_lengthEntry.isKeyUsed(event);
+}
+
+bool PDFCreateCircleTool::getRadius(PDFReal& radius) const
+{
+    const std::vector<QPointF>& points = m_pickTool->getPickedPoints();
+    const PDFInteger pageIndex = m_pickTool->getPageIndex();
+    if (points.empty() || pageIndex < 0)
+    {
+        return false;
+    }
+
+    const QPointF center = points.front();
+    if (!m_lengthEntry.isEmpty())
+    {
+        if (!m_lengthEntry.isValid(pageIndex, center))
+        {
+            return false;
+        }
+
+        // The entry gives a point at the typed distance from the center
+        const QPointF point = m_lengthEntry.getNextPoint(pageIndex, center, center + QPointF(1.0, 0.0), PageRotation::None, false);
+        radius = QLineF(center, point).length();
+        return radius > 0.0;
+    }
+
+    QPointF cursorPagePoint;
+    PDFInteger cursorPageIndex = -1;
+    if (!m_pickTool->getSnappedPagePoint(cursorPageIndex, cursorPagePoint) || cursorPageIndex != pageIndex)
+    {
+        return false;
+    }
+
+    radius = QLineF(center, cursorPagePoint).length();
+    return radius > 0.0;
+}
+
+QString PDFCreateCircleTool::getCursorText() const
+{
+    if (!hasCenter())
+    {
+        return QString();
+    }
+
+    const PDFInteger pageIndex = m_pickTool->getPageIndex();
+    const QPointF center = m_pickTool->getPickedPoints().front();
+
+    QStringList lines;
+
+    PDFReal radius = 0.0;
+    const PDFLengthEntry::Scale scale = m_lengthEntry.getScale(pageIndex, center);
+    if (getRadius(radius) && scale.isValid())
+    {
+        lines << tr("Radius: %1 %2").arg(QLocale().toString(radius * scale.unitsPerPagePoint, 'f', 2), scale.unit);
+    }
+
+    if (!m_lengthEntry.isEmpty())
+    {
+        QString text = tr("Typed: %1_").arg(m_lengthEntry.getLengthText());
+        if (!m_lengthEntry.isValid(pageIndex, center))
+        {
+            text += tr("  (not a length)");
+        }
+        lines << text;
+    }
+
+    return lines.join(QChar('\n'));
+}
+
+void PDFCreateCircleTool::shortcutOverrideEvent(QWidget* widget, QKeyEvent* event)
+{
+    // Keys of the typed radius must not trigger the shortcuts
+    if (isLengthEntryKey(event))
+    {
+        event->accept();
+        return;
+    }
+
+    BaseClass::shortcutOverrideEvent(widget, event);
+}
+
+void PDFCreateCircleTool::keyPressEvent(QWidget* widget, QKeyEvent* event)
+{
+    if (isLengthEntryKey(event))
+    {
+        if (m_lengthEntry.keyPressEvent(event) == PDFLengthEntry::KeyResult::Commit)
+        {
+            PDFReal radius = 0.0;
+            if (getRadius(radius))
+            {
+                const PDFInteger pageIndex = m_pickTool->getPageIndex();
+                const QPointF center = m_pickTool->getPickedPoints().front();
+                m_lengthEntry.clear();
+                createCircle(pageIndex, center, radius);
+            }
+            else
+            {
+                Q_EMIT messageDisplayRequest(tr("'%1' is not a length.").arg(m_lengthEntry.getLengthText()), 4000);
+            }
+        }
+
+        event->accept();
+        Q_EMIT getProxy()->repaintNeeded();
+        return;
+    }
+
+    if (event->key() == Qt::Key_Backspace && hasCenter())
+    {
+        // The picked center is forgotten
+        m_pickTool->removeLastPickedPoint();
+        event->accept();
+        return;
+    }
+
+    BaseClass::keyPressEvent(widget, event);
+}
+
+void PDFCreateCircleTool::mousePressEvent(QWidget* widget, QMouseEvent* event)
+{
+    if (event->button() == Qt::RightButton)
+    {
+        // The right button ends the picking, the typed radius too
+        m_lengthEntry.clear();
+    }
+
+    BaseClass::mousePressEvent(widget, event);
+}
+
+void PDFCreateCircleTool::mouseDoubleClickEvent(QWidget* widget, QMouseEvent* event)
+{
+    // The second press of two quick clicks is a click like any other one
+    mousePressEvent(widget, event);
+}
+
+bool PDFCreateCircleTool::cancelPendingInput()
+{
+    if (!hasCenter())
+    {
+        return false;
+    }
+
+    if (!m_lengthEntry.isEmpty())
+    {
+        // Escape drops the typed radius first, the center stays
+        m_lengthEntry.clear();
+        Q_EMIT getProxy()->repaintNeeded();
+        return true;
+    }
+
+    // Escape drops the circle being drawn, the tool stays
+    m_pickTool->resetTool();
+    Q_EMIT getProxy()->repaintNeeded();
+    return true;
+}
+
+void PDFCreateCircleTool::onPointPicked(PDFInteger pageIndex, QPointF pagePoint)
+{
+    const std::vector<QPointF>& points = m_pickTool->getPickedPoints();
+    if (points.size() != 2)
+    {
+        return;
+    }
+
+    const QPointF center = points.front();
+
+    // A click with a typed radius draws the circle of the typed radius
+    PDFReal radius = QLineF(center, pagePoint).length();
+    if (!m_lengthEntry.isEmpty())
+    {
+        m_pickTool->removeLastPickedPoint();
+        const bool hasRadius = getRadius(radius);
+        m_lengthEntry.clear();
+        if (!hasRadius)
+        {
+            return;
+        }
+    }
+    else if (PDFCreateShapeToolHelper::isSamePlace(getProxy(), m_pickTool->getPageIndex(), center, pagePoint))
+    {
+        // The same place clicked twice is no circle, the click is forgotten
+        m_pickTool->removeLastPickedPoint();
+        return;
+    }
+
+    createCircle(pageIndex, center, radius);
+}
+
+void PDFCreateCircleTool::onStyleChanged(const PDFAnnotationStyle& style)
+{
+    Q_UNUSED(style);
+    Q_EMIT getProxy()->repaintNeeded();
+}
+
+void PDFCreateCircleTool::createCircle(PDFInteger pageIndex, const QPointF& center, PDFReal radius)
+{
+    const PDFDocument* document = getDocument();
+    if (!document || pageIndex < 0 || pageIndex >= PDFInteger(document->getCatalog()->getPageCount()) || radius < 0.25)
+    {
+        m_pickTool->resetTool();
+        return;
+    }
+
+    PDFDocumentModifier modifier(document);
+
+    const QString author = PDFAuthorSettings::getAuthorName();
+    const PDFObjectReference page = document->getCatalog()->getPage(pageIndex)->getPageReference();
+    const PDFAnnotationStyle& style = m_styleManager->getStyle();
+    const QColor fillColor = getAnnotationFillColor(style);
+    const QRectF rectangle(center.x() - radius, center.y() - radius, 2.0 * radius, 2.0 * radius);
+    PDFObjectReference annotation = modifier.getBuilder()->createAnnotationCircle(page, rectangle, style.penWidth, fillColor, style.strokeColor, author, QString(), QString());
+    if (fillColor.isValid())
+    {
+        modifier.getBuilder()->setAnnotationFillOpacity(annotation, fillColor.alphaF());
+    }
+    modifier.getBuilder()->updateAnnotationAppearanceStreams(annotation);
+    modifier.markAnnotationsChanged();
+
+    // The points of the finished circle are not drawn any more
+    m_pickTool->resetTool();
+
+    if (modifier.finalize())
+    {
+        Q_EMIT m_toolManager->documentModified(PDFModifiedDocument(modifier.getDocument(), nullptr, modifier.getFlags()));
+    }
+
+    finishMarkup(this, getProxy(), annotation);
+}
+
+void PDFCreateCircleTool::drawPage(QPainter* painter,
+                                   PDFInteger pageIndex,
+                                   const PDFPrecompiledPage* compiledPage,
+                                   PDFTextLayoutGetter& layoutGetter,
+                                   const QTransform& pagePointToDevicePointMatrix,
+                                   const PDFColorConvertor& convertor,
+                                   QList<PDFRenderError>& errors) const
+{
+    BaseClass::drawPage(painter, pageIndex, compiledPage, layoutGetter, pagePointToDevicePointMatrix, convertor, errors);
+
+    if (pageIndex != m_pickTool->getPageIndex() || !hasCenter())
+    {
+        return;
+    }
+
+    PDFReal radius = 0.0;
+    if (!getRadius(radius))
+    {
+        return;
+    }
+
+    const QPointF center = m_pickTool->getPickedPoints().front();
+
+    painter->setWorldTransform(QTransform(pagePointToDevicePointMatrix), true);
+
+    // Jakub Melka: see the comment in PDFCreateLineTypeTool::drawPage
+    PDFColorConvertor annotationConvertor = convertor;
+    PDFRenderer::applyFeaturesToAnnotationColorConvertor(getProxy()->getFeatures(), annotationConvertor);
+
+    const PDFAnnotationStyle& style = m_styleManager->getStyle();
+    QPen pen = annotationConvertor.convert(QPen(style.strokeColor), false, false);
+    QBrush brush = annotationConvertor.convert(getAnnotationFillBrush(style), false, false);
+    pen.setWidthF(style.penWidth);
+    painter->setPen(pen);
+    painter->setBrush(qMove(brush));
+    painter->setRenderHint(QPainter::Antialiasing);
+    painter->drawEllipse(center, radius, radius);
+
+    // The radius as a thin line from the center
+    QPointF cursorPagePoint;
+    PDFInteger cursorPageIndex = -1;
+    if (m_pickTool->getSnappedPagePoint(cursorPageIndex, cursorPagePoint) && cursorPageIndex == pageIndex)
+    {
+        const QLineF line(center, cursorPagePoint);
+        if (line.length() > 0.0)
+        {
+            pen.setWidthF(0.0);
+            pen.setStyle(Qt::DashLine);
+            painter->setPen(pen);
+            painter->drawLine(center, center + (cursorPagePoint - center) * (radius / line.length()));
+        }
+    }
+}
+
+void PDFCreateCircleTool::drawPostRendering(QPainter* painter, QRect rect) const
+{
+    BaseClass::drawPostRendering(painter, rect);
+    PDFCreateShapeToolHelper::drawCursorText(painter, rect, getProxy()->getWidget(), m_pickTool->getSnappedPoint().toPoint(), getCursorText());
 }
 
 PDFCreateFreehandCurveTool::PDFCreateFreehandCurveTool(PDFDrawWidgetProxy* proxy, PDFToolManager* toolManager, QAction* action, QObject* parent) :

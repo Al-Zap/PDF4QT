@@ -64,6 +64,7 @@
 #include "pdfadvancedtools.h"
 #include "pdfwidgetutils.h"
 #include "pdfactioncombobox.h"
+#include "pdfcadinterface.h"
 #include "pdfsplitviewwidget.h"
 #include "pdfstartpagewidget.h"
 #include "pdfrevisionoverlaywidget.h"
@@ -1040,10 +1041,13 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
 
     if (m_ribbon)
     {
-        // Commands of the plugins and of the panels exist now
+        // Commands of the plugins and of the panels exist now. The commands of a CAD program
+        // (Circle, Move, Copy, Rotate, Mirror, Scale, Erase) are created first, the Home tab shows them.
+        // Plugins have placed their widgets on the status bar: the command line and the drafting
+        // switches (object snap, ortho, polar) follow them, page and zoom controls are the last ones.
+        m_cadInterface = new PDFCadInterface(this, m_programController, m_actionManager, m_ribbon, actionComboBox);
+        m_cadInterface->initialize();
         createHomeTab();
-
-        // Plugins have placed their widgets on the status bar, page and zoom controls are the last ones
         createRibbonStatusBar();
         createWorkspace();
         m_ribbon->updateGroups();
@@ -1095,6 +1099,12 @@ PDFEditorMainWindow::~PDFEditorMainWindow()
     m_revisionOverlayWidget = nullptr;
     delete revisionOverlayToolBar;
 
+    // The CAD commands remove their command line from the draw widget of the program
+    // controller, so they are destroyed before it (the QWidget destructor deleted them
+    // after the program controller)
+    PDFCadInterface* cadInterface = m_cadInterface;
+    m_cadInterface = nullptr;
+    delete cadInterface;
 
     delete m_programController;
     m_programController = nullptr;
@@ -1638,7 +1648,12 @@ void PDFEditorMainWindow::createHomeTab()
     group->addLargeAction(ui->actionCreateStraightLine, tr("Line"));
     group->addSmallAction(ui->actionCreateArrow);
     group->addSmallAction(ui->actionCreatePolyline);
-    group->addActionList(Size::Small, { ui->actionCreateRectangle, ui->actionCreateEllipse, ui->actionCreatePolygon, ui->actionCreateFreehandCurve });
+    QList<QAction*> shapeActions = { ui->actionCreateRectangle, ui->actionCreateEllipse, ui->actionCreatePolygon, ui->actionCreateFreehandCurve };
+    if (QAction* circleAction = m_cadInterface ? m_cadInterface->getAction(QStringLiteral("actionCreateCircle")) : nullptr)
+    {
+        shapeActions.insert(1, circleAction);
+    }
+    group->addActionList(Size::Small, shapeActions);
 
     group = m_ribbon->getGroup("home", "annotate", tr("Annotate"));
     group->addLargeAction(ui->actionInlineText, tr("Text Box"));
@@ -1646,12 +1661,39 @@ void PDFEditorMainWindow::createHomeTab()
     group->addActionList(Size::Small, stickyNoteActions, true, tr("Sticky Note"));
     group->addActionList(Size::Small, { ui->actionCreateTextHighlight, ui->actionCreateTextUnderline, ui->actionCreateTextStrikeout, ui->actionCreateTextSquiggly });
 
-    // Commands changing the markups, which are on the sheet
+    // Commands changing the markups, which are on the sheet, as the Modify panel of
+    // a CAD program: small buttons in rows of three. Rotate, Mirror and Scale share
+    // a button, which starts the one used last. Round Corners is on Measure > Modify.
+    auto cadAction = [this](const char* name) -> QAction*
+    {
+        return m_cadInterface ? m_cadInterface->getAction(QLatin1String(name)) : nullptr;
+    };
+
     group = m_ribbon->getGroup("home", "modify", tr("Modify"));
-    group->addLargeAction(ui->actionDeleteAnnotation, tr("Erase"));
-    group->addSmallAction(pluginAction("dimensiontool_MultiplyAction"), tr("Multiply"));
+    group->addSmallAction(cadAction("actionCadMove"));
+    group->addSmallAction(cadAction("actionCadCopy"));
+    QList<QAction*> turnActions;
+    for (const char* name : { "actionCadRotate", "actionCadMirror", "actionCadScale" })
+    {
+        if (QAction* action = cadAction(name))
+        {
+            turnActions << action;
+        }
+    }
+    if (!turnActions.isEmpty())
+    {
+        group->addActionList(Size::Small, turnActions);
+    }
+    if (QAction* eraseAction = cadAction("actionCadErase"))
+    {
+        group->addSmallAction(eraseAction);
+    }
+    else
+    {
+        group->addSmallAction(ui->actionDeleteAnnotation, tr("Erase"));
+    }
     group->addSmallAction(pluginAction("dimensiontool_OffsetAction"), tr("Offset"));
-    group->addSmallAction(pluginAction("dimensiontool_RoundCornersAction"), tr("Round Corners"));
+    group->addSmallAction(pluginAction("dimensiontool_MultiplyAction"), tr("Multiply"));
 
     group = m_ribbon->getGroup("home", "layers", tr("Layers"));
     if (m_markupLayersController)
@@ -1699,17 +1741,16 @@ void PDFEditorMainWindow::setRibbonShortcuts()
 
     m_handToolAction->setShortcut(QKeySequence(Qt::Key_H));
     ui->actionSelectText->setShortcut(QKeySequence(Qt::Key_V));
-    m_measureShortcutAction->setShortcut(QKeySequence(Qt::Key_M));
+    m_measureShortcutAction->setShortcut(QKeySequence(Qt::Key_D));
 
-    ui->actionCreateTextHighlight->setShortcut(QKeySequence(Qt::Key_U));
+    // Single keys are the names of the commands in AutoCAD, which a key typed in the page
+    // starts through the command line (PDFCommandLine): L line, C circle, T text, M move,
+    // E erase. The commands, which had the keys of other AutoCAD commands, are typed by
+    // their names (PL polyline, RC cloud, SK sketch), D measures by the last used tool, see PDFCadInterface.
     ui->actionInlineText->setShortcut(QKeySequence(Qt::Key_T));
     ui->actionStickyNoteComment->setShortcut(QKeySequence(Qt::Key_N));
     ui->actionCreateStraightLine->setShortcut(QKeySequence(Qt::Key_L));
-    ui->actionCreateCloudRectangle->setShortcut(QKeySequence(Qt::Key_C));
     ui->actionCreateRectangle->setShortcut(QKeySequence(Qt::Key_R));
-    ui->actionCreateEllipse->setShortcut(QKeySequence(Qt::Key_E));
-    ui->actionCreateFreehandCurve->setShortcut(QKeySequence(Qt::Key_F));
-    ui->actionCreatePolyline->setShortcut(QKeySequence(Qt::Key_P));
 }
 
 void PDFEditorMainWindow::createRibbonStatusBar()

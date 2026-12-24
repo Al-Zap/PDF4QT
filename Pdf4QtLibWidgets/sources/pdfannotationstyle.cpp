@@ -136,6 +136,10 @@ PDFAnnotationStyleWidget::PDFAnnotationStyleWidget(QWidget* parent, StyleItems i
 {
     setWindowTitle(tr("Annotation Style"));
 
+    // The page keeps the keyboard, when a drawing tool shows its style: the next
+    // command can be typed, and Esc, Enter and the typed lengths reach the tool
+    setAttribute(Qt::WA_ShowWithoutActivating);
+
     QFormLayout* layout = new QFormLayout(this);
 
     if (m_items.testFlag(StrokeColor))

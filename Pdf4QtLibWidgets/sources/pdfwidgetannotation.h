@@ -278,6 +278,57 @@ public:
     /// \param offset Offset
     void translateSelectedAnnotations(const QPointF& offset);
 
+    /// Returns the pages with selected annotations, which can be transformed
+    /// (in the order, in which the annotations were selected)
+    std::vector<PDFInteger> getTransformableSelectionPages() const;
+
+    /// Returns the bounding rectangle (in the page coordinates) of the selected
+    /// annotations of the page, which can be transformed. The rectangle is
+    /// invalid, if there are none.
+    /// \param pageIndex Page index
+    QRectF getTransformableSelectionRectangle(PDFInteger pageIndex) const;
+
+    /// Applies a transformation given in the page coordinates to the selected
+    /// annotations of the page, which can be transformed (commands Move, Rotate,
+    /// Mirror and Scale of the drafting tools). When copies are requested, the
+    /// originals stay as they are and their transformed copies are created (the
+    /// selection stays on the originals, so more copies can be made). It is a
+    /// single modification of the document.
+    /// \param pageIndex Page index
+    /// \param transform Transformation in the page coordinates
+    /// \param isCopy Transform copies of the annotations
+    /// \returns true, if the document was modified
+    bool transformSelection(PDFInteger pageIndex, const QTransform& transform, bool isCopy);
+
+    /// Draws a preview of the selected annotations of the page, as they will look
+    /// like after \ref transformSelection (half transparent annotations with
+    /// their outlines).
+    /// \param painter Painter
+    /// \param pageIndex Page index
+    /// \param pagePointToDevicePointMatrix Matrix of the page
+    /// \param transform Transformation in the page coordinates
+    void drawSelectionPreview(QPainter* painter,
+                              PDFInteger pageIndex,
+                              const QTransform& pagePointToDevicePointMatrix,
+                              const QTransform& transform) const;
+
+    /// Returns true, if the rubber band dragged from the start to the end point
+    /// selects also the annotations it only touches (crossing selection, dragged
+    /// from the right to the left as in CAD programs). A rubber band dragged from
+    /// the left to the right selects only the annotations, which are whole
+    /// inside (window selection).
+    /// \param startDevicePosition Point, where the drag started
+    /// \param currentDevicePosition Current point of the drag
+    static bool isCrossingRubberBand(QPoint startDevicePosition, QPoint currentDevicePosition);
+
+    /// Turns on the selection mode, in which a command asks the user to select
+    /// the markups (see \ref PDFModifyTool): a drag over an empty area of the page
+    /// draws the rubber band without a modifier key (otherwise it scrolls the
+    /// view), and the clicked markups are added to the selection.
+    /// \param enabled Selection mode is on
+    void setSelectionModeEnabled(bool enabled) { m_isSelectionModeEnabled = enabled; }
+    bool isSelectionModeEnabled() const { return m_isSelectionModeEnabled; }
+
     /// Moves the selected annotations in a direction given on the screen. The
     /// direction is converted to the page coordinates for each page separately,
     /// because the pages can be rotated differently.
@@ -798,6 +849,20 @@ private:
     /// \param transform Transformation
     void transformSelectedAnnotations(PDFInteger pageIndex, const QTransform& transform);
 
+    /// Returns true, if the displayed annotation is touched by the rectangle
+    /// of a crossing selection. Annotations drawn by their points (lines,
+    /// polylines, polygons, inks) are touched, when one of their segments
+    /// passes through the rectangle, so a rectangle in the empty space of an L
+    /// shaped polyline does not select it. Other annotations are touched, when
+    /// their rectangle intersects the rectangle.
+    /// \param annotation Annotation
+    /// \param annotationToDevice Matrix, by which the annotation is displayed
+    /// \param deviceRectangle Rectangle of the selection in the device coordinates
+    bool isAnnotationTouchedByRectangle(const PageAnnotation& annotation, const QTransform& annotationToDevice, const QRectF& deviceRectangle) const;
+
+    /// Returns true, if the segment has a common point with the rectangle
+    static bool isSegmentTouchingRectangle(const QPointF& start, const QPointF& end, const QRectF& rectangle);
+
     /// Applies the transformation (in page coordinates) to the selected annotations
     /// of all pages in a single modification of the document. The transformation
     /// is computed for each page separately from the bounding rectangle of the
@@ -868,6 +933,7 @@ private:
     int m_hoveredPoint = -1;
     QPoint m_lastMousePosition;
     PartEdit m_partEdit = PartEdit::None;
+    bool m_isSelectionModeEnabled = false;
     InteractionState m_interaction;
     DropFeedback m_dropFeedback;
     DragState m_dragState;

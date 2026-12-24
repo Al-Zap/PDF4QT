@@ -54,6 +54,9 @@ DimensionTool::DimensionTool(Style style, pdf::PDFDrawWidgetProxy* proxy, QActio
 
     // Horizontal and vertical lines have their direction, only the length is typed
     m_lengthEntry.setAngleEnabled(style != LinearHorizontal && style != LinearVertical);
+
+    // Ortho mode and polar tracking of the status bar (F8, F10) guide the next point
+    m_pickTool->setDraftingAidsEnabled(!isRectanglePicking && style != LinearHorizontal && style != LinearVertical);
 }
 
 void DimensionTool::setSnapToDrawing(bool snapToDrawing)

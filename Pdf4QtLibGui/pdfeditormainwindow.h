@@ -85,6 +85,7 @@ class PDFSplitViewWidget;
 class PDFRevisionOverlayWidget;
 class PDFStartPageWidget;
 class PDFMarkupsListWidget;
+class PDFCadInterface;
 class PDFMarkupLayersController;
 class PDFMarkupLegendController;
 class PDFLinkedWorkbookController;
@@ -159,6 +160,8 @@ public:
     /// Returns the quick access toolbar, shortcuts and profiles of the window,
     /// or nullptr, if the classic layout is used
     PDFWorkspaceController* getWorkspaceController() const { return m_workspaceController; }
+    PDFCadInterface* getCadInterface() const { return m_cadInterface; }
+    PDFActionManager* getActionManager() const { return m_actionManager; }
 
     /// Returns true, if the classic layout (all toolbars and menus of PDF4QT)
     /// is used instead of the ribbon. The setting takes effect after
@@ -224,6 +227,7 @@ private:
     PDFMarkupsListWidget* m_markupsListWidget = nullptr;
     PDFMarkupLayersController* m_markupLayersController = nullptr;
     PDFWorkspaceController* m_workspaceController = nullptr;
+    PDFCadInterface* m_cadInterface = nullptr;
     PDFMarkupLegendController* m_markupLegendController = nullptr;
     PDFLinkedWorkbookController* m_linkedWorkbookController = nullptr;
     QDockWidget* m_markupsListDockWidget = nullptr;

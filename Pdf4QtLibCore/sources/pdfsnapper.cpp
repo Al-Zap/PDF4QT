@@ -862,6 +862,11 @@ std::vector<QPointF> PDFPageGeometrySnapIndex::traceLine(QPointF point, PDFReal 
 
 PDFPageGeometrySnapIndex::Result PDFPageGeometrySnapIndex::find(QPointF point, PDFReal tolerance) const
 {
+    return find(point, tolerance, Kinds(AllKinds), nullptr);
+}
+
+PDFPageGeometrySnapIndex::Result PDFPageGeometrySnapIndex::find(QPointF point, PDFReal tolerance, Kinds kinds, const QPointF* referencePoint) const
+{
     Result result;
 
     if (m_segments.empty() || m_cellStart.empty() || tolerance <= 0.0)
@@ -899,9 +904,15 @@ PDFPageGeometrySnapIndex::Result PDFPageGeometrySnapIndex::find(QPointF point, P
     // belongs. On a dense drawing (hatching, contours) the end of the line under
     // the cursor is then preferred to a slightly nearer end of a neighbouring line.
     PDFReal bestScore = std::numeric_limits<PDFReal>::max();
-    auto updateResult = [&result, &bestScore, tolerance](Kind kind, QPointF snappedPoint, PDFReal distance, PDFReal score)
+    auto updateResult = [&result, &bestScore, tolerance, kinds](Kind kind, QPointF snappedPoint, PDFReal distance, PDFReal score)
     {
         if (distance > tolerance)
+        {
+            return;
+        }
+
+        constexpr KindFlag KIND_FLAGS[] = { EndpointFlag, IntersectionFlag, MidpointFlag, PerpendicularFlag, NearestFlag };
+        if (!kinds.testFlag(KIND_FLAGS[static_cast<int>(kind)]))
         {
             return;
         }
@@ -976,6 +987,23 @@ PDFPageGeometrySnapIndex::Result PDFPageGeometrySnapIndex::find(QPointF point, P
         if (nearestDistance <= tolerance && squaredLength > 0.0)
         {
             nearLines.emplace_back(p1, p2);
+
+            if (referencePoint && kinds.testFlag(PerpendicularFlag) && (segment.flags & Straight))
+            {
+                // Foot of the perpendicular from the reference point, it must lie on the segment
+                // and it must not be the reference point itself (a line of zero length)
+                const PDFReal t = QPointF::dotProduct(*referencePoint - p1, direction) / squaredLength;
+                if (t >= 0.0 && t <= 1.0)
+                {
+                    const QPointF foot = p1 + t * direction;
+                    const QPointF footVector = foot - *referencePoint;
+                    if (QPointF::dotProduct(footVector, footVector) > tolerance * tolerance * 1e-6)
+                    {
+                        const PDFReal distance = getDistance(foot);
+                        updateResult(Kind::Perpendicular, foot, distance, distance + segmentPenalty);
+                    }
+                }
+            }
         }
     }
 
@@ -983,7 +1011,7 @@ PDFPageGeometrySnapIndex::Result PDFPageGeometrySnapIndex::find(QPointF point, P
     // point has a higher priority. The count of the tested pairs is limited, so
     // a dense hatching cannot slow down the movement of the mouse.
     constexpr size_t MAXIMAL_INTERSECTION_LINES = 256;
-    if (result.kind > Kind::Intersection && nearLines.size() >= 2 && nearLines.size() <= MAXIMAL_INTERSECTION_LINES)
+    if (kinds.testFlag(IntersectionFlag) && result.kind > Kind::Intersection && nearLines.size() >= 2 && nearLines.size() <= MAXIMAL_INTERSECTION_LINES)
     {
         const PDFReal epsilon = tolerance * 1e-3;
         auto isEndOfLine = [epsilon](const QLineF& line, QPointF testedPoint)
@@ -1050,9 +1078,11 @@ void PDFSnapper::buildGeometryPages(const PDFWidgetSnapshot& snapshot)
         geometryPage.rect = item.rect;
 
         // The index depends only on the compiled page, not on the zoom, so the
-        // index of a page, which was not compiled again, is reused
+        // index of a page, which was not compiled again, is reused. A page without
+        // an index (the cursor was not over it yet) gets it below.
         auto it = m_geometryPages.find(item.pageIndex);
         if (it != m_geometryPages.end() &&
+            it->second.index &&
             it->second.compiledPage == geometryPage.compiledPage &&
             it->second.pathCount == geometryPage.pathCount)
         {
@@ -1114,7 +1144,8 @@ bool PDFSnapper::updateSnappedGeometryPoint(const QPointF& mousePoint)
         }
 
         const PDFReal tolerance = m_snapPointTolerance / pixelsPerPageUnit;
-        const PDFPageGeometrySnapIndex::Result result = geometryPage.index->find(deviceToPageMatrix.map(mousePoint), tolerance);
+        const QPointF* referencePoint = (m_referencePoint && m_currentPage == pageIndex) ? &*m_referencePoint : nullptr;
+        const PDFPageGeometrySnapIndex::Result result = geometryPage.index->find(deviceToPageMatrix.map(mousePoint), tolerance, m_geometrySnapKinds, referencePoint);
 
         if (!result.isValid())
         {
@@ -1140,6 +1171,10 @@ bool PDFSnapper::updateSnappedGeometryPoint(const QPointF& mousePoint)
                 snapPoint.type = SnapType::GeometryMidpoint;
                 break;
 
+            case PDFPageGeometrySnapIndex::Kind::Perpendicular:
+                snapPoint.type = SnapType::GeometryPerpendicular;
+                break;
+
             default:
                 snapPoint.type = SnapType::GeometryNearest;
                 break;
@@ -1163,7 +1198,8 @@ void PDFSnapper::drawGeometryMarker(QPainter* painter) const
     if (type != SnapType::GeometryEndpoint &&
         type != SnapType::GeometryIntersection &&
         type != SnapType::GeometryMidpoint &&
-        type != SnapType::GeometryNearest)
+        type != SnapType::GeometryNearest &&
+        type != SnapType::GeometryPerpendicular)
     {
         return;
     }
@@ -1198,6 +1234,16 @@ void PDFSnapper::drawGeometryMarker(QPainter* painter) const
             {
                 const QPointF triangle[] = { center + QPointF(0, -size), center + QPointF(size, size), center + QPointF(-size, size) };
                 painter->drawPolygon(triangle, 3);
+                break;
+            }
+
+            case SnapType::GeometryPerpendicular:
+            {
+                // Right angle mark, as in CAD applications
+                painter->drawLine(center + QPointF(-size, -size), center + QPointF(-size, size));
+                painter->drawLine(center + QPointF(-size, size), center + QPointF(size, size));
+                painter->drawLine(center + QPointF(-size, 0), center + QPointF(0, 0));
+                painter->drawLine(center + QPointF(0, 0), center + QPointF(0, size));
                 break;
             }
 

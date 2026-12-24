@@ -331,8 +331,10 @@ void PDFActionManager::initActions(QSize iconSize, bool initializeStampActions)
     setShortcut(ZoomIn, QKeySequence::ZoomIn);
     setShortcut(ZoomOut, QKeySequence::ZoomOut);
     setShortcut(Find, QKeySequence::Find);
-    setShortcut(FindPrevious, QKeySequence::FindPrevious);
-    setShortcut(FindNext, QKeySequence::FindNext);
+    // F3 switches the object snap as in the CAD programs (Enter and Shift + Enter
+    // of the Find box go to the next and to the previous result too)
+    setShortcut(FindPrevious, QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_F3));
+    setShortcut(FindNext, QKeySequence(Qt::CTRL | Qt::Key_F3));
     setShortcut(SelectTextAll, QKeySequence::SelectAll);
     setShortcut(DeselectText, QKeySequence::Deselect);
     setShortcut(CopyText, QKeySequence::Copy);
