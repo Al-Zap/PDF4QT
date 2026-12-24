@@ -653,7 +653,11 @@ void PDFRevisionChangesDialog::showReviewMarkup(int row)
 
     const pdf::PDFMarkupsListItem& item = m_comparison.reviewMarkups[size_t(row)].item;
     const QRectF rectangle = m_comparison.reviewMarkups[size_t(row)].changedArea.united(item.rectangle.normalized());
-    m_proxy->goToPageAndEnsureVisible(item.pageIndex, rectangle.adjusted(-36.0, -36.0, 36.0, 36.0));
+
+    // The markup with the changed area and some of its surroundings (a count marker
+    // is a few pixels large, when the whole sheet is displayed)
+    const qreal margin = qMax<qreal>(72.0, 2.0 * qMax(rectangle.width(), rectangle.height()));
+    m_proxy->zoomToPageRectangle(item.pageIndex, rectangle.adjusted(-margin, -margin, margin, margin));
     if (pdf::PDFWidgetAnnotationManager* annotationManager = m_proxy->getAnnotationManager())
     {
         annotationManager->setSelectedAnnotations({ item.annotation });

@@ -3306,6 +3306,7 @@ void PDFProgramController::onActionReplaceSheetsTriggered()
     const pdf::PDFInteger currentPageIndex = !currentPages.empty() ? currentPages.front() : 0;
 
     PDFSheetReplaceDialog dialog(m_pdfDocument.data(), currentPageIndex, m_mainWindow);
+    dialog.setDocumentFileName(m_fileInfo.originalFileName);
     if (dialog.exec() != QDialog::Accepted)
     {
         return;

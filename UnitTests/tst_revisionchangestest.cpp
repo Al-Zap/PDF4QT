@@ -34,6 +34,8 @@
 #include "pdfdocumentreader.h"
 #include "pdfdocumentwriter.h"
 #include "pdfannotation.h"
+#include "pdfdrawwidget.h"
+#include "pdfdrawspacecontroller.h"
 
 #include <QtTest>
 #include <QBuffer>
@@ -972,6 +974,24 @@ void RevisionChangesTest::otherFile()
     // Without the comparison of the drawings
     const PDFTakeoffBaseline quantitiesOnly = PDFRevisionChanges::createBaseline(&previous, &current, "Bid.pdf", false);
     QVERIFY(quantitiesOnly.sheets.empty());
+
+    // Sheets of AutoCAD named by the drawing file and the layout: the drawing of the
+    // revision has another date in its name, the sheets are compared under the new names
+    for (const bool findChangedAreas : { true, false })
+    {
+        PDFDocument previousCad = addLabels(createDrawing(1, QPointF(), false), { "[1] Site Lighting 2025-7-21-Layout1" });
+        previousCad = addMarkers(previousCad, 0, m_pole, { QPointF(100, 100) });
+        PDFDocument currentCad = addLabels(createDrawing(1, QPointF(), true), { "[1] Site Lighting 2025-9-3-Layout1" });
+        currentCad = addMarkers(currentCad, 0, m_pole, { QPointF(100, 100), getSquareRect(QPointF()).center() });
+
+        const PDFTakeoffBaseline cadBaseline = PDFRevisionChanges::createBaseline(&previousCad, &currentCad, "Bid.pdf", findChangedAreas);
+        QCOMPARE(cadBaseline.sheets.size(), size_t(findChangedAreas ? 1 : 0));
+        const PDFRevisionComparison cadComparison = PDFRevisionChanges::compare(&currentCad, cadBaseline, nullptr);
+        QCOMPARE(cadComparison.sheets.size(), size_t(1));
+        QCOMPARE(cadComparison.sheets.front().sheet, QString("Site Lighting 2025-9-3-Layout1"));
+        QCOMPARE(cadComparison.sheets.front().status, PDFRevisionChangeRow::Status::Changed);
+        QCOMPARE(cadComparison.sheets.front().getDifference(), 1.0);
+    }
 }
 
 void RevisionChangesTest::dialog()
@@ -1120,8 +1140,12 @@ void RevisionChangesTest::ribbonAction()
     action->trigger();
     QCOMPARE(m_window->findChildren<pdfviewer::PDFRevisionChangesDialog*>().size(), qsizetype(1));
 
-    // Markup to review is shown and selected in the view
+    // Markup to review is shown and selected in the view, the view zooms to its place
+    pdf::PDFDrawWidgetProxy* proxy = controller->getPdfWidget()->getDrawWidgetProxy();
+    proxy->zoom(proxy->getZoomHint(pdf::PDFDrawWidgetProxy::ZoomHint::Fit));
+    const pdf::PDFReal fitZoom = proxy->getZoom();
     dialog->showReviewMarkup(0);
+    QVERIFY2(proxy->getZoom() > 1.5 * fitZoom, qPrintable(QString("%1 %2").arg(fitZoom).arg(proxy->getZoom())));
 
     // Clouds go through the undo stack of the window and the dialog follows the document
     QCOMPARE(dialog->addChangeClouds(), 1);
