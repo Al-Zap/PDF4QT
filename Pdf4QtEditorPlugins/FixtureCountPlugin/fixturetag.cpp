@@ -28,6 +28,10 @@
 
 #include <QLineF>
 
+#include <limits>
+#include <utility>
+#include <vector>
+
 namespace pdfplugin
 {
 
@@ -79,7 +83,7 @@ FixtureTag::Tags FixtureTag::getTags(const pdf::PDFTextLayout& layout)
         if (!word.finished && word.fontSize > 0.0 && isTag(word.text))
         {
             const QPointF center = (word.start + word.end) * 0.5 + word.up * (0.35 * word.fontSize);
-            tags.push_back(Tag{ word.text, center, word.fontSize });
+            tags.push_back(Tag{ word.text, center, word.fontSize, (word.end - word.start) * 0.5 });
         }
         word.finished = true;
     };
@@ -157,18 +161,46 @@ FixtureTag::Tags FixtureTag::getTags(const pdf::PDFTextLayout& layout)
 
 QString FixtureTag::findTag(const Tags& tags, const QPointF& center, pdf::PDFReal radius)
 {
-    const Tag* nearestTag = nullptr;
-    pdf::PDFReal nearestDistance = 0.0;
+    // Texts near the symbol and the nearest distance of a text from the symbol
+    std::vector<std::pair<const Tag*, pdf::PDFReal>> nearTags;
+    pdf::PDFReal minimalDistance = std::numeric_limits<pdf::PDFReal>::infinity();
     for (const Tag& tag : tags)
     {
-        const pdf::PDFReal distance = QLineF(center, tag.center).length();
-        if (distance <= radius + MAXIMAL_DISTANCE * tag.fontSize && (!nearestTag || distance < nearestDistance))
+        const pdf::PDFReal distance = getDistance(tag, center);
+        if (distance <= radius + MAXIMAL_DISTANCE * tag.fontSize)
         {
-            nearestTag = &tag;
-            nearestDistance = distance;
+            nearTags.emplace_back(&tag, distance);
+            minimalDistance = std::min(minimalDistance, distance);
+        }
+    }
+
+    // Of the texts about as near as the nearest one, the text centered nearer is the tag
+    const Tag* nearestTag = nullptr;
+    pdf::PDFReal nearestDistance = 0.0;
+    for (const auto& [tag, distance] : nearTags)
+    {
+        const pdf::PDFReal centerDistance = QLineF(tag->center, center).length();
+        if (distance <= minimalDistance + SAME_DISTANCE * tag->fontSize && (!nearestTag || centerDistance < nearestDistance))
+        {
+            nearestTag = tag;
+            nearestDistance = centerDistance;
         }
     }
     return nearestTag ? nearestTag->text : QString();
+}
+
+pdf::PDFReal FixtureTag::getDistance(const Tag& tag, const QPointF& point)
+{
+    const pdf::PDFReal halfLength = std::hypot(tag.halfLength.x(), tag.halfLength.y());
+    const QPointF direction = halfLength > 0.0 ? tag.halfLength / halfLength : QPointF(1.0, 0.0);
+    const QPointF difference = point - tag.center;
+    const pdf::PDFReal along = std::abs(difference.x() * direction.x() + difference.y() * direction.y());
+    const pdf::PDFReal across = std::abs(difference.y() * direction.x() - difference.x() * direction.y());
+
+    // Capitals and digits of the tag are about 0.7 of the font size high
+    const pdf::PDFReal outsideAlong = std::max(along - halfLength, 0.0);
+    const pdf::PDFReal outsideAcross = std::max(across - 0.35 * tag.fontSize, 0.0);
+    return std::hypot(outsideAlong, outsideAcross);
 }
 
 bool FixtureTag::isSameTag(const QString& tag1, const QString& tag2)
