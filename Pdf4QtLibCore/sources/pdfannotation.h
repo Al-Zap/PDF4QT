@@ -941,6 +941,23 @@ public:
     AnnotationLineEnding getStartLineEnding() const { return m_startLineEnding; }
     AnnotationLineEnding getEndLineEnding() const { return m_endLineEnding; }
 
+    /// Entry of the annotation dictionary with the space between the border
+    /// of the text box and its text (a number, in the units of the page). Text
+    /// boxes of other applications have no such entry, their text starts at the border.
+    static constexpr const char* TEXT_MARGIN_KEY = "PDF4QT_TextMargin";
+
+    /// Returns the space between the border of the text box and its text
+    PDFReal getTextMargin() const { return m_textMargin; }
+
+    /// Returns the space between the border and the text used for a text
+    /// box of the given size (a quarter of the smaller side at most, so there
+    /// is always a place for the text). The class is not exported, so the
+    /// function is defined here.
+    static PDFReal getEffectiveTextMargin(PDFReal textMargin, QSizeF size)
+    {
+        return qMax<PDFReal>(0.0, qMin(textMargin, qMin(size.width(), size.height()) * 0.25));
+    }
+
 private:
     friend PDFAnnotationPtr PDFAnnotation::parse(const PDFObjectStorage* storage, PDFObjectReference reference);
 
@@ -950,6 +967,7 @@ private:
     PDFAnnotationCalloutLine m_calloutLine;
     Intent m_intent = Intent::None;
     QRectF m_textRectangle;
+    PDFReal m_textMargin = 0.0;
     PDFAnnotationBorderEffect m_effect;
     AnnotationLineEnding m_startLineEnding = AnnotationLineEnding::None;
     AnnotationLineEnding m_endLineEnding = AnnotationLineEnding::None;
