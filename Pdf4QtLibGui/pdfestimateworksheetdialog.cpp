@@ -37,6 +37,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QTextEdit>
 #include <QTreeView>
 #include <QTabWidget>
@@ -44,6 +45,9 @@
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QKeyEvent>
+#include <QFileInfo>
+#include <QScrollBar>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QVBoxLayout>
@@ -157,6 +161,9 @@ PDFEstimateWorksheetDialog::PDFEstimateWorksheetDialog(pdf::PDFEstimate estimate
     loadRates();
     recalculate();
     resize(pdf::PDFWidgetUtils::scaleDPI(this, QSize(1100, 640)));
+
+    // Changes of the job details are compared with the worksheet as it was opened
+    m_originalWorksheet = getWorksheet();
 }
 
 PDFEstimateWorksheetDialog::~PDFEstimateWorksheetDialog()
@@ -184,7 +191,6 @@ void PDFEstimateWorksheetDialog::createWorksheetPage(QTabWidget* tabWidget)
     QPushButton* addFromLibraryButton = new QPushButton(tr("Add from Library..."), page);
     addFromLibraryButton->setObjectName("worksheetAddFromLibraryButton");
     addFromLibraryButton->setToolTip(tr("Add a line of a cost item of the price library"));
-    addFromLibraryButton->setEnabled(!m_library.items.empty());
     connect(addFromLibraryButton, &QPushButton::clicked, this, &PDFEstimateWorksheetDialog::onAddFromLibrary);
 
     QPushButton* removeLineButton = new QPushButton(tr("Remove Line"), page);
@@ -587,6 +593,54 @@ pdf::PDFEstimateWorksheet PDFEstimateWorksheetDialog::getWorksheet() const
     return worksheet;
 }
 
+bool PDFEstimateWorksheetDialog::isModified() const
+{
+    return !(getWorksheet() == m_originalWorksheet);
+}
+
+void PDFEstimateWorksheetDialog::reject()
+{
+    // Escape, Cancel and the close button of the window would drop all the work silently
+    if (isModified())
+    {
+        const QMessageBox::StandardButton button = QMessageBox::question(this, windowTitle(), tr("The job details have been changed. Do you want to keep the changes?"),
+                                                                         QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
+        if (button == QMessageBox::Save)
+        {
+            accept();
+            return;
+        }
+        if (button != QMessageBox::Discard)
+        {
+            return;
+        }
+    }
+
+    BaseClass::reject();
+}
+
+void PDFEstimateWorksheetDialog::keyPressEvent(QKeyEvent* event)
+{
+    if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter)
+    {
+        if (event->modifiers().testFlag(Qt::ControlModifier))
+        {
+            accept();
+            return;
+        }
+
+        // Enter confirms a typed value or a row of the worksheet. It closes the dialog
+        // only from a button, otherwise the dialog would close in the middle of the work.
+        if (!qobject_cast<QAbstractButton*>(focusWidget()) || qobject_cast<QCheckBox*>(focusWidget()))
+        {
+            event->accept();
+            return;
+        }
+    }
+
+    BaseClass::keyPressEvent(event);
+}
+
 void PDFEstimateWorksheetDialog::setGrouping(pdf::PDFWorksheetGrouping grouping)
 {
     if (m_grouping != grouping)
@@ -800,6 +854,35 @@ QModelIndex PDFEstimateWorksheetDialog::findIndex(int rowIndex, int column) cons
     return QModelIndex();
 }
 
+bool PDFEstimateWorksheetDialog::selectRow(int estimateLineIndex, const QString& extraLineId, const QString& rowKey)
+{
+    for (size_t i = 0; i < m_result.rows.size(); ++i)
+    {
+        const pdf::PDFWorksheetRow& row = m_result.rows[i];
+        const bool isFound = (estimateLineIndex >= 0 && row.estimateLineIndex == estimateLineIndex) ||
+                             (!extraLineId.isEmpty() && row.extraLineId == extraLineId) ||
+                             (!rowKey.isEmpty() && row.estimateLineIndex < 0 && row.key == rowKey);
+        if (!isFound)
+        {
+            continue;
+        }
+
+        const QModelIndex index = findIndex(int(i), QuantityColumn);
+        if (!index.isValid())
+        {
+            return false;
+        }
+
+        m_view->expand(index.parent());
+        m_view->setCurrentIndex(index);
+        m_view->scrollTo(index, QAbstractItemView::PositionAtCenter);
+        m_view->setFocus();
+        return true;
+    }
+
+    return false;
+}
+
 bool PDFEstimateWorksheetDialog::exportXlsx(const QString& fileName, QString* errorMessage) const
 {
     return pdf::PDFEstimateWorksheet::writeXlsx(fileName, m_result, m_worksheet.job, errorMessage);
@@ -897,6 +980,10 @@ void PDFEstimateWorksheetDialog::updateView()
     const QModelIndex currentIndex = m_view->currentIndex();
     const int currentRow = currentIndex.data(RowIndexRole).isValid() ? currentIndex.data(RowIndexRole).toInt() : -1;
     const int currentColumn = currentIndex.column();
+
+    // The view is filled again after each change, the user stays at the place of the change
+    const int verticalPosition = m_view->verticalScrollBar()->value();
+    const int horizontalPosition = m_view->horizontalScrollBar()->value();
 
     m_model->clear();
     m_model->setHorizontalHeaderLabels(QStringList() << tr("Description") << tr("Category") << tr("Quantity") << tr("Unit") << tr("Unit Cost")
@@ -1046,6 +1133,10 @@ void PDFEstimateWorksheetDialog::updateView()
         }
     }
 
+    // The rows are laid out by the resized columns, so the scroll bars have their ranges
+    m_view->verticalScrollBar()->setValue(verticalPosition);
+    m_view->horizontalScrollBar()->setValue(horizontalPosition);
+
     QString text = tr("Base bid: %1").arg(pdf::PDFEstimator::formatCurrency(m_result.base.total));
     if (!m_result.alternates.empty())
     {
@@ -1094,6 +1185,7 @@ void PDFEstimateWorksheetDialog::updateAlternates()
                     }
                 }
             });
+            pdf::PDFWidgetUtils::ignoreWheelWithoutFocus(kindComboBox);
             m_alternatesTable->setCellWidget(i, 1, kindComboBox);
         }
         kindComboBox->setCurrentIndex(alternate.deduct ? 1 : 0);
@@ -1427,18 +1519,84 @@ void PDFEstimateWorksheetDialog::onAddLine()
 
 void PDFEstimateWorksheetDialog::onAddFromLibrary()
 {
-    QStringList names;
-    for (const pdf::PDFCostItem& item : m_library.items)
+    if (m_library.items.empty())
     {
-        names << QString("%1 (%2 / %3)").arg(item.name, pdf::PDFEstimator::formatCurrency(item.getPrice(m_library.pricing, m_library.markupPercent)), item.unit);
+        QMessageBox::information(this, tr("Add from Library"), tr("The price library has no cost items yet. Add a line with Add Line and type its price, or fill the price library first."));
+        return;
     }
 
-    bool ok = false;
-    const QString name = QInputDialog::getItem(this, tr("Add from Library"), tr("Cost item:"), names, 0, false, &ok);
-    const int index = names.indexOf(name);
-    if (ok && index >= 0)
+    // List of the cost items with a filter, the library has tens to hundreds of them
+    QDialog dialog(this);
+    dialog.setObjectName("worksheetLibraryItemDialog");
+    dialog.setWindowTitle(tr("Add from Library"));
+    QVBoxLayout* layout = new QVBoxLayout(&dialog);
+
+    QLineEdit* filterEdit = new QLineEdit(&dialog);
+    filterEdit->setObjectName("worksheetLibraryFilterEdit");
+    filterEdit->setPlaceholderText(tr("Search the cost items"));
+    filterEdit->setClearButtonEnabled(true);
+    layout->addWidget(filterEdit);
+
+    QListWidget* listWidget = new QListWidget(&dialog);
+    listWidget->setObjectName("worksheetLibraryItemList");
+    std::vector<const pdf::PDFCostItem*> items;
+    for (const pdf::PDFCostItem& item : m_library.items)
     {
-        addLibraryItem(m_library.items[index].id);
+        items.push_back(&item);
+    }
+    std::stable_sort(items.begin(), items.end(), [](const pdf::PDFCostItem* left, const pdf::PDFCostItem* right) { return left->name.compare(right->name, Qt::CaseInsensitive) < 0; });
+    for (const pdf::PDFCostItem* item : items)
+    {
+        const QString text = QString("%1 (%2 / %3)").arg(item->name, pdf::PDFEstimator::formatCurrency(item->getPrice(m_library.pricing, m_library.markupPercent)), item->unit);
+        QListWidgetItem* listItem = new QListWidgetItem(text, listWidget);
+        listItem->setData(Qt::UserRole, item->id);
+        listItem->setData(Qt::UserRole + 1, QString("%1 %2 %3").arg(item->name, item->catalogNumber, item->supplier));
+    }
+    listWidget->setCurrentRow(0);
+    layout->addWidget(listWidget);
+
+    QDialogButtonBox* buttonBox = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    buttonBox->button(QDialogButtonBox::Ok)->setText(tr("Add"));
+    layout->addWidget(buttonBox);
+    connect(buttonBox, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttonBox, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(listWidget, &QListWidget::itemDoubleClicked, &dialog, &QDialog::accept);
+    connect(filterEdit, &QLineEdit::textChanged, &dialog, [listWidget, buttonBox](const QString& text)
+    {
+        // All words of the filter must be in the name, the catalog number or the supplier
+        const QStringList words = text.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        int firstVisible = -1;
+        for (int i = 0; i < listWidget->count(); ++i)
+        {
+            QListWidgetItem* listItem = listWidget->item(i);
+            const QString itemText = listItem->data(Qt::UserRole + 1).toString();
+            const bool isVisible = std::all_of(words.cbegin(), words.cend(), [&itemText](const QString& word) { return itemText.contains(word, Qt::CaseInsensitive); });
+            listItem->setHidden(!isVisible);
+            if (isVisible && firstVisible < 0)
+            {
+                firstVisible = i;
+            }
+        }
+
+        if (!listWidget->currentItem() || listWidget->currentItem()->isHidden())
+        {
+            listWidget->setCurrentRow(firstVisible);
+        }
+        buttonBox->button(QDialogButtonBox::Ok)->setEnabled(firstVisible >= 0);
+    });
+    dialog.resize(pdf::PDFWidgetUtils::scaleDPI(this, QSize(460, 420)));
+    filterEdit->setFocus();
+
+    if (dialog.exec() != QDialog::Accepted || !listWidget->currentItem() || listWidget->currentItem()->isHidden())
+    {
+        return;
+    }
+
+    // The new line is shown with the cursor in its quantity
+    const QString id = addLibraryItem(listWidget->currentItem()->data(Qt::UserRole).toString());
+    if (!id.isEmpty())
+    {
+        selectRow(-1, id);
     }
 }
 
@@ -1570,12 +1728,24 @@ QString PDFEstimateWorksheetDialog::getDefaultExportFileName(const QString& suff
 
 void PDFEstimateWorksheetDialog::onExportXlsx()
 {
-    const QString fileName = QFileDialog::getSaveFileName(this, tr("Export Worksheet to Excel"), getDefaultExportFileName(tr(" Bid") + QStringLiteral(".xlsx")), tr("Excel Workbook (*.xlsx)"));
+    QString fileName = QFileDialog::getSaveFileName(this, tr("Export Worksheet to Excel"), getDefaultExportFileName(tr(" Bid") + QStringLiteral(".xlsx")), tr("Excel Workbook (*.xlsx)"));
+    if (fileName.isEmpty())
+    {
+        return;
+    }
+    if (QFileInfo(fileName).suffix().isEmpty())
+    {
+        fileName += QStringLiteral(".xlsx");
+    }
+
     QString errorMessage;
-    if (!fileName.isEmpty() && !exportXlsx(fileName, &errorMessage))
+    if (!exportXlsx(fileName, &errorMessage))
     {
         QMessageBox::critical(this, tr("Export Worksheet to Excel"), errorMessage);
+        return;
     }
+
+    pdf::PDFWidgetUtils::showWrittenFile(this, tr("Export Worksheet to Excel"), fileName);
 }
 
 void PDFEstimateWorksheetDialog::onExportProposal()
@@ -1600,20 +1770,29 @@ void PDFEstimateWorksheetDialog::onExportProposal()
         }
     }
 
-    const QString fileName = QFileDialog::getSaveFileName(this, tr("Proposal Letter"), getDefaultExportFileName(tr(" Proposal") + QStringLiteral(".pdf")), tr("Portable Document Format (*.pdf)"));
+    QString fileName = QFileDialog::getSaveFileName(this, tr("Proposal Letter"), getDefaultExportFileName(tr(" Proposal") + QStringLiteral(".pdf")), tr("Portable Document Format (*.pdf)"));
     if (fileName.isEmpty())
     {
         return;
     }
+    if (QFileInfo(fileName).suffix().isEmpty())
+    {
+        fileName += QStringLiteral(".pdf");
+    }
+
     QString errorMessage;
     if (!exportProposal(fileName, &errorMessage, draft))
     {
         QMessageBox::critical(this, tr("Proposal Letter"), errorMessage);
+        return;
     }
-    else if (!draft)
+
+    if (!draft)
     {
         recordSentQuote(QDate::currentDate());
     }
+
+    pdf::PDFWidgetUtils::showWrittenFile(this, draft ? tr("Draft of the Proposal Letter") : tr("Proposal Letter"), fileName);
 }
 
 }   // namespace pdfviewer

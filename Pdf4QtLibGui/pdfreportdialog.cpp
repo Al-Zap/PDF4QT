@@ -780,7 +780,10 @@ void PDFReportDialog::onExport(const QString& suffix, const QString& filter)
     if (!exportReport(fileName, &errorMessage))
     {
         QMessageBox::critical(this, tr("Export Report"), errorMessage);
+        return;
     }
+
+    pdf::PDFWidgetUtils::showWrittenFile(this, tr("Export Report"), fileName);
 }
 
 void PDFReportDialog::updatePreview()

@@ -73,6 +73,12 @@ public:
 
     virtual void accept() override;
 
+    /// Returns true, if the library or the choice of its file were changed in the dialog
+    bool isModified() const;
+
+    /// Asks to keep the changes, when there are any (Escape, Cancel, close button)
+    virtual void reject() override;
+
     /// Adds a new cost item and returns its id
     QString addItem(const QString& name = QString(), pdf::PDFCostCategory category = pdf::PDFCostCategory::Material, const QString& unit = QString(), pdf::PDFReal unitCost = 0.0);
 
@@ -88,9 +94,17 @@ public:
     /// Selects the assembly (and shows the page of the assemblies)
     void selectAssembly(const QString& id);
 
-    /// Shows the assembly of the line of the estimate. A line without an assembly
-    /// gets a new assembly for its takeoff item (count, length or area in its unit).
-    void showEstimateLine(const pdf::PDFEstimateLine& line);
+    /// Shows the assembly of the line of the estimate with the item of the line selected.
+    /// A line without an assembly gets a new assembly for its takeoff item (count, length
+    /// or area in its unit).
+    /// \param line Line of the estimate
+    /// \param showPrice Show the cost item of the line on the page of the cost items,
+    ///        ready for its price to be typed
+    void showEstimateLine(const pdf::PDFEstimateLine& line, bool showPrice = false);
+
+    /// Shows the cost item on the page of the cost items with the focus in its unit cost.
+    /// Returns false, if the library has no such item.
+    bool selectItem(const QString& itemId);
 
     /// Adds the cost item to the selected assembly
     void addComponent(const QString& itemId, pdf::PDFReal quantity = 1.0);
@@ -165,11 +179,17 @@ public:
     QComboBox* getDefaultCrewComboBox() const { return m_defaultCrewComboBox; }
     QCheckBox* getOldPricesCheckBox() const { return m_oldPricesCheckBox; }
     QSpinBox* getOldPricesDaysSpinBox() const { return m_oldPricesDaysSpinBox; }
+    QLineEdit* getItemsFilterEdit() const { return m_itemsFilterEdit; }
+    QLineEdit* getAssembliesFilterEdit() const { return m_assembliesFilterEdit; }
+
+protected:
+    virtual void keyPressEvent(QKeyEvent* event) override;
 
 private:
     pdf::PDFAssembly* getSelectedAssemblyMutable();
     void updateItemsTable();
     void updateAssembliesList();
+    void updateAssembliesFilter(bool selectVisible);
     void updateAssemblyEditor();
     void updateComponentsTable();
     void updateUnitPrice();
@@ -199,6 +219,7 @@ private:
     void onExportClicked();
 
     pdf::PDFEstimateLibrary m_library;
+    pdf::PDFEstimateLibrary m_originalLibrary;  ///< Library as the dialog was opened
     bool m_updating = false;
 
     QTabWidget* m_tabWidget = nullptr;
@@ -239,6 +260,8 @@ private:
     QComboBox* m_defaultCrewComboBox = nullptr;
     QCheckBox* m_oldPricesCheckBox = nullptr;
     QSpinBox* m_oldPricesDaysSpinBox = nullptr;
+    QLineEdit* m_itemsFilterEdit = nullptr;
+    QLineEdit* m_assembliesFilterEdit = nullptr;
     std::set<QString> m_pricedItemIds;  ///< Items, whose price was set in this dialog
 };
 
