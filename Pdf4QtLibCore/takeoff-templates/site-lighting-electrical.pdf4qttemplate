@@ -43,6 +43,11 @@
                         "value": "25",
                         "unit": "ft",
                         "choices": [
+                            "10",
+                            "12",
+                            "14",
+                            "16",
+                            "18",
                             "20",
                             "25",
                             "30"
@@ -1151,6 +1156,51 @@
     "priceLibrary": {
         "items": [
             {
+                "id": "starter-item-pole10",
+                "name": "Square steel pole, 10 ft",
+                "category": "material",
+                "unit": "ea",
+                "placeholder": true,
+                "unitCost": 450,
+                "laborHours": 1.0
+            },
+            {
+                "id": "starter-item-pole12",
+                "name": "Square steel pole, 12 ft",
+                "category": "material",
+                "unit": "ea",
+                "placeholder": true,
+                "unitCost": 525,
+                "laborHours": 1.0
+            },
+            {
+                "id": "starter-item-pole14",
+                "name": "Square steel pole, 14 ft",
+                "category": "material",
+                "unit": "ea",
+                "placeholder": true,
+                "unitCost": 600,
+                "laborHours": 1.25
+            },
+            {
+                "id": "starter-item-pole16",
+                "name": "Square steel pole, 16 ft",
+                "category": "material",
+                "unit": "ea",
+                "placeholder": true,
+                "unitCost": 700,
+                "laborHours": 1.25
+            },
+            {
+                "id": "starter-item-pole18",
+                "name": "Square steel pole, 18 ft",
+                "category": "material",
+                "unit": "ea",
+                "placeholder": true,
+                "unitCost": 800,
+                "laborHours": 1.5
+            },
+            {
                 "id": "starter-item-pole20",
                 "name": "Square steel pole, 20 ft",
                 "category": "material",
@@ -1732,9 +1782,34 @@
                 "unit": "",
                 "components": [
                     {
+                        "item": "starter-item-pole10",
+                        "quantity": 1.0,
+                        "formula": "If([Pole Height] < 10, Error(\"No price for a pole under 10 ft\"), If([Pole Height] <= 10, 1, 0))"
+                    },
+                    {
+                        "item": "starter-item-pole12",
+                        "quantity": 1.0,
+                        "formula": "If([Pole Height] > 10 and [Pole Height] <= 12, 1, 0)"
+                    },
+                    {
+                        "item": "starter-item-pole14",
+                        "quantity": 1.0,
+                        "formula": "If([Pole Height] > 12 and [Pole Height] <= 14, 1, 0)"
+                    },
+                    {
+                        "item": "starter-item-pole16",
+                        "quantity": 1.0,
+                        "formula": "If([Pole Height] > 14 and [Pole Height] <= 16, 1, 0)"
+                    },
+                    {
+                        "item": "starter-item-pole18",
+                        "quantity": 1.0,
+                        "formula": "If([Pole Height] > 16 and [Pole Height] <= 18, 1, 0)"
+                    },
+                    {
                         "item": "starter-item-pole20",
                         "quantity": 1.0,
-                        "formula": "If([Pole Height] <= 20, 1, 0)"
+                        "formula": "If([Pole Height] > 18 and [Pole Height] <= 20, 1, 0)"
                     },
                     {
                         "item": "starter-item-pole25",
