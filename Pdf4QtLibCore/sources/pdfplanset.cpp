@@ -281,6 +281,27 @@ void PDFPlanSetJob::setInputs(const QString& itemId, const PDFTakeoffPropertyLis
     }
 }
 
+QString PDFPlanSetJob::getLabelKey(const QString& label)
+{
+    return QStringLiteral("label:") + label.trimmed().toLower();
+}
+
+void PDFPlanSetJob::applyLabelValues(PDFMarkupsListItems& markups) const
+{
+    if (inputs.empty())
+    {
+        return;
+    }
+
+    for (PDFMarkupsListItem& markup : markups)
+    {
+        if (markup.takeoffItemId.isEmpty() && !markup.takeoffProperties.empty())
+        {
+            markup.takeoffProperties = getJobProperties(getLabelKey(markup.getLabel()), markup.takeoffProperties);
+        }
+    }
+}
+
 PDFTakeoffPropertyList PDFPlanSetJob::getJobProperties(const QString& itemId, const PDFTakeoffPropertyList& itemProperties) const
 {
     PDFTakeoffPropertyList properties = itemProperties;

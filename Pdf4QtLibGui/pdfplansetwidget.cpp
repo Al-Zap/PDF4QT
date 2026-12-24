@@ -1297,6 +1297,7 @@ pdf::PDFMarkupsListItems PDFPlanSetWidget::getPricedMarkups(const pdf::PDFEstima
 {
     pdf::PDFMarkupsListItems markups = pdf::PDFEstimator::getPricedMarkups(m_markups);
     pdf::PDFEstimator::applyAssemblyItemProperties(library, pdf::PDFTakeoffItemLibrary::load(m_takeoffItemLibraryFileName), markups);
+    m_planSet.getJob().applyLabelValues(markups);
     return markups;
 }
 
@@ -1423,6 +1424,13 @@ QString PDFPlanSetWidget::getSelectedJobItemId() const
 
 pdf::PDFTakeoffPropertyList PDFPlanSetWidget::getJobItemProperties(const QString& itemId) const
 {
+    // Label priced by the takeoff item of its assembly
+    auto labelIt = m_labelProperties.find(itemId);
+    if (labelIt != m_labelProperties.cend())
+    {
+        return labelIt->second;
+    }
+
     const pdf::PDFPlanSetJob job = m_planSet.getJob();
     if (const pdf::PDFTakeoffItem* item = job.findItem(itemId))
     {
@@ -1682,6 +1690,69 @@ void PDFPlanSetWidget::rebuildJob()
             selectedItem = treeItem;
         }
     }
+    // Labels without a takeoff item, priced by an assembly with the properties of its
+    // item (fixture types counted by Find Similar and priced as Pole Light): the job
+    // values give each label its own values (pole height, fixture), so the types are
+    // not all priced with the values of the item
+    m_labelProperties.clear();
+    if (m_estimatingEnabled)
+    {
+        pdf::PDFMarkupsListItems labelMarkups = m_markups;
+        pdf::PDFEstimator::applyAssemblyItemProperties(pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName), pdf::PDFTakeoffItemLibrary::load(m_takeoffItemLibraryFileName), labelMarkups);
+
+        struct LabelTotals
+        {
+            QString label;
+            int count = 0;
+            std::set<int> files;
+        };
+        std::map<QString, LabelTotals> labelTotals;
+        for (size_t i = 0; i < labelMarkups.size(); ++i)
+        {
+            const pdf::PDFMarkupsListItem& markup = labelMarkups[i];
+            if (!markup.takeoffItemId.isEmpty() || markup.takeoffProperties.empty() || markup.kind != pdf::PDFMarkupKind::Count || !pdf::PDFEstimator::isPriced(markup))
+            {
+                continue;
+            }
+
+            const QString key = pdf::PDFPlanSetJob::getLabelKey(markup.getLabel());
+            LabelTotals& totalsOfLabel = labelTotals[key];
+            totalsOfLabel.label = markup.getLabel().trimmed();
+            totalsOfLabel.count += markup.multiplier;
+            if (i < m_markupFileIndices.size())
+            {
+                totalsOfLabel.files.insert(m_markupFileIndices[i]);
+            }
+            m_labelProperties.emplace(key, markup.takeoffProperties);
+        }
+
+        for (const auto& [key, totalsOfLabel] : labelTotals)
+        {
+            QStringList jobValues;
+            for (const pdf::PDFTakeoffProperty& input : job.getInputs(key))
+            {
+                jobValues << QStringLiteral("%1 = %2").arg(input.name, input.value);
+            }
+
+            QTreeWidgetItem* treeItem = new QTreeWidgetItem(m_jobTree, { totalsOfLabel.label,
+                                                                         pdf::PDFTakeoffItems::getKindName(pdf::PDFTakeoffItemKind::Count),
+                                                                         tr("%n ea", nullptr, totalsOfLabel.count),
+                                                                         QString::number(totalsOfLabel.files.size()),
+                                                                         jobValues.join(QStringLiteral("; ")) });
+            treeItem->setData(0, JobItemIdRole, key);
+            treeItem->setTextAlignment(2, Qt::AlignRight | Qt::AlignVCenter);
+            treeItem->setTextAlignment(3, Qt::AlignRight | Qt::AlignVCenter);
+            for (int column = 0; column < m_jobTree->columnCount(); ++column)
+            {
+                treeItem->setToolTip(column, tr("The markups have no takeoff item, they are priced by the assembly of the label with the values of its takeoff item. Job Values set the values of this label (pole height, fixture...)."));
+            }
+            if (key == selectedId)
+            {
+                selectedItem = treeItem;
+            }
+        }
+    }
+
     if (selectedItem)
     {
         m_jobTree->setCurrentItem(selectedItem);

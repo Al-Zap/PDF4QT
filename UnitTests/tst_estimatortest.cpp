@@ -48,6 +48,7 @@
 #include <QAction>
 #include <QTableView>
 #include <QTreeView>
+#include <QTreeWidget>
 #include <QLineEdit>
 #include <QCheckBox>
 #include <QClipboard>
@@ -812,6 +813,36 @@ void EstimatorTest::guideOfNewUser()
         QTest::qWait(200);
         QVERIFY(window->grab().save(screenshotFileName.arg("priced")));
     }
+
+    // The label priced by the item of its assembly is a row of the job, its job values
+    // give the poles their own height (the depth of the base), not the height of the item
+    pdfviewer::PDFPlanSetWidget* planSetWidget = window->getPlanSetWidget();
+    const QString labelKey = pdf::PDFPlanSetJob::getLabelKey("Poles");
+    QCOMPARE(labelKey, QString("label:poles"));
+    QList<QTreeWidgetItem*> labelRows = planSetWidget->getJobTree()->findItems("Poles", Qt::MatchExactly);
+    QCOMPARE(labelRows.size(), 1);
+    QCOMPARE(labelRows.front()->data(0, pdfviewer::PDFPlanSetWidget::JobItemIdRole).toString(), labelKey);
+    QCOMPARE(labelRows.front()->text(2), QString("3 ea"));
+    const pdf::PDFReal defaultTotal = window->getEstimate().total;
+    pdf::PDFPlanSetJob job = planSetWidget->getJob();
+    job.setInputs(labelKey, { pdf::PDFTakeoffProperty{ "Pole Height", "30" } });
+    planSetWidget->setJob(job);
+    window->updateEstimate();
+    QVERIFY(window->getEstimate().total > defaultTotal);
+    QCOMPARE(window->getEstimate().formulaErrorCount, 0);
+    labelRows = planSetWidget->getJobTree()->findItems("Poles", Qt::MatchExactly);
+    QCOMPARE(labelRows.size(), 1);
+    QCOMPARE(labelRows.front()->text(4), QString("Pole Height = 30"));
+
+    // Stored in the set file of the job
+    const pdf::PDFPlanSetJob readJob = pdf::PDFPlanSetJob::fromJson(job.toJson());
+    QCOMPARE(readJob.getInputs(labelKey).size(), size_t(1));
+
+    // Without the job values the poles are priced with the values of the item again
+    job.setInputs(labelKey, {});
+    planSetWidget->setJob(job);
+    window->updateEstimate();
+    QVERIFY(qAbs(window->getEstimate().total - defaultTotal) < 0.005);
 }
 
 void EstimatorTest::stepsAndEstimateTree()

@@ -309,6 +309,7 @@ private:
     pdf::PDFPlanSetSheets m_sheets;
     pdf::PDFMarkupsListItems m_markups;
     std::vector<int> m_markupFileIndices;
+    std::map<QString, pdf::PDFTakeoffPropertyList> m_labelProperties;   ///< Properties of the labels priced by the item of their assembly (key PDFPlanSetJob::getLabelKey), see rebuildJob
 
     /// Reads the sheet numbers of the title blocks of the files in the background
     void startReadingTitleBlocks(std::vector<std::pair<QByteArray, QString>> files);
