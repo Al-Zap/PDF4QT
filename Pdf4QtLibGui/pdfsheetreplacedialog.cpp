@@ -345,6 +345,7 @@ void PDFSheetReplaceDialog::fillTable()
             comboBox->addItem(revisionText, qlonglong(revisionRow));
         }
         connect(comboBox, &QComboBox::currentIndexChanged, this, &PDFSheetReplaceDialog::updateUi);
+        pdf::PDFWidgetUtils::ignoreWheelWithoutFocus(comboBox);
         m_table->setCellWidget(row, 1, comboBox);
 
         const pdf::PDFPage* page = catalog->getPage(row);

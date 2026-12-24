@@ -126,6 +126,10 @@ public:
     /// Jobs and PDF files opened or saved recently, the newest first
     QStringList getRecentFiles() const;
 
+    /// Returns the directory offered by Open: the directory of the job opened last,
+    /// otherwise the documents of the user
+    QString getOpenDirectory() const;
+
     /// Adds the file at the top of the recent jobs
     void addRecentFile(const QString& fileName);
 
@@ -153,7 +157,9 @@ public:
     void updateEstimate();
 
     /// Shows the price library (at the assembly of the line of the estimate, if given)
-    void editPriceLibrary(const pdf::PDFEstimateLine* line = nullptr);
+    /// \param line Line of the estimate, or nullptr
+    /// \param showPrice Show the cost item of the line with the focus in its price
+    void editPriceLibrary(const pdf::PDFEstimateLine* line = nullptr, bool showPrice = false);
 
     /// Loads the built-in site lighting and electrical starter library into the price
     /// library and the takeoff items of the user (things the user has are kept, see
@@ -254,6 +260,7 @@ public:
 
 protected:
     virtual void closeEvent(QCloseEvent* event) override;
+    virtual bool eventFilter(QObject* watched, QEvent* event) override;
     virtual void dragEnterEvent(QDragEnterEvent* event) override;
     virtual void dropEvent(QDropEvent* event) override;
 
@@ -321,6 +328,7 @@ private:
     QString m_takeoffItemLibraryFileName;
     pdf::PDFEstimate m_estimate;
     pdf::PDFEstimate m_bidEstimate;     ///< Estimate without the lines excluded in the job details (what is left to be priced)
+    pdf::PDFWorksheetResult m_bidResult; ///< Bid: the estimate with the changes of the job details
     bool m_importWorksheetsPending = false;
 };
 

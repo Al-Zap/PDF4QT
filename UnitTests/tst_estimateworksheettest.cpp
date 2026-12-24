@@ -48,6 +48,10 @@
 #include <QPushButton>
 #include <QTableWidget>
 #include <QDoubleSpinBox>
+#include <QListWidget>
+#include <QMessageBox>
+#include <QScrollBar>
+#include <QTimer>
 #include <QTemporaryDir>
 #include <QStandardItemModel>
 #include <QXmlStreamReader>
@@ -102,6 +106,7 @@ private slots:
     void dialogEdits();
     void dialogRatesJobAlternates();
     void dialogQuoteAndSmallJobs();
+    void dialogKeepsChangesAndPlace();
     void markupsListWidget();
     void accountingLines();
     void accountingFiles();
@@ -1760,6 +1765,151 @@ void EstimateWorksheetTest::dialogEdits()
 
     QLabel* totalLabel = dialog.findChild<QLabel*>("worksheetTotalLabel");
     QVERIFY(totalLabel->text().contains("Base bid"));
+}
+
+void EstimateWorksheetTest::dialogKeepsChangesAndPlace()
+{
+    const PDFEstimateLibrary library = createLibrary();
+    const PDFEstimate estimate = createEstimate(library);
+
+    QString question;
+    auto answer = [&question](QMessageBox::StandardButton button)
+    {
+        question.clear();
+        QTimer::singleShot(0, [&question, button]()
+        {
+            if (QMessageBox* messageBox = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+            {
+                question = messageBox->text();
+                messageBox->button(button)->click();
+            }
+        });
+    };
+
+    // Unchanged job details are closed without a question
+    {
+        pdfviewer::PDFEstimateWorksheetDialog dialog(estimate, PDFEstimateWorksheet(), library, nullptr);
+        dialog.show();
+        QVERIFY(!dialog.isModified());
+        dialog.reject();
+        QVERIFY(!dialog.isVisible());
+        QCOMPARE(dialog.result(), int(QDialog::Rejected));
+    }
+
+    pdfviewer::PDFEstimateWorksheetDialog dialog(estimate, PDFEstimateWorksheet(), library, nullptr);
+    dialog.resize(1000, 520);
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    QTreeView* view = dialog.getView();
+
+    // The line of the estimate is shown and selected (the estimate window opens the job details at it)
+    const int trencher = findRow(dialog.getResult(), "Trencher");
+    QVERIFY(trencher >= 0);
+    QVERIFY(dialog.selectRow(dialog.getResult().rows[trencher].estimateLineIndex));
+    QCOMPARE(view->currentIndex().data(pdfviewer::PDFEstimateWorksheetDialog::RowIndexRole).toInt(), trencher);
+    QVERIFY(!dialog.selectRow(1000));
+    QVERIFY(!dialog.selectRow(-1, "no such line"));
+    QVERIFY(!dialog.isModified());
+
+    // Lines of the library picked from a list with a search
+    QStringList foundItems;
+    int itemCount = 0;
+    QTimer::singleShot(0, [&foundItems, &itemCount]()
+    {
+        QDialog* itemDialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (!itemDialog || itemDialog->objectName() != "worksheetLibraryItemDialog")
+        {
+            return;
+        }
+
+        QListWidget* list = itemDialog->findChild<QListWidget*>("worksheetLibraryItemList");
+        QLineEdit* filterEdit = itemDialog->findChild<QLineEdit*>("worksheetLibraryFilterEdit");
+        itemCount = list->count();
+        filterEdit->setText("ft pole");
+        for (int i = 0; i < list->count(); ++i)
+        {
+            if (!list->item(i)->isHidden())
+            {
+                foundItems << list->item(i)->text();
+            }
+        }
+        QTest::keyClick(filterEdit, Qt::Key_Return);
+    });
+    dialog.findChild<QPushButton*>("worksheetAddFromLibraryButton")->click();
+    QCOMPARE(itemCount, int(library.items.size()));
+    QCOMPARE(foundItems.size(), 1);
+    QVERIFY(foundItems.front().startsWith("Pole, 20 ft ($900.00"));
+    QCOMPARE(dialog.getWorksheet().extraLines.size(), size_t(1));
+    QCOMPARE(dialog.getWorksheet().extraLines[0].description, QString("Pole, 20 ft"));
+    QVERIFY(dialog.isVisible());
+
+    // The new line is selected, its quantity is typed next
+    const pdf::PDFWorksheetRow* currentRow = &dialog.getResult().rows[view->currentIndex().data(pdfviewer::PDFEstimateWorksheetDialog::RowIndexRole).toInt()];
+    QCOMPARE(currentRow->extraLineId, dialog.getWorksheet().extraLines[0].id);
+    QCOMPARE(view->currentIndex().column(), int(pdfviewer::PDFEstimateWorksheetDialog::QuantityColumn));
+    QVERIFY(dialog.isModified());
+
+    // A long worksheet stays at its place, when a line is changed
+    for (int i = 0; i < 60; ++i)
+    {
+        dialog.addLibraryItem("pole");
+    }
+    QTRY_VERIFY(view->verticalScrollBar()->maximum() > 0);
+    const int position = view->verticalScrollBar()->maximum() / 2;
+    view->verticalScrollBar()->setValue(position);
+    QVERIFY(position > 0);
+    dialog.setQuantity(trencher, 50.0);
+    QCOMPARE(view->verticalScrollBar()->value(), position);
+    QVERIFY(dialog.getResult().rows[trencher].quantityOverridden);
+
+    // Enter confirms a typed text, it does not close the dialog
+    QLineEdit* projectNameEdit = dialog.findChild<QLineEdit*>("worksheetProjectNameEdit");
+    QVERIFY(projectNameEdit);
+    projectNameEdit->setText("Sample Job");
+    QTest::keyClick(projectNameEdit, Qt::Key_Return);
+    QTest::keyClick(view, Qt::Key_Enter);
+    QVERIFY(dialog.isVisible());
+
+    // Escape, Cancel and the close button ask, before the work is dropped
+    answer(QMessageBox::Cancel);
+    QTest::keyClick(&dialog, Qt::Key_Escape);
+    QVERIFY(question.contains("job details have been changed"));
+    QVERIFY(dialog.isVisible());
+    answer(QMessageBox::Cancel);
+    dialog.close();
+    QVERIFY(!question.isEmpty());
+    QVERIFY(dialog.isVisible());
+
+    answer(QMessageBox::Save);
+    dialog.reject();
+    QVERIFY(!question.isEmpty());
+    QVERIFY(!dialog.isVisible());
+    QCOMPARE(dialog.result(), int(QDialog::Accepted));
+    QCOMPARE(dialog.getWorksheet().job.projectName, QString("Sample Job"));
+
+    // Discard
+    pdfviewer::PDFEstimateWorksheetDialog secondDialog(estimate, PDFEstimateWorksheet(), library, nullptr);
+    secondDialog.show();
+    secondDialog.setQuantity(trencher, 50.0);
+    answer(QMessageBox::Discard);
+    secondDialog.reject();
+    QVERIFY(!question.isEmpty());
+    QCOMPARE(secondDialog.result(), int(QDialog::Rejected));
+
+    // Ctrl + Enter accepts
+    pdfviewer::PDFEstimateWorksheetDialog thirdDialog(estimate, PDFEstimateWorksheet(), library, nullptr);
+    thirdDialog.show();
+    QTest::keyClick(thirdDialog.getView(), Qt::Key_Return, Qt::ControlModifier);
+    QVERIFY(!thirdDialog.isVisible());
+    QCOMPARE(thirdDialog.result(), int(QDialog::Accepted));
+
+    // An empty price library has nothing to pick
+    pdfviewer::PDFEstimateWorksheetDialog emptyDialog(PDFEstimate(), PDFEstimateWorksheet(), PDFEstimateLibrary(), nullptr);
+    emptyDialog.show();
+    answer(QMessageBox::Ok);
+    emptyDialog.findChild<QPushButton*>("worksheetAddFromLibraryButton")->click();
+    QVERIFY(question.contains("no cost items"));
+    QVERIFY(emptyDialog.getWorksheet().extraLines.empty());
 }
 
 void EstimateWorksheetTest::dialogQuoteAndSmallJobs()

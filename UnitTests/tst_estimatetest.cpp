@@ -38,6 +38,9 @@
 #include <QPushButton>
 #include <QTabWidget>
 #include <QDoubleSpinBox>
+#include <QMessageBox>
+#include <QWheelEvent>
+#include <QTimer>
 #include <QJsonArray>
 #include <QTemporaryDir>
 #include <QXmlStreamReader>
@@ -90,6 +93,8 @@ private slots:
     void sellPricesAndPlaceholders();
     void rateFileLocation();
     void dialogSellPricesAndPlaceholders();
+    void dialogKeepsTypedPrices();
+    void dialogSearch();
 
 private:
     /// Library: fixture, pole, labor, conduit, wire; assemblies A1 (count) and Trench (per foot)
@@ -1733,6 +1738,199 @@ void EstimateTest::dialogSellPricesAndPlaceholders()
     secondDialog.accept();
     QVERIFY(PDFEstimateLibrary::getChosenLibraryFile().isEmpty());
     QStandardPaths::setTestModeEnabled(false);
+}
+
+void EstimateTest::dialogKeepsTypedPrices()
+{
+    const PDFEstimateLibrary library = createLibrary();
+    pdfviewer::PDFEstimateLibraryDialog dialog(library, nullptr);
+    dialog.getTabWidget()->setCurrentIndex(1);
+    dialog.show();
+    dialog.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&dialog));
+    QVERIFY(!dialog.isModified());
+
+    QTableWidget* items = dialog.getItemsTable();
+    QDoubleSpinBox* costSpinBox = qobject_cast<QDoubleSpinBox*>(items->cellWidget(1, 3));
+    QComboBox* categoryComboBox = qobject_cast<QComboBox*>(items->cellWidget(1, 1));
+    QVERIFY(costSpinBox && categoryComboBox);
+
+    auto sendWheel = [](QWidget* widget)
+    {
+        const QPointF position = widget->rect().center();
+        QWheelEvent event(position, widget->mapToGlobal(position), QPoint(), QPoint(0, 120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(widget, &event);
+    };
+
+    // The wheel over a price or a category scrolls the table: the cursor is over
+    // them all the time, the price library would be changed by looking through it
+    items->setFocus();
+    QVERIFY(!costSpinBox->hasFocus());
+    sendWheel(costSpinBox);
+    sendWheel(categoryComboBox);
+    QCOMPARE(costSpinBox->value(), 900.0);
+    QCOMPARE(categoryComboBox->currentIndex(), int(PDFCostCategory::Material));
+    QVERIFY(!costSpinBox->hasFocus());      // the wheel does not take the focus either
+    QCOMPARE(dialog.getLibrary(), library);
+    QVERIFY(!dialog.isModified());
+
+    // Cancel of an unchanged library closes without a question
+    dialog.reject();
+    QVERIFY(!dialog.isVisible());
+    QCOMPARE(dialog.result(), int(QDialog::Rejected));
+    dialog.show();
+    dialog.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&dialog));
+
+    // A price with the focus is changed by the wheel as usual
+    costSpinBox->setFocus();
+    QTRY_VERIFY(costSpinBox->hasFocus());
+    sendWheel(costSpinBox);
+    QVERIFY(costSpinBox->value() > 900.0);
+    costSpinBox->setValue(950.0);
+    QVERIFY(dialog.isModified());
+
+    // Enter confirms the typed price, it does not close the dialog
+    QTest::keyClick(costSpinBox, Qt::Key_Return);
+    QTest::keyClick(dialog.getItemsFilterEdit(), Qt::Key_Return);
+    QVERIFY(dialog.isVisible());
+    QCOMPARE(dialog.getLibrary().items[1].unitCost, 950.0);
+
+    // Escape / Cancel / the close button ask before the typed prices are dropped
+    QString question;
+    auto answer = [&question](QMessageBox::StandardButton button)
+    {
+        question.clear();
+        QTimer::singleShot(0, [&question, button]()
+        {
+            if (QMessageBox* messageBox = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+            {
+                question = messageBox->text();
+                messageBox->button(button)->click();
+            }
+        });
+    };
+    answer(QMessageBox::Cancel);
+    QTest::keyClick(&dialog, Qt::Key_Escape);
+    QVERIFY(question.contains("price library has been changed"));
+    QVERIFY(dialog.isVisible());
+
+    answer(QMessageBox::Cancel);
+    dialog.close();
+    QVERIFY(question.contains("price library has been changed"));
+    QVERIFY(dialog.isVisible());
+
+    answer(QMessageBox::Save);
+    dialog.reject();
+    QVERIFY(!question.isEmpty());
+    QVERIFY(!dialog.isVisible());
+    QCOMPARE(dialog.result(), int(QDialog::Accepted));
+    QCOMPARE(dialog.getLibrary().items[1].unitCost, 950.0);
+
+    // Discard closes the dialog as cancelled
+    pdfviewer::PDFEstimateLibraryDialog secondDialog(library, nullptr);
+    secondDialog.show();
+    qobject_cast<QDoubleSpinBox*>(secondDialog.getItemsTable()->cellWidget(0, 3))->setValue(700.0);
+    QVERIFY(secondDialog.isModified());
+    answer(QMessageBox::Discard);
+    secondDialog.reject();
+    QVERIFY(!question.isEmpty());
+    QVERIFY(!secondDialog.isVisible());
+    QCOMPARE(secondDialog.result(), int(QDialog::Rejected));
+
+    // Ctrl + Enter accepts from anywhere
+    pdfviewer::PDFEstimateLibraryDialog thirdDialog(library, nullptr);
+    thirdDialog.show();
+    QTest::keyClick(thirdDialog.getItemsFilterEdit(), Qt::Key_Return, Qt::ControlModifier);
+    QVERIFY(!thirdDialog.isVisible());
+    QCOMPARE(thirdDialog.result(), int(QDialog::Accepted));
+}
+
+void EstimateTest::dialogSearch()
+{
+    PDFEstimateLibrary library = createLibrary();
+    library.items[3].catalogNumber = "PVC-100";
+    library.items[4].supplier = "Graybar";
+    library.assemblies[1].aliases = QStringList{ "Conduit Run" };
+    pdfviewer::PDFEstimateLibraryDialog dialog(library, nullptr);
+    dialog.show();
+
+    // Cost items by a part of the name, the catalog number, the supplier or the category
+    QTableWidget* items = dialog.getItemsTable();
+    auto getVisibleItems = [items]()
+    {
+        QStringList names;
+        for (int row = 0; row < items->rowCount(); ++row)
+        {
+            if (!items->isRowHidden(row))
+            {
+                names << items->item(row, 0)->text();
+            }
+        }
+        return names;
+    };
+    QCOMPARE(getVisibleItems().size(), 6);
+    dialog.getItemsFilterEdit()->setText("pole");
+    QCOMPARE(getVisibleItems(), QStringList{ "Pole, 20 ft" });
+    dialog.getItemsFilterEdit()->setText("pvc-1");
+    QCOMPARE(getVisibleItems(), QStringList{ "PVC conduit, 1 in" });
+    dialog.getItemsFilterEdit()->setText("GRAYBAR");
+    QCOMPARE(getVisibleItems(), QStringList{ "THHN #10" });
+    dialog.getItemsFilterEdit()->setText("equipment");
+    QCOMPARE(getVisibleItems(), QStringList{ "Trencher" });
+    dialog.getItemsFilterEdit()->setText("no such item");
+    QVERIFY(getVisibleItems().isEmpty());
+
+    // A new item is shown, the filter does not hide it
+    const QString itemId = dialog.addItem("Photocell", PDFCostCategory::Material, "ea", 25.0);
+    QVERIFY(!itemId.isEmpty());
+    QVERIFY(getVisibleItems().contains("Photocell"));
+
+    // An item is shown with the cursor in its price
+    dialog.getItemsFilterEdit()->setText("pole");
+    QVERIFY(dialog.selectItem("wire"));
+    QCOMPARE(dialog.getTabWidget()->currentIndex(), 1);
+    QVERIFY(dialog.getItemsFilterEdit()->text().isEmpty());
+    QCOMPARE(items->currentRow(), 4);
+    QVERIFY(!items->isRowHidden(4));
+    QVERIFY(!dialog.selectItem("no such id"));
+    QCOMPARE(dialog.getLibrary().items.size(), size_t(7));
+
+    // Assemblies by the name and by the other names they price
+    QListWidget* assemblies = dialog.getAssembliesList();
+    auto getVisibleAssemblies = [assemblies]()
+    {
+        int count = 0;
+        for (int row = 0; row < assemblies->count(); ++row)
+        {
+            count += assemblies->item(row)->isHidden() ? 0 : 1;
+        }
+        return count;
+    };
+    QCOMPARE(getVisibleAssemblies(), 2);
+    QCOMPARE(dialog.getSelectedAssembly()->id, QString("a1"));
+    dialog.getAssembliesFilterEdit()->setText("conduit run");
+    QCOMPARE(getVisibleAssemblies(), 1);
+    QCOMPARE(dialog.getSelectedAssembly()->id, QString("trench"));    // the first found assembly is shown
+    dialog.getAssembliesFilterEdit()->setText("a1");
+    QCOMPARE(getVisibleAssemblies(), 1);
+    QCOMPARE(dialog.getSelectedAssembly()->id, QString("a1"));
+    dialog.getAssembliesFilterEdit()->clear();
+    QCOMPARE(getVisibleAssemblies(), 2);
+
+    // The line of an estimate shows its assembly and its item among the components
+    PDFEstimateLine line;
+    line.assemblyId = "trench";
+    line.itemId = "wire";
+    line.priced = true;
+    dialog.getAssembliesFilterEdit()->setText("a1");
+    dialog.showEstimateLine(line);
+    QCOMPARE(dialog.getSelectedAssembly()->id, QString("trench"));
+    QCOMPARE(dialog.getTabWidget()->currentIndex(), 0);
+    QCOMPARE(dialog.getComponentsTable()->currentRow(), 1);
+    dialog.showEstimateLine(line, true);
+    QCOMPARE(dialog.getTabWidget()->currentIndex(), 1);
+    QCOMPARE(items->currentRow(), 4);
 }
 
 QTEST_MAIN(EstimateTest)

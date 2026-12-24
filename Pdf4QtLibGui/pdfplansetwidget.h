@@ -226,6 +226,14 @@ public:
     /// Shows the estimate worksheet of the job, the changed worksheet is stored in the set
     void onEditWorksheetTriggered();
 
+    /// Returns the job details of a job, which has none yet: the name of the job and
+    /// the own company of the job details accepted last
+    pdf::PDFEstimateWorksheet getDefaultWorksheet() const;
+
+    /// Shows the estimate worksheet of the job with a row selected: the line of the estimate,
+    /// the line added in the job details (by its id) or a line of the small job rules (by its key)
+    void editWorksheet(int estimateLineIndex = -1, const QString& extraLineId = QString(), const QString& rowKey = QString());
+
     /// Asks for the file and writes the bid of the job into an Excel workbook / the proposal
     void onExportBidXlsxTriggered();
     void onExportProposalTriggered();
