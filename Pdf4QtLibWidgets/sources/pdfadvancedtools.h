@@ -36,6 +36,7 @@ class QActionGroup;
 
 namespace pdf
 {
+class PDFDocumentModifier;
 
 /// Tool that creates 'sticky note' annotations. Multiple types of sticky
 /// notes are available, user can select a type of sticky note. When
@@ -72,6 +73,16 @@ private:
 
 public:
     explicit PDFCreateAnnotationTool(PDFDrawWidgetProxy* proxy, QAction* action, QObject* parent);
+
+    /// Called by a tool, which has just drawn a markup. The tool is stopped and the
+    /// markup is selected, so it can be moved, resized or removed right away. When the
+    /// user has chosen to keep drawing (PDFAnnotationStyleSettings::isToolKeptActive),
+    /// the tool stays active for the next markup instead. Returns true, if the tool
+    /// stays active.
+    /// \param tool Tool, which has drawn the markup
+    /// \param proxy Proxy
+    /// \param annotation The new markup
+    static bool finishMarkup(PDFWidgetTool* tool, PDFDrawWidgetProxy* proxy, PDFObjectReference annotation);
 
 protected:
     virtual void updateActions() override;
@@ -140,7 +151,12 @@ private:
     bool m_isPickingTarget = false;
 };
 
-/// Tool that creates free text note without callout line.
+/// Tool that creates a free text note without a callout line (a text box). The outline
+/// of the box follows the cursor, so it is seen where the box will be. A click places a
+/// box, which grows with its text, a drag picks the width of the box (the text is wrapped
+/// in it). The text is typed in place into the box, with the font, size, color and alignment
+/// chosen in a small bar next to it. Ctrl + Enter or a click elsewhere writes the box,
+/// Escape drops it. The style is remembered for the next text box.
 class PDF4QTLIBWIDGETSSHARED_EXPORT PDFCreateFreeTextTool : public PDFCreateAnnotationTool
 {
     Q_OBJECT
@@ -150,15 +166,81 @@ private:
 
 public:
     explicit PDFCreateFreeTextTool(PDFDrawWidgetProxy* proxy, PDFToolManager* toolManager, QAction* action, QObject* parent);
+    virtual ~PDFCreateFreeTextTool() override;
+
+    /// Space between the border of a text box created by the tool and its text
+    static constexpr PDFReal TEXT_MARGIN = 3.0;
+
+    virtual void drawPage(QPainter* painter,
+                          PDFInteger pageIndex,
+                          const PDFPrecompiledPage* compiledPage,
+                          PDFTextLayoutGetter& layoutGetter,
+                          const QTransform& pagePointToDevicePointMatrix,
+                          const PDFColorConvertor& convertor,
+                          QList<PDFRenderError>& errors) const override;
+    virtual void mouseDoubleClickEvent(QWidget* widget, QMouseEvent* event) override;
+    virtual void mouseMoveEvent(QWidget* widget, QMouseEvent* event) override;
+
+    virtual bool cancelPendingInput() override;
+    virtual void commitPendingInput() override { commitText(); }
+    virtual void discardPendingInput() override { cancelText(); }
+
+    /// Starts typing of the text of a new text box. Returns false, if the page does not exist.
+    /// \param pageIndex Page index
+    /// \param pageRectangle Rectangle of the box on the page
+    /// \param isClicked The box was placed by a click (it has the size of its text),
+    ///        otherwise its width is the width of the rectangle
+    bool beginText(PDFInteger pageIndex, const QRectF& pageRectangle, bool isClicked);
+
+    /// Writes the text box being typed (if it has a text)
+    void commitText();
+
+    /// Drops the text box being typed
+    void cancelText();
+
+    /// Returns the editor of the text, or nullptr, if no text is being typed
+    QPlainTextEdit* getEditor() const { return m_editor; }
+
+    /// Returns the bar with the font, size, color and alignment of the text
+    /// being typed, or nullptr, if no text is being typed
+    QWidget* getStyleBar() const { return m_styleBar; }
+
+    /// Returns the rectangle of the text box being typed on its page
+    /// (this is the rectangle of the annotation, which will be written)
+    QRectF getTextBoxRectangle() const;
+
+    /// Returns the rectangle of the outline shown before the text is typed: the box
+    /// following the cursor, or the box being dragged. Invalid rectangle is returned,
+    /// if no outline is shown.
+    /// \param[out] pageIndex Page of the outline
+    QRectF getPreviewRectangle(PDFInteger* pageIndex) const;
+
+    const PDFFreeTextStyle& getStyle() const { return m_style; }
+    void setStyle(const PDFFreeTextStyle& style);
+
+protected:
+    virtual void setActiveImpl(bool active) override;
+    virtual bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
-    bool configureFreeText(QString& text);
     void onRectanglePicked(pdf::PDFInteger pageIndex, QRectF pageRectangle);
+    void onStyleEdited();
+    void updateStyleWidgets();
+    void updateEditorGeometry();
+    void updateClickRectangleSize();
+    void closeEditor();
 
     PDFToolManager* m_toolManager;
     PDFPickTool* m_pickTool;
     PDFFreeTextStyle m_style;
-    bool m_autoResizeToContents = true;
+    QPointer<QPlainTextEdit> m_editor;
+    QPointer<QWidget> m_styleBar;
+    PDFInteger m_pageIndex = -1;    ///< Page of the text box being typed
+    QPointF m_topLeft;              ///< Top left corner of the text box being typed, as it is displayed
+    QSizeF m_draggedSize;           ///< Size of a dragged text box, as it is displayed (invalid for a clicked box)
+    bool m_isMouseOverWidget = false;
+    bool m_isCommitting = false;
+    bool m_isUpdatingWidgets = false;
 };
 
 /// Typewriter tool - click anywhere on a page and type. It is intended
@@ -220,7 +302,10 @@ private:
     PDFReal m_pixelsPerPoint = 1.0;
 };
 
-/// Tool that creates line/polyline/polygon annotations.
+/// Tool that creates line/polyline/polygon annotations. Shift keeps the line
+/// being drawn at a multiple of 45 degrees (a rectangle becomes a square), shapes
+/// of more points are finished by a double click, Enter or the right button,
+/// Backspace removes the last point and Escape drops the shape being drawn.
 class PDF4QTLIBWIDGETSSHARED_EXPORT PDFCreateLineTypeTool : public PDFCreateAnnotationTool
 {
     Q_OBJECT
@@ -247,6 +332,10 @@ public:
 
     virtual void keyPressEvent(QWidget* widget, QKeyEvent* event) override;
     virtual void keyReleaseEvent(QWidget* widget, QKeyEvent* event) override;
+    virtual void mousePressEvent(QWidget* widget, QMouseEvent* event) override;
+    virtual void mouseDoubleClickEvent(QWidget* widget, QMouseEvent* event) override;
+    virtual void mouseMoveEvent(QWidget* widget, QMouseEvent* event) override;
+    virtual bool cancelPendingInput() override;
     virtual void drawPage(QPainter* painter,
                           PDFInteger pageIndex,
                           const PDFPrecompiledPage* compiledPage,
@@ -274,11 +363,38 @@ private:
 
     bool isCloudType() const;
 
+    /// Returns true for the shapes of any number of points (polyline, polygon, cloud)
+    bool isMultiPointType() const;
+
+    /// Returns true for the shapes picked as a rectangle
+    bool isRectangleType() const;
+
+    /// Returns the points picked so far without the points picked twice at one place
+    std::vector<QPointF> getShapePoints() const;
+
+    /// Returns the next point of the shape for a point under the cursor: with the angle
+    /// lock (Shift) the line from the reference point is a multiple of 45 degrees on
+    /// the screen (a rectangle becomes a square), in the orthogonal mode it is horizontal
+    /// or vertical.
+    QPointF getConstrainedPoint(const QPointF& referencePoint, const QPointF& point, bool isAngleLocked) const;
+
+    /// Returns true, if two points of the page are (nearly) at the same place of the screen
+    bool isSamePlace(const QPointF& point1, const QPointF& point2) const;
+
+    void updateAngleLock(Qt::KeyboardModifiers modifiers);
+
+    /// Finishes a shape of more points. Returns false (and says why in the
+    /// status bar), if the shape has too few points.
+    bool finishMultiPointShape();
+
+    /// Writes the document with the new markup and stops the tool (or keeps it for the next markup)
+    void finishModification(PDFDocumentModifier& modifier, PDFObjectReference annotation);
+
     /// Returns the style used, when the user has not chosen any style for the tool yet
     static PDFAnnotationStyle getDefaultStyle(Type type);
 
     /// Creates polygon annotation (optionally revision cloud) from the polygon
-    void createPolygonAnnotation(QPolygonF polygon, PDFReal penWidth, QColor strokeColor, QColor fillColor);
+    void createPolygonAnnotation(QPolygonF polygon, PDFInteger pageIndex, PDFReal penWidth, QColor strokeColor, QColor fillColor);
 
     void onPointPicked(PDFInteger pageIndex, QPointF pagePoint);
     void onRectanglePicked(pdf::PDFInteger pageIndex, QRectF pageRectangle);
@@ -292,9 +408,10 @@ private:
     PDFInteger m_rectPageIndex = 0;
     QRectF m_rectOnPage;
     bool m_orthogonalMode = false;
+    bool m_isAngleLocked = false;
 };
 
-/// Tool that creates ellipse annotation.
+/// Tool that creates ellipse annotation. Shift draws a circle.
 class PDF4QTLIBWIDGETSSHARED_EXPORT PDFCreateEllipseTool : public PDFCreateAnnotationTool
 {
     Q_OBJECT
@@ -305,6 +422,12 @@ private:
 public:
     explicit PDFCreateEllipseTool(PDFDrawWidgetProxy* proxy, PDFToolManager* toolManager, QAction* action, QObject* parent);
 
+    virtual void keyPressEvent(QWidget* widget, QKeyEvent* event) override;
+    virtual void keyReleaseEvent(QWidget* widget, QKeyEvent* event) override;
+    virtual void mousePressEvent(QWidget* widget, QMouseEvent* event) override;
+    virtual void mouseDoubleClickEvent(QWidget* widget, QMouseEvent* event) override;
+    virtual void mouseMoveEvent(QWidget* widget, QMouseEvent* event) override;
+    virtual bool cancelPendingInput() override;
     virtual void drawPage(QPainter* painter,
                           PDFInteger pageIndex,
                           const PDFPrecompiledPage* compiledPage,
@@ -325,14 +448,21 @@ public:
     void setFillColor(const QColor& fillColor);
 
 private:
+    void onPointPicked(pdf::PDFInteger pageIndex, QPointF pagePoint);
     void onRectanglePicked(pdf::PDFInteger pageIndex, QRectF pageRectangle);
     void onStyleChanged(const pdf::PDFAnnotationStyle& style);
+    void updateCircleLock(Qt::KeyboardModifiers modifiers);
 
     PDFToolManager* m_toolManager;
     PDFPickTool* m_pickTool;
     PDFAnnotationStyleManager* m_styleManager;
+    bool m_isCircleLocked = false;
 };
 
+/// Tool that draws by hand. The tool stays active, so more strokes can be drawn
+/// in a row: a stroke started shortly after the previous one on the same page
+/// (a letter, a check mark, a sketch of more lines) is added to the same ink
+/// annotation, a stroke drawn later is a new annotation. Escape stops the tool.
 class PDF4QTLIBWIDGETSSHARED_EXPORT PDFCreateFreehandCurveTool : public PDFCreateAnnotationTool
 {
     Q_OBJECT
@@ -343,6 +473,11 @@ private:
 public:
     explicit PDFCreateFreehandCurveTool(PDFDrawWidgetProxy* proxy, PDFToolManager* toolManager, QAction* action, QObject* parent);
 
+    /// Time in milliseconds, in which the next stroke must be started
+    /// to be added to the ink annotation of the previous stroke
+    static constexpr qint64 STROKE_JOIN_TIME = 3000;
+
+    virtual bool cancelPendingInput() override;
     virtual void drawPage(QPainter* painter, PDFInteger pageIndex,
                           const PDFPrecompiledPage* compiledPage,
                           PDFTextLayoutGetter& layoutGetter,
@@ -351,6 +486,7 @@ public:
                           QList<PDFRenderError>& errors) const override;
 
     virtual void mousePressEvent(QWidget* widget, QMouseEvent* event) override;
+    virtual void mouseDoubleClickEvent(QWidget* widget, QMouseEvent* event) override;
     virtual void mouseReleaseEvent(QWidget* widget, QMouseEvent* event) override;
     virtual void mouseMoveEvent(QWidget* widget, QMouseEvent* event) override;
 
@@ -365,10 +501,23 @@ public:
 private:
     void resetTool();
 
+    /// Writes the drawn stroke into the document. Returns false, if nothing was written.
+    bool createStroke(const QPolygonF& stroke, PDFInteger pageIndex);
+
+    /// Returns true, if a stroke started now on the page is added to the ink annotation of the previous stroke
+    bool canJoinLastStroke(PDFInteger pageIndex) const;
+
     PDFToolManager* m_toolManager;
     PDFAnnotationStyleManager* m_styleManager;
     PDFInteger m_pageIndex;
     std::vector<QPointF> m_pickedPoints;
+    QPoint m_pressPosition;
+    bool m_isStrokeMoved = false;           ///< The mouse was moved since the button was pressed
+    qint64 m_strokeStartTime = 0;           ///< Time of the start of the stroke being drawn
+    PDFObjectReference m_lastAnnotation;    ///< Ink annotation of the last stroke
+    PDFInteger m_lastPageIndex = -1;
+    PDFAnnotationStyle m_lastStyle;
+    qint64 m_lastStrokeTime = 0;            ///< Time of the end of the last stroke (QDateTime::currentMSecsSinceEpoch)
 };
 
 /// Tool that creates 'stamp' annotations. Multiple types of stamps
@@ -390,6 +539,7 @@ public:
                           const PDFColorConvertor& convertor,
                           QList<PDFRenderError>& errors) const override;
 
+    virtual void mouseDoubleClickEvent(QWidget* widget, QMouseEvent* event) override;
     virtual void mouseMoveEvent(QWidget* widget, QMouseEvent* event) override;
 
 protected:

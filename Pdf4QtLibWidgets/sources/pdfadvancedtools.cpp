@@ -29,6 +29,8 @@
 #include "pdfwidgetannotation.h"
 #include "pdfwidgetutils.h"
 #include "pdfcatalog.h"
+#include "pdfannotationmanipulator.h"
+#include "pdflengthentry.h"
 #include "insertpagenumbersdialog.h"
 
 #include <QActionGroup>
@@ -50,9 +52,18 @@
 #include <QVBoxLayout>
 #include <QApplication>
 #include <QSettings>
+#include <QSpinBox>
+#include <QToolButton>
+#include <QHBoxLayout>
+#include <QTextLayout>
+#include <QFile>
+#include <QDateTime>
+#include <QtMath>
 
 #include <limits>
 #include <algorithm>
+#include <array>
+#include <tuple>
 #include <cmath>
 
 #include "pdfdbgheap.h"
@@ -102,6 +113,232 @@ static QBrush getAnnotationFillBrush(const PDFAnnotationStyle& style)
     const QColor color = getAnnotationFillColor(style);
     return QBrush(color.isValid() ? color : QColor(Qt::transparent), Qt::SolidPattern);
 }
+
+/// Functions of the text box tool: the size of a text box of a text
+/// (the same layout of the text as in PDFFreeTextAnnotation::draw)
+/// and the style of the text boxes remembered for the next time.
+class PDFCreateFreeTextToolHelper
+{
+public:
+    PDFCreateFreeTextToolHelper() = delete;
+
+    static constexpr int MINIMAL_FONT_SIZE = 4;
+    static constexpr int MAXIMAL_FONT_SIZE = 144;
+
+    /// Returns the style of the text box used the last time
+    static PDFFreeTextStyle loadStyle()
+    {
+        PDFFreeTextStyle style;
+        const QString styleId = PDFAnnotationStyleSettings::STYLE_TEXT_BOX;
+
+        const QString fontFamily = PDFAnnotationStyleSettings::getValue(styleId, QStringLiteral("fontFamily"), QString()).toString();
+        if (!fontFamily.isEmpty())
+        {
+            style.fontFamily = fontFamily;
+        }
+
+        bool ok = false;
+        const int fontSize = PDFAnnotationStyleSettings::getValue(styleId, QStringLiteral("fontSize"), QVariant()).toInt(&ok);
+        if (ok)
+        {
+            style.fontSize = qBound(MINIMAL_FONT_SIZE, fontSize, MAXIMAL_FONT_SIZE);
+        }
+
+        const QColor textColor(PDFAnnotationStyleSettings::getValue(styleId, QStringLiteral("textColor"), QString()).toString());
+        if (textColor.isValid())
+        {
+            style.textColor = textColor;
+        }
+
+        const QString alignment = PDFAnnotationStyleSettings::getValue(styleId, QStringLiteral("alignment"), QString()).toString();
+        if (alignment == QLatin1String("center"))
+        {
+            style.textAlignment = TextAlignment(Qt::AlignTop | Qt::AlignHCenter);
+        }
+        else if (alignment == QLatin1String("right"))
+        {
+            style.textAlignment = TextAlignment(Qt::AlignTop | Qt::AlignRight);
+        }
+        else
+        {
+            style.textAlignment = TextAlignment(Qt::AlignTop | Qt::AlignLeft);
+        }
+
+        return style;
+    }
+
+    static void saveStyle(const PDFFreeTextStyle& style)
+    {
+        const QString styleId = PDFAnnotationStyleSettings::STYLE_TEXT_BOX;
+        PDFAnnotationStyleSettings::setValue(styleId, QStringLiteral("fontFamily"), style.fontFamily);
+        PDFAnnotationStyleSettings::setValue(styleId, QStringLiteral("fontSize"), qRound(style.fontSize));
+        PDFAnnotationStyleSettings::setValue(styleId, QStringLiteral("textColor"), style.textColor.name(QColor::HexRgb));
+
+        const Qt::Alignment alignment = getHorizontalAlignment(style);
+        PDFAnnotationStyleSettings::setValue(styleId, QStringLiteral("alignment"), alignment == Qt::AlignHCenter ? QStringLiteral("center")
+                                                                                 : alignment == Qt::AlignRight ? QStringLiteral("right")
+                                                                                                               : QStringLiteral("left"));
+    }
+
+    static Qt::Alignment getHorizontalAlignment(const PDFFreeTextStyle& style)
+    {
+        const Qt::Alignment alignment = Qt::Alignment(style.textAlignment) & Qt::AlignHorizontal_Mask;
+        if (alignment.testFlag(Qt::AlignHCenter))
+        {
+            return Qt::AlignHCenter;
+        }
+        if (alignment.testFlag(Qt::AlignRight))
+        {
+            return Qt::AlignRight;
+        }
+        return Qt::AlignLeft;
+    }
+
+    /// Returns the font, by which the text of the text box is drawn
+    /// in the units of the page (see PDFFreeTextAnnotation::draw)
+    static QFont createFont(const PDFFreeTextStyle& style)
+    {
+        QFont font(style.fontFamily);
+        font.setPixelSize(qMax(int(style.fontSize), 1));
+        return font;
+    }
+
+    static QTextOption createTextOption(const PDFFreeTextStyle& style)
+    {
+        QTextOption option(Qt::AlignTop | getHorizontalAlignment(style));
+        option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+        option.setUseDesignMetrics(true);
+        return option;
+    }
+
+    /// Returns the size of the text drawn by the style in the units of the page
+    /// \param style Style
+    /// \param text Text
+    /// \param wrapWidth Width, in which the text is wrapped (zero or less, if it is not wrapped)
+    static QSizeF getTextSize(const PDFFreeTextStyle& style, const QString& text, PDFReal wrapWidth)
+    {
+        // The lines are laid out as QPainter::drawText lays them out
+        QString layoutText = text.isEmpty() ? QStringLiteral(" ") : text;
+        layoutText.replace(QLatin1Char('\n'), QChar::LineSeparator);
+
+        const QFont font = createFont(style);
+        const PDFReal leading = QFontMetricsF(font).leading();
+        const PDFReal lineWidth = wrapWidth > 0.0 ? wrapWidth : 1.0e6;
+
+        QTextLayout layout(layoutText, font);
+        layout.setTextOption(createTextOption(style));
+        layout.beginLayout();
+
+        PDFReal width = 0.0;
+        PDFReal height = -leading;
+        while (true)
+        {
+            QTextLine line = layout.createLine();
+            if (!line.isValid())
+            {
+                break;
+            }
+
+            line.setLineWidth(lineWidth);
+            height = std::ceil(height + leading);
+            line.setPosition(QPointF(0.0, height));
+            height += line.ascent() + line.descent();
+            width = qMax(width, line.naturalTextWidth());
+        }
+
+        layout.endLayout();
+        return QSizeF(width, qMax(height, 0.0));
+    }
+
+    /// Returns the smallest width of a dragged text box
+    static PDFReal getMinimalBoxWidth(const PDFFreeTextStyle& style)
+    {
+        return 2.0 * PDFCreateFreeTextTool::TEXT_MARGIN + qMax(int(style.fontSize), 1);
+    }
+
+    /// Returns the size of the text box of a text, as it is displayed.
+    /// \param style Style
+    /// \param text Text of the box
+    /// \param draggedSize Size of the box dragged by the user: its width is kept and the
+    ///        text is wrapped in it, the box is as high as the text at least. An invalid
+    ///        size means a box placed by a click, which has the size of its text.
+    static QSizeF getBoxSize(const PDFFreeTextStyle& style, const QString& text, QSizeF draggedSize)
+    {
+        const PDFReal margin = PDFCreateFreeTextTool::TEXT_MARGIN;
+
+        if (draggedSize.isValid())
+        {
+            const PDFReal width = qMax(draggedSize.width(), getMinimalBoxWidth(style));
+            const QSizeF textSize = getTextSize(style, text, width - 2.0 * margin);
+            return QSizeF(width, qMax(draggedSize.height(), std::ceil(textSize.height() + 2.0 * margin)));
+        }
+
+        // One more unit of the width, so the longest line is not wrapped because of rounding
+        const QSizeF textSize = getTextSize(style, text, 0.0);
+        return QSizeF(std::ceil(textSize.width() + 1.0 + 2.0 * margin), std::ceil(textSize.height() + 2.0 * margin));
+    }
+
+    /// Returns the size of the rectangle on the page, as it is displayed
+    static QSizeF getDisplayedSize(const QRectF& pageRectangle, PageRotation rotation)
+    {
+        const bool isTransposed = rotation == PageRotation::Rotate90 || rotation == PageRotation::Rotate270;
+        return isTransposed ? pageRectangle.size().transposed() : pageRectangle.size();
+    }
+
+    /// Draws the text of a text box into the box, as PDFFreeTextAnnotation::draw
+    /// draws it (the painter draws in the coordinates of the page)
+    static void drawText(QPainter* painter, const QRectF& pageRectangle, PageRotation rotation, const PDFFreeTextStyle& style, const QString& text)
+    {
+        const QSizeF size = getDisplayedSize(pageRectangle, rotation);
+        const PDFReal margin = PDFFreeTextAnnotation::getEffectiveTextMargin(PDFCreateFreeTextTool::TEXT_MARGIN, size);
+
+        painter->save();
+        painter->setFont(createFont(style));
+        painter->translate(PDFPage::getDisplayedTopLeft(pageRectangle, rotation));
+        if (rotation != PageRotation::None)
+        {
+            painter->setWorldTransform(PDFPage::getUprightMatrix(rotation), true);
+        }
+        painter->scale(1.0, -1.0);
+        painter->drawText(QRectF(margin, margin, size.width() - 2.0 * margin, size.height() - 2.0 * margin), text, createTextOption(style));
+        painter->restore();
+    }
+};
+
+/// Functions shared by the tools drawing the shapes
+class PDFCreateShapeToolHelper
+{
+public:
+    PDFCreateShapeToolHelper() = delete;
+
+    /// Returns the corner of a square with the opposite corner in the reference
+    /// point, the longer side of the rectangle to the point is taken for both sides
+    static QPointF getSquareCorner(const QPointF& referencePoint, const QPointF& point)
+    {
+        const QPointF vector = point - referencePoint;
+        const PDFReal side = qMax(qAbs(vector.x()), qAbs(vector.y()));
+        return referencePoint + QPointF(vector.x() < 0.0 ? -side : side, vector.y() < 0.0 ? -side : side);
+    }
+
+    /// Returns true, if the two points of the page are at the same place of the screen
+    /// (points less than two pixels apart can't be told apart)
+    static bool isSamePlace(PDFDrawWidgetProxy* proxy, PDFInteger pageIndex, const QPointF& point1, const QPointF& point2)
+    {
+        if (point1 == point2)
+        {
+            return true;
+        }
+
+        const PDFWidgetSnapshot snapshot = proxy->getSnapshot();
+        const PDFWidgetSnapshot::SnapshotItem* item = snapshot.getPageSnapshot(pageIndex);
+        if (!item)
+        {
+            return false;
+        }
+
+        return QLineF(item->pageToDeviceMatrix.map(point1), item->pageToDeviceMatrix.map(point2)).length() < 2.0;
+    }
+};
 
 PDFCreateStickyNoteTool::PDFCreateStickyNoteTool(PDFDrawWidgetProxy* proxy, PDFToolManager* toolManager, QActionGroup* actionGroup, QObject* parent) :
     BaseClass(proxy, parent),
@@ -405,119 +642,763 @@ void PDFCreateInDocumentHyperlinkTool::resetPendingLink()
 PDFCreateFreeTextTool::PDFCreateFreeTextTool(PDFDrawWidgetProxy* proxy, PDFToolManager* toolManager, QAction* action, QObject* parent) :
     BaseClass(proxy, action, parent),
     m_toolManager(toolManager),
-    m_pickTool(nullptr)
+    m_pickTool(nullptr),
+    m_style(PDFCreateFreeTextToolHelper::loadStyle())
 {
     m_pickTool = new PDFPickTool(proxy, PDFPickTool::Mode::Rectangles, this);
     m_pickTool->setSnapToAnnotations(true);
 
-    // A click places the text box at the clicked point (the box grows with the text,
-    // see m_autoResizeToContents), a drag picks the size of the box
-    m_pickTool->setClickRectangleSize(QSizeF(180.0, 36.0));
+    // The outline of the text box is drawn by this tool
+    m_pickTool->setDrawSelectionRectangle(false);
     addTool(m_pickTool);
     connect(m_pickTool, &PDFPickTool::rectanglePicked, this, &PDFCreateFreeTextTool::onRectanglePicked);
+    connect(proxy, &PDFDrawWidgetProxy::drawSpaceChanged, this, &PDFCreateFreeTextTool::updateEditorGeometry);
 
+    // A click places the text box at the clicked point (the box has
+    // the size of its text), a drag picks the width of the box
+    updateClickRectangleSize();
     updateActions();
 }
 
-bool PDFCreateFreeTextTool::configureFreeText(QString& text)
+PDFCreateFreeTextTool::~PDFCreateFreeTextTool()
 {
-    QDialog dialog(getProxy()->getWidget());
-    dialog.setWindowTitle(tr("Free text annotation"));
-
-    QVBoxLayout* rootLayout = new QVBoxLayout(&dialog);
-    QFormLayout* formLayout = new QFormLayout();
-
-    QTextEdit* textEdit = new QTextEdit(text, &dialog);
-    textEdit->setMinimumHeight(140);
-
-    QFontComboBox* fontCombo = new QFontComboBox(&dialog);
-    if (!m_style.fontFamily.isEmpty())
-    {
-        fontCombo->setCurrentFont(QFont(m_style.fontFamily));
-    }
-
-    QDoubleSpinBox* fontSizeSpinBox = new QDoubleSpinBox(&dialog);
-    fontSizeSpinBox->setRange(1.0, 512.0);
-    fontSizeSpinBox->setDecimals(1);
-    fontSizeSpinBox->setValue(m_style.fontSize);
-
-    QPushButton* colorButton = new QPushButton(tr("Select"), &dialog);
-    auto updateColorButton = [colorButton](const QColor& color)
-    {
-        const QColor effectiveColor = color.isValid() ? color : QColor(Qt::black);
-        colorButton->setText(effectiveColor.name(QColor::HexRgb));
-        colorButton->setStyleSheet(QString("background-color: %1;").arg(effectiveColor.name(QColor::HexRgb)));
-    };
-    updateColorButton(m_style.textColor);
-
-    QComboBox* alignmentCombo = new QComboBox(&dialog);
-    alignmentCombo->addItem(tr("Left"), static_cast<int>(Qt::AlignLeft));
-    alignmentCombo->addItem(tr("Center"), static_cast<int>(Qt::AlignHCenter));
-    alignmentCombo->addItem(tr("Right"), static_cast<int>(Qt::AlignRight));
-
-    const Qt::Alignment horizontalAlignment = Qt::Alignment(m_style.textAlignment) & Qt::AlignHorizontal_Mask;
-    int alignmentIndex = alignmentCombo->findData(static_cast<int>(horizontalAlignment));
-    if (alignmentIndex < 0)
-    {
-        alignmentIndex = 0;
-    }
-    alignmentCombo->setCurrentIndex(alignmentIndex);
-
-    QCheckBox* autoResizeCheckBox = new QCheckBox(tr("Automatically expand annotation to fit text"), &dialog);
-    autoResizeCheckBox->setChecked(m_autoResizeToContents);
-
-    formLayout->addRow(tr("Text:"), textEdit);
-    formLayout->addRow(tr("Font:"), fontCombo);
-    formLayout->addRow(tr("Size:"), fontSizeSpinBox);
-    formLayout->addRow(tr("Color:"), colorButton);
-    formLayout->addRow(tr("Alignment:"), alignmentCombo);
-    formLayout->addRow(QString(), autoResizeCheckBox);
-    rootLayout->addLayout(formLayout);
-
-    QDialogButtonBox* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-    rootLayout->addWidget(buttons);
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-
-    QColor selectedColor = m_style.textColor;
-    connect(colorButton, &QPushButton::clicked, &dialog, [&dialog, &selectedColor, updateColorButton]()
-    {
-        QColor color = QColorDialog::getColor(selectedColor, &dialog, QObject::tr("Text color"));
-        if (color.isValid())
-        {
-            selectedColor = color;
-            updateColorButton(selectedColor);
-        }
-    });
-
-    if (dialog.exec() != QDialog::Accepted)
-    {
-        return false;
-    }
-
-    text = textEdit->toPlainText();
-    m_style.fontFamily = fontCombo->currentFont().family();
-    m_style.fontSize = fontSizeSpinBox->value();
-    m_style.textColor = selectedColor.isValid() ? selectedColor : QColor(Qt::black);
-    m_style.textAlignment = TextAlignment(Qt::AlignTop | Qt::Alignment(alignmentCombo->currentData().toInt()));
-    m_autoResizeToContents = autoResizeCheckBox->isChecked();
-
-    return !text.trimmed().isEmpty();
+    closeEditor();
 }
 
-void PDFCreateFreeTextTool::onRectanglePicked(PDFInteger pageIndex, QRectF pageRectangle)
+void PDFCreateFreeTextTool::setStyle(const PDFFreeTextStyle& style)
 {
-    QString text;
-    if (!configureFreeText(text))
+    m_style = style;
+    PDFCreateFreeTextToolHelper::saveStyle(m_style);
+    updateClickRectangleSize();
+    updateStyleWidgets();
+    updateEditorGeometry();
+    Q_EMIT getProxy()->repaintNeeded();
+}
+
+void PDFCreateFreeTextTool::setActiveImpl(bool active)
+{
+    if (!active)
+    {
+        // The text being typed is written, when the tool is switched off
+        commitText();
+    }
+
+    BaseClass::setActiveImpl(active);
+    m_isMouseOverWidget = false;
+
+    if (active)
+    {
+        Q_EMIT messageDisplayRequest(tr("Click where the text box starts, or drag its width, then type the text. Ctrl + Enter or a click elsewhere writes it, Esc drops it."), 25000);
+    }
+}
+
+void PDFCreateFreeTextTool::updateClickRectangleSize()
+{
+    m_pickTool->setClickRectangleSize(PDFCreateFreeTextToolHelper::getBoxSize(m_style, tr("Text"), QSizeF()));
+}
+
+void PDFCreateFreeTextTool::mouseMoveEvent(QWidget* widget, QMouseEvent* event)
+{
+    // The outline of the text box follows the cursor
+    m_isMouseOverWidget = true;
+    BaseClass::mouseMoveEvent(widget, event);
+}
+
+void PDFCreateFreeTextTool::mouseDoubleClickEvent(QWidget* widget, QMouseEvent* event)
+{
+    // The second press of two quick clicks is a click like any other one
+    // (it must not open the comment of the markup below the cursor)
+    mousePressEvent(widget, event);
+}
+
+bool PDFCreateFreeTextTool::cancelPendingInput()
+{
+    if (m_editor)
+    {
+        cancelText();
+        return true;
+    }
+
+    if (!m_pickTool->getPickedPoints().empty())
+    {
+        m_pickTool->resetTool();
+        return true;
+    }
+
+    return false;
+}
+
+QRectF PDFCreateFreeTextTool::getTextBoxRectangle() const
+{
+    const PDFDocument* document = getDocument();
+    if (!m_editor || !document || m_pageIndex < 0 || m_pageIndex >= PDFInteger(document->getCatalog()->getPageCount()))
+    {
+        return QRectF();
+    }
+
+    // An empty box has the size of the placeholder text, so there is a place to type into
+    QString text = m_editor->toPlainText();
+    if (text.isEmpty())
+    {
+        text = tr("Text");
+    }
+
+    const PageRotation rotation = document->getCatalog()->getPage(m_pageIndex)->getPageRotation();
+    return PDFPage::getUprightRectangle(m_topLeft, PDFCreateFreeTextToolHelper::getBoxSize(m_style, text, m_draggedSize), rotation);
+}
+
+QRectF PDFCreateFreeTextTool::getPreviewRectangle(PDFInteger* pageIndex) const
+{
+    if (pageIndex)
+    {
+        *pageIndex = -1;
+    }
+
+    const PDFDocument* document = getDocument();
+    if (m_editor || !document || !isActive())
+    {
+        return QRectF();
+    }
+
+    const QPointF snappedPoint = m_pickTool->getSnappedPoint();
+    const std::vector<QPointF>& points = m_pickTool->getPickedPoints();
+
+    QPointF topLeft;
+    QSizeF draggedSize;
+    PDFInteger previewPageIndex = -1;
+    PageRotation rotation = PageRotation::None;
+
+    if (points.empty())
+    {
+        // Nothing is picked yet, the box of a click follows the cursor
+        if (!m_isMouseOverWidget)
+        {
+            return QRectF();
+        }
+
+        previewPageIndex = getProxy()->getPageUnderPoint(snappedPoint.toPoint(), &topLeft);
+        if (previewPageIndex < 0 || previewPageIndex >= PDFInteger(document->getCatalog()->getPageCount()))
+        {
+            return QRectF();
+        }
+
+        rotation = document->getCatalog()->getPage(previewPageIndex)->getPageRotation();
+    }
+    else
+    {
+        previewPageIndex = m_pickTool->getPageIndex();
+        const PDFWidgetSnapshot snapshot = getProxy()->getSnapshot();
+        const PDFWidgetSnapshot::SnapshotItem* item = snapshot.getPageSnapshot(previewPageIndex);
+        if (!item || previewPageIndex < 0 || previewPageIndex >= PDFInteger(document->getCatalog()->getPageCount()))
+        {
+            return QRectF();
+        }
+
+        rotation = document->getCatalog()->getPage(previewPageIndex)->getPageRotation();
+        topLeft = points.front();
+
+        // The box is being dragged, when the mouse is far enough from the pressed point
+        const QPointF pressedPoint = item->pageToDeviceMatrix.map(points.front());
+        if ((snappedPoint - pressedPoint).manhattanLength() >= QApplication::startDragDistance())
+        {
+            const QRectF draggedRectangle = QRectF(points.front(), item->pageToDeviceMatrix.inverted().map(snappedPoint)).normalized();
+            topLeft = PDFPage::getDisplayedTopLeft(draggedRectangle, rotation);
+
+            const QSizeF size = PDFCreateFreeTextToolHelper::getDisplayedSize(draggedRectangle, rotation);
+            if (size.width() >= PDFCreateFreeTextToolHelper::getMinimalBoxWidth(m_style))
+            {
+                draggedSize = size;
+            }
+        }
+    }
+
+    if (pageIndex)
+    {
+        *pageIndex = previewPageIndex;
+    }
+
+    return PDFPage::getUprightRectangle(topLeft, PDFCreateFreeTextToolHelper::getBoxSize(m_style, tr("Text"), draggedSize), rotation);
+}
+
+void PDFCreateFreeTextTool::drawPage(QPainter* painter,
+                                     PDFInteger pageIndex,
+                                     const PDFPrecompiledPage* compiledPage,
+                                     PDFTextLayoutGetter& layoutGetter,
+                                     const QTransform& pagePointToDevicePointMatrix,
+                                     const PDFColorConvertor& convertor,
+                                     QList<PDFRenderError>& errors) const
+{
+    BaseClass::drawPage(painter, pageIndex, compiledPage, layoutGetter, pagePointToDevicePointMatrix, convertor, errors);
+
+    const PDFDocument* document = getDocument();
+    if (!document || pageIndex < 0 || pageIndex >= PDFInteger(document->getCatalog()->getPageCount()))
     {
         return;
     }
 
-    PDFDocumentModifier modifier(getDocument());
+    // The text box being typed: its outline is drawn here, its text is shown
+    // by the editor. Otherwise the outline of the box, which a click or the
+    // drag in progress would create, with a sample of the text.
+    QRectF rectangle;
+    bool isSampleTextDrawn = false;
 
-    QString author = PDFAuthorSettings::getAuthorName();
-    PDFObjectReference page = getDocument()->getCatalog()->getPage(pageIndex)->getPageReference();
-    modifier.getBuilder()->createAnnotationFreeText(page, pageRectangle, author, QString(), text, m_style, m_autoResizeToContents);
+    if (m_editor)
+    {
+        if (pageIndex == m_pageIndex)
+        {
+            rectangle = getTextBoxRectangle();
+        }
+    }
+    else
+    {
+        PDFInteger previewPageIndex = -1;
+        const QRectF previewRectangle = getPreviewRectangle(&previewPageIndex);
+        if (previewPageIndex == pageIndex)
+        {
+            rectangle = previewRectangle;
+            isSampleTextDrawn = true;
+        }
+    }
+
+    if (!rectangle.isValid())
+    {
+        return;
+    }
+
+    painter->setWorldTransform(QTransform(pagePointToDevicePointMatrix), true);
+
+    // Jakub Melka: see the comment in PDFCreateLineTypeTool::drawPage
+    PDFColorConvertor annotationConvertor = convertor;
+    PDFRenderer::applyFeaturesToAnnotationColorConvertor(getProxy()->getFeatures(), annotationConvertor);
+
+    // The border of a new text box is a black line of the width 1
+    QPen pen = annotationConvertor.convert(QPen(QColor(Qt::black)), false, false);
+    pen.setWidthF(1.0);
+    painter->setPen(pen);
+    painter->setBrush(Qt::NoBrush);
+    painter->setRenderHint(QPainter::Antialiasing);
+    painter->drawRect(rectangle);
+
+    if (isSampleTextDrawn)
+    {
+        const PageRotation rotation = document->getCatalog()->getPage(pageIndex)->getPageRotation();
+        painter->setOpacity(0.45);
+        painter->setPen(annotationConvertor.convert(m_style.textColor.isValid() ? m_style.textColor : QColor(Qt::black), false, true));
+        PDFCreateFreeTextToolHelper::drawText(painter, rectangle, rotation, m_style, tr("Text"));
+    }
+}
+
+void PDFCreateFreeTextTool::onRectanglePicked(PDFInteger pageIndex, QRectF pageRectangle)
+{
+    const PDFDocument* document = getDocument();
+    if (!document || pageIndex < 0 || pageIndex >= PDFInteger(document->getCatalog()->getPageCount()))
+    {
+        return;
+    }
+
+    // A box dragged narrower than a character is taken as a click
+    const PageRotation rotation = document->getCatalog()->getPage(pageIndex)->getPageRotation();
+    const QSizeF size = PDFCreateFreeTextToolHelper::getDisplayedSize(pageRectangle, rotation);
+    const bool isClicked = m_pickTool->isClickRectangle() || size.width() < PDFCreateFreeTextToolHelper::getMinimalBoxWidth(m_style);
+
+    beginText(pageIndex, pageRectangle, isClicked);
+}
+
+bool PDFCreateFreeTextTool::beginText(PDFInteger pageIndex, const QRectF& pageRectangle, bool isClicked)
+{
+    if (m_editor)
+    {
+        // The text box typed before is written, which can stop the tool
+        commitText();
+
+        if (!isActive())
+        {
+            return false;
+        }
+    }
+
+    const PDFDocument* document = getDocument();
+    if (!document || pageIndex < 0 || pageIndex >= PDFInteger(document->getCatalog()->getPageCount()))
+    {
+        return false;
+    }
+
+    const PageRotation rotation = document->getCatalog()->getPage(pageIndex)->getPageRotation();
+    const QRectF rectangle = pageRectangle.normalized();
+
+    m_pageIndex = pageIndex;
+    m_topLeft = PDFPage::getDisplayedTopLeft(rectangle, rotation);
+    m_draggedSize = isClicked ? QSizeF() : PDFCreateFreeTextToolHelper::getDisplayedSize(rectangle, rotation);
+
+    QWidget* drawWidget = getProxy()->getWidget()->getDrawWidget()->getWidget();
+
+    // The text is typed directly into the box on the page
+    QPlainTextEdit* editor = new QPlainTextEdit(drawWidget);
+    m_editor = editor;
+    editor->setObjectName("pdfTextBoxEdit");
+    editor->setFrameShape(QFrame::NoFrame);
+    editor->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    editor->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    editor->setLineWrapMode(isClicked ? QPlainTextEdit::NoWrap : QPlainTextEdit::WidgetWidth);
+    editor->setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+    editor->setTabChangesFocus(true);
+    editor->setPlaceholderText(tr("Text"));
+    editor->document()->setDocumentMargin(0);
+    editor->document()->setUseDesignMetrics(true);
+    editor->setStyleSheet("QPlainTextEdit { background: transparent; border: none; }");
+    editor->viewport()->setAutoFillBackground(false);
+
+    // Bar with the style of the text, next to the box
+    QFrame* styleBar = new QFrame(drawWidget);
+    m_styleBar = styleBar;
+    styleBar->setObjectName("pdfTextBoxStyleBar");
+    styleBar->setFrameShape(QFrame::StyledPanel);
+    styleBar->setAutoFillBackground(true);
+
+    QHBoxLayout* layout = new QHBoxLayout(styleBar);
+    layout->setContentsMargins(4, 3, 4, 3);
+    layout->setSpacing(3);
+
+    QFontComboBox* fontComboBox = new QFontComboBox(styleBar);
+    fontComboBox->setObjectName("pdfTextBoxFont");
+    fontComboBox->setFocusPolicy(Qt::ClickFocus);
+    fontComboBox->setMaximumWidth(PDFWidgetUtils::scaleDPI_x(drawWidget, 170));
+    fontComboBox->setToolTip(tr("Font of the text"));
+    layout->addWidget(fontComboBox);
+
+    QSpinBox* sizeSpinBox = new QSpinBox(styleBar);
+    sizeSpinBox->setObjectName("pdfTextBoxSize");
+    sizeSpinBox->setFocusPolicy(Qt::ClickFocus);
+    sizeSpinBox->setRange(PDFCreateFreeTextToolHelper::MINIMAL_FONT_SIZE, PDFCreateFreeTextToolHelper::MAXIMAL_FONT_SIZE);
+    sizeSpinBox->setSuffix(tr(" pt"));
+    sizeSpinBox->setToolTip(tr("Size of the text"));
+    layout->addWidget(sizeSpinBox);
+
+    auto createButton = [styleBar, layout](const char* name, const QString& iconPath, const QString& text, const QString& toolTip, bool checkable)
+    {
+        QToolButton* button = new QToolButton(styleBar);
+        button->setObjectName(name);
+        if (!iconPath.isEmpty() && QFile::exists(iconPath))
+        {
+            button->setIcon(QIcon(iconPath));
+        }
+        else
+        {
+            button->setText(text);
+        }
+        button->setToolTip(toolTip);
+        button->setCheckable(checkable);
+        button->setAutoRaise(true);
+        button->setFocusPolicy(Qt::NoFocus);
+        layout->addWidget(button);
+        return button;
+    };
+
+    QToolButton* colorButton = createButton("pdfTextBoxColor", QString(), tr("Color"), tr("Color of the text"), false);
+    connect(colorButton, &QToolButton::clicked, this, [this]()
+    {
+        QColor color;
+        {
+            // The dialog takes the focus, the text is not written because of it
+            PDFTemporaryValueChange guard(&m_isCommitting, true);
+            color = QColorDialog::getColor(m_style.textColor, m_styleBar, tr("Color of the Text"));
+        }
+
+        if (color.isValid() && m_editor)
+        {
+            PDFFreeTextStyle style = m_style;
+            style.textColor = color;
+            setStyle(style);
+        }
+
+        if (m_editor)
+        {
+            m_editor->setFocus();
+        }
+    });
+
+    const std::array<std::tuple<const char*, const char*, QString, QString, Qt::Alignment>, 3> alignments = {
+        std::make_tuple("pdfTextBoxAlignLeft", ":/resources/pce-align-left.svg", tr("L"), tr("Align the lines to the left"), Qt::Alignment(Qt::AlignLeft)),
+        std::make_tuple("pdfTextBoxAlignCenter", ":/resources/pce-align-h-center.svg", tr("C"), tr("Center the lines"), Qt::Alignment(Qt::AlignHCenter)),
+        std::make_tuple("pdfTextBoxAlignRight", ":/resources/pce-align-right.svg", tr("R"), tr("Align the lines to the right"), Qt::Alignment(Qt::AlignRight))
+    };
+
+    for (const auto& [name, iconPath, text, toolTip, alignment] : alignments)
+    {
+        QToolButton* button = createButton(name, QString::fromLatin1(iconPath), text, toolTip, true);
+        const Qt::Alignment buttonAlignment = alignment;
+        connect(button, &QToolButton::clicked, this, [this, buttonAlignment]()
+        {
+            PDFFreeTextStyle style = m_style;
+            style.textAlignment = TextAlignment(Qt::AlignTop | buttonAlignment);
+            setStyle(style);
+        });
+    }
+
+    QCheckBox* keepCheckBox = new QCheckBox(tr("Keep drawing"), styleBar);
+    keepCheckBox->setObjectName("pdfTextBoxKeep");
+    keepCheckBox->setFocusPolicy(Qt::NoFocus);
+    keepCheckBox->setToolTip(tr("The tool stays on after the text box is written, so you can place more of them in a row. Esc stops the tool."));
+    keepCheckBox->setChecked(PDFAnnotationStyleSettings::isToolKeptActive());
+    connect(keepCheckBox, &QCheckBox::toggled, this, [](bool checked) { PDFAnnotationStyleSettings::setToolKeptActive(checked); });
+    layout->addWidget(keepCheckBox);
+
+    updateStyleWidgets();
+
+    connect(fontComboBox, &QFontComboBox::currentFontChanged, this, &PDFCreateFreeTextTool::onStyleEdited);
+    connect(sizeSpinBox, &QSpinBox::valueChanged, this, &PDFCreateFreeTextTool::onStyleEdited);
+    connect(fontComboBox, &QFontComboBox::activated, this, [this]()
+    {
+        // A font was chosen in the list, the typing goes on
+        if (m_editor)
+        {
+            m_editor->setFocus();
+        }
+    });
+    connect(editor, &QPlainTextEdit::textChanged, this, [this]()
+    {
+        updateEditorGeometry();
+        Q_EMIT getProxy()->repaintNeeded();
+    });
+
+    editor->installEventFilter(this);
+    styleBar->installEventFilter(this);
+    for (QWidget* child : styleBar->findChildren<QWidget*>())
+    {
+        child->installEventFilter(this);
+    }
+
+    styleBar->adjustSize();
+    updateEditorGeometry();
+    setPendingInputEditor(editor, styleBar);
+    editor->setFocus(Qt::MouseFocusReason);
+
+    Q_EMIT getProxy()->repaintNeeded();
+    return true;
+}
+
+void PDFCreateFreeTextTool::updateStyleWidgets()
+{
+    if (!m_styleBar)
+    {
+        return;
+    }
+
+    PDFTemporaryValueChange guard(&m_isUpdatingWidgets, true);
+
+    if (QFontComboBox* fontComboBox = m_styleBar->findChild<QFontComboBox*>("pdfTextBoxFont"))
+    {
+        fontComboBox->setCurrentFont(QFont(m_style.fontFamily));
+    }
+
+    if (QSpinBox* sizeSpinBox = m_styleBar->findChild<QSpinBox*>("pdfTextBoxSize"))
+    {
+        sizeSpinBox->setValue(qRound(m_style.fontSize));
+    }
+
+    if (QToolButton* colorButton = m_styleBar->findChild<QToolButton*>("pdfTextBoxColor"))
+    {
+        QPixmap pixmap(16, 16);
+        pixmap.fill(m_style.textColor.isValid() ? m_style.textColor : QColor(Qt::black));
+        colorButton->setIcon(QIcon(pixmap));
+    }
+
+    const Qt::Alignment alignment = PDFCreateFreeTextToolHelper::getHorizontalAlignment(m_style);
+    const std::array<std::pair<const char*, Qt::Alignment>, 3> buttons = {
+        std::make_pair("pdfTextBoxAlignLeft", Qt::Alignment(Qt::AlignLeft)),
+        std::make_pair("pdfTextBoxAlignCenter", Qt::Alignment(Qt::AlignHCenter)),
+        std::make_pair("pdfTextBoxAlignRight", Qt::Alignment(Qt::AlignRight))
+    };
+    for (const auto& [name, buttonAlignment] : buttons)
+    {
+        if (QToolButton* button = m_styleBar->findChild<QToolButton*>(name))
+        {
+            button->setChecked(alignment == buttonAlignment);
+        }
+    }
+}
+
+void PDFCreateFreeTextTool::onStyleEdited()
+{
+    if (!m_styleBar || m_isUpdatingWidgets)
+    {
+        return;
+    }
+
+    PDFFreeTextStyle style = m_style;
+
+    // The family is changed only by the user, so the default font stays, when
+    // it is not installed (the combo box shows another font instead of it)
+    const QFontComboBox* fontComboBox = m_styleBar->findChild<QFontComboBox*>("pdfTextBoxFont");
+    if (fontComboBox && sender() == fontComboBox)
+    {
+        style.fontFamily = fontComboBox->currentFont().family();
+    }
+
+    if (const QSpinBox* sizeSpinBox = m_styleBar->findChild<QSpinBox*>("pdfTextBoxSize"))
+    {
+        style.fontSize = sizeSpinBox->value();
+    }
+
+    setStyle(style);
+}
+
+void PDFCreateFreeTextTool::updateEditorGeometry()
+{
+    if (!m_editor || !m_styleBar)
+    {
+        return;
+    }
+
+    const PDFWidgetSnapshot snapshot = getProxy()->getSnapshot();
+    const PDFWidgetSnapshot::SnapshotItem* item = snapshot.getPageSnapshot(m_pageIndex);
+    const QRectF pageRectangle = getTextBoxRectangle();
+    if (!item || !pageRectangle.isValid())
+    {
+        // The page is not displayed now, the text waits for it
+        m_editor->hide();
+        m_styleBar->hide();
+        return;
+    }
+
+    const QTransform& matrix = item->pageToDeviceMatrix;
+    const PDFReal scale = QLineF(matrix.map(QPointF(0, 0)), matrix.map(QPointF(0, 1))).length();
+    const QRectF deviceRectangle = matrix.mapRect(pageRectangle);
+
+    // The font of the page at the zoom of the view
+    QFont font = PDFCreateFreeTextToolHelper::createFont(m_style);
+    const PDFReal pixelSize = qBound(2.0, font.pixelSize() * scale, 2000.0);
+    font.setHintingPreference(QFont::PreferNoHinting);
+    font.setPointSizeF(pixelSize * 72.0 / qMax(m_editor->logicalDpiY(), 1));
+    if (m_editor->font() != font)
+    {
+        m_editor->setFont(font);
+    }
+
+    QPalette palette = m_editor->palette();
+    palette.setColor(QPalette::Base, QColor(255, 255, 255, 0));
+    palette.setColor(QPalette::Text, m_style.textColor.isValid() ? m_style.textColor : QColor(Qt::black));
+    if (m_editor->palette() != palette)
+    {
+        m_editor->setPalette(palette);
+    }
+
+    QTextOption option = m_editor->document()->defaultTextOption();
+    const Qt::Alignment alignment = PDFCreateFreeTextToolHelper::getHorizontalAlignment(m_style);
+    if (option.alignment() != alignment)
+    {
+        option.setAlignment(alignment);
+        m_editor->document()->setDefaultTextOption(option);
+    }
+
+    // The editor covers the place of the text in the box. A few pixels are
+    // added, so the text is not scrolled because of the cursor behind it.
+    const PDFReal margin = PDFFreeTextAnnotation::getEffectiveTextMargin(TEXT_MARGIN, deviceRectangle.size() / qMax(scale, 1.0e-6)) * scale;
+    QRect geometry = deviceRectangle.adjusted(margin, margin, -margin, -margin).toAlignedRect();
+    geometry.setWidth(qMax(geometry.width(), 4) + (m_draggedSize.isValid() ? 0 : 2));
+    geometry.setHeight(qMax(geometry.height(), 4) + 2);
+    m_editor->setGeometry(geometry);
+    m_editor->show();
+    m_editor->horizontalScrollBar()->setValue(0);
+    m_editor->verticalScrollBar()->setValue(0);
+
+    // The bar is above the box, or below it at the top of the view
+    const QRect boxGeometry = deviceRectangle.toAlignedRect();
+    const QSize barSize = m_styleBar->sizeHint();
+    const int gap = PDFWidgetUtils::scaleDPI_y(m_styleBar, 8);
+    int x = boxGeometry.left();
+    int y = boxGeometry.top() - barSize.height() - gap;
+    if (y < 0)
+    {
+        y = boxGeometry.bottom() + gap;
+    }
+    if (QWidget* parentWidget = m_styleBar->parentWidget())
+    {
+        x = qBound(0, x, qMax(parentWidget->width() - barSize.width(), 0));
+        y = qBound(0, y, qMax(parentWidget->height() - barSize.height(), 0));
+    }
+    m_styleBar->setGeometry(QRect(QPoint(x, y), barSize));
+    m_styleBar->show();
+    m_styleBar->raise();
+}
+
+bool PDFCreateFreeTextTool::eventFilter(QObject* watched, QEvent* event)
+{
+    QWidget* watchedWidget = qobject_cast<QWidget*>(watched);
+    const bool isEditor = watchedWidget && m_editor && watchedWidget == m_editor;
+    const bool isStyleBar = watchedWidget && m_styleBar && (watchedWidget == m_styleBar || m_styleBar->isAncestorOf(watchedWidget));
+
+    if (isEditor || isStyleBar)
+    {
+        switch (event->type())
+        {
+            case QEvent::KeyPress:
+            {
+                QKeyEvent* keyEvent = static_cast<QKeyEvent*>(event);
+                const bool isEnter = keyEvent->key() == Qt::Key_Return || keyEvent->key() == Qt::Key_Enter;
+
+                if (isEditor && keyEvent->key() == Qt::Key_Escape)
+                {
+                    // The box is dropped, the tool stays for another one
+                    cancelText();
+                    return true;
+                }
+
+                if (isEditor && isEnter && keyEvent->modifiers().testFlag(Qt::ControlModifier))
+                {
+                    commitText();
+                    return true;
+                }
+
+                if (isStyleBar && (keyEvent->key() == Qt::Key_Escape || isEnter))
+                {
+                    // Back to the text
+                    if (m_editor)
+                    {
+                        m_editor->setFocus();
+                    }
+                    return true;
+                }
+                break;
+            }
+
+            case QEvent::ShortcutOverride:
+            {
+                // Keys typed into the editor must not trigger the shortcuts of the main window
+                event->accept();
+                return false;
+            }
+
+            case QEvent::FocusOut:
+            {
+                QFocusEvent* focusEvent = static_cast<QFocusEvent*>(event);
+                const bool isPopup = focusEvent->reason() == Qt::PopupFocusReason || focusEvent->reason() == Qt::ActiveWindowFocusReason;
+                if (!isPopup && !m_isCommitting)
+                {
+                    // The focus went elsewhere - the text is written (later, the change of the focus is in progress)
+                    QMetaObject::invokeMethod(this, [this]()
+                    {
+                        QWidget* focusWidget = QApplication::focusWidget();
+                        const bool hasFocus = focusWidget && ((m_editor && focusWidget == m_editor) ||
+                                                              (m_styleBar && (focusWidget == m_styleBar || m_styleBar->isAncestorOf(focusWidget))));
+                        const bool hasPopup = QApplication::activePopupWidget() || QApplication::activeModalWidget();
+                        if (m_editor && !hasFocus && !hasPopup && !m_isCommitting)
+                        {
+                            commitText();
+                        }
+                    }, Qt::QueuedConnection);
+                }
+                break;
+            }
+
+            default:
+                break;
+        }
+    }
+
+    return BaseClass::eventFilter(watched, event);
+}
+
+void PDFCreateFreeTextTool::closeEditor()
+{
+    setPendingInputEditor(nullptr);
+
+    QPlainTextEdit* editor = m_editor;
+    QWidget* styleBar = m_styleBar;
+    m_editor = nullptr;
+    m_styleBar = nullptr;
+    m_pageIndex = -1;
+    m_draggedSize = QSizeF();
+
+    const bool hadFocus = editor && QApplication::focusWidget() && (QApplication::focusWidget() == editor || (styleBar && styleBar->isAncestorOf(QApplication::focusWidget())));
+
+    for (QWidget* widget : { static_cast<QWidget*>(editor), styleBar })
+    {
+        if (widget)
+        {
+            widget->removeEventFilter(this);
+            for (QWidget* child : widget->findChildren<QWidget*>())
+            {
+                child->removeEventFilter(this);
+            }
+            widget->hide();
+            widget->deleteLater();
+        }
+    }
+
+    if (hadFocus)
+    {
+        // Keys go to the page again (Esc stops the tool, typed lengths...)
+        getProxy()->getWidget()->getDrawWidget()->getWidget()->setFocus();
+    }
+}
+
+void PDFCreateFreeTextTool::cancelText()
+{
+    if (!m_editor)
+    {
+        return;
+    }
+
+    PDFTemporaryValueChange guard(&m_isCommitting, true);
+    closeEditor();
+    m_pickTool->resetTool();
+    Q_EMIT getProxy()->repaintNeeded();
+}
+
+void PDFCreateFreeTextTool::commitText()
+{
+    if (!m_editor || m_isCommitting)
+    {
+        return;
+    }
+
+    PDFTemporaryValueChange guard(&m_isCommitting, true);
+
+    QString text = m_editor->toPlainText();
+
+    // Empty lines at the end are not wanted
+    while (text.endsWith(QLatin1Char('\n')))
+    {
+        text.chop(1);
+    }
+
+    const PDFDocument* document = getDocument();
+    const PDFInteger pageIndex = m_pageIndex;
+    const bool isValid = !text.trimmed().isEmpty() && document && pageIndex >= 0 && pageIndex < PDFInteger(document->getCatalog()->getPageCount());
+
+    QRectF rectangle;
+    if (isValid)
+    {
+        const PageRotation rotation = document->getCatalog()->getPage(pageIndex)->getPageRotation();
+        rectangle = PDFPage::getUprightRectangle(m_topLeft, PDFCreateFreeTextToolHelper::getBoxSize(m_style, text, m_draggedSize), rotation);
+    }
+
+    closeEditor();
+    m_pickTool->resetTool();
+    Q_EMIT getProxy()->repaintNeeded();
+
+    if (!isValid)
+    {
+        // Nothing was typed, the tool waits for another box
+        return;
+    }
+
+    PDFDocumentModifier modifier(document);
+    PDFDocumentBuilder* builder = modifier.getBuilder();
+
+    const PDFObjectReference page = document->getCatalog()->getPage(pageIndex)->getPageReference();
+    const PDFObjectReference annotation = builder->createAnnotationFreeText(page, rectangle, PDFAuthorSettings::getAuthorName(), QString(), text, m_style, false);
+
+    // The text does not touch the border of the box
+    PDFObjectFactory factory;
+    factory.beginDictionary();
+    factory.beginDictionaryItem(PDFFreeTextAnnotation::TEXT_MARGIN_KEY);
+    factory << TEXT_MARGIN;
+    factory.endDictionaryItem();
+    factory.endDictionary();
+    builder->mergeTo(annotation, factory.takeObject());
+    builder->updateAnnotationAppearanceStreams(annotation);
     modifier.markAnnotationsChanged();
 
     if (modifier.finalize())
@@ -525,7 +1406,7 @@ void PDFCreateFreeTextTool::onRectanglePicked(PDFInteger pageIndex, QRectF pageR
         Q_EMIT m_toolManager->documentModified(PDFModifiedDocument(modifier.getDocument(), nullptr, modifier.getFlags()));
     }
 
-    setActive(false);
+    finishMarkup(this, getProxy(), annotation);
 }
 
 PDFCreateTypewriterTool::PDFCreateTypewriterTool(PDFDrawWidgetProxy* proxy, PDFToolManager* toolManager, QAction* action, QObject* parent) :
@@ -797,6 +1678,26 @@ PDFCreateAnnotationTool::PDFCreateAnnotationTool(PDFDrawWidgetProxy* proxy, QAct
 
 }
 
+bool PDFCreateAnnotationTool::finishMarkup(PDFWidgetTool* tool, PDFDrawWidgetProxy* proxy, PDFObjectReference annotation)
+{
+    if (PDFAnnotationStyleSettings::isToolKeptActive())
+    {
+        // The user draws more markups in a row
+        return true;
+    }
+
+    tool->setActive(false);
+
+    // The new markup is selected, so it can be moved, resized or removed right away
+    PDFWidgetAnnotationManager* annotationManager = proxy ? proxy->getAnnotationManager() : nullptr;
+    if (annotationManager && annotation.isValid())
+    {
+        annotationManager->selectAnnotation(annotation, true);
+    }
+
+    return false;
+}
+
 void PDFCreateAnnotationTool::updateActions()
 {
     if (QAction* action = getAction())
@@ -825,7 +1726,7 @@ PDFCreateLineTypeTool::PDFCreateLineTypeTool(PDFDrawWidgetProxy* proxy, PDFToolM
     // Revision clouds and arrows have their own style, so the usual red outline
     // of a revision cloud is not changed by the fill of the other shapes.
     QString styleId = PDFAnnotationStyleSettings::STYLE_SHAPE;
-    PDFAnnotationStyleWidget::StyleItems styleFeatures = PDFAnnotationStyleWidget::StrokeColor | PDFAnnotationStyleWidget::FillColor | PDFAnnotationStyleWidget::PenWidth;
+    PDFAnnotationStyleWidget::StyleItems styleFeatures = PDFAnnotationStyleWidget::StrokeColor | PDFAnnotationStyleWidget::FillColor | PDFAnnotationStyleWidget::PenWidth | PDFAnnotationStyleWidget::KeepTool;
     if (isCloudType())
     {
         styleId = PDFAnnotationStyleSettings::STYLE_CLOUD;
@@ -833,7 +1734,7 @@ PDFCreateLineTypeTool::PDFCreateLineTypeTool(PDFDrawWidgetProxy* proxy, PDFToolM
     else if (m_type == Type::Arrow)
     {
         styleId = PDFAnnotationStyleSettings::STYLE_ARROW;
-        styleFeatures = PDFAnnotationStyleWidget::StrokeColor | PDFAnnotationStyleWidget::PenWidth;
+        styleFeatures = PDFAnnotationStyleWidget::StrokeColor | PDFAnnotationStyleWidget::PenWidth | PDFAnnotationStyleWidget::KeepTool;
     }
 
     m_styleManager = new PDFAnnotationStyleManager(this, styleFeatures, getDefaultStyle(m_type), styleId);
@@ -845,6 +1746,7 @@ PDFCreateLineTypeTool::PDFCreateLineTypeTool(PDFDrawWidgetProxy* proxy, PDFToolM
 void PDFCreateLineTypeTool::setActiveImpl(bool active)
 {
     BaseClass::setActiveImpl(active);
+    m_isAngleLocked = false;
 
     if (active)
     {
@@ -862,21 +1764,21 @@ QString PDFCreateLineTypeTool::getHelpText() const
     switch (m_type)
     {
         case Type::Line:
-            return tr("Click the start and the end of the line. O keeps it horizontal or vertical, Esc stops.");
+            return tr("Click the start and the end of the line, or drag it. Shift keeps the angle at steps of 45 degrees, Esc stops.");
 
         case Type::Arrow:
-            return tr("Click the start of the arrow, then the point it shows to. O keeps it horizontal or vertical, Esc stops.");
+            return tr("Click the start of the arrow, then the point it shows to, or drag it. Shift keeps the angle at steps of 45 degrees, Esc stops.");
 
         case Type::PolyLine:
-            return tr("Click three or more points, press Enter to finish. O keeps the lines horizontal or vertical, Esc stops.");
+            return tr("Click the points of the line, double click or press Enter to finish. Shift locks the angle, Backspace removes a point, Esc drops the line.");
 
         case Type::Polygon:
         case Type::CloudPolygon:
-            return tr("Click three or more corners, press Enter to finish. O keeps the lines horizontal or vertical, Esc stops.");
+            return tr("Click the corners, double click or press Enter to finish. Shift locks the angle, Backspace removes a corner, Esc drops the shape.");
 
         case Type::Rectangle:
         case Type::CloudRectangle:
-            return tr("Drag a rectangle, or click two opposite corners. Esc stops the tool.");
+            return tr("Drag a rectangle, or click two opposite corners. Shift draws a square, Esc stops the tool.");
     }
 
     return QString();
@@ -888,14 +1790,105 @@ void PDFCreateLineTypeTool::onStyleChanged(const PDFAnnotationStyle& style)
     Q_EMIT getProxy()->repaintNeeded();
 }
 
+bool PDFCreateLineTypeTool::isMultiPointType() const
+{
+    return m_type == Type::PolyLine || m_type == Type::Polygon || m_type == Type::CloudPolygon;
+}
+
+bool PDFCreateLineTypeTool::isRectangleType() const
+{
+    return m_type == Type::Rectangle || m_type == Type::CloudRectangle;
+}
+
+bool PDFCreateLineTypeTool::isSamePlace(const QPointF& point1, const QPointF& point2) const
+{
+    return PDFCreateShapeToolHelper::isSamePlace(getProxy(), m_pickTool->getPageIndex(), point1, point2);
+}
+
+std::vector<QPointF> PDFCreateLineTypeTool::getShapePoints() const
+{
+    std::vector<QPointF> points = m_pickTool->getPickedPoints();
+
+    // Points picked twice at the same place (for example by the double click) do not define anything
+    points.erase(std::unique(points.begin(), points.end(), [this](const QPointF& point1, const QPointF& point2) { return isSamePlace(point1, point2); }), points.end());
+
+    if ((m_type == Type::Polygon || m_type == Type::CloudPolygon) && points.size() > 1 && isSamePlace(points.front(), points.back()))
+    {
+        // The shape closed by a click on its first corner
+        points.pop_back();
+    }
+
+    return points;
+}
+
+QPointF PDFCreateLineTypeTool::getConstrainedPoint(const QPointF& referencePoint, const QPointF& point, bool isAngleLocked) const
+{
+    if (isRectangleType())
+    {
+        if (!isAngleLocked)
+        {
+            return point;
+        }
+
+        return PDFCreateShapeToolHelper::getSquareCorner(referencePoint, point);
+    }
+
+    if (isAngleLocked)
+    {
+        PageRotation rotation = getProxy()->getPageRotation();
+        const PDFDocument* document = getDocument();
+        const PDFInteger pageIndex = m_pickTool->getPageIndex();
+        if (document && pageIndex >= 0 && pageIndex < PDFInteger(document->getCatalog()->getPageCount()))
+        {
+            rotation = getPageRotationCombined(document->getCatalog()->getPage(pageIndex)->getPageRotation(), rotation);
+        }
+
+        return PDFLengthEntry::lockAngle(referencePoint, point, rotation);
+    }
+
+    if (isOrthogonalMode())
+    {
+        return PDFPickTool::getStaticOrthogonalPoint(referencePoint, point);
+    }
+
+    return point;
+}
+
+void PDFCreateLineTypeTool::updateAngleLock(Qt::KeyboardModifiers modifiers)
+{
+    const bool isAngleLocked = modifiers.testFlag(Qt::ShiftModifier);
+
+    if (m_isAngleLocked != isAngleLocked)
+    {
+        m_isAngleLocked = isAngleLocked;
+        Q_EMIT getProxy()->repaintNeeded();
+    }
+}
+
 void PDFCreateLineTypeTool::onPointPicked(PDFInteger pageIndex, QPointF pagePoint)
 {
     Q_UNUSED(pageIndex);
     Q_UNUSED(pagePoint);
 
-    if (isOrthogonalMode())
+    const bool isAngleLocked = m_pickTool->getLastPickModifiers().testFlag(Qt::ShiftModifier);
+    const size_t count = m_pickTool->getPickedPoints().size();
+
+    if (count >= 2)
     {
-        m_pickTool->makeLastPointOrthogonal();
+        // The picked point is moved the same way as its preview was
+        const QPointF referencePoint = m_pickTool->getPickedPoints()[count - 2];
+        const QPointF point = getConstrainedPoint(referencePoint, m_pickTool->getPickedPoints().back(), isAngleLocked);
+        if (point != m_pickTool->getPickedPoints().back())
+        {
+            m_pickTool->replaceLastPickedPoint(point);
+        }
+
+        if (isSamePlace(referencePoint, point))
+        {
+            // The same place clicked twice is no line and no rectangle, the click is forgotten
+            m_pickTool->removeLastPickedPoint();
+            return;
+        }
     }
 
     if ((m_type == Type::Line || m_type == Type::Arrow) && m_pickTool->getPickedPoints().size() == 2)
@@ -912,66 +1905,98 @@ void PDFCreateLineTypeTool::onRectanglePicked(PDFInteger pageIndex, QRectF pageR
     finishDefinition();
 }
 
+bool PDFCreateLineTypeTool::finishMultiPointShape()
+{
+    if (!isMultiPointType())
+    {
+        return false;
+    }
+
+    const size_t minimalCount = (m_type == Type::PolyLine) ? 2 : 3;
+    if (getShapePoints().size() < minimalCount)
+    {
+        if (m_type == Type::PolyLine)
+        {
+            Q_EMIT messageDisplayRequest(tr("The line needs two points at least. Click the next point, Esc drops the line."), 8000);
+        }
+        else
+        {
+            Q_EMIT messageDisplayRequest(tr("The shape needs three corners at least. Click the next corner, Esc drops the shape."), 8000);
+        }
+        return false;
+    }
+
+    finishDefinition();
+    return true;
+}
+
+void PDFCreateLineTypeTool::finishModification(PDFDocumentModifier& modifier, PDFObjectReference annotation)
+{
+    modifier.markAnnotationsChanged();
+
+    // The points of the finished shape are not drawn any more
+    m_pickTool->resetTool();
+
+    if (modifier.finalize())
+    {
+        Q_EMIT m_toolManager->documentModified(PDFModifiedDocument(modifier.getDocument(), nullptr, modifier.getFlags()));
+    }
+
+    finishMarkup(this, getProxy(), annotation);
+}
+
 void PDFCreateLineTypeTool::finishDefinition()
 {
-    const std::vector<QPointF>& pickedPoints = m_pickTool->getPickedPoints();
+    const PDFDocument* document = getDocument();
+    const PDFInteger pageIndex = isRectangleType() ? m_rectPageIndex : m_pickTool->getPageIndex();
+    if (!document || pageIndex < 0 || pageIndex >= PDFInteger(document->getCatalog()->getPageCount()))
+    {
+        return;
+    }
+
+    const std::vector<QPointF> points = getShapePoints();
 
     const PDFAnnotationStyle& style = m_styleManager->getStyle();
     const PDFReal penWidth = style.penWidth;
     const QColor strokeColor = style.strokeColor;
     const QColor fillColor = getAnnotationFillColor(style);
 
+    const QString author = PDFAuthorSettings::getAuthorName();
+    const PDFObjectReference page = document->getCatalog()->getPage(pageIndex)->getPageReference();
+
     switch (m_type)
     {
         case Type::Line:
         case Type::Arrow:
         {
-            if (pickedPoints.size() >= 2)
+            if (points.size() >= 2)
             {
-                PDFDocumentModifier modifier(getDocument());
+                PDFDocumentModifier modifier(document);
 
                 // Arrow head is filled by the stroke color
                 const AnnotationLineEnding endLineEnding = (m_type == Type::Arrow) ? AnnotationLineEnding::ClosedArrow : AnnotationLineEnding::None;
                 const QColor lineFillColor = (m_type == Type::Arrow) ? strokeColor : fillColor;
 
-                QString author = PDFAuthorSettings::getAuthorName();
-                PDFObjectReference page = getDocument()->getCatalog()->getPage(m_pickTool->getPageIndex())->getPageReference();
-                modifier.getBuilder()->createAnnotationLine(page, QRectF(), pickedPoints.front(), pickedPoints.back(), penWidth, lineFillColor, strokeColor, author, QString(), QString(), AnnotationLineEnding::None, endLineEnding);
-                modifier.markAnnotationsChanged();
-
-                if (modifier.finalize())
-                {
-                    Q_EMIT m_toolManager->documentModified(PDFModifiedDocument(modifier.getDocument(), nullptr, modifier.getFlags()));
-                }
-
-                setActive(false);
+                const PDFObjectReference annotation = modifier.getBuilder()->createAnnotationLine(page, QRectF(), points.front(), points.back(), penWidth, lineFillColor, strokeColor, author, QString(), QString(), AnnotationLineEnding::None, endLineEnding);
+                finishModification(modifier, annotation);
             }
             break;
         }
 
         case Type::PolyLine:
         {
-            if (pickedPoints.size() >= 3)
+            if (points.size() >= 2)
             {
-                PDFDocumentModifier modifier(getDocument());
+                PDFDocumentModifier modifier(document);
 
                 QPolygonF polygon;
-                for (const QPointF& point : pickedPoints)
+                for (const QPointF& point : points)
                 {
                     polygon << point;
                 }
 
-                QString author = PDFAuthorSettings::getAuthorName();
-                PDFObjectReference page = getDocument()->getCatalog()->getPage(m_pickTool->getPageIndex())->getPageReference();
-                modifier.getBuilder()->createAnnotationPolyline(page, polygon, penWidth, fillColor, strokeColor, author, QString(), QString(), AnnotationLineEnding::None, AnnotationLineEnding::None);
-                modifier.markAnnotationsChanged();
-
-                if (modifier.finalize())
-                {
-                    Q_EMIT m_toolManager->documentModified(PDFModifiedDocument(modifier.getDocument(), nullptr, modifier.getFlags()));
-                }
-
-                setActive(false);
+                const PDFObjectReference annotation = modifier.getBuilder()->createAnnotationPolyline(page, polygon, penWidth, fillColor, strokeColor, author, QString(), QString(), AnnotationLineEnding::None, AnnotationLineEnding::None);
+                finishModification(modifier, annotation);
             }
             break;
         }
@@ -979,16 +2004,15 @@ void PDFCreateLineTypeTool::finishDefinition()
         case Type::Polygon:
         case Type::CloudPolygon:
         {
-            if (pickedPoints.size() >= 3)
+            if (points.size() >= 3)
             {
                 QPolygonF polygon;
-                for (const QPointF& point : pickedPoints)
+                for (const QPointF& point : points)
                 {
                     polygon << point;
                 }
 
-                createPolygonAnnotation(polygon, penWidth, strokeColor, fillColor);
-                setActive(false);
+                createPolygonAnnotation(polygon, pageIndex, penWidth, strokeColor, fillColor);
             }
             break;
         }
@@ -996,39 +2020,36 @@ void PDFCreateLineTypeTool::finishDefinition()
         case Type::Rectangle:
         case Type::CloudRectangle:
         {
-            if (!m_rectOnPage.isEmpty() && m_type == Type::Rectangle)
+            const QRectF rectangle = m_rectOnPage.normalized();
+            if (rectangle.isEmpty() || isSamePlace(rectangle.topLeft(), rectangle.bottomRight()))
+            {
+                // Two clicks at one place are no rectangle
+                break;
+            }
+
+            if (m_type == Type::Rectangle)
             {
                 // A plain rectangle is stored as a square annotation, which is the way,
                 // how other PDF editors store rectangles (they are listed as rectangles).
-                PDFDocumentModifier modifier(getDocument());
+                PDFDocumentModifier modifier(document);
 
-                QString author = PDFAuthorSettings::getAuthorName();
-                PDFObjectReference page = getDocument()->getCatalog()->getPage(m_pickTool->getPageIndex())->getPageReference();
-                PDFObjectReference annotation = modifier.getBuilder()->createAnnotationSquare(page, m_rectOnPage, penWidth, fillColor, strokeColor, author, QString(), QString());
+                const PDFObjectReference annotation = modifier.getBuilder()->createAnnotationSquare(page, rectangle, penWidth, fillColor, strokeColor, author, QString(), QString());
                 if (fillColor.isValid())
                 {
                     modifier.getBuilder()->setAnnotationFillOpacity(annotation, fillColor.alphaF());
                 }
                 modifier.getBuilder()->updateAnnotationAppearanceStreams(annotation);
-                modifier.markAnnotationsChanged();
-
-                if (modifier.finalize())
-                {
-                    Q_EMIT m_toolManager->documentModified(PDFModifiedDocument(modifier.getDocument(), nullptr, modifier.getFlags()));
-                }
-
-                setActive(false);
+                finishModification(modifier, annotation);
             }
-            else if (!m_rectOnPage.isEmpty())
+            else
             {
                 QPolygonF polygon;
-                polygon << m_rectOnPage.topLeft();
-                polygon << m_rectOnPage.topRight();
-                polygon << m_rectOnPage.bottomRight();
-                polygon << m_rectOnPage.bottomLeft();
+                polygon << rectangle.topLeft();
+                polygon << rectangle.topRight();
+                polygon << rectangle.bottomRight();
+                polygon << rectangle.bottomLeft();
 
-                createPolygonAnnotation(polygon, penWidth, strokeColor, fillColor);
-                setActive(false);
+                createPolygonAnnotation(polygon, pageIndex, penWidth, strokeColor, fillColor);
             }
             break;
         }
@@ -1037,11 +2058,9 @@ void PDFCreateLineTypeTool::finishDefinition()
             Q_ASSERT(false);
             break;
     }
-
-    m_pickTool->resetTool();
 }
 
-void PDFCreateLineTypeTool::createPolygonAnnotation(QPolygonF polygon, PDFReal penWidth, QColor strokeColor, QColor fillColor)
+void PDFCreateLineTypeTool::createPolygonAnnotation(QPolygonF polygon, PDFInteger pageIndex, PDFReal penWidth, QColor strokeColor, QColor fillColor)
 {
     if (!polygon.isClosed())
     {
@@ -1051,7 +2070,7 @@ void PDFCreateLineTypeTool::createPolygonAnnotation(QPolygonF polygon, PDFReal p
     PDFDocumentModifier modifier(getDocument());
 
     QString author = PDFAuthorSettings::getAuthorName();
-    PDFObjectReference page = getDocument()->getCatalog()->getPage(m_pickTool->getPageIndex())->getPageReference();
+    PDFObjectReference page = getDocument()->getCatalog()->getPage(pageIndex)->getPageReference();
     PDFObjectReference annotation = modifier.getBuilder()->createAnnotationPolygon(page, polygon, penWidth, fillColor, strokeColor, author, QString(), QString());
     if (fillColor.isValid())
     {
@@ -1064,12 +2083,7 @@ void PDFCreateLineTypeTool::createPolygonAnnotation(QPolygonF polygon, PDFReal p
         modifier.getBuilder()->setAnnotationCloudyBorder(annotation, CLOUD_INTENSITY);
     }
     modifier.getBuilder()->updateAnnotationAppearanceStreams(annotation);
-    modifier.markAnnotationsChanged();
-
-    if (modifier.finalize())
-    {
-        Q_EMIT m_toolManager->documentModified(PDFModifiedDocument(modifier.getDocument(), nullptr, modifier.getFlags()));
-    }
+    finishModification(modifier, annotation);
 }
 
 PDFAnnotationStyle PDFCreateLineTypeTool::getDefaultStyle(Type type)
@@ -1159,7 +2173,10 @@ void PDFCreateLineTypeTool::setPenWidth(PDFReal penWidth)
 
 void PDFCreateLineTypeTool::keyPressEvent(QWidget* widget, QKeyEvent* event)
 {
-    Q_UNUSED(widget);
+    if (event->key() == Qt::Key_Shift)
+    {
+        updateAngleLock(event->modifiers() | Qt::ShiftModifier);
+    }
 
     if (event->key() == Qt::Key_O && canHaveOrthogonalMode())
     {
@@ -1176,27 +2193,33 @@ void PDFCreateLineTypeTool::keyPressEvent(QWidget* widget, QKeyEvent* event)
         }
     }
 
-    switch (m_type)
+    event->ignore();
+
+    switch (event->key())
     {
-        case Type::PolyLine:
-        case Type::Polygon:
-        case Type::CloudPolygon:
+        case Qt::Key_Enter:
+        case Qt::Key_Return:
         {
-            if (event->key() == Qt::Key_Enter || event->key() == Qt::Key_Return)
+            if (isMultiPointType())
             {
-                finishDefinition();
+                // With too few points the reason is shown and the drawing goes on
+                finishMultiPointShape();
                 event->accept();
             }
-            else
-            {
-                event->ignore();
-            }
+            break;
+        }
 
+        case Qt::Key_Backspace:
+        {
+            if (!m_pickTool->getPickedPoints().empty())
+            {
+                m_pickTool->removeLastPickedPoint();
+                event->accept();
+            }
             break;
         }
 
         default:
-            event->ignore();
             break;
     }
 
@@ -1208,35 +2231,73 @@ void PDFCreateLineTypeTool::keyPressEvent(QWidget* widget, QKeyEvent* event)
 
 void PDFCreateLineTypeTool::keyReleaseEvent(QWidget* widget, QKeyEvent* event)
 {
-    Q_UNUSED(widget);
-
-    switch (m_type)
+    if (event->key() == Qt::Key_Shift)
     {
-        case Type::PolyLine:
-        case Type::Polygon:
-        case Type::CloudPolygon:
-        {
-            if (event->key() == Qt::Key_Enter || event->key() == Qt::Key_Return)
-            {
-                event->accept();
-            }
-            else
-            {
-                event->ignore();
-            }
+        updateAngleLock(event->modifiers() & ~Qt::ShiftModifier);
+    }
 
-            break;
-        }
+    event->ignore();
 
-        default:
-            event->ignore();
-            break;
+    const bool isEnter = event->key() == Qt::Key_Enter || event->key() == Qt::Key_Return;
+    if ((isEnter && isMultiPointType()) || event->key() == Qt::Key_Backspace)
+    {
+        event->accept();
     }
 
     if (!event->isAccepted())
     {
         BaseClass::keyReleaseEvent(widget, event);
     }
+}
+
+void PDFCreateLineTypeTool::mousePressEvent(QWidget* widget, QMouseEvent* event)
+{
+    updateAngleLock(event->modifiers());
+
+    if (event->button() == Qt::RightButton && isMultiPointType() && getShapePoints().size() >= ((m_type == Type::PolyLine) ? 2u : 3u))
+    {
+        // The right button finishes the shape, so the clicked points are not lost
+        // (the shape is dropped by it only, when it has too few points)
+        finishMultiPointShape();
+        event->accept();
+        return;
+    }
+
+    BaseClass::mousePressEvent(widget, event);
+}
+
+void PDFCreateLineTypeTool::mouseDoubleClickEvent(QWidget* widget, QMouseEvent* event)
+{
+    // The first click of the double click has already picked the last point
+    if (event->button() == Qt::LeftButton && isMultiPointType() && !m_pickTool->getPickedPoints().empty())
+    {
+        finishMultiPointShape();
+        event->accept();
+        return;
+    }
+
+    // The second press of two quick clicks is a click like any other one
+    // (it must not open the comment of the markup below the cursor)
+    mousePressEvent(widget, event);
+}
+
+void PDFCreateLineTypeTool::mouseMoveEvent(QWidget* widget, QMouseEvent* event)
+{
+    updateAngleLock(event->modifiers());
+    BaseClass::mouseMoveEvent(widget, event);
+}
+
+bool PDFCreateLineTypeTool::cancelPendingInput()
+{
+    if (m_pickTool->getPickedPoints().empty())
+    {
+        return false;
+    }
+
+    // Escape drops the shape being drawn, the tool stays
+    m_pickTool->resetTool();
+    Q_EMIT getProxy()->repaintNeeded();
+    return true;
 }
 
 void PDFCreateLineTypeTool::drawPage(QPainter* painter,
@@ -1265,13 +2326,9 @@ void PDFCreateLineTypeTool::drawPage(QPainter* painter,
         return;
     }
 
-    QPointF snappedPoint = m_pickTool->getSnappedPoint();
-    QPointF mousePoint = pagePointToDevicePointMatrix.inverted().map(snappedPoint);
-
-    if (isOrthogonalMode())
-    {
-        mousePoint = m_pickTool->getOrthogonalPoint(mousePoint);
-    }
+    // The point under the cursor, moved as the picked point will be moved
+    const QPointF snappedPoint = m_pickTool->getSnappedPoint();
+    const QPointF mousePoint = getConstrainedPoint(points.back(), pagePointToDevicePointMatrix.inverted().map(snappedPoint), m_isAngleLocked);
 
     painter->setWorldTransform(QTransform(pagePointToDevicePointMatrix), true);
 
@@ -1284,6 +2341,7 @@ void PDFCreateLineTypeTool::drawPage(QPainter* painter,
     QPen pen = annotationConvertor.convert(QPen(style.strokeColor), false, false);
     QBrush brush = annotationConvertor.convert(getAnnotationFillBrush(style), false, false);
     pen.setWidthF(style.penWidth);
+    const QColor penColor = pen.color();
     painter->setPen(qMove(pen));
     painter->setBrush(qMove(brush));
     painter->setRenderHint(QPainter::Antialiasing);
@@ -1292,13 +2350,35 @@ void PDFCreateLineTypeTool::drawPage(QPainter* painter,
     {
         case Type::Line:
         case Type::PolyLine:
-        case Type::Arrow:
         {
             for (size_t i = 1; i < points.size(); ++i)
             {
                 painter->drawLine(points[i - 1], points[i]);
             }
             painter->drawLine(points.back(), mousePoint);
+            break;
+        }
+
+        case Type::Arrow:
+        {
+            // The arrow with its head, as PDFAnnotation::drawLine draws it
+            const QLineF line(points.front(), mousePoint);
+            const PDFReal length = line.length();
+            if (length > 0.0)
+            {
+                const PDFReal headHalfSize = qMin(style.penWidth * 5.0, length * 0.5) * 0.5;
+                const PDFReal headLength = headHalfSize / qTan(qDegreesToRadians(30.0));
+                const QPointF direction = (line.p2() - line.p1()) / length;
+                const QPointF normal(-direction.y(), direction.x());
+                const QPointF headBase = line.p2() - direction * headLength;
+
+                painter->drawLine(line.p1(), headBase);
+
+                QPolygonF head;
+                head << line.p2() << headBase + normal * headHalfSize << headBase - normal * headHalfSize;
+                painter->setBrush(QBrush(penColor));
+                painter->drawPolygon(head);
+            }
             break;
         }
 
@@ -1339,14 +2419,7 @@ void PDFCreateLineTypeTool::drawPage(QPainter* painter,
 
         case Type::Rectangle:
         {
-            QPointF startPoint = points.front();
-            qreal x1 = qMin(startPoint.x(), mousePoint.x());
-            qreal y1 = qMin(startPoint.y(), mousePoint.y());
-            qreal x2 = qMax(startPoint.x(), mousePoint.x());
-            qreal y2 = qMax(startPoint.y(), mousePoint.y());
-
-            QRectF rect(x1, y1, x2 - x1, y2 - y1);
-            painter->drawRect(rect);
+            painter->drawRect(QRectF(points.front(), mousePoint).normalized());
             break;
         }
 
@@ -1366,10 +2439,11 @@ PDFCreateEllipseTool::PDFCreateEllipseTool(PDFDrawWidgetProxy* proxy, PDFToolMan
     m_pickTool->setSnapToAnnotations(true);
     m_pickTool->setDrawSelectionRectangle(false);
     addTool(m_pickTool);
+    connect(m_pickTool, &PDFPickTool::pointPicked, this, &PDFCreateEllipseTool::onPointPicked);
     connect(m_pickTool, &PDFPickTool::rectanglePicked, this, &PDFCreateEllipseTool::onRectanglePicked);
 
     m_styleManager = new PDFAnnotationStyleManager(this,
-                                                   PDFAnnotationStyleWidget::StrokeColor | PDFAnnotationStyleWidget::FillColor | PDFAnnotationStyleWidget::PenWidth,
+                                                   PDFAnnotationStyleWidget::StrokeColor | PDFAnnotationStyleWidget::FillColor | PDFAnnotationStyleWidget::PenWidth | PDFAnnotationStyleWidget::KeepTool,
                                                    getDefaultShapeStyle(),
                                                    PDFAnnotationStyleSettings::STYLE_SHAPE);
     connect(m_styleManager, &PDFAnnotationStyleManager::styleChanged, this, &PDFCreateEllipseTool::onStyleChanged);
@@ -1380,14 +2454,110 @@ PDFCreateEllipseTool::PDFCreateEllipseTool(PDFDrawWidgetProxy* proxy, PDFToolMan
 void PDFCreateEllipseTool::setActiveImpl(bool active)
 {
     BaseClass::setActiveImpl(active);
+    m_isCircleLocked = false;
 
     if (active)
     {
+        Q_EMIT messageDisplayRequest(tr("Drag an ellipse, or click two opposite corners of its box. Shift draws a circle, Esc stops the tool."), 25000);
         m_styleManager->showStyleWindow(getProxy()->getWidget());
     }
     else
     {
         m_styleManager->closeStyleWindow();
+    }
+}
+
+void PDFCreateEllipseTool::updateCircleLock(Qt::KeyboardModifiers modifiers)
+{
+    const bool isCircleLocked = modifiers.testFlag(Qt::ShiftModifier);
+
+    if (m_isCircleLocked != isCircleLocked)
+    {
+        m_isCircleLocked = isCircleLocked;
+        Q_EMIT getProxy()->repaintNeeded();
+    }
+}
+
+void PDFCreateEllipseTool::keyPressEvent(QWidget* widget, QKeyEvent* event)
+{
+    if (event->key() == Qt::Key_Shift)
+    {
+        updateCircleLock(event->modifiers() | Qt::ShiftModifier);
+    }
+
+    if (event->key() == Qt::Key_Backspace && !m_pickTool->getPickedPoints().empty())
+    {
+        // The picked corner is forgotten
+        m_pickTool->removeLastPickedPoint();
+        event->accept();
+        return;
+    }
+
+    BaseClass::keyPressEvent(widget, event);
+}
+
+void PDFCreateEllipseTool::keyReleaseEvent(QWidget* widget, QKeyEvent* event)
+{
+    if (event->key() == Qt::Key_Shift)
+    {
+        updateCircleLock(event->modifiers() & ~Qt::ShiftModifier);
+    }
+
+    BaseClass::keyReleaseEvent(widget, event);
+}
+
+void PDFCreateEllipseTool::mousePressEvent(QWidget* widget, QMouseEvent* event)
+{
+    updateCircleLock(event->modifiers());
+    BaseClass::mousePressEvent(widget, event);
+}
+
+void PDFCreateEllipseTool::mouseDoubleClickEvent(QWidget* widget, QMouseEvent* event)
+{
+    // The second press of two quick clicks is a click like any other one
+    mousePressEvent(widget, event);
+}
+
+void PDFCreateEllipseTool::mouseMoveEvent(QWidget* widget, QMouseEvent* event)
+{
+    updateCircleLock(event->modifiers());
+    BaseClass::mouseMoveEvent(widget, event);
+}
+
+bool PDFCreateEllipseTool::cancelPendingInput()
+{
+    if (m_pickTool->getPickedPoints().empty())
+    {
+        return false;
+    }
+
+    // Escape drops the ellipse being drawn, the tool stays
+    m_pickTool->resetTool();
+    Q_EMIT getProxy()->repaintNeeded();
+    return true;
+}
+
+void PDFCreateEllipseTool::onPointPicked(PDFInteger pageIndex, QPointF pagePoint)
+{
+    Q_UNUSED(pageIndex);
+
+    // Shift - the second corner is moved, so the box is a square (the ellipse is a circle)
+    const std::vector<QPointF>& points = m_pickTool->getPickedPoints();
+    if (points.size() != 2)
+    {
+        return;
+    }
+
+    if (PDFCreateShapeToolHelper::isSamePlace(getProxy(), m_pickTool->getPageIndex(), points.front(), pagePoint))
+    {
+        // The same place clicked twice is no ellipse, the click is forgotten
+        m_pickTool->removeLastPickedPoint();
+        return;
+    }
+
+    if (m_pickTool->getLastPickModifiers().testFlag(Qt::ShiftModifier))
+    {
+        m_pickTool->replaceLastPickedPoint(PDFCreateShapeToolHelper::getSquareCorner(points.front(), pagePoint));
     }
 }
 
@@ -1455,6 +2625,10 @@ void PDFCreateEllipseTool::drawPage(QPainter* painter,
     }
 
     QPointF mousePoint = pagePointToDevicePointMatrix.inverted().map(m_pickTool->getSnappedPoint());
+    if (m_isCircleLocked)
+    {
+        mousePoint = PDFCreateShapeToolHelper::getSquareCorner(points.front(), mousePoint);
+    }
 
     painter->setWorldTransform(QTransform(pagePointToDevicePointMatrix), true);
 
@@ -1487,7 +2661,8 @@ void PDFCreateEllipseTool::drawPage(QPainter* painter,
 
 void PDFCreateEllipseTool::onRectanglePicked(PDFInteger pageIndex, QRectF pageRectangle)
 {
-    if (pageRectangle.isEmpty())
+    // Two clicks at one place are no ellipse
+    if (pageRectangle.isEmpty() || qMax(pageRectangle.width(), pageRectangle.height()) < 0.5)
     {
         return;
     }
@@ -1511,7 +2686,7 @@ void PDFCreateEllipseTool::onRectanglePicked(PDFInteger pageIndex, QRectF pageRe
         Q_EMIT m_toolManager->documentModified(PDFModifiedDocument(modifier.getDocument(), nullptr, modifier.getFlags()));
     }
 
-    setActive(false);
+    finishMarkup(this, getProxy(), annotation);
 }
 
 PDFCreateFreehandCurveTool::PDFCreateFreehandCurveTool(PDFDrawWidgetProxy* proxy, PDFToolManager* toolManager, QAction* action, QObject* parent) :
@@ -1536,15 +2711,102 @@ void PDFCreateFreehandCurveTool::setActiveImpl(bool active)
 {
     BaseClass::setActiveImpl(active);
 
+    resetTool();
+    m_lastAnnotation = PDFObjectReference();
+    m_lastPageIndex = -1;
+    m_lastStrokeTime = 0;
+
     if (active)
     {
         m_styleManager->showStyleWindow(getProxy()->getWidget());
-        Q_EMIT messageDisplayRequest(tr("Hold the mouse button and draw. Esc stops the tool."), 15000);
+        Q_EMIT messageDisplayRequest(tr("Hold the mouse button and draw, as many strokes as you need. Esc stops the tool."), 25000);
     }
     else
     {
         m_styleManager->closeStyleWindow();
     }
+}
+
+bool PDFCreateFreehandCurveTool::cancelPendingInput()
+{
+    if (m_pickedPoints.empty())
+    {
+        return false;
+    }
+
+    // Escape drops the stroke being drawn, the tool stays
+    resetTool();
+    Q_EMIT getProxy()->repaintNeeded();
+    return true;
+}
+
+bool PDFCreateFreehandCurveTool::canJoinLastStroke(PDFInteger pageIndex) const
+{
+    const PDFDocument* document = getDocument();
+    if (!document || !m_lastAnnotation.isValid() || pageIndex != m_lastPageIndex || m_lastStyle != m_styleManager->getStyle())
+    {
+        return false;
+    }
+
+    if (m_strokeStartTime - m_lastStrokeTime > STROKE_JOIN_TIME || m_strokeStartTime < m_lastStrokeTime)
+    {
+        return false;
+    }
+
+    // The ink can be removed or changed meanwhile (undo, another tool)
+    const PDFObjectStorage& storage = document->getStorage();
+    const PDFDictionary* dictionary = storage.getDictionaryFromObject(storage.getObject(m_lastAnnotation));
+    if (!dictionary)
+    {
+        return false;
+    }
+
+    PDFDocumentDataLoaderDecorator loader(&storage);
+    return loader.readNameFromDictionary(dictionary, "Subtype") == "Ink";
+}
+
+bool PDFCreateFreehandCurveTool::createStroke(const QPolygonF& stroke, PDFInteger pageIndex)
+{
+    const PDFDocument* document = getDocument();
+    if (!document || stroke.size() < 2 || pageIndex < 0 || pageIndex >= PDFInteger(document->getCatalog()->getPageCount()))
+    {
+        return false;
+    }
+
+    PDFDocumentModifier modifier(document);
+    PDFDocumentBuilder* builder = modifier.getBuilder();
+    const PDFAnnotationStyle style = m_styleManager->getStyle();
+
+    // A stroke drawn right after the previous one belongs to the same
+    // drawing (a letter, a check mark), it is added to its ink annotation
+    PDFObjectReference annotation;
+    if (canJoinLastStroke(pageIndex) && PDFAnnotationManipulator::addPart(builder, m_lastAnnotation, stroke))
+    {
+        annotation = m_lastAnnotation;
+    }
+    else
+    {
+        // Freehand drawing is stored as an ink annotation, as in other PDF editors
+        const PDFObjectReference page = document->getCatalog()->getPage(pageIndex)->getPageReference();
+        annotation = builder->createAnnotationInk(page, stroke, style.penWidth, style.strokeColor, PDFAuthorSettings::getAuthorName(), QString(), QString());
+        builder->updateAnnotationAppearanceStreams(annotation);
+    }
+
+    modifier.markAnnotationsChanged();
+
+    if (!modifier.finalize())
+    {
+        return false;
+    }
+
+    m_lastAnnotation = annotation;
+    m_lastPageIndex = pageIndex;
+    m_lastStyle = style;
+
+    Q_EMIT m_toolManager->documentModified(PDFModifiedDocument(modifier.getDocument(), nullptr, modifier.getFlags()));
+
+    m_lastStrokeTime = QDateTime::currentMSecsSinceEpoch();
+    return true;
 }
 
 void PDFCreateFreehandCurveTool::drawPage(QPainter* painter,
@@ -1583,18 +2845,30 @@ void PDFCreateFreehandCurveTool::drawPage(QPainter* painter,
 void PDFCreateFreehandCurveTool::mousePressEvent(QWidget* widget, QMouseEvent* event)
 {
     Q_UNUSED(widget);
+
+    if (event->button() == Qt::MiddleButton)
+    {
+        // The middle button is left to the view, so the page can be dragged
+        event->ignore();
+        return;
+    }
+
     event->accept();
 
     if (event->button() == Qt::LeftButton)
     {
+        resetTool();
+
         // Try to perform pick point
         QPointF pagePoint;
         PDFInteger pageIndex = getProxy()->getPageUnderPoint(event->pos(), &pagePoint);
-        if (pageIndex != -1 &&    // We have picked some point on page
-                (m_pageIndex == -1 || m_pageIndex == pageIndex)) // We are under current page
+        if (pageIndex != -1)
         {
             m_pageIndex = pageIndex;
             m_pickedPoints.push_back(pagePoint);
+            m_pressPosition = event->pos();
+            m_isStrokeMoved = false;
+            m_strokeStartTime = QDateTime::currentMSecsSinceEpoch();
         }
     }
     else if (event->button() == Qt::RightButton)
@@ -1605,9 +2879,23 @@ void PDFCreateFreehandCurveTool::mousePressEvent(QWidget* widget, QMouseEvent* e
     Q_EMIT getProxy()->repaintNeeded();
 }
 
+void PDFCreateFreehandCurveTool::mouseDoubleClickEvent(QWidget* widget, QMouseEvent* event)
+{
+    // A stroke started right after the previous one at nearly the same
+    // place (a second dot, the next line of a letter) is a stroke too
+    mousePressEvent(widget, event);
+}
+
 void PDFCreateFreehandCurveTool::mouseReleaseEvent(QWidget* widget, QMouseEvent* event)
 {
     Q_UNUSED(widget);
+
+    if (event->button() == Qt::MiddleButton)
+    {
+        event->ignore();
+        return;
+    }
+
     event->accept();
 
     if (event->button() == Qt::LeftButton)
@@ -1615,40 +2903,30 @@ void PDFCreateFreehandCurveTool::mouseReleaseEvent(QWidget* widget, QMouseEvent*
         // Try to perform pick point
         QPointF pagePoint;
         PDFInteger pageIndex = getProxy()->getPageUnderPoint(event->pos(), &pagePoint);
-        if (pageIndex != -1 &&    // We have picked some point on page
-                (m_pageIndex == pageIndex)) // We are under current page
+        if (m_pageIndex != -1 && pageIndex == m_pageIndex && m_pickedPoints.back() != pagePoint)
         {
-            m_pageIndex = pageIndex;
             m_pickedPoints.push_back(pagePoint);
+        }
 
-            if (m_pickedPoints.size() >= 3)
+        // A click without a move of the mouse draws nothing
+        const bool isStroke = m_pageIndex != -1 && m_isStrokeMoved && m_pickedPoints.size() >= 2;
+        const PDFInteger strokePageIndex = m_pageIndex;
+
+        QPolygonF stroke;
+        if (isStroke)
+        {
+            for (const QPointF& point : m_pickedPoints)
             {
-                PDFDocumentModifier modifier(getDocument());
-
-                QPolygonF polygon;
-                for (const QPointF& point : m_pickedPoints)
-                {
-                    polygon << point;
-                }
-
-                QString author = PDFAuthorSettings::getAuthorName();
-                PDFObjectReference page = getDocument()->getCatalog()->getPage(m_pageIndex)->getPageReference();
-                const PDFAnnotationStyle& style = m_styleManager->getStyle();
-                // Freehand drawing is stored as an ink annotation, as in other PDF editors
-                PDFObjectReference annotation = modifier.getBuilder()->createAnnotationInk(page, polygon, style.penWidth, style.strokeColor, author, QString(), QString());
-                modifier.getBuilder()->updateAnnotationAppearanceStreams(annotation);
-                modifier.markAnnotationsChanged();
-
-                if (modifier.finalize())
-                {
-                    Q_EMIT m_toolManager->documentModified(PDFModifiedDocument(modifier.getDocument(), nullptr, modifier.getFlags()));
-                }
-
-                setActive(false);
+                stroke << point;
             }
         }
 
         resetTool();
+
+        if (isStroke)
+        {
+            createStroke(stroke, strokePageIndex);
+        }
     }
 
     Q_EMIT getProxy()->repaintNeeded();
@@ -1657,6 +2935,13 @@ void PDFCreateFreehandCurveTool::mouseReleaseEvent(QWidget* widget, QMouseEvent*
 void PDFCreateFreehandCurveTool::mouseMoveEvent(QWidget* widget, QMouseEvent* event)
 {
     Q_UNUSED(widget);
+
+    if (event->buttons().testFlag(Qt::MiddleButton))
+    {
+        event->ignore();
+        return;
+    }
+
     event->accept();
 
     if (event->buttons() & Qt::LeftButton && m_pageIndex != -1)
@@ -1664,12 +2949,17 @@ void PDFCreateFreehandCurveTool::mouseMoveEvent(QWidget* widget, QMouseEvent* ev
         // Try to add point to the path
         QPointF pagePoint;
         PDFInteger pageIndex = getProxy()->getPageUnderPoint(event->pos(), &pagePoint);
-        if (pageIndex == m_pageIndex)
+        if (pageIndex == m_pageIndex && m_pickedPoints.back() != pagePoint)
         {
             m_pickedPoints.push_back(pagePoint);
         }
 
-        getProxy()->repaintNeeded();
+        if ((event->pos() - m_pressPosition).manhattanLength() >= 3)
+        {
+            m_isStrokeMoved = true;
+        }
+
+        Q_EMIT getProxy()->repaintNeeded();
     }
 }
 
@@ -1801,15 +3091,24 @@ void PDFCreateStampTool::onPointPicked(PDFInteger pageIndex, QPointF pagePoint)
 
     QString author = PDFAuthorSettings::getAuthorName();
     PDFObjectReference page = getDocument()->getCatalog()->getPage(pageIndex)->getPageReference();
-    modifier.getBuilder()->createAnnotationStamp(page, QRectF(pagePoint, QSizeF(0, 0)), m_stampAnnotation.getStamp(), author, QString(), QString());
+    const PDFObjectReference annotation = modifier.getBuilder()->createAnnotationStamp(page, QRectF(pagePoint, QSizeF(0, 0)), m_stampAnnotation.getStamp(), author, QString(), QString());
     modifier.markAnnotationsChanged();
+
+    // The picked point is forgotten, the next click places the next stamp
+    m_pickTool->resetTool();
 
     if (modifier.finalize())
     {
         Q_EMIT m_toolManager->documentModified(PDFModifiedDocument(modifier.getDocument(), nullptr, modifier.getFlags()));
     }
 
-    setActive(false);
+    PDFCreateAnnotationTool::finishMarkup(this, getProxy(), annotation);
+}
+
+void PDFCreateStampTool::mouseDoubleClickEvent(QWidget* widget, QMouseEvent* event)
+{
+    // The second press of two quick clicks is a click like any other one
+    mousePressEvent(widget, event);
 }
 
 PDFCreateHighlightTextTool::PDFCreateHighlightTextTool(PDFDrawWidgetProxy* proxy, PDFToolManager* toolManager, QActionGroup* actionGroup, QObject* parent) :
