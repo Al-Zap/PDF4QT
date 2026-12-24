@@ -24,6 +24,7 @@
 #define PDFSENDMAIL_H
 
 #include <QString>
+#include <QStringList>
 
 class QWidget;
 
@@ -36,6 +37,11 @@ public:
     PDFSendMail() = delete;
 
     static bool sendMail(QWidget* parent, QString subject, QString fileName);
+
+    /// Opens a new message of the mail program of the user with the files attached
+    /// and the text of the message (the user adds the recipients and sends it).
+    /// Returns false, if the computer has no mail program reached this way.
+    static bool sendMail(QWidget* parent, QString subject, QStringList fileNames, QString text);
 };
 
 }   // namespace pdfviewer

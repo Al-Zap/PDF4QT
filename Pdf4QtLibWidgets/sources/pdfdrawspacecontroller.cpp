@@ -34,6 +34,7 @@
 #include "pdfpainterutils.h"
 #include "pdfwidgetutils.h"
 
+#include <QLayout>
 #include <QTimer>
 #include <QPainter>
 #include <QFontMetrics>
@@ -1827,8 +1828,134 @@ PDFReal PDFDrawWidgetProxy::getZoomHintForPage(ZoomHint hint, PDFInteger pageInd
     return getZoomToFitSize(hint, referenceSize);
 }
 
+/// The view jumps to another place while the object lives (see PDFDrawWidgetProxy::beginViewJump)
+class PDFDrawWidgetProxyViewJump
+{
+public:
+    explicit PDFDrawWidgetProxyViewJump(PDFDrawWidgetProxy* proxy) : m_proxy(proxy) { m_proxy->beginViewJump(); }
+    ~PDFDrawWidgetProxyViewJump() { m_proxy->endViewJump(); }
+
+    PDFDrawWidgetProxyViewJump(const PDFDrawWidgetProxyViewJump&) = delete;
+    PDFDrawWidgetProxyViewJump& operator=(const PDFDrawWidgetProxyViewJump&) = delete;
+
+private:
+    PDFDrawWidgetProxy* m_proxy;
+};
+
+void PDFDrawWidgetProxy::beginViewJump()
+{
+    if (m_viewJumpDepth++ == 0)
+    {
+        Q_EMIT viewJumpStarted();
+    }
+}
+
+void PDFDrawWidgetProxy::endViewJump()
+{
+    Q_ASSERT(m_viewJumpDepth > 0);
+    if (--m_viewJumpDepth == 0)
+    {
+        Q_EMIT viewJumpFinished();
+    }
+}
+
+PDFDrawWidgetProxy::ViewState PDFDrawWidgetProxy::getViewState() const
+{
+    ViewState state;
+
+    const PDFDocument* document = m_controller->getDocument();
+    if (!document || !m_widget || m_layout.items.empty())
+    {
+        return state;
+    }
+
+    // The page in the center of the view, or the page nearest to it (the center
+    // can lie in the space between the pages or next to a narrow page)
+    const QRect viewRectangle = m_widget->getDrawWidget()->getWidget()->rect();
+    const QPoint center = viewRectangle.center();
+
+    const LayoutItem* centerItem = nullptr;
+    QRect centerRect;
+    qint64 centerDistance = std::numeric_limits<qint64>::max();
+    for (const LayoutItem& item : m_layout.items)
+    {
+        const QRect placedRect = item.pageRect.translated(m_horizontalOffset - m_layout.blockRect.left(), m_verticalOffset - m_layout.blockRect.top());
+        const qint64 dx = qMax(qMax(placedRect.left() - center.x(), center.x() - placedRect.right()), 0);
+        const qint64 dy = qMax(qMax(placedRect.top() - center.y(), center.y() - placedRect.bottom()), 0);
+        const qint64 distance = dx * dx + dy * dy;
+        if (distance < centerDistance)
+        {
+            centerDistance = distance;
+            centerItem = &item;
+            centerRect = placedRect;
+        }
+    }
+
+    const PDFPage* page = centerItem ? document->getCatalog()->getPage(centerItem->pageIndex) : nullptr;
+    if (!page)
+    {
+        return state;
+    }
+
+    const QTransform matrix = createPagePointToDevicePointMatrix(page, centerRect);
+    state.pageIndex = centerItem->pageIndex;
+    state.pagePoint = matrix.inverted().map(QPointF(center));
+    state.zoom = m_zoom;
+    state.zoomMode = int(m_zoomMode);
+    return state;
+}
+
+void PDFDrawWidgetProxy::setViewState(const ViewState& state)
+{
+    const PDFDocument* document = m_controller->getDocument();
+    if (!state.isValid() || !document || !m_widget || size_t(state.pageIndex) >= document->getCatalog()->getPageCount())
+    {
+        return;
+    }
+
+    const PDFPage* page = document->getCatalog()->getPage(state.pageIndex);
+    PDFDrawSpaceController::LayoutItem layoutItem = m_controller->getLayoutItemForPage(state.pageIndex);
+    if (!page || !layoutItem.isValid())
+    {
+        return;
+    }
+
+    if (isBlockMode() && size_t(layoutItem.blockIndex) != m_currentBlock)
+    {
+        setBlockIndex(layoutItem.blockIndex);
+    }
+
+    const ZoomMode zoomMode = (state.zoomMode >= int(ZoomMode::Custom) && state.zoomMode <= int(ZoomMode::FitHeight)) ? ZoomMode(state.zoomMode) : ZoomMode::Custom;
+    if (zoomMode != ZoomMode::Custom)
+    {
+        applyZoomMode(zoomMode, state.pageIndex);
+    }
+    else
+    {
+        m_zoomMode = ZoomMode::Custom;
+        zoomImpl(state.zoom);
+    }
+
+    // The zoom shows or hides the scroll bars, which changes the size of the view;
+    // the place is centered in the view as it will be displayed
+    if (QLayout* widgetLayout = m_widget->layout())
+    {
+        widgetLayout->activate();
+    }
+
+    layoutItem = m_controller->getLayoutItemForPage(state.pageIndex);
+    const QRectF pageRect = fromDeviceSpace(layoutItem.pageRectMM);
+    const QRectF placedRect = pageRect.translated(m_horizontalOffset - m_layout.blockRect.left(), m_verticalOffset - m_layout.blockRect.top());
+    const QTransform matrix = createPagePointToDevicePointMatrix(page, placedRect);
+    const QPointF point = matrix.map(state.pagePoint);
+    const QRect viewRectangle = m_widget->getDrawWidget()->getWidget()->rect();
+    scrollByPixels((QPointF(viewRectangle.center()) - point).toPoint());
+}
+
 void PDFDrawWidgetProxy::goToPage(PDFInteger pageIndex)
 {
+    PDFDrawWidgetProxyViewJump viewJump(this);
+
     if (m_zoomMode != ZoomMode::Custom)
     {
         applyZoomMode(m_zoomMode, pageIndex);
@@ -1853,6 +1980,8 @@ void PDFDrawWidgetProxy::goToPage(PDFInteger pageIndex)
 
 void PDFDrawWidgetProxy::goToPageAndEnsureVisible(PDFInteger pageIndex, QRectF ensureVisibleRect)
 {
+    PDFDrawWidgetProxyViewJump viewJump(this);
+
     PDFDrawSpaceController::LayoutItem layoutItem = m_controller->getLayoutItemForPage(pageIndex);
 
     if (layoutItem.isValid())
@@ -1903,6 +2032,8 @@ void PDFDrawWidgetProxy::zoomToPageRectangle(PDFInteger pageIndex, const QRectF&
         return;
     }
 
+    PDFDrawWidgetProxyViewJump viewJump(this);
+
     if (isBlockMode() && size_t(layoutItem.blockIndex) != m_currentBlock)
     {
         setBlockIndex(layoutItem.blockIndex);
@@ -1928,8 +2059,15 @@ void PDFDrawWidgetProxy::zoomToPageRectangle(PDFInteger pageIndex, const QRectF&
     const PDFReal factor = 0.97 * qMin(viewRectangle.width() / widgetRectangle.width(), viewRectangle.height() / widgetRectangle.height());
     zoom(m_zoom * factor, widgetRectangle.center());
 
+    // The zoom shows or hides the scroll bars, which changes the size of the view;
+    // the rectangle is centered in the view as it will be displayed
+    if (QLayout* widgetLayout = m_widget->layout())
+    {
+        widgetLayout->activate();
+    }
+
     const QPointF center = getPageToWidgetMatrix().map(normalizedRectangle.center());
-    scrollByPixels((QPointF(viewRectangle.center()) - center).toPoint());
+    scrollByPixels((QPointF(m_widget->getDrawWidget()->getWidget()->rect().center()) - center).toPoint());
 }
 
 void PDFDrawWidgetProxy::setPageLayout(PageLayout pageLayout)
@@ -2155,6 +2293,7 @@ void PDFDrawWidgetProxy::goToDestination(const PDFDestination& destination)
     }
 
     const PDFInteger pageIndex = *destinationPageIndex;
+    PDFDrawWidgetProxyViewJump viewJump(this);
 
     switch (destination.getDestinationType())
     {
