@@ -59,13 +59,20 @@ public:
         QPointF center;
 
         pdf::PDFReal fontSize = 0.0;
+
+        /// Half of the text along its baseline (vector from the center to the end of the text)
+        QPointF halfLength;
     };
 
     using Tags = std::vector<Tag>;
 
-    /// Maximal distance of the center of the tag from the edge of the symbol
+    /// Maximal distance of the text of the tag from the edge of the symbol
     /// (relative to the font size of the tag)
-    static constexpr pdf::PDFReal MAXIMAL_DISTANCE = 1.6;
+    static constexpr pdf::PDFReal MAXIMAL_DISTANCE = 1.2;
+
+    /// Difference of the distances of two texts from the symbol, by which they are
+    /// about equally near (relative to the font size of the tag)
+    static constexpr pdf::PDFReal SAME_DISTANCE = 0.5;
 
     /// Maximal length of a tag
     static constexpr int MAXIMAL_LENGTH = 8;
@@ -85,8 +92,16 @@ public:
     /// \param layout Text layout of the page (page coordinate system)
     static Tags getTags(const pdf::PDFTextLayout& layout);
 
-    /// Returns the tag of the symbol: the nearest tag, whose center is at most
+    /// Returns the distance of the point from the text of the tag (zero inside of the text)
+    static pdf::PDFReal getDistance(const Tag& tag, const QPointF& point);
+
+    /// Returns the tag of the symbol: the nearest tag, whose text is at most
     /// \ref MAXIMAL_DISTANCE times its font size from the edge of the symbol.
+    /// The distance is measured to the text, not to its center, so a long tag
+    /// (SL2BHS) starting next to the symbol is not lost. Of the texts nearly as
+    /// near as the nearest one (\ref SAME_DISTANCE), the text with the nearer
+    /// center wins, so a long text passing the symbol (the name of a road) does
+    /// not win over the short tag written next to it.
     /// Returns an empty string, if the symbol has no tag.
     /// \param tags Tags of the page
     /// \param center Center of the symbol in the page coordinate system

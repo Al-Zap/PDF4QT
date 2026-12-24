@@ -64,10 +64,33 @@ public:
         }
     };
 
+    /// Paths of the drawing grouped by the places of their centers
+    class PathCenters
+    {
+    public:
+        /// \param drawing Paths of the page
+        /// \param cellSize Size of the groups
+        explicit PathCenters(const Drawing& drawing, double cellSize);
+
+        /// Returns the paths with the center near the point (within the cell size)
+        std::vector<int> getPaths(const QPointF& point) const;
+
+    private:
+        qint64 getCell(double value) const { return qint64(std::floor(value / m_cellSize)); }
+        static quint64 getKey(qint64 x, qint64 y) { return (quint64(quint32(qint32(x))) << 32) | quint32(qint32(y)); }
+
+        double m_cellSize = 1.0;
+        std::unordered_map<quint64, std::vector<int>> m_cells;
+    };
+
     /// Paths of the drawing corresponding to the paths of the block
     struct Assignment
     {
         std::vector<int> indices;
+
+        /// Paths found far from the others in the order of the drawing
+        std::vector<int> farIndices;
+
         double length = 0.0;
     };
 
@@ -80,8 +103,11 @@ public:
     /// Returns true, if the moved path of the block is the path of the drawing
     static bool isSamePath(const Path& blockPath, const Path& path, const Motion& motion, double tolerance);
 
-    /// Finds the moved paths of the block in the drawing between the indices
-    static Assignment assign(const Block& block, const Drawing& drawing, const Motion& motion, double tolerance, int begin, int end);
+    /// Finds the moved paths of the block in the drawing between the indices. A path
+    /// not found there is searched at its place in the whole drawing, if the paths
+    /// are given: a CAD program can draw some lines of the copies later (the poles
+    /// of all fixtures after their heads), but the copy looks the same.
+    static Assignment assign(const Block& block, const Drawing& drawing, const PathCenters* pathCenters, const Motion& motion, double tolerance, int begin, int end);
 
     static Block createBlock(const Drawing& drawing, const std::vector<int>& indices, double tolerance);
 
@@ -104,8 +130,12 @@ public:
         /// Indices of the paths of the drawing for each path of the block (-1 = not found)
         std::vector<int> indices;
 
-        /// The same indices sorted, without the missing ones
+        /// The same indices sorted, without the missing ones and without the paths
+        /// drawn far from the others (the place in the order of the drawing)
         std::vector<int> sortedIndices;
+
+        /// All indices sorted, without the missing ones
+        std::vector<int> allIndices;
 
         /// Missing lines, at whose places other lines are drawn (relative to the length
         /// of the block): a rotated small arc has other segments
@@ -149,7 +179,7 @@ public:
     static bool isSameColor(const Path& left, const Path& right);
 
     static std::vector<Candidate> findCandidates(const Block& block, const Drawing& drawing, const FixtureBlockFinder::Settings& settings, const pdf::PDFOperationControl* control);
-    static std::optional<Candidate> createCandidate(const Block& block, const Drawing& drawing, Motion motion, int begin, int end);
+    static std::optional<Candidate> createCandidate(const Block& block, const Drawing& drawing, const PathCenters& pathCenters, Motion motion, int begin, int end);
 
     /// Returns the lines attached to the found block. Lines of the other copies
     /// of the block (without a common line) are not among them, and also lines drawn
@@ -347,7 +377,36 @@ bool FixtureBlockFinderHelper::isSamePath(const Path& blockPath, const Path& pat
     return isNear(rect.topLeft(), path.rect.topLeft()) && isNear(rect.bottomRight(), path.rect.bottomRight());
 }
 
-FixtureBlockFinderHelper::Assignment FixtureBlockFinderHelper::assign(const Block& block, const Drawing& drawing, const Motion& motion, double tolerance, int begin, int end)
+FixtureBlockFinderHelper::PathCenters::PathCenters(const Drawing& drawing, double cellSize) :
+    m_cellSize(std::max(cellSize, 0.01))
+{
+    for (int i = 0; i < int(drawing.size()); ++i)
+    {
+        m_cells[getKey(getCell(drawing[i].center.x()), getCell(drawing[i].center.y()))].push_back(i);
+    }
+}
+
+std::vector<int> FixtureBlockFinderHelper::PathCenters::getPaths(const QPointF& point) const
+{
+    std::vector<int> result;
+    const qint64 cellX = getCell(point.x());
+    const qint64 cellY = getCell(point.y());
+    for (qint64 y = cellY - 1; y <= cellY + 1; ++y)
+    {
+        for (qint64 x = cellX - 1; x <= cellX + 1; ++x)
+        {
+            auto it = m_cells.find(getKey(x, y));
+            if (it != m_cells.cend())
+            {
+                result.insert(result.end(), it->second.cbegin(), it->second.cend());
+            }
+        }
+    }
+    std::sort(result.begin(), result.end());
+    return result;
+}
+
+FixtureBlockFinderHelper::Assignment FixtureBlockFinderHelper::assign(const Block& block, const Drawing& drawing, const PathCenters* pathCenters, const Motion& motion, double tolerance, int begin, int end)
 {
     Assignment result;
     result.indices.assign(block.paths.size(), -1);
@@ -369,6 +428,29 @@ FixtureBlockFinderHelper::Assignment FixtureBlockFinderHelper::assign(const Bloc
                 result.indices[i] = index;
                 result.length += block.paths[i].length;
                 next = index + 1;
+                break;
+            }
+        }
+    }
+
+    // Paths drawn farther from the other paths of the copy (the nearest one first)
+    for (size_t i = 0; pathCenters && i < block.paths.size(); ++i)
+    {
+        if (result.indices[i] >= 0)
+        {
+            continue;
+        }
+
+        std::vector<int> paths = pathCenters->getPaths(motion.map(block.paths[i].center));
+        std::stable_sort(paths.begin(), paths.end(), [begin](int l, int r) { return std::abs(l - begin) < std::abs(r - begin); });
+        for (const int index : paths)
+        {
+            const bool isInWindow = index >= begin && index < end;
+            if (!isInWindow && std::find(result.indices.cbegin(), result.indices.cend(), index) == result.indices.cend() && isSamePath(block.paths[i], drawing[index], motion, tolerance))
+            {
+                result.indices[i] = index;
+                result.farIndices.push_back(index);
+                result.length += block.paths[i].length;
                 break;
             }
         }
@@ -468,14 +550,15 @@ bool FixtureBlockFinderHelper::isSameColor(const Path& left, const Path& right)
     return isStroked || isFilled;
 }
 
-std::optional<FixtureBlockFinderHelper::Candidate> FixtureBlockFinderHelper::createCandidate(const Block& block, const Drawing& drawing, Motion motion, int begin, int end)
+std::optional<FixtureBlockFinderHelper::Candidate> FixtureBlockFinderHelper::createCandidate(const Block& block, const Drawing& drawing, const PathCenters& pathCenters, Motion motion, int begin, int end)
 {
     // The rounded ends of a short line give only a rough angle, so the motion
-    // is refined by all paths found
+    // is refined by all paths found. Paths drawn far from the others in the order
+    // of the drawing are searched only by the refined motion.
     Assignment assignment;
     for (const double tolerance : { 2.0, 1.5, 1.0 })
     {
-        assignment = assign(block, drawing, motion, tolerance * block.tolerance, begin, end);
+        assignment = assign(block, drawing, tolerance == 1.0 ? &pathCenters : nullptr, motion, tolerance * block.tolerance, begin, end);
         if (assignment.length < MINIMAL_SCORE * block.length)
         {
             return std::nullopt;
@@ -498,8 +581,13 @@ std::optional<FixtureBlockFinderHelper::Candidate> FixtureBlockFinderHelper::cre
 
     Candidate candidate;
     candidate.indices = std::move(assignment.indices);
-    std::copy_if(candidate.indices.cbegin(), candidate.indices.cend(), std::back_inserter(candidate.sortedIndices), [](int index) { return index >= 0; });
+    std::copy_if(candidate.indices.cbegin(), candidate.indices.cend(), std::back_inserter(candidate.sortedIndices), [&assignment](int index)
+    {
+        return index >= 0 && std::find(assignment.farIndices.cbegin(), assignment.farIndices.cend(), index) == assignment.farIndices.cend();
+    });
     std::sort(candidate.sortedIndices.begin(), candidate.sortedIndices.end());
+    std::copy_if(candidate.indices.cbegin(), candidate.indices.cend(), std::back_inserter(candidate.allIndices), [](int index) { return index >= 0; });
+    std::sort(candidate.allIndices.begin(), candidate.allIndices.end());
 
     Match& match = candidate.match;
     match.center = motion.map(block.rect.center());
@@ -568,6 +656,7 @@ std::vector<FixtureBlockFinderHelper::Candidate> FixtureBlockFinderHelper::findC
 
     const int blockSize = int(block.paths.size());
     const int slack = MAXIMAL_GAP + blockSize / 4;
+    const PathCenters pathCenters(drawing, 2.0 * block.tolerance);
     size_t anchorPaths = 0;
     std::vector<Candidate> candidates;
     for (size_t i = 0; i < anchors.size(); ++i)
@@ -612,7 +701,7 @@ std::vector<FixtureBlockFinderHelper::Candidate> FixtureBlockFinderHelper::findC
                         continue;
                     }
 
-                    std::optional<Candidate> candidate = createCandidate(block, drawing, *motion, begin, end);
+                    std::optional<Candidate> candidate = createCandidate(block, drawing, pathCenters, *motion, begin, end);
                     if (candidate && (settings.rotations || std::abs(candidate->match.transform.m12()) * size <= 2.0 * block.tolerance))
                     {
                         candidates.push_back(std::move(*candidate));
@@ -634,7 +723,7 @@ std::vector<FixtureBlockFinderHelper::Candidate> FixtureBlockFinderHelper::findC
             }
 
             std::vector<int> commonIndices;
-            std::set_intersection(other.sortedIndices.cbegin(), other.sortedIndices.cend(), candidate.sortedIndices.cbegin(), candidate.sortedIndices.cend(), std::back_inserter(commonIndices));
+            std::set_intersection(other.allIndices.cbegin(), other.allIndices.cend(), candidate.allIndices.cbegin(), candidate.allIndices.cend(), std::back_inserter(commonIndices));
             const double commonLength = std::accumulate(commonIndices.cbegin(), commonIndices.cend(), 0.0, [&](double length, int index) { return length + drawing[index].length; });
             return commonLength > 0.5 * candidate.match.score * block.length;
         });
@@ -700,7 +789,7 @@ FixtureBlockFinderHelper::AttachedLines FixtureBlockFinderHelper::getAttachedLin
     const int last = std::min(sortedIndices.back() + MAXIMAL_ATTACHED_BLOCKS * blockSize, int(drawing.size()) - 1);
     for (int i = first; i <= last; ++i)
     {
-        if (std::binary_search(sortedIndices.cbegin(), sortedIndices.cend(), i) || (isDrawnInOtherWay && isOnLinesOfBlock(block, drawing[i], inverseTransform)))
+        if (std::binary_search(candidate.allIndices.cbegin(), candidate.allIndices.cend(), i) || (isDrawnInOtherWay && isOnLinesOfBlock(block, drawing[i], inverseTransform)))
         {
             continue;
         }
@@ -746,8 +835,8 @@ FixtureBlockFinderHelper::AttachedLines FixtureBlockFinderHelper::getAttachedLin
     {
         return std::any_of(candidates.cbegin(), candidates.cend(), [&](const Candidate& other)
         {
-            return other.isExact() && std::binary_search(other.sortedIndices.cbegin(), other.sortedIndices.cend(), index) &&
-                   std::none_of(other.sortedIndices.cbegin(), other.sortedIndices.cend(), [&](int otherIndex) { return std::binary_search(sortedIndices.cbegin(), sortedIndices.cend(), otherIndex); });
+            return other.isExact() && std::binary_search(other.allIndices.cbegin(), other.allIndices.cend(), index) &&
+                   std::none_of(other.allIndices.cbegin(), other.allIndices.cend(), [&](int otherIndex) { return std::binary_search(candidate.allIndices.cbegin(), candidate.allIndices.cend(), otherIndex); });
         });
     };
 
@@ -830,6 +919,7 @@ FixtureBlockFinder::Block FixtureBlockFinder::createBlock(const Drawing& drawing
     FixtureBlockFinderHelper::Candidate sample;
     sample.indices = indices;
     sample.sortedIndices = indices;
+    sample.allIndices = indices;
     sample.match.score = 1.0;
     const FixtureBlockFinderHelper::AttachedLines attachedLines = FixtureBlockFinderHelper::getAttachedLines(block, drawing, sample, {}, false);
     block.attachedLength = attachedLines.length;

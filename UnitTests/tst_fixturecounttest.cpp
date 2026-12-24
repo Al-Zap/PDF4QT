@@ -2601,6 +2601,17 @@ void FixtureCountTest::fixtureTags()
     QCOMPARE(FixtureTag::findTag(tags, QPointF(103, 104), 1.0), QString("C"));
     QVERIFY(FixtureTag::findTag(tags, QPointF(150, 100), 4.0).isEmpty());
     QVERIFY(FixtureTag::findTag(FixtureTag::Tags(), QPointF(100, 100), 4.0).isEmpty());
+
+    // A long tag is measured to its text, not to its center
+    FixtureTag::Tags longTags;
+    longTags.push_back({ "SL2BHS", QPointF(130, 100), 8.0, QPointF(20, 0) });
+    QCOMPARE(FixtureTag::findTag(longTags, QPointF(100, 100), 4.0), QString("SL2BHS"));
+    QVERIFY(FixtureTag::findTag(longTags, QPointF(100, 140), 4.0).isEmpty());
+
+    // A road name passing the symbol does not beat the short tag next to it
+    longTags.push_back({ "R-717", QPointF(125, 108), 8.0, QPointF(30, 0) });
+    longTags.push_back({ "A", QPointF(110, 100), 8.0, QPointF(3, 0) });
+    QCOMPARE(FixtureTag::findTag(longTags, QPointF(100, 100), 4.0), QString("A"));
     QVERIFY(FixtureTag::isSameTag("sa-1", "SA-1"));
     QVERIFY(!FixtureTag::isSameTag("A", "A1"));
 }

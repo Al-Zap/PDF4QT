@@ -334,7 +334,14 @@ public:
     /// Returns the amount of the ink (sum of 255 - value) in the rectangle
     static double getInk(const QImage& image, const QRect& rect);
 
-    /// Returns the color of the ink of the sample
+    /// Minimal distance of a pixel from the white paper to be ink (0 - 255)
+    static constexpr int MINIMAL_INK_DISTANCE = 64;
+
+    /// Minimal difference of the color channels of a saturated color (0 - 255)
+    static constexpr int MINIMAL_SATURATION = 96;
+
+    /// Returns the color of the ink of the sample: the color of its darkest
+    /// pixels, or the saturated color covering most of its ink
     static InkColor getInkColor(const QImage& colorImage, const QRect& sampleRect);
 
     /// Creates the grayscale image, in which only the ink of the color is dark
@@ -1567,6 +1574,37 @@ FixtureSymbolFinderHelper::InkColor FixtureSymbolFinderHelper::getInkColor(const
     std::nth_element(luminances.begin(), darkest, luminances.end());
     const int luminanceThreshold = *darkest;
 
+    // A colored symbol (a red square, a blue circle) is usually lighter than
+    // the black lines and digits around it, so the darkest pixels are black.
+    // When most of the ink of the sample is of a saturated color, the ink is
+    // the colored symbol and the black drawing around it is not a part of it.
+    int inkCount = 0;
+    std::vector<int> saturatedReds;
+    std::vector<int> saturatedGreens;
+    std::vector<int> saturatedBlues;
+    for (int y = rect.top(); y <= rect.bottom(); ++y)
+    {
+        const QRgb* line = reinterpret_cast<const QRgb*>(colorImage.constScanLine(y));
+        for (int x = rect.left(); x <= rect.right(); ++x)
+        {
+            const QRgb pixel = line[x];
+            const int maximum = std::max({ qRed(pixel), qGreen(pixel), qBlue(pixel) });
+            const int minimum = std::min({ qRed(pixel), qGreen(pixel), qBlue(pixel) });
+            if (255 - minimum < MINIMAL_INK_DISTANCE)
+            {
+                continue;
+            }
+
+            ++inkCount;
+            if (maximum - minimum >= MINIMAL_SATURATION)
+            {
+                saturatedReds.push_back(qRed(pixel));
+                saturatedGreens.push_back(qGreen(pixel));
+                saturatedBlues.push_back(qBlue(pixel));
+            }
+        }
+    }
+
     // Median of each channel, so a few pixels of another dark color in the sample
     // (a colored line crossing the symbol) do not change the color of the ink
     std::vector<int> reds;
@@ -1593,9 +1631,18 @@ FixtureSymbolFinderHelper::InkColor FixtureSymbolFinderHelper::getInkColor(const
         return *middle;
     };
 
-    result.red = getMedian(reds);
-    result.green = getMedian(greens);
-    result.blue = getMedian(blues);
+    if (inkCount > 0 && 2 * saturatedReds.size() > size_t(inkCount))
+    {
+        result.red = getMedian(saturatedReds);
+        result.green = getMedian(saturatedGreens);
+        result.blue = getMedian(saturatedBlues);
+    }
+    else
+    {
+        result.red = getMedian(reds);
+        result.green = getMedian(greens);
+        result.blue = getMedian(blues);
+    }
     const int range = std::max({ 255 - result.red, 255 - result.green, 255 - result.blue });
 
     // Without ink in the sample, the image is only converted to grayscale
