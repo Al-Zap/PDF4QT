@@ -55,7 +55,7 @@ class PDFProgress;
 namespace pdfviewer
 {
 
-/// Revision Changes (ribbon Comment > Compare): quantities of the takeoff compared
+/// Revision Changes (ribbon Markup > Revisions): quantities of the takeoff compared
 /// with a baseline recorded in the document (before Replace Sheets, or by the user),
 /// or with the takeoff of another file. Shows the old and the new quantity of each
 /// item, the changes of each sheet, the cost of the change by the price library and

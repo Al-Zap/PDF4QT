@@ -511,8 +511,11 @@ PDFRibbonGroup::PDFRibbonGroup(const QString& title, QWidget* parent) :
     setAttribute(Qt::WA_StyledBackground, true);
     setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
 
+    // The title is a band over the whole width of the group (as the titles of the panels
+    // of a CAD program), so the space around the buttons is in the layout of the content.
+    // One pixel on the right is left for the line between the groups.
     m_groupLayout = new QVBoxLayout(this);
-    m_groupLayout->setContentsMargins(6, 3, 7, 1);
+    m_groupLayout->setContentsMargins(0, 3, 1, 0);
     m_groupLayout->setSpacing(0);
 
     // The buttons lie in a widget of their own, which is moved into the drop down
@@ -520,7 +523,7 @@ PDFRibbonGroup::PDFRibbonGroup(const QString& title, QWidget* parent) :
     m_contentWidget = new QWidget(this);
     m_contentWidget->setObjectName("ribbonGroupContent");
     m_contentLayout = new QHBoxLayout(m_contentWidget);
-    m_contentLayout->setContentsMargins(0, 0, 0, 0);
+    m_contentLayout->setContentsMargins(6, 0, 6, 2);
     m_contentLayout->setSpacing(2);
     m_contentLayout->addStrut(pdf::PDFWidgetUtils::scaleDPI_y(this, PDFRibbonHelper::LARGE_BUTTON_HEIGHT));
     m_groupLayout->addWidget(m_contentWidget, 0, Qt::AlignHCenter | Qt::AlignTop);
@@ -751,6 +754,9 @@ void PDFRibbonGroup::layoutContent(Reduction reduction)
         delete layoutItem;
     }
 
+    // All groups are of the same height, so their titles are in one line
+    m_contentLayout->addStrut(pdf::PDFWidgetUtils::scaleDPI_y(this, PDFRibbonHelper::LARGE_BUTTON_HEIGHT));
+
     QVBoxLayout* smallColumnLayout = nullptr;
     QHBoxLayout* iconRowLayout = nullptr;
     int smallColumnCount = 0;
@@ -896,6 +902,16 @@ void PDFRibbonGroup::applyReduction(Reduction reduction)
     }
     m_contentWidget->setVisible(!isCollapsed);
     m_titleLabel->setVisible(!isCollapsed);
+
+    // The button of a collapsed group has the space around itself, which the content has in its layout
+    if (isCollapsed)
+    {
+        m_groupLayout->setContentsMargins(6, 3, 7, 1);
+    }
+    else
+    {
+        m_groupLayout->setContentsMargins(0, 3, 1, 0);
+    }
 
     m_appliedReduction = reduction;
     m_groupLayout->invalidate();
@@ -1630,8 +1646,42 @@ std::vector<PDFRibbon::Command> PDFRibbon::getCommands() const
         commands.push_back(std::move(command));
     };
 
-    for (PDFRibbonPage* page : m_pages)
+    // Commands of the first page (a selection of the most used commands), which have
+    // their place on another page, are listed there
+    QSet<QAction*> actionsOfOtherPages;
+    for (size_t i = 1; i < m_pages.size(); ++i)
     {
+        for (PDFRibbonGroup* group : m_pages[i]->getGroups())
+        {
+            for (PDFRibbonButton* button : group->findChildren<PDFRibbonButton*>())
+            {
+                if (button == group->getCollapsedButton())
+                {
+                    continue;
+                }
+
+                if (button->getAction())
+                {
+                    actionsOfOtherPages.insert(button->getAction());
+                }
+
+                if (QMenu* menu = button->menu())
+                {
+                    const QList<QAction*> menuActions = menu->actions();
+                    for (QAction* action : menuActions)
+                    {
+                        actionsOfOtherPages.insert(action);
+                    }
+                }
+            }
+        }
+    }
+
+    for (size_t i = 0; i < m_pages.size(); ++i)
+    {
+        PDFRibbonPage* page = m_pages[i];
+        const bool isFirstPage = i == 0;
+
         for (PDFRibbonGroup* group : page->getGroups())
         {
             for (PDFRibbonButton* button : group->findChildren<PDFRibbonButton*>())
@@ -1641,13 +1691,20 @@ std::vector<PDFRibbon::Command> PDFRibbon::getCommands() const
                     continue;
                 }
 
-                addCommand(button->getAction(), button->getLabel(), page, group);
+                if (!isFirstPage || !actionsOfOtherPages.contains(button->getAction()))
+                {
+                    addCommand(button->getAction(), button->getLabel(), page, group);
+                }
 
                 if (QMenu* menu = button->menu())
                 {
-                    for (QAction* action : menu->actions())
+                    const QList<QAction*> menuActions = menu->actions();
+                    for (QAction* action : menuActions)
                     {
-                        addCommand(action, PDFRibbonButton::getCleanText(action->text()), page, group);
+                        if (!isFirstPage || !actionsOfOtherPages.contains(action))
+                        {
+                            addCommand(action, PDFRibbonButton::getCleanText(action->text()), page, group);
+                        }
                     }
                 }
             }
@@ -1796,7 +1853,7 @@ QString PDFRibbon::createStyleSheet(bool isDarkTheme)
         "QTabBar#ribbonTabBar::tab:hover { color: @accent; background: @hover; }"
         "QTabBar#ribbonTabBar::tab:selected { color: @accent; background: @page; border-bottom: 3px solid @accent; }"
         "QWidget[ribbonGroup=\"true\"] { background: transparent; border: none; border-right: 1px solid @border; }"
-        "QLabel[ribbonGroupTitle=\"true\"] { color: @mutedText; font-size: 11px; border: none; padding: 1px 0px 2px 0px; }"
+        "QLabel[ribbonGroupTitle=\"true\"] { background: @bar; color: @mutedText; font-size: 11px; border: none; border-top: 1px solid @border; padding: 1px 6px 2px 6px; }"
         "QFrame[ribbonSeparator=\"true\"] { background: @border; border: none; margin: 6px 0px; }"
 
         // Buttons of the ribbon

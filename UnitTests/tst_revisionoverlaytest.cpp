@@ -53,7 +53,7 @@
 #include <memory>
 
 /// Tests of the live overlay of another revision in the page view (PDFRevisionOverlay,
-/// PDFRevisionOverlayWidget and the ribbon action Comment > Overlay Revision)
+/// PDFRevisionOverlayWidget and the ribbon action Markup > Revisions > Overlay Revision)
 class RevisionOverlayTest : public QObject
 {
     Q_OBJECT
