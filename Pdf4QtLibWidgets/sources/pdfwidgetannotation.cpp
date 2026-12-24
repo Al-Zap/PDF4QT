@@ -747,9 +747,11 @@ bool PDFWidgetAnnotationManager::fitAnnotationTextToContents(PDFObjectReference 
         longestLine = qMax(longestLine, metrics.horizontalAdvance(line.isEmpty() ? QStringLiteral(" ") : line));
     }
 
-    // A small reserve, so the longest line is not wrapped because of rounding
+    // A small reserve, so the longest line is not wrapped because of rounding,
+    // and the space between the border and the text on both sides
     const PDFReal reserve = qMax(1.0, metrics.averageCharWidth() * 0.5);
-    PDFReal width = std::ceil(longestLine + reserve);
+    const PDFReal margin = freeTextAnnotation->getTextMargin();
+    PDFReal width = std::ceil(longestLine + reserve + 2.0 * margin);
     const PDFPage* page = m_document->getCatalog()->getPage(pageIndex);
     const QPointF topLeft = PDFPage::getDisplayedTopLeft(textRectangle, page->getPageRotation());
     const QTransform pageToUpright = PDFPage::getUprightMatrix(page->getPageRotation()).inverted();
@@ -759,8 +761,8 @@ bool PDFWidgetAnnotationManager::fitAnnotationTextToContents(PDFObjectReference 
         width = qMin(width, qMax(availableWidth, metrics.height()));
     }
 
-    const QRectF wrappedTextRect = metrics.boundingRect(QRectF(0.0, 0.0, width, 1000000.0), int(Qt::TextWordWrap | Qt::AlignLeft | Qt::AlignTop), text);
-    const PDFReal height = std::ceil(qMax(wrappedTextRect.height(), metrics.height()) + reserve);
+    const QRectF wrappedTextRect = metrics.boundingRect(QRectF(0.0, 0.0, qMax(width - 2.0 * margin, 1.0), 1000000.0), int(Qt::TextWordWrap | Qt::AlignLeft | Qt::AlignTop), text);
+    const PDFReal height = std::ceil(qMax(wrappedTextRect.height(), metrics.height()) + reserve + 2.0 * margin);
 
     // The displayed top left corner, where the text starts, stays at its place
     const QRectF fittedRectangle = PDFPage::getUprightRectangle(topLeft, QSizeF(width, height), page->getPageRotation());

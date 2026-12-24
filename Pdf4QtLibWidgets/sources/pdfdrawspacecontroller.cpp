@@ -1397,6 +1397,12 @@ void PDFDrawWidgetProxy::performOperation(Operation operation)
 
         case NavigateNextPage:
         {
+            if (scrollByStep(ScrollStep::PageDown))
+            {
+                // Zoomed document of one page in a layout showing single pages
+                break;
+            }
+
             if (m_verticalScrollbar->isVisible())
             {
                 m_verticalScrollbar->setValue(m_verticalScrollbar->value() + m_verticalScrollbar->pageStep());
@@ -1406,6 +1412,11 @@ void PDFDrawWidgetProxy::performOperation(Operation operation)
 
         case NavigatePreviousPage:
         {
+            if (scrollByStep(ScrollStep::PageUp))
+            {
+                break;
+            }
+
             if (m_verticalScrollbar->isVisible())
             {
                 m_verticalScrollbar->setValue(m_verticalScrollbar->value() - m_verticalScrollbar->pageStep());
@@ -1415,6 +1426,13 @@ void PDFDrawWidgetProxy::performOperation(Operation operation)
 
         case NavigateNextStep:
         {
+            if (isBlockMode())
+            {
+                // The scrollbar switches the pages, the zoomed page is scrolled first
+                scrollByStep(ScrollStep::Down);
+                break;
+            }
+
             if (m_verticalScrollbar->isVisible())
             {
                 m_verticalScrollbar->setValue(m_verticalScrollbar->value() + m_verticalScrollbar->singleStep());
@@ -1424,6 +1442,12 @@ void PDFDrawWidgetProxy::performOperation(Operation operation)
 
         case NavigatePreviousStep:
         {
+            if (isBlockMode())
+            {
+                scrollByStep(ScrollStep::Up);
+                break;
+            }
+
             if (m_verticalScrollbar->isVisible())
             {
                 m_verticalScrollbar->setValue(m_verticalScrollbar->value() - m_verticalScrollbar->singleStep());
@@ -1481,6 +1505,79 @@ void PDFDrawWidgetProxy::performOperation(Operation operation)
     }
 }
 
+bool PDFDrawWidgetProxy::scrollByStep(ScrollStep step)
+{
+    const QWidget* viewport = m_widget->getDrawWidget() ? m_widget->getDrawWidget()->getWidget() : nullptr;
+    if (!viewport)
+    {
+        return false;
+    }
+
+    const QSize viewSize = viewport->size();
+    const int stepHorizontal = qMax(viewSize.width() / 10, 1);
+    const int stepVertical = qMax(viewSize.height() / 10, 1);
+    const int pageVertical = qMax(viewSize.height() * 9 / 10, 1);
+
+    QPoint offset;
+    bool canSwitchBlock = false;
+    switch (step)
+    {
+        case ScrollStep::Left:
+            offset = QPoint(stepHorizontal, 0);
+            break;
+
+        case ScrollStep::Right:
+            offset = QPoint(-stepHorizontal, 0);
+            break;
+
+        case ScrollStep::Up:
+            offset = QPoint(0, stepVertical);
+            canSwitchBlock = isBlockMode();
+            break;
+
+        case ScrollStep::Down:
+            offset = QPoint(0, -stepVertical);
+            canSwitchBlock = isBlockMode();
+            break;
+
+        case ScrollStep::PageUp:
+        case ScrollStep::PageDown:
+        {
+            if (!isBlockMode() || m_controller->getBlockCount() > 1)
+            {
+                return false;
+            }
+
+            offset = QPoint(0, step == ScrollStep::PageUp ? pageVertical : -pageVertical);
+            break;
+        }
+    }
+
+    if (!scrollByPixels(offset).isNull())
+    {
+        return true;
+    }
+
+    if (canSwitchBlock && !m_verticalScrollbar->isHidden())
+    {
+        // The page can't be scrolled more, we move to another block
+        const bool up = offset.y() > 0;
+        const int newValue = m_verticalScrollbar->value() + (up ? -1 : 1);
+
+        if (newValue >= m_verticalScrollbar->minimum() && newValue <= m_verticalScrollbar->maximum())
+        {
+            m_verticalScrollbar->setValue(newValue);
+
+            // End of the previous page, start of the next page
+            constexpr int FAR_OFFSET = 1 << 30;
+            scrollByPixels(QPoint(0, up ? -FAR_OFFSET : FAR_OFFSET));
+            return true;
+        }
+    }
+
+    return false;
+}
+
 QPoint PDFDrawWidgetProxy::scrollByPixels(QPoint offset)
 {
     PDFInteger oldHorizontalOffset = m_horizontalOffset;
@@ -1495,6 +1592,19 @@ QPoint PDFDrawWidgetProxy::scrollByPixels(QPoint offset)
 void PDFDrawWidgetProxy::zoom(PDFReal zoom, std::optional<QPointF> widgetPosition)
 {
     m_zoomMode = ZoomMode::Custom;
+
+    if (!widgetPosition.has_value())
+    {
+        // A zoom without a position (zoom buttons, zoom slider, typed zoom, shortcuts)
+        // keeps the center of the view at its place. Keeping the top left corner moved
+        // the place the user was looking at out of the view.
+        const QWidget* viewport = m_widget->getDrawWidget() ? m_widget->getDrawWidget()->getWidget() : nullptr;
+        if (viewport && !viewport->size().isEmpty())
+        {
+            widgetPosition = QRectF(viewport->rect()).center();
+        }
+    }
+
     zoomImpl(zoom, widgetPosition);
 }
 

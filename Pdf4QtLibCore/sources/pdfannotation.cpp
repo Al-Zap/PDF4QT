@@ -645,6 +645,7 @@ PDFAnnotationPtr PDFAnnotation::parse(const PDFObjectStorage* storage, PDFObject
         freeTextAnnotation->m_calloutLine = PDFAnnotationCalloutLine::parse(storage, dictionary->get("CL"));
         freeTextAnnotation->m_intent = loader.readEnumByName(dictionary->get("IT"), intents.begin(), intents.end(), PDFFreeTextAnnotation::Intent::None);
         freeTextAnnotation->m_effect = PDFAnnotationBorderEffect::parse(storage, dictionary->get("BE"));
+        freeTextAnnotation->m_textMargin = qBound<PDFReal>(0.0, loader.readNumberFromDictionary(dictionary, PDFFreeTextAnnotation::TEXT_MARGIN_KEY, 0.0), 1000.0);
 
         std::vector<PDFReal> differenceRectangle = loader.readNumberArrayFromDictionary(dictionary, "RD");
         if (differenceRectangle.size() == 4)
@@ -3303,7 +3304,13 @@ void PDFFreeTextAnnotation::draw(AnnotationDrawParameters& parameters) const
     painter.setCompositionMode(getCompositionMode());
     parameters.boundingRectangle = getRectangle();
 
-    painter.setPen(getPen(parameters.colorConvertor));
+    // The pen of the border is set as a changed pen. The border of a text box without
+    // a border style is black with the width 1, which is the pen a painter starts with,
+    // and the paint engine writing the appearance stream draws the pen it starts with
+    // as a hairline, so the box drawn while typing would lose its border when written.
+    const QPen borderPen = getPen(parameters.colorConvertor);
+    painter.setPen(Qt::NoPen);
+    painter.setPen(borderPen);
     painter.setBrush(getBrush(parameters.colorConvertor));
 
     // Draw callout line
@@ -3406,7 +3413,10 @@ void PDFFreeTextAnnotation::draw(AnnotationDrawParameters& parameters) const
         painter.setWorldTransform(PDFPage::getUprightMatrix(parameters.pageRotation), true);
     }
     painter.scale(1.0, -1.0);
-    painter.drawText(QRectF(QPointF(0, 0), isTransposed ? textRect.size().transposed() : textRect.size()), getContents(), option);
+
+    const QSizeF size = isTransposed ? textRect.size().transposed() : textRect.size();
+    const PDFReal margin = getEffectiveTextMargin(m_textMargin, size);
+    painter.drawText(QRectF(margin, margin, size.width() - 2.0 * margin, size.height() - 2.0 * margin), getContents(), option);
 }
 
 void PDFCaretAnnotation::draw(AnnotationDrawParameters& parameters) const

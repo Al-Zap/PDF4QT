@@ -28,6 +28,7 @@
 
 #include <QColor>
 #include <QPointer>
+#include <QVariant>
 #include <QWidget>
 
 class QLabel;
@@ -73,6 +74,7 @@ public:
     static constexpr QLatin1String STYLE_FREEHAND = QLatin1String("Freehand");
     static constexpr QLatin1String STYLE_CLOUD = QLatin1String("Cloud");
     static constexpr QLatin1String STYLE_ARROW = QLatin1String("Arrow");
+    static constexpr QLatin1String STYLE_TEXT_BOX = QLatin1String("TextBox");
 
     /// Returns the style stored for the given style id. If no style has been
     /// stored yet, then \p defaultStyle is returned.
@@ -84,6 +86,29 @@ public:
     /// \param styleId Style identifier
     /// \param style Style to be stored
     static void setStyle(const QString& styleId, const PDFAnnotationStyle& style);
+
+    /// Returns true, if a drawing tool stays active after a markup is drawn, so
+    /// more markups of the kind are drawn in a row (Escape stops the tool). By
+    /// default, a tool is stopped by its first markup. The choice is shared by
+    /// all drawing tools.
+    static bool isToolKeptActive();
+
+    /// Sets, if a drawing tool stays active after a markup is drawn
+    /// \param keepActive Keep the tool active
+    static void setToolKeptActive(bool keepActive);
+
+    /// Returns the value stored for the style id (for the items of a style, which
+    /// are not a part of PDFAnnotationStyle, such as the font of the text boxes)
+    /// \param styleId Style identifier
+    /// \param key Key of the value
+    /// \param defaultValue Value used, when nothing is stored yet
+    static QVariant getValue(const QString& styleId, const QString& key, const QVariant& defaultValue);
+
+    /// Stores the value for the style id
+    /// \param styleId Style identifier
+    /// \param key Key of the value
+    /// \param value Value
+    static void setValue(const QString& styleId, const QString& key, const QVariant& value);
 };
 
 /// Modeless tool window, which allows the user to select the style of the created
@@ -106,7 +131,8 @@ public:
     {
         StrokeColor = 0x0001,   ///< Color of the stroke / text markup / redaction
         FillColor   = 0x0002,   ///< Color of the fill (can be turned off by the user)
-        PenWidth    = 0x0004    ///< Width of the pen
+        PenWidth    = 0x0004,   ///< Width of the pen
+        KeepTool    = 0x0008    ///< Choice, if the tool stays active after a markup is drawn (shared by the tools, not a part of the style)
     };
     Q_DECLARE_FLAGS(StyleItems, StyleItem)
 
@@ -138,6 +164,7 @@ private:
     void onFillColorButtonClicked();
     void onFillEnabledToggled(bool checked);
     void onPenWidthChanged(double value);
+    void onKeepToolToggled(bool checked);
 
     void updateColorButton(QPushButton* button, QColor color);
     void updateColorButtons();
@@ -151,6 +178,7 @@ private:
     QPushButton* m_fillColorButton;
     QCheckBox* m_fillEnabledCheckBox;
     QDoubleSpinBox* m_penWidthEdit;
+    QCheckBox* m_keepToolCheckBox;
 };
 
 // Jakub Melka: operators must be declared inside the namespace, not at the global

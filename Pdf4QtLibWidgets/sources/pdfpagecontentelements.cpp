@@ -452,15 +452,17 @@ void PDFPageContentScene::shortcutOverrideEvent(QWidget* widget, QKeyEvent* even
 {
     Q_UNUSED(widget);
 
-    constexpr QKeySequence::StandardKey acceptedKeys[] = { QKeySequence::Delete,
-                                                           QKeySequence::SelectAll,
-                                                           QKeySequence::Deselect,
-                                                           QKeySequence::Cancel };
+    // The key is claimed only when the key press will use it. A scene without elements
+    // (the scene of a plugin, which is not used now) took Ctrl + A from the selection of
+    // the text and Delete / Escape from the commands of the application for nothing.
+    const bool isUsed = (event == QKeySequence::Delete && !m_manipulator.isSelectionEmpty()) ||
+                        (event == QKeySequence::SelectAll && !isEmpty()) ||
+                        (event == QKeySequence::Deselect && !m_manipulator.isSelectionEmpty()) ||
+                        (event == QKeySequence::Cancel && m_manipulator.isManipulationInProgress());
 
-    if (std::any_of(std::begin(acceptedKeys), std::end(acceptedKeys), [event](QKeySequence::StandardKey standardKey) { return event == standardKey; }))
+    if (isUsed)
     {
         event->accept();
-        return;
     }
 }
 

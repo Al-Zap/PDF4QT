@@ -139,6 +139,22 @@ public:
         return icon;
     }
 
+    /// Connects a checkable action of the ribbon with its panel. The action follows
+    /// a panel closed by its close button, but not a panel hidden together with its
+    /// window: the editor of a tab, which is not the current one, is hidden, and its
+    /// panels must be there again, when the user returns to the tab.
+    static void connectPanelAction(QAction* action, QDockWidget* panel)
+    {
+        QObject::connect(action, &QAction::toggled, panel, &QDockWidget::setVisible);
+        QObject::connect(panel->toggleViewAction(), &QAction::toggled, action, [action, panel](bool checked)
+        {
+            if (checked || panel->isHidden())
+            {
+                action->setChecked(checked);
+            }
+        });
+    }
+
     /// Sets the icon of the action, if the action has no icon
     static void setActionIcon(QAction* action, const QString& name)
     {
@@ -908,8 +924,7 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     }
     else
     {
-        connect(m_markupsListAction, &QAction::toggled, m_markupsListDockWidget, &QDockWidget::setVisible);
-        connect(m_markupsListDockWidget->toggleViewAction(), &QAction::toggled, m_markupsListAction, &QAction::setChecked);
+        PDFEditorMainWindowHelper::connectPanelAction(m_markupsListAction, m_markupsListDockWidget);
     }
     ui->menuView->addSeparator();
     ui->menuView->addAction(m_markupsListAction);
@@ -941,8 +956,7 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     }
     else
     {
-        connect(m_assistantAction, &QAction::toggled, m_assistantDockWidget, &QDockWidget::setVisible);
-        connect(m_assistantDockWidget->toggleViewAction(), &QAction::toggled, m_assistantAction, &QAction::setChecked);
+        PDFEditorMainWindowHelper::connectPanelAction(m_assistantAction, m_assistantDockWidget);
     }
     ui->menuView->addAction(m_assistantAction);
 

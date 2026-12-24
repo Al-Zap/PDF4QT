@@ -67,6 +67,8 @@ private slots:
     void textLayoutIsCancelledByDocumentChange();
     void zoomBoxFitsAndCentersRectangle();
     void zoomBoxToolZoomsByDrag();
+    void zoomKeepsCenterOfView();
+    void arrowKeysScrollZoomedSheet();
 };
 
 struct DrawSpaceFixture
@@ -1450,6 +1452,214 @@ void DrawSpaceTest::zoomBoxToolZoomsByDrag()
     QVERIFY(!zoomBoxAction.isChecked());
 
     fixture.widget.setToolManager(nullptr);
+}
+
+void DrawSpaceTest::zoomKeepsCenterOfView()
+{
+    // Zoom In / Zoom Out of the buttons and shortcuts, the zoom slider and a typed zoom
+    // have no position of the mouse: the place in the middle of the view stays there
+    // (the top left corner was kept, so the place the user looked at left the view)
+    pdf::PDFDocumentBuilder builder;
+    for (int i = 0; i < 3; ++i)
+    {
+        builder.appendPage(QRectF(0, 0, 2592, 1728));      // 36 x 24 in sheet
+    }
+
+    for (pdf::PageLayout layout : { pdf::PageLayout::OneColumn, pdf::PageLayout::SinglePage })
+    {
+        DrawSpaceFixture fixture(builder.build(), layout, QSize(1000, 700));
+        fixture.performOperation(pdf::PDFDrawWidgetProxy::ZoomFit);
+        pdf::PDFDrawWidgetProxy* proxy = fixture.widget.getDrawWidgetProxy();
+
+        const pdf::PDFInteger pageIndex = 1;
+        proxy->zoomToPageRectangle(pageIndex, QRectF(1800, 300, 240, 120));
+        fixture.settle();
+
+        auto getPagePointAtCenter = [&fixture, proxy, pageIndex]()
+        {
+            const QRect view = fixture.widget.getDrawWidget()->getWidget()->rect();
+            const pdf::PDFWidgetSnapshot snapshot = proxy->getSnapshot();
+            const pdf::PDFWidgetSnapshot::SnapshotItem* item = snapshot.getPageSnapshot(pageIndex);
+            return item ? item->pageToDeviceMatrix.inverted().map(QRectF(view).center()) : QPointF();
+        };
+
+        const QPointF center = getPagePointAtCenter();
+        QVERIFY(QLineF(center, QPointF(1920, 360)).length() < 3.0);
+
+        auto verifyCenter = [&](const char* step)
+        {
+            const QPointF currentCenter = getPagePointAtCenter();
+            QVERIFY2(QLineF(center, currentCenter).length() < 3.0, qPrintable(QString("%1: %2 %3").arg(step).arg(currentCenter.x()).arg(currentCenter.y())));
+        };
+
+        const pdf::PDFReal zoom = proxy->getZoom();
+        fixture.performOperation(pdf::PDFDrawWidgetProxy::ZoomIn);
+        QVERIFY(proxy->getZoom() > zoom);
+        verifyCenter("zoom in");
+        fixture.performOperation(pdf::PDFDrawWidgetProxy::ZoomIn);
+        verifyCenter("zoom in twice");
+        fixture.performOperation(pdf::PDFDrawWidgetProxy::ZoomOut);
+        fixture.performOperation(pdf::PDFDrawWidgetProxy::ZoomOut);
+        fixture.performOperation(pdf::PDFDrawWidgetProxy::ZoomOut);
+        QVERIFY(proxy->getZoom() < zoom);
+        verifyCenter("zoom out");
+
+        // Zoom slider and the typed zoom
+        proxy->zoom(zoom * 2.5);
+        fixture.settle();
+        verifyCenter("zoom set");
+
+        // A zoom at the position of the mouse keeps the place under the mouse
+        const QPointF mousePosition(250, 500);
+        const pdf::PDFWidgetSnapshot snapshotBefore = proxy->getSnapshot();
+        QVERIFY(snapshotBefore.getPageSnapshot(pageIndex));
+        const QPointF pagePointAtMouse = snapshotBefore.getPageSnapshot(pageIndex)->pageToDeviceMatrix.inverted().map(mousePosition);
+        proxy->zoom(zoom * 4.0, mousePosition);
+        fixture.settle();
+        const pdf::PDFWidgetSnapshot snapshotAfter = proxy->getSnapshot();
+        QVERIFY(snapshotAfter.getPageSnapshot(pageIndex));
+        QVERIFY(QLineF(snapshotAfter.getPageSnapshot(pageIndex)->pageToDeviceMatrix.map(pagePointAtMouse), mousePosition).length() < 3.0);
+    }
+}
+
+void DrawSpaceTest::arrowKeysScrollZoomedSheet()
+{
+    // Two sheets in the single page layout: the vertical scrollbar switches the sheets
+    // there, so the arrow keys did not move a zoomed sheet at all (and with one sheet
+    // there is no vertical scrollbar, no key did anything)
+    pdf::PDFDocumentBuilder builder;
+    builder.appendPage(QRectF(0, 0, 2592, 1728));
+    builder.appendPage(QRectF(0, 0, 2592, 1728));
+
+    DrawSpaceFixture fixture(builder.build(), pdf::PageLayout::SinglePage, QSize(1000, 700));
+    fixture.performOperation(pdf::PDFDrawWidgetProxy::ZoomFit);
+    pdf::PDFDrawWidgetProxy* proxy = fixture.widget.getDrawWidgetProxy();
+    QWidget* drawWidget = fixture.widget.getDrawWidget()->getWidget();
+
+    auto pressKey = [drawWidget, &fixture](Qt::Key key, Qt::KeyboardModifiers modifiers = Qt::NoModifier)
+    {
+        QKeyEvent event(QEvent::KeyPress, key, modifiers);
+        QApplication::sendEvent(drawWidget, &event);
+        fixture.settle();
+        return event.isAccepted();
+    };
+
+    auto getCurrentPage = [&fixture]()
+    {
+        const std::vector<pdf::PDFInteger> pages = fixture.widget.getDrawWidget()->getCurrentPages();
+        return pages.empty() ? pdf::PDFInteger(-1) : pages.front();
+    };
+
+    // Position of the corner of the page in the view
+    auto getPageOrigin = [proxy](pdf::PDFInteger pageIndex)
+    {
+        const pdf::PDFWidgetSnapshot snapshot = proxy->getSnapshot();
+        const pdf::PDFWidgetSnapshot::SnapshotItem* item = snapshot.getPageSnapshot(pageIndex);
+        return item ? item->pageToDeviceMatrix.map(QPointF(0, 1728)) : QPointF(qQNaN(), qQNaN());
+    };
+
+    // The whole sheet is visible: there is nothing to scroll sideways, the key is not
+    // used, and Down shows the next sheet as before
+    QCOMPARE(getCurrentPage(), pdf::PDFInteger(0));
+    QVERIFY(!pressKey(Qt::Key_Right));
+    QVERIFY(!pressKey(Qt::Key_Left));
+    QVERIFY(pressKey(Qt::Key_Down));
+    QCOMPARE(getCurrentPage(), pdf::PDFInteger(1));
+    QVERIFY(pressKey(Qt::Key_Up));
+    QCOMPARE(getCurrentPage(), pdf::PDFInteger(0));
+
+    // The keys are shortcuts of the navigation actions in the applications
+    fixture.performOperation(pdf::PDFDrawWidgetProxy::NavigateNextStep);
+    QCOMPARE(getCurrentPage(), pdf::PDFInteger(1));
+    fixture.performOperation(pdf::PDFDrawWidgetProxy::NavigatePreviousStep);
+    QCOMPARE(getCurrentPage(), pdf::PDFInteger(0));
+
+    // Zoomed sheet, the view shows its top left corner
+    proxy->zoom(proxy->getZoom() * 4.0, QPointF(0, 0));
+    fixture.settle();
+    proxy->scrollByPixels(QPoint(1 << 20, 1 << 20));
+    fixture.settle();
+    const QSize view = drawWidget->size();
+    const QPointF origin = getPageOrigin(0);
+
+    QVERIFY(pressKey(Qt::Key_Right));
+    QPointF moved = getPageOrigin(0);
+    QVERIFY2(qAbs(origin.x() - moved.x() - view.width() / 10) <= 2.0 && qAbs(origin.y() - moved.y()) < 0.5, qPrintable(QString("%1 %2").arg(origin.x() - moved.x()).arg(origin.y() - moved.y())));
+    QVERIFY(pressKey(Qt::Key_Left));
+    QVERIFY(QLineF(origin, getPageOrigin(0)).length() < 0.5);
+    QVERIFY(!pressKey(Qt::Key_Left));
+
+    QVERIFY(pressKey(Qt::Key_Down));
+    moved = getPageOrigin(0);
+    QCOMPARE(getCurrentPage(), pdf::PDFInteger(0));
+    QVERIFY2(qAbs(origin.y() - moved.y() - view.height() / 10) <= 2.0 && qAbs(origin.x() - moved.x()) < 0.5, qPrintable(QString("%1 %2").arg(origin.x() - moved.x()).arg(origin.y() - moved.y())));
+    QVERIFY(pressKey(Qt::Key_Up));
+    QVERIFY(QLineF(origin, getPageOrigin(0)).length() < 0.5);
+
+    fixture.performOperation(pdf::PDFDrawWidgetProxy::NavigateNextStep);
+    moved = getPageOrigin(0);
+    QCOMPARE(getCurrentPage(), pdf::PDFInteger(0));
+    QVERIFY2(qAbs(origin.y() - moved.y() - view.height() / 10) <= 2.0, qPrintable(QString::number(origin.y() - moved.y())));
+    fixture.performOperation(pdf::PDFDrawWidgetProxy::NavigatePreviousStep);
+    QVERIFY(QLineF(origin, getPageOrigin(0)).length() < 0.5);
+
+    // Page Down switches the sheets of a set (as the button Next Page), it does not scroll the sheet
+    QVERIFY(!proxy->scrollByStep(pdf::PDFDrawWidgetProxy::ScrollStep::PageDown));
+    QVERIFY(QLineF(origin, getPageOrigin(0)).length() < 0.5);
+
+    // Keys with a modifier are left to the others
+    QVERIFY(!pressKey(Qt::Key_Right, Qt::AltModifier));
+    QVERIFY(QLineF(origin, getPageOrigin(0)).length() < 0.5);
+
+    // At the end of the sheet, the keys go to the top of the next one, and back to the
+    // end of the previous one
+    int steps = 0;
+    while (getCurrentPage() == 0 && steps < 100)
+    {
+        QVERIFY(pressKey(Qt::Key_Down));
+        ++steps;
+    }
+    QCOMPARE(getCurrentPage(), pdf::PDFInteger(1));
+    QVERIFY2(steps > 10, qPrintable(QString::number(steps)));
+    const QPointF nextOrigin = getPageOrigin(1);
+    QVERIFY2(qAbs(nextOrigin.y() - origin.y()) < 2.0, qPrintable(QString("%1 %2").arg(nextOrigin.y()).arg(origin.y())));
+
+    QVERIFY(pressKey(Qt::Key_Up));
+    QCOMPARE(getCurrentPage(), pdf::PDFInteger(0));
+    const qreal bottomEdge = proxy->getSnapshot().getPageSnapshot(0)->pageToDeviceMatrix.map(QPointF(0, 0)).y();
+    QVERIFY2(qAbs(bottomEdge - view.height()) < 40.0, qPrintable(QString("%1 %2").arg(bottomEdge).arg(view.height())));
+
+    // One sheet: no vertical scrollbar, the keys still scroll the zoomed sheet
+    pdf::PDFDocumentBuilder singleBuilder;
+    singleBuilder.appendPage(QRectF(0, 0, 2592, 1728));
+    DrawSpaceFixture singleFixture(singleBuilder.build(), pdf::PageLayout::SinglePage, QSize(1000, 700));
+    singleFixture.performOperation(pdf::PDFDrawWidgetProxy::ZoomFit);
+    pdf::PDFDrawWidgetProxy* singleProxy = singleFixture.widget.getDrawWidgetProxy();
+    QWidget* singleDrawWidget = singleFixture.widget.getDrawWidget()->getWidget();
+    singleProxy->zoom(singleProxy->getZoom() * 4.0, QPointF(0, 0));
+    singleFixture.settle();
+    QVERIFY(singleFixture.widget.getVerticalScrollbar()->isHidden());
+
+    const qreal singleTop = singleProxy->getSnapshot().getPageSnapshot(0)->pageToDeviceMatrix.map(QPointF(0, 1728)).y();
+    QKeyEvent downEvent(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
+    QApplication::sendEvent(singleDrawWidget, &downEvent);
+    singleFixture.settle();
+    QVERIFY(downEvent.isAccepted());
+    const qreal singleMovedTop = singleProxy->getSnapshot().getPageSnapshot(0)->pageToDeviceMatrix.map(QPointF(0, 1728)).y();
+    QVERIFY2(singleTop - singleMovedTop > 30.0, qPrintable(QString("%1 %2").arg(singleTop).arg(singleMovedTop)));
+
+    // Page Down / Page Up scroll the only sheet by most of the view, also as the navigation actions
+    const int singleViewHeight = singleDrawWidget->height();
+    QKeyEvent pageDownEvent(QEvent::KeyPress, Qt::Key_PageDown, Qt::NoModifier);
+    QApplication::sendEvent(singleDrawWidget, &pageDownEvent);
+    singleFixture.settle();
+    QVERIFY(pageDownEvent.isAccepted());
+    const qreal singlePageTop = singleProxy->getSnapshot().getPageSnapshot(0)->pageToDeviceMatrix.map(QPointF(0, 1728)).y();
+    QVERIFY2(qAbs(singleMovedTop - singlePageTop - singleViewHeight * 9 / 10) <= 2.0, qPrintable(QString::number(singleMovedTop - singlePageTop)));
+    singleFixture.performOperation(pdf::PDFDrawWidgetProxy::NavigatePreviousPage);
+    QVERIFY(qAbs(singleProxy->getSnapshot().getPageSnapshot(0)->pageToDeviceMatrix.map(QPointF(0, 1728)).y() - singleMovedTop) <= 2.0);
+    singleFixture.performOperation(pdf::PDFDrawWidgetProxy::NavigateNextPage);
+    QVERIFY(qAbs(singleProxy->getSnapshot().getPageSnapshot(0)->pageToDeviceMatrix.map(QPointF(0, 1728)).y() - singlePageTop) <= 2.0);
 }
 
 QTEST_MAIN(DrawSpaceTest)

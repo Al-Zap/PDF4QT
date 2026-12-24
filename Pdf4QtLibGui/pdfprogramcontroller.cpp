@@ -2039,6 +2039,13 @@ bool PDFProgramController::saveDocument(const QString& requestedFileName)
 
     if (result)
     {
+        // The user sees that the document was written (the message is shown before
+        // the signal, so a message of a listener of the signal is not replaced)
+        if (QStatusBar* statusBar = m_mainWindow ? m_mainWindow->findChild<QStatusBar*>(QString(), Qt::FindDirectChildrenOnly) : nullptr)
+        {
+            statusBar->showMessage(tr("Saved %1").arg(QDir::toNativeSeparators(fileName)), 5000);
+        }
+
         Q_EMIT documentSaved(fileName);
     }
     return static_cast<bool>(result);

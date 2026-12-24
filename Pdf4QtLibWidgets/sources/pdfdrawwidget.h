@@ -233,6 +233,10 @@ private:
     void onAutoScrollTimeout();
     void onWheelScrollTimeout();
 
+    /// Scrolls the view by the arrow keys (and by Page Up / Page Down in the
+    /// layouts showing single pages). Returns true, if the key was used.
+    bool scrollByKey(QKeyEvent* event);
+
     template<typename Event, void(IDrawWidgetInputInterface::* Function)(QWidget*, Event*)>
     bool processEvent(Event* event);
 

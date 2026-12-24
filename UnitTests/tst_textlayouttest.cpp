@@ -561,6 +561,39 @@ void TextLayoutTest::selectionByRectangle()
     QVERIFY(!selection.isEmpty());
     QCOMPARE(layout.getTextFromSelection(selection, 0).trimmed(), QString("BC DE"));
 
+    // A drag along the first line, which starts left of the line and goes slightly
+    // upwards or downwards: the points are at the height of the line, but not in its box
+    selection = layout.createTextSelection(0, QPointF(95, 103), QPointF(117, 107));
+    QCOMPARE(layout.getTextFromSelection(selection, 0).trimmed(), QString("AB"));
+    selection = layout.createTextSelection(0, QPointF(95, 107), QPointF(117, 103));
+    QCOMPARE(layout.getTextFromSelection(selection, 0).trimmed(), QString("AB"));
+    selection = layout.createTextSelection(0, QPointF(130, 103), QPointF(107.5, 107));
+    QCOMPARE(layout.getTextFromSelection(selection, 0).trimmed(), QString("BC"));
+
+    // A label of one line (as the texts of a drawing): a drag in any direction selects
+    // the characters between its ends, also when it ends above or below the label
+    pdf::PDFTextLayout labelLayout;
+    for (int i = 0; i < 5; ++i)
+    {
+        addCharacter(labelLayout, QChar(char16_t(u'A' + i)), QPointF(100.0 + 8.0 * i, 100.0), 0);
+    }
+    labelLayout.perform();
+    QCOMPARE(labelLayout.getTextBlocks().size(), size_t(1));
+    QCOMPARE(labelLayout.getTextBlocks().front().getLines().size(), size_t(1));
+
+    selection = labelLayout.createTextSelection(0, QPointF(95, 104), QPointF(145, 113));
+    QCOMPARE(labelLayout.getTextFromSelection(selection, 0).trimmed(), QString("ABCDE"));
+    selection = labelLayout.createTextSelection(0, QPointF(95, 104), QPointF(145, 96));
+    QCOMPARE(labelLayout.getTextFromSelection(selection, 0).trimmed(), QString("ABCDE"));
+    selection = labelLayout.createTextSelection(0, QPointF(145, 113), QPointF(107.5, 104));
+    QCOMPARE(labelLayout.getTextFromSelection(selection, 0).trimmed(), QString("BCDE"));
+    selection = labelLayout.createTextSelection(0, QPointF(95, 96), QPointF(120, 104));
+    QCOMPARE(labelLayout.getTextFromSelection(selection, 0).trimmed(), QString("ABC"));
+
+    // A drag from above the label to below it selects the whole label, as before
+    selection = labelLayout.createTextSelection(0, QPointF(120, 120), QPointF(110, 90));
+    QCOMPARE(labelLayout.getTextFromSelection(selection, 0).trimmed(), QString("ABCDE"));
+
     // Rectangle outside of the text block, and rectangle, which only touches the block
     QVERIFY(layout.createTextSelection(0, QPointF(300, 300), QPointF(320, 320)).isEmpty());
     QVERIFY(layout.createTextSelection(0, QPointF(123, 80), QPointF(140, 120)).isEmpty());
