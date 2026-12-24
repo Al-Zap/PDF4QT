@@ -43,6 +43,7 @@
 #include "pdfbookmarkui.h"
 #include "pdfwidgetannotation.h"
 #include "pdfsheetreplace.h"
+#include "pdfmarkupslist.h"
 
 #include <QMenu>
 #include <QComboBox>
@@ -1098,7 +1099,7 @@ void PDFSidebarWidget::updateNotes()
 
                     for (const pdf::PDFMarkupAnnotation* markupAnnotation : annotationItem.second)
                     {
-                        QStandardItem* annotationTreeItem = new QStandardItem(bubbleIcon, markupAnnotation->getGUICaption());
+                        QStandardItem* annotationTreeItem = new QStandardItem(bubbleIcon, getNoteCaption(markupAnnotation));
                         annotationTreeItem->setData(int(m_markupAnnotations.size()), Qt::UserRole);
                         annotationTreeItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
                         userItem->appendRow(annotationTreeItem);
@@ -1121,6 +1122,32 @@ void PDFSidebarWidget::updateNotes()
         connect(annotationManager, &pdf::PDFWidgetAnnotationManager::selectionChanged, this, &PDFSidebarWidget::onAnnotationSelectionChanged, Qt::UniqueConnection);
         onAnnotationSelectionChanged();
     }
+}
+
+QString PDFSidebarWidget::getNoteCaption(const pdf::PDFMarkupAnnotation* annotation) const
+{
+    // Kind of the markup as the user knows it from the tools and from the markups
+    // list (Rectangle, Cloud, Area, Count, ...), not the name of the PDF subtype
+    const pdf::PDFMarkupKind kind = pdf::PDFMarkupsList::getMarkupKind(&m_document->getStorage(), annotation->getSelfReference());
+    if (kind == pdf::PDFMarkupKind::Other)
+    {
+        return annotation->getGUICaption();
+    }
+
+    QStringList texts;
+    texts << pdf::PDFMarkupsList::getKindName(kind);
+
+    if (annotation->isReplyTo())
+    {
+        texts << tr("Reply");
+    }
+
+    if (!annotation->getContents().isEmpty())
+    {
+        texts << annotation->getContents();
+    }
+
+    return texts.join(" | ");
 }
 
 void PDFSidebarWidget::onOutlineSearchText()

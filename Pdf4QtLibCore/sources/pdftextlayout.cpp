@@ -485,6 +485,17 @@ void PDFTextLayout::addCharacter(const PDFTextCharacterInfo& info)
     m_characters.emplace_back(qMove(character));
 }
 
+void PDFTextLayout::addCharacter(TextCharacter character)
+{
+    if (character.angle >= 360.0)
+    {
+        character.angle -= 360.0;
+    }
+
+    m_angles.insert(character.angle);
+    m_characters.emplace_back(qMove(character));
+}
+
 void PDFTextLayout::perform()
 {
     for (const auto& angleGroup : getAngleGroups())

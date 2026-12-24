@@ -8,6 +8,9 @@
 
 #include <QtTest>
 #include <QActionGroup>
+#include <QDialog>
+#include <QTextEdit>
+#include <QTimer>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <array>
@@ -22,6 +25,7 @@ private slots:
     void deletionRespectsFlags();
     void activationDoesNotIndexDocument();
     void rectangleAndFreehandHaveStandardTypes();
+    void textBoxPlacedByClick();
 
 private:
     QTemporaryDir m_settingsDirectory;
@@ -230,6 +234,63 @@ void AnnotationToolsTest::rectangleAndFreehandHaveStandardTypes()
     sendMouse(freehand, QEvent::MouseButtonRelease, QPointF(120, 60), Qt::NoButton);
     QCOMPARE(getSubtype(), QByteArray("Ink"));
     freehand.setActive(false);
+}
+
+void AnnotationToolsTest::textBoxPlacedByClick()
+{
+    pdf::PDFDocumentBuilder builder;
+    builder.appendPage(QRectF(0, 0, 400, 400));
+    AnnotationFixture fixture(builder.build());
+    auto* proxy = fixture.widget.getDrawWidgetProxy();
+    pdf::PDFDocumentPointer modifiedDocument;
+    QObject::connect(&fixture.tools, &pdf::PDFToolManager::documentModified, &fixture.tools, [&modifiedDocument](pdf::PDFModifiedDocument document)
+    {
+        modifiedDocument = document;
+    });
+
+    const QTransform pageToDevice = proxy->getSnapshot().items.front().pageToDeviceMatrix;
+    QAction textBoxAction;
+    pdf::PDFCreateFreeTextTool textBox(proxy, &fixture.tools, &textBoxAction, nullptr);
+    textBox.setDocument(pdf::PDFModifiedDocument(&fixture.document, nullptr));
+    textBox.setActive(true);
+
+    // The dialog of the text is answered, when it is shown
+    QTimer timer;
+    QObject::connect(&timer, &QTimer::timeout, &timer, [&timer]()
+    {
+        QDialog* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (QTextEdit* textEdit = dialog ? dialog->findChild<QTextEdit*>() : nullptr)
+        {
+            timer.stop();
+            textEdit->setPlainText("Check pole base");
+            dialog->accept();
+        }
+    });
+    timer.start(10);
+
+    // One click (no drag, no second click) places the text box at the clicked point,
+    // as the tooltip of the command says
+    const QPoint position = pageToDevice.map(QPointF(100, 300)).toPoint();
+    QMouseEvent move(QEvent::MouseMove, position, position, Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+    QMouseEvent press(QEvent::MouseButtonPress, position, position, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, position, position, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    textBox.mouseMoveEvent(&fixture.widget, &move);
+    textBox.mousePressEvent(&fixture.widget, &press);
+    textBox.mouseReleaseEvent(&fixture.widget, &release);
+
+    QVERIFY(modifiedDocument);
+    const pdf::PDFPage* page = modifiedDocument->getCatalog()->getPage(0);
+    QCOMPARE(page->getAnnotations().size(), size_t(1));
+    const pdf::PDFDictionary* dictionary = modifiedDocument->getDictionaryFromObject(modifiedDocument->getObjectByReference(page->getAnnotations().front()));
+    QVERIFY(dictionary);
+    QCOMPARE(modifiedDocument->getObject(dictionary->get("Subtype")).getString(), QByteArray("FreeText"));
+
+    // Clicked point is the top left corner of the box
+    pdf::PDFDocumentDataLoaderDecorator loader(modifiedDocument.data());
+    const QRectF rectangle = loader.readRectangle(dictionary->get("Rect"), QRectF()).normalized();
+    QVERIFY2(qAbs(rectangle.left() - 100.0) < 2.0 && qAbs(rectangle.bottom() - 300.0) < 2.0, qPrintable(QString("%1 %2 %3 %4").arg(rectangle.left()).arg(rectangle.top()).arg(rectangle.right()).arg(rectangle.bottom())));
+    QVERIFY(rectangle.width() > 20.0 && rectangle.height() > 5.0);
+    textBox.setActive(false);
 }
 
 QTEST_MAIN(AnnotationToolsTest)

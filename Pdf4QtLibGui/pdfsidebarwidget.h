@@ -52,6 +52,7 @@ class PDFCertificateInfo;
 class PDFDrawWidgetProxy;
 class PDFCertificateStore;
 class PDFModifiedDocument;
+class PDFMarkupAnnotation;
 class PDFThumbnailsItemModel;
 class PDFOutlineTreeItemModel;
 class PDFOptionalContentActivity;
@@ -171,6 +172,7 @@ private:
     void updatePageButtonIconSize();
     void updateSignatures(const std::vector<pdf::PDFSignatureVerificationResult>& signatures);
     void updateNotes();
+    QString getNoteCaption(const pdf::PDFMarkupAnnotation* annotation) const;
 
     void onOutlineSearchText();
     void onNotesSearchText();

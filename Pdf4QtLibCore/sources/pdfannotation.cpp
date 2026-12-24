@@ -296,7 +296,7 @@ QString PDFAnnotation::getGUICaption() const
         texts << PDFTranslationContext::tr("Text");
         break;
     case pdf::AnnotationType::Link:
-        texts << PDFTranslationContext::tr("Line");
+        texts << PDFTranslationContext::tr("Link");
         break;
     case pdf::AnnotationType::FreeText:
         texts << PDFTranslationContext::tr("Free Text");

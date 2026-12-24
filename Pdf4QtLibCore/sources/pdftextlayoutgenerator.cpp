@@ -21,7 +21,12 @@
 // SOFTWARE.
 
 #include "pdftextlayoutgenerator.h"
+#include "pdfsheetreplace.h"
 #include "pdfdbgheap.h"
+
+#include <QLineF>
+
+#include <cmath>
 
 namespace pdf
 {
@@ -31,6 +36,97 @@ PDFTextLayout PDFTextLayoutGenerator::createTextLayout()
     m_textLayout.perform();
     m_textLayout.optimize();
     return qMove(m_textLayout);
+}
+
+void PDFTextLayoutGenerator::addDrawingAnnotationText()
+{
+    const PDFPage* page = getPage();
+    const PDFDocument* document = getDocument();
+    if (!page || !document)
+    {
+        return;
+    }
+
+    // Directions of the displayed page in the page space (the page is rotated
+    // clockwise by /Rotate for displaying)
+    QPointF right(1.0, 0.0);
+    QPointF up(0.0, 1.0);
+    switch (page->getPageRotation())
+    {
+        case PageRotation::None:
+            break;
+        case PageRotation::Rotate90:
+            right = QPointF(0.0, 1.0);
+            up = QPointF(-1.0, 0.0);
+            break;
+        case PageRotation::Rotate180:
+            right = QPointF(-1.0, 0.0);
+            up = QPointF(0.0, -1.0);
+            break;
+        case PageRotation::Rotate270:
+            right = QPointF(0.0, -1.0);
+            up = QPointF(1.0, 0.0);
+            break;
+    }
+
+    PDFDocumentDataLoaderDecorator loader(document);
+    for (const PDFObjectReference& annotationReference : page->getAnnotations())
+    {
+        const PDFDictionary* annotationDictionary = document->getDictionaryFromObject(document->getObjectByReference(annotationReference));
+        if (!annotationDictionary || !PDFSheetReplace::isDrawingAnnotation(&document->getStorage(), annotationDictionary))
+        {
+            continue;
+        }
+
+        QString text = loader.readTextStringFromDictionary(annotationDictionary, "Contents", QString()).simplified();
+        const QRectF rectangle = loader.readRectangle(annotationDictionary->get("Rect"), QRectF()).normalized();
+        if (text.isEmpty() || rectangle.isEmpty())
+        {
+            continue;
+        }
+
+        const PDFReal extentRight = std::abs(rectangle.width() * right.x()) + std::abs(rectangle.height() * right.y());
+        const PDFReal extentUp = std::abs(rectangle.width() * up.x()) + std::abs(rectangle.height() * up.y());
+
+        // A character of the SHX fonts is about 0.7 of the height wide, the text reads
+        // in the direction, in which the rectangle has the proportions of the text
+        const PDFReal expectedAspect = 0.7 * text.size();
+        const PDFReal horizontalError = std::abs(std::log((extentRight / extentUp) / expectedAspect));
+        const PDFReal verticalError = std::abs(std::log((extentUp / extentRight) / expectedAspect));
+        const bool isVertical = verticalError < horizontalError;
+
+        const QPointF direction = isVertical ? up : right;
+        const QPointF normal = isVertical ? -right : up;
+        const PDFReal length = isVertical ? extentUp : extentRight;
+        const PDFReal height = isVertical ? extentRight : extentUp;
+
+        // Start of the text is the corner of the rectangle at the beginning of the
+        // text and at its bottom
+        QPointF start = rectangle.center() - direction * (length * 0.5) - normal * (height * 0.5);
+        const PDFReal advance = length / text.size();
+        const PDFReal angle = qRound(QLineF(QPointF(0.0, 0.0), direction).angle());
+
+        for (int i = 0; i < text.size(); ++i)
+        {
+            const QPointF bottomLeft = start + direction * (advance * i);
+            if (text[i].isSpace())
+            {
+                continue;
+            }
+
+            TextCharacter character;
+            character.character = text[i];
+            character.position = bottomLeft;
+            character.angle = angle;
+            character.fontSize = height;
+            character.advance = advance;
+            character.boundingBox = PDFTextBoundingBox(PDFTextBoundingBox::Points{ bottomLeft,
+                                                                                   bottomLeft + direction * advance,
+                                                                                   bottomLeft + direction * advance + normal * height,
+                                                                                   bottomLeft + normal * height });
+            m_textLayout.addCharacter(qMove(character));
+        }
+    }
 }
 
 bool PDFTextLayoutGenerator::isContentSuppressedByOC(PDFObjectReference ocgOrOcmd)

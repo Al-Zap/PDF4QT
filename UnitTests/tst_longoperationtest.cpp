@@ -68,6 +68,7 @@ private slots:
     void findGoesToFirstResultFromCurrentPage();
     void findEnterGoesToNextResult();
     void findShowAllResults();
+    void findDrawingText();
     void advancedFindListsResults();
     void redactCancelled();
     void redactProgress();
@@ -430,6 +431,77 @@ void LongOperationTest::findEnterGoesToNextResult()
     QVERIFY(!statusLabel->text().isEmpty());
 
     fixture.toolManager->setActiveTool(nullptr);
+}
+
+void LongOperationTest::findDrawingText()
+{
+    // AutoCAD draws the text of the SHX fonts by lines and writes the text into invisible
+    // annotations - Find and Select Text see it at the place of the annotation
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 792, 612));
+    builder.createAnnotationSquare(page, QRectF(100, 100, 110, 12), 0.0, QColor(), QColor(), "AutoCAD SHX Text", QString(), "POLE HEIGHT");
+    builder.createAnnotationSquare(page, QRectF(100, 300, 12, 70), 0.0, QColor(), QColor(), "AutoCAD SHX Text", QString(), "SHEET LT-1");
+
+    // Sheet rotated for displaying, the text reads from the left to the right of the displayed sheet
+    const PDFObjectReference rotatedPage = builder.appendPage(QRectF(0, 0, 1728, 2592));
+    builder.setPageRotation(rotatedPage, PageRotation::Rotate270);
+    builder.createAnnotationSquare(rotatedPage, QRectF(285, 175, 17, 175), 0.0, QColor(), QColor(), "AutoCAD SHX Text", QString(), "LANCASTER COUNTY, PA");
+
+    LongOperationFixture fixture(builder.build());
+    PDFAsynchronousTextLayoutCompiler* compiler = fixture.proxy()->getTextLayoutCompiler();
+    compiler->makeTextLayout();
+    QTRY_VERIFY_WITH_TIMEOUT(compiler->isTextLayoutReady(), 20000);
+    const PDFTextLayoutStorage* storage = compiler->getTextLayoutStorage();
+
+    QCOMPARE(storage->find("pole height", Qt::CaseInsensitive, PDFTextFlow::SeparateBlocks).size(), size_t(1));
+    QCOMPARE(storage->find("LT-1", Qt::CaseSensitive, PDFTextFlow::SeparateBlocks).size(), size_t(1));
+    QCOMPARE(storage->find("LANCASTER COUNTY", Qt::CaseSensitive, PDFTextFlow::SeparateBlocks).size(), size_t(1));
+
+    // Each annotation is one line of the text inside of its rectangle (words separated)
+    auto getLines = [storage](PDFInteger pageIndex)
+    {
+        std::map<QString, QRectF> lines;
+        const PDFTextLayout layout = storage->getTextLayout(pageIndex);
+        for (const PDFTextBlock& block : layout.getTextBlocks())
+        {
+            for (const PDFTextLine& line : block.getLines())
+            {
+                QString text;
+                QRectF boundingRect;
+                const TextCharacter* previous = nullptr;
+                for (const TextCharacter& character : line.getCharacters())
+                {
+                    if (previous && QLineF(previous->position, character.position).length() > previous->advance * 1.5)
+                    {
+                        text += QChar(' ');
+                    }
+                    text += character.character;
+                    for (const QPointF& point : character.boundingBox.getPoints())
+                    {
+                        boundingRect = boundingRect.united(QRectF(point, QSizeF(0.001, 0.001)));
+                    }
+                    previous = &character;
+                }
+                lines[text] = boundingRect;
+            }
+        }
+        return lines;
+    };
+
+    const std::map<QString, QRectF> lines = getLines(0);
+    QCOMPARE(lines.size(), size_t(2));
+    QVERIFY(lines.count("POLE HEIGHT"));
+    QVERIFY(QRectF(99, 99, 112, 14).contains(lines.at("POLE HEIGHT")));
+    QVERIFY(lines.at("POLE HEIGHT").width() > 100.0);
+
+    // Tall rectangle - the text reads upwards
+    QVERIFY(lines.count("SHEET LT-1"));
+    QVERIFY(QRectF(99, 299, 14, 72).contains(lines.at("SHEET LT-1")));
+    QVERIFY(lines.at("SHEET LT-1").height() > 60.0);
+
+    const std::map<QString, QRectF> rotatedLines = getLines(1);
+    QVERIFY2(rotatedLines.count("LANCASTER COUNTY, PA"), qPrintable(rotatedLines.empty() ? QString() : rotatedLines.begin()->first));
+    QVERIFY(QRectF(284, 174, 19, 177).contains(rotatedLines.at("LANCASTER COUNTY, PA")));
 }
 
 void LongOperationTest::findShowAllResults()

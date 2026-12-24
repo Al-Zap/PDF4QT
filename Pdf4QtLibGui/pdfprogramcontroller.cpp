@@ -1079,6 +1079,12 @@ void PDFProgramController::performPrint()
     const pdf::PDFInteger currentPageIndex = !currentPages.empty() ? currentPages.front() : -1;
 
     PDFPrintDialog printDialog(m_pdfDocument.data(), currentPageIndex, proxy, printerMode, m_mainWindow);
+    printDialog.setOutputFileCheck([this](const QString& fileName, bool isReplaceConfirmed, QWidget* parent) { return checkOutputFile(fileName, isReplaceConfirmed, parent); });
+    if (!m_fileInfo.originalFileName.isEmpty())
+    {
+        const QFileInfo documentFileInfo(m_fileInfo.originalFileName);
+        printDialog.setSuggestedOutputFileName(documentFileInfo.dir().filePath(tr("%1 (printed).pdf").arg(documentFileInfo.completeBaseName())));
+    }
     if (printDialog.exec() != QDialog::Accepted)
     {
         return;
@@ -4751,13 +4757,18 @@ void PDFProgramController::updateTitle()
 {
     if (m_pdfDocument)
     {
-        // Title stored in the plots is usually the name of the layout ("Layout2"),
-        // the same for every file, so the name of the file is shown for the plan sheets.
-        QString title = m_planNavigation ? m_fileInfo.fileName : m_pdfDocument->getInfo()->title;
+        // The name of the file is shown, as in other readers. Title of the document
+        // is often meaningless ("untitled", the name of a CAD layout as "Layout2",
+        // the same for every file), so it is shown only when the document asks for
+        // it by DisplayDocTitle of its viewer preferences.
+        const QString& documentTitle = m_pdfDocument->getInfo()->title;
+        const bool displayDocumentTitle = !documentTitle.trimmed().isEmpty() &&
+                                          m_pdfDocument->getCatalog()->getViewerPreferences()->getOptions().testFlag(pdf::PDFViewerPreferences::DisplayDocTitle);
+        QString title = displayDocumentTitle ? documentTitle : m_fileInfo.fileName;
 
         if (title.isEmpty())
         {
-            title = m_planNavigation ? m_pdfDocument->getInfo()->title : m_fileInfo.fileName;
+            title = documentTitle;
         }
 
         if (m_undoRedoManager && !m_undoRedoManager->isCurrentSaved())

@@ -409,6 +409,10 @@ PDFCreateFreeTextTool::PDFCreateFreeTextTool(PDFDrawWidgetProxy* proxy, PDFToolM
 {
     m_pickTool = new PDFPickTool(proxy, PDFPickTool::Mode::Rectangles, this);
     m_pickTool->setSnapToAnnotations(true);
+
+    // A click places the text box at the clicked point (the box grows with the text,
+    // see m_autoResizeToContents), a drag picks the size of the box
+    m_pickTool->setClickRectangleSize(QSizeF(180.0, 36.0));
     addTool(m_pickTool);
     connect(m_pickTool, &PDFPickTool::rectanglePicked, this, &PDFCreateFreeTextTool::onRectanglePicked);
 

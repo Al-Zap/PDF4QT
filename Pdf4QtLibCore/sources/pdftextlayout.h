@@ -464,6 +464,10 @@ public:
     /// Adds character to the layout
     void addCharacter(const PDFTextCharacterInfo& info);
 
+    /// Adds character with the geometry already computed (text which is not
+    /// drawn by a text showing operator, see PDFTextLayoutGenerator::addDrawingAnnotationText)
+    void addCharacter(TextCharacter character);
+
     /// Performs text layout algorithm. Added characters are moved
     /// to the text blocks, layout does not hold them twice.
     void perform();
