@@ -333,6 +333,10 @@ void AnnotationIntegrationTest::sidebarSelectionIsSynchronized()
     QVERIFY(findLeaf("First contents").isValid());
     QVERIFY(selectionModel->selectedIndexes().isEmpty());
 
+    // Notes are named by the kinds of the markups, as the tools and the markups list name them
+    QCOMPARE(findLeaf("First contents").data(Qt::DisplayRole).toString(), QString("Rectangle | First contents"));
+    QCOMPARE(findLeaf("Third contents").data(Qt::DisplayRole).toString(), QString("Ellipse | Third contents"));
+
     // Selection on the page selects the notes...
     fixture.annotations.setSelectedAnnotations({ first, third });
     QCOMPARE(selectionModel->selectedIndexes().size(), 2);

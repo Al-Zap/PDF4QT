@@ -78,6 +78,7 @@ private slots:
     void cleanup();
 
     void documentsOpenInTabs();
+    void titleShowsFileName();
     void requestedDocumentsOpenInNewTabs();
     void documentsOpenedAtOnce();
     void windowClosedDuringReading();
@@ -102,7 +103,7 @@ private:
     static bool hasDocument(pdfviewer::PDFEditorMainWindow* editor);
     static void addAnnotation(pdfviewer::PDFEditorMainWindow* editor);
     static std::set<QAction*> getPluginActionsInRibbon(pdfviewer::PDFEditorMainWindow* editor);
-    static QString writeDocument(const QString& fileName, int pageCount, QSizeF pageSize);
+    static QString writeDocument(const QString& fileName, int pageCount, QSizeF pageSize, QString title = QString(), bool displayTitle = false);
 
     /// Answers the next message box by the button, returns its text, when it was shown
     static std::shared_ptr<QString> answerMessageBox(QMessageBox::StandardButton button);
@@ -147,12 +148,32 @@ void EditorTabsTest::cleanup()
     }
 }
 
-QString EditorTabsTest::writeDocument(const QString& fileName, int pageCount, QSizeF pageSize)
+QString EditorTabsTest::writeDocument(const QString& fileName, int pageCount, QSizeF pageSize, QString title, bool displayTitle)
 {
     pdf::PDFDocumentBuilder builder;
     for (int i = 0; i < pageCount; ++i)
     {
         builder.appendPage(QRectF(QPointF(0, 0), pageSize));
+    }
+
+    if (!title.isEmpty())
+    {
+        builder.setDocumentTitle(title);
+    }
+
+    if (displayTitle)
+    {
+        pdf::PDFObjectFactory factory;
+        factory.beginDictionary();
+        factory.beginDictionaryItem("ViewerPreferences");
+        factory.beginDictionary();
+        factory.beginDictionaryItem("DisplayDocTitle");
+        factory << true;
+        factory.endDictionaryItem();
+        factory.endDictionary();
+        factory.endDictionaryItem();
+        factory.endDictionary();
+        builder.mergeTo(builder.getCatalogReference(), factory.takeObject());
     }
     pdf::PDFDocument document = builder.build();
 
@@ -265,6 +286,23 @@ void EditorTabsTest::documentsOpenInTabs()
     // Each tab has its own document and its own draw widget
     QVERIFY(m_window->getEditor(0)->getProgramController()->getDocument() != m_window->getEditor(1)->getProgramController()->getDocument());
     QVERIFY(m_window->getEditor(0)->getProgramController()->getPdfWidget() != m_window->getEditor(1)->getProgramController()->getPdfWidget());
+}
+
+void EditorTabsTest::titleShowsFileName()
+{
+    // Title of the document is often meaningless ("untitled", name of a CAD layout),
+    // so the window shows the name of the file, unless the document asks for its title
+    const QString untitledFile = writeDocument(m_directory.filePath("site plan.pdf"), 1, QSizeF(595, 842), "untitled");
+    const QString titledFile = writeDocument(m_directory.filePath("titled.pdf"), 1, QSizeF(595, 842), "Spec Sheet", true);
+    QVERIFY(!untitledFile.isEmpty() && !titledFile.isEmpty());
+
+    createWindow();
+    openAndWait(untitledFile);
+    QVERIFY2(m_window->windowTitle().startsWith("site plan.pdf"), qPrintable(m_window->windowTitle()));
+    QVERIFY(!m_window->windowTitle().contains("untitled"));
+
+    openAndWait(titledFile);
+    QVERIFY2(m_window->windowTitle().startsWith("Spec Sheet"), qPrintable(m_window->windowTitle()));
 }
 
 void EditorTabsTest::requestedDocumentsOpenInNewTabs()
