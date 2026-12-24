@@ -667,6 +667,27 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     zoomBoxAction->setToolTip(tr("Zoom Box (Z): drag a rectangle around a detail to zoom into it"));
     addAction(zoomBoxAction);
     m_actionManager->setAction(PDFActionManager::ToolZoomBox, zoomBoxAction);
+    QAction* previousViewAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-view-previous")), tr("&Previous View"), this);
+    previousViewAction->setObjectName("actionPreviousView");
+    previousViewAction->setToolTip(tr("Previous View (Alt+Left): go back to the place shown before you followed a link, a bookmark or a search result, picked another sheet or zoomed into a detail"));
+    ui->menuGoTo->addAction(previousViewAction);
+    m_actionManager->setAction(PDFActionManager::PreviousView, previousViewAction);
+    QAction* nextViewAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-view-next")), tr("&Next View"), this);
+    nextViewAction->setObjectName("actionNextView");
+    nextViewAction->setToolTip(tr("Next View (Alt+Right): return to the place, from which Previous View went back"));
+    ui->menuGoTo->addAction(nextViewAction);
+    m_actionManager->setAction(PDFActionManager::NextView, nextViewAction);
+    QAction* goToSheetAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-go-to-sheet")), tr("&Go to Sheet..."), this);
+    goToSheetAction->setObjectName("actionGoToSheet");
+    goToSheetAction->setToolTip(tr("Go to Sheet (Ctrl+G): type a sheet number, a part of the sheet name or a page number and press Enter"));
+    ui->menuGoTo->addAction(goToSheetAction);
+    m_actionManager->setAction(PDFActionManager::GoToSheet, goToSheetAction);
+    QAction* dimDrawingAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-dim-drawing")), tr("&Dim Drawing"), this);
+    dimDrawingAction->setObjectName("actionDimDrawing");
+    dimDrawingAction->setCheckable(true);
+    dimDrawingAction->setToolTip(tr("Dim Drawing: fade the drawing, so the counts, measurements and other markups stand out (only the view changes, not the document or the print)"));
+    ui->menuView->addAction(dimDrawingAction);
+    m_actionManager->setAction(PDFActionManager::DimDrawing, dimDrawingAction);
     m_actionManager->setAction(PDFActionManager::ToolScreenshot, ui->actionScreenshot);
     ui->actionScreenshot->setToolTip(tr("Snapshot: drag a rectangle to copy the region as vectors - Ctrl+V pastes it onto any page as a stamp, which can be moved and resized - and as an image for other applications"));
     m_actionManager->setAction(PDFActionManager::ToolExtractImage, ui->actionExtractImage);
@@ -1501,6 +1522,12 @@ void PDFEditorMainWindow::createRibbon()
     group->addSmallAction(ui->actionRotateLeft, tr("Rotate View Left"));
     group->addSmallAction(ui->actionRotateRight, tr("Rotate View Right"));
 
+    group = m_ribbon->getGroup("view", "navigate", tr("Go To"));
+    // Small buttons in one column: the View tab has to fit a window of 1920 px without a reduced group
+    group->addSmallAction(m_actionManager->getAction(PDFActionManager::GoToSheet), tr("Go to Sheet"));
+    group->addSmallAction(m_actionManager->getAction(PDFActionManager::PreviousView), tr("Previous View"));
+    group->addSmallAction(m_actionManager->getAction(PDFActionManager::NextView), tr("Next View"));
+
     group = m_ribbon->getGroup("view", "bookmarks", tr("Bookmarks"));
     group->addLargeAction(ui->actionBookmarkPage);
     group->addSmallAction(ui->actionGotoNextBookmark, tr("Next"));
@@ -1513,6 +1540,7 @@ void PDFEditorMainWindow::createRibbon()
     group->addSmallAction(ui->actionColorHighContrast, tr("High Contrast"));
     group->addSmallAction(ui->actionColorBitonal, tr("Monochromatic"));
     group->addSmallAction(ui->actionColorCustom, tr("Custom Colors"));
+    group->addSmallAction(m_actionManager->getAction(PDFActionManager::DimDrawing), tr("Dim Drawing"));
     group->addMenu(Size::Small, tr("Rendering"), Helper::getThemedIcon(QStringLiteral("rendering")), ui->menuRendering_Options);
 
 
@@ -1749,6 +1777,8 @@ void PDFEditorMainWindow::createRibbonStatusBar()
 
     // Page navigation
     addStatusBarWidget(Helper::createStatusBarSeparator(bar));
+    addStatusBarWidget(Helper::createStatusBarButton(m_actionManager->getAction(PDFActionManager::PreviousView), bar), &navigationWidgets);
+    addStatusBarWidget(Helper::createStatusBarButton(m_actionManager->getAction(PDFActionManager::NextView), bar), &navigationWidgets);
     addStatusBarWidget(Helper::createStatusBarButton(ui->actionGoToDocumentStart, bar), &navigationWidgets);
     addStatusBarWidget(Helper::createStatusBarButton(ui->actionGoToPreviousPage, bar));
     addStatusBarWidget(m_pageNumberSpinBox);

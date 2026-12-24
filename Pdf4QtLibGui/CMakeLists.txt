@@ -94,6 +94,8 @@ add_library(Pdf4QtLibGui SHARED
     pdfsheetreplacedialog.h
     pdfsheetlinksdialog.cpp
     pdfsheetlinksdialog.h
+    pdfgotosheetdialog.cpp
+    pdfgotosheetdialog.h
     pdfsheetnamesdialog.cpp
     pdfsheetnamesdialog.h
     pdfoutputfilecheck.h
@@ -113,6 +115,10 @@ add_library(Pdf4QtLibGui SHARED
     pdfestimatorwindow.h
     pdfpricetakeoffdialog.cpp
     pdfpricetakeoffdialog.h
+    pdfbidlogdialog.cpp
+    pdfbidlogdialog.h
+    pdfrequestforquotedialog.cpp
+    pdfrequestforquotedialog.h
     pdfpolecountsdialog.cpp
     pdfpolecountsdialog.h
     pdfpricelistimportdialog.cpp

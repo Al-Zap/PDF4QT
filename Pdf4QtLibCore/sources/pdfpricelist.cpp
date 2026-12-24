@@ -1000,6 +1000,18 @@ PDFPriceListImportResult PDFPriceListImport::createChanges(const PDFEstimateLibr
         }
     }
 
+    // Cost items without a catalog number by their names: a row without a catalog number is
+    // matched by its description (the reply to a request for quote, see PDFRequestForQuote)
+    std::map<QString, std::vector<const PDFCostItem*>> itemsByName;
+    for (const PDFCostItem& item : library.items)
+    {
+        const QString nameKey = item.name.simplified().toCaseFolded();
+        if (normalizeCatalogNumber(item.catalogNumber).isEmpty() && !nameKey.isEmpty())
+        {
+            itemsByName[nameKey].push_back(&item);
+        }
+    }
+
     std::set<QString> usedCatalogNumbers;
     for (int rowIndex = settings.headerRow + 1; rowIndex < int(sheet.rows.size()); ++rowIndex)
     {
@@ -1027,7 +1039,18 @@ PDFPriceListImportResult PDFPriceListImport::createChanges(const PDFEstimateLibr
         }
 
         const QString key = normalizeCatalogNumber(change.catalogNumber);
-        if (key.isEmpty() || !hasPrice)
+        const std::vector<const PDFCostItem*>* namedItems = nullptr;
+        const QString nameKey = change.description.simplified().toCaseFolded();
+        if (key.isEmpty() && hasPrice && !nameKey.isEmpty())
+        {
+            auto itName = itemsByName.find(nameKey);
+            if (itName != itemsByName.cend())
+            {
+                namedItems = &itName->second;
+            }
+        }
+
+        if ((key.isEmpty() && !namedItems) || !hasPrice)
         {
             change.status = PDFPriceListChange::Status::Invalid;
             change.note = key.isEmpty() ? QCoreApplication::translate("PDFPriceListImport", "No catalog number")
@@ -1036,14 +1059,17 @@ PDFPriceListImportResult PDFPriceListImport::createChanges(const PDFEstimateLibr
             continue;
         }
 
-        if (usedCatalogNumbers.count(key))
+        // A catalog number has no line end, so the key of a name is never a catalog number
+        const QString usedKey = namedItems ? QStringLiteral("\n") + nameKey : key;
+        if (usedCatalogNumbers.count(usedKey))
         {
             change.status = PDFPriceListChange::Status::Duplicate;
-            change.note = QCoreApplication::translate("PDFPriceListImport", "The catalog number is on an earlier row");
+            change.note = namedItems ? QCoreApplication::translate("PDFPriceListImport", "The item is on an earlier row")
+                                     : QCoreApplication::translate("PDFPriceListImport", "The catalog number is on an earlier row");
             result.changes.push_back(std::move(change));
             continue;
         }
-        usedCatalogNumbers.insert(key);
+        usedCatalogNumbers.insert(usedKey);
 
         // Price of one unit: per C (100) and per M (1000) are divided
         PDFReal quantity = perQuantity;
@@ -1059,7 +1085,12 @@ PDFPriceListImportResult PDFPriceListImport::createChanges(const PDFEstimateLibr
         }
 
         auto it = itemsByCatalogNumber.find(key);
-        if (it == itemsByCatalogNumber.cend())
+        const std::vector<const PDFCostItem*>* matchedItems = namedItems;
+        if (!matchedItems && it != itemsByCatalogNumber.cend())
+        {
+            matchedItems = &it->second;
+        }
+        if (!matchedItems)
         {
             if (settings.addNewItems)
             {
@@ -1077,7 +1108,7 @@ PDFPriceListImportResult PDFPriceListImport::createChanges(const PDFEstimateLibr
         // Unit of the list is converted to the unit of each item (price per m to price per ft)
         bool unitMismatch = false;
         bool allUnchanged = true;
-        for (const PDFCostItem* item : it->second)
+        for (const PDFCostItem* item : *matchedItems)
         {
             PDFReal itemUnitCost = change.unitCost;
             const QString itemUnit = item->unit.trimmed().toLower();
