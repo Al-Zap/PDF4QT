@@ -51,6 +51,8 @@
 #include <QSplitter>
 #include <QScrollBar>
 #include <QTabWidget>
+#include <QTabBar>
+#include <QToolBar>
 #include <QToolButton>
 
 #include <set>
@@ -80,6 +82,7 @@ private slots:
     void cleanup();
 
     void documentsOpenInTabs();
+    void tabsAreUnderTheRibbon();
     void titleShowsFileName();
     void requestedDocumentsOpenInNewTabs();
     void documentsOpenedAtOnce();
@@ -289,6 +292,61 @@ void EditorTabsTest::documentsOpenInTabs()
     // Each tab has its own document and its own draw widget
     QVERIFY(m_window->getEditor(0)->getProgramController()->getDocument() != m_window->getEditor(1)->getProgramController()->getDocument());
     QVERIFY(m_window->getEditor(0)->getProgramController()->getPdfWidget() != m_window->getEditor(1)->getProgramController()->getPdfWidget());
+}
+
+void EditorTabsTest::tabsAreUnderTheRibbon()
+{
+    createWindow();
+    QTabWidget* tabWidget = m_window->getTabWidget();
+    openAndWait(m_fileA);
+    openAndWait(m_fileB);
+    QCOMPARE(m_window->getEditorCount(), 2);
+
+    // The tab bar of the tab widget (above the ribbon) is not shown
+    QVERIFY(!tabWidget->tabBar()->isVisible());
+
+    // Each editor shows the tabs of all documents just under its ribbon, above the page
+    pdfviewer::PDFEditorMainWindow* editor = m_window->getCurrentEditor();
+    QTabBar* tabBar = pdfviewer::PDFEditorTabWindow::getDocumentTabBar(editor);
+    QVERIFY(tabBar);
+    QTRY_VERIFY(tabBar->isVisible());
+    QCOMPARE(tabBar->count(), 2);
+    QCOMPARE(tabBar->tabText(0), QString("a.pdf"));
+    QCOMPARE(tabBar->tabText(1), QString("b.pdf"));
+    QCOMPARE(tabBar->currentIndex(), 1);
+
+    QWidget* ribbon = editor->getRibbon();
+    QVERIFY(ribbon);
+    const int ribbonBottom = ribbon->mapTo(editor, QPoint(0, ribbon->height())).y();
+    const int tabBarTop = tabBar->mapTo(editor, QPoint(0, 0)).y();
+    const int tabBarBottom = tabBar->mapTo(editor, QPoint(0, tabBar->height())).y();
+    QVERIFY2(tabBarTop >= ribbonBottom && tabBarTop <= ribbonBottom + 8, qPrintable(QString("Ribbon ends at %1, tabs start at %2").arg(ribbonBottom).arg(tabBarTop)));
+    QWidget* pdfWidget = editor->getProgramController()->getPdfWidget();
+    QVERIFY(pdfWidget->mapTo(editor, QPoint(0, 0)).y() >= tabBarBottom);
+
+    // A click on a tab shows its document
+    QTest::mouseClick(tabBar, Qt::LeftButton, Qt::NoModifier, tabBar->tabRect(0).center());
+    QCOMPARE(tabWidget->currentIndex(), 0);
+    pdfviewer::PDFEditorMainWindow* firstEditor = m_window->getCurrentEditor();
+    QTabBar* firstTabBar = pdfviewer::PDFEditorTabWindow::getDocumentTabBar(firstEditor);
+    QTRY_VERIFY(firstTabBar->isVisible());
+    QCOMPARE(firstTabBar->currentIndex(), 0);
+    QCOMPARE(tabBar->currentIndex(), 0);
+
+    // Moved tab moves the documents
+    firstTabBar->moveTab(0, 1);
+    QCOMPARE(tabWidget->tabText(0), QString("b.pdf"));
+    QCOMPARE(tabWidget->tabText(1), QString("a.pdf"));
+    QCOMPARE(m_window->getEditor(1), firstEditor);
+    QCOMPARE(tabBar->tabText(0), QString("b.pdf"));
+    QCOMPARE(tabBar->tabText(1), QString("a.pdf"));
+
+    // The close button closes the document of its tab
+    Q_EMIT firstTabBar->tabCloseRequested(0);
+    QTRY_COMPARE(m_window->getEditorCount(), 1);
+    QCOMPARE(m_window->getCurrentEditor(), firstEditor);
+    QCOMPARE(firstTabBar->count(), 1);
+    QCOMPARE(firstTabBar->tabText(0), QString("a.pdf"));
 }
 
 void EditorTabsTest::titleShowsFileName()
