@@ -1079,6 +1079,12 @@ void PDFProgramController::performPrint()
     const pdf::PDFInteger currentPageIndex = !currentPages.empty() ? currentPages.front() : -1;
 
     PDFPrintDialog printDialog(m_pdfDocument.data(), currentPageIndex, proxy, printerMode, m_mainWindow);
+    printDialog.setOutputFileCheck([this](const QString& fileName, bool isReplaceConfirmed, QWidget* parent) { return checkOutputFile(fileName, isReplaceConfirmed, parent); });
+    if (!m_fileInfo.originalFileName.isEmpty())
+    {
+        const QFileInfo documentFileInfo(m_fileInfo.originalFileName);
+        printDialog.setSuggestedOutputFileName(documentFileInfo.dir().filePath(tr("%1 (printed).pdf").arg(documentFileInfo.completeBaseName())));
+    }
     if (printDialog.exec() != QDialog::Accepted)
     {
         return;

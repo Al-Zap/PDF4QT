@@ -44,6 +44,8 @@
 #include <QRadioButton>
 #include <QDoubleSpinBox>
 #include <QTemporaryDir>
+#include <QFileDialog>
+#include <QApplication>
 
 using namespace pdf;
 
@@ -73,6 +75,7 @@ private slots:
     void dialogPageRangeErrors();
     void dialogWarnsAboutClippedPages();
     void dialogPrintsAndRemembersSettings();
+    void dialogSuggestsFileNextToDocument();
 
 private:
     /// Document with pages of the given size, each with a filled black square
@@ -820,6 +823,54 @@ void PrintTest::dialogPrintsAndRemembersSettings()
     QVERIFY(dialog.findChild<QCheckBox*>("tilingCheckBox")->isChecked());
     QCOMPARE(dialog.getPrintSettings().customScale, 0.25);
     QCOMPARE(dialog.getPrinter()->pageLayout().pageSize().id(), QPageSize::Tabloid);
+}
+
+void PrintTest::dialogSuggestsFileNextToDocument()
+{
+    QSettings().clear();
+    PDFDocument document = createDocument(QSizeF(ARCH_D_WIDTH, ARCH_D_HEIGHT), 1);
+    ProxyFixture fixture(&document);
+    const QString suggestedFileName = m_directory.filePath("site plan (printed).pdf");
+
+    pdfviewer::PDFPrintDialog dialog(&document, 0, fixture.proxy(), QPrinter::HighResolution, nullptr);
+    QComboBox* printerComboBox = dialog.findChild<QComboBox*>("printerComboBox");
+    printerComboBox->setCurrentIndex(printerComboBox->findData(QString()));
+    dialog.setSuggestedOutputFileName(suggestedFileName);
+
+    QStringList checkedFileNames;
+    bool isFileAccepted = false;
+    dialog.setOutputFileCheck([&](const QString& fileName, bool, QWidget*) { checkedFileNames << fileName; return isFileAccepted; });
+
+    // The file dialog offers the suggested file, the user accepts it
+    QString offeredFileName;
+    auto acceptFileDialog = [&offeredFileName]()
+    {
+        QTimer::singleShot(0, [&offeredFileName]()
+        {
+            for (QWidget* widget : QApplication::topLevelWidgets())
+            {
+                if (QFileDialog* fileDialog = qobject_cast<QFileDialog*>(widget); fileDialog && fileDialog->isVisible())
+                {
+                    offeredFileName = fileDialog->selectedFiles().value(0);
+                    static_cast<QDialog*>(fileDialog)->accept();
+                }
+            }
+        });
+    };
+
+    // The check refuses the file (for example the open document), the dialog stays open
+    acceptFileDialog();
+    dialog.accept();
+    QCOMPARE(QFileInfo(offeredFileName).absoluteFilePath(), QFileInfo(suggestedFileName).absoluteFilePath());
+    QCOMPARE(checkedFileNames.size(), 1);
+    QCOMPARE(QFileInfo(checkedFileNames.front()).absoluteFilePath(), QFileInfo(suggestedFileName).absoluteFilePath());
+    QVERIFY(dialog.result() != int(QDialog::Accepted));
+
+    isFileAccepted = true;
+    acceptFileDialog();
+    dialog.accept();
+    QCOMPARE(dialog.result(), int(QDialog::Accepted));
+    QCOMPARE(QFileInfo(dialog.getPrinter()->outputFileName()).absoluteFilePath(), QFileInfo(suggestedFileName).absoluteFilePath());
 }
 
 QTEST_MAIN(PrintTest)

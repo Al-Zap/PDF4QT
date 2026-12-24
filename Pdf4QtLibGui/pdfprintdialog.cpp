@@ -1043,7 +1043,13 @@ void PDFPrintDialog::accept()
         QString fileName = m_outputFileName;
         if (fileName.isEmpty())
         {
-            fileName = QFileDialog::getSaveFileName(this, tr("Save as PDF File"), QString(), tr("Portable Document Format (*.pdf)"));
+            fileName = QFileDialog::getSaveFileName(this, tr("Save as PDF File"), m_suggestedOutputFileName, tr("Portable Document Format (*.pdf)"));
+
+            // The file dialog has asked about replacing an existing file
+            if (!fileName.isEmpty() && m_outputFileCheck && !m_outputFileCheck(fileName, true, this))
+            {
+                return;
+            }
         }
 
         if (fileName.isEmpty())

@@ -28,6 +28,7 @@
 #include "pdfprintlayout.h"
 #include "pdfrenderer.h"
 #include "pdfmeshqualitysettings.h"
+#include "pdfoutputfilecheck.h"
 
 #include <QImage>
 #include <QDialog>
@@ -279,6 +280,12 @@ public:
     /// Prints into a PDF file instead of a printer (the output file is not asked for)
     void setOutputFileName(const QString& fileName);
 
+    /// File name offered when the user prints into a PDF file (folder of the document)
+    void setSuggestedOutputFileName(const QString& fileName) { m_suggestedOutputFileName = fileName; }
+
+    /// Check of the PDF file chosen by the user (not the open document, see PDFProgramController::checkOutputFile)
+    void setOutputFileCheck(PDFOutputFileCheck check) { m_outputFileCheck = std::move(check); }
+
     /// Shows the sheet of the given index in the preview
     void setCurrentSheet(int index);
     int getCurrentSheet() const { return m_currentSheet; }
@@ -303,6 +310,8 @@ private:
     const pdf::PDFDrawWidgetProxy* m_proxy;
     std::unique_ptr<QPrinter> m_printer;
     QString m_outputFileName;
+    QString m_suggestedOutputFileName;
+    PDFOutputFileCheck m_outputFileCheck;
     bool m_updatingUi = false;
 
     QComboBox* m_printerComboBox = nullptr;
