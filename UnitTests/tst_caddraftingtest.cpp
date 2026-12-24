@@ -884,11 +884,27 @@ void CadDraftingTest::modifyGroupOfRibbon()
     QStringList names;
     for (pdfviewer::PDFRibbonButton* button : group->findChildren<pdfviewer::PDFRibbonButton*>())
     {
+        // Rotate, Mirror and Scale share a button, the other two are in its list
+        QList<QAction*> actions;
         if (button->getAction())
         {
-            names << button->getAction()->objectName();
-            QVERIFY2(!button->getAction()->icon().isNull(), qPrintable(button->getAction()->objectName()));
-            QVERIFY2(button->getAction()->toolTip().size() > 30, qPrintable(button->getAction()->objectName()));
+            actions << button->getAction();
+        }
+        if (button->menu())
+        {
+            actions << button->menu()->actions();
+        }
+
+        for (QAction* action : actions)
+        {
+            if (action->isSeparator() || action->objectName().isEmpty())
+            {
+                continue;
+            }
+
+            names << action->objectName();
+            QVERIFY2(!action->icon().isNull(), qPrintable(action->objectName()));
+            QVERIFY2(action->toolTip().size() > 30, qPrintable(action->objectName()));
         }
     }
 
@@ -896,6 +912,10 @@ void CadDraftingTest::modifyGroupOfRibbon()
     {
         QVERIFY2(names.contains(QString::fromLatin1(name)), name);
     }
+
+    // The group has one Erase and the commands of the plugin, when it is loaded
+    QCOMPARE(names.count(QString("actionCadErase")), 1);
+    QVERIFY(!names.contains(QString("actionDeleteAnnotation")));
 }
 
 void CadDraftingTest::windowAndCrossingSelection()

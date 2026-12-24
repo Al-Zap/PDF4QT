@@ -447,7 +447,9 @@ public:
 
     /// Returns the commands of the buttons of all pages in the order of the pages
     /// and the groups. Each action is listed once (at its first place). Actions of
-    /// the drop down lists of the buttons are listed too.
+    /// the drop down lists of the buttons are listed too. The first page is a selection
+    /// of the most used commands: a command, which is also on another page, is listed
+    /// at its place on that page.
     std::vector<Command> getCommands() const;
 
     /// Returns the title of the page (without the mnemonic)

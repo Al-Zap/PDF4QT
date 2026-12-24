@@ -359,6 +359,25 @@ void WorkspaceTest::standaloneQuickAccessBar()
     QCOMPARE(commands[0].groupTitle, QString("File"));
     QCOMPARE(commands[3].action, listed);
 
+    // The first page is a selection of the most used commands: a command, which is also
+    // on another page, has its place there (in the customize dialog and in the search)
+    standaloneRibbon->addPage("tools", "Tools");
+    QAction* tool = new QAction("Tool", &host);
+    tool->setObjectName("tool");
+    standaloneRibbon->getGroup("tools", "draw", "Draw")->addLargeAction(tool);
+    standaloneRibbon->getGroup("tools", "draw", "Draw")->addMenu(pdfviewer::PDFRibbonButton::Size::Large, "Menu", QIcon(), QList<QAction*>({ listed }));
+    group->addSmallAction(tool);
+    QCoreApplication::processEvents();
+    commands = standaloneRibbon->getCommands();
+    QCOMPARE(int(commands.size()), 5);
+    QCOMPARE(commands[0].action, first);
+    QCOMPARE(commands[2].action, unnamed);
+    QCOMPARE(commands[3].action, tool);
+    QCOMPARE(commands[3].pageTitle, QString("Tools"));
+    QCOMPARE(commands[3].groupTitle, QString("Draw"));
+    QCOMPARE(commands[4].action, listed);
+    QCOMPARE(commands[4].pageId, QString("tools"));
+
     pdfviewer::PDFRibbonQuickAccessBar* bar = standaloneRibbon->getQuickAccessBar();
     QSignalSpy changedSpy(bar, &pdfviewer::PDFRibbonQuickAccessBar::actionsChanged);
     QVERIFY(bar->pinAction(first));

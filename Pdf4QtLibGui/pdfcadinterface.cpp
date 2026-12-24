@@ -253,17 +253,19 @@ void PDFCadInterface::createModifyCommands()
     connect(m_moveAction, &QAction::enabledChanged, this, &PDFCadInterface::updateEraseAction);
 
     connect(toolManager, &pdf::PDFToolManager::activeToolChanged, this, &PDFCadInterface::onActiveToolChanged);
+}
 
-    if (m_ribbon)
+QAction* PDFCadInterface::getAction(const QString& name) const
+{
+    for (QAction* action : m_actions)
     {
-        PDFRibbonGroup* group = m_ribbon->getGroup("home", "modify", tr("Modify"));
-        group->addLargeAction(modifyActions[0]);
-        group->addLargeAction(modifyActions[1]);
-        group->addSmallAction(modifyActions[2]);
-        group->addSmallAction(modifyActions[3]);
-        group->addSmallAction(modifyActions[4]);
-        group->addSmallAction(m_eraseAction);
+        if (action->objectName() == name)
+        {
+            return action;
+        }
     }
+
+    return nullptr;
 }
 
 void PDFCadInterface::updateEraseAction()

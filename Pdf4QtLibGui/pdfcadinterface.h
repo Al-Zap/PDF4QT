@@ -52,7 +52,7 @@ class PDFRibbon;
 ///  - the switches Object Snap (F3), Ortho (F8) and Polar (F10) of the status bar
 ///    with the snap modes and the polar angle (see pdf::PDFDraftingSettings),
 ///  - the commands Move, Copy, Rotate, Mirror, Scale (see pdf::PDFModifyTool) and
-///    Erase in the group Home > Modify.
+///    Erase, shown by the main window in the group Home > Modify.
 ///
 /// The main window only creates the object and calls \ref initialize, when the
 /// commands of the ribbon and of the plugins exist.
@@ -79,6 +79,11 @@ public:
 
     /// Returns the commands created by this object
     const std::vector<QAction*>& getActions() const { return m_actions; }
+
+    /// Returns a command created by this object (actionCadMove, actionCreateCircle...),
+    /// nullptr, when there is no command of the name. The Home tab of the ribbon is
+    /// filled with them by the main window.
+    QAction* getAction(const QString& name) const;
 
     /// Returns the scale of the sheet at a place for a typed distance. Without
     /// a scale of the sheet the distance is typed in inches of the paper.

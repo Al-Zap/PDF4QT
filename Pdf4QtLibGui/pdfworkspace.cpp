@@ -250,7 +250,7 @@ std::vector<PDFWorkspaceProfile> PDFWorkspaceProfileLibrary::getBuiltInProfiles(
                                      { { "actionMarkupsList", true }, { "fixturecount_ShowPanelAction", true }, { "actionToolChest", false } }));
 
     profiles.push_back(createProfile(QCoreApplication::translate("PDFWorkspaceProfileLibrary", "Review"),
-                                     QCoreApplication::translate("PDFWorkspaceProfileLibrary", "Comments on drawings: clouds, arrows, text boxes, highlights, notes and the comparison of revisions on the quick access toolbar, Comment tab, markups list open."),
+                                     QCoreApplication::translate("PDFWorkspaceProfileLibrary", "Comments on drawings: clouds, arrows, text boxes, highlights, notes and the comparison of revisions on the quick access toolbar, Markup tab, markups list open."),
                                      QStringLiteral("comment"),
                                      { "actionSave", "actionUndo", "actionRedo", "actionCreateCloudRectangle", "actionCreateArrow",
                                        "actionCreateTypewriter", "actionCreateTextHighlight", "actionStickyNoteComment",
