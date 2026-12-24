@@ -56,7 +56,8 @@ enum class SnapType
     GeometryEndpoint,       ///< End point of a line of the drawing (see PDFPageGeometrySnapIndex)
     GeometryIntersection,   ///< Intersection of two lines of the drawing
     GeometryMidpoint,       ///< Midpoint of a line of the drawing
-    GeometryNearest         ///< Nearest point on a line of the drawing
+    GeometryNearest,        ///< Nearest point on a line of the drawing
+    GeometryPerpendicular   ///< Foot of the perpendicular from the last picked point onto a line of the drawing
 };
 
 /// Contain informations for snap points in the pdf page. Snap points
@@ -157,9 +158,22 @@ public:
         Endpoint,       ///< End point of a line or a curve, corner of a polyline or a rectangle
         Intersection,   ///< Intersection of two segments
         Midpoint,       ///< Midpoint of a straight segment
+        Perpendicular,  ///< Foot of the perpendicular from the reference point onto a segment
         Nearest,        ///< Nearest point lying on a segment
         None            ///< Nothing snapped
     };
+
+    /// Kinds of the points, which are searched (object snap modes of a CAD application)
+    enum KindFlag
+    {
+        EndpointFlag = 0x01,
+        IntersectionFlag = 0x02,
+        MidpointFlag = 0x04,
+        PerpendicularFlag = 0x08,
+        NearestFlag = 0x10,
+        AllKinds = EndpointFlag | IntersectionFlag | MidpointFlag | PerpendicularFlag | NearestFlag
+    };
+    Q_DECLARE_FLAGS(Kinds, KindFlag)
 
     struct Result
     {
@@ -201,6 +215,17 @@ public:
     /// \param point Point in page coordinates
     /// \param tolerance Maximal distance in page coordinates
     Result find(QPointF point, PDFReal tolerance) const;
+
+    /// Finds the point of the geometry of the given kinds, to which the point snaps.
+    /// The foot of the perpendicular is searched only, if the reference point is given
+    /// (the last picked point of the line being drawn) - it is the point of a segment
+    /// passing near the queried point, at which the line from the reference point meets
+    /// the segment at the right angle.
+    /// \param point Point in page coordinates
+    /// \param tolerance Maximal distance in page coordinates
+    /// \param kinds Kinds of the points, which are searched
+    /// \param referencePoint Last picked point in page coordinates, can be nullptr
+    Result find(QPointF point, PDFReal tolerance, Kinds kinds, const QPointF* referencePoint) const;
 
     /// Returns the line of the drawing under the point - the segment nearest to
     /// the point and the segments connected to it end to end, as long as the line
@@ -262,6 +287,8 @@ private:
     size_t m_maximalSegmentCount = DEFAULT_MAXIMAL_SEGMENT_COUNT;
     bool m_isTruncated = false;
 };
+
+Q_DECLARE_OPERATORS_FOR_FLAGS(PDFPageGeometrySnapIndex::Kinds)
 
 /// Snap engine, which handles snapping of points on the page.
 class PDF4QTLIBCORESHARED_EXPORT PDFSnapper
@@ -374,6 +401,20 @@ public:
     /// \param suppressed Suppress snapping to the vector geometry
     void setGeometrySnappingSuppressed(bool suppressed) { m_geometrySnappingSuppressed = suppressed; }
 
+    /// Sets the kinds of the points of the vector geometry, to which the points are
+    /// snapped (object snap modes - end point, midpoint, intersection, perpendicular, nearest)
+    /// \param kinds Kinds of the snapped points
+    void setGeometrySnapKinds(PDFPageGeometrySnapIndex::Kinds kinds) { m_geometrySnapKinds = kinds; }
+
+    /// Returns the kinds of the points of the vector geometry, to which the points are snapped
+    PDFPageGeometrySnapIndex::Kinds getGeometrySnapKinds() const { return m_geometrySnapKinds; }
+
+    /// Returns the reference point (the last picked point), if it is set
+    const std::optional<QPointF>& getReferencePoint() const { return m_referencePoint; }
+
+    /// Returns the page of the reference point, or -1
+    PDFInteger getReferencePage() const { return m_currentPage; }
+
     /// Returns the geometry index of a page, or nullptr, if it was not built
     /// \param pageIndex Page index
     const PDFPageGeometrySnapIndex* getGeometrySnapIndex(PDFInteger pageIndex) const;
@@ -421,6 +462,7 @@ private:
     std::map<PDFInteger, GeometryPage> m_geometryPages;
     bool m_geometrySnapping = false;
     bool m_geometrySnappingSuppressed = false;
+    PDFPageGeometrySnapIndex::Kinds m_geometrySnapKinds = PDFPageGeometrySnapIndex::AllKinds;
 
     struct SnappedPoint
     {

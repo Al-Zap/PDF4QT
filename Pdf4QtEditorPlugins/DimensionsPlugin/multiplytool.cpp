@@ -41,6 +41,7 @@ MultiplyTool::MultiplyTool(pdf::PDFDrawWidgetProxy* proxy, QObject* parent) :
 {
     m_pickTool = new pdf::PDFPickTool(proxy, pdf::PDFPickTool::Mode::Points, this);
     m_pickTool->setSnapToAnnotations(true);
+    m_pickTool->setDraftingAidsEnabled(true);
     addTool(m_pickTool);
     connect(m_pickTool, &pdf::PDFPickTool::pointPicked, this, &MultiplyTool::onPointPicked);
     setSnapToDrawing(true);

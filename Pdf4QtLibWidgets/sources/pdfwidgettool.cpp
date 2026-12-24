@@ -52,8 +52,11 @@
 #include <QFileInfo>
 #include <QMessageBox>
 #include <QPointer>
+#include <QRegularExpression>
+#include <QtMath>
 
 #include <algorithm>
+#include <cmath>
 
 #include "pdfdbgheap.h"
 
@@ -1629,6 +1632,7 @@ PDFPickTool::PDFPickTool(PDFDrawWidgetProxy* proxy, PDFPickTool::Mode mode, QObj
 
     connect(proxy, &PDFDrawWidgetProxy::drawSpaceChanged, this, &PDFPickTool::buildSnapData);
     connect(proxy, &PDFDrawWidgetProxy::pageImageChanged, this, &PDFPickTool::buildSnapData);
+    connect(PDFDraftingSettings::getInstance(), &PDFDraftingSettings::changed, this, &PDFPickTool::onDraftingSettingsChanged);
 }
 
 void PDFPickTool::drawPage(QPainter* painter,
@@ -1683,6 +1687,7 @@ void PDFPickTool::drawPostRendering(QPainter* painter, QRect rect) const
     if (m_mode != Mode::Images)
     {
         m_snapper.drawSnapPoints(painter);
+        drawDraftingConstraint(painter, rect);
 
         std::optional<int> markSize;
         if (m_hideLargeCross)
@@ -1690,7 +1695,7 @@ void PDFPickTool::drawPostRendering(QPainter* painter, QRect rect) const
             markSize = PDFWidgetUtils::scaleDPI_x(getProxy()->getWidget(), 4);
         }
 
-        drawCross(painter, rect, m_snapper.getSnappedPoint().toPoint(), markSize);
+        drawCross(painter, rect, getSnappedPoint().toPoint(), markSize);
     }
 
     if (m_mode == Mode::Pages && m_pageIndex != -1)
@@ -1817,11 +1822,26 @@ void PDFPickTool::pickSnappedPoint()
     // so a measurement between two snapped points is exact.
     QPointF pagePoint;
     PDFInteger pageIndex = -1;
+    getSnappedPagePoint(pageIndex, pagePoint);
+    addPickedPoint(pageIndex, pagePoint);
+}
+
+bool PDFPickTool::getSnappedPagePoint(PDFInteger& pageIndex, QPointF& pagePoint) const
+{
+    if (m_draftingConstraint.isValid())
+    {
+        // Exactly horizontal, vertical or at the polar angle from the last point
+        pageIndex = m_pageIndex;
+        pagePoint = m_draftingConstraint.point;
+        return true;
+    }
+
     if (!m_snapper.getSnappedPagePoint(pageIndex, pagePoint))
     {
         pageIndex = getProxy()->getPageUnderPoint(m_snapper.getSnappedPoint().toPoint(), &pagePoint);
     }
-    addPickedPoint(pageIndex, pagePoint);
+
+    return pageIndex != -1;
 }
 
 void PDFPickTool::pickPoint(PDFInteger pageIndex, const QPointF& pagePoint)
@@ -1838,6 +1858,7 @@ void PDFPickTool::replaceLastPickedPoint(const QPointF& pagePoint)
 
     m_pickedPoints.back() = pagePoint;
     m_snapper.setReferencePoint(m_pageIndex, pagePoint);
+    updateDraftingConstraint();
     Q_EMIT getProxy()->repaintNeeded();
 }
 
@@ -1871,6 +1892,7 @@ void PDFPickTool::addPickedPoint(PDFInteger pageIndex, const QPointF& pagePoint)
         }
 
         buildSnapData();
+        updateDraftingConstraint();
         Q_EMIT getProxy()->repaintNeeded();
     }
 }
@@ -1890,6 +1912,8 @@ void PDFPickTool::mouseMoveEvent(QWidget* widget, QMouseEvent* event)
             // The mouse entered a page, whose geometry was not indexed yet
             buildSnapData();
         }
+
+        updateDraftingConstraint();
 
         // Update page index, if we are picking pages.
         if (m_mode == Mode::Pages)
@@ -1917,6 +1941,11 @@ void PDFPickTool::keyPressEvent(QWidget* widget, QKeyEvent* event)
 
 QPointF PDFPickTool::getSnappedPoint() const
 {
+    if (m_draftingConstraint.isValid())
+    {
+        return m_draftingDevicePoint;
+    }
+
     return m_snapper.getSnappedPoint();
 }
 
@@ -1971,10 +2000,37 @@ void PDFPickTool::setSnapToAnnotations(bool snapToAnnotations)
 
 void PDFPickTool::setSnapToPageGeometry(bool snapToPageGeometry)
 {
-    if (m_snapper.isGeometrySnapping() != snapToPageGeometry)
+    m_snapToPageGeometry = snapToPageGeometry;
+    updateGeometrySnapping();
+}
+
+void PDFPickTool::updateGeometrySnapping()
+{
+    // The object snap of the drafting settings (F3) switches the snapping of all tools
+    const PDFDraftingSettings* settings = PDFDraftingSettings::getInstance();
+    const bool isGeometrySnapping = m_snapToPageGeometry && settings->isObjectSnapEnabled();
+
+    PDFPageGeometrySnapIndex::Kinds kinds;
+    const PDFDraftingSettings::SnapModes modes = settings->getSnapModes();
+    kinds.setFlag(PDFPageGeometrySnapIndex::EndpointFlag, modes.testFlag(PDFDraftingSettings::SnapEndpoint));
+    kinds.setFlag(PDFPageGeometrySnapIndex::IntersectionFlag, modes.testFlag(PDFDraftingSettings::SnapIntersection));
+    kinds.setFlag(PDFPageGeometrySnapIndex::MidpointFlag, modes.testFlag(PDFDraftingSettings::SnapMidpoint));
+    kinds.setFlag(PDFPageGeometrySnapIndex::PerpendicularFlag, modes.testFlag(PDFDraftingSettings::SnapPerpendicular));
+    kinds.setFlag(PDFPageGeometrySnapIndex::NearestFlag, modes.testFlag(PDFDraftingSettings::SnapNearest));
+    m_snapper.setGeometrySnapKinds(kinds);
+
+    if (m_snapper.isGeometrySnapping() != isGeometrySnapping)
     {
-        m_snapper.setGeometrySnapping(snapToPageGeometry);
-        buildSnapData();
+        m_snapper.setGeometrySnapping(isGeometrySnapping);
+    }
+
+    buildSnapData();
+
+    if (isActive())
+    {
+        m_snapper.updateSnappedPoint(m_mousePosition);
+        updateDraftingConstraint();
+        Q_EMIT getProxy()->repaintNeeded();
     }
 }
 
@@ -1982,7 +2038,134 @@ void PDFPickTool::setSnapToPageGeometrySuppressed(bool suppressed)
 {
     m_snapper.setGeometrySnappingSuppressed(suppressed);
     m_snapper.updateSnappedPoint(m_mousePosition);
+    updateDraftingConstraint();
     Q_EMIT getProxy()->repaintNeeded();
+}
+
+void PDFPickTool::setDraftingAidsEnabled(bool enabled)
+{
+    if (m_isDraftingAidsEnabled != enabled)
+    {
+        m_isDraftingAidsEnabled = enabled;
+        updateDraftingConstraint();
+    }
+}
+
+void PDFPickTool::onDraftingSettingsChanged()
+{
+    updateGeometrySnapping();
+}
+
+void PDFPickTool::updateDraftingConstraint()
+{
+    m_draftingConstraint = PDFDraftingSettings::Constraint();
+
+    if (!m_isDraftingAidsEnabled || !isActive() || m_mode != Mode::Points || m_pickedPoints.empty() || m_pageIndex < 0)
+    {
+        return;
+    }
+
+    const PDFDraftingSettings* settings = PDFDraftingSettings::getInstance();
+    if (!settings->isOrthoEnabled() && !settings->isPolarEnabled())
+    {
+        return;
+    }
+
+    // A point snapped to an object (end of a line, corner of a markup) is taken as it is
+    if (m_snapper.isSnapped())
+    {
+        return;
+    }
+
+    const PDFWidgetSnapshot snapshot = getProxy()->getSnapshot();
+    const PDFWidgetSnapshot::SnapshotItem* snapshotItem = snapshot.getPageSnapshot(m_pageIndex);
+    if (!snapshotItem || !snapshotItem->pageToDeviceMatrix.isInvertible())
+    {
+        return;
+    }
+
+    const QTransform& pageToDevice = snapshotItem->pageToDeviceMatrix;
+    const PDFReal pixelsPerPageUnit = qSqrt(qAbs(pageToDevice.determinant()));
+    if (qFuzzyIsNull(pixelsPerPageUnit))
+    {
+        return;
+    }
+
+    // The pages are displayed rotated by multiples of the right angle, so the
+    // directions of the screen are the directions of the page coordinates
+    const QPointF referencePoint = m_pickedPoints.back();
+    const QPointF cursorPoint = pageToDevice.inverted().map(QPointF(m_mousePosition));
+    const PDFReal tolerance = m_snapper.getSnapPointTolerance() / pixelsPerPageUnit;
+
+    m_draftingConstraint = settings->constrain(referencePoint, cursorPoint, tolerance);
+    if (m_draftingConstraint.isValid())
+    {
+        m_draftingDevicePoint = pageToDevice.map(m_draftingConstraint.point);
+        m_draftingReferenceDevicePoint = pageToDevice.map(referencePoint);
+    }
+}
+
+void PDFPickTool::drawDraftingConstraint(QPainter* painter, QRect rect) const
+{
+    if (!m_draftingConstraint.isValid())
+    {
+        return;
+    }
+
+    const QPointF vector = m_draftingDevicePoint - m_draftingReferenceDevicePoint;
+    const PDFReal length = std::hypot(vector.x(), vector.y());
+    if (qFuzzyIsNull(length))
+    {
+        return;
+    }
+
+    // Tracking line from the last point through the cursor to the edge of the view
+    const PDFReal reach = std::hypot(PDFReal(rect.width()), PDFReal(rect.height()));
+    const QPointF end = m_draftingReferenceDevicePoint + vector / length * (length + reach);
+
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing, true);
+    painter->setClipRect(rect);
+
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        QPen pen(pass == 0 ? QColor(255, 255, 255, 160) : QColor(0, 150, 0));
+        pen.setWidthF(pass == 0 ? 3.0 : 1.0);
+        pen.setCosmetic(true);
+        if (pass == 1)
+        {
+            pen.setStyle(Qt::DotLine);
+        }
+        painter->setPen(pen);
+        painter->drawLine(m_draftingReferenceDevicePoint, end);
+    }
+
+    // The angle is shown, as it is seen on the screen (counterclockwise from the right)
+    PDFReal degrees = qRadiansToDegrees(std::atan2(-vector.y(), vector.x()));
+    if (degrees < -1e-6)
+    {
+        degrees += 360.0;
+    }
+
+    const bool isOrtho = m_draftingConstraint.type == PDFDraftingSettings::ConstraintType::Ortho;
+    const QString text = (isOrtho ? tr("Ortho: %1°") : tr("Polar: %1°")).arg(QLocale().toString(qAbs(degrees), 'f', 1).remove(QRegularExpression(QStringLiteral("[.,]0$"))));
+
+    QFont font = painter->font();
+    font.setPointSizeF(qMax(font.pointSizeF() - 1.0, 7.0));
+    painter->setFont(font);
+
+    const QFontMetrics fontMetrics(font);
+    const int margin = PDFWidgetUtils::scaleDPI_x(getProxy()->getWidget(), 3);
+    QRect textRect = fontMetrics.boundingRect(text).adjusted(-margin, -margin, margin, margin);
+    textRect.moveBottomLeft(m_draftingDevicePoint.toPoint() + QPoint(4 * margin, -6 * margin));
+
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(QColor(255, 255, 225, 230));
+    painter->drawRoundedRect(textRect, margin, margin);
+    painter->setPen(QColor(0, 90, 0));
+    painter->drawText(textRect, Qt::AlignCenter, text);
+
+    painter->restore();
 }
 
 void PDFPickTool::setActiveImpl(bool active)
@@ -2028,6 +2211,7 @@ void PDFPickTool::resetTool()
     m_pickedPoints.clear();
     m_pageIndex = -1;
     m_snapper.clearReferencePoint();
+    m_draftingConstraint = PDFDraftingSettings::Constraint();
 
     buildSnapData();
     Q_EMIT getProxy()->repaintNeeded();
@@ -2051,7 +2235,7 @@ void PDFPickTool::buildSnapData()
         PDFWidgetSnapshot snapshot = getProxy()->getSnapshot();
         m_snapper.buildSnapPoints(snapshot);
 
-        if (m_snapToAnnotations)
+        if (m_snapToAnnotations && PDFDraftingSettings::getInstance()->isObjectSnapEnabled())
         {
             if (PDFWidgetAnnotationManager* annotationManager = getProxy()->getAnnotationManager())
             {
@@ -2118,6 +2302,7 @@ void PDFPickTool::removeLastPickedPoint()
 
     m_snapper.setReferencePoint(m_pageIndex, m_pickedPoints.back());
     buildSnapData();
+    updateDraftingConstraint();
     Q_EMIT getProxy()->repaintNeeded();
 }
 

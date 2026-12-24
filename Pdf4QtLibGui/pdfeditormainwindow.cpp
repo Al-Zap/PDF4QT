@@ -64,6 +64,7 @@
 #include "pdfadvancedtools.h"
 #include "pdfwidgetutils.h"
 #include "pdfactioncombobox.h"
+#include "pdfcadinterface.h"
 #include "pdfsplitviewwidget.h"
 #include "pdfstartpagewidget.h"
 #include "pdfrevisionoverlaywidget.h"
@@ -1009,7 +1010,10 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
 
     if (m_ribbon)
     {
-        // Plugins have placed their widgets on the status bar, page and zoom controls are the last ones
+        // Plugins have placed their widgets on the status bar, page and zoom controls are the last ones.
+        // The command line and the drafting switches (object snap, ortho, polar) are before them.
+        m_cadInterface = new PDFCadInterface(this, m_programController, m_actionManager, m_ribbon, actionComboBox);
+        m_cadInterface->initialize();
         createRibbonStatusBar();
         createWorkspace();
         m_ribbon->updateGroups();
@@ -1556,17 +1560,17 @@ void PDFEditorMainWindow::setRibbonShortcuts()
 
     m_handToolAction->setShortcut(QKeySequence(Qt::Key_H));
     ui->actionSelectText->setShortcut(QKeySequence(Qt::Key_V));
-    m_measureShortcutAction->setShortcut(QKeySequence(Qt::Key_M));
+    m_measureShortcutAction->setShortcut(QKeySequence(Qt::Key_D));
 
-    ui->actionCreateTextHighlight->setShortcut(QKeySequence(Qt::Key_U));
+    // Single keys are the names of the commands in AutoCAD, which a key typed in the page
+    // starts through the command line (PDFCommandLine): L line, C circle, T text, M move,
+    // E erase. The commands, which had the keys of other AutoCAD commands, are typed by
+    // their names (PL polyline, RC cloud, SK sketch), D measures by the last used tool, see PDFCadInterface.
     ui->actionInlineText->setShortcut(QKeySequence(Qt::Key_T));
     ui->actionStickyNoteComment->setShortcut(QKeySequence(Qt::Key_N));
     ui->actionCreateStraightLine->setShortcut(QKeySequence(Qt::Key_L));
-    ui->actionCreateCloudRectangle->setShortcut(QKeySequence(Qt::Key_C));
     ui->actionCreateRectangle->setShortcut(QKeySequence(Qt::Key_R));
-    ui->actionCreateEllipse->setShortcut(QKeySequence(Qt::Key_E));
-    ui->actionCreateFreehandCurve->setShortcut(QKeySequence(Qt::Key_F));
-    ui->actionCreatePolyline->setShortcut(QKeySequence(Qt::Key_P));
+    ui->actionCreateEllipse->setShortcut(QKeySequence(Qt::Key_C));
 }
 
 void PDFEditorMainWindow::createRibbonStatusBar()

@@ -27,6 +27,7 @@
 #include "pdfdrawspacecontroller.h"
 #include "pdftextlayout.h"
 #include "pdfsnapper.h"
+#include "pdfdraftingsettings.h"
 #include "pdfofficeexporter.h"
 
 #include <QDialog>
@@ -491,6 +492,27 @@ public:
     /// \param suppressed Suppress snapping to the page geometry
     void setSnapToPageGeometrySuppressed(bool suppressed);
 
+    /// Enables the drafting aids of \p PDFDraftingSettings for the picked points:
+    /// in the ortho mode the next point is horizontal or vertical from the last
+    /// picked one, with the polar tracking it is caught by the directions at the
+    /// multiples of the polar angle. A point snapped to an object is not moved.
+    /// It is meant for the tools, which pick a chain of points (lines, polylines,
+    /// polygons, base point and second point of Move), not for independent points.
+    /// \param enabled Use the ortho mode and the polar tracking
+    void setDraftingAidsEnabled(bool enabled);
+    bool isDraftingAidsEnabled() const { return m_isDraftingAidsEnabled; }
+
+    /// Returns the constraint of the point under the cursor by the ortho mode or
+    /// the polar tracking (invalid, if the point is not constrained)
+    const PDFDraftingSettings::Constraint& getDraftingConstraint() const { return m_draftingConstraint; }
+
+    /// Returns the point under the cursor in the page coordinates, as it would be
+    /// picked by a click - snapped exactly, or constrained by the drafting aids.
+    /// Returns false, if the cursor is not over a page.
+    /// \param[out] pageIndex Page index
+    /// \param[out] pagePoint Point in the page coordinates
+    bool getSnappedPagePoint(PDFInteger& pageIndex, QPointF& pagePoint) const;
+
     /// Returns type of the currently snapped point
     SnapType getSnappedPointType() const { return m_snapper.getSnappedPointType(); }
 
@@ -551,6 +573,17 @@ private:
     /// \param convertor Color convertor of the page content
     QColor getAdjustedSelectionRectangleColor(const PDFColorConvertor& convertor) const;
 
+    /// Applies the object snap settings of PDFDraftingSettings to the snapper
+    void updateGeometrySnapping();
+
+    /// Updates the constraint of the point under the cursor (ortho mode, polar tracking)
+    void updateDraftingConstraint();
+
+    /// Draws the tracking line of the ortho mode or of the polar tracking
+    void drawDraftingConstraint(QPainter* painter, QRect rect) const;
+
+    void onDraftingSettingsChanged();
+
     Mode m_mode;
     PDFSnapper m_snapper;
     QPoint m_mousePosition;
@@ -565,6 +598,11 @@ private:
     bool m_isSelectionRectangleAnnotationColor;
     bool m_hideLargeCross;
     bool m_snapToAnnotations;
+    bool m_snapToPageGeometry = false;
+    bool m_isDraftingAidsEnabled = false;
+    PDFDraftingSettings::Constraint m_draftingConstraint;
+    QPointF m_draftingDevicePoint;
+    QPointF m_draftingReferenceDevicePoint;
 };
 
 /// Tool for selection of table in document. Rows and columns

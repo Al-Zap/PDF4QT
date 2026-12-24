@@ -35,6 +35,16 @@
         <file>resources/rotate-left.svg</file>
         <file>resources/rotate-right.svg</file>
         <file>resources/ribbon-page-level.svg</file>
+        <file>resources/cad-move.svg</file>
+        <file>resources/cad-copy.svg</file>
+        <file>resources/cad-rotate.svg</file>
+        <file>resources/cad-mirror.svg</file>
+        <file>resources/cad-scale.svg</file>
+        <file>resources/cad-erase.svg</file>
+        <file>resources/cad-osnap.svg</file>
+        <file>resources/cad-ortho.svg</file>
+        <file>resources/cad-polar.svg</file>
+        <file>resources/cad-command-line.svg</file>
         <file>resources/ribbon-page-crop.svg</file>
         <file>resources/ribbon-working-area.svg</file>
         <file>resources/ribbon-working-area-all.svg</file>
