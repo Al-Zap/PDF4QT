@@ -80,6 +80,8 @@
 #include <QDropEvent>
 #include <QDragEnterEvent>
 #include <QUrl>
+#include <QKeyEvent>
+#include <QScrollBar>
 
 #include <algorithm>
 #include <cmath>
@@ -124,16 +126,28 @@ public:
     {
         RowSpace,       ///< Space with its subtotal
         RowTakeoff,     ///< Takeoff row with the cost lines below it
-        RowLine         ///< Cost line
+        RowLine,        ///< Cost line
+        RowJobGroup,    ///< Group of the lines of the job details, which are not on the plan
+        RowJobLine      ///< Line of the job details, which is not on the plan (also of a small job rule)
     };
 
     static constexpr int RowKindRole = Qt::UserRole + 1;
     static constexpr int RowKeyRole = Qt::UserRole + 2;
     static constexpr int UnpricedRole = Qt::UserRole + 3;
+    static constexpr int ExtraLineIdRole = Qt::UserRole + 4;    ///< Id of the line added in the job details
+    static constexpr int BidRowKeyRole = Qt::UserRole + 5;      ///< Key of the row of the bid of a line of the job details
 
     static QColor getAttentionColor() { return QColor(230, 81, 0); }
     static QColor getDoneColor() { return QColor(46, 125, 50); }
     static QColor getNextColor() { return QColor(21, 101, 192); }
+    static QColor getChangedColor() { return QColor(25, 118, 210); }
+    static QColor getExcludedColor() { return QColor(140, 140, 140); }
+
+    /// Returns true, if the row of the bid differs from the line of the estimate
+    static bool isChangedInJob(const pdf::PDFWorksheetRow& row)
+    {
+        return row.excluded || row.quantityOverridden || row.unitCostOverridden || !row.alternateId.isEmpty();
+    }
 
     /// Returns true, if the lines belong to one takeoff row
     static bool isSameTakeoffRow(const pdf::PDFEstimateLine& left, const pdf::PDFEstimateLine& right)
@@ -563,6 +577,7 @@ PDFEstimatorMainWindow::PDFEstimatorMainWindow(QWidget* parent) :
         }
     });
     connect(m_estimateView, &QTreeView::doubleClicked, this, &PDFEstimatorMainWindow::onEstimateActivated);
+    m_estimateView->installEventFilter(this);
     connect(m_estimateView, &QTreeView::customContextMenuRequested, this, &PDFEstimatorMainWindow::onEstimateContextMenu);
     connect(m_filterEdit, &QLineEdit::textChanged, this, [this](const QString& text)
     {
@@ -652,10 +667,10 @@ void PDFEstimatorMainWindow::createActions()
     reportsAction->setToolTip(tr("Reports from templates - material list, labor summary, quantities by sheet, space or phase, estimate - as PDF or Excel"));
     estimateMenu->addSeparator();
     estimateMenu->addAction(tr("Estimate to E&xcel..."), this, [this]() { onExportEstimateTriggered(true); })->setObjectName("actionEstimatorExportXlsx");
-    estimateMenu->addAction(tr("Estimate to &CSV..."), this, [this]() { onExportEstimateTriggered(false); })->setObjectName("actionEstimatorExportCsv");
+    estimateMenu->addAction(tr("Estimate to CS&V..."), this, [this]() { onExportEstimateTriggered(false); })->setObjectName("actionEstimatorExportCsv");
     estimateMenu->addSeparator();
     estimateMenu->addAction(tr("&Bid to Excel..."), m_planSetWidget, &PDFPlanSetWidget::onExportBidXlsxTriggered)->setObjectName("actionEstimatorBidXlsx");
-    estimateMenu->addAction(tr("Pr&oposal (PDF)..."), m_planSetWidget, &PDFPlanSetWidget::onExportProposalTriggered)->setObjectName("actionEstimatorProposal");
+    estimateMenu->addAction(tr("Propos&al (PDF)..."), m_planSetWidget, &PDFPlanSetWidget::onExportProposalTriggered)->setObjectName("actionEstimatorProposal");
     QAction* quoteTextAction = estimateMenu->addAction(tr("Copy &Quote Text for QuickBooks"), this, &PDFEstimatorMainWindow::copyQuoteText);
     quoteTextAction->setObjectName("actionEstimatorCopyQuoteText");
     quoteTextAction->setToolTip(tr("Copies the quote as lines of a description and an amount to paste into an estimate of QuickBooks"));
@@ -834,6 +849,20 @@ QStringList PDFEstimatorMainWindow::getRecentFiles() const
     return settings.value("Estimator/RecentFiles").toStringList();
 }
 
+QString PDFEstimatorMainWindow::getOpenDirectory() const
+{
+    for (const QString& fileName : getRecentFiles())
+    {
+        const QFileInfo fileInfo(fileName);
+        if (fileInfo.absoluteDir().exists())
+        {
+            return fileInfo.absolutePath();
+        }
+    }
+
+    return QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+}
+
 void PDFEstimatorMainWindow::addRecentFile(const QString& fileName)
 {
     const QString absoluteFileName = QFileInfo(fileName).absoluteFilePath();
@@ -873,7 +902,9 @@ void PDFEstimatorMainWindow::updateRecentFilesMenu()
     int index = 1;
     for (const QString& fileName : files)
     {
-        const QString text = index < 10 ? QString("&%1 %2").arg(index).arg(QFileInfo(fileName).fileName()) : QFileInfo(fileName).fileName();
+        // An ampersand of the name is not a shortcut of the menu
+        const QString name = QFileInfo(fileName).fileName().replace(QLatin1Char('&'), QStringLiteral("&&"));
+        const QString text = index < 10 ? QString("&%1 %2").arg(index).arg(name) : name;
         QAction* action = m_recentFilesMenu->addAction(text, this, [this, fileName]() { openRecentFile(fileName); });
         action->setToolTip(QDir::toNativeSeparators(fileName));
         action->setStatusTip(QDir::toNativeSeparators(fileName));
@@ -1220,9 +1251,12 @@ bool PDFEstimatorMainWindow::askToSaveChanges()
 void PDFEstimatorMainWindow::updateEstimate()
 {
     m_estimate = m_planSetWidget->calculateEstimate();
+
+    // The bid: the estimate with the changes of the job details
+    const pdf::PDFPlanSet& planSet = m_planSetWidget->getPlanSet();
+    m_bidResult = planSet.getJob().worksheet.calculate(m_estimate);
     fillEstimateTree();
 
-    const pdf::PDFPlanSet& planSet = m_planSetWidget->getPlanSet();
     m_bidEstimate = createBidEstimate(m_estimate, planSet.getJob().worksheet);
 
     // Check of the quote, as the proposal does it
@@ -1230,7 +1264,7 @@ void PDFEstimatorMainWindow::updateEstimate()
     if (!planSet.isEmpty())
     {
         const pdf::PDFWorksheetJob job = planSet.getJob().worksheet.job.withWording(pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName).quoteWording);
-        m_checkIssues = pdf::PDFQuoteCheck::check(planSet.getJob().worksheet.calculate(m_estimate), job, m_planSetWidget->getQuoteCheckInputs());
+        m_checkIssues = pdf::PDFQuoteCheck::check(m_bidResult, job, m_planSetWidget->getQuoteCheckInputs());
     }
 
     updateTotal();
@@ -1295,10 +1329,37 @@ void PDFEstimatorMainWindow::fillEstimateTree()
     };
     collectExpanded(QModelIndex());
 
+    // The selected row and the place in the list stay, when the estimate is computed again
+    const QString currentKey = m_estimateView->currentIndex().siblingAtColumn(0).data(Helper::RowKeyRole).toString();
+    const int verticalPosition = m_estimateView->verticalScrollBar()->value();
+
     m_estimateModel->clear();
     m_estimateModel->setHorizontalHeaderLabels({ tr("Item"), tr("Quantity"), tr("Unit"), tr("Unit Price"), tr("Total"), tr("Category"), tr("Priced By / Note") });
 
+    // Rows of the bid of the lines of the estimate: what the job details changed
+    std::vector<const pdf::PDFWorksheetRow*> bidRows(m_estimate.lines.size(), nullptr);
+    for (const pdf::PDFWorksheetRow& row : m_bidResult.rows)
+    {
+        if (row.estimateLineIndex >= 0 && size_t(row.estimateLineIndex) < bidRows.size())
+        {
+            bidRows[row.estimateLineIndex] = &row;
+        }
+    }
+    auto getAlternateName = [this](const QString& alternateId)
+    {
+        for (const pdf::PDFWorksheetResult::AlternateTotal& alternate : m_bidResult.alternates)
+        {
+            if (alternate.alternate.id == alternateId)
+            {
+                return alternate.alternate.name;
+            }
+        }
+        return QString();
+    };
+
     const QColor attentionColor = Helper::getAttentionColor();
+    const QColor changedColor = Helper::getChangedColor();
+    const QColor excludedColor = Helper::getExcludedColor();
     const bool hasSpaces = std::any_of(m_estimate.lines.cbegin(), m_estimate.lines.cend(), [](const pdf::PDFEstimateLine& line) { return !line.space.isEmpty(); });
     QStandardItem* spaceItem = nullptr;
     QString currentSpace;
@@ -1343,6 +1404,9 @@ void PDFEstimatorMainWindow::fillEstimateTree()
         bool isPriced = false;
         bool hasPlaceholder = false;
         int formulaErrorCount = 0;
+        int bidRowCount = 0;
+        int excludedCount = 0;
+        int changedCount = 0;
         QStringList notes;
         for (size_t j = i; j < end; ++j)
         {
@@ -1351,6 +1415,12 @@ void PDFEstimatorMainWindow::fillEstimateTree()
             isPriced = isPriced || line.priced;
             hasPlaceholder = hasPlaceholder || line.placeholder;
             formulaErrorCount += line.formulaErrorCount;
+            if (const pdf::PDFWorksheetRow* bidRow = bidRows[j])
+            {
+                ++bidRowCount;
+                excludedCount += bidRow->excluded ? 1 : 0;
+                changedCount += Helper::isChangedInJob(*bidRow) ? 1 : 0;
+            }
             if (!line.priced && !line.note.isEmpty() && !notes.contains(line.note))
             {
                 notes << line.note;
@@ -1380,9 +1450,25 @@ void PDFEstimatorMainWindow::fillEstimateTree()
             texts << QString() << tr("No price") << QString() << (notes.isEmpty() ? tr("Double-click to pick a price") : tr("%1 - double-click to fix it").arg(notes.join(QStringLiteral("; "))));
         }
 
+        // The whole takeoff row left out of the bid in the job details
+        const bool isExcluded = bidRowCount > 0 && excludedCount == bidRowCount;
+        if (isExcluded)
+        {
+            texts[Helper::ColumnNote] = tr("Not in the bid - excluded in the job details");
+        }
+        else if (changedCount > 0)
+        {
+            texts[Helper::ColumnNote] = tr("%1 - changed in the job details").arg(texts[Helper::ColumnNote]);
+        }
+
         QList<QStandardItem*> takeoffRow = Helper::createRow(texts, int(i), Helper::RowTakeoff, key);
         takeoffRow.front()->setData(!isPriced, Helper::UnpricedRole);
-        if (!isPriced)
+        if (isExcluded)
+        {
+            Helper::setRowColor(takeoffRow, excludedColor);
+            Helper::setRowToolTip(takeoffRow, tr("'%1' is left out of the bid of this job by its check box in the job details. The estimate of the price library still lists it.").arg(first.takeoffLabel));
+        }
+        else if (!isPriced)
         {
             Helper::setRowColor(takeoffRow, attentionColor);
             Helper::setRowToolTip(takeoffRow, first.assemblyId.isEmpty() ? tr("'%1' has no price: no assembly of the price library has its name. Double-click to pick the assembly pricing it.").arg(first.takeoffLabel)
@@ -1394,7 +1480,12 @@ void PDFEstimatorMainWindow::fillEstimateTree()
             {
                 takeoffRow[Helper::ColumnNote]->setForeground(attentionColor);
             }
-            Helper::setRowToolTip(takeoffRow, tr("Priced by the assembly '%1'. Open the row to see its material, labor and equipment; double-click to edit the assembly.").arg(first.assemblyName));
+            else if (changedCount > 0)
+            {
+                takeoffRow[Helper::ColumnNote]->setForeground(changedColor);
+            }
+            Helper::setRowToolTip(takeoffRow, changedCount > 0 ? tr("Priced by the assembly '%1'. The job details change it for this job - open the row to see the changed lines.").arg(first.assemblyName)
+                                                               : tr("Priced by the assembly '%1'. Open the row to see its material, labor and equipment; double-click to edit the assembly.").arg(first.assemblyName));
         }
         if (hasSpaces)
         {
@@ -1426,12 +1517,45 @@ void PDFEstimatorMainWindow::fillEstimateTree()
             {
                 note = note.isEmpty() ? tr("Placeholder price") : tr("Placeholder price - %1").arg(note);
             }
+
+            // What the job details do with the line in the bid
+            const pdf::PDFWorksheetRow* bidRow = bidRows[j];
+            const bool isLineExcluded = bidRow && bidRow->excluded;
+            const bool isLineChanged = bidRow && !bidRow->excluded && (bidRow->quantityOverridden || bidRow->unitCostOverridden);
+            QStringList jobNotes;
+            if (isLineExcluded)
+            {
+                jobNotes << tr("Not in the bid - excluded in the job details");
+            }
+            else if (isLineChanged)
+            {
+                jobNotes << tr("In the bid: %1 %2 at %3 = %4").arg(pdf::PDFMarkupsList::formatValue(bidRow->quantity), bidRow->unit,
+                                                                 pdf::PDFEstimator::formatCurrency(bidRow->unitCost), pdf::PDFEstimator::formatCurrency(bidRow->total));
+            }
+            if (bidRow && !bidRow->excluded && !bidRow->alternateId.isEmpty())
+            {
+                jobNotes << tr("Alternate '%1'").arg(getAlternateName(bidRow->alternateId));
+            }
+            if (!jobNotes.isEmpty())
+            {
+                note = note.isEmpty() ? jobNotes.join(QStringLiteral("; ")) : QStringLiteral("%1; %2").arg(jobNotes.join(QStringLiteral("; ")), note);
+            }
             lineTexts << note;
 
-            QList<QStandardItem*> lineRow = Helper::createRow(lineTexts, int(j), Helper::RowLine, QString());
-            if (!line.priced || line.formulaErrorCount > 0)
+            QList<QStandardItem*> lineRow = Helper::createRow(lineTexts, int(j), Helper::RowLine, QStringLiteral("%1/line/%2/%3").arg(key, line.itemId, line.crewId));
+            if (isLineExcluded)
+            {
+                Helper::setRowColor(lineRow, excludedColor);
+                Helper::setRowToolTip(lineRow, tr("The line is left out of the bid of this job by its check box in the job details."));
+            }
+            else if (!line.priced || line.formulaErrorCount > 0)
             {
                 Helper::setRowColor(lineRow, attentionColor);
+            }
+            else if (isLineChanged)
+            {
+                lineRow[Helper::ColumnNote]->setForeground(changedColor);
+                Helper::setRowToolTip(lineRow, tr("The quantity or the price of the line is changed for this job in the job details. The row shows the takeoff and the price library, the note shows the bid."));
             }
             else if (line.placeholder)
             {
@@ -1449,6 +1573,74 @@ void PDFEstimatorMainWindow::fillEstimateTree()
         i = end;
     }
 
+    // Lines of the bid, which are not in the takeoff: lines added in the job details
+    // and the lines of the small job rules of the price library
+    QStandardItem* jobGroupItem = nullptr;
+    pdf::PDFReal jobGroupTotal = 0.0;
+    for (const pdf::PDFWorksheetRow& row : m_bidResult.rows)
+    {
+        if (row.estimateLineIndex >= 0 || (!row.isExtraLine() && !row.rule))
+        {
+            continue;
+        }
+
+        if (!jobGroupItem)
+        {
+            QList<QStandardItem*> groupRow = Helper::createRow({ tr("Lines of this job (not on the plan)") }, -1, Helper::RowJobGroup, QStringLiteral("job"));
+            Helper::setRowBold(groupRow);
+            Helper::setRowToolTip(groupRow, tr("Lines added in the job details and the small job rules of the price library (crew-days, travel, minimum charge). "
+                                               "They are in the bid, not in the estimate of the takeoff. Double-click to open the job details."));
+            m_estimateModel->appendRow(groupRow);
+            jobGroupItem = groupRow.front();
+        }
+
+        QStringList lineTexts;
+        lineTexts << row.description << pdf::PDFMarkupsList::formatValue(row.quantity) << row.unit << pdf::PDFEstimator::formatCurrency(row.unitCost)
+                  << pdf::PDFEstimator::formatCurrency(row.total) << pdf::PDFEstimator::getCategoryName(row.category);
+        QStringList jobNotes;
+        if (row.excluded)
+        {
+            jobNotes << tr("Not in the bid - excluded in the job details");
+        }
+        else if (!row.alternateId.isEmpty())
+        {
+            jobNotes << tr("Alternate '%1'").arg(getAlternateName(row.alternateId));
+        }
+        else
+        {
+            jobGroupTotal += row.total;
+        }
+        if (row.placeholder)
+        {
+            jobNotes << tr("Placeholder price");
+        }
+        if (!row.note.isEmpty())
+        {
+            jobNotes << row.note;
+        }
+        lineTexts << jobNotes.join(QStringLiteral("; "));
+
+        QList<QStandardItem*> lineRow = Helper::createRow(lineTexts, -1, Helper::RowJobLine, QStringLiteral("job/") + (row.isExtraLine() ? row.extraLineId : row.key));
+        lineRow.front()->setData(row.extraLineId, Helper::ExtraLineIdRole);
+        lineRow.front()->setData(row.key, Helper::BidRowKeyRole);
+        if (row.excluded)
+        {
+            Helper::setRowColor(lineRow, excludedColor);
+        }
+        else if (row.placeholder)
+        {
+            lineRow[Helper::ColumnUnitPrice]->setForeground(attentionColor);
+            lineRow[Helper::ColumnNote]->setForeground(attentionColor);
+        }
+        Helper::setRowToolTip(lineRow, row.rule ? tr("Line of the small job rules of the price library (Price Library, Quote & Small Jobs). Double-click to open the job details.")
+                                                : tr("Line added in the job details. Double-click to change it there."));
+        jobGroupItem->appendRow(lineRow);
+    }
+    if (jobGroupItem)
+    {
+        m_estimateModel->item(jobGroupItem->row(), Helper::ColumnTotal)->setText(pdf::PDFEstimator::formatCurrency(jobGroupTotal));
+    }
+
     // Spaces are open, takeoff rows as the user has them (or by the check box)
     const bool showDetails = m_detailsCheckBox->isChecked() || !m_filterEdit->text().trimmed().isEmpty();
     std::function<void(const QModelIndex&)> restoreExpanded = [&](const QModelIndex& parent)
@@ -1462,7 +1654,8 @@ void PDFEstimatorMainWindow::fillEstimateTree()
             }
 
             const QString rowKey = index.data(Helper::RowKeyRole).toString();
-            bool isExpanded = index.data(Helper::RowKindRole).toInt() == Helper::RowSpace || showDetails;
+            const int rowKind = index.data(Helper::RowKindRole).toInt();
+            bool isExpanded = rowKind == Helper::RowSpace || rowKind == Helper::RowJobGroup || showDetails;
             if (hadRows && expandedKeys.count(rowKey))
             {
                 isExpanded = true;
@@ -1481,10 +1674,48 @@ void PDFEstimatorMainWindow::fillEstimateTree()
     for (int column = 0; column < Helper::ColumnNote; ++column)
     {
         m_estimateView->resizeColumnToContents(column);
+
+        if (column != Helper::ColumnItem)
+        {
+            // The numbers are aligned to the right, they would touch the next column
+            m_estimateView->setColumnWidth(column, m_estimateView->columnWidth(column) + pdf::PDFWidgetUtils::scaleDPI_x(this, 10));
+        }
     }
     m_estimateView->collapseAll();
     restoreExpanded(QModelIndex());
     m_estimateView->setColumnWidth(Helper::ColumnItem, std::min(m_estimateView->columnWidth(Helper::ColumnItem) + pdf::PDFWidgetUtils::scaleDPI_x(this, 12), pdf::PDFWidgetUtils::scaleDPI_x(this, 420)));
+
+    // The row the user worked with is selected again at its place
+    if (hadRows && !currentKey.isEmpty())
+    {
+        std::function<QModelIndex(const QModelIndex&)> findRow = [&](const QModelIndex& parent)
+        {
+            for (int row = 0; row < m_estimateProxyModel->rowCount(parent); ++row)
+            {
+                const QModelIndex index = m_estimateProxyModel->index(row, 0, parent);
+                if (index.data(Helper::RowKeyRole).toString() == currentKey)
+                {
+                    return index;
+                }
+                const QModelIndex childIndex = findRow(index);
+                if (childIndex.isValid())
+                {
+                    return childIndex;
+                }
+            }
+            return QModelIndex();
+        };
+
+        const QModelIndex currentIndex = findRow(QModelIndex());
+        if (currentIndex.isValid())
+        {
+            m_estimateView->setCurrentIndex(currentIndex);
+        }
+    }
+    if (hadRows)
+    {
+        m_estimateView->verticalScrollBar()->setValue(verticalPosition);
+    }
 }
 
 void PDFEstimatorMainWindow::setDetailsVisible(bool visible)
@@ -1518,6 +1749,14 @@ void PDFEstimatorMainWindow::onEstimateActivated(const QModelIndex& index)
     using Helper = PDFEstimatorWindowHelper;
 
     const QModelIndex first = index.siblingAtColumn(0);
+    const int rowKind = first.data(Helper::RowKindRole).toInt();
+    if (rowKind == Helper::RowJobGroup || rowKind == Helper::RowJobLine)
+    {
+        // Lines, which are not on the plan, are changed in the job details
+        m_planSetWidget->editWorksheet(-1, first.data(Helper::ExtraLineIdRole).toString(), first.data(Helper::BidRowKeyRole).toString());
+        return;
+    }
+
     const int lineIndex = first.data(PDFMarkupsListWidget::EstimateLineIndexRole).toInt();
     if (lineIndex < 0 || size_t(lineIndex) >= m_estimate.lines.size())
     {
@@ -1527,14 +1766,31 @@ void PDFEstimatorMainWindow::onEstimateActivated(const QModelIndex& index)
     // The estimate is computed again by the edit, so the line is copied
     const pdf::PDFEstimateLine line = m_estimate.lines[lineIndex];
     if (!line.priced && line.assemblyId.isEmpty() && !pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName).isEmpty() &&
-        first.data(Helper::RowKindRole).toInt() == Helper::RowTakeoff)
+        rowKind == Helper::RowTakeoff)
     {
         // A row without an assembly: the user picks one of the price library
         priceTakeoffRows();
         return;
     }
 
-    editPriceLibrary(&line);
+    // A cost line with a placeholder price asks for its real price
+    editPriceLibrary(&line, rowKind == Helper::RowLine && line.priced && line.placeholder);
+}
+
+bool PDFEstimatorMainWindow::eventFilter(QObject* watched, QEvent* event)
+{
+    if (watched == m_estimateView && event->type() == QEvent::KeyPress)
+    {
+        // Enter does the same as a double-click
+        const QKeyEvent* keyEvent = static_cast<const QKeyEvent*>(event);
+        if ((keyEvent->key() == Qt::Key_Return || keyEvent->key() == Qt::Key_Enter) && m_estimateView->currentIndex().isValid())
+        {
+            onEstimateActivated(m_estimateView->currentIndex());
+            return true;
+        }
+    }
+
+    return BaseClass::eventFilter(watched, event);
 }
 
 void PDFEstimatorMainWindow::onEstimateContextMenu(const QPoint& point)
@@ -1544,10 +1800,16 @@ void PDFEstimatorMainWindow::onEstimateContextMenu(const QPoint& point)
     const QModelIndex index = m_estimateView->indexAt(point).siblingAtColumn(0);
     const int lineIndex = index.isValid() ? index.data(PDFMarkupsListWidget::EstimateLineIndexRole).toInt() : -1;
     const bool hasLine = lineIndex >= 0 && size_t(lineIndex) < m_estimate.lines.size();
+    const int rowKind = index.isValid() ? index.data(Helper::RowKindRole).toInt() : -1;
 
     QMenu menu(this);
     menu.setObjectName("menuEstimatorEstimateContext");
-    if (hasLine)
+    if (rowKind == Helper::RowJobGroup || rowKind == Helper::RowJobLine)
+    {
+        menu.addAction(tr("Change in the Job Details..."), this, [this, index]() { onEstimateActivated(index); });
+        menu.addSeparator();
+    }
+    else if (hasLine)
     {
         const pdf::PDFEstimateLine line = m_estimate.lines[lineIndex];
         if (!line.priced && line.assemblyId.isEmpty())
@@ -1559,7 +1821,11 @@ void PDFEstimatorMainWindow::onEstimateContextMenu(const QPoint& point)
         {
             menu.addAction(tr("Edit Assembly '%1'...").arg(line.assemblyName), this, [this, line]() { editPriceLibrary(&line); });
         }
-        menu.addAction(tr("Change Quantity or Price for This Job..."), m_planSetWidget, &PDFPlanSetWidget::onEditWorksheetTriggered)
+        if (line.priced && rowKind == Helper::RowLine && !line.itemId.isEmpty() && !line.itemId.startsWith(QLatin1String(pdf::PDFEstimator::LABOR_LINE_PREFIX)))
+        {
+            menu.addAction(tr("Change the Price of '%1' in the Price Library...").arg(line.itemName), this, [this, line]() { editPriceLibrary(&line, true); });
+        }
+        menu.addAction(tr("Change Quantity or Price for This Job..."), this, [this, lineIndex]() { m_planSetWidget->editWorksheet(lineIndex); })
             ->setToolTip(tr("Job Details change this job only, the price library stays as it is"));
         menu.addSeparator();
     }
@@ -1991,12 +2257,17 @@ void PDFEstimatorMainWindow::updateSummary()
     html += QStringLiteral("</table>");
 
     const pdf::PDFEstimateWorksheet worksheet = planSet.getJob().worksheet;
-    if (!worksheet.isEmpty())
+    const bool hasRuleLines = std::any_of(m_bidResult.rows.cbegin(), m_bidResult.rows.cend(), [](const pdf::PDFWorksheetRow& row) { return row.rule && row.isInBid(); });
+    if (!worksheet.isEmpty() || hasRuleLines)
     {
-        const pdf::PDFWorksheetResult bid = worksheet.calculate(m_estimate);
+        QString bidText = tr("The estimate with the changes of the <a href=\"worksheet\">job details</a>: extra lines, quantities and prices of this job, markups, bond and contingency.");
+        if (hasRuleLines)
+        {
+            // The rules change the bid of a job without any job details
+            bidText += QStringLiteral(" ") + tr("The small job rules of the price library (crew-days, travel, minimum charge) are in it too, see the lines of this job below the estimate.");
+        }
         html += QStringLiteral("<h3>%1</h3><p style=\"font-size:x-large\"><b>%2</b></p><p>%3</p>")
-                .arg(tr("Bid of this job").toHtmlEscaped(), pdf::PDFEstimator::formatCurrency(bid.total).toHtmlEscaped(),
-                     tr("The estimate with the changes of the <a href=\"worksheet\">job details</a>: extra lines, quantities and prices of this job, markups, bond and contingency."));
+                .arg(tr("Bid of this job").toHtmlEscaped(), pdf::PDFEstimator::formatCurrency(m_bidResult.total).toHtmlEscaped(), bidText);
     }
     else
     {
@@ -2079,10 +2350,12 @@ void PDFEstimatorMainWindow::updateTotal()
             text += QStringLiteral("    ") + tr("%n line(s) priced by placeholder prices - no final quote until they are replaced", nullptr, m_bidEstimate.placeholderCount);
         }
 
+        // The small job rules of the price library change the bid of a job without any job details
         const pdf::PDFEstimateWorksheet worksheet = planSet.getJob().worksheet;
-        if (!worksheet.isEmpty())
+        const bool hasRuleLines = std::any_of(m_bidResult.rows.cbegin(), m_bidResult.rows.cend(), [](const pdf::PDFWorksheetRow& row) { return row.rule && row.isInBid(); });
+        if (!worksheet.isEmpty() || hasRuleLines)
         {
-            text += QStringLiteral("    ") + tr("Bid: %1").arg(pdf::PDFEstimator::formatCurrency(worksheet.calculate(m_estimate).total));
+            text += QStringLiteral("    ") + tr("Bid: %1").arg(pdf::PDFEstimator::formatCurrency(m_bidResult.total));
         }
     }
     m_totalLabel->setText(text);
@@ -2302,7 +2575,7 @@ void PDFEstimatorMainWindow::importPriceList()
     }
 }
 
-void PDFEstimatorMainWindow::editPriceLibrary(const pdf::PDFEstimateLine* line)
+void PDFEstimatorMainWindow::editPriceLibrary(const pdf::PDFEstimateLine* line, bool showPrice)
 {
     if (!checkPriceLibraryFile())
     {
@@ -2312,7 +2585,7 @@ void PDFEstimatorMainWindow::editPriceLibrary(const pdf::PDFEstimateLine* line)
     PDFEstimateLibraryDialog dialog(pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName), this);
     if (line)
     {
-        dialog.showEstimateLine(*line);
+        dialog.showEstimateLine(*line, showPrice);
     }
 
     if (dialog.exec() != QDialog::Accepted)
@@ -2418,9 +2691,8 @@ void PDFEstimatorMainWindow::closeEvent(QCloseEvent* event)
 
 void PDFEstimatorMainWindow::onOpenTriggered()
 {
-    const QString directory = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
     const QString filter = tr("Jobs and PDF files (*.%1 *.pdf);;Jobs (plan sets) (*.%1);;PDF files (*.pdf)").arg(pdf::PDFPlanSet::getFileSuffix());
-    const QString fileName = QFileDialog::getOpenFileName(this, tr("Open"), directory, filter);
+    const QString fileName = QFileDialog::getOpenFileName(this, tr("Open"), getOpenDirectory(), filter);
     if (!fileName.isEmpty())
     {
         openFile(fileName);
@@ -2446,7 +2718,10 @@ void PDFEstimatorMainWindow::onExportEstimateTriggered(bool excel)
     if (!exportEstimate(fileName, &errorMessage))
     {
         QMessageBox::critical(this, tr("Export Estimate"), errorMessage);
+        return;
     }
+
+    pdf::PDFWidgetUtils::showWrittenFile(this, tr("Export Estimate"), fileName);
 }
 
 void PDFEstimatorMainWindow::onContentChanged()

@@ -35,6 +35,7 @@
 #include "pdfestimateworksheetdialog.h"
 #include "pdftakeoffitemswidget.h"
 #include "pdfestimatorwindow.h"
+#include "pdfwidgetutils.h"
 
 #include <QDir>
 #include <QFile>
@@ -45,6 +46,7 @@
 #include <QCheckBox>
 #include <QLineEdit>
 #include <QFileInfo>
+#include <QSettings>
 #include <QTabWidget>
 #include <QTreeWidget>
 #include <QHeaderView>
@@ -1377,9 +1379,17 @@ PDFEstimateWorksheetDialog* PDFPlanSetWidget::createWorksheetDialog()
     pdf::PDFEstimateLibrary library = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName);
     pdf::PDFEstimate estimate = calculateEstimate(library);
     pdf::PDFEstimateWorksheet worksheet = m_planSet.getJob().worksheet;
+    const pdf::PDFEstimateWorksheet defaultWorksheet = getDefaultWorksheet();
     if (worksheet.isEmpty())
     {
-        worksheet.job.projectName = m_planSet.getDisplayName();
+        worksheet = defaultWorksheet;
+    }
+    else if (worksheet.job.company.trimmed().isEmpty() && worksheet.job.companyAddress.trimmed().isEmpty() && worksheet.job.estimator.trimmed().isEmpty())
+    {
+        // The own company is the same in every job, it is typed once
+        worksheet.job.company = defaultWorksheet.job.company;
+        worksheet.job.companyAddress = defaultWorksheet.job.companyAddress;
+        worksheet.job.estimator = defaultWorksheet.job.estimator;
     }
 
     PDFEstimateWorksheetDialog* dialog = new PDFEstimateWorksheetDialog(std::move(estimate), std::move(worksheet), std::move(library), this);
@@ -1389,7 +1399,28 @@ PDFEstimateWorksheetDialog* PDFPlanSetWidget::createWorksheetDialog()
     return dialog;
 }
 
+pdf::PDFEstimateWorksheet PDFPlanSetWidget::getDefaultWorksheet() const
+{
+    pdf::PDFEstimateWorksheet worksheet;
+    worksheet.job.projectName = m_planSet.getDisplayName();
+
+    // Own company of the job details accepted last
+    QSettings settings;
+    settings.beginGroup("JobDetails");
+    worksheet.job.company = settings.value("company").toString();
+    worksheet.job.companyAddress = settings.value("companyAddress").toString();
+    worksheet.job.estimator = settings.value("estimator").toString();
+    settings.endGroup();
+
+    return worksheet;
+}
+
 void PDFPlanSetWidget::onEditWorksheetTriggered()
+{
+    editWorksheet();
+}
+
+void PDFPlanSetWidget::editWorksheet(int estimateLineIndex, const QString& extraLineId, const QString& rowKey)
 {
     if (m_planSet.isEmpty())
     {
@@ -1398,17 +1429,26 @@ void PDFPlanSetWidget::onEditWorksheetTriggered()
     }
 
     std::unique_ptr<PDFEstimateWorksheetDialog> dialog(createWorksheetDialog());
+    dialog->selectRow(estimateLineIndex, extraLineId, rowKey);
     if (dialog->exec() == QDialog::Accepted)
     {
         pdf::PDFEstimateWorksheet worksheet = dialog->getWorksheet();
         pdf::PDFPlanSetJob job = m_planSet.getJob();
 
-        // Only the default project name - the job has no worksheet yet
-        pdf::PDFEstimateWorksheet defaultWorksheet;
-        defaultWorksheet.job.projectName = m_planSet.getDisplayName();
-        if (worksheet == defaultWorksheet)
+        // Only the default project name and company - the job has no worksheet yet
+        if (worksheet == getDefaultWorksheet())
         {
             worksheet = pdf::PDFEstimateWorksheet();
+        }
+        else if (!worksheet.job.company.trimmed().isEmpty() || !worksheet.job.companyAddress.trimmed().isEmpty() || !worksheet.job.estimator.trimmed().isEmpty())
+        {
+            // The company is offered in the next job
+            QSettings settings;
+            settings.beginGroup("JobDetails");
+            settings.setValue("company", worksheet.job.company);
+            settings.setValue("companyAddress", worksheet.job.companyAddress);
+            settings.setValue("estimator", worksheet.job.estimator);
+            settings.endGroup();
         }
 
         job.worksheet = std::move(worksheet);
@@ -1508,12 +1548,24 @@ bool PDFPlanSetWidget::exportProposal(const QString& fileName, QString* errorMes
 
 void PDFPlanSetWidget::onExportBidXlsxTriggered()
 {
-    const QString fileName = QFileDialog::getSaveFileName(this, tr("Bid to Excel"), getDefaultExportFileName(tr(" Bid") + QStringLiteral(".xlsx")), tr("Excel workbooks (*.xlsx)"));
+    QString fileName = QFileDialog::getSaveFileName(this, tr("Bid to Excel"), getDefaultExportFileName(tr(" Bid") + QStringLiteral(".xlsx")), tr("Excel workbooks (*.xlsx)"));
+    if (fileName.isEmpty())
+    {
+        return;
+    }
+    if (QFileInfo(fileName).suffix().isEmpty())
+    {
+        fileName += QStringLiteral(".xlsx");
+    }
+
     QString errorMessage;
-    if (!fileName.isEmpty() && !exportBidXlsx(fileName, &errorMessage))
+    if (!exportBidXlsx(fileName, &errorMessage))
     {
         QMessageBox::critical(this, tr("Bid to Excel"), errorMessage);
+        return;
     }
+
+    pdf::PDFWidgetUtils::showWrittenFile(this, tr("Bid to Excel"), fileName);
 }
 
 pdf::PDFQuoteCheckInputs PDFPlanSetWidget::getQuoteCheckInputs() const
@@ -1554,22 +1606,41 @@ void PDFPlanSetWidget::onExportProposalTriggered()
         }
     }
 
-    const QString fileName = QFileDialog::getSaveFileName(this, tr("Proposal"), getDefaultExportFileName(tr(" Proposal") + QStringLiteral(".pdf")), tr("PDF files (*.pdf)"));
+    QString fileName = QFileDialog::getSaveFileName(this, tr("Proposal"), getDefaultExportFileName(tr(" Proposal") + QStringLiteral(".pdf")), tr("PDF files (*.pdf)"));
     if (fileName.isEmpty())
     {
         return;
     }
+    if (QFileInfo(fileName).suffix().isEmpty())
+    {
+        fileName += QStringLiteral(".pdf");
+    }
+
+    for (const pdf::PDFPlanSetFile& file : m_planSet.getFiles())
+    {
+        if (pdf::PDFPlanSet::isSameFile(file.fileName, fileName))
+        {
+            // The default name lies next to the plans
+            QMessageBox::critical(this, tr("Proposal"), tr("The proposal can't be written over a file of the set."));
+            return;
+        }
+    }
+
     QString errorMessage;
     if (!exportProposal(fileName, &errorMessage, draft))
     {
         QMessageBox::critical(this, tr("Proposal"), errorMessage);
+        return;
     }
-    else if (!draft)
+
+    if (!draft)
     {
         pdf::PDFQuoteHistory history = inputs.history;
         history.add(pdf::PDFQuoteCheck::createHistoryEntry(bid, job, inputs.poleCounts, QDate::currentDate()));
         pdf::PDFQuoteHistory::save(history);
     }
+
+    pdf::PDFWidgetUtils::showWrittenFile(this, draft ? tr("Draft of the Proposal") : tr("Proposal"), fileName);
 }
 
 void PDFPlanSetWidget::rebuildJob()
@@ -1893,7 +1964,10 @@ void PDFPlanSetWidget::onExportXlsxTriggered()
     if (!exportTakeoffXlsx(fileName, &errorMessage))
     {
         QMessageBox::critical(this, tr("Export Takeoff of the Set to Excel"), errorMessage);
+        return;
     }
+
+    pdf::PDFWidgetUtils::showWrittenFile(this, tr("Export Takeoff of the Set to Excel"), fileName);
 }
 
 void PDFPlanSetWidget::onExportCsvTriggered()
@@ -1908,7 +1982,10 @@ void PDFPlanSetWidget::onExportCsvTriggered()
     if (!exportMarkupsCsv(fileName, &errorMessage))
     {
         QMessageBox::critical(this, tr("Export Markups of the Set"), errorMessage);
+        return;
     }
+
+    pdf::PDFWidgetUtils::showWrittenFile(this, tr("Export Markups of the Set"), fileName);
 }
 
 void PDFPlanSetWidget::onExportReportTriggered()

@@ -41,6 +41,9 @@
 #include "pdfplanset.h"
 #include "pdfutils.h"
 #include "pdfribbon.h"
+#include "pdfwidgetutils.h"
+#include "pdfestimatelibrarydialog.h"
+#include "pdfestimateworksheetdialog.h"
 
 #include <QtTest>
 #include <QFrame>
@@ -93,6 +96,7 @@ private slots:
     void priceLibraryAndExports();
     void guideOfNewUser();
     void stepsAndEstimateTree();
+    void jobDetailsInEstimate();
     void openInEditorFromEstimator();
     void editorHasNoEstimating();
     void editorPlanSetKeepsWorksheet();
@@ -275,8 +279,10 @@ void EstimatorTest::openPdfCreatesJob()
     const pdf::PDFEstimate& estimate = window->getEstimate();
     QVERIFY(estimate.total > 0.0);
     QCOMPARE(estimate.unpricedCount, 0);
-    // One row of the takeoff item with its cost lines below it
-    QCOMPARE(window->getEstimateModel()->rowCount(), 1);
+    // One row of the takeoff item with its cost lines below it, and the group of the lines
+    // of the job, which are not on the plan (the worksheet of the file has one)
+    QCOMPARE(window->getEstimateModel()->rowCount(), 2);
+    QCOMPARE(window->getEstimateModel()->rowCount(window->getEstimateModel()->index(1, 0)), 1);
     QCOMPARE(window->getEstimateModel()->rowCount(window->getEstimateModel()->index(0, 0)), int(estimate.lines.size()));
     QCOMPARE(window->getEstimateModel()->index(0, 0).data().toString(), QString("SL1"));
     QCOMPARE(window->getEstimateModel()->index(0, 0).data(pdfviewer::PDFMarkupsListWidget::EstimateLineIndexRole).toInt(), 0);
@@ -1074,6 +1080,271 @@ void EstimatorTest::stepsAndEstimateTree()
     qunsetenv("PDF4QT_QUOTE_HISTORY");
 }
 
+void EstimatorTest::jobDetailsInEstimate()
+{
+    using Window = pdfviewer::PDFEstimatorMainWindow;
+    using WorksheetDialog = pdfviewer::PDFEstimateWorksheetDialog;
+
+    QDir(m_directory.path()).mkpath("jobdetails");
+    const QString fileName = writeJobDocument(m_directory.filePath("jobdetails/plan.pdf"), 4, pdf::PDFEstimateWorksheet());
+    QVERIFY(!fileName.isEmpty());
+
+    // Real prices, the prices of the example are placeholders
+    pdf::PDFEstimateLibrary library = m_estimateLibrary;
+    for (pdf::PDFCostItem& item : library.items)
+    {
+        item.placeholder = false;
+    }
+    for (pdf::PDFLaborCrew& crew : library.crews)
+    {
+        crew.placeholder = false;
+    }
+    const QString libraryFileName = m_directory.filePath("jobdetails/estimate-library.json");
+    QVERIFY(pdf::PDFEstimateLibrary::save(library, libraryFileName));
+    qputenv("PDF4QT_QUOTE_HISTORY", m_directory.filePath("jobdetails/quote-history.json").toUtf8());
+    QSettings().remove("JobDetails");
+
+    std::unique_ptr<Window> window = createEstimator();
+    window->setEstimateLibraryFileName(libraryFileName);
+    QVERIFY(window->openFile(fileName));
+    window->getPlanSetWidget()->waitForBackgroundWork();
+    window->updateEstimate();
+
+    QStandardItemModel* model = window->getEstimateModel();
+    QTreeView* view = window->getEstimateView();
+    const pdf::PDFEstimate estimate = window->getEstimate();
+    QCOMPARE(model->rowCount(), 1);
+    QVERIFY(estimate.lines.size() >= 3);
+    QVERIFY(!window->getSummaryLabel()->text().contains("Bid of this job"));
+
+    // The selected row stays selected and the opened rows stay open, when the estimate is computed again
+    view->expand(view->model()->index(0, 0));
+    const int lastLine = int(estimate.lines.size()) - 1;
+    view->setCurrentIndex(view->model()->index(lastLine, 0, view->model()->index(0, 0)));
+    const QString lastLineName = view->currentIndex().data().toString();
+    window->updateEstimate();
+    QVERIFY(view->currentIndex().isValid());
+    QVERIFY(view->currentIndex().parent().isValid());
+    QCOMPARE(view->currentIndex().row(), lastLine);
+    QCOMPARE(view->currentIndex().data().toString(), lastLineName);
+    QVERIFY(view->selectionModel()->isSelected(view->currentIndex()));
+
+    // Lines of the estimate, which are no labor lines following their item
+    std::vector<int> itemLines;
+    for (size_t i = 0; i < estimate.lines.size(); ++i)
+    {
+        if (!estimate.lines[i].itemId.startsWith(pdf::PDFEstimator::LABOR_LINE_PREFIX))
+        {
+            itemLines.push_back(int(i));
+        }
+    }
+    QVERIFY(itemLines.size() >= 2);
+    const int excludedLine = itemLines.front();
+    const int changedLine = itemLines.back();
+
+    // Job details: a line left out, a quantity of the job and a line not on the plan
+    const pdf::PDFPlanSetJob emptyJob = window->getPlanSetWidget()->getJob();
+    pdf::PDFPlanSetJob job = emptyJob;
+    {
+        const pdf::PDFWorksheetResult result = job.worksheet.calculate(estimate);
+        for (const pdf::PDFWorksheetRow& row : result.rows)
+        {
+            if (row.estimateLineIndex == excludedLine)
+            {
+                job.worksheet.getOverride(row.key).excluded = true;
+            }
+            if (row.estimateLineIndex == changedLine)
+            {
+                job.worksheet.getOverride(row.key).quantity = 123.0;
+            }
+        }
+    }
+    job.worksheet.extraLines.push_back({ "permit", "Electrical permit", pdf::PDFCostCategory::Other, 1.0, "ls", 500.0, QString(), QString(), QString(), QString() });
+    window->getPlanSetWidget()->setJob(job);
+    window->updateEstimate();
+
+    // The estimate shows, what the job details do with its lines
+    const QModelIndex takeoffIndex = model->index(0, 0);
+    QCOMPARE(model->index(0, 0).data().toString(), QString("SL1"));
+    QVERIFY2(model->index(0, 6).data().toString().contains("changed in the job details"), qPrintable(model->index(0, 6).data().toString()));
+    QVERIFY(model->index(excludedLine, 6, takeoffIndex).data().toString().contains("Not in the bid"));
+    QVERIFY2(model->index(changedLine, 6, takeoffIndex).data().toString().contains("In the bid: 123 "), qPrintable(model->index(changedLine, 6, takeoffIndex).data().toString()));
+    QCOMPARE(model->index(changedLine, 1, takeoffIndex).data().toString(), pdf::PDFMarkupsList::formatValue(estimate.lines[changedLine].quantity));
+
+    // Lines not on the plan are listed below the takeoff
+    QCOMPARE(model->rowCount(), 2);
+    const QModelIndex jobIndex = model->index(1, 0);
+    QVERIFY(jobIndex.data().toString().startsWith("Lines of this job"));
+    QCOMPARE(model->rowCount(jobIndex), 1);
+    QCOMPARE(model->index(0, 0, jobIndex).data().toString(), QString("Electrical permit"));
+    QCOMPARE(model->index(0, 4, jobIndex).data().toString(), QString("$500.00"));
+    QCOMPARE(model->index(1, 4).data().toString(), QString("$500.00"));
+    QVERIFY(view->isExpanded(view->model()->index(1, 0)));
+    QVERIFY(window->getSummaryLabel()->text().contains("Bid of this job"));
+
+    // Enter on the line opens the job details at it
+    QString shownLine;
+    int shownColumn = -1;
+    auto closeWorksheetDialog = [&shownLine, &shownColumn]()
+    {
+        QTimer::singleShot(0, [&shownLine, &shownColumn]()
+        {
+            if (WorksheetDialog* dialog = qobject_cast<WorksheetDialog*>(QApplication::activeModalWidget()))
+            {
+                const QModelIndex index = dialog->getView()->currentIndex();
+                const int rowIndex = index.data(WorksheetDialog::RowIndexRole).toInt();
+                if (index.isValid() && rowIndex >= 0 && rowIndex < int(dialog->getResult().rows.size()))
+                {
+                    shownLine = dialog->getResult().rows[rowIndex].description;
+                    shownColumn = index.column();
+                }
+                dialog->reject();
+            }
+        });
+    };
+    view->setFocus();
+    view->setCurrentIndex(view->model()->index(0, 0, view->model()->index(1, 0)));
+    closeWorksheetDialog();
+    QTest::keyClick(view, Qt::Key_Return);
+    QCOMPARE(shownLine, QString("Electrical permit"));
+    QCOMPARE(shownColumn, int(WorksheetDialog::QuantityColumn));
+
+    // A line of the takeoff is opened in the job details too
+    shownLine.clear();
+    closeWorksheetDialog();
+    window->getPlanSetWidget()->editWorksheet(changedLine);
+    QCOMPARE(shownLine, estimate.lines[changedLine].itemName);
+
+    // The whole takeoff row left out of the bid
+    pdf::PDFPlanSetJob excludedJob = emptyJob;
+    for (const pdf::PDFWorksheetRow& row : excludedJob.worksheet.calculate(estimate).rows)
+    {
+        excludedJob.worksheet.getOverride(row.key).excluded = true;
+    }
+    window->getPlanSetWidget()->setJob(excludedJob);
+    window->updateEstimate();
+    QCOMPARE(model->rowCount(), 1);
+    QVERIFY(model->index(0, 6).data().toString().startsWith("Not in the bid"));
+
+    // Small job rules of the price library change the bid of a job without any job details:
+    // the bid is shown next to the estimate with the lines of the rules
+    window->getPlanSetWidget()->setJob(emptyJob);
+    library.smallJobRules.minimumCharge = 1000000.0;
+    QVERIFY(pdf::PDFEstimateLibrary::save(library, libraryFileName));
+    window->updateEstimate();
+    QVERIFY(window->getPlanSetWidget()->getJob().worksheet.isEmpty());
+    QCOMPARE(model->rowCount(), 2);
+    QCOMPARE(model->index(0, 0, model->index(1, 0)).data().toString(), QString("Minimum charge"));
+    QVERIFY(window->getSummaryLabel()->text().contains("Bid of this job"));
+    QVERIFY(window->getSummaryLabel()->text().contains("$1,000,000.00"));
+    QVERIFY(window->getSummaryLabel()->text().contains("small job rules"));
+    library.smallJobRules = pdf::PDFSmallJobRules();
+    QVERIFY(pdf::PDFEstimateLibrary::save(library, libraryFileName));
+    window->updateEstimate();
+    QCOMPARE(model->rowCount(), 1);
+    QVERIFY(!window->getSummaryLabel()->text().contains("Bid of this job"));
+
+    // A cost line with a placeholder price is opened in the price library with the cursor in its price
+    QVERIFY(pdf::PDFEstimateLibrary::save(m_estimateLibrary, libraryFileName));
+    window->updateEstimate();
+    const pdf::PDFEstimate placeholderEstimate = window->getEstimate();
+    int placeholderLine = -1;
+    for (size_t i = 0; i < placeholderEstimate.lines.size(); ++i)
+    {
+        const pdf::PDFEstimateLine& line = placeholderEstimate.lines[i];
+        if (line.priced && line.placeholder && !line.itemId.startsWith(pdf::PDFEstimator::LABOR_LINE_PREFIX))
+        {
+            placeholderLine = int(i);
+            break;
+        }
+    }
+    QVERIFY(placeholderLine >= 0);
+    QString shownItem;
+    int shownTab = -1;
+    QTimer::singleShot(0, [&shownItem, &shownTab]()
+    {
+        if (pdfviewer::PDFEstimateLibraryDialog* dialog = qobject_cast<pdfviewer::PDFEstimateLibraryDialog*>(QApplication::activeModalWidget()))
+        {
+            shownTab = dialog->getTabWidget()->currentIndex();
+            const int row = dialog->getItemsTable()->currentRow();
+            if (row >= 0 && size_t(row) < dialog->getLibrary().items.size())
+            {
+                shownItem = dialog->getLibrary().items[row].id;
+            }
+            dialog->reject();
+        }
+    });
+    view->expand(view->model()->index(0, 0));
+    view->setCurrentIndex(view->model()->index(placeholderLine, 0, view->model()->index(0, 0)));
+    QTest::keyClick(view, Qt::Key_Enter);
+    QCOMPARE(shownTab, 1);
+    QCOMPARE(shownItem, placeholderEstimate.lines[placeholderLine].itemId);
+
+    // The own company typed in the job details of one job is offered in the next one
+    window->getPlanSetWidget()->setJob(emptyJob);
+    QTimer::singleShot(0, []()
+    {
+        if (WorksheetDialog* dialog = qobject_cast<WorksheetDialog*>(QApplication::activeModalWidget()))
+        {
+            dialog->findChild<QLineEdit*>("worksheetCompanyEdit")->setText("Sample Lighting, LLC");
+            dialog->findChild<QLineEdit*>("worksheetEstimatorEdit")->setText("Pat Sample");
+            dialog->accept();
+        }
+    });
+    window->getPlanSetWidget()->editWorksheet();
+    QCOMPARE(window->getPlanSetWidget()->getJob().worksheet.job.company, QString("Sample Lighting, LLC"));
+    window->getPlanSetWidget()->setJob(emptyJob);
+    QString offeredCompany;
+    QString offeredEstimator;
+    bool offeredIsModified = true;
+    QTimer::singleShot(0, [&offeredCompany, &offeredEstimator, &offeredIsModified]()
+    {
+        if (WorksheetDialog* dialog = qobject_cast<WorksheetDialog*>(QApplication::activeModalWidget()))
+        {
+            offeredCompany = dialog->getWorksheet().job.company;
+            offeredEstimator = dialog->getWorksheet().job.estimator;
+            offeredIsModified = dialog->isModified();
+            dialog->accept();
+        }
+    });
+    window->getPlanSetWidget()->editWorksheet();
+    QCOMPARE(offeredCompany, QString("Sample Lighting, LLC"));
+    QCOMPARE(offeredEstimator, QString("Pat Sample"));
+    QVERIFY(!offeredIsModified);
+    QVERIFY(window->getPlanSetWidget()->getJob().worksheet.isEmpty());   // nothing but the defaults: the job has no details yet
+    QSettings().remove("JobDetails");
+
+    // An export answers with the written file and offers to open it
+    const QString exportFileName = m_directory.filePath("jobdetails/estimate.csv");
+    QString errorMessage;
+    QVERIFY2(window->exportEstimate(exportFileName, &errorMessage), qPrintable(errorMessage));
+    QString messageText;
+    QStringList buttonNames;
+    QTimer::singleShot(0, [&messageText, &buttonNames]()
+    {
+        QMessageBox* messageBox = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        if (messageBox && messageBox->objectName() == "writtenFileMessageBox")
+        {
+            messageText = messageBox->text() + QLatin1Char('|') + messageBox->informativeText();
+            for (const QAbstractButton* button : messageBox->buttons())
+            {
+                buttonNames << button->objectName();
+            }
+            messageBox->button(QMessageBox::Close)->click();
+        }
+    });
+    pdf::PDFWidgetUtils::showWrittenFile(window.get(), "Export Estimate", exportFileName);
+    QVERIFY2(messageText.contains("estimate.csv"), qPrintable(messageText));
+    QVERIFY(messageText.contains("jobdetails"));
+    QVERIFY(buttonNames.contains("openWrittenFileButton"));
+    QVERIFY(buttonNames.contains("showWrittenFileFolderButton"));
+
+    // Open offers the folder of the job opened last
+    QCOMPARE(QDir(window->getOpenDirectory()), QFileInfo(fileName).absoluteDir());
+
+    qunsetenv("PDF4QT_QUOTE_HISTORY");
+}
+
 void EstimatorTest::openInEditorFromEstimator()
 {
     QDir(m_directory.path()).mkpath("editor");
@@ -1558,6 +1829,26 @@ void EstimatorTest::screenshot()
         }
     });
     window->showQuoteCheck();
+    QVERIFY(isSaved);
+
+    // The dialogs of the job details and of the price library
+    auto saveDialog = [&](const QString& state)
+    {
+        isSaved = false;
+        QTimer::singleShot(0, [&, state]()
+        {
+            if (QDialog* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget()))
+            {
+                isSaved = save(dialog, state);
+                dialog->done(QDialog::Rejected);
+            }
+        });
+    };
+    saveDialog("job-details");
+    window->getPlanSetWidget()->editWorksheet(-1, "permit");
+    QVERIFY(isSaved);
+    saveDialog("price-library");
+    window->editPriceLibrary();
     QVERIFY(isSaved);
 
     // Request for quote of the material of the bid

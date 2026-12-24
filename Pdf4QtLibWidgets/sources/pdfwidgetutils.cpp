@@ -28,7 +28,14 @@
 #include <optional>
 #include <vector>
 
+#include <QUrl>
 #include <QMenu>
+#include <QEvent>
+#include <QDir>
+#include <QFileInfo>
+#include <QPushButton>
+#include <QDesktopServices>
+#include <QPointer>
 #include <QMainWindow>
 #include <QDockWidget>
 #include <QTabWidget>
@@ -60,6 +67,86 @@ namespace pdf
 static constexpr bool isScalingNeeded()
 {
     return QT_VERSION_MAJOR < 6;
+}
+
+/// Event filter of the widgets, whose value is changed by the mouse wheel only
+/// when they have the focus (see PDFWidgetUtils::ignoreWheelWithoutFocus)
+class PDFWheelGuard : public QObject
+{
+public:
+    explicit PDFWheelGuard(QObject* parent) : QObject(parent) { }
+
+    virtual bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if (event->type() == QEvent::Wheel)
+        {
+            const QWidget* widget = qobject_cast<const QWidget*>(watched);
+            if (widget && !widget->hasFocus())
+            {
+                // An ignored event goes to the parent widget, so the area is scrolled
+                event->ignore();
+                return true;
+            }
+        }
+
+        return QObject::eventFilter(watched, event);
+    }
+
+    /// Returns the filter of the application
+    static PDFWheelGuard* getInstance()
+    {
+        static QPointer<PDFWheelGuard> instance;
+        if (!instance)
+        {
+            instance = new PDFWheelGuard(qApp);
+        }
+        return instance;
+    }
+};
+
+void PDFWidgetUtils::ignoreWheelWithoutFocus(QWidget* widget)
+{
+    if (!widget)
+    {
+        return;
+    }
+
+    // The default policy of the spin boxes takes the focus by the wheel
+    if (widget->focusPolicy() == Qt::WheelFocus)
+    {
+        widget->setFocusPolicy(Qt::StrongFocus);
+    }
+
+    PDFWheelGuard* guard = PDFWheelGuard::getInstance();
+    widget->removeEventFilter(guard);
+    widget->installEventFilter(guard);
+}
+
+void PDFWidgetUtils::showWrittenFile(QWidget* parent, const QString& title, const QString& fileName)
+{
+    const QFileInfo fileInfo(fileName);
+
+    QMessageBox messageBox(QMessageBox::Information, title, tr("The file '%1' has been written.").arg(fileInfo.fileName()), QMessageBox::NoButton, parent);
+    messageBox.setObjectName("writtenFileMessageBox");
+    messageBox.setInformativeText(QDir::toNativeSeparators(fileInfo.absolutePath()));
+    QPushButton* openButton = messageBox.addButton(tr("Open"), QMessageBox::ActionRole);
+    openButton->setObjectName("openWrittenFileButton");
+    QPushButton* folderButton = messageBox.addButton(tr("Show Folder"), QMessageBox::ActionRole);
+    folderButton->setObjectName("showWrittenFileFolderButton");
+    QPushButton* closeButton = messageBox.addButton(QMessageBox::Close);
+    messageBox.setDefaultButton(closeButton);
+    messageBox.setEscapeButton(closeButton);
+    messageBox.exec();
+
+    // The file was written by this program a moment ago, it is opened by the program of the user
+    if (messageBox.clickedButton() == openButton)
+    {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(fileInfo.absoluteFilePath()));
+    }
+    else if (messageBox.clickedButton() == folderButton)
+    {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(fileInfo.absolutePath()));
+    }
 }
 
 QMainWindow* PDFWidgetUtils::getMainWindow(QWidget* widget)
