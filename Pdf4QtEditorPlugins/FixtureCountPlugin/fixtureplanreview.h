@@ -34,6 +34,8 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <utility>
+#include <vector>
 
 class QCheckBox;
 class QLabel;
@@ -79,7 +81,9 @@ struct PlanReviewResult
 /// next to it, a sheet with the tags of the counted types, but without any count
 /// marker, and a marker of one type placed at the tag of another type. Tags in
 /// the columns of a table (schedule, legend) and tags inside of a sentence of the
-/// notes (TYPE A1 FIXTURES SHALL...) are left out.
+/// notes (TYPE A1 FIXTURES SHALL...) are left out. A marker counts one fixture,
+/// so it belongs to one tag only: of two fixtures of the same type standing close
+/// together with one marker, the other one is reported.
 class FixturePlanReview
 {
     Q_DECLARE_TR_FUNCTIONS(pdfplugin::FixturePlanReview)
@@ -102,6 +106,13 @@ public:
     /// letters of the same font size on the same line right next to the tag
     /// \param tags Tags of the page (all words, which can be tags)
     static std::vector<bool> findSentenceTags(const FixtureTag::Tags& tags);
+
+    /// Returns flags of the tags, which have a marker of their own. Each marker is given
+    /// to at most one tag, as many tags as possible get a marker, and the tags with the
+    /// nearest markers get it first, so the tag farthest from the markers stays without it.
+    /// \param nearMarkers Markers near each tag (distance and index of the marker)
+    /// \param markerCount Count of the markers
+    static std::vector<bool> findCountedTags(std::vector<std::vector<std::pair<qreal, size_t>>> nearMarkers, size_t markerCount);
 };
 
 /// Dialog of the plan review: the checks to run, the list of the issues with links

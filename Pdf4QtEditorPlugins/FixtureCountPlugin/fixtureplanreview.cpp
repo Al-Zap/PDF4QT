@@ -38,7 +38,9 @@
 #include <QTableWidget>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace pdfplugin
 {
@@ -114,6 +116,65 @@ std::vector<bool> FixturePlanReview::findSentenceTags(const FixtureTag::Tags& ta
     return result;
 }
 
+std::vector<bool> FixturePlanReview::findCountedTags(std::vector<std::vector<std::pair<qreal, size_t>>> nearMarkers, size_t markerCount)
+{
+    constexpr size_t NONE = std::numeric_limits<size_t>::max();
+
+    // The tags with the nearest markers get their markers first
+    std::vector<size_t> order;
+    for (size_t i = 0; i < nearMarkers.size(); ++i)
+    {
+        if (!nearMarkers[i].empty())
+        {
+            std::sort(nearMarkers[i].begin(), nearMarkers[i].end());
+            order.push_back(i);
+        }
+    }
+    std::stable_sort(order.begin(), order.end(), [&nearMarkers](size_t left, size_t right) { return nearMarkers[left].front().first < nearMarkers[right].front().first; });
+
+    std::vector<bool> result(nearMarkers.size(), false);
+    std::vector<size_t> tagOfMarker(markerCount, NONE);
+    for (const size_t startTag : order)
+    {
+        // Path to a free marker (breadth first), on which each tag gives its marker
+        // to the previous tag and takes the next one, so a counted tag stays counted
+        std::vector<size_t> reachedFromTag(markerCount, NONE);
+        std::vector<size_t> markerOfTag(nearMarkers.size(), NONE);
+        std::vector<size_t> queue = { startTag };
+        size_t freeMarker = NONE;
+        for (size_t i = 0; i < queue.size() && freeMarker == NONE; ++i)
+        {
+            const size_t tag = queue[i];
+            for (const auto& [distance, marker] : nearMarkers[tag])
+            {
+                if (reachedFromTag[marker] != NONE)
+                {
+                    continue;
+                }
+
+                reachedFromTag[marker] = tag;
+                if (tagOfMarker[marker] == NONE)
+                {
+                    freeMarker = marker;
+                    break;
+                }
+
+                markerOfTag[tagOfMarker[marker]] = marker;
+                queue.push_back(tagOfMarker[marker]);
+            }
+        }
+
+        result[startTag] = freeMarker != NONE;
+        while (freeMarker != NONE)
+        {
+            const size_t tag = reachedFromTag[freeMarker];
+            tagOfMarker[freeMarker] = tag;
+            freeMarker = markerOfTag[tag];
+        }
+    }
+    return result;
+}
+
 pdf::PDFPlanReviewIssues FixturePlanReview::findCountIssues(const FixtureCountData& data,
                                                             const QStringList& typeNames,
                                                             const std::map<pdf::PDFInteger, FixtureTag::Tags>& pageTags)
@@ -155,7 +216,19 @@ pdf::PDFPlanReviewIssues FixturePlanReview::findCountIssues(const FixtureCountDa
         for (size_t i = 0; i < allTags.size(); ++i)
         {
             const QString key = FixtureScheduleCheck::getTypeKey(allTags[i].text);
-            if (!inTable[i] && !inSentence[i] && typeOfKey.count(key))
+            if (inTable[i] || inSentence[i] || !typeOfKey.count(key))
+            {
+                continue;
+            }
+
+            // A text drawn twice at one place (bold text, a text under its copy) is one tag
+            bool isDrawnTwice = false;
+            for (size_t j = 0; j < tags.size() && !isDrawnTwice; ++j)
+            {
+                isDrawnTwice = keys[j] == key && QLineF(tags[j].center, allTags[i].center).length() < 0.5 * allTags[i].fontSize;
+            }
+
+            if (!isDrawnTwice)
             {
                 tags.push_back(allTags[i]);
                 keys.push_back(key);
@@ -254,18 +327,23 @@ pdf::PDFPlanReviewIssues FixturePlanReview::findCountIssues(const FixtureCountDa
         }
 
         // Tags without a marker of their type
+        std::vector<std::vector<std::pair<qreal, size_t>>> nearMarkers(tags.size());
+        for (size_t j = 0; j < markers.size(); ++j)
+        {
+            const QString markerKey = FixtureScheduleCheck::getTypeKey(markers[j]->typeName);
+            for (size_t i = 0; i < tags.size(); ++i)
+            {
+                if (keys[i] == markerKey && isNear(markers[j], tags[i]))
+                {
+                    nearMarkers[i].emplace_back(QLineF(markers[j]->getCenter(), tags[i].center).length(), j);
+                }
+            }
+        }
+        const std::vector<bool> countedTags = findCountedTags(std::move(nearMarkers), markers.size());
+
         for (size_t i = 0; i < tags.size(); ++i)
         {
-            if (claimedTags[i])
-            {
-                continue;
-            }
-
-            const bool isCounted = std::any_of(markers.cbegin(), markers.cend(), [&](const FixtureMarker* marker)
-            {
-                return FixtureScheduleCheck::getTypeKey(marker->typeName) == keys[i] && isNear(marker, tags[i]);
-            });
-            if (isCounted)
+            if (claimedTags[i] || countedTags[i])
             {
                 continue;
             }
