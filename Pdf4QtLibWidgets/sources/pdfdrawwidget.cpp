@@ -989,19 +989,21 @@ void PDFDrawWidget::paintEvent(QPaintEvent* event)
         {
             QRect rect = this->rect();
 
-            qreal devicePixelRatio = devicePixelRatioF();
+            const qreal devicePixelRatio = devicePixelRatioF();
+            QSize requiredSize = rect.size() * devicePixelRatio;
+            if (m_blend2DframeBuffer.size() != requiredSize)
+            {
+                m_blend2DframeBuffer = QImage(requiredSize, QImage::Format_ARGB32_Premultiplied);
+            }
+
+            // The new buffer has the default ratio and resolution, so they are set after it
+            // is created, otherwise the first image after a resize would not be sharp
             m_blend2DframeBuffer.setDevicePixelRatio(devicePixelRatio);
 
             qreal dpmX = logicalDpiX() / 0.0254;
             qreal dpmY = logicalDpiY() / 0.0254;
             m_blend2DframeBuffer.setDotsPerMeterX(qCeil(dpmX));
             m_blend2DframeBuffer.setDotsPerMeterY(qCeil(dpmY));
-
-            QSize requiredSize = rect.size() * devicePixelRatio;
-            if (m_blend2DframeBuffer.size() != requiredSize)
-            {
-                m_blend2DframeBuffer = QImage(requiredSize, QImage::Format_ARGB32_Premultiplied);
-            }
 
             const bool multithreaded = rendererEngine == RendererEngine::Blend2D_MultiThread;
             PDFBLPaintDevice blPaintDevice(m_blend2DframeBuffer, multithreaded);
