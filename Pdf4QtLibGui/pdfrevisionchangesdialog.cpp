@@ -25,6 +25,7 @@
 #include "pdfdocumentbuilder.h"
 #include "pdfdocumentreader.h"
 #include "pdfdrawspacecontroller.h"
+#include "pdfexception.h"
 #include "pdfmarkupslist.h"
 #include "pdfprogress.h"
 #include "pdfutils.h"
@@ -52,6 +53,8 @@
 #include <QProgressBar>
 #include <QTableWidget>
 #include <QDialogButtonBox>
+
+#include <new>
 
 #include "pdfdbgheap.h"
 
@@ -510,6 +513,7 @@ bool PDFRevisionChangesDialog::compareWithFile(const QString& fileName)
     m_otherDocument = std::move(document);
     m_otherFileName = fileName;
     m_cancelled = false;
+    m_threadError.clear();
     showError(QString());
     m_statusLabel->setText(tr("Comparing the sheets with '%1'...").arg(QFileInfo(fileName).fileName()));
     m_statusLabel->setVisible(true);
@@ -523,7 +527,23 @@ bool PDFRevisionChangesDialog::compareWithFile(const QString& fileName)
     const QString name = QFileInfo(fileName).fileName();
     m_thread = QThread::create([this, currentDocument, name]()
     {
-        m_threadBaseline = pdf::PDFRevisionChanges::createBaseline(&*m_otherDocument, currentDocument.get(), name, true, this, m_progress);
+        // An exception must not leave the thread, it would end the application
+        try
+        {
+            m_threadBaseline = pdf::PDFRevisionChanges::createBaseline(&*m_otherDocument, currentDocument.get(), name, true, this, m_progress);
+        }
+        catch (const std::bad_alloc&)
+        {
+            m_threadError = tr("Not enough memory to compare the sheets.");
+        }
+        catch (const pdf::PDFException& exception)
+        {
+            m_threadError = exception.getMessage();
+        }
+        catch (const std::exception& exception)
+        {
+            m_threadError = tr("The sheets can't be compared. %1").arg(QString::fromLocal8Bit(exception.what()));
+        }
     });
     connect(m_thread, &QThread::finished, this, &PDFRevisionChangesDialog::onThreadFinished, Qt::QueuedConnection);
     m_thread->start();
@@ -555,6 +575,10 @@ void PDFRevisionChangesDialog::onThreadFinished()
     if (m_cancelled)
     {
         showError(tr("The comparison was cancelled."));
+    }
+    else if (!m_threadError.isEmpty())
+    {
+        showError(m_threadError);
     }
     else
     {
@@ -624,6 +648,12 @@ void PDFRevisionChangesDialog::onExportClicked()
     const QString fileName = QFileDialog::getSaveFileName(this, tr("Change Order Report"), defaultName,
                                                           tr("PDF report (*.pdf);;Excel workbook (*.xlsx);;CSV file (*.csv)"), &selectedFilter);
     if (fileName.isEmpty())
+    {
+        return;
+    }
+
+    // The file dialog has asked about replacing an existing file
+    if (m_outputFileCheck && !m_outputFileCheck(fileName, true, this))
     {
         return;
     }

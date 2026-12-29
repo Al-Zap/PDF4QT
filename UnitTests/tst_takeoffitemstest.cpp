@@ -2683,6 +2683,9 @@ void TakeoffItemsTest::tableImportExportFiles()
     PDFTakeoffItem trench = createItem("Trench", PDFTakeoffItemKind::Length);
     trench.folder = "Site";
     trench.properties.push_back({ "Depth", "=12 * 2", "in" });
+    trench.properties.push_back({ "Part", "007", "" });
+    trench.properties.push_back({ "Code", "2E1", "" });
+    trench.properties.push_back({ "Width", "12.5", "in" });
     library.items.push_back(trench);
     library.items.push_back(createItem("Pole, 20 ft", PDFTakeoffItemKind::Count));
     widget.setLibrary(library);
@@ -2703,6 +2706,9 @@ void TakeoffItemsTest::tableImportExportFiles()
         QCOMPARE(item->kind, PDFTakeoffItemKind::Length);
         QCOMPARE(item->folder, QString("Site"));
         QCOMPARE(item->findProperty("Depth")->value, QString("=12 * 2"));
+        QCOMPARE(item->findProperty("Part")->value, QString("007"));
+        QCOMPARE(item->findProperty("Code")->value, QString("2E1"));
+        QCOMPARE(item->findProperty("Width")->value, QString("12.5"));
         QVERIFY(widget.getLibrary().findItemByName("Pole, 20 ft"));
         widget.setLibrary(library);
     }

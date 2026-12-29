@@ -85,6 +85,9 @@ public:
     /// Returns active item selection
     const std::set<int>& getSelection() const { return m_selection; }
 
+    /// Returns true, if list box has no options
+    bool isEmpty() const { return m_options.empty(); }
+
     /// Returns top index
     int getTopItemIndex() const { return m_topIndex; }
 
@@ -101,11 +104,12 @@ public:
     /// \param index Index, from which we want to get valid one
     int getValidIndex(int index) const;
 
-    /// Returns true, if index is valid
-    bool isValidIndex(int index) const { return index == getValidIndex(index); }
+    /// Returns true, if index is valid (list box without options has no valid index)
+    bool isValidIndex(int index) const { return index >= 0 && index < int(m_options.size()); }
 
-    /// Returns number of rows in the viewport
-    int getViewportRowCount() const { return qFloor(m_widgetRect.height() / m_lineSpacing); }
+    /// Returns number of rows in the viewport. It is at least one row, also when
+    /// the widget is lower than a single line of the text.
+    int getViewportRowCount() const { return m_lineSpacing > 0.0 ? qMax(1, qFloor(m_widgetRect.height() / m_lineSpacing)) : 1; }
 
     /// Returns item index from widget position (i.e. transforms
     /// point in the widget to the index of item, which is under the point)
@@ -490,6 +494,9 @@ public:
     /// font, color for text edit appearance.
     /// \param textEdit Text editor
     void initializeTextEdit(PDFTextEditPseudowidget* textEdit) const;
+
+    /// Returns the displayed text of the value of the field
+    QString getValueText() const;
 
     /// Initializes list box using actual form field  font, color for text edit appearance.
     /// This listbox is used when combo box is in "down" mode, displaying options.
@@ -1563,8 +1570,8 @@ void PDFFormFieldComboBoxEditor::mousePressEvent(QWidget* widget, QMouseEvent* e
         }
         else
         {
-            // Do we click popup button?
-            if (m_dropDownButtonRectangle.contains(mousePagePosition))
+            // Do we click popup button? List without options has nothing to show.
+            if (m_dropDownButtonRectangle.contains(mousePagePosition) && !m_listBox.isEmpty())
             {
                 m_listBoxVisible = true;
                 updateListBoxSelection();
@@ -1648,13 +1655,26 @@ void PDFFormFieldComboBoxEditor::updateListBoxSelection()
 
 void PDFFormFieldComboBoxEditor::reloadValue()
 {
+    m_textEdit.setText(getValueText());
+
+    m_listBoxVisible = false;
+}
+
+QString PDFFormFieldComboBoxEditor::getValueText() const
+{
     const PDFFormFieldChoice* parentField = dynamic_cast<const PDFFormFieldChoice*>(m_formWidget.getParent());
     Q_ASSERT(parentField);
 
+    // Value of the field is the export value of the option (or a text typed by the user)
     PDFDocumentDataLoaderDecorator loader(m_formManager->getDocument());
-    m_textEdit.setText(loader.readTextString(m_formWidget.getParent()->getValue(), QString()));
+    const QString value = loader.readTextString(parentField->getValue(), QString());
+    const int index = parentField->findOption(value);
+    if (index >= 0 && !parentField->getOptions()[index].userString.isEmpty())
+    {
+        return parentField->getOptions()[index].userString;
+    }
 
-    m_listBoxVisible = false;
+    return value;
 }
 
 void PDFFormFieldComboBoxEditor::draw(AnnotationDrawParameters& parameters, bool edit) const
@@ -1717,18 +1737,16 @@ void PDFFormFieldComboBoxEditor::initializeTextEdit(PDFTextEditPseudowidget* tex
     const PDFFormFieldChoice* parentField = dynamic_cast<const PDFFormFieldChoice*>(m_formWidget.getParent());
     Q_ASSERT(parentField);
 
-    PDFDocumentDataLoaderDecorator loader(m_formManager->getDocument());
-
     QByteArray defaultAppearance = parentField->getDefaultAppearance();
     if (defaultAppearance.isEmpty())
     {
         defaultAppearance = m_formManager->getForm()->getDefaultAppearance().value_or(QByteArray());
     }
-    Qt::Alignment alignment = m_formManager->getForm()->getDefaultAlignment();
+    const Qt::Alignment alignment = parentField->getEffectiveAlignment(m_formManager->getForm()->getDefaultAlignment());
 
     // Initialize text edit
     textEdit->setAppearance(PDFAnnotationDefaultAppearance::parse(defaultAppearance), alignment, m_formManager->getWidgetRectangle(m_formWidget), 0);
-    textEdit->setText(loader.readTextString(parentField->getValue(), QString()));
+    textEdit->setText(getValueText());
 }
 
 void PDFFormFieldComboBoxEditor::initializeListBox(PDFListBoxPseudowidget* listBox) const
@@ -1737,7 +1755,7 @@ void PDFFormFieldComboBoxEditor::initializeListBox(PDFListBoxPseudowidget* listB
     Q_ASSERT(parentField);
 
     // Initialize popup list box
-    listBox->initialize(m_textEdit.getFont(), m_textEdit.getFontColor(), m_formManager->getForm()->getDefaultAlignment(),  m_listBoxPopupRectangle, parentField->getOptions(), 0, { });
+    listBox->initialize(m_textEdit.getFont(), m_textEdit.getFontColor(), parentField->getEffectiveAlignment(m_formManager->getForm()->getDefaultAlignment()), m_listBoxPopupRectangle, parentField->getOptions(), 0, { });
 }
 
 void PDFFormFieldComboBoxEditor::setFocusImpl(bool focused)
@@ -1755,8 +1773,20 @@ void PDFFormFieldComboBoxEditor::setFocusImpl(bool focused)
 
 void PDFFormFieldComboBoxEditor::commitText()
 {
-    // If text has been changed, then commit it
-    PDFObject object = PDFObjectFactory::createTextString(m_textEdit.getText());
+    const QString text = m_textEdit.getText();
+    if (text == getValueText())
+    {
+        // Text was not changed
+        return;
+    }
+
+    // Value of the field is the export value of the option, not its displayed text
+    const PDFFormFieldChoice* parentField = dynamic_cast<const PDFFormFieldChoice*>(m_formWidget.getParent());
+    Q_ASSERT(parentField);
+
+    const PDFFormFieldChoice::Options& options = parentField->getOptions();
+    auto it = std::find_if(options.cbegin(), options.cend(), [&text](const PDFFormFieldChoice::Option& option) { return option.userString == text; });
+    PDFObject object = PDFObjectFactory::createTextString(!text.isEmpty() && it != options.cend() ? it->exportString : text);
 
     if (object != m_formWidget.getParent()->getValue())
     {
@@ -1843,6 +1873,16 @@ void PDFFormFieldTextBoxEditor::setFocusImpl(bool focused)
 
 bool PDFFormFieldTextBoxEditor::commitText(QString text, bool rememberValue)
 {
+    if (text == PDFTextEditPseudowidget::getTextWithLineSeparators(m_keystroke.getEditText(getFieldText()), m_textEdit.isMultiline()))
+    {
+        // Text was not changed. The value (and the appearance stream) of the document is kept,
+        // also an empty field, which has no value.
+        return true;
+    }
+
+    // Line separator is used only by the text layout, other applications don't know it
+    text.replace(QChar(QChar::LineSeparator), QChar('\r'));
+
     if (m_keystroke.isKeystroke())
     {
         std::optional<QString> committedText = m_keystroke.commit(text);
@@ -2246,7 +2286,7 @@ void PDFListBoxPseudowidget::keyPressEvent(QWidget* widget, QKeyEvent* event)
     if (event == QKeySequence::Copy)
     {
         // Copy the item text
-        if (m_currentIndex >= 0 && m_currentIndex < m_options.size())
+        if (m_currentIndex >= 0 && m_currentIndex < int(m_options.size()))
         {
             QApplication::clipboard()->setText(m_options[m_currentIndex].userString, QClipboard::Clipboard);
         }
@@ -2256,7 +2296,7 @@ void PDFListBoxPseudowidget::keyPressEvent(QWidget* widget, QKeyEvent* event)
     if (event == QKeySequence::SelectAll && isMultiSelect())
     {
         std::set<int> selection;
-        for (int i = 0; i < m_options.size(); ++i)
+        for (int i = 0; i < int(m_options.size()); ++i)
         {
             selection.insert(i);
         }
@@ -2434,6 +2474,7 @@ bool PDFListBoxPseudowidget::isVisible(int index) const
 
 void PDFListBoxPseudowidget::scrollTo(int index)
 {
+    index = getValidIndex(index);
     while (!isVisible(index))
     {
         if (index < m_topIndex)
@@ -2449,6 +2490,11 @@ void PDFListBoxPseudowidget::scrollTo(int index)
 
 void PDFListBoxPseudowidget::setCurrentItem(int index, Qt::KeyboardModifiers modifiers)
 {
+    if (m_options.empty())
+    {
+        return;
+    }
+
     index = getValidIndex(index);
 
     if (m_currentIndex == index && m_selection.count(index))
@@ -2493,7 +2539,7 @@ QString PDFListBoxPseudowidget::getSelectedItemText() const
     if (m_selection.size() == 1)
     {
         const int selectedIndex = *m_selection.begin();
-        return m_options[selectedIndex].userString;
+        return isValidIndex(selectedIndex) ? m_options[selectedIndex].userString : QString();
     }
 
     return QString();
@@ -2590,8 +2636,12 @@ void PDFFormFieldListBoxEditor::mousePressEvent(QWidget* widget, QMouseEvent* ev
             {
                 selection.erase(index);
             }
-            else
+            else if (m_listBox.isValidIndex(index))
             {
+                if (!m_listBox.isMultiSelect())
+                {
+                    selection.clear();
+                }
                 selection.insert(index);
             }
             m_listBox.setSelection(qMove(selection), false);
@@ -2678,7 +2728,7 @@ void PDFFormFieldListBoxEditor::initializeListBox(PDFListBoxPseudowidget* listBo
     }
 
     listBox->setAppearance(PDFAnnotationDefaultAppearance::parse(defaultAppearance),
-                           m_formManager->getForm()->getDefaultAlignment(),
+                           parentField->getEffectiveAlignment(m_formManager->getForm()->getDefaultAlignment()),
                            m_formManager->getWidgetRectangle(m_formWidget),
                            parentField->getOptions(),
                            parentField->getTopIndex(),
@@ -2708,22 +2758,22 @@ std::set<int> PDFFormFieldListBoxEditor::getSelectedItems(PDFObject value, PDFOb
     PDFDocumentDataLoaderDecorator loader(m_formManager->getDocument());
     value = m_formManager->getDocument()->getObject(value);
 
+    const PDFFormFieldChoice* parentField = dynamic_cast<const PDFFormFieldChoice*>(m_formWidget.getParent());
+    Q_ASSERT(parentField);
+
+    // Indices of a damaged form can refer to options, which do not exist
     std::vector<PDFInteger> indicesVector = loader.readIntegerArray(indices);
+    const PDFInteger optionCount = PDFInteger(parentField->getOptions().size());
+    std::erase_if(indicesVector, [optionCount](PDFInteger index) { return index < 0 || index >= optionCount; });
+
     if (indicesVector.empty())
     {
-        const PDFFormFieldChoice* parentField = dynamic_cast<const PDFFormFieldChoice*>(m_formWidget.getParent());
-        Q_ASSERT(parentField);
-
-        const PDFFormFieldChoice::Options& options = parentField->getOptions();
-        auto addOption = [&options, &result](const QString& optionString)
+        auto addOption = [parentField, &result](const QString& optionValue)
         {
-            for (size_t i = 0; i < options.size(); ++i)
+            const int index = parentField->findOption(optionValue);
+            if (index >= 0)
             {
-                const PDFFormFieldChoice::Option& option = options[i];
-                if (option.userString == optionString)
-                {
-                    result.insert(int(i));
-                }
+                result.insert(index);
             }
         };
 
@@ -2752,23 +2802,31 @@ void PDFFormFieldListBoxEditor::commit()
 {
     PDFObject object;
 
+    const PDFFormFieldChoice* parentField = dynamic_cast<const PDFFormFieldChoice*>(m_formWidget.getParent());
+    Q_ASSERT(parentField);
+
     const std::set<int>& selection = m_listBox.getSelection();
+    if (selection == getSelectedItems(parentField->getValue(), parentField->getSelection()))
+    {
+        // User didn't change the selection. The value is kept as it is, it can also be
+        // a value, which is not in the options.
+        return;
+    }
+
     if (!selection.empty())
     {
-        const PDFFormFieldChoice* parentField = dynamic_cast<const PDFFormFieldChoice*>(m_formWidget.getParent());
-        Q_ASSERT(parentField);
-
+        // Value of the field is the export value, not the displayed text
         const PDFFormFieldChoice::Options& options = parentField->getOptions();
-        std::set<QString> values;
+        QStringList values;
 
         for (const int index : selection)
         {
-            values.insert(options[index].userString);
+            values << options[index].exportString;
         }
 
         if (values.size() == 1)
         {
-            object = PDFObjectFactory::createTextString(*values.begin());
+            object = PDFObjectFactory::createTextString(values.front());
         }
         else
         {

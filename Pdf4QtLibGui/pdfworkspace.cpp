@@ -91,7 +91,7 @@ public:
     /// a scope. Shortcuts of different scopes don't collide.
     static QString getShortcutScope(const QAction* action)
     {
-        return action ? action->property("pdf4qtShortcutScope").toString() : QString();
+        return PDFActionManager::getShortcutScope(action);
     }
 
     static QString getCleanText(const QAction* action)
@@ -326,6 +326,20 @@ bool PDFWorkspaceProfileLibrary::save(const QString& fileName, QString* errorMes
     object.insert("profiles", profilesArray);
 
     QDir().mkpath(QFileInfo(fileName).absolutePath());
+
+    // A damaged file was not read, its profiles are kept next to the new file
+    if (QFile existingFile(fileName); existingFile.open(QFile::ReadOnly))
+    {
+        const QByteArray content = existingFile.readAll();
+        existingFile.close();
+        if (!content.trimmed().isEmpty() && !QJsonDocument::fromJson(content).isObject())
+        {
+            const QString damagedFileName = fileName + QStringLiteral(".damaged");
+            QFile::remove(damagedFileName);
+            QFile::copy(fileName, damagedFileName);
+        }
+    }
+
     QSaveFile file(fileName);
     if (!file.open(QFile::WriteOnly) || file.write(QJsonDocument(object).toJson(QJsonDocument::Indented)) < 0 || !file.commit())
     {
@@ -1101,7 +1115,7 @@ void PDFWorkspaceController::updateProfilesMenu()
 
     for (const PDFWorkspaceProfile& profile : m_library.getProfiles())
     {
-        QAction* action = m_profilesMenu->addAction(profile.name);
+        QAction* action = m_profilesMenu->addAction(pdf::PDFWidgetUtils::getMenuText(profile.name));
         action->setObjectName(QString("workspaceProfile_%1").arg(profile.name));
         action->setCheckable(true);
         action->setChecked(PDFWorkspaceHelper::isSameName(profile.name, m_currentProfileName));
@@ -2045,6 +2059,11 @@ void PDFWorkspaceProfilesDialog::onRenameClicked()
     {
         QMessageBox::warning(this, windowTitle(), tr("The name '%1' is used by another profile.").arg(newName));
         return;
+    }
+
+    if (PDFWorkspaceHelper::isSameName(m_controller->getCurrentProfileName(), name))
+    {
+        m_controller->setCurrentProfileName(newName);
     }
 
     QString errorMessage;

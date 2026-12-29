@@ -107,6 +107,21 @@ public:
     PDFObject getProcessedObject();
 
 private:
+    /// Returns index of the Crypt filter in the filters of the stream, or -1,
+    /// if the stream doesn't specify its own crypt filter.
+    /// \param dictionary Stream dictionary
+    static int findCryptFilter(const PDFDictionaryBuilder& dictionary);
+
+    /// Returns name of the crypt filter used by the Crypt filter of the stream
+    /// \param dictionary Stream dictionary
+    /// \param index Index of the Crypt filter
+    static QByteArray getCryptFilterName(const PDFDictionaryBuilder& dictionary, int index);
+
+    /// Removes the Crypt filter from the filters of the stream
+    /// \param dictionary Stream dictionary
+    /// \param index Index of the Crypt filter
+    static void removeCryptFilter(PDFDictionaryBuilder& dictionary, int index);
+
     const PDFSecurityHandler* m_securityHandler = nullptr;
     std::vector<PDFObject> m_objectStack;
     PDFObjectReference m_reference;
@@ -221,11 +236,12 @@ void PDFDecryptOrEncryptObjectVisitor::visitStream(const PDFStream* stream)
     PDFObject dictionaryObject = m_objectStack.back();
     m_objectStack.pop_back();
 
-    // We must also handle situation, that stream has specified Crypt filter.
-    // In this case, we must delegate decryption/encryption to the stream filters.
+    // We must also handle situation, that stream has specified its own crypt filter
+    // by the Crypt filter, then the default filter of the streams is not used.
     PDFDictionaryBuilder processedDictionary(*dictionaryObject.getDictionary());
     QByteArray processedData;
-    if (!processedDictionary.hasKey("Crypt"))
+    const int cryptFilterIndex = findCryptFilter(processedDictionary);
+    if (cryptFilterIndex == -1)
     {
         // Is it an embedded file?
         const PDFObject& object = processedDictionary.get("Type");
@@ -250,30 +266,100 @@ void PDFDecryptOrEncryptObjectVisitor::visitStream(const PDFStream* stream)
     }
     else
     {
-        switch (m_mode)
+        // Data of the Identity filter are not encrypted. Data of other filters are decrypted
+        // here, where the reference of the stream (a part of the key) is known, and the Crypt
+        // filter is removed, so the stream is encrypted as other streams, when it is written.
+        processedData = *stream->getContent();
+        const QByteArray cryptFilterName = getCryptFilterName(processedDictionary, cryptFilterIndex);
+        if (m_mode == Mode::Decrypt && cryptFilterName != PDFSecurityHandler::IDENTITY_FILTER_NAME)
         {
-            case pdf::PDFDecryptOrEncryptObjectVisitor::Mode::Decrypt:
+            try
             {
-                processedData = *stream->getContent();
-                processedDictionary.setEntry(PDFInplaceOrMemoryString(PDFSecurityHandler::OBJECT_REFERENCE_DICTIONARY_NAME), PDFObject::createReference(m_reference));
-                break;
+                processedData = m_securityHandler->decryptByFilter(processedData, cryptFilterName, m_reference);
+                removeCryptFilter(processedDictionary, cryptFilterIndex);
+                processedDictionary.setEntry(PDFInplaceOrMemoryString("Length"), PDFObject::createInteger(processedData.size()));
             }
-
-            case pdf::PDFDecryptOrEncryptObjectVisitor::Mode::Encrypt:
+            catch (const PDFException&)
             {
-                processedData = *stream->getContent();
-                processedDictionary.removeEntry(PDFSecurityHandler::OBJECT_REFERENCE_DICTIONARY_NAME);
-                break;
+                // Unknown crypt filter: the stream is left as it is, the error
+                // is reported, when the stream is being decoded.
             }
-
-            default:
-                Q_ASSERT(false);
-                break;
         }
-
     }
 
     m_objectStack.push_back(PDFObject::createStream(PDFStream(qMove(processedDictionary), qMove(processedData))));
+}
+
+int PDFDecryptOrEncryptObjectVisitor::findCryptFilter(const PDFDictionaryBuilder& dictionary)
+{
+    auto isCryptFilter = [](const PDFObject& object) { return object.isName() && object.getString() == "Crypt"; };
+
+    const PDFObject& filters = dictionary.get("Filter");
+    if (isCryptFilter(filters))
+    {
+        return 0;
+    }
+
+    if (filters.isArray())
+    {
+        const PDFArray* filterArray = filters.getArray();
+        for (size_t i = 0, count = filterArray->getCount(); i < count; ++i)
+        {
+            if (isCryptFilter(filterArray->getItem(i)))
+            {
+                return int(i);
+            }
+        }
+    }
+
+    return -1;
+}
+
+QByteArray PDFDecryptOrEncryptObjectVisitor::getCryptFilterName(const PDFDictionaryBuilder& dictionary, int index)
+{
+    PDFObject parameters = dictionary.get("DecodeParms");
+    if (parameters.isArray())
+    {
+        const PDFArray* parameterArray = parameters.getArray();
+        parameters = size_t(index) < parameterArray->getCount() ? parameterArray->getItem(index) : PDFObject();
+    }
+
+    if (parameters.isDictionary())
+    {
+        const PDFObject& nameObject = parameters.getDictionary()->get("Name");
+        if (nameObject.isName())
+        {
+            return nameObject.getString();
+        }
+    }
+
+    return PDFSecurityHandler::IDENTITY_FILTER_NAME;
+}
+
+void PDFDecryptOrEncryptObjectVisitor::removeCryptFilter(PDFDictionaryBuilder& dictionary, int index)
+{
+    for (const char* key : { "Filter", "DecodeParms" })
+    {
+        const PDFObject object = dictionary.get(key);
+        if (object.isArray())
+        {
+            std::vector<PDFObject> items;
+            const PDFArray* array = object.getArray();
+            for (size_t i = 0, count = array->getCount(); i < count; ++i)
+            {
+                if (i != size_t(index))
+                {
+                    items.push_back(array->getItem(i));
+                }
+            }
+            dictionary.setEntry(PDFInplaceOrMemoryString(key), PDFObject::createArray(PDFArrayBuilder(std::move(items))));
+        }
+        else if (index == 0)
+        {
+            // Single filter, or parameters of the first filter
+            dictionary.removeEntry(key);
+        }
+    }
 }
 
 void PDFDecryptOrEncryptObjectVisitor::visitReference(const PDFObjectReference reference)
@@ -299,6 +385,16 @@ PDFObject PDFSecurityHandler::encryptObject(const PDFObject& object, PDFObjectRe
     PDFDecryptOrEncryptObjectVisitor visitor(this, reference, PDFDecryptOrEncryptObjectVisitor::Mode::Encrypt);
     object.accept(&visitor);
     return visitor.getProcessedObject();
+}
+
+bool PDFSecurityHandler::hasSameEncryption(const PDFSecurityHandler& other) const
+{
+    return getMode() == EncryptionMode::None && other.getMode() == EncryptionMode::None;
+}
+
+bool PDFSecurityHandler::takeAuthorization(const PDFSecurityHandler& other)
+{
+    return hasSameEncryption(other);
 }
 
 void PDFSecurityHandler::parseCryptFilters(const PDFDictionary* dictionary, PDFSecurityHandler& handler, int Length, bool publicKey)
@@ -441,8 +537,16 @@ PDFSecurityHandlerPointer PDFSecurityHandler::createSecurityHandler(const PDFObj
 
         case 2:
         case 3:
-            Length = parseInt(dictionary, "Length", false, 40);
+        {
+            // The key is created with this length, so it must be checked
+            const PDFInteger keyLength = parseInt(dictionary, "Length", false, 40);
+            if (keyLength < 40 || keyLength > 128 || keyLength % 8 != 0)
+            {
+                throw PDFException(PDFTranslationContext::tr("Invalid length of the encryption key (%1 bits).").arg(keyLength));
+            }
+            Length = int(keyLength);
             break;
+        }
 
         case 4:
             Length = 128;
@@ -491,6 +595,20 @@ PDFSecurityHandlerPointer PDFSecurityHandler::createSecurityHandler(const PDFObj
                 if (it != typedHandler->m_cryptFilters.end())
                 {
                     typedHandler->m_filterDefault = it->second;
+                }
+            }
+
+            if (typedHandler->m_filterDefault.recipients.isEmpty())
+            {
+                // The filter can have other name, for example DefEmbeddedFile,
+                // if only the embedded files are encrypted.
+                for (const CryptFilter& filter : { typedHandler->m_filterStreams, typedHandler->m_filterStrings, typedHandler->m_filterEmbeddedFiles })
+                {
+                    if (!filter.recipients.isEmpty())
+                    {
+                        typedHandler->m_filterDefault = filter;
+                        break;
+                    }
                 }
             }
 
@@ -783,7 +901,14 @@ CryptFilter PDFSecurityHandler::parseCryptFilter(PDFInteger length, const PDFObj
         throw PDFException(PDFTranslationContext::tr("Unsupported authorization event '%1'.").arg(QString::fromLatin1(authEventName)));
     }
 
-    filter.keyLength = parseInt(cryptFilterDictionary, "Length", false, publicKey ? length : length / 8);
+    // Length is used only by the RC4 algorithm. Some documents have the length in bits
+    // instead of bytes (up to 256), but a key shorter than 5 bytes is never valid.
+    const PDFInteger keyLength = parseInt(cryptFilterDictionary, "Length", false, publicKey ? length : length / 8);
+    if (filter.type == CryptFilterType::V2 && (keyLength < 5 || keyLength > 256))
+    {
+        throw PDFException(PDFTranslationContext::tr("Invalid length of the encryption key of a crypt filter (%1).").arg(keyLength));
+    }
+    filter.keyLength = int(qBound(PDFInteger(0), keyLength, PDFInteger(256)));
 
     // Recipients
     filter.recipients = parseRecipients(cryptFilterDictionary);
@@ -1102,6 +1227,12 @@ QByteArray PDFStandardOrPublicSecurityHandler::decrypt(const QByteArray& data, P
 
 QByteArray PDFStandardOrPublicSecurityHandler::decryptByFilter(const QByteArray& data, const QByteArray& filterName, PDFObjectReference reference) const
 {
+    if (filterName == IDENTITY_FILTER_NAME)
+    {
+        // This filter is predefined, it need not be in the crypt filters
+        return data;
+    }
+
     auto it = m_cryptFilters.find(filterName);
     if (it == m_cryptFilters.cend())
     {
@@ -1166,6 +1297,24 @@ QByteArray PDFStandardOrPublicSecurityHandler::encryptByFilter(const QByteArray&
     }
 
     return encryptUsingFilter(data, it->second, reference);
+}
+
+bool PDFStandardOrPublicSecurityHandler::hasSameAlgorithms(const PDFStandardOrPublicSecurityHandler& other) const
+{
+    if (m_V != other.m_V || m_keyLength != other.m_keyLength)
+    {
+        return false;
+    }
+
+    for (const EncryptionScope scope : { EncryptionScope::String, EncryptionScope::Stream, EncryptionScope::EmbeddedFile })
+    {
+        if (getCryptFilter(scope).type != other.getCryptFilter(scope).type)
+        {
+            return false;
+        }
+    }
+
+    return true;
 }
 
 bool PDFStandardOrPublicSecurityHandler::isUnicodeNonAsciiSpaceCharacter(ushort unicode)
@@ -1274,7 +1423,8 @@ QByteArray PDFStandardOrPublicSecurityHandler::adjustPassword(const QString& pas
         }
 
         default:
-            result = password.toLatin1();
+            // Password of a certificate, encoded as in the certificate manager
+            result = password.toUtf8();
             break;
     }
 
@@ -1284,6 +1434,33 @@ QByteArray PDFStandardOrPublicSecurityHandler::adjustPassword(const QString& pas
 PDFSecurityHandler* PDFStandardSecurityHandler::clone() const
 {
     return new PDFStandardSecurityHandler(*this);
+}
+
+bool PDFStandardSecurityHandler::hasSameEncryption(const PDFSecurityHandler& other) const
+{
+    const PDFStandardSecurityHandler* handler = dynamic_cast<const PDFStandardSecurityHandler*>(&other);
+    return handler &&
+           hasSameAlgorithms(*handler) &&
+           m_R == handler->m_R &&
+           m_O == handler->m_O &&
+           m_U == handler->m_U &&
+           m_OE == handler->m_OE &&
+           m_UE == handler->m_UE &&
+           m_permissions == handler->m_permissions &&
+           m_Perms == handler->m_Perms &&
+           m_encryptMetadata == handler->m_encryptMetadata &&
+           (m_R > 4 || m_ID == handler->m_ID); // Id is a part of the key only for the older revisions
+}
+
+bool PDFStandardSecurityHandler::takeAuthorization(const PDFSecurityHandler& other)
+{
+    if (!hasSameEncryption(other))
+    {
+        return false;
+    }
+
+    m_authorizationData = static_cast<const PDFStandardSecurityHandler&>(other).m_authorizationData;
+    return m_authorizationData.isAuthorized();
 }
 
 PDFSecurityHandler::AuthorizationResult PDFStandardSecurityHandler::authenticate(const std::function<QString(bool*)>& getPasswordCallback, bool authorizeOwnerOnly)
@@ -1917,6 +2094,14 @@ PDFSecurityHandlerPointer PDFSecurityHandlerFactory::createSecurityHandler(const
         standardHandler->m_ID = settings.id;
     }
 
+    // Without the owner password, anybody would be the owner (the empty password is tried
+    // always), so the document would be opened without the user password too.
+    QString ownerPassword = settings.ownerPassword;
+    if (standardHandler && PDFStandardOrPublicSecurityHandler::adjustPassword(ownerPassword, getRevisionFromAlgorithm(settings.algorithm)).isEmpty())
+    {
+        ownerPassword = settings.userPassword;
+    }
+
     const bool isEncryptingEmbeddedFilesOnly = settings.encryptContents == EncryptContents::EmbeddedFiles;
 
     switch (settings.algorithm)
@@ -2112,9 +2297,11 @@ PDFSecurityHandlerPointer PDFSecurityHandlerFactory::createSecurityHandler(const
     if (standardHandler)
     {
         standardHandler->m_R = getRevisionFromAlgorithm(settings.algorithm);
-        standardHandler->m_permissions = settings.permissions | 0xFFFFF000;
 
-        QByteArray adjustedOwnerPassword = handler->adjustPassword(settings.ownerPassword, standardHandler->m_R);
+        // Reserved bits 7, 8 and 13 - 32 must be 1 (bits 1 and 2 must be 0)
+        standardHandler->m_permissions = settings.permissions | 0xFFFFF0C0;
+
+        QByteArray adjustedOwnerPassword = handler->adjustPassword(ownerPassword, standardHandler->m_R);
         QByteArray adjustedUserPassword = handler->adjustPassword(settings.userPassword, standardHandler->m_R);
 
         // Generate encryption entries
@@ -2240,7 +2427,7 @@ PDFSecurityHandlerPointer PDFSecurityHandlerFactory::createSecurityHandler(const
 
     bool firstTry = true;
     const bool isPublicKeySecurity = settings.algorithm == Algorithm::Certificate;
-    auto passwordCallback = [isPublicKeySecurity, &settings, &firstTry](bool* b) { *b = firstTry; firstTry = false; return !isPublicKeySecurity ? settings.ownerPassword : settings.userPassword; };
+    auto passwordCallback = [isPublicKeySecurity, &settings, &ownerPassword, &firstTry](bool* b) { *b = firstTry; firstTry = false; return !isPublicKeySecurity ? ownerPassword : settings.userPassword; };
     handler->authenticate(passwordCallback, !isPublicKeySecurity);
     if (handler->getAuthorizationResult() == PDFSecurityHandler::AuthorizationResult::OwnerAuthorized ||
         (isPublicKeySecurity && handler->getAuthorizationResult() == PDFSecurityHandler::AuthorizationResult::UserAuthorized))
@@ -2393,6 +2580,20 @@ bool PDFSecurityHandlerFactory::validate(const SecuritySettings& settings, QStri
             break;
     }
 
+    if (const int revision = getRevisionFromAlgorithm(settings.algorithm))
+    {
+        // Document encrypted by empty passwords can be opened and changed by anybody
+        if (PDFStandardOrPublicSecurityHandler::adjustPassword(settings.userPassword, revision).isEmpty() &&
+            PDFStandardOrPublicSecurityHandler::adjustPassword(settings.ownerPassword, revision).isEmpty())
+        {
+            if (errorMessage)
+            {
+                *errorMessage = tr("Enter a password. The document would not be protected without a password.");
+            }
+            return false;
+        }
+    }
+
     return true;
 }
 
@@ -2400,6 +2601,30 @@ bool PDFSecurityHandlerFactory::validate(const SecuritySettings& settings, QStri
 PDFSecurityHandler* PDFPublicKeySecurityHandler::clone() const
 {
     return new PDFPublicKeySecurityHandler(*this);
+}
+
+bool PDFPublicKeySecurityHandler::hasSameEncryption(const PDFSecurityHandler& other) const
+{
+    const PDFPublicKeySecurityHandler* handler = dynamic_cast<const PDFPublicKeySecurityHandler*>(&other);
+    return handler &&
+           hasSameAlgorithms(*handler) &&
+           m_pkcs7Type == handler->m_pkcs7Type &&
+           m_filterDefault.recipients == handler->m_filterDefault.recipients &&
+           m_filterDefault.encryptMetadata == handler->m_filterDefault.encryptMetadata;
+}
+
+bool PDFPublicKeySecurityHandler::takeAuthorization(const PDFSecurityHandler& other)
+{
+    if (!hasSameEncryption(other))
+    {
+        return false;
+    }
+
+    // Permissions are read from the data encrypted for the recipient
+    const PDFPublicKeySecurityHandler& handler = static_cast<const PDFPublicKeySecurityHandler&>(other);
+    m_permissions = handler.m_permissions;
+    m_authorizationData = handler.m_authorizationData;
+    return m_authorizationData.isAuthorized();
 }
 
 PDFSecurityHandler::AuthorizationResult PDFPublicKeySecurityHandler::authenticate(const std::function<QString (bool*)>& getPasswordCallback, bool authorizeOwnerOnly)
@@ -2448,12 +2673,13 @@ PDFSecurityHandler::AuthorizationResult PDFPublicKeySecurityHandler::authenticat
         // We will iterate trough all certificates
         for (const PDFCertificateEntry& certificateEntry : certificates)
         {
-            if (!PDFCertificateManager::isCertificateValid(certificateEntry, password))
+            if (!PDFCertificateManager::isCertificateValid(certificateEntry, QString::fromUtf8(password)))
             {
                 continue;
             }
 
-            QByteArray data = certificateEntry.info.getCertificateData();
+            // The certificate with its private key (info contains the certificate only)
+            QByteArray data = certificateEntry.pkcs12;
 
             openssl_ptr<BIO> pksBuffer(BIO_new(BIO_s_mem()), &BIO_free_all);
             BIO_write(pksBuffer.get(), data.constData(), data.length());

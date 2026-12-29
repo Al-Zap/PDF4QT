@@ -33,12 +33,12 @@
 #include "pdfprogress.h"
 #include "pdfrevisionchanges.h"
 
-#include <QHash>
 #include <QRegularExpression>
 #include <QSet>
 
 #include <array>
 #include <cmath>
+#include <map>
 #include <numeric>
 
 #include "pdfdbgheap.h"
@@ -147,6 +147,47 @@ public:
         return true;
     }
 
+    /// Reads the names, by which the sheets of both documents are paired
+    static void readPairingNames(const PDFDocument* document, const PDFDocument* revision, QStringList& names, QStringList& revisionNames)
+    {
+        names = getPairingNames(document);
+        revisionNames = getPairingNames(revision);
+
+        // Sheets named by AutoCAD by the drawing and the default layout name are paired by
+        // the layout name, if it is unique in both documents (a revision of the drawing has
+        // another file name, so the whole names differ)
+        const QStringList layoutNames = getLayoutNames(names);
+        const QStringList revisionLayoutNames = getLayoutNames(revisionNames);
+        if ((layoutNames != names || revisionLayoutNames != revisionNames) &&
+            hasUniqueNames(layoutNames) && hasUniqueNames(revisionLayoutNames))
+        {
+            names = layoutNames;
+            revisionNames = revisionLayoutNames;
+        }
+    }
+
+    /// Returns the sheet of the revision with the same name for each sheet (-1 = none).
+    /// Only the names, which are unique in both documents, are used.
+    static std::vector<PDFInteger> findNamedPages(const QStringList& names, const QStringList& revisionNames)
+    {
+        std::vector<PDFInteger> result(names.size(), -1);
+        for (qsizetype i = 0; i < names.size(); ++i)
+        {
+            const QString& name = names[i];
+            if (!name.isEmpty() && names.count(name) == 1 && revisionNames.count(name) == 1)
+            {
+                result[i] = revisionNames.indexOf(name);
+            }
+        }
+        return result;
+    }
+
+    /// Returns true, if any sheet has a name
+    static bool hasAnyName(const QStringList& names)
+    {
+        return std::any_of(names.cbegin(), names.cend(), [](const QString& name) { return !name.isEmpty(); });
+    }
+
     /// Moves the popup window to the transformed position (its size is kept)
     static void translatePopup(PDFDocumentBuilder* builder, PDFObjectReference popup, const QTransform& transform)
     {
@@ -216,7 +257,7 @@ public:
 
     /// Adds the optional content groups of the copied content into the optional
     /// content properties of the catalog, so the layers are listed, and layers,
-    /// which were hidden in the revision, stay hidden.
+    /// which were hidden in the revision, stay hidden and the others visible.
     static void registerOptionalContentGroups(PDFDocumentBuilder* builder,
                                               const std::vector<PDFObjectReference>& groups,
                                               const std::vector<PDFObjectReference>& hiddenGroups)
@@ -242,6 +283,9 @@ public:
         const PDFDictionary* configuration = storage->getDictionaryFromObject(propertiesBuilder.get("D"));
         PDFDictionaryBuilder configurationBuilder = configuration ? PDFDictionaryBuilder(*configuration) : PDFDictionaryBuilder();
         std::vector<PDFObject> offGroups = getArrayItems(storage, configurationBuilder.get("OFF"));
+        std::vector<PDFObject> onGroups = getArrayItems(storage, configurationBuilder.get("ON"));
+        const PDFObject baseState = storage->getObject(configurationBuilder.get("BaseState"));
+        const bool isBaseStateOff = baseState.isName() && baseState.getString() == "OFF";
         const bool hasOrder = configurationBuilder.hasKey("Order");
         std::vector<PDFObject> order = getArrayItems(storage, configurationBuilder.get("Order"));
 
@@ -252,12 +296,21 @@ public:
             {
                 order.push_back(PDFObject::createReference(group));
             }
+            // Layers not listed in the configuration are hidden by the base state OFF
+            if (isBaseStateOff && std::find(hiddenGroups.cbegin(), hiddenGroups.cend(), group) == hiddenGroups.cend())
+            {
+                onGroups.push_back(PDFObject::createReference(group));
+            }
         }
         for (const PDFObjectReference& group : hiddenGroups)
         {
             offGroups.push_back(PDFObject::createReference(group));
         }
 
+        if (!onGroups.empty())
+        {
+            configurationBuilder.setEntry(PDFInplaceOrMemoryString("ON"), createArray(onGroups));
+        }
         if (!offGroups.empty())
         {
             configurationBuilder.setEntry(PDFInplaceOrMemoryString("OFF"), createArray(offGroups));
@@ -353,52 +406,33 @@ PDFSheetReplacePairs PDFSheetReplace::createPairs(const PDFDocument* document, c
         return pairs;
     }
 
-    QStringList names = PDFSheetReplaceHelper::getPairingNames(document);
-    QStringList revisionNames = PDFSheetReplaceHelper::getPairingNames(revision);
-
-    // Sheets named by AutoCAD by the drawing and the default layout name are paired by
-    // the layout name, if it is unique in both documents (a revision of the drawing has
-    // another file name, so the whole names differ)
-    const QStringList layoutNames = PDFSheetReplaceHelper::getLayoutNames(names);
-    const QStringList revisionLayoutNames = PDFSheetReplaceHelper::getLayoutNames(revisionNames);
-    if ((layoutNames != names || revisionLayoutNames != revisionNames) &&
-        PDFSheetReplaceHelper::hasUniqueNames(layoutNames) && PDFSheetReplaceHelper::hasUniqueNames(revisionLayoutNames))
-    {
-        names = layoutNames;
-        revisionNames = revisionLayoutNames;
-    }
+    QStringList names;
+    QStringList revisionNames;
+    PDFSheetReplaceHelper::readPairingNames(document, revision, names, revisionNames);
     const PDFInteger pageCount = PDFInteger(names.size());
     const PDFInteger revisionPageCount = PDFInteger(revisionNames.size());
 
-    // Names, which are unique in the revision
-    QHash<QString, int> revisionNameCounts;
-    for (const QString& name : revisionNames)
+    // A few sheets without names (an addendum) can be any sheets of a named set, their
+    // order says nothing. The user chooses the replaced sheets.
+    const bool hasNames = PDFSheetReplaceHelper::hasAnyName(revisionNames);
+    if (!hasNames && PDFSheetReplaceHelper::hasAnyName(names) && pageCount != revisionPageCount)
     {
-        if (!name.isEmpty())
-        {
-            ++revisionNameCounts[name];
-        }
+        return pairs;
     }
 
-    std::vector<PDFInteger> pairedRevisionPage(pageCount, -1);
+    std::vector<PDFInteger> pairedRevisionPage = PDFSheetReplaceHelper::findNamedPages(names, revisionNames);
     std::vector<bool> isRevisionPageUsed(revisionPageCount, false);
-    for (PDFInteger i = 0; i < pageCount; ++i)
+    for (const PDFInteger revisionPage : pairedRevisionPage)
     {
-        const QString& name = names[i];
-        if (name.isEmpty() || revisionNameCounts.value(name) != 1 || names.count(name) != 1)
+        if (revisionPage != -1)
         {
-            continue;
+            isRevisionPageUsed[revisionPage] = true;
         }
-
-        const PDFInteger revisionPage = revisionNames.indexOf(name);
-        pairedRevisionPage[i] = revisionPage;
-        isRevisionPageUsed[revisionPage] = true;
     }
 
     // Remaining sheets are paired in their order with the remaining sheets of the revision.
     // A sheet with a name, which is not in the revision, is not replaced, when the
     // documents are named sheet sets (the revision probably doesn't contain it).
-    const bool hasNames = !revisionNameCounts.isEmpty();
     PDFInteger nextRevisionPage = 0;
     for (PDFInteger i = 0; i < pageCount; ++i)
     {
@@ -434,6 +468,52 @@ PDFSheetReplacePairs PDFSheetReplace::createPairs(const PDFDocument* document, c
         }
     }
 
+    return pairs;
+}
+
+PDFSheetReplacePairs PDFSheetReplace::createNamedPairs(const PDFDocument* document, const PDFDocument* revision)
+{
+    PDFSheetReplacePairs pairs;
+    if (!document || !revision)
+    {
+        return pairs;
+    }
+
+    QStringList names;
+    QStringList revisionNames;
+    PDFSheetReplaceHelper::readPairingNames(document, revision, names, revisionNames);
+
+    const std::vector<PDFInteger> namedPages = PDFSheetReplaceHelper::findNamedPages(names, revisionNames);
+    const qsizetype namedCount = std::count_if(namedPages.cbegin(), namedPages.cend(), [](PDFInteger page) { return page != -1; });
+    if (2 * namedCount <= qMin(names.size(), revisionNames.size()))
+    {
+        return pairs;
+    }
+
+    std::vector<PDFInteger> unnamedRevisionPages;
+    for (qsizetype i = 0; i < revisionNames.size(); ++i)
+    {
+        if (revisionNames[i].isEmpty())
+        {
+            unnamedRevisionPages.push_back(PDFInteger(i));
+        }
+    }
+    const bool isPairingUnnamed = size_t(std::count_if(names.cbegin(), names.cend(), [](const QString& name) { return name.isEmpty(); })) == unnamedRevisionPages.size();
+
+    size_t unnamedIndex = 0;
+    for (qsizetype i = 0; i < names.size(); ++i)
+    {
+        PDFInteger revisionPage = namedPages[i];
+        if (names[i].isEmpty() && isPairingUnnamed)
+        {
+            revisionPage = unnamedRevisionPages[unnamedIndex++];
+        }
+
+        if (revisionPage != -1)
+        {
+            pairs.push_back(PDFSheetReplacePair{ PDFInteger(i), revisionPage });
+        }
+    }
     return pairs;
 }
 
@@ -561,7 +641,16 @@ PDFSheetReplaceResult PDFSheetReplace::replace(const PDFSheetReplacePairs& pairs
 
     // Each alignment renders two sheets, they are processed in batches,
     // so only a few large images are in the memory at once.
-    const size_t batchSize = size_t(qMax(1, QThread::idealThreadCount()));
+    PDFVisualCompareSettings compareSettings;
+    compareSettings.resolution = m_settings.resolution;
+    const PDFVisualCompare compare(m_document, m_revision, compareSettings);
+    PDFVisualCompare::PagePairs pagePairs;
+    for (const PDFSheetReplacePair& pair : pairs)
+    {
+        pagePairs.emplace_back(pair.pageIndex, pair.revisionPageIndex);
+    }
+
+    size_t batchSize = 0;
     for (size_t batchStart = 0; batchStart < pairs.size(); batchStart += batchSize)
     {
         if (PDFOperationControl::isOperationCancelled(m_operationControl))
@@ -569,7 +658,8 @@ PDFSheetReplaceResult PDFSheetReplace::replace(const PDFSheetReplacePairs& pairs
             break;
         }
 
-        std::vector<size_t> indices(qMin(batchSize, pairs.size() - batchStart));
+        batchSize = compare.getBatchSize(pagePairs, batchStart);
+        std::vector<size_t> indices(batchSize);
         std::iota(indices.begin(), indices.end(), batchStart);
         auto align = [&](size_t index)
         {
@@ -703,9 +793,10 @@ PDFSheetReplaceResult PDFSheetReplace::replaceImpl(const PDFSheetReplacePairs& p
         // Annotations, which are a part of the drawing (searchable text of AutoCAD),
         // are copied with the drawing. Links to the page are removed.
         PDFArrayBuilder drawingAnnotations;
-        for (const PDFObjectReference& annotationReference : revisionPage->getAnnotations())
+        const std::vector<PDFObject> revisionAnnotations = revisionPageDictionary ? PDFSheetReplaceHelper::getArrayItems(&revisionStorage, revisionPageDictionary->get("Annots")) : std::vector<PDFObject>();
+        for (const PDFObject& annotation : revisionAnnotations)
         {
-            const PDFDictionary* annotationDictionary = revisionStorage.getDictionaryFromObject(PDFObject::createReference(annotationReference));
+            const PDFDictionary* annotationDictionary = revisionStorage.getDictionaryFromObject(annotation);
             if (annotationDictionary && isDrawingAnnotation(&revisionStorage, annotationDictionary))
             {
                 PDFDictionaryBuilder annotationBuilder(*annotationDictionary);
@@ -742,12 +833,17 @@ PDFSheetReplaceResult PDFSheetReplace::replaceImpl(const PDFSheetReplacePairs& p
 
     std::vector<PDFObjectReference> newGroups;
     std::vector<PDFObjectReference> hiddenGroups;
-    const std::vector<PDFObjectReference>& revisionOffGroups = revisionProperties->getDefaultConfiguration().getOffArray();
+    const PDFOptionalContentConfiguration& revisionConfiguration = revisionProperties->getDefaultConfiguration();
+    const std::vector<PDFObjectReference>& revisionOnGroups = revisionConfiguration.getOnArray();
+    const std::vector<PDFObjectReference>& revisionOffGroups = revisionConfiguration.getOffArray();
+    const bool isRevisionBaseStateOff = revisionConfiguration.getBaseState() == PDFOptionalContentConfiguration::BaseState::OFF;
     for (size_t i = 0; i < copiedGroups.size(); ++i)
     {
         const PDFObjectReference newGroup = copiedObjects[validPairs.size() + i].getReference();
         newGroups.push_back(newGroup);
-        if (std::find(revisionOffGroups.cbegin(), revisionOffGroups.cend(), copiedGroups[i]) != revisionOffGroups.cend())
+        const bool isOff = std::find(revisionOffGroups.cbegin(), revisionOffGroups.cend(), copiedGroups[i]) != revisionOffGroups.cend();
+        const bool isOn = !isRevisionBaseStateOff || std::find(revisionOnGroups.cbegin(), revisionOnGroups.cend(), copiedGroups[i]) != revisionOnGroups.cend();
+        if (isOff || !isOn)
         {
             hiddenGroups.push_back(newGroup);
         }
@@ -885,9 +981,17 @@ PDFSheetReplaceResult PDFSheetReplace::replaceImpl(const PDFSheetReplacePairs& p
             }
         }
 
+        // Array of the page is used instead of the annotations of the page, which are empty,
+        // when an annotation is written directly in the array - all of them would be lost
         std::vector<PDFObjectReference> markups;
-        for (const PDFObjectReference& annotationReference : page->getAnnotations())
+        for (const PDFObject& annotation : PDFSheetReplaceHelper::getArrayItems(storage, pageDictionary->get("Annots")))
         {
+            if (!annotation.isReference() && !annotation.isDictionary())
+            {
+                continue;
+            }
+
+            const PDFObjectReference annotationReference = annotation.isReference() ? annotation.getReference() : builder->addObject(annotation);
             const PDFDictionary* annotationDictionary = storage->getDictionaryFromObject(PDFObject::createReference(annotationReference));
             if (annotationDictionary && isDrawingAnnotation(storage, annotationDictionary))
             {
@@ -982,6 +1086,17 @@ PDFSheetReplaceResult PDFSheetReplace::replaceImpl(const PDFSheetReplacePairs& p
         result.errorMessage = tr("No sheet was replaced.");
         return result;
     }
+
+    // Changed areas found by the earlier replacements follow the drawing too
+    std::map<PDFObjectReference, QTransform> transforms;
+    for (const PDFSheetReplacePageResult& pageResult : result.pages)
+    {
+        if (pageResult.isSuccess() && !PDFSheetReplaceHelper::isIdentity(pageResult.transform))
+        {
+            transforms[catalog->getPage(pageResult.pageIndex)->getPageReference()] = pageResult.transform;
+        }
+    }
+    PDFRevisionChanges::transformChangedAreas(builder, transforms);
 
     // 5) Takeoff before the replacement, so the quantity changes can be reported
     if (m_settings.recordBaseline)

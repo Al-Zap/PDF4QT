@@ -47,6 +47,7 @@
 
 #include <QMenu>
 #include <QComboBox>
+#include <QKeyEvent>
 #include <QToolButton>
 #include <QLabel>
 #include <QAction>
@@ -135,6 +136,7 @@ PDFSidebarWidget::PDFSidebarWidget(pdf::PDFDrawWidgetProxy* proxy,
         connect(m_outlineTreeModel, &pdf::PDFOutlineTreeItemModel::rowsMoved, this, &PDFSidebarWidget::onOutlineItemsChanged);
 
         createOutlineActions();
+        ui->outlineTreeView->installEventFilter(this);
         connect(ui->outlineTreeView->selectionModel(), &QItemSelectionModel::currentChanged, this, &PDFSidebarWidget::updateOutlineActions);
         connect(ui->outlineTreeView->itemDelegate(), &QAbstractItemDelegate::closeEditor, this, &PDFSidebarWidget::onOutlineItemEditorClosed);
         connect(m_outlineTreeModel, &pdf::PDFOutlineTreeItemModel::modelAboutToBeReset, this, &PDFSidebarWidget::onOutlineModelAboutToBeReset);
@@ -941,13 +943,13 @@ void PDFSidebarWidget::updateSignatures(const std::vector<pdf::PDFSignatureVerif
 
                 if (notValidBefore.isValid())
                 {
-                    QTreeWidgetItem* item = new QTreeWidgetItem(certRoot, QStringList(QString("Valid from: %2").arg(QLocale::system().toString(notValidBefore, QLocale::ShortFormat))));
+                    QTreeWidgetItem* item = new QTreeWidgetItem(certRoot, QStringList(tr("Valid from: %1").arg(QLocale::system().toString(notValidBefore, QLocale::ShortFormat))));
                     item->setIcon(0, infoIcon);
                 }
 
                 if (notValidAfter.isValid())
                 {
-                    QTreeWidgetItem* item = new QTreeWidgetItem(certRoot, QStringList(QString("Valid to: %2").arg(QLocale::system().toString(notValidAfter, QLocale::ShortFormat))));
+                    QTreeWidgetItem* item = new QTreeWidgetItem(certRoot, QStringList(tr("Valid to: %1").arg(QLocale::system().toString(notValidAfter, QLocale::ShortFormat))));
                     item->setIcon(0, infoIcon);
                 }
 
@@ -1493,6 +1495,7 @@ void PDFSidebarWidget::createOutlineActions()
         QAction* action = new QAction(text, this);
         action->setObjectName(objectName);
         action->setProperty(OUTLINE_ACTION_CATEGORY_PROPERTY, tr("Outline"));
+        action->setProperty("pdf4qtShortcutScope", "outline");
         action->setShortcutContext(Qt::WidgetWithChildrenShortcut);
         ui->outlineTreeView->addAction(action);
         connect(action, &QAction::triggered, this, slot);
@@ -1514,6 +1517,7 @@ void PDFSidebarWidget::createOutlineActions()
     m_outlineActionInsert->setIcon(QIcon(":/resources/outline.svg"));
     m_outlineActionInsert->setShortcut(QKeySequence("Ctrl+B"));
     m_outlineActionInsert->setShortcutContext(Qt::WindowShortcut);
+    m_outlineActionInsert->setProperty("pdf4qtShortcutScope", QVariant());
     m_outlineActionInsert->setToolTip(tr("Create a new outline item pointing to the current page and start editing its title."));
 
     m_outlineActionMoveUp = createAction("actionOutlineMoveUp", tr("Move Up"), &PDFSidebarWidget::onOutlineActionMoveUp);
@@ -1561,6 +1565,33 @@ void PDFSidebarWidget::createOutlineActions()
 
     m_outlineActionInheritZoom = createAction("actionOutlineInheritZoom", tr("Inherit Zoom"), &PDFSidebarWidget::onOutlineActionInheritZoom);
     m_outlineActionInheritZoomForAllChapters = createAction("actionOutlineInheritZoomForAllChapters", tr("Inherit Zoom for All Chapters"), &PDFSidebarWidget::onOutlineActionInheritZoomForAllChapters);
+}
+
+bool PDFSidebarWidget::eventFilter(QObject* watched, QEvent* event)
+{
+    if (watched == ui->outlineTreeView && ui->outlineTreeView->hasFocus() &&
+        (event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress))
+    {
+        // A key of the bookmarks can be a key of the window too (Alt + Left moves a bookmark
+        // and goes to the previous view), Qt then starts neither of the commands. The command
+        // of the bookmarks wins, when the bookmarks have the focus.
+        QKeyEvent* keyEvent = static_cast<QKeyEvent*>(event);
+        const QKeySequence sequence(QKeyCombination(keyEvent->modifiers() & ~Qt::KeypadModifier, Qt::Key(keyEvent->key())));
+        for (QAction* action : m_outlineActions)
+        {
+            if (action->isEnabled() && action->shortcutContext() == Qt::WidgetWithChildrenShortcut && action->shortcuts().contains(sequence))
+            {
+                if (event->type() == QEvent::KeyPress)
+                {
+                    action->trigger();
+                }
+                event->accept();
+                return true;
+            }
+        }
+    }
+
+    return QWidget::eventFilter(watched, event);
 }
 
 std::vector<QAction*> PDFSidebarWidget::getOutlineActions() const

@@ -203,7 +203,13 @@ void PDFWidgetTool::setDocument(const PDFModifiedDocument& document)
             }
 
             discardPendingInput();
-            setActive(false);
+
+            // A mode of the view (Pan) does not hold anything of the old document. If undo
+            // or a page command stopped it, the next drag would move a markup.
+            if (!isPersistentMode() || !document)
+            {
+                setActive(false);
+            }
         }
 
         m_document = document;
@@ -846,19 +852,21 @@ void PDFFindTextTool::performSearch()
     }
 
     clearResults();
-    m_parameters.isSearchFinished = true;
 
     if (m_parameters.phrase.isEmpty())
     {
+        m_parameters.isSearchFinished = true;
         return;
     }
 
     PDFAsynchronousTextLayoutCompiler* compiler = getProxy()->getTextLayoutCompiler();
     if (!compiler->isTextLayoutReady())
     {
-        // Text layout is not ready yet
+        // Text layout is not ready yet, the search is performed, when it is
         return;
     }
+
+    m_parameters.isSearchFinished = true;
 
     // Prepare string to search
     QString expression = m_parameters.phrase;
@@ -866,11 +874,12 @@ void PDFFindTextTool::performSearch()
     bool useRegularExpression = false;
     if (m_parameters.isWholeWordsOnly)
     {
-        expression = QString("\\b%1\\b").arg(QRegularExpression::escape(expression));
+        expression = pdf::PDFTextFlow::createWholeWordsExpression(QRegularExpression::escape(expression));
         useRegularExpression = true;
     }
 
-    pdf::PDFTextFlow::FlowFlags flowFlags = pdf::PDFTextFlow::SeparateBlocks;
+    // Words divided by a soft hyphen at the end of the line are found as one word
+    const pdf::PDFTextFlow::FlowFlags flowFlags(pdf::PDFTextFlow::SeparateBlocks | pdf::PDFTextFlow::RemoveSoftHyphen | pdf::PDFTextFlow::ExpandLigatures);
 
     const pdf::PDFTextLayoutStorage* textLayoutStorage = compiler->getTextLayoutStorage();
     if (!useRegularExpression)
@@ -1011,6 +1020,7 @@ PDFSelectTextTool::PDFSelectTextTool(PDFDrawWidgetProxy* proxy, QAction* action,
     connect(copyTextAction, &QAction::triggered, this, &PDFSelectTextTool::onActionCopyText);
     connect(selectAllAction, &QAction::triggered, this, &PDFSelectTextTool::onActionSelectAll);
     connect(deselectAction, &QAction::triggered, this, &PDFSelectTextTool::onActionDeselect);
+    connect(getProxy()->getTextLayoutCompiler(), &PDFAsynchronousTextLayoutCompiler::textLayoutChanged, this, &PDFSelectTextTool::onTextLayoutChanged);
 
     updateActions();
 }
@@ -1049,6 +1059,7 @@ void PDFSelectTextTool::mousePressEvent(QWidget* widget, QMouseEvent* event)
             m_selectionInfo = SelectionInfo();
         }
 
+        m_isSelectAllRequested = false;
         setSelection(pdf::PDFTextSelection());
         updateCursor();
     }
@@ -1130,6 +1141,7 @@ void PDFSelectTextTool::setActiveImpl(bool active)
     else
     {
         // Just clear the text selection
+        m_isSelectAllRequested = false;
         setSelection(PDFTextSelection());
     }
 }
@@ -1213,7 +1225,27 @@ void PDFSelectTextTool::onActionSelectAll()
 {
     if (isActive())
     {
-        setSelection(getProxy()->getTextLayoutCompiler()->getTextSelectionAll(Qt::yellow));
+        // The text of a large document is being read for a while after it is opened,
+        // everything is selected, when the text is ready
+        PDFAsynchronousTextLayoutCompiler* compiler = getProxy()->getTextLayoutCompiler();
+        m_isSelectAllRequested = !compiler->isTextLayoutReady();
+
+        if (m_isSelectAllRequested)
+        {
+            compiler->makeTextLayout();
+        }
+        else
+        {
+            setSelection(compiler->getTextSelectionAll(Qt::yellow));
+        }
+    }
+}
+
+void PDFSelectTextTool::onTextLayoutChanged()
+{
+    if (m_isSelectAllRequested)
+    {
+        onActionSelectAll();
     }
 }
 
@@ -1221,6 +1253,7 @@ void PDFSelectTextTool::onActionDeselect()
 {
     if (isActive())
     {
+        m_isSelectAllRequested = false;
         setSelection(pdf::PDFTextSelection());
     }
 }
@@ -1250,6 +1283,7 @@ PDFToolManager::PDFToolManager(PDFDrawWidgetProxy* proxy, Actions actions, QObje
     m_predefinedTools[ScreenshotTool] = new PDFScreenshotTool(proxy, actions.screenshotToolAction, this);
     m_predefinedTools[ExtractImageTool] = new PDFExtractImageTool(proxy, actions.extractImageAction, this);
     m_predefinedTools[ZoomBoxTool] = new PDFZoomBoxTool(proxy, actions.zoomBoxAction, this);
+    m_predefinedTools[PanTool] = new PDFPanTool(proxy, actions.panAction, this);
 
     for (PDFWidgetTool* tool : m_predefinedTools)
     {
@@ -1290,6 +1324,12 @@ void PDFToolManager::pickPage(std::function<void (PDFInteger)> callback)
 
 void PDFToolManager::setDocument(const PDFModifiedDocument& document)
 {
+    if (!document)
+    {
+        // The document is closed, there is nothing to pan after the active tool
+        m_isPanRestored = false;
+    }
+
     for (PDFWidgetTool* tool : m_tools)
     {
         tool->setDocument(document);
@@ -1307,17 +1347,57 @@ void PDFToolManager::commitPendingInput()
 void PDFToolManager::setActiveTool(PDFWidgetTool* tool)
 {
     PDFWidgetTool* activeTool = getActiveTool();
+
+    // The flag is cleared first, Pan does not start between the two tools
+    const bool isPanRestored = isPanContinuedAfter(tool, activeTool);
+    m_isPanRestored = false;
+
     if (activeTool && activeTool != tool)
     {
         activeTool->setActive(false);
     }
 
-    Q_ASSERT(!getActiveTool());
+    Q_ASSERT(!getActiveTool() || getActiveTool() == tool);
 
     if (tool)
     {
         tool->setActive(true);
     }
+
+    m_isPanRestored = isPanRestored;
+}
+
+bool PDFToolManager::isPanContinuedAfter(const PDFWidgetTool* tool, const PDFWidgetTool* activeTool) const
+{
+    if (!tool || !activeTool)
+    {
+        return false;
+    }
+
+    auto isViewTool = [this](const PDFWidgetTool* testedTool)
+    {
+        return testedTool == m_predefinedTools[ZoomBoxTool] ||
+               testedTool == m_predefinedTools[FindTextTool] ||
+               testedTool == m_predefinedTools[MagnifierTool];
+    };
+
+    return isViewTool(tool) && (activeTool == m_predefinedTools[PanTool] || (isViewTool(activeTool) && m_isPanRestored));
+}
+
+bool PDFToolManager::hasPanTool() const
+{
+    return m_predefinedTools[PanTool]->getAction();
+}
+
+bool PDFToolManager::isPanActive() const
+{
+    return m_predefinedTools[PanTool]->isActive();
+}
+
+bool PDFToolManager::isWorkingToolActive() const
+{
+    const PDFWidgetTool* activeTool = getActiveTool();
+    return activeTool && !activeTool->isPersistentMode();
 }
 
 PDFWidgetTool* PDFToolManager::getActiveTool() const
@@ -1465,7 +1545,10 @@ void PDFToolManager::onToolActivityChanged(bool active)
         {
             if (currentTool->isActive() && currentTool != tool)
             {
+                const bool isPanRestored = isPanContinuedAfter(tool, currentTool);
+                m_isPanRestored = false;
                 currentTool->setActive(false);
+                m_isPanRestored = isPanRestored;
             }
         }
     }
@@ -1480,6 +1563,15 @@ void PDFToolManager::onToolActivityChanged(bool active)
         {
             m_pickPageCallback = nullptr;
         }
+
+        if (m_isPanRestored)
+        {
+            m_isPanRestored = false;
+            if (!getActiveTool())
+            {
+                m_predefinedTools[PanTool]->setActive(true);
+            }
+        }
     }
 
     Q_EMIT activeToolChanged();
@@ -1491,6 +1583,11 @@ void PDFToolManager::onToolActionTriggered(bool checked)
     if (checked)
     {
         setActiveTool(tool);
+    }
+    else if (tool->isPersistentMode() && tool->isActive())
+    {
+        // The mode is left by Esc or by another tool, not by a second click on its button
+        tool->getAction()->setChecked(true);
     }
     else
     {
@@ -2489,6 +2586,29 @@ void PDFZoomBoxTool::onRectanglePicked(PDFInteger pageIndex, QRectF pageRectangl
     }
 }
 
+PDFPanTool::PDFPanTool(PDFDrawWidgetProxy* proxy, QAction* action, QObject* parent) :
+    BaseClass(proxy, action, parent)
+{
+
+}
+
+void PDFPanTool::setActiveImpl(bool active)
+{
+    BaseClass::setActiveImpl(active);
+
+    if (active)
+    {
+        // The markups get no mouse events in this mode, so a markup, which is under the
+        // cursor now, must not stay there for the keyboard (Delete)
+        if (PDFWidgetAnnotationManager* annotationManager = getProxy()->getAnnotationManager())
+        {
+            annotationManager->cancelMouseInput();
+        }
+
+        Q_EMIT messageDisplayRequest(tr("Pan: drag the sheet to move it, nothing on it can be selected or moved by the mouse. Press Esc or click Select to work with the markups."), 8000);
+    }
+}
+
 PDFLevelPageTool::PDFLevelPageTool(PDFDrawWidgetProxy* proxy, QAction* action, QObject* parent) :
     BaseClass(proxy, action, parent),
     m_pickTool(nullptr)
@@ -2869,7 +2989,11 @@ PDFTextTable PDFSelectTableTool::createTable()
             cell.column = columnIndex;
             cell.rectangle = QRectF(left, top, width, height);
 
-            PDFTextSelection textSelection = m_textLayout.createTextSelection(m_pageIndex, cell.rectangle.bottomLeft(), cell.rectangle.topRight(), Qt::yellow, true);
+            // Text is selected from the displayed top left corner of the cell to the bottom right one
+            const bool isSideways = m_rotation == PageRotation::Rotate90 || m_rotation == PageRotation::Rotate270;
+            const QPointF startPoint = isSideways ? cell.rectangle.topLeft() : cell.rectangle.bottomLeft();
+            const QPointF endPoint = isSideways ? cell.rectangle.bottomRight() : cell.rectangle.topRight();
+            PDFTextSelection textSelection = m_textLayout.createTextSelection(m_pageIndex, startPoint, endPoint, Qt::yellow, true);
             cell.text = m_textLayout.getTextFromSelection(textSelection, m_pageIndex).trimmed();
             cell.text = cell.text.simplified();
 
@@ -2877,19 +3001,19 @@ PDFTextTable PDFSelectTableTool::createTable()
         }
     }
 
-    switch (m_rotation)
+    // Rows and columns are ordered as they are displayed (from the top left corner)
+    const bool isRowReversed = m_rotation == PageRotation::None || m_rotation == PageRotation::Rotate270;
+    const bool isColumnReversed = m_rotation == PageRotation::Rotate180 || m_rotation == PageRotation::Rotate270;
+    for (TableCell& cell : tableCells)
     {
-        case PageRotation::None:
+        if (isRowReversed)
         {
-            for (TableCell& cell : tableCells)
-            {
-                cell.row = verticalBreaks.size() - cell.row;
-            }
-            break;
+            cell.row = verticalBreaks.size() - cell.row;
         }
-
-        default:
-            break;
+        if (isColumnReversed)
+        {
+            cell.column = horizontalBreaks.size() - cell.column;
+        }
     }
 
     if (m_isTransposed)

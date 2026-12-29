@@ -135,6 +135,10 @@ void PDFFormFieldValuePainter::draw(const PDFFormManager* formManager, const PDF
     {
         style.alignment = textField->getAlignment();
     }
+    else if (choiceField)
+    {
+        style.alignment = choiceField->getEffectiveAlignment(style.alignment);
+    }
 
     if (defaultAppearance.getFontColor().isValid())
     {
@@ -727,6 +731,29 @@ PDFFormFieldPointer PDFFormField::parseImpl(const PDFObjectStorage* storage, PDF
             formFieldChoice->m_topIndex = loader.readIntegerFromDictionary(fieldDictionary, "TI", 0);
             formFieldChoice->m_selection = fieldDictionary->get("I");
 
+            // Alignment is inherited from the parent field, as in the text field
+            if (const PDFFormFieldChoice* parentChoiceField = dynamic_cast<const PDFFormFieldChoice*>(parentField))
+            {
+                formFieldChoice->m_alignment = parentChoiceField->m_alignment;
+            }
+            switch (loader.readIntegerFromDictionary(fieldDictionary, "Q", -1))
+            {
+                case 0:
+                    formFieldChoice->m_alignment = Qt::AlignLeft;
+                    break;
+
+                case 1:
+                    formFieldChoice->m_alignment = Qt::AlignHCenter;
+                    break;
+
+                case 2:
+                    formFieldChoice->m_alignment = Qt::AlignRight;
+                    break;
+
+                default:
+                    break;
+            }
+
             // Default appearance is inherited from the parent field, as in the text field
             if (const PDFFormFieldChoice* parentChoiceField = dynamic_cast<const PDFFormFieldChoice*>(parentField))
             {
@@ -1004,7 +1031,7 @@ void PDFFormFieldButton::resetValue(const ResetValueParameters& parameters)
     builder->setFormFieldValue(getSelfReference(), defaultValue);
 
     PDFDocumentDataLoaderDecorator loader(parameters.formManager->getDocument());
-    QByteArray defaultState = loader.readString(defaultValue);
+    const QByteArray defaultState = loader.readName(defaultValue);
 
     for (const PDFFormWidget& formWidget : getWidgets())
     {
@@ -1824,8 +1851,14 @@ void PDFFormManager::performResetAction(const PDFActionResetForm* action)
 
         // Akceptujeme form field dle daného filtru?
         bool accept = false;
-        bool isInFieldList = std::find(fieldList.fieldReferences.cbegin(), fieldList.fieldReferences.cend(), formField->getSelfReference()) != fieldList.fieldReferences.cend() ||
-                             fieldList.qualifiedNames.contains(formField->getName(PDFFormField::NameType::FullyQualified));
+        bool isInFieldList = false;
+
+        // A field of the list, which is not terminal, means all its descendants
+        for (const PDFFormField* listedField = formField; listedField && !isInFieldList; listedField = listedField->getParentField())
+        {
+            isInFieldList = std::find(fieldList.fieldReferences.cbegin(), fieldList.fieldReferences.cend(), listedField->getSelfReference()) != fieldList.fieldReferences.cend() ||
+                            fieldList.qualifiedNames.contains(listedField->getName(PDFFormField::NameType::FullyQualified));
+        }
         switch (action->getFieldScope())
         {
             case PDFFormAction::FieldScope::All:
@@ -1906,6 +1939,25 @@ void PDFFormFieldText::resetValue(const ResetValueParameters& parameters)
         builder->updateAnnotationAppearanceStreams(formWidget.getWidget());
         parameters.modifier->markAnnotationsChanged();
     }
+}
+
+int PDFFormFieldChoice::findOption(const QString& value) const
+{
+    if (value.isEmpty())
+    {
+        return -1;
+    }
+
+    for (const auto text : { &Option::exportString, &Option::userString })
+    {
+        auto it = std::find_if(m_options.cbegin(), m_options.cend(), [&value, text](const Option& option) { return option.*text == value; });
+        if (it != m_options.cend())
+        {
+            return int(std::distance(m_options.cbegin(), it));
+        }
+    }
+
+    return -1;
 }
 
 bool PDFFormFieldChoice::setValue(const SetValueParameters& parameters)

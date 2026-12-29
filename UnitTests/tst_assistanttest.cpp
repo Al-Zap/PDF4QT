@@ -311,6 +311,7 @@ private slots:
     void refusal();
     void stopRequest();
     void widgetSetupAndChat();
+    void widgetSettingsAreShared();
     void widgetLinks();
 
 private:
@@ -1015,6 +1016,32 @@ void AssistantTest::widgetSetupAndChat()
     QVERIFY(!widget.getSettings().isReady());
     QVERIFY(PDFAssistantSettings::load().apiKey.isEmpty());
     QVERIFY(!PDFAssistantSettings::load().enabled);
+}
+
+void AssistantTest::widgetSettingsAreShared()
+{
+    // Each document in the tabs has its own panel, the settings belong to all of them
+    pdfviewer::PDFAssistantWidget first(nullptr, nullptr);
+    pdfviewer::PDFAssistantWidget second(nullptr, nullptr);
+    first.setSettings(PDFAssistantSettings());
+    second.setSettings(PDFAssistantSettings());
+
+    first.findChild<QLineEdit*>("assistantApiKeyEdit")->setText("sk-ant-shared");
+    first.findChild<QCheckBox*>("assistantConsentCheck")->setChecked(true);
+    first.findChild<QPushButton*>("assistantEnableButton")->click();
+    QVERIFY(first.getSettings().isReady());
+    QVERIFY(second.getSettings().isReady());
+    QCOMPARE(second.getSettings().apiKey, QString("sk-ant-shared"));
+    QCOMPARE(second.findChild<QStackedWidget*>()->currentWidget()->objectName(), QString("assistantChatPage"));
+
+    // Turned off in one panel: the key is not used by the other one any more
+    second.findChild<QPushButton*>("assistantSettingsButton")->click();
+    second.findChild<QPushButton*>("assistantTurnOffButton")->click();
+    QVERIFY(!second.getSettings().isReady());
+    QVERIFY(!first.getSettings().isReady());
+    QVERIFY(first.getSettings().apiKey.isEmpty());
+    QVERIFY(first.findChild<QLineEdit*>("assistantApiKeyEdit")->text().isEmpty());
+    QCOMPARE(first.findChild<QStackedWidget*>()->currentWidget()->objectName(), QString("assistantSetupPage"));
 }
 
 void AssistantTest::widgetLinks()

@@ -263,6 +263,24 @@ void MeasureTest::test_number_format_array_feet_inches()
     // 3.5 ft is 3 ft and 6 in
     QCOMPARE(pdf::PDFNumberFormat::format(formats, 3.5), QString("3 ft 6 in"));
 
+    // Inches rounded up to a whole foot are added to the feet
+    QCOMPARE(pdf::PDFNumberFormat::format(formats, 99.99), QString("100 ft 0 in"));
+    QCOMPARE(pdf::PDFNumberFormat::format(formats, 99.95), QString("99 ft 11 in"));
+    QCOMPARE(pdf::PDFNumberFormat::format(formats, 1.0 / 3.0 * 3.0), QString("1 ft 0 in"));
+    QCOMPARE(pdf::PDFNumberFormat::format(formats, 0.0), QString("0 ft 0 in"));
+
+    // The same with fractions, whole and truncated inches
+    array = createArray({ createNumberFormat("ft", 1.0, "T"), createNumberFormat("in", 12.0, "F", 16) });
+    formats = pdf::PDFNumberFormat::parseArray(&storage, array);
+    QCOMPARE(pdf::PDFNumberFormat::format(formats, 99.999), QString("100 ft 0 in"));
+    QCOMPARE(pdf::PDFNumberFormat::format(formats, 12.0 + 6.5 / 12.0), QString("12 ft 6 1/2 in"));
+    array = createArray({ createNumberFormat("ft", 1.0, "T"), createNumberFormat("in", 12.0, "R") });
+    formats = pdf::PDFNumberFormat::parseArray(&storage, array);
+    QCOMPARE(pdf::PDFNumberFormat::format(formats, 99.99), QString("100 ft 0 in"));
+    array = createArray({ createNumberFormat("ft", 1.0, "T"), createNumberFormat("in", 12.0, "T") });
+    formats = pdf::PDFNumberFormat::parseArray(&storage, array);
+    QCOMPARE(pdf::PDFNumberFormat::format(formats, 99.99), QString("99 ft 11 in"));
+
     // A single dictionary instead of an array must be tolerated
     formats = pdf::PDFNumberFormat::parseArray(&storage, createNumberFormat("ft", 1.0, "D", 1));
     QCOMPARE(formats.size(), size_t(1));
@@ -693,6 +711,23 @@ void MeasureTest::test_viewport_rotated_page()
     QCOMPARE(pdf::PDFViewport::getUserSpaceBoundingBox(QRectF(0, 0, 2592, 1728), page270, pdf::PageRotation::None), QRectF(0, 0, 2592, 1728));
     QCOMPARE(pdf::PDFViewport::getUserSpaceBoundingBox(QRectF(0, 0, 3000, 3000), page270, pdf::PageRotation::Rotate270), QRectF(0, 0, 3000, 3000));
 
+    // Boxes written into the file: only a box reaching out of the page, which would be
+    // taken for a box in the displayed orientation, is clipped to the page
+    QCOMPARE(pdf::PDFViewport::getStoredBoundingBox(QRectF(100, 100, 500, 500), page270, pdf::PageRotation::Rotate270), QRectF(100, 100, 500, 500));
+    QCOMPARE(pdf::PDFViewport::getStoredBoundingBox(QRectF(0, 0, 2592, 1728), page270, pdf::PageRotation::None), QRectF(0, 0, 2592, 1728));
+    QCOMPARE(pdf::PDFViewport::getStoredBoundingBox(QRectF(0, 0, 2592, 1728), page270, pdf::PageRotation::Rotate270), QRectF(0, 0, 1728, 1728));
+
+    // The page is turned: the boxes are converted to the user space of the page
+    pdf::PDFDocumentBuilder rotatedBuilder(&document);
+    pdf::PDFViewport::updateViewportsOfChangedPage(&rotatedBuilder, page, page270, pdf::PageRotation::Rotate270, page270, pdf::PageRotation::None);
+    rotatedBuilder.setPageRotation(page, pdf::PageRotation::None);
+    const pdf::PDFDocument turned = rotatedBuilder.build();
+    const std::vector<pdf::PDFViewport> turnedViewports = pdf::PDFViewport::parseViewports(&turned.getStorage(), turned.getCatalog()->getPage(0));
+    QCOMPARE(turnedViewports.size(), size_t(2));
+    QCOMPARE(turnedViewports[0].getName(), QString("Drawing"));
+    QCOMPARE(turnedViewports[0].getBoundingBox(), QRectF(0, 0, 1728, 2592));
+    QVERIFY(turnedViewports[0].getMeasure().isValid());
+    QCOMPARE(turnedViewports[1].getBoundingBox(), QRectF(0, 0, 1727, 2592));
 }
 
 QTEST_APPLESS_MAIN(MeasureTest)

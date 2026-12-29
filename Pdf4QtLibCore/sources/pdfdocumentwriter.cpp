@@ -126,8 +126,11 @@ void PDFWriteObjectVisitor::visitString(PDFStringRef string)
     QByteArray data = string.getString();
     if (data.indexOf('(') != -1 ||
         data.indexOf(')') != -1 ||
-        data.indexOf('\\') != -1)
+        data.indexOf('\\') != -1 ||
+        data.indexOf('\r') != -1)
     {
+        // A carriage return in a literal string is read as a line feed by other
+        // applications, which damages unicode texts and encrypted strings.
         m_device->write("<");
         m_device->write(data.toHex());
         m_device->write(">");
@@ -148,7 +151,8 @@ void PDFWriteObjectVisitor::writeName(const QByteArray& string)
 
     for (const char character : string)
     {
-        if (PDFLexicalAnalyzer::isRegular(character))
+        // Character '#' starts a hexadecimal code, so it must be written as a code too
+        if (character != '#' && PDFLexicalAnalyzer::isRegular(character))
         {
             m_device->write(&character, 1);
         }
@@ -303,6 +307,10 @@ PDFOperationResult PDFDocumentWriter::write(QIODevice* device, const PDFDocument
 
     // Write header
     PDFVersion version = document->getInfo()->version;
+    if (!version.isValid())
+    {
+        version = PDFVersion(1, 7);
+    }
     device->write(QString("%PDF-%1.%2").arg(version.major).arg(version.minor).toLatin1());
     writeCRLF(device);
     device->write("% PDF producer: ");
@@ -477,6 +485,8 @@ bool PDFDocumentWriter::findLastCrossReferenceSection(const QByteArray& data, PD
 
 PDFOperationResult PDFDocumentWriter::writeIncrementalUpdate(QIODevice* device, const QByteArray& originalData, const PDFDocument* document)
 {
+    m_isEncryptionChanged = false;
+
     if (!device->isWritable())
     {
         return tr("Device is not writable.");
@@ -484,10 +494,24 @@ PDFOperationResult PDFDocumentWriter::writeIncrementalUpdate(QIODevice* device, 
 
     // The original document is parsed again from its data, because the document
     // being written can be derived from an edited version of it - the objects are
-    // compared with what is really stored in the data.
+    // compared with what is really stored in the data. The document is already
+    // opened, so its password is not needed again.
+    const PDFSecurityHandler* securityHandler = document->getStorage().getSecurityHandler();
     PDFDocumentReader reader(nullptr, nullptr, false, false);
+    reader.setAuthorizedSecurityHandler(securityHandler);
     const PDFDocument originalDocument = reader.readFromBuffer(originalData);
-    if (reader.getReadingResult() != PDFDocumentReader::Result::OK)
+    const bool isOriginalRead = reader.getReadingResult() == PDFDocumentReader::Result::OK;
+
+    // The unchanged objects stay encrypted by the original key, so they
+    // could not be read, if the encryption were changed by the update.
+    const PDFSecurityHandler* originalSecurityHandler = isOriginalRead ? originalDocument.getStorage().getSecurityHandler() : reader.getUnauthorizedSecurityHandler();
+    if (securityHandler && originalSecurityHandler && !securityHandler->hasSameEncryption(*originalSecurityHandler))
+    {
+        m_isEncryptionChanged = true;
+        return tr("The encryption of the document was changed, so the original document cannot be updated incrementally.");
+    }
+
+    if (!isOriginalRead)
     {
         return tr("Original document cannot be read, so it cannot be updated incrementally.");
     }

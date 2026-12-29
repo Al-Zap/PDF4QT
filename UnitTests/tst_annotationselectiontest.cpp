@@ -33,6 +33,7 @@
 #include "pdfobjecteditormodel.h"
 #include "pdffile.h"
 #include "pdfmarkupattachments.h"
+#include "pdfsequence.h"
 
 #include <QtTest>
 #include <QAction>
@@ -149,6 +150,7 @@ private slots:
     void copyToSmallerPage();
     void copyBetweenSheetsOfDifferentScale();
     void groupedMarkupsAreCopiedOnce();
+    void copiedTagsCountUp();
 
 private:
     QTemporaryDir m_settingsDirectory;
@@ -1840,9 +1842,15 @@ void AnnotationSelectionTest::pointSnapsToOtherAnnotation()
     QVERIFY(std::abs(vertices[4] - corner.x()) < 0.01);
     QVERIFY(std::abs(vertices[5] - corner.y()) < 0.01);
 
-    // Ctrl disables the snapping
+    // Ctrl disables the snapping. The point is dragged away and returned near to its place,
+    // a move by a few pixels alone is a slip of the mouse during a click.
     fixture.annotations.setSelectedAnnotations({ polygon });
     QVERIFY(fixture.press(fixture.device(corner)));
+    QVERIFY(fixture.move(fixture.device(corner + QPointF(1.5, -1.5)), Qt::ControlModifier));
+    QVERIFY(fixture.release(fixture.device(corner + QPointF(1.5, -1.5)), Qt::ControlModifier));
+    QCOMPARE(fixture.modificationCount, 1);
+    QVERIFY(fixture.press(fixture.device(corner)));
+    QVERIFY(fixture.move(fixture.device(corner + QPointF(20.0, -20.0)), Qt::ControlModifier));
     QVERIFY(fixture.move(fixture.device(corner + QPointF(1.5, -1.5)), Qt::ControlModifier));
     QVERIFY(fixture.release(fixture.device(corner + QPointF(1.5, -1.5)), Qt::ControlModifier));
 
@@ -3400,6 +3408,46 @@ void AnnotationSelectionTest::groupedMarkupsAreCopiedOnce()
     {
         return SelectionFixture::fuzzyCompare(fixture.rectangle(annotation), secondRectangle.translated(0, 60), 0.01);
     }));
+}
+
+void AnnotationSelectionTest::copiedTagsCountUp()
+{
+    // The tags offered to a new user are used, not the file of the user
+    QStandardPaths::setTestModeEnabled(true);
+    QFile::remove(PDFSequenceLibrary::getDefaultFileName());
+    const PDFSequence sequence = PDFSequenceLibrary::load().front();
+
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 300, 300));
+    builder.appendPage(QRectF(0, 0, 300, 300));
+    const PDFObjectReference tag = PDFSequenceLibrary::createAnnotation(&builder, page, QPointF(100, 100), sequence, sequence.start, "Gremlin");
+    SelectionFixture fixture(builder.build());
+
+    auto getNumbers = [&fixture, &sequence]()
+    {
+        std::vector<PDFInteger> numbers;
+        for (const PDFSequenceLibrary::Tag& item : PDFSequenceLibrary::findTags(fixture.document.data(), sequence.id))
+        {
+            numbers.push_back(item.number - sequence.start);
+        }
+        return numbers;
+    };
+
+    // Copy command, copy and paste, copy to another sheet
+    fixture.annotations.setSelectedAnnotations({ tag });
+    QVERIFY(fixture.annotations.transformSelection(0, QTransform::fromTranslate(50, 0), true));
+    QCOMPARE(getNumbers(), std::vector<PDFInteger>({ 0, 1 }));
+    fixture.annotations.copySelectedAnnotations();
+    fixture.annotations.pasteAnnotations(fixture.device(QPointF(200, 200)));
+    QCOMPARE(getNumbers(), std::vector<PDFInteger>({ 0, 1, 2 }));
+    fixture.annotations.setSelectedAnnotations({ tag });
+    fixture.annotations.copySelectedAnnotationsToPages({ 1 });
+    QCOMPARE(getNumbers(), std::vector<PDFInteger>({ 0, 1, 2, 3 }));
+
+    // A moved tag keeps its number
+    fixture.annotations.setSelectedAnnotations({ tag });
+    QVERIFY(fixture.annotations.transformSelection(0, QTransform::fromTranslate(0, 50), false));
+    QCOMPARE(getNumbers(), std::vector<PDFInteger>({ 0, 1, 2, 3 }));
 }
 
 QTEST_MAIN(AnnotationSelectionTest)

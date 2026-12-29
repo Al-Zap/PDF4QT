@@ -642,9 +642,11 @@ void PDFPageContentScene::mouseMoveEvent(QWidget* widget, QMouseEvent* event)
 
         if (!m_manipulator.isManipulationInProgress())
         {
-            QPoint vector = m_mouseGrabInfo.info.widgetMouseCurrentPos - m_mouseGrabInfo.info.widgetMouseStartPos;
-            if (vector.manhattanLength() > QApplication::startDragDistance() ||
-                    m_mouseGrabInfo.info.timer.hasExpired(QApplication::startDragTime()))
+            // A slip of the mouse during a click (also during a slow one) does not move the
+            // content of the page, the same distance is used for the annotations
+            constexpr int MINIMAL_DISTANCE = 8;
+            const QPoint vector = m_mouseGrabInfo.info.widgetMouseCurrentPos - m_mouseGrabInfo.info.widgetMouseStartPos;
+            if (vector.manhattanLength() >= qMax(QApplication::startDragDistance(), MINIMAL_DISTANCE))
             {
                 m_manipulator.startManipulation(pageIndex, m_mouseGrabInfo.info.pagePos, pagePoint, threshold);
             }

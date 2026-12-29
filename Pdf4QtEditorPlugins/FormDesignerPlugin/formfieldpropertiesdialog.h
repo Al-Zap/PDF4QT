@@ -83,6 +83,10 @@ private:
     pdf::PDFObjectReference m_widget;
     pdf::PDFFormFieldDesign m_design;
 
+    // Values shown by the spin boxes for the original design (rounded and limited by them)
+    double m_loadedBorderWidth = 0.0;
+    double m_loadedFontSize = 0.0;
+
     // General
     QLineEdit* m_nameEdit = nullptr;
     QLineEdit* m_tooltipEdit = nullptr;

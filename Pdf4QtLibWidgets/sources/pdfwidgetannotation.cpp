@@ -37,6 +37,7 @@
 #include "pdfcompiler.h"
 #include "pdftextlayout.h"
 #include "pdfvectorsnapshot.h"
+#include "pdfsequence.h"
 #include "pdfsheetreplace.h"
 
 #include <algorithm>
@@ -251,7 +252,7 @@ void PDFWidgetAnnotationManager::shortcutOverrideEvent(QWidget* widget, QKeyEven
 
     // Alt + Left/Right selects the point of the selected annotation, which is edited from the keyboard
     const bool isPointSelectionKey = event->modifiers() == Qt::AltModifier && (event->key() == Qt::Key_Left || event->key() == Qt::Key_Right);
-    if (isPointSelectionKey && getPointEditInfo().isValid())
+    if (isPointSelectionKey && !isPanActive() && getPointEditInfo().isValid())
     {
         event->accept();
         return;
@@ -275,7 +276,21 @@ void PDFWidgetAnnotationManager::keyReleaseEvent(QWidget* widget, QKeyEvent* eve
 bool PDFWidgetAnnotationManager::isToolActive() const
 {
     const PDFToolManager* toolManager = m_proxy->getWidget()->getToolManager();
-    return toolManager && toolManager->getActiveTool();
+    return toolManager && toolManager->isWorkingToolActive();
+}
+
+bool PDFWidgetAnnotationManager::isPanActive() const
+{
+    const PDFToolManager* toolManager = m_proxy->getWidget()->getToolManager();
+    return toolManager && toolManager->isPanActive();
+}
+
+bool PDFWidgetAnnotationManager::isDragDistance(const QPoint& start, const QPoint& current)
+{
+    // The distance of the system can be just a few pixels, which is a slip of
+    // the hand on a high resolution screen
+    constexpr int MINIMAL_DISTANCE = 8;
+    return (current - start).manhattanLength() >= qMax(QApplication::startDragDistance(), MINIMAL_DISTANCE);
 }
 
 bool PDFWidgetAnnotationManager::isModificationAllowed() const
@@ -1175,6 +1190,25 @@ bool PDFWidgetAnnotationManager::canDeleteAnnotation(const PageAnnotation& annot
            isAnnotationDrawEnabled(annotation);
 }
 
+std::vector<PDFWidgetAnnotationManager::EditableAnnotation> PDFWidgetAnnotationManager::getEditableAnnotations(PDFInteger pageIndex) const
+{
+    std::vector<EditableAnnotation> result;
+    if (!m_document || pageIndex < 0 || pageIndex >= PDFInteger(m_document->getCatalog()->getPageCount()))
+    {
+        return result;
+    }
+
+    for (const PageAnnotation& pageAnnotation : getPageAnnotations(pageIndex).annotations)
+    {
+        if (isAnnotationSelectable(pageAnnotation))
+        {
+            result.push_back(EditableAnnotation{ pageAnnotation.annotation, !canTransformAnnotation(pageAnnotation) });
+        }
+    }
+
+    return result;
+}
+
 std::vector<PDFObjectReference> PDFWidgetAnnotationManager::getSelectedAnnotations() const
 {
     std::vector<PDFObjectReference> result;
@@ -1727,7 +1761,7 @@ const PDFAnnotationManager::PageAnnotation* PDFWidgetAnnotationManager::findNext
 
 bool PDFWidgetAnnotationManager::cycleSelectionAt(QPoint widgetPos, bool next)
 {
-    if (!m_document || isToolActive() || m_interaction.type != Interaction::None || m_partEdit != PartEdit::None)
+    if (!m_document || isToolActive() || isPanActive() || m_interaction.type != Interaction::None || m_partEdit != PartEdit::None)
     {
         return false;
     }
@@ -2068,8 +2102,10 @@ void PDFWidgetAnnotationManager::keyPressEvent(QWidget* widget, QKeyEvent* event
         }
     }
 
-    // Points of the selected annotation edited from the keyboard
-    if (handlePointKeys(event))
+    // Points of the selected annotation edited from the keyboard. In the Pan mode,
+    // the arrows move the sheet and nothing is changed by them.
+    const bool isPan = isPanActive();
+    if (!isPan && handlePointKeys(event))
     {
         event->accept();
         return;
@@ -2077,7 +2113,7 @@ void PDFWidgetAnnotationManager::keyPressEvent(QWidget* widget, QKeyEvent* event
 
     // Arrows nudge the selection. The direction is given on the screen, so it must
     // be converted to the page coordinate system (the page can be rotated).
-    if (hasSelection() && event->modifiers().testFlag(Qt::ControlModifier) == false)
+    if (!isPan && hasSelection() && event->modifiers().testFlag(Qt::ControlModifier) == false)
     {
         QPointF deviceDirection;
         switch (event->key())
@@ -2124,6 +2160,12 @@ void PDFWidgetAnnotationManager::keyPressEvent(QWidget* widget, QKeyEvent* event
     {
         deleteSelectedAnnotations();
         event->accept();
+        return;
+    }
+
+    if (isPan)
+    {
+        // The mouse does not point at the annotations
         return;
     }
 
@@ -2342,9 +2384,14 @@ void PDFWidgetAnnotationManager::mousePressEvent(QWidget* widget, QMouseEvent* e
 
             if (!isAnnotationSelected(annotation))
             {
+                // The first press only selects the annotation, it is moved by the next
+                // drag. Otherwise a drag of the sheet started over a markup would move it.
                 selectAnnotation(annotation, !isSelectionModifier);
+                event->accept();
+                return;
             }
-            else if (isSelectionModifier)
+
+            if (isSelectionModifier)
             {
                 // Jakub Melka: the annotation is removed from the selection, when the button is
                 // released - the user can also start to drag the selection (Ctrl + drag copies
@@ -3155,6 +3202,11 @@ bool PDFWidgetAnnotationManager::handleAnnotationDrop(const QMimeData* data, con
         return false;
     }
 
+    if (!isInternal || action == Qt::CopyAction)
+    {
+        PDFSequenceLibrary::renumberCopies(builder, resultAnnotations);
+    }
+
     if (modifier.finalize())
     {
         Q_EMIT documentModified(PDFModifiedDocument(modifier.getDocument(), nullptr, modifier.getFlags()));
@@ -3470,8 +3522,7 @@ void PDFWidgetAnnotationManager::mouseMoveEvent(QWidget* widget, QMouseEvent* ev
 
         if (!m_dragState.isDragging)
         {
-            const int distance = (event->pos() - m_dragState.startDevicePos).manhattanLength();
-            if (distance >= QApplication::startDragDistance())
+            if (isDragDistance(m_dragState.startDevicePos, event->pos()))
             {
                 m_dragState.isDragging = true;
                 startAnnotationDrag(event);
@@ -3678,7 +3729,9 @@ void PDFWidgetAnnotationManager::updateFromMouseEvent(QMouseEvent* event)
                 m_hoveredAnnotation.pageIndex = pageIndex;
                 m_hoveredAnnotation.annotation = pageAnnotation->annotation->getSelfReference();
 
-                if (canTransformAnnotation(*pageAnnotation) && !m_cursor)
+                // An annotation, which is not selected yet, is not moved by a drag
+                const bool isMovedByDrag = isAnnotationSelected(m_hoveredAnnotation.annotation) && !isDown;
+                if (isMovedByDrag && canTransformAnnotation(*pageAnnotation) && !m_cursor)
                 {
                     m_cursor = QCursor(Qt::SizeAllCursor);
                 }
@@ -3766,6 +3819,13 @@ void PDFWidgetAnnotationManager::updateHandleInteraction(const QPoint& devicePos
 {
     m_interaction.currentDevicePosition = devicePosition;
     m_interaction.isSnapped = false;
+
+    // Once the handle is dragged, it can be returned near to its original place
+    m_interaction.isDragged = m_interaction.isDragged || isDragDistance(m_interaction.startDevicePosition, devicePosition);
+    if (!m_interaction.isDragged)
+    {
+        return;
+    }
 
     QPointF position(devicePosition);
     if (m_interaction.handle != Handle::Rotate)
@@ -4214,6 +4274,14 @@ void PDFWidgetAnnotationManager::updatePointInteraction(const QPoint& devicePosi
 
     m_interaction.currentDevicePosition = devicePosition;
     m_interaction.isSnapped = false;
+
+    // Once the point is dragged, it can be returned near to its original place
+    m_interaction.isDragged = m_interaction.isDragged || isDragDistance(m_interaction.startDevicePosition, devicePosition);
+    if (!m_interaction.isDragged)
+    {
+        return;
+    }
+
     QPointF position = m_interaction.deviceToPage.map(QPointF(devicePosition));
 
     // Snapping is disabled by Ctrl. It is not combined with the constrained direction.
@@ -4424,7 +4492,7 @@ void PDFWidgetAnnotationManager::finishInteraction()
 
         case Interaction::Point:
         {
-            if (interaction.currentDevicePosition != interaction.startDevicePosition && !interaction.previewPoints.empty())
+            if (interaction.isDragged && interaction.currentDevicePosition != interaction.startDevicePosition && !interaction.previewPoints.empty())
             {
                 setAnnotationPoints(interaction.pointAnnotation, interaction.previewPoints);
             }
@@ -4500,6 +4568,34 @@ void PDFWidgetAnnotationManager::cancelInteraction()
     m_interaction = InteractionState();
     m_cursor = std::nullopt;
     requestRepaint();
+}
+
+void PDFWidgetAnnotationManager::cancelMouseInput()
+{
+    cancelInteraction();
+    m_dragState = DragState();
+    m_isLinkPressed = false;
+    m_suppressLinkActivationOnRelease = false;
+    m_pendingDeselection = PDFObjectReference();
+    m_hoveredAnnotation = HoveredAnnotation();
+    m_hoveredHandle = Handle::None;
+    m_hoveredPoint = -1;
+    m_activePoint = -1;
+    m_tooltip = QString();
+
+    for (auto& [pageIndex, pageAnnotations] : m_pageAnnotations)
+    {
+        for (PageAnnotation& pageAnnotation : pageAnnotations.annotations)
+        {
+            pageAnnotation.isHovered = false;
+
+            if (pageAnnotation.appearance != PDFAppeareanceStreams::Appearance::Normal)
+            {
+                pageAnnotation.appearance = PDFAppeareanceStreams::Appearance::Normal;
+                pageAnnotation.appearanceStream.dirty();
+            }
+        }
+    }
 }
 
 void PDFWidgetAnnotationManager::transformSelectedAnnotations(PDFInteger pageIndex, const QTransform& transform)
@@ -4636,6 +4732,7 @@ bool PDFWidgetAnnotationManager::transformSelection(PDFInteger pageIndex, const 
     }
 
     bool isModified = false;
+    std::vector<PDFObjectReference> copies;
     for (PDFObjectReference annotation : references)
     {
         if (isCopy)
@@ -4647,6 +4744,7 @@ bool PDFWidgetAnnotationManager::transformSelection(PDFInteger pageIndex, const 
             }
 
             isModified = true;
+            copies.push_back(annotation);
             if (transform.type() != QTransform::TxNone)
             {
                 transformReplies(modifier.getBuilder(), pageReference, annotation, transform);
@@ -4658,6 +4756,9 @@ bool PDFWidgetAnnotationManager::transformSelection(PDFInteger pageIndex, const 
             isModified = PDFAnnotationManipulator::transformAnnotation(modifier.getBuilder(), annotation, transform) || isModified;
         }
     }
+
+    // Copied numbered tags get the next numbers
+    PDFSequenceLibrary::renumberCopies(modifier.getBuilder(), copies);
 
     if (!isModified || !modifier.finalize())
     {
@@ -5252,6 +5353,7 @@ void PDFWidgetAnnotationManager::pasteAnnotations(std::optional<QPoint> widgetPo
     modifier.markAnnotationsChanged();
     const std::vector<PDFObjectReference> insertedAnnotations = PDFAnnotationManipulator::insertAnnotations(modifier.getBuilder(), page->getPageReference(), serializedAnnotations, offset);
     updateMeasures(modifier.getBuilder(), pageIndex, insertedAnnotations);
+    PDFSequenceLibrary::renumberCopies(modifier.getBuilder(), insertedAnnotations);
 
     if (!insertedAnnotations.empty() && modifier.finalize())
     {
@@ -5615,6 +5717,8 @@ void PDFWidgetAnnotationManager::copySelectedAnnotationsToPages(const std::vecto
     bool isModified = false;
     const PDFInteger pageCount = PDFInteger(m_document->getCatalog()->getPageCount());
 
+    std::vector<PDFObjectReference> allCopies;
+
     // Annotations of one page keep their mutual position
     std::map<PDFInteger, std::pair<std::vector<PDFObjectReference>, QRectF>> sourcePages;
     for (const SelectedAnnotation& item : m_selection)
@@ -5661,9 +5765,13 @@ void PDFWidgetAnnotationManager::copySelectedAnnotationsToPages(const std::vecto
             }
 
             updateMeasures(modifier.getBuilder(), pageIndex, copies);
+            allCopies.insert(allCopies.end(), copies.cbegin(), copies.cend());
             isModified = isModified || !copies.empty();
         }
     }
+
+    // Copied numbered tags get the next numbers
+    PDFSequenceLibrary::renumberCopies(modifier.getBuilder(), allCopies);
 
     if (isModified && modifier.finalize())
     {
@@ -6230,7 +6338,7 @@ void PDFWidgetAnnotationManager::drawSelection(QPainter* painter,
             const QString scopeText = getInteractionScopeText(pageIndex);
             drawInfoText(painter, scopeText.isEmpty() ? text : QString("%1 | %2").arg(text, scopeText), convertor);
         }
-        else if (m_interaction.type == Interaction::None && !m_dragState.isDragging)
+        else if (m_interaction.type == Interaction::None && !m_dragState.isDragging && !isPanActive())
         {
             // Jakub Melka: only the handles, which really do something with the
             // selection, are displayed (a sticky note has none, it can only be moved)
@@ -6270,7 +6378,7 @@ void PDFWidgetAnnotationManager::drawSelection(QPainter* painter,
     const bool hasPointPreview = m_interaction.type == Interaction::Point && m_interaction.pageIndex == pageIndex;
     const PointEditInfo pointInfo = getPointEditInfo();
     if (pointInfo.isValid() && pointInfo.pageIndex == pageIndex &&
-        (hasPointPreview || (m_interaction.type == Interaction::None && !m_dragState.isDragging)))
+        (hasPointPreview || (m_interaction.type == Interaction::None && !m_dragState.isDragging && !isPanActive())))
     {
         const std::vector<QPointF>& points = hasPointPreview ? m_interaction.previewPoints : pointInfo.points.points;
         const QTransform pointToDeviceMatrix = hasPointPreview ? m_interaction.pageToDevice : getSelectionToDeviceMatrix(pageIndex, pagePointToDevicePointMatrix);

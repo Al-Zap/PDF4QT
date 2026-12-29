@@ -345,16 +345,22 @@ int SubmittalPackageDialog::findCutSheets(const QString& directory)
     }
     files.removeDuplicates();
 
+    QStringList types;
+    for (int row = 0; row < m_itemsTable->rowCount(); ++row)
+    {
+        types << (m_itemsTable->item(row, 0) ? m_itemsTable->item(row, 0)->text() : QString());
+    }
+
     int count = 0;
     for (int row = 0; row < m_itemsTable->rowCount(); ++row)
     {
-        const QString type = m_itemsTable->item(row, 0) ? m_itemsTable->item(row, 0)->text() : QString();
+        const QString& type = types[row];
         if (type.trimmed().isEmpty() || !getFiles(row).isEmpty())
         {
             continue;
         }
 
-        const QStringList typeFiles = pdf::PDFSubmittalPackage::findFiles(type, files);
+        const QStringList typeFiles = pdf::PDFSubmittalPackage::findFiles(type, files, types);
         if (!typeFiles.isEmpty())
         {
             setFilesCell(row, typeFiles);
@@ -540,7 +546,7 @@ void SubmittalPackageDialog::onBuild()
         directory = m_defaultDirectory;
     }
     const QString fileName = QFileDialog::getSaveFileName(this, tr("Save Submittal Package"), QDir(directory).filePath(baseName + QStringLiteral(".pdf")), tr("Portable Document (*.pdf)"));
-    if (!fileName.isEmpty())
+    if (!fileName.isEmpty() && (!m_outputFileCheck || m_outputFileCheck(fileName, this)))
     {
         buildPackage(fileName);
     }

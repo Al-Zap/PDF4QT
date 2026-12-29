@@ -34,6 +34,7 @@
 #include "pdfdocumentreader.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfoptimizer.h"
+#include "pdfutils.h"
 
 #include <regex>
 
@@ -66,6 +67,7 @@ private slots:
     void test_stream_length_recovery();
     void test_document_with_missing_stream_length();
     void test_header_regexp();
+    void test_page_ranges();
     void test_flat_map();
     void test_lzw_filter();
     void test_flate_filter_truncated();
@@ -592,6 +594,32 @@ void LexicalAnalyzerTest::test_header_regexp()
             QVERIFY(cmatch.size() == 3);
             QVERIFY(cmatch[1].matched || cmatch[2].matched);
         }
+    }
+}
+
+void LexicalAnalyzerTest::test_page_ranges()
+{
+    auto parse = [](const QString& text, bool* isValid)
+    {
+        QString errorMessage;
+        const std::vector<pdf::PDFInteger> pages = pdf::PDFClosedIntervalSet::parse(1, 5, text, &errorMessage).unfold();
+        *isValid = errorMessage.isEmpty();
+        return pages;
+    };
+
+    bool isValid = false;
+    QCOMPARE(parse("-", &isValid), (std::vector<pdf::PDFInteger>{ 1, 2, 3, 4, 5 }));
+    QVERIFY(isValid);
+    QCOMPARE(parse("1, 4-", &isValid), (std::vector<pdf::PDFInteger>{ 1, 4, 5 }));
+    QVERIFY(isValid);
+    QCOMPARE(parse("-2,5", &isValid), (std::vector<pdf::PDFInteger>{ 1, 2, 5 }));
+    QVERIFY(isValid);
+
+    // Pages, which are not in the document
+    for (const char* text : { "0", "6", "1-6", "0-2", "6-", "-6", "2-99999999999", "3,99999999999", "4-2", "x" })
+    {
+        QVERIFY2(parse(text, &isValid).empty(), text);
+        QVERIFY2(!isValid, text);
     }
 }
 

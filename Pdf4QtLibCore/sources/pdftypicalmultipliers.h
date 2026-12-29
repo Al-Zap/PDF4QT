@@ -145,6 +145,14 @@ public:
     /// \param multiplier Multiplier
     static void setItemMultiplier(PDFDocumentBuilder* builder, const QString& itemId, const QString& itemName, int multiplier);
 
+    /// Adds the multipliers of the takeoff items of a document, whose pages are going to be
+    /// copied into the target document. The target document wins: a multiplier of an item,
+    /// which has another multiplier in the target document, or which is used by its markups
+    /// without a multiplier, is not added, so the quantities of the target document stay.
+    /// \param target Target document
+    /// \param source Storage of the copied document
+    static void mergeItemMultipliers(PDFDocumentBuilder* target, const PDFObjectStorage* source);
+
     /// Writes the multipliers into the document: the multipliers of the sheets,
     /// spaces and items, which differ from the current ones, are written (items
     /// missing in the new multipliers are reset to 1)

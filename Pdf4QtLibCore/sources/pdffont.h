@@ -144,6 +144,11 @@ struct TextSequenceItem
     QChar character;
     PDFReal advance = 0;
     CID cid = 0;
+
+    /// Horizontal scale of the outline of the glyph. Glyph of a substituted font, which is
+    /// wider than the glyph of the original font, is narrowed, so it does not cover the
+    /// next characters.
+    PDFReal glyphScale = 1.0;
 };
 
 struct TextSequence
@@ -430,7 +435,7 @@ public:
                            QByteArray baseFont,
                            PDFInteger firstChar,
                            PDFInteger lastChar,
-                           std::vector<PDFInteger> widths,
+                           std::vector<PDFReal> widths,
                            PDFEncoding::Encoding encodingType,
                            encoding::EncodingTable encoding,
                            encoding::EncodingTable toUnicode,
@@ -448,7 +453,7 @@ public:
     QChar getUnicode(CID cid) const;
 
     /// Returns the glyph advance (or zero, if glyph advance is invalid)
-    PDFInteger getGlyphAdvance(size_t index) const;
+    PDFReal getGlyphAdvance(size_t index) const;
 
     /// Returns the assigned standard font (or invalid, if font is not standard)
     StandardFontType getStandardFontType() const { return m_standardFontType; }
@@ -462,7 +467,7 @@ protected:
     QByteArray m_baseFont;
     PDFInteger m_firstChar;
     PDFInteger m_lastChar;
-    std::vector<PDFInteger> m_widths;
+    std::vector<PDFReal> m_widths;
     PDFEncoding::Encoding m_encodingType;
     encoding::EncodingTable m_encoding;
     encoding::EncodingTable m_toUnicode;
@@ -485,7 +490,7 @@ public:
                           QByteArray baseFont,
                           PDFInteger firstChar,
                           PDFInteger lastChar,
-                          std::vector<PDFInteger> widths,
+                          std::vector<PDFReal> widths,
                           PDFEncoding::Encoding encodingType,
                           encoding::EncodingTable encoding,
                           encoding::EncodingTable toUnicode,

@@ -78,12 +78,15 @@ private slots:
     void quantities();
     void compareRows();
     void renamedItem();
+    void itemAssignedAfterBaseline();
     void baselineStorage();
     void replaceRecordsBaseline();
     void replaceWithoutBaseline();
+    void changedAreasFollowNextReplacement();
     void reviewMarkups();
     void changeClouds();
     void pricing();
+    void pricingOfSameLabels();
     void pricingByMarkups();
     void reports();
     void otherFile();
@@ -107,6 +110,7 @@ private:
     static PDFObjectReference addLength(PDFDocumentBuilder& builder, PDFObjectReference page, QPointF start, PDFReal length, const QString& subject, PDFReal factor = 1.0 / 72.0);
     static PDFObjectReference getPage(const PDFDocument& document, PDFInteger pageIndex);
     static PDFDocument addMarkers(const PDFDocument& document, PDFInteger pageIndex, const PDFTakeoffItem& item, const std::vector<QPointF>& centers);
+    static PDFEstimateLibrary createPriceLibrary();
     static PDFRevisionQuantity createQuantity(const QString& sheet, const QString& label, PDFMarkupKind kind, PDFReal value, const QString& itemId = QString());
     static const PDFRevisionChangeRow* findRow(const PDFRevisionChangeRows& rows, const QString& label, const QString& sheet = QString());
     static QString writeDocument(const QString& fileName, const PDFDocument& document);
@@ -482,6 +486,38 @@ void RevisionChangesTest::renamedItem()
     QCOMPARE(findRow(rows, "SL1")->status, PDFRevisionChangeRow::Status::Added);
 }
 
+void RevisionChangesTest::itemAssignedAfterBaseline()
+{
+    // Markups got their takeoff item after the baseline: the same row, not a removed and an added one
+    const PDFRevisionQuantities plain = { createQuantity("E-101", "LT-1", PDFMarkupKind::Count, 40) };
+    const PDFRevisionQuantities assigned = { createQuantity("E-101", "LT-1", PDFMarkupKind::Count, 42, "item-1") };
+    for (const bool bySheet : { false, true })
+    {
+        const PDFRevisionChangeRows rows = PDFRevisionChanges::compare(plain, assigned, bySheet);
+        QCOMPARE(rows.size(), size_t(1));
+        QCOMPARE(rows.front().status, PDFRevisionChangeRow::Status::Changed);
+        QCOMPARE(rows.front().getDifference(), 2.0);
+        QCOMPARE(rows.front().takeoffItemId, QString("item-1"));
+
+        // The item was removed from the markups
+        const PDFRevisionChangeRows removedRows = PDFRevisionChanges::compare(assigned, plain, bySheet);
+        QCOMPARE(removedRows.size(), size_t(1));
+        QCOMPARE(removedRows.front().getDifference(), -2.0);
+    }
+
+    // Only some of the markups have the item
+    const PDFRevisionQuantities partial = { createQuantity("E-101", "LT-1", PDFMarkupKind::Count, 30, "item-1"),
+                                            createQuantity("E-101", "LT-1", PDFMarkupKind::Count, 10) };
+    const PDFRevisionChangeRows partialRows = PDFRevisionChanges::compare(plain, partial, false);
+    QCOMPARE(partialRows.size(), size_t(1));
+    QVERIFY(!partialRows.front().isChanged());
+
+    // Two items of the same label: it is not known, to which one the markups belong
+    const PDFRevisionQuantities ambiguous = { createQuantity("E-101", "LT-1", PDFMarkupKind::Count, 30, "item-1"),
+                                              createQuantity("E-101", "LT-1", PDFMarkupKind::Count, 10, "item-2") };
+    QCOMPARE(PDFRevisionChanges::compare(plain, ambiguous, false).size(), size_t(3));
+}
+
 void RevisionChangesTest::baselineStorage()
 {
     PDFDocument document = addLabels(createDrawing(1, QPointF(), false), { "E-101" });
@@ -615,6 +651,34 @@ void RevisionChangesTest::replaceWithoutBaseline()
     QCOMPARE(baselines.front().getChangedAreaCount(), 0);
 }
 
+void RevisionChangesTest::changedAreasFollowNextReplacement()
+{
+    // The first revision adds the square, the second one shifts the whole drawing
+    const QPointF shift(36.0, 18.0);
+    const PDFDocument document = createDrawing(1, QPointF(), false);
+    const PDFDocument firstRevision = createDrawing(1, QPointF(), true);
+    const PDFDocument secondRevision = createDrawing(1, shift, true);
+
+    PDFSheetReplaceSettings settings;
+    const PDFSheetReplaceResult firstResult = PDFSheetReplace(&document, &firstRevision, settings).replace({ PDFSheetReplacePair{ 0, 0 } });
+    QVERIFY(firstResult.isSuccess());
+    for (const bool recordBaseline : { true, false })
+    {
+        settings.recordBaseline = recordBaseline;
+        const PDFSheetReplaceResult result = PDFSheetReplace(firstResult.document.data(), &secondRevision, settings).replace({ PDFSheetReplacePair{ 0, 0 } });
+        QVERIFY(result.isSuccess());
+
+        // The area of the first baseline is still around the square
+        const PDFTakeoffBaselines baselines = PDFRevisionChanges::getBaselines(result.document.data());
+        QCOMPARE(baselines.size(), size_t(recordBaseline ? 2 : 1));
+        QCOMPARE(baselines.front().id, firstResult.baselineId);
+        QCOMPARE(baselines.front().getChangedAreaCount(), 1);
+        const QRectF area = baselines.front().sheets.front().changedAreas.front();
+        QVERIFY(area.contains(getSquareRect(shift).adjusted(1, 1, -1, -1)));
+        QVERIFY(area.width() < SQUARE_SIZE + 10.0 && area.height() < SQUARE_SIZE + 10.0);
+    }
+}
+
 void RevisionChangesTest::reviewMarkups()
 {
     PDFDocument document = addLabels(createDrawing(2, QPointF(), false), { "E-101", "E-102" });
@@ -708,7 +772,7 @@ void RevisionChangesTest::changeClouds()
     QCOMPARE(document.getCatalog()->getPage(0)->getAnnotations().size(), size_t(2));
 }
 
-void RevisionChangesTest::pricing()
+PDFEstimateLibrary RevisionChangesTest::createPriceLibrary()
 {
     PDFEstimateLibrary library;
     PDFCostItem pole;
@@ -737,7 +801,12 @@ void RevisionChangesTest::pricing()
     trenchAssembly.unit = "ft";
     trenchAssembly.components.push_back(PDFAssemblyComponent{ "trench", 1.0 });
     library.assemblies.push_back(trenchAssembly);
+    return library;
+}
 
+void RevisionChangesTest::pricing()
+{
+    const PDFEstimateLibrary library = createPriceLibrary();
     const PDFRevisionQuantities previous = { createQuantity("E-101", "Pole A", PDFMarkupKind::Count, 14),
                                              createQuantity("E-101", "Trench", PDFMarkupKind::Length, 100.0),
                                              createQuantity("E-101", "Box", PDFMarkupKind::Count, 2) };
@@ -767,6 +836,58 @@ void RevisionChangesTest::pricing()
     QVERIFY(table[1][9].isEmpty());
     QCOMPARE(table[2][0], QString("Pole A"));
     QVERIFY(!table[2][9].isEmpty());
+}
+
+void RevisionChangesTest::pricingOfSameLabels()
+{
+    // One label in two units and two takeoff items of the same label are different rows,
+    // each of them has only its own cost
+    const PDFEstimateLibrary library = createPriceLibrary();
+    PDFRevisionQuantity metricTrench = createQuantity("E-102", "Trench", PDFMarkupKind::Length, 100.0);
+    metricTrench.lengthUnit = "m";
+    const PDFRevisionQuantities previous = { createQuantity("E-101", "Trench", PDFMarkupKind::Length, 100.0),
+                                             createQuantity("E-101", "Pole A", PDFMarkupKind::Count, 2, "item-1") };
+    const PDFRevisionQuantities current = { createQuantity("E-101", "Trench", PDFMarkupKind::Length, 100.0),
+                                            metricTrench,
+                                            createQuantity("E-101", "Pole A", PDFMarkupKind::Count, 2, "item-1"),
+                                            createQuantity("E-101", "Pole A", PDFMarkupKind::Count, 3, "item-2") };
+
+    PDFRevisionComparison comparison;
+    comparison.totals = PDFRevisionChanges::compare(previous, current, false);
+    PDFRevisionChanges::priceRows(comparison, previous, current, library);
+    QCOMPARE(comparison.totals.size(), size_t(4));
+
+    PDFReal previousCost = 0.0;
+    PDFReal currentCost = 0.0;
+    for (const PDFRevisionChangeRow& row : comparison.totals)
+    {
+        previousCost += std::isnan(row.previousCost) ? 0.0 : row.previousCost;
+        currentCost += std::isnan(row.currentCost) ? 0.0 : row.currentCost;
+        if (row.unit == "ft")
+        {
+            QCOMPARE(row.currentCost, 1000.0);
+        }
+        if (row.takeoffItemId == "item-1")
+        {
+            QCOMPARE(row.currentCost, 2000.0);
+            QCOMPARE(row.getCostDifference(), 0.0);
+        }
+        if (row.takeoffItemId == "item-2")
+        {
+            QCOMPARE(row.currentCost, 3000.0);
+        }
+    }
+    QVERIFY(qAbs(previousCost - comparison.previousTotalCost) < 0.01);
+    QVERIFY(qAbs(currentCost - comparison.currentTotalCost) < 0.01);
+
+    // Costs of a row, whose markups got the takeoff item after the baseline
+    const PDFRevisionQuantities plain = { createQuantity("E-101", "Pole A", PDFMarkupKind::Count, 14) };
+    const PDFRevisionQuantities assigned = { createQuantity("E-101", "Pole A", PDFMarkupKind::Count, 16, "item-1") };
+    comparison.totals = PDFRevisionChanges::compare(plain, assigned, false);
+    PDFRevisionChanges::priceRows(comparison, plain, assigned, library);
+    QCOMPARE(comparison.totals.size(), size_t(1));
+    QCOMPARE(comparison.totals.front().previousCost, 14000.0);
+    QCOMPARE(comparison.totals.front().currentCost, 16000.0);
 }
 
 void RevisionChangesTest::pricingByMarkups()

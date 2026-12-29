@@ -25,14 +25,19 @@
 #include "pdfapplicationtranslator.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfdocumentwriter.h"
+#include "pdfdrawspacecontroller.h"
 #include "pdfdrawwidget.h"
 #include "pdfeditormainwindow.h"
 #include "pdfeditortabwindow.h"
 #include "pdfmarkupslist.h"
+#include "pdfmeasure.h"
 #include "pdfprogramcontroller.h"
 #include "pdfrecentfilemanager.h"
+#include "pdfoutline.h"
 #include "pdfribbon.h"
+#include "pdfviewersettings.h"
 #include "pdfstartpagewidget.h"
+#include "pdfundoredomanager.h"
 #include "pdfwidgettool.h"
 
 #include <QtTest>
@@ -52,11 +57,13 @@
 #include <QSettings>
 #include <QSignalSpy>
 #include <QStandardPaths>
+#include <QStackedWidget>
 #include <QStatusBar>
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QToolButton>
+#include <QTreeView>
 
 #include <algorithm>
 
@@ -98,11 +105,16 @@ private slots:
     void measuringToolsHaveNames();
     void moreFilesOpenedAtOnce();
     void measurementsFollowLateScale();
+    void scaleOfAnotherSheetIsNotUsed();
+    void temporaryMeasurementsFollowCalibration();
     void buttonsExplainThemselves();
     void toolsTellHowToFinish_data();
     void toolsTellHowToFinish();
     void panelsAreTabs();
     void emptyMarkupsListExplainsItself();
+    void colorSettingsAreRead();
+    void undoDepth();
+    void bookmarkKeysWinInBookmarks();
 
 private:
     /// Message box answered by the test
@@ -125,6 +137,9 @@ private:
     static bool hasDocument(pdfviewer::PDFEditorMainWindow* editor);
     static bool isPluginLoaded(const pdfviewer::PDFEditorMainWindow* editor);
     static QString writeDocument(const QString& fileName);
+
+    /// Writes a document of two sheets, the first one has a viewport of the drawing in the scale 1 in = 10 ft
+    static QString writeDocumentWithViewport(const QString& fileName);
 
     QTemporaryDir m_directory;
     QString m_fileA;
@@ -170,6 +185,40 @@ QString UserInterfaceTest::writeDocument(const QString& fileName)
     builder.appendPage(QRectF(0, 0, 842, 595));
     pdf::PDFDocument document = builder.build();
 
+    pdf::PDFDocumentWriter writer(nullptr);
+    return writer.write(fileName, &document, false) ? fileName : QString();
+}
+
+QString UserInterfaceTest::writeDocumentWithViewport(const QString& fileName)
+{
+    pdf::PDFDocumentBuilder builder;
+    const pdf::PDFObjectReference page = builder.appendPage(QRectF(0, 0, 842, 595));
+    builder.appendPage(QRectF(0, 0, 842, 595));
+
+    pdf::PDFObjectFactory factory;
+    factory.beginDictionary();
+    factory.beginDictionaryItem("Subtype");
+    factory << pdf::WrapName("RL");
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("R");
+    factory << QString("1 in = 10 ft");
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("X");
+    factory.beginArray();
+    factory.beginDictionary();
+    factory.beginDictionaryItem("U");
+    factory << QString("ft");
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("C");
+    factory << pdf::PDFReal(10.0 / 72.0);
+    factory.endDictionaryItem();
+    factory.endDictionary();
+    factory.endArray();
+    factory.endDictionaryItem();
+    factory.endDictionary();
+    pdf::PDFViewport::addViewport(&builder, page, pdf::PDFViewport::createViewport(QRectF(0, 0, 842, 595), "Plan", factory.takeObject(), false));
+
+    pdf::PDFDocument document = builder.build();
     pdf::PDFDocumentWriter writer(nullptr);
     return writer.write(fileName, &document, false) ? fileName : QString();
 }
@@ -698,6 +747,137 @@ void UserInterfaceTest::emptyMarkupsListExplainsItself()
     QTRY_VERIFY(label->isHidden());
 }
 
+void UserInterfaceTest::colorSettingsAreRead()
+{
+    // All values of the color management are read as they were written
+    QSettings file(m_directory.filePath("colors.ini"), QSettings::IniFormat);
+    pdf::PDFCMSSettings colorSettings;
+    colorSettings.colorAdaptationXYZ = pdf::PDFCMSSettings::ColorAdaptationXYZ::CAT02;
+    colorSettings.accuracy = pdf::PDFCMSSettings::Accuracy::High;
+    colorSettings.isWhitePaperColorTransformed = !colorSettings.isWhitePaperColorTransformed;
+    QVERIFY(!(colorSettings == pdf::PDFCMSSettings()));
+
+    pdfviewer::PDFViewerSettings writtenSettings(nullptr);
+    writtenSettings.setColorManagementSystemSettings(colorSettings);
+    writtenSettings.writeSettings(file);
+
+    pdfviewer::PDFViewerSettings readSettings(nullptr);
+    readSettings.readSettings(file, pdf::PDFCMSSettings());
+    QVERIFY(readSettings.getColorManagementSystemSettings().colorAdaptationXYZ == pdf::PDFCMSSettings::ColorAdaptationXYZ::CAT02);
+    QVERIFY(readSettings.getColorManagementSystemSettings() == colorSettings);
+}
+
+void UserInterfaceTest::undoDepth()
+{
+    // The default of 5 steps stored by an older version becomes the new default, 5 steps chosen later stay
+    const int defaultSteps = pdfviewer::PDFViewerSettings::Settings().m_maximumUndoSteps;
+    QCOMPARE(defaultSteps, 50);
+    QSettings file(m_directory.filePath("undo.ini"), QSettings::IniFormat);
+    pdfviewer::PDFViewerSettings viewerSettings(nullptr);
+    pdfviewer::PDFViewerSettings::Settings settings = viewerSettings.getSettings();
+    settings.m_maximumUndoSteps = 5;
+    settings.m_maximumRedoSteps = 7;
+    viewerSettings.setSettings(settings);
+    viewerSettings.writeSettings(file);
+    viewerSettings.readSettings(file, pdf::PDFCMSSettings());
+    QCOMPARE(viewerSettings.getSettings().m_maximumUndoSteps, 5);
+    file.remove("ViewerSettings/undoStepsExtended");
+    viewerSettings.readSettings(file, pdf::PDFCMSSettings());
+    QCOMPARE(viewerSettings.getSettings().m_maximumUndoSteps, defaultSteps);
+    QCOMPARE(viewerSettings.getSettings().m_maximumRedoSteps, 7);
+
+    // Each step replaces a stream of 1 MB
+    std::vector<pdf::PDFDocumentPointer> documents;
+    pdf::PDFDocumentBuilder firstBuilder;
+    firstBuilder.appendPage(QRectF(0, 0, 100, 100));
+    auto createStream = [](char character)
+    {
+        return pdf::PDFObject::createStream(pdf::PDFStream(pdf::PDFDictionaryBuilder(), QByteArray(1024 * 1024, character)));
+    };
+    const pdf::PDFObjectReference reference = firstBuilder.addObject(createStream('a'));
+    documents.push_back(pdf::PDFDocumentPointer(new pdf::PDFDocument(firstBuilder.build())));
+    for (int i = 1; i <= 20; ++i)
+    {
+        pdf::PDFDocumentBuilder builder(documents.back().data());
+        builder.setObject(reference, createStream(char('a' + i)));
+        documents.push_back(pdf::PDFDocumentPointer(new pdf::PDFDocument(builder.build())));
+    }
+
+    pdfviewer::PDFUndoRedoManager manager(nullptr);
+    manager.setMaximumSteps(50, 50);
+    auto createSteps = [&]()
+    {
+        manager.clear();
+        for (size_t i = 1; i < documents.size(); ++i)
+        {
+            manager.createUndo(pdf::PDFModifiedDocument(documents[i], nullptr, pdf::PDFModifiedDocument::Reset), documents[i - 1]);
+        }
+    };
+    createSteps();
+    QCOMPARE(manager.getUndoStepCount(), size_t(20));
+    manager.setMemoryLimit(10 * 1024 * 1024 + 512 * 1024);
+    QCOMPARE(manager.getUndoStepCount(), size_t(10));
+    manager.setMemoryLimit(1024);
+    QCOMPARE(manager.getUndoStepCount(), pdfviewer::PDFUndoRedoManager::MINIMUM_KEPT_STEPS);
+
+    // The newest steps are kept
+    pdf::PDFDocumentPointer undoneDocument;
+    connect(&manager, &pdfviewer::PDFUndoRedoManager::documentChangeRequest, this, [&](pdf::PDFModifiedDocument document) { undoneDocument = document; });
+    manager.doUndo();
+    QVERIFY(undoneDocument == documents[documents.size() - 2]);
+}
+
+void UserInterfaceTest::bookmarkKeysWinInBookmarks()
+{
+    // Alt + Right makes a bookmark the child of the preceding one, and it is Next View too
+    pdf::PDFDocumentBuilder builder;
+    builder.appendPage(QRectF(0, 0, 842, 595));
+    pdf::PDFOutlineItem root;
+    for (const char* title : { "First", "Second" })
+    {
+        QSharedPointer<pdf::PDFOutlineItem> item(new pdf::PDFOutlineItem());
+        item->setTitle(QString::fromLatin1(title));
+        root.addChild(item);
+    }
+    builder.setOutline(&root);
+    pdf::PDFDocument document = builder.build();
+    const QString fileName = m_directory.filePath("bookmarks.pdf");
+    pdf::PDFDocumentWriter writer(nullptr);
+    QVERIFY(writer.write(fileName, &document, false));
+
+    createWindow();
+    openAndWait(fileName);
+
+    QTreeView* tree = editor()->findChild<QTreeView*>("outlineTreeView");
+    QVERIFY(tree);
+    for (QWidget* widget = tree; widget && widget != editor(); widget = widget->parentWidget())
+    {
+        if (QStackedWidget* stack = qobject_cast<QStackedWidget*>(widget->parentWidget()))
+        {
+            stack->setCurrentWidget(widget);
+        }
+        widget->show();
+    }
+    m_window->activateWindow();
+    QCOMPARE(tree->model()->rowCount(), 2);
+    tree->setCurrentIndex(tree->model()->index(1, 0));
+    tree->setFocus();
+    QTRY_VERIFY(tree->hasFocus());
+
+    QAction* moveRight = editor()->findChild<QAction*>("actionOutlineMoveRight");
+    QAction* nextView = editor()->findChild<QAction*>("actionNextView");
+    QVERIFY(moveRight && nextView);
+    QVERIFY(moveRight->isEnabled());
+    QCOMPARE(moveRight->shortcut(), nextView->shortcut());
+    nextView->setEnabled(true);
+
+    QSignalSpy nextViewSpy(nextView, &QAction::triggered);
+    QTest::keyClick(tree, Qt::Key_Right, Qt::AltModifier);
+    QTRY_COMPARE(tree->model()->rowCount(), 1);
+    QCOMPARE(tree->model()->rowCount(tree->model()->index(0, 0)), 1);
+    QCOMPARE(nextViewSpy.count(), 0);
+}
+
 void UserInterfaceTest::moreFilesOpenedAtOnce()
 {
     // Files given on the command line or dropped together: the second one is opened
@@ -847,6 +1027,99 @@ void UserInterfaceTest::measurementsFollowLateScale()
     QVERIFY(thirdAnswer.shown);
     QVERIFY2(thirdAnswer.text.contains("another scale"), qPrintable(thirdAnswer.text));
     QVERIFY(isScaled(480));
+}
+
+void UserInterfaceTest::scaleOfAnotherSheetIsNotUsed()
+{
+    createWindow();
+    openAndWait(writeDocumentWithViewport(m_directory.filePath("one-scaled-sheet.pdf")));
+    if (!isPluginLoaded(editor()))
+    {
+        QSKIP("The Dimensions plugin is not available.");
+    }
+
+    const QJsonArray points({ QJsonArray({ 0.1, 0.5 }), QJsonArray({ 0.6, 0.5 }) });
+    useTool("add_measurement", QJsonObject({ { "page", 1 }, { "kind", "length" }, { "points", points } }));
+    useTool("add_measurement", QJsonObject({ { "page", 2 }, { "kind", "length" }, { "points", points } }));
+
+    pdf::PDFMarkupsListItems markups = getMarkups();
+    QCOMPARE(markups.size(), size_t(2));
+    QCOMPARE(markups[0].pageIndex, pdf::PDFInteger(0));
+    QVERIFY2(markups[0].scale.contains("10"), qPrintable(markups[0].scale));
+
+    // The second sheet does not define any scale, so it is not measured in the scale of
+    // the first one (it is a measurement without a scale, the editor warns about it)
+    QVERIFY2(markups[1].scale.contains("1 mm = 1 mm"), qPrintable(markups[1].scale));
+
+    // The scale of the first sheet is not offered as another scale of the measurement
+    pdfviewer::PDFAgentController* controller = m_window->getAgentController();
+    const pdf::PDFAssistantTools tools = controller->createEditorTools(editor());
+    const auto it = std::find_if(tools.cbegin(), tools.cend(), [](const pdf::PDFAssistantTool& tool) { return tool.name == "get_sheet_scale"; });
+    QVERIFY(it != tools.cend());
+    const std::shared_ptr<pdf::PDFAssistantToolContext> context = controller->getAgentContext();
+    QVERIFY(it->handler(*context, QJsonObject({ { "page", 1 } })).text.contains("viewport of the drawing"));
+    const QString secondSheet = it->handler(*context, QJsonObject({ { "page", 2 } })).text;
+    QVERIFY2(secondSheet.contains("not calibrated"), qPrintable(secondSheet));
+}
+
+void UserInterfaceTest::temporaryMeasurementsFollowCalibration()
+{
+    const QString settingsKey = "DimensionsPlugin/storeAsAnnotations";
+    QSettings settings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName());
+    settings.setValue(settingsKey, false);
+    settings.sync();
+    const auto restoreSettings = qScopeGuard([&]() { settings.remove(settingsKey); settings.sync(); });
+
+    createWindow();
+    openAndWait(writeDocumentWithViewport(m_directory.filePath("temporary.pdf")));
+    if (!isPluginLoaded(editor()))
+    {
+        QSKIP("The Dimensions plugin is not available.");
+    }
+
+    auto findPluginAction = [this](const QString& name) -> QAction*
+    {
+        for (pdfviewer::PDFRibbonButton* button : editor()->getRibbon()->findChildren<pdfviewer::PDFRibbonButton*>())
+        {
+            if (button->getAction() && button->getAction()->objectName() == QLatin1String("dimensiontool_ScaleAction"))
+            {
+                return button->getAction()->parent()->findChild<QAction*>(name);
+            }
+        }
+        return nullptr;
+    };
+
+    QAction* lineAction = findPluginAction("dimensiontool_LinearAction");
+    QAction* convertAction = findPluginAction("dimensiontool_ConvertToAnnotationsAction");
+    QVERIFY(lineAction);
+    QVERIFY(convertAction);
+    lineAction->trigger();
+    QVERIFY(lineAction->isChecked());
+
+    pdf::PDFWidget* widget = editor()->findChild<pdf::PDFWidget*>();
+    QWidget* target = widget->getDrawWidget()->getWidget();
+    QTRY_VERIFY_WITH_TIMEOUT(widget->getDrawWidgetProxy()->getSnapshot().getPageSnapshot(0) != nullptr, 10000);
+    const QTransform matrix = widget->getDrawWidgetProxy()->getSnapshot().getPageSnapshot(0)->pageToDeviceMatrix;
+    for (const QPointF& point : { QPointF(200, 300), QPointF(344, 300) })
+    {
+        const QPoint position = matrix.map(point).toPoint();
+        QMouseEvent move(QEvent::MouseMove, position, target->mapToGlobal(position), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(target, &move);
+        QMouseEvent press(QEvent::MouseButtonPress, position, target->mapToGlobal(position), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(target, &press);
+        QMouseEvent release(QEvent::MouseButtonRelease, position, target->mapToGlobal(position), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(target, &release);
+    }
+    QVERIFY(getMarkups().empty());
+    QVERIFY(convertAction->isEnabled());
+
+    // The sheet was printed at the half size: 2 in of the paper are 40 ft, not 20 ft
+    setSheetScale(20);
+    convertAction->trigger();
+    const pdf::PDFMarkupsListItems markups = getMarkups();
+    QCOMPARE(markups.size(), size_t(1));
+    QVERIFY2(markups.front().scale.contains("20"), qPrintable(markups.front().scale));
+    QVERIFY2(qAbs(markups.front().length - 40.0) < 0.5, qPrintable(QString::number(markups.front().length)));
 }
 
 QTEST_MAIN(UserInterfaceTest)

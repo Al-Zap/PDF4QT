@@ -59,6 +59,7 @@ class PDFFontCache;
 class PDFICCProfileCache;
 class PDFCMSManager;
 class PDFOperationControl;
+class PDFOptionalContentActivity;
 struct PDFBatchAction;
 }
 
@@ -74,6 +75,10 @@ struct PDF4QTLIBGUILIBSHARED_EXPORT PDFPrintRenderResources
     const pdf::PDFCMSManager* cmsManager = nullptr;
     pdf::PDFRenderer::Features features = pdf::PDFRenderer::getDefaultFeatures();
     pdf::PDFMeshQualitySettings meshQualitySettings;
+
+    /// Layers of the displayed document, layers switched by the user are printed
+    /// as they are displayed (nullptr = default layers of the document)
+    const pdf::PDFOptionalContentActivity* viewActivity = nullptr;
 
     /// Returns the resources of the proxy
     static PDFPrintRenderResources fromProxy(const pdf::PDFDrawWidgetProxy* proxy);

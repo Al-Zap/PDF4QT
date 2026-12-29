@@ -512,6 +512,11 @@ bool PDFPageContentProcessor::performPathPaintingUsingShading(const QPainterPath
     return false;
 }
 
+void PDFPageContentProcessor::performPointPainting(const QPainterPath& path)
+{
+    Q_UNUSED(path);
+}
+
 void PDFPageContentProcessor::performFinishPathPainting()
 {
 
@@ -707,6 +712,28 @@ void PDFPageContentProcessor::performInterceptInstruction(Operator currentOperat
     Q_UNUSED(operatorAsText);
 }
 
+PDFInteger PDFPageContentProcessor::findInlineImageEnd(const QByteArray& content, const PDFLexicalAnalyzer& parser, PDFInteger position)
+{
+    auto isSeparator = [&content](PDFInteger index)
+    {
+        return index >= content.size() || PDFLexicalAnalyzer::isWhitespace(content.at(index)) || PDFLexicalAnalyzer::isDelimiter(content.at(index));
+    };
+
+    const PDFInteger firstPosition = parser.findSubstring("EI", position);
+    for (PDFInteger current = firstPosition; current != -1; current = parser.findSubstring("EI", current + 1))
+    {
+        // The end mark of the ASCII filters can be directly before the operator
+        const bool isStart = current == position || PDFLexicalAnalyzer::isWhitespace(content.at(current - 1)) || content.at(current - 1) == '>';
+        if (isStart && isSeparator(current + 2))
+        {
+            return current;
+        }
+    }
+
+    // Damaged content, the letters are used as before
+    return firstPosition;
+}
+
 void PDFPageContentProcessor::processInlineImage(const QByteArray& content, PDFLexicalAnalyzer& parser)
 {
     // Strategy: We will try to find position of BI/ID/EI in the stream. If we can determine
@@ -714,7 +741,7 @@ void PDFPageContentProcessor::processInlineImage(const QByteArray& content, PDFL
     // from the inline image dictionary/image content stream and then process it like XObject.
     PDFInteger operatorBIPosition = parser.pos();
     PDFInteger operatorIDPosition = parser.findSubstring("ID", operatorBIPosition);
-    PDFInteger operatorEIPosition = parser.findSubstring("EI", operatorIDPosition);
+    PDFInteger operatorEIPosition = findInlineImageEnd(content, parser, operatorIDPosition);
 
     // According the PDF 1.7 specification, single white space characters is after ID, then the byte
     // immediately after it is interpreted as first byte of image data.
@@ -839,7 +866,7 @@ void PDFPageContentProcessor::processInlineImage(const QByteArray& content, PDFL
     }
 
     // We will once more find the "EI" operator, due to recomputed dataLength.
-    operatorEIPosition = parser.findSubstring("EI", startDataPosition + dataLength);
+    operatorEIPosition = findInlineImageEnd(content, parser, startDataPosition + dataLength);
     if (operatorEIPosition == -1)
     {
         throw PDFException(PDFTranslationContext::tr("Invalid inline image stream."));
@@ -1608,7 +1635,7 @@ void PDFPageContentProcessor::processPathPainting(const QPainterPath& path, bool
                             }
                             else
                             {
-                                boundingPath = boundingPath.intersected(path);
+                                boundingPath = boundingPath.intersected(getCurrentWorldMatrix().map(path));
                             }
                             mesh.setBoundingPath(boundingPath);
 
@@ -1661,7 +1688,7 @@ void PDFPageContentProcessor::processPathPainting(const QPainterPath& path, bool
                         if (!lineDashPattern.isSolid())
                         {
                             stroker.setDashPattern(lineDashPattern.createForQPen(m_graphicState.getLineWidth()));
-                            stroker.setDashOffset(lineDashPattern.getDashOffset());
+                            stroker.setDashOffset(lineDashPattern.getOffsetForQPen(m_graphicState.getLineWidth()));
                         }
                         QPainterPath strokedPath = stroker.createStroke(path);
                         processTillingPatternPainting(tilingPattern, strokedPath, patternColorSpace->getUncoloredPatternColorSpace(), patternColorSpace->getUncoloredPatternColor());
@@ -1708,7 +1735,7 @@ void PDFPageContentProcessor::processPathPainting(const QPainterPath& path, bool
                         if (!lineDashPattern.isSolid())
                         {
                             stroker.setDashPattern(lineDashPattern.createForQPen(m_graphicState.getLineWidth()));
-                            stroker.setDashOffset(lineDashPattern.getDashOffset());
+                            stroker.setDashOffset(lineDashPattern.getOffsetForQPen(m_graphicState.getLineWidth()));
                         }
                         QPainterPath strokedPath = stroker.createStroke(path);
 
@@ -1723,7 +1750,7 @@ void PDFPageContentProcessor::processPathPainting(const QPainterPath& path, bool
                             }
                             else
                             {
-                                boundingPath = boundingPath.intersected(strokedPath);
+                                boundingPath = boundingPath.intersected(getCurrentWorldMatrix().map(strokedPath));
                             }
                             mesh.setBoundingPath(boundingPath);
 
@@ -1755,6 +1782,69 @@ void PDFPageContentProcessor::processPathPainting(const QPainterPath& path, bool
         performPathPainting(path, stroke, fill, text, fillRule);
     }
 
+    performFinishPathPainting();
+}
+
+void PDFPageContentProcessor::finishPointSubpath()
+{
+    if (m_isPointSubpath)
+    {
+        m_currentPathPoints.push_back(getCurrentPoint());
+        m_isPointSubpath = false;
+    }
+}
+
+void PDFPageContentProcessor::paintCurrentPath(bool close, bool stroke, bool fill, Qt::FillRule fillRule)
+{
+    if (close)
+    {
+        operatorEndSubpath();
+    }
+    finishPointSubpath();
+
+    // The path is not current anymore, when it is painted - the content of a tiling
+    // pattern would add its paths to it, so the whole first tile was filled
+    const std::vector<QPointF> points = std::exchange(m_currentPathPoints, std::vector<QPointF>());
+    QPainterPath path = std::exchange(m_currentPath, QPainterPath());
+
+    if (!path.isEmpty())
+    {
+        path.setFillRule(fillRule);
+        processPathPainting(path, stroke, fill, false, fillRule);
+    }
+
+    if (!points.empty())
+    {
+        // According to the specification, only the round caps are painted, orientation
+        // of the other caps is not known
+        if (stroke && m_graphicState.getLineCapStyle() == Qt::RoundCap)
+        {
+            processPointPainting(points);
+        }
+    }
+}
+
+void PDFPageContentProcessor::processPointPainting(const std::vector<QPointF>& points)
+{
+    if (isContentSuppressed() || isContentKindSuppressed(ContentKind::Shapes) || m_graphicState.getStrokeColorSpace()->asPatternColorSpace())
+    {
+        return;
+    }
+
+    // Lines of zero length are ignored by the painter path (and by the paint engines),
+    // so a point is a line, which is much shorter than its width.
+    const PDFReal lineWidth = m_graphicState.getLineWidth();
+    const QPointF offset(lineWidth > 0.0 ? 0.01 * lineWidth : 0.001, 0.0);
+
+    QPainterPath path;
+    path.setFillRule(Qt::WindingFill);
+    for (const QPointF& point : points)
+    {
+        path.moveTo(point);
+        path.lineTo(point + offset);
+    }
+
+    performPointPainting(path);
     performFinishPathPainting();
 }
 
@@ -1818,27 +1908,35 @@ void PDFPageContentProcessor::processTillingPatternPainting(const PDFTilingPatte
 
     // Tiling parameters
     const QRectF tilingArea = pathTransformationMatrix.map(path).boundingRect();
-    const QRectF boundingBox = tilingPattern->getBoundingBox();
+    const QRectF boundingBox = tilingPattern->getBoundingBox().normalized();
     const PDFReal xStep = qAbs(tilingPattern->getXStep());
     const PDFReal yStep = qAbs(tilingPattern->getYStep());
     const QByteArray& content = tilingPattern->getContent();
     QPainterPath boundingPath;
     boundingPath.addRect(boundingBox);
 
-    // Draw the tiling
-    const PDFReal columnsReal = std::ceil(tilingArea.width() / xStep);
-    const PDFReal rowsReal = std::ceil(tilingArea.height() / yStep);
+    // Draw the tiling. The tiles are placed from the origin of the pattern space, not from
+    // the painted area, so the areas painted by the same pattern are continuous. Only the
+    // tiles, whose bounding box intersects the area, are painted.
+    constexpr PDFReal TOLERANCE = 1e-6;
+    const PDFReal firstColumnReal = std::floor((tilingArea.left() - boundingBox.right()) / xStep + TOLERANCE) + 1.0;
+    const PDFReal lastColumnReal = std::ceil((tilingArea.right() - boundingBox.left()) / xStep - TOLERANCE) - 1.0;
+    const PDFReal firstRowReal = std::floor((tilingArea.top() - boundingBox.bottom()) / yStep + TOLERANCE) + 1.0;
+    const PDFReal lastRowReal = std::ceil((tilingArea.bottom() - boundingBox.top()) / yStep - TOLERANCE) - 1.0;
 
     constexpr PDFReal MAXIMAL_COUNT = std::numeric_limits<int>::max();
-    if (!(columnsReal <= MAXIMAL_COUNT) || !(rowsReal <= MAXIMAL_COUNT))
+    auto isValidIndex = [](PDFReal index) { return std::abs(index) <= MAXIMAL_COUNT; };
+    if (!isValidIndex(firstColumnReal) || !isValidIndex(lastColumnReal) || !isValidIndex(firstRowReal) || !isValidIndex(lastRowReal))
     {
         // Step of the pattern is zero, or it is too close to the zero
         reportRenderError(RenderErrorType::Warning, PDFTranslationContext::tr("Tiling pattern has invalid step and it was not painted."));
         return;
     }
 
-    const PDFInteger columns = qMax<PDFInteger>(static_cast<PDFInteger>(columnsReal), 1);
-    const PDFInteger rows = qMax<PDFInteger>(static_cast<PDFInteger>(rowsReal), 1);
+    const PDFInteger firstColumn = static_cast<PDFInteger>(firstColumnReal);
+    const PDFInteger firstRow = static_cast<PDFInteger>(firstRowReal);
+    const PDFInteger columns = qMax<PDFInteger>(static_cast<PDFInteger>(lastColumnReal) - firstColumn + 1, 0);
+    const PDFInteger rows = qMax<PDFInteger>(static_cast<PDFInteger>(lastRowReal) - firstRow + 1, 0);
 
     if (!isTilingPatternProcessingAllowed(columns * rows))
     {
@@ -1854,8 +1952,7 @@ void PDFPageContentProcessor::processTillingPatternPainting(const PDFTilingPatte
             PDFPageContentProcessorGraphicStateSaveRestoreGuard guard3(this);
 
             QTransform transformationMatrix = baseTransformationMatrix;
-            transformationMatrix.translate(tilingArea.left(), tilingArea.top());
-            transformationMatrix.translate(column * xStep, row * yStep);
+            transformationMatrix.translate((firstColumn + column) * xStep, (firstRow + row) * yStep);
 
             QTransform currentPatternMatrix = transformationMatrix * m_pagePointToDevicePointMatrix;
             PDFTemporaryValueChange patternMatrixGuard(&m_patternBaseMatrix, currentPatternMatrix);
@@ -2963,32 +3060,54 @@ PDFPageContentProcessor::PDFOperandString PDFPageContentProcessor::readOperand<P
 
 void PDFPageContentProcessor::operatorMoveCurrentPoint(PDFReal x, PDFReal y)
 {
-    m_currentPath.moveTo(x, y);;
+    finishPointSubpath();
+    m_currentPath.moveTo(x, y);
 }
 
 void PDFPageContentProcessor::operatorLineTo(PDFReal x, PDFReal y)
 {
+    // Line of zero length starting the subpath is a point (it is painted as a dot, if
+    // the subpath consists only of it). Painter path ignores such a line.
+    const int elementCount = m_currentPath.elementCount();
+    if (elementCount > 0 && m_currentPath.elementAt(elementCount - 1).isMoveTo() && getCurrentPoint() == QPointF(x, y))
+    {
+        m_isPointSubpath = true;
+        return;
+    }
+
+    m_isPointSubpath = false;
     m_currentPath.lineTo(x, y);
 }
 
 void PDFPageContentProcessor::operatorBezier123To(PDFReal x1, PDFReal y1, PDFReal x2, PDFReal y2, PDFReal x3, PDFReal y3)
 {
+    m_isPointSubpath = false;
     m_currentPath.cubicTo(x1, y1, x2, y2, x3, y3);
 }
 
 void PDFPageContentProcessor::operatorBezier23To(PDFReal x2, PDFReal y2, PDFReal x3, PDFReal y3)
 {
+    m_isPointSubpath = false;
     QPointF currentPoint = getCurrentPoint();
     m_currentPath.cubicTo(currentPoint.x(), currentPoint.y(), x2, y2, x3, y3);
 }
 
 void PDFPageContentProcessor::operatorBezier13To(PDFReal x1, PDFReal y1, PDFReal x3, PDFReal y3)
 {
+    m_isPointSubpath = false;
     m_currentPath.cubicTo(x1, y1, x3, y3, x3, y3);
 }
 
 void PDFPageContentProcessor::operatorEndSubpath()
 {
+    const int elementCount = m_currentPath.elementCount();
+    if (elementCount > 0 && m_currentPath.elementAt(elementCount - 1).isMoveTo())
+    {
+        // Closed subpath of a single point
+        m_isPointSubpath = true;
+        return;
+    }
+
     m_currentPath.closeSubpath();
 }
 
@@ -3000,6 +3119,7 @@ void PDFPageContentProcessor::operatorRectangle(PDFReal x, PDFReal y, PDFReal wi
     // orientation encoded by the sign of width/height - orientation that PDF
     // producers rely on to carve holes out of overlapping rectangles using the
     // nonzero winding fill rule.
+    finishPointSubpath();
     m_currentPath.moveTo(x, y);
     m_currentPath.lineTo(x + width, y);
     m_currentPath.lineTo(x + width, y + height);
@@ -3009,92 +3129,49 @@ void PDFPageContentProcessor::operatorRectangle(PDFReal x, PDFReal y, PDFReal wi
 
 void PDFPageContentProcessor::operatorPathStroke()
 {
-    // Do not close the path
-    if (!m_currentPath.isEmpty())
-    {
-        m_currentPath.setFillRule(Qt::WindingFill);
-        processPathPainting(m_currentPath, true, false, false, Qt::WindingFill);
-        m_currentPath = QPainterPath();
-    }
+    paintCurrentPath(false, true, false, Qt::WindingFill);
 }
 
 void PDFPageContentProcessor::operatorPathCloseStroke()
 {
-    // Close the path
-    if (!m_currentPath.isEmpty())
-    {
-        m_currentPath.closeSubpath();
-        m_currentPath.setFillRule(Qt::WindingFill);
-        processPathPainting(m_currentPath, true, false, false, Qt::WindingFill);
-        m_currentPath = QPainterPath();
-    }
+    paintCurrentPath(true, true, false, Qt::WindingFill);
 }
 
 void PDFPageContentProcessor::operatorPathFillWinding()
 {
-    if (!m_currentPath.isEmpty())
-    {
-        m_currentPath.setFillRule(Qt::WindingFill);
-        processPathPainting(m_currentPath, false, true, false, Qt::WindingFill);
-        m_currentPath = QPainterPath();
-    }
+    paintCurrentPath(false, false, true, Qt::WindingFill);
 }
 
 void PDFPageContentProcessor::operatorPathFillEvenOdd()
 {
-    if (!m_currentPath.isEmpty())
-    {
-        m_currentPath.setFillRule(Qt::OddEvenFill);
-        processPathPainting(m_currentPath, false, true, false, Qt::OddEvenFill);
-        m_currentPath = QPainterPath();
-    }
+    paintCurrentPath(false, false, true, Qt::OddEvenFill);
 }
 
 void PDFPageContentProcessor::operatorPathFillStrokeWinding()
 {
-    if (!m_currentPath.isEmpty())
-    {
-        m_currentPath.setFillRule(Qt::WindingFill);
-        processPathPainting(m_currentPath, true, true, false, Qt::WindingFill);
-        m_currentPath = QPainterPath();
-    }
+    paintCurrentPath(false, true, true, Qt::WindingFill);
 }
 
 void PDFPageContentProcessor::operatorPathFillStrokeEvenOdd()
 {
-    if (!m_currentPath.isEmpty())
-    {
-        m_currentPath.setFillRule(Qt::OddEvenFill);
-        processPathPainting(m_currentPath, true, true, false, Qt::OddEvenFill);
-        m_currentPath = QPainterPath();
-    }
+    paintCurrentPath(false, true, true, Qt::OddEvenFill);
 }
 
 void PDFPageContentProcessor::operatorPathCloseFillStrokeWinding()
 {
-    if (!m_currentPath.isEmpty())
-    {
-        m_currentPath.closeSubpath();
-        m_currentPath.setFillRule(Qt::WindingFill);
-        processPathPainting(m_currentPath, true, true, false, Qt::WindingFill);
-        m_currentPath = QPainterPath();
-    }
+    paintCurrentPath(true, true, true, Qt::WindingFill);
 }
 
 void PDFPageContentProcessor::operatorPathCloseFillStrokeEvenOdd()
 {
-    if (!m_currentPath.isEmpty())
-    {
-        m_currentPath.closeSubpath();
-        m_currentPath.setFillRule(Qt::OddEvenFill);
-        processPathPainting(m_currentPath, true, true, false, Qt::OddEvenFill);
-        m_currentPath = QPainterPath();
-    }
+    paintCurrentPath(true, true, true, Qt::OddEvenFill);
 }
 
 void PDFPageContentProcessor::operatorPathClear()
 {
     m_currentPath = QPainterPath();
+    m_currentPathPoints.clear();
+    m_isPointSubpath = false;
 }
 
 void PDFPageContentProcessor::operatorClipWinding()
@@ -3436,11 +3513,29 @@ void PDFPageContentProcessor::operatorTextEnd()
     }
 
     performTextEnd(ProcessOrder::BeforeOperation);
-    if (!m_textClippingPath.isEmpty())
+    if (!m_textClippingPaths.empty())
     {
-        QPainterPath clippingPath = m_graphicState.getCurrentTransformationMatrix().inverted().map(m_textClippingPath);
+        // Glyphs are united by pairs. If they were added one by one to the united path,
+        // then the time would grow with the square of the length of the text.
+        while (m_textClippingPaths.size() > 1)
+        {
+            const size_t count = m_textClippingPaths.size();
+            std::vector<QPainterPath> unitedPaths;
+            unitedPaths.reserve((count + 1) / 2);
+            for (size_t i = 0; i + 1 < count; i += 2)
+            {
+                unitedPaths.push_back(m_textClippingPaths[i].united(m_textClippingPaths[i + 1]));
+            }
+            if (count % 2 == 1)
+            {
+                unitedPaths.push_back(std::move(m_textClippingPaths.back()));
+            }
+            m_textClippingPaths = std::move(unitedPaths);
+        }
+
+        QPainterPath clippingPath = m_graphicState.getCurrentTransformationMatrix().inverted().map(m_textClippingPaths.front());
         performClipping(clippingPath, clippingPath.fillRule());
-        m_textClippingPath = QPainterPath();
+        m_textClippingPaths.clear();
     }
     performTextEnd(ProcessOrder::AfterOperation);
 
@@ -3601,7 +3696,7 @@ void PDFPageContentProcessor::operatorTextShowTextString(PDFOperandString text)
 
         // We use simple heuristic to ensure reallocation doesn't occur too often
         textSequence.items.reserve(m_operands.size());
-        realizedFont->fillTextSequence(text.string, textSequence, this);
+        fillTextSequence(realizedFont, text.string, textSequence);
         drawText(realizedFont, textSequence);
     }
     else
@@ -3660,7 +3755,7 @@ void PDFPageContentProcessor::operatorTextShowTextIndividualSpacing()
 
                 case PDFLexicalAnalyzer::TokenType::String:
                 {
-                    realizedFont->fillTextSequence(m_operands[i].data.toByteArray(), textSequence, this);
+                    fillTextSequence(realizedFont, m_operands[i].data.toByteArray(), textSequence);
                     break;
                 }
 
@@ -4013,6 +4108,32 @@ void PDFPageContentProcessor::operatorCompatibilityEnd()
     }
 }
 
+void PDFPageContentProcessor::fillTextSequence(const PDFRealizedFontPointer& font, const QByteArray& text, TextSequence& textSequence)
+{
+    const size_t firstItem = textSequence.items.size();
+    font->fillTextSequence(text, textSequence, this);
+
+    const FontType fontType = m_graphicState.getTextFont()->getFontType();
+    const PDFReal fontSize = m_graphicState.getTextFontSize();
+    if (fontType == FontType::Type3 || qFuzzyIsNull(fontSize))
+    {
+        return;
+    }
+
+    // Characters without a glyph (for example spaces missing in a subset of the font) are
+    // only advances, but the character and word spacing belongs to them too
+    for (size_t i = firstItem; i < textSequence.items.size(); ++i)
+    {
+        TextSequenceItem& item = textSequence.items[i];
+        if (!item.isCharacter())
+        {
+            const bool isSpace = fontType != FontType::Type0 && item.cid == 32;
+            const PDFReal spacing = m_graphicState.getTextCharacterSpacing() + (isSpace ? m_graphicState.getTextWordSpacing() : 0.0);
+            item.advance -= 1000.0 * spacing / fontSize;
+        }
+    }
+}
+
 void PDFPageContentProcessor::drawText(const PDFRealizedFontPointer& font, const TextSequence& textSequence)
 {
     if (textSequence.items.empty())
@@ -4075,12 +4196,16 @@ void PDFPageContentProcessor::drawText(const PDFRealizedFontPointer& font, const
                         const PDFGlyphOutline& glyphOutline = *item.glyph;
 
                         QTransform textRenderingMatrix = adjustMatrix * textMatrix;
+                        if (item.glyphScale != 1.0)
+                        {
+                            textRenderingMatrix = QTransform::fromScale(item.glyphScale, 1.0) * textRenderingMatrix;
+                        }
                         QTransform toDeviceSpaceTransform = textRenderingMatrix * m_graphicState.getCurrentTransformationMatrix();
 
                         PDFTextCharacterInfo info;
                         info.character = item.character;
                         info.isVerticalWritingSystem = !isHorizontalWritingSystem;
-                        info.advance = item.advance;
+                        info.advance = item.advance / item.glyphScale; // Matrix contains the scale of the glyph
                         info.fontSize = fontSize;
                         info.outline = &glyphOutline;
                         info.matrix = toDeviceSpaceTransform;
@@ -4108,7 +4233,11 @@ void PDFPageContentProcessor::drawText(const PDFRealizedFontPointer& font, const
                             if (clipped)
                             {
                                 // Clipping is enabled, we must transform to the device coordinates
-                                m_textClippingPath = m_textClippingPath.united(toDeviceSpaceTransform.map(getGlyphPath(glyphOutline)));
+                                QPainterPath glyphPath = toDeviceSpaceTransform.map(getGlyphPath(glyphOutline));
+                                if (!glyphPath.isEmpty())
+                                {
+                                    m_textClippingPaths.push_back(std::move(glyphPath));
+                                }
                             }
                         }
 
@@ -4870,7 +4999,9 @@ PDFLineDashPattern::PDFLineDashPattern(const std::vector<PDFReal>& dashArray, PD
 {
     if (m_dashArray.size() % 2 == 1)
     {
-        m_dashArray.push_back(m_dashArray.back());
+        // The array is used cyclically, so dashes and gaps are swapped in the second pass
+        const std::vector<PDFReal> firstPass = m_dashArray;
+        m_dashArray.insert(m_dashArray.end(), firstPass.cbegin(), firstPass.cend());
     }
 }
 

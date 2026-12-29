@@ -31,6 +31,9 @@
 #include <QMutex>
 #include <QIODevice>
 
+#include <map>
+#include <set>
+
 namespace pdf
 {
 class PDFXRefTable;
@@ -72,6 +75,17 @@ public:
     /// Reads a PDF document from the specified buffer (byte array). If incorrect
     /// PDF is read, then empty PDF document is returned. No exception is thrown.
     PDFDocument readFromBuffer(const QByteArray& buffer);
+
+    /// Sets an authorized security handler. If the document has the same encryption, then the
+    /// authorization of this handler is used and the user is not asked for the password. It
+    /// is used to read data, which were created from a document, which is already opened.
+    /// \param securityHandler Authorized security handler (can be nullptr), it must exist
+    ///        until the document is read
+    void setAuthorizedSecurityHandler(const PDFSecurityHandler* securityHandler) { m_authorizedSecurityHandler = securityHandler; }
+
+    /// Returns security handler of the document, which could not be read (for example, because
+    /// the password is not known). Handler of the read document is in the storage of the document.
+    const PDFSecurityHandler* getUnauthorizedSecurityHandler() const { return m_securityHandler.data(); }
 
     /// Returns result code for reading document from the device
     Result getReadingResult() const { return m_result; }
@@ -120,25 +134,95 @@ private:
     Result processSecurityHandler(const PDFObject& trailerDictionaryObject, const std::vector<PDFXRefTable::Entry>& occupiedEntries, PDFObjectStorage::PDFObjects& objects);
     void processObjectStreams(PDFXRefTable* xrefTable, PDFObjectStorage::PDFObjects& objects);
 
+    /// Reads objects from the object stream, returns pairs of the object number and the object.
+    /// Throws exception, if the stream is invalid. Objects, which can't be read, are only
+    /// left out in the permissive mode.
+    /// \param context Context
+    /// \param object Object stream (decrypted)
+    /// \param reference Reference to the object stream
+    /// \param isObjectNeeded Function deciding by the object number, if the object is read
+    std::vector<std::pair<PDFInteger, PDFObject>> readObjectStream(PDFParsingContext* context,
+                                                                   const PDFObject& object,
+                                                                   PDFObjectReference reference,
+                                                                   const std::function<bool(PDFInteger)>& isObjectNeeded);
+
+    /// Adds a warning about a content of the file, which can't be read or which had
+    /// to be repaired. Can be called from more threads.
+    /// \param message Message
+    void addRepairWarning(const QString& message);
+
     /// This function fetches object from the buffer from the specified offset.
     /// Can throw exception, returns a pair of scanned reference and object content.
     /// \param context Context
     /// \param offset Offset
     /// \param reference Reference to parsed object
-    PDFObject getObject(PDFParsingContext* context, PDFInteger offset, PDFObjectReference reference) const;
+    /// \param isEndMarkRequired Throw exception, if the end mark of the object is missing
+    PDFObject getObject(PDFParsingContext* context, PDFInteger offset, PDFObjectReference reference, bool isEndMarkRequired = true) const;
+
+    /// Tries to restore objects, which can't be read at the offset from the reference table
+    /// (missing end mark of the object, wrong offset). Other objects are not changed.
+    /// \param xrefTable Reference table
+    /// \param failedEntries Entries of the objects, which can't be read
+    /// \param objects Objects of the document
+    void restoreFailedObjects(PDFXRefTable* xrefTable, const std::vector<PDFXRefTable::Entry>& failedEntries, PDFObjectStorage::PDFObjects& objects);
+
+    /// Finds starts of the given objects in the whole file. Returns pairs of the start
+    /// offset and the offset of the end of the file.
+    /// \param references References to the objects
+    std::vector<std::pair<int, int>> findObjectStartOffsets(const std::set<PDFObjectReference>& references) const;
 
     /// Tries to restore objects from object list. This function can be used in multiple pass, because
     /// for example streams, can have length defined in referred object. If such is the case, then
     /// second pass is needed. Returns true, if all object were correctly read.
     /// \param restoredObjects Map of restored objects
+    /// \param[out] restoredObjectOffsets Offsets of the restored objects
     /// \param offsets Offsets, from which are objects being read
-    bool restoreObjects(std::map<PDFObjectReference, PDFObject>& restoredObjects, const std::vector<std::pair<int, int>>& offsets);
+    bool restoreObjects(std::map<PDFObjectReference, PDFObject>& restoredObjects,
+                        std::map<PDFObjectReference, int>& restoredObjectOffsets,
+                        const std::vector<std::pair<int, int>>& offsets);
 
     /// Fetch object from reference table
     PDFObject getObjectFromXrefTable(PDFXRefTable* xrefTable, PDFParsingContext* context, PDFObjectReference reference) const;
 
     /// Tries to read damaged trailer dictionary
     PDFObject readDamagedTrailerDictionary() const;
+
+    /// Fills missing entries of the damaged trailer dictionary (catalog, encryption, document
+    /// information and id) from the dictionaries of the restored cross-reference streams.
+    /// \param trailerDictionaryObject Trailer dictionary
+    /// \param restoredObjects Restored objects
+    /// \param restoredObjectOffsets Offsets of the restored objects
+    static PDFObject completeDamagedTrailerDictionary(const PDFObject& trailerDictionaryObject,
+                                                      const std::map<PDFObjectReference, PDFObject>& restoredObjects,
+                                                      const std::map<PDFObjectReference, int>& restoredObjectOffsets);
+
+    /// Reads objects of all object streams of the damaged document (without the reference table)
+    /// \param objects Objects of the document (decrypted)
+    /// \param objectOffsets Offsets of the objects in the file (offset of the object stream for objects in it)
+    /// \param isOlderObjectReplaced Replace also objects stored directly in the file before the object stream
+    void expandDamagedObjectStreams(PDFObjectStorage::PDFObjects& objects, std::vector<int>& objectOffsets, bool isOlderObjectReplaced);
+
+    /// Returns trailer dictionary referencing the newest catalog found in the objects, if
+    /// the catalog is not found by the original trailer dictionary. Otherwise the original
+    /// trailer dictionary is returned.
+    /// \param trailerDictionaryObject Trailer dictionary
+    /// \param objects Objects of the document
+    /// \param objectOffsets Offsets of the objects in the file
+    PDFObject findDamagedCatalog(const PDFObject& trailerDictionaryObject,
+                                 const PDFObjectStorage::PDFObjects& objects,
+                                 const std::vector<int>& objectOffsets) const;
+
+    /// Repairs damaged page tree, so it can be read: kids, which can't be read, are removed,
+    /// kids written directly in the array are turned into objects and repeated pages are
+    /// copied. Page tree, which can be read, is not changed. Throws exception, if no page is left.
+    /// \param trailerDictionaryObject Trailer dictionary
+    /// \param objects Objects of the document (decrypted)
+    void repairPageTree(const PDFObject& trailerDictionaryObject, PDFObjectStorage::PDFObjects& objects);
+
+    /// Turns annotations written directly in the arrays of the annotations of the pages into
+    /// objects, because annotations of a page are identified by their references.
+    /// \param objects Objects of the document (decrypted)
+    static void convertDirectAnnotations(PDFObjectStorage::PDFObjects& objects);
 
     /// Attempts to read a damaged PDF document from the specified buffer (byte array). If incorrect
     /// PDF is read, then empty PDF document is returned. No exception is thrown.
@@ -179,6 +263,9 @@ private:
 
     /// Security handler
     PDFSecurityHandlerPointer m_securityHandler;
+
+    /// Handler, whose authorization is used for a document of the same encryption
+    const PDFSecurityHandler* m_authorizedSecurityHandler = nullptr;
 
     /// Be permissive when reading, tolerate errors and try to fix broken document
     bool m_permissive;

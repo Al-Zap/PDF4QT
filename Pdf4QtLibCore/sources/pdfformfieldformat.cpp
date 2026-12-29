@@ -100,7 +100,11 @@ public:
     /// matches either the mask with literal characters removed, or the complete mask.
     static std::optional<QString> checkSpecialKeystroke(const QString& mask, const QString& value, bool willCommit);
 
-    static QString getSpecialKeystrokeMask(int specialFormat, const QString& value);
+    /// Checks the text of the function AFSpecial_Keystroke
+    static std::optional<QString> checkSpecialFormatKeystroke(int specialFormat, const QString& value, bool willCommit);
+
+    /// Returns the year of a year written by two digits (the same years as in Acrobat)
+    static int getFullYear(int shortYear) { return shortYear < 50 ? 2000 + shortYear : 1900 + shortYear; }
     static bool isNumberKeystrokeAccepted(const QString& text, int separatorStyle, bool willCommit);
 };
 
@@ -648,19 +652,25 @@ std::optional<QString> PDFFormFieldFormatHelper::checkSpecialKeystroke(const QSt
     return checkMaskKeystroke(mask, value, willCommit);
 }
 
-QString PDFFormFieldFormatHelper::getSpecialKeystrokeMask(int specialFormat, const QString& value)
+std::optional<QString> PDFFormFieldFormatHelper::checkSpecialFormatKeystroke(int specialFormat, const QString& value, bool willCommit)
 {
-    if (specialFormat == 2)
+    if (specialFormat != 2)
     {
-        if (value.size() > 8 || value.startsWith(QLatin1Char('(')))
-        {
-            return QStringLiteral("(999) 999-9999");
-        }
-
-        return QStringLiteral("999-9999");
+        return checkSpecialKeystroke(QString::fromLatin1(SPECIAL_FORMATS[specialFormat]), value, willCommit);
     }
 
-    return QString::fromLatin1(SPECIAL_FORMATS[specialFormat]);
+    // Phone number of 7 or 10 digits is typed in several ways: 5551234567, 555-123-4567,
+    // 555.123.4567 or (555) 123-4567. A mask chosen by the length of the text can't be used,
+    // it would refuse the 8th digit of a number typed without the parentheses.
+    static const QRegularExpression editExpression(QStringLiteral("^(?:\\(\\d{0,3}|\\(\\d{3}\\)[-. ]?\\d{0,3}|\\(\\d{3}\\)[-. ]?\\d{3}[-. ]?\\d{0,4}|\\d{0,3}|\\d{3}[-. ]?\\d{0,4}|\\d{3}[-. ]?\\d{3}[-. ]?\\d{0,4})$"));
+    static const QRegularExpression commitExpression(QStringLiteral("^(?:(?:\\(\\d{3}\\)|\\d{3})[-. ]?)?\\d{3}[-. ]?\\d{4}$"));
+
+    if (value.isEmpty() || (willCommit ? commitExpression : editExpression).match(value).hasMatch())
+    {
+        return value;
+    }
+
+    return std::nullopt;
 }
 
 bool PDFFormFieldFormatHelper::isNumberKeystrokeAccepted(const QString& text, int separatorStyle, bool willCommit)
@@ -913,7 +923,7 @@ bool PDFFormFieldFormat::isKeystrokeAccepted(const QString& text) const
         }
 
         case Function::SpecialKeystroke:
-            return PDFFormFieldFormatHelper::checkSpecialKeystroke(PDFFormFieldFormatHelper::getSpecialKeystrokeMask(m_specialFormat, text), text, false).has_value();
+            return PDFFormFieldFormatHelper::checkSpecialFormatKeystroke(m_specialFormat, text, false).has_value();
 
         case Function::SpecialKeystrokeMask:
             return PDFFormFieldFormatHelper::checkSpecialKeystroke(m_mask, text, false).has_value();
@@ -963,7 +973,7 @@ std::optional<QString> PDFFormFieldFormat::commit(const QString& text) const
         }
 
         case Function::SpecialKeystroke:
-            return PDFFormFieldFormatHelper::checkSpecialKeystroke(PDFFormFieldFormatHelper::getSpecialKeystrokeMask(m_specialFormat, text), text, true);
+            return PDFFormFieldFormatHelper::checkSpecialFormatKeystroke(m_specialFormat, text, true);
 
         case Function::SpecialKeystrokeMask:
             return PDFFormFieldFormatHelper::checkSpecialKeystroke(m_mask, text, true);
@@ -1322,7 +1332,7 @@ std::optional<QDateTime> PDFFormFieldFormat::scanDate(const QString& format, con
         }
         else if (component == Component::ShortYear)
         {
-            year = 2000 + value;
+            year = PDFFormFieldFormatHelper::getFullYear(value);
         }
         else if (component == Component::Month)
         {
@@ -1493,7 +1503,7 @@ std::optional<QDateTime> PDFFormFieldFormat::parseDate(const QString& format, co
         switch (component.unicode())
         {
             case u'y':
-                year = (number < 100) ? 2000 + number : number;
+                year = (number < 100) ? PDFFormFieldFormatHelper::getFullYear(number) : number;
                 break;
             case u'm':
                 month = number;

@@ -287,6 +287,11 @@ void PDFPainter::performPathPainting(const QPainterPath& path, bool stroke, bool
     m_painter->drawPath(path);
 }
 
+void PDFPainter::performPointPainting(const QPainterPath& path)
+{
+    performPathPainting(path, true, false, false, path.fillRule());
+}
+
 bool PDFPainter::performTextCharacterDrawing(const PDFRealTextDrawInfo& info)
 {
     if (!hasFeature(PDFRenderer::RealText))
@@ -400,6 +405,7 @@ void PDFPainter::performImagePainting(const QImage& image)
     worldTransform.scale(1, -1);
 
     m_painter->setWorldTransform(worldTransform);
+    m_painter->setOpacity(m_painter->opacity() * getEffectiveFillingAlpha());
     m_painter->drawImage(0, 0, adjustedImage);
 
     m_painter->restore();
@@ -476,6 +482,11 @@ void PDFPrecompiledPageGenerator::performPathPainting(const QPainterPath& path, 
     m_precompiledPage->addPath(pen, brush, path, text);
 }
 
+void PDFPrecompiledPageGenerator::performPointPainting(const QPainterPath& path)
+{
+    m_precompiledPage->addPoints(getCurrentPen(), path);
+}
+
 void PDFPrecompiledPageGenerator::performClipping(const QPainterPath& path, Qt::FillRule fillRule)
 {
     Q_ASSERT(path.fillRule() == fillRule);
@@ -501,25 +512,22 @@ void PDFPrecompiledPageGenerator::performImagePainting(const QImage& image)
                            matrix.map(QPointF(0.5, 0.5)),
                        }, image);
 
-    if (isTransparencyGroupActive())
+    const PDFReal alpha = getEffectiveFillingAlpha();
+    if (alpha != 1.0)
     {
-        PDFReal alpha = getEffectiveFillingAlpha();
-        if (alpha != 1.0)
-        {
-            // Try to approximate transparency group using alpha channel
-            QImage imageWithAlpha = image;
-            QImage alphaChannel = imageWithAlpha.convertToFormat(QImage::Format_Alpha8);
-            uchar* bits = alphaChannel.bits();
+        // Opacity of the image (transparency groups are approximated by it too) is
+        // multiplied into the alpha channel
+        QColor opacityColor(Qt::black);
+        opacityColor.setAlphaF(qBound(0.0, alpha, 1.0));
 
-            for (qsizetype i = 0, sizeInBytes = alphaChannel.sizeInBytes(); i < sizeInBytes; ++i)
-            {
-                bits[i] *= alpha;
-            }
+        QImage imageWithAlpha = image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        QPainter painter(&imageWithAlpha);
+        painter.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+        painter.fillRect(imageWithAlpha.rect(), opacityColor);
+        painter.end();
 
-            imageWithAlpha.setAlphaChannel(alphaChannel);
-            m_precompiledPage->addImage(imageWithAlpha);
-            return;
-        }
+        m_precompiledPage->addImage(qMove(imageWithAlpha));
+        return;
     }
 
     m_precompiledPage->addImage(image);
@@ -538,7 +546,7 @@ void PDFPrecompiledPageGenerator::performDeferredImagePainting(const std::shared
         return;
     }
 
-    if (isTransparencyGroupActive() && getEffectiveFillingAlpha() != 1.0)
+    if (getEffectiveFillingAlpha() != 1.0)
     {
         // Transparency is approximated by the alpha channel of the image, which
         // must be decoded now (it is very rare for the plotted sheets)
@@ -1126,9 +1134,9 @@ PDFPrecompiledPage::PathData PDFPrecompiledPage::createPathData(const QPainterPa
     return pathData;
 }
 
-uint32_t PDFPrecompiledPage::getStyleIndex(const QPen& pen, const QBrush& brush, bool isText)
+uint32_t PDFPrecompiledPage::getStyleIndex(const QPen& pen, const QBrush& brush, bool isText, bool isPoints)
 {
-    auto isSame = [&](const PathStyle& style) { return style.isText == isText && style.pen == pen && style.brush == brush; };
+    auto isSame = [&](const PathStyle& style) { return style.isText == isText && style.isPoints == isPoints && style.pen == pen && style.brush == brush; };
 
     // Successive paths have usually the same pen and brush
     if (!m_styles.empty() && isSame(m_styles.back()))
@@ -1148,6 +1156,7 @@ uint32_t PDFPrecompiledPage::getStyleIndex(const QPen& pen, const QBrush& brush,
     }
 
     m_styles.emplace_back(pen, brush, isText);
+    m_styles.back().isPoints = isPoints;
     return uint32_t(m_styles.size() - 1);
 }
 
@@ -1680,7 +1689,8 @@ void PDFPrecompiledPage::enumerateVectorPaths(const std::function<void(const QPa
             case InstructionType::DrawPath:
             {
                 const PathData& data = m_paths[instruction.dataIndex];
-                if (!getStyle(data).isText)
+                const PathStyle& style = getStyle(data);
+                if (!style.isText && !style.isPoints)
                 {
                     const QPainterPath& path = pathReader.read(m_pathStorage, data.path);
                     if (!path.isEmpty())
@@ -1826,6 +1836,13 @@ void PDFPrecompiledPage::redact(QPainterPath redactPath, const QTransform& matri
 void PDFPrecompiledPage::addPath(const QPen& pen, const QBrush& brush, const QPainterPath& path, bool isText)
 {
     const uint32_t styleIndex = getStyleIndex(pen, brush, isText);
+    m_instructions.emplace_back(InstructionType::DrawPath, m_paths.size());
+    m_paths.push_back(createPathData(path, styleIndex));
+}
+
+void PDFPrecompiledPage::addPoints(const QPen& pen, const QPainterPath& path)
+{
+    const uint32_t styleIndex = getStyleIndex(pen, QBrush(Qt::NoBrush), false, true);
     m_instructions.emplace_back(InstructionType::DrawPath, m_paths.size());
     m_paths.push_back(createPathData(path, styleIndex));
 }
@@ -2419,7 +2436,7 @@ PDFPrecompiledPage::VectorPaths PDFPrecompiledPage::getVectorPaths() const
             {
                 const PathData& pathData = m_paths[instruction.dataIndex];
                 const PathStyle& pathStyle = getStyle(pathData);
-                if (pathStyle.isText)
+                if (pathStyle.isText || pathStyle.isPoints)
                 {
                     break;
                 }

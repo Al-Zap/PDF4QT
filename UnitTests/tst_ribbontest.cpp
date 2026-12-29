@@ -849,9 +849,13 @@ void RibbonTest::collapsedGroupOpensDropDown()
     QCOMPARE(content->window(), static_cast<QWidget*>(menu));
 
     // A click on a button triggers the action and closes the window, the buttons return to the group
+    // (before the action is started, a dialog must not open under the window of the group)
     QSignalSpy triggeredSpy(firstAction, &QAction::triggered);
+    bool isMenuOpenInAction = true;
+    connect(firstAction, &QAction::triggered, menu, [menu, &isMenuOpenInAction]() { isMenuOpenInAction = menu->isVisible(); });
     QTest::mouseClick(firstButton, Qt::LeftButton);
     QCOMPARE(triggeredSpy.count(), 1);
+    QVERIFY(!isMenuOpenInAction);
     QTRY_VERIFY(!menu->isVisible());
     QCOMPARE(content->parentWidget(), static_cast<QWidget*>(group));
     QVERIFY(!content->isVisible());
@@ -1171,7 +1175,7 @@ void RibbonTest::tabsAreOrganized()
     // A command has one place outside of the Home tab (Home is a selection of the commands
     // used most). The exceptions are the commands, which finish the work of a tab (save,
     // print, the tools for filling the forms) and the text tools used for comments and edits.
-    const QStringList sharedCommands = { "actionSave", "actionSaveFlattenedCopy", "actionPrint", "actionHandTool",
+    const QStringList sharedCommands = { "actionSave", "actionSaveFlattenedCopy", "actionPrint", "actionSelectTool",
                                          "actionCreateTypewriter", "actionInlineText", "actionSelectText" };
     QHash<QAction*, QString> placeOfAction;
     for (QObject* child : ribbon->findChildren<pdfviewer::PDFRibbonPage*>())
@@ -1307,9 +1311,11 @@ void RibbonTest::homeTabFollowsTheWork()
         groups.insert(id, group);
     }
 
-    // Select is the state without a tool, the first button after the file commands
-    QCOMPARE(groupActions(groups.value("select")).value(0), QString("actionHandTool"));
-    QAction* selectAction = m_window->findChild<QAction*>("actionHandTool");
+    // Select is the state without a tool, the first button after the file commands. Pan,
+    // which only moves the sheet, is next to it.
+    QCOMPARE(groupActions(groups.value("select")).value(0), QString("actionSelectTool"));
+    QCOMPARE(groupActions(groups.value("select")).value(1), QString("actionHandTool"));
+    QAction* selectAction = m_window->findChild<QAction*>("actionSelectTool");
     QVERIFY(selectAction);
     QVERIFY(selectAction->isChecked());
 
@@ -1335,6 +1341,7 @@ void RibbonTest::homeTabFollowsTheWork()
     QVERIFY(groupActions(groups.value("modify")).contains("actionCadCopy"));
     QVERIFY(groupActions(groups.value("modify")).contains("actionCadRotate"));
     QVERIFY(groupActions(groups.value("modify")).contains("actionCadErase"));
+    QVERIFY(groupActions(groups.value("modify")).contains("actionCadTrim"));
     QVERIFY(!groupActions(groups.value("modify")).contains("actionDeleteAnnotation"));
     QVERIFY(groupActions(groups.value("layers")).contains("actionDrawingLayers"));
     QVERIFY(groupActions(groups.value("takeoff")).contains("actionTakeoffItems"));

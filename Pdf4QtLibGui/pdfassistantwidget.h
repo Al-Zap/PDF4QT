@@ -115,6 +115,9 @@ private:
     void showSetup();
     void onEnableClicked();
     void onTurnOffClicked();
+
+    /// Panels of the other open documents use the settings just saved by this panel
+    void applySettingsToOtherPanels() const;
     void onSendClicked();
     void onNewChatClicked();
     void onAnchorClicked(const QUrl& url);

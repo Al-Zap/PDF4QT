@@ -82,6 +82,8 @@ public:
                               QWidget* parent);
     virtual ~PDFSidebarWidget() override;
 
+    virtual bool eventFilter(QObject* watched, QEvent* event) override;
+
     enum Page
     {
         Invalid,

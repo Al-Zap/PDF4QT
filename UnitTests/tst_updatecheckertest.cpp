@@ -139,6 +139,7 @@ private slots:
     void test_download_damaged();
     void test_notifier_automaticAndSkip();
     void test_notifier_manualUpToDate();
+    void test_notifier_manualDuringAutomatic();
     void test_notifier_manualError();
     void test_notifier_install();
     void test_notifier_installCancelledByUser();
@@ -652,6 +653,24 @@ void UpdateCheckerTest::test_notifier_manualUpToDate()
     QVERIFY(!errorShown);
     QVERIFY2(messages.front().contains("latest build") && messages.front().contains("72"), qPrintable(messages.front()));
     QVERIFY(notifier.getDialog() == nullptr);
+}
+
+void UpdateCheckerTest::test_notifier_manualDuringAutomatic()
+{
+    // Check for Updates chosen while the automatic check is running gets its answer
+    publish(72);
+    QWidget window;
+    window.show();
+    PDFUpdateNotifier notifier(&window, 72);
+    QStringList messages;
+    notifier.setMessageHandler([&](const QString& text, bool) { messages << text; });
+    QSignalSpy finishedSpy(&notifier, &PDFUpdateNotifier::finished);
+    notifier.checkOnStartup(0);
+    QTRY_VERIFY_WITH_TIMEOUT(notifier.getChecker()->isBusy(), 5000);
+    notifier.checkNow();
+    QVERIFY(finishedSpy.wait(10000));
+    QCOMPARE(messages.size(), 1);
+    QCOMPARE(finishedSpy.count(), 1);
 }
 
 void UpdateCheckerTest::test_notifier_manualError()

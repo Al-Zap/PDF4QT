@@ -21,6 +21,7 @@
 
 #include "pdfglobal.h"
 #include "pdfobject.h"
+#include "pdfmarkupcolumns.h"
 #include "pdfmarkupslist.h"
 
 #include <QPolygonF>
@@ -158,6 +159,17 @@ public:
     /// \param annotation Markup with a takeoff item
     /// \returns true, if the markup has been changed
     static bool clearQuantitiesOfWholeRun(PDFDocumentBuilder* builder, PDFObjectReference annotation);
+
+    /// Quantities, which a markup has once as a whole, are switched off for a further
+    /// part of the markup, which was split into more markups (at a matchline, or by
+    /// the Trim command): the homerun and the extra drops of a run and the numbers
+    /// typed into the summed custom columns (extra length, hours of the markup).
+    /// Values, by which the measured quantity is multiplied (depth, conductors),
+    /// and texts stay in each part.
+    /// \param builder Builder with the part
+    /// \param annotation Part of the markup
+    /// \param columns Custom columns of the markups
+    static void clearQuantitiesOfWholeMarkup(PDFDocumentBuilder* builder, PDFObjectReference annotation, const PDFMarkupColumns& columns);
 
     /// Returns true, if the two markers are at one place (one pole): the center
     /// of one of them lies within the half of the size of the larger one

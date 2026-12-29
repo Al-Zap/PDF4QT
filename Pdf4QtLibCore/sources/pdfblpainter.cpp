@@ -659,6 +659,13 @@ private:
     bool isStrokeActive() const { return m_currentPen.style() != Qt::NoPen; }
     bool isFillActive() const { return m_currentBrush.style() != Qt::NoBrush; }
 
+    /// Returns true, if the pen used for stroking has a dash pattern
+    bool isStrokeDashed() const;
+
+    /// Creates outline of the path stroked by the current pen, including the dashes
+    /// (in the coordinates of the path, i.e. before the current transformation)
+    QPainterPath createStrokeOutline(const QPainterPath& path) const;
+
     enum class ClipMode
     {
         NoClip,
@@ -928,6 +935,12 @@ void PDFBLPaintEngine::drawRects(const QRect* rects, int rectCount)
 
     QRect mappedBoundingRect = m_currentTransform.mapRect(boundingRect);
     ClipMode clipMode = resolveClipping(mappedBoundingRect);
+    if (clipMode == ClipMode::NoClip && isStrokeDashed())
+    {
+        // Dashes are drawn by the paths
+        clipMode = ClipMode::NeedsResolve;
+    }
+
     switch (clipMode)
     {
         case ClipMode::NoClip:
@@ -974,6 +987,12 @@ void PDFBLPaintEngine::drawRects(const QRectF* rects, int rectCount)
 
     QRectF mappedBoundingRect = m_currentTransform.mapRect(boundingRect);
     ClipMode clipMode = resolveClipping(mappedBoundingRect);
+    if (clipMode == ClipMode::NoClip && isStrokeDashed())
+    {
+        // Dashes are drawn by the paths
+        clipMode = ClipMode::NeedsResolve;
+    }
+
     switch (clipMode)
     {
         case ClipMode::NoClip:
@@ -1015,40 +1034,20 @@ void PDFBLPaintEngine::drawLines(const QLine* lines, int lineCount)
     for (int i = 0; i < lineCount; ++i)
     {
         const QLine& line = lines[i];
-        ClipMode clipMode = resolveClipping(m_currentTransform.map(line));
 
-        switch (clipMode)
+        const ClipMode clipMode = resolveClipping(m_currentTransform.map(line));
+        if (clipMode == ClipMode::NotVisible)
         {
-            case ClipMode::NoClip:
-                // Do as normal
-                break;
+            // Graphics is not visible
+            continue;
+        }
 
-            case ClipMode::NotVisible:
-                // Graphics is not visible
-                return;
-
-            case ClipMode::NeedsResolve:
-            {
-                QLineF lineF = line.toLineF();
-                if (m_finalClipPath->isEmpty() || qFuzzyIsNull(lineF.length()))
-                {
-                    return;
-                }
-
-                QLineF normalVectorLine = lineF.normalVector().unitVector();
-                QPointF normalVector = normalVectorLine.p2() - normalVectorLine.p1();
-                qreal widthF = m_currentPen.widthF() * 0.5;
-
-                QPainterPath path;
-                path.moveTo(lineF.p1() + normalVector * widthF);
-                path.lineTo(lineF.p2() + normalVector * widthF);
-                path.lineTo(lineF.p2() - normalVector * widthF);
-                path.lineTo(lineF.p1() - normalVector * widthF);
-                path.closeSubpath();
-
-                drawPathImpl(path, true, false);
-                return;
-            }
+        if (clipMode == ClipMode::NeedsResolve || isStrokeDashed())
+        {
+            QPainterPath path(line.p1());
+            path.lineTo(line.p2());
+            drawPathImpl(path, true, false);
+            continue;
         }
 
         blcompat::stroke_line(*m_blContext, line.x1(), line.y1(), line.x2(), line.y2());
@@ -1066,38 +1065,19 @@ void PDFBLPaintEngine::drawLines(const QLineF* lines, int lineCount)
     {
         const QLineF& line = lines[i];
 
-        ClipMode clipMode = resolveClipping(m_currentTransform.map(line));
-        switch (clipMode)
+        const ClipMode clipMode = resolveClipping(m_currentTransform.map(line));
+        if (clipMode == ClipMode::NotVisible)
         {
-            case ClipMode::NoClip:
-                // Do as normal
-                break;
+            // Graphics is not visible
+            continue;
+        }
 
-            case ClipMode::NotVisible:
-                // Graphics is not visible
-                return;
-
-            case ClipMode::NeedsResolve:
-            {
-                if (m_finalClipPath->isEmpty() || qFuzzyIsNull(line.length()))
-                {
-                    return;
-                }
-
-                QLineF normalVectorLine = line.normalVector().unitVector();
-                QPointF normalVector = normalVectorLine.p2() - normalVectorLine.p1();
-                qreal widthF = m_currentPen.widthF() * 0.5;
-
-                QPainterPath path;
-                path.moveTo(line.p1() + normalVector * widthF);
-                path.lineTo(line.p2() + normalVector * widthF);
-                path.lineTo(line.p2() - normalVector * widthF);
-                path.lineTo(line.p1() - normalVector * widthF);
-                path.closeSubpath();
-
-                drawPathImpl(path, true, false);
-                return;
-            }
+        if (clipMode == ClipMode::NeedsResolve || isStrokeDashed())
+        {
+            QPainterPath path(line.p1());
+            path.lineTo(line.p2());
+            drawPathImpl(path, true, false);
+            continue;
         }
 
         blcompat::stroke_line(*m_blContext, line.x1(), line.y1(), line.x2(), line.y2());
@@ -1162,9 +1142,7 @@ void PDFBLPaintEngine::drawPathImpl(const QPainterPath& path, bool enableStroke,
 
             if (isStrokeActive() && enableStroke)
             {
-                QPainterPathStroker stroker(m_currentPen);
-                QPainterPath strokedPath = stroker.createStroke(path);
-                QPainterPath transformedStrokedPath = m_currentTransform.map(strokedPath);
+                QPainterPath transformedStrokedPath = m_currentTransform.map(createStrokeOutline(path));
                 QPainterPath finalTransformedStrokedPath = PDFPathBoolean::intersect(transformedStrokedPath, m_finalClipPath.value());
 
                 if (!finalTransformedStrokedPath.isEmpty())
@@ -1190,8 +1168,40 @@ void PDFBLPaintEngine::drawPathImpl(const QPainterPath& path, bool enableStroke,
 
     if (isStrokeActive() && enableStroke)
     {
-        blcompat::stroke_path(*m_blContext, blPath);
+        if (isStrokeDashed())
+        {
+            // Blend2D accepts the dash pattern, but it draws a solid line (the dashing
+            // is not implemented there), so the outline of the dashes is filled instead.
+            m_blContext->save();
+            setBLBrush(m_blContext.value(), m_currentPen.brush());
+            setFillRule(Qt::WindingFill);
+            blcompat::fill_path(*m_blContext, getBLPath(createStrokeOutline(path)));
+            m_blContext->restore();
+        }
+        else
+        {
+            blcompat::stroke_path(*m_blContext, blPath);
+        }
     }
+}
+
+bool PDFBLPaintEngine::isStrokeDashed() const
+{
+    return isStrokeActive() && m_currentPen.style() != Qt::SolidLine;
+}
+
+QPainterPath PDFBLPaintEngine::createStrokeOutline(const QPainterPath& path) const
+{
+    QPainterPathStroker stroker(m_currentPen);
+
+    const qreal scale = std::sqrt(qAbs(m_currentTransform.determinant()));
+    if (std::isfinite(scale) && scale > 1.0)
+    {
+        // Outline is created before the transformation, curves must be smooth after it
+        stroker.setCurveThreshold(stroker.curveThreshold() / scale);
+    }
+
+    return stroker.createStroke(path);
 }
 
 void PDFBLPaintEngine::drawPoints(const QPointF* points, int pointCount)
@@ -1420,6 +1430,19 @@ BLPath PDFBLPaintEngine::getBLPath(const QPainterPath& path)
 {
     BLPath blPath;
 
+    // Painter path has no element for the closed subpath, it only ends at its start point.
+    // Such a subpath must be closed, otherwise its first corner is drawn with the caps
+    // of the line instead of the join.
+    int subpathStart = 0;
+    auto closeSubpath = [&](int end)
+    {
+        if (end - subpathStart > 2 && QPointF(path.elementAt(subpathStart)) == QPointF(path.elementAt(end - 1)))
+        {
+            blPath.close();
+        }
+        subpathStart = end;
+    };
+
     int elementCount = path.elementCount();
     for (int i = 0; i < elementCount; ++i) {
         const QPainterPath::Element& element = path.elementAt(i);
@@ -1427,6 +1450,7 @@ BLPath PDFBLPaintEngine::getBLPath(const QPainterPath& path)
         switch (element.type)
         {
         case QPainterPath::MoveToElement:
+            closeSubpath(i);
             blcompat::move_to(blPath, element.x, element.y);
             break;
 
@@ -1450,6 +1474,7 @@ BLPath PDFBLPaintEngine::getBLPath(const QPainterPath& path)
         }
     }
 
+    closeSubpath(elementCount);
     return blPath;
 }
 
@@ -1975,7 +2000,9 @@ PDFBLPaintEngine::ClipMode PDFBLPaintEngine::resolveClipping(const QPainterPath&
     }
 
     QRectF clipRect = m_finalClipPathBoundingBox;
-    QRectF pathRect = path.controlPointRect();
+    // Rectangle of a horizontal or vertical line is empty, and an empty rectangle does
+    // not intersect anything, so the rectangle is enlarged by a pixel
+    QRectF pathRect = path.controlPointRect().adjusted(-1.0, -1.0, 1.0, 1.0);
 
     if (!pathRect.intersects(clipRect))
     {

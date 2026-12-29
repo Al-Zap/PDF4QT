@@ -67,6 +67,7 @@ private slots:
     void outputFileNames();
     void existingFilePolicies();
     void originalNeverOverwritten();
+    void originalWithOtherLetterCaseNeverOverwritten();
     void otherOriginalsNeverOverwritten();
     void sameNamesInSubfolders();
     void batesContinuesOverFiles();
@@ -82,6 +83,10 @@ private slots:
     void exports();
     void exportsSeeEarlierSteps();
     void failureLeavesNoOutput();
+    void failureKeepsEarlierOutputs();
+    void optimizeKeepsResolution();
+    void imageGroups();
+    void tooLargeImage();
     void cancellation();
     void unreadableFile();
     void recognizeText();
@@ -90,7 +95,9 @@ private slots:
 private:
     static PDFDocument createDocument(int pageCount, const QString& text = QString(), const QString& title = QString());
     static PDFDocument createFormDocument();
-    static PDFDocument createScanDocument();
+    static PDFDocument createScanDocument(int imageSize = 32, int bitsPerComponent = 8);
+    static bool writeText(const QString& fileName, const QByteArray& text);
+    static QByteArray readText(const QString& fileName);
     static QString writeDocument(const QString& fileName, const PDFDocument& document);
     static PDFDocument readDocument(const QString& fileName, const QString& password = QString(), PDFDocumentReader::Result* resultCode = nullptr);
     static QString pageText(const PDFDocument& document, PDFInteger pageIndex);
@@ -238,21 +245,42 @@ PDFDocument BatchProcessorTest::createFormDocument()
     return builder.build();
 }
 
-PDFDocument BatchProcessorTest::createScanDocument()
+bool BatchProcessorTest::writeText(const QString& fileName, const QByteArray& text)
+{
+    QFile file(fileName);
+    return file.open(QIODevice::WriteOnly) && file.write(text) == text.size();
+}
+
+QByteArray BatchProcessorTest::readText(const QString& fileName)
+{
+    QFile file(fileName);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+PDFDocument BatchProcessorTest::createScanDocument(int imageSize, int bitsPerComponent)
 {
     // Gray image covering the whole page, without any text
     PDFDocumentBuilder builder;
     const QRectF mediaBox(0, 0, 300, 200);
     const PDFObjectReference page = builder.appendPage(mediaBox);
 
-    QByteArray imageData(32 * 32, '\xC0');
+    const int bytesPerLine = (imageSize * bitsPerComponent + 7) / 8;
+    QByteArray imageData(bytesPerLine * imageSize, '\xC0');
+    if (imageSize > 32)
+    {
+        // Shades of gray, so the image is not taken as a bitonal one
+        for (int i = 0; i < imageData.size(); ++i)
+        {
+            imageData[i] = char((i % bytesPerLine) / 8 + (i / bytesPerLine) / 8);
+        }
+    }
     PDFDictionaryBuilder imageDictionary;
     imageDictionary.addEntry(PDFInplaceOrMemoryString("Type"), PDFObject::createName("XObject"));
     imageDictionary.addEntry(PDFInplaceOrMemoryString("Subtype"), PDFObject::createName("Image"));
-    imageDictionary.addEntry(PDFInplaceOrMemoryString("Width"), PDFObject::createInteger(32));
-    imageDictionary.addEntry(PDFInplaceOrMemoryString("Height"), PDFObject::createInteger(32));
+    imageDictionary.addEntry(PDFInplaceOrMemoryString("Width"), PDFObject::createInteger(imageSize));
+    imageDictionary.addEntry(PDFInplaceOrMemoryString("Height"), PDFObject::createInteger(imageSize));
     imageDictionary.addEntry(PDFInplaceOrMemoryString("ColorSpace"), PDFObject::createName("DeviceGray"));
-    imageDictionary.addEntry(PDFInplaceOrMemoryString("BitsPerComponent"), PDFObject::createInteger(8));
+    imageDictionary.addEntry(PDFInplaceOrMemoryString("BitsPerComponent"), PDFObject::createInteger(bitsPerComponent));
     imageDictionary.addEntry(PDFInplaceOrMemoryString(PDF_STREAM_DICT_LENGTH), PDFObject::createInteger(imageData.size()));
     const PDFObjectReference imageReference = builder.addObject(PDFObject::createStream(PDFStream(std::move(imageDictionary), std::move(imageData))));
 
@@ -953,6 +981,24 @@ void BatchProcessorTest::originalNeverOverwritten()
     QCOMPARE(result.outputFiles, QStringList({ inputPath("plan_rotated.pdf") }));
 }
 
+void BatchProcessorTest::originalWithOtherLetterCaseNeverOverwritten()
+{
+    QVERIFY(writeDocument(inputPath("E1.PDF"), createDocument(1, "Original")).isEmpty());
+    if (!QFileInfo::exists(inputPath("E1.pdf")))
+    {
+        QSKIP("The file system distinguishes the letter case");
+    }
+
+    // The planned output E1.pdf is the original E1.PDF
+    PDFBatchSettings settings = folderSettings(m_input.path(), { PDFBatchAction::create(PDFBatchAction::Type::RotatePages) });
+    settings.existingFilePolicy = PDFBatchSettings::ExistingFilePolicy::Overwrite;
+    PDFBatchProcessor processor(settings);
+    const PDFBatchProcessor::FileResult result = processor.processFile(inputPath("E1.PDF"), PDFBatchProcessor::ProgressCallback(), nullptr);
+    QCOMPARE(result.status, PDFBatchProcessor::FileResult::Status::Failed);
+    QVERIFY(result.message.contains("overwrite the original"));
+    QCOMPARE(readDocument(inputPath("E1.PDF")).getCatalog()->getPage(0)->getPageRotation(), PageRotation::None);
+}
+
 void BatchProcessorTest::batesContinuesOverFiles()
 {
     QVERIFY(writeDocument(inputPath("a.pdf"), createDocument(3)).isEmpty());
@@ -1425,6 +1471,153 @@ void BatchProcessorTest::failureLeavesNoOutput()
     QVERIFY(result.message.contains("output folder"));
 }
 
+void BatchProcessorTest::failureKeepsEarlierOutputs()
+{
+    QVERIFY(writeDocument(inputPath("plan.pdf"), createDocument(2, "New")).isEmpty());
+    QVERIFY(QDir().mkpath(m_output.path()));
+
+    PDFBatchAction rotate = PDFBatchAction::create(PDFBatchAction::Type::RotatePages);
+    const PDFBatchAction exportText = PDFBatchAction::create(PDFBatchAction::Type::ExportText);
+    auto createSettings = [this](std::vector<PDFBatchAction> actions)
+    {
+        PDFBatchSettings settings = folderSettings(m_output.path(), std::move(actions));
+        settings.existingFilePolicy = PDFBatchSettings::ExistingFilePolicy::Overwrite;
+        return settings;
+    };
+    auto getFiles = [this]() { return QDir(m_output.path()).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot, QDir::Name); };
+
+    // A step after the export fails
+    QVERIFY(writeText(outputPath("plan.txt"), "earlier"));
+    PDFBatchAction invalidRotate = rotate;
+    invalidRotate.pages = QStringLiteral("5");
+    PDFBatchProcessor failing(createSettings({ exportText, invalidRotate }));
+    PDFBatchProcessor::FileResult result = failing.processFile(inputPath("plan.pdf"), PDFBatchProcessor::ProgressCallback(), nullptr);
+    QCOMPARE(result.status, PDFBatchProcessor::FileResult::Status::Failed);
+    QCOMPARE(readText(outputPath("plan.txt")), QByteArray("earlier"));
+    QCOMPARE(getFiles(), QStringList({ "plan.txt" }));
+
+    // Stopped after the export
+    PDFBatchCancelToken token;
+    PDFBatchProcessor processor(createSettings({ exportText, rotate }));
+    result = processor.processFile(inputPath("plan.pdf"), [&token](int step, int, const QString&)
+    {
+        if (step == 1)
+        {
+            token.cancel();
+        }
+    }, &token);
+    QCOMPARE(result.status, PDFBatchProcessor::FileResult::Status::Cancelled);
+    QCOMPARE(readText(outputPath("plan.txt")), QByteArray("earlier"));
+    QCOMPARE(getFiles(), QStringList({ "plan.txt" }));
+
+    // The PDF is replaced first, then the text file can't be (a folder of its name): the PDF is returned
+    QVERIFY(QFile::remove(outputPath("plan.txt")));
+    QVERIFY(QDir().mkpath(outputPath("plan.txt")));
+    QVERIFY(writeText(outputPath("plan.pdf"), "earlier"));
+    result = processor.processFile(inputPath("plan.pdf"), PDFBatchProcessor::ProgressCallback(), nullptr);
+    QCOMPARE(result.status, PDFBatchProcessor::FileResult::Status::Failed);
+    QVERIFY(result.message.contains("plan.txt"));
+    QCOMPARE(readText(outputPath("plan.pdf")), QByteArray("earlier"));
+    QCOMPARE(getFiles(), QStringList({ "plan.pdf", "plan.txt" }));
+
+    // Printing into a PDF file fails before anything is written
+    QVERIFY(writeText(outputPath("plan-print.pdf"), "earlier"));
+    PDFBatchAction print = PDFBatchAction::create(PDFBatchAction::Type::Print);
+    print.printToPdfFile = true;
+    PDFBatchProcessor printing(createSettings({ print }));
+    printing.setPrintHandler([](const PDFDocument*, const std::vector<PDFInteger>&, const PDFBatchAction&, const QString&, const QString& outputFileName, const PDFOperationControl*)
+    {
+        return QStringLiteral("Failed: %1").arg(QDir::toNativeSeparators(outputFileName));
+    });
+    result = printing.processFile(inputPath("plan.pdf"), PDFBatchProcessor::ProgressCallback(), nullptr);
+    QCOMPARE(result.status, PDFBatchProcessor::FileResult::Status::Failed);
+    QVERIFY(result.message.contains(QDir::toNativeSeparators(outputPath("plan-print.pdf"))));
+    QCOMPARE(readText(outputPath("plan-print.pdf")), QByteArray("earlier"));
+
+    // A successful run replaces the files and leaves no temporary files
+    QVERIFY(QDir().rmdir(outputPath("plan.txt")));
+    QVERIFY(writeText(outputPath("plan.txt"), "earlier"));
+    result = processor.processFile(inputPath("plan.pdf"), PDFBatchProcessor::ProgressCallback(), nullptr);
+    QVERIFY2(result.isSuccess(), qPrintable(result.message));
+    QVERIFY(readText(outputPath("plan.txt")).contains("New 1"));
+    QCOMPARE(readDocument(outputPath("plan.pdf")).getCatalog()->getPageCount(), size_t(2));
+    QCOMPARE(getFiles(), QStringList({ "plan-print.pdf", "plan.pdf", "plan.txt" }));
+}
+
+void BatchProcessorTest::optimizeKeepsResolution()
+{
+    auto getImageWidth = [](const PDFDocument& document)
+    {
+        PDFDocumentDataLoaderDecorator loader(&document);
+        for (const auto& entry : document.getStorage().getObjects())
+        {
+            if (entry.object.isStream() && loader.readNameFromDictionary(entry.object.getStream()->getDictionary(), "Subtype") == "Image")
+            {
+                return loader.readIntegerFromDictionary(entry.object.getStream()->getDictionary(), "Width", 0);
+            }
+        }
+        return PDFInteger(0);
+    };
+
+    // 2000 pixels on 300 x 200 points: 480 x 720 DPI, uncompressed (so the image is always rewritten)
+    PDFBatchAction optimize = PDFBatchAction::create(PDFBatchAction::Type::Optimize);
+    optimize.optimizeImages = true;
+    for (const int bitsPerComponent : { 8, 1 })
+    {
+        QVERIFY(writeDocument(inputPath("scan.pdf"), createScanDocument(2000, bitsPerComponent)).isEmpty());
+
+        optimize.imageTargetDpi = 0;
+        PDFBatchSettings settings = folderSettings(m_output.path(), { optimize });
+        settings.existingFilePolicy = PDFBatchSettings::ExistingFilePolicy::Overwrite;
+        PDFBatchProcessor keeping(settings);
+        PDFBatchProcessor::FileResult result = keeping.processFile(inputPath("scan.pdf"), PDFBatchProcessor::ProgressCallback(), nullptr);
+        QVERIFY2(result.isSuccess(), qPrintable(result.message));
+        QCOMPARE(getImageWidth(readDocument(outputPath("scan.pdf"))), PDFInteger(2000));
+    }
+
+    // Resolution set by the user
+    QVERIFY(writeDocument(inputPath("scan.pdf"), createScanDocument(2000, 8)).isEmpty());
+    optimize.imageTargetDpi = 100;
+    PDFBatchSettings settings = folderSettings(m_output.path(), { optimize });
+    settings.existingFilePolicy = PDFBatchSettings::ExistingFilePolicy::Overwrite;
+    PDFBatchProcessor downsampling(settings);
+    const PDFBatchProcessor::FileResult result = downsampling.processFile(inputPath("scan.pdf"), PDFBatchProcessor::ProgressCallback(), nullptr);
+    QVERIFY2(result.isSuccess(), qPrintable(result.message));
+    QVERIFY(getImageWidth(readDocument(outputPath("scan.pdf"))) < 500);
+}
+
+void BatchProcessorTest::imageGroups()
+{
+    constexpr qint64 limit = qint64(2048) * 1024 * 1024;
+    QVERIFY(PDFBatchProcessor::getImageGroups({}, limit).empty());
+
+    // Letter pages at 150 DPI are rendered at once
+    QCOMPARE(PDFBatchProcessor::getImageGroups(std::vector<QSize>(20, QSize(1275, 1650)), limit), std::vector<size_t>({ 20 }));
+
+    // 24 x 36 sheets at 300 DPI (311 MB) and at 600 DPI (1.2 GB)
+    QCOMPARE(PDFBatchProcessor::getImageGroups(std::vector<QSize>(8, QSize(10800, 7200)), limit), std::vector<size_t>({ 6, 2 }));
+    QCOMPARE(PDFBatchProcessor::getImageGroups(std::vector<QSize>(3, QSize(21600, 14400)), limit), std::vector<size_t>({ 1, 1, 1 }));
+
+    // An image larger than the limit is alone
+    QCOMPARE(PDFBatchProcessor::getImageGroups({ QSize(100, 100), QSize(43200, 28800), QSize(100, 100) }, limit), std::vector<size_t>({ 1, 1, 1 }));
+}
+
+void BatchProcessorTest::tooLargeImage()
+{
+    // 11 TB at 1200 DPI
+    PDFDocumentBuilder builder;
+    builder.appendPage(QRectF(0, 0, 100000, 100000));
+    QVERIFY(writeDocument(inputPath("huge.pdf"), builder.build()).isEmpty());
+
+    PDFBatchAction exportImages = PDFBatchAction::create(PDFBatchAction::Type::ExportImages);
+    exportImages.imageFormat = "png";
+    exportImages.imageResolution = 1200;
+    PDFBatchProcessor processor(folderSettings(m_output.path(), { exportImages }));
+    const PDFBatchProcessor::FileResult result = processor.processFile(inputPath("huge.pdf"), PDFBatchProcessor::ProgressCallback(), nullptr);
+    QCOMPARE(result.status, PDFBatchProcessor::FileResult::Status::Failed);
+    QVERIFY2(result.message.contains("too large"), qPrintable(result.message));
+}
+
 void BatchProcessorTest::cancellation()
 {
     QVERIFY(writeDocument(inputPath("doc.pdf"), createDocument(2, "Cancel")).isEmpty());
@@ -1651,7 +1844,7 @@ void BatchProcessorTest::print()
         QCOMPARE(calls.size(), size_t(2));
         QCOMPARE(calls[0].rotation, PDFInteger(0));
         QCOMPARE(calls[1].rotation, PDFInteger(90));
-        QCOMPARE(calls[1].outputFileName, outputPath("sheet-print.pdf"));
+        QCOMPARE(QFileInfo(calls[1].outputFileName).fileName(), QString("sheet-print.pdf"));
         QCOMPARE(result.message, QStringLiteral("2 file(s) written, 2 page(s) printed."));
     }
 

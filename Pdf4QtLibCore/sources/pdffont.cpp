@@ -804,6 +804,38 @@ SystemFontData PDFSystemFontInfoStorage::loadFont(const CIDSystemInfo* cidSystem
         }
     }
 
+    if (fontData.isEmpty() && standardFontType == StandardFontType::Invalid)
+    {
+        // No similar font is installed (it can happen on Windows, fontconfig always finds
+        // some font). The text must not disappear, so a font of the application is used.
+        const bool isBold = descriptor->fontWeight >= 600.0 || descriptor->isForceBold() || fontName.contains(QLatin1String("Bold"), Qt::CaseInsensitive);
+        const bool isItalic = descriptor->italicAngle != 0.0 || descriptor->isItalic() ||
+                              fontName.contains(QLatin1String("Italic"), Qt::CaseInsensitive) || fontName.contains(QLatin1String("Oblique"), Qt::CaseInsensitive);
+
+        StandardFontType substituteFontType = StandardFontType::Helvetica;
+        if (descriptor->isFixedPitch())
+        {
+            substituteFontType = isBold ? (isItalic ? StandardFontType::CourierBoldOblique : StandardFontType::CourierBold)
+                                        : (isItalic ? StandardFontType::CourierOblique : StandardFontType::Courier);
+        }
+        else if (descriptor->isSerif())
+        {
+            substituteFontType = isBold ? (isItalic ? StandardFontType::TimesRomanBoldItalics : StandardFontType::TimesRomanBold)
+                                        : (isItalic ? StandardFontType::TimesRomanItalics : StandardFontType::TimesRoman);
+        }
+        else
+        {
+            substituteFontType = isBold ? (isItalic ? StandardFontType::HelveticaBoldOblique : StandardFontType::HelveticaBold)
+                                        : (isItalic ? StandardFontType::HelveticaOblique : StandardFontType::Helvetica);
+        }
+
+        fontData = loadFont(cidSystemInfo, descriptor, substituteFontType, reporter);
+        if (!fontData.isEmpty())
+        {
+            reporter->reportRenderError(RenderErrorType::Warning, PDFTranslationContext::tr("Font %1 is not installed, it is replaced by a font of the application.").arg(fontName));
+        }
+    }
+
     return fontData;
 }
 
@@ -1758,15 +1790,27 @@ void PDFRealizedFontImpl::fillTextSequence(const QByteArray& byteArray, TextSequ
                 if (glyphIndex)
                 {
                     const Glyph& glyph = getGlyph(glyphIndex);
-                    textSequence.items.emplace_back(&glyph.outline, font->getUnicode(cid), glyph.advance, cid);
+
+                    // Glyph of a substituted font has a different advance than the glyph of
+                    // the original font, so the widths of the font dictionary are used
+                    const PDFReal advance = m_isEmbedded || glyphWidth <= 0.0 ? glyph.advance
+                                                                              : glyphWidth * m_pixelSize * FONT_WIDTH_MULTIPLIER;
+                    textSequence.items.emplace_back(&glyph.outline, font->getUnicode(cid), advance, cid);
+
+                    // Small differences (rounded widths) are ignored
+                    if (!m_isEmbedded && advance > 0.0 && glyph.advance > advance * 1.02)
+                    {
+                        textSequence.items.back().glyphScale = advance / glyph.advance;
+                    }
                 }
                 else
                 {
                     reporter->reportRenderError(RenderErrorType::Warning, PDFTranslationContext::tr("Glyph for simple font character code '%1' not found.").arg(cid));
                     if (glyphWidth > 0)
                     {
+                        // Advance without a glyph is in the units of the operator TJ (its sign is opposite)
                         const PDFGlyphOutline* nullOutline = nullptr;
-                        textSequence.items.emplace_back(nullOutline, QChar(), glyphWidth * m_pixelSize * FONT_WIDTH_MULTIPLIER, cid);
+                        textSequence.items.emplace_back(nullOutline, QChar(), -glyphWidth, cid);
                     }
                 }
             }
@@ -1814,8 +1858,10 @@ void PDFRealizedFontImpl::fillTextSequence(const QByteArray& byteArray, TextSequ
                 // CIDs and CIDToGIDMap refer to the original font program. Once
                 // Unicode or a known collection is available, a missing substitute
                 // glyph must not fall back to an unrelated (possibly invalid) GID.
+                // Ligature letters may be missing in the substitute, the CID is used as for an unknown character.
+                const bool isLigature = character >= QChar(0xFB00) && character <= QChar(0xFB06);
                 if (!glyphIndex && (m_isEmbedded ||
-                    (character.isNull() && getCjkDefaultFontType(font->getCIDSystemInfo()) == ECjkDefaultFontType::Invalid)))
+                    ((character.isNull() || isLigature) && getCjkDefaultFontType(font->getCIDSystemInfo()) == ECjkDefaultFontType::Invalid)))
                 {
                     const std::optional<GID> mappedGlyphIndex = CIDtoGIDmapper->tryMap(cid);
                     if (mappedGlyphIndex && canRenderGlyphIndex(*mappedGlyphIndex, character))
@@ -2519,7 +2565,7 @@ PDFFontPointer PDFFont::createFont(const PDFObject& object, QByteArray fontId, c
     QByteArray baseFont = fontLoader.readNameFromDictionary(fontDictionary, "BaseFont");
     const PDFInteger firstChar = fontLoader.readIntegerFromDictionary(fontDictionary, "FirstChar", 0);
     const PDFInteger lastChar = fontLoader.readIntegerFromDictionary(fontDictionary, "LastChar", 255);
-    std::vector<PDFInteger> widths = fontLoader.readIntegerArrayFromDictionary(fontDictionary, "Widths");
+    std::vector<PDFReal> widths = fontLoader.readNumberArrayFromDictionary(fontDictionary, "Widths");
 
     // Read standard font
     static constexpr std::array standardFonts = {
@@ -3202,7 +3248,7 @@ PDFSimpleFont::PDFSimpleFont(CIDSystemInfo cidSystemInfo,
                              QByteArray baseFont,
                              PDFInteger firstChar,
                              PDFInteger lastChar,
-                             std::vector<PDFInteger> widths,
+                             std::vector<PDFReal> widths,
                              PDFEncoding::Encoding encodingType,
                              encoding::EncodingTable encoding,
                              encoding::EncodingTable toUnicode,
@@ -3241,7 +3287,7 @@ QChar PDFSimpleFont::getUnicode(CID cid) const
     return QChar();
 }
 
-PDFInteger PDFSimpleFont::getGlyphAdvance(size_t index) const
+PDFReal PDFSimpleFont::getGlyphAdvance(size_t index) const
 {
     const size_t min = m_firstChar;
     const size_t max = m_lastChar;
@@ -3353,7 +3399,7 @@ PDFType1Font::PDFType1Font(FontType fontType,
                            QByteArray baseFont,
                            PDFInteger firstChar,
                            PDFInteger lastChar,
-                           std::vector<PDFInteger> widths,
+                           std::vector<PDFReal> widths,
                            PDFEncoding::Encoding encodingType,
                            encoding::EncodingTable encoding,
                            encoding::EncodingTable toUnicode,
@@ -3841,6 +3887,26 @@ PDFFontCMap PDFFontCMap::createFromData(const QByteArray& data)
                     }
                     return unicodeValue;
                 }
+
+                // Letters of a ligature (one glyph is more letters) are held as the character
+                // of the ligature, the text is split into the letters again, when it is searched
+                // or copied. Other sequences of characters are not supported.
+                static const std::pair<QByteArray, CID> ligatures[] = {
+                    { QByteArray::fromHex("00660066"), 0xFB00 },
+                    { QByteArray::fromHex("00660069"), 0xFB01 },
+                    { QByteArray::fromHex("0066006C"), 0xFB02 },
+                    { QByteArray::fromHex("006600660069"), 0xFB03 },
+                    { QByteArray::fromHex("00660066006C"), 0xFB04 },
+                    { QByteArray::fromHex("00730074"), 0xFB06 }
+                };
+
+                for (const auto& [letters, ligature] : ligatures)
+                {
+                    if (byteArray == letters)
+                    {
+                        return ligature;
+                    }
+                }
             }
 
             return 0;
@@ -3901,7 +3967,8 @@ PDFFontCMap PDFFontCMap::createFromData(const QByteArray& data)
                     else
                     {
                         CID cid = fetchUnicode(token3);
-                        entries.emplace_back(from.first, to.first, qMax(from.second, to.second), cid);
+                        const bool isLigature = cid != 0 && token3.data.toByteArray().size() > 2;
+                        entries.emplace_back(from.first, isLigature ? from.first : to.first, qMax(from.second, to.second), cid);
                     }
                 }
             }
@@ -4673,7 +4740,8 @@ void PDFRealizedType3FontImpl::fillTextSequence(const QByteArray& byteArray, Tex
 
             if (width > 0.0)
             {
-                textSequence.items.emplace_back(width);
+                // Width is in the glyph space, advance is in the units of the operator TJ (its sign is opposite)
+                textSequence.items.emplace_back(-1000.0 * width * parentFont->getFontMatrix().m11());
             }
         }
     }

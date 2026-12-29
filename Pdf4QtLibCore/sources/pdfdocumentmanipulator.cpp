@@ -22,9 +22,12 @@
 
 #include "pdfdocumentmanipulator.h"
 #include "pdfdocumentbuilder.h"
+#include "pdfmarkupcolumns.h"
+#include "pdfmeasure.h"
 #include "pdfoptimizer.h"
 #include "pdfnametreeloader.h"
 #include "pdfnumbertreeloader.h"
+#include "pdftypicalmultipliers.h"
 
 #include <algorithm>
 #include <optional>
@@ -311,6 +314,185 @@ public:
         return destination.getPageReference().isValid() && removedPages.count(destination.getPageReference()) > 0;
     }
 
+    using NamedDestinations = std::map<QByteArray, PDFObject>;
+
+    /// Returns the named destinations of the Names dictionary (name tree)
+    static NamedDestinations getDestinationsOfNameTree(const PDFObjectStorage* storage, const PDFObject& namesObject)
+    {
+        const PDFDictionary* namesDictionary = storage->getDictionaryFromObject(namesObject);
+        if (!namesDictionary)
+        {
+            return NamedDestinations();
+        }
+
+        auto getObject = [](const PDFObjectStorage*, const PDFObject& object) { return object; };
+        return PDFNameTreeLoader<PDFObject>::parse(storage, namesDictionary->get("Dests"), getObject);
+    }
+
+    /// Returns the named destinations of the Dests dictionary of the catalog (PDF 1.1)
+    static NamedDestinations getDestinationsOfCatalog(const PDFObjectStorage* storage, const PDFDictionary* catalogDictionary)
+    {
+        NamedDestinations destinations;
+        if (const PDFDictionary* dictionary = catalogDictionary ? storage->getDictionaryFromObject(catalogDictionary->get("Dests")) : nullptr)
+        {
+            for (size_t i = 0; i < dictionary->getCount(); ++i)
+            {
+                destinations[dictionary->getKey(i).getString()] = dictionary->getValue(i);
+            }
+        }
+        return destinations;
+    }
+
+    /// Replaces the names of the destinations in the links, bookmarks and actions of the object
+    /// by the destinations. Returns true, if the object was changed.
+    static bool replaceNamedDestinations(const PDFObjectStorage* storage, PDFObject& object, const NamedDestinations& destinations)
+    {
+        if (object.isArray())
+        {
+            std::vector<PDFObject> items(object.getArray()->begin(), object.getArray()->end());
+            bool isChanged = false;
+            for (PDFObject& item : items)
+            {
+                isChanged = replaceNamedDestinations(storage, item, destinations) || isChanged;
+            }
+            if (isChanged)
+            {
+                object = createArray(items, std::vector<PDFObject>());
+            }
+            return isChanged;
+        }
+
+        if (!object.isDictionary())
+        {
+            return false;
+        }
+
+        // The dictionary is copied, only if something is changed in it
+        const PDFObject originalObject = object;
+        const PDFDictionary* dictionary = originalObject.getDictionary();
+        const PDFObject& actionType = storage->getObject(dictionary->get("S"));
+        const bool isGoToAction = actionType.isName() && actionType.getString() == "GoTo";
+
+        std::optional<PDFDictionaryBuilder> newDictionary;
+        for (size_t i = 0; i < dictionary->getCount(); ++i)
+        {
+            const PDFInplaceOrMemoryString& key = dictionary->getKey(i);
+            PDFObject value = dictionary->getValue(i);
+            bool isChanged = false;
+
+            if (key == "Dest" || (isGoToAction && key == "D"))
+            {
+                const PDFObject& nameObject = storage->getObject(value);
+                if (nameObject.isString() || nameObject.isName())
+                {
+                    auto it = destinations.find(nameObject.getString());
+                    if (it != destinations.cend())
+                    {
+                        value = it->second;
+                        isChanged = true;
+                    }
+                }
+            }
+
+            if (isChanged || replaceNamedDestinations(storage, value, destinations))
+            {
+                if (!newDictionary)
+                {
+                    newDictionary.emplace(*dictionary);
+                }
+                newDictionary->setEntry(key, std::move(value));
+            }
+        }
+
+        if (!newDictionary)
+        {
+            return false;
+        }
+
+        object = PDFObject::createDictionary(std::move(*newDictionary));
+        return true;
+    }
+
+    /// Named destinations of a document, which is going to be copied into the target document,
+    /// can have the same names as the destinations of the target document (or are not copied at
+    /// all, when they are in the catalog). The links and the bookmarks of the copied document
+    /// using them would go to a sheet of the target document, so they get the destination
+    /// itself instead of its name.
+    /// \param target Target document
+    /// \param mergedNames Merged Names dictionary of the target document
+    /// \param source Copied document, its links and bookmarks are changed
+    static void resolveCollidingNamedDestinations(const PDFDocumentBuilder& target, PDFObjectReference mergedNames, PDFDocumentBuilder& source)
+    {
+        const PDFObjectStorage* sourceStorage = source.getStorage();
+        const PDFDictionary* sourceCatalog = source.getDictionaryFromObject(source.getObjectByReference(source.getCatalogReference()));
+        if (!sourceCatalog)
+        {
+            return;
+        }
+
+        NamedDestinations destinations = getDestinationsOfNameTree(sourceStorage, sourceCatalog->get("Names"));
+        const NamedDestinations catalogDestinations = getDestinationsOfCatalog(sourceStorage, sourceCatalog);
+        if (destinations.empty() && catalogDestinations.empty())
+        {
+            return;
+        }
+
+        const PDFObjectStorage* targetStorage = target.getStorage();
+        const PDFDictionary* targetCatalog = target.getDictionaryFromObject(target.getObjectByReference(target.getCatalogReference()));
+        NamedDestinations targetDestinations = getDestinationsOfNameTree(targetStorage, target.getObjectByReference(mergedNames));
+        if (targetCatalog)
+        {
+            targetDestinations.merge(getDestinationsOfNameTree(targetStorage, targetCatalog->get("Names")));
+            targetDestinations.merge(getDestinationsOfCatalog(targetStorage, targetCatalog));
+        }
+
+        // Destinations in the name tree with an unused name are copied with the name
+        for (auto it = destinations.begin(); it != destinations.end();)
+        {
+            it = targetDestinations.count(it->first) ? std::next(it) : destinations.erase(it);
+        }
+        for (const auto& [name, destination] : catalogDestinations)
+        {
+            destinations.emplace(name, destination);
+        }
+
+        // Explicit destinations - the value is the array, or a dictionary with the array
+        for (auto it = destinations.begin(); it != destinations.end();)
+        {
+            PDFObject destination = sourceStorage->getObject(it->second);
+            if (destination.isDictionary())
+            {
+                destination = sourceStorage->getObject(destination.getDictionary()->get("D"));
+            }
+
+            if (destination.isArray())
+            {
+                it->second = std::move(destination);
+                ++it;
+            }
+            else
+            {
+                it = destinations.erase(it);
+            }
+        }
+
+        if (destinations.empty())
+        {
+            return;
+        }
+
+        const PDFInteger objectCount = PDFInteger(sourceStorage->getObjects().size());
+        for (PDFInteger i = 0; i < objectCount; ++i)
+        {
+            const PDFObjectReference reference(i, sourceStorage->getObjects()[size_t(i)].generation);
+            PDFObject object = sourceStorage->getObjects()[size_t(i)].object;
+            if (replaceNamedDestinations(sourceStorage, object, destinations))
+            {
+                source.setObject(reference, std::move(object));
+            }
+        }
+    }
+
     /// Returns the page labels of the document sorted by the page index
     static std::vector<PDFPageLabel> getPageLabels(const PDFDocument* document)
     {
@@ -589,7 +771,17 @@ PDFDocumentManipulator::ProcessedPages PDFDocumentManipulator::processPages(PDFD
             throw PDFException(tr("Error occured during page creation."));
         }
 
-        documentBuilder.setPageRotation(processedPage.targetPageReference, processedPage.assembledPage.pageRotation);
+        const PDFPage* sourcePage = nullptr;
+        if (processedPage.assembledPage.isDocumentPage())
+        {
+            auto documentIt = m_documents.find(processedPage.assembledPage.documentIndex);
+            if (documentIt != m_documents.cend() && processedPage.assembledPage.pageIndex < PDFInteger(documentIt->second->getCatalog()->getPageCount()))
+            {
+                sourcePage = documentIt->second->getCatalog()->getPage(processedPage.assembledPage.pageIndex);
+            }
+        }
+
+        std::optional<QRectF> newCropBox;
         if (processedPage.assembledPage.isDocumentPage() &&
             (processedPage.assembledPage.cropMarginsMM.left() > 0.0 ||
              processedPage.assembledPage.cropMarginsMM.top() > 0.0 ||
@@ -609,7 +801,25 @@ PDFDocumentManipulator::ProcessedPages PDFDocumentManipulator::processPages(PDFD
                            cropMargins.bottom() * PDF_MM_TO_POINT,
                            qMax(1.0, unrotatedSourcePageSize.width() - cropMargins.left() - cropMargins.right()) * PDF_MM_TO_POINT,
                            qMax(1.0, unrotatedSourcePageSize.height() - cropMargins.top() - cropMargins.bottom()) * PDF_MM_TO_POINT);
-            documentBuilder.setPageCropBox(processedPage.targetPageReference, cropBox);
+
+            // Lower left corner of the page is not always at the origin
+            if (sourcePage)
+            {
+                cropBox.translate(sourcePage->getMediaBox().normalized().topLeft());
+            }
+            newCropBox = cropBox;
+        }
+
+        if (sourcePage)
+        {
+            PDFViewport::updateViewportsOfChangedPage(&documentBuilder, processedPage.targetPageReference, sourcePage->getCropBox(), sourcePage->getPageRotation(),
+                                                      newCropBox.value_or(sourcePage->getCropBox()), processedPage.assembledPage.pageRotation);
+        }
+
+        documentBuilder.setPageRotation(processedPage.targetPageReference, processedPage.assembledPage.pageRotation);
+        if (newCropBox)
+        {
+            documentBuilder.setPageCropBox(processedPage.targetPageReference, *newCropBox);
         }
     }
 
@@ -776,6 +986,12 @@ PDFDocumentManipulator::ProcessedPages PDFDocumentManipulator::collectObjectsAnd
             }
             else
             {
+                PDFDocumentManipulatorHelper::resolveCollidingNamedDestinations(documentBuilder, m_mergedObjects[MOT_Names], temporaryBuilder);
+
+                // Data of the takeoff stored in the catalog, the document copied first wins
+                PDFMarkupColumnSet::mergeDocumentColumns(&documentBuilder, &temporaryBuilder);
+                PDFTypicalMultipliers::mergeItemMultipliers(&documentBuilder, temporaryBuilder.getStorage());
+
                 references = pdf::PDFDocumentBuilder::createReferencesFromObjects(documentBuilder.copyFrom(pdf::PDFDocumentBuilder::createObjectsFromReferences(objectsToMerge), *temporaryBuilder.getStorage(), true));
             }
 

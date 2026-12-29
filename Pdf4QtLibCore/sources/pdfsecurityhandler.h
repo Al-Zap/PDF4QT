@@ -199,6 +199,17 @@ public:
     /// Creates encryption dictionary object
     virtual PDFObject createEncryptionDictionaryObject() const = 0;
 
+    /// Returns true, if both handlers encrypt the document in the same way, by the same
+    /// file encryption key, so data encrypted by one of them can be decrypted by the other one.
+    /// \param other Other security handler
+    virtual bool hasSameEncryption(const PDFSecurityHandler& other) const;
+
+    /// Takes over the authorization of other handler of the same encryption, so the user
+    /// is not asked for the password again. Returns false, if it is not possible
+    /// (handler has different encryption, or it is not authorized).
+    /// \param other Other security handler
+    virtual bool takeAuthorization(const PDFSecurityHandler& other);
+
     /// Returns version of the encryption
     int getVersion() const { return m_V; }
 
@@ -324,6 +335,10 @@ protected:
     std::vector<uint8_t> createAESV2_ObjectEncryptionKey(PDFObjectReference reference) const;
     CryptFilter getCryptFilter(EncryptionScope encryptionScope) const;
 
+    /// Returns true, if both handlers use the same algorithms for all kinds of the data
+    /// \param other Other security handler
+    bool hasSameAlgorithms(const PDFStandardOrPublicSecurityHandler& other) const;
+
     /// Authorization data
     AuthorizationData m_authorizationData;
 };
@@ -339,6 +354,8 @@ public:
     virtual bool isMetadataEncrypted() const override { return m_encryptMetadata; }
     virtual bool isAllowed(Permission permission) const override { return m_authorizationData.authorizationResult == AuthorizationResult::OwnerAuthorized || (m_permissions & static_cast<uint32_t>(permission)); }
     virtual PDFObject createEncryptionDictionaryObject() const override;
+    virtual bool hasSameEncryption(const PDFSecurityHandler& other) const override;
+    virtual bool takeAuthorization(const PDFSecurityHandler& other) override;
 
 private:
     friend class PDFSecurityHandler;
@@ -426,6 +443,8 @@ public:
     virtual bool isMetadataEncrypted() const override;
     virtual bool isAllowed(Permission permission) const override;
     virtual PDFObject createEncryptionDictionaryObject() const override;
+    virtual bool hasSameEncryption(const PDFSecurityHandler& other) const override;
+    virtual bool takeAuthorization(const PDFSecurityHandler& other) override;
 
 private:
     friend class PDFSecurityHandler;
@@ -493,7 +512,8 @@ public:
     };
 
     /// Creates security handler based on given settings. If security handler cannot
-    /// be created, then nullptr is returned.
+    /// be created, then nullptr is returned. If the owner password is empty, then the
+    /// user password is used also as the owner password.
     /// \param settings Security handler settings
     static PDFSecurityHandlerPointer createSecurityHandler(const SecuritySettings& settings);
 

@@ -388,6 +388,7 @@ public:
 protected:
     virtual void performInterceptInstruction(Operator currentOperator, ProcessOrder processOrder, const QByteArray& operatorAsText) override;
     virtual void performPathPainting(const QPainterPath& path, bool stroke, bool fill, bool text, Qt::FillRule fillRule) override;
+    virtual void performPointPainting(const QPainterPath& path) override;
     virtual bool performPathPaintingUsingShading(const QPainterPath& path, bool stroke, bool fill, const PDFShadingPattern* shadingPattern) override;
     virtual bool isContentKindSuppressed(ContentKind kind) const override;
     virtual bool isTilingPatternProcessingAllowed(PDFInteger tileCount) const override;

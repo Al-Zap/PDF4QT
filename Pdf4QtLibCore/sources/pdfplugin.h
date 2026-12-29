@@ -78,6 +78,13 @@ public:
     /// Opens the document in the application (in a new tab of the editor).
     /// Returns false, if the application can't open documents for the plugins.
     virtual bool openDocumentFromPlugin(const QString& fileName) { Q_UNUSED(fileName); return false; }
+
+    /// Checks the file, into which a plugin writes a new document: the open document and
+    /// documents with unsaved changes are not overwritten, the user is told why.
+    /// \param fileName File name
+    /// \param isReplaceConfirmed The user has already confirmed replacing of an existing file
+    /// \param parent Parent of the message
+    virtual bool checkOutputFileOfPlugin(const QString& fileName, bool isReplaceConfirmed, QWidget* parent) { Q_UNUSED(fileName); Q_UNUSED(isReplaceConfirmed); Q_UNUSED(parent); return true; }
 };
 
 class PDF4QTLIBCORESHARED_EXPORT PDFPlugin : public QObject

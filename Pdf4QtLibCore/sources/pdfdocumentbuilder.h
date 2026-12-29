@@ -478,7 +478,9 @@ public:
     std::vector<PDFObjectReference> createDocumentParts(const std::vector<size_t>& parts);
 
     /// Merges two independent 'Names' entry in catalog dictionary. It is used,
-    /// for example, when documents are being merged.
+    /// for example, when documents are being merged. The first entry wins, when both
+    /// have an item of the same name, only embedded files are kept both (the file
+    /// of the second entry gets a new name).
     /// \param a First 'Names' entry
     /// \param b Second 'Names' entry
     void mergeNames(PDFObjectReference a, PDFObjectReference b);
@@ -1707,6 +1709,11 @@ private:
     /// of a font subset embedded for each field. Returns false (nothing is written), when
     /// the field or its text can't be written this way.
     bool updateTextFieldAppearanceStream(PDFObjectReference annotationReference, const PDFAnnotation* annotation);
+
+    /// Appearance stream of a text or a choice field drawn by its editor has no background and no
+    /// border of the widget. Returns a form with them, which draws the original form over them
+    /// (the original form, if the widget has no background and no border).
+    PDFObjectReference addFormFieldFrame(PDFObjectReference annotationReference, const PDFAnnotation* annotation, PDFObjectReference formReference, const QRectF& boundingRectangle);
 
     /// Enlarges the rectangle, so the text fits into it. The corner of the rectangle displayed
     /// as the top left one (where the text starts) stays at its place.

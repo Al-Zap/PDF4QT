@@ -40,6 +40,8 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfmarkupmultiplier.h
     sources/pdfmarkupshapes.cpp
     sources/pdfmarkupshapes.h
+    sources/pdfmarkuptrim.cpp
+    sources/pdfmarkuptrim.h
     sources/pdfmarkuplayout.cpp
     sources/pdfmarkuplayout.h
     sources/pdfautotakeoff.cpp

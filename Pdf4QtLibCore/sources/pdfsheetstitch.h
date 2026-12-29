@@ -144,8 +144,10 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFSheetStitchLayout
 /// Sheet of a stitched page, as it is described by the entry PDF4QT_Stitch of the page
 struct PDFSheetStitchSource
 {
-    PDFInteger pageIndex = -1;  ///< Page of the sheet in the source document
+    PDFInteger pageIndex = -1;  ///< Page of the sheet in the source document, when the sheets were stitched
+    PDFInteger pageObject = 0;  ///< Object number of the page in the source document (0 = not known)
     QString name;               ///< Sheet number or name
+    QString sheetName;          ///< Name of the page in the source document (empty = the page has no own name)
     QTransform matrix;          ///< Maps page coordinates of the sheet to the stitched page
     PDFReal scale = 1.0;        ///< Scale of the sheet in the stitched page
     QPolygonF region;           ///< Region of the sheet in the stitched page
@@ -156,6 +158,8 @@ struct PDFSheetStitchInfo
 {
     QString sourceFileName;     ///< File of the source document
     QString id;                 ///< Identifier of the stitched page (markups written back from it carry it)
+    QString sourceId;           ///< Permanent identifier of the source document
+    PDFInteger sourcePageCount = 0; ///< Count of the pages of the source document (0 = not known)
     std::vector<PDFSheetStitchSource> sheets;
 
     bool isValid() const { return !sheets.empty(); }
@@ -342,7 +346,10 @@ public:
     /// polylines and polygons crossing a matchline are split into the parts of the sheets. The
     /// markups carry the identifier of the stitched page (PDF4QT_StitchOrigin), so a repeated write
     /// back replaces the markups written earlier (changed and removed markups are updated).
-    /// Throws PDFException, if the document is not a stitched page or the source does not match.
+    /// Pages of the source document can be moved, inserted or deleted after the sheets were
+    /// stitched: a sheet is found by its name, then by its page object, and only then by its index.
+    /// Throws PDFException, if the document is not a stitched page or the source does not match
+    /// (a sheet is no longer in it).
     /// \param stitchedDocument Document with the stitched page
     /// \param sourceDocument Source document of the sheets
     static PDFSheetStitchWriteBack writeBack(const PDFDocument* stitchedDocument, const PDFDocument* sourceDocument);

@@ -42,6 +42,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLocalSocket>
+#include <QMessageBox>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QPainter>
@@ -51,8 +52,10 @@
 #include <QSettings>
 #include <QSpinBox>
 #include <QStandardPaths>
+#include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QTimer>
 
 /// Host of the agent connection of the test: its own tools and document
 class AgentTestHost : public pdf::PDFAgentHost
@@ -1141,8 +1144,28 @@ void AgentTest::dialog()
         enabledCheckBox->setChecked(true);
         httpCheckBox->setChecked(true);
         QVERIFY(dialog.findChild<QPlainTextEdit*>("tunnelEdit")->toPlainText().contains("Bearer"));
-        dialog.findChild<QSpinBox*>("portSpinBox")->setValue(45000 + int(QCoreApplication::applicationPid() % 10000));
+
+        // A port which is free now (a fixed one can be used or reserved by the system)
+        QTcpServer portServer;
+        QVERIFY(portServer.listen(QHostAddress::LocalHost, 0));
+        const int port = portServer.serverPort();
+        portServer.close();
+        dialog.findChild<QSpinBox*>("portSpinBox")->setValue(port);
+
+        // A warning of the dialog would wait for the user, it fails the test instead
+        QString warningText;
+        QTimer warningTimer;
+        connect(&warningTimer, &QTimer::timeout, &dialog, [&warningText]()
+        {
+            if (QMessageBox* messageBox = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+            {
+                warningText = messageBox->text();
+                messageBox->close();
+            }
+        });
+        warningTimer.start(100);
         dialog.accept();
+        QVERIFY2(warningText.isEmpty(), qPrintable(warningText));
         QCOMPARE(dialog.result(), int(QDialog::Accepted));
     }
     QVERIFY(controller->getServer()->isListening());

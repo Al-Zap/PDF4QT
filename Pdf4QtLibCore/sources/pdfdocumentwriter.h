@@ -74,6 +74,11 @@ public:
     /// \param document Document to be written
     PDFOperationResult writeIncrementalUpdate(QIODevice* device, const QByteArray& originalData, const PDFDocument* document);
 
+    /// Returns true, if the last incremental update was refused, because the encryption of
+    /// the document differs from the encryption of the original data (password was set,
+    /// changed or removed). The unchanged objects can't be left in the original data then.
+    bool isEncryptionChanged() const { return m_isEncryptionChanged; }
+
     /// Calculates document file size, as if it is written to the disk.
     /// No file is accessed by this function; document is written
     /// to fake stream, which counts operations. If error occurs, and
@@ -101,6 +106,8 @@ private:
     static void writeCRLF(QIODevice* device);
     static void writeObjectHeader(QIODevice* device, PDFObjectReference reference);
     static void writeObjectFooter(QIODevice* device);
+
+    bool m_isEncryptionChanged = false;
 };
 
 }   // namespace pdf

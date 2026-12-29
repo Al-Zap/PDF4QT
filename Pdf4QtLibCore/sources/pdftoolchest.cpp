@@ -23,6 +23,7 @@
 #include "pdftoolchest.h"
 #include "pdfannotation.h"
 #include "pdfannotationmanipulator.h"
+#include "pdfsequence.h"
 #include "pdfcms.h"
 #include "pdfconstants.h"
 #include "pdfcolorspaces.h"
@@ -182,6 +183,7 @@ std::vector<PDFObjectReference> PDFToolChest::placeItem(PDFDocumentBuilder* buil
         builder->mergeTo(annotation, factory.takeObject());
     }
 
+    PDFSequenceLibrary::renumberCopies(builder, placedAnnotations);
     return placedAnnotations;
 }
 

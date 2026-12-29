@@ -253,10 +253,14 @@ PDFObjectReference PDFDocumentCreatorHelper::createImageObject(PDFDocumentBuilde
     {
         const QImage monoImage = image.convertToFormat(QImage::Format_Mono);
         const QList<QRgb> colorTable = monoImage.colorTable();
-        if (colorTable.size() == 2)
+
+        // Images of two other colors, or with a transparent color, are written as color images below
+        constexpr QRgb black = 0xFF000000;
+        constexpr QRgb white = 0xFFFFFFFF;
+        if (colorTable == QList<QRgb>({ black, white }) || colorTable == QList<QRgb>({ white, black }))
         {
             PDFDictionaryBuilder dictionary = createImageDictionary(width, height, "DeviceGray", 1);
-            if (qGray(colorTable[0]) > qGray(colorTable[1]))
+            if (colorTable[0] == white)
             {
                 // Bit 0 is white, the samples are inverted by the decode array
                 PDFArrayBuilder decode;
@@ -991,7 +995,18 @@ void PDFDocumentCreator::layoutImage(const PDFDocumentCreatorSettings& settings,
     *imageRect = QRectF(contentRect.center() - QPointF(size.width() * 0.5, size.height() * 0.5), size);
 }
 
-PDFOperationResult PDFDocumentCreator::createImageDocument(const QString& fileName, PDFDocument* document) const
+void PDFDocumentCreator::raiseImageAllocationLimit()
+{
+    // 36 x 48 in at 600 DPI needs 2.4 GB. Zero means no limit.
+    constexpr int limitMB = 4096;
+    const int currentLimitMB = QImageReader::allocationLimit();
+    if (currentLimitMB > 0 && currentLimitMB < limitMB)
+    {
+        QImageReader::setAllocationLimit(limitMB);
+    }
+}
+
+PDFOperationResult PDFDocumentCreator::createImageDocument(const QString& fileName, PDFDocument* document, QStringList* warnings) const
 {
     constexpr PDFReal defaultDpi = 150.0;
 
@@ -1034,6 +1049,7 @@ PDFOperationResult PDFDocumentCreator::createImageDocument(const QString& fileNa
         }
         else
         {
+            raiseImageAllocationLimit();
             QImageReader reader(fileName);
             reader.setAutoTransform(true);
 
@@ -1045,12 +1061,14 @@ PDFOperationResult PDFDocumentCreator::createImageDocument(const QString& fileNa
             // Every page of a TIFF file, only the first frame of an animation
             const bool isMultiPage = reader.format() == "tiff" && reader.imageCount() > 1;
             const int imageCount = isMultiPage ? reader.imageCount() : 1;
+            QStringList unreadablePages;
 
             for (int i = 0; i < imageCount; ++i)
             {
                 if (i > 0 && !reader.jumpToImage(i))
                 {
-                    break;
+                    unreadablePages << QString::number(i + 1);
+                    continue;
                 }
 
                 const QImage image = reader.read();
@@ -1060,7 +1078,10 @@ PDFOperationResult PDFDocumentCreator::createImageDocument(const QString& fileNa
                     {
                         return tr("The image '%1' cannot be read. %2").arg(QDir::toNativeSeparators(fileName), reader.errorString());
                     }
-                    break;
+                    // The reader can't go on after a failure, the file is opened again for the next pages
+                    unreadablePages << QString::number(i + 1);
+                    reader.setFileName(fileName);
+                    continue;
                 }
 
                 const PDFReal dpiX = image.dotsPerMeterX() > 0 ? image.dotsPerMeterX() * 0.0254 : defaultDpi;
@@ -1074,6 +1095,11 @@ PDFOperationResult PDFDocumentCreator::createImageDocument(const QString& fileNa
                 const PDFObjectReference imageReference = PDFDocumentCreatorHelper::createImageObject(&builder, image);
                 PDFDocumentCreatorHelper::addImagePage(&builder, pageRect, imageReference, PDFDocumentCreatorHelper::getImageToPageTransform(imageRect, QImageIOHandler::TransformationNone));
                 ++pageCount;
+            }
+
+            if (!unreadablePages.isEmpty() && warnings)
+            {
+                *warnings << tr("Pages of the image '%1', which cannot be read and are missing in the document: %2.").arg(QDir::toNativeSeparators(fileName), unreadablePages.join(QStringLiteral(", ")));
             }
         }
 
@@ -1296,8 +1322,10 @@ PDFDocumentCreator::Result PDFDocumentCreator::createDocument(const QStringList&
                 {
                     fileResult = tr("The document '%1' cannot be read. %2").arg(QDir::toNativeSeparators(fileName), reader.getErrorMessage());
                 }
-                else if (document.getInfo()->title.isEmpty())
+                else if (document.getInfo()->title.isEmpty() || (fileCount > 1 && m_settings.bookmarkEachFile))
                 {
+                    // The bookmark of the file is its title, and titles of the PDF files are often
+                    // names of the templates ("Microsoft Word - Document1", "Layout1")
                     PDFDocumentBuilder builder(&document);
                     builder.setDocumentTitle(QFileInfo(fileName).completeBaseName());
                     document = builder.build();
@@ -1306,7 +1334,7 @@ PDFDocumentCreator::Result PDFDocumentCreator::createDocument(const QStringList&
             }
 
             case FileKind::Image:
-                fileResult = createImageDocument(fileName, &document);
+                fileResult = createImageDocument(fileName, &document, &result.warnings);
                 break;
 
             case FileKind::Word:
