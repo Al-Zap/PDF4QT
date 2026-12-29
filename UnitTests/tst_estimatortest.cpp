@@ -1539,7 +1539,7 @@ void EstimatorTest::requestForQuote()
     job.worksheet.job.projectName = "Devon Park Lighting";
     job.worksheet.job.company = "Site Lighting LLC";
     job.worksheet.job.estimator = "Pat Estimator";
-    job.worksheet.job.bidDate = QDate::currentDate().addDays(10).toString(Qt::ISODate);
+    job.worksheet.job.bidDate = QDate::currentDate().addDays(10).toString("dddd, MMMM d, yyyy") + " at 2:00 PM";
     job.worksheet.extraLines.push_back(pdf::PDFWorksheetExtraLine{ "x1", "Anchor bolt kit", pdf::PDFCostCategory::Material, 3.0, "ea", 85.0 });
     const pdf::PDFWorksheetResult bid = window->getPlanSetWidget()->calculateBid();
     QString excludedItemId;
@@ -1561,6 +1561,9 @@ void EstimatorTest::requestForQuote()
     auto kit = std::find_if(jobLines.cbegin(), jobLines.cend(), [](const auto& line) { return line.description == "Anchor bolt kit"; });
     QVERIFY(kit != jobLines.cend());
     QCOMPARE(kit->quantity, 3.0);
+
+    // Nothing is missing in the request of a priced takeoff
+    QVERIFY2(window->getMissingMaterialNotice().isEmpty(), qPrintable(window->getMissingMaterialNotice()));
 
     // The command opens the dialog with the header of the job details
     bool dialogChecked = false;
@@ -1587,6 +1590,18 @@ void EstimatorTest::requestForQuote()
     });
     action->trigger();
     QVERIFY(dialogChecked);
+
+    // The material of a takeoff without a price is not known, the dialog says so
+    pdf::PDFEstimateLibrary emptyLibrary;
+    emptyLibrary.items = library.items;
+    QVERIFY(pdf::PDFEstimateLibrary::save(emptyLibrary, m_estimateLibraryFileName));
+    std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> unpricedWindow = createEstimator();
+    const bool isOpened = unpricedWindow->openFile(fileName);
+    unpricedWindow->getPlanSetWidget()->waitForBackgroundWork();
+    const QString notice = unpricedWindow->getMissingMaterialNotice();
+    QVERIFY(pdf::PDFEstimateLibrary::save(m_estimateLibrary, m_estimateLibraryFileName));
+    QVERIFY(isOpened);
+    QVERIFY2(notice.contains("1 takeoff row(s) have no price yet"), qPrintable(notice));
 }
 
 void EstimatorTest::bidLog()

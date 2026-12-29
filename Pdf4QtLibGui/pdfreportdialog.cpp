@@ -765,14 +765,10 @@ void PDFReportDialog::onExport(const QString& suffix, const QString& filter)
         baseName.replace(character, QChar('_'));
     }
 
-    QString fileName = QFileDialog::getSaveFileName(this, tr("Export Report"), QDir(directory).filePath(baseName + suffix), filter);
+    const QString fileName = pdf::PDFWidgetUtils::getSaveFileName(this, tr("Export Report"), QDir(directory).filePath(baseName + suffix), filter, { suffix.mid(1) });
     if (fileName.isEmpty())
     {
         return;
-    }
-    if (!fileName.endsWith(suffix, Qt::CaseInsensitive))
-    {
-        fileName += suffix;
     }
     settings.setValue("directory", QFileInfo(fileName).absolutePath());
 

@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "pdfquotecheck.h"
+#include "pdfjsonhelper.h"
 #include "pdfplanreview.h"
 #include "pdfutils.h"
 
@@ -140,17 +141,9 @@ bool PDFQuoteHistory::save(const PDFQuoteHistory& history, const QString& fileNa
     QDir().mkpath(QFileInfo(effectiveFileName).absolutePath());
 
     // A damaged history is kept under another name, the past quotes could be recovered from it
-    QFile oldFile(effectiveFileName);
-    if (oldFile.open(QFile::ReadOnly))
+    if (!PDFJsonHelper::keepDamagedFile(effectiveFileName))
     {
-        const QByteArray oldData = oldFile.readAll();
-        oldFile.close();
-        const QString damagedFileName = effectiveFileName + QStringLiteral(".damaged");
-        if (!oldData.trimmed().isEmpty() && !QJsonDocument::fromJson(oldData).isObject() &&
-            !QFileInfo::exists(damagedFileName) && !QFile::copy(effectiveFileName, damagedFileName))
-        {
-            return false;
-        }
+        return false;
     }
 
     QSaveFile file(effectiveFileName);

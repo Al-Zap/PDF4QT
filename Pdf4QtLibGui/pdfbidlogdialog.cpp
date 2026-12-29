@@ -23,7 +23,6 @@
 #include "pdfbidlogdialog.h"
 #include "pdfestimate.h"
 #include "pdfmarkupslist.h"
-#include "pdfpricelist.h"
 #include "pdfutils.h"
 #include "pdfwidgetutils.h"
 
@@ -33,8 +32,8 @@
 #include <QComboBox>
 #include <QFileInfo>
 #include <QSaveFile>
+#include <QSignalBlocker>
 #include <QBoxLayout>
-#include <QFileDialog>
 #include <QHeaderView>
 #include <QMessageBox>
 #include <QPushButton>
@@ -51,54 +50,6 @@ class PDFBidLogDialogHelper
 {
 public:
     PDFBidLogDialogHelper() = delete;
-
-    /// Reads a date typed by the user (1/5/2027, 2027-01-05, Jan 5, 2027; a date without the year is of
-    /// this year, or of the next year, when the day has passed more than half a year ago)
-    static QDate parseDate(const QString& text, const QDate& today)
-    {
-        const QString value = text.trimmed();
-        QDate date = pdf::PDFPriceListImport::parseDate(value);
-        if (date.isValid())
-        {
-            return date;
-        }
-
-        const QLocale locale;
-        for (QLocale::FormatType format : { QLocale::ShortFormat, QLocale::LongFormat })
-        {
-            date = locale.toDate(value, format);
-            if (date.isValid())
-            {
-                if (date.year() < 100)
-                {
-                    date = date.addYears(2000);
-                }
-                else if (date.year() < 1970)
-                {
-                    date = date.addYears(100);
-                }
-                return date;
-            }
-        }
-
-        // Month and day only
-        const QLocale englishLocale(QLocale::English, QLocale::UnitedStates);
-        for (const char* format : { "M/d", "M-d", "MMM d", "MMMM d" })
-        {
-            date = englishLocale.toDate(value, QLatin1String(format));
-            if (date.isValid())
-            {
-                date = QDate(today.year(), date.month(), date.day());
-                if (date.isValid() && date.daysTo(today) > 182)
-                {
-                    date = date.addYears(1);
-                }
-                return date;
-            }
-        }
-
-        return QDate();
-    }
 
     /// Reads an amount of money ($12,500.00, 12500)
     static bool parseAmount(const QString& text, pdf::PDFReal& amount)
@@ -129,6 +80,7 @@ public:
 
 PDFBidLogDialog::PDFBidLogDialog(const pdf::PDFBidLog& log, QWidget* parent, const QDate& today) :
     BaseClass(parent),
+    m_originalLog(log),
     m_log(log),
     m_today(today),
     m_filterComboBox(new QComboBox(this)),
@@ -155,11 +107,7 @@ PDFBidLogDialog::PDFBidLogDialog(const pdf::PDFBidLog& log, QWidget* parent, con
     m_filterComboBox->addItem(tr("Lost"), int(Filter::Lost));
 
     m_yearComboBox->setObjectName("yearComboBox");
-    m_yearComboBox->addItem(tr("All years"), 0);
-    for (int year : m_log.getYears())
-    {
-        m_yearComboBox->addItem(QString::number(year), year);
-    }
+    updateYears();
     m_yearComboBox->setToolTip(tr("Bids of the year (by their due date)"));
 
     QHBoxLayout* filterLayout = new QHBoxLayout();
@@ -194,6 +142,13 @@ PDFBidLogDialog::PDFBidLogDialog(const pdf::PDFBidLog& log, QWidget* parent, con
     buttonBox->addButton(m_addButton, QDialogButtonBox::ActionRole);
     buttonBox->addButton(m_removeButton, QDialogButtonBox::ActionRole);
     buttonBox->addButton(m_exportButton, QDialogButtonBox::ActionRole);
+
+    // Enter in a cell finishes the typing, it does not press a button
+    for (QPushButton* button : findChildren<QPushButton*>())
+    {
+        button->setAutoDefault(false);
+        button->setDefault(false);
+    }
     connect(buttonBox, &QDialogButtonBox::rejected, this, &QDialog::reject);
     connect(m_addButton, &QPushButton::clicked, this, &PDFBidLogDialog::addBid);
     connect(m_removeButton, &QPushButton::clicked, this, &PDFBidLogDialog::removeSelectedBid);
@@ -248,8 +203,37 @@ QString PDFBidLogDialog::getEntryId(int row) const
     return item ? item->data(Qt::UserRole).toString() : QString();
 }
 
+void PDFBidLogDialog::updateYears()
+{
+    // Years of the bids, a changed date can add a year or remove it
+    std::vector<int> years = { 0 };
+    const std::vector<int> bidYears = m_log.getYears();
+    years.insert(years.end(), bidYears.cbegin(), bidYears.cend());
+
+    std::vector<int> listedYears;
+    for (int i = 0; i < m_yearComboBox->count(); ++i)
+    {
+        listedYears.push_back(m_yearComboBox->itemData(i).toInt());
+    }
+    if (years == listedYears)
+    {
+        return;
+    }
+
+    const QSignalBlocker blocker(m_yearComboBox);
+    const int selectedYear = m_yearComboBox->currentData().toInt();
+    m_yearComboBox->clear();
+    for (int year : years)
+    {
+        m_yearComboBox->addItem(year == 0 ? tr("All years") : QString::number(year), year);
+    }
+    m_yearComboBox->setCurrentIndex(qMax(0, m_yearComboBox->findData(selectedYear)));
+}
+
 void PDFBidLogDialog::fillTable()
 {
+    updateYears();
+
     const QString selectedId = getEntryId(m_table->currentRow());
     const Filter filter = getFilter();
     const int year = m_yearComboBox->currentData().toInt();
@@ -428,7 +412,7 @@ void PDFBidLogDialog::onItemChanged(int row, int column)
             else
             {
                 // The text of the due date can carry the days left, "1/15/2027 (due in 3 days)"
-                const QDate typedDate = PDFBidLogDialogHelper::parseDate(text.section(QLatin1Char('('), 0, 0), m_today);
+                const QDate typedDate = pdf::PDFBidLog::parseDate(text.section(QLatin1Char('('), 0, 0), m_today, column != ColumnDue);
                 if (typedDate.isValid())
                 {
                     date = typedDate;
@@ -559,7 +543,7 @@ bool PDFBidLogDialog::exportCsv(const QString& fileName, QString* errorMessage) 
 
 void PDFBidLogDialog::onExportClicked()
 {
-    const QString fileName = QFileDialog::getSaveFileName(this, tr("Bid Log"), tr("Bid Log") + QStringLiteral(".csv"), tr("CSV files (*.csv)"));
+    const QString fileName = pdf::PDFWidgetUtils::getSaveFileName(this, tr("Bid Log"), tr("Bid Log") + QStringLiteral(".csv"), tr("CSV files (*.csv)"), { QStringLiteral("csv") });
     if (fileName.isEmpty())
     {
         return;
@@ -569,7 +553,10 @@ void PDFBidLogDialog::onExportClicked()
     if (!exportCsv(fileName, &errorMessage))
     {
         QMessageBox::critical(this, tr("Bid Log"), errorMessage);
+        return;
     }
+
+    pdf::PDFWidgetUtils::showWrittenFile(this, tr("Bid Log"), fileName);
 }
 
 }   // namespace pdfviewer

@@ -75,6 +75,31 @@ public:
     /// \param fileName Written file
     static void showWrittenFile(QWidget* parent, const QString& title, const QString& fileName);
 
+    /// Asks for the name of a file to write. A name without one of the suffixes gets it, also
+    /// a name with another dot ("Smith St. Lighting", "Phase 1.2"); when a file of the name with
+    /// the suffix already exists, the user is asked before it is overwritten, because the
+    /// dialog asked only about the typed name.
+    /// \param parent Parent widget
+    /// \param title Title of the dialog
+    /// \param defaultFileName Offered file name
+    /// \param filter Filters of the dialog
+    /// \param suffixes Suffixes of the written files (without the dot)
+    /// \param selectedFilter Selected filter (can be nullptr)
+    /// \returns File name, or an empty text when the user cancels the dialog
+    static QString getSaveFileName(QWidget* parent,
+                                   const QString& title,
+                                   const QString& defaultFileName,
+                                   const QString& filter,
+                                   const QStringList& suffixes,
+                                   QString* selectedFilter = nullptr);
+
+    /// Returns the file name with one of the suffixes. A name without them gets the
+    /// suffix of the selected filter, or the first one.
+    /// \param fileName File name
+    /// \param suffixes Suffixes (without the dot)
+    /// \param selectedFilter Selected filter, such as "Excel workbooks (*.xlsx)"
+    static QString ensureSuffix(const QString& fileName, const QStringList& suffixes, const QString& selectedFilter = QString());
+
     /// Converts size in MM to pixel size
     static int getPixelSize(const QPaintDevice* device, pdf::PDFReal sizeMM);
 

@@ -176,6 +176,10 @@ public:
     /// Material of the bid of the job to ask the suppliers for prices (see PDFRequestForQuote)
     pdf::PDFRequestForQuoteLines getRequestForQuoteLines() const;
 
+    /// Returns the warning, that material is missing in the request for quote (plans, which can't
+    /// be read, takeoff rows without a price, formula errors); empty, if nothing is missing
+    QString getMissingMaterialNotice() const;
+
     /// Shows the request for quote to the suppliers (PDFRequestForQuoteDialog) with the
     /// material of the bid and the project of the job details
     void requestQuotes();
