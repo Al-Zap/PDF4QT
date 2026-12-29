@@ -1082,8 +1082,7 @@ void PDFProgramController::performPrint()
 
     // Run print dialog (scale, tiles, preview)
     pdf::PDFDrawWidgetProxy* proxy = m_pdfWidget->getDrawWidgetProxy();
-    const std::vector<pdf::PDFInteger> currentPages = m_pdfWidget->getDrawWidget()->getCurrentPages();
-    const pdf::PDFInteger currentPageIndex = !currentPages.empty() ? currentPages.front() : -1;
+    const pdf::PDFInteger currentPageIndex = proxy->getMostVisiblePage(m_pdfWidget->getDrawWidget()->getWidget()->rect());
 
     PDFPrintDialog printDialog(m_pdfDocument.data(), currentPageIndex, proxy, printerMode, m_mainWindow);
     printDialog.setOutputFileCheck([this](const QString& fileName, bool isReplaceConfirmed, QWidget* parent) { return checkOutputFile(fileName, isReplaceConfirmed, parent); });
@@ -3011,14 +3010,15 @@ void PDFProgramController::onActionFlipPageTriggered(bool horizontal)
         return;
     }
 
-    const std::vector<pdf::PDFInteger> currentPages = m_pdfWidget->getDrawWidget()->getCurrentPages();
-    if (currentPages.empty())
+    // The sheet, which the user looks at, not a strip of the previous sheet at the top of the view
+    const pdf::PDFInteger currentPage = m_pdfWidget->getDrawWidgetProxy()->getMostVisiblePage(m_pdfWidget->getDrawWidget()->getWidget()->rect());
+    if (currentPage < 0)
     {
         return;
     }
 
     commitPendingChanges();
-    const pdf::PDFPageTransform::Result result = pdf::PDFPageTransform::flip(m_pdfDocument.data(), currentPages.front(), horizontal ? pdf::PDFPageTransform::Flip::Horizontal : pdf::PDFPageTransform::Flip::Vertical);
+    const pdf::PDFPageTransform::Result result = pdf::PDFPageTransform::flip(m_pdfDocument.data(), currentPage, horizontal ? pdf::PDFPageTransform::Flip::Horizontal : pdf::PDFPageTransform::Flip::Vertical);
     applyPageTransform(result, horizontal ? tr("Page flipped horizontally.") : tr("Page flipped vertically."));
 }
 
@@ -3565,11 +3565,11 @@ void PDFProgramController::onActionPageGeometryTriggered()
     pdf::PDFPageGeometryDialog dialog(m_mainWindow);
     dialog.setPageCount(m_pdfDocument->getCatalog()->getPageCount());
 
-    std::vector<pdf::PDFInteger> currentPages = m_pdfWidget->getDrawWidget()->getCurrentPages();
-    if (!currentPages.empty())
+    const pdf::PDFInteger currentPage = m_pdfWidget->getDrawWidgetProxy()->getMostVisiblePage(m_pdfWidget->getDrawWidget()->getWidget()->rect());
+    if (currentPage >= 0)
     {
         pdf::PDFPageGeometrySettings settings = dialog.getSettings();
-        settings.pageRange = QString::number(currentPages.front() + 1);
+        settings.pageRange = QString::number(currentPage + 1);
         dialog.setSettings(settings);
     }
 

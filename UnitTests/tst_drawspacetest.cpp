@@ -69,6 +69,7 @@ private slots:
     void zoomBoxToolZoomsByDrag();
     void zoomKeepsCenterOfView();
     void arrowKeysScrollZoomedSheet();
+    void mostVisiblePage();
 };
 
 struct DrawSpaceFixture
@@ -1520,6 +1521,32 @@ void DrawSpaceTest::zoomKeepsCenterOfView()
         QVERIFY(snapshotAfter.getPageSnapshot(pageIndex));
         QVERIFY(QLineF(snapshotAfter.getPageSnapshot(pageIndex)->pageToDeviceMatrix.map(pagePointAtMouse), mousePosition).length() < 3.0);
     }
+}
+
+void DrawSpaceTest::mostVisiblePage()
+{
+    pdf::PDFDocumentBuilder builder;
+    for (int i = 0; i < 3; ++i)
+    {
+        builder.appendPage(QRectF(0, 0, 612, 792));
+    }
+
+    DrawSpaceFixture fixture(builder.build(), pdf::PageLayout::OneColumn, QSize(700, 600));
+    fixture.performOperation(pdf::PDFDrawWidgetProxy::ZoomFitWidth);
+    pdf::PDFDrawWidgetProxy* proxy = fixture.widget.getDrawWidgetProxy();
+    pdf::IDrawWidget* drawWidget = fixture.widget.getDrawWidget();
+    QCOMPARE(proxy->getMostVisiblePage(drawWidget->getWidget()->rect()), pdf::PDFInteger(0));
+
+    // A strip of the first page stays at the top of the view, the user looks at the second page
+    proxy->goToPage(1);
+    proxy->scrollByPixels(QPoint(0, 100));
+    fixture.settle();
+    QCOMPARE(drawWidget->getCurrentPages(), std::vector<pdf::PDFInteger>({ 0, 1 }));
+    QCOMPARE(proxy->getMostVisiblePage(drawWidget->getWidget()->rect()), pdf::PDFInteger(1));
+
+    // Nothing is visible outside of the pages
+    QCOMPARE(proxy->getMostVisiblePage(QRect()), pdf::PDFInteger(-1));
+    QCOMPARE(proxy->getMostVisiblePage(QRect(-5000, 0, 10, 10)), pdf::PDFInteger(-1));
 }
 
 void DrawSpaceTest::arrowKeysScrollZoomedSheet()

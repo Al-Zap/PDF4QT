@@ -1247,6 +1247,26 @@ std::vector<PDFInteger> PDFDrawWidgetProxy::getPagesIntersectingRect(QRect rect)
     return pages;
 }
 
+PDFInteger PDFDrawWidgetProxy::getMostVisiblePage(QRect rect) const
+{
+    PDFInteger pageIndex = -1;
+    qint64 largestArea = 0;
+
+    for (const LayoutItem& item : m_layout.items)
+    {
+        const QRect placedRect = item.pageRect.translated(m_horizontalOffset - m_layout.blockRect.left(), m_verticalOffset - m_layout.blockRect.top());
+        const QRect visibleRect = placedRect.intersected(rect);
+        const qint64 area = visibleRect.isEmpty() ? 0 : qint64(visibleRect.width()) * qint64(visibleRect.height());
+        if (area > largestArea || (area > 0 && area == largestArea && item.pageIndex < pageIndex))
+        {
+            pageIndex = item.pageIndex;
+            largestArea = area;
+        }
+    }
+
+    return pageIndex;
+}
+
 std::vector<PDFInteger> PDFDrawWidgetProxy::getActivePages() const
 {
     std::vector<PDFInteger> activePages = getPagesIntersectingRect(m_widget->rect());
