@@ -1802,18 +1802,19 @@ void PDFPageContentProcessor::paintCurrentPath(bool close, bool stroke, bool fil
     }
     finishPointSubpath();
 
-    if (!m_currentPath.isEmpty())
+    // The path is not current anymore, when it is painted - the content of a tiling
+    // pattern would add its paths to it, so the whole first tile was filled
+    const std::vector<QPointF> points = std::exchange(m_currentPathPoints, std::vector<QPointF>());
+    QPainterPath path = std::exchange(m_currentPath, QPainterPath());
+
+    if (!path.isEmpty())
     {
-        m_currentPath.setFillRule(fillRule);
-        processPathPainting(m_currentPath, stroke, fill, false, fillRule);
-        m_currentPath = QPainterPath();
+        path.setFillRule(fillRule);
+        processPathPainting(path, stroke, fill, false, fillRule);
     }
 
-    if (!m_currentPathPoints.empty())
+    if (!points.empty())
     {
-        const std::vector<QPointF> points = std::move(m_currentPathPoints);
-        m_currentPathPoints.clear();
-
         // According to the specification, only the round caps are painted, orientation
         // of the other caps is not known
         if (stroke && m_graphicState.getLineCapStyle() == Qt::RoundCap)
