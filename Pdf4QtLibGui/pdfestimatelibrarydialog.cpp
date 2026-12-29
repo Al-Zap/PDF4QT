@@ -594,7 +594,21 @@ PDFEstimateLibraryDialog::PDFEstimateLibraryDialog(pdf::PDFEstimateLibrary libra
         m_itemsTable->setCurrentCell(row, PDFEstimateLibraryDialogHelper::ItemColumnName);
         m_itemsTable->editItem(m_itemsTable->item(row, PDFEstimateLibraryDialogHelper::ItemColumnName));
     });
-    connect(removeItemButton, &QPushButton::clicked, this, [this]() { removeItem(m_itemsTable->currentRow()); });
+    connect(removeItemButton, &QPushButton::clicked, this, [this]()
+    {
+        const int row = m_itemsTable->currentRow();
+        const QStringList assemblies = getAssembliesOfItem(row);
+        if (!assemblies.isEmpty() &&
+            QMessageBox::question(this, tr("Delete Item"),
+                                  tr("'%1' is a part of %n assembly(ies). Their prices will no longer include it:", nullptr, int(assemblies.size())).arg(m_library.items[row].name) +
+                                  QStringLiteral("\n\n") + assemblies.mid(0, 15).join(QChar('\n')) + (assemblies.size() > 15 ? QStringLiteral("\n...") : QString()) +
+                                  QStringLiteral("\n\n") + tr("Do you want to delete the item?"),
+                                  QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+        {
+            return;
+        }
+        removeItem(row);
+    });
     connect(importPriceListButton, &QPushButton::clicked, this, &PDFEstimateLibraryDialog::onImportPriceListClicked);
     connect(m_oldPricesCheckBox, &QCheckBox::toggled, this, &PDFEstimateLibraryDialog::updateOldPrices);
     connect(m_oldPricesDaysSpinBox, &QSpinBox::valueChanged, this, [this](int days)
@@ -623,7 +637,16 @@ PDFEstimateLibraryDialog::PDFEstimateLibraryDialog(pdf::PDFEstimateLibrary libra
     connect(m_unitComboBox, &QComboBox::currentTextChanged, this, &PDFEstimateLibraryDialog::onUnitEdited);
     connect(m_columnComboBox, &QComboBox::currentTextChanged, this, &PDFEstimateLibraryDialog::onColumnEdited);
     connect(m_taxSpinBox, &QDoubleSpinBox::valueChanged, this, [this](double value) { m_library.materialTaxPercent = value; });
-    connect(m_markupSpinBox, &QDoubleSpinBox::valueChanged, this, [this](double value) { m_library.markupPercent = value; });
+    connect(m_markupSpinBox, &QDoubleSpinBox::valueChanged, this, [this](double value)
+    {
+        m_library.markupPercent = value;
+        if (!m_updating && m_library.pricing == pdf::PDFEstimatePricing::Sell)
+        {
+            // Items without a sell price are priced by their cost with the markup
+            updateComponentsTable();
+            updateAssembliesList();
+        }
+    });
 
     updateLaborPage();
     updateItemsTable();
@@ -636,11 +659,35 @@ PDFEstimateLibraryDialog::PDFEstimateLibraryDialog(pdf::PDFEstimateLibrary libra
 
     pdf::PDFWidgetUtils::style(this);
 
+    // The wheel over a rate or a choice scrolls the page, it does not change the prices
+    for (QAbstractSpinBox* spinBox : findChildren<QAbstractSpinBox*>())
+    {
+        pdf::PDFWidgetUtils::ignoreWheelWithoutFocus(spinBox);
+    }
+    for (QComboBox* comboBox : findChildren<QComboBox*>())
+    {
+        pdf::PDFWidgetUtils::ignoreWheelWithoutFocus(comboBox);
+    }
+
+    // Captions of the columns are not cut off
+    for (QTableWidget* table : { m_itemsTable, m_componentsTable, m_crewsTable, m_factorsTable })
+    {
+        const QHeaderView* header = table->horizontalHeader();
+        for (int column = 0; column < table->columnCount(); ++column)
+        {
+            if (header->sectionResizeMode(column) == QHeaderView::Interactive)
+            {
+                table->setColumnWidth(column, qMax(table->columnWidth(column), header->sectionSizeHint(column)));
+            }
+        }
+    }
+
     // The table of the cost items has many columns, the name of the item needs its place
     resize(pdf::PDFWidgetUtils::scaleDPI(this, QSize(1180, 680)));
 
     // Changes of the library are compared with the library as it was opened
     m_originalLibrary = m_library;
+    m_baseLibrary = m_library;
 }
 
 PDFEstimateLibraryDialog::~PDFEstimateLibraryDialog() = default;
@@ -679,6 +726,23 @@ void PDFEstimateLibraryDialog::removeItem(int row)
     updateItemsTable();
     updateAssembliesList();
     updateComponentsTable();
+}
+
+QStringList PDFEstimateLibraryDialog::getAssembliesOfItem(int row) const
+{
+    QStringList result;
+    if (row >= 0 && size_t(row) < m_library.items.size())
+    {
+        const QString& itemId = m_library.items[row].id;
+        for (const pdf::PDFAssembly& assembly : m_library.assemblies)
+        {
+            if (std::any_of(assembly.components.cbegin(), assembly.components.cend(), [&itemId](const pdf::PDFAssemblyComponent& component) { return component.itemId == itemId; }))
+            {
+                result << assembly.name;
+            }
+        }
+    }
+    return result;
 }
 
 QString PDFEstimateLibraryDialog::addAssembly(const QString& name, pdf::PDFAssemblyBasis basis, const QString& unit)
@@ -811,11 +875,10 @@ QString PDFEstimateLibraryDialog::getExtendedText(const pdf::PDFAssemblyComponen
         return tr("by formula");
     }
 
-    const pdf::PDFReal quantity = component.quantity * component.getWasteFactor();
-    const pdf::PDFReal laborHours = component.hasLaborHours() ? component.laborHours : costItem->laborHours;
-    const pdf::PDFLaborCrew* crew = m_library.getItemCrew(*costItem);
-    const pdf::PDFReal laborCost = (laborHours > 0.0 && crew) ? quantity * laborHours * crew->rate : 0.0;
-    return pdf::PDFEstimator::formatCurrency(costItem->unitCost * quantity + laborCost);
+    // The same price as in the unit price of the assembly (labor without the waste, sell prices)
+    pdf::PDFAssembly assembly;
+    assembly.components.push_back(component);
+    return pdf::PDFEstimator::formatCurrency(m_library.getUnitPrice(assembly));
 }
 
 void PDFEstimateLibraryDialog::addComponent(const QString& itemId, pdf::PDFReal quantity)
@@ -1007,7 +1070,9 @@ void PDFEstimateLibraryDialog::updateItemsTable()
                     it->unitCost = value;
                 }
                 it->placeholder = false;
-                updateItemPriceCells(int(std::distance(m_library.items.begin(), it)));
+                const int itemRow = int(std::distance(m_library.items.begin(), it));
+                updateItemPriceCells(itemRow);
+                updateOfferedItem(itemRow);
                 updateComponentsTable();
                 updateAssembliesList();
             }
@@ -1064,17 +1129,35 @@ void PDFEstimateLibraryDialog::updateItemsTable()
 
     updateOldPrices();
 
+    updateOfferedItems();
+}
+
+QString PDFEstimateLibraryDialog::getOfferedItemText(const pdf::PDFCostItem& item)
+{
+    return QString("%1 (%2 / %3)").arg(item.name, pdf::PDFPriceListImport::formatUnitCost(item.unitCost), item.unit);
+}
+
+void PDFEstimateLibraryDialog::updateOfferedItems()
+{
     // Items offered for the assembly
     const QString currentItemId = m_addComponentComboBox->currentData().toString();
     m_addComponentComboBox->clear();
     for (const pdf::PDFCostItem& item : m_library.items)
     {
-        m_addComponentComboBox->addItem(QString("%1 (%2 / %3)").arg(item.name, pdf::PDFPriceListImport::formatUnitCost(item.unitCost), item.unit), item.id);
+        m_addComponentComboBox->addItem(getOfferedItemText(item), item.id);
     }
     const int currentItemIndex = m_addComponentComboBox->findData(currentItemId);
     if (currentItemIndex >= 0)
     {
         m_addComponentComboBox->setCurrentIndex(currentItemIndex);
+    }
+}
+
+void PDFEstimateLibraryDialog::updateOfferedItem(int row)
+{
+    if (row >= 0 && row < m_addComponentComboBox->count() && size_t(row) < m_library.items.size())
+    {
+        m_addComponentComboBox->setItemText(row, getOfferedItemText(m_library.items[row]));
     }
 }
 
@@ -1235,7 +1318,7 @@ void PDFEstimateLibraryDialog::updateComponentsTable()
                 selectedAssembly->components[row].itemId = itemComboBox->currentData().toString();
                 const pdf::PDFCostItem* costItem = m_library.findItem(selectedAssembly->components[row].itemId);
                 m_componentsTable->item(row, PDFEstimateLibraryDialogHelper::ComponentColumnUnit)->setText(costItem ? costItem->unit : QString());
-                m_componentsTable->item(row, PDFEstimateLibraryDialogHelper::ComponentColumnUnitCost)->setText(costItem ? pdf::PDFPriceListImport::formatUnitCost(costItem->unitCost) : QString());
+                m_componentsTable->item(row, PDFEstimateLibraryDialogHelper::ComponentColumnUnitCost)->setText(costItem ? pdf::PDFPriceListImport::formatUnitCost(costItem->getPrice(m_library.pricing, m_library.markupPercent)) : QString());
                 m_componentsTable->item(row, PDFEstimateLibraryDialogHelper::ComponentColumnExtended)->setText(getExtendedText(selectedAssembly->components[row]));
                 updateUnitPrice();
             }
@@ -1264,13 +1347,13 @@ void PDFEstimateLibraryDialog::updateComponentsTable()
         m_componentsTable->setCellWidget(row, PDFEstimateLibraryDialogHelper::ComponentColumnQuantity, quantitySpinBox);
 
         m_componentsTable->setItem(row, PDFEstimateLibraryDialogHelper::ComponentColumnUnit, PDFEstimateLibraryDialogHelper::createReadOnlyCell(item ? item->unit : QString()));
-        m_componentsTable->setItem(row, PDFEstimateLibraryDialogHelper::ComponentColumnUnitCost, PDFEstimateLibraryDialogHelper::createReadOnlyCell(item ? pdf::PDFPriceListImport::formatUnitCost(item->unitCost) : QString()));
+        m_componentsTable->setItem(row, PDFEstimateLibraryDialogHelper::ComponentColumnUnitCost, PDFEstimateLibraryDialogHelper::createReadOnlyCell(item ? pdf::PDFPriceListImport::formatUnitCost(item->getPrice(m_library.pricing, m_library.markupPercent)) : QString()));
         m_componentsTable->setItem(row, PDFEstimateLibraryDialogHelper::ComponentColumnExtended, PDFEstimateLibraryDialogHelper::createReadOnlyCell(getExtendedText(component)));
 
         QDoubleSpinBox* wasteSpinBox = new QDoubleSpinBox(m_componentsTable);
         wasteSpinBox->setFrame(false);
         wasteSpinBox->setRange(0.0, 1000.0);
-        wasteSpinBox->setDecimals(1);
+        wasteSpinBox->setDecimals(2);
         wasteSpinBox->setButtonSymbols(QAbstractSpinBox::NoButtons);
         wasteSpinBox->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
         wasteSpinBox->setValue(component.wastePercent);
@@ -1423,7 +1506,9 @@ void PDFEstimateLibraryDialog::onItemCellChanged(int row, int column)
             return;
     }
 
+    updateOfferedItem(row);
     updateComponentsTable();
+    updateAssembliesList();
 }
 
 void PDFEstimateLibraryDialog::onAssemblySelectionChanged()
@@ -1565,9 +1650,22 @@ QStringList PDFEstimateLibraryDialog::importLibrary(const pdf::PDFEstimateLibrar
         m_library.wireSizing = library.wireSizing;
         updateRates();
     }
+
+    // Items without a crew are installed by the default crew of the file. The default crew of
+    // the user can have another rate, so the items get the crew of the file.
+    const pdf::PDFLaborCrew* fileCrew = library.getItemCrew(pdf::PDFCostItem());
+    const pdf::PDFLaborCrew* userCrew = m_library.getItemCrew(pdf::PDFCostItem());
+    const QString crewIdOfItems = (fileCrew && userCrew && fileCrew->id != userCrew->id) ? fileCrew->id : QString();
+
     // Items and assemblies of the file are added, the ones already in the library (same id) are replaced
-    for (const pdf::PDFCostItem& item : library.items)
+    for (const pdf::PDFCostItem& fileItem : library.items)
     {
+        pdf::PDFCostItem item = fileItem;
+        if (!library.findCrew(item.crewId))
+        {
+            item.crewId = crewIdOfItems;
+        }
+
         auto it = std::find_if(m_library.items.begin(), m_library.items.end(), [&item](const pdf::PDFCostItem& existingItem) { return existingItem.id == item.id; });
         if (it != m_library.items.end())
         {
@@ -1590,7 +1688,7 @@ QStringList PDFEstimateLibraryDialog::importLibrary(const pdf::PDFEstimateLibrar
             m_library.crews.push_back(crew);
         }
     }
-    if (m_library.defaultCrewId.isEmpty())
+    if (!userCrew)
     {
         m_library.defaultCrewId = library.defaultCrewId;
     }
@@ -1617,7 +1715,15 @@ QStringList PDFEstimateLibraryDialog::importLibrary(const pdf::PDFEstimateLibrar
         }
         else
         {
-            m_library.assemblies.push_back(assembly);
+            // A label priced by an assembly of the user is not priced by the new assembly too
+            pdf::PDFAssembly newAssembly = assembly;
+            pdf::PDFAssembly labelAssembly = assembly;
+            newAssembly.aliases.removeIf([this, &labelAssembly](const QString& alias)
+            {
+                labelAssembly.name = alias;
+                return hasAssemblyOfName(labelAssembly);
+            });
+            m_library.assemblies.push_back(std::move(newAssembly));
         }
     }
 
@@ -1708,18 +1814,23 @@ bool PDFEstimateLibraryDialog::importLaborUnits(const QString& fileName, QString
     int updatedCount = 0;
     int addedCount = 0;
     QString errorMessage;
-    if (!m_library.importLaborUnits(file.readAll(), updatedCount, addedCount, &errorMessage))
+    QStringList skippedItems;
+    const bool isImported = m_library.importLaborUnits(file.readAll(), updatedCount, addedCount, &errorMessage, &skippedItems);
+    const QString skippedText = skippedItems.isEmpty() ? QString()
+                                                       : QStringLiteral("\n\n") + tr("%n item(s) left out, because their unit differs:", nullptr, int(skippedItems.size())) +
+                                                         QStringLiteral("\n") + skippedItems.mid(0, 15).join(QChar('\n')) + (skippedItems.size() > 15 ? QStringLiteral("\n...") : QString());
+    if (!isImported)
     {
         if (message)
         {
-            *message = errorMessage;
+            *message = errorMessage + skippedText;
         }
         return false;
     }
 
     if (message)
     {
-        *message = tr("Labor units imported: %1 cost items updated, %2 added.").arg(updatedCount).arg(addedCount);
+        *message = tr("Labor units imported: %1 cost items updated, %2 added.").arg(updatedCount).arg(addedCount) + skippedText;
     }
 
     updateItemsTable();
@@ -2195,11 +2306,17 @@ void PDFEstimateLibraryDialog::setLibraryFile(const QString& fileName)
             return;
         }
         m_library = std::move(library);
+        m_baseLibrary = m_library;
         m_pricedItemIds.clear();
-        updateItemsTable();
-        updateAssembliesList();
         updateLaborPage();
         updateRates();
+        updateItemsTable();
+        updateAssembliesList();
+        if (m_assembliesList->currentRow() < 0 && m_assembliesList->count() > 0)
+        {
+            m_assembliesList->setCurrentRow(0);
+        }
+        updateAssemblyEditor();
     }
 
     m_libraryFile = newFile;
@@ -2209,6 +2326,16 @@ void PDFEstimateLibraryDialog::setLibraryFile(const QString& fileName)
 
 void PDFEstimateLibraryDialog::accept()
 {
+    // An assembly without a name would be dropped with its parts, when the library is read again
+    for (pdf::PDFAssembly& assembly : m_library.assemblies)
+    {
+        if (assembly.name.trimmed().isEmpty())
+        {
+            const pdf::PDFAssembly* baseAssembly = m_baseLibrary.findAssembly(assembly.id);
+            assembly.name = baseAssembly && !baseAssembly->name.trimmed().isEmpty() ? baseAssembly->name : tr("New Assembly");
+        }
+    }
+
     if (m_libraryFileChanged && !pdf::PDFEstimateLibrary::setLibraryFile(m_libraryFile))
     {
         QMessageBox::critical(this, tr("Price Library File"), tr("The choice of the price library file can't be saved."));
@@ -2216,6 +2343,62 @@ void PDFEstimateLibraryDialog::accept()
     }
 
     BaseClass::accept();
+}
+
+pdf::PDFEstimateLibrary PDFEstimateLibraryDialog::getLibraryToSave(const QString& fileName) const
+{
+    return pdf::PDFEstimateLibrary::mergeWithFile(m_baseLibrary, m_library, fileName);
+}
+
+bool PDFEstimateLibraryDialog::checkLibraryFile(QWidget* parent, const QString& fileName, const QString& hint)
+{
+    const QString errorMessage = pdf::PDFEstimateLibrary::getFileError(fileName);
+    if (errorMessage.isEmpty())
+    {
+        return true;
+    }
+
+    if (!pdf::PDFEstimateLibrary::isChosenLibraryMissing(fileName))
+    {
+        // An empty library would be edited and written over the prices of the user
+        QMessageBox::critical(parent, tr("Price Library"), hint.isEmpty() ? errorMessage : QString("%1\n\n%2").arg(errorMessage, hint));
+        return false;
+    }
+
+    // The library is opened only by its file, so the file is found here
+    QMessageBox messageBox(QMessageBox::Warning, tr("Price Library"),
+                           tr("%1\n\nConnect the drive or the folder and try it again, show where the file is now, or use the price library of this computer.").arg(errorMessage),
+                           QMessageBox::Cancel, parent);
+    QPushButton* locateButton = messageBox.addButton(tr("Find File..."), QMessageBox::AcceptRole);
+    locateButton->setObjectName("findLibraryFileButton");
+    QPushButton* defaultButton = messageBox.addButton(tr("Use Library of This Computer"), QMessageBox::DestructiveRole);
+    defaultButton->setObjectName("useDefaultLibraryButton");
+    messageBox.setDefaultButton(QMessageBox::Cancel);
+    messageBox.exec();
+
+    if (messageBox.clickedButton() == defaultButton)
+    {
+        return pdf::PDFEstimateLibrary::setLibraryFile(QString()) && checkLibraryFile(parent, fileName, hint);
+    }
+
+    if (messageBox.clickedButton() == locateButton)
+    {
+        const QString newFileName = QFileDialog::getOpenFileName(parent, tr("Price Library File"), QFileInfo(pdf::PDFEstimateLibrary::getChosenLibraryFile()).absolutePath(), tr("Price library (*.json)"));
+        if (newFileName.isEmpty())
+        {
+            return false;
+        }
+
+        const QString newFileError = pdf::PDFEstimateLibrary::getFileError(newFileName);
+        if (!newFileError.isEmpty())
+        {
+            QMessageBox::critical(parent, tr("Price Library"), newFileError);
+            return false;
+        }
+        return pdf::PDFEstimateLibrary::setLibraryFile(newFileName);
+    }
+
+    return false;
 }
 
 bool PDFEstimateLibraryDialog::isModified() const

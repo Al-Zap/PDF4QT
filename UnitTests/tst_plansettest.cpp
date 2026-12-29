@@ -73,6 +73,7 @@ private slots:
     void setFileRoundTrip();
     void setFileErrors();
     void mergeChanges();
+    void labelAssembliesOfJob();
     void addFolderAndEditing();
     void sheetKeys();
     void sheetsOfTheSet();
@@ -877,6 +878,96 @@ void PlanSetTest::mergeChanges()
     otherJob.items[0].name = "Pole 30";
     other.setJob(otherJob);
     QCOMPARE(pdf::PDFPlanSet::merge(base, editor, other).getJob().findItem("1")->name, QString("Pole 20"));
+}
+
+void PlanSetTest::labelAssembliesOfJob()
+{
+    using Basis = pdf::PDFAssemblyBasis;
+    auto createAssembly = [](const QString& id, const QString& name, Basis basis, const QStringList& aliases)
+    {
+        pdf::PDFAssembly assembly;
+        assembly.id = id;
+        assembly.name = name;
+        assembly.basis = basis;
+        assembly.aliases = aliases;
+        return assembly;
+    };
+    pdf::PDFEstimateLibrary library;
+    library.assemblies = { createAssembly("pole", "Pole Light", Basis::Count, { "SL1", "A" }),
+                           createAssembly("wall", "Wall Pack", Basis::Count, { }),
+                           createAssembly("wire", "Wire", Basis::Length, { "sl1" }),
+                           createAssembly("named", "B", Basis::Count, { }) };
+
+    // The label of the job goes to another assembly of the basis, other bases and labels are kept
+    pdf::PDFPlanSetJob job;
+    QVERIFY(job.isEmpty());
+    job.setLabelAssembly(" SL1 ", Basis::Count, "wall");
+    job.setLabelAssembly("", Basis::Count, "wall");
+    job.setLabelAssembly("SL1", Basis::Column, "wall");
+    QCOMPARE(job.labelAssemblies.size(), size_t(1));
+    QVERIFY(!job.isEmpty());
+    pdf::PDFEstimateLibrary jobLibrary = library;
+    job.applyLabelAssemblies(jobLibrary);
+    QCOMPARE(jobLibrary.findAssembly("pole")->aliases, QStringList({ "A" }));
+    QVERIFY(jobLibrary.findAssembly("wall")->hasAlias("SL1"));
+    QVERIFY(jobLibrary.findAssembly("wire")->hasAlias("SL1"));
+
+    // No price, a removed assembly, an assembly of another basis, a label which is the name of an assembly
+    job = pdf::PDFPlanSetJob();
+    job.setLabelAssembly("SL1", Basis::Count, QString());
+    job.setLabelAssembly("A", Basis::Count, "removed");
+    job.setLabelAssembly("SL1", Basis::Length, "wall");
+    job.setLabelAssembly("B", Basis::Count, "wall");
+    jobLibrary = library;
+    job.applyLabelAssemblies(jobLibrary);
+    QCOMPARE(jobLibrary.findAssembly("pole")->aliases, QStringList({ "A" }));
+    QVERIFY(jobLibrary.findAssembly("wall")->aliases.isEmpty());
+    QVERIFY(jobLibrary.findAssembly("wire")->hasAlias("SL1"));
+    QCOMPARE(jobLibrary.findAssembliesByName("B").size(), size_t(1));
+
+    // Written and read back
+    pdf::PDFPlanSet base;
+    base.addFile("/plans/a.pdf");
+    base.setJob(job);
+    QVERIFY(base.getJob() == job);
+    QVERIFY(base.getJob().extraData.isEmpty());
+
+    // Answers of two programs are merged by the label
+    pdf::PDFPlanSet own = base;
+    pdf::PDFPlanSetJob ownJob = job;
+    ownJob.setLabelAssembly("A", Basis::Count, "wall");
+    own.setJob(ownJob);
+    pdf::PDFPlanSet other = base;
+    pdf::PDFPlanSetJob otherJob = job;
+    otherJob.setLabelAssembly("C", Basis::Count, "pole");
+    otherJob.labelAssemblies.erase(std::make_pair(QString("b"), Basis::Count));
+    other.setJob(otherJob);
+    const pdf::PDFPlanSetJob merged = pdf::PDFPlanSet::merge(base, own, other).getJob();
+    QCOMPARE(merged.labelAssemblies.size(), size_t(4));
+    QCOMPARE(merged.labelAssemblies.at(std::make_pair(QString("a"), Basis::Count)), QString("wall"));
+    QCOMPARE(merged.labelAssemblies.at(std::make_pair(QString("c"), Basis::Count)), QString("pole"));
+    QVERIFY(!merged.labelAssemblies.count(std::make_pair(QString("b"), Basis::Count)));
+
+    // A row of a takeoff item linked to its assembly is not asked, also when the label is an alias
+    pdf::PDFMarkupsListItem markup;
+    markup.kind = pdf::PDFMarkupKind::Count;
+    markup.subject = "A";
+    pdf::PDFEstimateLine line;
+    line.takeoffLabel = "A";
+    line.kind = pdf::PDFMarkupKind::Count;
+    line.assemblyId = "pole";
+    line.itemId = "item";
+    line.priced = true;
+    pdf::PDFEstimate estimate;
+    estimate.lines = { line, line };
+    estimate.lines.back().itemId = "other";
+    const pdf::PDFPlanSetJob newJob;
+    QCOMPARE(newJob.getUnconfirmedPrices(estimate, library, { markup }).size(), size_t(1));
+    markup.takeoffAssemblyId = "pole";
+    QVERIFY(newJob.getUnconfirmedPrices(estimate, library, { markup }).empty());
+    markup.takeoffAssemblyId.clear();
+    markup.status = pdf::PDFMarkupStatus::Rejected;
+    QVERIFY(newJob.getUnconfirmedPrices(estimate, library, { markup }).empty());
 }
 
 void PlanSetTest::addFolderAndEditing()

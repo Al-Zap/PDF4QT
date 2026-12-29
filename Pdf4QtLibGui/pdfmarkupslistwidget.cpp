@@ -1322,16 +1322,13 @@ bool PDFMarkupsListWidget::applyPriceLibrary(const pdf::PDFEstimateLibrary& libr
 
 void PDFMarkupsListWidget::editPriceLibrary(const pdf::PDFEstimateLine* unpricedLine)
 {
-    const QString libraryError = pdf::PDFEstimateLibrary::getFileError(m_estimateLibraryFileName);
-    if (!libraryError.isEmpty())
+    if (!PDFEstimateLibraryDialog::checkLibraryFile(this, m_estimateLibraryFileName))
     {
-        // An empty library would be edited and written over the prices of the user
-        QMessageBox::critical(this, tr("Price Library"), libraryError);
         return;
     }
 
     std::unique_ptr<PDFEstimateLibraryDialog> dialog(createPriceLibraryDialog(unpricedLine));
-    if (dialog->exec() == QDialog::Accepted && !applyPriceLibrary(dialog->getLibrary()))
+    if (dialog->exec() == QDialog::Accepted && !applyPriceLibrary(dialog->getLibraryToSave(m_estimateLibraryFileName)))
     {
         QMessageBox::critical(this, tr("Price Library"), tr("Can't write the file '%1'.").arg(QDir::toNativeSeparators(getEstimateLibraryFileName())));
     }

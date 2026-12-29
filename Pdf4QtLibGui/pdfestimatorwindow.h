@@ -191,11 +191,20 @@ public:
     /// quantity can't be calculated, or its price is a placeholder)
     void fixPrices();
 
+    /// Asks the user to confirm the prices, which the price library remembers from an earlier
+    /// job for the names of the takeoff (fixture types such as SL1 are other fixtures on other
+    /// jobs), or to pick other ones. The answer is stored in the job.
+    void confirmPrices();
+
+    /// Takeoff rows of the bid priced as on an earlier job and not confirmed for this one
+    const std::vector<pdf::PDFEstimateLine>& getUnconfirmedPrices() const { return m_unconfirmedPrices; }
+
     /// Returns true, if the takeoff row is priced by an assembly picked for its label in the
     /// dialog of the takeoff rows (an alias of the assembly), so another one can be picked
     bool canPickOtherAssembly(const pdf::PDFEstimateLine& line) const;
 
-    /// Picks another assembly for a takeoff row priced by a picked assembly
+    /// Picks another assembly for a takeoff row priced by a picked assembly. This job uses
+    /// it, the price library remembers it for the next jobs.
     void pickOtherAssembly(const pdf::PDFEstimateLine& line);
 
     /// Shows the price library with the import of a price list of a supplier
@@ -315,6 +324,7 @@ public:
     QPushButton* getLoadStarterButton() const { return m_loadStarterButton; }
     QPushButton* getImportPriceListButton() const { return m_importPriceListButton; }
     QPushButton* getPriceRowsButton() const { return m_priceRowsButton; }
+    QPushButton* getConfirmPricesButton() const { return m_confirmPricesButton; }
     QPushButton* getGuideEditorButton() const { return m_guideEditorButton; }
 
 protected:
@@ -355,6 +365,22 @@ private:
     void onEstimateContextMenu(const QPoint& point);
     void onEstimateActivated(const QModelIndex& index);
     QWidget* createStepBar();
+
+    /// Assembly picked by the user for a takeoff label
+    struct PickedAssembly
+    {
+        QString label;
+        pdf::PDFAssemblyBasis basis = pdf::PDFAssemblyBasis::Count;
+        QString assemblyId;     ///< Empty id = no price
+    };
+
+    /// Stores the picked assemblies in the job and remembers them in the price library
+    void setPickedAssemblies(const std::vector<PickedAssembly>& pickedAssemblies);
+
+    /// Shows the dialog with the rows and the assemblies, which price them now, and stores
+    /// the picked ones. Returns false, if the user cancelled it.
+    bool pickAssemblies(const std::vector<pdf::PDFEstimateLine>& lines, const QString& title, const QString& hint, const QString& buttonText);
+
     void setPriceLibrary(const pdf::PDFEstimateLibrary& library);
     bool checkPriceLibraryFile();
     void restorePriceLibrary();
@@ -387,6 +413,7 @@ private:
     QPushButton* m_loadStarterButton = nullptr;
     QPushButton* m_importPriceListButton = nullptr;
     QPushButton* m_priceRowsButton = nullptr;
+    QPushButton* m_confirmPricesButton = nullptr;
     QPushButton* m_guidePriceLibraryButton = nullptr;
     QPushButton* m_restoreLibraryButton = nullptr;
     QPushButton* m_guideEditorButton = nullptr;
@@ -394,11 +421,13 @@ private:
     QAction* m_redoAction = nullptr;
     QFileSystemWatcher* m_fileSystemWatcher = nullptr;
     QTimer* m_reloadTimer = nullptr;
+    QTimer* m_priceLibraryTimer = nullptr;
     std::set<QString> m_changedFiles;   ///< Files, whose watching starts again (a file replaced by a new one is another file)
     QString m_estimateLibraryFileName;
     QString m_reportLibraryFileName;
     QString m_takeoffItemLibraryFileName;
     pdf::PDFEstimate m_estimate;
+    std::vector<pdf::PDFEstimateLine> m_unconfirmedPrices;
     pdf::PDFEstimate m_bidEstimate;     ///< Estimate without the lines excluded in the job details (what is left to be priced)
     pdf::PDFWorksheetResult m_bidResult; ///< Bid: the estimate with the changes of the job details
     bool m_importWorksheetsPending = false;

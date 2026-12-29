@@ -82,8 +82,8 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFPriceListChange
         Updated,        ///< Price of the cost items is changed
         Unchanged,      ///< The price is already in the library
         New,            ///< New cost item is added (PDFPriceListImportSettings::addNewItems)
-        NotInLibrary,   ///< No cost item has the catalog number
-        UnitMismatch,   ///< Unit of the list can't be converted to the unit of the item
+        NotInLibrary,   ///< No cost item has the catalog number (or the name)
+        UnitMismatch,   ///< Unit of the list can't be converted to the unit of any of the items
         Duplicate,      ///< The catalog number is on an earlier row of the list
         Invalid         ///< Row has no catalog number or no valid price
     };
@@ -96,7 +96,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFPriceListChange
     PDFReal listPrice = 0.0;            ///< Price of the list as written (per C, per M, ...)
     PDFReal unitCost = 0.0;             ///< Price per unit of the item
     QDate date;
-    QStringList itemIds;                ///< Cost items of the catalog number
+    QStringList itemIds;                ///< Cost items, whose price is changed (items with a unit not fitting the list are left out)
     std::vector<PDFReal> itemUnitCosts; ///< New price of each cost item in its unit (parallel to itemIds)
     QString itemName;                   ///< Name of the (first) cost item
     PDFReal oldUnitCost = 0.0;          ///< Price of the (first) cost item before the import
@@ -130,7 +130,7 @@ public:
     PDFPriceListImport() = delete;
 
     /// Reads the CSV data (separator comma, semicolon or tab, detected from the
-    /// first lines, quotes as in Excel, UTF-8 with or without BOM, or Latin-1). A quote
+    /// first lines, quotes as in Excel, UTF-8 with or without BOM, UTF-16 with BOM, or Latin-1). A quote
     /// inside of a cell is an inch mark (3/4" EMT), not a quote of the cell.
     static PDFPriceListSheet readCsv(const QByteArray& data);
 
@@ -147,12 +147,15 @@ public:
     /// Finds the header row (one of the first 20 rows with a price column and a catalog
     /// number column) and the columns by their captions (Catalog #, Part No., Item #,
     /// SKU, Model; Description; Unit, UOM; Price, Net Price, Unit Cost; Date). A caption
-    /// with both a price and a unit (Price UOM) is decided by the cells. Without a
+    /// with both a price and a unit (Price UOM) is decided by the cells. A header with the
+    /// description only is used, when no row has a catalog number column. Without a
     /// header, the catalog number is the first column of texts and the price the first
     /// column of prices.
     static PDFPriceListImportSettings detectSettings(const PDFPriceListSheet& sheet);
 
-    /// Returns what the import of the sheet does with the library (the library is not changed)
+    /// Returns what the import of the sheet does with the library (the library is not changed).
+    /// Rows are matched by the catalog number, otherwise by the description to the items
+    /// without a catalog number (to all items, when the list has no catalog number column).
     static PDFPriceListImportResult createChanges(const PDFEstimateLibrary& library, const PDFPriceListSheet& sheet, const PDFPriceListImportSettings& settings);
 
     /// Applies the changes to the library: prices of the matched items are set
@@ -169,19 +172,38 @@ public:
     static QString normalizeCatalogNumber(const QString& catalogNumber);
 
     /// Parses a price ($1,234.50, 1234.5, USD 12.00, 12.50/ea, (12.00) is refused).
-    /// A suffix /C or /M gives the quantity of the price (100 or 1000), the price
-    /// returned is still the price of the list.
+    /// A suffix /C, /M or /100 ft (also 45.00 C) gives the quantity of the price, the
+    /// price returned is still the price of the list.
     /// \param text Text of the cell
     /// \param price Price
     /// \param perQuantity Quantity of the price (1, 100 for /C, 1000 for /M)
-    static bool parsePrice(const QString& text, PDFReal& price, PDFReal& perQuantity);
+    /// \param perUnit Unit written next to the price (ea, C, 100 ft), empty without a unit (optional)
+    static bool parsePrice(const QString& text, PDFReal& price, PDFReal& perQuantity, QString* perUnit = nullptr);
 
     /// Parses a date (ISO, US month/day/year, day.month.year, Excel serial number)
     static QDate parseDate(const QString& text);
 
     /// Returns the quantity of a unit of the list: 100 for C (hundred), 1000 for M
-    /// (thousand, MFT), 1 otherwise
+    /// (thousand, MFT), the number of 100 ft or 250', 1 otherwise
     static PDFReal getUnitQuantity(const QString& unit);
+
+    /// Returns the unit without its quantity in the common form (CFT and 100 ft -> ft, EACH -> ea,
+    /// C -> empty)
+    static QString getBaseUnit(const QString& unit);
+
+    /// Returns the unit of a value given per a quantity of the unit (C and ft -> 100 ft).
+    /// A quantity with its own unit (100 ft) is the unit of the value.
+    static QString getUnitWithQuantity(const QString& per, const QString& unit);
+
+    /// Converts a value per one unit (price, labor hours) to a value per another unit, the
+    /// units can have a quantity (per C to per ft, per m to per ft, per 100 ft to per C).
+    /// An unknown unit (empty, or a quantity only as C) fits any unit.
+    /// \param value Value per fromUnit
+    /// \param fromUnit Unit of the value
+    /// \param toUnit Unit of the result
+    /// \param result Value per toUnit
+    /// \returns false, if the units can't be converted
+    static bool convertUnit(PDFReal value, const QString& fromUnit, const QString& toUnit, PDFReal& result);
 
     /// Returns the number of the decimals of a unit cost: 2, or up to 4 for the
     /// prices of fractions of a cent (wire of $0.152 per foot)
