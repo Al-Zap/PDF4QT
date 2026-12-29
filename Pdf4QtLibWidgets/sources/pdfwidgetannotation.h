@@ -291,6 +291,11 @@ public:
     /// \param pageIndices Indices of the target pages
     void copySelectedAnnotationsToPages(const std::vector<PDFInteger>& pageIndices);
 
+    /// Forgets everything, what the mouse has started or pointed at - the running
+    /// interaction, the prepared drag and the annotation under the cursor. The selection
+    /// is kept. It is called, when the mouse stops working with the annotations (Pan).
+    void cancelMouseInput();
+
     /// Deletes the selected annotations, which can be deleted
     void deleteSelectedAnnotations();
 
@@ -585,6 +590,7 @@ private:
         HandleLayout layout;
         QTransform previewTransform;    ///< Transformation of the manipulated annotations (page coordinates)
         qreal previewAngle = 0.0;       ///< Rotation angle of the preview (degrees, clockwise on screen)
+        bool isDragged = false;         ///< The point (handle) was dragged far enough, it is not a slip of the mouse during a click
         bool isAdditive = false;        ///< Rubber band adds annotations to the selection
         int pointIndex = -1;            ///< Index of the dragged point
         PDFObjectReference pointAnnotation; ///< Annotation, whose point is dragged
@@ -789,8 +795,18 @@ private:
     PDFObjectReference getPageReference(PDFInteger pageIndex, const PageAnnotation& annotation) const;
 
     /// Returns true, if a tool is active in the widget (the annotation manager
-    /// does not react to the keyboard shortcuts in that case)
+    /// does not react to the keyboard shortcuts in that case). The Pan mode is
+    /// not such a tool, the selection can be copied or deleted in it.
     bool isToolActive() const;
+
+    /// Returns true, if the Pan mode is active: the annotations get no mouse events
+    /// and the arrows of the keyboard move the sheet, not the selection
+    bool isPanActive() const;
+
+    /// Returns true, if the mouse is far enough from the place, where the button was
+    /// pressed, so the user is really dragging. A slip of the mouse during a click
+    /// must not change an annotation (a length measured by its points, for example).
+    static bool isDragDistance(const QPoint& start, const QPoint& current);
 
     /// Removes annotations, which do not exist any more, from the selection
     void updateSelectionAfterDocumentChange();

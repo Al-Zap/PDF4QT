@@ -1428,6 +1428,7 @@ void PDFProgramController::initializeToolManager()
     actions.screenshotToolAction = m_actionManager->getAction(PDFActionManager::ToolScreenshot);
     actions.extractImageAction = m_actionManager->getAction(PDFActionManager::ToolExtractImage);
     actions.zoomBoxAction = m_actionManager->getAction(PDFActionManager::ToolZoomBox);
+    actions.panAction = m_actionManager->getAction(PDFActionManager::ToolPan);
     m_toolManager = new pdf::PDFToolManager(m_pdfWidget->getDrawWidgetProxy(), actions, this, m_mainWindow);
     m_pdfWidget->setToolManager(m_toolManager);
     updateMagnifierToolSettings();

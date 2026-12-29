@@ -727,7 +727,7 @@ void WorkspaceTest::shortcutEditorFilter()
         QVERIFY(!action->objectName().isEmpty());
     }
 
-    dialog.setFilter("Hand");
+    dialog.setFilter("Pan");
     QVERIFY(dialog.getVisibleCommands().contains(command("actionHandTool")));
     QVERIFY(dialog.getVisibleCommands().size() < allCommands);
 

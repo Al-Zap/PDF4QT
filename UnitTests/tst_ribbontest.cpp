@@ -1171,7 +1171,7 @@ void RibbonTest::tabsAreOrganized()
     // A command has one place outside of the Home tab (Home is a selection of the commands
     // used most). The exceptions are the commands, which finish the work of a tab (save,
     // print, the tools for filling the forms) and the text tools used for comments and edits.
-    const QStringList sharedCommands = { "actionSave", "actionSaveFlattenedCopy", "actionPrint", "actionHandTool",
+    const QStringList sharedCommands = { "actionSave", "actionSaveFlattenedCopy", "actionPrint", "actionSelectTool",
                                          "actionCreateTypewriter", "actionInlineText", "actionSelectText" };
     QHash<QAction*, QString> placeOfAction;
     for (QObject* child : ribbon->findChildren<pdfviewer::PDFRibbonPage*>())
@@ -1307,9 +1307,11 @@ void RibbonTest::homeTabFollowsTheWork()
         groups.insert(id, group);
     }
 
-    // Select is the state without a tool, the first button after the file commands
-    QCOMPARE(groupActions(groups.value("select")).value(0), QString("actionHandTool"));
-    QAction* selectAction = m_window->findChild<QAction*>("actionHandTool");
+    // Select is the state without a tool, the first button after the file commands. Pan,
+    // which only moves the sheet, is next to it.
+    QCOMPARE(groupActions(groups.value("select")).value(0), QString("actionSelectTool"));
+    QCOMPARE(groupActions(groups.value("select")).value(1), QString("actionHandTool"));
+    QAction* selectAction = m_window->findChild<QAction*>("actionSelectTool");
     QVERIFY(selectAction);
     QVERIFY(selectAction->isChecked());
 

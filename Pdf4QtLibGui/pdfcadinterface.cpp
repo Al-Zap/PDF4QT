@@ -440,7 +440,7 @@ void PDFCadInterface::createCommandLine()
     });
 
     pdf::PDFToolManager* toolManager = m_programController->getToolManager();
-    m_commandLine->setToolActiveFunction([toolManager]() { return toolManager && toolManager->getActiveTool(); });
+    m_commandLine->setToolActiveFunction([toolManager]() { return toolManager && toolManager->isWorkingToolActive(); });
 
     m_commandLineBar = new QToolBar(tr("Command Line"), m_mainWindow);
     m_commandLineBar->setObjectName("cadCommandLineBar");
@@ -505,7 +505,7 @@ void PDFCadInterface::onActiveToolChanged()
     // A tool started from the ribbon is the last command too, Enter starts it again
     pdf::PDFToolManager* toolManager = m_programController->getToolManager();
     const pdf::PDFWidgetTool* activeTool = toolManager ? toolManager->getActiveTool() : nullptr;
-    if (activeTool && activeTool->getAction() && m_commandLine)
+    if (activeTool && activeTool->getAction() && !activeTool->isPersistentMode() && m_commandLine)
     {
         m_commandLine->setLastCommand(activeTool->getAction());
     }

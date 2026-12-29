@@ -303,6 +303,7 @@ public:
         ToolScreenshot,
         ToolExtractImage,
         ToolZoomBox,
+        ToolPan,
         BookmarkPage,
         BookmarkGoToNext,
         BookmarkGoToPrevious,

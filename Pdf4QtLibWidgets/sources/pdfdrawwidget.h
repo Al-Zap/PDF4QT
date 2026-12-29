@@ -58,6 +58,9 @@ public:
 
     /// Runs event on this widget
     virtual bool doEvent(QEvent* event) = 0;
+
+    /// Updates the mouse cursor, when the active tool changes
+    virtual void updateCursor() = 0;
 };
 
 class PDF4QTLIBWIDGETSSHARED_EXPORT PDFWidget : public QWidget
@@ -228,8 +231,9 @@ protected:
 
     PDFWidget* getPDFWidget() const { return m_widget; }
 
+    virtual void updateCursor() override;
+
 private:
-    void updateCursor();
     void onAutoScrollTimeout();
     void onWheelScrollTimeout();
 
@@ -239,6 +243,18 @@ private:
 
     template<typename Event, void(IDrawWidgetInputInterface::* Function)(QWidget*, Event*)>
     bool processEvent(Event* event);
+
+    /// Returns true, if the mouse event belongs to the sheet only. A gesture, which was
+    /// started before the Pan mode was activated (by a key), is finished by its owner.
+    /// \param event Mouse event
+    bool isPanEvent(QMouseEvent* event);
+
+    /// Returns true, if the mouse only moves the sheet (Pan mode of the tool manager)
+    bool isPanActive() const;
+
+    /// Starts the operation of the draw widget itself (dragging of the sheet, automatic
+    /// scrolling), when nobody else used the press of the mouse button
+    void beginMouseOperation(QMouseEvent* event);
 
     enum class MouseOperation
     {
@@ -255,6 +271,7 @@ private:
     QPoint m_lastMousePosition;
     QPoint m_autoScrollMousePosition;
     MouseOperation m_mouseOperation;
+    bool m_isPressAccepted = false; ///< Press of the mouse button was used by an input interface, which waits for the release
     QTimer m_autoScrollTimer;
     QPointF m_autoScrollOffset;
     QElapsedTimer m_autoScrollLastElapsedTimer;
