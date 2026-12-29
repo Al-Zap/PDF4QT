@@ -896,6 +896,20 @@ PDFDocument PDFDocumentReader::readDamagedDocumentFromBuffer(const QByteArray& b
             return PDFDocument();
         }
 
+        // Header is not checked, if the error is found before it is read. The version
+        // is written into the header of the saved document, so it must be valid.
+        if (!m_version.isValid())
+        {
+            try
+            {
+                checkHeader(buffer);
+            }
+            catch (const PDFException&)
+            {
+                m_version = PDFVersion(1, 7);
+            }
+        }
+
         PDFObjectStorage storage(std::move(objects), PDFObject(trailerDictionaryObject), qMove(m_securityHandler));
         m_isRepaired = true;
         return PDFDocument(std::move(storage), m_version, QByteArray());
