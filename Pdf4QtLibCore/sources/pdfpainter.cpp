@@ -403,6 +403,7 @@ void PDFPainter::performImagePainting(const QImage& image)
     worldTransform.scale(1, -1);
 
     m_painter->setWorldTransform(worldTransform);
+    m_painter->setOpacity(m_painter->opacity() * getEffectiveFillingAlpha());
     m_painter->drawImage(0, 0, adjustedImage);
 
     m_painter->restore();
@@ -509,25 +510,22 @@ void PDFPrecompiledPageGenerator::performImagePainting(const QImage& image)
                            matrix.map(QPointF(0.5, 0.5)),
                        }, image);
 
-    if (isTransparencyGroupActive())
+    const PDFReal alpha = getEffectiveFillingAlpha();
+    if (alpha != 1.0)
     {
-        PDFReal alpha = getEffectiveFillingAlpha();
-        if (alpha != 1.0)
-        {
-            // Try to approximate transparency group using alpha channel
-            QImage imageWithAlpha = image;
-            QImage alphaChannel = imageWithAlpha.convertToFormat(QImage::Format_Alpha8);
-            uchar* bits = alphaChannel.bits();
+        // Opacity of the image (transparency groups are approximated by it too) is
+        // multiplied into the alpha channel
+        QColor opacityColor(Qt::black);
+        opacityColor.setAlphaF(qBound(0.0, alpha, 1.0));
 
-            for (qsizetype i = 0, sizeInBytes = alphaChannel.sizeInBytes(); i < sizeInBytes; ++i)
-            {
-                bits[i] *= alpha;
-            }
+        QImage imageWithAlpha = image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        QPainter painter(&imageWithAlpha);
+        painter.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+        painter.fillRect(imageWithAlpha.rect(), opacityColor);
+        painter.end();
 
-            imageWithAlpha.setAlphaChannel(alphaChannel);
-            m_precompiledPage->addImage(imageWithAlpha);
-            return;
-        }
+        m_precompiledPage->addImage(qMove(imageWithAlpha));
+        return;
     }
 
     m_precompiledPage->addImage(image);
@@ -546,7 +544,7 @@ void PDFPrecompiledPageGenerator::performDeferredImagePainting(const std::shared
         return;
     }
 
-    if (isTransparencyGroupActive() && getEffectiveFillingAlpha() != 1.0)
+    if (getEffectiveFillingAlpha() != 1.0)
     {
         // Transparency is approximated by the alpha channel of the image, which
         // must be decoded now (it is very rare for the plotted sheets)
