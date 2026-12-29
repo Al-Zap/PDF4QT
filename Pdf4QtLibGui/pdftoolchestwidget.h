@@ -205,6 +205,7 @@ private:
     void reloadFromFiles();
     void reloadItems();
     int reloadAndFindItem(int index);
+    int findItem(const QString& id) const;
     void updateStampsList();
     void updateItemsList();
     void updateButtons();

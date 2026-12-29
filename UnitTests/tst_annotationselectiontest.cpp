@@ -144,6 +144,11 @@ private slots:
     void propertiesDialogRectangle();
     void propertiesModelAttributes();
     void selectionIsDrawn();
+    void deleteAndDoubleClickUseTopMarkup();
+    void deleteOfLineWithActivePoint();
+    void copyToSmallerPage();
+    void copyBetweenSheetsOfDifferentScale();
+    void groupedMarkupsAreCopiedOnce();
 
 private:
     QTemporaryDir m_settingsDirectory;
@@ -3254,6 +3259,147 @@ void AnnotationSelectionTest::previewIsResultOfOperation()
     QVERIFY(!fixture.annotations.getInteractionPreview(stamp));
     QVERIFY(fixture.key(Qt::Key_Escape));
     QCOMPARE(fixture.modificationCount, 1);
+}
+
+void AnnotationSelectionTest::deleteAndDoubleClickUseTopMarkup()
+{
+    // A small square (drawn later) inside of a large filled one
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 300, 300));
+    const PDFObjectReference large = builder.createAnnotationSquare(page, QRectF(50, 50, 200, 200), 1.0, Qt::yellow, Qt::black, "Large", "Subject", "Large contents");
+    const PDFObjectReference small = builder.createAnnotationSquare(page, QRectF(120, 120, 40, 40), 1.0, Qt::green, Qt::black, "Small", "Subject", "Small contents");
+    SelectionFixture fixture(builder.build());
+
+    const QPoint position = fixture.device(QPointF(140, 140));
+    fixture.move(position, Qt::NoModifier, Qt::NoButton);
+    QCOMPARE(fixture.annotations.getAnnotationAt(position), small);
+    QVERIFY2(fixture.annotations.getTooltip().contains("Small"), qPrintable(fixture.annotations.getTooltip()));
+
+    // Delete with nothing selected removes the markup, which the user sees under the cursor
+    QVERIFY(!fixture.annotations.hasSelection());
+    QVERIFY(fixture.key(Qt::Key_Delete));
+    QVERIFY(fixture.pageAnnotations() == std::vector<PDFObjectReference>{ large });
+}
+
+void AnnotationSelectionTest::deleteOfLineWithActivePoint()
+{
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 300, 300));
+    const PDFObjectReference line = builder.createAnnotationLine(page, QRectF(0, 0, 300, 300), QPointF(50, 150), QPointF(150, 150), 1.0, Qt::red, Qt::blue,
+                                                                 "Title", "Subject", "", AnnotationLineEnding::None, AnnotationLineEnding::None);
+    SelectionFixture fixture(builder.build());
+    fixture.annotations.setSelectedAnnotations({ line });
+
+    // A click on the end point makes the point active, Delete then removes the line
+    fixture.click(fixture.device(QPointF(150, 150)));
+    QVERIFY(fixture.key(Qt::Key_Delete));
+    QVERIFY(fixture.pageAnnotations().empty());
+}
+
+void AnnotationSelectionTest::copyToSmallerPage()
+{
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 600, 600));
+    builder.appendPage(QRectF(0, 0, 300, 300));
+    const PDFObjectReference first = builder.createAnnotationSquare(page, QRectF(400, 400, 40, 40), 1.0, Qt::yellow, Qt::black, "First", "Subject", "");
+    const PDFObjectReference second = builder.createAnnotationSquare(page, QRectF(500, 450, 40, 40), 1.0, Qt::yellow, Qt::black, "Second", "Subject", "");
+    SelectionFixture fixture(builder.build());
+    const QPointF distance = fixture.rectangle(second).center() - fixture.rectangle(first).center();
+    fixture.annotations.setSelectedAnnotations({ first, second });
+
+    // The copies are on the smaller page and keep their mutual position
+    fixture.annotations.copySelectedAnnotationsToPages({ 1 });
+    std::vector<QRectF> rectangles;
+    for (const PDFObjectReference& annotation : fixture.pageAnnotations(1))
+    {
+        if (!fixture.entry(annotation, "Parent").isReference())
+        {
+            rectangles.push_back(fixture.rectangle(annotation));
+        }
+    }
+    QCOMPARE(rectangles.size(), size_t(2));
+    QVERIFY(QRectF(-0.1, -0.1, 300.2, 300.2).contains(rectangles[0]));
+    QVERIFY(QRectF(-0.1, -0.1, 300.2, 300.2).contains(rectangles[1]));
+    const QPointF copiedDistance = rectangles[1].center() - rectangles[0].center();
+    QVERIFY(QLineF(distance, copiedDistance).length() < 0.01);
+}
+
+void AnnotationSelectionTest::copyBetweenSheetsOfDifferentScale()
+{
+    // Measure, one point of the page is factor feet
+    auto createMeasure = [](PDFReal factor)
+    {
+        PDFObjectFactory factory;
+        factory.beginDictionary();
+        factory.beginDictionaryItem("Type");
+        factory << WrapName("Measure");
+        factory.endDictionaryItem();
+        factory.beginDictionaryItem("Subtype");
+        factory << WrapName("RL");
+        factory.endDictionaryItem();
+        factory.beginDictionaryItem("R");
+        factory << QString("1 pt = %1 ft").arg(factor);
+        factory.endDictionaryItem();
+        for (const char* key : { "X", "D", "A" })
+        {
+            factory.beginDictionaryItem(key);
+            factory.beginArray();
+            factory.beginDictionary();
+            factory.beginDictionaryItem("Type");
+            factory << WrapName("NumberFormat");
+            factory.endDictionaryItem();
+            factory.beginDictionaryItem("U");
+            factory << QString(key[0] == 'A' ? "sq ft" : "ft");
+            factory.endDictionaryItem();
+            factory.beginDictionaryItem("C");
+            factory << (key[0] == 'X' ? factor : 1.0);
+            factory.endDictionaryItem();
+            factory.endDictionary();
+            factory.endArray();
+            factory.endDictionaryItem();
+        }
+        factory.endDictionary();
+        return factory.takeObject();
+    };
+
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 300, 300));
+    builder.appendPage(QRectF(0, 0, 300, 300));
+    const PDFObjectReference line = builder.createAnnotationLine(page, QRectF(0, 0, 300, 300), QPointF(50, 150), QPointF(150, 150), 1.0, Qt::red, Qt::blue,
+                                                                 "Title", "Conduit", "100 ft", AnnotationLineEnding::None, AnnotationLineEnding::None);
+    SelectionFixture::setEntry(builder, line, "IT", PDFObject::createName("LineDimension"));
+    SelectionFixture::setEntry(builder, line, "Measure", createMeasure(1.0));
+    SelectionFixture fixture(builder.build());
+    fixture.annotations.setMeasureProvider([&createMeasure](PDFInteger pageIndex, QPointF) { return createMeasure(pageIndex == 0 ? 1.0 : 2.0); });
+    fixture.annotations.setSelectedAnnotations({ line });
+
+    // The same line is twice as long on the second sheet
+    fixture.annotations.copySelectedAnnotationsToPages({ 1 });
+    QCOMPARE(fixture.pageAnnotations(1).size(), size_t(1));
+    const QString text = fixture.contents(fixture.pageAnnotations(1).front());
+    QVERIFY2(text.startsWith("200"), qPrintable(text));
+    QVERIFY(fixture.contents(line).startsWith("100"));
+}
+
+void AnnotationSelectionTest::groupedMarkupsAreCopiedOnce()
+{
+    TwoSquares squares;
+    PDFDocumentBuilder builder(&squares.document);
+    SelectionFixture::setEntry(builder, squares.second, "IRT", PDFObject::createReference(squares.first));
+    SelectionFixture::setEntry(builder, squares.second, "RT", PDFObject::createName("Group"));
+    SelectionFixture fixture(builder.build());
+    const QRectF secondRectangle = fixture.rectangle(squares.second);
+    const size_t count = fixture.pageAnnotations().size();
+
+    // Both markups of the group are moved, each of them is copied just once
+    fixture.annotations.setSelectedAnnotations({ squares.first, squares.second });
+    QVERIFY(fixture.annotations.transformSelection(0, QTransform::fromTranslate(0, 60), true));
+    const std::vector<PDFObjectReference> annotations = fixture.pageAnnotations();
+    QCOMPARE(annotations.size(), count + 2);
+    QVERIFY(std::any_of(annotations.cbegin(), annotations.cend(), [&](PDFObjectReference annotation)
+    {
+        return SelectionFixture::fuzzyCompare(fixture.rectangle(annotation), secondRectangle.translated(0, 60), 0.01);
+    }));
 }
 
 QTEST_MAIN(AnnotationSelectionTest)

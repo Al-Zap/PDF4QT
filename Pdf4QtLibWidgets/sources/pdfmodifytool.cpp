@@ -258,9 +258,8 @@ std::optional<QPointF> PDFModifyTool::getTypedTargetPoint() const
     }
 
     // The distance is typed, the direction is the direction of the cursor (or the typed angle)
-    PDFInteger pageIndex = -1;
     QPointF cursorPoint;
-    if (!m_pickTool->getSnappedPagePoint(pageIndex, cursorPoint) || pageIndex != m_pageIndex)
+    if (!m_pickTool->getCursorPagePoint(m_pageIndex, cursorPoint))
     {
         cursorPoint = m_basePoint + PDFLengthEntry::mapScreenToPage(QPointF(1.0, 0.0), getScreenRotation());
     }
@@ -839,6 +838,21 @@ void PDFModifyTool::confirmSelection()
 
 void PDFModifyTool::onPointPicked(PDFInteger pageIndex, QPointF pagePoint)
 {
+    if ((isLengthEntryUsed() && !m_lengthEntry.isEmpty()) || (isValueEntryUsed() && !m_valueText.isEmpty()))
+    {
+        // A click with a typed value confirms the value, as Enter does - the markups
+        // go to the place, where the preview shows them, not to the clicked point
+        QMetaObject::invokeMethod(this, [this]()
+        {
+            if (m_stage == Stage::TargetPoint || m_stage == Stage::ReferencePoint)
+            {
+                m_pickTool->removeLastPickedPoint();
+                commitTypedText();
+            }
+        }, Qt::QueuedConnection);
+        return;
+    }
+
     switch (m_stage)
     {
         case Stage::BasePoint:
