@@ -37,6 +37,9 @@
 #include "pdfoptionalcontent.h"
 
 #include <QtTest>
+#include <QDir>
+#include <QProcess>
+#include <QTemporaryDir>
 #include <QBuffer>
 #include <QElapsedTimer>
 #include <QFileInfo>
@@ -76,6 +79,7 @@ private slots:
     void insertBlankPages();
     void extractPages();
     void splitPages();
+    void uniteAndSeparateByPdfTool();
     void annotationsFollowMovedPages();
     void organizedDocumentRoundTrip();
     void organizedDocumentKeepsObjectNumbers();
@@ -1374,6 +1378,69 @@ void PageOrganizerTest::splitPages()
     QCOMPARE(PDFPageOrganizer::splitPages(3, 10), Parts({ { 0, 1, 2 } }));
     QCOMPARE(PDFPageOrganizer::splitPages(0, 1), Parts());
     QCOMPARE(PDFPageOrganizer::splitPages(3, 0), Parts());
+}
+
+void PageOrganizerTest::uniteAndSeparateByPdfTool()
+{
+    const QDir toolDirectory(QCoreApplication::applicationDirPath());
+    QString pdfTool;
+    for (const QString& name : { QStringLiteral("PdfTool"), QStringLiteral("PdfTool.exe") })
+    {
+        if (toolDirectory.exists(name))
+        {
+            pdfTool = toolDirectory.absoluteFilePath(name);
+        }
+    }
+    if (pdfTool.isEmpty())
+    {
+        QSKIP("PdfTool is not built next to the test");
+    }
+
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+
+    auto writeFile = [&directory](const QString& name, const PDFDocument& document)
+    {
+        const QString fileName = directory.filePath(name);
+        PDFDocumentWriter writer(nullptr);
+        return writer.write(fileName, &document, false) ? fileName : QString();
+    };
+    auto readFile = [](const QString& fileName)
+    {
+        PDFDocumentReader reader(nullptr, [](bool* ok) { *ok = false; return QString(); }, true, false);
+        return reader.readFromFile(fileName);
+    };
+    auto run = [&pdfTool](const QStringList& arguments)
+    {
+        QProcess process;
+        process.start(pdfTool, arguments);
+        return process.waitForFinished(120000) ? process.exitCode() : -1;
+    };
+
+    const QString firstFile = writeFile("first.pdf", createRichDocument({ 2, 100, "First", { { "first", 0 } }, { { "a", 1 } }, { { "A-", 0 } } }));
+    const QString secondFile = writeFile("second.pdf", createRichDocument({ 3, 500, "Second", { { "second", 2 }, { "other", 0 } }, { { "b", 2 }, { "c", 0 } }, { { "B-", 0 } } }));
+    QVERIFY(!firstFile.isEmpty() && !secondFile.isEmpty());
+
+    // The united document has the pages, fields, destinations and page labels of both documents
+    const QString unitedFile = directory.filePath("united.pdf");
+    QCOMPARE(run({ "unite", firstFile, secondFile, unitedFile }), 0);
+    const PDFDocument united = readFile(unitedFile);
+    QCOMPARE(getPageWidths(united), std::vector<int>({ 100, 110, 500, 510, 520 }));
+    QStringList fieldNames = getFieldNames(united);
+    fieldNames.sort();
+    QCOMPARE(fieldNames, QStringList({ "first", "other", "second" }));
+    QCOMPARE(getNamedDestinationPageWidths(united), (std::map<QByteArray, int>{ { "a", 110 }, { "b", 520 }, { "c", 500 } }));
+    QCOMPARE(getPageLabels(united).at(2), getPageLabels(readFile(secondFile)).at(0));
+
+    // Nothing of the other pages stays in the files of the pages
+    QCOMPARE(run({ "separate", secondFile, directory.filePath("page-%.pdf") }), 0);
+    for (int i = 0; i < 3; ++i)
+    {
+        const PDFDocument page = readFile(directory.filePath(QString("page-%1.pdf").arg(i + 1)));
+        QCOMPARE(getPageWidths(page), std::vector<int>({ 500 + 10 * i }));
+        QCOMPARE(getPageObjectCount(page), 1);
+        QCOMPARE(getFieldNames(page), i == 0 ? QStringList("other") : (i == 2 ? QStringList("second") : QStringList()));
+    }
 }
 
 void PageOrganizerTest::annotationsFollowMovedPages()
