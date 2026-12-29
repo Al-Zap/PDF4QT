@@ -701,6 +701,26 @@ void MarkupsListTest::csvExport()
     QCOMPARE(PDFMarkupsList::formatValue(2.0), QString("2"));
     QCOMPARE(PDFMarkupsList::formatValue(2.125), QString("2.13"));
     QCOMPARE(PDFMarkupsList::formatValue(2.5), QString("2.5"));
+
+    // 0.01 acre is 435 sq ft, so large units of area have more decimals
+    QCOMPARE(PDFMarkupsList::formatValue(0.01492, "acre"), QString("0.0149"));
+    QCOMPARE(PDFMarkupsList::formatValue(2.0, "acre"), QString("2"));
+    QCOMPARE(PDFMarkupsList::formatValue(0.01492, "sq ft"), QString("0.01"));
+    QCOMPARE(PDFMarkupsList::getValueDecimals("ha"), 4);
+    QCOMPARE(PDFMarkupsList::getValueDecimals("sq. km"), 6);
+    QCOMPARE(PDFMarkupsList::getValueDecimals("sq. mi"), 6);
+    QCOMPARE(PDFMarkupsList::getValueDecimals("ft"), 2);
+    QCOMPARE(PDFMarkupsList::getValueDecimals(QString()), 2);
+
+    PDFMarkupsListItem areaItem;
+    areaItem.kind = PDFMarkupKind::Area;
+    areaItem.area = 0.01492;
+    areaItem.areaUnit = "acre";
+    areaItem.length = 102.0;
+    areaItem.lengthUnit = "ft";
+    QCOMPARE(PDFMarkupsList::getMeasurementText(areaItem), QString("A = 0.0149 acre, P = 102 ft"));
+    QVERIFY(PDFMarkupsList::createTable({ areaItem }).back().contains("0.0149"));
+    QVERIFY(PDFMarkupsList::createSummaryTable(PDFMarkupsList::summarize({ areaItem })).back().contains("0.0149 acre"));
 }
 
 void MarkupsListTest::pdfReport()

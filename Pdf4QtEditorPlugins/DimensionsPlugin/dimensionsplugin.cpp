@@ -63,6 +63,8 @@
 #include <QSignalBlocker>
 #include <QTextStream>
 
+#include <cmath>
+
 namespace pdfplugin
 {
 
@@ -1478,7 +1480,7 @@ QString DimensionsPlugin::getDimensionText(const Dimension& dimension, bool isPe
 
         case Dimension::Area:
         {
-            const QString areaText = locale.toString(dimension.getMeasuredValue() * scaleFactor * scaleFactor * settings.areaUnit.scale, 'f', 2);
+            const QString areaText = locale.toString(dimension.getMeasuredValue() * scaleFactor * scaleFactor * settings.areaUnit.scale, 'f', settings.areaUnit.getAreaDecimals());
             if (!isPerimeterOfAreaShown || dimension.getPolygon().size() < 3)
             {
                 return tr("A = %1 %2").arg(areaText, settings.areaUnit.symbol);
@@ -1498,7 +1500,7 @@ QString DimensionsPlugin::getDimensionText(const Dimension& dimension, bool isPe
         case Dimension::Circle:
         {
             // Length is the radius
-            const QString areaText = locale.toString(M_PI * length * length * settings.areaUnit.scale / (settings.lengthUnit.scale * settings.lengthUnit.scale), 'f', 2);
+            const QString areaText = locale.toString(M_PI * length * length * settings.areaUnit.scale / (settings.lengthUnit.scale * settings.lengthUnit.scale), 'f', settings.areaUnit.getAreaDecimals());
             const QString circumferenceText = settings.lengthUnit.formatLength(2.0 * M_PI * length);
 
             if (dimension.isDiameterShown())
@@ -2899,7 +2901,7 @@ pdf::PDFObject DimensionsPlugin::createMeasureDictionary(const DimensionScale& s
     // factor is the count of the area units per one square length unit
     const pdf::PDFReal areaUnitsPerSquareLengthUnit = settings.areaUnit.scale / (settings.lengthUnit.scale * settings.lengthUnit.scale);
 
-    auto createNumberFormat = [](pdf::PDFObjectFactory& factory, const QString& unitLabel, pdf::PDFReal conversionFactor, bool isFraction = false)
+    auto createNumberFormat = [](pdf::PDFObjectFactory& factory, const QString& unitLabel, pdf::PDFReal conversionFactor, bool isFraction = false, int decimals = 2)
     {
         factory.beginDictionary();
         factory.beginDictionaryItem("Type");
@@ -2915,7 +2917,7 @@ pdf::PDFObject DimensionsPlugin::createMeasureDictionary(const DimensionScale& s
         factory << pdf::WrapName(isFraction ? "F" : "D");
         factory.endDictionaryItem();
         factory.beginDictionaryItem("D");
-        factory << pdf::PDFInteger(isFraction ? 16 : 100);
+        factory << pdf::PDFInteger(isFraction ? 16 : qRound64(std::pow(10.0, decimals)));
         factory.endDictionaryItem();
         factory.endDictionary();
     };
@@ -2961,7 +2963,7 @@ pdf::PDFObject DimensionsPlugin::createMeasureDictionary(const DimensionScale& s
 
     factory.beginDictionaryItem("A");
     factory.beginArray();
-    createNumberFormat(factory, settings.areaUnit.symbol, areaUnitsPerSquareLengthUnit);
+    createNumberFormat(factory, settings.areaUnit.symbol, areaUnitsPerSquareLengthUnit, false, settings.areaUnit.getAreaDecimals());
     factory.endArray();
     factory.endDictionaryItem();
 

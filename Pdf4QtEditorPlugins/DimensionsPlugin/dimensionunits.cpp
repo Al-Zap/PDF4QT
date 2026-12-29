@@ -123,6 +123,12 @@ QString DimensionUnit::formatLength(pdf::PDFReal value, int decimals) const
     return QString("%1 %2").arg(QLocale().toString(value, 'f', decimals), symbol);
 }
 
+int DimensionUnit::getAreaDecimals() const
+{
+    const pdf::PDFReal squareMeters = scale > 0.0 ? square(POINT_TO_METER) / scale : 0.0;
+    return squareMeters > 100000.0 ? 6 : (squareMeters > 1000.0 ? 4 : 2);
+}
+
 QString DimensionUnit::formatFeetAndInches(pdf::PDFReal feet, int denominator)
 {
     if (!qIsFinite(feet))

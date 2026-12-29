@@ -35,6 +35,7 @@
 #include "pdfcatalog.h"
 #include "pdfdocument.h"
 #include "pdfdocumentbuilder.h"
+#include "pdfestimate.h"
 #include "pdfmeasure.h"
 #include "pdfocrpagepreparer.h"
 #include "pdfoutline.h"
@@ -1085,8 +1086,24 @@ QString PDFMarkupsList::getColumnTitle(Column column)
 
 QString PDFMarkupsList::formatValue(PDFReal value)
 {
-    // Two decimals at most, trailing zeros are removed
-    QString text = QString::number(value, 'f', 2);
+    return formatValue(value, QString());
+}
+
+int PDFMarkupsList::getValueDecimals(const QString& unit)
+{
+    PDFReal squareMeters = 0.0;
+    if (unit.isEmpty() || !PDFEstimator::convertArea(1.0, unit, QStringLiteral("sq m"), squareMeters))
+    {
+        return 2;
+    }
+
+    return squareMeters > 100000.0 ? 6 : (squareMeters > 1000.0 ? 4 : 2);
+}
+
+QString PDFMarkupsList::formatValue(PDFReal value, const QString& unit)
+{
+    // Trailing zeros are removed
+    QString text = QString::number(value, 'f', getValueDecimals(unit));
     if (text.contains(QChar('.')))
     {
         while (text.endsWith(QChar('0')))
@@ -1105,7 +1122,7 @@ QString PDFMarkupsList::getMeasurementText(const PDFMarkupsListItem& item)
 {
     auto valueWithUnit = [](PDFReal value, const QString& unit)
     {
-        return unit.isEmpty() ? formatValue(value) : QString("%1 %2").arg(formatValue(value), unit);
+        return unit.isEmpty() ? formatValue(value) : QString("%1 %2").arg(formatValue(value, unit), unit);
     };
 
     if (item.hasAngle())
@@ -1235,7 +1252,7 @@ std::vector<QStringList> PDFMarkupsList::createTable(const PDFMarkupsListItems& 
             << item.contents
             << (item.hasLength() ? formatValue(item.length) : QString())
             << (item.hasLength() ? item.lengthUnit : QString())
-            << (item.hasArea() ? formatValue(item.area) : QString())
+            << (item.hasArea() ? formatValue(item.area, item.areaUnit) : QString())
             << (item.hasArea() ? item.areaUnit : QString())
             << (item.hasAngle() ? formatValue(item.angle) : QString())
             << item.scale
@@ -1336,7 +1353,7 @@ std::vector<QStringList> PDFMarkupsList::createSummaryTable(const PDFMarkupsSumm
             row << QString::number(item.markupCount);
         }
         row << (item.hasLength ? QString("%1 %2").arg(formatValue(item.length), item.lengthUnit).trimmed() : QString())
-            << (item.hasArea ? QString("%1 %2").arg(formatValue(item.area), item.areaUnit).trimmed() : QString());
+            << (item.hasArea ? QString("%1 %2").arg(formatValue(item.area, item.areaUnit), item.areaUnit).trimmed() : QString());
         for (int statusCount : item.statusCounts)
         {
             row << QString::number(statusCount);
@@ -1366,7 +1383,7 @@ QString PDFMarkupsList::getPropertyTotalsText(const PDFMarkupsSummaryItem& item)
         }
         else
         {
-            texts << QString("%1: %2 %3").arg(total.name, formatValue(total.total), total.unit).trimmed();
+            texts << QString("%1: %2 %3").arg(total.name, formatValue(total.total, total.unit), total.unit).trimmed();
         }
     }
     return texts.join(QStringLiteral("; "));
