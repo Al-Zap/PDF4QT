@@ -168,6 +168,9 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFAssembly
     /// Returns true, if the assembly prices the takeoff label (its name or one of its aliases, case ignored)
     bool matchesLabel(const QString& label) const;
 
+    /// Returns true, if the takeoff label is one of the aliases of the assembly (not its name, case ignored)
+    bool hasAlias(const QString& label) const;
+
     /// Returns true, if the quantity of some component is given by a formula, so the price of one unit
     /// depends on the markups
     bool hasFormula() const;
@@ -292,16 +295,18 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateLibrary
 
     /// Imports labor units from a CSV file (comma, semicolon or tab separated):
     /// columns Item (or Name / Description), Unit, Hours (or Labor / Hours per Unit /
-    /// Labor Units), optional Per (hours are given per 100 ft, per 1000 ft, ...) and
-    /// Crew (name of the crew). Without a header the columns are Item, Unit, Hours,
-    /// Per. A cost item of the same name (case and spaces ignored) gets the labor
+    /// Labor Units), optional Per (hours are given per 100 ft, per C, per 1000 ft, ...; the
+    /// unit can have the quantity too: C, CFT) and Crew (name of the crew). Without a header
+    /// the columns are Item, Unit, Hours, Per. The hours are converted to the unit of the
+    /// cost item. A cost item of the same name (case and spaces ignored) gets the labor
     /// unit, other names are added as new material items without a price.
     /// \param data Data of the CSV file
     /// \param updatedCount Number of updated items
     /// \param addedCount Number of added items
     /// \param errorMessage Error, if the file has no labor units
+    /// \param skippedItems Items left out, because the unit of the file can't be converted to their unit (optional)
     /// \returns True, if at least one labor unit has been imported
-    bool importLaborUnits(const QByteArray& data, int& updatedCount, int& addedCount, QString* errorMessage);
+    bool importLaborUnits(const QByteArray& data, int& updatedCount, int& addedCount, QString* errorMessage, QStringList* skippedItems = nullptr);
 
     /// Removes the crew (cost items of the crew get the default crew)
     void removeCrew(const QString& crewId);
@@ -331,6 +336,15 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateLibrary
     /// takeoff rows of the label. Returns false, if the assembly is missing or the label
     /// is empty; the label is not added twice.
     bool addAlias(const QString& assemblyId, const QString& label);
+
+    /// Makes the assembly the only one of the basis, which has the takeoff label as an
+    /// alias. The label is only taken from the assemblies, if the id is empty. An
+    /// assembly of the basis named by the label prices the label itself, so no alias is
+    /// added then (the row would be priced twice).
+    /// \param label Takeoff label
+    /// \param basis Basis of the assemblies
+    /// \param assemblyId Assembly of the basis, or an empty id
+    void setAliasAssembly(const QString& label, PDFAssemblyBasis basis, const QString& assemblyId);
 
     /// Returns the price of one unit of the assembly (sum of the components with
     /// their waste; components with a formula are not included, their quantity
@@ -371,15 +385,31 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateLibrary
     /// empty library, so is a file, which can't be read - see \ref getFileError.
     static PDFEstimateLibrary load(const QString& fileName = QString());
 
+    /// Returns true, if the file name (empty means the default file) is the file chosen by
+    /// setLibraryFile and the file does not exist (drive not available, file moved)
+    static bool isChosenLibraryMissing(const QString& fileName = QString());
+
     /// Returns the error, when the file of the library exists, but it can't be read
-    /// (damaged, cut short, not available offline). Empty, if the file is all right or
-    /// if there is no file yet.
+    /// (damaged, cut short, not available offline), or the file chosen by the user is
+    /// missing. Empty, if the file is all right or if there is no file yet.
     static QString getFileError(const QString& fileName = QString());
 
     /// Saves the library (empty file name means the default file). The library before
     /// the change is kept in the backup file. A file, which exists and can't be read, is
     /// not overwritten (the prices in it could be lost), false is returned.
     static bool save(const PDFEstimateLibrary& library, const QString& fileName = QString());
+
+    /// Merges the changes of the library made at the same time by two programs (the editor and
+    /// the estimator, or two users of a shared rate file). Items, assemblies, crews and labor
+    /// factors are compared by their id, the own change of the same entry wins.
+    /// \param base Library, from which both changes started
+    /// \param own Library changed by this program
+    /// \param other Library changed by the other program
+    static PDFEstimateLibrary merge(const PDFEstimateLibrary& base, const PDFEstimateLibrary& own, const PDFEstimateLibrary& other);
+
+    /// Merges the own changes with the changes saved into the file since the base was read
+    /// (a file, which does not exist or can't be read, changes nothing)
+    static PDFEstimateLibrary mergeWithFile(const PDFEstimateLibrary& base, const PDFEstimateLibrary& own, const QString& fileName);
 
     /// Returns the file of the backup (the library before the last change)
     static QString getBackupFileName(const QString& fileName = QString());

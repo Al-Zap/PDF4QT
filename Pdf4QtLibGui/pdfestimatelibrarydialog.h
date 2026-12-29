@@ -63,6 +63,20 @@ public:
 
     const pdf::PDFEstimateLibrary& getLibrary() const { return m_library; }
 
+    /// Returns the library to be saved into the file: changes saved there by another program
+    /// (editor, estimator, another user of a shared rate file) since the dialog was opened are
+    /// merged with the changes of the dialog (see PDFEstimateLibrary::merge)
+    /// \param fileName File, into which the library will be saved (empty = default file)
+    pdf::PDFEstimateLibrary getLibraryToSave(const QString& fileName) const;
+
+    /// Checks, that the library of the file can be read, before it is edited. An error is shown,
+    /// a missing file chosen by the user can be found, or the library of this computer used.
+    /// Returns false, if the library can't be used.
+    /// \param parent Parent of the messages
+    /// \param fileName File of the library (empty = default file)
+    /// \param hint What to do with a damaged file (optional)
+    static bool checkLibraryFile(QWidget* parent, const QString& fileName, const QString& hint = QString());
+
     /// Chooses the file of the price library (empty = the file next to the tool chest).
     /// The library of an existing file replaces the library of the dialog, a new file
     /// gets the library of the dialog. The choice is stored, when the dialog is accepted.
@@ -84,6 +98,9 @@ public:
 
     /// Removes the cost item (also from the assemblies)
     void removeItem(int row);
+
+    /// Returns the names of the assemblies, which use the cost item of the row
+    QStringList getAssembliesOfItem(int row) const;
 
     /// Adds a new assembly, selects it and returns its id
     QString addAssembly(const QString& name, pdf::PDFAssemblyBasis basis = pdf::PDFAssemblyBasis::Count, const QString& unit = QString());
@@ -193,6 +210,9 @@ private:
     void updateAssemblyEditor();
     void updateComponentsTable();
     void updateUnitPrice();
+    void updateOfferedItems();
+    void updateOfferedItem(int row);
+    static QString getOfferedItemText(const pdf::PDFCostItem& item);
     void updateItemPriceCells(int row);
     void updateRates();
     void createQuotePage();
@@ -220,6 +240,7 @@ private:
 
     pdf::PDFEstimateLibrary m_library;
     pdf::PDFEstimateLibrary m_originalLibrary;  ///< Library as the dialog was opened
+    pdf::PDFEstimateLibrary m_baseLibrary;      ///< Library, from which the changes of the dialog started (the library of the chosen file)
     bool m_updating = false;
 
     QTabWidget* m_tabWidget = nullptr;

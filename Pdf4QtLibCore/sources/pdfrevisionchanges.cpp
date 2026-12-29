@@ -385,9 +385,9 @@ public:
     }
 
     /// Text of a quantity with its unit
-    static QString formatQuantity(PDFReal value)
+    static QString formatQuantity(PDFReal value, const QString& unit)
     {
-        return PDFMarkupsList::formatValue(value);
+        return PDFMarkupsList::formatValue(value, unit);
     }
 };
 
@@ -1393,13 +1393,13 @@ QString PDFRevisionChanges::getStatusName(PDFRevisionChangeRow::Status status)
     return QString();
 }
 
-QString PDFRevisionChanges::formatDifference(PDFReal difference)
+QString PDFRevisionChanges::formatDifference(PDFReal difference, const QString& unit)
 {
     if (std::abs(difference) < PDFRevisionChangesHelper::EPSILON)
     {
         return QStringLiteral("0");
     }
-    const QString text = PDFMarkupsList::formatValue(std::abs(difference));
+    const QString text = PDFMarkupsList::formatValue(std::abs(difference), unit);
     return (difference > 0.0 ? QStringLiteral("+") : QStringLiteral("-")) + text;
 }
 
@@ -1436,9 +1436,9 @@ std::vector<QStringList> PDFRevisionChanges::createTable(const PDFRevisionChange
         cells << row.label
               << PDFMarkupsList::getKindName(row.kind)
               << row.unit
-              << (row.status == PDFRevisionChangeRow::Status::Added ? QString() : PDFRevisionChangesHelper::formatQuantity(row.previousQuantity))
-              << (row.status == PDFRevisionChangeRow::Status::Removed ? QString() : PDFRevisionChangesHelper::formatQuantity(row.currentQuantity))
-              << formatDifference(row.getDifference())
+              << (row.status == PDFRevisionChangeRow::Status::Added ? QString() : PDFRevisionChangesHelper::formatQuantity(row.previousQuantity, row.unit))
+              << (row.status == PDFRevisionChangeRow::Status::Removed ? QString() : PDFRevisionChangesHelper::formatQuantity(row.currentQuantity, row.unit))
+              << formatDifference(row.getDifference(), row.unit)
               << getStatusName(row.status);
         if (withCost)
         {

@@ -633,11 +633,8 @@ bool PDFToolChestWidget::setEstimateLibrary(pdf::PDFEstimateLibrary library)
 
 bool PDFToolChestWidget::editEstimateLibrary(const QString& assemblyId)
 {
-    const QString libraryError = pdf::PDFEstimateLibrary::getFileError(m_estimateLibraryFileName);
-    if (!libraryError.isEmpty())
+    if (!PDFEstimateLibraryDialog::checkLibraryFile(this, m_estimateLibraryFileName))
     {
-        // An empty library would be edited and written over the prices of the user
-        QMessageBox::critical(this, tr("Price Library"), libraryError);
         return false;
     }
 
@@ -655,7 +652,7 @@ bool PDFToolChestWidget::editEstimateLibrary(const QString& assemblyId)
         return false;
     }
 
-    if (!setEstimateLibrary(dialog.getLibrary()))
+    if (!setEstimateLibrary(dialog.getLibraryToSave(m_estimateLibraryFileName)))
     {
         QMessageBox::critical(this, tr("Price Library"), tr("Can't write the file '%1'.").arg(QDir::toNativeSeparators(getEstimateLibraryFileName())));
     }

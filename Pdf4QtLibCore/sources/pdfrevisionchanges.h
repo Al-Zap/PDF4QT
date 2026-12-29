@@ -307,7 +307,9 @@ public:
     static QString getStatusName(PDFRevisionChangeRow::Status status);
 
     /// Returns the text of the change of a quantity ("+2", "-220.5")
-    static QString formatDifference(PDFReal difference);
+    /// \param difference Change of the quantity
+    /// \param unit Unit of the quantity (acres have more decimals)
+    static QString formatDifference(PDFReal difference, const QString& unit = QString());
 
     /// Creates the table of the rows (header + one row for each change row)
     /// \param rows Rows

@@ -263,6 +263,24 @@ void MeasureTest::test_number_format_array_feet_inches()
     // 3.5 ft is 3 ft and 6 in
     QCOMPARE(pdf::PDFNumberFormat::format(formats, 3.5), QString("3 ft 6 in"));
 
+    // Inches rounded up to a whole foot are added to the feet
+    QCOMPARE(pdf::PDFNumberFormat::format(formats, 99.99), QString("100 ft 0 in"));
+    QCOMPARE(pdf::PDFNumberFormat::format(formats, 99.95), QString("99 ft 11 in"));
+    QCOMPARE(pdf::PDFNumberFormat::format(formats, 1.0 / 3.0 * 3.0), QString("1 ft 0 in"));
+    QCOMPARE(pdf::PDFNumberFormat::format(formats, 0.0), QString("0 ft 0 in"));
+
+    // The same with fractions, whole and truncated inches
+    array = createArray({ createNumberFormat("ft", 1.0, "T"), createNumberFormat("in", 12.0, "F", 16) });
+    formats = pdf::PDFNumberFormat::parseArray(&storage, array);
+    QCOMPARE(pdf::PDFNumberFormat::format(formats, 99.999), QString("100 ft 0 in"));
+    QCOMPARE(pdf::PDFNumberFormat::format(formats, 12.0 + 6.5 / 12.0), QString("12 ft 6 1/2 in"));
+    array = createArray({ createNumberFormat("ft", 1.0, "T"), createNumberFormat("in", 12.0, "R") });
+    formats = pdf::PDFNumberFormat::parseArray(&storage, array);
+    QCOMPARE(pdf::PDFNumberFormat::format(formats, 99.99), QString("100 ft 0 in"));
+    array = createArray({ createNumberFormat("ft", 1.0, "T"), createNumberFormat("in", 12.0, "T") });
+    formats = pdf::PDFNumberFormat::parseArray(&storage, array);
+    QCOMPARE(pdf::PDFNumberFormat::format(formats, 99.99), QString("99 ft 11 in"));
+
     // A single dictionary instead of an array must be tolerated
     formats = pdf::PDFNumberFormat::parseArray(&storage, createNumberFormat("ft", 1.0, "D", 1));
     QCOMPARE(formats.size(), size_t(1));

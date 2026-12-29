@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "pdfannotationmanipulator.h"
+#include "pdfdynamicfill.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfdocumentreader.h"
 #include "pdfdocumentwriter.h"
@@ -1496,6 +1497,20 @@ std::vector<PDFAnnotationManipulator::MeasuredValue> PDFAnnotationManipulator::g
             length += PDFGeometryUtils::getPathLength(cutoutPath);
             area -= std::abs(PDFGeometryUtils::getPathArea(cutoutPath));
         }
+
+        // Cutouts overlapping each other (or the outline) are subtracted only once, lobes
+        // of an outline crossing itself do not cancel each other. The correction is computed
+        // in the page units (the axes can have a different scale).
+        const PDFReal ratioYX = scaleX != 0.0 ? scaleY / scaleX : 1.0;
+        const QTransform ratioTransform = QTransform::fromScale(1.0, ratioYX);
+        std::vector<QPolygonF> cutoutPolygons;
+        for (const std::vector<QPointF>& cutout : cutouts)
+        {
+            cutoutPolygons.push_back(ratioTransform.map(QPolygonF(cutout.cbegin(), cutout.cend())));
+        }
+        const PDFDynamicFillRegion::Correction correction = PDFDynamicFillRegion::getCorrection(ratioTransform.map(QPolygonF(points.cbegin(), points.cend())), cutoutPolygons);
+        length += correction.perimeter * std::abs(scaleX);
+        area += correction.area * scaleX * scaleX;
 
         area = std::max(area, 0.0);
     }

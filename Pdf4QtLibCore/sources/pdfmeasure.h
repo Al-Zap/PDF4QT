@@ -105,6 +105,10 @@ private:
     /// Returns count of the displayed decimal places derived from the denominator
     int getDecimalPlaces() const;
 
+    /// Returns the smallest step of the displayed value (in the unit of this
+    /// number format), to which is the value rounded
+    PDFReal getResolution() const;
+
     /// Formats the number itself (without the unit label), applying
     /// the thousand and decimal separators
     QString formatNumber(PDFReal value, int decimalPlaces) const;

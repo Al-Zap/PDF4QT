@@ -61,6 +61,7 @@ private slots:
     void test_transformed_path();
     void test_click_inside_island();
     void test_acute_corner();
+    void test_net_area_of_cutouts();
     void test_performance_dense_sheet();
     void realDocument();
 
@@ -444,6 +445,79 @@ void DynamicFillTest::test_acute_corner()
     pdf::PDFDynamicFill::Result result = fill.findRegion(QPointF(400, 120), pdf::PDFDynamicFill::Settings());
     QCOMPARE(result.status, pdf::PDFDynamicFill::Status::Found);
     QVERIFY2(qAbs(result.region.getArea() - 16000.0) < 1.0, qPrintable(QString::number(result.region.getArea())));
+}
+
+void DynamicFillTest::test_net_area_of_cutouts()
+{
+    using Region = pdf::PDFDynamicFillRegion;
+    auto rectangle = [](pdf::PDFReal x, pdf::PDFReal y, pdf::PDFReal width, pdf::PDFReal height) { return QPolygonF(QRectF(x, y, width, height)); };
+    auto near = [](pdf::PDFReal value, pdf::PDFReal expected, pdf::PDFReal tolerance) { return std::abs(value - expected) <= tolerance; };
+    auto cutoutArea = [](const std::vector<QPolygonF>& cutouts)
+    {
+        pdf::PDFReal area = 0.0;
+        for (const QPolygonF& cutout : cutouts)
+        {
+            area += std::abs(Region::getSignedArea(cutout));
+        }
+        return area;
+    };
+    const QPolygonF outline = rectangle(0, 0, 100, 100);
+
+    // Separate cutouts inside of the outline: the plain sums are right, nothing is changed
+    std::vector<QPolygonF> cutouts = { rectangle(10, 10, 20.123, 20), rectangle(50, 50, 10, 10.456) };
+    Region::Correction correction = Region::getCorrection(outline, cutouts);
+    QCOMPARE(correction.area, 0.0);
+    QCOMPARE(correction.perimeter, 0.0);
+    QCOMPARE(Region::getNetCutouts(outline, cutouts), cutouts);
+    QCOMPARE(Region::getCorrection(outline, { }).area, 0.0);
+    QCOMPARE(Region::getCorrection(QPolygonF(), cutouts).area, 0.0);
+
+    // Two overlapping cutouts 20 x 20 with the common part 10 x 20: 600 instead of 800
+    cutouts = { rectangle(10, 10, 20, 20), rectangle(20, 10, 20, 20) };
+    correction = Region::getCorrection(outline, cutouts);
+    QVERIFY(near(correction.area, 200.0, 1e-3));
+    QVERIFY(near(correction.perimeter, 100.0 - 160.0, 0.05));
+    std::vector<QPolygonF> netCutouts = Region::getNetCutouts(outline, cutouts);
+    QCOMPARE(netCutouts.size(), size_t(1));
+    QVERIFY(near(cutoutArea(netCutouts), 600.0, 1e-3));
+    QCOMPARE(Region::getCorrection(outline, netCutouts).area, 0.0);
+
+    // A cutout inside of another one, also drawn in the other direction
+    QPolygonF reversed = rectangle(15, 15, 5, 5);
+    std::reverse(reversed.begin(), reversed.end());
+    correction = Region::getCorrection(outline, { rectangle(10, 10, 20, 20), reversed });
+    QVERIFY(near(correction.area, 25.0, 1e-3));
+    QVERIFY(near(correction.perimeter, -20.0, 0.05));
+
+    // A cutout over the edge of the outline: only the part inside is subtracted
+    cutouts = { rectangle(90, 40, 20, 20) };
+    correction = Region::getCorrection(outline, cutouts);
+    QVERIFY(near(correction.area, 200.0, 1e-3));
+    QVERIFY(near(correction.perimeter, 420.0 - 480.0, 0.05));
+    netCutouts = Region::getNetCutouts(outline, cutouts);
+    QCOMPARE(netCutouts.size(), size_t(1));
+    QVERIFY(near(cutoutArea(netCutouts), 200.0, 1e-3));
+
+    // A cutout with an edge on the outline has the right area, the common edge is no perimeter
+    correction = Region::getCorrection(outline, { rectangle(80, 40, 20, 20) });
+    QCOMPARE(correction.area, 0.0);
+    QVERIFY(near(correction.perimeter, 440.0 - 480.0, 0.05));
+
+    // Cutouts outside of the outline (one touches it) do not change the area
+    cutouts = { rectangle(200, 0, 10, 10), rectangle(100, 40, 10, 10) };
+    QVERIFY(near(Region::getCorrection(outline, cutouts).area, 200.0, 1e-3));
+    QVERIFY(Region::getNetCutouts(outline, cutouts).empty());
+
+    // Four cutouts around an island of the area, the island is measured
+    cutouts = { rectangle(10, 10, 30, 10), rectangle(10, 30, 30, 10), rectangle(10, 10, 10, 30), rectangle(30, 10, 10, 30) };
+    QVERIFY(near(Region::getCorrection(outline, cutouts).area, 1200.0 - 800.0, 1e-3));
+    QCOMPARE(Region::getNetCutouts(outline, cutouts).size(), size_t(4));
+
+    // An outline crossing itself (bow tie): both lobes are measured, the plain formula gives zero
+    const QPolygonF bowTie({ QPointF(0, 0), QPointF(100, 100), QPointF(100, 0), QPointF(0, 100) });
+    QVERIFY(near(Region::getSignedArea(bowTie), 0.0, 1e-9));
+    QVERIFY(near(Region::getCorrection(bowTie, { }).area, 5000.0, 1e-2));
+    QCOMPARE(Region::getCorrection(bowTie, { }).perimeter, 0.0);
 }
 
 void DynamicFillTest::test_performance_dense_sheet()

@@ -124,8 +124,6 @@ void PDFWriteObjectVisitor::visitReal(PDFReal value)
 void PDFWriteObjectVisitor::visitString(PDFStringRef string)
 {
     QByteArray data = string.getString();
-    // End of line (CR or CRLF) in a literal string is read as LF, so
-    // it would damage encrypted strings.
     if (data.indexOf('(') != -1 ||
         data.indexOf(')') != -1 ||
         data.indexOf('\\') != -1 ||
