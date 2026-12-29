@@ -268,6 +268,8 @@ add_library(Pdf4QtLibCore SHARED
     sources/pdfrenderer.h
     sources/pdfpagecontentprocessor.cpp
     sources/pdfpagecontentprocessor.h
+    sources/pdfcompactpath.cpp
+    sources/pdfcompactpath.h
     sources/pdfpainter.cpp
     sources/pdfpainter.h
     sources/pdffunction.cpp

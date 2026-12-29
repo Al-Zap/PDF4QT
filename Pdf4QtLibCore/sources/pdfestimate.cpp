@@ -103,11 +103,16 @@ public:
     /// Returns the locale used for the amounts of money
     static QLocale getCurrencyLocale();
 
+    /// Reads the location of the price library chosen by the user (empty object, if none is chosen)
+    static QJsonObject readLibraryLocation();
+
+    /// Merges the changes of a list (by the id of its entries) made by two programs. An entry
+    /// changed by the own program wins, an entry changed by the other one is not removed.
+    template<typename T>
+    static std::vector<T> mergeEntries(const std::vector<T>& base, const std::vector<T>& own, const std::vector<T>& other);
+
     /// Returns true, if the unit is an hour (hr, hrs, hour, hours, h)
     static bool isHourUnit(const QString& unit);
-
-    /// Splits the CSV text into the rows of the fields (quotes, separator , ; or tab)
-    static std::vector<QStringList> parseCsv(const QString& text);
 
     /// Returns the multiplier of the labor of the markup - property "Labor Factor"
     /// of its takeoff item: a number (1.25), or names of the labor factors of the
@@ -145,92 +150,70 @@ public:
                                    QString& error);
 };
 
+QJsonObject PDFEstimatorHelper::readLibraryLocation()
+{
+    QFile file(QDir(PDFSysUtils::getSharedApplicationDataDirectory()).filePath(QStringLiteral("price-library-location.json")));
+    if (!file.open(QFile::ReadOnly))
+    {
+        return QJsonObject();
+    }
+    return QJsonDocument::fromJson(file.readAll()).object();
+}
+
+template<typename T>
+std::vector<T> PDFEstimatorHelper::mergeEntries(const std::vector<T>& base, const std::vector<T>& own, const std::vector<T>& other)
+{
+    auto createMap = [](const std::vector<T>& entries)
+    {
+        std::map<QString, const T*> result;
+        for (const T& entry : entries)
+        {
+            result.emplace(entry.id, &entry);
+        }
+        return result;
+    };
+    const std::map<QString, const T*> baseMap = createMap(base);
+    const std::map<QString, const T*> ownMap = createMap(own);
+    const std::map<QString, const T*> otherMap = createMap(other);
+    auto find = [](const std::map<QString, const T*>& entries, const QString& id) -> const T*
+    {
+        auto it = entries.find(id);
+        return it != entries.cend() ? it->second : nullptr;
+    };
+
+    std::vector<T> result;
+    result.reserve(qMax(own.size(), other.size()));
+    for (const T& entry : own)
+    {
+        const T* baseEntry = find(baseMap, entry.id);
+        const T* otherEntry = find(otherMap, entry.id);
+        const bool isOwnChanged = !baseEntry || !(*baseEntry == entry);
+        if (isOwnChanged)
+        {
+            result.push_back(entry);
+        }
+        else if (otherEntry)
+        {
+            result.push_back(*otherEntry);
+        }
+    }
+    for (const T& entry : other)
+    {
+        // Entries added by the other program, and entries changed there and removed here
+        const T* baseEntry = find(baseMap, entry.id);
+        if (!find(ownMap, entry.id) && (!baseEntry || !(*baseEntry == entry)))
+        {
+            result.push_back(entry);
+        }
+    }
+    return result;
+}
+
 bool PDFEstimatorHelper::isHourUnit(const QString& unit)
 {
     const QString key = normalizeUnit(unit);
-    return key == "hr" || key == "hrs" || key == "hour" || key == "hours" || key == "h" || key == "mh" || key == "man hour" || key == "man hours";
-}
-
-std::vector<QStringList> PDFEstimatorHelper::parseCsv(const QString& text)
-{
-    // Separator is the most frequent of , ; tab on the first line
-    const QString firstLine = text.section(QChar('\n'), 0, 0);
-    QChar separator = QChar(',');
-    int bestCount = int(firstLine.count(QChar(',')));
-    for (QChar candidate : { QChar(';'), QChar('\t') })
-    {
-        const int count = int(firstLine.count(candidate));
-        if (count > bestCount)
-        {
-            bestCount = count;
-            separator = candidate;
-        }
-    }
-
-    std::vector<QStringList> rows;
-    QStringList row;
-    QString field;
-    bool quoted = false;
-    bool rowHasContent = false;
-    for (int i = 0; i < text.size(); ++i)
-    {
-        const QChar character = text[i];
-        if (quoted)
-        {
-            if (character == QChar('"'))
-            {
-                if (i + 1 < text.size() && text[i + 1] == QChar('"'))
-                {
-                    field += QChar('"');
-                    ++i;
-                }
-                else
-                {
-                    quoted = false;
-                }
-            }
-            else
-            {
-                field += character;
-            }
-            continue;
-        }
-
-        if (character == QChar('"'))
-        {
-            quoted = true;
-            rowHasContent = true;
-        }
-        else if (character == separator)
-        {
-            row << field;
-            field.clear();
-            rowHasContent = true;
-        }
-        else if (character == QChar('\n') || character == QChar('\r'))
-        {
-            if (rowHasContent || !field.isEmpty())
-            {
-                row << field;
-                rows.push_back(row);
-            }
-            row.clear();
-            field.clear();
-            rowHasContent = false;
-        }
-        else
-        {
-            field += character;
-        }
-    }
-
-    if (rowHasContent || !field.isEmpty())
-    {
-        row << field;
-        rows.push_back(row);
-    }
-
-    return rows;
+    static const QStringList hourUnits = { "hr", "hrs", "hour", "hours", "h", "mh", "mhr", "mhrs", "man hour", "man hours", "man-hour", "man-hours", "manhour", "manhours", "labor hour", "labor hours" };
+    return hourUnits.contains(key);
 }
 
 PDFReal PDFEstimatorHelper::getMarkupLaborFactor(const PDFEstimateLibrary& library, const PDFTakeoffFormulaContext& context, QStringList& unknownFactors)
@@ -888,7 +871,8 @@ void PDFCostItem::setPrice(PDFReal newUnitCost, const QDate& newDate, const QStr
 
     // Only a different price goes to the history (a newer date of the same price
     // only confirms it); a zero price without a date and a supplier was never set
-    if (unitCost != newUnitCost && (unitCost != 0.0 || priceDate.isValid() || !supplier.isEmpty()))
+    // and an example price is not a price of a supplier
+    if (unitCost != newUnitCost && !placeholder && (unitCost != 0.0 || priceDate.isValid() || !supplier.isEmpty()))
     {
         priceHistory.push_back(PDFCostItemPrice{ priceDate, unitCost, supplier });
         if (priceHistory.size() > MAX_PRICE_HISTORY)
@@ -979,7 +963,14 @@ bool PDFAssembly::matchesLabel(const QString& label) const
         return true;
     }
 
-    return std::any_of(aliases.cbegin(), aliases.cend(), [&trimmedLabel](const QString& alias) { return alias.trimmed().compare(trimmedLabel, Qt::CaseInsensitive) == 0; });
+    return hasAlias(trimmedLabel);
+}
+
+bool PDFAssembly::hasAlias(const QString& label) const
+{
+    const QString trimmedLabel = label.trimmed();
+    return !trimmedLabel.isEmpty() &&
+           std::any_of(aliases.cbegin(), aliases.cend(), [&trimmedLabel](const QString& alias) { return alias.trimmed().compare(trimmedLabel, Qt::CaseInsensitive) == 0; });
 }
 
 PDFAssembly PDFAssembly::fromJson(const QJsonObject& object)
@@ -1153,6 +1144,35 @@ bool PDFEstimateLibrary::addAlias(const QString& assemblyId, const QString& labe
     return true;
 }
 
+void PDFEstimateLibrary::setAliasAssembly(const QString& label, PDFAssemblyBasis basis, const QString& assemblyId)
+{
+    const QString trimmedLabel = label.trimmed();
+    bool isAliasNeeded = false;
+    bool hasNamedAssembly = false;
+    for (PDFAssembly& assembly : assemblies)
+    {
+        if (assembly.basis != basis)
+        {
+            continue;
+        }
+
+        if (assembly.id == assemblyId)
+        {
+            isAliasNeeded = true;
+        }
+        else
+        {
+            assembly.aliases.removeIf([&trimmedLabel](const QString& alias) { return alias.trimmed().compare(trimmedLabel, Qt::CaseInsensitive) == 0; });
+        }
+        hasNamedAssembly = hasNamedAssembly || assembly.name.trimmed().compare(trimmedLabel, Qt::CaseInsensitive) == 0;
+    }
+
+    if (isAliasNeeded && !hasNamedAssembly)
+    {
+        addAlias(assemblyId, trimmedLabel);
+    }
+}
+
 PDFReal PDFEstimateLibrary::getUnitPrice(const PDFAssembly& assembly) const
 {
     PDFReal price = 0.0;
@@ -1269,18 +1289,13 @@ void PDFEstimateLibrary::removeCrew(const QString& crewId)
     }
 }
 
-bool PDFEstimateLibrary::importLaborUnits(const QByteArray& data, int& updatedCount, int& addedCount, QString* errorMessage)
+bool PDFEstimateLibrary::importLaborUnits(const QByteArray& data, int& updatedCount, int& addedCount, QString* errorMessage, QStringList* skippedItems)
 {
     updatedCount = 0;
     addedCount = 0;
 
-    QString text = QString::fromUtf8(data);
-    if (text.startsWith(QChar(0xFEFF)))
-    {
-        text.remove(0, 1);
-    }
-
-    const std::vector<QStringList> rows = PDFEstimatorHelper::parseCsv(text);
+    // Inch marks in the names (3/4" EMT) and other encodings are read as in the price lists
+    const std::vector<QStringList> rows = PDFPriceListImport::readCsv(data).rows;
     if (rows.empty())
     {
         if (errorMessage)
@@ -1298,8 +1313,7 @@ bool PDFEstimateLibrary::importLaborUnits(const QByteArray& data, int& updatedCo
     int crewColumn = -1;
     size_t firstRow = 0;
 
-    const QStringList& header = rows.front();
-    auto findColumn = [&header](const QStringList& names)
+    auto findColumn = [](const QStringList& header, const QStringList& names)
     {
         for (int i = 0; i < header.size(); ++i)
         {
@@ -1312,16 +1326,22 @@ bool PDFEstimateLibrary::importLaborUnits(const QByteArray& data, int& updatedCo
         return -1;
     };
 
-    const int headerName = findColumn({ "item", "name", "description", "cost item", "material" });
-    const int headerHours = findColumn({ "hours", "hrs", "labor", "labor hours", "hours per unit", "labor units", "labor unit", "manhours", "man hours", "hr" });
-    if (headerName >= 0 && headerHours >= 0)
+    // A title can be above the header
+    for (size_t rowIndex = 0; rowIndex < rows.size() && rowIndex < 20; ++rowIndex)
     {
-        nameColumn = headerName;
-        hoursColumn = headerHours;
-        unitColumn = findColumn({ "unit", "uom", "units" });
-        perColumn = findColumn({ "per", "per units", "per quantity", "per qty" });
-        crewColumn = findColumn({ "crew" });
-        firstRow = 1;
+        const QStringList& header = rows[rowIndex];
+        const int headerName = findColumn(header, { "item", "name", "description", "cost item", "material" });
+        const int headerHours = findColumn(header, { "hours", "hrs", "labor", "labor hours", "hours per unit", "labor units", "labor unit", "manhours", "man hours", "hr" });
+        if (headerName >= 0 && headerHours >= 0)
+        {
+            nameColumn = headerName;
+            hoursColumn = headerHours;
+            unitColumn = findColumn(header, { "unit", "uom", "units" });
+            perColumn = findColumn(header, { "per", "per units", "per quantity", "per qty" });
+            crewColumn = findColumn(header, { "crew" });
+            firstRow = rowIndex + 1;
+            break;
+        }
     }
 
     auto readNumber = [](const QString& value, PDFReal& number)
@@ -1351,17 +1371,11 @@ bool PDFEstimateLibrary::importLaborUnits(const QByteArray& data, int& updatedCo
             continue;
         }
 
-        PDFReal per = 1.0;
-        if (perColumn >= 0 && !row.value(perColumn).trimmed().isEmpty())
-        {
-            if (!readNumber(row.value(perColumn), per) || per <= 0.0)
-            {
-                per = 1.0;
-            }
-        }
-        hours /= per;
-
-        const QString unit = unitColumn >= 0 ? row.value(unitColumn).trimmed() : QString();
+        // Hours are often given per C (100) or per M (1000), in the column of the quantity or of the unit
+        const QString per = perColumn >= 0 ? row.value(perColumn).trimmed() : QString();
+        const QString hoursUnit = PDFPriceListImport::getUnitWithQuantity(per, unitColumn >= 0 ? row.value(unitColumn) : QString());
+        const PDFReal hoursQuantity = PDFPriceListImport::getUnitQuantity(hoursUnit);
+        const QString unit = hoursQuantity == 1.0 ? hoursUnit : PDFPriceListImport::getBaseUnit(hoursUnit);
         QString crewId;
         if (crewColumn >= 0)
         {
@@ -1377,11 +1391,22 @@ bool PDFEstimateLibrary::importLaborUnits(const QByteArray& data, int& updatedCo
         auto it = std::find_if(items.begin(), items.end(), [&key](const PDFCostItem& item) { return item.name.simplified().toCaseFolded() == key; });
         if (it != items.end())
         {
-            it->laborHours = hours;
             if (it->unit.trimmed().isEmpty())
             {
                 it->unit = unit;
             }
+
+            PDFReal itemHours = 0.0;
+            if (!PDFPriceListImport::convertUnit(hours, hoursUnit, it->unit, itemHours))
+            {
+                // Hours per piece are not hours per foot
+                if (skippedItems)
+                {
+                    *skippedItems << PDFTranslationContext::tr("%1 (unit %2 of the file, %3 of the item)").arg(it->name, hoursUnit, it->unit);
+                }
+                continue;
+            }
+            it->laborHours = itemHours;
             if (!crewId.isEmpty())
             {
                 it->crewId = crewId;
@@ -1395,7 +1420,7 @@ bool PDFEstimateLibrary::importLaborUnits(const QByteArray& data, int& updatedCo
             item.name = name;
             item.category = PDFCostCategory::Material;
             item.unit = unit;
-            item.laborHours = hours;
+            item.laborHours = hours / hoursQuantity;
             item.crewId = crewId;
             items.push_back(std::move(item));
             ++addedCount;
@@ -1405,7 +1430,8 @@ bool PDFEstimateLibrary::importLaborUnits(const QByteArray& data, int& updatedCo
 
     if (importedCount == 0 && errorMessage)
     {
-        *errorMessage = PDFTranslationContext::tr("The file has no labor units. Expected columns: Item, Unit, Hours (and optionally Per and Crew).");
+        *errorMessage = (skippedItems && !skippedItems->isEmpty()) ? PDFTranslationContext::tr("No labor unit has been imported, the units of the file differ from the units of the cost items.")
+                                                                   : PDFTranslationContext::tr("The file has no labor units. Expected columns: Item, Unit, Hours (and optionally Per and Crew).");
     }
     return importedCount > 0;
 }
@@ -1641,12 +1667,7 @@ QString PDFEstimateLibrary::getBuiltInFileName()
 
 QString PDFEstimateLibrary::getChosenLibraryFile()
 {
-    QFile file(QDir(PDFSysUtils::getSharedApplicationDataDirectory()).filePath(QStringLiteral("price-library-location.json")));
-    if (!file.open(QFile::ReadOnly))
-    {
-        return QString();
-    }
-    return QJsonDocument::fromJson(file.readAll()).object()["file"].toString().trimmed();
+    return PDFEstimatorHelper::readLibraryLocation()["file"].toString().trimmed();
 }
 
 bool PDFEstimateLibrary::setLibraryFile(const QString& fileName)
@@ -1665,7 +1686,13 @@ bool PDFEstimateLibrary::setLibraryFile(const QString& fileName)
     }
 
     QJsonObject object;
-    object["file"] = QDir::cleanPath(QFileInfo(fileName.trimmed()).absoluteFilePath());
+    const QString filePath = QDir::cleanPath(QFileInfo(fileName.trimmed()).absoluteFilePath());
+    object["file"] = filePath;
+    if (!QFileInfo::exists(filePath))
+    {
+        // The file is created by the first saving, until then it is not missing
+        object["new"] = true;
+    }
     file.write(QJsonDocument(object).toJson());
     return file.commit();
 }
@@ -1731,12 +1758,22 @@ PDFEstimateLibrary PDFEstimateLibrary::load(const QString& fileName)
     return PDFEstimatorHelper::parseLibraryFile(file.readAll(), nullptr);
 }
 
+bool PDFEstimateLibrary::isChosenLibraryMissing(const QString& fileName)
+{
+    const QJsonObject location = PDFEstimatorHelper::readLibraryLocation();
+    const QString chosenFile = location["file"].toString().trimmed();
+    return !chosenFile.isEmpty() && !location["new"].toBool() && (fileName.isEmpty() || QDir::cleanPath(fileName) == chosenFile) && !QFileInfo::exists(chosenFile);
+}
+
 QString PDFEstimateLibrary::getFileError(const QString& fileName)
 {
     const QString effectiveFileName = fileName.isEmpty() ? getDefaultFileName() : fileName;
     if (!QFileInfo::exists(effectiveFileName))
     {
-        return QString();
+        // A library, which was never saved, is empty. The file chosen by the user existed, so its
+        // prices are somewhere else (drive or OneDrive folder not available, file moved or renamed).
+        return isChosenLibraryMissing(fileName) ? PDFTranslationContext::tr("The price library '%1' can't be found. The drive or the shared folder is not available, or the file was moved or renamed.").arg(QDir::toNativeSeparators(effectiveFileName))
+                                                : QString();
     }
 
     QFile file(effectiveFileName);
@@ -1787,13 +1824,13 @@ bool PDFEstimateLibrary::restoreBackup(const QString& fileName)
 bool PDFEstimateLibrary::save(const PDFEstimateLibrary& library, const QString& fileName)
 {
     const QString effectiveFileName = fileName.isEmpty() ? getDefaultFileName() : fileName;
-    QDir().mkpath(QFileInfo(effectiveFileName).absolutePath());
-
     if (!getFileError(effectiveFileName).isEmpty())
     {
         // The file could hold the prices of the user, only this program can't read them
         return false;
     }
+
+    QDir().mkpath(QFileInfo(effectiveFileName).absolutePath());
 
     QFile oldFile(effectiveFileName);
     if (oldFile.open(QFile::ReadOnly))
@@ -1818,7 +1855,74 @@ bool PDFEstimateLibrary::save(const PDFEstimateLibrary& library, const QString& 
     }
 
     const QByteArray data = library.toJson();
-    return file.write(data) == data.size() && file.commit();
+    if (file.write(data) != data.size() || !file.commit())
+    {
+        return false;
+    }
+
+    if (PDFEstimatorHelper::readLibraryLocation()["new"].toBool() && QDir::cleanPath(effectiveFileName) == getChosenLibraryFile())
+    {
+        // The new file of the user exists now, from now on it can be missing
+        setLibraryFile(effectiveFileName);
+    }
+    return true;
+}
+
+PDFEstimateLibrary PDFEstimateLibrary::merge(const PDFEstimateLibrary& base, const PDFEstimateLibrary& own, const PDFEstimateLibrary& other)
+{
+    if (other == base || other == own)
+    {
+        return own;
+    }
+
+    PDFEstimateLibrary result = own;
+    result.items = PDFEstimatorHelper::mergeEntries(base.items, own.items, other.items);
+    result.assemblies = PDFEstimatorHelper::mergeEntries(base.assemblies, own.assemblies, other.assemblies);
+    result.crews = PDFEstimatorHelper::mergeEntries(base.crews, own.crews, other.crews);
+    result.laborFactors = PDFEstimatorHelper::mergeEntries(base.laborFactors, own.laborFactors, other.laborFactors);
+
+    // Items removed by one program and used by an assembly changed by the other one are kept
+    for (const PDFAssembly& assembly : result.assemblies)
+    {
+        for (const PDFAssemblyComponent& component : assembly.components)
+        {
+            if (!result.findItem(component.itemId))
+            {
+                const PDFCostItem* item = own.findItem(component.itemId);
+                item = item ? item : other.findItem(component.itemId);
+                if (item)
+                {
+                    result.items.push_back(PDFCostItem(*item));
+                }
+            }
+        }
+    }
+
+    auto mergeValue = [&base, &own, &other, &result](auto member)
+    {
+        if (own.*member == base.*member)
+        {
+            result.*member = other.*member;
+        }
+    };
+    mergeValue(&PDFEstimateLibrary::materialTaxPercent);
+    mergeValue(&PDFEstimateLibrary::markupPercent);
+    mergeValue(&PDFEstimateLibrary::defaultCrewId);
+    mergeValue(&PDFEstimateLibrary::pricing);
+    mergeValue(&PDFEstimateLibrary::quoteWording);
+    mergeValue(&PDFEstimateLibrary::smallJobRules);
+    mergeValue(&PDFEstimateLibrary::wireSizing);
+    return result;
+}
+
+PDFEstimateLibrary PDFEstimateLibrary::mergeWithFile(const PDFEstimateLibrary& base, const PDFEstimateLibrary& own, const QString& fileName)
+{
+    const QString effectiveFileName = fileName.isEmpty() ? getDefaultFileName() : fileName;
+    if (!QFileInfo::exists(effectiveFileName) || !getFileError(effectiveFileName).isEmpty())
+    {
+        return own;
+    }
+    return merge(base, own, load(effectiveFileName));
 }
 
 PDFEstimateLibrary PDFEstimateLibrary::createExample()

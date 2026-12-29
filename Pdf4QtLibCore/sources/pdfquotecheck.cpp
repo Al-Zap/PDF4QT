@@ -193,6 +193,10 @@ PDFQuoteCheckIssues PDFQuoteCheck::check(const PDFWorksheetResult& result, const
     {
         add(PDFQuoteCheckIssue::Severity::Error, PDFTranslationContext::tr("%n takeoff row(s) have no price - every row needs an assembly, or it has to be excluded.", nullptr, result.unpricedCount));
     }
+    if (!inputs.unconfirmedPrices.isEmpty())
+    {
+        add(PDFQuoteCheckIssue::Severity::Warning, PDFTranslationContext::tr("Priced as on an earlier job and not confirmed for this one: %1. The same name can be another fixture here - confirm the prices.").arg(getList(inputs.unconfirmedPrices)));
+    }
     if (!result.formulaErrorItems.isEmpty())
     {
         add(PDFQuoteCheckIssue::Severity::Error, PDFTranslationContext::tr("The formula of the quantity fails for some markups, so the quantity is too small: %1.").arg(getList(result.formulaErrorItems)));
