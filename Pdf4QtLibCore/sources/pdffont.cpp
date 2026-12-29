@@ -804,6 +804,38 @@ SystemFontData PDFSystemFontInfoStorage::loadFont(const CIDSystemInfo* cidSystem
         }
     }
 
+    if (fontData.isEmpty() && standardFontType == StandardFontType::Invalid)
+    {
+        // No similar font is installed (it can happen on Windows, fontconfig always finds
+        // some font). The text must not disappear, so a font of the application is used.
+        const bool isBold = descriptor->fontWeight >= 600.0 || descriptor->isForceBold() || fontName.contains(QLatin1String("Bold"), Qt::CaseInsensitive);
+        const bool isItalic = descriptor->italicAngle != 0.0 || descriptor->isItalic() ||
+                              fontName.contains(QLatin1String("Italic"), Qt::CaseInsensitive) || fontName.contains(QLatin1String("Oblique"), Qt::CaseInsensitive);
+
+        StandardFontType substituteFontType = StandardFontType::Helvetica;
+        if (descriptor->isFixedPitch())
+        {
+            substituteFontType = isBold ? (isItalic ? StandardFontType::CourierBoldOblique : StandardFontType::CourierBold)
+                                        : (isItalic ? StandardFontType::CourierOblique : StandardFontType::Courier);
+        }
+        else if (descriptor->isSerif())
+        {
+            substituteFontType = isBold ? (isItalic ? StandardFontType::TimesRomanBoldItalics : StandardFontType::TimesRomanBold)
+                                        : (isItalic ? StandardFontType::TimesRomanItalics : StandardFontType::TimesRoman);
+        }
+        else
+        {
+            substituteFontType = isBold ? (isItalic ? StandardFontType::HelveticaBoldOblique : StandardFontType::HelveticaBold)
+                                        : (isItalic ? StandardFontType::HelveticaOblique : StandardFontType::Helvetica);
+        }
+
+        fontData = loadFont(cidSystemInfo, descriptor, substituteFontType, reporter);
+        if (!fontData.isEmpty())
+        {
+            reporter->reportRenderError(RenderErrorType::Warning, PDFTranslationContext::tr("Font %1 is not installed, it is replaced by a font of the application.").arg(fontName));
+        }
+    }
+
     return fontData;
 }
 
