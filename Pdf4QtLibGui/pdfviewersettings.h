@@ -79,7 +79,7 @@ public:
         SidebarButtonIconSizeVeryLarge
     };
 
-    struct Settings
+    struct PDF4QTLIBGUILIBSHARED_EXPORT Settings
     {
         static constexpr int WHEEL_SCROLL_SPEED_PERCENT_MIN = 10;
         static constexpr int WHEEL_SCROLL_SPEED_PERCENT_MAX = 400;
