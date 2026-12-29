@@ -38,6 +38,7 @@
 #include <algorithm>
 #include <limits>
 #include <map>
+#include <set>
 #include <new>
 #include <execution>
 
@@ -192,7 +193,7 @@ PDFInteger PDFDocumentReader::findXrefTableOffset(const QByteArray& buffer)
     return firstXrefTableOffset;
 }
 
-PDFObject PDFDocumentReader::getObject(PDFParsingContext* context, PDFInteger offset, PDFObjectReference reference) const
+PDFObject PDFDocumentReader::getObject(PDFParsingContext* context, PDFInteger offset, PDFObjectReference reference, bool isEndMarkRequired) const
 {
     PDFParsingContext::PDFParsingContextGuard guard(context, reference);
 
@@ -214,7 +215,7 @@ PDFObject PDFDocumentReader::getObject(PDFParsingContext* context, PDFInteger of
 
     PDFObject object = parser.getObject();
 
-    if (!parser.fetchCommand(PDF_OBJECT_END_MARK))
+    if (isEndMarkRequired && !parser.fetchCommand(PDF_OBJECT_END_MARK))
     {
         throw PDFException(tr("Can't read object at position %1.").arg(offset));
     }
@@ -293,7 +294,8 @@ PDFObject PDFDocumentReader::readDamagedTrailerDictionary() const
 PDFDocumentReader::Result PDFDocumentReader::processReferenceTableEntries(PDFXRefTable* xrefTable, const std::vector<PDFXRefTable::Entry>& occupiedEntries, PDFObjectStorage::PDFObjects& objects)
 {
     auto objectFetcher = [this, xrefTable](PDFParsingContext* context, PDFObjectReference reference) { return getObjectFromXrefTable(xrefTable, context, reference); };
-    auto processEntry = [this, &objectFetcher, &objects](const PDFXRefTable::Entry& entry)
+    std::vector<PDFXRefTable::Entry> failedEntries;
+    auto processEntry = [this, &objectFetcher, &objects, &failedEntries](const PDFXRefTable::Entry& entry)
     {
         Q_ASSERT(entry.type == PDFXRefTable::EntryType::Occupied);
 
@@ -317,6 +319,7 @@ PDFDocumentReader::Result PDFDocumentReader::processReferenceTableEntries(PDFXRe
                 {
                     m_isRepaired = true;
                     m_warnings << exception.getMessage();
+                    failedEntries.push_back(entry);
                 }
                 else
                 {
@@ -335,7 +338,128 @@ PDFDocumentReader::Result PDFDocumentReader::processReferenceTableEntries(PDFXRe
         progressFinish();
     }
 
+    if (!failedEntries.empty())
+    {
+        restoreFailedObjects(xrefTable, failedEntries, objects);
+    }
+
     return m_result;
+}
+
+void PDFDocumentReader::restoreFailedObjects(PDFXRefTable* xrefTable, const std::vector<PDFXRefTable::Entry>& failedEntries, PDFObjectStorage::PDFObjects& objects)
+{
+    // The object can be at the right place, only its end mark is missing
+    std::set<PDFObjectReference> missingObjects;
+    auto objectFetcher = [this, xrefTable](PDFParsingContext* context, PDFObjectReference reference) { return getObjectFromXrefTable(xrefTable, context, reference); };
+    for (const PDFXRefTable::Entry& entry : failedEntries)
+    {
+        PDFObject object;
+        try
+        {
+            PDFParsingContext context(objectFetcher);
+            object = getObject(&context, entry.offset, entry.reference, false);
+        }
+        catch (const PDFException&)
+        {
+            // Warning about this object is already reported
+        }
+
+        if (object.isNull())
+        {
+            missingObjects.insert(entry.reference);
+        }
+        else
+        {
+            objects[entry.reference.objectNumber] = PDFObjectStorage::Entry(entry.reference.generation, qMove(object));
+        }
+    }
+
+    if (missingObjects.empty())
+    {
+        return;
+    }
+
+    // Otherwise the offset in the reference table is wrong, find the objects in the file
+    const std::vector<std::pair<int, int>> offsets = findObjectStartOffsets(missingObjects);
+    if (offsets.empty())
+    {
+        return;
+    }
+
+    // Lengths of the streams can be stored in the objects, which have been read
+    std::map<PDFObjectReference, PDFObject> restoredObjects;
+    for (size_t i = 0; i < objects.size(); ++i)
+    {
+        if (objects[i].object.isInt())
+        {
+            restoredObjects[PDFObjectReference(PDFInteger(i), objects[i].generation)] = objects[i].object;
+        }
+    }
+
+    std::map<PDFObjectReference, int> restoredObjectOffsets;
+    if (!restoreObjects(restoredObjects, restoredObjectOffsets, offsets))
+    {
+        restoreObjects(restoredObjects, restoredObjectOffsets, offsets);
+    }
+
+    for (const PDFObjectReference& reference : missingObjects)
+    {
+        auto it = restoredObjects.find(reference);
+        if (it != restoredObjects.end())
+        {
+            objects[reference.objectNumber] = PDFObjectStorage::Entry(reference.generation, it->second);
+        }
+    }
+}
+
+std::vector<std::pair<int, int>> PDFDocumentReader::findObjectStartOffsets(const std::set<PDFObjectReference>& references) const
+{
+    std::vector<std::pair<int, int>> offsets;
+
+    // Reads a number before the position, position is moved to the start of the number
+    auto readNumberBefore = [this](qsizetype& position) -> PDFInteger
+    {
+        const qsizetype end = position;
+        while (position > 0 && m_source[position - 1] >= '0' && m_source[position - 1] <= '9')
+        {
+            --position;
+        }
+
+        const qsizetype length = end - position;
+        return (length > 0 && length <= 10) ? m_source.mid(position, length).toLongLong() : -1;
+    };
+
+    auto skipWhitespaceBefore = [this](qsizetype& position)
+    {
+        while (position > 0 && PDFLexicalAnalyzer::isWhitespace(m_source[position - 1]))
+        {
+            --position;
+        }
+    };
+
+    const qsizetype markLength = qsizetype(std::strlen(PDF_OBJECT_START_MARK));
+    qsizetype markPosition = m_source.indexOf(PDF_OBJECT_START_MARK);
+    while (markPosition != -1)
+    {
+        qsizetype position = markPosition;
+        skipWhitespaceBefore(position);
+        const PDFInteger generation = readNumberBefore(position);
+        const qsizetype generationPosition = position;
+        skipWhitespaceBefore(position);
+
+        if (generation >= 0 && position < generationPosition)
+        {
+            const PDFInteger objectNumber = readNumberBefore(position);
+            if (objectNumber >= 0 && references.count(PDFObjectReference(objectNumber, generation)))
+            {
+                offsets.emplace_back(int(position), int(m_source.size()));
+            }
+        }
+
+        markPosition = m_source.indexOf(PDF_OBJECT_START_MARK, markPosition + markLength);
+    }
+
+    return offsets;
 }
 
 PDFDocumentReader::Result PDFDocumentReader::processSecurityHandler(const PDFObject& trailerDictionaryObject,
@@ -783,14 +907,16 @@ std::vector<std::pair<int, int>> PDFDocumentReader::findObjectByteOffsets(const 
     return offsets;
 }
 
-bool PDFDocumentReader::restoreObjects(std::map<PDFObjectReference, PDFObject>& restoredObjects, const std::vector<std::pair<int, int>>& offsets)
+bool PDFDocumentReader::restoreObjects(std::map<PDFObjectReference, PDFObject>& restoredObjects,
+                                       std::map<PDFObjectReference, int>& restoredObjectOffsets,
+                                       const std::vector<std::pair<int, int>>& offsets)
 {
     QMutex restoredObjectsMutex;
     std::atomic_bool succesfull = true;
 
     // File with incremental updates contains more versions of an object, the
     // newest one is the last one in the file. Objects are parsed by more threads.
-    std::map<PDFObjectReference, int> restoredObjectOffsets;
+    restoredObjectOffsets.clear();
 
     auto getObject = [&restoredObjects, &restoredObjectsMutex](PDFParsingContext*, PDFObjectReference reference)
     {
@@ -859,6 +985,7 @@ PDFDocument PDFDocumentReader::readDamagedDocumentFromBuffer(const QByteArray& b
 
         // Try to reconstruct trailer dictionary
         std::map<PDFObjectReference, PDFObject> restoredObjects;
+        std::map<PDFObjectReference, int> restoredObjectOffsets;
 
         PDFObject trailerDictionaryObject = readDamagedTrailerDictionary();
         if (!trailerDictionaryObject.isDictionary())
@@ -869,9 +996,9 @@ PDFDocument PDFDocumentReader::readDamagedDocumentFromBuffer(const QByteArray& b
         // Jakub Melka: Try to parse objects - read offsets of objects. We must probably
         // try second pass, if some streams have referenced objects.
         std::vector<std::pair<int, int>> offsets = findObjectByteOffsets(buffer);
-        if (!restoreObjects(restoredObjects, offsets))
+        if (!restoreObjects(restoredObjects, restoredObjectOffsets, offsets))
         {
-            restoreObjects(restoredObjects, offsets);
+            restoreObjects(restoredObjects, restoredObjectOffsets, offsets);
         }
 
         // We will create security handler.

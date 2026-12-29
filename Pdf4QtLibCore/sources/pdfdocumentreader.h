@@ -31,6 +31,9 @@
 #include <QMutex>
 #include <QIODevice>
 
+#include <map>
+#include <set>
+
 namespace pdf
 {
 class PDFXRefTable;
@@ -142,14 +145,30 @@ private:
     /// \param context Context
     /// \param offset Offset
     /// \param reference Reference to parsed object
-    PDFObject getObject(PDFParsingContext* context, PDFInteger offset, PDFObjectReference reference) const;
+    /// \param isEndMarkRequired Throw exception, if the end mark of the object is missing
+    PDFObject getObject(PDFParsingContext* context, PDFInteger offset, PDFObjectReference reference, bool isEndMarkRequired = true) const;
+
+    /// Tries to restore objects, which can't be read at the offset from the reference table
+    /// (missing end mark of the object, wrong offset). Other objects are not changed.
+    /// \param xrefTable Reference table
+    /// \param failedEntries Entries of the objects, which can't be read
+    /// \param objects Objects of the document
+    void restoreFailedObjects(PDFXRefTable* xrefTable, const std::vector<PDFXRefTable::Entry>& failedEntries, PDFObjectStorage::PDFObjects& objects);
+
+    /// Finds starts of the given objects in the whole file. Returns pairs of the start
+    /// offset and the offset of the end of the file.
+    /// \param references References to the objects
+    std::vector<std::pair<int, int>> findObjectStartOffsets(const std::set<PDFObjectReference>& references) const;
 
     /// Tries to restore objects from object list. This function can be used in multiple pass, because
     /// for example streams, can have length defined in referred object. If such is the case, then
     /// second pass is needed. Returns true, if all object were correctly read.
     /// \param restoredObjects Map of restored objects
+    /// \param[out] restoredObjectOffsets Offsets of the restored objects
     /// \param offsets Offsets, from which are objects being read
-    bool restoreObjects(std::map<PDFObjectReference, PDFObject>& restoredObjects, const std::vector<std::pair<int, int>>& offsets);
+    bool restoreObjects(std::map<PDFObjectReference, PDFObject>& restoredObjects,
+                        std::map<PDFObjectReference, int>& restoredObjectOffsets,
+                        const std::vector<std::pair<int, int>>& offsets);
 
     /// Fetch object from reference table
     PDFObject getObjectFromXrefTable(PDFXRefTable* xrefTable, PDFParsingContext* context, PDFObjectReference reference) const;
