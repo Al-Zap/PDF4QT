@@ -39,6 +39,8 @@ add_library(Pdf4QtLibGui SHARED
     pdfoptimizeimagesdialog.h
     pdfprogramcontroller.cpp
     pdfprogramcontroller.h
+    pdflastviewkeeper.cpp
+    pdflastviewkeeper.h
     pdfrecentfilemanager.cpp
     pdfrecentfilemanager.h
     pdfrecoverymanager.cpp
