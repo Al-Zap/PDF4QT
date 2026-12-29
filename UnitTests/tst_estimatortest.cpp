@@ -97,6 +97,7 @@ private slots:
     void jobDetailsOpenDuringChanges();
     void jobFileNames();
     void damagedPriceLibrary();
+    void priceLibraryChangedByEditor();
     void jobOpenedDuringReading();
     void priceLibraryAndExports();
     void guideOfNewUser();
@@ -114,6 +115,7 @@ private slots:
     void plansDroppedOnOpenJob();
     void plansWithoutTakeoff();
     void otherAssemblyPicked();
+    void pricesConfirmedOnNewJob();
     void screenshot();
 
 private:
@@ -694,12 +696,16 @@ void EstimatorTest::planSavedWithoutNotification()
     QVERIFY(planSetWidget->calculateBid().unreadFiles.isEmpty());
 
     // Files watched already stay watched, when the job is changed
+    // (the job file, the plan and the price library)
     const QStringList watchedFiles = watcher->files();
-    QCOMPARE(watchedFiles.size(), 2);
+    QCOMPARE(watchedFiles.size(), 3);
+    QVERIFY(watchedFiles.contains(setFileName));
+    QVERIFY(watchedFiles.contains(m_directory.filePath("silent/plan.pdf")));
     pdf::PDFPlanSetJob job = planSetWidget->getJob();
     job.worksheet.job.client = "Turner";
     planSetWidget->setJob(job);
-    QCOMPARE(QSet<QString>(watcher->files().cbegin(), watcher->files().cend()).size(), 2);
+    const QStringList watchedFilesAfterChange = watcher->files();
+    QCOMPARE(QSet<QString>(watchedFilesAfterChange.cbegin(), watchedFilesAfterChange.cend()), QSet<QString>(watchedFiles.cbegin(), watchedFiles.cend()));
 
     // The same for the job file
     set.setName("Renamed by the editor");
@@ -851,6 +857,35 @@ void EstimatorTest::damagedPriceLibrary()
     QCOMPARE(pdf::PDFEstimateLibrary::load(libraryFileName), m_estimateLibrary);
     QVERIFY(!restoreButton->isVisible());
     QVERIFY(window->getEstimate().total > 0.0);
+}
+
+void EstimatorTest::priceLibraryChangedByEditor()
+{
+    QDir(m_directory.path()).mkpath("shared-prices");
+    const QString fileName = writeJobDocument(m_directory.filePath("shared-prices/plan.pdf"), 2, pdf::PDFEstimateWorksheet());
+    const QString libraryFileName = m_directory.filePath("shared-prices/estimate-library.json");
+    pdf::PDFEstimateLibrary library = m_estimateLibrary;
+    QVERIFY(pdf::PDFEstimateLibrary::save(library, libraryFileName));
+
+    std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> window = createEstimator();
+    window->setEstimateLibraryFileName(libraryFileName);
+    QVERIFY(window->openFile(fileName));
+    window->getPlanSetWidget()->waitForBackgroundWork();
+    window->updateEstimate();
+    const pdf::PDFReal oldTotal = window->getEstimate().total;
+    QVERIFY(oldTotal > 0.0);
+
+    // New prices saved by the editor (or by another user) are in the open estimate, each time
+    for (int i = 1; i <= 2; ++i)
+    {
+        for (pdf::PDFCostItem& item : library.items)
+        {
+            item.unitCost *= 2.0;
+        }
+        QVERIFY(pdf::PDFEstimateLibrary::save(library, libraryFileName));
+        const pdf::PDFReal lastTotal = window->getEstimate().total;
+        QTRY_VERIFY_WITH_TIMEOUT(window->getEstimate().total > lastTotal, 10000);
+    }
 }
 
 void EstimatorTest::jobOpenedDuringReading()
@@ -2381,16 +2416,165 @@ void EstimatorTest::otherAssemblyPicked()
     QCOMPARE(changed.findAssembliesByName("Type A").size(), size_t(1));
     QVERIFY(!changed.findAssembly(wrongId)->matchesLabel("Type A"));
 
-    // No price: the row waits for its price again
+    // The pick is an answer for this job too
+    QVERIFY(window->getUnconfirmedPrices().empty());
+
+    // No price: the row of this job waits for its price again, the next jobs are still offered the last one
     line = window->getEstimate().lines.front();
     pick(QString(), true);
     QCOMPARE(window->getEstimate().unpricedCount, 1);
-    QVERIFY(pdf::PDFEstimateLibrary::load(libraryFileName).findAssembliesByName("Type A").empty());
+    QCOMPARE(pdf::PDFEstimateLibrary::load(libraryFileName).findAssembliesByName("Type A").size(), size_t(1));
 
     // A row priced by the name of the assembly has nothing to change
     pdf::PDFEstimateLine namedLine = line;
     namedLine.takeoffLabel = "SL1";
     QVERIFY(!window->canPickOtherAssembly(namedLine));
+}
+
+void EstimatorTest::pricesConfirmedOnNewJob()
+{
+    using Window = pdfviewer::PDFEstimatorMainWindow;
+    QDir(m_directory.path()).mkpath("confirm-prices");
+    auto writePlan = [this](const QString& name, const std::vector<std::pair<QString, int>>& types)
+    {
+        pdf::PDFDocumentBuilder builder;
+        const pdf::PDFObjectReference page = builder.appendPage(QRectF(0, 0, 1224, 792));
+        for (size_t t = 0; t < types.size(); ++t)
+        {
+            for (int i = 0; i < types[t].second; ++i)
+            {
+                const pdf::PDFObjectReference marker = builder.createAnnotationCircle(page, QRectF(100 + 30 * i, 100 + 50 * int(t), 10, 10), 1.0, Qt::yellow, Qt::black, "Alice", types[t].first, types[t].first);
+                pdf::PDFObjectFactory factory;
+                factory.beginDictionary();
+                factory.beginDictionaryItem("PDF4QT_FixtureType");
+                factory << types[t].first;
+                factory.endDictionaryItem();
+                factory.endDictionary();
+                builder.mergeTo(marker, factory.takeObject());
+            }
+        }
+        pdf::PDFDocument document = builder.build();
+        pdf::PDFDocumentWriter writer(nullptr);
+        const QString fileName = m_directory.filePath(QStringLiteral("confirm-prices/%1.pdf").arg(name));
+        return writer.write(fileName, &document, false) ? fileName : QString();
+    };
+    const QString firstPlan = writePlan("first", { { "Type S", 3 }, { "Type W", 2 }, { "SL1", 1 } });
+    const QString secondPlan = writePlan("second", { { "Type S", 4 } });
+    QVERIFY(!firstPlan.isEmpty() && !secondPlan.isEmpty());
+
+    // The price library remembers the names from an earlier job
+    pdf::PDFEstimateLibrary library = m_estimateLibrary;
+    const QString poleId = library.findAssembliesByName("SL1").front()->id;
+    const QString wallId = library.findAssembliesByName("WP1").front()->id;
+    QVERIFY(library.addAlias(poleId, "Type S"));
+    QVERIFY(library.addAlias(wallId, "Type W"));
+    const QString libraryFileName = m_directory.filePath("confirm-prices/estimate-library.json");
+    QVERIFY(pdf::PDFEstimateLibrary::save(library, libraryFileName));
+
+    auto open = [this, &libraryFileName](const QString& fileName)
+    {
+        std::unique_ptr<Window> window = createEstimator();
+        window->setEstimateLibraryFileName(libraryFileName);
+        const bool isOpened = window->openFile(fileName);
+        window->getPlanSetWidget()->waitForBackgroundWork();
+        window->updateEstimate();
+        return isOpened ? std::move(window) : nullptr;
+    };
+    auto getAssembly = [](const Window* window, const QString& label)
+    {
+        const std::vector<pdf::PDFEstimateLine>& lines = window->getEstimate().lines;
+        auto it = std::find_if(lines.cbegin(), lines.cend(), [&label](const pdf::PDFEstimateLine& line) { return line.takeoffLabel == label; });
+        return it != lines.cend() ? it->assemblyId : QString();
+    };
+
+    // The estimate has the prices, but the user is asked; a row priced by the name of the assembly is not asked
+    std::unique_ptr<Window> window = open(firstPlan);
+    QVERIFY(window);
+    QCOMPARE(getAssembly(window.get(), "Type S"), poleId);
+    QCOMPARE(window->getUnconfirmedPrices().size(), size_t(2));
+    QVERIFY(window->getGuideFrame()->isVisibleTo(window.get()));
+    QVERIFY2(window->getGuideLabel()->text().contains("Type S, Type W"), qPrintable(window->getGuideLabel()->text()));
+    QVERIFY(window->getConfirmPricesButton()->isVisibleTo(window.get()));
+    QVERIFY(!window->getPriceRowsButton()->isVisibleTo(window.get()));
+    QCOMPARE(window->getStepInfo(Window::Step::Prices).state, Window::StepState::Attention);
+    QVERIFY(window->getStepInfo(Window::Step::Prices).text.contains("2 price(s) to confirm"));
+    QVERIFY(window->getSummaryLabel()->text().contains("href=\"confirm\""));
+    auto hasIssue = [](const Window* checkedWindow)
+    {
+        const pdf::PDFQuoteCheckIssues& issues = checkedWindow->getQuoteCheckIssues();
+        return std::any_of(issues.cbegin(), issues.cend(), [](const pdf::PDFQuoteCheckIssue& issue) { return issue.message.contains("not confirmed for this one: Type S, Type W"); });
+    };
+    QVERIFY(hasIssue(window.get()));
+
+    QStringList shownRows;
+    auto answer = [this, &shownRows](const std::map<int, QString>& changes, bool accept)
+    {
+        shownRows.clear();
+        QTimer::singleShot(0, this, [&shownRows, changes, accept]()
+        {
+            if (pdfviewer::PDFPriceTakeoffDialog* dialog = qobject_cast<pdfviewer::PDFPriceTakeoffDialog*>(QApplication::activeModalWidget()))
+            {
+                for (int row = 0; row < dialog->getTable()->rowCount(); ++row)
+                {
+                    shownRows << QStringLiteral("%1|%2|%3").arg(dialog->getTable()->item(row, 0)->text(), dialog->getTable()->item(row, 1)->text(), dialog->getAssembly(row));
+                }
+                for (const auto& [row, assemblyId] : changes)
+                {
+                    dialog->setAssembly(row, assemblyId);
+                }
+                accept ? dialog->accept() : dialog->reject();
+            }
+        });
+    };
+
+    // Cancelled: asked again
+    answer({ }, false);
+    window->activateStep(Window::Step::Prices);
+    QCOMPARE(shownRows, QStringList({ "Type S|3 ea|" + poleId, "Type W|2 ea|" + wallId }));
+    QCOMPARE(window->getUnconfirmedPrices().size(), size_t(2));
+    QVERIFY(!window->getPlanSetWidget()->isModified());
+
+    // Confirmed as they are: the library is not changed, the job keeps the answer
+    answer({ }, true);
+    window->confirmPrices();
+    QVERIFY(window->getUnconfirmedPrices().empty());
+    QVERIFY(!window->getConfirmPricesButton()->isVisibleTo(window.get()));
+    QVERIFY(!hasIssue(window.get()));
+    QVERIFY(pdf::PDFEstimateLibrary::load(libraryFileName) == library);
+    QVERIFY(window->getPlanSetWidget()->isModified());
+
+    // Undo asks again
+    window->undo();
+    QCOMPARE(window->getUnconfirmedPrices().size(), size_t(2));
+    window->redo();
+    QVERIFY(window->getUnconfirmedPrices().empty());
+
+    const QString firstJob = m_directory.filePath("confirm-prices/first.pdf4qtset");
+    QVERIFY(window->getPlanSetWidget()->savePlanSet(firstJob, nullptr));
+    window.reset();
+
+    // The next job: the same name is another fixture
+    window = open(secondPlan);
+    QVERIFY(window);
+    QCOMPARE(window->getUnconfirmedPrices().size(), size_t(1));
+    answer({ { 0, wallId } }, true);
+    window->confirmPrices();
+    QCOMPARE(shownRows, QStringList({ "Type S|4 ea|" + poleId }));
+    QCOMPARE(getAssembly(window.get(), "Type S"), wallId);
+    QVERIFY(window->getUnconfirmedPrices().empty());
+    const pdf::PDFEstimateLibrary changedLibrary = pdf::PDFEstimateLibrary::load(libraryFileName);
+    QCOMPARE(changedLibrary.findAssembliesByName("Type S").size(), size_t(1));
+    QCOMPARE(changedLibrary.findAssembliesByName("Type S").front()->id, wallId);
+    QVERIFY(window->getPlanSetWidget()->savePlanSet(m_directory.filePath("confirm-prices/second.pdf4qtset"), nullptr));
+    window.reset();
+
+    // The first job keeps its price and does not ask
+    window = open(firstJob);
+    QVERIFY(window);
+    QCOMPARE(getAssembly(window.get(), "Type S"), poleId);
+    QCOMPARE(getAssembly(window.get(), "Type W"), wallId);
+    QVERIFY(window->getUnconfirmedPrices().empty());
+    QVERIFY(!window->getPlanSetWidget()->isModified());
 }
 
 void EstimatorTest::screenshot()

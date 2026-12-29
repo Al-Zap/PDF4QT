@@ -99,13 +99,14 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFQuoteCheckInputs
     int reviewProblems = 0;     ///< Other problems of the plan review marked on the sheets
     int unscaledMeasurements = 0; ///< Lengths and areas measured on the paper, because the sheet has no scale
     QStringList circuitWarnings; ///< Warnings of the wire sizes of the circuits (see PDFVoltageDrop)
+    QStringList unconfirmedPrices; ///< Takeoff labels priced as on an earlier job, not confirmed for this one (see PDFPlanSetJob::getUnconfirmedPrices)
     PDFQuoteHistory history;    ///< Past quotes
     PDFReal pricePerBaseTolerance = 30.0; ///< Allowed difference of the price per base from the median of the past quotes (percent)
     int minimumHistoryCount = 3; ///< Past quotes with bases needed for the comparison
 };
 
 /// Check of a quote before it is sent: plan files, which can't be read, placeholder,
-/// missing and $0 prices, labor without a rate, formulas failing for some markups,
+/// missing and $0 prices, prices remembered from an earlier job and not confirmed, labor without a rate, formulas failing for some markups,
 /// changes of the job, whose lines are no longer in the takeoff, missing
 /// sheets and other problems of the plan review, addenda not reviewed, open
 /// questions, measurements of sheets without a scale, drawings and revision of a
