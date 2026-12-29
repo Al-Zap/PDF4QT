@@ -73,10 +73,16 @@ void PDFViewerSettings::readSettings(QSettings& settings, const pdf::PDFCMSSetti
     m_settings.m_maximumRedoSteps = settings.value("maximumRedoSteps", defaultSettings.m_maximumRedoSteps).toInt();
     if (!settings.value("undoStepsExtended", false).toBool())
     {
-        // Older versions stored their default (5 steps) as if it was chosen by the user
+        // Older versions stored their default of 5 steps, nobody has chosen it
         constexpr int OLD_DEFAULT_STEPS = 5;
-        m_settings.m_maximumUndoSteps = m_settings.m_maximumUndoSteps == OLD_DEFAULT_STEPS ? defaultSettings.m_maximumUndoSteps : m_settings.m_maximumUndoSteps;
-        m_settings.m_maximumRedoSteps = m_settings.m_maximumRedoSteps == OLD_DEFAULT_STEPS ? defaultSettings.m_maximumRedoSteps : m_settings.m_maximumRedoSteps;
+        if (m_settings.m_maximumUndoSteps == OLD_DEFAULT_STEPS)
+        {
+            m_settings.m_maximumUndoSteps = defaultSettings.m_maximumUndoSteps;
+        }
+        if (m_settings.m_maximumRedoSteps == OLD_DEFAULT_STEPS)
+        {
+            m_settings.m_maximumRedoSteps = defaultSettings.m_maximumRedoSteps;
+        }
     }
     m_settings.m_sidebarButtonIconSize = static_cast<SidebarButtonIconSize>(settings.value("sidebarButtonIconSize", int(defaultSettings.m_sidebarButtonIconSize)).toInt());
     m_settings.m_showSidebarOnDocumentOpen = settings.value("showSidebarOnDocumentOpen", defaultSettings.m_showSidebarOnDocumentOpen).toBool();

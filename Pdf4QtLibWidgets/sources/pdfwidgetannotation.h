@@ -575,7 +575,6 @@ private:
         QTransform previewTransform;    ///< Transformation of the manipulated annotations (page coordinates)
         qreal previewAngle = 0.0;       ///< Rotation angle of the preview (degrees, clockwise on screen)
         bool isAdditive = false;        ///< Rubber band adds annotations to the selection
-        bool isDragStarted = false;     ///< The mouse has been moved far enough from the pressed point (handle), so it is not just a click
         int pointIndex = -1;            ///< Index of the dragged point
         PDFObjectReference pointAnnotation; ///< Annotation, whose point is dragged
         std::vector<QPointF> previewPoints; ///< Points of the annotation with the dragged point (page coordinates)
@@ -922,10 +921,6 @@ private:
     void createWidgetsForMarkupAnnotations(QWidget* parentWidget,
                                            const PageAnnotation& pageAnnotation,
                                            const PageAnnotations& pageAnnotations);
-
-    /// Returns true, if the point (handle) of the interaction is dragged. A click, during
-    /// which the mouse has been moved by a few pixels, is not a drag.
-    bool startInteractionDrag(const QPoint& devicePosition);
 
     /// Returns the annotations without those, which are replies to (are grouped with) another
     /// annotation of the list. They are copied together with that annotation.

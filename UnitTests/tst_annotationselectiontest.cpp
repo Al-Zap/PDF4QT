@@ -145,7 +145,6 @@ private slots:
     void propertiesModelAttributes();
     void selectionIsDrawn();
     void deleteAndDoubleClickUseTopMarkup();
-    void clickAtPointKeepsShape();
     void deleteOfLineWithActivePoint();
     void copyToSmallerPage();
     void copyBetweenSheetsOfDifferentScale();
@@ -3280,29 +3279,6 @@ void AnnotationSelectionTest::deleteAndDoubleClickUseTopMarkup()
     QVERIFY(!fixture.annotations.hasSelection());
     QVERIFY(fixture.key(Qt::Key_Delete));
     QVERIFY(fixture.pageAnnotations() == std::vector<PDFObjectReference>{ large });
-}
-
-void AnnotationSelectionTest::clickAtPointKeepsShape()
-{
-    PDFDocumentBuilder builder;
-    const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 300, 300));
-    const PDFObjectReference polygon = builder.createAnnotationPolygon(page, { QPointF(50, 50), QPointF(150, 50), QPointF(100, 150) }, 1.0, Qt::yellow, Qt::black, "Title", "Subject", "Contents");
-    SelectionFixture fixture(builder.build());
-    fixture.annotations.setSelectedAnnotations({ polygon });
-
-    // The hand moves by a pixel during the click
-    const QPoint point = fixture.device(QPointF(150, 50));
-    fixture.press(point);
-    fixture.move(point + QPoint(1, 1));
-    fixture.release(point + QPoint(1, 1));
-    QCOMPARE(fixture.modificationCount, 0);
-
-    // A short drag still moves the point
-    fixture.press(point);
-    fixture.move(point + QPoint(6, 0));
-    fixture.release(point + QPoint(6, 0));
-    QCOMPARE(fixture.modificationCount, 1);
-    QVERIFY(fixture.numbers(polygon, "Vertices")[2] > 150.5);
 }
 
 void AnnotationSelectionTest::deleteOfLineWithActivePoint()

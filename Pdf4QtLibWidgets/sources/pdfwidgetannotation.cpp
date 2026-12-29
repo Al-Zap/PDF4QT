@@ -3762,26 +3762,8 @@ bool PDFWidgetAnnotationManager::beginHandleInteraction(const QPoint& devicePosi
     return false;
 }
 
-bool PDFWidgetAnnotationManager::startInteractionDrag(const QPoint& devicePosition)
-{
-    if (!m_interaction.isDragStarted)
-    {
-        // A click at a point (at a handle), during which the hand moves by a pixel, must not
-        // change the shape. The distance is small, so a point can be moved precisely.
-        const int distance = (devicePosition - m_interaction.startDevicePosition).manhattanLength();
-        m_interaction.isDragStarted = distance >= qMin(QApplication::startDragDistance(), 4);
-    }
-
-    return m_interaction.isDragStarted;
-}
-
 void PDFWidgetAnnotationManager::updateHandleInteraction(const QPoint& devicePosition, Qt::KeyboardModifiers modifiers)
 {
-    if (!startInteractionDrag(devicePosition))
-    {
-        return;
-    }
-
     m_interaction.currentDevicePosition = devicePosition;
     m_interaction.isSnapped = false;
 
@@ -4230,11 +4212,6 @@ void PDFWidgetAnnotationManager::updatePointInteraction(const QPoint& devicePosi
         return;
     }
 
-    if (!startInteractionDrag(devicePosition))
-    {
-        return;
-    }
-
     m_interaction.currentDevicePosition = devicePosition;
     m_interaction.isSnapped = false;
     QPointF position = m_interaction.deviceToPage.map(QPointF(devicePosition));
@@ -4447,7 +4424,7 @@ void PDFWidgetAnnotationManager::finishInteraction()
 
         case Interaction::Point:
         {
-            if (interaction.isDragStarted && !interaction.previewPoints.empty())
+            if (interaction.currentDevicePosition != interaction.startDevicePosition && !interaction.previewPoints.empty())
             {
                 setAnnotationPoints(interaction.pointAnnotation, interaction.previewPoints);
             }

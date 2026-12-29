@@ -21,41 +21,40 @@
 // SOFTWARE.
 
 #include "pdfjsonhelper.h"
+#include "pdfdbgheap.h"
 
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonDocument>
-#include "pdfdbgheap.h"
 
 namespace pdf
 {
 
 bool PDFJsonHelper::keepDamagedFile(const QString& fileName)
 {
-    QFile file(fileName);
-    if (!file.exists())
+    if (!QFileInfo::exists(fileName))
     {
         return true;
     }
 
+    QFile file(fileName);
     if (!file.open(QFile::ReadOnly))
     {
         return false;
     }
 
     const QByteArray data = file.readAll();
-    if (file.error() != QFile::NoError)
-    {
-        return false;
-    }
     file.close();
-
     if (data.trimmed().isEmpty() || QJsonDocument::fromJson(data).isObject())
     {
         return true;
     }
 
-    const QString damagedFileName = fileName + QStringLiteral(".damaged");
-    QFile::remove(damagedFileName);
+    QString damagedFileName = fileName + QStringLiteral(".damaged");
+    for (int i = 2; QFileInfo::exists(damagedFileName); ++i)
+    {
+        damagedFileName = QStringLiteral("%1.damaged%2").arg(fileName).arg(i);
+    }
     return QFile::copy(fileName, damagedFileName);
 }
 
