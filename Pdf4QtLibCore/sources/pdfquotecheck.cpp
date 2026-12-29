@@ -209,6 +209,10 @@ PDFQuoteCheckIssues PDFQuoteCheck::check(const PDFWorksheetResult& result, const
     {
         add(PDFQuoteCheckIssue::Severity::Warning, PDFTranslationContext::tr("Priced by two assemblies of the same name, probably twice: %1. Remove or rename one of them in the price library.").arg(getList(result.multiplePricedRows)));
     }
+    if (!result.unknownLaborFactors.isEmpty())
+    {
+        add(PDFQuoteCheckIssue::Severity::Warning, PDFTranslationContext::tr("Labor factors, which are not in the price library, so the labor is priced without them: %1.").arg(getList(result.unknownLaborFactors)));
+    }
 
     if (!result.zeroPriceItems.isEmpty())
     {

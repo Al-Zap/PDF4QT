@@ -66,6 +66,7 @@
 #include <QtConcurrent/QtConcurrent>
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <map>
 #include <set>
@@ -2252,9 +2253,11 @@ void PDFPlanSetWidget::rebuildJob()
         {
             text += QStringLiteral("    ") + tr("%n takeoff item(s) without a price", nullptr, estimate.unpricedCount);
         }
-        if (!job.worksheet.isEmpty())
+
+        // The small job rules of the price library change the bid also without any job details
+        const pdf::PDFWorksheetResult bid = job.worksheet.calculate(estimate);
+        if (!job.worksheet.isEmpty() || std::abs(bid.total - estimate.total) > 0.0051)
         {
-            const pdf::PDFWorksheetResult bid = job.worksheet.calculate(estimate);
             text += QStringLiteral("    ") + tr("Bid: %1").arg(pdf::PDFEstimator::formatCurrency(bid.total));
             if (!bid.staleOverrides.isEmpty())
             {

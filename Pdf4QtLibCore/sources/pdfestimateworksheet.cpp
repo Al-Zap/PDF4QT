@@ -24,6 +24,7 @@
 #include "pdfdocument.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfspaces.h"
+#include "pdfpricelist.h"
 #include "pdfxlsxwriter.h"
 
 #include <QDate>
@@ -283,7 +284,10 @@ void PDFEstimateWorksheetHelper::finish(PDFWorksheetTotals& totals, const PDFWor
     totals.overheadProfit = subtotal * result.overheadProfitPercent / 100.0;
     totals.contingency = (subtotal + totals.overheadProfit) * result.contingencyPercent / 100.0;
     totals.bond = (subtotal + totals.overheadProfit + totals.contingency) * result.bondPercent / 100.0;
-    totals.total = subtotal + totals.overheadProfit + totals.contingency + totals.bond;
+
+    // The base bid and the alternates are printed as amounts of money: rounded to cents
+    // each, so the total of the bid is the sum of the printed amounts
+    totals.total = std::round((subtotal + totals.overheadProfit + totals.contingency + totals.bond) * 100.0) / 100.0;
 }
 
 QString PDFEstimateWorksheetHelper::getPartName(const PDFWorksheetResult& result, const QString& alternateId)
@@ -334,6 +338,11 @@ QJsonObject PDFWorksheetExtraLine::toJson() const
     {
         object["placeholder"] = true;
     }
+    if (!laborOfLineId.isEmpty())
+    {
+        object["laborOf"] = laborOfLineId;
+        object["laborPerUnit"] = laborPerUnit;
+    }
     return object;
 }
 
@@ -351,6 +360,8 @@ PDFWorksheetExtraLine PDFWorksheetExtraLine::fromJson(const QJsonObject& object)
     line.alternateId = object["alternate"].toString();
     line.note = object["note"].toString();
     line.placeholder = object["placeholder"].toBool();
+    line.laborOfLineId = object["laborOf"].toString();
+    line.laborPerUnit = line.laborOfLineId.isEmpty() ? 0.0 : PDFEstimateWorksheetHelper::readNumber(object, "laborPerUnit", 0.0);
     return line;
 }
 
@@ -630,6 +641,38 @@ PDFWorksheetExtraLine* PDFEstimateWorksheet::findExtraLine(const QString& id)
     return it != extraLines.end() ? &*it : nullptr;
 }
 
+void PDFEstimateWorksheet::setExtraLineQuantity(const QString& id, PDFReal quantity)
+{
+    PDFWorksheetExtraLine* line = findExtraLine(id);
+    if (!line || !std::isfinite(quantity))
+    {
+        return;
+    }
+
+    if (line->quantity != quantity)
+    {
+        // The typed hours don't follow the item any more
+        line->laborPerUnit = 0.0;
+    }
+    line->quantity = quantity;
+
+    for (PDFWorksheetExtraLine& laborLine : extraLines)
+    {
+        if (laborLine.laborOfLineId == id && laborLine.laborPerUnit > 0.0)
+        {
+            laborLine.quantity = quantity * laborLine.laborPerUnit;
+        }
+    }
+}
+
+void PDFEstimateWorksheet::removeExtraLine(const QString& id)
+{
+    if (!id.isEmpty())
+    {
+        extraLines.erase(std::remove_if(extraLines.begin(), extraLines.end(), [&id](const PDFWorksheetExtraLine& line) { return line.id == id || line.laborOfLineId == id; }), extraLines.end());
+    }
+}
+
 const PDFWorksheetAlternate* PDFEstimateWorksheet::findAlternate(const QString& id) const
 {
     auto it = std::find_if(alternates.cbegin(), alternates.cend(), [&id](const PDFWorksheetAlternate& alternate) { return alternate.id == id; });
@@ -704,6 +747,15 @@ void PDFEstimateWorksheet::setLineState(const PDFEstimate& estimate,
         {
             if (PDFWorksheetExtraLine* line = findExtraLine(row.extraLineId))
             {
+                // The labor of the line goes with it, unless it was moved elsewhere
+                for (PDFWorksheetExtraLine& laborLine : extraLines)
+                {
+                    if (laborLine.laborOfLineId == line->id && laborLine.phase == line->phase && laborLine.alternateId == line->alternateId)
+                    {
+                        laborLine.phase = phase.value_or(line->phase);
+                        laborLine.alternateId = alternateId.value_or(line->alternateId);
+                    }
+                }
                 line->phase = phase.value_or(line->phase);
                 line->alternateId = alternateId.value_or(line->alternateId);
             }
@@ -718,7 +770,11 @@ void PDFEstimateWorksheet::setLineState(const PDFEstimate& estimate,
         PDFWorksheetOverride& lineOverride = getOverride(row.key);
         lineOverride.excluded = excluded.value_or(lineOverride.excluded);
         lineOverride.phase = phase.value_or(lineOverride.phase);
-        lineOverride.alternateId = alternateId.value_or(lineOverride.alternateId);
+        if (!row.rule)
+        {
+            // Lines of the small job rules belong to the whole job, they are always in the base bid
+            lineOverride.alternateId = alternateId.value_or(lineOverride.alternateId);
+        }
     }
 
     if (!laborRowIndices.empty())
@@ -765,6 +821,7 @@ PDFWorksheetResult PDFEstimateWorksheet::calculate(const PDFEstimate& estimate) 
     result.bondPercent = bondPercent;
     result.unreadFiles = estimate.unreadFiles;
     result.multiplePricedRows = estimate.multiplePricedRows;
+    result.unknownLaborFactors = estimate.unknownLaborFactors;
 
     PDFEstimateWorksheet uniqueWorksheet;
     uniqueWorksheet.alternates = alternates;
@@ -777,6 +834,18 @@ PDFWorksheetResult PDFEstimateWorksheet::calculate(const PDFEstimate& estimate) 
     }
 
     auto getAlternateId = [this](const QString& id) { return findAlternate(id) ? id : QString(); };
+
+    // The overrides are found by their keys, a job can have hundreds of them
+    std::map<QString, const PDFWorksheetOverride*> overridesByKey;
+    for (const PDFWorksheetOverride& item : overrides)
+    {
+        overridesByKey.emplace(item.key, &item);
+    }
+    auto getLineOverride = [&overridesByKey](const QString& key) -> const PDFWorksheetOverride*
+    {
+        auto it = overridesByKey.find(key);
+        return it != overridesByKey.end() ? it->second : nullptr;
+    };
 
     // Lines of the takeoff
     std::set<QString> usedKeys;
@@ -809,12 +878,13 @@ PDFWorksheetResult PDFEstimateWorksheet::calculate(const PDFEstimate& estimate) 
         row.priced = line.priced;
         row.note = line.note;
 
-        const PDFWorksheetOverride* lineOverride = findOverride(key);
+        const PDFWorksheetOverride* lineOverride = getLineOverride(key);
         if (!line.priced)
         {
             row.description = line.takeoffLabel;
             row.quantity = line.takeoffQuantity;
             row.takeoffQuantity = line.takeoffQuantity;
+            row.defaultQuantity = line.takeoffQuantity;
             row.unit = line.takeoffUnit;
             row.excluded = lineOverride && lineOverride->excluded;
             if (lineOverride)
@@ -838,18 +908,21 @@ PDFWorksheetResult PDFEstimateWorksheet::calculate(const PDFEstimate& estimate) 
         row.unit = line.unit;
         row.libraryUnitCost = line.unitCost;
         row.unitCost = line.unitCost;
-        row.quantity = line.quantity;
+        row.defaultQuantity = line.quantity;
+        if (isLaborLine && previousItemRowIndex >= 0)
+        {
+            // Labor follows the changed quantity of its item. An item with zero quantity in the
+            // takeoff has no hours to scale, they are computed from the hours per unit.
+            const PDFWorksheetRow& itemRow = result.rows[previousItemRowIndex];
+            row.defaultQuantity = qFuzzyIsNull(itemRow.takeoffQuantity) ? itemRow.quantity * line.laborPerItemUnit : line.quantity * previousItemRatio;
+        }
+        row.quantity = row.defaultQuantity;
 
         if (lineOverride && lineOverride->hasQuantity())
         {
             row.quantity = lineOverride->quantity;
             row.quantityOverridden = true;
             row.takeoffChanged = lineOverride->isTakeoffChanged(line.quantity);
-        }
-        else if (isLaborLine)
-        {
-            // Labor follows the changed quantity of its item
-            row.quantity = line.quantity * previousItemRatio;
         }
 
         if (lineOverride && lineOverride->hasUnitCost())
@@ -861,6 +934,10 @@ PDFWorksheetResult PDFEstimateWorksheet::calculate(const PDFEstimate& estimate) 
 
         const PDFReal ratio = qFuzzyIsNull(line.quantity) ? 1.0 : row.quantity / line.quantity;
         row.laborHours = line.laborHours * ratio;
+        if (qFuzzyIsNull(line.quantity) && line.category == PDFCostCategory::Labor && PDFEstimateWorksheetHelper::isHourUnit(line.unit))
+        {
+            row.laborHours = row.quantity;
+        }
         row.total = row.quantity * row.unitCost;
 
         if (lineOverride)
@@ -922,6 +999,7 @@ PDFWorksheetResult PDFEstimateWorksheet::calculate(const PDFEstimate& estimate) 
         row.category = line.category;
         row.quantity = line.quantity;
         row.takeoffQuantity = line.quantity;
+        row.defaultQuantity = line.quantity;
         row.unit = line.unit;
         row.unitCost = line.unitCost;
         row.libraryUnitCost = line.unitCost;
@@ -934,8 +1012,16 @@ PDFWorksheetResult PDFEstimateWorksheet::calculate(const PDFEstimate& estimate) 
         result.rows.push_back(std::move(row));
     }
 
-    // Scope of the base bid: takeoff labels with their quantities (once for each space)
+    // Scope of the base bid: takeoff labels with their quantities. A row of the takeoff is
+    // counted once, also when more assemblies price it. One label can have more rows (spaces,
+    // sheets measured in different units).
     {
+        using ScopeKey = std::tuple<int, QString, QString, QString>;
+        auto getScopeKey = [](const PDFEstimateLine& line)
+        {
+            return ScopeKey(line.takeoffRowIndex, line.space, line.takeoffLabel, line.takeoffUnit);
+        };
+
         // Quantities changed for the job: when every cost line of the label is changed in the
         // same way (12 fixtures instead of 10), the scope has the changed quantity too. When
         // only some of the lines are changed, the check before sending warns of them.
@@ -944,7 +1030,7 @@ PDFWorksheetResult PDFEstimateWorksheet::calculate(const PDFEstimate& estimate) 
             PDFReal minimum = std::numeric_limits<PDFReal>::infinity();
             PDFReal maximum = -std::numeric_limits<PDFReal>::infinity();
         };
-        std::map<std::tuple<QString, QString, QString>, LabelChange> changes;
+        std::map<ScopeKey, LabelChange> changes;
         for (const PDFWorksheetRow& row : result.rows)
         {
             if (row.estimateLineIndex < 0 || !row.isInBid() || !row.alternateId.isEmpty() || row.takeoffLabel.isEmpty() ||
@@ -953,13 +1039,13 @@ PDFWorksheetResult PDFEstimateWorksheet::calculate(const PDFEstimate& estimate) 
                 continue;
             }
             const PDFEstimateLine& line = estimate.lines[row.estimateLineIndex];
-            LabelChange& change = changes[std::make_tuple(line.space, line.takeoffLabel, line.takeoffUnit)];
+            LabelChange& change = changes[getScopeKey(line)];
             const PDFReal ratio = row.quantity / row.takeoffQuantity;
             change.minimum = qMin(change.minimum, ratio);
             change.maximum = qMax(change.maximum, ratio);
         }
 
-        std::set<std::tuple<QString, QString, QString>> usedLabels;
+        std::set<ScopeKey> usedRows;
         for (const PDFWorksheetRow& row : result.rows)
         {
             if (row.estimateLineIndex < 0 || !row.isInBid() || !row.alternateId.isEmpty() || row.takeoffLabel.isEmpty())
@@ -967,7 +1053,7 @@ PDFWorksheetResult PDFEstimateWorksheet::calculate(const PDFEstimate& estimate) 
                 continue;
             }
             const PDFEstimateLine& line = estimate.lines[row.estimateLineIndex];
-            if (!usedLabels.insert(std::make_tuple(line.space, line.takeoffLabel, line.takeoffUnit)).second)
+            if (!usedRows.insert(getScopeKey(line)).second)
             {
                 continue;
             }
@@ -978,7 +1064,7 @@ PDFWorksheetResult PDFEstimateWorksheet::calculate(const PDFEstimate& estimate) 
                 it = std::prev(result.scopeLines.end());
             }
             PDFReal ratio = 1.0;
-            auto changeIt = changes.find(std::make_tuple(line.space, line.takeoffLabel, line.takeoffUnit));
+            auto changeIt = changes.find(getScopeKey(line));
             if (changeIt != changes.end())
             {
                 const LabelChange& change = changeIt->second;
@@ -1007,6 +1093,7 @@ PDFWorksheetResult PDFEstimateWorksheet::calculate(const PDFEstimate& estimate) 
         row.category = category;
         row.quantity = quantity;
         row.takeoffQuantity = quantity;
+        row.defaultQuantity = quantity;
         row.unit = unit;
         row.unitCost = unitCost;
         row.libraryUnitCost = unitCost;
@@ -1579,6 +1666,10 @@ QString PDFEstimateWorksheet::getGroupName(const PDFWorksheetResult& result, con
     switch (grouping)
     {
         case PDFWorksheetGrouping::Item:
+            if (row.rule)
+            {
+                return PDFTranslationContext::tr("Small Job Rules");
+            }
             return row.isExtraLine() ? PDFTranslationContext::tr("Additional Lines") : row.takeoffLabel;
         case PDFWorksheetGrouping::Space:
             return row.space.isEmpty() ? PDFTranslationContext::tr("(No space)") : PDFSpaces::getDisplayName(row.space);
@@ -1623,7 +1714,7 @@ std::vector<QStringList> PDFEstimateWorksheet::createTable(const PDFWorksheetRes
                                       << (row.priced ? PDFEstimator::getCategoryName(row.category) : PDFTranslationContext::tr("Not Priced"))
                                       << PDFMarkupsList::formatValue(row.quantity)
                                       << row.unit
-                                      << (row.priced ? PDFEstimator::formatCurrency(row.unitCost) : QString())
+                                      << (row.priced ? PDFPriceListImport::formatUnitCost(row.unitCost) : QString())
                                       << (row.isInBid() ? PDFEstimator::formatCurrency(row.total) : QString())
                                       << row.phase
                                       << (row.space.isEmpty() ? QString() : PDFSpaces::getDisplayName(row.space))
@@ -1820,7 +1911,7 @@ QByteArray PDFEstimateWorksheet::createXlsx(const PDFWorksheetResult& result, co
         const int contingencyRow = addValue(PDFTranslationContext::tr("Contingency"), QString("(C%1+C%2)*%3").arg(subtotalRow).arg(overheadRow).arg(contingencyRate), totals.contingency, false);
         const int bondRow = addValue(PDFTranslationContext::tr("Bond"), QString("(C%1+C%2+C%3)*%4").arg(subtotalRow).arg(overheadRow).arg(contingencyRow).arg(bondRate), totals.bond, false);
         return addValue(PDFTranslationContext::tr("Total of %1").arg(partName),
-                        QString("%1(C%2+C%3+C%4+C%5)").arg(sign < 0.0 ? QStringLiteral("-") : QString()).arg(subtotalRow).arg(overheadRow).arg(contingencyRow).arg(bondRow),
+                        QString("%1ROUND(C%2+C%3+C%4+C%5,2)").arg(sign < 0.0 ? QStringLiteral("-") : QString()).arg(subtotalRow).arg(overheadRow).arg(contingencyRow).arg(bondRow),
                         sign * totals.total, true);
     };
 

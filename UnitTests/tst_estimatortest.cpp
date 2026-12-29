@@ -1692,6 +1692,20 @@ void EstimatorTest::jobDetailsInEstimate()
     QVERIFY(view->isExpanded(view->model()->index(1, 0)));
     QVERIFY(window->getSummaryLabel()->text().contains("Bid of this job"));
 
+    // A line of an accepted alternate is in the bid, so it is in the total of the group. A line of an option is not.
+    pdf::PDFPlanSetJob alternateJob = job;
+    alternateJob.worksheet.alternates = { pdf::PDFWorksheetAlternate{ "alternate", "Permit by us", false, true } };
+    alternateJob.worksheet.extraLines.back().alternateId = "alternate";
+    window->getPlanSetWidget()->setJob(alternateJob);
+    window->updateEstimate();
+    QCOMPARE(model->index(1, 4).data().toString(), QString("$500.00"));
+    alternateJob.worksheet.alternates.front().option = true;
+    window->getPlanSetWidget()->setJob(alternateJob);
+    window->updateEstimate();
+    QCOMPARE(model->index(1, 4).data().toString(), QString("$0.00"));
+    window->getPlanSetWidget()->setJob(job);
+    window->updateEstimate();
+
     // Enter on the line opens the job details at it
     QString shownLine;
     int shownColumn = -1;
@@ -1748,6 +1762,13 @@ void EstimatorTest::jobDetailsInEstimate()
     QVERIFY(window->getSummaryLabel()->text().contains("Bid of this job"));
     QVERIFY(window->getSummaryLabel()->text().contains("$1,000,000.00"));
     QVERIFY(window->getSummaryLabel()->text().contains("small job rules"));
+
+    // The Job tab of the plan set shows the same bid, not only the estimate
+    window->getPlanSetWidget()->refresh();
+    window->getPlanSetWidget()->waitForBackgroundWork();
+    QLabel* planSetEstimateLabel = window->getPlanSetWidget()->findChild<QLabel*>("planSetEstimateLabel");
+    QVERIFY(planSetEstimateLabel);
+    QVERIFY2(planSetEstimateLabel->text().contains("Bid: $1,000,000.00"), qPrintable(planSetEstimateLabel->text()));
     library.smallJobRules = pdf::PDFSmallJobRules();
     QVERIFY(pdf::PDFEstimateLibrary::save(library, libraryFileName));
     window->updateEstimate();
