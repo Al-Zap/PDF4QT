@@ -129,7 +129,7 @@ public:
             }
             text += character.character;
         }
-        return text.simplified();
+        return PDFTextFlow::expandLigatures(text.simplified());
     }
 
     static QByteArray toPng(const QImage& image)

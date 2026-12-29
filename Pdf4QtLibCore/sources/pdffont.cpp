@@ -1814,8 +1814,10 @@ void PDFRealizedFontImpl::fillTextSequence(const QByteArray& byteArray, TextSequ
                 // CIDs and CIDToGIDMap refer to the original font program. Once
                 // Unicode or a known collection is available, a missing substitute
                 // glyph must not fall back to an unrelated (possibly invalid) GID.
+                // Ligature letters may be missing in the substitute, the CID is used as for an unknown character.
+                const bool isLigature = character >= QChar(0xFB00) && character <= QChar(0xFB06);
                 if (!glyphIndex && (m_isEmbedded ||
-                    (character.isNull() && getCjkDefaultFontType(font->getCIDSystemInfo()) == ECjkDefaultFontType::Invalid)))
+                    ((character.isNull() || isLigature) && getCjkDefaultFontType(font->getCIDSystemInfo()) == ECjkDefaultFontType::Invalid)))
                 {
                     const std::optional<GID> mappedGlyphIndex = CIDtoGIDmapper->tryMap(cid);
                     if (mappedGlyphIndex && canRenderGlyphIndex(*mappedGlyphIndex, character))
@@ -3841,6 +3843,26 @@ PDFFontCMap PDFFontCMap::createFromData(const QByteArray& data)
                     }
                     return unicodeValue;
                 }
+
+                // Letters of a ligature (one glyph is more letters) are held as the character
+                // of the ligature, the text is split into the letters again, when it is searched
+                // or copied. Other sequences of characters are not supported.
+                static const std::pair<QByteArray, CID> ligatures[] = {
+                    { QByteArray::fromHex("00660066"), 0xFB00 },
+                    { QByteArray::fromHex("00660069"), 0xFB01 },
+                    { QByteArray::fromHex("0066006C"), 0xFB02 },
+                    { QByteArray::fromHex("006600660069"), 0xFB03 },
+                    { QByteArray::fromHex("00660066006C"), 0xFB04 },
+                    { QByteArray::fromHex("00730074"), 0xFB06 }
+                };
+
+                for (const auto& [letters, ligature] : ligatures)
+                {
+                    if (byteArray == letters)
+                    {
+                        return ligature;
+                    }
+                }
             }
 
             return 0;
@@ -3901,7 +3923,8 @@ PDFFontCMap PDFFontCMap::createFromData(const QByteArray& data)
                     else
                     {
                         CID cid = fetchUnicode(token3);
-                        entries.emplace_back(from.first, to.first, qMax(from.second, to.second), cid);
+                        const bool isLigature = cid != 0 && token3.data.toByteArray().size() > 2;
+                        entries.emplace_back(from.first, isLigature ? from.first : to.first, qMax(from.second, to.second), cid);
                     }
                 }
             }

@@ -351,6 +351,7 @@ public:
         SeparateBlocks      = 0x0001, ///< Create flow for each block
         RemoveSoftHyphen    = 0x0002, ///< Removes 'soft hyphen' unicode character from end-of-line (character 0x00AD)
         AddLineBreaks       = 0x0004, ///< Add line break characters to the end of line
+        ExpandLigatures     = 0x0008, ///< Replaces latin ligatures by their letters (for searching and copying of the text), all letters belong to the character of the ligature
     };
     Q_DECLARE_FLAGS(FlowFlags, FlowFlag)
 
@@ -385,6 +386,10 @@ public:
     /// \param flags Flow creation flags
     /// \param pageIndex Page index
     static PDFTextFlows createTextFlows(const PDFTextLayout& layout, FlowFlags flags, PDFInteger pageIndex);
+
+    /// Replaces latin ligatures (single characters ff, fi, fl, ffi, ffl, st) by their letters
+    /// \param text Text
+    static QString expandLigatures(const QString& text);
 
 private:
     /// Returns text selection from index and length. Returned text selection can also

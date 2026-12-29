@@ -1549,7 +1549,7 @@ PDFRedactSearch::Matches PDFRedactSearch::find(const PDFTextLayoutStorage& stora
         return matches;
     }
 
-    PDFFindResults results = storage.find(expression, PDFTextFlow::FlowFlags(PDFTextFlow::SeparateBlocks | PDFTextFlow::RemoveSoftHyphen));
+    PDFFindResults results = storage.find(expression, PDFTextFlow::FlowFlags(PDFTextFlow::SeparateBlocks | PDFTextFlow::RemoveSoftHyphen | PDFTextFlow::ExpandLigatures));
 
     PDFTextLayoutCache cache([&storage](PDFInteger pageIndex) { return storage.getTextLayout(pageIndex); });
 

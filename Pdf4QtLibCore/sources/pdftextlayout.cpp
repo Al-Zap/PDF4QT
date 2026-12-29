@@ -868,7 +868,7 @@ QString PDFTextLayout::getTextFromSelection(PDFTextSelection::iterator itBegin, 
 
     if (itBegin != itEnd)
     {
-        PDFTextFlows flows = PDFTextFlow::createTextFlows(*this, PDFTextFlow::RemoveSoftHyphen, pageIndex);
+        PDFTextFlows flows = PDFTextFlow::createTextFlows(*this, PDFTextFlow::FlowFlags(PDFTextFlow::RemoveSoftHyphen | PDFTextFlow::ExpandLigatures), pageIndex);
         Q_ASSERT(flows.size() < 2);
 
         if (!flows.empty())
@@ -1840,14 +1840,16 @@ PDFFindResults PDFTextLayoutStorage::find(const QString& text, Qt::CaseSensitivi
 {
     PDFFindResults results;
 
+    const QString searchedText = flowFlags.testFlag(PDFTextFlow::ExpandLigatures) ? PDFTextFlow::expandLigatures(text) : text;
+
     QMutex resultsMutex;
-    auto findImpl = [this, flowFlags, caseSensitivity, &results, &resultsMutex, &text](size_t pageIndex)
+    auto findImpl = [this, flowFlags, caseSensitivity, &results, &resultsMutex, &searchedText](size_t pageIndex)
     {
         PDFTextLayout textLayout = getTextLayout(pageIndex);
         PDFTextFlows textFlows = PDFTextFlow::createTextFlows(textLayout, flowFlags, pageIndex);
         for (const PDFTextFlow& textFlow : textFlows)
         {
-            PDFFindResults flowResults = textFlow.find(text, caseSensitivity);
+            PDFFindResults flowResults = textFlow.find(searchedText, caseSensitivity);
 
             // Jakub Melka: Do not lock mutex, if we didn't find anything. In that case, just skip to next flow.
             if (!flowResults.empty())
@@ -1985,6 +1987,12 @@ PDFFindResults PDFTextFlow::find(const QRegularExpression& expression) const
         const int index = match.capturedStart();
         const int length = match.capturedLength();
 
+        if (length == 0)
+        {
+            // Expressions such as \d* match also an empty text, there is nothing to select
+            continue;
+        }
+
         PDFFindResult result;
         result.matched = match.captured();
         result.textSelectionItems = getTextSelectionItems(index, length);
@@ -2005,7 +2013,14 @@ QString PDFTextFlow::getText(const PDFCharacterPointer& begin, const PDFCharacte
     auto itEnd = std::find(m_characterPointers.cbegin(), m_characterPointers.cend(), end);
 
     const std::size_t startIndex = std::distance(m_characterPointers.cbegin(), it);
-    const std::size_t endIndex = std::distance(m_characterPointers.cbegin(), itEnd);
+    std::size_t endIndex = std::distance(m_characterPointers.cbegin(), itEnd);
+
+    // Letters of an expanded ligature have the same pointer
+    while (endIndex + 1 < m_characterPointers.size() && m_characterPointers[endIndex + 1] == end)
+    {
+        ++endIndex;
+    }
+
     if (startIndex <= endIndex)
     {
         return m_text.mid(int(startIndex), int(endIndex - startIndex + 1));
@@ -2020,6 +2035,49 @@ void PDFTextFlow::merge(const PDFTextFlow& next)
     m_boundingBox = m_boundingBox.united(next.m_boundingBox);
     m_characterPointers.insert(m_characterPointers.end(), next.m_characterPointers.cbegin(), next.m_characterPointers.cend());
     m_characterBoundingBoxes.insert(m_characterBoundingBoxes.end(), next.m_characterBoundingBoxes.cbegin(), next.m_characterBoundingBoxes.cend());
+}
+
+QString PDFTextFlow::expandLigatures(const QString& text)
+{
+    QString result;
+    result.reserve(text.size());
+
+    for (const QChar character : text)
+    {
+        switch (character.unicode())
+        {
+            case 0xFB00:
+                result += QLatin1String("ff");
+                break;
+
+            case 0xFB01:
+                result += QLatin1String("fi");
+                break;
+
+            case 0xFB02:
+                result += QLatin1String("fl");
+                break;
+
+            case 0xFB03:
+                result += QLatin1String("ffi");
+                break;
+
+            case 0xFB04:
+                result += QLatin1String("ffl");
+                break;
+
+            case 0xFB05:
+            case 0xFB06:
+                result += QLatin1String("st");
+                break;
+
+            default:
+                result += character;
+                break;
+        }
+    }
+
+    return result;
 }
 
 PDFTextFlows PDFTextFlow::createTextFlows(const PDFTextLayout& layout, FlowFlags flags, PDFInteger pageIndex)
@@ -2070,15 +2128,16 @@ PDFTextFlows PDFTextFlow::createTextFlows(const PDFTextLayout& layout, FlowFlags
                     }
                 }
 
-                currentFlow.m_text += currentCharacter.character;
+                const QString text = flags.testFlag(ExpandLigatures) ? expandLigatures(currentCharacter.character) : QString(currentCharacter.character);
+                currentFlow.m_text += text;
 
                 PDFCharacterPointer pointer;
                 pointer.pageIndex = pageIndex;
                 pointer.blockIndex = textBlockIndex;
                 pointer.lineIndex = textLineIndex;
                 pointer.characterIndex = i;
-                currentFlow.m_characterPointers.emplace_back(qMove(pointer));
-                currentFlow.m_characterBoundingBoxes.emplace_back(currentCharacter.boundingBox.boundingRect());
+                currentFlow.m_characterPointers.insert(currentFlow.m_characterPointers.end(), text.size(), pointer);
+                currentFlow.m_characterBoundingBoxes.insert(currentFlow.m_characterBoundingBoxes.end(), text.size(), currentCharacter.boundingBox.boundingRect());
             }
 
             // Remove soft hyphen, if it is enabled

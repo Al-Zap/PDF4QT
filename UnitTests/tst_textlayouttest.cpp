@@ -64,6 +64,9 @@ private slots:
     void boundingBox();
     void layoutDoesNotHoldCharactersTwice();
     void selectionByRectangle();
+    void ligaturesAreSearchedAndCopiedAsLetters();
+    void ligaturesOfUnicodeMap();
+    void emptyMatchesAreNotResults();
     void storageRoundTrip();
     void storageIsFilledFromMultipleThreads();
     void linesAreDetectedByNearestCharacters();
@@ -176,6 +179,100 @@ void TextLayoutTest::angleGroupsDoNotGrowTransitively()
     // A chain of small angle differences must not merge arbitrarily different
     // writing directions into one horizontal line.
     QCOMPARE(layout.getTextBlocks().size(), size_t(2));
+}
+
+void TextLayoutTest::ligaturesAreSearchedAndCopiedAsLetters()
+{
+    // Word "office!" drawn with the glyph of the ligature ffi
+    const QString text = QString("o") + QChar(0xFB03) + QString("ce!");
+    pdf::PDFTextLayout layout;
+    for (int i = 0; i < text.size(); ++i)
+    {
+        addCharacter(layout, text[i], QPointF(100 + 8 * i, 100), 0);
+    }
+    layout.perform();
+    QCOMPARE(layout.getTextBlocks().size(), size_t(1));
+
+    const pdf::PDFTextSelection selection = layout.selectBlock(0, 0, Qt::yellow);
+    QCOMPARE(layout.getTextFromSelection(selection, 0).trimmed(), QString("office!"));
+
+    // Selection ending by the ligature has all its letters
+    pdf::PDFCharacterPointer start;
+    start.pageIndex = 0;
+    pdf::PDFCharacterPointer end = start;
+    end.characterIndex = 1;
+    pdf::PDFTextSelection partSelection;
+    partSelection.addItems({ pdf::PDFTextSelectionItem(start, end) }, Qt::yellow);
+    partSelection.build();
+    QCOMPARE(layout.getTextFromSelection(partSelection, 0), QString("offi"));
+
+    pdf::PDFTextLayoutStorage storage(1);
+    storage.setTextLayout(0, layout);
+
+    const pdf::PDFTextFlow::FlowFlags flags(pdf::PDFTextFlow::SeparateBlocks | pdf::PDFTextFlow::ExpandLigatures);
+    for (const QString& phrase : { QString("office"), QString("OFFICE"), QString("fic"), QString(QChar(0xFB01)) + QString("ce") })
+    {
+        const pdf::PDFFindResults results = storage.find(phrase, Qt::CaseInsensitive, flags);
+        QCOMPARE(results.size(), size_t(1));
+        QCOMPARE(results.front().textSelectionItems.size(), size_t(1));
+    }
+
+    const pdf::PDFFindResults results = storage.find(QRegularExpression("\\boffice\\b"), flags);
+    QCOMPARE(results.size(), size_t(1));
+    QCOMPARE(results.front().textSelectionItems.front().first.characterIndex, size_t(0));
+    QCOMPARE(results.front().textSelectionItems.front().second.characterIndex, size_t(3));
+
+    // The text read by the other parts of the program has one character for a glyph
+    const pdf::PDFTextFlows flows = pdf::PDFTextFlow::createTextFlows(layout, pdf::PDFTextFlow::SeparateBlocks, 0);
+    QCOMPARE(flows.size(), size_t(1));
+    QCOMPARE(flows.front().getText().trimmed(), text);
+    const pdf::PDFTextFlows expandedFlows = pdf::PDFTextFlow::createTextFlows(layout, flags, 0);
+    QCOMPARE(expandedFlows.front().getText().size(), qsizetype(expandedFlows.front().getBoundingBoxes().size()));
+}
+
+void TextLayoutTest::ligaturesOfUnicodeMap()
+{
+    const pdf::PDFFontCMap map = pdf::PDFFontCMap::createFromData("1 begincodespacerange <0000> <FFFF> endcodespacerange\n"
+                                                                  "3 beginbfchar\n"
+                                                                  "<0001> <0041>\n"
+                                                                  "<0002> <00660069>\n"
+                                                                  "<0003> <006600660069>\n"
+                                                                  "endbfchar\n"
+                                                                  "4 beginbfrange\n"
+                                                                  "<0010> <0010> <0066006C>\n"
+                                                                  "<0011> <0012> [<00660066> <0042>]\n"
+                                                                  "<0020> <0021> <FB01>\n"
+                                                                  "<0030> <0032> <0061>\n"
+                                                                  "endbfrange\n");
+    QVERIFY(map.isValid());
+    QCOMPARE(map.getToUnicode(0x01), QChar('A'));
+    QCOMPARE(map.getToUnicode(0x02), QChar(0xFB01));
+    QCOMPARE(map.getToUnicode(0x03), QChar(0xFB03));
+    QCOMPARE(map.getToUnicode(0x10), QChar(0xFB02));
+    QCOMPARE(map.getToUnicode(0x11), QChar(0xFB00));
+    QCOMPARE(map.getToUnicode(0x12), QChar('B'));
+    QCOMPARE(map.getToUnicode(0x20), QChar(0xFB01));
+    QCOMPARE(map.getToUnicode(0x21), QChar(0xFB02));
+    QCOMPARE(map.getToUnicode(0x32), QChar('c'));
+}
+
+void TextLayoutTest::emptyMatchesAreNotResults()
+{
+    const QString text("LT-12");
+    pdf::PDFTextLayout layout;
+    for (int i = 0; i < text.size(); ++i)
+    {
+        addCharacter(layout, text[i], QPointF(100 + 8 * i, 100), 0);
+    }
+    layout.perform();
+
+    pdf::PDFTextLayoutStorage storage(1);
+    storage.setTextLayout(0, layout);
+
+    // The expression matches also an empty text before each letter
+    const pdf::PDFFindResults results = storage.find(QRegularExpression("\\d*"), pdf::PDFTextFlow::SeparateBlocks);
+    QCOMPARE(results.size(), size_t(1));
+    QCOMPARE(results.front().matched, QString("12"));
 }
 
 void TextLayoutTest::cacheRetainsRecentlyUsedPages()
