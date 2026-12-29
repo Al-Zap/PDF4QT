@@ -3648,7 +3648,7 @@ void PDFPageContentProcessor::operatorTextShowTextString(PDFOperandString text)
 
         // We use simple heuristic to ensure reallocation doesn't occur too often
         textSequence.items.reserve(m_operands.size());
-        realizedFont->fillTextSequence(text.string, textSequence, this);
+        fillTextSequence(realizedFont, text.string, textSequence);
         drawText(realizedFont, textSequence);
     }
     else
@@ -3707,7 +3707,7 @@ void PDFPageContentProcessor::operatorTextShowTextIndividualSpacing()
 
                 case PDFLexicalAnalyzer::TokenType::String:
                 {
-                    realizedFont->fillTextSequence(m_operands[i].data.toByteArray(), textSequence, this);
+                    fillTextSequence(realizedFont, m_operands[i].data.toByteArray(), textSequence);
                     break;
                 }
 
@@ -4057,6 +4057,32 @@ void PDFPageContentProcessor::operatorCompatibilityEnd()
     if (--m_compatibilityBeginEndState < 0)
     {
         throw PDFRendererException(RenderErrorType::Error, PDFTranslationContext::tr("Compatibility operator begin/end mismatch."));
+    }
+}
+
+void PDFPageContentProcessor::fillTextSequence(const PDFRealizedFontPointer& font, const QByteArray& text, TextSequence& textSequence)
+{
+    const size_t firstItem = textSequence.items.size();
+    font->fillTextSequence(text, textSequence, this);
+
+    const FontType fontType = m_graphicState.getTextFont()->getFontType();
+    const PDFReal fontSize = m_graphicState.getTextFontSize();
+    if (fontType == FontType::Type3 || qFuzzyIsNull(fontSize))
+    {
+        return;
+    }
+
+    // Characters without a glyph (for example spaces missing in a subset of the font) are
+    // only advances, but the character and word spacing belongs to them too
+    for (size_t i = firstItem; i < textSequence.items.size(); ++i)
+    {
+        TextSequenceItem& item = textSequence.items[i];
+        if (!item.isCharacter())
+        {
+            const bool isSpace = fontType != FontType::Type0 && item.cid == 32;
+            const PDFReal spacing = m_graphicState.getTextCharacterSpacing() + (isSpace ? m_graphicState.getTextWordSpacing() : 0.0);
+            item.advance -= 1000.0 * spacing / fontSize;
+        }
     }
 }
 

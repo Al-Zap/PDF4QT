@@ -1187,6 +1187,13 @@ private:
     /// \param textSequence Text sequence
     void drawText(const PDFRealizedFontPointer& font, const TextSequence& textSequence);
 
+    /// Appends characters of the string to the text sequence. Advances of the characters
+    /// without a glyph contain also the character and word spacing.
+    /// \param font Realized font
+    /// \param text String operand
+    /// \param textSequence Text sequence
+    void fillTextSequence(const PDFRealizedFontPointer& font, const QByteArray& text, TextSequence& textSequence);
+
     /// Returns realized font
     const PDFRealizedFontPointer& getRealizedFont() { return m_realizedFont.get(this, &PDFPageContentProcessor::getRealizedFontImpl); }
 
