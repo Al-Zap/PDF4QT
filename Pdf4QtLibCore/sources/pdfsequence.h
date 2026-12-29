@@ -176,6 +176,22 @@ public:
     /// \returns Count of the changed tags
     static int renumber(PDFDocumentBuilder* builder, const PDFSequence& sequence);
 
+    /// Gives the next numbers to copies of tags (a copied, pasted or multiplied tag),
+    /// whose number is already used in the document (on the page, if each page starts
+    /// again). A tag with a free number keeps it, so a tag can be moved by cut and
+    /// paste. Copies keep their center, size and rotation. Tags of sequences, which are
+    /// not in the list, are not changed - their style is not known.
+    /// \param builder Builder of the document, the copies are already on their pages
+    /// \param copies Copied annotations (also other annotations than tags) in the order of the numbers
+    /// \param sequences Sequences
+    /// \returns Count of the changed tags
+    static int renumberCopies(PDFDocumentBuilder* builder, const std::vector<PDFObjectReference>& copies, const PDFSequences& sequences);
+
+    /// Gives the next numbers to copies of tags, sequences of the user are loaded from
+    /// their default file (only if there is a tag between the copies).
+    /// \sa renumberCopies
+    static int renumberCopies(PDFDocumentBuilder* builder, const std::vector<PDFObjectReference>& copies);
+
     /// Converts the sequences to JSON
     static QByteArray toJson(const PDFSequences& sequences);
 

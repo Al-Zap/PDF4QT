@@ -107,6 +107,7 @@ private slots:
     void sequenceAnnotationOnRotatedPage();
     void sequenceNextNumber();
     void sequenceRenumber();
+    void sequenceCopies();
     void widgetPlacesSequence();
     void sequenceDialog();
     void clicksOnMoreSheets();
@@ -1361,6 +1362,59 @@ void ToolChestTest::sequenceRenumber()
     // Nothing to renumber
     PDFDocumentBuilder emptyBuilder(&test.document);
     QCOMPARE(PDFSequenceLibrary::renumber(&emptyBuilder, sequence), 0);
+}
+
+void ToolChestTest::sequenceCopies()
+{
+    TestDocument test = createTestDocument();
+    PDFSequence sequence = createPoleSequence();
+
+    PDFDocumentBuilder builder(&test.document);
+    const PDFObjectReference first = PDFSequenceLibrary::createAnnotation(&builder, test.page1, QPointF(100, 100), sequence, 1, "Gremlin", 90);
+    const PDFObjectReference second = PDFSequenceLibrary::createAnnotation(&builder, test.page1, QPointF(200, 100), sequence, 2, "Gremlin");
+    PDFAnnotationManipulator::transformAnnotation(&builder, second, QTransform::fromScale(2.0, 2.0));
+    const PDFDocument original = builder.build();
+    const QSizeF firstSize = PDFSequenceLibrary::findTags(&original, sequence.id).front().rectangle.size();
+    const QSizeF secondSize = PDFSequenceLibrary::findTags(&original, sequence.id).back().rectangle.size();
+
+    // Copies have the next numbers in their order, the original tags keep theirs
+    PDFDocumentBuilder copyBuilder(&original);
+    std::vector<PDFObjectReference> copies = { PDFAnnotationManipulator::copyAnnotation(&copyBuilder, first, test.page1),
+                                               PDFAnnotationManipulator::copyAnnotation(&copyBuilder, second, test.page1),
+                                               PDFAnnotationManipulator::copyAnnotation(&copyBuilder, first, test.page2) };
+    QCOMPARE(PDFSequenceLibrary::renumberCopies(&copyBuilder, copies, { sequence }), 3);
+    const PDFDocument document = writeAndRead(copyBuilder.build());
+    QCOMPARE(getTagLabels(document, sequence.id), QStringList({ "P1", "P2", "P3", "P4", "P5" }));
+
+    // Size, center and rotation are kept
+    const std::vector<PDFSequenceLibrary::Tag> tags = PDFSequenceLibrary::findTags(&document, sequence.id);
+    QVERIFY(qAbs(tags[2].rectangle.width() - firstSize.width()) < 1.0);
+    QVERIFY(qAbs(tags[2].rectangle.center().x() - 100.0) < 0.01);
+    QVERIFY(qAbs(tags[3].rectangle.width() - secondSize.width()) < 2.0);
+    QVERIFY(qAbs(tags[3].rectangle.center().x() - 400.0) < 0.01);
+    const PDFDictionary* dictionary = document.getDictionaryFromObject(document.getObjectByReference(tags[2].annotation));
+    const PDFDictionary* appearance = document.getDictionaryFromObject(dictionary->get("AP"));
+    const PDFObject form = document.getObject(appearance->get("N"));
+    PDFDocumentDataLoaderDecorator loader(&document);
+    const QTransform matrix = loader.readMatrixFromDictionary(form.getStream()->getDictionary(), "Matrix", QTransform());
+    QVERIFY(qAbs(matrix.m11()) < 0.001);
+    QVERIFY(qAbs(matrix.m12() - 1.0) < 0.001);
+
+    // A free number is kept (cut and paste), as well as a number of another sheet, when each sheet starts again
+    PDFDocumentBuilder movedBuilder(&original);
+    PDFObjectReference moved = PDFAnnotationManipulator::copyAnnotation(&movedBuilder, first, test.page2);
+    movedBuilder.removeAnnotation(test.page1, first);
+    QCOMPARE(PDFSequenceLibrary::renumberCopies(&movedBuilder, { moved }, { sequence }), 0);
+
+    PDFDocumentBuilder pageBuilder(&original);
+    moved = PDFAnnotationManipulator::copyAnnotation(&pageBuilder, first, test.page2);
+    sequence.scope = PDFSequence::Scope::Page;
+    QCOMPARE(PDFSequenceLibrary::renumberCopies(&pageBuilder, { moved }, { sequence }), 0);
+
+    // The style of an unknown sequence is not known
+    sequence.scope = PDFSequence::Scope::Document;
+    QCOMPARE(PDFSequenceLibrary::renumberCopies(&pageBuilder, { moved }, { }), 0);
+    QCOMPARE(PDFSequenceLibrary::renumberCopies(&pageBuilder, { moved }, { sequence }), 1);
 }
 
 void ToolChestTest::widgetPlacesSequence()
