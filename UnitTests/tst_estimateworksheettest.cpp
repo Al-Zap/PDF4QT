@@ -30,6 +30,7 @@
 #include "pdfmarkupslistwidget.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfdocumentreader.h"
+#include "pdfdocumenttextflow.h"
 #include "pdfdocumentwriter.h"
 
 #include <QFontDatabase>
@@ -96,6 +97,7 @@ private slots:
     void documentStorage();
     void xlsxWorkbook();
     void proposal();
+    void proposalPages();
     void smallJobRules();
     void smallJobRulesWithAlternates();
     void scopeFollowsWorksheet();
@@ -107,6 +109,7 @@ private slots:
     void dialogRatesJobAlternates();
     void dialogQuoteAndSmallJobs();
     void dialogKeepsChangesAndPlace();
+    void dialogUndo();
     void markupsListWidget();
     void accountingLines();
     void accountingFiles();
@@ -1438,8 +1441,8 @@ void EstimateWorksheetTest::quoteCheck()
     issues = PDFQuoteCheck::check(result, worksheet.job, inputs);
     QVERIFY(!PDFQuoteCheck::hasErrors(issues));
     const QString text = PDFQuoteCheck::getText(issues);
-    QVERIFY2(text.contains("Warning: 2 sheet(s) referenced on the drawings are not in the set"), qPrintable(text));
-    QVERIFY(text.contains("Warning: 1 problem(s) of the plan review are marked on the sheets."));
+    QVERIFY2(text.contains("Warning: The drawings refer to 2 sheet(s) not in the set"), qPrintable(text));
+    QVERIFY(text.contains("Warning: The plan review marked 1 problem(s) on the sheets."));
     QVERIFY(text.contains("Addenda not reviewed: Addendum 1, Addendum 2."));
     QVERIFY(text.contains("1 open question(s): Who supplies the poles?"));
     QVERIFY(text.contains("doesn't name the drawings"));
@@ -1619,6 +1622,72 @@ void EstimateWorksheetTest::quoteCheckOfUnfinishedPrices()
     QVERIFY(issues[0].message.contains("no longer in the takeoff"));
 }
 
+void EstimateWorksheetTest::proposalPages()
+{
+    // However long the proposal is, no heading stays alone at the bottom of a page and the
+    // signatures are on one page
+    const PDFEstimate estimate = createEstimate(createLibrary());
+    PDFEstimateWorksheet worksheet;
+    worksheet.job.projectName = "Devon Park";
+    worksheet.job.company = "Site Lighting LLC";
+    worksheet.job.estimator = "Pat Estimator";
+    worksheet.job.exclusions = "Bonds";
+    worksheet.job.assumptions = "Normal hours.";
+    worksheet.job.terms = "Net 30.";
+    const PDFWorksheetResult result = worksheet.calculate(estimate);
+
+    const QString fileName = m_temporaryDirectory.filePath("pages.pdf");
+    const QStringList headings = { "Exclusions", "Assumptions", "Terms and Conditions" };
+    int movedCount = 0;
+    QStringList lastPages;
+    for (int lines = 16; lines < 46; ++lines)
+    {
+        QStringList inclusions;
+        for (int i = 0; i < lines; ++i)
+        {
+            inclusions << QString("Item %1").arg(i);
+        }
+        worksheet.job.inclusions = inclusions.join('\n');
+        QString errorMessage;
+        QVERIFY2(PDFEstimateWorksheet::writeProposal(fileName, result, worksheet.job, QDate(2026, 12, 15), &errorMessage), qPrintable(errorMessage));
+
+        PDFDocumentReader reader(nullptr, nullptr, true, false);
+        const PDFDocument document = reader.readFromFile(fileName);
+        QCOMPARE(reader.getReadingResult(), PDFDocumentReader::Result::OK);
+
+        // Lines of the pages without the numbers of the pages
+        QList<QStringList> pages;
+        PDFDocumentTextFlowFactory factory;
+        const PDFDocumentTextFlow flow = factory.create(&document, PDFDocumentTextFlowFactory::Algorithm::Layout);
+        for (const PDFDocumentTextFlow::Item& item : flow.getItems())
+        {
+            if (!item.isText())
+            {
+                continue;
+            }
+            pages.resize(qMax(pages.size(), qsizetype(item.pageIndex) + 1));
+            for (const QString& text : item.text.split('\n', Qt::SkipEmptyParts))
+            {
+                if (text.trimmed() != QString::number(item.pageIndex + 1))
+                {
+                    pages[item.pageIndex] << text.trimmed();
+                }
+            }
+        }
+        QVERIFY(pages.size() <= 2);
+        for (const QStringList& page : pages)
+        {
+            const QString text = page.join('\n');
+            QVERIFY(!page.isEmpty());
+            QVERIFY2(!headings.contains(page.back()), qPrintable(QString("%1: %2").arg(lines).arg(text)));
+            QCOMPARE(text.contains("Respectfully submitted"), text.contains("Accepted by"));
+        }
+        lastPages << pages.back().join('/');
+        movedCount += pages.size() == 2 && pages.back().front().startsWith("Respectfully submitted") ? 1 : 0;
+    }
+    QVERIFY2(movedCount > 0, qPrintable(lastPages.join('|')));
+}
+
 void EstimateWorksheetTest::proposal()
 {
     const PDFEstimateLibrary library = createLibrary();
@@ -1642,7 +1711,18 @@ void EstimateWorksheetTest::proposal()
     QVERIFY(html.contains("Owner restoration (deduct)"));
     QVERIFY(html.contains(PDFEstimator::formatCurrency(result.base.total)));
     QVERIFY(html.contains("Material"));
-    QVERIFY(html.contains("valid for 30 days"));
+    QVERIFY(html.contains("valid for 30 day(s)"));
+
+    // The text for QuickBooks has the scope and the inclusions of the job too
+    const QString quoteText = PDFEstimateWorksheet::createQuoteText(result, worksheet.job);
+    QVERIFY(quoteText.contains("\nSite lighting per sheets E1-E3.\t"));
+    QVERIFY(quoteText.contains("\nIncluded: Poles and bases\t\nIncluded: Fixtures\t\n"));
+
+    // The address of a client without a name does not start with an empty line
+    PDFWorksheetJob addressJob = worksheet.job;
+    addressJob.client.clear();
+    addressJob.clientAddress = "12 Elm St.\nDover";
+    QVERIFY(PDFEstimateWorksheet::createProposalHtml(result, addressJob, QDate(2026, 12, 15)).contains("<p>12 Elm St."));
 
     const QString fileName = m_temporaryDirectory.filePath("proposal.pdf");
     QString errorMessage;
@@ -1765,6 +1845,78 @@ void EstimateWorksheetTest::dialogEdits()
 
     QLabel* totalLabel = dialog.findChild<QLabel*>("worksheetTotalLabel");
     QVERIFY(totalLabel->text().contains("Base bid"));
+}
+
+void EstimateWorksheetTest::dialogUndo()
+{
+    const PDFEstimateLibrary library = createLibrary();
+    const PDFEstimate estimate = createEstimate(library);
+    pdfviewer::PDFEstimateWorksheetDialog dialog(estimate, PDFEstimateWorksheet(), library, nullptr);
+    dialog.resize(1000, 520);
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    QPushButton* undoButton = dialog.findChild<QPushButton*>("worksheetUndoButton");
+    QPushButton* redoButton = dialog.findChild<QPushButton*>("worksheetRedoButton");
+    QVERIFY(undoButton && redoButton);
+    QVERIFY(!undoButton->isEnabled());
+    QVERIFY(!redoButton->isEnabled());
+    const PDFReal total = dialog.getResult().total;
+
+    // A line left out of the bid by a click into its check box
+    const int trencher = findRow(dialog.getResult(), "Trencher");
+    QVERIFY(dialog.selectRow(dialog.getResult().rows[trencher].estimateLineIndex));
+    const QModelIndex index = dialog.getView()->currentIndex();
+    QVERIFY(dialog.getView()->model()->setData(index.siblingAtColumn(0), Qt::Unchecked, Qt::CheckStateRole));
+    QTRY_VERIFY(dialog.getResult().total < total);
+    QVERIFY(dialog.canUndo());
+    QVERIFY(dialog.isModified());
+
+    // Ctrl + Z in the worksheet
+    dialog.getView()->setFocus();
+    QTest::keyClick(dialog.getView(), Qt::Key_Z, Qt::ControlModifier);
+    QTRY_COMPARE(dialog.getResult().total, total);
+    QVERIFY(!dialog.canUndo());
+    QVERIFY(!dialog.isModified());
+    QTest::keyClick(dialog.getView(), Qt::Key_Y, Qt::ControlModifier);
+    QTRY_VERIFY(dialog.getResult().total < total);
+    dialog.undo();
+    QCOMPARE(dialog.getResult().total, total);
+
+    // A rate: more steps of one box are one change, the texts of the job typed meanwhile stay
+    QDoubleSpinBox* contingency = dialog.findChild<QDoubleSpinBox*>("worksheetContingencySpinBox");
+    QLineEdit* client = dialog.findChild<QLineEdit*>("worksheetClientEdit");
+    QVERIFY(contingency && client);
+    contingency->setValue(1.0);
+    contingency->setValue(12.0);
+    QVERIFY(dialog.getResult().total > total);
+    client->setText("Keystone Builders");
+    dialog.undo();
+    QCOMPARE(dialog.getResult().total, total);
+    QCOMPARE(contingency->value(), 0.0);
+    QCOMPARE(client->text(), QString("Keystone Builders"));
+    QVERIFY(!dialog.canUndo());
+    dialog.redo();
+    QCOMPARE(contingency->value(), 12.0);
+
+    // The wheel over a rate without the focus changes nothing
+    client->setFocus();
+    QWheelEvent wheelEvent(QPointF(5, 5), contingency->mapToGlobal(QPointF(5, 5)), QPoint(), QPoint(0, 120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(contingency, &wheelEvent);
+    QCOMPARE(contingency->value(), 12.0);
+
+    // A text instead of a number is told, not swallowed
+    QVERIFY(dialog.getMessageLabel()->isHidden());
+    const int row = findRow(dialog.getResult(), "Trencher");
+    QVERIFY(dialog.selectRow(dialog.getResult().rows[row].estimateLineIndex));
+    const PDFReal quantity = dialog.getResult().rows[row].quantity;
+    QVERIFY(dialog.getView()->model()->setData(dialog.getView()->currentIndex().siblingAtColumn(pdfviewer::PDFEstimateWorksheetDialog::QuantityColumn), QString("1o0"), Qt::EditRole));
+    QTRY_VERIFY(!dialog.getMessageLabel()->isHidden());
+    QVERIFY(dialog.getMessageLabel()->text().contains("'1o0' is not a number"));
+    QCOMPARE(dialog.getResult().rows[findRow(dialog.getResult(), "Trencher")].quantity, quantity);
+
+    // ... until the next change
+    contingency->setValue(5.0);
+    QVERIFY(dialog.getMessageLabel()->isHidden());
 }
 
 void EstimateWorksheetTest::dialogKeepsChangesAndPlace()
@@ -1990,8 +2142,26 @@ void EstimateWorksheetTest::dialogQuoteAndSmallJobs()
     QVERIFY(text.contains("(4) A1\t"));
     QVERIFY(text.contains(QString("Excluded: Permits\t%1").arg(PDFEstimator::formatCurrency(0.0))));
     QVERIFY(text.contains("Based on drawings E-101, revision B.\t"));
-    dialog.findChild<QPushButton*>("worksheetCopyQuoteTextButton")->click();
-    QCOMPARE(QGuiApplication::clipboard()->text(), text);
+
+    // The text is a quote as the proposal: what the check found is shown before it is copied
+    PDFQuoteCheckIssues issues = dialog.checkQuote();
+    QVERIFY(!issues.empty());
+    for (const QMessageBox::StandardButton button : { QMessageBox::No, QMessageBox::Yes })
+    {
+        QGuiApplication::clipboard()->setText("Before");
+        QString question;
+        QTimer::singleShot(0, &dialog, [&question, button]()
+        {
+            if (QMessageBox* messageBox = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+            {
+                question = messageBox->text();
+                messageBox->button(button)->click();
+            }
+        });
+        dialog.findChild<QPushButton*>("worksheetCopyQuoteTextButton")->click();
+        QVERIFY2(question.contains(issues[0].message), qPrintable(question));
+        QCOMPARE(QGuiApplication::clipboard()->text(), button == QMessageBox::Yes ? text : QString("Before"));
+    }
 
     dialog.setNotToExceed("Trench", 120.0);
     QCOMPARE(dialog.getWorksheet().notToExceed.at("Trench"), 120.0);
@@ -2463,6 +2633,17 @@ void EstimateWorksheetTest::accountingFiles()
     QCOMPARE(file.readAll(), PDFAccountingExport::createFile(result, job, settings));
     QVERIFY(!PDFAccountingExport::writeFile(m_temporaryDirectory.filePath("missing/estimate.iif"), result, job, settings, &errorMessage));
     QVERIFY(!errorMessage.isEmpty());
+
+    // The estimate without the amounts of a plan, which can't be read, is not exported; the list of the items is
+    PDFWorksheetResult incompleteResult = result;
+    incompleteResult.unreadFiles << "E-102.pdf";
+    const QString incompleteFileName = m_temporaryDirectory.filePath("incomplete.iif");
+    QVERIFY(!PDFAccountingExport::writeFile(incompleteFileName, incompleteResult, job, settings, &errorMessage));
+    QVERIFY(errorMessage.contains("E-102.pdf"));
+    QVERIFY(!QFile::exists(incompleteFileName));
+    PDFAccountingExportSettings itemsSettings = settings;
+    itemsSettings.format = PDFAccountingFormat::QuickBooksOnlineItems;
+    QVERIFY(PDFAccountingExport::writeFile(m_temporaryDirectory.filePath("items.csv"), incompleteResult, job, itemsSettings, &errorMessage));
 
     for (int i = 0; i < int(PDFAccountingFormat::LastFormat); ++i)
     {

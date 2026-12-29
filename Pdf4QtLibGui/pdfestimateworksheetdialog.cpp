@@ -26,6 +26,10 @@
 #include "pdfspaces.h"
 
 #include <QDate>
+#include <QAction>
+#include <QSettings>
+#include <QKeySequence>
+#include <QAbstractSpinBox>
 #include <QDir>
 #include <QClipboard>
 #include <QGuiApplication>
@@ -41,12 +45,10 @@
 #include <QTextEdit>
 #include <QTreeView>
 #include <QTabWidget>
-#include <QFileDialog>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QKeyEvent>
-#include <QFileInfo>
 #include <QScrollBar>
 #include <QMessageBox>
 #include <QPushButton>
@@ -153,14 +155,55 @@ PDFEstimateWorksheetDialog::PDFEstimateWorksheetDialog(pdf::PDFEstimate estimate
     connect(buttonBox, &QDialogButtonBox::accepted, this, &PDFEstimateWorksheetDialog::accept);
     connect(buttonBox, &QDialogButtonBox::rejected, this, &PDFEstimateWorksheetDialog::reject);
 
+    // The undo waits for the text typed in a cell, which is applied after the cell is left
+    m_undoButton = new QPushButton(tr("Undo"), this);
+    m_undoButton->setObjectName("worksheetUndoButton");
+    m_undoButton->setAutoDefault(false);
+    m_undoButton->setToolTip(tr("Undo the last change of the lines, rates or alternates (Ctrl+Z in the worksheet)"));
+    connect(m_undoButton, &QPushButton::clicked, this, [this]() { QTimer::singleShot(0, this, &PDFEstimateWorksheetDialog::undo); });
+    m_redoButton = new QPushButton(tr("Redo"), this);
+    m_redoButton->setObjectName("worksheetRedoButton");
+    m_redoButton->setAutoDefault(false);
+    m_redoButton->setToolTip(tr("Do the undone change again (Ctrl+Y in the worksheet)"));
+    connect(m_redoButton, &QPushButton::clicked, this, [this]() { QTimer::singleShot(0, this, &PDFEstimateWorksheetDialog::redo); });
+
+    // The keys work on the worksheet only, the texts of the job have their own undo
+    auto addUndoAction = [this](const QList<QKeySequence>& shortcuts, QPushButton* button)
+    {
+        QAction* action = new QAction(button->text(), m_view);
+        action->setShortcuts(shortcuts);
+        action->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+        connect(action, &QAction::triggered, button, &QPushButton::click);
+        m_view->addAction(action);
+    };
+    addUndoAction({ QKeySequence(Qt::CTRL | Qt::Key_Z) }, m_undoButton);
+    addUndoAction({ QKeySequence(Qt::CTRL | Qt::Key_Y), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Z) }, m_redoButton);
+
+    QHBoxLayout* buttonsLayout = new QHBoxLayout();
+    buttonsLayout->addWidget(m_undoButton);
+    buttonsLayout->addWidget(m_redoButton);
+    buttonsLayout->addWidget(buttonBox, 1);
+
     QVBoxLayout* layout = new QVBoxLayout(this);
     layout->addWidget(tabWidget, 1);
-    layout->addWidget(buttonBox);
+    layout->addLayout(buttonsLayout);
+
+    // The mouse wheel over a rate must not change the bid
+    for (QAbstractSpinBox* spinBox : findChildren<QAbstractSpinBox*>())
+    {
+        pdf::PDFWidgetUtils::ignoreWheelWithoutFocus(spinBox);
+    }
+    pdf::PDFWidgetUtils::ignoreWheelWithoutFocus(m_groupingComboBox);
 
     m_worksheet.makeAlternateNamesUnique();
     loadRates();
     recalculate();
     resize(pdf::PDFWidgetUtils::scaleDPI(this, QSize(1100, 640)));
+    const QByteArray geometry = QSettings().value("JobDetails/geometry").toByteArray();
+    if (!geometry.isEmpty())
+    {
+        restoreGeometry(geometry);
+    }
 
     // Changes of the job details are compared with the worksheet as it was opened
     m_originalWorksheet = getWorksheet();
@@ -241,9 +284,20 @@ void PDFEstimateWorksheetDialog::createWorksheetPage(QTabWidget* tabWidget)
     m_totalLabel->setObjectName("worksheetTotalLabel");
     m_totalLabel->setWordWrap(true);
 
+    // What was wrong with the last typed value
+    m_messageLabel = new QLabel(page);
+    m_messageLabel->setObjectName("worksheetMessageLabel");
+    m_messageLabel->setWordWrap(true);
+    m_messageLabel->setTextFormat(Qt::PlainText);
+    QPalette messagePalette = m_messageLabel->palette();
+    messagePalette.setColor(QPalette::WindowText, QColor(198, 40, 40));
+    m_messageLabel->setPalette(messagePalette);
+    m_messageLabel->hide();
+
     QVBoxLayout* layout = new QVBoxLayout(page);
     layout->addLayout(toolbarLayout);
     layout->addWidget(m_view, 1);
+    layout->addWidget(m_messageLabel);
     layout->addWidget(m_totalLabel);
 
     tabWidget->addTab(page, tr("Worksheet"));
@@ -260,7 +314,7 @@ void PDFEstimateWorksheetDialog::createMarkupsPage(QTabWidget* tabWidget)
         spinBox->setRange(0.0, 1000.0);
         spinBox->setDecimals(2);
         spinBox->setSuffix(QStringLiteral(" %"));
-        connect(spinBox, &QDoubleSpinBox::valueChanged, this, [this]() { if (!m_updating) { saveRates(); recalculate(); } });
+        connect(spinBox, &QDoubleSpinBox::valueChanged, this, [this, spinBox]() { if (!m_updating) { m_undoSource = spinBox; saveRates(); recalculate(); m_undoSource = nullptr; } });
         return spinBox;
     };
 
@@ -289,7 +343,7 @@ void PDFEstimateWorksheetDialog::createMarkupsPage(QTabWidget* tabWidget)
     m_mobilizationsSpinBox->setEnabled(rules.mobilizationCharge > 0.0);
     m_mobilizationsSpinBox->setToolTip(rules.mobilizationCharge > 0.0 ? tr("Each extra mobilization adds %1 (small job rules of the price library)").arg(pdf::PDFEstimator::formatCurrency(rules.mobilizationCharge))
                                                                       : tr("Set the charge of an extra mobilization in the price library (Quote && Small Jobs)"));
-    connect(m_mobilizationsSpinBox, &QSpinBox::valueChanged, this, [this](int value) { if (!m_updating) { m_worksheet.extraMobilizations = value; recalculate(); } });
+    connect(m_mobilizationsSpinBox, &QSpinBox::valueChanged, this, [this](int value) { if (!m_updating) { m_undoSource = m_mobilizationsSpinBox; m_worksheet.extraMobilizations = value; recalculate(); m_undoSource = nullptr; } });
     ratesLayout->addRow(tr("Extra mobilizations:"), m_mobilizationsSpinBox);
 
     QLabel* ratesNote = new QLabel(tr("Order of the bid: cost + markups of the categories + tax on the material = subtotal; overhead and profit on the subtotal; "
@@ -414,6 +468,7 @@ void PDFEstimateWorksheetDialog::createJobPage(QTabWidget* tabWidget)
     m_companyAddressEdit = createTextEdit("worksheetCompanyAddressEdit", job.companyAddress, 2);
     m_estimatorEdit = createLineEdit("worksheetEstimatorEdit", job.estimator);
     m_bidDateEdit = createLineEdit("worksheetBidDateEdit", job.bidDate);
+    m_bidDateEdit->setPlaceholderText(tr("e.g. %1 - also the due date in the bid log").arg(QDate::currentDate().addDays(14).toString(QStringLiteral("M/d/yyyy"))));
     m_scopeEdit = createTextEdit("worksheetScopeEdit", job.scope, 4);
     m_inclusionsEdit = createTextEdit("worksheetInclusionsEdit", job.inclusions, 4);
     m_exclusionsEdit = createTextEdit("worksheetExclusionsEdit", job.exclusions, 4);
@@ -560,12 +615,20 @@ void PDFEstimateWorksheetDialog::createSummaryPage(QTabWidget* tabWidget)
     QPushButton* quoteTextButton = new QPushButton(tr("Copy Quote Text"), page);
     quoteTextButton->setObjectName("worksheetCopyQuoteTextButton");
     quoteTextButton->setToolTip(tr("Copies the quote as lines of a description and an amount (tab separated) to paste into an estimate of QuickBooks: "
-                                   "the lump sum, the scope, options and alternates (not added into the total), exclusions at $0.00 and the assumptions"));
+                                   "the lump sum, the scope, options and alternates (not added into the total), inclusions, exclusions at $0.00 and the assumptions"));
     connect(quoteTextButton, &QPushButton::clicked, this, [this]()
     {
         if (!m_result.isFinalQuoteAllowed())
         {
             QMessageBox::warning(this, tr("Copy Quote Text"), m_result.getFinalQuoteError());
+            return;
+        }
+
+        // The text goes to the customer as the proposal does, so it is checked as well
+        const pdf::PDFQuoteCheckIssues issues = checkQuote();
+        if (!issues.empty() &&
+            QMessageBox::question(this, tr("Copy Quote Text"), tr("%1\n\nCopy the quote text anyway?").arg(pdf::PDFQuoteCheck::getText(issues))) != QMessageBox::Yes)
+        {
             return;
         }
         QGuiApplication::clipboard()->setText(getQuoteText());
@@ -617,6 +680,12 @@ void PDFEstimateWorksheetDialog::reject()
     }
 
     BaseClass::reject();
+}
+
+void PDFEstimateWorksheetDialog::done(int result)
+{
+    QSettings().setValue("JobDetails/geometry", saveGeometry());
+    BaseClass::done(result);
 }
 
 void PDFEstimateWorksheetDialog::keyPressEvent(QKeyEvent* event)
@@ -899,6 +968,80 @@ void PDFEstimateWorksheetDialog::recalculate()
     updateView();
     updateAlternates();
     updateSummary();
+    m_messageLabel->hide();
+    addUndoState();
+}
+
+void PDFEstimateWorksheetDialog::addUndoState()
+{
+    pdf::PDFEstimateWorksheet state = m_worksheet;
+    state.job = pdf::PDFWorksheetJob();
+    if (m_undoStates.empty())
+    {
+        m_undoStates.push_back(std::move(state));
+    }
+    else if (!(m_undoStates[m_undoIndex] == state))
+    {
+        if (m_undoSource && m_undoSource == m_lastUndoSource && !canRedo() && canUndo())
+        {
+            // Steps of one spin box are one change
+            m_undoStates[m_undoIndex] = std::move(state);
+        }
+        else
+        {
+            m_undoStates.resize(m_undoIndex + 1);
+            m_undoStates.push_back(std::move(state));
+            if (m_undoStates.size() > MAX_UNDO_STEPS + 1)
+            {
+                m_undoStates.erase(m_undoStates.begin());
+            }
+            m_undoIndex = m_undoStates.size() - 1;
+        }
+        m_lastUndoSource = m_undoSource;
+    }
+    updateUndoButtons();
+}
+
+void PDFEstimateWorksheetDialog::restoreUndoState(size_t index)
+{
+    // The texts of the job typed meanwhile stay
+    pdf::PDFWorksheetJob job = m_worksheet.job;
+    m_undoIndex = index;
+    m_lastUndoSource = nullptr;
+    m_worksheet = m_undoStates[index];
+    m_worksheet.job = std::move(job);
+    loadRates();
+    recalculate();
+}
+
+void PDFEstimateWorksheetDialog::updateUndoButtons()
+{
+    m_undoButton->setEnabled(canUndo());
+    m_redoButton->setEnabled(canRedo());
+}
+
+void PDFEstimateWorksheetDialog::undo()
+{
+    if (canUndo())
+    {
+        restoreUndoState(m_undoIndex - 1);
+    }
+}
+
+void PDFEstimateWorksheetDialog::redo()
+{
+    if (canRedo())
+    {
+        restoreUndoState(m_undoIndex + 1);
+    }
+}
+
+void PDFEstimateWorksheetDialog::showInvalidNumber(const QString& text)
+{
+    // The old value is shown again in the cell
+    recalculate();
+    m_messageLabel->setText(tr("'%1' is not a number, so the old value was kept. Type a number such as 12, 12.5 or 1,250.").arg(text.trimmed()));
+    m_messageLabel->show();
 }
 
 QString PDFEstimateWorksheetDialog::getAlternateName(const QString& id) const
@@ -1416,7 +1559,7 @@ void PDFEstimateWorksheetDialog::onItemChanged(QStandardItem* item)
                 }
                 else
                 {
-                    recalculate();
+                    showInvalidNumber(text);
                 }
                 break;
             case UnitColumn:
@@ -1437,7 +1580,7 @@ void PDFEstimateWorksheetDialog::onItemChanged(QStandardItem* item)
                 }
                 else
                 {
-                    recalculate();
+                    showInvalidNumber(text);
                 }
                 break;
             case PhaseColumn:
@@ -1728,14 +1871,10 @@ QString PDFEstimateWorksheetDialog::getDefaultExportFileName(const QString& suff
 
 void PDFEstimateWorksheetDialog::onExportXlsx()
 {
-    QString fileName = QFileDialog::getSaveFileName(this, tr("Export Worksheet to Excel"), getDefaultExportFileName(tr(" Bid") + QStringLiteral(".xlsx")), tr("Excel Workbook (*.xlsx)"));
+    const QString fileName = pdf::PDFWidgetUtils::getSaveFileName(this, tr("Export Worksheet to Excel"), getDefaultExportFileName(tr(" Bid") + QStringLiteral(".xlsx")), tr("Excel Workbook (*.xlsx)"), { QStringLiteral("xlsx") });
     if (fileName.isEmpty())
     {
         return;
-    }
-    if (QFileInfo(fileName).suffix().isEmpty())
-    {
-        fileName += QStringLiteral(".xlsx");
     }
 
     QString errorMessage;
@@ -1770,14 +1909,10 @@ void PDFEstimateWorksheetDialog::onExportProposal()
         }
     }
 
-    QString fileName = QFileDialog::getSaveFileName(this, tr("Proposal Letter"), getDefaultExportFileName(tr(" Proposal") + QStringLiteral(".pdf")), tr("Portable Document Format (*.pdf)"));
+    const QString fileName = pdf::PDFWidgetUtils::getSaveFileName(this, tr("Proposal Letter"), getDefaultExportFileName(tr(" Proposal") + QStringLiteral(".pdf")), tr("Portable Document Format (*.pdf)"), { QStringLiteral("pdf") });
     if (fileName.isEmpty())
     {
         return;
-    }
-    if (QFileInfo(fileName).suffix().isEmpty())
-    {
-        fileName += QStringLiteral(".pdf");
     }
 
     QString errorMessage;

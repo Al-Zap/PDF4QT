@@ -98,11 +98,12 @@ public:
     static constexpr int DEFAULT_PRICE_AGE_DAYS = 30;
 
     /// Returns the material of the bid: rows of the worksheet in the bid (base bid,
-    /// alternates and options; excluded rows, rows without a price and the lines of the
-    /// small job rules are left out) of the material category, summed by the cost item,
-    /// with the catalog number, supplier and current price of the price library. Lines
-    /// typed in the job details are summed by their description and unit. The lines are
-    /// in the natural order of their descriptions.
+    /// add alternates and options; excluded rows, rows without a price, rows of the deduct
+    /// alternates and the lines of the small job rules are left out) of the material category,
+    /// summed by the cost item, with the catalog number, supplier and current price of the
+    /// price library. Lines typed in the job details are the cost item of the same name and
+    /// unit, otherwise they are summed by their description and unit. The lines are in the
+    /// natural order of their descriptions.
     /// \param bid Computed worksheet of the job
     /// \param estimate Estimate, which the worksheet was computed from
     /// \param library Price library

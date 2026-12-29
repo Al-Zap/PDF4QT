@@ -94,6 +94,21 @@ public:
     /// Asks to keep the changes, when there are any (Escape, Cancel, close button)
     virtual void reject() override;
 
+    /// Remembers the size of the window
+    virtual void done(int result) override;
+
+    /// Undo and redo of the changes of the lines, rates and alternates. The texts of the job
+    /// have the undo of their edits.
+    bool canUndo() const { return m_undoIndex > 0; }
+    bool canRedo() const { return m_undoIndex + 1 < m_undoStates.size(); }
+    void undo();
+    void redo();
+
+    /// Maximal count of the changes, which can be undone
+    static constexpr size_t MAX_UNDO_STEPS = 200;
+
+    QLabel* getMessageLabel() const { return m_messageLabel; }
+
     const pdf::PDFWorksheetResult& getResult() const { return m_result; }
 
     QTreeView* getView() const { return m_view; }
@@ -176,6 +191,10 @@ private:
     void createSummaryPage(QTabWidget* tabWidget);
 
     void recalculate();
+    void addUndoState();
+    void restoreUndoState(size_t index);
+    void updateUndoButtons();
+    void showInvalidNumber(const QString& text);
     void updateView();
     void updateAlternates();
     void updateSummary();
@@ -204,6 +223,10 @@ private:
     pdf::PDFEstimate m_estimate;
     pdf::PDFEstimateWorksheet m_worksheet;
     pdf::PDFEstimateWorksheet m_originalWorksheet;  ///< Worksheet as the dialog was opened
+    std::vector<pdf::PDFEstimateWorksheet> m_undoStates;    ///< Worksheets without the texts of the job, the first one is the opened one
+    size_t m_undoIndex = 0;                         ///< Index of the shown state
+    const QObject* m_undoSource = nullptr;          ///< Rate, which is being changed (nullptr for the other changes)
+    const QObject* m_lastUndoSource = nullptr;      ///< Rate changed by the last state, its next steps are the same change
     pdf::PDFEstimateLibrary m_library;
     pdf::PDFWorksheetResult m_result;
     pdf::PDFWorksheetGrouping m_grouping = pdf::PDFWorksheetGrouping::Item;
@@ -214,6 +237,9 @@ private:
     QTreeView* m_view = nullptr;
     QStandardItemModel* m_model = nullptr;
     QLabel* m_totalLabel = nullptr;
+    QLabel* m_messageLabel = nullptr;
+    QPushButton* m_undoButton = nullptr;
+    QPushButton* m_redoButton = nullptr;
 
     std::array<QDoubleSpinBox*, size_t(pdf::PDFCostCategory::LastCategory)> m_categoryMarkupSpinBoxes = { };
     QDoubleSpinBox* m_taxSpinBox = nullptr;

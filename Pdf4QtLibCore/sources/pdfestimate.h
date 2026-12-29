@@ -584,6 +584,9 @@ public:
     /// Formats the labor hours per one unit (4 decimals at most, 0.035 hr per foot is not 0.04)
     static QString formatLaborUnit(PDFReal hours);
 
+    /// Formats the rate in percent (4 decimals at most, a sales tax of 8.875 % is not 8.88 %)
+    static QString formatPercent(PDFReal percent);
+
     /// Returns the price of one unit of the assembly for the lists of the assemblies ($6.27 / ft), a price
     /// without the components given by formulas is the lowest one (from $6.27 / ft)
     static QString formatUnitPrice(const PDFEstimateLibrary& library, const PDFAssembly& assembly);
