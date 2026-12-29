@@ -23,8 +23,10 @@
 #include "pdftypicalmultipliers.h"
 #include "pdfdocument.h"
 #include "pdfdocumentbuilder.h"
+#include "pdftakeoffitems.h"
 
 #include <algorithm>
+#include <set>
 
 namespace pdf
 {
@@ -288,6 +290,44 @@ void PDFTypicalMultipliers::setItemMultiplier(PDFDocumentBuilder* builder, const
     }
 
     PDFTypicalMultipliersHelper::writeItems(builder, items);
+}
+
+void PDFTypicalMultipliers::mergeItemMultipliers(PDFDocumentBuilder* target, const PDFObjectStorage* source)
+{
+    const std::vector<ItemMultiplier> sourceItems = PDFTypicalMultipliersHelper::readItems(source);
+    if (sourceItems.empty())
+    {
+        return;
+    }
+
+    // Items of the target document: with a multiplier, or used by the markups (once)
+    std::vector<ItemMultiplier> items = PDFTypicalMultipliersHelper::readItems(target->getStorage());
+    std::set<QString> usedIds;
+    for (const ItemMultiplier& item : items)
+    {
+        usedIds.insert(item.id);
+    }
+    for (const PDFObjectStorage::Entry& entry : target->getStorage()->getObjects())
+    {
+        if (entry.object.isDictionary() && entry.object.getDictionary()->hasKey(PDFTakeoffItems::TAKEOFF_ITEM_KEY))
+        {
+            usedIds.insert(PDFTakeoffItems::getAssignment(target->getStorage(), entry.object.getDictionary()).id);
+        }
+    }
+
+    const size_t targetItemCount = items.size();
+    for (const ItemMultiplier& item : sourceItems)
+    {
+        if (!usedIds.count(item.id))
+        {
+            items.push_back(item);
+        }
+    }
+
+    if (items.size() != targetItemCount)
+    {
+        PDFTypicalMultipliersHelper::writeItems(target, items);
+    }
 }
 
 bool PDFTypicalMultipliers::write(PDFDocumentBuilder* builder, const PDFDocument* document, const PDFTypicalMultipliers& multipliers)

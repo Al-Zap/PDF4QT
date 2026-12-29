@@ -498,7 +498,14 @@ PDFObjectFactory& PDFObjectFactory::operator<<(const PDFDestination& destination
 
     if (destination.isNamedDestination())
     {
-        *this << WrapName(destination.getName());
+        if (destination.isNameObject())
+        {
+            *this << WrapName(destination.getName());
+        }
+        else
+        {
+            *this << WrapString(destination.getName());
+        }
     }
     else
     {
@@ -2439,6 +2446,38 @@ std::vector<PDFObjectReference> PDFDocumentBuilder::createDocumentParts(const st
     return documentParts;
 }
 
+class PDFDocumentBuilderHelper
+{
+public:
+    PDFDocumentBuilderHelper() = delete;
+
+    using NamedObjects = std::map<QByteArray, PDFObject>;
+
+    /// Returns the name with a number, so it is used neither in \p first, nor in \p second
+    static QByteArray getUnusedName(const QByteArray& name, const NamedObjects& first, const NamedObjects& second)
+    {
+        const bool isUtf16 = name.startsWith("\xFE\xFF");
+        for (int i = 2;; ++i)
+        {
+            QByteArray newName = name;
+            const QByteArray suffix = " (" + QByteArray::number(i) + ")";
+            for (const char character : suffix)
+            {
+                if (isUtf16)
+                {
+                    newName.append('\0');
+                }
+                newName.append(character);
+            }
+
+            if (!first.count(newName) && !second.count(newName))
+            {
+                return newName;
+            }
+        }
+    }
+};
+
 void PDFDocumentBuilder::mergeNames(PDFObjectReference a, PDFObjectReference b)
 {
     PDFObject aObject = getObjectByReference(a);
@@ -2487,7 +2526,19 @@ void PDFDocumentBuilder::mergeNames(PDFObjectReference a, PDFObjectReference b)
         auto getObject = [](const PDFObjectStorage*, const PDFObject& object) { return object; };
         auto aMap = PDFNameTreeLoader<PDFObject>::parse(&m_storage, aDict->get(key), getObject);
         auto bMap = PDFNameTreeLoader<PDFObject>::parse(&m_storage, bDict->get(key), getObject);
-        aMap.merge(qMove(bMap));
+        if (key == "EmbeddedFiles")
+        {
+            // Different files can have the same name, none of them can be lost
+            for (const auto& [name, file] : bMap)
+            {
+                const QByteArray newName = aMap.count(name) ? PDFDocumentBuilderHelper::getUnusedName(name, aMap, bMap) : name;
+                aMap[newName] = file;
+            }
+        }
+        else
+        {
+            aMap.merge(qMove(bMap));
+        }
 
         if (aMap.empty())
         {
@@ -2923,6 +2974,13 @@ PDFObjectReference PDFDocumentBuilder::createOutlineItem(const PDFOutlineItem* r
             objectBuilder.endDictionaryItem();
             objectBuilder.endDictionary();
 
+            objectBuilder.endDictionaryItem();
+        }
+        if (!actionGoTo && !actionGoToDp && root->getActionObject().isDictionary())
+        {
+            // Other actions (web link, another file, script...) are kept as they are
+            objectBuilder.beginDictionaryItem("A");
+            objectBuilder << root->getActionObject();
             objectBuilder.endDictionaryItem();
         }
 

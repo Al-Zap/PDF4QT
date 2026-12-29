@@ -21,12 +21,14 @@
 // SOFTWARE.
 
 #include "pdftoolunite.h"
-#include "pdfdocumentbuilder.h"
+#include "pdfdocumentmanipulator.h"
 #include "pdfdocumentreader.h"
-#include "pdfoptimizer.h"
 #include "pdfdocumentwriter.h"
+#include "pdfexception.h"
 
 #include <QFileInfo>
+
+#include <vector>
 
 namespace pdftool
 {
@@ -74,16 +76,8 @@ int PDFToolUnite::execute(const PDFToolOptions& options)
 
     try
     {
-        pdf::PDFDocumentBuilder documentBuilder;
-        documentBuilder.createDocument();
-
-        std::vector<size_t> documentPartPageCounts;
-
-        pdf::PDFObjectReference ocPropertiesMerged = documentBuilder.addObject(pdf::PDFObject());
-        pdf::PDFObjectReference formMerged = documentBuilder.addObject(pdf::PDFObject());
-        pdf::PDFObjectReference namesMerged = documentBuilder.addObject(pdf::PDFObject());
-
-        std::vector<pdf::PDFObjectReference> pages;
+        std::vector<pdf::PDFDocument> documents;
+        documents.reserve(size_t(files.size()));
         for (const QString& fileName : files)
         {
             pdf::PDFDocumentReader reader(nullptr, [](bool* ok) { *ok = false; return QString(); }, options.permissiveReading, false);
@@ -100,115 +94,28 @@ int PDFToolUnite::execute(const PDFToolOptions& options)
                 return ErrorPermissions;
             }
 
-            pdf::PDFDocumentBuilder temporaryBuilder(&document);
-            temporaryBuilder.flattenPageTree();
-
-            std::vector<pdf::PDFObjectReference> currentPages = temporaryBuilder.getPages();
-            std::vector<pdf::PDFObjectReference> objectsToMerge = currentPages;
-
-            pdf::PDFObjectReference acroFormReference;
-            pdf::PDFObjectReference namesReference;
-            pdf::PDFObjectReference ocPropertiesReference;
-
-            pdf::PDFObject formObject = document.getCatalog()->getFormObject();
-            if (formObject.isReference())
-            {
-                acroFormReference = formObject.getReference();
-            }
-            else
-            {
-                acroFormReference = temporaryBuilder.addObject(formObject);
-            }
-
-            if (const pdf::PDFDictionary* catalogDictionary = temporaryBuilder.getDictionaryFromObject(temporaryBuilder.getObjectByReference(temporaryBuilder.getCatalogReference())))
-            {
-                pdf::PDFObject namesObject = catalogDictionary->get("Names");
-                if (namesObject.isReference())
-                {
-                    namesReference = namesObject.getReference();
-                }
-
-                pdf::PDFObject ocPropertiesObject = catalogDictionary->get("OCProperties");
-                if (ocPropertiesObject.isReference())
-                {
-                    ocPropertiesReference = ocPropertiesObject.getReference();
-                }
-            }
-
-            if (!namesReference.isValid())
-            {
-                namesReference = temporaryBuilder.addObject(pdf::PDFObject());
-            }
-
-            if (!ocPropertiesReference.isValid())
-            {
-                ocPropertiesReference = temporaryBuilder.addObject(pdf::PDFObject());
-            }
-
-            objectsToMerge.insert(objectsToMerge.end(), { acroFormReference, namesReference, ocPropertiesReference });
-
-            // Now, we are ready to merge objects into target document builder
-            std::vector<pdf::PDFObjectReference> references = pdf::PDFDocumentBuilder::createReferencesFromObjects(documentBuilder.copyFrom(pdf::PDFDocumentBuilder::createObjectsFromReferences(objectsToMerge), *temporaryBuilder.getStorage(), true));
-
-            ocPropertiesReference = references.back();
-            references.pop_back();
-            namesReference = references.back();
-            references.pop_back();
-            acroFormReference = references.back();
-            references.pop_back();
-
-            documentPartPageCounts.push_back(references.size());
-
-            documentBuilder.appendTo(ocPropertiesMerged, documentBuilder.getObjectByReference(ocPropertiesReference));
-            documentBuilder.appendTo(formMerged, documentBuilder.getObjectByReference(acroFormReference));
-            documentBuilder.mergeNames(namesMerged, namesReference);
-            pages.insert(pages.end(), references.cbegin(), references.cend());
+            documents.push_back(std::move(document));
         }
 
-        documentBuilder.setPages(pages);
-        if (!documentBuilder.getObjectByReference(ocPropertiesMerged).isNull())
+        // Pages, form fields, layers, named destinations, attached files, bookmarks
+        // and page labels of all documents are kept.
+        pdf::PDFDocumentManipulator manipulator;
+        manipulator.setOutlineMode(pdf::PDFDocumentManipulator::OutlineMode::Merge);
+        pdf::PDFDocumentManipulator::AssembledPages pages;
+        for (size_t i = 0; i < documents.size(); ++i)
         {
-            documentBuilder.setCatalogOptionalContentProperties(ocPropertiesMerged);
+            manipulator.addDocument(int(i), &documents[i]);
+            const pdf::PDFDocumentManipulator::AssembledPages documentPages = pdf::PDFDocumentManipulator::createAllDocumentPages(int(i), &documents[i]);
+            pages.insert(pages.end(), documentPages.cbegin(), documentPages.cend());
         }
 
-        if (!documentBuilder.getObjectByReference(namesMerged).isNull())
+        const pdf::PDFOperationResult assembleResult = manipulator.assemble(pages);
+        if (!assembleResult)
         {
-            documentBuilder.setCatalogNames(namesMerged);
+            PDFConsole::writeError(assembleResult.getErrorMessage(), options.outputCodec);
+            return ErrorUnknown;
         }
-
-        if (!documentBuilder.getObjectByReference(formMerged).isNull())
-        {
-            documentBuilder.setCatalogAcroForm(formMerged);
-        }
-
-        // Correct page tree (invalid parents are present)
-        documentBuilder.flattenPageTree();
-        documentBuilder.createDocumentParts(documentPartPageCounts);
-        pdf::PDFDocument mergedDocument = documentBuilder.build();
-
-        // Optimize document - remove unused objects and shrink object storage
-        pdf::PDFOptimizer optimizer(pdf::PDFOptimizer::RemoveUnusedObjects | pdf::PDFOptimizer::ShrinkObjectStorage | pdf::PDFOptimizer::DereferenceSimpleObjects | pdf::PDFOptimizer::MergeIdenticalObjects, nullptr);
-        optimizer.setDocument(&mergedDocument);
-        optimizer.optimize();
-        mergedDocument = optimizer.takeOptimizedDocument();
-
-        // We must adjust some objects - they can be merged
-        pdf::PDFDocumentBuilder finalBuilder(&mergedDocument);
-        if (const pdf::PDFDictionary* dictionary = finalBuilder.getDictionaryFromObject(finalBuilder.getObjectByReference(finalBuilder.getCatalogReference())))
-        {
-            pdf::PDFDocumentDataLoaderDecorator loader(finalBuilder.getStorage());
-            pdf::PDFObjectReference ocPropertiesReference = loader.readReferenceFromDictionary(dictionary, "OCProperties");
-            if (ocPropertiesReference.isValid())
-            {
-                finalBuilder.setObject(ocPropertiesReference, pdf::PDFObjectManipulator::removeDuplicitReferencesInArrays(finalBuilder.getObjectByReference(ocPropertiesReference)));
-            }
-            pdf::PDFObjectReference acroFormReference = loader.readReferenceFromDictionary(dictionary, "AcroForm");
-            if (acroFormReference.isValid())
-            {
-                finalBuilder.setObject(acroFormReference, pdf::PDFObjectManipulator::removeDuplicitReferencesInArrays(finalBuilder.getObjectByReference(acroFormReference)));
-            }
-        }
-        mergedDocument = finalBuilder.build();
+        const pdf::PDFDocument mergedDocument = manipulator.takeAssembledDocument();
 
         pdf::PDFDocumentWriter writer(nullptr);
         pdf::PDFOperationResult result = writer.write(targetFile, &mergedDocument, false);

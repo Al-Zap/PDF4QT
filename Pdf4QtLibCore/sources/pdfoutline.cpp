@@ -98,6 +98,10 @@ void PDFOutlineItem::parseImpl(const PDFObjectStorage* storage,
         {
             currentOutlineItem->setAction(PDFActionPtr(new PDFActionGoTo(PDFDestination::parse(storage, dictionary->get("Dest")), PDFDestination())));
         }
+        else
+        {
+            currentOutlineItem->setActionObject(storage->getObject(dictionary->get("A")));
+        }
 
         PDFDocumentDataLoaderDecorator loader(storage);
         std::vector<PDFReal> colors = loader.readNumberArrayFromDictionary(dictionary, "C", { 0.0, 0.0, 0.0 });
@@ -175,6 +179,7 @@ QSharedPointer<PDFOutlineItem> PDFOutlineItem::clone() const
     {
         result->setAction(action->clone());
     }
+    result->setActionObject(getActionObject());
 
     for (size_t i = 0; i < getChildCount(); ++i)
     {
@@ -237,6 +242,7 @@ PDFAction* PDFOutlineItem::getAction()
 void PDFOutlineItem::setAction(const PDFActionPtr& action)
 {
     m_action = action;
+    m_actionObject = PDFObject();
 }
 
 }   // namespace pdf

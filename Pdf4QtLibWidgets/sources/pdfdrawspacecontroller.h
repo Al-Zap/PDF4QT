@@ -376,6 +376,12 @@ public:
     /// \param rect Rectangle to test
     std::vector<PDFInteger> getPagesIntersectingRect(QRect rect) const;
 
+    /// Returns the page with the largest visible area in the rectangle (the first one of
+    /// more such pages), or -1, if there is no page in it. It is the page, which the user
+    /// looks at, while the first intersecting page can be a strip at the edge of the view.
+    /// \param rect Rectangle to test
+    PDFInteger getMostVisiblePage(QRect rect) const;
+
     /// Returns sorted vector of page indices, which should remain in the cache
     std::vector<PDFInteger> getActivePages() const;
 

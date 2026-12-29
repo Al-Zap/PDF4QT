@@ -41,6 +41,7 @@
 #include <algorithm>
 #include <cmath>
 #include <deque>
+#include <map>
 #include <numeric>
 #include <set>
 
@@ -52,6 +53,79 @@ class PDFSheetStitchHelper
 {
 public:
     PDFSheetStitchHelper() = delete;
+
+    /// Finds the current pages of the sheets in the source document, whose pages could be moved,
+    /// inserted or deleted after the sheets were stitched. Throws PDFException, if a sheet is
+    /// not found, so the markups are never written to another sheet.
+    static void updateSheetPages(PDFSheetStitchInfo& info, const PDFDocument* sourceDocument)
+    {
+        const PDFCatalog* catalog = sourceDocument->getCatalog();
+        const PDFInteger pageCount = PDFInteger(catalog->getPageCount());
+        const QStringList sheetNames = PDFMarkupsList::getSheetNames(sourceDocument);
+        const bool isSameSource = info.sourcePageCount > 0 && info.sourceId == getDocumentId(sourceDocument);
+
+        // Pages of the sheets by their page objects, which keep their numbers, when the pages
+        // are organized. If none of them is found, then the objects of the document were
+        // numbered again (an optimized copy), and nothing is known about a missing page.
+        std::map<PDFInteger, PDFInteger> pageIndices;
+        for (PDFInteger i = 0; isSameSource && i < pageCount; ++i)
+        {
+            pageIndices[catalog->getPage(size_t(i))->getPageReference().objectNumber] = i;
+        }
+        const bool isAnyPageFound = std::any_of(info.sheets.cbegin(), info.sheets.cend(), [&pageIndices](const PDFSheetStitchSource& sheet) { return pageIndices.count(sheet.pageObject) > 0; });
+
+        std::set<PDFInteger> usedPages;
+        for (PDFSheetStitchSource& sheet : info.sheets)
+        {
+            PDFInteger pageIndex = -1;
+
+            // Stitched pages of the older versions have just the name of the sheet
+            const QString& name = info.sourcePageCount > 0 ? sheet.sheetName : sheet.name;
+            if (!name.isEmpty() && sheetNames.count(name) == 1)
+            {
+                pageIndex = sheetNames.indexOf(name);
+            }
+
+            bool isDeleted = false;
+            if (pageIndex == -1 && isSameSource)
+            {
+                const auto it = pageIndices.find(sheet.pageObject);
+                if (it != pageIndices.cend())
+                {
+                    pageIndex = it->second;
+                }
+                isDeleted = pageIndex == -1 && (isAnyPageFound || pageCount != info.sourcePageCount);
+            }
+
+            if (pageIndex == -1 && !isDeleted && sheet.pageIndex < pageCount)
+            {
+                // A page of another name is another sheet
+                const QString& currentName = sheetNames[qsizetype(sheet.pageIndex)];
+                if (sheet.sheetName.isEmpty() || currentName == sheet.sheetName || currentName == getDefaultSheetName(sheet.pageIndex))
+                {
+                    pageIndex = sheet.pageIndex;
+                }
+            }
+
+            if (pageIndex == -1 || !usedPages.insert(pageIndex).second)
+            {
+                throw PDFException(PDFTranslationContext::tr("Sheet %1 (page %2) is not in the document with the sheets.").arg(sheet.name).arg(sheet.pageIndex + 1));
+            }
+            sheet.pageIndex = pageIndex;
+        }
+    }
+
+    /// Returns the permanent identifier of the document as a text
+    static QString getDocumentId(const PDFDocument* document)
+    {
+        return QString::fromLatin1(document->getIdPart(0).toHex());
+    }
+
+    /// Returns the name of a page without an own name (see PDFMarkupsList::getSheetNames)
+    static QString getDefaultSheetName(PDFInteger pageIndex)
+    {
+        return PDFTranslationContext::tr("Page %1").arg(pageIndex + 1);
+    }
 
     /// Interval of a collinear segment: offset from the line and the interval along it
     struct Item
@@ -1819,6 +1893,7 @@ PDFDocument PDFSheetStitch::createDocument(const PDFDocument* document,
 
     const PDFCatalog* catalog = document->getCatalog();
     const PDFObjectStorage& storage = document->getStorage();
+    const QStringList sheetNames = PDFMarkupsList::getSheetNames(document);
 
     std::vector<size_t> placedSheets;
     for (size_t i = 0; i < layout.sheets.size(); ++i)
@@ -1996,11 +2071,22 @@ PDFDocument PDFSheetStitch::createDocument(const PDFDocument* document,
             (isUserRegion ? newUserViewports : newViewports).push_back(PDFObject::createDictionary(std::move(viewportBuilder)));
         }
 
-        // Description of the sheet for the write back
+        // Description of the sheet for the write back. The pages of the source document can
+        // be moved later, so the sheet is identified by its name and its page object too.
         sheetsFactory.beginDictionary();
         sheetsFactory.beginDictionaryItem("Page");
         sheetsFactory << sheet.pageIndex;
         sheetsFactory.endDictionaryItem();
+        sheetsFactory.beginDictionaryItem("PageObject");
+        sheetsFactory << catalog->getPage(size_t(sheet.pageIndex))->getPageReference().objectNumber;
+        sheetsFactory.endDictionaryItem();
+        const QString sheetName = sheetNames.value(qsizetype(sheet.pageIndex));
+        if (!sheetName.isEmpty() && sheetName != PDFSheetStitchHelper::getDefaultSheetName(sheet.pageIndex))
+        {
+            sheetsFactory.beginDictionaryItem("SheetName");
+            sheetsFactory << sheetName;
+            sheetsFactory.endDictionaryItem();
+        }
         sheetsFactory.beginDictionaryItem("Name");
         sheetsFactory << sheet.name;
         sheetsFactory.endDictionaryItem();
@@ -2041,6 +2127,12 @@ PDFDocument PDFSheetStitch::createDocument(const PDFDocument* document,
     stitchFactory.beginDictionary();
     stitchFactory.beginDictionaryItem("Source");
     stitchFactory << sourceFileName;
+    stitchFactory.endDictionaryItem();
+    stitchFactory.beginDictionaryItem("SourceID");
+    stitchFactory << PDFSheetStitchHelper::getDocumentId(document);
+    stitchFactory.endDictionaryItem();
+    stitchFactory.beginDictionaryItem("SourcePages");
+    stitchFactory << PDFInteger(catalog->getPageCount());
     stitchFactory.endDictionaryItem();
     stitchFactory.beginDictionaryItem("ID");
     stitchFactory << QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -2107,6 +2199,8 @@ PDFSheetStitchInfo PDFSheetStitch::getStitchInfo(const PDFDocument* stitchedDocu
     PDFDocumentDataLoaderDecorator loader(stitchedDocument);
     info.sourceFileName = loader.readTextStringFromDictionary(stitch, "Source", QString());
     info.id = loader.readTextStringFromDictionary(stitch, "ID", QString());
+    info.sourceId = loader.readTextStringFromDictionary(stitch, "SourceID", QString());
+    info.sourcePageCount = loader.readIntegerFromDictionary(stitch, "SourcePages", 0);
     if (info.id.isEmpty())
     {
         // Stitched pages of the first version have no identifier
@@ -2129,7 +2223,9 @@ PDFSheetStitchInfo PDFSheetStitch::getStitchInfo(const PDFDocument* stitchedDocu
 
         PDFSheetStitchSource sheet;
         sheet.pageIndex = loader.readIntegerFromDictionary(sheetDictionary, "Page", -1);
+        sheet.pageObject = loader.readIntegerFromDictionary(sheetDictionary, "PageObject", 0);
         sheet.name = loader.readTextStringFromDictionary(sheetDictionary, "Name", QString());
+        sheet.sheetName = loader.readTextStringFromDictionary(sheetDictionary, "SheetName", QString());
         sheet.scale = loader.readNumberFromDictionary(sheetDictionary, "Scale", 1.0);
 
         const std::vector<PDFReal> matrix = loader.readNumberArrayFromDictionary(sheetDictionary, "Matrix");
@@ -2243,7 +2339,7 @@ std::vector<std::vector<QPointF>> PDFSheetStitch::clipPolyline(const std::vector
 
 PDFSheetStitchWriteBack PDFSheetStitch::writeBack(const PDFDocument* stitchedDocument, const PDFDocument* sourceDocument)
 {
-    const PDFSheetStitchInfo info = getStitchInfo(stitchedDocument);
+    PDFSheetStitchInfo info = getStitchInfo(stitchedDocument);
     if (!info.isValid())
     {
         throw PDFException(PDFTranslationContext::tr("The document is not a page of stitched sheets."));
@@ -2255,28 +2351,17 @@ PDFSheetStitchWriteBack PDFSheetStitch::writeBack(const PDFDocument* stitchedDoc
     }
 
     const PDFCatalog* sourceCatalog = sourceDocument->getCatalog();
-    const PDFInteger pageCount = PDFInteger(sourceCatalog->getPageCount());
-    for (const PDFSheetStitchSource& sheet : info.sheets)
-    {
-        if (sheet.pageIndex >= pageCount)
-        {
-            throw PDFException(PDFTranslationContext::tr("Sheet %1 (page %2) is not in the document with the sheets.").arg(sheet.name).arg(sheet.pageIndex + 1));
-        }
-    }
+    PDFSheetStitchHelper::updateSheetPages(info, sourceDocument);
 
     PDFSheetStitchWriteBack result;
     PDFDocumentModifier modifier(sourceDocument);
     PDFDocumentBuilder* builder = modifier.getBuilder();
 
-    // 1) Markups of an earlier write back of the same stitched page are removed
-    std::set<PDFInteger> sheetPages;
-    for (const PDFSheetStitchSource& sheet : info.sheets)
-    {
-        sheetPages.insert(sheet.pageIndex);
-    }
-
+    // 1) Markups of an earlier write back of the same stitched page are removed. They are
+    //    looked for on all pages, a copy of a sheet or an earlier write back to a wrong
+    //    page would be counted twice.
     PDFDocumentDataLoaderDecorator sourceLoader(sourceDocument);
-    for (const PDFInteger pageIndex : sheetPages)
+    for (size_t pageIndex = 0; pageIndex < sourceCatalog->getPageCount(); ++pageIndex)
     {
         const PDFPage* page = sourceCatalog->getPage(pageIndex);
         for (const PDFObjectReference& annotation : page->getAnnotations())

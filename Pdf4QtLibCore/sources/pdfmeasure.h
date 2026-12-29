@@ -248,6 +248,32 @@ public:
     /// \param rotation Rotation of the page
     static QRectF getUserSpaceBoundingBox(const QRectF& boundingBox, const QRectF& cropBox, PageRotation rotation);
 
+    /// Returns the bounding box to be written into the viewport dictionary, so that
+    /// getUserSpaceBoundingBox returns the box in the user space. A box reaching out of
+    /// the page, which would be taken for a box in the displayed orientation, is clipped
+    /// to the page.
+    /// \param boundingBox Bounding box in the default user space of the page
+    /// \param cropBox Crop box of the page
+    /// \param rotation Rotation of the page
+    static QRectF getStoredBoundingBox(const QRectF& boundingBox, const QRectF& cropBox, PageRotation rotation);
+
+    /// Rewrites the bounding boxes of the viewports of a page, whose rotation or crop box
+    /// is going to be changed. Boxes in the displayed orientation (see parseViewports) are
+    /// valid only for the old rotation, they are converted to the user space of the page.
+    /// The page is not changed, if no box has to be changed.
+    /// \param builder Document builder
+    /// \param page Reference to the page dictionary
+    /// \param oldCropBox Current crop box of the page
+    /// \param oldRotation Current rotation of the page
+    /// \param newCropBox New crop box of the page
+    /// \param newRotation New rotation of the page
+    static void updateViewportsOfChangedPage(PDFDocumentBuilder* builder,
+                                             PDFObjectReference page,
+                                             const QRectF& oldCropBox,
+                                             PageRotation oldRotation,
+                                             const QRectF& newCropBox,
+                                             PageRotation newRotation);
+
     /// Returns viewport, which applies to the given point, or nullptr, if no
     /// viewport contains the point. If the viewports overlap, then the last one
     /// in the array is used, as required by the specification; a viewport with

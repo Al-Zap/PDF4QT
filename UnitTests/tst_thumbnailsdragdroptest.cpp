@@ -32,10 +32,16 @@
 #include <QtTest>
 #include <QMimeData>
 #include <QItemSelectionModel>
+#include <QAction>
 #include <QDialog>
+#include <QDir>
+#include <QFile>
+#include <QFileDialog>
+#include <QLineEdit>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QSpinBox>
+#include <QTemporaryDir>
 #include <QTimer>
 
 #include <functional>
@@ -66,6 +72,7 @@ private slots:
     void dragPages();
     void viewFollowsMovedPages();
     void insertPositionDialog();
+    void extractChecksFile();
 
 private:
     /// Where the dragged thumbnails are dropped
@@ -311,6 +318,56 @@ void ThumbnailsDragDropTest::viewFollowsMovedPages()
     fixture.organizer->setDocument(PDFModifiedDocument());
     fixture.model.setDocument(PDFModifiedDocument());
     fixture.widget.setDocument(PDFModifiedDocument(), {});
+}
+
+void ThumbnailsDragDropTest::extractChecksFile()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString fileName = QDir(directory.path()).filePath("extracted.pdf");
+
+    ThumbnailsFixture fixture;
+    fixture.organizer->setFileNameProvider([&directory]() { return QDir(directory.path()).filePath("plan.pdf"); });
+
+    QStringList checkedFiles;
+    bool isAllowed = false;
+    fixture.organizer->setOutputFileCheck([&](const QString& checkedFileName, bool isReplaceConfirmed, QWidget*)
+    {
+        checkedFiles << QFileInfo(checkedFileName).fileName();
+        return isReplaceConfirmed && isAllowed;
+    });
+
+    // The dialog starts in the folder of the document
+    QString startDirectory;
+    auto extract = [&]()
+    {
+        QTimer::singleShot(0, this, [&]()
+        {
+            QFileDialog* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+            if (!dialog)
+            {
+                return;
+            }
+            startDirectory = dialog->directory().canonicalPath();
+            if (QLineEdit* fileNameEdit = dialog->findChild<QLineEdit*>(QStringLiteral("fileNameEdit")))
+            {
+                fileNameEdit->setText(fileName);
+            }
+            QMetaObject::invokeMethod(dialog, "accept", Qt::QueuedConnection);
+        });
+        fixture.organizer->getActions()[pdfviewer::PDFPageOrganizerUI::Extract]->trigger();
+    };
+
+    // The file refused by the check (the open document) is not written
+    extract();
+    QCOMPARE(startDirectory, QDir(directory.path()).canonicalPath());
+    QCOMPARE(checkedFiles, QStringList("extracted.pdf"));
+    QVERIFY(!QFile::exists(fileName));
+
+    isAllowed = true;
+    extract();
+    QCOMPARE(checkedFiles.size(), 2);
+    QVERIFY(QFile::exists(fileName));
 }
 
 void ThumbnailsDragDropTest::insertPositionDialog()

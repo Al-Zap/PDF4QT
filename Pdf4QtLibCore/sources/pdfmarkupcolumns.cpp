@@ -62,6 +62,12 @@ public:
 
     static int findColumn(const PDFMarkupColumns& columns, const QString& name);
 
+    /// Reads the columns stored by this application (without the columns of Bluebeam)
+    static PDFMarkupColumns readColumns(const PDFObjectStorage* storage);
+
+    /// Replaces all values of the markup (no values remove the entry)
+    static void setValues(PDFDocumentBuilder* builder, PDFObjectReference annotation, const PDFMarkupColumnSet::Values& values);
+
     /// Converts a value of a Bluebeam custom column to the form of the column
     /// (checks Yes / empty, numbers without the currency, dates yyyy-MM-dd)
     static QString normalizeBluebeamValue(const PDFMarkupColumn& column, const QString& value);
@@ -407,15 +413,9 @@ PDFMarkupColumn PDFMarkupColumn::fromJson(const QJsonObject& object)
     return column;
 }
 
-PDFMarkupColumns PDFMarkupColumnSet::getColumns(const PDFDocument* document)
+PDFMarkupColumns PDFMarkupColumnSetHelper::readColumns(const PDFObjectStorage* storage)
 {
     PDFMarkupColumns columns;
-    if (!document)
-    {
-        return columns;
-    }
-
-    const PDFObjectStorage* storage = &document->getStorage();
     const PDFDictionary* trailerDictionary = storage->getDictionaryFromObject(storage->getTrailerDictionary());
     const PDFDictionary* catalogDictionary = trailerDictionary ? storage->getDictionaryFromObject(trailerDictionary->get("Root")) : nullptr;
     if (!catalogDictionary)
@@ -423,24 +423,35 @@ PDFMarkupColumns PDFMarkupColumnSet::getColumns(const PDFDocument* document)
         return columns;
     }
 
-    const PDFObject& columnsObject = storage->getObject(catalogDictionary->get(COLUMNS_KEY));
+    const PDFObject& columnsObject = storage->getObject(catalogDictionary->get(PDFMarkupColumnSet::COLUMNS_KEY));
     std::set<QString> ids;
     const PDFArray* array = columnsObject.isArray() ? columnsObject.getArray() : nullptr;
     for (size_t i = 0, count = array ? array->getCount() : 0; i < count; ++i)
     {
-        PDFMarkupColumn column = PDFMarkupColumn::fromJson(PDFMarkupColumnSetHelper::pdfToJson(storage, storage->getDictionaryFromObject(array->getItem(i))));
+        PDFMarkupColumn column = PDFMarkupColumn::fromJson(pdfToJson(storage, storage->getDictionaryFromObject(array->getItem(i))));
         if (column.name.isEmpty())
         {
             continue;
         }
         if (column.id.isEmpty() || ids.count(column.id))
         {
-            column.id = createId(columns);
+            column.id = PDFMarkupColumnSet::createId(columns);
         }
         ids.insert(column.id);
         columns.push_back(std::move(column));
     }
 
+    return columns;
+}
+
+PDFMarkupColumns PDFMarkupColumnSet::getColumns(const PDFDocument* document)
+{
+    if (!document)
+    {
+        return PDFMarkupColumns();
+    }
+
+    PDFMarkupColumns columns = PDFMarkupColumnSetHelper::readColumns(&document->getStorage());
     PDFBluebeam::addMarkupColumns(document, columns);
     return columns;
 }
@@ -512,10 +523,22 @@ void PDFMarkupColumnSet::setValue(PDFDocumentBuilder* builder, PDFObjectReferenc
         values[columnId] = value;
     }
 
+    PDFMarkupColumnSetHelper::setValues(builder, annotation, values);
+}
+
+void PDFMarkupColumnSetHelper::setValues(PDFDocumentBuilder* builder, PDFObjectReference annotation, const PDFMarkupColumnSet::Values& values)
+{
+    const PDFObjectStorage* storage = builder->getStorage();
+    const PDFDictionary* dictionary = storage->getDictionaryFromObject(storage->getObject(annotation));
+    if (!dictionary)
+    {
+        return;
+    }
+
     PDFDictionaryBuilder annotationBuilder(*dictionary);
     if (values.empty())
     {
-        annotationBuilder.removeEntry(VALUES_KEY);
+        annotationBuilder.removeEntry(PDFMarkupColumnSet::VALUES_KEY);
     }
     else
     {
@@ -526,7 +549,7 @@ void PDFMarkupColumnSet::setValue(PDFDocumentBuilder* builder, PDFObjectReferenc
             factory << text;
             valuesBuilder.setEntry(PDFInplaceOrMemoryString(id.toUtf8()), factory.takeObject());
         }
-        annotationBuilder.setEntry(PDFInplaceOrMemoryString(VALUES_KEY), PDFObject::createDictionary(std::move(valuesBuilder)));
+        annotationBuilder.setEntry(PDFInplaceOrMemoryString(PDFMarkupColumnSet::VALUES_KEY), PDFObject::createDictionary(std::move(valuesBuilder)));
     }
 
     builder->setObject(annotation, PDFObject::createDictionary(std::move(annotationBuilder)));
@@ -1228,6 +1251,85 @@ void PDFMarkupColumnSet::merge(PDFMarkupColumns& columns, const PDFMarkupColumns
                 column.id = createId(columns);
             }
             columns.push_back(std::move(column));
+        }
+    }
+}
+
+void PDFMarkupColumnSet::mergeDocumentColumns(PDFDocumentBuilder* target, PDFDocumentBuilder* source)
+{
+    const PDFMarkupColumns sourceColumns = PDFMarkupColumnSetHelper::readColumns(source->getStorage());
+    PDFMarkupColumns columns = PDFMarkupColumnSetHelper::readColumns(target->getStorage());
+    if (sourceColumns.empty() && columns.empty())
+    {
+        return;
+    }
+
+    std::set<QString> targetIds;
+    for (const PDFMarkupColumn& column : columns)
+    {
+        targetIds.insert(column.id);
+    }
+
+    // Ids of the columns of the source document in the target document
+    std::map<QString, QString> ids;
+    const size_t targetColumnCount = columns.size();
+    for (PDFMarkupColumn column : sourceColumns)
+    {
+        const QString sourceId = column.id;
+        const int index = PDFMarkupColumnSetHelper::findColumn(columns, column.name);
+        if (index >= 0)
+        {
+            column.id = columns[size_t(index)].id;
+        }
+        else
+        {
+            // The id must differ also from the ids of the columns not added yet
+            PDFMarkupColumns usedColumns = columns;
+            usedColumns.insert(usedColumns.end(), sourceColumns.cbegin(), sourceColumns.cend());
+            if (targetIds.count(column.id))
+            {
+                column.id = createId(usedColumns);
+            }
+            columns.push_back(column);
+        }
+        ids[sourceId] = column.id;
+    }
+
+    if (columns.size() != targetColumnCount)
+    {
+        setColumns(target, columns);
+    }
+
+    // Values of the markups
+    const PDFInteger objectCount = PDFInteger(source->getStorage()->getObjects().size());
+    for (PDFInteger i = 0; i < objectCount; ++i)
+    {
+        const PDFObjectStorage::Entry& entry = source->getStorage()->getObjects()[size_t(i)];
+        if (!entry.object.isDictionary() || !entry.object.getDictionary()->hasKey(VALUES_KEY))
+        {
+            continue;
+        }
+
+        const PDFObjectReference annotation(i, entry.generation);
+        const Values values = getValues(source->getStorage(), annotation);
+        Values newValues;
+        for (const auto& [id, value] : values)
+        {
+            auto it = ids.find(id);
+            if (it != ids.cend())
+            {
+                newValues[it->second] = value;
+            }
+            else if (!targetIds.count(id))
+            {
+                // Values of a removed column must not appear in another column
+                newValues[id] = value;
+            }
+        }
+
+        if (newValues != values)
+        {
+            PDFMarkupColumnSetHelper::setValues(source, annotation, newValues);
         }
     }
 }

@@ -25,13 +25,21 @@
 #include "pdfaction.h"
 #include "pdfoutline.h"
 #include "pdfdocumentbuilder.h"
+#include "pdfdocumentmanipulator.h"
+#include "pdfmeasure.h"
 #include "pdfdocumentreader.h"
 #include "pdfdocumentwriter.h"
 #include "pdfform.h"
+#include "pdfmarkupcolumns.h"
+#include "pdftakeoffitems.h"
+#include "pdftypicalmultipliers.h"
 #include "pdfnumbertreeloader.h"
 #include "pdfoptionalcontent.h"
 
 #include <QtTest>
+#include <QDir>
+#include <QProcess>
+#include <QTemporaryDir>
 #include <QBuffer>
 #include <QElapsedTimer>
 #include <QFileInfo>
@@ -48,6 +56,8 @@ class PageOrganizerTest : public QObject
 
 private slots:
     void rotatePages();
+    void rotatedSheetKeepsScale();
+    void cropOfPageWithShiftedOrigin();
     void deletePages();
     void movePages();
     void movePagesIdentity();
@@ -55,17 +65,21 @@ private slots:
     void insertDocumentKeepsOutlines();
     void insertDocumentInTheMiddleKeepsOutlines();
     void insertDocumentKeepsFormsAndNamedDestinations();
+    void insertDocumentWithSameNames();
+    void insertDocumentKeepsTakeoffData();
     void insertDocumentKeepsLayers_data();
     void insertDocumentKeepsLayers();
     void insertDocumentKeepsDocumentInformation();
     void removedPagesAreNotKept();
     void outlineWithNamedDestinationsSurvivesDelete();
+    void outlineKeepsActionsAndNameTypes();
     void extractedDocumentHasOnlyItsFields();
     void pageLabelsFollowPages();
     void realDocument();
     void insertBlankPages();
     void extractPages();
     void splitPages();
+    void uniteAndSeparateByPdfTool();
     void annotationsFollowMovedPages();
     void organizedDocumentRoundTrip();
     void organizedDocumentKeepsObjectNumbers();
@@ -116,6 +130,9 @@ private:
 
     /// Returns the titles of the top level outline items
     static QStringList getTopLevelOutlineTitles(const PDFDocument& document);
+
+    using Entries = std::vector<std::pair<const char*, PDFObject>>;
+    static PDFObject createDictionary(const Entries& entries);
 
     static QByteArray write(const PDFDocument& document);
     static PDFDocument read(const QByteArray& data);
@@ -300,6 +317,16 @@ std::vector<int> PageOrganizerTest::getPageWidths(const PDFDocument& document)
     return widths;
 }
 
+PDFObject PageOrganizerTest::createDictionary(const Entries& entries)
+{
+    PDFDictionaryBuilder dictionary;
+    for (const auto& [key, value] : entries)
+    {
+        dictionary.setEntry(PDFInplaceOrMemoryString(key), PDFObject(value));
+    }
+    return PDFObject::createDictionary(std::move(dictionary));
+}
+
 QByteArray PageOrganizerTest::write(const PDFDocument& document)
 {
     QBuffer buffer;
@@ -344,6 +371,67 @@ void PageOrganizerTest::rotatePages()
     const PDFDocument original = document;
     QVERIFY(PDFPageOrganizer::rotatePages(&document, { }, true));
     QVERIFY(document == original);
+}
+
+void PageOrganizerTest::rotatedSheetKeepsScale()
+{
+    // Sheet 1728 x 2592 rotated by 270 degrees, Bluebeam writes the viewport of
+    // the drawing in the displayed orientation
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 1728, 2592));
+    builder.setPageRotation(page, PageRotation::Rotate270);
+    QVERIFY(PDFViewport::addViewport(&builder, page, PDFViewport::createViewport(QRectF(0, 0, 2592, 1728), "Drawing", PDFObject(), false)));
+    PDFDocument document = builder.build();
+
+    auto getBoundingBox = [](const PDFDocument& viewportDocument)
+    {
+        const std::vector<PDFViewport> viewports = PDFViewport::parseViewports(&viewportDocument.getStorage(), viewportDocument.getCatalog()->getPage(0));
+        return viewports.size() == 1 ? viewports.front().getBoundingBox() : QRectF();
+    };
+    QCOMPARE(getBoundingBox(document), QRectF(0, 0, 1728, 2592));
+
+    // The viewport covers the sheet in each rotation
+    for (int i = 0; i < 4; ++i)
+    {
+        QVERIFY(PDFPageOrganizer::rotatePages(&document, { 0 }, true));
+        QCOMPARE(getBoundingBox(document), QRectF(0, 0, 1728, 2592));
+    }
+
+    // Rotated by the document manipulator (Page Master)
+    const PDFDocument source = builder.build();
+    PDFDocumentManipulator manipulator;
+    manipulator.addDocument(1, &source);
+    PDFDocumentManipulator::AssembledPages pages = PDFDocumentManipulator::createAllDocumentPages(1, &source);
+    QCOMPARE(pages.size(), size_t(1));
+    pages.front().pageRotation = PageRotation::None;
+    QVERIFY(manipulator.assemble(pages));
+    const PDFDocument assembled = manipulator.takeAssembledDocument();
+    QCOMPARE(assembled.getCatalog()->getPage(0)->getPageRotation(), PageRotation::None);
+    QCOMPARE(getBoundingBox(assembled), QRectF(0, 0, 1728, 2592));
+}
+
+void PageOrganizerTest::cropOfPageWithShiftedOrigin()
+{
+    // The lower left corner of the page is not at the origin
+    const QRectF mediaBox(1000, 2000, 720, 1440);
+    PDFDocumentBuilder builder;
+    builder.appendPage(mediaBox);
+    const PDFDocument document = builder.build();
+
+    PDFDocumentManipulator manipulator;
+    manipulator.addDocument(1, &document);
+    PDFDocumentManipulator::AssembledPages pages = PDFDocumentManipulator::createAllDocumentPages(1, &document);
+    QCOMPARE(pages.size(), size_t(1));
+    pages.front().sourcePageSize = mediaBox.size() * PDF_POINT_TO_MM;
+    pages.front().cropMarginsMM = QMarginsF(25.4, 50.8, 0.0, 0.0);
+    QVERIFY(manipulator.assemble(pages));
+
+    const PDFDocument assembled = manipulator.takeAssembledDocument();
+    const QRectF cropBox = assembled.getCatalog()->getPage(0)->getCropBox();
+    QVERIFY(qAbs(cropBox.left() - 1072.0) < 0.01);
+    QVERIFY(qAbs(cropBox.right() - 1720.0) < 0.01);
+    QVERIFY(qAbs(cropBox.top() - 2000.0) < 0.01);
+    QVERIFY(qAbs(cropBox.bottom() - 3296.0) < 0.01);
 }
 
 void PageOrganizerTest::deletePages()
@@ -569,6 +657,157 @@ void PageOrganizerTest::insertDocumentKeepsFormsAndNamedDestinations()
     QCOMPARE(getFieldNames(documentWithPart), QStringList({ "fieldA" }));
     QCOMPARE(getNamedDestinationPageWidths(documentWithPart), expectedDestinations);
     QCOMPARE(getPageObjectCount(read(write(documentWithPart))), 3);
+}
+
+void PageOrganizerTest::insertDocumentWithSameNames()
+{
+    // Both documents have the destination "detail" and the attached file "notes.txt". The first
+    // page of each document has links going to its own destinations.
+    auto createLinkedDocument = [](int firstWidth, const QByteArray& notes)
+    {
+        PDFDocumentBuilder builder;
+        std::vector<PDFObjectReference> pages;
+        for (int i = 0; i < 3; ++i)
+        {
+            pages.push_back(builder.appendPage(QRectF(0, 0, firstWidth + 10 * i, 500)));
+        }
+
+        auto addLink = [&](const char* key, PDFObject value)
+        {
+            const PDFObjectReference link = builder.addObject(createDictionary({ { "Type", PDFObject::createName("Annot") }, { "Subtype", PDFObject::createName("Link") }, { key, std::move(value) } }));
+            PDFObjectFactory factory;
+            factory << QRectF(10, 10, 50, 20);
+            builder.mergeTo(link, createDictionary({ { "Rect", factory.takeObject() } }));
+            PDFArrayBuilder annotations;
+            annotations.appendItem(PDFObject::createReference(link));
+            builder.appendTo(pages.front(), createDictionary({ { "Annots", PDFObject::createArray(std::move(annotations)) } }));
+        };
+        addLink("Dest", PDFObject::createString("detail"));
+        addLink("A", createDictionary({ { "S", PDFObject::createName("GoTo") }, { "D", PDFObject::createString("detail") } }));
+        addLink("Dest", PDFObject::createName("old"));
+
+        const PDFObjectReference file = builder.addObject(PDFObject::createStream(PDFStream(PDFDictionaryBuilder(), QByteArray(notes))));
+        const PDFObject specification = createDictionary({ { "Type", PDFObject::createName("Filespec") }, { "F", PDFObject::createString(notes) }, { "EF", createDictionary({ { "F", PDFObject::createReference(file) } }) } });
+        PDFArrayBuilder files;
+        files.appendItem(PDFObject::createString("notes.txt"));
+        files.appendItem(specification);
+        PDFObjectFactory destinations;
+        destinations.beginArray();
+        destinations << WrapString("detail") << PDFDestination::createFit(pages[1]);
+        destinations.endArray();
+        PDFObjectFactory oldDestination;
+        oldDestination << PDFDestination::createFit(pages[2]);
+        const PDFObject names = createDictionary({ { "Dests", createDictionary({ { "Names", destinations.takeObject() } }) }, { "EmbeddedFiles", createDictionary({ { "Names", PDFObject::createArray(std::move(files)) } }) } });
+        builder.mergeTo(builder.getCatalogReference(), createDictionary({ { "Names", names }, { "Dests", createDictionary({ { "old", oldDestination.takeObject() } }) } }));
+        return read(write(builder.build()));
+    };
+
+    // Returns the widths of the pages, to which the links of the page go
+    auto getLinkedWidths = [](const PDFDocument& document, size_t pageIndex)
+    {
+        std::vector<int> widths;
+        for (const PDFObjectReference& reference : document.getCatalog()->getPage(pageIndex)->getAnnotations())
+        {
+            const PDFDictionary* annotation = document.getDictionaryFromObject(document.getObjectByReference(reference));
+            PDFObject destinationObject = annotation->get("Dest");
+            if (const PDFDictionary* action = document.getDictionaryFromObject(annotation->get("A")))
+            {
+                destinationObject = action->get("D");
+            }
+            PDFDestination destination = PDFDestination::parse(&document.getStorage(), destinationObject);
+            if (destination.isNamedDestination())
+            {
+                const PDFDestination* namedDestination = document.getCatalog()->getNamedDestination(destination.getName());
+                destination = namedDestination ? *namedDestination : PDFDestination();
+            }
+            const size_t linkedPageIndex = document.getCatalog()->getPageIndexFromPageReference(destination.getPageReference());
+            widths.push_back(linkedPageIndex != PDFCatalog::INVALID_PAGE_INDEX ? qRound(document.getCatalog()->getPage(linkedPageIndex)->getMediaBox().width()) : -1);
+        }
+        return widths;
+    };
+
+    PDFDocument document = createLinkedDocument(100, "first");
+    const PDFDocument inserted = createLinkedDocument(500, "second");
+    QCOMPARE(getLinkedWidths(document, 0), std::vector<int>({ 110, 110, 120 }));
+    QCOMPARE(getLinkedWidths(inserted, 0), std::vector<int>({ 510, 510, 520 }));
+
+    QVERIFY(PDFPageOrganizer::insertDocument(&document, &inserted, 3));
+    document = read(write(document));
+    QCOMPARE(getPageWidths(document), std::vector<int>({ 100, 110, 120, 500, 510, 520 }));
+    QCOMPARE(getLinkedWidths(document, 0), std::vector<int>({ 110, 110, 120 }));
+    QCOMPARE(getLinkedWidths(document, 3), std::vector<int>({ 510, 510, 520 }));
+
+    // Both attached files are kept
+    std::map<QByteArray, QByteArray> files;
+    for (const auto& [name, specification] : document.getCatalog()->getEmbeddedFiles())
+    {
+        files[name] = specification.getF();
+    }
+    QCOMPARE(files, (std::map<QByteArray, QByteArray>{ { "notes.txt", "first" }, { "notes.txt (2)", "second" } }));
+}
+
+void PageOrganizerTest::insertDocumentKeepsTakeoffData()
+{
+    auto createColumn = [](const QString& id, const QString& name)
+    {
+        PDFMarkupColumn column;
+        column.id = id;
+        column.name = name;
+        column.type = PDFMarkupColumnType::Number;
+        return column;
+    };
+
+    // Creates a document with a markup of a takeoff item with values of the columns
+    auto createTakeoff = [](const QByteArray& itemId, const PDFMarkupColumns& columns, const PDFMarkupColumnSet::Values& values, const std::map<QString, int>& multipliers)
+    {
+        PDFDocumentBuilder builder;
+        const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 600, 600));
+        const PDFObjectReference markup = builder.createAnnotationSquare(page, QRectF(100, 100, 20, 20), 1.0, Qt::blue, Qt::blue, "Estimator", "Item", QString());
+        builder.mergeTo(markup, createDictionary({ { PDFTakeoffItems::TAKEOFF_ITEM_KEY, createDictionary({ { "ID", PDFObject::createString(itemId) }, { "Kind", PDFObject::createName("Count") } }) } }));
+        PDFMarkupColumnSet::setColumns(&builder, columns);
+        for (const auto& [id, value] : values)
+        {
+            PDFMarkupColumnSet::setValue(&builder, markup, id, value);
+        }
+        for (const auto& [id, multiplier] : multipliers)
+        {
+            PDFTypicalMultipliers::setItemMultiplier(&builder, id, id, multiplier);
+        }
+        return read(write(builder.build()));
+    };
+
+    PDFDocument document = createTakeoff("pole", { createColumn("C1", "Depth") }, { { "C1", "24" } }, { { "conduit", 2 } });
+    const PDFDocument inserted = createTakeoff("handhole", { createColumn("C1", "Hours"), createColumn("C2", "Depth") }, { { "C1", "3" }, { "C2", "36" } },
+                                               { { "handhole", 4 }, { "conduit", 5 }, { "pole", 6 } });
+    QVERIFY(PDFPageOrganizer::insertDocument(&document, &inserted, 1));
+    document = read(write(document));
+
+    // Multipliers of the target document win, also of the item used by its markups once
+    const PDFTypicalMultipliers multipliers = PDFTypicalMultipliers::read(&document);
+    QCOMPARE(multipliers.getItemMultiplier("handhole"), 4);
+    QCOMPARE(multipliers.getItemMultiplier("conduit"), 2);
+    QCOMPARE(multipliers.getItemMultiplier("pole"), 1);
+
+    // Columns: Depth is one column, Hours are added with an id not used by Depth
+    const PDFMarkupColumns columns = PDFMarkupColumnSet::getColumns(&document);
+    QCOMPARE(columns.size(), size_t(2));
+    QCOMPARE(columns[0].name, QString("Depth"));
+    QCOMPARE(columns[0].id, QString("C1"));
+    QCOMPARE(columns[1].name, QString("Hours"));
+    QVERIFY(columns[1].id != "C1");
+
+    auto getValues = [&document](size_t pageIndex)
+    {
+        return PDFMarkupColumnSet::getValues(&document.getStorage(), document.getCatalog()->getPage(pageIndex)->getAnnotations().front());
+    };
+    QCOMPARE(getValues(0), (PDFMarkupColumnSet::Values{ { "C1", "24" } }));
+    QCOMPARE(getValues(1), (PDFMarkupColumnSet::Values{ { "C1", "36" }, { columns[1].id, "3" } }));
+
+    // A document without a takeoff gets everything
+    PDFDocument plainDocument = createDocument(1);
+    QVERIFY(PDFPageOrganizer::insertDocument(&plainDocument, &inserted, 1));
+    QCOMPARE(PDFMarkupColumnSet::getColumns(&plainDocument).size(), size_t(2));
+    QCOMPARE(PDFTypicalMultipliers::read(&plainDocument).getItemMultipliers().size(), size_t(3));
 }
 
 PDFDocument PageOrganizerTest::createLayeredDocument(const QString& prefix, bool isIndirect, bool isBaseStateOff, bool hasOrder)
@@ -868,6 +1107,102 @@ void PageOrganizerTest::outlineWithNamedDestinationsSurvivesDelete()
     QCOMPARE(getNamedDestinationPageWidths(deleted), (std::map<QByteArray, int>{ { "destination0", 100 } }));
 }
 
+void PageOrganizerTest::outlineKeepsActionsAndNameTypes()
+{
+    auto createDocumentWithOutline = [](const RichDocument& description)
+    {
+        PDFDocument document = createRichDocument(description);
+        PDFDocumentBuilder builder(&document);
+
+        // Outline written directly: web link, another file, script and two named destinations
+        auto createAction = [](const char* type, const char* key, PDFObject value)
+        {
+            PDFDictionaryBuilder dictionary;
+            dictionary.setEntry(PDFInplaceOrMemoryString("S"), PDFObject::createName(type));
+            dictionary.setEntry(PDFInplaceOrMemoryString(key), std::move(value));
+            return PDFObject::createDictionary(std::move(dictionary));
+        };
+        std::vector<std::tuple<const char*, const char*, PDFObject>> items;
+        items.emplace_back("Web", "A", createAction("URI", "URI", PDFObject::createString("https://example.com/")));
+        items.emplace_back("File", "A", PDFObject::createReference(builder.addObject(createAction("Launch", "F", PDFObject::createString("other.pdf")))));
+        items.emplace_back("Script", "A", createAction("JavaScript", "JS", PDFObject::createString("app.beep(0);")));
+        items.emplace_back("String", "Dest", PDFObject::createString("destination0"));
+        items.emplace_back("Name", "Dest", PDFObject::createName("destination1"));
+
+        std::vector<PDFObjectReference> references;
+        for (size_t i = 0; i < items.size(); ++i)
+        {
+            references.push_back(builder.addObject(PDFObject()));
+        }
+        for (size_t i = 0; i < items.size(); ++i)
+        {
+            PDFDictionaryBuilder item;
+            item.setEntry(PDFInplaceOrMemoryString("Title"), PDFObject::createString(std::get<0>(items[i])));
+            item.setEntry(PDFInplaceOrMemoryString(std::get<1>(items[i])), PDFObject(std::get<2>(items[i])));
+            if (i + 1 < items.size())
+            {
+                item.setEntry(PDFInplaceOrMemoryString("Next"), PDFObject::createReference(references[i + 1]));
+            }
+            builder.setObject(references[i], PDFObject::createDictionary(std::move(item)));
+        }
+
+        PDFDictionaryBuilder root;
+        root.setEntry(PDFInplaceOrMemoryString("First"), PDFObject::createReference(references.front()));
+        root.setEntry(PDFInplaceOrMemoryString("Last"), PDFObject::createReference(references.back()));
+        const PDFObjectReference rootReference = builder.addObject(PDFObject::createDictionary(std::move(root)));
+        PDFDictionaryBuilder catalog;
+        catalog.setEntry(PDFInplaceOrMemoryString("Outlines"), PDFObject::createReference(rootReference));
+        builder.mergeTo(builder.getCatalogReference(), PDFObject::createDictionary(std::move(catalog)));
+        return read(write(builder.build()));
+    };
+
+    // Returns the item of the outline as it is written in the document
+    auto getOutlineItem = [](const PDFDocument& document, const QByteArray& title) -> PDFDictionaryBuilder
+    {
+        for (const PDFObjectStorage::Entry& entry : document.getStorage().getObjects())
+        {
+            const PDFDictionary* dictionary = entry.object.isDictionary() ? entry.object.getDictionary() : nullptr;
+            if (dictionary && dictionary->hasKey("Parent") && document.getObject(dictionary->get("Title")).isString() && document.getObject(dictionary->get("Title")).getString() == title)
+            {
+                return PDFDictionaryBuilder(*dictionary);
+            }
+        }
+        return PDFDictionaryBuilder();
+    };
+
+    auto checkActions = [&](const PDFDocument& document)
+    {
+        for (const auto& [title, key, value] : { std::make_tuple("Web", "URI", "https://example.com/"), std::make_tuple("File", "F", "other.pdf"), std::make_tuple("Script", "JS", "app.beep(0);") })
+        {
+            const PDFDictionaryBuilder item = getOutlineItem(document, title);
+            const PDFDictionary* action = document.getDictionaryFromObject(item.getDictionary()->get("A"));
+            QVERIFY2(action, title);
+            QCOMPARE(document.getObject(action->get(key)).getString(), QByteArray(value));
+        }
+    };
+
+    RichDocument description;
+    description.pageCount = 3;
+    description.namedDestinations = { { "destination0", 0 }, { "destination1", 1 } };
+    const PDFDocument document = createDocumentWithOutline(description);
+
+    // A page is removed
+    PDFDocument deleted = document;
+    QVERIFY(PDFPageOrganizer::deletePages(&deleted, { 2 }));
+    deleted = read(write(deleted));
+    QCOMPARE(getTopLevelOutlineTitles(deleted), QStringList({ "Web", "File", "Script", "String", "Name" }));
+    checkActions(deleted);
+    QVERIFY(getOutlineItem(deleted, "String").getDictionary()->get("Dest").isString());
+    QVERIFY(getOutlineItem(deleted, "Name").getDictionary()->get("Dest").isName());
+
+    // The document is inserted into another document
+    PDFDocument target = createDocument(2, 700);
+    QVERIFY(PDFPageOrganizer::insertDocument(&target, &document, 1));
+    target = read(write(target));
+    QCOMPARE(getTopLevelOutlineTitles(target), QStringList({ "Web", "File", "Script", "String", "Name" }));
+    checkActions(target);
+}
+
 void PageOrganizerTest::extractedDocumentHasOnlyItsFields()
 {
     RichDocument description;
@@ -1043,6 +1378,69 @@ void PageOrganizerTest::splitPages()
     QCOMPARE(PDFPageOrganizer::splitPages(3, 10), Parts({ { 0, 1, 2 } }));
     QCOMPARE(PDFPageOrganizer::splitPages(0, 1), Parts());
     QCOMPARE(PDFPageOrganizer::splitPages(3, 0), Parts());
+}
+
+void PageOrganizerTest::uniteAndSeparateByPdfTool()
+{
+    const QDir toolDirectory(QCoreApplication::applicationDirPath());
+    QString pdfTool;
+    for (const QString& name : { QStringLiteral("PdfTool"), QStringLiteral("PdfTool.exe") })
+    {
+        if (toolDirectory.exists(name))
+        {
+            pdfTool = toolDirectory.absoluteFilePath(name);
+        }
+    }
+    if (pdfTool.isEmpty())
+    {
+        QSKIP("PdfTool is not built next to the test");
+    }
+
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+
+    auto writeFile = [&directory](const QString& name, const PDFDocument& document)
+    {
+        const QString fileName = directory.filePath(name);
+        PDFDocumentWriter writer(nullptr);
+        return writer.write(fileName, &document, false) ? fileName : QString();
+    };
+    auto readFile = [](const QString& fileName)
+    {
+        PDFDocumentReader reader(nullptr, [](bool* ok) { *ok = false; return QString(); }, true, false);
+        return reader.readFromFile(fileName);
+    };
+    auto run = [&pdfTool](const QStringList& arguments)
+    {
+        QProcess process;
+        process.start(pdfTool, arguments);
+        return process.waitForFinished(120000) ? process.exitCode() : -1;
+    };
+
+    const QString firstFile = writeFile("first.pdf", createRichDocument({ 2, 100, "First", { { "first", 0 } }, { { "a", 1 } }, { { "A-", 0 } } }));
+    const QString secondFile = writeFile("second.pdf", createRichDocument({ 3, 500, "Second", { { "second", 2 }, { "other", 0 } }, { { "b", 2 }, { "c", 0 } }, { { "B-", 0 } } }));
+    QVERIFY(!firstFile.isEmpty() && !secondFile.isEmpty());
+
+    // The united document has the pages, fields, destinations and page labels of both documents
+    const QString unitedFile = directory.filePath("united.pdf");
+    QCOMPARE(run({ "unite", firstFile, secondFile, unitedFile }), 0);
+    const PDFDocument united = readFile(unitedFile);
+    QCOMPARE(getPageWidths(united), std::vector<int>({ 100, 110, 500, 510, 520 }));
+    QStringList fieldNames = getFieldNames(united);
+    fieldNames.sort();
+    QCOMPARE(fieldNames, QStringList({ "first", "other", "second" }));
+    QCOMPARE(getNamedDestinationPageWidths(united), (std::map<QByteArray, int>{ { "a", 110 }, { "b", 520 }, { "c", 500 } }));
+    QCOMPARE(getPageLabels(united).at(2), getPageLabels(readFile(secondFile)).at(0));
+
+    // Nothing of the other pages stays in the files of the pages
+    QCOMPARE(run({ "separate", secondFile, directory.filePath("page-%.pdf") }), 0);
+    for (int i = 0; i < 3; ++i)
+    {
+        const PDFDocument page = readFile(directory.filePath(QString("page-%1.pdf").arg(i + 1)));
+        QCOMPARE(getPageWidths(page), std::vector<int>({ 500 + 10 * i }));
+        QCOMPARE(getPageObjectCount(page), 1);
+        QCOMPARE(getFieldNames(page), i == 0 ? QStringList("other") : (i == 2 ? QStringList("second") : QStringList()));
+    }
 }
 
 void PageOrganizerTest::annotationsFollowMovedPages()

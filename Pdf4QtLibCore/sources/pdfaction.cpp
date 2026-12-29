@@ -406,6 +406,7 @@ PDFDestination PDFDestination::parse(const PDFObjectStorage* storage, PDFObject 
         QByteArray name = object.getString();
         result.m_destinationType = DestinationType::Named;
         result.m_name = name;
+        result.m_isNameObject = object.isName();
     }
     else if (object.isArray())
     {

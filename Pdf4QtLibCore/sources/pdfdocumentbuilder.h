@@ -478,7 +478,9 @@ public:
     std::vector<PDFObjectReference> createDocumentParts(const std::vector<size_t>& parts);
 
     /// Merges two independent 'Names' entry in catalog dictionary. It is used,
-    /// for example, when documents are being merged.
+    /// for example, when documents are being merged. The first entry wins, when both
+    /// have an item of the same name, only embedded files are kept both (the file
+    /// of the second entry gets a new name).
     /// \param a First 'Names' entry
     /// \param b Second 'Names' entry
     void mergeNames(PDFObjectReference a, PDFObjectReference b);

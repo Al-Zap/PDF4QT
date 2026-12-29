@@ -23,7 +23,7 @@
 #include "pdftoolseparate.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfexception.h"
-#include "pdfoptimizer.h"
+#include "pdfpageorganizer.h"
 #include "pdfdocumentwriter.h"
 
 #include <QFileInfo>
@@ -90,27 +90,36 @@ int PDFToolSeparate::execute(const PDFToolOptions& options)
         return ErrorInvalidArguments;
     }
 
+    // Bookmarks, threads, actions and the structure of the whole document
+    // are not a part of the documents with a single page
+    try
+    {
+        pdf::PDFDocumentBuilder documentBuilder(&document);
+        documentBuilder.removeOutline();
+        documentBuilder.removeThreads();
+        documentBuilder.removeDocumentActions();
+        documentBuilder.removeStructureTree();
+        document = documentBuilder.build();
+    }
+    catch (const pdf::PDFException& exception)
+    {
+        PDFConsole::writeError(exception.getMessage(), options.outputCodec);
+        return ErrorUnknown;
+    }
+
     for (pdf::PDFInteger pageIndex : pageIndices)
     {
         try
         {
-            pdf::PDFDocumentBuilder documentBuilder(&document);
-            documentBuilder.flattenPageTree();
-            std::vector<pdf::PDFObjectReference> pageReferences = documentBuilder.getPages();
-            std::vector<pdf::PDFObjectReference> singlePageRef = { pageReferences[pageIndex] };
-            documentBuilder.setPages(singlePageRef);
-            documentBuilder.removeOutline();
-            documentBuilder.removeThreads();
-            documentBuilder.removeDocumentActions();
-            documentBuilder.removeStructureTree();
-
-            pdf::PDFDocument singlePageDocument = documentBuilder.build();
-
-            // Optimize document - remove unused objects and shrink object storage
-            pdf::PDFOptimizer optimizer(pdf::PDFOptimizer::RemoveUnusedObjects | pdf::PDFOptimizer::ShrinkObjectStorage, nullptr);
-            optimizer.setDocument(&singlePageDocument);
-            optimizer.optimize();
-            singlePageDocument = optimizer.takeOptimizedDocument();
+            // Nothing of the other pages stays in the document of the page (their form
+            // fields, named destinations and content)
+            pdf::PDFDocument singlePageDocument;
+            const pdf::PDFOperationResult extractResult = pdf::PDFPageOrganizer::extractPages(&document, { pageIndex }, &singlePageDocument);
+            if (!extractResult)
+            {
+                PDFConsole::writeError(extractResult.getErrorMessage(), options.outputCodec);
+                continue;
+            }
 
             QString fileName = options.separatePagePattern;
             fileName.replace('%', QString::number(pageIndex + 1));

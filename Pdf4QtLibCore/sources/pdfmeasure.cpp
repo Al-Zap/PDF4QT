@@ -489,6 +489,62 @@ QRectF PDFViewport::getUserSpaceBoundingBox(const QRectF& boundingBox, const QRe
     return result.normalized();
 }
 
+QRectF PDFViewport::getStoredBoundingBox(const QRectF& boundingBox, const QRectF& cropBox, PageRotation rotation)
+{
+    if (getUserSpaceBoundingBox(boundingBox, cropBox, rotation) == boundingBox)
+    {
+        return boundingBox;
+    }
+
+    const QRectF clippedBox = boundingBox.normalized().intersected(cropBox.normalized());
+    return clippedBox.isEmpty() ? boundingBox : clippedBox;
+}
+
+void PDFViewport::updateViewportsOfChangedPage(PDFDocumentBuilder* builder,
+                                               PDFObjectReference page,
+                                               const QRectF& oldCropBox,
+                                               PageRotation oldRotation,
+                                               const QRectF& newCropBox,
+                                               PageRotation newRotation)
+{
+    bool isPageValid = false;
+    std::vector<PDFObject> items = getViewportItems(builder, page, &isPageValid);
+    if (!isPageValid || items.empty())
+    {
+        return;
+    }
+
+    bool isChanged = false;
+    PDFDocumentDataLoaderDecorator loader(builder->getStorage());
+    for (PDFObject& item : items)
+    {
+        const PDFDictionary* dictionary = builder->getDictionaryFromObject(item);
+        const QRectF boundingBox = dictionary ? loader.readRectangle(dictionary->get("BBox"), QRectF()) : QRectF();
+        if (!boundingBox.isValid())
+        {
+            continue;
+        }
+
+        const QRectF storedBox = getStoredBoundingBox(getUserSpaceBoundingBox(boundingBox, oldCropBox, oldRotation), newCropBox, newRotation);
+        if (storedBox == boundingBox)
+        {
+            continue;
+        }
+
+        PDFObjectFactory factory;
+        factory << storedBox;
+        PDFDictionaryBuilder viewport(*dictionary);
+        viewport.setEntry(PDFInplaceOrMemoryString("BBox"), factory.takeObject());
+        item = PDFObject::createDictionary(std::move(viewport));
+        isChanged = true;
+    }
+
+    if (isChanged)
+    {
+        setViewportItems(builder, page, std::move(items));
+    }
+}
+
 const PDFViewport* PDFViewport::findViewportForPoint(const std::vector<PDFViewport>& viewports, const QPointF& point)
 {
     // If the viewports overlap, then the last one in the array takes precedence. Viewports

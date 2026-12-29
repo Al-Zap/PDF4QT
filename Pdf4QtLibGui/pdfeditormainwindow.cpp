@@ -780,6 +780,7 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     {
         // Insert and split start in the folder of the document
         pageOrganizer->setFileNameProvider([this]() { return m_programController->getOriginalFileName(); });
+        pageOrganizer->setOutputFileCheck([this](const QString& fileName, bool isReplaceConfirmed, QWidget* parent) { return m_programController->checkOutputFile(fileName, isReplaceConfirmed, parent); });
     }
     m_sidebarDockWidget = new QDockWidget(tr("&Sidebar"), this);
     m_sidebarDockWidget->setObjectName("SidebarDockWidget");
