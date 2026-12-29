@@ -23,6 +23,7 @@
 #include "pdfdocumentbuilder.h"
 #include "pdfdocumentreader.h"
 #include "pdfdocumentwriter.h"
+#include "pdfparser.h"
 
 #include <QtTest>
 #include <QBuffer>
@@ -42,6 +43,7 @@ private slots:
     void modifierWithoutChange();
     void smallNumbersKeepPrecision_data();
     void smallNumbersKeepPrecision();
+    void specialCharactersAreEscaped();
 
 private:
     static QByteArray write(const PDFDocument& document);
@@ -338,6 +340,23 @@ void DocumentWriterTest::modifierWithoutChange()
         added.getBuilder()->addObject(PDFObject::createInteger(1));
         QVERIFY(added.finalize());
     }
+}
+
+void DocumentWriterTest::specialCharactersAreEscaped()
+{
+    // Other applications read a carriage return in a literal string as a line feed
+    const QByteArray text("\xFE\xFF\x01\x0D", 4);
+    const QByteArray writtenText = pdf::PDFDocumentWriter::getSerializedObject(pdf::PDFObject::createString(text));
+    QVERIFY(!writtenText.contains('\r'));
+    QCOMPARE(writtenText, QByteArray("<feff010d> "));
+    QCOMPARE(pdf::PDFDocumentWriter::getSerializedObject(pdf::PDFObject::createString("one\ntwo")), QByteArray("(one\ntwo) "));
+
+    // Number sign of a name would start a hexadecimal code
+    const QByteArray writtenName = pdf::PDFDocumentWriter::getSerializedObject(pdf::PDFObject::createName("Layer #41"));
+    QCOMPARE(writtenName, QByteArray("/Layer#20#2341 "));
+
+    pdf::PDFParser parser(writtenName, nullptr, pdf::PDFParser::None);
+    QCOMPARE(parser.getObject().getString(), QByteArray("Layer #41"));
 }
 
 void DocumentWriterTest::smallNumbersKeepPrecision_data()

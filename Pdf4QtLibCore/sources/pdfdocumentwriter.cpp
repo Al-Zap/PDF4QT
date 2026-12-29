@@ -126,8 +126,11 @@ void PDFWriteObjectVisitor::visitString(PDFStringRef string)
     QByteArray data = string.getString();
     if (data.indexOf('(') != -1 ||
         data.indexOf(')') != -1 ||
-        data.indexOf('\\') != -1)
+        data.indexOf('\\') != -1 ||
+        data.indexOf('\r') != -1)
     {
+        // A carriage return in a literal string is read as a line feed by other
+        // applications, which damages unicode texts and encrypted strings.
         m_device->write("<");
         m_device->write(data.toHex());
         m_device->write(">");
@@ -148,7 +151,8 @@ void PDFWriteObjectVisitor::writeName(const QByteArray& string)
 
     for (const char character : string)
     {
-        if (PDFLexicalAnalyzer::isRegular(character))
+        // Character '#' starts a hexadecimal code, so it must be written as a code too
+        if (character != '#' && PDFLexicalAnalyzer::isRegular(character))
         {
             m_device->write(&character, 1);
         }
@@ -303,6 +307,10 @@ PDFOperationResult PDFDocumentWriter::write(QIODevice* device, const PDFDocument
 
     // Write header
     PDFVersion version = document->getInfo()->version;
+    if (!version.isValid())
+    {
+        version = PDFVersion(1, 7);
+    }
     device->write(QString("%PDF-%1.%2").arg(version.major).arg(version.minor).toLatin1());
     writeCRLF(device);
     device->write("% PDF producer: ");
