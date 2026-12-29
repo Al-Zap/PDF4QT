@@ -1666,7 +1666,7 @@ void PDFPageContentProcessor::processPathPainting(const QPainterPath& path, bool
                         if (!lineDashPattern.isSolid())
                         {
                             stroker.setDashPattern(lineDashPattern.createForQPen(m_graphicState.getLineWidth()));
-                            stroker.setDashOffset(lineDashPattern.getDashOffset());
+                            stroker.setDashOffset(lineDashPattern.getOffsetForQPen(m_graphicState.getLineWidth()));
                         }
                         QPainterPath strokedPath = stroker.createStroke(path);
                         processTillingPatternPainting(tilingPattern, strokedPath, patternColorSpace->getUncoloredPatternColorSpace(), patternColorSpace->getUncoloredPatternColor());
@@ -1713,7 +1713,7 @@ void PDFPageContentProcessor::processPathPainting(const QPainterPath& path, bool
                         if (!lineDashPattern.isSolid())
                         {
                             stroker.setDashPattern(lineDashPattern.createForQPen(m_graphicState.getLineWidth()));
-                            stroker.setDashOffset(lineDashPattern.getDashOffset());
+                            stroker.setDashOffset(lineDashPattern.getOffsetForQPen(m_graphicState.getLineWidth()));
                         }
                         QPainterPath strokedPath = stroker.createStroke(path);
 
@@ -4917,7 +4917,9 @@ PDFLineDashPattern::PDFLineDashPattern(const std::vector<PDFReal>& dashArray, PD
 {
     if (m_dashArray.size() % 2 == 1)
     {
-        m_dashArray.push_back(m_dashArray.back());
+        // The array is used cyclically, so dashes and gaps are swapped in the second pass
+        const std::vector<PDFReal> firstPass = m_dashArray;
+        m_dashArray.insert(m_dashArray.end(), firstPass.cbegin(), firstPass.cend());
     }
 }
 

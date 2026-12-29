@@ -85,6 +85,11 @@ public:
     /// \note Dash pattern in QPen is in pen width units
     QVector<qreal> createForQPen(qreal penWidthF) const;
 
+    /// Returns dash offset for QPen.
+    /// \param penWidthF Width of the pen.
+    /// \note Dash offset in QPen is in pen width units, as the dash pattern
+    qreal getOffsetForQPen(qreal penWidthF) const { return penWidthF > 0.0 ? m_dashOffset / penWidthF : m_dashOffset; }
+
 private:
     std::vector<PDFReal> m_dashArray;
     PDFReal m_dashOffset = 0.0;

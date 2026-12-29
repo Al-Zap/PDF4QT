@@ -1331,7 +1331,7 @@ QPen PDFAnnotation::getPen(const PDFColorConvertor& convertor) const
         PDFLineDashPattern lineDashPattern(border.getDashPattern(), 0.0);
         pen.setStyle(Qt::CustomDashLine);
         pen.setDashPattern(lineDashPattern.createForQPen(pen.widthF()));
-        pen.setDashOffset(lineDashPattern.getDashOffset());
+        pen.setDashOffset(lineDashPattern.getOffsetForQPen(pen.widthF()));
     }
 
     return pen;
