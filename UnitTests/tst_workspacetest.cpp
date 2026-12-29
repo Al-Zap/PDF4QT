@@ -1147,6 +1147,7 @@ void WorkspaceTest::damagedLibraryIsKept()
     QFile damagedFile(fileName + ".damaged");
     QVERIFY(damagedFile.open(QFile::ReadOnly));
     QCOMPARE(damagedFile.readAll(), content);
+    damagedFile.close();
 
     pdfviewer::PDFWorkspaceProfileLibrary readLibrary;
     QVERIFY(readLibrary.load(fileName));
