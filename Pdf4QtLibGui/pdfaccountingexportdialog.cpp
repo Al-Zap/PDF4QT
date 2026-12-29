@@ -30,8 +30,6 @@
 #include <QComboBox>
 #include <QLineEdit>
 #include <QSettings>
-#include <QFileInfo>
-#include <QFileDialog>
 #include <QFormLayout>
 #include <QHeaderView>
 #include <QMessageBox>
@@ -240,14 +238,10 @@ void PDFAccountingExportDialog::onExport()
     const pdf::PDFAccountingFormat format = getSettings().format;
     const QString suffix = pdf::PDFAccountingExport::getFileSuffix(format);
     const QString baseName = m_defaultFileName.isEmpty() ? tr("Estimate") : m_defaultFileName;
-    QString fileName = QFileDialog::getSaveFileName(this, tr("Export to Accounting"), baseName + QLatin1Char('.') + suffix, pdf::PDFAccountingExport::getFileFilter(format));
+    const QString fileName = pdf::PDFWidgetUtils::getSaveFileName(this, tr("Export to Accounting"), baseName + QLatin1Char('.') + suffix, pdf::PDFAccountingExport::getFileFilter(format), { suffix });
     if (fileName.isEmpty())
     {
         return;
-    }
-    if (QFileInfo(fileName).suffix().isEmpty())
-    {
-        fileName += QLatin1Char('.') + suffix;
     }
 
     QString errorMessage;

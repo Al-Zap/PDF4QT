@@ -628,6 +628,16 @@ QByteArray PDFAccountingExport::createFile(const PDFWorksheetResult& result, con
 bool PDFAccountingExport::writeFile(const QString& fileName, const PDFWorksheetResult& result, const PDFWorksheetJob& job,
                                     const PDFAccountingExportSettings& settings, QString* errorMessage)
 {
+    // The amounts without the plans, which can't be read, are too low
+    if (settings.format != PDFAccountingFormat::QuickBooksOnlineItems && !result.unreadFiles.isEmpty())
+    {
+        if (errorMessage)
+        {
+            *errorMessage = PDFEstimator::getUnreadFilesError(result.unreadFiles);
+        }
+        return false;
+    }
+
     // The estimate goes to the customer, it can't have placeholder prices
     if (settings.format != PDFAccountingFormat::QuickBooksOnlineItems && result.hasPlaceholders())
     {

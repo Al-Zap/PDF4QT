@@ -55,11 +55,12 @@ public:
         StyleNumber = 2,        ///< #,##0.00
         StyleCurrency = 3,      ///< currency of the locale, two decimals
         StyleBoldCurrency = 4,
-        StylePercent = 5,       ///< 0.00%
+        StylePercent = 5,       ///< 0.00##% (a tax of 8.875 % is not shown as 8.88 %)
         StyleTitle = 6,         ///< bold, larger font
         StyleInteger = 7,       ///< #,##0
         StyleBoldNumber = 8,    ///< bold #,##0.00
         StyleOneDecimal = 9,    ///< 0.0 (values of the calculation points of the photometric plans)
+        StyleUnitPrice = 10,    ///< currency of the locale, two to four decimals (prices per foot are fractions of a cent)
         StyleCount
     };
 
@@ -82,6 +83,15 @@ public:
         static Cell createText(QString text, int style = StyleDefault) { return Cell{ Type::Text, std::move(text), 0.0, style }; }
         static Cell createNumber(double value, int style = StyleDefault) { return Cell{ Type::Number, QString(), value, style }; }
         static Cell createFormula(QString formula, double value, int style = StyleDefault) { return Cell{ Type::Formula, std::move(formula), value, style }; }
+
+        /// Creates the total of a quantity and a price. The formula multiplying their cells is used
+        /// only when it gives the total, otherwise the spreadsheet would show another amount
+        /// than the program (a sum of lines with different prices, labor in a sell price).
+        static Cell createProduct(QString formula, double quantity, double price, double total, int style = StyleDefault)
+        {
+            const bool isProduct = qAbs(quantity * price - total) < 0.005;
+            return isProduct ? createFormula(std::move(formula), total, style) : createNumber(total, style);
+        }
     };
 
     using Row = std::vector<Cell>;
