@@ -91,7 +91,9 @@ public:
     const pdf::PDFPlanSet& getPlanSet() const { return m_planSet; }
 
     /// Replaces the set (the user is not asked to save the old one)
-    void setPlanSet(const pdf::PDFPlanSet& planSet);
+    /// \param planSet Plan set
+    /// \param isSaved False for a new set, which would be lost without saving
+    void setPlanSet(const pdf::PDFPlanSet& planSet, bool isSaved = true);
 
     /// Opens the set file. Returns false and shows the error, if it can't be read.
     bool openPlanSet(const QString& fileName);
@@ -119,6 +121,22 @@ public:
 
     /// Returns true, if the set has changes, which are not saved
     bool isModified() const { return m_modified; }
+
+    /// Undo and redo of the changes of the set and of its job (added and removed files, the
+    /// name, takeoff items, job values and job details). The PDF files are never changed by
+    /// them. Changes read from the set file meanwhile (see mergeSavedChanges) are kept.
+    bool canUndo() const { return m_undoIndex > 0; }
+    bool canRedo() const { return m_undoIndex < m_undoSteps.size(); }
+    QString getUndoText() const { return canUndo() ? m_undoSteps[m_undoIndex - 1].text : QString(); }
+    QString getRedoText() const { return canRedo() ? m_undoSteps[m_undoIndex].text : QString(); }
+    void undo();
+    void redo();
+
+    /// Forgets the changes, which can be undone
+    void clearUndo();
+
+    /// Maximal count of the changes, which can be undone
+    static constexpr size_t MAX_UNDO_STEPS = 100;
 
     /// Reads the content of all files again (files open in the tabs from the tabs)
     void refresh();
@@ -263,12 +281,23 @@ signals:
     /// The set file name or the modified flag has been changed
     void titleChanged();
 
+    /// Undo or redo is possible or not, or it has another text
+    void undoChanged();
+
     /// A place in a file of the set should be shown, but the panel is not in the
     /// editor (it is in the estimator), so the host opens the file itself
     void openFileRequested(QString fileName, pdf::PDFInteger pageIndex);
 
 private:
     struct RefreshResult;
+
+    /// Change of the set made by the user
+    struct UndoStep
+    {
+        QString text;               ///< What was changed
+        pdf::PDFPlanSet before;
+        pdf::PDFPlanSet after;
+    };
 
     void onNewSetTriggered();
     void onOpenSetTriggered();
@@ -287,6 +316,8 @@ private:
     void onItemActivated(QTreeWidgetItem* item);
     void scheduleRefresh();
     void setModified(bool modified);
+    void addUndoStep(const QString& text, const pdf::PDFPlanSet& before);
+    void applyUndoStep(const pdf::PDFPlanSet& from, const pdf::PDFPlanSet& to);
     void rebuildViews();
     void rebuildSheets();
     void rebuildMarkups();
@@ -309,6 +340,8 @@ private:
     pdf::PDFPlanSet m_planSet;
     pdf::PDFPlanSet m_savedPlanSet;     ///< Set, as it was in its file, when it was read or written here (see mergeSavedChanges)
     bool m_modified = false;
+    std::vector<UndoStep> m_undoSteps;
+    size_t m_undoIndex = 0;             ///< Count of the steps, which can be undone (the others can be redone)
     QString m_estimateLibraryFileName;
     QString m_takeoffItemLibraryFileName;
 
