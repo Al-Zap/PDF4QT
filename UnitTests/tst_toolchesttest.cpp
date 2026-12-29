@@ -109,6 +109,9 @@ private slots:
     void sequenceRenumber();
     void widgetPlacesSequence();
     void sequenceDialog();
+    void clicksOnMoreSheets();
+    void damagedFileIsKept();
+    void sequenceInRotatedView();
 
 private:
     /// Test document: two pages, a cloud with a reply and a popup, a note
@@ -1478,6 +1481,97 @@ void ToolChestTest::sequenceDialog()
     QVERIFY(okButton->isEnabled());
     dialog.findChild<QLineEdit*>("nameEdit")->setText("  ");
     QVERIFY(!okButton->isEnabled());
+}
+
+void ToolChestTest::clicksOnMoreSheets()
+{
+    QTemporaryDir directory;
+    TestDocument test = createTestDocument();
+    ToolChestFixture fixture(std::move(test.document), directory.path());
+    pdfviewer::PDFToolChestWidget* toolChest = fixture.toolChest.get();
+    toolChest->setSequences({ createPoleSequence() });
+    QVERIFY(toolChest->activateSequence(0));
+
+    auto click = [&fixture](PDFInteger pageIndex, QPointF pagePoint)
+    {
+        fixture.widget.getDrawWidgetProxy()->goToPage(pageIndex);
+        const PDFWidgetSnapshot snapshot = fixture.widget.getDrawWidgetProxy()->getSnapshot();
+        const PDFWidgetSnapshot::SnapshotItem* item = snapshot.getPageSnapshot(pageIndex);
+        QVERIFY(item);
+        const QPoint position = item->pageToDeviceMatrix.map(pagePoint).toPoint();
+        PDFWidgetTool* tool = fixture.tools.getActiveTool();
+        QVERIFY(tool);
+        QMouseEvent move(QEvent::MouseMove, position, position, Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        tool->mouseMoveEvent(&fixture.widget, &move);
+        QMouseEvent press(QEvent::MouseButtonPress, position, position, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        tool->mousePressEvent(&fixture.widget, &press);
+        QMouseEvent release(QEvent::MouseButtonRelease, position, position, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        tool->mouseReleaseEvent(&fixture.widget, &release);
+    };
+
+    // The tag was not placed on the second sheet, the tool waited for the first one
+    click(0, QPointF(100, 100));
+    QCOMPARE(fixture.modifications, 1);
+    click(1, QPointF(100, 100));
+    QCOMPARE(fixture.modifications, 2);
+    click(0, QPointF(200, 100));
+    QCOMPARE(fixture.modifications, 3);
+    QCOMPARE(PDFSequenceLibrary::findTags(fixture.document.get(), "TestPoles").size(), size_t(3));
+}
+
+void ToolChestTest::damagedFileIsKept()
+{
+    QTemporaryDir directory;
+    const QByteArray damaged("{ \"stamps\": [ { \"name\": \"Half writ");
+
+    for (const QString& name : { QString("toolchest.json"), QString("stamps.json"), QString("sequences.json") })
+    {
+        const QString fileName = QDir(directory.path()).filePath(name);
+        QFile file(fileName);
+        QVERIFY(file.open(QFile::WriteOnly));
+        file.write(damaged);
+        file.close();
+    }
+
+    // The files are written again, the damaged ones are kept next to them
+    QVERIFY(PDFToolChest::save({ }, QDir(directory.path()).filePath("toolchest.json")));
+    QVERIFY(PDFCustomStampLibrary::save({ createStamp() }, QDir(directory.path()).filePath("stamps.json")));
+    QVERIFY(PDFSequenceLibrary::save({ createPoleSequence() }, QDir(directory.path()).filePath("sequences.json")));
+    for (const QString& name : { QString("toolchest.json"), QString("stamps.json"), QString("sequences.json") })
+    {
+        QFile file(QDir(directory.path()).filePath(name + ".damaged"));
+        QVERIFY2(file.open(QFile::ReadOnly), qPrintable(name));
+        QCOMPARE(file.readAll(), damaged);
+    }
+
+    // A file, which can be read, is not copied
+    QVERIFY(QFile::remove(QDir(directory.path()).filePath("stamps.json.damaged")));
+    QVERIFY(PDFCustomStampLibrary::save({ }, QDir(directory.path()).filePath("stamps.json")));
+    QVERIFY(!QFile::exists(QDir(directory.path()).filePath("stamps.json.damaged")));
+}
+
+void ToolChestTest::sequenceInRotatedView()
+{
+    QTemporaryDir directory;
+    TestDocument test = createTestDocument();
+    ToolChestFixture fixture(std::move(test.document), directory.path());
+    pdfviewer::PDFToolChestWidget* toolChest = fixture.toolChest.get();
+    PDFSequence sequence = createPoleSequence();
+    sequence.shape = PDFSequence::Shape::Box;
+    sequence.prefix = "LONGPREFIX-";
+    toolChest->setSequences({ sequence });
+    QVERIFY(toolChest->activateSequence(0));
+
+    // A tag is wide in the view, so it is high on the page of a view turned by 90 degrees
+    const std::vector<PDFObjectReference> normal = toolChest->getPlaceTool()->placeMarkup(0, QPointF(200, 200));
+    fixture.widget.getDrawWidgetProxy()->performOperation(PDFDrawWidgetProxy::RotateRight);
+    const std::vector<PDFObjectReference> rotated = toolChest->getPlaceTool()->placeMarkup(0, QPointF(200, 400));
+    QCOMPARE(normal.size(), size_t(1));
+    QCOMPARE(rotated.size(), size_t(1));
+    const QRectF normalRectangle = PDFAnnotation::parse(&fixture.document->getStorage(), normal.front())->getRectangle();
+    const QRectF rotatedRectangle = PDFAnnotation::parse(&fixture.document->getStorage(), rotated.front())->getRectangle();
+    QVERIFY(normalRectangle.width() > normalRectangle.height());
+    QVERIFY(rotatedRectangle.height() > rotatedRectangle.width());
 }
 
 QTEST_MAIN(ToolChestTest)

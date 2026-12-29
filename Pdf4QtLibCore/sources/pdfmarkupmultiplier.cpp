@@ -28,6 +28,7 @@
 
 #include <QLineF>
 
+#include <algorithm>
 #include <cmath>
 
 namespace pdf
@@ -271,6 +272,15 @@ std::vector<PDFObjectReference> PDFMarkupMultiplier::createCopies(PDFDocumentBui
         }
     }
 
+    // Markups grouped with another one are copied (and moved) together with it
+    std::vector<PDFObjectReference> replies;
+    for (const PDFObjectReference& annotation : sources)
+    {
+        const std::vector<PDFObjectReference> annotationReplies = PDFAnnotationManipulator::getReplies(builder->getStorage(), page, annotation);
+        replies.insert(replies.end(), annotationReplies.cbegin(), annotationReplies.cend());
+    }
+    std::erase_if(sources, [&replies](PDFObjectReference annotation) { return std::find(replies.cbegin(), replies.cend(), annotation) != replies.cend(); });
+
     copies.reserve(sources.size() * offsets.size());
     for (const QPointF& offset : offsets)
     {
@@ -284,7 +294,12 @@ std::vector<PDFObjectReference> PDFMarkupMultiplier::createCopies(PDFDocumentBui
 
             if (!offset.isNull())
             {
-                PDFAnnotationManipulator::transformAnnotation(builder, copy, QTransform::fromTranslate(offset.x(), offset.y()));
+                const QTransform translation = QTransform::fromTranslate(offset.x(), offset.y());
+                PDFAnnotationManipulator::transformAnnotation(builder, copy, translation);
+                for (const PDFObjectReference& reply : PDFAnnotationManipulator::getReplies(builder->getStorage(), page, copy))
+                {
+                    PDFAnnotationManipulator::transformAnnotation(builder, reply, translation);
+                }
             }
             copies.push_back(copy);
         }
