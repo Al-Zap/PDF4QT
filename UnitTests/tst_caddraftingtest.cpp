@@ -37,6 +37,9 @@
 #include "pdfsnapper.h"
 #include "pdfribbon.h"
 #include "pdfconstants.h"
+#include "pdfmarkuplayers.h"
+#include "pdfmarkuplayerscontroller.h"
+#include "pdfoptionalcontent.h"
 
 #include <QtTest>
 #include <QAbstractButton>
@@ -82,6 +85,7 @@ private slots:
     void transformSelection();
     void moveByTwoPoints();
     void moveByTypedDistance();
+    void moveByClickWithTypedDistance();
     void moveWithOrtho();
     void copyRepeats();
     void rotateByTypedAngle();
@@ -96,6 +100,7 @@ private slots:
     void markupLineClickWithTypedLength();
     void commandTypedWhileDrawing();
     void circleByCenterAndRadius();
+    void hiddenCurrentLayerIsShown();
 
 private:
     pdfviewer::PDFProgramController* controller() const { return m_window->getProgramController(); }
@@ -1089,6 +1094,20 @@ void CadDraftingTest::moveByTypedDistance()
     QTRY_VERIFY(!command("actionCadMove")->isChecked());
 }
 
+void CadDraftingTest::moveByClickWithTypedDistance()
+{
+    startWithLine("actionCadMove");
+    click(QPointF(100, 300));
+
+    // A click with a typed distance places the markup at the distance in the direction
+    // of the click, as the preview shows it - not at the clicked point
+    keys("1");
+    click(QPointF(100, 420));
+    QTRY_VERIFY2(isNear(lines().front().p1(), QPointF(100, 372), 1.0), qPrintable(QString("%1, %2").arg(lines().front().p1().x()).arg(lines().front().p1().y())));
+    QCOMPARE(lines().size(), size_t(1));
+    QTRY_VERIFY(!command("actionCadMove")->isChecked());
+}
+
 void CadDraftingTest::moveWithOrtho()
 {
     drafting()->setOrthoEnabled(true);
@@ -1501,6 +1520,30 @@ void CadDraftingTest::circleByCenterAndRadius()
     // One step of the undo for each circle
     command("actionUndo")->trigger();
     QTRY_COMPARE(circles().size(), size_t(1));
+}
+
+void CadDraftingTest::hiddenCurrentLayerIsShown()
+{
+    pdf::PDFObjectReference layer;
+    pdf::PDFDocumentModifier modifier(controller()->getDocument());
+    modifier.markReset();
+    layer = pdf::PDFMarkupLayers::createLayer(modifier.getBuilder(), "Takeoff");
+    QVERIFY(modifier.finalize());
+    Q_EMIT annotationManager()->documentModified(pdf::PDFModifiedDocument(modifier.getDocument(), nullptr, modifier.getFlags()));
+
+    pdfviewer::PDFMarkupLayersController* layers = m_window->findChild<pdfviewer::PDFMarkupLayersController*>();
+    QVERIFY(layers);
+    layers->setCurrentLayer(layer);
+    QCOMPARE(layers->getCurrentLayer(), layer);
+    controller()->getOptionalContentActivity()->setState(layer, pdf::OCState::OFF);
+
+    // A markup drawn on the hidden layer would disappear, so the layer is shown
+    command("actionCreateStraightLine")->trigger();
+    click(QPointF(120, 420));
+    click(QPointF(300, 420));
+    QTRY_COMPARE(lines().size(), size_t(2));
+    QCOMPARE(controller()->getOptionalContentActivity()->getState(layer), pdf::OCState::ON);
+    layers->setCurrentLayer(pdf::PDFObjectReference());
 }
 
 QTEST_MAIN(CadDraftingTest)

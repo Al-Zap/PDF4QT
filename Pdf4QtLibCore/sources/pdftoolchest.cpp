@@ -29,6 +29,7 @@
 #include "pdfdocument.h"
 #include "pdfdocumentbuilder.h"
 #include "pdffont.h"
+#include "pdfjsonhelper.h"
 #include "pdfoptionalcontent.h"
 #include "pdfpainter.h"
 #include "pdftextlayout.h"
@@ -309,7 +310,7 @@ bool PDFToolChest::save(const PDFToolChestItems& items, const QString& fileName)
     QDir().mkpath(QFileInfo(effectiveFileName).absolutePath());
 
     QSaveFile file(effectiveFileName);
-    if (!file.open(QFile::WriteOnly))
+    if (!PDFJsonHelper::keepDamagedFile(effectiveFileName) || !file.open(QFile::WriteOnly))
     {
         return false;
     }

@@ -24,6 +24,9 @@
 #include "pdfannotation.h"
 #include "pdfcatalog.h"
 #include "pdfdocumentbuilder.h"
+#include "pdfexception.h"
+#include "pdfmarkuplegend.h"
+#include "pdfocrtextlayerwriter.h"
 #include "pdfoptimizer.h"
 #include "pdfpage.h"
 
@@ -56,6 +59,9 @@ public:
 
     /// Creates a content stream with the Length entry
     static PDFObject createContentStream(QByteArray content);
+
+    /// Returns the decoded content of the page (a stream, or an array of streams)
+    static QByteArray getDecodedContent(const PDFObjectStorage* storage, const PDFObject& contents);
 
     /// Returns the matrix, which "unrotates" the annotation with the flag NoRotate
     /// on a rotated page (the same matrix as PDFAnnotationManager uses to draw it)
@@ -97,7 +103,62 @@ std::map<PDFObjectReference, PDFAnnotationFlattenerHelper::Candidate> PDFAnnotat
         result[item.annotation] = Candidate{ PDFAnnotationFlattener::getKind(item.kind), item.pageIndex };
     }
 
+    // Legends and tables are not rows of the markups list, but they are placed on the sheet as stamps
+    const PDFCatalog* catalog = document->getCatalog();
+    for (size_t pageIndex = 0, pageCount = catalog->getPageCount(); pageIndex < pageCount; ++pageIndex)
+    {
+        if (!selectedPages.empty() && !selectedPages.count(PDFInteger(pageIndex)))
+        {
+            continue;
+        }
+
+        for (const PDFObjectReference& reference : catalog->getPage(pageIndex)->getAnnotations())
+        {
+            if (PDFMarkupLegend::isTable(storage->getDictionaryFromObject(storage->getObjectByReference(reference))))
+            {
+                result[reference] = Candidate{ PDFAnnotationFlattener::Stamps, PDFInteger(pageIndex) };
+            }
+        }
+    }
+
     return result;
+}
+
+QByteArray PDFAnnotationFlattenerHelper::getDecodedContent(const PDFObjectStorage* storage, const PDFObject& contents)
+{
+    QByteArray content;
+    auto appendStream = [storage, &content](const PDFObject& object)
+    {
+        const PDFObject streamObject = storage->getObject(object);
+        if (!streamObject.isStream())
+        {
+            return;
+        }
+
+        try
+        {
+            content += storage->getDecodedStream(streamObject.getStream());
+            content += '\n';
+        }
+        catch (const PDFException&)
+        {
+            // Damaged stream is rendered as an empty one
+        }
+    };
+
+    if (contents.isArray())
+    {
+        const PDFArray* array = contents.getArray();
+        for (size_t i = 0; i < array->getCount(); ++i)
+        {
+            appendStream(array->getItem(i));
+        }
+    }
+    else
+    {
+        appendStream(contents);
+    }
+    return content;
 }
 
 PDFObject PDFAnnotationFlattenerHelper::createContentStream(QByteArray content)
@@ -503,7 +564,8 @@ PDFAnnotationFlattener::Result PDFAnnotationFlattener::flatten(const PDFDocument
             const QRectF annotationRectangle = annotation->getRectangle().normalized();
             if (!appearanceStream || annotationRectangle.isEmpty())
             {
-                ++result.removedCount;
+                // A markup, which can't be drawn into the page, must not be lost
+                keptAnnotations.push_back(annotationReference);
                 continue;
             }
 
@@ -513,7 +575,7 @@ PDFAnnotationFlattener::Result PDFAnnotationFlattener::flatten(const PDFDocument
             const QRectF transformedBoundingBox = formMatrix.mapRect(boundingBox);
             if (!boundingBox.isValid() || transformedBoundingBox.width() <= 0.0 || transformedBoundingBox.height() <= 0.0)
             {
-                ++result.removedCount;
+                keptAnnotations.push_back(annotationReference);
                 continue;
             }
 
@@ -621,12 +683,19 @@ PDFAnnotationFlattener::Result PDFAnnotationFlattener::flatten(const PDFDocument
             newPageDictionary.setEntry(PDFInplaceOrMemoryString("Resources"), PDFObject::createDictionary(std::move(resources)));
 
             // The original content is enclosed in q/Q, so the graphic state left by it
-            // does not affect the flattened markups.
+            // does not affect the flattened markups. The content need not be balanced: a "Q"
+            // without its "q" gets an extra "q", the operators left open are closed.
             const PDFObject contentsObject = pageDictionary->get("Contents");
             const PDFObject dereferencedContents = storage->getObject(contentsObject);
+            const PDFOCRTextLayerWriter::ContentBalance balance = PDFOCRTextLayerWriter::computeContentBalance(PDFAnnotationFlattenerHelper::getDecodedContent(storage, dereferencedContents));
+            const int missingBeginCount = qMax(0, -balance.minimumGraphicStateDepth);
+            const QByteArray beginContent = QByteArray("q\n").repeated(1 + missingBeginCount);
+            const QByteArray endContent = "\n" + QByteArray("ET\n").repeated(qMax(0, balance.textObjectDepth)) +
+                                          QByteArray("EMC\n").repeated(qMax(0, balance.markedContentDepth)) +
+                                          QByteArray("Q\n").repeated(qMax(1, 1 + missingBeginCount + balance.graphicStateDepth));
 
             PDFArrayBuilder contents;
-            contents.appendItem(PDFObject::createReference(builder.addObject(PDFAnnotationFlattenerHelper::createContentStream(QByteArray("q\n")))));
+            contents.appendItem(PDFObject::createReference(builder.addObject(PDFAnnotationFlattenerHelper::createContentStream(beginContent))));
             if (dereferencedContents.isArray())
             {
                 const PDFArray* array = dereferencedContents.getArray();
@@ -644,7 +713,7 @@ PDFAnnotationFlattener::Result PDFAnnotationFlattener::flatten(const PDFDocument
                 contents.appendItem(PDFObject::createReference(builder.addObject(dereferencedContents)));
             }
 
-            contents.appendItem(PDFObject::createReference(builder.addObject(PDFAnnotationFlattenerHelper::createContentStream("\nQ\n" + flattenedContent))));
+            contents.appendItem(PDFObject::createReference(builder.addObject(PDFAnnotationFlattenerHelper::createContentStream(endContent + flattenedContent))));
             newPageDictionary.setEntry(PDFInplaceOrMemoryString("Contents"), PDFObject::createArray(std::move(contents)));
         }
 
