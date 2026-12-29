@@ -49,6 +49,11 @@ public:
         int font;           ///< Index into the fonts
     };
 
+    // Widths of the sheets in characters: on a letter page, and at most fitted to its width
+    static constexpr int DEFAULT_COLUMN_WIDTH = 9;
+    static constexpr int PORTRAIT_PAGE_WIDTH = 85;
+    static constexpr int MAXIMAL_FITTED_WIDTH = 280;
+
     static constexpr const char* MAIN_NAMESPACE = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
     static constexpr const char* RELATIONSHIPS_NAMESPACE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     static constexpr const char* WORKSHEET_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml";
@@ -117,7 +122,7 @@ QStringList PDFXlsxWorkbookHelper::getNumberFormats()
     }
     currencySymbol.replace(QChar('"'), QString());
 
-    return { QStringLiteral("#,##0.00"), QString("\"%1\"#,##0.00").arg(currencySymbol), QStringLiteral("0.00%"), QStringLiteral("#,##0"), QStringLiteral("0.0") };
+    return { QStringLiteral("#,##0.00"), QString("\"%1\"#,##0.00").arg(currencySymbol), QStringLiteral("0.00##%"), QStringLiteral("#,##0"), QStringLiteral("0.0"), QString("\"%1\"#,##0.00##").arg(currencySymbol) };
 }
 
 std::vector<std::pair<bool, int>> PDFXlsxWorkbookHelper::getFonts()
@@ -136,7 +141,8 @@ std::array<PDFXlsxWorkbookHelper::Format, PDFXlsxWorkbook::StyleCount> PDFXlsxWo
              Format{ -1, 2 },   // StyleTitle
              Format{ 3, 0 },    // StyleInteger
              Format{ 0, 1 },    // StyleBoldNumber
-             Format{ 4, 0 } };  // StyleOneDecimal
+             Format{ 4, 0 },    // StyleOneDecimal
+             Format{ 5, 0 } };  // StyleUnitPrice
 }
 
 QString PDFXlsxWorkbookHelper::formatNumber(double value)
@@ -511,6 +517,21 @@ QByteArray PDFXlsxWorkbook::createSheet(const Sheet& sheet, int styleOffset) con
     writer.writeStartElement(QStringLiteral("worksheet"));
     writer.writeDefaultNamespace(QString::fromLatin1(PDFXlsxWorkbookHelper::MAIN_NAMESPACE));
 
+    // A table is printed with all its columns side by side, unless it would be too small to read
+    int sheetWidth = 0;
+    for (const int columnWidth : sheet.columnWidths)
+    {
+        sheetWidth += columnWidth > 0 ? columnWidth : PDFXlsxWorkbookHelper::DEFAULT_COLUMN_WIDTH;
+    }
+    const bool isFittedToPage = sheetWidth > PDFXlsxWorkbookHelper::PORTRAIT_PAGE_WIDTH && sheetWidth <= PDFXlsxWorkbookHelper::MAXIMAL_FITTED_WIDTH;
+    if (isFittedToPage)
+    {
+        writer.writeStartElement(QStringLiteral("sheetPr"));
+        writer.writeEmptyElement(QStringLiteral("pageSetUpPr"));
+        writer.writeAttribute(QStringLiteral("fitToPage"), QStringLiteral("1"));
+        writer.writeEndElement();
+    }
+
     if (sheet.frozenRows > 0)
     {
         writer.writeStartElement(QStringLiteral("sheetViews"));
@@ -604,6 +625,14 @@ QByteArray PDFXlsxWorkbook::createSheet(const Sheet& sheet, int styleOffset) con
         writer.writeEndElement();
     }
     writer.writeEndElement();
+
+    if (isFittedToPage)
+    {
+        writer.writeEmptyElement(QStringLiteral("pageSetup"));
+        writer.writeAttribute(QStringLiteral("orientation"), QStringLiteral("landscape"));
+        writer.writeAttribute(QStringLiteral("fitToWidth"), QStringLiteral("1"));
+        writer.writeAttribute(QStringLiteral("fitToHeight"), QStringLiteral("0"));
+    }
 
     writer.writeEndElement();
     writer.writeEndDocument();

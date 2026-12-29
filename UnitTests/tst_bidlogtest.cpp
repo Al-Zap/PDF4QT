@@ -26,6 +26,7 @@
 #include <QtTest>
 #include <QComboBox>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QTableWidget>
@@ -58,9 +59,14 @@ private slots:
     void table();
     void json();
     void files();
+    void dates_data();
+    void dates();
+    void mergeChanges();
     void dialogTable();
     void dialogStatus();
     void dialogEdits();
+    void dialogYearsAndEnter();
+    void dialogWheel();
     void dialogAddRemoveExport();
     void dialogOpenJob();
 
@@ -473,6 +479,90 @@ void BidLogTest::files()
     QFile damagedFile(fileName + ".damaged");
     QVERIFY(damagedFile.open(QFile::ReadOnly));
     QCOMPARE(damagedFile.readAll(), QByteArray("{ damaged"));
+
+    // A second damaged file does not replace the first one
+    QVERIFY(file.open(QFile::WriteOnly | QFile::Truncate));
+    file.write("[ damaged again");
+    file.close();
+    QVERIFY(PDFBidLog::save(log, fileName));
+    QFile secondDamagedFile(fileName + ".damaged2");
+    QVERIFY(secondDamagedFile.open(QFile::ReadOnly));
+    QCOMPARE(secondDamagedFile.readAll(), QByteArray("[ damaged again"));
+    damagedFile.seek(0);
+    QCOMPARE(damagedFile.readAll(), QByteArray("{ damaged"));
+}
+
+void BidLogTest::dates_data()
+{
+    QTest::addColumn<QString>("text");
+    QTest::addColumn<bool>("isPast");
+    QTest::addColumn<QDate>("date");
+
+    // The day of the test is 1/15/2027
+    QTest::newRow("empty") << "  " << false << QDate();
+    QTest::newRow("us") << "2/3/2027" << false << QDate(2027, 2, 3);
+    QTest::newRow("iso") << "2027-02-03" << false << QDate(2027, 2, 3);
+    QTest::newRow("time") << "1/22/2027 2:00 PM" << false << QDate(2027, 1, 22);
+    QTest::newRow("time-24") << "1/22/27, 14:00" << false << QDate(2027, 1, 22);
+    QTest::newRow("invitation") << "Friday, January 22nd, 2027 at 2:00 p.m. EST" << false << QDate(2027, 1, 22);
+    QTest::newRow("short-month") << "Thurs. Feb. 4, 2027 @ 2pm" << false << QDate(2027, 2, 4);
+    QTest::newRow("no-comma") << "Sept 9 2027 by noon" << false << QDate(2027, 9, 9);
+    QTest::newRow("no-year") << "2/3" << false << QDate(2027, 2, 3);
+    QTest::newRow("no-year-time") << "Wed Feb 3 at 10 AM" << false << QDate(2027, 2, 3);
+    QTest::newRow("last-december") << "12/28" << false << QDate(2026, 12, 28);
+    QTest::newRow("next-august") << "8/1" << false << QDate(2027, 8, 1);
+    QTest::newRow("sent-august") << "8/1" << true << QDate(2026, 8, 1);
+    QTest::newRow("sent-december") << "12/28" << true << QDate(2026, 12, 28);
+    QTest::newRow("sent-today") << "1/15" << true << QDate(2027, 1, 15);
+    QTest::newRow("no-leap-day") << "2/29" << false << QDate();
+    QTest::newRow("wrong-day") << "2/30/2027" << false << QDate();
+    QTest::newRow("text") << "2 weeks after the addendum" << false << QDate();
+    QTest::newRow("tbd") << "TBD" << false << QDate();
+}
+
+void BidLogTest::dates()
+{
+    QFETCH(QString, text);
+    QFETCH(bool, isPast);
+    QFETCH(QDate, date);
+    QCOMPARE(PDFBidLog::parseDate(text, today(), isPast), date);
+    if (text == "2/29")
+    {
+        QCOMPARE(PDFBidLog::parseDate(text, QDate(2028, 1, 15)), QDate(2028, 2, 29));
+    }
+}
+
+void BidLogTest::mergeChanges()
+{
+    const PDFBidLog base = createLog();
+    QCOMPARE(PDFBidLog::merge(base, base, base), base);
+
+    // The dialog: a status, a removed bid and a new bid
+    PDFBidLog own = base;
+    QVERIFY(own.setStatus("alpha", PDFBidStatus::Sent, today()));
+    QVERIFY(own.removeEntry("hotel"));
+    own.addEntry(createEntry("india", "India", PDFBidStatus::Estimating, QDate(), 1000.0));
+
+    // Meanwhile another window saved the job of Alpha with a new bid and a new job
+    PDFBidLog other = base;
+    QVERIFY(other.recordJob("/jobs/alpha/alpha.pdf4qtset", "Alpha", "Acme Builders", QDate(2027, 1, 18), 13000.0, today()));
+    QVERIFY(other.recordJob("/jobs/juliet/juliet.pdf4qtset", "Juliet", "Turner", QDate(2027, 1, 25), 5000.0, today()));
+
+    const PDFBidLog merged = PDFBidLog::merge(base, own, other);
+    QCOMPARE(merged.entries.size(), base.entries.size() + 1);
+    QCOMPARE(merged.findEntry("alpha")->status, PDFBidStatus::Sent);
+    QCOMPARE(merged.findEntry("alpha")->sentDate, today());
+    QCOMPARE(merged.findEntry("alpha")->amount, 13000.0);
+    QVERIFY(!merged.findEntry("hotel"));
+    QVERIFY(merged.findEntry("india"));
+    QVERIFY(merged.findJob("/jobs/juliet/juliet.pdf4qtset"));
+
+    // A bid removed by the other window stays removed, unless it was changed here
+    other.removeEntry("bravo");
+    other.removeEntry("alpha");
+    const PDFBidLog removed = PDFBidLog::merge(base, own, other);
+    QVERIFY(!removed.findEntry("bravo"));
+    QVERIFY(removed.findEntry("alpha"));
 }
 
 void BidLogTest::dialogTable()
@@ -689,6 +779,43 @@ void BidLogTest::dialogEdits()
     QCOMPARE(unchangedDialog.getLog(), createLog());
 }
 
+void BidLogTest::dialogYearsAndEnter()
+{
+    pdfviewer::PDFBidLogDialog dialog(createLog(), nullptr, today());
+    using Dialog = pdfviewer::PDFBidLogDialog;
+    QTableWidget* table = dialog.findChild<QTableWidget*>("bidLogTable");
+    QComboBox* yearComboBox = dialog.findChild<QComboBox*>("yearComboBox");
+    QCOMPARE(yearComboBox->count(), 3);
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowActive(&dialog));
+
+    // Enter finishes the typing; it does not press Add Bid. The new year is in the list.
+    const size_t bidCount = dialog.getLog().entries.size();
+    const int row = int(getProjects(table).indexOf("Alpha"));
+    table->setCurrentCell(row, Dialog::ColumnDue);
+    table->editItem(table->item(row, Dialog::ColumnDue));
+    QLineEdit* editor = table->viewport()->findChild<QLineEdit*>();
+    QVERIFY(editor);
+    editor->setText("1/18/2028");
+    QTest::keyClick(editor, Qt::Key_Return);
+    QTRY_COMPARE(dialog.getLog().findEntry("alpha")->dueDate, QDate(2028, 1, 18));
+    QCoreApplication::processEvents();
+    QCOMPARE(dialog.getLog().entries.size(), bidCount);
+    QVERIFY(dialog.isVisible());
+    QCOMPARE(yearComboBox->count(), 4);
+    QCOMPARE(yearComboBox->itemText(1), QString("2028"));
+    QCOMPARE(yearComboBox->currentIndex(), 0);
+
+    // The selected year stays selected; its last bid moved to another year shows all bids
+    yearComboBox->setCurrentIndex(1);
+    QCOMPARE(getProjects(table), QStringList({ "Alpha" }));
+    table->item(0, Dialog::ColumnDue)->setText("1/18/2027");
+    QCoreApplication::processEvents();
+    QCOMPARE(yearComboBox->count(), 3);
+    QCOMPARE(yearComboBox->currentIndex(), 0);
+    QCOMPARE(table->rowCount(), 4);
+}
+
 void BidLogTest::dialogAddRemoveExport()
 {
     pdfviewer::PDFBidLogDialog dialog(createLog(), nullptr, today());
@@ -776,6 +903,34 @@ void BidLogTest::dialogOpenJob()
         QCOMPARE(dialog.result(), int(QDialog::Rejected));
         QVERIFY(dialog.getJobFileToOpen().isEmpty());
     }
+}
+
+void BidLogTest::dialogWheel()
+{
+    // Scrolling of the log over the status of a bid must not change it
+    pdfviewer::PDFBidLogDialog dialog(createLog(), nullptr, today());
+    using Dialog = pdfviewer::PDFBidLogDialog;
+    QTableWidget* table = dialog.findChild<QTableWidget*>("bidLogTable");
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowActive(&dialog));
+    table->setFocus();
+
+    QComboBox* statusComboBox = qobject_cast<QComboBox*>(table->cellWidget(1, Dialog::ColumnStatus));
+    QVERIFY(statusComboBox);
+    const int index = statusComboBox->currentIndex();
+    auto wheel = [statusComboBox](int delta)
+    {
+        const QPointF position = statusComboBox->rect().center();
+        QWheelEvent event(position, statusComboBox->mapToGlobal(position), QPoint(), QPoint(0, delta), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(statusComboBox, &event);
+    };
+    wheel(-120);
+    wheel(120);
+    wheel(120);
+    QCoreApplication::processEvents();
+    QCOMPARE(qobject_cast<QComboBox*>(table->cellWidget(1, Dialog::ColumnStatus)), statusComboBox);
+    QCOMPARE(statusComboBox->currentIndex(), index);
+    QVERIFY(!dialog.isModified());
 }
 
 QTEST_MAIN(BidLogTest)
