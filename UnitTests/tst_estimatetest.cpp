@@ -43,6 +43,7 @@
 #include <QWheelEvent>
 #include <QTimer>
 #include <QJsonArray>
+#include <QRegularExpression>
 #include <QTemporaryDir>
 #include <QXmlStreamReader>
 
@@ -83,6 +84,7 @@ private slots:
     void table();
     void csvFile();
     void xlsxWorkbook();
+    void exportedUnitPrices();
     void dialogEditsLibrary();
     void dialogAssemblies();
     void repeatedAssemblies();
@@ -984,6 +986,69 @@ void EstimateTest::xlsxWorkbook()
     QFile file(fileName);
     QVERIFY(file.open(QFile::ReadOnly));
     QCOMPARE(readZipArchive(file.readAll()).size(), size_t(8));
+}
+
+void EstimateTest::exportedUnitPrices()
+{
+    // Prices with fractions of a cent and a tax with three decimals are written as they are
+    PDFEstimateLibrary library = createLibrary();
+    library.materialTaxPercent = 8.875;
+    for (PDFCostItem& item : library.items)
+    {
+        if (item.name == "PVC conduit, 1 in")
+        {
+            item.unitCost = 0.1875;
+        }
+    }
+    const PDFMarkupsSummaryItems takeoff{ createLength("Trench", 1000.0, "ft") };
+    const PDFEstimate estimate = PDFEstimator::calculate(library, takeoff);
+    QStringList rows;
+    for (const QStringList& row : PDFEstimator::createTable(estimate))
+    {
+        rows << row.join('|');
+    }
+    const QString table = rows.join('\n');
+    QVERIFY2(table.contains("|1000|ft|0.1875|187.50"), qPrintable(table));
+    QVERIFY2(table.contains("8.875 %"), qPrintable(table));
+    QCOMPARE(PDFEstimator::formatPercent(8.875), QString("8.875"));
+    QCOMPARE(PDFEstimator::formatPercent(10.0), QString("10"));
+    QCOMPARE(PDFEstimator::formatPercent(0.1 + 0.2), QString("0.3"));
+
+    // Every formula of a line in the workbook gives the value of the estimate, when Excel computes it again
+    PDFEstimateLibrary sellLibrary = createLibrary();
+    sellLibrary.pricing = PDFEstimatePricing::Sell;
+    sellLibrary.markupPercent = 20.0;
+    sellLibrary.crews = { PDFLaborCrew{ "crew", "Crew", 50.0 } };
+    sellLibrary.items[0].sellPrice = 1000.0;
+    sellLibrary.items[0].laborHours = 2.0;
+    for (const PDFEstimate& current : { estimate, PDFEstimator::calculate(sellLibrary, PDFMarkupsSummaryItems{ createCount("A1", 3), createLength("Trench", 333.0, "ft") }) })
+    {
+        const std::map<QString, QByteArray> files = readZipArchive(PDFEstimator::createXlsx(current, QString(), false));
+        for (const auto& [name, data] : files)
+        {
+            if (!name.startsWith("xl/worksheets/"))
+            {
+                continue;
+            }
+            std::map<QString, QString> cachedValues;
+            const std::map<QString, QString> cells = readSheet(data, &cachedValues);
+            const QRegularExpression product("^=([A-Z]\\d+)\\*([A-Z]\\d+)$");
+            for (const auto& [reference, text] : cells)
+            {
+                const QRegularExpressionMatch match = product.match(text);
+                bool isLine = match.hasMatch();
+                if (isLine)
+                {
+                    cells.at(match.captured(1)).toDouble(&isLine);      // the tax is computed from a formula
+                }
+                if (isLine)
+                {
+                    const PDFReal value = cells.at(match.captured(1)).toDouble() * cells.at(match.captured(2)).toDouble();
+                    QVERIFY2(qAbs(value - cachedValues.at(reference).toDouble()) < 0.0051, qPrintable(name + " " + reference));
+                }
+            }
+        }
+    }
 }
 
 void EstimateTest::dialogEditsLibrary()

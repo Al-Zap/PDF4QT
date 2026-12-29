@@ -21,9 +21,9 @@
 // SOFTWARE.
 
 #include "pdfestimate.h"
-#include "pdfpricelist.h"
 #include "pdfutils.h"
 #include "pdfdocxexporter.h"
+#include "pdfpricelist.h"
 #include "pdfspaces.h"
 #include "pdftakeoffitems.h"
 #include "pdftakeoffruns.h"
@@ -90,8 +90,8 @@ public:
     /// Formats an amount of money for the tables (two decimals)
     static QString formatAmount(PDFReal value);
 
-    /// Formats a unit cost for the tables and CSV (prices of fractions of a cent have up to 4 decimals)
-    static QString formatUnitAmount(PDFReal value) { return QString::number(value, 'f', PDFPriceListImport::getUnitCostDecimals(value)); }
+    /// Unit price without the currency (2 to 4 decimals, a price per foot can have fractions of a cent)
+    static QString formatUnitAmount(PDFReal value);
 
     /// Returns the locale used for the amounts of money
     static QLocale getCurrencyLocale();
@@ -628,6 +628,11 @@ QString PDFEstimatorHelper::getLengthUnitOfArea(const QString& unit)
 QString PDFEstimatorHelper::formatAmount(PDFReal value)
 {
     return QString::number(value, 'f', 2);
+}
+
+QString PDFEstimatorHelper::formatUnitAmount(PDFReal value)
+{
+    return QString::number(value, 'f', PDFPriceListImport::getUnitCostDecimals(value));
 }
 
 QLocale PDFEstimatorHelper::getCurrencyLocale()
@@ -2541,6 +2546,11 @@ QString PDFEstimator::formatLaborUnit(PDFReal hours)
     return QString::number(std::round(hours * 10000.0) / 10000.0, 'g', 10);
 }
 
+QString PDFEstimator::formatPercent(PDFReal percent)
+{
+    return QString::number(std::round(percent * 10000.0) / 10000.0, 'g', 10);
+}
+
 QString PDFEstimator::formatUnitPrice(const PDFEstimateLibrary& library, const PDFAssembly& assembly)
 {
     const QString price = formatCurrency(library.getUnitPrice(assembly));
@@ -2562,7 +2572,7 @@ std::vector<QStringList> PDFEstimator::createLaborTable(const PDFEstimate& estim
     {
         table.push_back(QStringList() << crewTotal.name
                                       << PDFMarkupsList::formatValue(crewTotal.hours)
-                                      << PDFEstimatorHelper::formatAmount(crewTotal.rate)
+                                      << PDFEstimatorHelper::formatUnitAmount(crewTotal.rate)
                                       << PDFEstimatorHelper::formatAmount(crewTotal.total));
         hours += crewTotal.hours;
         total += crewTotal.total;
@@ -2684,8 +2694,8 @@ std::vector<QStringList> PDFEstimator::createTable(const PDFEstimate& estimate)
         }
     }
     addTotalRow(PDFTranslationContext::tr("Subtotal"), estimate.subtotal);
-    addTotalRow(PDFTranslationContext::tr("Sales Tax on Material (%1 %)").arg(PDFMarkupsList::formatValue(estimate.materialTaxPercent)), estimate.tax);
-    addTotalRow(PDFTranslationContext::tr("Overhead & Profit (%1 %)").arg(PDFMarkupsList::formatValue(estimate.markupPercent)), estimate.markup);
+    addTotalRow(PDFTranslationContext::tr("Sales Tax on Material (%1 %)").arg(formatPercent(estimate.materialTaxPercent)), estimate.tax);
+    addTotalRow(PDFTranslationContext::tr("Overhead & Profit (%1 %)").arg(formatPercent(estimate.markupPercent)), estimate.markup);
     addTotalRow(PDFTranslationContext::tr("Total"), estimate.total);
 
     return table;
@@ -2745,12 +2755,12 @@ QByteArray PDFEstimator::createXlsx(const PDFEstimate& estimate, const QString& 
 
         if (line.priced)
         {
-            row.push_back(Cell::createText(line.itemName));
+            row.push_back(Cell::createText(line.note.isEmpty() ? line.itemName : QString("%1 (%2)").arg(line.itemName, line.note)));
             row.push_back(Cell::createText(getCategoryName(line.category)));
             row.push_back(Cell::createNumber(line.quantity, PDFXlsxWorkbook::StyleNumber));
             row.push_back(Cell::createText(line.unit));
-            row.push_back(Cell::createNumber(line.unitCost, PDFXlsxWorkbook::StyleCurrency));
-            row.push_back(Cell::createFormula(QString("F%1*H%1").arg(rowName), line.total, PDFXlsxWorkbook::StyleCurrency));
+            row.push_back(Cell::createNumber(line.unitCost, PDFXlsxWorkbook::StyleUnitPrice));
+            row.push_back(Cell::createProduct(QString("F%1*H%1").arg(rowName), line.quantity, line.unitCost, line.total, PDFXlsxWorkbook::StyleCurrency));
         }
         else
         {
@@ -2828,7 +2838,7 @@ QByteArray PDFEstimator::createXlsx(const PDFEstimate& estimate, const QString& 
     rows.push_back(createTotalRow(PDFTranslationContext::tr("Total"), PDFXlsxWorkbook::StyleBold, Cell(),
                                   Cell::createFormula(QString("I%1+I%2+I%3").arg(subtotalRow).arg(taxRow).arg(markupRow), estimate.total, PDFXlsxWorkbook::StyleBoldCurrency)));
 
-    std::vector<int> columnWidths = { 18, 12, 12, 36, 13, 12, 8, 22, 14 };
+    std::vector<int> columnWidths = { 18, 12, 12, 36, 13, 12, 22, 12, 14 };
     if (estimate.hasSpaces())
     {
         columnWidths.push_back(18);
@@ -2855,8 +2865,8 @@ QByteArray PDFEstimator::createXlsx(const PDFEstimate& estimate, const QString& 
                              Cell::createText(getCategoryName(total.category)),
                              Cell::createNumber(total.quantity, PDFXlsxWorkbook::StyleNumber),
                              Cell::createText(total.unit),
-                             Cell::createNumber(total.unitCost, PDFXlsxWorkbook::StyleCurrency),
-                             Cell::createFormula(QString("C%1*E%1").arg(rowName), total.total, PDFXlsxWorkbook::StyleCurrency) });
+                             Cell::createNumber(total.unitCost, PDFXlsxWorkbook::StyleUnitPrice),
+                             Cell::createProduct(QString("C%1*E%1").arg(rowName), total.quantity, total.unitCost, total.total, PDFXlsxWorkbook::StyleCurrency) });
         itemsTotal += total.total;
     }
     const int lastItemRow = qMax(2, int(itemRows.size()));
@@ -2884,8 +2894,8 @@ QByteArray PDFEstimator::createXlsx(const PDFEstimate& estimate, const QString& 
             const QString rowName = QString::number(laborRows.size() + 1);
             laborRows.push_back({ Cell::createText(total.name),
                                   Cell::createNumber(total.hours, PDFXlsxWorkbook::StyleNumber),
-                                  Cell::createNumber(total.rate, PDFXlsxWorkbook::StyleCurrency),
-                                  Cell::createFormula(QString("B%1*C%1").arg(rowName), total.total, PDFXlsxWorkbook::StyleCurrency) });
+                                  Cell::createNumber(total.rate, PDFXlsxWorkbook::StyleUnitPrice),
+                                  Cell::createProduct(QString("B%1*C%1").arg(rowName), total.hours, total.rate, total.total, PDFXlsxWorkbook::StyleCurrency) });
             crewHours += total.hours;
             crewTotal += total.total;
         }
