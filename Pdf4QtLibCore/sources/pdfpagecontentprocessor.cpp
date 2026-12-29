@@ -1613,7 +1613,7 @@ void PDFPageContentProcessor::processPathPainting(const QPainterPath& path, bool
                             }
                             else
                             {
-                                boundingPath = boundingPath.intersected(path);
+                                boundingPath = boundingPath.intersected(getCurrentWorldMatrix().map(path));
                             }
                             mesh.setBoundingPath(boundingPath);
 
@@ -1728,7 +1728,7 @@ void PDFPageContentProcessor::processPathPainting(const QPainterPath& path, bool
                             }
                             else
                             {
-                                boundingPath = boundingPath.intersected(strokedPath);
+                                boundingPath = boundingPath.intersected(getCurrentWorldMatrix().map(strokedPath));
                             }
                             mesh.setBoundingPath(boundingPath);
 
