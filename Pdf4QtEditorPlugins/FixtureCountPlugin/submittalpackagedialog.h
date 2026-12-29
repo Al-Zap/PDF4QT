@@ -93,6 +93,9 @@ public:
     /// Sets the function, which opens the written package in the application
     void setOpenFunction(std::function<void(const QString&)> openFunction) { m_openFunction = std::move(openFunction); }
 
+    /// Sets the check of the file of the package (false = the file must not be written)
+    void setOutputFileCheck(std::function<bool(const QString&, QWidget*)> check) { m_outputFileCheck = std::move(check); }
+
 private:
     void onAddRow();
     void onRemoveRows();
@@ -140,6 +143,7 @@ private:
     QString m_packageFileName;
     pdf::PDFSubmittalPackage::Result m_lastResult;
     std::function<void(const QString&)> m_openFunction;
+    std::function<bool(const QString&, QWidget*)> m_outputFileCheck;
 };
 
 }   // namespace pdfplugin

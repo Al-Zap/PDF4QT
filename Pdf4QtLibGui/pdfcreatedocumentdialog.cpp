@@ -25,6 +25,7 @@
 #include "pdfbatchprocessor.h"
 #include "pdfdocumentwriter.h"
 #include "pdfcadimport.h"
+#include "pdfexception.h"
 #include "pdfwidgetutils.h"
 
 #include <QDir>
@@ -51,6 +52,8 @@
 #include <QtConcurrent/QtConcurrent>
 
 #include <algorithm>
+#include <exception>
+#include <new>
 
 #include "pdfdbgheap.h"
 
@@ -219,6 +222,16 @@ void PDFDocumentCreatorSettingsWidget::setBookmarkOptionVisible(bool visible)
     m_bookmarkCheckBox->setVisible(visible);
 }
 
+QString PDFDocumentCreatorSettingsWidget::getCadScaleError() const
+{
+    const QString scale = m_cadScaleComboBox->currentText().trimmed();
+    if (scale.isEmpty() || scale.compare(m_cadScaleComboBox->itemText(0), Qt::CaseInsensitive) == 0 || pdf::PDFCadImport::parseScale(scale))
+    {
+        return QString();
+    }
+    return PDFCreateDocumentDialog::tr("The CAD scale '%1' is not understood. Enter a scale such as 1\" = 20' or 1:100, or choose Automatic.").arg(scale);
+}
+
 void PDFDocumentCreatorSettingsWidget::updateUi()
 {
     // A page of the size of the image has no orientation and no fitting
@@ -247,6 +260,13 @@ PDFDocumentCreatorSettingsDialog::PDFDocumentCreatorSettingsDialog(const pdf::PD
     m_settingsWidget->setSettings(settings);
     layout->addWidget(m_settingsWidget);
 
+    m_errorLabel = new QLabel(this);
+    m_errorLabel->setObjectName("errorLabel");
+    m_errorLabel->setWordWrap(true);
+    m_errorLabel->setStyleSheet(QStringLiteral("color: #c62828;"));
+    m_errorLabel->setVisible(false);
+    layout->addWidget(m_errorLabel);
+
     QDialogButtonBox* buttonBox = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     layout->addWidget(buttonBox);
     connect(buttonBox, &QDialogButtonBox::accepted, this, &QDialog::accept);
@@ -260,6 +280,18 @@ pdf::PDFDocumentCreatorSettings PDFDocumentCreatorSettingsDialog::getSettings() 
     pdf::PDFDocumentCreatorSettings settings = m_settingsWidget->getSettings();
     settings.bookmarkEachFile = true;
     return settings;
+}
+
+void PDFDocumentCreatorSettingsDialog::accept()
+{
+    // The drawings of the whole batch would get the automatic scale
+    const QString errorMessage = m_settingsWidget->getCadScaleError();
+    m_errorLabel->setText(errorMessage);
+    m_errorLabel->setVisible(!errorMessage.isEmpty());
+    if (errorMessage.isEmpty())
+    {
+        QDialog::accept();
+    }
 }
 
 // -------------------------------------------------------------------------
@@ -597,13 +629,11 @@ bool PDFCreateDocumentDialog::startCreation()
     }
 
     // A typed CAD scale, which is not understood, is reported (the settings would hold the automatic scale)
-    const QComboBox* cadScaleComboBox = findChild<QComboBox*>(QStringLiteral("cadScaleComboBox"));
-    const QString cadScale = cadScaleComboBox ? cadScaleComboBox->currentText().trimmed() : QString();
-    const bool isAutomaticCadScale = cadScale.isEmpty() || cadScale.compare(cadScaleComboBox->itemText(0), Qt::CaseInsensitive) == 0;
-    if (!isAutomaticCadScale && !pdf::PDFCadImport::parseScale(cadScale) &&
+    const QString cadScaleError = m_settingsWidget->getCadScaleError();
+    if (!cadScaleError.isEmpty() &&
         std::any_of(files.cbegin(), files.cend(), [](const QString& file) { return pdf::PDFDocumentCreator::getFileKind(file) == pdf::PDFDocumentCreator::FileKind::Cad; }))
     {
-        showError(tr("The CAD scale '%1' is not understood. Enter a scale such as 1\" = 20' or 1:100, or choose Automatic.").arg(cadScale));
+        showError(cadScaleError);
         return false;
     }
 
@@ -669,7 +699,30 @@ bool PDFCreateDocumentDialog::startCreation()
         return result;
     };
 
-    m_future = QtConcurrent::run(create);
+    // An exception would be thrown again by the result of the future in the event loop
+    auto createSafely = [create]() -> CreationResult
+    {
+        CreationResult result;
+        try
+        {
+            return create();
+        }
+        catch (const pdf::PDFException& exception)
+        {
+            result.errorMessage = exception.getMessage();
+        }
+        catch (const std::bad_alloc&)
+        {
+            result.errorMessage = PDFCreateDocumentDialog::tr("There is not enough memory to create the document.");
+        }
+        catch (const std::exception& exception)
+        {
+            result.errorMessage = PDFCreateDocumentDialog::tr("The document cannot be created. %1").arg(QString::fromLocal8Bit(exception.what()));
+        }
+        return result;
+    };
+
+    m_future = QtConcurrent::run(createSafely);
     QFutureWatcher<CreationResult>* watcher = new QFutureWatcher<CreationResult>(this);
     connect(watcher, &QFutureWatcher<CreationResult>::finished, this, &PDFCreateDocumentDialog::onCreationFinished);
     connect(watcher, &QFutureWatcher<CreationResult>::finished, watcher, &QObject::deleteLater);

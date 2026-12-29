@@ -88,10 +88,13 @@ private slots:
     void initTestCase();
     void test_file_match_score();
     void test_find_files();
+    void test_find_files_of_longer_types();
     void test_package();
     void test_cover_pages();
+    void test_long_notes();
     void test_options_off();
     void test_project_with_type();
+    void test_page_number_with_type();
     void test_files_from_disk();
     void test_no_pages();
     void test_dialog();
@@ -259,6 +262,30 @@ void SubmittalPackageTest::test_find_files()
 
     // Only a match in the middle of the name
     QCOMPARE(PDFSubmittalPackage::findFiles("POLE", files), QStringList({ "/cut/Lithonia A1 pole.pdf" }));
+}
+
+void SubmittalPackageTest::test_find_files_of_longer_types()
+{
+    // "Type A-1.pdf" contains the word A too, but it is the cut sheet of the type A-1
+    const QStringList files = { "/cut/Type A.pdf", "/cut/Type A-1.pdf", "/cut/Type A-EM.pdf", "/cut/A, A-1 brochure.pdf" };
+    const QStringList types = { "A", "A-1", "A-EM" };
+    QCOMPARE(PDFSubmittalPackage::findFiles("A", files, types), QStringList({ "/cut/A, A-1 brochure.pdf", "/cut/Type A.pdf" }));
+    QCOMPARE(PDFSubmittalPackage::findFiles("A-1", files, types), QStringList({ "/cut/Type A-1.pdf" }));
+    QCOMPARE(PDFSubmittalPackage::findFiles("A-EM", files, types), QStringList({ "/cut/Type A-EM.pdf" }));
+
+    // The dialog knows all types of the schedule
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    writeDocument(createCutSheet("A", 1), directory.filePath("Type A.pdf"));
+    writeDocument(createCutSheet("A-1", 1), directory.filePath("Type A-1.pdf"));
+    pdfplugin::FixtureTypes fixtureTypes(2);
+    fixtureTypes[0].name = "A";
+    fixtureTypes[1].name = "A-1";
+    pdfplugin::SubmittalPackageDialog dialog(pdfplugin::SubmittalPackageDialog::createItems(fixtureTypes), directory.path(), nullptr);
+    QCOMPARE(dialog.findCutSheets(directory.path()), 2);
+    const PDFSubmittalItems items = dialog.getItems();
+    QCOMPARE(items[0].files, QStringList({ directory.filePath("Type A.pdf") }));
+    QCOMPARE(items[1].files, QStringList({ directory.filePath("Type A-1.pdf") }));
 }
 
 void SubmittalPackageTest::test_package()
@@ -462,6 +489,94 @@ void SubmittalPackageTest::test_options_off()
     QVERIFY(getPageText(*numbered.document, 0).contains("Page 1 of 2"));
     QVERIFY(getPageText(*numbered.document, 1).contains("Page 2 of 2"));
     QVERIFY(!getPageText(*numbered.document, 1).contains("TYPE"));
+}
+
+void SubmittalPackageTest::test_long_notes()
+{
+    const PDFDocument cutSheet = createCutSheet("Sheet", 1);
+    const std::map<QString, const PDFDocument*> documents = { { "/cut/sheet.pdf", &cutSheet } };
+
+    PDFSubmittalItems items(30);
+    for (size_t i = 0; i < items.size(); ++i)
+    {
+        items[i].type = QString("T%1").arg(i + 1);
+        items[i].files = QStringList({ "/cut/sheet.pdf" });
+    }
+
+    auto createNotes = [](int count)
+    {
+        QStringList notes;
+        for (int i = 0; i < count; ++i)
+        {
+            notes << QString("Note number %1.").arg(i + 1);
+        }
+        return notes.join(QChar('\n'));
+    };
+
+    // All notes are on the cover page, the contents continue on the next page
+    PDFSubmittalSettings settings;
+    settings.notes = createNotes(25);
+    const PDFSubmittalPackage::Result result = PDFSubmittalPackage::build(settings, items, documents);
+    QVERIFY2(result.isSuccess(), qPrintable(result.errorMessage));
+    QVERIFY(result.warnings.isEmpty());
+    QCOMPARE(result.coverPageCount, PDFInteger(2));
+    const QString coverText = getPageText(*result.document, 0);
+    QVERIFY2(coverText.contains("Note number 25."), qPrintable(coverText));
+    QVERIFY(coverText.contains("T1"));
+    QVERIFY(getPageText(*result.document, 1).contains("T30"));
+
+    // Notes longer than the page are reported
+    settings.notes = createNotes(100);
+    const PDFSubmittalPackage::Result longResult = PDFSubmittalPackage::build(settings, items, documents);
+    QVERIFY2(longResult.isSuccess(), qPrintable(longResult.errorMessage));
+    QCOMPARE(longResult.warnings.size(), qsizetype(1));
+    QVERIFY(longResult.warnings.front().contains("notes"));
+    QVERIFY(getPageText(*longResult.document, 0).contains("T1"));
+}
+
+void SubmittalPackageTest::test_page_number_with_type()
+{
+    const PDFDocument cutSheet = createCutSheet("Sheet", 2);
+    const std::map<QString, const PDFDocument*> documents = { { "/cut/sheet.pdf", &cutSheet } };
+    PDFSubmittalItems items(1);
+    items[0].type = "A";
+    items[0].files = QStringList({ "/cut/sheet.pdf" });
+
+    PDFSubmittalSettings settings;
+    settings.projectName = "Yeatman";
+    for (const PDFHeaderFooterSettings::Position position : { PDFHeaderFooterSettings::HeaderRight, PDFHeaderFooterSettings::FooterCenter })
+    {
+        settings.typeStampPosition = position;
+        settings.pageNumberPosition = position;
+        for (const bool projectWithType : { false, true })
+        {
+            settings.projectStampPosition = projectWithType ? position : PDFHeaderFooterSettings::HeaderLeft;
+            const PDFSubmittalPackage::Result result = PDFSubmittalPackage::build(settings, items, documents);
+            QVERIFY2(result.isSuccess(), qPrintable(result.errorMessage));
+
+            // Page number is next to the type, not over it, and it is the number of the page of the package
+            QRectF numberRect;
+            std::vector<QRectF> otherRects;
+            for (const auto& item : getTextItems(*result.document, 1))
+            {
+                if (item.first.contains("Page 2 of 3"))
+                {
+                    numberRect = item.second;
+                }
+                else
+                {
+                    otherRects.push_back(item.second);
+                }
+            }
+            QVERIFY2(!numberRect.isEmpty(), qPrintable(getPageText(*result.document, 1)));
+            QVERIFY(QRectF(0.0, 0.0, 612.0, 792.0).contains(numberRect));
+            QVERIFY(otherRects.size() >= 3);
+            for (const QRectF& rect : otherRects)
+            {
+                QVERIFY2(!rect.intersects(numberRect), qPrintable(getPageText(*result.document, 1)));
+            }
+        }
+    }
 }
 
 void SubmittalPackageTest::test_project_with_type()

@@ -283,7 +283,8 @@ public:
     }
 
     /// Visits all terminal fields of the form (fields, whose kids are widgets only)
-    static void forEachTerminalField(const PDFObjectStorage* storage, const std::function<void(PDFObjectReference, const PDFDictionary*)>& function)
+    /// \param includeParents Visit also the fields, which are parents of other fields
+    static void forEachTerminalField(const PDFObjectStorage* storage, const std::function<void(PDFObjectReference, const PDFDictionary*)>& function, bool includeParents = false)
     {
         const PDFDictionary* acroForm = getAcroForm(storage);
         if (!acroForm)
@@ -320,7 +321,7 @@ public:
                 }
             }
 
-            if (!hasFieldKids)
+            if (!hasFieldKids || includeParents)
             {
                 function(object.getReference(), dictionary);
             }
@@ -346,6 +347,20 @@ public:
                 result = reference;
             }
         });
+        return result;
+    }
+
+    /// Returns field with the given fully qualified name, also a parent of other fields
+    static PDFObjectReference findField(const PDFObjectStorage* storage, const QString& name)
+    {
+        PDFObjectReference result;
+        forEachTerminalField(storage, [&](PDFObjectReference reference, const PDFDictionary* dictionary)
+        {
+            if (!result.isValid() && getFullyQualifiedName(storage, dictionary) == name)
+            {
+                result = reference;
+            }
+        }, true);
         return result;
     }
 
@@ -504,6 +519,43 @@ public:
         return name;
     }
 
+    /// Returns name of the "on" appearance state of the widget. The existing name is kept, when the
+    /// export value is not changed, although it would not be created by \p getStateName (for example
+    /// a name with a space) - the value of the field and the widget refer to it.
+    static QByteArray getWidgetStateName(const PDFObjectStorage* storage, PDFObjectReference widget, const QString& exportValue)
+    {
+        if (const PDFDictionary* widgetDictionary = storage->getDictionaryFromObject(storage->getObjectByReference(widget)))
+        {
+            const QByteArray state = getOnState(storage, widgetDictionary);
+            if (!state.isEmpty() && QString::fromLatin1(state) == exportValue)
+            {
+                return state;
+            }
+        }
+        return getStateName(exportValue);
+    }
+
+    /// Returns true, if both designs have the same format of the text
+    static bool isSameFormat(const PDFFormFieldDesign& left, const PDFFormFieldDesign& right)
+    {
+        return left.format == right.format && left.decimals == right.decimals && left.dateFormat == right.dateFormat && left.timeFormat == right.timeFormat;
+    }
+
+    /// Returns the script of the format function with another number of decimals, other
+    /// arguments (currency, separators) stay. Returns empty string, if the script is not
+    /// a script of the function.
+    static QString replaceDecimals(const QString& script, const PDFFormFieldDesign& design)
+    {
+        static const QRegularExpression expression(R"(((?:AFNumber|AFPercent)_(?:Format|Keystroke)\s*\(\s*)\d+)");
+        const QRegularExpressionMatch match = expression.match(script);
+        if (!match.hasMatch())
+        {
+            return QString();
+        }
+        QString result = script;
+        return result.replace(match.capturedStart(), match.capturedLength(), match.captured(1) + QString::number(design.decimals));
+    }
+
     static QString getFormatScript(const PDFFormFieldDesign& design, bool keystroke)
     {
         switch (design.format)
@@ -605,9 +657,14 @@ public:
     static void ensureAcroForm(PDFDocumentBuilder* builder, PDFObjectReference* fontReference);
     static void appendToArray(PDFDocumentBuilder* builder, PDFObjectReference owner, const char* key, PDFObjectReference item);
     static void removeFromArray(PDFDocumentBuilder* builder, PDFObjectReference owner, const char* key, PDFObjectReference item);
-    static void removeFromFormFields(PDFDocumentBuilder* builder, PDFObjectReference field);
-    static void applyFieldProperties(PDFDocumentBuilder* builder, PDFObjectReference field, const PDFFormFieldDesign& design);
-    static void applyWidgetProperties(PDFDocumentBuilder* builder, PDFObjectReference widget, PDFObjectReference page, const PDFFormFieldDesign& design);
+    static void removeFromFormFields(PDFDocumentBuilder* builder, PDFObjectReference field, const char* key = "Fields");
+    /// Writes the properties of the field. If \p oldDesign is given (the field exists), then the entries, which
+    /// the design can't describe completely (value, font, scripts), are written only when they are changed.
+    /// \param widget Edited widget of the field
+    static void applyFieldProperties(PDFDocumentBuilder* builder, PDFObjectReference field, const PDFFormFieldDesign& design,
+                                     const PDFFormFieldDesign* oldDesign = nullptr, PDFObjectReference widget = PDFObjectReference());
+    static void applyWidgetProperties(PDFDocumentBuilder* builder, PDFObjectReference widget, PDFObjectReference page, const PDFFormFieldDesign& design,
+                                      const PDFFormFieldDesign* oldDesign = nullptr);
     static void createAppearance(PDFDocumentBuilder* builder, PDFObjectReference widget, const PDFFormFieldDesign& design);
     static QByteArray createFrame(const PDFFormFieldDesign& design, PDFReal width, PDFReal height, bool round);
     static QByteArray createCheckMark(const PDFFormFieldDesign& design, PDFReal width, PDFReal height);
@@ -1086,7 +1143,7 @@ void PDFFormDesignerHelper::removeFromArray(PDFDocumentBuilder* builder, PDFObje
     }
 }
 
-void PDFFormDesignerHelper::removeFromFormFields(PDFDocumentBuilder* builder, PDFObjectReference field)
+void PDFFormDesignerHelper::removeFromFormFields(PDFDocumentBuilder* builder, PDFObjectReference field, const char* key)
 {
     const PDFObjectStorage* storage = builder->getStorage();
     const PDFDictionary* catalog = storage->getDictionaryFromObject(storage->getObjectByReference(builder->getCatalogReference()));
@@ -1098,7 +1155,7 @@ void PDFFormDesignerHelper::removeFromFormFields(PDFDocumentBuilder* builder, PD
     const PDFObject acroFormObject = catalog->get("AcroForm");
     if (acroFormObject.isReference())
     {
-        removeFromArray(builder, acroFormObject.getReference(), "Fields", field);
+        removeFromArray(builder, acroFormObject.getReference(), key, field);
         return;
     }
 
@@ -1111,10 +1168,11 @@ void PDFFormDesignerHelper::removeFromFormFields(PDFDocumentBuilder* builder, PD
     // Direct form dictionary - it is made indirect
     const PDFObjectReference formReference = builder->addObject(PDFObject::createDictionary(PDFDictionaryBuilder(*acroForm)));
     builder->setCatalogAcroForm(formReference);
-    removeFromArray(builder, formReference, "Fields", field);
+    removeFromArray(builder, formReference, key, field);
 }
 
-void PDFFormDesignerHelper::applyFieldProperties(PDFDocumentBuilder* builder, PDFObjectReference field, const PDFFormFieldDesign& design)
+void PDFFormDesignerHelper::applyFieldProperties(PDFDocumentBuilder* builder, PDFObjectReference field, const PDFFormFieldDesign& design,
+                                                 const PDFFormFieldDesign* oldDesign, PDFObjectReference widget)
 {
     const PDFObjectStorage* storage = builder->getStorage();
     const PDFDictionary* dictionary = storage->getDictionaryFromObject(storage->getObjectByReference(field));
@@ -1122,6 +1180,9 @@ void PDFFormDesignerHelper::applyFieldProperties(PDFDocumentBuilder* builder, PD
     {
         return;
     }
+
+    auto getTextColor = [](const PDFFormFieldDesign& fieldDesign) { return fieldDesign.textColor.isValid() ? fieldDesign.textColor : QColor(Qt::black); };
+    const bool isTextAppearanceChanged = !oldDesign || !qFuzzyCompare(1.0 + oldDesign->fontSize, 1.0 + design.fontSize) || getTextColor(*oldDesign).rgb() != getTextColor(design).rgb();
 
     PDFDictionaryBuilder fieldBuilder(*dictionary);
     setEntry(fieldBuilder, "T", PDFObjectFactory::createTextString(design.name));
@@ -1199,16 +1260,36 @@ void PDFFormDesignerHelper::applyFieldProperties(PDFDocumentBuilder* builder, PD
 
     if (design.hasText())
     {
-        QByteArray defaultAppearance = QByteArray("/") + FONT_NAME + " " + num(qMax(design.fontSize, 0.0)) + " Tf " +
-                                       getColorOperator(design.textColor.isValid() ? design.textColor : QColor(Qt::black), false);
-        setEntry(fieldBuilder, "DA", PDFObject::createString(defaultAppearance));
-        setEntry(fieldBuilder, "Q", design.alignment ? PDFObject::createInteger(design.alignment) : PDFObject());
+        if (isTextAppearanceChanged)
+        {
+            QByteArray fontName = FONT_NAME;
+            const PDFObject& oldAppearance = getInherited(storage, dictionary, "DA");
+            if (oldDesign && oldAppearance.isString())
+            {
+                // The font of an existing field stays
+                const QByteArray oldFontName = PDFAnnotationDefaultAppearance::parse(oldAppearance.getString()).getFontName();
+                if (!oldFontName.isEmpty())
+                {
+                    fontName = oldFontName;
+                }
+            }
+
+            QByteArray defaultAppearance = QByteArray("/") + fontName + " " + num(qMax(design.fontSize, 0.0)) + " Tf " + getColorOperator(getTextColor(design), false);
+            setEntry(fieldBuilder, "DA", PDFObject::createString(defaultAppearance));
+        }
+        if (!oldDesign || oldDesign->alignment != design.alignment)
+        {
+            // Zero overrides the alignment of the parent field or of the form
+            setEntry(fieldBuilder, "Q", (design.alignment || oldDesign) ? PDFObject::createInteger(design.alignment) : PDFObject());
+        }
     }
     else if (design.type == PDFFormFieldDesign::Type::CheckBox || design.type == PDFFormFieldDesign::Type::RadioButton)
     {
-        QByteArray defaultAppearance = QByteArray("/") + SYMBOL_FONT_NAME + " 0 Tf " +
-                                       getColorOperator(design.textColor.isValid() ? design.textColor : QColor(Qt::black), false);
-        setEntry(fieldBuilder, "DA", PDFObject::createString(defaultAppearance));
+        if (isTextAppearanceChanged)
+        {
+            QByteArray defaultAppearance = QByteArray("/") + SYMBOL_FONT_NAME + " 0 Tf " + getColorOperator(getTextColor(design), false);
+            setEntry(fieldBuilder, "DA", PDFObject::createString(defaultAppearance));
+        }
         fieldBuilder.removeEntry("Q");
     }
 
@@ -1221,6 +1302,22 @@ void PDFFormDesignerHelper::applyFieldProperties(PDFDocumentBuilder* builder, PD
         fieldBuilder.removeEntry("MaxLen");
     }
 
+    // Value of the edited button is renamed with its export value
+    const QByteArray stateName = getWidgetStateName(storage, widget, design.exportValue);
+    const bool isCheckedChanged = !oldDesign || oldDesign->checked != design.checked;
+    if (!isCheckedChanged && (design.type == PDFFormFieldDesign::Type::CheckBox || design.type == PDFFormFieldDesign::Type::RadioButton))
+    {
+        const QByteArray oldStateName = getWidgetStateName(storage, widget, oldDesign->exportValue);
+        for (const char* key : { "V", "DV" })
+        {
+            const PDFObject& value = storage->getObject(dictionary->get(key));
+            if (stateName != oldStateName && value.isName() && value.getString() == oldStateName)
+            {
+                setEntry(fieldBuilder, key, PDFObject::createName(stateName));
+            }
+        }
+    }
+
     // Value
     switch (design.type)
     {
@@ -1228,6 +1325,13 @@ void PDFFormDesignerHelper::applyFieldProperties(PDFDocumentBuilder* builder, PD
         case PDFFormFieldDesign::Type::ComboBox:
         case PDFFormFieldDesign::Type::ListBox:
         {
+            if (oldDesign && oldDesign->value == design.value)
+            {
+                // The value filled in by the user must not become the default value,
+                // and an array of the selected values stays.
+                break;
+            }
+
             PDFObject value = design.value.isEmpty() ? PDFObject() : PDFObjectFactory::createTextString(design.value);
             setEntry(fieldBuilder, "V", value);
             setEntry(fieldBuilder, "DV", value);
@@ -1236,7 +1340,12 @@ void PDFFormDesignerHelper::applyFieldProperties(PDFDocumentBuilder* builder, PD
 
         case PDFFormFieldDesign::Type::CheckBox:
         {
-            PDFObject value = createName(design.checked ? QString::fromLatin1(getStateName(design.exportValue)) : QStringLiteral("Off"));
+            if (!isCheckedChanged)
+            {
+                break;
+            }
+
+            PDFObject value = PDFObject::createName(design.checked ? stateName : QByteArray("Off"));
             setEntry(fieldBuilder, "V", value);
             setEntry(fieldBuilder, "DV", value);
             break;
@@ -1244,14 +1353,18 @@ void PDFFormDesignerHelper::applyFieldProperties(PDFDocumentBuilder* builder, PD
 
         case PDFFormFieldDesign::Type::RadioButton:
         {
-            const QByteArray state = getStateName(design.exportValue);
+            if (!isCheckedChanged)
+            {
+                break;
+            }
+
             const PDFObject& oldValue = storage->getObject(dictionary->get("V"));
             if (design.checked)
             {
-                setEntry(fieldBuilder, "V", createName(QString::fromLatin1(state)));
-                setEntry(fieldBuilder, "DV", createName(QString::fromLatin1(state)));
+                setEntry(fieldBuilder, "V", PDFObject::createName(stateName));
+                setEntry(fieldBuilder, "DV", PDFObject::createName(stateName));
             }
-            else if (!oldValue.isName() || oldValue.getString() == state)
+            else if (!oldValue.isName() || oldValue.getString() == stateName || (oldDesign && oldValue.getString() == getWidgetStateName(storage, widget, oldDesign->exportValue)))
             {
                 setEntry(fieldBuilder, "V", createName("Off"));
                 setEntry(fieldBuilder, "DV", createName("Off"));
@@ -1266,7 +1379,12 @@ void PDFFormDesignerHelper::applyFieldProperties(PDFDocumentBuilder* builder, PD
     }
 
     // Options
-    if (design.type == PDFFormFieldDesign::Type::ComboBox || design.type == PDFFormFieldDesign::Type::ListBox)
+    const bool isChoice = design.type == PDFFormFieldDesign::Type::ComboBox || design.type == PDFFormFieldDesign::Type::ListBox;
+    if (isChoice && oldDesign && oldDesign->options == design.options && oldDesign->optionExportValues == design.optionExportValues && oldDesign->value == design.value)
+    {
+        // Options and the selected items stay
+    }
+    else if (isChoice)
     {
         PDFArrayBuilder options;
         for (int i = 0; i < design.options.size(); ++i)
@@ -1320,10 +1438,19 @@ void PDFFormDesignerHelper::applyFieldProperties(PDFDocumentBuilder* builder, PD
         const PDFDictionary* actionsDictionary = storage->getDictionaryFromObject(fieldBuilder.get("AA"));
         PDFDictionaryBuilder actions = actionsDictionary ? PDFDictionaryBuilder(*actionsDictionary) : PDFDictionaryBuilder();
         const QString formatScript = design.type == PDFFormFieldDesign::Type::Text ? getFormatScript(design, false) : QString();
-        if (!formatScript.isEmpty())
+        if (oldDesign && isSameFormat(*oldDesign, design))
         {
-            setEntry(actions, "F", createJavaScriptAction(formatScript));
-            setEntry(actions, "K", createJavaScriptAction(getFormatScript(design, true)));
+            // Scripts of the existing field stay, they can have arguments, which are not
+            // in the design (currency, separators, number of the date format)
+        }
+        else if (!formatScript.isEmpty())
+        {
+            // Only the number of decimals is changed, if it is possible
+            const bool isDecimalsChanged = oldDesign && oldDesign->format == design.format;
+            const QString decimalsFormat = isDecimalsChanged ? replaceDecimals(readJavaScript(storage, actions.get("F")), design) : QString();
+            const QString decimalsKeystroke = isDecimalsChanged ? replaceDecimals(readJavaScript(storage, actions.get("K")), design) : QString();
+            setEntry(actions, "F", createJavaScriptAction(decimalsFormat.isEmpty() ? formatScript : decimalsFormat));
+            setEntry(actions, "K", createJavaScriptAction(decimalsKeystroke.isEmpty() ? getFormatScript(design, true) : decimalsKeystroke));
         }
         else if (actionsDictionary)
         {
@@ -1343,7 +1470,8 @@ void PDFFormDesignerHelper::applyFieldProperties(PDFDocumentBuilder* builder, PD
     builder->setObject(field, PDFObject::createDictionary(std::move(fieldBuilder)));
 }
 
-void PDFFormDesignerHelper::applyWidgetProperties(PDFDocumentBuilder* builder, PDFObjectReference widget, PDFObjectReference page, const PDFFormFieldDesign& design)
+void PDFFormDesignerHelper::applyWidgetProperties(PDFDocumentBuilder* builder, PDFObjectReference widget, PDFObjectReference page, const PDFFormFieldDesign& design,
+                                                  const PDFFormFieldDesign* oldDesign)
 {
     const PDFObjectStorage* storage = builder->getStorage();
     const PDFDictionary* dictionary = storage->getDictionaryFromObject(storage->getObjectByReference(widget));
@@ -1406,8 +1534,12 @@ void PDFFormDesignerHelper::applyWidgetProperties(PDFDocumentBuilder* builder, P
     {
         widgetPage = dictionary->get("P").getReference();
     }
-    const int rotation = widgetPage.isValid() ? getPageRotation(storage, widgetPage) : 0;
-    setEntry(characteristics, "R", rotation ? PDFObject::createInteger(rotation) : PDFObject());
+    if (!oldDesign)
+    {
+        // Rotation of an existing widget stays, a vertical text is not turned
+        const int rotation = widgetPage.isValid() ? getPageRotation(storage, widgetPage) : 0;
+        setEntry(characteristics, "R", rotation ? PDFObject::createInteger(rotation) : PDFObject());
+    }
     setEntry(widgetBuilder, "MK", characteristics.isEmpty() ? PDFObject() : PDFObject::createDictionary(std::move(characteristics)));
 
     // Border style
@@ -1454,15 +1586,16 @@ void PDFFormDesignerHelper::applyWidgetProperties(PDFDocumentBuilder* builder, P
     // Appearance state
     if (design.type == PDFFormFieldDesign::Type::CheckBox || design.type == PDFFormFieldDesign::Type::RadioButton)
     {
-        setEntry(widgetBuilder, "AS", createName(design.checked ? QString::fromLatin1(getStateName(design.exportValue)) : QStringLiteral("Off")));
+        setEntry(widgetBuilder, "AS", PDFObject::createName(design.checked ? getWidgetStateName(storage, widget, design.exportValue) : QByteArray("Off")));
     }
     else
     {
         widgetBuilder.removeEntry("AS");
     }
 
-    // Action of the push button
-    if (design.type == PDFFormFieldDesign::Type::PushButton)
+    // Action of the push button. Other actions of an existing button (for example a web link)
+    // are read as no action, they stay.
+    if (design.type == PDFFormFieldDesign::Type::PushButton && (!oldDesign || oldDesign->buttonAction != design.buttonAction))
     {
         switch (design.buttonAction)
         {
@@ -1910,7 +2043,7 @@ void PDFFormDesignerHelper::createAppearance(PDFDocumentBuilder* builder, PDFObj
             const bool round = design.type == PDFFormFieldDesign::Type::RadioButton && design.checkStyle == PDFFormFieldDesign::CheckStyle::Circle;
             const QByteArray frame = createFrame(design, width, height, round);
             PDFDictionaryBuilder normal;
-            setEntry(normal, getStateName(design.exportValue).constData(), PDFObject::createReference(createStream(frame + createCheckMark(design, width, height))));
+            setEntry(normal, getWidgetStateName(storage, widget, design.exportValue).constData(), PDFObject::createReference(createStream(frame + createCheckMark(design, width, height))));
             setEntry(normal, "Off", PDFObject::createReference(createStream(frame)));
             setEntry(appearance, "N", PDFObject::createDictionary(std::move(normal)));
             break;
@@ -1949,6 +2082,12 @@ void PDFFormDesignerHelper::createAppearance(PDFDocumentBuilder* builder, PDFObj
     builder->setObject(widget, PDFObject::createDictionary(std::move(widgetBuilder)));
 }
 
+QByteArray PDFFormDesigner::createWidgetFrame(const PDFObjectStorage* storage, PDFObjectReference widget, PDFReal width, PDFReal height)
+{
+    std::optional<PDFFormFieldDesign> design = PDFFormDesignerHelper::readField(storage, { }, widget);
+    return design ? PDFFormDesignerHelper::createFrame(*design, width, height, false) : QByteArray();
+}
+
 PDFObjectReference PDFFormDesigner::createField(PDFDocumentBuilder* builder, const PDFFormFieldDesign& design)
 {
     const std::vector<PDFObjectReference> pages = builder->getPages();
@@ -1970,7 +2109,12 @@ PDFObjectReference PDFFormDesigner::createField(PDFDocumentBuilder* builder, con
     PDFObjectReference widget;
     if (design.type == PDFFormFieldDesign::Type::RadioButton)
     {
-        PDFObjectReference group = PDFFormDesignerHelper::findTerminalField(builder->getStorage(), fieldDesign.name);
+        // Name of an existing group can be a fully qualified name with periods
+        PDFObjectReference group = PDFFormDesignerHelper::findTerminalField(builder->getStorage(), design.name);
+        if (!group.isValid())
+        {
+            group = PDFFormDesignerHelper::findField(builder->getStorage(), fieldDesign.name);
+        }
         const PDFDictionary* groupDictionary = group.isValid() ? builder->getStorage()->getDictionaryFromObject(builder->getObjectByReference(group)) : nullptr;
         const std::optional<PDFFormFieldDesign::Type> groupType = groupDictionary ? PDFFormDesignerHelper::getType(builder->getStorage(), groupDictionary) : std::nullopt;
         const bool isRadioGroup = groupDictionary && groupType == PDFFormFieldDesign::Type::RadioButton && groupDictionary->hasKey("Kids");
@@ -2041,7 +2185,7 @@ PDFObjectReference PDFFormDesigner::createField(PDFDocumentBuilder* builder, con
     }
     else
     {
-        if (PDFFormDesignerHelper::findTerminalField(builder->getStorage(), fieldDesign.name).isValid())
+        if (PDFFormDesignerHelper::findField(builder->getStorage(), fieldDesign.name).isValid())
         {
             fieldDesign.name = getUniqueName(builder->getStorage(), fieldDesign.name);
         }
@@ -2100,9 +2244,11 @@ bool PDFFormDesigner::updateField(PDFDocumentBuilder* builder, PDFObjectReferenc
 
     // A new name must not be used by another field. A radio button can be moved
     // into another group of radio buttons by the name of the group.
+    bool isGroupChanged = false;
     if (newDesign.name != oldDesign->name)
     {
-        PDFObjectReference existing = PDFFormDesignerHelper::findTerminalField(builder->getStorage(), newDesign.name);
+        // Name of the design is the partial name, fields are compared by their fully qualified names
+        PDFObjectReference existing = PDFFormDesignerHelper::findField(builder->getStorage(), getSiblingFieldName(builder->getStorage(), widget, newDesign.name));
         if (existing.isValid() && existing != info->field)
         {
             const PDFDictionary* existingDictionary = builder->getStorage()->getDictionaryFromObject(builder->getObjectByReference(existing));
@@ -2114,6 +2260,7 @@ bool PDFFormDesigner::updateField(PDFDocumentBuilder* builder, PDFObjectReferenc
             }
 
             // Button leaves its group (an empty group is removed)
+            isGroupChanged = true;
             PDFFormDesignerHelper::removeFromArray(builder, info->field, "Kids", widget);
             const PDFDictionary* oldGroup = builder->getStorage()->getDictionaryFromObject(builder->getObjectByReference(info->field));
             const PDFObject& oldKids = oldGroup ? builder->getStorage()->getObject(oldGroup->get("Kids")) : PDFObject();
@@ -2163,8 +2310,8 @@ bool PDFFormDesigner::updateField(PDFDocumentBuilder* builder, PDFObjectReferenc
     }
 
     const PDFObjectReference page = (newDesign.pageIndex >= 0 && newDesign.pageIndex < PDFInteger(pages.size())) ? pages[newDesign.pageIndex] : PDFObjectReference();
-    PDFFormDesignerHelper::applyFieldProperties(builder, info->field, newDesign);
-    PDFFormDesignerHelper::applyWidgetProperties(builder, widget, page, newDesign);
+    PDFFormDesignerHelper::applyFieldProperties(builder, info->field, newDesign, isGroupChanged ? nullptr : &*oldDesign, widget);
+    PDFFormDesignerHelper::applyWidgetProperties(builder, widget, page, newDesign, &*oldDesign);
 
     // Other widgets of the field share the field properties - their appearance
     // streams are created again, a checked radio button unchecks the others.
@@ -2259,6 +2406,8 @@ void PDFFormDesigner::removeWidgets(PDFDocumentBuilder* builder, const std::vect
             {
                 PDFFormDesignerHelper::removeFromFormFields(builder, child);
             }
+            // Removed field is not calculated
+            PDFFormDesignerHelper::removeFromFormFields(builder, child, "CO");
             builder->setObject(child, PDFObject());
 
             if (!parent.isValid())
@@ -2357,9 +2506,21 @@ QString PDFFormDesigner::getFieldName(const PDFObjectStorage* storage, PDFObject
     return info ? PDFFormDesignerHelper::getFullyQualifiedName(storage, info->fieldDictionary) : QString();
 }
 
+QString PDFFormDesigner::getSiblingFieldName(const PDFObjectStorage* storage, PDFObjectReference widget, const QString& name)
+{
+    std::optional<PDFFormDesignerHelper::FieldInfo> info = PDFFormDesignerHelper::getFieldInfo(storage, widget);
+    const PDFDictionary* parent = info ? storage->getDictionaryFromObject(info->fieldDictionary->get("Parent")) : nullptr;
+    const QString parentName = parent ? PDFFormDesignerHelper::getFullyQualifiedName(storage, parent) : QString();
+    return parentName.isEmpty() ? name : parentName + '.' + name;
+}
+
 QString PDFFormDesigner::getUniqueName(const PDFObjectStorage* storage, const QString& prefix)
 {
-    const QStringList names = getFieldNames(storage);
+    QStringList names;
+    PDFFormDesignerHelper::forEachTerminalField(storage, [&](PDFObjectReference, const PDFDictionary* dictionary)
+    {
+        names << PDFFormDesignerHelper::getFullyQualifiedName(storage, dictionary);
+    }, true);
     const QString base = sanitizeName(prefix);
     int index = 1;
     while (names.contains(base + QString::number(index)))
@@ -2403,7 +2564,7 @@ QStringList PDFFormDesigner::getRadioGroupExportValues(const PDFObjectStorage* s
 
 bool PDFFormDesigner::isNameUsedByOtherType(const PDFObjectStorage* storage, const QString& name, PDFFormFieldDesign::Type type, PDFObjectReference ignoredWidget)
 {
-    const PDFObjectReference field = PDFFormDesignerHelper::findTerminalField(storage, sanitizeName(name));
+    const PDFObjectReference field = PDFFormDesignerHelper::findField(storage, getSiblingFieldName(storage, ignoredWidget, sanitizeName(name)));
     if (!field.isValid())
     {
         return false;

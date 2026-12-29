@@ -1710,6 +1710,11 @@ private:
     /// the field or its text can't be written this way.
     bool updateTextFieldAppearanceStream(PDFObjectReference annotationReference, const PDFAnnotation* annotation);
 
+    /// Appearance stream of a text or a choice field drawn by its editor has no background and no
+    /// border of the widget. Returns a form with them, which draws the original form over them
+    /// (the original form, if the widget has no background and no border).
+    PDFObjectReference addFormFieldFrame(PDFObjectReference annotationReference, const PDFAnnotation* annotation, PDFObjectReference formReference, const QRectF& boundingRectangle);
+
     /// Enlarges the rectangle, so the text fits into it. The corner of the rectangle displayed
     /// as the top left one (where the text starts) stays at its place.
     QRectF resizeFreeTextRectangleToContents(QRectF rectangle,

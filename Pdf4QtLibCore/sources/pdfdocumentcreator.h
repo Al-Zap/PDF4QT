@@ -163,8 +163,9 @@ public:
                           const PDFOperationControl* operationControl = nullptr,
                           bool skipFailedFiles = false) const;
 
-    /// Creates a document of the images of one image file (multi-page TIFF gives more pages)
-    PDFOperationResult createImageDocument(const QString& fileName, PDFDocument* document) const;
+    /// Creates a document of the images of one image file (multi-page TIFF gives more pages).
+    /// Pages of a multi-page file, which can't be read, are left out and reported in \p warnings.
+    PDFOperationResult createImageDocument(const QString& fileName, PDFDocument* document, QStringList* warnings = nullptr) const;
 
     /// Converts an Office file into a PDF document
     PDFOperationResult createOfficeDocument(const QString& fileName, PDFDocument* document, const PDFOperationControl* operationControl) const;
@@ -189,6 +190,11 @@ public:
 
     /// Returns the extensions (lower case, without the dot) of the Office files
     static QStringList getOfficeExtensions();
+
+    /// Raises the limit of the memory of an image read by QImageReader (it is common for the whole
+    /// application). The default 256 MB, counted with 32 bits per pixel also for black and white
+    /// images, refuses a scan of a 24 x 36 in sheet at 300 DPI.
+    static void raiseImageAllocationLimit();
 
     /// Returns the filter of the file dialogs: all supported files, PDF, images, Office files, all files
     static QString getFileDialogFilter(bool includePdf);

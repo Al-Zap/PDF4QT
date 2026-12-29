@@ -32,6 +32,7 @@
 
 #include <zlib.h>
 
+#include <filesystem>
 #include <map>
 
 using namespace pdf;
@@ -83,6 +84,9 @@ private slots:
     void textLayout();
     void graphicsBackground();
     void rotatedTextIsPainted();
+    void largeLetterBesideSmallLines();
+    void doubleLettersOfNarrowText();
+    void softHyphenIsVisible();
     void graphicsTurnedOff();
     void invalidPages();
     void exportToFile();
@@ -98,6 +102,10 @@ private:
     /// Spec sheet: page 1 (text, graphics, form field), page 2 (landscape, text only),
     /// page 3 (scan: gray picture with an invisible text)
     static PDFDocument createSpecSheet();
+
+    /// Creates a page (letter) with the content and exports it line by line. Fonts of the
+    /// page: F1 (Helvetica), F2 (Type 3, the letter A is a filled square with the text \p unicode)
+    static DocxTestDocument exportContent(const QByteArray& content, const QByteArray& unicode = "0041");
 
     static DocxTestDocument parseDocument(const QByteArray& documentXml);
 
@@ -652,6 +660,79 @@ void DocxExporterTest::rotatedTextIsPainted()
     QVERIFY(isPainted(QRect(95, 300, 30, 30)));
 }
 
+DocxTestDocument DocxExporterTest::exportContent(const QByteArray& content, const QByteArray& unicode)
+{
+    auto stream = [](const QByteArray& data)
+    {
+        return "<< /Length " + QByteArray::number(qlonglong(data.size())) + " >>\nstream\n" + data + "\nendstream";
+    };
+
+    const std::vector<QByteArray> objects = {
+        /* 1 */ "<< /Type /Catalog /Pages 2 0 R >>",
+        /* 2 */ "<< /Type /Pages /Kids [ 3 0 R ] /Count 1 >>",
+        /* 3 */ "<< /Type /Page /Parent 2 0 R /MediaBox [ 0 0 612 792 ] /Resources 5 0 R /Contents 4 0 R >>",
+        /* 4 */ stream(content),
+        /* 5 */ "<< /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> /F2 6 0 R >> >>",
+        /* 6 */ "<< /Type /Font /Subtype /Type3 /FontBBox [ 0 0 1000 1000 ] /FontMatrix [ 0.001 0 0 0.001 0 0 ] /FirstChar 65 /LastChar 65 /Widths [ 333 ]"
+                " /Encoding << /Type /Encoding /Differences [ 65 /A ] >> /CharProcs << /A 7 0 R >> /Resources << >> /ToUnicode 8 0 R >>",
+        /* 7 */ stream("333 0 0 0 333 1000 d1 0 200 333 100 re f"),
+        /* 8 */ stream("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CMapType 2 def\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
+                       "1 beginbfchar\n<41> <" + unicode + ">\nendbfchar\nendcmap\nend\nend"),
+        /* 9 */ "null",
+        /* 10 */ "null",
+        /* 11 */ "null",
+        /* 12 */ "<< /Title (Content) >>",
+    };
+
+    PDFDocumentReader reader(nullptr, nullptr, false, false);
+    const PDFDocument document = reader.readFromBuffer(createPdf(objects));
+    PDFDocxExportSettings settings;
+    settings.reflowParagraphs = false;
+    return parseDocument(readZipArchiveMap(exportDocx(document, settings, { 0 })).at(QStringLiteral("word/document.xml")));
+}
+
+void DocxExporterTest::largeLetterBesideSmallLines()
+{
+    // Title block: the large sheet number does not mix the letters of the two small lines
+    const DocxTestDocument titleBlock = exportContent("BT /F1 6 Tf 300 685 Td (LIGHTING PLAN) Tj ET\n"
+                                                      "BT /F1 6 Tf 300 678 Td (DATE 1/1/26) Tj ET\n"
+                                                      "BT /F1 24 Tf 400 684 Td (E1) Tj ET\n");
+    QVERIFY(titleBlock.find(QStringLiteral("LIGHTING PLAN")));
+    QVERIFY(titleBlock.find(QStringLiteral("DATE 1/1/26")));
+    QVERIFY(titleBlock.find(QStringLiteral("E1")));
+
+    // Superscripts and subscripts stay in their line (100 m has the width of 27.79 pt)
+    const DocxTestDocument superscript = exportContent("BT /F1 10 Tf 72 600 Td (100 m) Tj ET\n"
+                                                       "BT /F1 6 Tf 99.79 604 Td (2) Tj ET\n"
+                                                       "BT /F1 10 Tf 103.13 600 Td ( of CO) Tj ET\n"
+                                                       "BT /F1 6 Tf 132.03 598 Td (2) Tj ET\n");
+    QVERIFY(superscript.find(QStringLiteral("100 m2 of CO2")));
+}
+
+void DocxExporterTest::doubleLettersOfNarrowText()
+{
+    // Letters l and i of the text narrowed to 80 % are only 0.18 of the font size wide
+    const DocxTestDocument narrow = exportContent("BT /F1 10 Tf 80 Tz 72 600 Td (Installation will fill) Tj ET\n");
+    QVERIFY(narrow.find(QStringLiteral("Installation will fill")));
+
+    // Text drawn twice with a small shift (bold text) is exported once
+    const DocxTestDocument bold = exportContent("BT /F1 10 Tf 72 600 Td (Wall fill) Tj ET\n"
+                                                "BT /F1 10 Tf 72.3 600 Td (Wall fill) Tj ET\n");
+    QCOMPARE(int(std::count_if(bold.paragraphs.cbegin(), bold.paragraphs.cend(), [](const DocxTestParagraph& paragraph) { return !paragraph.text.isEmpty(); })), 1);
+    const DocxTestParagraph* paragraph = bold.find(QStringLiteral("Wall fill"));
+    QVERIFY(paragraph);
+    QCOMPARE(paragraph->text.trimmed(), QStringLiteral("Wall fill"));
+}
+
+void DocxExporterTest::softHyphenIsVisible()
+{
+    // Hyphen of the page, whose text is the soft hyphen (LT is 11.67 pt wide)
+    const DocxTestDocument docx = exportContent("BT /F1 10 Tf 72 600 Td (LT) Tj ET\n"
+                                                "BT /F2 10 Tf 83.67 600 Td (A) Tj ET\n"
+                                                "BT /F1 10 Tf 87 600 Td (1) Tj ET\n", "00AD");
+    QVERIFY(docx.find(QStringLiteral("LT-1")));
+}
+
 void DocxExporterTest::graphicsTurnedOff()
 {
     PDFDocument document = createSpecSheet();
@@ -700,6 +781,20 @@ void DocxExporterTest::exportToFile()
     QCOMPARE(progress.size(), size_t(3));
     std::sort(progress.begin(), progress.end());
     QCOMPARE(progress.back(), std::make_pair(size_t(3), size_t(3)));
+
+    // The old file is replaced at once by the complete new one, it is never truncated
+    // (another link of the old file keeps the old data)
+    const QString linkName = directory.filePath(QStringLiteral("link.docx"));
+    std::error_code errorCode;
+    std::filesystem::create_hard_link(fileName.toStdU16String(), linkName.toStdU16String(), errorCode);
+    if (!errorCode)
+    {
+        const qint64 oldSize = QFileInfo(fileName).size();
+        file.close();
+        QVERIFY(exporter.exportDocument(&document, { 1 }, fileName));
+        QCOMPARE(QFileInfo(linkName).size(), oldSize);
+        QVERIFY(QFileInfo(fileName).size() != oldSize);
+    }
 
     // Directory, which doesn't exist
     QVERIFY(!exporter.exportDocument(&document, { 0 }, directory.filePath(QStringLiteral("missing/file.docx"))));

@@ -51,6 +51,7 @@
 #include <QLabel>
 #include <QSettings>
 #include <QStandardPaths>
+#include <QtEndian>
 
 using namespace pdf;
 
@@ -69,7 +70,10 @@ private slots:
     void test_jpeg_orientation();
     void test_cmyk_and_gray_jpeg();
     void test_png_alpha_gray_mono();
+    void test_two_color_images();
+    void test_large_scan();
     void test_multi_page_tiff();
+    void test_damaged_page_of_tiff();
     void test_several_files_with_bookmarks();
     void test_failed_files();
     void test_office_without_converter();
@@ -78,6 +82,7 @@ private slots:
     void test_pdftool_create();
     void test_dialog();
     void test_cad_warnings();
+    void test_batch_settings_cad_scale();
 
 private:
     static QImage createQuadrantImage(int width, int height);
@@ -528,6 +533,76 @@ void DocumentCreatorTest::test_png_alpha_gray_mono()
     QVERIFY(isColorClose(renderedMono.pixel(32, 54), qRgb(255, 255, 255), 5));
 }
 
+void DocumentCreatorTest::test_two_color_images()
+{
+    PDFDocumentCreatorSettings settings;
+    settings.pageSize = PDFDocumentCreatorSettings::PageSize::FitImage;
+    PDFDocumentCreator creator(settings);
+
+    // The left half has the first color, the right half the second one
+    auto createMono = [](QRgb left, QRgb right)
+    {
+        QImage image(64, 64, QImage::Format_Mono);
+        image.setColorTable({ left, right });
+        image.fill(0);
+        for (int y = 0; y < 64; ++y)
+        {
+            for (int x = 32; x < 64; ++x)
+            {
+                image.setPixel(x, y, 1);
+            }
+        }
+        return image;
+    };
+
+    // Red logo on white
+    PDFDocument document;
+    QVERIFY(creator.createImageDocument(writeImage("red logo.png", createMono(qRgb(255, 255, 255), qRgb(255, 0, 0)), "png"), &document));
+    QImage rendered = renderPage(document, 0, QSize(64, 64));
+    QVERIFY(isColorClose(rendered.pixel(10, 32), qRgb(255, 255, 255), 5));
+    QVERIFY(isColorClose(rendered.pixel(54, 32), qRgb(255, 0, 0), 5));
+
+    // Black drawing on a transparent paper
+    QVERIFY(creator.createImageDocument(writeImage("transparent logo.png", createMono(qRgba(0, 0, 0, 0), qRgb(0, 0, 0)), "png"), &document));
+    rendered = renderPage(document, 0, QSize(64, 64));
+    QVERIFY(isColorClose(rendered.pixel(10, 32), qRgb(255, 255, 255), 5));
+    QVERIFY(isColorClose(rendered.pixel(54, 32), qRgb(0, 0, 0), 5));
+
+    // Black and white images keep one bit per pixel with both orders of the colors
+    for (const bool blackFirst : { true, false })
+    {
+        const QRgb black = qRgb(0, 0, 0);
+        const QRgb white = qRgb(255, 255, 255);
+        QVERIFY(creator.createImageDocument(writeImage("mono.bmp", blackFirst ? createMono(black, white) : createMono(white, black), "bmp"), &document));
+        PDFDocumentDataLoaderDecorator loader(&document);
+        QCOMPARE(loader.readIntegerFromDictionary(getImageStreams(document).front()->getDictionary(), "BitsPerComponent", 0), PDFInteger(1));
+        rendered = renderPage(document, 0, QSize(64, 64));
+        QVERIFY(isColorClose(rendered.pixel(10, 32), blackFirst ? black : white, 5));
+        QVERIFY(isColorClose(rendered.pixel(54, 32), blackFirst ? white : black, 5));
+    }
+}
+
+void DocumentCreatorTest::test_large_scan()
+{
+    // Black and white 24 x 36 in sheet at 300 DPI (Qt counts it as 297 MB, its default limit is 256 MB)
+    QImage scan(10800, 7200, QImage::Format_Mono);
+    scan.setColorTable({ qRgb(255, 255, 255), qRgb(0, 0, 0) });
+    scan.fill(0);
+    scan.setDotsPerMeterX(11811);
+    scan.setDotsPerMeterY(11811);
+    const QString fileName = writeImage("large scan.png", scan, "png");
+    QVERIFY(!fileName.isEmpty());
+
+    PDFDocumentCreatorSettings settings;
+    settings.pageSize = PDFDocumentCreatorSettings::PageSize::FitImage;
+    PDFDocumentCreator creator(settings);
+    PDFDocument document;
+    const PDFOperationResult result = creator.createImageDocument(fileName, &document);
+    QVERIFY2(result, qPrintable(result.getErrorMessage()));
+    const QSizeF size = document.getCatalog()->getPage(0)->getMediaBox().size();
+    QVERIFY(qAbs(size.width() - 2592.0) < 1.0 && qAbs(size.height() - 1728.0) < 1.0);
+}
+
 void DocumentCreatorTest::test_multi_page_tiff()
 {
     if (!PDFDocumentCreator::getImageExtensions().contains("tiff"))
@@ -561,6 +636,53 @@ void DocumentCreatorTest::test_multi_page_tiff()
     const QImage second = renderPage(document, 1, QSize(160, 200));
     QVERIFY(isColorClose(second.pixel(80, 40), qRgb(0, 0, 0), 5));
     QVERIFY(isColorClose(second.pixel(80, 150), qRgb(255, 255, 255), 5));
+}
+
+void DocumentCreatorTest::test_damaged_page_of_tiff()
+{
+    if (!PDFDocumentCreator::getImageExtensions().contains("tiff"))
+    {
+        QSKIP("The TIFF image plugin of Qt is not available");
+    }
+
+    QFile original(QStringLiteral(PDF4QT_UNIT_TESTS_DATA_DIRECTORY) + QStringLiteral("/three-page-scan.tif"));
+    QVERIFY(original.open(QFile::ReadOnly));
+    QByteArray data = original.readAll();
+    QVERIFY(data.startsWith("II*"));
+
+    // The second page gets an unknown compression (entry 259 of its directory)
+    auto read16 = [&data](qsizetype offset) { return qFromLittleEndian<quint16>(data.constData() + offset); };
+    auto read32 = [&data](qsizetype offset) { return qFromLittleEndian<quint32>(data.constData() + offset); };
+    const qsizetype firstDirectory = read32(4);
+    const qsizetype directory = read32(firstDirectory + 2 + 12 * read16(firstDirectory));
+    bool isDamaged = false;
+    for (int i = 0; i < read16(directory); ++i)
+    {
+        const qsizetype entry = directory + 2 + 12 * i;
+        if (read16(entry) == 259)
+        {
+            qToLittleEndian<quint16>(65000, data.data() + entry + 8);
+            isDamaged = true;
+        }
+    }
+    QVERIFY(isDamaged);
+
+    const QString fileName = m_directory.filePath("damaged scan.tif");
+    QFile damaged(fileName);
+    QVERIFY(damaged.open(QFile::WriteOnly));
+    QCOMPARE(damaged.write(data), qint64(data.size()));
+    damaged.close();
+
+    // The other pages are created and the missing one is reported
+    PDFDocumentCreatorSettings settings;
+    settings.pageSize = PDFDocumentCreatorSettings::PageSize::FitImage;
+    const PDFDocumentCreator::Result result = PDFDocumentCreator(settings).createDocument({ fileName });
+    QVERIFY2(result.isSuccess(), qPrintable(result.errorMessage));
+    QCOMPARE(result.document->getCatalog()->getPageCount(), size_t(2));
+    QVERIFY(qAbs(result.document->getCatalog()->getPage(1)->getMediaBox().width() - 72.0) < 0.1);
+    QCOMPARE(result.warnings.size(), 1);
+    QVERIFY(result.warnings.front().contains("damaged scan.tif"));
+    QVERIFY(result.warnings.front().endsWith(": 2."));
 }
 
 void DocumentCreatorTest::test_several_files_with_bookmarks()
@@ -600,7 +722,13 @@ void DocumentCreatorTest::test_several_files_with_bookmarks()
     {
         titles << outline->getChild(i)->getTitle();
     }
-    QCOMPARE(titles, QStringList({ "site photo", "Cut Sheet", "detail" }));
+    // The names of the files, not the titles of the PDF files (often "Microsoft Word - Document1")
+    QCOMPARE(titles, QStringList({ "site photo", "cutsheet", "detail" }));
+
+    // A single PDF document keeps its title
+    result = creator.createDocument({ pdfFile });
+    QVERIFY(result.isSuccess());
+    QCOMPARE(result.document->getInfo()->title, QString("Cut Sheet"));
 
     // Without the bookmarks
     settings.bookmarkEachFile = false;
@@ -949,6 +1077,36 @@ void DocumentCreatorTest::test_cad_warnings()
     QVERIFY(result.details.join(' ').contains("MULTILEADER"));
 
     QSettings().remove("CreateDocument");
+}
+
+void DocumentCreatorTest::test_batch_settings_cad_scale()
+{
+    pdfviewer::PDFDocumentCreatorSettingsDialog dialog(PDFDocumentCreatorSettings(), nullptr);
+    dialog.show();
+    QComboBox* scaleComboBox = dialog.findChild<QComboBox*>("cadScaleComboBox");
+    QLabel* errorLabel = dialog.findChild<QLabel*>("errorLabel");
+    QPushButton* okButton = dialog.findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);
+    QVERIFY(scaleComboBox && errorLabel && okButton);
+    QVERIFY(!errorLabel->isVisible());
+
+    // The batch would plot the drawings at the automatic scale
+    scaleComboBox->setCurrentText("one to twenty");
+    okButton->click();
+    QVERIFY(dialog.isVisible());
+    QVERIFY(errorLabel->isVisible());
+    QVERIFY(errorLabel->text().contains("one to twenty"));
+
+    scaleComboBox->setCurrentText("1\" = 20'");
+    okButton->click();
+    QVERIFY(!dialog.isVisible());
+    QCOMPARE(dialog.result(), int(QDialog::Accepted));
+    QCOMPARE(dialog.getSettings().cad.scale, QString("1\" = 20'"));
+
+    // Automatic scale
+    pdfviewer::PDFDocumentCreatorSettingsDialog automaticDialog(PDFDocumentCreatorSettings(), nullptr);
+    automaticDialog.accept();
+    QCOMPARE(automaticDialog.result(), int(QDialog::Accepted));
+    QVERIFY(automaticDialog.getSettings().cad.scale.isEmpty());
 }
 
 QTEST_MAIN(DocumentCreatorTest)

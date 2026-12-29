@@ -409,6 +409,16 @@ public:
     const PDFObject& getSelection() const { return m_selection; }
     const QByteArray& getDefaultAppearance() const { return m_defaultAppearance; }
 
+    /// Returns alignment of the text of the field. If the field has no alignment,
+    /// then the default alignment of the form is used.
+    /// \param defaultAlignment Default alignment of the form
+    Qt::Alignment getEffectiveAlignment(Qt::Alignment defaultAlignment) const { return m_alignment ? (m_alignment | Qt::AlignVCenter) : defaultAlignment; }
+
+    /// Returns index of the option with the given value, or -1. Value of the field is
+    /// the export value of the option, some programs write the displayed text instead.
+    /// \param value Value of the field
+    int findOption(const QString& value) const;
+
     virtual bool setValue(const SetValueParameters& parameters) override;
     virtual void resetValue(const ResetValueParameters& parameters) override;
     virtual void reloadValue(const PDFObjectStorage* storage, PDFObject parentValue) override;
@@ -422,6 +432,9 @@ private:
 
     /// Default appearance
     QByteArray m_defaultAppearance;
+
+    /// Horizontal alignment of the text, empty if it is not defined
+    Qt::Alignment m_alignment = Qt::Alignment();
 };
 
 class PDF4QTLIBCORESHARED_EXPORT PDFFormFieldSignature : public PDFFormField

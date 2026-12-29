@@ -551,7 +551,7 @@ QString SignaturePlugin::getSignedFileName() const
 {
     QFileInfo fileInfo(m_dataExchangeInterface->getOriginalFileName());
 
-    return fileInfo.path() + "/" + fileInfo.baseName() + "_SIGNED.pdf";
+    return fileInfo.path() + "/" + fileInfo.completeBaseName() + "_SIGNED.pdf";
 }
 
 void SignaturePlugin::onOpenCertificatesManager()

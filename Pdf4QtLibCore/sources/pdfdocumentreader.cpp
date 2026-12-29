@@ -511,7 +511,17 @@ PDFDocumentReader::Result PDFDocumentReader::processSecurityHandler(const PDFObj
 
     // Read the security handler
     m_securityHandler = PDFSecurityHandler::createSecurityHandler(encryptObject, id);
-    PDFSecurityHandler::AuthorizationResult authorizationResult = m_securityHandler->authenticate(m_getPasswordCallback, m_authorizeOwnerOnly);
+    PDFSecurityHandler::AuthorizationResult authorizationResult = PDFSecurityHandler::AuthorizationResult::Failed;
+    if (m_authorizedSecurityHandler && !m_authorizeOwnerOnly && m_securityHandler->takeAuthorization(*m_authorizedSecurityHandler))
+    {
+        authorizationResult = m_securityHandler->getAuthorizationResult();
+    }
+    else
+    {
+        // Without the callback, nobody can enter the password
+        auto cancelPassword = [](bool* ok) { *ok = false; return QString(); };
+        authorizationResult = m_securityHandler->authenticate(m_getPasswordCallback ? m_getPasswordCallback : cancelPassword, m_authorizeOwnerOnly);
+    }
 
     if (authorizationResult == PDFSecurityHandler::AuthorizationResult::Cancelled)
     {

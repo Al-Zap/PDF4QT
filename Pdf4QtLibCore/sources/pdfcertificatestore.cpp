@@ -296,9 +296,9 @@ PDFCertificateInfo PDFCertificateInfo::getCertificateInfo(x509_st* certificate)
         info.setNotValidBefore(getDateTimeFromASN(notBeforeTime));
         info.setNotValidAfter(getDateTimeFromASN(notAfterTime));
 
-        X509_PUBKEY* publicKey = X509_get_X509_PUBKEY(certificate);
-        EVP_PKEY* evpKey = X509_PUBKEY_get(publicKey);
-        const int keyType = EVP_PKEY_type(EVP_PKEY_base_id(evpKey));
+        // Key is null, if its algorithm is not supported (the certificate is owner of the key)
+        EVP_PKEY* evpKey = X509_get0_pubkey(certificate);
+        const int keyType = evpKey ? EVP_PKEY_type(EVP_PKEY_base_id(evpKey)) : EVP_PKEY_NONE;
 
         PDFCertificateInfo::PublicKey key = PDFCertificateInfo::KeyUnknown;
         switch (keyType)
@@ -324,7 +324,7 @@ PDFCertificateInfo PDFCertificateInfo::getCertificateInfo(x509_st* certificate)
         }
         info.setPublicKey(key);
 
-        const int bits = EVP_PKEY_bits(evpKey);
+        const int bits = evpKey ? EVP_PKEY_bits(evpKey) : 0;
         info.setKeySize(bits);
 
         uint32_t keyUsage = X509_get_key_usage(certificate);

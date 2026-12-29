@@ -53,7 +53,8 @@ public:
     static constexpr PDFReal MARGIN = 54.0;
     static constexpr PDFReal ROW_HEIGHT = 18.0;
     static constexpr PDFReal TABLE_HEADER_HEIGHT = 22.0;
-    static constexpr PDFReal MAXIMAL_NOTES_HEIGHT = 160.0;
+    static constexpr PDFReal CONTENTS_TITLE_SPACE = 22.0;
+    static constexpr PDFReal CONTENTS_TITLE_HEIGHT = 24.0;
 
     /// Content stream of a cover page, written in the coordinate system of the
     /// layout (origin at the top left corner, y axis downwards, points). The text
@@ -204,7 +205,10 @@ public:
     /// Draws the header of the first cover page (title, project, notes and the
     /// title of the contents), or only measures it, when the content is nullptr.
     /// Returns the top of the table of the contents.
-    static PDFReal drawHeader(Content* content, const PDFSubmittalSettings& settings)
+    /// \param content Content (can be nullptr)
+    /// \param settings Settings
+    /// \param isNotesCut Set to true, when the notes do not fit onto the page (can be nullptr)
+    static PDFReal drawHeader(Content* content, const PDFSubmittalSettings& settings, bool* isNotesCut = nullptr)
     {
         const PDFReal left = MARGIN;
         const PDFReal right = PAGE_WIDTH - MARGIN;
@@ -233,7 +237,17 @@ public:
         {
             constexpr PDFReal lineHeight = 13.0;
             y += 8.0;
-            const QStringList lines = wrap(notes, false, 10.0, right - left).mid(0, int(MAXIMAL_NOTES_HEIGHT / lineHeight));
+
+            // Notes can fill the first page (the title of the contents and one row stay below
+            // them), the other rows of the contents continue on the next page
+            const PDFReal notesHeight = getTableBottom() - y - CONTENTS_TITLE_SPACE - CONTENTS_TITLE_HEIGHT - TABLE_HEADER_HEIGHT - ROW_HEIGHT;
+            QStringList lines = wrap(notes, false, 10.0, right - left);
+            const qsizetype maximalLineCount = qMax(qsizetype(0), qsizetype(notesHeight / lineHeight));
+            if (isNotesCut)
+            {
+                *isNotesCut = lines.size() > maximalLineCount;
+            }
+            lines = lines.mid(0, maximalLineCount);
             for (const QString& line : lines)
             {
                 if (content)
@@ -244,12 +258,12 @@ public:
             }
         }
 
-        y += 22.0;
+        y += CONTENTS_TITLE_SPACE;
         if (content)
         {
             content->cell(QRectF(left, y, right - left, 18.0), Qt::AlignLeft, true, 12.0, PDFSubmittalPackage::tr("Contents"));
         }
-        y += 24.0;
+        y += CONTENTS_TITLE_HEIGHT;
         return y;
     }
 
@@ -414,6 +428,15 @@ public:
         static const QRegularExpression separator(QStringLiteral("[^A-Z0-9]+"));
         return text.toUpper().split(separator, Qt::SkipEmptyParts);
     }
+
+    /// Returns true, if the type contains all words of the other type and some more ("A-1" contains "A")
+    static bool isTypeExtended(const QString& type, const QString& otherType)
+    {
+        const QStringList words = getWords(type);
+        const QStringList otherWords = getWords(otherType);
+        return !otherWords.isEmpty() && words.size() > otherWords.size() &&
+               std::search(words.cbegin(), words.cend(), otherWords.cbegin(), otherWords.cend()) != words.cend();
+    }
 };
 
 PDFSubmittalSettings::PDFSubmittalSettings() :
@@ -519,14 +542,24 @@ int PDFSubmittalPackage::getFileMatchScore(const QString& type, const QString& f
     return score;
 }
 
-QStringList PDFSubmittalPackage::findFiles(const QString& type, const QStringList& files)
+QStringList PDFSubmittalPackage::findFiles(const QString& type, const QStringList& files, const QStringList& otherTypes)
 {
+    QStringList extendedTypes;
+    for (const QString& otherType : otherTypes)
+    {
+        if (PDFSubmittalPackageHelper::isTypeExtended(otherType, type))
+        {
+            extendedTypes << otherType;
+        }
+    }
+
     std::vector<std::pair<QString, int>> matches;
     int bestScore = 0;
     for (const QString& file : files)
     {
         const int score = getFileMatchScore(type, file);
-        if (score > 0)
+        const bool isFileOfExtendedType = std::any_of(extendedTypes.cbegin(), extendedTypes.cend(), [&](const QString& extendedType) { return getFileMatchScore(extendedType, file) >= score; });
+        if (score > 0 && !isFileOfExtendedType)
         {
             matches.emplace_back(file, score);
             bestScore = qMax(bestScore, score);
@@ -725,7 +758,12 @@ PDFSubmittalPackage::Result PDFSubmittalPackage::build(const PDFSubmittalSetting
             const PDFObjectReference pageReference = coverBuilder.appendPage(QRectF(QPointF(0.0, 0.0), coverSize));
             PDFSubmittalPackageHelper::Content content;
 
-            PDFReal y = coverPage == 0 ? PDFSubmittalPackageHelper::drawHeader(&content, settings) : PDFSubmittalPackageHelper::MARGIN;
+            bool isNotesCut = false;
+            PDFReal y = coverPage == 0 ? PDFSubmittalPackageHelper::drawHeader(&content, settings, &isNotesCut) : PDFSubmittalPackageHelper::MARGIN;
+            if (isNotesCut)
+            {
+                result.warnings << tr("The notes do not fit onto the cover page, their end was left out.");
+            }
             PDFSubmittalPackageHelper::drawTableHeader(&content, y);
             y += PDFSubmittalPackageHelper::TABLE_HEADER_HEIGHT;
 
@@ -803,6 +841,7 @@ PDFSubmittalPackage::Result PDFSubmittalPackage::build(const PDFSubmittalSetting
     const bool projectWithType = settings.stampType && settings.stampProject && settings.typeStampPosition == settings.projectStampPosition;
     const QString projectText = PDFSubmittalPackageHelper::escapeVariables(getProjectStampText(settings));
     QMarginsF margins(settings.stampMargin, settings.stampMargin, settings.stampMargin, settings.stampMargin);
+    qsizetype typeStampLineCount = 0;
 
     if (settings.stampType)
     {
@@ -827,6 +866,7 @@ PDFSubmittalPackage::Result PDFSubmittalPackage::build(const PDFSubmittalSetting
             {
                 continue;
             }
+            typeStampLineCount = qMax(typeStampLineCount, text.count(QChar('\n')) + 1);
 
             PDFHeaderFooterSettings stampSettings;
             stampSettings.texts[settings.typeStampPosition] = text;
@@ -855,22 +895,32 @@ PDFSubmittalPackage::Result PDFSubmittalPackage::build(const PDFSubmittalSetting
     {
         smallSettings.texts[settings.projectStampPosition] = projectText;
     }
+    PDFHeaderFooterSettings pageNumberSettings;
     if (settings.pageNumbers && !settings.pageNumberText.trimmed().isEmpty())
     {
-        QString& text = smallSettings.texts[settings.pageNumberPosition];
+        // Page numbers at the position of the type are written next to it, not over it
+        const bool isWithType = typeStampLineCount > 0 && settings.pageNumberPosition == settings.typeStampPosition;
+        QString& text = isWithType ? pageNumberSettings.texts[settings.pageNumberPosition] : smallSettings.texts[settings.pageNumberPosition];
         text = text.isEmpty() ? settings.pageNumberText : text + QChar('\n') + settings.pageNumberText;
     }
+    const PDFReal typeStampHeight = PDFReal(typeStampLineCount) * settings.typeStampFontSize * 1.2;
+    smallSettings.margins = margins;
+    pageNumberSettings.margins = margins + QMarginsF(0.0, typeStampHeight, 0.0, typeStampHeight);
 
-    if (!smallSettings.isEmpty())
+    for (PDFHeaderFooterSettings* stampSettings : { &smallSettings, &pageNumberSettings })
     {
-        smallSettings.style.font = PDFStampFont::Helvetica;
-        smallSettings.style.fontSize = settings.smallFontSize;
-        smallSettings.margins = margins;
-        smallSettings.variables.startPageNumber = result.coverPageCount + 1;
+        if (stampSettings->isEmpty())
+        {
+            continue;
+        }
+
+        stampSettings->style.font = PDFStampFont::Helvetica;
+        stampSettings->style.fontSize = settings.smallFontSize;
+        stampSettings->variables.startPageNumber = result.coverPageCount + 1;
 
         std::vector<PDFInteger> pageIndices(cutSheetPageCount);
         std::iota(pageIndices.begin(), pageIndices.end(), result.coverPageCount);
-        PDFPageStamper::Result stampResult = PDFPageStamper::addHeaderFooter(document.data(), smallSettings, std::move(pageIndices), false);
+        PDFPageStamper::Result stampResult = PDFPageStamper::addHeaderFooter(document.data(), *stampSettings, std::move(pageIndices), false);
         if (!stampResult.isSuccess())
         {
             result.errorMessage = stampResult.errorMessage;

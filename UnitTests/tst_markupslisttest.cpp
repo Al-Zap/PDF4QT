@@ -29,6 +29,8 @@
 #include "pdfdrawwidget.h"
 #include "pdfdrawspacecontroller.h"
 #include "pdfwidgetannotation.h"
+#include "pdfwidgettool.h"
+#include "pdfcompiler.h"
 #include "pdfcms.h"
 #include "pdfprogress.h"
 #include "pdfutils.h"
@@ -38,7 +40,9 @@
 #include "pdfxlsxwriter.h"
 
 #include <QtTest>
+#include <QAction>
 #include <QBuffer>
+#include <QClipboard>
 #include <QComboBox>
 #include <QLineEdit>
 #include <QTableView>
@@ -86,7 +90,11 @@ private slots:
     void takeoffWorkbookNamesOfUnscaledSheets();
     void takeoffWorkbookUpdatesExistingWorkbook();
     void takeoffWorkbookUpdateErrors();
+    void takeoffWorkbookKeepsSheetsOfUser();
+    void takeoffWorkbookFindsSheetsOfOlderVersion();
+    void takeoffWorkbookNamespaces();
     void widgetExportsTakeoffWorkbook();
+    void selectTableOnRotatedPages();
 
 private:
     /// Cell of a read workbook
@@ -105,6 +113,12 @@ private:
 
     /// Returns a file of the ZIP archive
     static QByteArray getZipFile(const QByteArray& archive, const QString& name);
+
+    /// Returns the archive with the text of a file replaced
+    static QByteArray replaceInZipFile(const QByteArray& archive, const QString& name, const QByteArray& before, const QByteArray& after);
+
+    /// Takeoff of two sheets with a named cell, formulas of the summary refer to the sheets
+    static PDFXlsxWorkbook createSmallTakeoff(double count);
 
     /// Finds the row of the sheet with the text in the column A, returns the row number (1 based) or 0
     static int findRow(const XlsxSheet& sheet, const QString& text, const QString& secondColumnText = QString());
@@ -1372,7 +1386,7 @@ void MarkupsListTest::takeoffWorkbookUpdatesExistingWorkbook()
         "<sst xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" count=\"2\" uniqueCount=\"2\"><si><t>Fixtures A1</t></si><si><t xml:space=\"preserve\"> Unit price </t></si></sst>";
     const QByteArray oldTakeoff =
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
-        "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData><row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>Old takeoff</t></is></c></row></sheetData></worksheet>";
+        "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData><row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>Takeoff Summary - Old Job</t></is></c></row><row r=\"3\"><c r=\"A3\" t=\"inlineStr\"><is><t>Item</t></is></c></row></sheetData></worksheet>";
     const QByteArray oldTakeoffRelationships =
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
         "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
@@ -1520,6 +1534,184 @@ void MarkupsListTest::takeoffWorkbookUpdateErrors()
     QCOMPARE(PDFXlsxWorkbook::getExactCriterion("<5 \"x\""), QString("\"=<5 \"\"x\"\"\""));
 }
 
+QByteArray MarkupsListTest::replaceInZipFile(const QByteArray& archive, const QString& name, const QByteArray& before, const QByteArray& after)
+{
+    std::vector<std::pair<QString, QByteArray>> files;
+    if (!PDFDocxExporter::readZipArchive(archive, files))
+    {
+        return QByteArray();
+    }
+
+    bool found = false;
+    for (auto& file : files)
+    {
+        if (file.first == name && file.second.contains(before))
+        {
+            file.second.replace(before, after);
+            found = true;
+        }
+    }
+    return found ? PDFDocxExporter::createZipArchive(files, false) : QByteArray();
+}
+
+PDFXlsxWorkbook MarkupsListTest::createSmallTakeoff(double count)
+{
+    using Cell = PDFXlsxWorkbook::Cell;
+
+    auto createRows = [](const QString& title, Cell cell) -> std::vector<PDFXlsxWorkbook::Row>
+    {
+        return { { Cell::createText(title, PDFXlsxWorkbook::StyleTitle) }, { }, { Cell::createText("Item", PDFXlsxWorkbook::StyleBold) }, { std::move(cell) } };
+    };
+
+    PDFXlsxWorkbook workbook;
+    workbook.addSheet("Takeoff Summary", createRows("Takeoff Summary - Lot", Cell::createFormula("SUM('E-101'!A4,'E-102'!A4)+COUNTIF('E-101'!$A:$A,\"='E-101'!\")", count)));
+    workbook.addSheet("E-101", createRows("E-101", Cell::createNumber(count)));
+    workbook.addSheet("E-102", createRows("E-102", Cell::createNumber(0.0)));
+    workbook.addDefinedName("Poles", "E-101", 3, 0);
+    return workbook;
+}
+
+void MarkupsListTest::takeoffWorkbookKeepsSheetsOfUser()
+{
+    // The workbook of the user has an own sheet E-101 (also with its name in the first cell)
+    PDFXlsxWorkbook user;
+    user.addSheet("Bid", { { PDFXlsxWorkbook::Cell::createFormula("'E-101'!A2", 7.0) } });
+    user.addSheet("e-101", { { PDFXlsxWorkbook::Cell::createText("E-101") }, { PDFXlsxWorkbook::Cell::createNumber(7.0) } });
+    const QByteArray userData = user.create();
+    const QByteArray userSheet = getZipFile(userData, "xl/worksheets/sheet2.xml");
+    QVERIFY(!userSheet.isEmpty());
+
+    QByteArray data = userData;
+    for (int i = 1; i <= 3; ++i)
+    {
+        // Each update finds the sheet written under the other name again
+        QByteArray updated;
+        QString errorMessage;
+        QVERIFY2(createSmallTakeoff(i).update(data, updated, &errorMessage), qPrintable(errorMessage));
+        data = updated;
+
+        QStringList sheetNames;
+        const std::map<QString, XlsxSheet> sheets = readWorkbook(data, &sheetNames);
+        QCOMPARE(sheetNames, QStringList({ "Bid", "e-101", "Takeoff Summary", "E-101 (2)", "E-102" }));
+        QCOMPARE(getZipFile(data, "xl/worksheets/sheet2.xml"), userSheet);
+        QCOMPARE(sheets.at("E-101 (2)").at("A4").value, QString::number(i));
+
+        // Own formulas and defined names follow the sheet, texts of the formulas and the formulas of the user don't
+        QCOMPARE(sheets.at("Takeoff Summary").at("A4").formula, QString("SUM('E-101 (2)'!A4,'E-102'!A4)+COUNTIF('E-101 (2)'!$A:$A,\"='E-101'!\")"));
+        QCOMPARE(sheets.at("Bid").at("A1").formula, QString("'E-101'!A2"));
+        const QByteArray workbookXml = getZipFile(data, "xl/workbook.xml");
+        QVERIFY(workbookXml.contains(">'E-101 (2)'!$A$4</definedName>"));
+        QCOMPARE(workbookXml.count(PDFXlsxWorkbook::SHEET_MARKER_NAME), 3);
+        QCOMPARE(workbookXml.count("localSheetId=\"3\""), 1);
+    }
+
+    // The markers were lost (the workbook was saved by another program)
+    data = replaceInZipFile(createSmallTakeoff(1.0).create(), "xl/workbook.xml", "PDF4QT_Sheet", "Other_Marker");
+    QVERIFY(!data.isEmpty());
+    data = replaceInZipFile(data, "xl/workbook.xml", "name=\"E-101\"", "name=\"E-101 (2)\"");
+    QByteArray updated;
+    QVERIFY(user.update(data, updated, nullptr));
+    QVERIFY(createSmallTakeoff(5.0).update(updated, data, nullptr));
+    QStringList sheetNames;
+    std::map<QString, XlsxSheet> sheets = readWorkbook(data, &sheetNames);
+    QCOMPARE(sheetNames, QStringList({ "Takeoff Summary", "E-101 (2)", "E-102", "Bid", "e-101" }));
+
+    // A copy of the sheet made by the user in Excel has the marker of the original, it is kept
+    data = createSmallTakeoff(1.0).create();
+    data = replaceInZipFile(data, "xl/workbook.xml", "name=\"E-102\"", "name=\"E-101 (2)\"");
+    data = replaceInZipFile(data, "xl/workbook.xml", "&quot;E-102&quot;", "&quot;E-101&quot;");
+    QVERIFY(!data.isEmpty());
+    const QByteArray copiedSheet = getZipFile(data, "xl/worksheets/sheet3.xml");
+    QVERIFY(createSmallTakeoff(2.0).update(data, updated, nullptr));
+    sheetNames.clear();
+    sheets = readWorkbook(updated, &sheetNames);
+    QCOMPARE(sheetNames, QStringList({ "Takeoff Summary", "E-101", "E-101 (2)", "E-102" }));
+    QCOMPARE(sheets.at("E-101").at("A4").value, QString("2"));
+    QCOMPARE(getZipFile(updated, "xl/worksheets/sheet3.xml"), copiedSheet);
+
+    // The marked sheet is updated, although the user has changed its title
+    data = replaceInZipFile(createSmallTakeoff(1.0).create(), "xl/worksheets/sheet2.xml", "<t>E-101</t>", "<t>Poles of the lot</t>");
+    QVERIFY(createSmallTakeoff(2.0).update(data, updated, nullptr));
+    sheetNames.clear();
+    readWorkbook(updated, &sheetNames);
+    QCOMPARE(sheetNames, QStringList({ "Takeoff Summary", "E-101", "E-102" }));
+
+    // Names of 31 characters are shortened
+    const QString longName(31, 'x');
+    PDFXlsxWorkbook longUser;
+    longUser.addSheet(longName, { { PDFXlsxWorkbook::Cell::createText("Mine") } });
+    PDFXlsxWorkbook longTakeoff;
+    longTakeoff.addSheet(longName, { { PDFXlsxWorkbook::Cell::createText("Takeoff") } });
+    data = longUser.create();
+    for (int i = 0; i < 2; ++i)
+    {
+        QVERIFY(longTakeoff.update(data, updated, nullptr));
+        data = updated;
+        sheetNames.clear();
+        readWorkbook(data, &sheetNames);
+        QCOMPARE(sheetNames, QStringList({ longName, QString(27, 'x') + " (2)" }));
+    }
+}
+
+void MarkupsListTest::takeoffWorkbookFindsSheetsOfOlderVersion()
+{
+    // A workbook of an older version (without the markers), saved by Excel: texts are shared strings
+    QByteArray data = replaceInZipFile(createSmallTakeoff(1.0).create(), "xl/workbook.xml", "PDF4QT_Sheet", "Other_Marker");
+    data = replaceInZipFile(data, "xl/worksheets/sheet2.xml", "t=\"inlineStr\"><is><t>E-101</t></is>", "t=\"s\"><v>1</v>");
+    data = replaceInZipFile(data, "xl/worksheets/sheet2.xml", "t=\"inlineStr\"><is><t>Item</t></is>", "t=\"s\"><v>0</v>");
+    data = replaceInZipFile(data, "xl/_rels/workbook.xml.rels", "</Relationships>",
+                            "<Relationship Id=\"rId50\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings\" Target=\"sharedStrings.xml\"/></Relationships>");
+    std::vector<std::pair<QString, QByteArray>> files;
+    QVERIFY(PDFDocxExporter::readZipArchive(data, files));
+    files.emplace_back("xl/sharedStrings.xml", "<sst xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><si><t>Item</t></si><si><r><t>E-</t></r><r><t>101</t></r></si></sst>");
+    data = PDFDocxExporter::createZipArchive(files, true);
+
+    QByteArray updated;
+    QString errorMessage;
+    QVERIFY2(createSmallTakeoff(4.0).update(data, updated, &errorMessage), qPrintable(errorMessage));
+    QStringList sheetNames;
+    const std::map<QString, XlsxSheet> sheets = readWorkbook(updated, &sheetNames);
+    QCOMPARE(sheetNames, QStringList({ "Takeoff Summary", "E-101", "E-102" }));
+    QCOMPARE(sheets.at("E-101").at("A1").value, QString("E-101"));
+    QCOMPARE(sheets.at("E-101").at("A4").value, QString("4"));
+    QCOMPARE(getZipFile(updated, "xl/workbook.xml").count(PDFXlsxWorkbook::SHEET_MARKER_NAME), 3);
+}
+
+void MarkupsListTest::takeoffWorkbookNamespaces()
+{
+    PDFXlsxWorkbook user;
+    user.addSheet("Bid", { { PDFXlsxWorkbook::Cell::createText("Mine") } });
+    const QByteArray userData = user.create();
+
+    // Namespace of the relationship id declared only by the existing sheet
+    const QByteArray declaration = " xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"";
+    QByteArray data = replaceInZipFile(userData, "xl/workbook.xml", declaration, "");
+    data = replaceInZipFile(data, "xl/workbook.xml", "<sheet name", "<sheet" + declaration + " name");
+    QVERIFY(!data.isEmpty());
+    QByteArray updated;
+    QVERIFY(createSmallTakeoff(1.0).update(data, updated, nullptr));
+    QXmlStreamReader reader(getZipFile(updated, "xl/workbook.xml"));
+    while (!reader.atEnd())
+    {
+        reader.readNext();
+    }
+    QVERIFY2(!reader.hasError(), qPrintable(reader.errorString()));
+    QStringList sheetNames;
+    const std::map<QString, XlsxSheet> sheets = readWorkbook(updated, &sheetNames);
+    QCOMPARE(sheetNames, QStringList({ "Bid", "Takeoff Summary", "E-101", "E-102" }));
+    QCOMPARE(sheets.at("E-101").at("A1").value, QString("E-101"));
+
+    // Strict Open XML Spreadsheet is refused with an explanation, nothing is written
+    data = replaceInZipFile(userData, "_rels/.rels", "http://schemas.openxmlformats.org/officeDocument/2006/relationships", "http://purl.oclc.org/ooxml/officeDocument/relationships");
+    data = replaceInZipFile(data, "xl/_rels/workbook.xml.rels", "http://schemas.openxmlformats.org/officeDocument/2006/relationships", "http://purl.oclc.org/ooxml/officeDocument/relationships");
+    QVERIFY(!data.isEmpty());
+    QString errorMessage;
+    updated.clear();
+    QVERIFY(!createSmallTakeoff(1.0).update(data, updated, &errorMessage));
+    QVERIFY(errorMessage.contains("Strict"));
+    QVERIFY(updated.isEmpty());
+}
+
 void MarkupsListTest::widgetExportsTakeoffWorkbook()
 {
     TestDocument test = createTestDocument();
@@ -1566,6 +1758,73 @@ void MarkupsListTest::widgetExportsTakeoffWorkbook()
     sheetNames.clear();
     readWorkbook(file.readAll(), &sheetNames);
     QCOMPARE(sheetNames, QStringList({ "Takeoff Summary", "All Markups", "LT-1", "LT-2" }));
+}
+
+void MarkupsListTest::selectTableOnRotatedPages()
+{
+    // Table of three rows and two columns displayed upright on the pages of all rotations
+    const QStringList texts = { "TYPE", "QTY", "AA", "12", "BB", "34" };
+
+    for (int angle : { 0, 90, 180, 270 })
+    {
+        // Rotation of the text and position of the displayed point (from the left and from the bottom)
+        QByteArray content;
+        for (int i = 0; i < texts.size(); ++i)
+        {
+            const int x = 100 + (i % 2) * 150;
+            const int y = 400 - (i / 2) * 60;
+            QByteArray matrix;
+            switch (angle)
+            {
+                case 0:
+                    matrix = "1 0 0 1 " + QByteArray::number(x) + " " + QByteArray::number(y);
+                    break;
+                case 90:
+                    matrix = "0 1 -1 0 " + QByteArray::number(600 - y) + " " + QByteArray::number(x);
+                    break;
+                case 180:
+                    matrix = "-1 0 0 -1 " + QByteArray::number(600 - x) + " " + QByteArray::number(600 - y);
+                    break;
+                default:
+                    matrix = "0 -1 1 0 " + QByteArray::number(y) + " " + QByteArray::number(600 - x);
+                    break;
+            }
+            content += "BT /F1 12 Tf " + matrix + " Tm (" + texts[i].toLatin1() + ") Tj ET\n";
+        }
+
+        const std::vector<QByteArray> objects = {
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [ 3 0 R ] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [ 0 0 600 600 ] /Rotate " + QByteArray::number(angle) + " /Contents 4 0 R /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>",
+            "<< /Length " + QByteArray::number(content.size()) + " >>\nstream\n" + content + "\nendstream",
+        };
+        QByteArray data("%PDF-1.7\n");
+        QByteArray table = "xref\n0 5\n0000000000 65535 f \n";
+        for (size_t i = 0; i < objects.size(); ++i)
+        {
+            table += QByteArray::number(data.size()).rightJustified(10, '0') + " 00000 n \n";
+            data += QByteArray::number(int(i + 1)) + " 0 obj\n" + objects[i] + "\nendobj\n";
+        }
+        const QByteArray tableOffset = QByteArray::number(data.size());
+        data += table + "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n" + tableOffset + "\n%%EOF\n";
+
+        PDFDocumentReader reader(nullptr, nullptr, false, false);
+        MarkupsListFixture fixture(reader.readFromBuffer(data));
+        QCOMPARE(fixture.document->getCatalog()->getPageCount(), size_t(1));
+
+        PDFSelectTableTool tool(fixture.widget.getDrawWidgetProxy(), nullptr, nullptr);
+        tool.setDocument(PDFModifiedDocument(fixture.document, nullptr));
+        tool.setActive(true);
+        PDFPickTool* pickTool = tool.findChild<PDFPickTool*>();
+        QVERIFY(pickTool);
+        Q_EMIT pickTool->rectanglePicked(0, QRectF(50, 50, 500, 500));
+
+        QKeyEvent event(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+        tool.keyPressEvent(&fixture.widget, &event);
+        QVERIFY2(QGuiApplication::clipboard()->text() == QString("TYPE\tQTY\nAA\t12\nBB\t34"),
+                 qPrintable(QString("Rotation %1: %2").arg(angle).arg(QGuiApplication::clipboard()->text())));
+        QVERIFY(!tool.isActive());
+    }
 }
 
 QTEST_MAIN(MarkupsListTest)

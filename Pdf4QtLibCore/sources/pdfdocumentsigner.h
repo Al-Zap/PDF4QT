@@ -83,7 +83,8 @@ public:
         PlaceholderNotFound,            ///< Space reserved for the signature was not found in the written document
         SignatureTooLarge,              ///< Signature did not fit into the reserved space
         VerificationFailed,             ///< Newly created signature of the written document could not be verified
-        ExistingSignaturesNotPreserved  ///< Document contains signatures, which would be damaged by writing the document
+        ExistingSignaturesNotPreserved, ///< Document contains signatures, which would be damaged by writing the document
+        EncryptionChanged               ///< Document contains signatures and its encryption was changed, but it is not saved yet
     };
 
     struct Parameters
@@ -170,9 +171,11 @@ private:
 
     /// Verifies the signature of the given field in the written document
     /// \param signedDocument Bytes of the signed document
+    /// \param documentToBeSigned Document, from which the signed document was written
     /// \param signatureField Field holding the signature being verified
     /// \param isDocumentTimestamp Field holds a document timestamp
     static bool verifySignedDocument(const QByteArray& signedDocument,
+                                     const PDFDocument& documentToBeSigned,
                                      PDFObjectReference signatureField,
                                      bool isDocumentTimestamp);
 

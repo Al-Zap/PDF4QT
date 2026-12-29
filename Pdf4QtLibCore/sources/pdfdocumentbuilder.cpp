@@ -31,6 +31,7 @@
 #include "pdfstreamfilters.h"
 #include "pdfannotationmanipulator.h"
 #include "pdfform.h"
+#include "pdfformdesigner.h"
 #include "pdfformfieldformat.h"
 #include "pdfpagestamper.h"
 
@@ -39,6 +40,7 @@
 #include <QPainter>
 #include <QPdfWriter>
 
+#include <array>
 #include <cmath>
 #include <set>
 
@@ -1773,7 +1775,7 @@ void PDFDocumentBuilder::updateAnnotationAppearanceStreams(PDFObjectReference an
         formFactory.endDictionary();
 
         mergeTo(formReference, formFactory.takeObject());
-        appearanceStreams[key] = formReference;
+        appearanceStreams[key] = addFormFieldFrame(annotationReference, annotation.data(), formReference, parameters.boundingRectangle);
     }
 
     if (!appearanceStreams.empty())
@@ -2001,6 +2003,56 @@ bool PDFDocumentBuilder::updateHighlightAnnotationAppearanceStream(PDFObjectRefe
     return true;
 }
 
+PDFObjectReference PDFDocumentBuilder::addFormFieldFrame(PDFObjectReference annotationReference, const PDFAnnotation* annotation, PDFObjectReference formReference, const QRectF& boundingRectangle)
+{
+    // Text and choice fields only, their editors draw just the text
+    const PDFFormField* field = m_formManager && annotation->getType() == AnnotationType::Widget ? m_formManager->getFormFieldForWidget(annotationReference) : nullptr;
+    if (!field || (field->getFieldType() != PDFFormField::FieldType::Text && field->getFieldType() != PDFFormField::FieldType::Choice))
+    {
+        return formReference;
+    }
+
+    const QRectF rectangle = annotation->getRectangle().normalized();
+    const QByteArray frame = PDFFormDesigner::createWidgetFrame(&m_storage, annotationReference, rectangle.width(), rectangle.height());
+    if (frame.isEmpty())
+    {
+        return formReference;
+    }
+
+    // The original form is drawn over the frame
+    QByteArray content = "q\n1 0 0 1 " + formatPDFReal(rectangle.left()) + ' ' + formatPDFReal(rectangle.top()) + " cm\n" + frame + "Q\nq\n/Text Do\nQ\n";
+
+    PDFObjectFactory factory;
+    factory.beginDictionary();
+    factory.beginDictionaryItem("Type");
+    factory << WrapName("XObject");
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("Subtype");
+    factory << WrapName("Form");
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("BBox");
+    factory << boundingRectangle;
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("Resources");
+    factory.beginDictionary();
+    factory.beginDictionaryItem("XObject");
+    factory.beginDictionary();
+    factory.beginDictionaryItem("Text");
+    factory << formReference;
+    factory.endDictionaryItem();
+    factory.endDictionary();
+    factory.endDictionaryItem();
+    factory.endDictionary();
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("Length");
+    factory << PDFInteger(content.size());
+    factory.endDictionaryItem();
+    factory.endDictionary();
+
+    const PDFObject dictionary = factory.takeObject();
+    return addObject(PDFObject::createStream(PDFStream(PDFDictionaryBuilder(*dictionary.getDictionary()), qMove(content))));
+}
+
 bool PDFDocumentBuilder::updateTextFieldAppearanceStream(PDFObjectReference annotationReference, const PDFAnnotation* annotation)
 {
     if (!m_formManager || !annotation || annotation->getType() != AnnotationType::Widget)
@@ -2028,14 +2080,14 @@ bool PDFDocumentBuilder::updateTextFieldAppearanceStream(PDFObjectReference anno
         return false;
     }
 
-    // Rotated contents of the widget are left to the general drawing
+    // Contents of the widget can be rotated (usually on the rotated pages). The text is laid
+    // out in the upright rectangle, the matrix of the appearance stream rotates it.
     PDFDocumentDataLoaderDecorator loader(&m_storage);
+    int rotation = 0;
     if (const PDFDictionary* appearanceCharacteristics = getDictionaryFromObject(widgetDictionary->get("MK")))
     {
-        if (loader.readIntegerFromDictionary(appearanceCharacteristics, "R", 0) % 360 != 0)
-        {
-            return false;
-        }
+        rotation = int(loader.readIntegerFromDictionary(appearanceCharacteristics, "R", 0) % 360);
+        rotation = (rotation + 360) % 360 / 90 * 90;
     }
 
     const QRectF rectangle = annotation->getRectangle().normalized();
@@ -2161,6 +2213,7 @@ bool PDFDocumentBuilder::updateTextFieldAppearanceStream(PDFObjectReference anno
 
     text.replace(QLatin1String("\r\n"), QLatin1String("\n"));
     text.replace(QChar('\r'), QChar('\n'));
+    text.replace(QChar(QChar::LineSeparator), QChar('\n'));
     QStringList paragraphs = text.split(QChar('\n'));
     if (!isMultiline)
     {
@@ -2184,8 +2237,9 @@ bool PDFDocumentBuilder::updateTextFieldAppearanceStream(PDFObjectReference anno
         }
     }
 
-    const PDFReal width = rectangle.width();
-    const PDFReal height = rectangle.height();
+    const bool isTransposed = rotation == 90 || rotation == 270;
+    const PDFReal width = isTransposed ? rectangle.height() : rectangle.width();
+    const PDFReal height = isTransposed ? rectangle.width() : rectangle.height();
     const PDFReal padding = 2.0;
     const PDFReal availableWidth = qMax<PDFReal>(width - 2.0 * padding, 1.0);
     const PDFReal ascent = PDFPageStamper::getFontAscent(*font);
@@ -2284,7 +2338,13 @@ bool PDFDocumentBuilder::updateTextFieldAppearanceStream(PDFObjectReference anno
     const PDFReal firstBaseline = isMultiline ? height - padding - ascent * fontSize
                                               : (height - (ascent - descent) * fontSize) * 0.5 - descent * fontSize;
 
+    // Background and border of the widget are a part of its appearance
     QByteArray content;
+    const QByteArray frame = PDFFormDesigner::createWidgetFrame(&m_storage, annotationReference, width, height);
+    if (!frame.isEmpty())
+    {
+        content.append("q\n" + frame + "Q\n");
+    }
     content.append("/Tx BMC\n");
     QByteArray textContent;
     for (qsizetype i = 0; i < lines.size(); ++i)
@@ -2351,6 +2411,27 @@ bool PDFDocumentBuilder::updateTextFieldAppearanceStream(PDFObjectReference anno
     formDictionaryFactory.beginDictionaryItem("BBox");
     formDictionaryFactory << QRectF(0.0, 0.0, width, height);
     formDictionaryFactory.endDictionaryItem();
+    if (rotation != 0)
+    {
+        std::array<PDFReal, 6> matrix = { -1.0, 0.0, 0.0, -1.0, rectangle.width(), rectangle.height() };
+        if (rotation == 90)
+        {
+            matrix = { 0.0, 1.0, -1.0, 0.0, rectangle.width(), 0.0 };
+        }
+        else if (rotation == 270)
+        {
+            matrix = { 0.0, -1.0, 1.0, 0.0, 0.0, rectangle.height() };
+        }
+
+        formDictionaryFactory.beginDictionaryItem("Matrix");
+        formDictionaryFactory.beginArray();
+        for (const PDFReal value : matrix)
+        {
+            formDictionaryFactory << value;
+        }
+        formDictionaryFactory.endArray();
+        formDictionaryFactory.endDictionaryItem();
+    }
     formDictionaryFactory.beginDictionaryItem("Resources");
     formDictionaryFactory << resourcesFactory.takeObject();
     formDictionaryFactory.endDictionaryItem();
