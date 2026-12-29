@@ -52,6 +52,7 @@ private slots:
     void initTestCase();
 
     void test_unit_conversion_factors();
+    void test_area_decimals();
     void test_scale_factor();
     void test_scale_validity();
     void test_scale_serialization();
@@ -223,6 +224,16 @@ void DimensionsTest::test_unit_conversion_factors()
 
     // Unknown identifier falls back to the default unit
     QCOMPARE(DimensionUnit::getLengthUnit("unknown").id, DimensionUnit::getLengthUnits().front().id);
+}
+
+void DimensionsTest::test_area_decimals()
+{
+    // 0.01 acre is 435 sq ft, so large units have more decimals
+    for (const DimensionUnit& unit : DimensionUnit::getAreaUnits())
+    {
+        const int decimals = unit.id == "acre" || unit.id == "ha" ? 4 : (unit.id == "sqkm" || unit.id == "sqmi" ? 6 : 2);
+        QVERIFY2(unit.getAreaDecimals() == decimals, unit.id.constData());
+    }
 }
 
 void DimensionsTest::test_scale_factor()

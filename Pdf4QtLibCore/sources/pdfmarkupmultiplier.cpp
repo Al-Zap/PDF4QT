@@ -23,6 +23,7 @@
 #include "pdfmarkupmultiplier.h"
 #include "pdfannotation.h"
 #include "pdfannotationmanipulator.h"
+#include "pdfsequence.h"
 #include "pdfdocument.h"
 #include "pdfdocumentbuilder.h"
 
@@ -305,6 +306,8 @@ std::vector<PDFObjectReference> PDFMarkupMultiplier::createCopies(PDFDocumentBui
         }
     }
 
+    // Numbered tags count up
+    PDFSequenceLibrary::renumberCopies(builder, copies);
     return copies;
 }
 

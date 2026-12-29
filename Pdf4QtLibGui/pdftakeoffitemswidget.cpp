@@ -25,6 +25,7 @@
 #include "pdfprogramcontroller.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfestimate.h"
+#include "pdfofficeexporter.h"
 #include "pdfmarkupslist.h"
 #include "pdftakeoffruns.h"
 #include "pdfplacemarkuptool.h"
@@ -118,16 +119,18 @@ public:
     static QTreeWidgetItem* createTreeItem(const pdf::PDFTakeoffItem& item, const pdf::PDFEstimateLibrary* estimateLibrary);
 
     /// Formats a quantity for the tree: thousands separated, decimals only for small values ("1,250", "12.5", "0.75")
-    static QString formatQuantity(pdf::PDFReal value);
+    /// and for large units of area ("0.0149" acre)
+    static QString formatQuantity(pdf::PDFReal value, const QString& unit);
 
     /// Formats the totals by their units ("727 ft", "120 ft + 15 m")
     static QString formatTotals(const std::map<QString, pdf::PDFReal>& totals);
 };
 
-QString PDFTakeoffItemsWidgetHelper::formatQuantity(pdf::PDFReal value)
+QString PDFTakeoffItemsWidgetHelper::formatQuantity(pdf::PDFReal value, const QString& unit)
 {
     const pdf::PDFReal absoluteValue = qAbs(value);
-    const int decimals = absoluteValue >= 100.0 ? 0 : (absoluteValue >= 10.0 ? 1 : 2);
+    const int unitDecimals = pdf::PDFMarkupsList::getValueDecimals(unit);
+    const int decimals = unitDecimals > 2 ? unitDecimals : (absoluteValue >= 100.0 ? 0 : (absoluteValue >= 10.0 ? 1 : 2));
     QString text = QLocale().toString(value, 'f', decimals);
     const QString decimalPoint = QLocale().decimalPoint();
     if (decimals > 0 && text.contains(decimalPoint))
@@ -149,7 +152,7 @@ QString PDFTakeoffItemsWidgetHelper::formatTotals(const std::map<QString, pdf::P
     QStringList parts;
     for (const auto& [unit, total] : totals)
     {
-        parts << (unit.isEmpty() ? formatQuantity(total) : QString("%1 %2").arg(formatQuantity(total), unit));
+        parts << (unit.isEmpty() ? formatQuantity(total, unit) : QString("%1 %2").arg(formatQuantity(total, unit), unit));
     }
     return parts.join(QLatin1String(" + "));
 }
@@ -1650,7 +1653,7 @@ void PDFTakeoffItemsWidget::applyQuantities()
         }
 
         const FolderTotal& folderTotal = folderIt->second;
-        const QString total = PDFTakeoffItemsWidgetHelper::formatQuantity(folderTotal.total);
+        const QString total = PDFTakeoffItemsWidgetHelper::formatQuantity(folderTotal.total, folderTotal.unit);
         treeItem->setText(QuantityColumn, folderTotal.unit.isEmpty() ? total : QString("%1 %2").arg(total, folderTotal.unit));
         treeItem->setToolTip(QuantityColumn, tr("Total of the items of the folder"));
         QFont font = treeItem->font(QuantityColumn);
@@ -2886,8 +2889,11 @@ bool PDFTakeoffItemsWidget::exportLibraryFile(const QString& fileName, QString* 
                     }
                     columnWidths[column] = std::clamp(int(text.size()) + 2, columnWidths[column], 50);
 
+                    // Codes such as 007 or 2E1 stay texts, prices and percents too, because
+                    // Excel would return other values of the item, when it is imported
                     bool isNumber = false;
-                    const double value = text.toDouble(&isNumber);
+                    double value = text.toDouble(&isNumber);
+                    isNumber = isNumber && pdf::PDFTableExport::parseNumber(text, &value, nullptr);
                     if (i == 0)
                     {
                         row.push_back(pdf::PDFXlsxWorkbook::Cell::createText(text, pdf::PDFXlsxWorkbook::StyleBold));

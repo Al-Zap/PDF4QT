@@ -123,7 +123,7 @@ public:
 
     static QString formatValueWithUnit(PDFReal value, const QString& unit, int decimals)
     {
-        const QString text = formatValue(value, decimals);
+        const QString text = decimals < 0 ? PDFMarkupsList::formatValue(value, unit) : formatValue(value, decimals);
         return unit.isEmpty() ? text : QString("%1 %2").arg(text, unit);
     }
 

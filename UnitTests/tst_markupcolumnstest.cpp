@@ -1070,6 +1070,28 @@ void MarkupColumnsTest::takeoffWorkbook()
     }
     QVERIFY(foundVolume);
 
+    // Total of a check column: the cells are texts (Yes), the formula counts them
+    for (PDFMarkupColumn& column : columns)
+    {
+        if (column.id == bored.id)
+        {
+            column.total = PDFMarkupColumnTotal::Sum;
+        }
+    }
+    const PDFDocument checkDocument = withColumns(test.document, columns, { { test.trench, bored.id, "Yes" } });
+    const PDFXlsxWorkbook checkWorkbook = PDFMarkupsList::createTakeoffWorkbook(PDFMarkupsList::collect(&checkDocument), "Site", true);
+    bool foundBored = false;
+    for (const std::vector<PDFXlsxWorkbook::Cell>& row : checkWorkbook.getSheets().front().rows)
+    {
+        if (row.size() > 4 && row[0].text == "Trench" && row[2].text == "Bored")
+        {
+            QVERIFY2(row[4].text.startsWith("COUNTIFS(") && row[4].text.endsWith(QString("'All Markups'!$%1:$%1,\"=Yes\")").arg(PDFXlsxWorkbook::getColumnName(21))), qPrintable(row[4].text));
+            QCOMPARE(row[4].value, 1.0);
+            foundBored = true;
+        }
+    }
+    QVERIFY(foundBored);
+
     // The workbook can be written
     QVERIFY(!workbook.create(false).isEmpty());
 }

@@ -519,6 +519,147 @@ public:
     }
 };
 
+/// Net area of an outline with cutouts
+class PDFNetAreaHelper
+{
+public:
+    PDFNetAreaHelper() = delete;
+
+    /// Integer units per page unit, finer than the grid of the dynamic fill, so the
+    /// areas typed and picked by the user do not change by the rounding
+    static constexpr PDFReal SCALE = 1000000.0;
+
+    /// The cutouts are grown by this distance (page units), when the perimeter is computed,
+    /// so an edge lying on the outline is not left there as a sliver with two edges
+    static constexpr PDFReal EDGE_TOLERANCE = 0.002;
+
+    /// Returns the polygon as paths, which do not cross themselves (empty for a degenerated polygon)
+    static Clipper2Lib::Paths64 toPaths(const QPolygonF& polygon)
+    {
+        Clipper2Lib::Path64 path;
+        path.reserve(polygon.size());
+        for (const QPointF& point : polygon)
+        {
+            path.emplace_back(std::llround(point.x() * SCALE), std::llround(point.y() * SCALE));
+        }
+        return Clipper2Lib::Union(Clipper2Lib::Paths64{ path }, Clipper2Lib::FillRule::NonZero);
+    }
+
+    /// Returns union of the cutouts
+    static Clipper2Lib::Paths64 toPaths(const std::vector<QPolygonF>& polygons)
+    {
+        Clipper2Lib::Paths64 paths;
+        for (const QPolygonF& polygon : polygons)
+        {
+            const Clipper2Lib::Paths64 polygonPaths = toPaths(polygon);
+            paths.insert(paths.end(), polygonPaths.cbegin(), polygonPaths.cend());
+        }
+        return Clipper2Lib::Union(paths, Clipper2Lib::FillRule::NonZero);
+    }
+
+    static QPolygonF fromPath(const Clipper2Lib::Path64& path)
+    {
+        QPolygonF polygon;
+        polygon.reserve(qsizetype(path.size()));
+        for (const Clipper2Lib::Point64& point : path)
+        {
+            polygon << QPointF(PDFReal(point.x) / SCALE, PDFReal(point.y) / SCALE);
+        }
+        return polygon;
+    }
+
+    static PDFReal getLength(const Clipper2Lib::Paths64& paths)
+    {
+        PDFReal length = 0.0;
+        for (const Clipper2Lib::Path64& path : paths)
+        {
+            length += PDFDynamicFillRegion::getClosedLength(fromPath(path));
+        }
+        return length;
+    }
+};
+
+PDFDynamicFillRegion::Correction PDFDynamicFillRegion::getCorrection(const QPolygonF& outline, const std::vector<QPolygonF>& cutouts)
+{
+    Correction correction;
+    if (outline.size() < 3)
+    {
+        return correction;
+    }
+
+    PDFReal area = std::abs(getSignedArea(outline));
+    PDFReal perimeter = getClosedLength(outline);
+    for (const QPolygonF& cutout : cutouts)
+    {
+        area -= std::abs(getSignedArea(cutout));
+        perimeter += getClosedLength(cutout);
+    }
+
+    const Clipper2Lib::Paths64 outlinePaths = PDFNetAreaHelper::toPaths(outline);
+    const Clipper2Lib::Paths64 cutoutPaths = PDFNetAreaHelper::toPaths(cutouts);
+    const Clipper2Lib::Paths64 netPaths = Clipper2Lib::Difference(outlinePaths, cutoutPaths, Clipper2Lib::FillRule::NonZero);
+    const PDFReal netArea = Clipper2Lib::Area(netPaths) / (PDFNetAreaHelper::SCALE * PDFNetAreaHelper::SCALE);
+
+    // Differences caused by the rounding of the coordinates are not corrected
+    if (std::abs(netArea - area) > 2.0 * perimeter / PDFNetAreaHelper::SCALE)
+    {
+        correction.area = netArea - area;
+    }
+
+    if (!cutouts.empty())
+    {
+        const Clipper2Lib::Paths64 grownPaths = Clipper2Lib::InflatePaths(cutoutPaths, PDFNetAreaHelper::EDGE_TOLERANCE * PDFNetAreaHelper::SCALE, Clipper2Lib::JoinType::Miter, Clipper2Lib::EndType::Polygon);
+        const PDFReal netPerimeter = PDFNetAreaHelper::getLength(Clipper2Lib::Difference(outlinePaths, grownPaths, Clipper2Lib::FillRule::NonZero));
+        if (std::abs(netPerimeter - perimeter) > 25.0 * PDFNetAreaHelper::EDGE_TOLERANCE * PDFReal(cutouts.size()))
+        {
+            correction.perimeter = netPerimeter - perimeter;
+        }
+    }
+
+    return correction;
+}
+
+std::vector<QPolygonF> PDFDynamicFillRegion::getNetCutouts(const QPolygonF& outline, const std::vector<QPolygonF>& cutouts)
+{
+    const Correction correction = getCorrection(outline, cutouts);
+    if (cutouts.empty() || (correction.area == 0.0 && correction.perimeter == 0.0))
+    {
+        return cutouts;
+    }
+
+    const Clipper2Lib::Paths64 outlinePaths = PDFNetAreaHelper::toPaths(outline);
+    auto clip = [&outlinePaths](const Clipper2Lib::Paths64& paths)
+    {
+        // Slivers (a cutout, which only touches the outline from outside) are not cutouts
+        std::vector<QPolygonF> result;
+        for (const Clipper2Lib::Path64& path : Clipper2Lib::Intersect(paths, outlinePaths, Clipper2Lib::FillRule::NonZero))
+        {
+            QPolygonF polygon = PDFNetAreaHelper::fromPath(path);
+            if (std::abs(getSignedArea(polygon)) > PDFNetAreaHelper::EDGE_TOLERANCE * getClosedLength(polygon))
+            {
+                result.push_back(std::move(polygon));
+            }
+        }
+        return result;
+    };
+
+    const Clipper2Lib::Paths64 cutoutPaths = PDFNetAreaHelper::toPaths(cutouts);
+    if (std::all_of(cutoutPaths.cbegin(), cutoutPaths.cend(), [](const Clipper2Lib::Path64& path) { return Clipper2Lib::IsPositive(path); }))
+    {
+        return clip(cutoutPaths);
+    }
+
+    // The cutouts enclose an island of the area together, which can't be described by
+    // a merged cutout, so they stay separate
+    std::vector<QPolygonF> result;
+    for (const QPolygonF& cutout : cutouts)
+    {
+        std::vector<QPolygonF> clippedCutouts = clip(PDFNetAreaHelper::toPaths(cutout));
+        result.insert(result.end(), clippedCutouts.cbegin(), clippedCutouts.cend());
+    }
+    return result;
+}
+
 PDFReal PDFDynamicFillRegion::getSignedArea(const QPolygonF& polygon)
 {
     PDFReal area = 0.0;
