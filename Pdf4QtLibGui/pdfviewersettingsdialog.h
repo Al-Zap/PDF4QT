@@ -38,7 +38,7 @@ class PDFViewerSettingsDialog;
 namespace pdfviewer
 {
 
-class PDFViewerSettingsDialog : public QDialog
+class PDF4QTLIBGUILIBSHARED_EXPORT PDFViewerSettingsDialog : public QDialog
 {
     Q_OBJECT
 

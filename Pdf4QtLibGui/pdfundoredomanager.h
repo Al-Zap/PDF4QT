@@ -63,10 +63,21 @@ public:
     /// \param oldDocument Old document
     void createUndo(pdf::PDFModifiedDocument document, pdf::PDFDocumentPointer oldDocument);
 
-    /// Sets maximum steps for undo/redo
+    /// Sets maximum steps for undo/redo. Steps, which replaced large data (images, contents
+    /// of the pages), are removed earlier, when their data exceed the memory limit, but
+    /// the newest MINIMUM_KEPT_STEPS steps are always kept.
     /// \param undoLimit Maximum undo steps
     /// \param redoLimit Maximum redo steps
     void setMaximumSteps(size_t undoLimit, size_t redoLimit);
+
+    /// Sets the limit of the data held only by the undo steps (in bytes)
+    void setMemoryLimit(qint64 memoryLimit);
+
+    /// Number of the available undo steps
+    size_t getUndoStepCount() const { return m_undoSteps.size(); }
+
+    static constexpr size_t MINIMUM_KEPT_STEPS = 5;
+    static constexpr qint64 DEFAULT_MEMORY_LIMIT = 256 * 1024 * 1024;
 
     /// Returns true, if document was saved
     bool isCurrentSaved() const;
@@ -89,6 +100,9 @@ private:
     /// Clamps undo/redo steps so they fit the limits
     void clampUndoRedoSteps();
 
+    /// Returns the size of the data, which the old document does not share with the new one
+    static qint64 getReplacedDataSize(const pdf::PDFDocument* oldDocument, const pdf::PDFDocument* newDocument);
+
     struct UndoRedoItem
     {
         explicit inline UndoRedoItem() = default;
@@ -97,16 +111,18 @@ private:
             newDocument(qMove(newDocument)),
             flags(flags)
         {
-
+            replacedDataSize = getReplacedDataSize(this->oldDocument.data(), this->newDocument.data());
         }
 
         pdf::PDFDocumentPointer oldDocument;
         pdf::PDFDocumentPointer newDocument;
         pdf::PDFModifiedDocument::ModificationFlags flags = pdf::PDFModifiedDocument::None;
+        qint64 replacedDataSize = 0;
     };
 
     size_t m_undoLimit = 0;
     size_t m_redoLimit = 0;
+    qint64 m_memoryLimit = DEFAULT_MEMORY_LIMIT;
     std::vector<UndoRedoItem> m_undoSteps;
     std::vector<UndoRedoItem> m_redoSteps;
     bool m_isCurrentSaved = true;

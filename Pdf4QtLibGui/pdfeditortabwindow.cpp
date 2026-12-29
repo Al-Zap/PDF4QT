@@ -26,6 +26,7 @@
 #include "pdfprogramcontroller.h"
 #include "pdfdocumentcreator.h"
 #include "pdfplansetwidget.h"
+#include "pdfwidgetutils.h"
 
 #include <QDir>
 #include <QTimer>
@@ -473,6 +474,18 @@ bool PDFEditorTabWindow::closeEditor(int index)
         return true;
     }
 
+    // The closed tab is shown, because it can ask for saving of its document. Then the
+    // user returns to the tab, in which he works (when it is not the closed one).
+    QPointer<PDFEditorMainWindow> previousEditor = getCurrentEditor();
+    auto showPreviousEditor = [this, editor, &previousEditor]()
+    {
+        const int previousIndex = previousEditor && previousEditor != editor ? m_tabWidget->indexOf(previousEditor) : -1;
+        if (previousIndex >= 0)
+        {
+            m_tabWidget->setCurrentIndex(previousIndex);
+        }
+    };
+
     m_tabWidget->setCurrentIndex(index);
 
     if (getEditorCount() == 1)
@@ -490,9 +503,11 @@ bool PDFEditorTabWindow::closeEditor(int index)
 
     if (!editor->close())
     {
+        showPreviousEditor();
         return false;
     }
 
+    showPreviousEditor();
     m_tabWidget->removeTab(m_tabWidget->indexOf(editor));
     updateDocumentTabBars();
 
@@ -512,7 +527,7 @@ QString PDFEditorTabWindow::getTabText(const PDFEditorMainWindow* editor)
         return tr("New Tab");
     }
 
-    QString text = QFileInfo(fileName).fileName();
+    QString text = pdf::PDFWidgetUtils::getMenuText(QFileInfo(fileName).fileName());
     if (programController->isDocumentModified())
     {
         text += QStringLiteral("*");

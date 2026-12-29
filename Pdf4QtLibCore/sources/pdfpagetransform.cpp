@@ -24,6 +24,7 @@
 #include "pdfannotationmanipulator.h"
 #include "pdfconstants.h"
 #include "pdfdocumentbuilder.h"
+#include "pdfmeasure.h"
 #include "pdfobjectutils.h"
 #include "pdfocrpagepreparer.h"
 #include "pdfocrtextlayerwriter.h"
@@ -442,8 +443,10 @@ PDFPageTransform::Result PDFPageTransform::transformPage(const PDFDocument* docu
             continue;
         }
 
+        const QRectF userSpaceBox = PDFViewport::getUserSpaceBoundingBox(boundingBox, page->getCropBox(), page->getPageRotation());
+        const QRectF newBox = PDFViewport::getStoredBoundingBox(matrix.mapRect(userSpaceBox), page->getCropBox(), page->getPageRotation());
         PDFDictionaryBuilder viewportBuilder(*viewportDictionary);
-        viewportBuilder.setEntry(PDFInplaceOrMemoryString("BBox"), PDFPageTransformHelper::createRectangle(matrix.mapRect(boundingBox)));
+        viewportBuilder.setEntry(PDFInplaceOrMemoryString("BBox"), PDFPageTransformHelper::createRectangle(newBox));
         viewports.push_back(PDFObject::createDictionary(std::move(viewportBuilder)));
         ++result.viewportCount;
     }
@@ -573,9 +576,23 @@ PDFPageTransform::Result PDFPageTransform::cropAsNewPage(const PDFDocument* docu
     {
         const PDFDictionary* viewportDictionary = storage->getDictionaryFromObject(viewport);
         const QRectF boundingBox = viewportDictionary ? loader.readRectangle(viewportDictionary->get("BBox"), QRectF()) : QRectF();
-        if (boundingBox.normalized().intersects(box))
+        const QRectF userSpaceBox = PDFViewport::getUserSpaceBoundingBox(boundingBox, page->getCropBox(), page->getPageRotation());
+        if (!userSpaceBox.normalized().intersects(box))
+        {
+            continue;
+        }
+
+        // The box must have the same meaning in the smaller page
+        const QRectF newBox = PDFViewport::getStoredBoundingBox(userSpaceBox, box, page->getPageRotation());
+        if (newBox == boundingBox)
         {
             viewports.push_back(viewport);
+        }
+        else
+        {
+            PDFDictionaryBuilder viewportBuilder(*viewportDictionary);
+            viewportBuilder.setEntry(PDFInplaceOrMemoryString("BBox"), PDFPageTransformHelper::createRectangle(newBox));
+            viewports.push_back(PDFObject::createDictionary(std::move(viewportBuilder)));
         }
     }
     result.viewportCount = int(viewports.size());

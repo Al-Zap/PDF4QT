@@ -77,6 +77,7 @@ static constexpr const char* COLOR_SPACE_NAME_CAL_RGB = "CalRGB";
 static constexpr const char* COLOR_SPACE_NAME_LAB = "Lab";
 static constexpr const char* COLOR_SPACE_NAME_ICCBASED = "ICCBased";
 static constexpr const char* COLOR_SPACE_NAME_INDEXED = "Indexed";
+static constexpr const char* COLOR_SPACE_NAME_ABBREVIATION_INDEXED = "I";
 static constexpr const char* COLOR_SPACE_NAME_SEPARATION = "Separation";
 static constexpr const char* COLOR_SPACE_NAME_DEVICE_N = "DeviceN";
 static constexpr const char* COLOR_SPACE_NAME_PATTERN = "Pattern";
@@ -523,6 +524,13 @@ public:
     /// \param softMask Soft mask
     static QImage createAlphaMask(const PDFImageData& softMask);
 
+    /// Returns the image with the alpha of the mask (in the premultiplied format). Both images
+    /// must have the same size.
+    /// \param image Opaque image in the format QImage::Format_RGBA8888
+    /// \param alphaMask Alpha mask \sa createAlphaMask
+    /// \param matteColor Matte color, with which the colors of the image have been blended (invalid color - no matte)
+    static QImage applyAlphaMask(const QImage& image, const QImage& alphaMask, const QColor& matteColor);
+
     /// Returns true, if samples of the image are bytes, which can be converted to colors
     /// directly by \p fillRGBBuffer8 (8 bits per component, default decode array, all rows present)
     /// \param imageData Image data
@@ -928,6 +936,13 @@ public:
 private:
     static constexpr const int MIN_VALUE = 0;
     static constexpr const int MAX_VALUE = 255;
+
+    /// Returns the index of the color for each sample value of the image. Decode array is
+    /// used only if it stays in the range of the samples - some producers write the array
+    /// of 8-bit images [0 255] also for the images with less bits.
+    /// \param decode Decode array
+    /// \param maxSample Maximal value of the sample
+    std::vector<int> getColorIndices(const std::vector<PDFReal>& decode, uint64_t maxSample) const;
 
     PDFColorSpacePointer m_baseColorSpace;
     QByteArray m_colors;

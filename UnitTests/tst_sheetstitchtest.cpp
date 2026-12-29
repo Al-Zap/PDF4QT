@@ -37,6 +37,7 @@
 #include "pdfmarkupslist.h"
 #include "pdfannotation.h"
 #include "pdfannotationmanipulator.h"
+#include "pdfpageorganizer.h"
 #include "pdfmarkupcolumns.h"
 #include "pdftakeoffitems.h"
 #include "pdftakeoffruns.h"
@@ -79,6 +80,8 @@ private slots:
     void threeSheetsInLoop();
     void clipPolyline();
     void writeBack();
+    void writeBackOfMovedSheets_data();
+    void writeBackOfMovedSheets();
     void writeBackOfSplitQuantities();
     void pickedJoins();
     void pickDialog();
@@ -1012,6 +1015,89 @@ void SheetStitchTest::writeBack()
     QCOMPARE(emptied.createdCount, 0);
     QVERIFY(getWrittenMarkups(*emptied.document, 0).empty());
     QVERIFY(getWrittenMarkups(*emptied.document, 1).empty());
+}
+
+void SheetStitchTest::writeBackOfMovedSheets_data()
+{
+    QTest::addColumn<bool>("isNamed");
+
+    QTest::newRow("sheets with names") << true;
+    QTest::newRow("sheets without names") << false;
+}
+
+void SheetStitchTest::writeBackOfMovedSheets()
+{
+    // The pages of the plan are moved, inserted and deleted after the sheets were stitched
+    QFETCH(bool, isNamed);
+
+    PDFDocument document = createTwoSheets();
+    if (isNamed)
+    {
+        PDFDocumentBuilder builder(&document);
+        PDFArrayBuilder labels;
+        labels.appendItem(PDFObject::createInteger(0));
+        labels.appendItem(createDictionary({ { "P", PDFObject::createString("E-101") } }));
+        labels.appendItem(PDFObject::createInteger(1));
+        labels.appendItem(createDictionary({ { "P", PDFObject::createString("E-102") } }));
+        builder.mergeTo(builder.getCatalogReference(), createDictionary({ { "PageLabels", createDictionary({ { "Nums", PDFObject::createArray(std::move(labels)) } }) } }));
+        document = builder.build();
+        QCOMPARE(PDFMarkupsList::getSheetNames(&document), QStringList({ "E-101", "E-102" }));
+    }
+
+    const PDFTextLayoutStorage storage = getTextLayouts(document);
+    const std::map<PDFInteger, PDFSheetStitchGeometry> geometries = getGeometries(document);
+    const std::vector<PDFSheetStitchMatchline> matchlines = PDFSheetStitch::findMatchlines(PDFSheetStitch::findNotes(storage), geometries);
+    const PDFSheetStitchLayout layout = PDFSheetStitch::createLayout(&document, { 0, 1 }, { "C1", "C2" }, matchlines, geometries);
+    QVERIFY(layout.isValid());
+
+    const PDFDocument stitched = writeAndRead(PDFSheetStitch::createDocument(&document, layout, QStringLiteral("site.pdf"), QStringLiteral("Stitched")));
+    const PDFSheetStitchInfo info = PDFSheetStitch::getStitchInfo(&stitched);
+    QCOMPARE(info.sheets.size(), size_t(2));
+    QCOMPARE(info.sheets[1].sheetName, isNamed ? QString("E-102") : QString());
+
+    // A count marker on the second sheet
+    PDFDocumentBuilder builder(&stitched);
+    const QPointF center = (getSecondSheet(1.0, true).modelToPage * layout.sheets[1].matrix).map(QPointF(1200, 300));
+    builder.createAnnotationSquare(stitched.getCatalog()->getPage(0)->getPageReference(), QRectF(center - QPointF(5, 5), QSizeF(10, 10)), 1.0, Qt::blue, Qt::blue, QStringLiteral("Estimator"), QStringLiteral("A1"), QString());
+    const PDFDocument marked = writeAndRead(builder.build());
+
+    auto getCounts = [](const PDFDocument& plan)
+    {
+        std::vector<size_t> counts;
+        for (PDFInteger i = 0; i < PDFInteger(plan.getCatalog()->getPageCount()); ++i)
+        {
+            counts.push_back(getWrittenMarkups(plan, i).size());
+        }
+        return counts;
+    };
+
+    PDFSheetStitchWriteBack result = PDFSheetStitch::writeBack(&marked, &document);
+    QVERIFY(result.document);
+    PDFDocument plan = writeAndRead(*result.document);
+    QCOMPARE(getCounts(plan), std::vector<size_t>({ 0, 1 }));
+
+    // The second sheet is moved to the beginning
+    QVERIFY(PDFPageOrganizer::movePages(&plan, { 1 }, 0));
+    plan = writeAndRead(plan);
+    QCOMPARE(getCounts(plan), std::vector<size_t>({ 1, 0 }));
+    result = PDFSheetStitch::writeBack(&marked, &plan);
+    QVERIFY(result.document);
+    QCOMPARE(result.removedCount, 1);
+    QCOMPARE(result.pageIndices, std::vector<PDFInteger>({ 0 }));
+    plan = writeAndRead(*result.document);
+    QCOMPARE(getCounts(plan), std::vector<size_t>({ 1, 0 }));
+
+    // A cover is inserted before the sheets
+    QVERIFY(PDFPageOrganizer::insertBlankPages(&plan, 0, 1));
+    result = PDFSheetStitch::writeBack(&marked, &plan);
+    QVERIFY(result.document);
+    QCOMPARE(result.pageIndices, std::vector<PDFInteger>({ 1 }));
+    plan = *result.document;
+    QCOMPARE(getCounts(plan), std::vector<size_t>({ 0, 1, 0 }));
+
+    // The second sheet is deleted, its markups are not written to another sheet
+    QVERIFY(PDFPageOrganizer::deletePages(&plan, { 1 }));
+    QVERIFY_THROWS_EXCEPTION(PDFException, PDFSheetStitch::writeBack(&marked, &plan));
 }
 
 void SheetStitchTest::writeBackOfSplitQuantities()

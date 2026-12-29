@@ -753,7 +753,7 @@ void FontEncodingTest::test_simple_font_encode()
     toUnicode[66] = QChar('B');
 
     pdf::PDFTrueTypeFont font(pdf::CIDSystemInfo(), "F1", pdf::FontDescriptor(), "Font", "Font", 0, 255,
-                              std::vector<pdf::PDFInteger>(256, 500), pdf::PDFEncoding::Encoding::Custom,
+                              std::vector<pdf::PDFReal>(256, 500), pdf::PDFEncoding::Encoding::Custom,
                               encoding, toUnicode, true, pdf::StandardFontType::Invalid, glyphIndices, glyphNames);
 
     // getUnicode(65) is U+00C1, so U+00C1 must encode to code 65

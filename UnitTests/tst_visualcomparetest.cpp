@@ -33,6 +33,7 @@
 
 #include <QtTest>
 #include <QTimer>
+#include <QThread>
 #include <QAction>
 #include <QLabel>
 #include <QPainter>
@@ -93,6 +94,9 @@ private slots:
     void rotatedPage();
     void documentPairsAndCallback();
     void pagePairs();
+    void pagePairsBySheetNames();
+    void failedAndDifferentPages();
+    void memoryOfBatches();
     void cancellation();
     void scaleToFit();
     void invalidPage();
@@ -126,6 +130,7 @@ private:
     static QImage createImage(QSize size, const DrawFunction& draw);
     static void drawRandomDrawing(QPainter* painter, QSize size);
     static pdf::PDFDocument createDocument(const std::vector<std::pair<QSizeF, DrawFunction>>& pages);
+    static pdf::PDFDocument createNamedSet(const QStringList& labels);
     static pdf::PDFVisualCompareSettings createSettings(pdf::PDFVisualCompareSettings::Alignment alignment = pdf::PDFVisualCompareSettings::Alignment::PageOrigin);
     static bool isColor(QRgb pixel, QColor color, int tolerance = 2);
     static pdf::PDFDocument readDocument(const QString& fileName);
@@ -738,6 +743,95 @@ void VisualCompareTest::pagePairs()
     QCOMPARE(removed.changes.front().type, pdf::PDFVisualCompareChange::Type::Removed);
 }
 
+pdf::PDFDocument VisualCompareTest::createNamedSet(const QStringList& labels)
+{
+    const std::pair<QSizeF, DrawFunction> blankPage(QSizeF(612, 792), nullptr);
+    const pdf::PDFDocument document = createDocument(std::vector<std::pair<QSizeF, DrawFunction>>(size_t(labels.size()), blankPage));
+
+    pdf::PDFDocumentBuilder builder(&document);
+    pdf::PDFObjectFactory factory;
+    factory.beginDictionary();
+    factory.beginDictionaryItem("PageLabels");
+    factory.beginDictionary();
+    factory.beginDictionaryItem("Nums");
+    factory.beginArray();
+    for (int i = 0; i < labels.size(); ++i)
+    {
+        factory << pdf::PDFInteger(i);
+        factory.beginDictionary();
+        factory.beginDictionaryItem("P");
+        factory << labels[i];
+        factory.endDictionaryItem();
+        factory.endDictionary();
+    }
+    factory.endArray();
+    factory.endDictionaryItem();
+    factory.endDictionary();
+    factory.endDictionaryItem();
+    factory.endDictionary();
+    builder.mergeTo(builder.getCatalogReference(), factory.takeObject());
+    return builder.build();
+}
+
+void VisualCompareTest::pagePairsBySheetNames()
+{
+    using Pairs = pdf::PDFVisualCompare::PagePairs;
+    const pdf::PDFDocument oldSet = createNamedSet({ "E-1", "E-2", "E-3" });
+    const pdf::PDFDocument newSet = createNamedSet({ "E-1", "E-1A", "E-2", "E-3" });
+
+    // The inserted sheet doesn't shift the pairs of the following sheets
+    QCOMPARE(pdf::PDFVisualCompare(&oldSet, &newSet, createSettings()).createPagePairs(), Pairs({ { 0, 0 }, { -1, 1 }, { 1, 2 }, { 2, 3 } }));
+    QCOMPARE(pdf::PDFVisualCompare(&newSet, &oldSet, createSettings()).createPagePairs(), Pairs({ { 0, 0 }, { 1, -1 }, { 2, 1 }, { 3, 2 } }));
+
+    // Pages selected by the user are compared in their order
+    QCOMPARE(pdf::PDFVisualCompare::createPagePairs(&oldSet, &newSet, { 0, 1 }, { 0, 1 }), Pairs({ { 0, 0 }, { 1, 1 } }));
+    QCOMPARE(pdf::PDFVisualCompare::createPagePairs(&oldSet, &newSet, { 0, 1, 2 }, { 0, 1, 2, 3 }), Pairs({ { 0, 0 }, { -1, 1 }, { 1, 2 }, { 2, 3 } }));
+
+    // Most of the names do not match: the pages are paired in their order
+    const pdf::PDFDocument otherSet = createNamedSet({ "E-1", "X-1", "X-2" });
+    QCOMPARE(pdf::PDFVisualCompare(&oldSet, &otherSet, createSettings()).createPagePairs(), Pairs({ { 0, 0 }, { 1, 1 }, { 2, 2 } }));
+}
+
+void VisualCompareTest::failedAndDifferentPages()
+{
+    // The second page is too large to be compared
+    const pdf::PDFDocument oldDocument = createDocument({ { QSizeF(100, 100), nullptr }, { QSizeF(14400, 14400), nullptr } });
+    const pdf::PDFDocument newDocument = createDocument({ { QSizeF(100, 140), nullptr }, { QSizeF(14400, 14400), nullptr } });
+    pdf::PDFVisualCompareSettings settings = createSettings();
+    settings.resolution = 600.0;
+    pdf::PDFVisualCompare compare(&oldDocument, &newDocument, settings);
+    const pdf::PDFVisualCompareResult result = compare.compare(compare.createPagePairs());
+    QCOMPARE(result.pages.size(), size_t(2));
+    QCOMPARE(result.getFailedPageCount(), size_t(1));
+    QCOMPARE(result.getDifferentSizePageCount(), size_t(1));
+    QVERIFY(result.pages[0].isPageSizeDifferent);
+
+    pdf::PDFVisualCompare sameCompare(&m_oldDocument, &m_newDocument, createSettings());
+    const pdf::PDFVisualCompareResult sameResult = sameCompare.compare(sameCompare.createPagePairs());
+    QCOMPARE(sameResult.getFailedPageCount(), size_t(0));
+    QCOMPARE(sameResult.getDifferentSizePageCount(), size_t(0));
+}
+
+void VisualCompareTest::memoryOfBatches()
+{
+    pdf::PDFVisualCompareSettings settings = createSettings();
+    pdf::PDFVisualCompare compare(&m_oldDocument, &m_newDocument, settings);
+    const pdf::PDFVisualCompare::PagePairs pairs = compare.createPagePairs();
+    const qint64 pairMemory = compare.estimateMemory(pairs[0]);
+    QCOMPARE(compare.getBatchSize(pairs, 0), qMin(pairs.size(), size_t(qMax(1, QThread::idealThreadCount()))));
+    QCOMPARE(compare.getBatchSize(pairs, pairs.size() - 1), size_t(1));
+
+    // At least one pair is always compared
+    settings.memoryBudget = 1;
+    QCOMPARE(pdf::PDFVisualCompare(&m_oldDocument, &m_newDocument, settings).getBatchSize(pairs, 0), size_t(1));
+    settings.memoryBudget = 2 * pairMemory;
+    QCOMPARE(pdf::PDFVisualCompare(&m_oldDocument, &m_newDocument, settings).getBatchSize(pairs, 0), size_t(qBound(1, QThread::idealThreadCount(), 2)));
+
+    // Changes are grouped by a grid of the cells, which has a cell per pixel without the merge distance
+    settings.mergeDistanceMM = 0.0;
+    QVERIFY(pdf::PDFVisualCompare(&m_oldDocument, &m_newDocument, settings).estimateMemory(pairs[0]) > pairMemory * 5 / 4);
+}
+
 void VisualCompareTest::cancellation()
 {
     CancelledOperation operation;
@@ -966,6 +1060,12 @@ void VisualCompareTest::pdfToolCompare()
     QCOMPARE(run({ "compare", m_oldFileName, m_newFileName, "--console-format", "xml", "--compare-align", "origin" }, &output), 0);
     QVERIFY(output.contains("<"));
     QVERIFY(output.contains("change"));
+
+    // A page, which could not be compared, is an error
+    const pdf::PDFDocument hugeDocument = createDocument({ { QSizeF(14400, 14400), nullptr } });
+    const QString hugeFileName = writeDocument(m_directory, "huge.pdf", hugeDocument);
+    QCOMPARE(run({ "compare", hugeFileName, hugeFileName, "--compare-resolution", "600" }, &output), 2);
+    QVERIFY2(output.contains("could not be compared"), qPrintable(output));
 
     // Invalid arguments
     const int invalidArguments = 7;

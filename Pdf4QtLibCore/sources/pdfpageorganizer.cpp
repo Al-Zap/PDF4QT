@@ -23,6 +23,7 @@
 #include "pdfpageorganizer.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfdocumentmanipulator.h"
+#include "pdfmeasure.h"
 #include "pdfsecurityhandler.h"
 
 #include <algorithm>
@@ -141,6 +142,7 @@ PDFOperationResult PDFPageOrganizer::rotatePages(PDFDocument* document, const st
     {
         const PDFPage* page = document->getCatalog()->getPage(pageIndex);
         const PageRotation rotation = clockwise ? getPageRotationRotatedRight(page->getPageRotation()) : getPageRotationRotatedLeft(page->getPageRotation());
+        PDFViewport::updateViewportsOfChangedPage(builder, page->getPageReference(), page->getCropBox(), page->getPageRotation(), page->getCropBox(), rotation);
         builder->setPageRotation(page->getPageReference(), rotation);
     }
 

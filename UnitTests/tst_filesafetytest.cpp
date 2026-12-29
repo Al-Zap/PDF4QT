@@ -30,6 +30,7 @@
 #include "pdfestimateworksheet.h"
 #include "pdfform.h"
 #include "pdflinkedworkbook.h"
+#include "pdfocrtextlayerwriter.h"
 #include "pdfprogramcontroller.h"
 #include "pdfsafemarkdown.h"
 #include "pdftakeoffitems.h"
@@ -56,6 +57,10 @@ private slots:
     void networkPaths();
     void safeMarkdown();
     void takeoffDataSanitized();
+    void damagedAnnotationArraySanitized();
+    void associatedFilesSanitized();
+    void damagedCatalogSanitized();
+    void recognizedTextDataSanitized();
     void damagedFormFields();
     void damagedAnnotations();
     void saveWarnings();
@@ -63,6 +68,9 @@ private slots:
 private:
     static QByteArray writeDocument(const PDFDocument& document);
     static bool writeFile(const QString& fileName, const QByteArray& data);
+    static PDFObject createDictionary(std::initializer_list<std::pair<const char*, PDFObject>> entries);
+    static void setEntry(PDFDocumentBuilder& builder, PDFObjectReference reference, const char* key, const PDFObject& value);
+    static PDFDocument sanitize(const PDFDocument& document, PDFDocumentSanitizer::SanitizationFlag flag);
 
     QTemporaryDir m_temporaryDirectory;
 };
@@ -88,6 +96,32 @@ bool FileSafetyTest::writeFile(const QString& fileName, const QByteArray& data)
 {
     QFile file(fileName);
     return file.open(QFile::WriteOnly | QFile::Truncate) && file.write(data) == data.size();
+}
+
+PDFObject FileSafetyTest::createDictionary(std::initializer_list<std::pair<const char*, PDFObject>> entries)
+{
+    PDFDictionaryBuilder result;
+    for (const auto& entry : entries)
+    {
+        result.setEntry(PDFInplaceOrMemoryString(entry.first), PDFObject(entry.second));
+    }
+    return PDFObject::createDictionary(std::move(result));
+}
+
+void FileSafetyTest::setEntry(PDFDocumentBuilder& builder, PDFObjectReference reference, const char* key, const PDFObject& value)
+{
+    const PDFObject object = builder.getObjectByReference(reference);
+    PDFDictionaryBuilder dictionaryBuilder(*builder.getDictionaryFromObject(object));
+    dictionaryBuilder.setEntry(PDFInplaceOrMemoryString(key), PDFObject(value));
+    builder.setObject(reference, PDFObject::createDictionary(std::move(dictionaryBuilder)));
+}
+
+PDFDocument FileSafetyTest::sanitize(const PDFDocument& document, PDFDocumentSanitizer::SanitizationFlag flag)
+{
+    PDFDocumentSanitizer sanitizer(flag, nullptr);
+    sanitizer.setDocument(&document);
+    sanitizer.sanitize();
+    return sanitizer.takeSanitizedDocument();
 }
 
 void FileSafetyTest::safeUrls()
@@ -175,6 +209,104 @@ void FileSafetyTest::takeoffDataSanitized()
     // The markup itself stays
     QCOMPARE(sanitized.getCatalog()->getPage(0)->getAnnotations().size(), size_t(1));
     QVERIFY(data.contains("Markup text"));
+}
+
+void FileSafetyTest::damagedAnnotationArraySanitized()
+{
+    // References to missing objects, an annotation written directly in the array and an item,
+    // which is not an annotation. The remaining annotations must be removed too.
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 600, 400));
+    const PDFObjectReference square = builder.createAnnotationSquare(page, QRectF(100, 100, 50, 50), 1.0, QColor(), Qt::red, "Me", "Pole", "Private square");
+    const PDFObjectReference missing = builder.addObject(PDFObject());
+
+    PDFObjectFactory rectangleFactory;
+    rectangleFactory << QRectF(10, 10, 20, 20);
+    const PDFObject rectangle = rectangleFactory.takeObject();
+    const PDFObject note = createDictionary({ { "Type", PDFObject::createName("Annot") }, { "Subtype", PDFObject::createName("Text") },
+                                              { "Rect", rectangle }, { "Contents", PDFObject::createString("Private note") } });
+    const PDFObject link = createDictionary({ { "Type", PDFObject::createName("Annot") }, { "Subtype", PDFObject::createName("Link") },
+                                              { "Rect", rectangle }, { "Contents", PDFObject::createString("Kept link") } });
+    std::vector<PDFObject> annotations = { PDFObject::createReference(missing), note, PDFObject::createInteger(5), link, PDFObject::createReference(square) };
+    setEntry(builder, page, "Annots", PDFObject::createArray(PDFArrayBuilder(std::move(annotations))));
+    const PDFDocument document = builder.build();
+    QCOMPARE(writeDocument(document).count("Private"), 2);
+
+    const PDFDocument sanitized = sanitize(document, PDFDocumentSanitizer::MarkupAnnotations);
+    const QByteArray data = writeDocument(sanitized);
+    QVERIFY(!data.isEmpty());
+    QCOMPARE(data.count("Private"), 0);
+    QVERIFY(data.contains("Kept link"));
+    QCOMPARE(sanitized.getCatalog()->getPage(0)->getAnnotations().size(), size_t(1));
+}
+
+void FileSafetyTest::associatedFilesSanitized()
+{
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 600, 400));
+
+    auto createFile = [&builder](const char* name)
+    {
+        QByteArray content = QByteArray("Private data of ") + name;
+        PDFDictionaryBuilder streamDictionary;
+        streamDictionary.setEntry(PDFInplaceOrMemoryString("Length"), PDFObject::createInteger(content.size()));
+        const PDFObjectReference stream = builder.addObject(PDFObject::createStream(PDFStream(std::move(streamDictionary), std::move(content))));
+        return builder.addObject(createDictionary({ { "Type", PDFObject::createName("Filespec") }, { "F", PDFObject::createString(name) },
+                                                    { "EF", createDictionary({ { "F", PDFObject::createReference(stream) } }) } }));
+    };
+    const PDFObjectReference documentFile = createFile("document.xlsx");
+    const PDFObjectReference pageFile = createFile("page.xlsx");
+    setEntry(builder, builder.getCatalogReference(), "AF", PDFObject::createArray(PDFArrayBuilder(std::vector<PDFObject>{ PDFObject::createReference(documentFile) })));
+    setEntry(builder, builder.getCatalogReference(), "Collection", createDictionary({ { "D", PDFObject::createString("PrivatePortfolio") } }));
+    setEntry(builder, page, "AF", PDFObject::createArray(PDFArrayBuilder(std::vector<PDFObject>{ PDFObject::createReference(pageFile) })));
+
+    // A font can have the same name as the entry of the associated files
+    const PDFObject font = createDictionary({ { "Type", PDFObject::createName("Font") }, { "Subtype", PDFObject::createName("Type1") }, { "BaseFont", PDFObject::createName("Helvetica") } });
+    setEntry(builder, page, "Resources", createDictionary({ { "Font", createDictionary({ { "AF", font } }) } }));
+    const PDFDocument document = builder.build();
+    QCOMPARE(writeDocument(document).count("Private"), 3);
+
+    const PDFDocument sanitized = sanitize(document, PDFDocumentSanitizer::FileAttachments);
+    const QByteArray data = writeDocument(sanitized);
+    QVERIFY(!data.isEmpty());
+    QCOMPARE(data.count("Private"), 0);
+    QVERIFY(!data.contains(".xlsx"));
+    QVERIFY(!data.contains("/Collection"));
+    QVERIFY(data.contains("Helvetica"));
+}
+
+void FileSafetyTest::damagedCatalogSanitized()
+{
+    // Entries of the catalog, which are not dictionaries
+    PDFDocumentBuilder builder;
+    builder.appendPage(QRectF(0, 0, 600, 400));
+    setEntry(builder, builder.getCatalogReference(), "Names", PDFObject::createInteger(1));
+    setEntry(builder, builder.getCatalogReference(), "PieceInfo", PDFObject::createInteger(1));
+    const PDFDocument document = builder.build();
+
+    QCOMPARE(sanitize(document, PDFDocumentSanitizer::FileAttachments).getCatalog()->getPageCount(), size_t(1));
+    QCOMPARE(sanitize(document, PDFDocumentSanitizer::EmbeddedSearchIndex).getCatalog()->getPageCount(), size_t(1));
+}
+
+void FileSafetyTest::recognizedTextDataSanitized()
+{
+    // Data of the text recognition contain the recognized text, although no invisible
+    // text is in the content of the page. Data of other programs are kept.
+    PDFDocumentBuilder builder;
+    const PDFObjectReference firstPage = builder.appendPage(QRectF(0, 0, 600, 400));
+    const PDFObjectReference secondPage = builder.appendPage(QRectF(0, 0, 600, 400));
+    const PDFObject recognizedText = createDictionary({ { "Private", createDictionary({ { "Data", PDFObject::createString("RecognizedSecret") } }) } });
+    const PDFObject otherData = createDictionary({ { "Private", PDFObject::createString("OtherProgram") } });
+    setEntry(builder, firstPage, "PieceInfo", createDictionary({ { PDFOCRTextLayerWriter::PIECE_INFO_KEY, recognizedText } }));
+    setEntry(builder, secondPage, "PieceInfo", createDictionary({ { PDFOCRTextLayerWriter::PIECE_INFO_KEY, recognizedText }, { "Other", otherData } }));
+    const PDFDocument document = builder.build();
+    QCOMPARE(writeDocument(document).count("RecognizedSecret"), 2);
+
+    const QByteArray data = writeDocument(sanitize(document, PDFDocumentSanitizer::InvisibleText));
+    QVERIFY(!data.isEmpty());
+    QCOMPARE(data.count("RecognizedSecret"), 0);
+    QCOMPARE(data.count("/PieceInfo"), 1);
+    QVERIFY(data.contains("OtherProgram"));
 }
 
 void FileSafetyTest::damagedFormFields()

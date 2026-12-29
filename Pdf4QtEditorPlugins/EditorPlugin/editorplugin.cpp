@@ -541,7 +541,7 @@ bool EditorPlugin::hasUnwrittenChanges() const
     // While the page content editing is active, the edited content is held
     // by the scene only - it is written into the document when the editing
     // is finished.
-    return m_scene.isActive();
+    return m_scene.isActive() && isSceneModified();
 }
 
 bool EditorPlugin::writeUnwrittenChanges()
@@ -832,7 +832,7 @@ void EditorPlugin::setActive(bool active)
 
 void EditorPlugin::onSetActive(bool active)
 {
-    if (m_scene.isActive() && !active && !save())
+    if (m_scene.isActive() && !active && isSceneModified() && !save())
     {
         updateActions();
         m_actions[Activate]->setChecked(true);
@@ -1024,11 +1024,14 @@ void EditorPlugin::clearUndoRedo()
 {
     m_undoStates.clear();
     m_redoStates.clear();
+    m_isUndoBaseModified = false;
 }
 
 void EditorPlugin::initializeUndoRedo()
 {
+    const bool isModified = isSceneModified();
     clearUndoRedo();
+    m_isUndoBaseModified = isModified;
     m_undoStates.emplace_back(m_scene.captureState());
 }
 
@@ -1040,6 +1043,7 @@ void EditorPlugin::createUndoStep()
     while (m_undoStates.size() > MAX_UNDO_STEPS)
     {
         m_undoStates.erase(m_undoStates.begin());
+        m_isUndoBaseModified = true;
     }
 }
 
@@ -1095,6 +1099,7 @@ void EditorPlugin::onRedoTriggered()
         while (m_undoStates.size() > MAX_UNDO_STEPS)
         {
             m_undoStates.erase(m_undoStates.begin());
+            m_isUndoBaseModified = true;
         }
     }
 

@@ -24,6 +24,7 @@
 #define PDFPAGEORGANIZERUI_H
 
 #include "pdfviewerglobal.h"
+#include "pdfoutputfilecheck.h"
 #include "pdfdocument.h"
 #include "pdfutils.h"
 
@@ -93,6 +94,10 @@ public:
     /// Sets the function returning the file name of the document. The file dialogs
     /// start in its folder and the files of the split are named after it.
     void setFileNameProvider(std::function<QString()> fileNameProvider) { m_fileNameProvider = std::move(fileNameProvider); }
+
+    /// Sets the check of the files written by Extract and Split, so the open
+    /// document (or a document of another tab with unsaved changes) is not overwritten.
+    void setOutputFileCheck(PDFOutputFileCheck outputFileCheck) { m_outputFileCheck = std::move(outputFileCheck); }
 
     /// Asks the user, where the inserted pages go (before or after a page)
     /// \param parent Parent of the dialog
@@ -177,6 +182,7 @@ private:
     bool m_thumbnailsActive = false;
     QString m_lastDirectory;
     std::function<QString()> m_fileNameProvider;
+    PDFOutputFileCheck m_outputFileCheck;
     QString m_currentFolder;
 };
 

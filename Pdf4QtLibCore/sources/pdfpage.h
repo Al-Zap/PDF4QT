@@ -155,6 +155,13 @@ public:
     /// \param root Root object of page tree
     static std::vector<PDFPage> parse(const PDFObjectStorage* storage, const PDFObject& root);
 
+    /// Returns type of the node of the page tree ("Pages" or "Page"). If the type is missing
+    /// or if it is wrong, then it is deduced from the content of the node. If it is not
+    /// possible, then the original type is returned.
+    /// \param dictionary Dictionary of the node
+    /// \param type Dereferenced type of the node
+    static QByteArray getPageTreeNodeType(const PDFDictionary* dictionary, const PDFObject& type);
+
     inline const QRectF& getMediaBox() const { return m_mediaBox; }
     inline const QRectF& getCropBox() const { return m_cropBox; }
     inline const QRectF& getBleedBox() const { return m_bleedBox; }

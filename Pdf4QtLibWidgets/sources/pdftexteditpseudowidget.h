@@ -69,6 +69,11 @@ public:
     inline void clearSelection() { m_selectionStart = m_selectionEnd = 0; }
 
     inline const QString& getText() const { return m_editText; }
+
+    /// Returns text with the line breaks of a multiline text replaced by the line
+    /// separators, because the text layout breaks the lines only at them.
+    static QString getTextWithLineSeparators(QString text, bool isMultiline);
+
     inline QString getSelectedText() const { return m_editText.mid(m_selectionStart, getSelectionLength()); }
 
     /// Sets (updates) text selection

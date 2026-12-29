@@ -2858,13 +2858,26 @@ QByteArray PDFEstimator::createXlsx(const PDFEstimate& estimate, const QString& 
     const QString totalRange = getLinesRange(QStringLiteral("I"));
     const QString spaceRange = getLinesRange(QStringLiteral("J"));
 
+    // SUMIF takes names, which differ only in the case of the letters (Lot 1, LOT 1), or the
+    // same numbers (1, 01) as equal, such spaces are summed by a formula comparing them exactly
+    auto isEqualInExcel = [](const QString& left, const QString& right)
+    {
+        bool isLeftNumber = false;
+        bool isRightNumber = false;
+        const double leftNumber = left.toDouble(&isLeftNumber);
+        const double rightNumber = right.toDouble(&isRightNumber);
+        return left.compare(right, Qt::CaseInsensitive) == 0 || (isLeftNumber && isRightNumber && leftNumber == rightNumber);
+    };
+
     // Subtotals of the spaces (formulas over the column of the space)
     for (const auto& [space, subtotal] : estimate.spaceSubtotals)
     {
         const QString spaceName = PDFSpaces::getDisplayName(space);
+        const auto equalCount = std::count_if(estimate.spaceSubtotals.cbegin(), estimate.spaceSubtotals.cend(), [&](const auto& item) { return isEqualInExcel(PDFSpaces::getDisplayName(item.first), spaceName); });
+        const QString formula = equalCount > 1 ? QString("SUMPRODUCT(--EXACT(%1,%2),%3)").arg(spaceRange, PDFXlsxWorkbook::quoteFormulaText(spaceName), totalRange)
+                                               : QString("SUMIF(%1,%2,%3)").arg(spaceRange, PDFXlsxWorkbook::getExactCriterion(spaceName), totalRange);
         rows.push_back(createTotalRow(PDFTranslationContext::tr("Space: %1").arg(spaceName), PDFXlsxWorkbook::StyleDefault, Cell(),
-                                      Cell::createFormula(QString("SUMIF(%1,%2,%3)").arg(spaceRange, PDFXlsxWorkbook::getExactCriterion(spaceName), totalRange),
-                                                          subtotal, PDFXlsxWorkbook::StyleCurrency)));
+                                      Cell::createFormula(formula, subtotal, PDFXlsxWorkbook::StyleCurrency)));
     }
     if (estimate.hasSpaces())
     {

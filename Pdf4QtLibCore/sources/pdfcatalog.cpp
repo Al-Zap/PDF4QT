@@ -252,19 +252,20 @@ PDFCatalog PDFCatalog::parse(const PDFObject& catalog, const PDFDocument* docume
 
     catalogObject.m_version = loader.readNameFromDictionary(catalogDictionary, "Version");
 
+    // Destination is an array, or a dictionary with the array in the entry D
+    auto parseDestination = [](const PDFObjectStorage* storage, PDFObject object)
+    {
+        object = storage->getObject(object);
+        if (object.isDictionary())
+        {
+            object = object.getDictionary()->get("D");
+        }
+
+        return PDFDestination::parse(storage, qMove(object));
+    };
+
     if (const PDFDictionary* namesDictionary = document->getDictionaryFromObject(catalogDictionary->get("Names")))
     {
-        auto parseDestination = [](const PDFObjectStorage* storage, PDFObject object)
-        {
-            object = storage->getObject(object);
-            if (object.isDictionary())
-            {
-                object = object.getDictionary()->get("D");
-            }
-
-            return PDFDestination::parse(storage, qMove(object));
-        };
-
         auto getObject = [](const PDFObjectStorage*, PDFObject object)
         {
             return object;
@@ -288,7 +289,7 @@ PDFCatalog PDFCatalog::parse(const PDFObject& catalog, const PDFDocument* docume
         const size_t count = destsDictionary->getCount();
         for (size_t i = 0; i < count; ++i)
         {
-            catalogObject.m_namedDestinations[destsDictionary->getKey(i).getString()] = PDFDestination::parse(&document->getStorage(), destsDictionary->getValue(i));
+            catalogObject.m_namedDestinations[destsDictionary->getKey(i).getString()] = parseDestination(&document->getStorage(), destsDictionary->getValue(i));
         }
     }
 
@@ -464,7 +465,7 @@ PDFViewerPreferences PDFViewerPreferences::parse(const PDFObject& catalogDiction
                 //
                 // But what should we do, if we get 0? Pages in the PDF file are numbered from 1.
                 // So if this situation occur, we also ignore the entry.
-                const PDFArray* array = duplex.getArray();
+                const PDFArray* array = printPageRange.getArray();
 
                 const size_t count = array->getCount();
                 if (count % 2 == 0 && count > 0)

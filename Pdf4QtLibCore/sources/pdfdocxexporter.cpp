@@ -42,6 +42,7 @@
 #include <QImage>
 #include <QMutex>
 #include <QPainter>
+#include <QSaveFile>
 #include <QtMath>
 #include <QXmlStreamWriter>
 
@@ -384,7 +385,9 @@ void PDFDocxTextCollector::performOutputCharacter(const PDFTextCharacterInfo& in
     const QLineF advanceLine = PDFDocxExporterHelper::getAdvanceLine(info, matrix);
 
     PDFDocxCharacter character;
-    character.character = info.character;
+    // Soft hyphen drawn by the page is visible (some producers write each hyphen so),
+    // Word would hide it
+    character.character = info.character == QChar(QChar::SoftHyphen) ? QChar('-') : info.character;
     character.position = matrix.map(QPointF(0.0, 0.0));
     character.advance = info.advance != 0.0 ? advanceLine.length() : 0.0;
     character.fontSize = PDFDocxExporterHelper::getFontSize(info, getGraphicState()->getTextFont().get(), matrix);
@@ -449,12 +452,6 @@ bool PDFDocxExporterHelper::isValidCharacter(QChar character)
     const char16_t unicode = character.unicode();
     if (unicode < 0x20 || unicode == 0xFFFE || unicode == 0xFFFF)
     {
-        return false;
-    }
-
-    if (unicode == 0x00AD)
-    {
-        // Soft hyphen
         return false;
     }
 
@@ -643,7 +640,9 @@ std::vector<PDFDocxLine> PDFDocxExporterHelper::createLines(PDFDocxCharacters ch
         if (!lines.empty())
         {
             PDFDocxLine& line = lines.back();
-            const PDFReal tolerance = 0.35 * qMax(line.fontSize, character.fontSize);
+            // The smaller font decides, otherwise a large letter (sheet number of a title
+            // block) mixes the lines of a small text next to it. Superscripts are joined below.
+            const PDFReal tolerance = 0.35 * qMin(line.fontSize, character.fontSize);
             if (std::abs(character.position.y() - line.baseline) <= tolerance)
             {
                 line.characters.push_back(character);
@@ -664,16 +663,18 @@ std::vector<PDFDocxLine> PDFDocxExporterHelper::createLines(PDFDocxCharacters ch
         std::stable_sort(line.characters.begin(), line.characters.end(), [](const PDFDocxCharacter& l, const PDFDocxCharacter& r) { return l.position.x() < r.position.x(); });
 
         // Remove duplicated characters (some producers draw the text twice,
-        // slightly shifted, to get a bold text)
+        // slightly shifted, to get a bold text). The shift is less than a half of the
+        // width of the character, so double letters of narrow fonts (ll) are kept.
         PDFDocxCharacters filtered;
         filtered.reserve(line.characters.size());
         for (const PDFDocxCharacter& character : line.characters)
         {
             bool isDuplicate = false;
-            for (auto it = filtered.rbegin(); it != filtered.rend() && character.position.x() - it->position.x() < 0.2 * character.fontSize; ++it)
+            const PDFReal maximalShift = character.advance > 0.0 ? qMin(0.2 * character.fontSize, 0.5 * character.advance) : 0.2 * character.fontSize;
+            for (auto it = filtered.rbegin(); it != filtered.rend() && character.position.x() - it->position.x() < maximalShift; ++it)
             {
                 if (it->character == character.character &&
-                    std::abs(it->position.x() - character.position.x()) < 0.2 * character.fontSize &&
+                    std::abs(it->position.x() - character.position.x()) < maximalShift &&
                     std::abs(it->position.y() - character.position.y()) < 0.2 * character.fontSize)
                 {
                     isDuplicate = true;
@@ -710,7 +711,10 @@ std::vector<PDFDocxLine> PDFDocxExporterHelper::createLines(PDFDocxCharacters ch
                     {
                         const PDFReal previousLeft = previousCharacter.position.x();
                         const PDFReal previousRight = previousLeft + qMax(previousCharacter.advance, 0.1 * previousCharacter.fontSize);
-                        if (left < previousRight && previousLeft < right)
+
+                        // Kerned characters touch each other a little (a superscript after its text)
+                        const PDFReal maximalOverlap = 0.05 * qMin(character.fontSize, previousCharacter.fontSize);
+                        if (left + maximalOverlap < previousRight && previousLeft + maximalOverlap < right)
                         {
                             overlaps = true;
                             break;
@@ -2298,18 +2302,18 @@ PDFOperationResult PDFDocxExporter::exportDocument(const PDFDocument* document, 
         return result;
     }
 
-    QFile file(fileName);
-    if (!file.open(QFile::WriteOnly | QFile::Truncate))
+    // The old file stays, if the new one can't be written completely
+    QSaveFile file(fileName);
+    if (!file.open(QFile::WriteOnly))
     {
         return PDFTranslationContext::tr("Can't open file '%1' for writing: %2").arg(fileName, file.errorString());
     }
 
-    if (file.write(data) != data.size())
+    if (file.write(data) != data.size() || !file.commit())
     {
         return PDFTranslationContext::tr("Can't write file '%1': %2").arg(fileName, file.errorString());
     }
 
-    file.close();
     return true;
 }
 

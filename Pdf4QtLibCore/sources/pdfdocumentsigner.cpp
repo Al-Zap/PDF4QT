@@ -188,7 +188,7 @@ PDFDocumentSigner::Result PDFDocumentSigner::signAttempt(const Parameters& param
         isWritten = bool(writer.writeIncrementalUpdate(&buffer, parameters.originalDocumentData, &documentToBeSigned));
         if (!isWritten && preserveExistingSignatures)
         {
-            return Result::ExistingSignaturesNotPreserved;
+            return writer.isEncryptionChanged() ? Result::EncryptionChanged : Result::ExistingSignaturesNotPreserved;
         }
     }
 
@@ -275,7 +275,7 @@ PDFDocumentSigner::Result PDFDocumentSigner::signAttempt(const Parameters& param
     QByteArray writtenDocument = buffer.data();
     buffer.close();
 
-    if (!verifySignedDocument(writtenDocument, signatureField, isDocumentTimestamp))
+    if (!verifySignedDocument(writtenDocument, documentToBeSigned, signatureField, isDocumentTimestamp))
     {
         return Result::VerificationFailed;
     }
@@ -285,10 +285,13 @@ PDFDocumentSigner::Result PDFDocumentSigner::signAttempt(const Parameters& param
 }
 
 bool PDFDocumentSigner::verifySignedDocument(const QByteArray& signedDocument,
+                                             const PDFDocument& documentToBeSigned,
                                              PDFObjectReference signatureField,
                                              bool isDocumentTimestamp)
 {
+    // The document can have a password, which was already entered by the user
     PDFDocumentReader reader(nullptr, nullptr, true, false);
+    reader.setAuthorizedSecurityHandler(documentToBeSigned.getStorage().getSecurityHandler());
     PDFDocument document = reader.readFromBuffer(signedDocument);
 
     if (reader.getReadingResult() != PDFDocumentReader::Result::OK)
@@ -387,6 +390,9 @@ QString PDFDocumentSigner::getResultMessage(Result result)
 
         case Result::ExistingSignaturesNotPreserved:
             return tr("The document already contains digital signatures, which cannot be preserved, so the document was not signed.");
+
+        case Result::EncryptionChanged:
+            return tr("The encryption of the document was changed and the document already contains digital signatures. Save the document first and then sign the saved file. The present signatures will not be valid in the saved file.");
 
         default:
             Q_ASSERT(false);

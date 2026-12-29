@@ -23,6 +23,7 @@
 #include "pdfvisualcomparedialog.h"
 #include "pdfdocumentreader.h"
 #include "pdfdocumentwriter.h"
+#include "pdfexception.h"
 #include "pdfprogress.h"
 #include "pdfwidgetutils.h"
 
@@ -49,6 +50,7 @@
 #include <QCoreApplication>
 #include <QStandardPaths>
 
+#include <new>
 #include <numeric>
 
 namespace pdfviewer
@@ -507,7 +509,7 @@ void PDFVisualCompareDialog::startComparison()
     }
 
     const pdf::PDFVisualCompareSettings settings = getSettings();
-    const pdf::PDFVisualCompare::PagePairs pairs = pdf::PDFVisualCompare::createPagePairs(oldPages, newPages);
+    const pdf::PDFVisualCompare::PagePairs pairs = pdf::PDFVisualCompare::createPagePairs(&*m_oldDocument, &*m_newDocument, oldPages, newPages);
 
     pdf::PDFVisualCompareReport::Information information;
     information.oldDocumentName = getSource(m_oldRevision) == Source::OpenDocument ? QFileInfo(m_openFileName).fileName() : QFileInfo(getFileName(m_oldRevision)).fileName();
@@ -516,6 +518,7 @@ void PDFVisualCompareDialog::startComparison()
 
     m_cancelled = false;
     m_workerError.clear();
+    m_result = pdf::PDFVisualCompareResult();
     m_reportFileName = reportFileName;
 
     m_progress = new pdf::PDFProgress(this);
@@ -527,24 +530,40 @@ void PDFVisualCompareDialog::startComparison()
 
     m_thread = QThread::create([this, settings, pairs, information, reportFileName]()
     {
-        pdf::PDFVisualCompare compare(&*m_oldDocument, &*m_newDocument, settings);
-        compare.setOperationControl(this);
-        compare.setProgress(m_progress);
-
-        pdf::PDFVisualCompareReport report(settings, information);
-        m_result = compare.compare(pairs, [&report](const pdf::PDFVisualComparePageResult& page) { report.addPage(page); });
-
-        if (!m_result.isSuccess())
+        // An exception must not leave the thread, it would end the application
+        try
         {
-            return;
+            pdf::PDFVisualCompare compare(&*m_oldDocument, &*m_newDocument, settings);
+            compare.setOperationControl(this);
+            compare.setProgress(m_progress);
+
+            pdf::PDFVisualCompareReport report(settings, information);
+            m_result = compare.compare(pairs, [&report](const pdf::PDFVisualComparePageResult& page) { report.addPage(page); });
+
+            if (!m_result.isSuccess())
+            {
+                return;
+            }
+
+            pdf::PDFDocument reportDocument = report.build(m_result);
+            pdf::PDFDocumentWriter writer(nullptr);
+            pdf::PDFOperationResult writeResult = writer.write(reportFileName, &reportDocument, true);
+            if (!writeResult)
+            {
+                m_workerError = tr("Cannot write the report. %1").arg(writeResult.getErrorMessage());
+            }
         }
-
-        pdf::PDFDocument reportDocument = report.build(m_result);
-        pdf::PDFDocumentWriter writer(nullptr);
-        pdf::PDFOperationResult writeResult = writer.write(reportFileName, &reportDocument, true);
-        if (!writeResult)
+        catch (const std::bad_alloc&)
         {
-            m_workerError = tr("Cannot write the report. %1").arg(writeResult.getErrorMessage());
+            m_workerError = tr("Not enough memory to compare the sheets.");
+        }
+        catch (const pdf::PDFException& exception)
+        {
+            m_workerError = exception.getMessage();
+        }
+        catch (const std::exception& exception)
+        {
+            m_workerError = tr("The sheets can't be compared. %1").arg(QString::fromLocal8Bit(exception.what()));
         }
     });
     connect(m_thread, &QThread::finished, this, &PDFVisualCompareDialog::onThreadFinished, Qt::QueuedConnection);

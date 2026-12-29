@@ -47,8 +47,6 @@
 #include <QFontMetricsF>
 #include <QUuid>
 
-#include <QThread>
-
 #include <algorithm>
 #include <numeric>
 #include <map>
@@ -206,6 +204,25 @@ public:
             catalogBuilder.setEntry(PDFInplaceOrMemoryString(PDFRevisionChanges::BASELINES_KEY), PDFObject::createArray(std::move(arrayBuilder)));
         }
         builder->setObject(catalogReference, PDFObject::createDictionary(std::move(catalogBuilder)));
+    }
+
+    /// Creates the stream of the baseline
+    static PDFObject createBaselineStream(const PDFTakeoffBaseline& baseline)
+    {
+        QByteArray compressedData = PDFFlateDecodeFilter::compress(baseline.toJson());
+
+        PDFObjectFactory factory;
+        factory.beginDictionary();
+        factory.beginDictionaryItem("Filter");
+        factory << WrapName("FlateDecode");
+        factory.endDictionaryItem();
+        factory.beginDictionaryItem("Length");
+        factory << PDFInteger(compressedData.size());
+        factory.endDictionaryItem();
+        factory.endDictionary();
+
+        PDFDictionaryBuilder streamDictionary(*factory.takeObject().getDictionary());
+        return PDFObject::createStream(PDFStream(std::move(streamDictionary), std::move(compressedData)));
     }
 
     static QJsonArray propertiesToJson(const PDFTakeoffPropertyList& properties)
@@ -372,6 +389,58 @@ public:
     {
         return PDFMarkupsList::formatValue(value, unit);
     }
+};
+
+/// Keys of the rows of the comparison. Markups get their takeoff item often after the baseline
+/// (or lose it), so the quantity without an item belongs to the item of the same label, kind
+/// and unit of the other takeoff, if there is just one such item.
+class PDFRevisionRowKeys
+{
+public:
+    explicit PDFRevisionRowKeys(const PDFRevisionQuantities& previous, const PDFRevisionQuantities& current)
+    {
+        std::set<QString> currentItems;
+        for (const PDFRevisionQuantity& quantity : current)
+        {
+            if (!quantity.takeoffItemId.isEmpty())
+            {
+                currentItems.insert(quantity.takeoffItemId);
+                m_itemKeys[getLabelKey(quantity)].insert(quantity.getKey());
+            }
+        }
+        for (const PDFRevisionQuantity& quantity : previous)
+        {
+            // An item renamed since the baseline is paired by its identifier, its
+            // former label can be used by something else now
+            if (!quantity.takeoffItemId.isEmpty() && !currentItems.count(quantity.takeoffItemId))
+            {
+                m_itemKeys[getLabelKey(quantity)].insert(quantity.getKey());
+            }
+        }
+    }
+
+    QString getKey(const PDFRevisionQuantity& quantity) const
+    {
+        if (quantity.takeoffItemId.isEmpty())
+        {
+            auto it = m_itemKeys.find(quantity.getKey());
+            if (it != m_itemKeys.cend() && it->second.size() == 1)
+            {
+                return *it->second.cbegin();
+            }
+        }
+        return quantity.getKey();
+    }
+
+private:
+    static QString getLabelKey(PDFRevisionQuantity quantity)
+    {
+        quantity.takeoffItemId.clear();
+        return quantity.getKey();
+    }
+
+    /// Keys of the takeoff items by the key of the label
+    std::map<QString, std::set<QString>> m_itemKeys;
 };
 
 PDFReal PDFRevisionQuantity::getQuantity() const
@@ -713,7 +782,16 @@ PDFTakeoffBaseline PDFRevisionChanges::createBaseline(const PDFDocument* previou
 
     // Each comparison renders two sheets, they are processed in batches,
     // so only a few large images are in the memory at once
-    const size_t batchSize = size_t(qMax(1, QThread::idealThreadCount()));
+    PDFVisualCompareSettings compareSettings;
+    compareSettings.resolution = settings.resolution;
+    const PDFVisualCompare visualCompare(previousDocument, document, compareSettings);
+    PDFVisualCompare::PagePairs pagePairs;
+    for (const PDFSheetReplacePair& pair : pairs)
+    {
+        pagePairs.emplace_back(pair.pageIndex, pair.revisionPageIndex);
+    }
+
+    size_t batchSize = 0;
     for (size_t batchStart = 0; batchStart < pairs.size(); batchStart += batchSize)
     {
         if (PDFOperationControl::isOperationCancelled(operationControl))
@@ -721,7 +799,8 @@ PDFTakeoffBaseline PDFRevisionChanges::createBaseline(const PDFDocument* previou
             break;
         }
 
-        std::vector<size_t> indices(qMin(batchSize, pairs.size() - batchStart));
+        batchSize = visualCompare.getBatchSize(pagePairs, batchStart);
+        std::vector<size_t> indices(batchSize);
         std::iota(indices.begin(), indices.end(), batchStart);
         auto compareSheets = [&](size_t index)
         {
@@ -789,21 +868,7 @@ PDFTakeoffBaselines PDFRevisionChanges::getBaselines(const PDFDocument* document
 
 PDFObjectReference PDFRevisionChanges::addBaseline(PDFDocumentBuilder* builder, const PDFTakeoffBaseline& baseline)
 {
-    const QByteArray data = baseline.toJson();
-    QByteArray compressedData = PDFFlateDecodeFilter::compress(data);
-
-    PDFObjectFactory factory;
-    factory.beginDictionary();
-    factory.beginDictionaryItem("Filter");
-    factory << WrapName("FlateDecode");
-    factory.endDictionaryItem();
-    factory.beginDictionaryItem("Length");
-    factory << PDFInteger(compressedData.size());
-    factory.endDictionaryItem();
-    factory.endDictionary();
-
-    PDFDictionaryBuilder streamDictionary(*factory.takeObject().getDictionary());
-    const PDFObjectReference reference = builder->addObject(PDFObject::createStream(PDFStream(std::move(streamDictionary), std::move(compressedData))));
+    const PDFObjectReference reference = builder->addObject(PDFRevisionChangesHelper::createBaselineStream(baseline));
 
     std::vector<PDFObjectReference> references = PDFRevisionChangesHelper::getBaselineReferences(builder->getStorage());
     references.push_back(reference);
@@ -840,6 +905,47 @@ bool PDFRevisionChanges::removeBaseline(PDFDocumentBuilder* builder, const QStri
     return removed;
 }
 
+void PDFRevisionChanges::transformChangedAreas(PDFDocumentBuilder* builder, const std::map<PDFObjectReference, QTransform>& transforms)
+{
+    if (transforms.empty())
+    {
+        return;
+    }
+
+    const PDFObjectStorage* storage = builder->getStorage();
+    for (const PDFObjectReference& reference : PDFRevisionChangesHelper::getBaselineReferences(storage))
+    {
+        const PDFObject& object = storage->getObject(reference);
+        if (!object.isStream())
+        {
+            continue;
+        }
+
+        bool ok = false;
+        PDFTakeoffBaseline baseline = PDFTakeoffBaseline::fromJson(storage->getDecodedStream(object.getStream()), &ok);
+        bool changed = false;
+        for (PDFRevisionChangedSheet& sheet : baseline.sheets)
+        {
+            auto it = transforms.find(sheet.page);
+            if (it == transforms.cend())
+            {
+                continue;
+            }
+
+            for (QRectF& area : sheet.changedAreas)
+            {
+                area = it->second.mapRect(area);
+                changed = true;
+            }
+        }
+
+        if (ok && changed)
+        {
+            builder->setObject(reference, PDFRevisionChangesHelper::createBaselineStream(baseline));
+        }
+    }
+}
+
 PDFRevisionChangeRows PDFRevisionChanges::compare(const PDFRevisionQuantities& previous,
                                                   const PDFRevisionQuantities& current,
                                                   bool bySheet,
@@ -853,9 +959,11 @@ PDFRevisionChangeRows PDFRevisionChanges::compare(const PDFRevisionQuantities& p
     };
 
     std::map<QString, Accumulator> rows;
-    auto getKey = [bySheet](const PDFRevisionQuantity& quantity)
+    const PDFRevisionRowKeys rowKeys(previous, current);
+    auto getKey = [bySheet, &rowKeys](const PDFRevisionQuantity& quantity)
     {
-        return bySheet ? quantity.sheet + QChar('\n') + quantity.getKey() : quantity.getKey();
+        const QString key = rowKeys.getKey(quantity);
+        return bySheet ? quantity.sheet + QChar('\n') + key : key;
     };
 
     auto add = [&](const PDFRevisionQuantity& quantity, bool isCurrent)
@@ -867,6 +975,9 @@ PDFRevisionChangeRows PDFRevisionChanges::compare(const PDFRevisionQuantities& p
             row.sheet = bySheet ? quantity.sheet : QString();
             row.kind = quantity.kind;
             row.unit = quantity.getUnit();
+        }
+        if (row.takeoffItemId.isEmpty())
+        {
             row.takeoffItemId = quantity.takeoffItemId;
         }
 
@@ -1100,28 +1211,37 @@ void PDFRevisionChanges::priceRows(PDFRevisionComparison& comparison,
     const PDFEstimate previousEstimate = calculateEstimate(previous);
     const PDFEstimate currentEstimate = calculateEstimate(current);
 
-    auto getCost = [](const PDFEstimate& estimate, const PDFRevisionChangeRow& row)
+    // Each row is priced from its own quantities. The lines of an estimate have only the
+    // label, which can be the same for more rows (other units or takeoff items).
+    const PDFRevisionRowKeys rowKeys(previous, current);
+    auto calculateCosts = [&](const PDFRevisionQuantities& quantities)
     {
-        PDFReal cost = 0.0;
-        bool priced = false;
-        for (const PDFEstimateLine& line : estimate.lines)
+        std::map<QString, PDFRevisionQuantities> rowQuantities;
+        for (const PDFRevisionQuantity& quantity : quantities)
         {
-            if (line.priced && line.kind == row.kind && line.takeoffLabel.compare(row.label, Qt::CaseInsensitive) == 0)
+            rowQuantities[rowKeys.getKey(quantity)].push_back(quantity);
+        }
+
+        std::map<QString, PDFReal> costs;
+        for (const auto& [key, quantitiesOfRow] : rowQuantities)
+        {
+            for (const PDFEstimateLine& line : calculateEstimate(quantitiesOfRow).lines)
             {
-                cost += line.total;
-                priced = true;
+                if (line.priced)
+                {
+                    costs[key] += line.total;
+                }
             }
         }
-        return priced ? cost : qQNaN();
+        return costs;
     };
-
-    // Labels of the previous takeoff can differ (renamed item), so the previous
-    // estimate is searched by the label of the previous quantity
-    std::map<QString, QString> previousLabels;
-    for (const PDFRevisionQuantity& quantity : previous)
+    const std::map<QString, PDFReal> previousCosts = calculateCosts(previous);
+    const std::map<QString, PDFReal> currentCosts = calculateCosts(current);
+    auto getCost = [](const std::map<QString, PDFReal>& costs, const QString& key)
     {
-        previousLabels[quantity.getKey()] = quantity.label;
-    }
+        auto it = costs.find(key);
+        return it != costs.cend() ? it->second : qQNaN();
+    };
 
     for (PDFRevisionChangeRow& row : comparison.totals)
     {
@@ -1132,21 +1252,9 @@ void PDFRevisionChanges::priceRows(PDFRevisionComparison& comparison,
         keyQuantity.lengthUnit = row.unit;
         keyQuantity.areaUnit = row.unit;
 
-        PDFRevisionChangeRow previousRow = row;
-        auto it = previousLabels.find(keyQuantity.getKey());
-        if (it != previousLabels.cend())
-        {
-            previousRow.label = it->second;
-        }
-
-        if (row.status != PDFRevisionChangeRow::Status::Added)
-        {
-            row.previousCost = getCost(previousEstimate, previousRow);
-        }
-        if (row.status != PDFRevisionChangeRow::Status::Removed)
-        {
-            row.currentCost = getCost(currentEstimate, row);
-        }
+        const QString key = rowKeys.getKey(keyQuantity);
+        row.previousCost = getCost(previousCosts, key);
+        row.currentCost = getCost(currentCosts, key);
     }
 
     comparison.priced = true;

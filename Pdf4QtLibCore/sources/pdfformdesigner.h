@@ -197,6 +197,10 @@ class PDF4QTLIBCORESHARED_EXPORT PDFFormDesigner
 public:
     PDFFormDesigner() = delete;
 
+    /// Returns content of an appearance stream, which draws the background and the border of
+    /// the widget (entries MK and BS), or empty data, if it has none
+    static QByteArray createWidgetFrame(const PDFObjectStorage* storage, PDFObjectReference widget, PDFReal width, PDFReal height);
+
     /// Creates a new field with one widget. A radio button is added to an existing
     /// radio button group of the same name, if there is one. Returns the widget.
     /// \param builder Builder of the document
@@ -238,6 +242,10 @@ public:
     /// Returns fully qualified name of the field of the widget
     static QString getFieldName(const PDFObjectStorage* storage, PDFObjectReference widget);
 
+    /// Returns fully qualified name of a field with the given partial name, which has the same
+    /// parent as the field of the widget (the name itself, if the widget is not valid)
+    static QString getSiblingFieldName(const PDFObjectStorage* storage, PDFObjectReference widget, const QString& name);
+
     /// Returns a name, which is not used in the form, made of the prefix
     /// and of a number ("Text1", "Text2", ...)
     static QString getUniqueName(const PDFObjectStorage* storage, const QString& prefix);
@@ -250,7 +258,8 @@ public:
     static QStringList getRadioGroupExportValues(const PDFObjectStorage* storage, const QString& name);
 
     /// Returns true, if a field of the given name exists and it has another type
-    /// (so a new field can't use this name)
+    /// (so a new field can't use this name). If \p ignoredWidget is valid, then
+    /// the name is a partial name in the parent of its field.
     static bool isNameUsedByOtherType(const PDFObjectStorage* storage, const QString& name, PDFFormFieldDesign::Type type, PDFObjectReference ignoredWidget = PDFObjectReference());
 
 private:

@@ -29,6 +29,7 @@
 #include "pdfdocument.h"
 #include "pdfoperationcontrol.h"
 #include "pdfestimate.h"
+#include "pdfoutputfilecheck.h"
 
 #include <QDialog>
 
@@ -87,6 +88,9 @@ public:
 
     /// Baselines stored in the document
     const pdf::PDFTakeoffBaselines& getBaselines() const { return m_baselines; }
+
+    /// Sets the check of the file of the report (the open documents are not overwritten)
+    void setOutputFileCheck(PDFOutputFileCheck check) { m_outputFileCheck = std::move(check); }
 
     /// Selects the baseline with the identifier (stored, or of a compared file)
     bool selectBaseline(const QString& id);
@@ -147,6 +151,7 @@ private:
 
     pdf::PDFDrawWidgetProxy* m_proxy;
     QString m_title;
+    PDFOutputFileCheck m_outputFileCheck;
     const pdf::PDFDocument* m_document = nullptr;
     std::optional<pdf::PDFEstimateLibrary> m_estimateLibrary;
     pdf::PDFTakeoffBaselines m_baselines;
@@ -177,6 +182,7 @@ private:
     std::optional<pdf::PDFDocument> m_otherDocument;
     QString m_otherFileName;
     pdf::PDFTakeoffBaseline m_threadBaseline;
+    QString m_threadError;
     bool m_closeAfterCancel = false;
 };
 

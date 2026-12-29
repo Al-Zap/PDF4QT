@@ -2264,7 +2264,7 @@ void PDFTransparencyRenderer::performPathPainting(const QPainterPath& path, bool
         if (!lineDashPattern.isSolid())
         {
             stroker.setDashPattern(lineDashPattern.createForQPen(getGraphicState()->getLineWidth()));
-            stroker.setDashOffset(lineDashPattern.getDashOffset());
+            stroker.setDashOffset(lineDashPattern.getOffsetForQPen(getGraphicState()->getLineWidth()));
         }
         QPainterPath strokedPath = stroker.createStroke(path);
 
@@ -2444,6 +2444,11 @@ bool PDFTransparencyRenderer::performPathPaintingUsingShading(const QPainterPath
     });
 
     return true;
+}
+
+void PDFTransparencyRenderer::performPointPainting(const QPainterPath& path)
+{
+    performPathPainting(path, true, false, false, path.fillRule());
 }
 
 void PDFTransparencyRenderer::performFinishPathPainting()

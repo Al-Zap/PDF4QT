@@ -458,6 +458,19 @@ void FormFieldPropertiesDialog::updateDefaultItems()
         const QString exportValue = (m_itemsTable->item(row, 1) && !m_itemsTable->item(row, 1)->text().isEmpty()) ? m_itemsTable->item(row, 1)->text() : text;
         m_defaultItemCombo->addItem(text, exportValue);
     }
+
+    // Value, which is not in the options (typed by the user), is offered too, so it is not
+    // lost, when another property is changed
+    bool isOptionValue = m_design.value.isEmpty();
+    for (int i = 0; i < m_design.options.size() && !isOptionValue; ++i)
+    {
+        isOptionValue = m_design.getOptionExportValue(i) == m_design.value;
+    }
+    if (!isOptionValue && m_defaultItemCombo->findData(m_design.value) < 0)
+    {
+        m_defaultItemCombo->addItem(m_design.value, m_design.value);
+    }
+
     const int index = m_defaultItemCombo->findData(current);
     m_defaultItemCombo->setCurrentIndex(index >= 0 ? index : 0);
 }
@@ -479,6 +492,8 @@ void FormFieldPropertiesDialog::loadDesign()
     m_borderWidthSpin->setValue(qMax(0.25, d.borderWidth));
     m_borderStyleCombo->setCurrentIndex(qMax(0, m_borderStyleCombo->findData(int(d.borderStyle))));
     m_fontSizeSpin->setValue(d.fontSize);
+    m_loadedBorderWidth = m_borderWidthSpin->value();
+    m_loadedFontSize = m_fontSizeSpin->value();
     m_alignmentCombo->setCurrentIndex(qBound(0, d.alignment, 2));
 
     m_textValueEdit->setText(d.type == pdf::PDFFormFieldDesign::Type::Text ? d.value : QString());
@@ -570,10 +585,19 @@ pdf::PDFFormFieldDesign FormFieldPropertiesDialog::getDesign() const
 
     d.borderColor = getButtonColor(m_borderColorButton);
     d.backgroundColor = getButtonColor(m_backgroundColorButton);
-    d.textColor = getButtonColor(m_textColorButton);
-    d.borderWidth = m_borderWidthSpin->value();
+    if (d.textColor.isValid() || getButtonColor(m_textColorButton) != QColor(Qt::black))
+    {
+        d.textColor = getButtonColor(m_textColorButton);
+    }
+    if (m_borderWidthSpin->value() != m_loadedBorderWidth || (d.borderColor.isValid() && !m_design.borderColor.isValid()))
+    {
+        d.borderWidth = m_borderWidthSpin->value();
+    }
     d.borderStyle = pdf::PDFFormFieldDesign::BorderStyle(m_borderStyleCombo->currentData().toInt());
-    d.fontSize = m_fontSizeSpin->value();
+    if (m_fontSizeSpin->value() != m_loadedFontSize)
+    {
+        d.fontSize = m_fontSizeSpin->value();
+    }
     d.alignment = m_alignmentCombo->currentData().toInt();
 
     switch (d.type)
@@ -666,8 +690,9 @@ QString FormFieldPropertiesDialog::validate() const
 
     if (d.type == pdf::PDFFormFieldDesign::Type::RadioButton && (d.exportValue != m_design.exportValue || d.name != m_design.name || !m_widget.isValid()))
     {
-        QStringList exportValues = pdf::PDFFormDesigner::getRadioGroupExportValues(m_storage, d.name);
-        if (m_widget.isValid() && pdf::PDFFormDesigner::getFieldName(m_storage, m_widget) == d.name)
+        const QString groupName = pdf::PDFFormDesigner::getSiblingFieldName(m_storage, m_widget, d.name);
+        QStringList exportValues = pdf::PDFFormDesigner::getRadioGroupExportValues(m_storage, groupName);
+        if (m_widget.isValid() && pdf::PDFFormDesigner::getFieldName(m_storage, m_widget) == groupName)
         {
             // The button itself is not a collision
             exportValues.removeOne(m_design.exportValue);

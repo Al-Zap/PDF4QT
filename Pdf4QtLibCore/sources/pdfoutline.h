@@ -54,7 +54,16 @@ public:
 
     const PDFAction* getAction() const;
     PDFAction* getAction();
+
+    /// Sets the action, the object of the original action is removed
     void setAction(const PDFActionPtr& action);
+
+    /// Returns the object of the action, as it is written in the document (null, if the
+    /// action was not read from a document). Actions other than going to a destination
+    /// (web links, files, scripts...) are written back by it unchanged. References in the
+    /// object belong to the document, which the item was read from.
+    const PDFObject& getActionObject() const { return m_actionObject; }
+    void setActionObject(const PDFObject& actionObject) { m_actionObject = actionObject; }
 
     QColor getTextColor() const;
     void setTextColor(const QColor& textColor);
@@ -84,6 +93,7 @@ private:
     QString m_title;
     std::vector<QSharedPointer<PDFOutlineItem>> m_children;
     PDFActionPtr m_action;
+    PDFObject m_actionObject;
     PDFObjectReference m_structureElement;
     QColor m_textColor;
     bool m_fontItalics = false;

@@ -711,6 +711,23 @@ void MeasureTest::test_viewport_rotated_page()
     QCOMPARE(pdf::PDFViewport::getUserSpaceBoundingBox(QRectF(0, 0, 2592, 1728), page270, pdf::PageRotation::None), QRectF(0, 0, 2592, 1728));
     QCOMPARE(pdf::PDFViewport::getUserSpaceBoundingBox(QRectF(0, 0, 3000, 3000), page270, pdf::PageRotation::Rotate270), QRectF(0, 0, 3000, 3000));
 
+    // Boxes written into the file: only a box reaching out of the page, which would be
+    // taken for a box in the displayed orientation, is clipped to the page
+    QCOMPARE(pdf::PDFViewport::getStoredBoundingBox(QRectF(100, 100, 500, 500), page270, pdf::PageRotation::Rotate270), QRectF(100, 100, 500, 500));
+    QCOMPARE(pdf::PDFViewport::getStoredBoundingBox(QRectF(0, 0, 2592, 1728), page270, pdf::PageRotation::None), QRectF(0, 0, 2592, 1728));
+    QCOMPARE(pdf::PDFViewport::getStoredBoundingBox(QRectF(0, 0, 2592, 1728), page270, pdf::PageRotation::Rotate270), QRectF(0, 0, 1728, 1728));
+
+    // The page is turned: the boxes are converted to the user space of the page
+    pdf::PDFDocumentBuilder rotatedBuilder(&document);
+    pdf::PDFViewport::updateViewportsOfChangedPage(&rotatedBuilder, page, page270, pdf::PageRotation::Rotate270, page270, pdf::PageRotation::None);
+    rotatedBuilder.setPageRotation(page, pdf::PageRotation::None);
+    const pdf::PDFDocument turned = rotatedBuilder.build();
+    const std::vector<pdf::PDFViewport> turnedViewports = pdf::PDFViewport::parseViewports(&turned.getStorage(), turned.getCatalog()->getPage(0));
+    QCOMPARE(turnedViewports.size(), size_t(2));
+    QCOMPARE(turnedViewports[0].getName(), QString("Drawing"));
+    QCOMPARE(turnedViewports[0].getBoundingBox(), QRectF(0, 0, 1728, 2592));
+    QVERIFY(turnedViewports[0].getMeasure().isValid());
+    QCOMPARE(turnedViewports[1].getBoundingBox(), QRectF(0, 0, 1727, 2592));
 }
 
 QTEST_APPLESS_MAIN(MeasureTest)

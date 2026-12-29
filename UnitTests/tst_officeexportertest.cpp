@@ -32,6 +32,7 @@
 #include <QTemporaryDir>
 #include <QXmlStreamReader>
 
+#include <filesystem>
 #include <map>
 
 using namespace pdf;
@@ -401,9 +402,15 @@ void OfficeExporterTest::tableClipboard()
     QCOMPARE(PDFTableExport::createTsv(table), QString("TYPE\tDESCRIPTION\nA\tPole light <LED> & arm"));
 
     const QString html = PDFTableExport::createHtml(table);
-    QVERIFY(html.contains("<td>TYPE</td><td>DESCRIPTION</td>"));
+    QVERIFY(html.contains(">TYPE</td>"));
+    QVERIFY(html.contains(">DESCRIPTION</td>"));
     QVERIFY(html.contains("&lt;LED&gt; &amp; arm"));
     QCOMPARE(html.count("<tr>"), 2);
+
+    // Texts, which Excel would change to a number or a date, have the format of a text
+    const QString textHtml = PDFTableExport::createHtml({ { "007", "1-2", "1E5", "12", "$1,250.00", "" } });
+    const QString textCell = "<td style=\"mso-number-format:'\\@'\">";
+    QVERIFY(textHtml.contains(textCell + "007</td>" + textCell + "1-2</td>" + textCell + "1E5</td><td>12</td><td>$1,250.00</td><td></td>"));
 }
 
 void OfficeExporterTest::tableWorkbook()
@@ -690,6 +697,19 @@ void OfficeExporterTest::exportToFiles()
     QVERIFY(file.open(QFile::ReadOnly));
     QCOMPARE(readPackage(file.readAll()).count("xl/worksheets/sheet2.xml"), size_t(1));
     file.close();
+
+    // The old file is replaced at once by the complete new one, it is never truncated
+    // (another link of the old file keeps the old data)
+    const QString linkName = directory.filePath("link.xlsx");
+    std::error_code errorCode;
+    std::filesystem::create_hard_link(excelFile.toStdU16String(), linkName.toStdU16String(), errorCode);
+    if (!errorCode)
+    {
+        const qint64 oldSize = QFileInfo(excelFile).size();
+        QVERIFY(PDFXlsxExporter(settings).exportDocument(&document, { 1 }, excelFile));
+        QCOMPARE(QFileInfo(linkName).size(), oldSize);
+        QVERIFY(QFileInfo(excelFile).size() != oldSize);
+    }
 
     const QString powerPointFile = directory.filePath("document.pptx");
     result = PDFPptxExporter(settings).exportDocument(&document, { 1 }, powerPointFile);

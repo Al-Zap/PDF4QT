@@ -783,6 +783,7 @@ void LightingTools::showSubmittalPackage(const pdf::PDFSubmittalItems& items)
         }
         QDesktopServices::openUrl(QUrl::fromLocalFile(fileName));
     });
+    dialog.setOutputFileCheck([this](const QString& fileName, QWidget* parent) { return !m_dataExchange || m_dataExchange->checkOutputFileOfPlugin(fileName, true, parent); });
     dialog.exec();
 }
 

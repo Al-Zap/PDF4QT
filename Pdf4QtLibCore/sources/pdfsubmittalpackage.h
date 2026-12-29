@@ -188,7 +188,9 @@ public:
     /// are returned. The files are sorted in the natural order.
     /// \param type Fixture type
     /// \param files Paths of the files
-    static QStringList findFiles(const QString& type, const QStringList& files);
+    /// \param otherTypes Other types of the schedule. A file naming a longer type, which
+    ///        contains this type ("A-1" for the type "A"), belongs to the longer type.
+    static QStringList findFiles(const QString& type, const QStringList& files, const QStringList& otherTypes = QStringList());
 
     /// Returns the score of the match of the type in the file name (0 = no match,
     /// 1 = whole word, 2 = at the beginning of the name, 3 = after the word "TYPE")

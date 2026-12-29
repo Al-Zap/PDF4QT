@@ -34,12 +34,14 @@
 #include "pdfstreamfilters.h"
 #include "pdfoutline.h"
 #include "pdfaction.h"
+#include "pdfsheetreplace.h"
 
 #include <QPainter>
 #include <QThread>
 #include <QLocale>
 
 #include <algorithm>
+#include <cmath>
 #include <numeric>
 
 namespace pdf
@@ -407,6 +409,16 @@ size_t PDFVisualCompareResult::getChangedPageCount() const
     return size_t(std::count_if(pages.cbegin(), pages.cend(), [](const PDFVisualComparePageResult& page) { return page.hasChanges(); }));
 }
 
+size_t PDFVisualCompareResult::getFailedPageCount() const
+{
+    return size_t(std::count_if(pages.cbegin(), pages.cend(), [](const PDFVisualComparePageResult& page) { return !page.errorMessage.isEmpty(); }));
+}
+
+size_t PDFVisualCompareResult::getDifferentSizePageCount() const
+{
+    return size_t(std::count_if(pages.cbegin(), pages.cend(), [](const PDFVisualComparePageResult& page) { return page.isPageSizeDifferent; }));
+}
+
 /// Caches used to render the pages of a document
 struct PDFVisualCompare::Context
 {
@@ -506,6 +518,51 @@ PDFVisualCompare::PagePairs PDFVisualCompare::createPagePairs() const
     std::vector<PDFInteger> newPages(m_newDocument ? m_newDocument->getCatalog()->getPageCount() : 0);
     std::iota(oldPages.begin(), oldPages.end(), 0);
     std::iota(newPages.begin(), newPages.end(), 0);
+    return createPagePairs(m_oldDocument, m_newDocument, oldPages, newPages);
+}
+
+PDFVisualCompare::PagePairs PDFVisualCompare::createPagePairs(const PDFDocument* oldDocument,
+                                                              const PDFDocument* newDocument,
+                                                              const std::vector<PDFInteger>& oldPages,
+                                                              const std::vector<PDFInteger>& newPages)
+{
+    const PDFInteger oldPageCount = oldDocument ? PDFInteger(oldDocument->getCatalog()->getPageCount()) : 0;
+    const PDFInteger newPageCount = newDocument ? PDFInteger(newDocument->getCatalog()->getPageCount()) : 0;
+    const bool isAllSelected = PDFInteger(oldPages.size()) == oldPageCount && PDFInteger(newPages.size()) == newPageCount;
+
+    const PDFSheetReplacePairs namedPairs = isAllSelected ? PDFSheetReplace::createNamedPairs(oldDocument, newDocument) : PDFSheetReplacePairs();
+    if (!namedPairs.empty())
+    {
+        std::vector<PDFInteger> oldPageOfNewPage(newPageCount, -1);
+        std::vector<bool> isOldPageUsed(oldPageCount, false);
+        for (const PDFSheetReplacePair& pair : namedPairs)
+        {
+            oldPageOfNewPage[pair.revisionPageIndex] = pair.pageIndex;
+            isOldPageUsed[pair.pageIndex] = true;
+        }
+
+        // Order of the new document, removed sheets are at their place in the old document
+        PagePairs pairs;
+        PDFInteger nextOldPage = 0;
+        auto addRemovedPages = [&](PDFInteger endPage)
+        {
+            for (; nextOldPage < endPage; ++nextOldPage)
+            {
+                if (!isOldPageUsed[nextOldPage])
+                {
+                    pairs.emplace_back(nextOldPage, -1);
+                }
+            }
+        };
+        for (PDFInteger newPage = 0; newPage < newPageCount; ++newPage)
+        {
+            addRemovedPages(oldPageOfNewPage[newPage]);
+            pairs.emplace_back(oldPageOfNewPage[newPage], newPage);
+        }
+        addRemovedPages(oldPageCount);
+        return pairs;
+    }
+
     return createPagePairs(oldPages, newPages);
 }
 
@@ -1064,7 +1121,29 @@ qint64 PDFVisualCompare::estimateMemory(const PagePair& pair) const
         }
     }
 
-    return pixels * BYTES_PER_PIXEL;
+    // Grid of the cells grouping the changed pixels (a cell per pixel without the merge distance)
+    constexpr qint64 BYTES_PER_CELL = 36;
+    const qint64 cellSize = qMax(1, m_settings.toPixels(m_settings.mergeDistanceMM));
+    return pixels * BYTES_PER_PIXEL + pixels / (cellSize * cellSize) * BYTES_PER_CELL;
+}
+
+size_t PDFVisualCompare::getBatchSize(const PagePairs& pairs, size_t batchStart) const
+{
+    const size_t maximumBatchSize = size_t(qMax(1, QThread::idealThreadCount()));
+    size_t count = 0;
+    qint64 batchBytes = 0;
+    while (batchStart + count < pairs.size() && count < maximumBatchSize)
+    {
+        const qint64 pairBytes = estimateMemory(pairs[batchStart + count]);
+        if (count > 0 && batchBytes + pairBytes > m_settings.memoryBudget)
+        {
+            break;
+        }
+
+        batchBytes += pairBytes;
+        ++count;
+    }
+    return count;
 }
 
 PDFVisualComparePageResult PDFVisualCompare::comparePages(PDFInteger oldPageIndex, PDFInteger newPageIndex) const
@@ -1107,6 +1186,8 @@ PDFVisualComparePageResult PDFVisualCompare::comparePages(PDFInteger oldPageInde
     result.oldPageIndex = oldPageIndex;
     result.newPageIndex = newPageIndex;
     result.oldPageScale = scale;
+    result.isPageSizeDifferent = errorMessage.isEmpty() && !m_settings.scaleToFit && !oldSize.isEmpty() && !newSize.isEmpty() &&
+                                 (std::abs(oldSize.width() - newSize.width()) > 1.0 || std::abs(oldSize.height() - newSize.height()) > 1.0);
     result.errorMessage = errorMessage;
     return result;
 }
@@ -1127,7 +1208,6 @@ PDFVisualCompareResult PDFVisualCompare::compare(const PagePairs& pairs, const P
     // Pages are compared in batches, so only a few page images are in the memory. A batch
     // has at most one pair per core, and the images of its pairs fit into the memory budget
     // (36 x 24 inch sheets at 600 ppi need gigabytes per pair, so they are compared one by one).
-    const size_t maximumBatchSize = size_t(qMax(1, QThread::idealThreadCount()));
     size_t count = 0;
     for (size_t batchStart = 0; batchStart < pairs.size(); batchStart += count)
     {
@@ -1137,20 +1217,7 @@ PDFVisualCompareResult PDFVisualCompare::compare(const PagePairs& pairs, const P
             break;
         }
 
-        count = 0;
-        qint64 batchBytes = 0;
-        while (batchStart + count < pairs.size() && count < maximumBatchSize)
-        {
-            const qint64 pairBytes = estimateMemory(pairs[batchStart + count]);
-            if (count > 0 && batchBytes + pairBytes > m_settings.memoryBudget)
-            {
-                break;
-            }
-
-            batchBytes += pairBytes;
-            ++count;
-        }
-
+        count = getBatchSize(pairs, batchStart);
         std::vector<PDFVisualComparePageResult> batch(count);
         std::vector<size_t> indices(count);
         std::iota(indices.begin(), indices.end(), size_t(0));
@@ -1441,6 +1508,10 @@ PDFDocument PDFVisualCompareReport::build(const PDFVisualCompareResult& result)
             else
             {
                 status = PDFTranslationContext::tr("No changes");
+            }
+            if (page.isPageSizeDifferent)
+            {
+                status += PDFTranslationContext::tr(", other size");
             }
 
             painter->drawText(QRectF(columns[0], y - 11.0, columns[1] - columns[0] - 6.0, 14.0), Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine, getPageTitle(page));

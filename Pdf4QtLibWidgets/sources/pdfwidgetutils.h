@@ -68,6 +68,12 @@ public:
     /// \param widget Widget
     static void ignoreWheelWithoutFocus(QWidget* widget);
 
+    /// Returns the name (of a file, layer, folder...) as a text of a menu item or of a tab.
+    /// An ampersand would otherwise underline the next letter and disappear, so the
+    /// plans "E&S.pdf" were shown as "ES.pdf".
+    /// \param name Name given by the user
+    static QString getMenuText(const QString& name);
+
     /// Tells the user, that the file has been written, and offers to open it or to show
     /// its folder, so an export does not end without any answer.
     /// \param parent Parent widget of the message

@@ -136,6 +136,7 @@ private:
     void insertVariable(const QString& variable);
     void selectColor();
     void selectImage();
+    void loadWatermarkImage();
     void updateColorButton();
     void updateEnabledState();
     void loadSettings();
@@ -160,6 +161,7 @@ private:
     QString m_fileName;
     QColor m_color;
     QImage m_watermarkImage;
+    QString m_watermarkImageError;
     QImage m_previewImage;
     QImage m_detailImage;
     QTimer* m_previewTimer = nullptr;

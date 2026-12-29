@@ -466,15 +466,11 @@ std::vector<PDFObjectReference> PDFDocumentDataLoaderDecorator::readReferenceArr
 
         for (size_t i = 0; i < count; ++i)
         {
+            // Other items (for example null objects) are skipped, they must not hide valid references
             const PDFObject& referenceObject = array->getItem(i);
             if (referenceObject.isReference())
             {
                 result.push_back(referenceObject.getReference());
-            }
-            else
-            {
-                result.clear();
-                break;
             }
         }
 

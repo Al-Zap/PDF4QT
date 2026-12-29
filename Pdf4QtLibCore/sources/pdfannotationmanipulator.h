@@ -452,6 +452,13 @@ public:
     /// polyline with three points, the second point is the vertex of the angle)
     static bool isAngularMeasurement(const PDFAnnotation* annotation);
 
+    /// Updates the measured value displayed by the measurement annotation after its
+    /// geometry has been changed. Returns true, if the annotation has been modified.
+    /// \param builder Document builder
+    /// \param annotation Annotation with the new geometry
+    /// \param oldAnnotation Annotation before the change, it measures the same quantities
+    static bool updateMeasurement(PDFDocumentBuilder* builder, PDFObjectReference annotation, const PDFAnnotation* oldAnnotation);
+
 private:
     /// Reads a normalized rectangle from the dictionary
     static QRectF readRectangle(const PDFObjectStorage* storage, const PDFDictionary* dictionary, const char* key);
@@ -570,10 +577,6 @@ private:
     /// Returns the text of a measurement annotation with the measured values updated,
     /// or the unchanged text, if no measured value was recognized in it.
     static QString updateMeasurementText(const QString& text, bool isMeasureValid, const std::vector<MeasuredValue>& oldValues, const std::vector<MeasuredValue>& newValues);
-
-    /// Updates the measured value displayed by the measurement annotation after its
-    /// geometry has been changed. Returns true, if the annotation has been modified.
-    static bool updateMeasurement(PDFDocumentBuilder* builder, PDFObjectReference annotation, const PDFAnnotation* oldAnnotation);
 
     /// Recomputes the rectangle differences (entry RD), so the inner rectangle
     /// is transformed the same way as the annotation rectangle.

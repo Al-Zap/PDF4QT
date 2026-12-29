@@ -135,6 +135,12 @@ public:
     bool isValid() const { return m_destinationType != DestinationType::Invalid; }
     bool isNamedDestination() const { return m_destinationType == DestinationType::Named; }
 
+    /// Returns true, if the name of the named destination was read from a name object
+    /// (names in the Dests dictionary of the catalog, PDF 1.1) and not from a string
+    /// (names in the name tree). Other applications search only the place, which belongs
+    /// to the type of the object, so the type must be kept.
+    bool isNameObject() const { return m_isNameObject; }
+
 private:
     DestinationType m_destinationType = DestinationType::Invalid;
     PDFReal m_left = std::numeric_limits<PDFReal>::quiet_NaN();
@@ -143,6 +149,7 @@ private:
     PDFReal m_bottom = std::numeric_limits<PDFReal>::quiet_NaN();
     PDFReal m_zoom = std::numeric_limits<PDFReal>::quiet_NaN();
     QByteArray m_name;
+    bool m_isNameObject = false;
     PDFObjectReference m_pageReference;
     PDFInteger m_pageIndex = 0;
 };
@@ -676,7 +683,7 @@ private:
 };
 
 
-class PDFFormAction : public PDFAction
+class PDF4QTLIBCORESHARED_EXPORT PDFFormAction : public PDFAction
 {
 public:
     enum FieldScope
@@ -761,7 +768,7 @@ private:
     SubmitFlags m_flags = None;
 };
 
-class PDFActionResetForm : public PDFFormAction
+class PDF4QTLIBCORESHARED_EXPORT PDFActionResetForm : public PDFFormAction
 {
 public:
     enum ResetFlag

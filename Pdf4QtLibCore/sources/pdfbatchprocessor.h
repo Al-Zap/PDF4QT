@@ -362,6 +362,11 @@ public:
     /// name with a number ("name (2).pdf") added. Names in \p reserved are avoided too.
     static QString getUniqueFileName(const QString& fileName, const QStringList& reserved = QStringList());
 
+    /// Splits the images of the pages into groups, which are held in the memory at once.
+    /// Returns the counts of the images of the groups (in the order of the images), a group
+    /// needs at most \p memoryLimit bytes, unless it is a single larger image.
+    static std::vector<size_t> getImageGroups(const std::vector<QSize>& imageSizes, qint64 memoryLimit);
+
 private:
     struct Context;
 

@@ -171,8 +171,14 @@ public:
     /// Pairs the sheets of the documents. Sheets with the same sheet name (page label
     /// or bookmark, see \ref PDFMarkupsList::getSheetNames) are paired first, the other
     /// sheets are paired in their order. Sheets of the revision, which are not paired,
-    /// are not in the result.
+    /// are not in the result. A revision without sheet names is paired in the order with
+    /// a named set only when both have the same number of sheets.
     static PDFSheetReplacePairs createPairs(const PDFDocument* document, const PDFDocument* revision);
+
+    /// Pairs the sheets with the same sheet name, and the sheets without a name in their
+    /// order (if both documents have the same number of them). The result is empty, when the names do not pair most of the sheets of the
+    /// shorter document (the names can't be used to pair the documents).
+    static PDFSheetReplacePairs createNamedPairs(const PDFDocument* document, const PDFDocument* revision);
 
     /// Pairs the pages in the order of the lists (the shorter list determines the count)
     static PDFSheetReplacePairs createPairs(const std::vector<PDFInteger>& pages, const std::vector<PDFInteger>& revisionPages);

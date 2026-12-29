@@ -22,6 +22,7 @@
 
 
 #include "pdfpagestampdialog.h"
+#include "pdfdocumentcreator.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfrenderer.h"
 #include "pdffont.h"
@@ -32,6 +33,7 @@
 #include "pdfutils.h"
 #include "pdfwidgetutils.h"
 
+#include <QDir>
 #include <QLabel>
 #include <QTimer>
 #include <QEvent>
@@ -839,7 +841,7 @@ void PDFPageStampDialog::connectChanges()
     {
         connect(m_watermarkImageEdit, &QLineEdit::editingFinished, this, [this]()
         {
-            m_watermarkImage = QImageReader(m_watermarkImageEdit->text()).read();
+            loadWatermarkImage();
             schedulePreview();
         });
     }
@@ -876,9 +878,36 @@ void PDFPageStampDialog::selectImage()
     if (!fileName.isEmpty())
     {
         m_watermarkImageEdit->setText(fileName);
-        m_watermarkImage = QImageReader(fileName).read();
+        loadWatermarkImage();
         m_watermarkImageRadioButton->setChecked(true);
         schedulePreview();
+    }
+}
+
+void PDFPageStampDialog::loadWatermarkImage()
+{
+    const QString fileName = m_watermarkImageEdit->text();
+    if (!m_watermarkImage.isNull() && fileName == tr("(image of the sequence)"))
+    {
+        // Image of a step of the batch, there is no file
+        return;
+    }
+
+    m_watermarkImage = QImage();
+    m_watermarkImageError.clear();
+    if (fileName.isEmpty())
+    {
+        return;
+    }
+
+    // Photos of phones are rotated by their EXIF orientation
+    pdf::PDFDocumentCreator::raiseImageAllocationLimit();
+    QImageReader reader(fileName);
+    reader.setAutoTransform(true);
+    m_watermarkImage = reader.read();
+    if (m_watermarkImage.isNull())
+    {
+        m_watermarkImageError = tr("The image '%1' cannot be read. %2").arg(QDir::toNativeSeparators(fileName), reader.errorString());
     }
 }
 
@@ -1274,7 +1303,7 @@ void PDFPageStampDialog::loadSettings()
         m_watermarkImageEdit->setText(settings.value("imageFile").toString());
         if (settings.value("useImage", false).toBool() && !m_watermarkImageEdit->text().isEmpty())
         {
-            m_watermarkImage = QImageReader(m_watermarkImageEdit->text()).read();
+            loadWatermarkImage();
             m_watermarkImageRadioButton->setChecked(!m_watermarkImage.isNull());
         }
         m_rotationSpinBox->setValue(settings.value("rotation", m_rotationSpinBox->value()).toDouble());
@@ -1375,7 +1404,8 @@ void PDFPageStampDialog::accept()
         const pdf::PDFWatermarkSettings settings = getWatermarkSettings();
         if (settings.text.trimmed().isEmpty() && settings.image.isNull())
         {
-            QMessageBox::warning(this, windowTitle(), m_watermarkTextRadioButton->isChecked() ? tr("Enter a text of the watermark.") : tr("Select an image file of the watermark."));
+            const QString imageMessage = m_watermarkImageError.isEmpty() ? tr("Select an image file of the watermark.") : m_watermarkImageError;
+            QMessageBox::warning(this, windowTitle(), m_watermarkTextRadioButton->isChecked() ? tr("Enter a text of the watermark.") : imageMessage);
             return;
         }
     }
@@ -1480,6 +1510,7 @@ void PDFPageStampDialog::setWatermarkSettings(const pdf::PDFWatermarkSettings& s
     {
         const bool useImage = settings.text.isEmpty() && !settings.image.isNull();
         m_watermarkImage = settings.image;
+        m_watermarkImageError.clear();
         m_watermarkTextEdit->setPlainText(settings.text);
         m_watermarkImageEdit->setText(useImage ? tr("(image of the sequence)") : QString());
         m_watermarkTextRadioButton->setChecked(!useImage);

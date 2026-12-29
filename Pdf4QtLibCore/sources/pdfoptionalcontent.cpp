@@ -257,7 +257,7 @@ PDFOptionalContentGroup PDFOptionalContentGroup::create(const PDFDocument* docum
         }
     }
 
-    const PDFObject& usageDictionaryObject = dictionary->get("Usage");
+    const PDFObject& usageDictionaryObject = document->getObject(dictionary->get("Usage"));
     if (usageDictionaryObject.isDictionary())
     {
         const PDFDictionary* usageDictionary = usageDictionaryObject.getDictionary();
@@ -496,7 +496,13 @@ void PDFOptionalContentActivity::applyConfiguration(const PDFOptionalContentConf
 
                 const PDFOptionalContentGroup& optionalContentGroup = m_properties->getOptionalContentGroup(ocg);
                 const OCState newState = optionalContentGroup.getUsageState(usage);
-                setOCGState(ocg, newState);
+
+                // Group without the state for this usage keeps the state set by
+                // the previous steps, otherwise a hidden layer would be shown.
+                if (newState != OCState::Unknown)
+                {
+                    setOCGState(ocg, newState);
+                }
             }
         }
     }

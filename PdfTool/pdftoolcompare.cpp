@@ -209,7 +209,7 @@ int PDFToolCompare::execute(const PDFToolOptions& options)
     }
 
     pdf::PDFVisualCompare compare(&oldDocument, &newDocument, compareOptions.settings);
-    const pdf::PDFVisualCompare::PagePairs pairs = pdf::PDFVisualCompare::createPagePairs(oldPages, newPages);
+    const pdf::PDFVisualCompare::PagePairs pairs = pdf::PDFVisualCompare::createPagePairs(&oldDocument, &newDocument, oldPages, newPages);
 
     pdf::PDFVisualCompareReport::Information information;
     information.oldDocumentName = QFileInfo(options.diffFiles.front()).fileName();
@@ -270,6 +270,10 @@ int PDFToolCompare::execute(const PDFToolOptions& options)
         else if (page.hasChanges())
         {
             status = PDFToolTranslationContext::tr("Changed");
+        }
+        if (page.isPageSizeDifferent)
+        {
+            status += PDFToolTranslationContext::tr(", other page size");
         }
 
         const pdf::PDFReal pixelToPoint = 72.0 / compareOptions.settings.resolution;
@@ -332,6 +336,13 @@ int PDFToolCompare::execute(const PDFToolOptions& options)
             PDFConsole::writeError(PDFToolTranslationContext::tr("Failed to write document. %1").arg(writeResult.getErrorMessage()), options.outputCodec);
             return ErrorFailedWriteToFile;
         }
+    }
+
+    // Scripts must not take pages, which were not compared, for pages without changes
+    if (const size_t failedPageCount = result.getFailedPageCount())
+    {
+        PDFConsole::writeError(PDFToolTranslationContext::tr("%1 page pairs could not be compared.").arg(failedPageCount), options.outputCodec);
+        return ErrorUnknown;
     }
 
     return ExitSuccess;

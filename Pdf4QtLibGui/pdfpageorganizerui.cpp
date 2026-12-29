@@ -31,6 +31,7 @@
 #include "pdfdrawwidget.h"
 #include "pdfitemmodels.h"
 #include "pdfoptionalcontent.h"
+#include "pdfwidgetutils.h"
 
 #include <QAction>
 #include <QApplication>
@@ -80,8 +81,7 @@ PDFPageOrganizerUI::PDFPageOrganizerUI(pdf::PDFDrawWidgetProxy* proxy,
     m_proxy(proxy),
     m_thumbnailsView(thumbnailsView),
     m_thumbnailsModel(thumbnailsModel),
-    m_dialogParent(dialogParent),
-    m_lastDirectory(QDir::homePath())
+    m_dialogParent(dialogParent)
 {
     m_actions.resize(LastAction, nullptr);
 
@@ -192,10 +192,11 @@ std::vector<pdf::PDFInteger> PDFPageOrganizerUI::getSelectedPages() const
 
     if (pages.empty())
     {
-        std::vector<pdf::PDFInteger> currentPages = m_proxy->getWidget()->getDrawWidget()->getCurrentPages();
-        if (!currentPages.empty())
+        // The first of the visible pages can be just a strip at the edge of the view
+        const pdf::PDFInteger currentPage = m_proxy->getMostVisiblePage(m_proxy->getWidget()->getDrawWidget()->getWidget()->rect());
+        if (currentPage >= 0)
         {
-            pages.push_back(currentPages.front());
+            pages.push_back(currentPage);
         }
     }
 
@@ -456,7 +457,7 @@ void PDFPageOrganizerUI::fillFolderMenu(QMenu* menu)
     for (const pdf::PDFPageFolders::Folder& folder : folders)
     {
         const QString name = folder.name;
-        QAction* action = moveMenu->addAction(name);
+        QAction* action = moveMenu->addAction(pdf::PDFWidgetUtils::getMenuText(name));
         connect(action, &QAction::triggered, this, [this, name]() { moveSelectedPagesToFolder(name); });
     }
     if (!folders.empty())
@@ -491,7 +492,7 @@ void PDFPageOrganizerUI::fillFolderMenu(QMenu* menu)
     if (hasCurrentFolder)
     {
         menu->addSeparator();
-        QAction* renameAction = menu->addAction(tr("&Rename Folder \"%1\"...").arg(currentFolder));
+        QAction* renameAction = menu->addAction(tr("&Rename Folder \"%1\"...").arg(pdf::PDFWidgetUtils::getMenuText(currentFolder)));
         renameAction->setObjectName("actionPagesRenameFolder");
         renameAction->setEnabled(enabled);
         connect(renameAction, &QAction::triggered, this, [this, currentFolder]()
@@ -504,7 +505,7 @@ void PDFPageOrganizerUI::fillFolderMenu(QMenu* menu)
             }
         });
 
-        QAction* removeAction = menu->addAction(tr("Remo&ve Folder \"%1\"").arg(currentFolder));
+        QAction* removeAction = menu->addAction(tr("Remo&ve Folder \"%1\"").arg(pdf::PDFWidgetUtils::getMenuText(currentFolder)));
         removeAction->setObjectName("actionPagesRemoveFolder");
         removeAction->setToolTip(tr("Remove the folder, its sheets and their bookmarks stay"));
         removeAction->setEnabled(enabled);
@@ -678,6 +679,11 @@ void PDFPageOrganizerUI::onExtract()
     }
     m_lastDirectory = QFileInfo(fileName).absolutePath();
 
+    if (m_outputFileCheck && !m_outputFileCheck(fileName, true, m_dialogParent))
+    {
+        return;
+    }
+
     PDFPageOrganizerUIWaitCursor waitCursor;
     pdf::PDFDocument extractedDocument;
     if (checkResult(pdf::PDFPageOrganizer::extractPages(m_document, pages, &extractedDocument)))
@@ -728,6 +734,14 @@ void PDFPageOrganizerUI::onSplit()
     if (anyFileExists && QMessageBox::question(m_dialogParent, tr("Split Document"), tr("Some of the files already exist in the folder '%1'. Do you want to replace them?").arg(QDir::toNativeSeparators(directory.absolutePath()))) != QMessageBox::Yes)
     {
         return;
+    }
+
+    for (const QString& fileName : fileNames)
+    {
+        if (m_outputFileCheck && !m_outputFileCheck(fileName, true, m_dialogParent))
+        {
+            return;
+        }
     }
 
     {
@@ -856,7 +870,7 @@ QString PDFPageOrganizerUI::getDirectory() const
     }
 
     const QString fileName = getFileName();
-    return fileName.isEmpty() ? QString() : QFileInfo(fileName).absolutePath();
+    return fileName.isEmpty() ? QDir::homePath() : QFileInfo(fileName).absolutePath();
 }
 
 QString PDFPageOrganizerUI::getFileName() const

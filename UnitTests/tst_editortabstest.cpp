@@ -22,6 +22,7 @@
 
 #include "pdfeditortabwindow.h"
 #include "pdfrecentfilemanager.h"
+#include "pdfrecoverymanager.h"
 #include "pdflastviewkeeper.h"
 #include "pdfeditormainwindow.h"
 #include "pdfprogramcontroller.h"
@@ -41,6 +42,7 @@
 #include <QtTest>
 #include <QAction>
 #include <QCheckBox>
+#include <QCryptographicHash>
 #include <QFileInfo>
 #include <QLabel>
 #include <QTimer>
@@ -87,14 +89,19 @@ private slots:
     void documentsOpenInTabs();
     void tabsAreUnderTheRibbon();
     void titleShowsFileName();
+    void ampersandInFileName();
     void requestedDocumentsOpenInNewTabs();
     void documentsOpenedAtOnce();
     void windowClosedDuringReading();
     void changedFileIsReadAgain();
+    void replacedFileIsRefreshed();
     void outputFileIsChecked();
     void typedTextIsSaved();
+    void editedPageContentIsNotLost();
     void eachTabHasOwnPlugins();
     void closeActionClosesTab();
+    void closingBackgroundTabKeepsCurrentTab();
+    void closedBackgroundTabKeepsCurrentTab();
     void nextAndPreviousTab();
     void panelsStayOpenInOtherTabs();
     void windowClosesAllTabs();
@@ -105,6 +112,8 @@ private slots:
     void splitViewIsClosed();
     void recentFilesAreSavedAtOnce();
     void recentFilesArePinned();
+    void recoveryOfMovedDocumentIsNotForgotten();
+    void failedRecoveryCopyIsWrittenAgain();
     void documentOpensWhereItWasLeft_data();
     void documentOpensWhereItWasLeft();
     void placeOfBackgroundTabIsKept();
@@ -135,6 +144,9 @@ private:
     static void addAnnotation(pdfviewer::PDFEditorMainWindow* editor);
     static std::set<QAction*> getPluginActionsInRibbon(pdfviewer::PDFEditorMainWindow* editor);
     static QString writeDocument(const QString& fileName, int pageCount, QSizeF pageSize, QString title = QString(), bool displayTitle = false);
+
+    /// Writes a document with a text on its page
+    static void writeTextDocument(const QString& fileName);
 
     /// Answers the next message box by the button, returns its text, when it was shown
     static std::shared_ptr<QString> answerMessageBox(QMessageBox::StandardButton button);
@@ -391,6 +403,19 @@ void EditorTabsTest::titleShowsFileName()
     QVERIFY2(m_window->windowTitle().startsWith("Spec Sheet"), qPrintable(m_window->windowTitle()));
 }
 
+void EditorTabsTest::ampersandInFileName()
+{
+    // "E&S.pdf" was shown as "ES.pdf" with an underlined letter
+    const QString fileName = m_directory.filePath("E&S.pdf");
+    QFile::remove(fileName);
+    QVERIFY(QFile::copy(m_fileA, fileName));
+
+    createWindow();
+    openAndWait(fileName);
+    QCOMPARE(m_window->getTabWidget()->tabText(0), QString("E&&S.pdf"));
+    QVERIFY(m_window->windowTitle().contains("E&S.pdf"));
+}
+
 void EditorTabsTest::requestedDocumentsOpenInNewTabs()
 {
     createWindow();
@@ -503,6 +528,50 @@ void EditorTabsTest::changedFileIsReadAgain()
     QVERIFY(!programController->isDocumentModified());
 }
 
+void EditorTabsTest::replacedFileIsRefreshed()
+{
+    // The document is opened by a path, which differs from the path reported by the watcher
+    const QString fileName = writeDocument(m_directory.filePath("refreshed.pdf"), 2, QSizeF(595, 842));
+    createWindow();
+    openAndWait(m_directory.path() + "/./refreshed.pdf");
+    pdfviewer::PDFEditorMainWindow* editor = m_window->getCurrentEditor();
+    pdfviewer::PDFProgramController* programController = editor->getProgramController();
+    QTRY_VERIFY(programController->canClose());
+    auto getPageCount = [programController]() { return programController->getDocument()->getCatalog()->getPageCount(); };
+    QCOMPARE(getPageCount(), size_t(2));
+
+    QAction* refreshAction = editor->findChild<QAction*>("actionAutomaticDocumentRefresh");
+    QVERIFY(refreshAction);
+    if (!refreshAction->isChecked())
+    {
+        refreshAction->trigger();
+    }
+    QVERIFY(refreshAction->isChecked());
+
+    // A CAD program deletes the file and writes the new one later, each time the sheet is plotted
+    for (int pageCount : { 4, 6 })
+    {
+        QVERIFY(QFile::remove(fileName));
+        QTest::qWait(200);
+        QCOMPARE(getPageCount(), size_t(pageCount - 2));
+        QVERIFY(!writeDocument(fileName, pageCount, QSizeF(595, 842)).isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(getPageCount(), size_t(pageCount), 10000);
+        QVERIFY(!programController->isDocumentModified());
+    }
+
+    // The new file is renamed over the old one
+    for (int pageCount : { 7, 8 })
+    {
+        const QString temporaryFileName = writeDocument(m_directory.filePath("temporary.pdf"), pageCount, QSizeF(595, 842));
+        QVERIFY(QFile::remove(fileName));
+        QVERIFY(QFile::rename(temporaryFileName, fileName));
+        QTRY_COMPARE_WITH_TIMEOUT(getPageCount(), size_t(pageCount), 10000);
+    }
+
+    refreshAction->trigger();
+    QVERIFY(!refreshAction->isChecked());
+}
+
 void EditorTabsTest::outputFileIsChecked()
 {
     createWindow();
@@ -535,17 +604,88 @@ void EditorTabsTest::outputFileIsChecked()
     QVERIFY(message->contains("another tab"));
 }
 
+void EditorTabsTest::writeTextDocument(const QString& fileName)
+{
+    QPdfWriter writer(fileName);
+    writer.setResolution(72);
+    QPainter painter(&writer);
+    painter.setFont(QFont("Helvetica", 20));
+    painter.drawText(QPointF(72, 100), "Hello");
+}
+
+void EditorTabsTest::editedPageContentIsNotLost()
+{
+    const QString fileName = m_directory.filePath("content.pdf");
+    writeTextDocument(fileName);
+
+    createWindow();
+    openAndWait(m_fileA);
+    openAndWait(fileName);
+    pdfviewer::PDFEditorMainWindow* editor = m_window->getCurrentEditor();
+    pdfviewer::PDFProgramController* programController = editor->getProgramController();
+    QTRY_VERIFY(programController->canClose());
+
+    QAction* activateAction = nullptr;
+    QAction* clearAction = nullptr;
+    for (pdf::PDFPlugin* plugin : programController->getPlugins())
+    {
+        if (QAction* action = plugin->findChild<QAction*>("editortool_activateAction"))
+        {
+            activateAction = action;
+            clearAction = plugin->findChild<QAction*>("editortool_clearAction");
+        }
+    }
+
+    if (!activateAction)
+    {
+        QSKIP("The editor plugin is not built");
+    }
+    QVERIFY(clearAction);
+
+    // The editing itself changes nothing, no question appears when it ends
+    std::shared_ptr<QString> question = answerMessageBox(QMessageBox::Cancel);
+    QTRY_VERIFY(!programController->getPdfWidget()->getDrawWidget()->getCurrentPages().empty());
+    activateAction->trigger();
+    QVERIFY(activateAction->isChecked());
+    QTRY_VERIFY(clearAction->isEnabled());
+    QVERIFY(!programController->isDocumentModified());
+    activateAction->trigger();
+    QVERIFY(!activateAction->isChecked());
+    QVERIFY2(question->isEmpty(), qPrintable(*question));
+
+    // Edited content is an unsaved change, although it is not written into the document yet
+    activateAction->trigger();
+    QTRY_VERIFY(clearAction->isEnabled());
+    clearAction->trigger();
+    QVERIFY(programController->isDocumentModified());
+    QVERIFY(programController->hasUnsavedChanges());
+
+    // The tab is not closed without a question (the timer started above answers Cancel)
+    QVERIFY(!m_window->closeEditor(1));
+    QVERIFY2(question->contains("content.pdf"), qPrintable(*question));
+    QCOMPARE(m_window->getEditorCount(), 2);
+    QVERIFY(activateAction->isChecked());
+
+    // Save writes the edited content into the file, only one question is asked
+    question = answerMessageBox(QMessageBox::Save);
+    QVERIFY(m_window->closeEditor(1));
+    QVERIFY(question->contains("content.pdf"));
+    QCOMPARE(m_window->getEditorCount(), 1);
+
+    pdf::PDFDocumentReader reader(nullptr, nullptr, false, false);
+    const pdf::PDFDocument document = reader.readFromFile(fileName);
+    QCOMPARE(reader.getReadingResult(), pdf::PDFDocumentReader::Result::OK);
+    const pdf::PDFObject contents = document.getObject(document.getCatalog()->getPage(0)->getContents());
+    QVERIFY(contents.isStream());
+    const QByteArray content = document.getDecodedStream(contents.getStream());
+    QVERIFY2(!content.contains("Tj") && !content.contains("TJ"), content.constData());
+}
+
 void EditorTabsTest::typedTextIsSaved()
 {
     // Page with a text, which is edited, and a typewriter text
     const QString fileName = m_directory.filePath("text.pdf");
-    {
-        QPdfWriter writer(fileName);
-        writer.setResolution(72);
-        QPainter painter(&writer);
-        painter.setFont(QFont("Helvetica", 20));
-        painter.drawText(QPointF(72, 100), "Hello");
-    }
+    writeTextDocument(fileName);
 
     createWindow();
     openAndWait(fileName);
@@ -653,6 +793,69 @@ void EditorTabsTest::closeActionClosesTab()
     QVERIFY(m_window->closeEditor(0));
     QCOMPARE(m_window->getEditorCount(), 1);
     QVERIFY(!hasDocument(m_window->getCurrentEditor()));
+}
+
+void EditorTabsTest::closingBackgroundTabKeepsCurrentTab()
+{
+    createWindow();
+    openAndWait(m_fileA);
+    openAndWait(m_fileB);
+    openAndWait(m_fileC);
+    QCOMPARE(m_window->getEditorCount(), 3);
+    pdfviewer::PDFEditorMainWindow* editorA = m_window->getEditor(0);
+    pdfviewer::PDFEditorMainWindow* editorC = m_window->getEditor(2);
+    for (int i = 0; i < 3; ++i)
+    {
+        QTRY_VERIFY(m_window->getEditor(i)->getProgramController()->canClose());
+    }
+
+    // Cancelled closing of a tab in the background
+    m_window->getTabWidget()->setCurrentIndex(0);
+    addAnnotation(m_window->getEditor(1));
+    std::shared_ptr<QString> question = answerMessageBox(QMessageBox::Cancel);
+    QVERIFY(!m_window->closeEditor(1));
+    QVERIFY(question->contains("b.pdf"));
+    QCOMPARE(m_window->getEditorCount(), 3);
+    QCOMPARE(m_window->getCurrentEditor(), editorA);
+
+    // Closed tab in the background
+    question = answerMessageBox(QMessageBox::Discard);
+    QVERIFY(m_window->closeEditor(1));
+    QVERIFY(question->contains("b.pdf"));
+    QCOMPARE(m_window->getEditorCount(), 2);
+    QCOMPARE(m_window->getCurrentEditor(), editorA);
+
+    // The tab before the current one is closed
+    m_window->getTabWidget()->setCurrentIndex(1);
+    QVERIFY(m_window->closeEditor(0));
+    QCOMPARE(m_window->getEditorCount(), 1);
+    QCOMPARE(m_window->getCurrentEditor(), editorC);
+    QVERIFY(m_window->windowTitle().startsWith("c.pdf"));
+}
+
+void EditorTabsTest::closedBackgroundTabKeepsCurrentTab()
+{
+    createWindow();
+    openAndWait(m_fileA);
+    openAndWait(m_fileB);
+    openAndWait(m_fileC);
+    QCOMPARE(m_window->getEditorCount(), 3);
+
+    // The user works in the first document and closes the last one, then the middle one
+    m_window->getTabWidget()->setCurrentIndex(0);
+    pdfviewer::PDFEditorMainWindow* editor = m_window->getCurrentEditor();
+    QVERIFY(m_window->closeEditor(2));
+    QCOMPARE(m_window->getCurrentEditor(), editor);
+    QVERIFY(m_window->closeEditor(1));
+    QCOMPARE(m_window->getCurrentEditor(), editor);
+
+    // A tab before the current one
+    openAndWait(m_fileB);
+    openAndWait(m_fileC);
+    editor = m_window->getCurrentEditor();
+    QVERIFY(m_window->closeEditor(0));
+    QCOMPARE(m_window->getCurrentEditor(), editor);
+    QCOMPARE(m_window->getEditorCount(), 2);
 }
 
 void EditorTabsTest::nextAndPreviousTab()
@@ -1080,6 +1283,90 @@ void EditorTabsTest::recentFilesArePinned()
     QVERIFY(pdfviewer::PDFRecentFileManager::getActionText(10, "/x.pdf", true).startsWith("    x.pdf"));
     const QString longFolder = "/" + QString(80, 'f');
     QVERIFY(pdfviewer::PDFRecentFileManager::getActionText(0, longFolder + "/y.pdf", false).contains("..."));
+}
+
+void EditorTabsTest::recoveryOfMovedDocumentIsNotForgotten()
+{
+    pdfviewer::PDFRecoveryManager recoveryManager;
+    const QString movedFile = m_directory.filePath("moved.pdf");
+    auto removeCopies = qScopeGuard([&]()
+    {
+        recoveryManager.removeRecoveryCopy(movedFile);
+        recoveryManager.removeRecoveryCopy(m_fileA);
+        recoveryManager.removeRecoveryCopy(m_fileB);
+    });
+
+    // The application crashed with three edited documents, one of them was moved since
+    pdf::PDFDocumentBuilder builder;
+    builder.appendPage(QRectF(0, 0, 595, 842));
+    const pdf::PDFDocument document = builder.build();
+    QVERIFY(recoveryManager.writeRecoveryCopy(movedFile, QDateTime::currentDateTime(), &document));
+    QTest::qWait(20);
+    QVERIFY(recoveryManager.writeRecoveryCopy(m_fileB, QFileInfo(m_fileB).lastModified(), &document));
+    QTest::qWait(20);
+    QVERIFY(recoveryManager.writeRecoveryCopy(m_fileA, QFileInfo(m_fileA).lastModified(), &document));
+
+    // The newest copy is offered, the other existing document will be offered when it is opened
+    std::shared_ptr<QString> question = answerMessageBox(QMessageBox::Cancel);
+    createWindow();
+    QTRY_VERIFY(question->contains("a.pdf"));
+    QVERIFY2(question->contains("Recovered copies of 1 other"), qPrintable(*question));
+    QTRY_VERIFY(!QApplication::activeModalWidget());
+    QVERIFY(recoveryManager.findRecoveryItem(m_fileA)->offered);
+    QVERIFY(recoveryManager.findRecoveryItem(m_fileB)->offered);
+    QVERIFY(!recoveryManager.findRecoveryItem(movedFile)->offered);
+    m_window->close();
+    m_window.reset();
+
+    // The moved document can't be opened, its copy is offered by the next start
+    question = answerMessageBox(QMessageBox::Cancel);
+    createWindow();
+    QTRY_VERIFY(question->contains("moved.pdf"));
+    QVERIFY2(!question->contains("Recovered copies of"), qPrintable(*question));
+}
+
+void EditorTabsTest::failedRecoveryCopyIsWrittenAgain()
+{
+    createWindow();
+    openAndWait(m_fileB);
+    pdfviewer::PDFProgramController* programController = m_window->getCurrentEditor()->getProgramController();
+    QTRY_VERIFY(programController->canClose());
+
+    // The copy can't be written, a directory is in its place
+    QString normalizedFileName = QDir::cleanPath(QFileInfo(m_fileB).absoluteFilePath());
+#ifdef Q_OS_WIN
+    normalizedFileName = normalizedFileName.toLower();
+#endif
+    const QString baseName = QString::fromLatin1(QCryptographicHash::hash(normalizedFileName.toUtf8(), QCryptographicHash::Sha1).toHex().left(16));
+    QDir directory(pdfviewer::PDFRecoveryManager::getDefaultRecoveryDirectory());
+    QVERIFY(directory.mkpath(baseName + ".pdf"));
+
+    QTimer* recoveryTimer = nullptr;
+    for (QTimer* timer : programController->findChildren<QTimer*>())
+    {
+        if (timer->interval() == 30000)
+        {
+            recoveryTimer = timer;
+        }
+    }
+    QVERIFY(recoveryTimer);
+
+    addAnnotation(m_window->getCurrentEditor());
+    recoveryTimer->setInterval(50);
+    QTRY_VERIFY(directory.exists(baseName + ".lock"));
+    QTest::qWait(300);
+    QVERIFY(!directory.exists(baseName + ".ini"));
+
+    // The unchanged document is written again as soon as it is possible
+    QVERIFY(directory.rmdir(baseName + ".pdf"));
+    QTRY_VERIFY_WITH_TIMEOUT(directory.exists(baseName + ".ini"), 10000);
+    QVERIFY(QFileInfo(directory.filePath(baseName + ".pdf")).isFile());
+
+    // The written copy is not written again and again
+    QTest::qWait(300);
+    const QDateTime time = QFileInfo(directory.filePath(baseName + ".pdf")).lastModified();
+    QTest::qWait(300);
+    QCOMPARE(QFileInfo(directory.filePath(baseName + ".pdf")).lastModified(), time);
 }
 
 bool EditorTabsTest::isSamePlace(const ViewState& left, const ViewState& right)

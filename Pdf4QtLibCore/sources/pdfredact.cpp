@@ -516,6 +516,7 @@ public:
             if (!dashPattern.isEmpty())
             {
                 pen.setDashPattern(dashPattern);
+                pen.setDashOffset(state.getLineDashPattern().getOffsetForQPen(minimalWidth));
             }
         }
 
@@ -1493,7 +1494,7 @@ QRegularExpression PDFRedactSearch::createExpression(const Settings& settings, Q
 
         if (settings.wholeWords)
         {
-            pattern = QString(R"((?<![\w])(?:%1)(?![\w]))").arg(pattern);
+            pattern = PDFTextFlow::createWholeWordsExpression(pattern);
         }
     }
     else
@@ -1549,7 +1550,7 @@ PDFRedactSearch::Matches PDFRedactSearch::find(const PDFTextLayoutStorage& stora
         return matches;
     }
 
-    PDFFindResults results = storage.find(expression, PDFTextFlow::FlowFlags(PDFTextFlow::SeparateBlocks | PDFTextFlow::RemoveSoftHyphen));
+    PDFFindResults results = storage.find(expression, PDFTextFlow::FlowFlags(PDFTextFlow::SeparateBlocks | PDFTextFlow::RemoveSoftHyphen | PDFTextFlow::ExpandLigatures));
 
     PDFTextLayoutCache cache([&storage](PDFInteger pageIndex) { return storage.getTextLayout(pageIndex); });
 

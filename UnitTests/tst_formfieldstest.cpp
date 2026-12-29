@@ -95,6 +95,19 @@ private slots:
     void recoveryCopyOfferedAndCleanup();
     void comboBoxKeyboard_data();
     void comboBoxKeyboard();
+    void choiceExportValues_data();
+    void choiceExportValues();
+    void unchangedFieldIsNotWritten_data();
+    void unchangedFieldIsNotWritten();
+    void listBoxWithoutSpace();
+    void listBoxWithoutOptions();
+    void listBoxInvalidIndices();
+    void multilineText();
+    void frameIsKept_data();
+    void frameIsKept();
+    void rotatedTextAppearance();
+    void choiceAlignment();
+    void resetForm();
     void fillRealForm();
 };
 
@@ -557,6 +570,36 @@ public:
         return builder.build();
     }
 
+    /// Changes entries of the first widget of the document
+    /// \param document Document
+    /// \param entries Entries, null object removes the entry
+    static PDFDocument changeWidget(const PDFDocument& document, const std::vector<std::pair<const char*, PDFObject>>& entries)
+    {
+        PDFDocumentBuilder builder(&document);
+        const PDFObjectReference widget = document.getCatalog()->getPage(0)->getAnnotations().front();
+        PDFDictionaryBuilder dictionary(*document.getDictionaryFromObject(document.getObjectByReference(widget)));
+        for (const auto& [key, object] : entries)
+        {
+            dictionary.removeEntry(key);
+            if (!object.isNull())
+            {
+                dictionary.addEntry(PDFInplaceOrMemoryString(key), PDFObject(object));
+            }
+        }
+        builder.setObject(widget, PDFObject::createDictionary(std::move(dictionary)));
+        return builder.build();
+    }
+
+    static PDFObject createArray(const std::vector<PDFObject>& items)
+    {
+        PDFArrayBuilder builder;
+        for (const PDFObject& item : items)
+        {
+            builder.appendItem(PDFObject(item));
+        }
+        return PDFObject::createArray(std::move(builder));
+    }
+
     /// Saves the document to the memory and reads it again
     /// \param document Document
     /// \param[out] ok Document has been written and read
@@ -717,15 +760,34 @@ struct FormFixture
         return snapshot.items.empty() ? QPoint() : snapshot.items.front().pageToDeviceMatrix.map(pagePoint).toPoint();
     }
 
+    /// Returns the values of the field of the widget (one text, or an array of the texts)
+    QStringList values(PDFObjectReference reference) const
+    {
+        PDFDocumentDataLoaderDecorator loader(document.data());
+        const PDFObject& value = document->getObject(dictionary(reference)->get("V"));
+        if (value.isArray())
+        {
+            return loader.readTextStringList(value);
+        }
+        return value.isNull() ? QStringList() : QStringList(loader.readTextString(value, QString()));
+    }
+
+    /// Returns the stream of the normal appearance of the widget, or a null object
+    PDFObject normalStream(PDFObjectReference reference) const
+    {
+        const PDFDictionary* appearanceDictionary = document->getDictionaryFromObject(appearance(reference));
+        return appearanceDictionary ? document->getObject(appearanceDictionary->get("N")) : PDFObject();
+    }
+
     /// Clicks by the left mouse button to the page point
-    void click(const QPointF& pagePoint)
+    void click(const QPointF& pagePoint, Qt::KeyboardModifiers modifiers = Qt::NoModifier)
     {
         QWidget* target = widget.getDrawWidget()->getWidget();
         const QPoint position = device(pagePoint);
 
-        QMouseEvent press(QEvent::MouseButtonPress, position, target->mapToGlobal(position), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent press(QEvent::MouseButtonPress, position, target->mapToGlobal(position), Qt::LeftButton, Qt::LeftButton, modifiers);
         QCoreApplication::sendEvent(target, &press);
-        QMouseEvent release(QEvent::MouseButtonRelease, position, target->mapToGlobal(position), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease, position, target->mapToGlobal(position), Qt::LeftButton, Qt::NoButton, modifiers);
         QCoreApplication::sendEvent(target, &release);
     }
 
@@ -2083,6 +2145,292 @@ void FormFieldsTest::comboBoxKeyboard()
     QTest::keyClicks(target, "w");
     QTest::keyClick(target, Qt::Key_Return);
     QCOMPARE(fieldValue(), QString("World"));
+}
+
+void FormFieldsTest::choiceExportValues_data()
+{
+    QTest::addColumn<FormFieldsTestHelper::TextField>("textField");
+
+    QTest::newRow("combo box") << FormFieldsTestHelper::TextField::ComboBox;
+    QTest::newRow("list box") << FormFieldsTestHelper::TextField::ListBox;
+}
+
+void FormFieldsTest::choiceExportValues()
+{
+    QFETCH(FormFieldsTestHelper::TextField, textField);
+
+    // The value of the field is the export value of the option, its text is displayed
+    auto createString = [](const char* text) { return PDFObject::createString(QByteArray(text)); };
+    const PDFObject options = FormFieldsTestHelper::createArray({
+        FormFieldsTestHelper::createArray({ createString("H"), createString("Hello") }),
+        FormFieldsTestHelper::createArray({ createString("W"), createString("World") }) });
+    const PDFDocument document = FormFieldsTestHelper::createTextFieldDocument(textField, "/Tx BMC EMC", true);
+    FormFixture fixture(FormFieldsTestHelper::changeWidget(document, { { "Opt", options }, { "V", createString("H") } }));
+    QWidget* target = fixture.widget.getDrawWidget()->getWidget();
+    const PDFObjectReference widget = fixture.widgetReference();
+
+    const PDFFormFieldChoice* field = dynamic_cast<const PDFFormFieldChoice*>(fixture.forms.getFormFieldForWidget(widget));
+    QVERIFY(field);
+    QCOMPARE(field->findOption("H"), 0);
+    QCOMPARE(field->findOption("World"), 1);
+    QCOMPARE(field->findOption("Other"), -1);
+
+    // The field, which is only visited, keeps its value
+    QVERIFY(fixture.forms.focusNextPrevFormField(true));
+    fixture.forms.setFocusToEditor(nullptr);
+    QCOMPARE(fixture.values(widget), QStringList("H"));
+    QCOMPARE(fixture.modificationCount, 0);
+
+    // The export value of the selected option is written
+    QVERIFY(fixture.forms.focusNextPrevFormField(true));
+    QTest::keyClick(target, Qt::Key_Down);
+    fixture.forms.setFocusToEditor(nullptr);
+    QCOMPARE(fixture.values(widget), QStringList("W"));
+}
+
+void FormFieldsTest::unchangedFieldIsNotWritten_data()
+{
+    pendingChangesAppearance_data();
+}
+
+void FormFieldsTest::unchangedFieldIsNotWritten()
+{
+    QFETCH(FormFieldsTestHelper::TextField, textField);
+
+    // Tab through the field doesn't change the document
+    FormFixture fixture(FormFieldsTestHelper::createTextFieldDocument(textField, "/Tx BMC EMC", false));
+    const PDFObject oldAppearance = fixture.appearance(fixture.widgetReference());
+    QVERIFY(fixture.forms.focusNextPrevFormField(true));
+    fixture.forms.commitPendingChanges();
+    fixture.forms.setFocusToEditor(nullptr);
+    QCOMPARE(fixture.modificationCount, 0);
+    QVERIFY(fixture.appearance(fixture.widgetReference()) == oldAppearance);
+}
+
+void FormFieldsTest::listBoxWithoutSpace()
+{
+    // The list box is lower than one line of its text, the scrolling to the item must end
+    const PDFDocument document = FormFieldsTestHelper::createTextFieldDocument(FormFieldsTestHelper::TextField::ListBox, "/Tx BMC EMC", true);
+    PDFObjectFactory factory;
+    factory << QRectF(40, 80, 120, 6);
+    FormFixture fixture(FormFieldsTestHelper::changeWidget(document, { { "Rect", factory.takeObject() } }));
+    QWidget* target = fixture.widget.getDrawWidget()->getWidget();
+
+    QVERIFY(fixture.forms.focusNextPrevFormField(true));
+    QTest::keyClick(target, Qt::Key_Home);
+    QTest::keyClick(target, Qt::Key_End);
+    QTest::keyClick(target, Qt::Key_Up);
+    fixture.forms.setFocusToEditor(nullptr);
+    QCOMPARE(fixture.values(fixture.widgetReference()), QStringList("Hello"));
+}
+
+void FormFieldsTest::listBoxWithoutOptions()
+{
+    const PDFDocument document = FormFieldsTestHelper::createTextFieldDocument(FormFieldsTestHelper::TextField::ListBox, "/Tx BMC EMC", true);
+    FormFixture fixture(FormFieldsTestHelper::changeWidget(document, { { "Opt", PDFObject() } }));
+    QWidget* target = fixture.widget.getDrawWidget()->getWidget();
+
+    fixture.click(FormFieldsTestHelper::TEXT_FIELD.center());
+    fixture.click(FormFieldsTestHelper::TEXT_FIELD.center(), Qt::ControlModifier);
+    for (const Qt::Key key : { Qt::Key_Home, Qt::Key_End, Qt::Key_Up, Qt::Key_Down, Qt::Key_PageDown, Qt::Key_Space })
+    {
+        QTest::keyClick(target, key);
+    }
+    fixture.forms.setFocusToEditor(nullptr);
+    QCOMPARE(fixture.values(fixture.widgetReference()), QStringList("World"));
+}
+
+void FormFieldsTest::listBoxInvalidIndices()
+{
+    // The selection has indices, which are not in the options, and there is a free
+    // space below the last option
+    const PDFDocument document = FormFieldsTestHelper::createTextFieldDocument(FormFieldsTestHelper::TextField::ListBox, "/Tx BMC EMC", true);
+    PDFObjectFactory factory;
+    factory << QRectF(40, 40, 120, 120);
+    const PDFObject indices = FormFieldsTestHelper::createArray({ PDFObject::createInteger(-1), PDFObject::createInteger(1), PDFObject::createInteger(7) });
+    FormFixture fixture(FormFieldsTestHelper::changeWidget(document, { { "Rect", factory.takeObject() }, { "I", indices }, { "Ff", PDFObject::createInteger(PDFFormField::MultiSelect) } }));
+    const PDFObjectReference widget = fixture.widgetReference();
+
+    // Ctrl + click below the options changes nothing
+    QVERIFY(fixture.forms.focusNextPrevFormField(true));
+    fixture.click(QPointF(100, 45), Qt::ControlModifier);
+    fixture.forms.setFocusToEditor(nullptr);
+    QCOMPARE(fixture.values(widget), QStringList("World"));
+    QCOMPARE(fixture.modificationCount, 0);
+
+    // Ctrl + click adds the option to the selection
+    QVERIFY(fixture.forms.focusNextPrevFormField(true));
+    fixture.click(QPointF(100, 150), Qt::ControlModifier);
+    fixture.forms.setFocusToEditor(nullptr);
+    QCOMPARE(fixture.values(widget), QStringList({ "Hello", "World" }));
+}
+
+void FormFieldsTest::multilineText()
+{
+    PDFFormFieldValueHistory::clear();
+
+    // Automatic size of the text of a multi-line field, whose lines are written by the user
+    const PDFDocument document = FormFieldsTestHelper::createTextFieldDocument(FormFieldsTestHelper::TextField::TextBox, "/Tx BMC EMC", false, "0 g /Helv 0 Tf");
+    FormFixture fixture(FormFieldsTestHelper::changeWidget(document, { { "V", PDFObject() }, { "Ff", PDFObject::createInteger(PDFFormField::Multiline) } }));
+    QWidget* target = fixture.widget.getDrawWidget()->getWidget();
+    const PDFObjectReference widget = fixture.widgetReference();
+
+    fixture.click(FormFieldsTestHelper::TEXT_FIELD.center());
+    QTest::keyClicks(target, "First");
+    QTest::keyClick(target, Qt::Key_Return);
+    QTest::keyClicks(target, "Second");
+    fixture.forms.setFocusToEditor(nullptr);
+
+    // Line separator of Qt is unknown to other applications
+    QCOMPARE(fixture.values(widget), QStringList("First\rSecond"));
+
+    const PDFObject normal = fixture.normalStream(widget);
+    QVERIFY(normal.isStream());
+    const QByteArray content = fixture.document->getDecodedStream(normal.getStream());
+    QVERIFY2(content.contains("(First) Tj") && content.contains("(Second) Tj"), content.constData());
+
+    const QRegularExpressionMatch match = QRegularExpression("/Helv ([0-9.]+) Tf").match(QString::fromLatin1(content));
+    QVERIFY(match.hasMatch());
+    QVERIFY(match.captured(1).toDouble() > 4.0);
+    QVERIFY(match.captured(1).toDouble() <= 12.0);
+
+    // The text written with the line breaks is not changed by a visit of the field
+    const int modificationCount = fixture.modificationCount;
+    QVERIFY(fixture.forms.focusNextPrevFormField(true));
+    fixture.forms.setFocusToEditor(nullptr);
+    QCOMPARE(fixture.modificationCount, modificationCount);
+}
+
+void FormFieldsTest::frameIsKept_data()
+{
+    QTest::addColumn<FormFieldsTestHelper::TextField>("textField");
+
+    QTest::newRow("text box") << FormFieldsTestHelper::TextField::TextBox;
+    QTest::newRow("combo box") << FormFieldsTestHelper::TextField::ComboBox;
+}
+
+void FormFieldsTest::frameIsKept()
+{
+    QFETCH(FormFieldsTestHelper::TextField, textField);
+
+    // Background and border of the widget are in the new appearance stream of the filled field
+    PDFObjectFactory factory;
+    factory.beginDictionary();
+    factory.beginDictionaryItem("BG");
+    factory << std::vector<PDFReal>{ 1.0, 1.0, 0.0 };
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("BC");
+    factory << std::vector<PDFReal>{ 1.0, 0.0, 0.0 };
+    factory.endDictionaryItem();
+    factory.endDictionary();
+    const PDFObject characteristics = factory.takeObject();
+    factory.beginDictionary();
+    factory.beginDictionaryItem("W");
+    factory << PDFInteger(4);
+    factory.endDictionaryItem();
+    factory.endDictionary();
+    const PDFObject borderStyle = factory.takeObject();
+
+    const PDFDocument document = FormFieldsTestHelper::createTextFieldDocument(textField, "/Tx BMC EMC", false);
+    FormFixture fixture(FormFieldsTestHelper::changeWidget(document, { { "MK", characteristics }, { "BS", borderStyle } }));
+    QWidget* target = fixture.widget.getDrawWidget()->getWidget();
+
+    QVERIFY(fixture.forms.focusNextPrevFormField(true));
+    if (textField == FormFieldsTestHelper::TextField::TextBox)
+    {
+        QTest::keyClick(target, Qt::Key_A, Qt::ControlModifier);
+        QTest::keyClicks(target, "Abc");
+    }
+    else
+    {
+        QTest::keyClick(target, Qt::Key_Down);
+    }
+    fixture.forms.setFocusToEditor(nullptr);
+    QVERIFY(fixture.modificationCount > 0);
+
+    // Text is at the left side of the field
+    const QRectF rectangle = FormFieldsTestHelper::TEXT_FIELD;
+    const QColor background = fixture.color(QPointF(rectangle.right() - 15, rectangle.center().y()));
+    QVERIFY2(background.red() > 200 && background.green() > 200 && background.blue() < 80, qPrintable(background.name()));
+    const QColor border = fixture.color(QPointF(rectangle.right() - 2, rectangle.center().y()));
+    QVERIFY2(border.red() > 200 && border.green() < 80 && border.blue() < 80, qPrintable(border.name()));
+    QVERIFY(fixture.hasDarkPixels(rectangle));
+}
+
+void FormFieldsTest::rotatedTextAppearance()
+{
+    PDFObjectFactory factory;
+    factory.beginDictionary();
+    factory.beginDictionaryItem("R");
+    factory << PDFInteger(90);
+    factory.endDictionaryItem();
+    factory.endDictionary();
+    const PDFDocument document = FormFieldsTestHelper::createTextFieldDocument(FormFieldsTestHelper::TextField::TextBox, "/Tx BMC EMC", false);
+    FormFixture fixture(FormFieldsTestHelper::changeWidget(document, { { "MK", factory.takeObject() } }));
+    QWidget* target = fixture.widget.getDrawWidget()->getWidget();
+
+    QVERIFY(fixture.forms.focusNextPrevFormField(true));
+    QTest::keyClick(target, Qt::Key_A, Qt::ControlModifier);
+    QTest::keyClicks(target, "Hi");
+    fixture.forms.setFocusToEditor(nullptr);
+
+    // The text is laid out in the upright rectangle, which is turned by the matrix
+    const PDFObject normal = fixture.normalStream(fixture.widgetReference());
+    QVERIFY(normal.isStream());
+    PDFDocumentDataLoaderDecorator loader(fixture.document.data());
+    const PDFDictionary* dictionary = normal.getStream()->getDictionary();
+    const QRectF boundingBox = loader.readRectangle(dictionary->get("BBox"), QRectF());
+    const QTransform matrix = loader.readMatrixFromDictionary(dictionary, "Matrix", QTransform());
+    QCOMPARE(boundingBox.size(), FormFieldsTestHelper::TEXT_FIELD.size().transposed());
+    QCOMPARE(matrix.mapRect(boundingBox).size(), FormFieldsTestHelper::TEXT_FIELD.size());
+    QCOMPARE(matrix.map(QPointF(1, 0)) - matrix.map(QPointF(0, 0)), QPointF(0, 1));
+}
+
+void FormFieldsTest::choiceAlignment()
+{
+    // The text is small, because Qt draws each letter as a wide box, when no fonts are
+    // installed (offscreen platform on Windows), and a larger text would fill the field
+    const PDFDocument document = FormFieldsTestHelper::createTextFieldDocument(FormFieldsTestHelper::TextField::ComboBox, "/Tx BMC EMC", true, "0 g /Helv 8 Tf");
+    const QRectF leftSide(44, 85, 40, 30);
+    const QRectF rightSide(116, 85, 40, 30);
+
+    FormFixture leftField{ PDFDocument(document) };
+    QVERIFY(leftField.hasDarkPixels(leftSide));
+    QVERIFY(!leftField.hasDarkPixels(rightSide));
+
+    FormFixture rightField(FormFieldsTestHelper::changeWidget(document, { { "Q", PDFObject::createInteger(2) } }));
+    QVERIFY(!rightField.hasDarkPixels(leftSide));
+    QVERIFY(rightField.hasDarkPixels(rightSide));
+}
+
+void FormFieldsTest::resetForm()
+{
+    // Default value of a check box is a name
+    {
+        FormFixture fixture(FormFieldsTestHelper::createCheckBoxDocument(FormFieldsTestHelper::Appearance::Complete, "Checked", "Off", "Checked", "Off"));
+        const PDFActionResetForm action(PDFFormAction::FieldScope::All, PDFFormAction::FieldList(), PDFActionResetForm::None);
+        fixture.forms.performResetAction(&action);
+        QVERIFY(fixture.hasName(fixture.widgetReference(), "V", "Checked"));
+        QVERIFY(fixture.hasName(fixture.widgetReference(), "AS", "Checked"));
+    }
+
+    // Field, which is not terminal, means all its descendants
+    const PDFDocument document = FormFieldsTestHelper::changeWidget(FormFieldsTestHelper::createTextFieldDocument(FormFieldsTestHelper::TextField::TextBox, "/Tx BMC EMC", false, "0 g /Helv 20 Tf", 2),
+                                                                    { { "DV", PDFObject::createString(QByteArray("Default")) } });
+    PDFFormAction::FieldList fieldList;
+    fieldList.qualifiedNames = QStringList("Parent1");
+    {
+        FormFixture fixture{ PDFDocument(document) };
+        const PDFActionResetForm action(PDFFormAction::FieldScope::Exclude, fieldList, PDFActionResetForm::IncludeExclude);
+        fixture.forms.performResetAction(&action);
+        QCOMPARE(fixture.values(fixture.widgetReference()), QStringList("Hello"));
+    }
+    {
+        FormFixture fixture{ PDFDocument(document) };
+        const PDFActionResetForm action(PDFFormAction::FieldScope::Include, fieldList, PDFActionResetForm::None);
+        fixture.forms.performResetAction(&action);
+        QCOMPARE(fixture.values(fixture.widgetReference()), QStringList("Default"));
+    }
 }
 
 void FormFieldsTest::fillRealForm()

@@ -97,7 +97,7 @@ QPen PDFPainterHelper::createPenFromState(const PDFPageContentProcessorState* gr
         {
             pen.setStyle(Qt::CustomDashLine);
             pen.setDashPattern(lineDashPattern.createForQPen(pen.widthF()));
-            pen.setDashOffset(lineDashPattern.getDashOffset());
+            pen.setDashOffset(lineDashPattern.getOffsetForQPen(pen.widthF()));
         }
 
         return pen;
@@ -159,7 +159,7 @@ void PDFPainterHelper::applyPenToGraphicState(PDFPageContentProcessorState* grap
             }
 
             lineDashPattern.setDashArray(std::move(dashArray));
-            lineDashPattern.setDashOffset(pen.dashOffset());
+            lineDashPattern.setDashOffset(penWidth > 0.0 ? pen.dashOffset() * penWidth : pen.dashOffset());
             graphicState->setLineDashPattern(std::move(lineDashPattern));
         }
     }

@@ -23,6 +23,7 @@
 #include "pdfdocumentbuilder.h"
 #include "pdfdocumentreader.h"
 #include "pdfdocumentwriter.h"
+#include "pdfparser.h"
 
 #include <QtTest>
 #include <QBuffer>
@@ -42,6 +43,9 @@ private slots:
     void modifierWithoutChange();
     void smallNumbersKeepPrecision_data();
     void smallNumbersKeepPrecision();
+    void specialCharactersAreEscaped();
+    void stringsWithEndOfLine_data();
+    void stringsWithEndOfLine();
 
 private:
     static QByteArray write(const PDFDocument& document);
@@ -340,6 +344,23 @@ void DocumentWriterTest::modifierWithoutChange()
     }
 }
 
+void DocumentWriterTest::specialCharactersAreEscaped()
+{
+    // Other applications read a carriage return in a literal string as a line feed
+    const QByteArray text("\xFE\xFF\x01\x0D", 4);
+    const QByteArray writtenText = pdf::PDFDocumentWriter::getSerializedObject(pdf::PDFObject::createString(text));
+    QVERIFY(!writtenText.contains('\r'));
+    QCOMPARE(writtenText, QByteArray("<feff010d> "));
+    QCOMPARE(pdf::PDFDocumentWriter::getSerializedObject(pdf::PDFObject::createString("one\ntwo")), QByteArray("(one\ntwo) "));
+
+    // Number sign of a name would start a hexadecimal code
+    const QByteArray writtenName = pdf::PDFDocumentWriter::getSerializedObject(pdf::PDFObject::createName("Layer #41"));
+    QCOMPARE(writtenName, QByteArray("/Layer#20#2341 "));
+
+    pdf::PDFParser parser(writtenName, nullptr, pdf::PDFParser::None);
+    QCOMPARE(parser.getObject().getString(), QByteArray("Layer #41"));
+}
+
 void DocumentWriterTest::smallNumbersKeepPrecision_data()
 {
     QTest::addColumn<double>("value");
@@ -374,6 +395,30 @@ void DocumentWriterTest::smallNumbersKeepPrecision()
     const PDFObject object = readDocument.getObjectByReference(reference);
     QVERIFY(object.isReal());
     QVERIFY(qAbs(object.getReal() - value) <= qMax(qAbs(value) * 1e-8, 1e-10));
+}
+
+void DocumentWriterTest::stringsWithEndOfLine_data()
+{
+    QTest::addColumn<QByteArray>("value");
+
+    // An encrypted string contains any bytes, a reader reads an end of line as LF
+    QTest::newRow("CR") << QByteArray("a\rb");
+    QTest::newRow("CRLF") << QByteArray("a\r\nb");
+    QTest::newRow("CR at the end") << QByteArray("ab\r");
+}
+
+void DocumentWriterTest::stringsWithEndOfLine()
+{
+    QFETCH(QByteArray, value);
+
+    PDFDocumentBuilder builder;
+    builder.appendPage(QRectF(0, 0, 100, 100));
+    const PDFObjectReference reference = builder.addObject(PDFObject::createString(value));
+    const QByteArray data = write(builder.build());
+
+    QVERIFY(!data.contains("(" + value + ")"));
+    QVERIFY(data.contains("<" + value.toHex() + ">"));
+    QCOMPARE(read(data).getObjectByReference(reference).getString(), value);
 }
 
 QTEST_APPLESS_MAIN(DocumentWriterTest)
