@@ -83,6 +83,8 @@ private slots:
     void json();
     void noChanges();
     void overrides();
+    void takeoffChangedAfterQuantity();
+    void mergeChanges();
     void laborFollowsItem();
     void laborFollowsStateOfItem();
     void laborInSellPrice();
@@ -472,6 +474,143 @@ void EstimateWorksheetTest::overrides()
     worksheet.getOverride(original.rows[pole].key).quantity = qQNaN();
     worksheet.removeEmptyOverrides();
     QCOMPARE(worksheet.overrides.size(), size_t(3));
+}
+
+void EstimateWorksheetTest::takeoffChangedAfterQuantity()
+{
+    const PDFEstimateLibrary library = createLibrary();
+    PDFEstimate estimate = createEstimate(library);
+    pdfviewer::PDFEstimateWorksheetDialog dialog(estimate, PDFEstimateWorksheet(), library, nullptr);
+    const int pole = findRow(dialog.getResult(), "Pole, 20 ft");
+    QVERIFY(pole >= 0);
+    dialog.setQuantity(pole, 5.0);
+    QVERIFY(dialog.getResult().changedTakeoffItems.isEmpty());
+
+    // The quantity of the takeoff, for which the quantity was typed, is kept in the job
+    PDFEstimateWorksheet worksheet = PDFEstimateWorksheet::fromJson(dialog.getWorksheet().toJson());
+    QVERIFY(worksheet == dialog.getWorksheet());
+    QCOMPARE(worksheet.overrides.size(), size_t(1));
+    QCOMPARE(worksheet.overrides[0].takeoffQuantity, 4.0);
+
+    // The plan has more poles now, the check of the quote says it
+    estimate.lines[dialog.getResult().rows[pole].estimateLineIndex].quantity = 9.0;
+    dialog.setEstimate(estimate);
+    QCOMPARE(dialog.getResult().rows[pole].quantity, 5.0);
+    const PDFWorksheetResult result = worksheet.calculate(estimate);
+    QVERIFY(result.rows[pole].takeoffChanged);
+    QCOMPARE(result.changedTakeoffItems.size(), 1);
+    QVERIFY(result.changedTakeoffItems.front().contains("5 typed when the plan had 4, now it has 9"));
+    const PDFQuoteCheckIssues issues = PDFQuoteCheck::check(result, PDFWorksheetJob(), PDFQuoteCheckInputs());
+    QVERIFY(std::any_of(issues.cbegin(), issues.cend(), [](const PDFQuoteCheckIssue& issue) { return issue.severity == PDFQuoteCheckIssue::Severity::Warning && issue.message.contains("now it has 9"); }));
+
+    // Not a warning: an excluded line, a quantity typed again, jobs of the older versions
+    worksheet.overrides[0].excluded = true;
+    QVERIFY(worksheet.calculate(estimate).changedTakeoffItems.isEmpty());
+    dialog.setQuantity(pole, 6.0);
+    QVERIFY(dialog.getResult().changedTakeoffItems.isEmpty());
+    worksheet.overrides[0].excluded = false;
+    worksheet.overrides[0].takeoffQuantity = qQNaN();
+    QVERIFY(worksheet.calculate(estimate).changedTakeoffItems.isEmpty());
+
+    // The quantity of the takeoff again
+    dialog.setQuantity(pole, qQNaN());
+    QVERIFY(dialog.getWorksheet().overrides.empty());
+}
+
+void EstimateWorksheetTest::mergeChanges()
+{
+    auto createLine = [](const QString& id, PDFReal cost)
+    {
+        PDFWorksheetExtraLine line;
+        line.id = id;
+        line.description = id;
+        line.unitCost = cost;
+        return line;
+    };
+
+    PDFEstimateWorksheet base;
+    base.extraLines = { createLine("permit", 450.0), createLine("lift", 275.0), createLine("survey", 100.0) };
+    base.getOverride("pole").quantity = 5.0;
+    base.getOverride("fixture").unitCost = 700.0;
+    base.alternates.push_back(PDFWorksheetAlternate{ "alt1", "LED upgrade", false, false });
+    base.job.projectName = "Devon Park";
+    base.job.addenda = "Addendum 1";
+    base.job.addendaReviewed = true;
+    base.notToExceed["Trench"] = 100.0;
+
+    PDFEstimateWorksheet own = base;
+    own.extraLines[0].unitCost = 500.0;
+    own.extraLines.erase(own.extraLines.begin() + 1);
+    own.extraLines.push_back(createLine("own", 1.0));
+    own.getOverride("pole").unitCost = 900.0;
+    own.getOverride("wire").excluded = true;
+    own.job.client = "Turner";
+    own.materialTaxPercent = 6.0;
+    own.notToExceed["Conduit"] = 50.0;
+
+    PDFEstimateWorksheet other = base;
+    other.extraLines[2].unitCost = 120.0;
+    other.extraLines.push_back(createLine("other", 2.0));
+    other.getOverride("pole").quantity = 8.0;
+    other.getOverride("pole").takeoffQuantity = 7.0;
+    other.getOverride("fixture").unitCost = qQNaN();
+    other.alternates[0].accepted = true;
+    other.alternates.push_back(PDFWorksheetAlternate{ "alt2", "No restoration", true, false });
+    other.job.projectName = "Devon Park Phase 2";
+    other.job.addenda = "Addendum 1\nAddendum 2";
+    other.job.addendaReviewed = false;
+    other.contingencyPercent = 5.0;
+    other.notToExceed.erase("Trench");
+
+    // The changes of both are in the result, whoever saves first
+    for (const bool isSwapped : { false, true })
+    {
+        const PDFEstimateWorksheet merged = isSwapped ? PDFEstimateWorksheet::merge(base, other, own) : PDFEstimateWorksheet::merge(base, own, other);
+        QStringList ids;
+        for (const PDFWorksheetExtraLine& line : merged.extraLines)
+        {
+            ids << line.id;
+        }
+        ids.sort();
+        QCOMPARE(ids, QStringList({ "other", "own", "permit", "survey" }));
+        PDFEstimateWorksheet lines = merged;
+        QCOMPARE(lines.findExtraLine("permit")->unitCost, 500.0);
+        QCOMPARE(lines.findExtraLine("survey")->unitCost, 120.0);
+        QVERIFY(merged.findOverride("pole"));
+        QCOMPARE(merged.findOverride("pole")->quantity, 8.0);
+        QCOMPARE(merged.findOverride("pole")->takeoffQuantity, 7.0);
+        QCOMPARE(merged.findOverride("pole")->unitCost, 900.0);
+        QVERIFY(!merged.findOverride("fixture"));
+        QVERIFY(merged.findOverride("wire") && merged.findOverride("wire")->excluded);
+        QCOMPARE(merged.alternates.size(), size_t(2));
+        QVERIFY(merged.findAlternate("alt1")->accepted);
+        QCOMPARE(merged.job.projectName, QString("Devon Park Phase 2"));
+        QCOMPARE(merged.job.client, QString("Turner"));
+        QCOMPARE(merged.job.addenda, QString("Addendum 1\nAddendum 2"));
+        QVERIFY(!merged.job.addendaReviewed);
+        QCOMPARE(merged.materialTaxPercent, 6.0);
+        QVERIFY(std::isnan(merged.overheadProfitPercent));
+        QCOMPARE(merged.contingencyPercent, 5.0);
+        QCOMPARE(merged.notToExceed.size(), size_t(1));
+        QCOMPARE(merged.notToExceed.at("Conduit"), 50.0);
+    }
+
+    // The same value changed in both places: the own one wins
+    own.job.projectName = "Own";
+    QCOMPARE(PDFEstimateWorksheet::merge(base, own, other).job.projectName, QString("Own"));
+
+    // Nothing to merge
+    QVERIFY(PDFEstimateWorksheet::merge(base, own, base) == own);
+    QVERIFY(PDFEstimateWorksheet::merge(base, base, other) == other);
+
+    // All fields of the job are merged: a new field of the job must be added to merge too
+    PDFEstimateWorksheet client = base;
+    client.job.client = "Client";
+    PDFEstimateWorksheet all = base;
+    all.job = PDFWorksheetJob{ "a", "b", QString(), "c", "d", "e", "f", "g", "h", "i", "j", "k", 77, true, true, "l", "m", "n", "o", "p", "q", true, "r" };
+    PDFEstimateWorksheet expected = all;
+    expected.job.client = "Client";
+    QVERIFY(PDFEstimateWorksheet::merge(base, client, all) == expected);
 }
 
 void EstimateWorksheetTest::laborFollowsItem()

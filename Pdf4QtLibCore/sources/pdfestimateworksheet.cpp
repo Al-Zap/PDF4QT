@@ -262,10 +262,22 @@ PDFWorksheetExtraLine PDFWorksheetExtraLine::fromJson(const QJsonObject& object)
     return line;
 }
 
+bool PDFWorksheetOverride::isTakeoffChanged(PDFReal currentTakeoffQuantity) const
+{
+    if (!hasQuantity() || std::isnan(takeoffQuantity))
+    {
+        return false;
+    }
+
+    // Quantities are shown with two decimals, a rounding error is not a change of the plan
+    return qAbs(takeoffQuantity - currentTakeoffQuantity) > qMax(0.005, 1e-6 * qAbs(takeoffQuantity));
+}
+
 bool PDFWorksheetOverride::operator==(const PDFWorksheetOverride& other) const
 {
     return key == other.key &&
            PDFEstimateWorksheetHelper::isSame(quantity, other.quantity) &&
+           PDFEstimateWorksheetHelper::isSame(takeoffQuantity, other.takeoffQuantity) &&
            PDFEstimateWorksheetHelper::isSame(unitCost, other.unitCost) &&
            excluded == other.excluded &&
            phase == other.phase &&
@@ -279,6 +291,10 @@ QJsonObject PDFWorksheetOverride::toJson() const
     QJsonObject object;
     object["key"] = key;
     PDFEstimateWorksheetHelper::writeOptional(object, "quantity", quantity);
+    if (hasQuantity())
+    {
+        PDFEstimateWorksheetHelper::writeOptional(object, "takeoffQuantity", takeoffQuantity);
+    }
     PDFEstimateWorksheetHelper::writeOptional(object, "unitCost", unitCost);
     if (excluded)
     {
@@ -309,6 +325,7 @@ PDFWorksheetOverride PDFWorksheetOverride::fromJson(const QJsonObject& object)
     PDFWorksheetOverride result;
     result.key = object["key"].toString();
     result.quantity = PDFEstimateWorksheetHelper::readOptional(object, "quantity");
+    result.takeoffQuantity = result.hasQuantity() ? PDFEstimateWorksheetHelper::readOptional(object, "takeoffQuantity") : qQNaN();
     result.unitCost = PDFEstimateWorksheetHelper::readOptional(object, "unitCost");
     result.excluded = object["excluded"].toBool();
     result.phase = object["phase"].toString();
@@ -735,6 +752,7 @@ PDFWorksheetResult PDFEstimateWorksheet::calculate(const PDFEstimate& estimate) 
         {
             row.quantity = lineOverride->quantity;
             row.quantityOverridden = true;
+            row.takeoffChanged = lineOverride->isTakeoffChanged(line.quantity);
         }
         else if (isLaborLine)
         {
@@ -775,6 +793,13 @@ PDFWorksheetResult PDFEstimateWorksheet::calculate(const PDFEstimate& estimate) 
                 row.phase = row.phase.isEmpty() ? itemRow.phase : row.phase;
                 row.alternateId = row.alternateId.isEmpty() ? itemRow.alternateId : row.alternateId;
             }
+        }
+
+        if (row.takeoffChanged && row.isInBid())
+        {
+            const QString description = row.takeoffLabel.isEmpty() || row.takeoffLabel == row.description ? row.description : PDFTranslationContext::tr("%1 - %2").arg(row.takeoffLabel, row.description);
+            result.changedTakeoffItems << PDFTranslationContext::tr("%1 (%2 typed when the plan had %3, now it has %4)")
+                                          .arg(description, PDFMarkupsList::formatValue(row.quantity), PDFMarkupsList::formatValue(lineOverride->takeoffQuantity), PDFMarkupsList::formatValue(line.quantity));
         }
 
         if (!isLaborLine)
@@ -1068,6 +1093,166 @@ PDFWorksheetResult PDFEstimateWorksheet::calculate(const PDFEstimate& estimate) 
         if (it != notToExceed.end())
         {
             scopeLine.notToExceed = it->second;
+        }
+    }
+
+    return result;
+}
+
+PDFEstimateWorksheet PDFEstimateWorksheet::merge(const PDFEstimateWorksheet& base, const PDFEstimateWorksheet& own, const PDFEstimateWorksheet& other)
+{
+    if (other == base || other == own)
+    {
+        return own;
+    }
+    if (own == base)
+    {
+        return other;
+    }
+
+    // Value changed in one place only is taken from it, the own value wins otherwise
+    auto mergeValue = [](const auto& baseValue, const auto& ownValue, const auto& otherValue) { return ownValue == baseValue ? otherValue : ownValue; };
+    auto mergeNumber = [](PDFReal baseValue, PDFReal ownValue, PDFReal otherValue) { return PDFEstimateWorksheetHelper::isSame(ownValue, baseValue) ? otherValue : ownValue; };
+
+    // Items with an id: items removed in one of the places are removed, items added in one
+    // of them are added
+    auto mergeItems = [&mergeValue](const auto& baseItems, const auto& ownItems, const auto& otherItems)
+    {
+        using Items = std::remove_cvref_t<decltype(ownItems)>;
+        using Item = typename Items::value_type;
+        auto find = [](const Items& items, const QString& id)
+        {
+            auto it = std::find_if(items.cbegin(), items.cend(), [&id](const Item& item) { return item.id == id; });
+            return it != items.cend() ? std::optional<Item>(*it) : std::optional<Item>();
+        };
+
+        Items items;
+        for (const Item& item : ownItems)
+        {
+            if (std::optional<Item> merged = mergeValue(find(baseItems, item.id), std::optional<Item>(item), find(otherItems, item.id)))
+            {
+                items.push_back(std::move(*merged));
+            }
+        }
+        for (const Item& item : otherItems)
+        {
+            if (!find(ownItems, item.id) && !find(baseItems, item.id))
+            {
+                items.push_back(item);
+            }
+        }
+        return items;
+    };
+
+    PDFEstimateWorksheet result;
+    result.extraLines = mergeItems(base.extraLines, own.extraLines, other.extraLines);
+    result.alternates = mergeItems(base.alternates, own.alternates, other.alternates);
+    result.makeAlternateNamesUnique();
+
+    // Changes of the lines of the takeoff, a line without a change has an empty one
+    std::set<QString> keys;
+    for (const PDFEstimateWorksheet* source : { &own, &other })
+    {
+        for (const PDFWorksheetOverride& item : source->overrides)
+        {
+            if (!keys.insert(item.key).second)
+            {
+                continue;
+            }
+
+            auto getOverrideOrEmpty = [&item](const PDFEstimateWorksheet& worksheet)
+            {
+                const PDFWorksheetOverride* lineOverride = worksheet.findOverride(item.key);
+                return lineOverride ? *lineOverride : PDFWorksheetOverride();
+            };
+            const PDFWorksheetOverride baseOverride = getOverrideOrEmpty(base);
+            const PDFWorksheetOverride ownOverride = getOverrideOrEmpty(own);
+            const PDFWorksheetOverride otherOverride = getOverrideOrEmpty(other);
+
+            // The quantity belongs to the quantity of the takeoff, for which it was typed
+            const PDFWorksheetOverride& quantitySource = PDFEstimateWorksheetHelper::isSame(ownOverride.quantity, baseOverride.quantity) &&
+                                                         PDFEstimateWorksheetHelper::isSame(ownOverride.takeoffQuantity, baseOverride.takeoffQuantity) ? otherOverride : ownOverride;
+
+            PDFWorksheetOverride merged;
+            merged.key = item.key;
+            merged.quantity = quantitySource.quantity;
+            merged.takeoffQuantity = quantitySource.takeoffQuantity;
+            merged.unitCost = mergeNumber(baseOverride.unitCost, ownOverride.unitCost, otherOverride.unitCost);
+            merged.excluded = mergeValue(baseOverride.excluded, ownOverride.excluded, otherOverride.excluded);
+            merged.phase = mergeValue(baseOverride.phase, ownOverride.phase, otherOverride.phase);
+            merged.alternateId = mergeValue(baseOverride.alternateId, ownOverride.alternateId, otherOverride.alternateId);
+            merged.note = mergeValue(baseOverride.note, ownOverride.note, otherOverride.note);
+            merged.separateLabor = mergeValue(baseOverride.separateLabor, ownOverride.separateLabor, otherOverride.separateLabor);
+            if (!merged.isEmpty())
+            {
+                result.overrides.push_back(std::move(merged));
+            }
+        }
+    }
+
+    // Fields of the job
+    auto mergeField = [&](auto field) { result.job.*field = mergeValue(base.job.*field, own.job.*field, other.job.*field); };
+    mergeField(&PDFWorksheetJob::projectName);
+    mergeField(&PDFWorksheetJob::projectAddress);
+    mergeField(&PDFWorksheetJob::client);
+    mergeField(&PDFWorksheetJob::clientAddress);
+    mergeField(&PDFWorksheetJob::attention);
+    mergeField(&PDFWorksheetJob::company);
+    mergeField(&PDFWorksheetJob::companyAddress);
+    mergeField(&PDFWorksheetJob::estimator);
+    mergeField(&PDFWorksheetJob::bidDate);
+    mergeField(&PDFWorksheetJob::scope);
+    mergeField(&PDFWorksheetJob::inclusions);
+    mergeField(&PDFWorksheetJob::exclusions);
+    mergeField(&PDFWorksheetJob::validityDays);
+    mergeField(&PDFWorksheetJob::itemizedProposal);
+    mergeField(&PDFWorksheetJob::lumpSumQuote);
+    mergeField(&PDFWorksheetJob::intro);
+    mergeField(&PDFWorksheetJob::assumptions);
+    mergeField(&PDFWorksheetJob::terms);
+    mergeField(&PDFWorksheetJob::drawings);
+    mergeField(&PDFWorksheetJob::revision);
+    mergeField(&PDFWorksheetJob::addenda);
+    mergeField(&PDFWorksheetJob::addendaReviewed);
+    mergeField(&PDFWorksheetJob::openQuestions);
+
+    if (own.job.addenda != other.job.addenda)
+    {
+        // Addenda added in one place were not reviewed by the check mark of the other place
+        result.job.addendaReviewed = result.job.addenda == own.job.addenda ? own.job.addendaReviewed : other.job.addendaReviewed;
+    }
+
+    // Rates
+    result.materialTaxPercent = mergeNumber(base.materialTaxPercent, own.materialTaxPercent, other.materialTaxPercent);
+    result.overheadProfitPercent = mergeNumber(base.overheadProfitPercent, own.overheadProfitPercent, other.overheadProfitPercent);
+    for (size_t i = 0; i < result.categoryMarkupPercents.size(); ++i)
+    {
+        result.categoryMarkupPercents[i] = mergeNumber(base.categoryMarkupPercents[i], own.categoryMarkupPercents[i], other.categoryMarkupPercents[i]);
+    }
+    result.contingencyPercent = mergeNumber(base.contingencyPercent, own.contingencyPercent, other.contingencyPercent);
+    result.bondPercent = mergeNumber(base.bondPercent, own.bondPercent, other.bondPercent);
+    result.extraMobilizations = mergeValue(base.extraMobilizations, own.extraMobilizations, other.extraMobilizations);
+
+    // Not-to-exceed quantities
+    std::set<QString> labels;
+    for (const PDFEstimateWorksheet* source : { &own, &other })
+    {
+        for (const auto& item : source->notToExceed)
+        {
+            labels.insert(item.first);
+        }
+    }
+    for (const QString& label : labels)
+    {
+        auto getQuantity = [&label](const PDFEstimateWorksheet& worksheet)
+        {
+            auto it = worksheet.notToExceed.find(label);
+            return it != worksheet.notToExceed.end() ? it->second : qQNaN();
+        };
+        const PDFReal quantity = mergeNumber(getQuantity(base), getQuantity(own), getQuantity(other));
+        if (!std::isnan(quantity))
+        {
+            result.notToExceed[label] = quantity;
         }
     }
 

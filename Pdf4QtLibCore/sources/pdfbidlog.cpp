@@ -173,6 +173,7 @@ bool PDFBidLog::recordJob(const QString& jobFile, const QString& project, const 
         return false;
     }
 
+    // An amount, which is not known (NaN), does not erase the amount of the log
     const PDFReal validAmount = (std::isfinite(amount) && amount > 0.0) ? amount : 0.0;
     PDFBidLogEntry* entry = findJob(jobFile);
     if (!entry)
@@ -207,7 +208,10 @@ bool PDFBidLog::recordJob(const QString& jobFile, const QString& project, const 
         {
             entry->dueDate = dueDate;
         }
-        entry->amount = validAmount;
+        if (!std::isnan(amount))
+        {
+            entry->amount = validAmount;
+        }
     }
 
     return !(*entry == oldEntry);

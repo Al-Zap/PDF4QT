@@ -28,7 +28,7 @@
 #include <QDate>
 #include <QDir>
 #include <QClipboard>
-#include <QGuiApplication>
+#include <QApplication>
 #include <QMenu>
 #include <QLabel>
 #include <QTimer>
@@ -593,6 +593,34 @@ pdf::PDFEstimateWorksheet PDFEstimateWorksheetDialog::getWorksheet() const
     return worksheet;
 }
 
+void PDFEstimateWorksheetDialog::setEstimate(pdf::PDFEstimate estimate)
+{
+    m_pendingEstimate = std::move(estimate);
+    applyPendingEstimate();
+}
+
+void PDFEstimateWorksheetDialog::applyPendingEstimate()
+{
+    if (!m_pendingEstimate)
+    {
+        return;
+    }
+
+    // Rows of the view are created again, so a cell must not be edited and no menu or
+    // dialog can work with the old rows
+    const QWidget* focusWidget = QApplication::focusWidget();
+    const QWidget* modalWidget = QApplication::activeModalWidget();
+    if ((focusWidget && m_view->viewport()->isAncestorOf(focusWidget)) || QApplication::activePopupWidget() || (modalWidget && modalWidget != this))
+    {
+        QTimer::singleShot(250, this, &PDFEstimateWorksheetDialog::applyPendingEstimate);
+        return;
+    }
+
+    m_estimate = std::move(*m_pendingEstimate);
+    m_pendingEstimate.reset();
+    recalculate();
+}
+
 bool PDFEstimateWorksheetDialog::isModified() const
 {
     return !(getWorksheet() == m_originalWorksheet);
@@ -717,7 +745,11 @@ void PDFEstimateWorksheetDialog::setQuantity(int rowIndex, pdf::PDFReal quantity
     else
     {
         const bool isTakeoff = std::isnan(quantity) || qFuzzyCompare(1.0 + quantity, 1.0 + row->takeoffQuantity);
-        m_worksheet.getOverride(row->key).quantity = isTakeoff ? qQNaN() : quantity;
+        pdf::PDFWorksheetOverride& lineOverride = m_worksheet.getOverride(row->key);
+        lineOverride.quantity = isTakeoff ? qQNaN() : quantity;
+
+        // The check of the quote warns, when the plan is changed later
+        lineOverride.takeoffQuantity = isTakeoff ? qQNaN() : row->takeoffQuantity;
         m_worksheet.removeEmptyOverrides();
     }
     recalculate();

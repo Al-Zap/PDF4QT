@@ -128,7 +128,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFBidLog
     /// \param project Project name
     /// \param client Client
     /// \param dueDate Date the bid is due (invalid, if not known)
-    /// \param amount Amount of the bid
+    /// \param amount Amount of the bid (NaN, if it is not known - the amount of the log is kept)
     /// \param today Today
     /// \returns True, if the log has been changed
     bool recordJob(const QString& jobFile, const QString& project, const QString& client, const QDate& dueDate, PDFReal amount, const QDate& today);
