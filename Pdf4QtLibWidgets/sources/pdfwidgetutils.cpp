@@ -23,6 +23,7 @@
 #include "pdfwidgetutils.h"
 #include "pdfcolorconvertor.h"
 
+#include <algorithm>
 #include <map>
 #include <set>
 #include <optional>
@@ -33,6 +34,7 @@
 #include <QEvent>
 #include <QDir>
 #include <QFileInfo>
+#include <QFileDialog>
 #include <QPushButton>
 #include <QDesktopServices>
 #include <QPointer>
@@ -153,6 +155,48 @@ void PDFWidgetUtils::showWrittenFile(QWidget* parent, const QString& title, cons
     else if (messageBox.clickedButton() == folderButton)
     {
         QDesktopServices::openUrl(QUrl::fromLocalFile(fileInfo.absolutePath()));
+    }
+}
+
+QString PDFWidgetUtils::ensureSuffix(const QString& fileName, const QStringList& suffixes, const QString& selectedFilter)
+{
+    if (fileName.isEmpty() || suffixes.isEmpty() || suffixes.contains(QFileInfo(fileName).suffix(), Qt::CaseInsensitive))
+    {
+        return fileName;
+    }
+
+    auto it = std::find_if(suffixes.cbegin(), suffixes.cend(), [&selectedFilter](const QString& suffix)
+    {
+        return selectedFilter.contains(QStringLiteral("*.%1)").arg(suffix), Qt::CaseInsensitive) || selectedFilter.contains(QStringLiteral("*.%1 ").arg(suffix), Qt::CaseInsensitive);
+    });
+    const QString suffix = it != suffixes.cend() ? *it : suffixes.front();
+    return fileName + (fileName.endsWith(QLatin1Char('.')) ? QString() : QStringLiteral(".")) + suffix;
+}
+
+QString PDFWidgetUtils::getSaveFileName(QWidget* parent,
+                                        const QString& title,
+                                        const QString& defaultFileName,
+                                        const QString& filter,
+                                        const QStringList& suffixes,
+                                        QString* selectedFilter)
+{
+    QString offeredFileName = defaultFileName;
+    QString usedFilter = selectedFilter ? *selectedFilter : QString();
+    while (true)
+    {
+        const QString typedFileName = QFileDialog::getSaveFileName(parent, title, offeredFileName, filter, &usedFilter);
+        if (selectedFilter)
+        {
+            *selectedFilter = usedFilter;
+        }
+
+        const QString fileName = ensureSuffix(typedFileName, suffixes, usedFilter);
+        if (fileName == typedFileName || !QFileInfo::exists(fileName) ||
+            QMessageBox::question(parent, title, tr("The file '%1' already exists. Do you want to replace it?").arg(QFileInfo(fileName).fileName())) == QMessageBox::Yes)
+        {
+            return fileName;
+        }
+        offeredFileName = fileName;
     }
 }
 

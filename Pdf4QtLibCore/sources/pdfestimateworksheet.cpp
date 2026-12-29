@@ -30,10 +30,17 @@
 #include <QDate>
 #include <QFile>
 #include <QSaveFile>
+#include <QPainter>
+#include <QPalette>
 #include <QPdfWriter>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QTextBlock>
+#include <QTextCursor>
+#include <QTextFrame>
+#include <QTextLayout>
 #include <QTextDocument>
+#include <QAbstractTextDocumentLayout>
 #include <QRegularExpression>
 #include <QPageLayout>
 #include <QPageSize>
@@ -53,6 +60,9 @@ class PDFEstimateWorksheetHelper
 {
 public:
     PDFEstimateWorksheetHelper() = delete;
+
+    /// Name of the place of the signatures in the proposal
+    static constexpr const char* SIGNATURE_ANCHOR = "signatures";
 
     /// Returns true, if both values are equal (NaN equals NaN)
     static bool isSame(PDFReal a, PDFReal b) { return a == b || (std::isnan(a) && std::isnan(b)); }
@@ -87,6 +97,10 @@ public:
     /// Returns the assumptions of the quote: the drawings with their revision first,
     /// the not-to-exceed quantities last
     static QStringList getAssumptions(const PDFWorksheetJob& job, const PDFWorksheetResult& result);
+
+    /// Writes the document on numbered pages with a margin of 2 cm. Headings stay with their text
+    /// and the signatures are not divided (QTextDocument::print ends the page anywhere).
+    static void printDocument(QTextDocument& document, QPdfWriter& writer);
 };
 
 QStringList PDFEstimateWorksheetHelper::getLines(const QString& text)
@@ -100,6 +114,84 @@ QStringList PDFEstimateWorksheetHelper::getLines(const QString& text)
         }
     }
     return lines;
+}
+
+void PDFEstimateWorksheetHelper::printDocument(QTextDocument& document, QPdfWriter& writer)
+{
+    const QSizeF pageSize(writer.width(), writer.height());
+    const qreal margin = std::floor(2.0 / 2.54 * writer.logicalDpiY());     // 2 cm
+    QAbstractTextDocumentLayout* documentLayout = document.documentLayout();
+    documentLayout->setPaintDevice(&writer);
+    document.setPageSize(pageSize);
+    auto setMargin = [&document](qreal value)
+    {
+        QTextFrameFormat rootFormat = document.rootFrame()->frameFormat();
+        rootFormat.setMargin(value);
+        document.rootFrame()->setFrameFormat(rootFormat);
+    };
+    setMargin(margin);
+
+    // The layout multiplies the margin of the format by the ratio of the resolutions of the device
+    // and of the screen
+    const qreal laidOutMargin = documentLayout->blockBoundingRect(document.begin()).left();
+    if (laidOutMargin > 0.0)
+    {
+        setMargin(margin * margin / laidOutMargin);
+    }
+
+    auto getPage = [&](const QTextBlock& block, bool isEnd)
+    {
+        // A line, which does not fit onto the page, is moved inside of the rectangle of its block
+        const QRectF rect = documentLayout->blockBoundingRect(block);
+        const QTextLayout* layout = block.layout();
+        if (!layout || layout->lineCount() == 0)
+        {
+            return int(std::floor(rect.top() / pageSize.height()));
+        }
+        const QTextLine line = layout->lineAt(isEnd ? layout->lineCount() - 1 : 0);
+        return int(std::floor((rect.top() + line.y() + 0.5 * line.height()) / pageSize.height()));
+    };
+
+    // A new page starts before a heading, whose text would be on the next page, and before the
+    // signatures, which would be divided. It moves the following blocks, so the pages are checked
+    // in the order of the blocks.
+    for (QTextBlock block = document.begin(); block.isValid(); block = block.next())
+    {
+        const bool isHeading = block.blockFormat().headingLevel() > 0;
+        const bool isSignature = !block.begin().atEnd() && block.begin().fragment().charFormat().anchorNames().contains(QLatin1String(SIGNATURE_ANCHOR));
+        const QTextBlock last = isSignature ? document.lastBlock() : block.next();
+        if ((isHeading || isSignature) && last.isValid() && getPage(block, false) != getPage(last, isSignature))
+        {
+            QTextBlockFormat pageFormat;
+            pageFormat.setPageBreakPolicy(QTextFormat::PageBreak_AlwaysBefore);
+            QTextCursor(block).mergeBlockFormat(pageFormat);
+        }
+    }
+
+    QPainter painter(&writer);
+    const QFont pageNumberFont(document.defaultFont(), &writer);
+    const int pageCount = document.pageCount();
+    for (int page = 0; page < pageCount; ++page)
+    {
+        if (page > 0)
+        {
+            writer.newPage();
+        }
+
+        const QRectF pageRect(QPointF(0.0, page * pageSize.height()), pageSize);
+        painter.save();
+        painter.translate(-pageRect.topLeft());
+        painter.setClipRect(pageRect);
+        QAbstractTextDocumentLayout::PaintContext context;
+        context.clip = pageRect;
+        context.palette.setColor(QPalette::Text, Qt::black);
+        documentLayout->draw(&painter, context);
+        painter.restore();
+
+        painter.setFont(pageNumberFont);
+        painter.setPen(Qt::black);
+        painter.drawText(QRectF(margin, pageSize.height() - 0.8 * margin, pageSize.width() - 2.0 * margin, 0.5 * margin), Qt::AlignRight | Qt::AlignVCenter, QString::number(page + 1));
+    }
 }
 
 QStringList PDFEstimateWorksheetHelper::getAssumptions(const PDFWorksheetJob& job, const PDFWorksheetResult& result)
@@ -1547,7 +1639,7 @@ QByteArray PDFEstimateWorksheet::createXlsx(const PDFWorksheetResult& result, co
                          Cell::createText(PDFEstimator::getCategoryName(row.category)),
                          Cell::createNumber(row.quantity, PDFXlsxWorkbook::StyleNumber),
                          Cell::createText(row.unit),
-                         Cell::createNumber(row.unitCost, PDFXlsxWorkbook::StyleCurrency),
+                         Cell::createNumber(row.unitCost, PDFXlsxWorkbook::StyleUnitPrice),
                          Cell::createFormula(QString("D%1*F%1").arg(rowName), row.total, PDFXlsxWorkbook::StyleCurrency),
                          Cell::createText(row.phase),
                          Cell::createText(row.space.isEmpty() ? QString() : PDFSpaces::getDisplayName(row.space)),
@@ -1729,7 +1821,15 @@ QString PDFEstimateWorksheet::createProposalHtml(const PDFWorksheetResult& resul
 
     if (!job.client.isEmpty() || !job.clientAddress.isEmpty())
     {
-        html += QString("<p>%1<br>%2</p>").arg(escape(job.client), escape(job.clientAddress));
+        QStringList clientLines;
+        for (const QString& text : { job.client.trimmed(), job.clientAddress.trimmed() })
+        {
+            if (!text.isEmpty())
+            {
+                clientLines << escape(text);
+            }
+        }
+        html += QString("<p>%1</p>").arg(clientLines.join(QStringLiteral("<br>")));
     }
     if (!job.attention.isEmpty())
     {
@@ -1896,10 +1996,10 @@ QString PDFEstimateWorksheet::createProposalHtml(const PDFWorksheetResult& resul
 
     if (job.validityDays > 0)
     {
-        html += QString("<p>%1</p>").arg(escape(PDFTranslationContext::tr("This proposal is valid for %1 days from the date above.").arg(job.validityDays)));
+        html += QString("<p>%1</p>").arg(escape(PDFTranslationContext::tr("This proposal is valid for %n day(s) from the date above.", nullptr, job.validityDays)));
     }
 
-    html += QString("<p>%1</p>").arg(escape(PDFTranslationContext::tr("Respectfully submitted,")));
+    html += QString("<p><a name=\"%1\"></a>%2</p>").arg(QLatin1String(PDFEstimateWorksheetHelper::SIGNATURE_ANCHOR), escape(PDFTranslationContext::tr("Respectfully submitted,")));
     html += QString("<p><br><br>______________________________<br>%1</p>").arg(escape(job.estimator.isEmpty() ? job.company : job.estimator));
     html += QString("<p><br>%1<br><br>______________________________&nbsp;&nbsp;&nbsp;%2 ______________</p>")
                 .arg(escape(PDFTranslationContext::tr("Accepted by:")), escape(PDFTranslationContext::tr("Date:")));
@@ -1924,6 +2024,10 @@ QString PDFEstimateWorksheet::createQuoteText(const PDFWorksheetResult& result, 
         title = PDFTranslationContext::tr("%1 - %2").arg(title, job.projectName);
     }
     addLine(title, formatAmount(result.base.total));
+    for (const QString& scopeLine : PDFEstimateWorksheetHelper::getLines(job.scope))
+    {
+        addLine(scopeLine, QString());
+    }
     if (job.lumpSumQuote)
     {
         for (const PDFWorksheetScopeLine& line : result.scopeLines)
@@ -1949,6 +2053,10 @@ QString PDFEstimateWorksheet::createQuoteText(const PDFWorksheetResult& result, 
         addLine(PDFTranslationContext::tr("Total with accepted alternates: %1").arg(formatAmount(result.total)), QString());
     }
 
+    for (const QString& inclusion : PDFEstimateWorksheetHelper::getLines(job.inclusions))
+    {
+        addLine(PDFTranslationContext::tr("Included: %1").arg(inclusion), QString());
+    }
     for (const QString& exclusion : PDFEstimateWorksheetHelper::getLines(job.exclusions))
     {
         addLine(PDFTranslationContext::tr("Excluded: %1").arg(exclusion), formatAmount(0.0));
@@ -1985,7 +2093,7 @@ bool PDFEstimateWorksheet::writeProposal(const QString& fileName, const PDFWorks
 
     {
         QPdfWriter writer(&file);
-        // The document adds its own margin of 2 cm with the page number
+        // The margin of 2 cm with the page number is drawn by the document
         writer.setPageLayout(QPageLayout(QPageSize(QPageSize::Letter), QPageLayout::Portrait, QMarginsF(0, 0, 0, 0), QPageLayout::Point));
         writer.setResolution(300);
         writer.setTitle(job.projectName.isEmpty() ? PDFTranslationContext::tr("Proposal") : PDFTranslationContext::tr("Proposal - %1").arg(job.projectName));
@@ -1993,7 +2101,7 @@ bool PDFEstimateWorksheet::writeProposal(const QString& fileName, const PDFWorks
 
         QTextDocument document;
         document.setHtml(createProposalHtml(result, job, date, draft));
-        document.print(&writer);
+        PDFEstimateWorksheetHelper::printDocument(document, writer);
     }
 
     if (file.error() != QFile::NoError || !file.commit())

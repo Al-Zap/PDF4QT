@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "pdfreporttemplate.h"
+#include "pdfpricelist.h"
 #include "pdfspaces.h"
 #include "pdfmarkupcolumns.h"
 #include "pdfutils.h"
@@ -951,11 +952,11 @@ PDFReport PDFReportGenerator::create(const PDFReportTemplate& reportTemplate,
             // The total row of the table is the subtotal of the estimate
             if (estimate.tax != 0.0)
             {
-                report.summaryLines.emplace_back(PDFTranslationContext::tr("Material tax (%1 %)").arg(PDFMarkupsList::formatValue(estimate.materialTaxPercent)), estimate.tax);
+                report.summaryLines.emplace_back(PDFTranslationContext::tr("Material tax (%1 %)").arg(PDFEstimator::formatPercent(estimate.materialTaxPercent)), estimate.tax);
             }
             if (estimate.markup != 0.0)
             {
-                report.summaryLines.emplace_back(PDFTranslationContext::tr("Overhead and profit (%1 %)").arg(PDFMarkupsList::formatValue(estimate.markupPercent)), estimate.markup);
+                report.summaryLines.emplace_back(PDFTranslationContext::tr("Overhead and profit (%1 %)").arg(PDFEstimator::formatPercent(estimate.markupPercent)), estimate.markup);
             }
             report.summaryLines.emplace_back(PDFTranslationContext::tr("Total"), estimate.total);
         }
@@ -965,7 +966,7 @@ PDFReport PDFReportGenerator::create(const PDFReportTemplate& reportTemplate,
         }
         if (estimate.unpricedCount > 0)
         {
-            report.notes << PDFTranslationContext::tr("%1 takeoff rows have no price in the price library.").arg(estimate.unpricedCount);
+            report.notes << PDFTranslationContext::tr("%n takeoff row(s) have no price in the price library.", nullptr, estimate.unpricedCount);
         }
         if (estimate.formulaErrorCount > 0)
         {
@@ -988,7 +989,8 @@ QString PDFReportGenerator::formatValue(PDFReal value, const PDFReportColumn& co
         case PDFReportValueType::Integer:
             return QLocale().toString(qRound64(value));
         case PDFReportValueType::Currency:
-            return PDFEstimator::formatCurrency(value);
+            // Prices of one unit are not summed, they can have fractions of a cent
+            return column.summed ? PDFEstimator::formatCurrency(value) : PDFPriceListImport::formatUnitCost(value);
         case PDFReportValueType::Number:
             return PDFMarkupsList::formatValue(value);
         default:
@@ -1137,6 +1139,10 @@ PDFXlsxWorkbook PDFReportGenerator::createWorkbook(const PDFReport& report)
             case PDFReportValueType::Integer:
                 return bold ? int(PDFXlsxWorkbook::StyleBoldNumber) : int(PDFXlsxWorkbook::StyleInteger);
             case PDFReportValueType::Currency:
+                if (!column.summed && !bold)
+                {
+                    return int(PDFXlsxWorkbook::StyleUnitPrice);
+                }
                 return bold ? int(PDFXlsxWorkbook::StyleBoldCurrency) : int(PDFXlsxWorkbook::StyleCurrency);
             case PDFReportValueType::Number:
                 return bold ? int(PDFXlsxWorkbook::StyleBoldNumber) : int(PDFXlsxWorkbook::StyleNumber);
