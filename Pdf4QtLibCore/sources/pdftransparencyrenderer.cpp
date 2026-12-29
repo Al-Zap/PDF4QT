@@ -2446,6 +2446,11 @@ bool PDFTransparencyRenderer::performPathPaintingUsingShading(const QPainterPath
     return true;
 }
 
+void PDFTransparencyRenderer::performPointPainting(const QPainterPath& path)
+{
+    performPathPainting(path, true, false, false, path.fillRule());
+}
+
 void PDFTransparencyRenderer::performFinishPathPainting()
 {
     flushDrawBuffer();

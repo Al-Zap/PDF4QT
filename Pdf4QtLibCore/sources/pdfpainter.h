@@ -156,6 +156,7 @@ public:
 
 protected:
     virtual void performPathPainting(const QPainterPath& path, bool stroke, bool fill, bool text, Qt::FillRule fillRule) override;
+    virtual void performPointPainting(const QPainterPath& path) override;
     virtual void performClipping(const QPainterPath& path, Qt::FillRule fillRule) override;
     virtual void performImagePainting(const QImage& image) override;
     virtual void performMeshPainting(const PDFMesh& mesh) override;
@@ -259,7 +260,8 @@ public:
     /// Calls the callback for each path of the vector graphics drawn by the page,
     /// i.e. for each drawn path, which is not a text glyph. The matrix passed to
     /// the callback maps the path to the page coordinates. It is used to collect
-    /// the geometry of a drawing, to which the measuring tools snap.
+    /// the geometry of a drawing, to which the measuring tools snap. Points (see
+    /// \p addPoints) are not lines, so the callback is not called for them.
     /// \param callback Callback called with the path and its page matrix
     void enumerateVectorPaths(const std::function<void(const QPainterPath& path, const QTransform& matrix)>& callback) const;
 
@@ -267,6 +269,12 @@ public:
     size_t getPathCount() const { return m_paths.size(); }
 
     void addPath(QPen pen, QBrush brush, QPainterPath path, bool isText);
+
+    /// Adds points painted as dots by the round caps of the pen
+    /// \param pen Pen
+    /// \param path Path with a very short line for each point
+    void addPoints(QPen pen, QPainterPath path);
+
     void addClip(QPainterPath path);
     void addImage(QImage image);
 
@@ -344,8 +352,8 @@ public:
 
     using VectorPaths = std::vector<VectorPath>;
 
-    /// Returns the subpaths of the vector graphics (without the text) in the order,
-    /// in which they are drawn
+    /// Returns the subpaths of the vector graphics (without the text and the points)
+    /// in the order, in which they are drawn
     VectorPaths getVectorPaths() const;
 
     /// Shape of the vector graphics: subpaths of the same style, whose ends meet
@@ -498,6 +506,7 @@ private:
         bool isCosmeticPen = false; ///< Pen width is in the device pixels
         PDFReal cosmeticPenWidth = 0.0;
         bool isText = false;
+        bool isPoints = false; ///< Path consists of points painted by the round caps, it has no lines
     };
 
     struct DrawContext;
@@ -641,6 +650,7 @@ public:
 
 protected:
     virtual void performPathPainting(const QPainterPath& path, bool stroke, bool fill, bool text, Qt::FillRule fillRule) override;
+    virtual void performPointPainting(const QPainterPath& path) override;
     virtual void performClipping(const QPainterPath& path, Qt::FillRule fillRule) override;
     virtual void performImagePainting(const QImage& image) override;
     virtual bool isDeferredImagePaintingSupported() const override;

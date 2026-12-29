@@ -512,6 +512,11 @@ bool PDFPageContentProcessor::performPathPaintingUsingShading(const QPainterPath
     return false;
 }
 
+void PDFPageContentProcessor::performPointPainting(const QPainterPath& path)
+{
+    Q_UNUSED(path);
+}
+
 void PDFPageContentProcessor::performFinishPathPainting()
 {
 
@@ -1758,6 +1763,68 @@ void PDFPageContentProcessor::processPathPainting(const QPainterPath& path, bool
     performFinishPathPainting();
 }
 
+void PDFPageContentProcessor::finishPointSubpath()
+{
+    if (m_isPointSubpath)
+    {
+        m_currentPathPoints.push_back(getCurrentPoint());
+        m_isPointSubpath = false;
+    }
+}
+
+void PDFPageContentProcessor::paintCurrentPath(bool close, bool stroke, bool fill, Qt::FillRule fillRule)
+{
+    if (close)
+    {
+        operatorEndSubpath();
+    }
+    finishPointSubpath();
+
+    if (!m_currentPath.isEmpty())
+    {
+        m_currentPath.setFillRule(fillRule);
+        processPathPainting(m_currentPath, stroke, fill, false, fillRule);
+        m_currentPath = QPainterPath();
+    }
+
+    if (!m_currentPathPoints.empty())
+    {
+        const std::vector<QPointF> points = std::move(m_currentPathPoints);
+        m_currentPathPoints.clear();
+
+        // According to the specification, only the round caps are painted, orientation
+        // of the other caps is not known
+        if (stroke && m_graphicState.getLineCapStyle() == Qt::RoundCap)
+        {
+            processPointPainting(points);
+        }
+    }
+}
+
+void PDFPageContentProcessor::processPointPainting(const std::vector<QPointF>& points)
+{
+    if (isContentSuppressed() || isContentKindSuppressed(ContentKind::Shapes) || m_graphicState.getStrokeColorSpace()->asPatternColorSpace())
+    {
+        return;
+    }
+
+    // Lines of zero length are ignored by the painter path (and by the paint engines),
+    // so a point is a line, which is much shorter than its width.
+    const PDFReal lineWidth = m_graphicState.getLineWidth();
+    const QPointF offset(lineWidth > 0.0 ? 0.01 * lineWidth : 0.001, 0.0);
+
+    QPainterPath path;
+    path.setFillRule(Qt::WindingFill);
+    for (const QPointF& point : points)
+    {
+        path.moveTo(point);
+        path.lineTo(point + offset);
+    }
+
+    performPointPainting(path);
+    performFinishPathPainting();
+}
+
 void PDFPageContentProcessor::processTillingPatternPainting(const PDFTilingPattern* tilingPattern,
                                                             const QPainterPath& path,
                                                             PDFColorSpacePointer uncoloredPatternColorSpace,
@@ -2963,32 +3030,54 @@ PDFPageContentProcessor::PDFOperandString PDFPageContentProcessor::readOperand<P
 
 void PDFPageContentProcessor::operatorMoveCurrentPoint(PDFReal x, PDFReal y)
 {
-    m_currentPath.moveTo(x, y);;
+    finishPointSubpath();
+    m_currentPath.moveTo(x, y);
 }
 
 void PDFPageContentProcessor::operatorLineTo(PDFReal x, PDFReal y)
 {
+    // Line of zero length starting the subpath is a point (it is painted as a dot, if
+    // the subpath consists only of it). Painter path ignores such a line.
+    const int elementCount = m_currentPath.elementCount();
+    if (elementCount > 0 && m_currentPath.elementAt(elementCount - 1).isMoveTo() && getCurrentPoint() == QPointF(x, y))
+    {
+        m_isPointSubpath = true;
+        return;
+    }
+
+    m_isPointSubpath = false;
     m_currentPath.lineTo(x, y);
 }
 
 void PDFPageContentProcessor::operatorBezier123To(PDFReal x1, PDFReal y1, PDFReal x2, PDFReal y2, PDFReal x3, PDFReal y3)
 {
+    m_isPointSubpath = false;
     m_currentPath.cubicTo(x1, y1, x2, y2, x3, y3);
 }
 
 void PDFPageContentProcessor::operatorBezier23To(PDFReal x2, PDFReal y2, PDFReal x3, PDFReal y3)
 {
+    m_isPointSubpath = false;
     QPointF currentPoint = getCurrentPoint();
     m_currentPath.cubicTo(currentPoint.x(), currentPoint.y(), x2, y2, x3, y3);
 }
 
 void PDFPageContentProcessor::operatorBezier13To(PDFReal x1, PDFReal y1, PDFReal x3, PDFReal y3)
 {
+    m_isPointSubpath = false;
     m_currentPath.cubicTo(x1, y1, x3, y3, x3, y3);
 }
 
 void PDFPageContentProcessor::operatorEndSubpath()
 {
+    const int elementCount = m_currentPath.elementCount();
+    if (elementCount > 0 && m_currentPath.elementAt(elementCount - 1).isMoveTo())
+    {
+        // Closed subpath of a single point
+        m_isPointSubpath = true;
+        return;
+    }
+
     m_currentPath.closeSubpath();
 }
 
@@ -3000,6 +3089,7 @@ void PDFPageContentProcessor::operatorRectangle(PDFReal x, PDFReal y, PDFReal wi
     // orientation encoded by the sign of width/height - orientation that PDF
     // producers rely on to carve holes out of overlapping rectangles using the
     // nonzero winding fill rule.
+    finishPointSubpath();
     m_currentPath.moveTo(x, y);
     m_currentPath.lineTo(x + width, y);
     m_currentPath.lineTo(x + width, y + height);
@@ -3009,92 +3099,49 @@ void PDFPageContentProcessor::operatorRectangle(PDFReal x, PDFReal y, PDFReal wi
 
 void PDFPageContentProcessor::operatorPathStroke()
 {
-    // Do not close the path
-    if (!m_currentPath.isEmpty())
-    {
-        m_currentPath.setFillRule(Qt::WindingFill);
-        processPathPainting(m_currentPath, true, false, false, Qt::WindingFill);
-        m_currentPath = QPainterPath();
-    }
+    paintCurrentPath(false, true, false, Qt::WindingFill);
 }
 
 void PDFPageContentProcessor::operatorPathCloseStroke()
 {
-    // Close the path
-    if (!m_currentPath.isEmpty())
-    {
-        m_currentPath.closeSubpath();
-        m_currentPath.setFillRule(Qt::WindingFill);
-        processPathPainting(m_currentPath, true, false, false, Qt::WindingFill);
-        m_currentPath = QPainterPath();
-    }
+    paintCurrentPath(true, true, false, Qt::WindingFill);
 }
 
 void PDFPageContentProcessor::operatorPathFillWinding()
 {
-    if (!m_currentPath.isEmpty())
-    {
-        m_currentPath.setFillRule(Qt::WindingFill);
-        processPathPainting(m_currentPath, false, true, false, Qt::WindingFill);
-        m_currentPath = QPainterPath();
-    }
+    paintCurrentPath(false, false, true, Qt::WindingFill);
 }
 
 void PDFPageContentProcessor::operatorPathFillEvenOdd()
 {
-    if (!m_currentPath.isEmpty())
-    {
-        m_currentPath.setFillRule(Qt::OddEvenFill);
-        processPathPainting(m_currentPath, false, true, false, Qt::OddEvenFill);
-        m_currentPath = QPainterPath();
-    }
+    paintCurrentPath(false, false, true, Qt::OddEvenFill);
 }
 
 void PDFPageContentProcessor::operatorPathFillStrokeWinding()
 {
-    if (!m_currentPath.isEmpty())
-    {
-        m_currentPath.setFillRule(Qt::WindingFill);
-        processPathPainting(m_currentPath, true, true, false, Qt::WindingFill);
-        m_currentPath = QPainterPath();
-    }
+    paintCurrentPath(false, true, true, Qt::WindingFill);
 }
 
 void PDFPageContentProcessor::operatorPathFillStrokeEvenOdd()
 {
-    if (!m_currentPath.isEmpty())
-    {
-        m_currentPath.setFillRule(Qt::OddEvenFill);
-        processPathPainting(m_currentPath, true, true, false, Qt::OddEvenFill);
-        m_currentPath = QPainterPath();
-    }
+    paintCurrentPath(false, true, true, Qt::OddEvenFill);
 }
 
 void PDFPageContentProcessor::operatorPathCloseFillStrokeWinding()
 {
-    if (!m_currentPath.isEmpty())
-    {
-        m_currentPath.closeSubpath();
-        m_currentPath.setFillRule(Qt::WindingFill);
-        processPathPainting(m_currentPath, true, true, false, Qt::WindingFill);
-        m_currentPath = QPainterPath();
-    }
+    paintCurrentPath(true, true, true, Qt::WindingFill);
 }
 
 void PDFPageContentProcessor::operatorPathCloseFillStrokeEvenOdd()
 {
-    if (!m_currentPath.isEmpty())
-    {
-        m_currentPath.closeSubpath();
-        m_currentPath.setFillRule(Qt::OddEvenFill);
-        processPathPainting(m_currentPath, true, true, false, Qt::OddEvenFill);
-        m_currentPath = QPainterPath();
-    }
+    paintCurrentPath(true, true, true, Qt::OddEvenFill);
 }
 
 void PDFPageContentProcessor::operatorPathClear()
 {
     m_currentPath = QPainterPath();
+    m_currentPathPoints.clear();
+    m_isPointSubpath = false;
 }
 
 void PDFPageContentProcessor::operatorClipWinding()

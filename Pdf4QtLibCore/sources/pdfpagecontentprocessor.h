@@ -632,6 +632,15 @@ protected:
     /// \param shadingPattern Shading pattern
     virtual bool performPathPaintingUsingShading(const QPainterPath& path, bool stroke, bool fill, const PDFShadingPattern* shadingPattern);
 
+    /// This function is called for the points of a stroked path (subpaths of a single point
+    /// or of a line with zero length, for example the dots of the AutoCAD drawings), when
+    /// the round line caps are used. The path consists of very short lines, each of them is
+    /// painted as a dot by the current stroke. It should be implemented by the processors,
+    /// which draw the content. The points are not passed to \p performPathPainting, because
+    /// they are not lines, which can be measured.
+    /// \param path Path with a very short line for each point
+    virtual void performPointPainting(const QPainterPath& path);
+
     /// This function is called after path paintig is finished
     virtual void performFinishPathPainting();
 
@@ -921,6 +930,20 @@ private:
     /// \param text Is text being drawn?
     /// \param fillRule Fill rule used in the fill mode
     void processPathPainting(const QPainterPath& path, bool stroke, bool fill, bool text, Qt::FillRule fillRule);
+
+    /// If the last subpath of the current path is a single point, then the point is stored
+    void finishPointSubpath();
+
+    /// Paints the current path (and its points) and clears it
+    /// \param close Close the last subpath
+    /// \param stroke Stroke the path
+    /// \param fill Fill the path
+    /// \param fillRule Fill rule
+    void paintCurrentPath(bool close, bool stroke, bool fill, Qt::FillRule fillRule);
+
+    /// Paints points of the stroked path (see \p performPointPainting)
+    /// \param points Points
+    void processPointPainting(const std::vector<QPointF>& points);
 
     /// Performs tiling pattern painting
     /// \param tilingPattern Tiling pattern to be painted
@@ -1257,6 +1280,12 @@ private:
 
     /// Current painter path
     QPainterPath m_currentPath;
+
+    /// Points of the current path (its subpaths consisting of a single point)
+    std::vector<QPointF> m_currentPathPoints;
+
+    /// Is the last subpath of the current path a single point, which should be painted?
+    bool m_isPointSubpath = false;
 
     /// Nesting level of the begin/end of text object
     int m_textBeginEndState;

@@ -285,6 +285,11 @@ void PDFPainter::performPathPainting(const QPainterPath& path, bool stroke, bool
     m_painter->drawPath(path);
 }
 
+void PDFPainter::performPointPainting(const QPainterPath& path)
+{
+    performPathPainting(path, true, false, false, path.fillRule());
+}
+
 bool PDFPainter::performTextCharacterDrawing(const PDFRealTextDrawInfo& info)
 {
     if (!hasFeature(PDFRenderer::RealText))
@@ -472,6 +477,11 @@ void PDFPrecompiledPageGenerator::performPathPainting(const QPainterPath& path, 
     QPen pen = stroke ? getCurrentPen() : QPen(Qt::NoPen);
     QBrush brush = fill ? getCurrentBrush() : QBrush(Qt::NoBrush);
     m_precompiledPage->addPath(qMove(pen), qMove(brush), path, text);
+}
+
+void PDFPrecompiledPageGenerator::performPointPainting(const QPainterPath& path)
+{
+    m_precompiledPage->addPoints(getCurrentPen(), path);
 }
 
 void PDFPrecompiledPageGenerator::performClipping(const QPainterPath& path, Qt::FillRule fillRule)
@@ -1662,7 +1672,7 @@ void PDFPrecompiledPage::enumerateVectorPaths(const std::function<void(const QPa
             case InstructionType::DrawPath:
             {
                 const PathPaintData& data = m_paths[instruction.dataIndex];
-                if (!data.isText && !data.path.isEmpty())
+                if (!data.isText && !data.isPoints && !data.path.isEmpty())
                 {
                     callback(data.path, worldMatrixStack.top());
                 }
@@ -1808,6 +1818,12 @@ void PDFPrecompiledPage::addPath(QPen pen, QBrush brush, QPainterPath path, bool
 
     m_instructions.emplace_back(InstructionType::DrawPath, m_paths.size());
     m_paths.emplace_back(qMove(pen), qMove(brush), qMove(path), isText);
+}
+
+void PDFPrecompiledPage::addPoints(QPen pen, QPainterPath path)
+{
+    addPath(qMove(pen), QBrush(Qt::NoBrush), qMove(path), false);
+    m_paths.back().isPoints = true;
 }
 
 void PDFPrecompiledPage::addClip(QPainterPath path)
@@ -2170,6 +2186,7 @@ void PDFPrecompiledPage::removeLargePaths(PDFReal maximalSize)
         else
         {
             PathPaintData smallPathData(pathData.pen, pathData.brush, std::move(smallPath), pathData.isText);
+            smallPathData.isPoints = pathData.isPoints;
             m_paths[instruction.dataIndex] = std::move(smallPathData);
         }
     }
@@ -2283,6 +2300,7 @@ void PDFPrecompiledPage::removePathsOutside(const std::vector<QRectF>& rectangle
                     else if (keptPath.elementCount() < pathData.path.elementCount())
                     {
                         PathPaintData keptPathData(pathData.pen, pathData.brush, std::move(keptPath), pathData.isText);
+                        keptPathData.isPoints = pathData.isPoints;
                         m_paths[instruction.dataIndex] = std::move(keptPathData);
                     }
                 }
@@ -2389,7 +2407,7 @@ PDFPrecompiledPage::VectorPaths PDFPrecompiledPage::getVectorPaths() const
                 // The paths are shared with the copies of the page drawn by other
                 // threads, so only their elements are read
                 const PathPaintData& pathData = m_paths[instruction.dataIndex];
-                if (pathData.isText)
+                if (pathData.isText || pathData.isPoints)
                 {
                     break;
                 }
@@ -2720,6 +2738,7 @@ void PDFPrecompiledPage::removeVectorShapes(const VectorShapes& shapes)
         else
         {
             PathPaintData keptPathData(pathData.pen, pathData.brush, std::move(keptPath), pathData.isText);
+            keptPathData.isPoints = pathData.isPoints;
             m_paths[pathIndex] = std::move(keptPathData);
         }
     }
