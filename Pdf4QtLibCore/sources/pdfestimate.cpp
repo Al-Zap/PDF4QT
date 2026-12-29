@@ -37,6 +37,7 @@
 #include <QLocale>
 #include <QFileInfo>
 #include <QSaveFile>
+#include <QMutex>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
@@ -55,6 +56,12 @@ class PDFEstimatorHelper
 {
 public:
     PDFEstimatorHelper() = delete;
+
+    /// Parses the data of a price library file. The library is loaded several times for each
+    /// change of a job and it can have thousands of items, so the same data as the last time
+    /// are not parsed again. The data are always read from the file, so a change of the file
+    /// is never missed.
+    static PDFEstimateLibrary parseLibraryFile(const QByteArray& data, bool* ok);
 
     /// Returns the unit normalized for the comparison (lower case, trimmed)
     static QString normalizeUnit(const QString& unit);
@@ -1662,6 +1669,26 @@ std::vector<const PDFCostItem*> PDFEstimateLibrary::getPlaceholderItems() const
     return result;
 }
 
+PDFEstimateLibrary PDFEstimatorHelper::parseLibraryFile(const QByteArray& data, bool* ok)
+{
+    static QMutex mutex;
+    static QByteArray lastData;
+    static PDFEstimateLibrary lastLibrary;
+    static bool lastOk = false;
+
+    QMutexLocker lock(&mutex);
+    if (lastData.isEmpty() || lastData != data)
+    {
+        lastLibrary = PDFEstimateLibrary::fromJson(data, &lastOk);
+        lastData = data;
+    }
+    if (ok)
+    {
+        *ok = lastOk;
+    }
+    return lastLibrary;
+}
+
 PDFEstimateLibrary PDFEstimateLibrary::load(const QString& fileName)
 {
     QFile file(fileName.isEmpty() ? getDefaultFileName() : fileName);
@@ -1670,7 +1697,7 @@ PDFEstimateLibrary PDFEstimateLibrary::load(const QString& fileName)
         return PDFEstimateLibrary();
     }
 
-    return fromJson(file.readAll());
+    return PDFEstimatorHelper::parseLibraryFile(file.readAll(), nullptr);
 }
 
 bool PDFEstimateLibrary::isChosenLibraryMissing(const QString& fileName)
@@ -1698,7 +1725,7 @@ QString PDFEstimateLibrary::getFileError(const QString& fileName)
     }
 
     bool ok = false;
-    fromJson(file.readAll(), &ok);
+    PDFEstimatorHelper::parseLibraryFile(file.readAll(), &ok);
     return ok ? QString() : PDFTranslationContext::tr("The price library '%1' is damaged and can't be read.").arg(QDir::toNativeSeparators(effectiveFileName));
 }
 

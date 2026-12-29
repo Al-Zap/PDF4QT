@@ -22,6 +22,7 @@
 
 #include "pdfeditortabwindow.h"
 #include "pdfrecentfilemanager.h"
+#include "pdflastviewkeeper.h"
 #include "pdfeditormainwindow.h"
 #include "pdfprogramcontroller.h"
 #include "pdfviewersettings.h"
@@ -55,6 +56,7 @@
 #include <QToolBar>
 #include <QToolButton>
 
+#include <cmath>
 #include <set>
 
 /// Tests of the window of the editor with several documents in tabs (PDFEditorTabWindow)
@@ -63,7 +65,8 @@
 /// (open dialog, recent files, results of the dialogs) go to new tabs, own instances
 /// of the plugins for each tab, closing of the tabs, split view with the same document
 /// (follows the edits) and with another file (synchronized zoom and scrolling), options
-/// changed in one tab used in all tabs and kept, when the window is closed.
+/// changed in one tab used in all tabs and kept, when the window is closed, documents
+/// opened at the place where they were left (PDFLastViewKeeper).
 class EditorTabsTest : public QObject
 {
     Q_OBJECT
@@ -102,8 +105,30 @@ private slots:
     void splitViewIsClosed();
     void recentFilesAreSavedAtOnce();
     void recentFilesArePinned();
+    void documentOpensWhereItWasLeft_data();
+    void documentOpensWhereItWasLeft();
+    void placeOfBackgroundTabIsKept();
+    void placeIsKeptUntilTheViewIsMoved();
+    void requestedPlaceWinsOverTheLastOne();
+    void placeOfChangedFile();
+    void lastViewsInSettings();
 
 private:
+    using ViewState = pdf::PDFDrawWidgetProxy::ViewState;
+
+    static pdf::PDFDrawWidgetProxy* getProxy(pdfviewer::PDFEditorMainWindow* editor) { return editor->getProgramController()->getPdfWidget()->getDrawWidgetProxy(); }
+
+    /// Same sheet, zoom and point in the center of the view (within a few pixels)
+    static bool isSamePlace(const ViewState& left, const ViewState& right);
+    static QByteArray getText(const ViewState& state);
+
+    /// Opens the document and waits until the view has its final size (the thumbnails
+    /// panel appears after the document is set and makes the view narrower)
+    void openAndSettle(const QString& fileName);
+
+    /// Returns the displayed place, when the scroll bars are laid out
+    ViewState getSettledView();
+
     void createWindow();
     void openAndWait(const QString& fileName);
     static bool hasDocument(pdfviewer::PDFEditorMainWindow* editor);
@@ -1055,6 +1080,282 @@ void EditorTabsTest::recentFilesArePinned()
     QVERIFY(pdfviewer::PDFRecentFileManager::getActionText(10, "/x.pdf", true).startsWith("    x.pdf"));
     const QString longFolder = "/" + QString(80, 'f');
     QVERIFY(pdfviewer::PDFRecentFileManager::getActionText(0, longFolder + "/y.pdf", false).contains("..."));
+}
+
+bool EditorTabsTest::isSamePlace(const ViewState& left, const ViewState& right)
+{
+    const QPointF delta = left.pagePoint - right.pagePoint;
+    return left.isValid() && left.pageIndex == right.pageIndex && left.zoomMode == right.zoomMode &&
+           std::abs(left.zoom - right.zoom) < 0.001 * right.zoom && std::hypot(delta.x(), delta.y()) * right.zoom < 3.0;
+}
+
+QByteArray EditorTabsTest::getText(const ViewState& state)
+{
+    return QString("page %1, point %2 x %3, zoom %4, mode %5").arg(state.pageIndex).arg(state.pagePoint.x()).arg(state.pagePoint.y()).arg(state.zoom).arg(state.zoomMode).toLatin1();
+}
+
+void EditorTabsTest::openAndSettle(const QString& fileName)
+{
+    openAndWait(fileName);
+    QTest::qWait(100);
+}
+
+EditorTabsTest::ViewState EditorTabsTest::getSettledView()
+{
+    QTest::qWait(100);
+    return getProxy(m_window->getCurrentEditor())->getViewState();
+}
+
+void EditorTabsTest::documentOpensWhereItWasLeft_data()
+{
+    QTest::addColumn<int>("layout");
+    QTest::addColumn<bool>("fitPage");
+
+    QTest::newRow("continuous, zoomed") << int(pdf::PageLayout::OneColumn) << false;
+    QTest::newRow("continuous, whole sheet") << int(pdf::PageLayout::OneColumn) << true;
+    QTest::newRow("single page, zoomed") << int(pdf::PageLayout::SinglePage) << false;
+    QTest::newRow("single page, whole sheet") << int(pdf::PageLayout::SinglePage) << true;
+}
+
+void EditorTabsTest::documentOpensWhereItWasLeft()
+{
+    QFETCH(int, layout);
+    QFETCH(bool, fitPage);
+
+    const QString fileName = writeDocument(m_directory.filePath("left.pdf"), 12, QSizeF(2592, 1728));
+    createWindow();
+    openAndSettle(fileName);
+
+    pdfviewer::PDFEditorMainWindow* editor = m_window->getCurrentEditor();
+    pdf::PDFDrawWidgetProxy* proxy = getProxy(editor);
+    proxy->setPageLayout(pdf::PageLayout(layout));
+
+    if (fitPage)
+    {
+        proxy->performOperation(pdf::PDFDrawWidgetProxy::ZoomFit);
+        proxy->goToPage(6);
+    }
+    else
+    {
+        proxy->zoomToPageRectangle(6, QRectF(1500, 300, 400, 250));
+    }
+    const ViewState state = getSettledView();
+    QCOMPARE(state.pageIndex, pdf::PDFInteger(6));
+
+    // The document closed and opened again in the same window
+    editor->getProgramController()->closeDocument();
+    QVERIFY(!hasDocument(editor));
+    openAndSettle(fileName);
+    QTest::qWait(50);
+    QVERIFY2(isSamePlace(getProxy(m_window->getCurrentEditor())->getViewState(), state), getText(getProxy(m_window->getCurrentEditor())->getViewState()) + " / " + getText(state));
+
+    // Previous View does not go to the first sheet
+    QVERIFY(!m_window->getCurrentEditor()->findChild<QAction*>("actionPreviousView")->isEnabled());
+
+    // The window closed and started again, repeatedly: the place does not creep away
+    for (int i = 0; i < 3; ++i)
+    {
+        QVERIFY(m_window->close());
+        m_window.reset();
+        createWindow();
+        openAndSettle(fileName);
+        QTest::qWait(50);
+        const ViewState reopenedState = getProxy(m_window->getCurrentEditor())->getViewState();
+        QVERIFY2(isSamePlace(reopenedState, state), getText(reopenedState) + " / " + getText(state));
+    }
+
+    // Home and End go to the first and to the last sheet, Previous View returns. The page
+    // has the focus without a click.
+    proxy = getProxy(m_window->getCurrentEditor());
+    QWidget* page = m_window->getCurrentEditor()->getProgramController()->getPdfWidget()->getDrawWidget()->getWidget();
+    m_window->activateWindow();
+    QTRY_COMPARE(QApplication::focusWidget(), page);
+    QTest::keyClick(page, Qt::Key_End);
+    QCOMPARE(proxy->getViewState().pageIndex, pdf::PDFInteger(11));
+    m_window->getCurrentEditor()->findChild<QAction*>("actionPreviousView")->trigger();
+    QVERIFY2(isSamePlace(proxy->getViewState(), state), getText(proxy->getViewState()) + " / " + getText(state));
+    QTest::keyClick(page, Qt::Key_Home);
+    QCOMPARE(proxy->getViewState().pageIndex, pdf::PDFInteger(0));
+}
+
+void EditorTabsTest::placeOfBackgroundTabIsKept()
+{
+    createWindow();
+    openAndSettle(m_fileA);
+    getProxy(m_window->getCurrentEditor())->zoomToPageRectangle(7, QRectF(300, 500, 100, 60));
+    const ViewState stateA = getSettledView();
+    openAndSettle(m_fileB);
+    getProxy(m_window->getCurrentEditor())->performOperation(pdf::PDFDrawWidgetProxy::ZoomFit);
+    getProxy(m_window->getCurrentEditor())->goToPage(4);
+    const ViewState stateB = getSettledView();
+    openAndSettle(m_fileC);
+    QVERIFY(m_window->close());
+    m_window.reset();
+
+    // More documents opened at once: only the last tab is displayed
+    for (int i = 0; i < 2; ++i)
+    {
+        createWindow();
+        m_window->openDocument(m_fileA);
+        m_window->openDocument(m_fileB);
+        m_window->openDocument(m_fileC);
+        QCOMPARE(m_window->getEditorCount(), 3);
+        for (int j = 0; j < 3; ++j)
+        {
+            QTRY_VERIFY_WITH_TIMEOUT(hasDocument(m_window->getEditor(j)), 10000);
+        }
+
+        if (i == 0)
+        {
+            // Closed without a look at the tabs in the background
+            QVERIFY(m_window->close());
+            m_window.reset();
+        }
+    }
+
+    // The keys go to the displayed page, not to a tab in the background, which was read later
+    auto getPage = [this](int index) { return m_window->getEditor(index)->getProgramController()->getPdfWidget()->getDrawWidget()->getWidget(); };
+    m_window->activateWindow();
+    QTRY_COMPARE(QApplication::focusWidget(), getPage(2));
+
+    QTabWidget* tabs = m_window->findChild<QTabWidget*>();
+    tabs->setCurrentIndex(0);
+    QTest::qWait(50);
+    QCOMPARE(QApplication::focusWidget(), getPage(0));
+    QVERIFY2(isSamePlace(getProxy(m_window->getEditor(0))->getViewState(), stateA), getText(getProxy(m_window->getEditor(0))->getViewState()) + " / " + getText(stateA));
+    tabs->setCurrentIndex(1);
+    QTest::qWait(50);
+    QVERIFY2(isSamePlace(getProxy(m_window->getEditor(1))->getViewState(), stateB), getText(getProxy(m_window->getEditor(1))->getViewState()) + " / " + getText(stateB));
+}
+
+void EditorTabsTest::placeIsKeptUntilTheViewIsMoved()
+{
+    createWindow();
+    openAndSettle(m_fileA);
+    getProxy(m_window->getCurrentEditor())->zoomToPageRectangle(7, QRectF(300, 500, 100, 60));
+    const ViewState state = getSettledView();
+    m_window->getCurrentEditor()->getProgramController()->closeDocument();
+    openAndSettle(m_fileA);
+
+    // The place stays in the middle of a view, which gets another size
+    pdf::PDFDrawWidgetProxy* proxy = getProxy(m_window->getCurrentEditor());
+    m_window->resize(1100, 700);
+    QTest::qWait(50);
+    QVERIFY2(isSamePlace(proxy->getViewState(), state), getText(proxy->getViewState()) + " / " + getText(state));
+
+    // The user goes elsewhere, a resized window does not return to the old place
+    proxy->goToPage(2);
+    m_window->resize(1400, 900);
+    QTest::qWait(50);
+    QCOMPARE(proxy->getViewState().pageIndex, pdf::PDFInteger(2));
+
+    // Pages of the same size in the single page layout have the same offset of the view
+    proxy->setPageLayout(pdf::PageLayout::SinglePage);
+    proxy->performOperation(pdf::PDFDrawWidgetProxy::ZoomFit);
+    proxy->goToPage(5);
+    m_window->getCurrentEditor()->getProgramController()->closeDocument();
+    openAndSettle(m_fileA);
+    proxy = getProxy(m_window->getCurrentEditor());
+    QCOMPARE(proxy->getViewState().pageIndex, pdf::PDFInteger(5));
+    proxy->goToPage(6);
+    m_window->resize(1100, 700);
+    QTest::qWait(50);
+    QCOMPARE(proxy->getViewState().pageIndex, pdf::PDFInteger(6));
+    m_window->getCurrentEditor()->getProgramController()->closeDocument();
+    QCOMPARE(pdfviewer::PDFLastViewKeeper::readView(m_fileA)->pageIndex, pdf::PDFInteger(6));
+}
+
+void EditorTabsTest::requestedPlaceWinsOverTheLastOne()
+{
+    createWindow();
+    openAndSettle(m_fileB);
+    getProxy(m_window->getCurrentEditor())->goToPage(9);
+    m_window->getCurrentEditor()->getProgramController()->closeDocument();
+
+    // A sheet of the plan set, a markup or a search result is opened
+    bool isOpened = false;
+    m_window->openDocument(m_fileB, [&isOpened](pdfviewer::PDFEditorMainWindow* editor)
+    {
+        getProxy(editor)->goToPage(3);
+        isOpened = true;
+    });
+    QTRY_VERIFY_WITH_TIMEOUT(isOpened, 10000);
+    QTest::qWait(50);
+    m_window->resize(1200, 800);
+    QTest::qWait(50);
+    QCOMPARE(getProxy(m_window->getCurrentEditor())->getViewState().pageIndex, pdf::PDFInteger(3));
+}
+
+void EditorTabsTest::placeOfChangedFile()
+{
+    const QString fileName = writeDocument(m_directory.filePath("changed.pdf"), 12, QSizeF(595, 842));
+    createWindow();
+    openAndSettle(fileName);
+    getProxy(m_window->getCurrentEditor())->goToPage(8);
+    m_window->getCurrentEditor()->getProgramController()->closeDocument();
+
+    // The new revision has fewer sheets
+    QVERIFY(!writeDocument(fileName, 3, QSizeF(842, 595)).isEmpty());
+    openAndSettle(fileName);
+    QCOMPARE(getProxy(m_window->getCurrentEditor())->getViewState().pageIndex, pdf::PDFInteger(0));
+}
+
+void EditorTabsTest::lastViewsInSettings()
+{
+    auto createSettings = []() { return QSettings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName()); };
+
+    // The page stored by an older version
+    const QString fileName = writeDocument(m_directory.filePath("older version.pdf"), 12, QSizeF(595, 842));
+    createSettings().setValue("LastOpenedDocumentPages/" + QFileInfo(fileName).absoluteFilePath(), 5);
+    createWindow();
+    openAndSettle(fileName);
+    QCOMPARE(getProxy(m_window->getCurrentEditor())->getViewState().pageIndex, pdf::PDFInteger(5));
+    m_window->getCurrentEditor()->getProgramController()->closeDocument();
+    QVERIFY(!createSettings().contains("LastOpenedDocumentPages/" + QFileInfo(fileName).absoluteFilePath()));
+
+    std::optional<ViewState> state = pdfviewer::PDFLastViewKeeper::readView(fileName);
+    QVERIFY(state.has_value());
+    QCOMPARE(state->pageIndex, pdf::PDFInteger(5));
+
+    // Nothing is stored for a document, which was not opened
+    QVERIFY(!pdfviewer::PDFLastViewKeeper::readView(m_directory.filePath("unknown.pdf")).has_value());
+
+    // Damaged values are ignored
+    QSettings settings = createSettings();
+    settings.beginGroup("LastOpenedDocumentViews");
+    const QString key = [&]()
+    {
+        const QStringList keys = settings.childKeys();
+        for (const QString& currentKey : keys)
+        {
+            if (settings.value(currentKey).toStringList().value(1) == "5")
+            {
+                return currentKey;
+            }
+        }
+        return QString();
+    }();
+    QVERIFY(!key.isEmpty());
+    settings.setValue(key, QStringList{ "1", "5", "nan", "0", "1", "0" });
+    settings.sync();
+    QVERIFY(!pdfviewer::PDFLastViewKeeper::readView(fileName).has_value());
+    settings.setValue(key, QStringList{ "1", "5", "10", "10", "0", "0" });
+    settings.sync();
+    QVERIFY(!pdfviewer::PDFLastViewKeeper::readView(fileName).has_value());
+
+    // The oldest documents are forgotten
+    for (int i = 0; i < pdfviewer::PDFLastViewKeeper::MAXIMUM_DOCUMENTS; ++i)
+    {
+        settings.setValue(QString("document%1").arg(i), QStringList{ QString::number(1000 + i), "1", "10", "10", "1", "0" });
+    }
+    settings.sync();
+    state->pageIndex = 2;
+    pdfviewer::PDFLastViewKeeper::writeView(fileName, *state);
+    settings.sync();
+    QCOMPARE(int(settings.childKeys().size()), pdfviewer::PDFLastViewKeeper::MAXIMUM_DOCUMENTS);
+    QVERIFY(!settings.contains("document0"));
+    QVERIFY(settings.contains(QString("document%1").arg(pdfviewer::PDFLastViewKeeper::MAXIMUM_DOCUMENTS - 1)));
+    QCOMPARE(pdfviewer::PDFLastViewKeeper::readView(fileName)->pageIndex, pdf::PDFInteger(2));
 }
 
 QTEST_MAIN(EditorTabsTest)

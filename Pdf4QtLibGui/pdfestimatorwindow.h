@@ -33,6 +33,7 @@
 
 #include <array>
 #include <functional>
+#include <set>
 
 class QFrame;
 class QLabel;
@@ -318,6 +319,7 @@ public:
 
 protected:
     virtual void closeEvent(QCloseEvent* event) override;
+    virtual void changeEvent(QEvent* event) override;
     virtual bool eventFilter(QObject* watched, QEvent* event) override;
     virtual void dragEnterEvent(QDragEnterEvent* event) override;
     virtual void dropEvent(QDropEvent* event) override;
@@ -332,6 +334,7 @@ private:
     void onExportEstimateTriggered(bool excel);
     void onContentChanged();
     void onFileChanged(const QString& fileName);
+    void checkFilesOnDisk();
     void updateWatchedFiles();
     void updateTitle();
     void updateTotal();
@@ -392,6 +395,7 @@ private:
     QFileSystemWatcher* m_fileSystemWatcher = nullptr;
     QTimer* m_reloadTimer = nullptr;
     QTimer* m_priceLibraryTimer = nullptr;
+    std::set<QString> m_changedFiles;   ///< Files, whose watching starts again (a file replaced by a new one is another file)
     QString m_estimateLibraryFileName;
     QString m_reportLibraryFileName;
     QString m_takeoffItemLibraryFileName;
@@ -399,6 +403,7 @@ private:
     pdf::PDFEstimate m_bidEstimate;     ///< Estimate without the lines excluded in the job details (what is left to be priced)
     pdf::PDFWorksheetResult m_bidResult; ///< Bid: the estimate with the changes of the job details
     bool m_importWorksheetsPending = false;
+    bool m_bidLogPending = false;       ///< Job was saved, before its plans were read - its total is written into the bid log later
     bool m_plansChanged = false;            ///< A plan was changed on the disk and will be read again
     bool m_readingMessagePending = false;   ///< The plans are read again, the user is told, when it is done
     pdf::PDFReal m_totalBeforeReading = 0.0;
