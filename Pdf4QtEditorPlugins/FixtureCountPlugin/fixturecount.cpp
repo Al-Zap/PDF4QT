@@ -31,12 +31,14 @@
 #include "pdfutils.h"
 
 #include <QCoreApplication>
+#include <QLineF>
 #include <QPolygonF>
 
 #include <algorithm>
 #include <cmath>
 #include <numbers>
 #include <limits>
+#include <tuple>
 
 namespace pdfplugin
 {
@@ -182,6 +184,20 @@ FixtureType FixtureType::createDefaultType(int index)
     return type;
 }
 
+FixtureTypes FixtureType::mergeStoredTypes(const FixtureTypes& types, const FixtureTypes& storedTypes, const QStringList& knownNames)
+{
+    FixtureTypes result = types;
+    for (const FixtureType& storedType : storedTypes)
+    {
+        const bool isStoredByOther = !knownNames.contains(storedType.name);
+        if (isStoredByOther && std::none_of(types.cbegin(), types.cend(), [&storedType](const FixtureType& type) { return type.name == storedType.name; }))
+        {
+            result.push_back(storedType);
+        }
+    }
+    return result;
+}
+
 FixtureCountData FixtureCountData::scan(const pdf::PDFDocument* document)
 {
     FixtureCountData data;
@@ -315,6 +331,61 @@ FixtureMarkers FixtureCountData::getMarkersOfType(const QString& typeName) const
     FixtureMarkers markers;
     std::copy_if(m_markers.cbegin(), m_markers.cend(), std::back_inserter(markers), [&typeName](const FixtureMarker& marker) { return marker.typeName == typeName; });
     return markers;
+}
+
+std::vector<bool> FixtureCountData::findCountedSymbols(pdf::PDFInteger pageIndex, const std::vector<QPointF>& centers, pdf::PDFReal maximalDistance) const
+{
+    std::vector<bool> result(centers.size(), false);
+
+    struct Pair
+    {
+        pdf::PDFReal distance = 0.0;
+        size_t marker = 0;
+        size_t symbol = 0;
+    };
+
+    std::vector<Pair> pairs;
+    for (size_t i = 0; i < m_markers.size(); ++i)
+    {
+        if (m_markers[i].pageIndex != pageIndex)
+        {
+            continue;
+        }
+
+        for (size_t j = 0; j < centers.size(); ++j)
+        {
+            const pdf::PDFReal distance = QLineF(m_markers[i].getCenter(), centers[j]).length();
+            if (distance < maximalDistance)
+            {
+                pairs.push_back({ distance, i, j });
+            }
+        }
+    }
+
+    // The nearest pairs first
+    std::sort(pairs.begin(), pairs.end(), [](const Pair& l, const Pair& r) { return std::tie(l.distance, l.marker, l.symbol) < std::tie(r.distance, r.marker, r.symbol); });
+
+    std::vector<bool> usedMarkers(m_markers.size(), false);
+    for (const Pair& pair : pairs)
+    {
+        if (usedMarkers[pair.marker])
+        {
+            continue;
+        }
+
+        if (!result[pair.symbol])
+        {
+            result[pair.symbol] = true;
+            usedMarkers[pair.marker] = true;
+        }
+        else if (pair.distance < maximalDistance / 3.0)
+        {
+            // Second marker on the same symbol (a pole and its head), it does not count its neighbour
+            usedMarkers[pair.marker] = true;
+        }
+    }
+
+    return result;
 }
 
 const FixtureMarker* FixtureCountData::findMarker(pdf::PDFInteger pageIndex, const QPointF& point, pdf::PDFReal tolerance) const
