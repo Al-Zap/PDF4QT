@@ -849,9 +849,13 @@ void RibbonTest::collapsedGroupOpensDropDown()
     QCOMPARE(content->window(), static_cast<QWidget*>(menu));
 
     // A click on a button triggers the action and closes the window, the buttons return to the group
+    // (before the action is started, a dialog must not open under the window of the group)
     QSignalSpy triggeredSpy(firstAction, &QAction::triggered);
+    bool isMenuOpenInAction = true;
+    connect(firstAction, &QAction::triggered, menu, [menu, &isMenuOpenInAction]() { isMenuOpenInAction = menu->isVisible(); });
     QTest::mouseClick(firstButton, Qt::LeftButton);
     QCOMPARE(triggeredSpy.count(), 1);
+    QVERIFY(!isMenuOpenInAction);
     QTRY_VERIFY(!menu->isVisible());
     QCOMPARE(content->parentWidget(), static_cast<QWidget*>(group));
     QVERIFY(!content->isVisible());

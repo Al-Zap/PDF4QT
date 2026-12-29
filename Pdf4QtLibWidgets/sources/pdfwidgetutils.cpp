@@ -104,6 +104,13 @@ public:
     }
 };
 
+QString PDFWidgetUtils::getMenuText(const QString& name)
+{
+    QString text = name;
+    text.replace(QChar('&'), QStringLiteral("&&"));
+    return text;
+}
+
 void PDFWidgetUtils::ignoreWheelWithoutFocus(QWidget* widget)
 {
     if (!widget)

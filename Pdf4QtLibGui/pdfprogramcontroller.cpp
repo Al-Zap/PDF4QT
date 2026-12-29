@@ -126,6 +126,7 @@
 #include <QMimeData>
 
 #include <atomic>
+#include <set>
 #include <numeric>
 
 #include "pdflongoperation.h"
@@ -282,6 +283,11 @@ QList<QKeySequence> PDFActionManager::getDefaultShortcuts(const QAction* action)
     return parseShortcuts(defaultShortcuts.toString());
 }
 
+QString PDFActionManager::getShortcutScope(const QAction* action)
+{
+    return action ? action->property("pdf4qtShortcutScope").toString() : QString();
+}
+
 QList<QKeySequence> PDFActionManager::parseShortcuts(const QString& text)
 {
     QList<QKeySequence> shortcuts = QKeySequence::listFromString(text, QKeySequence::PortableText);
@@ -291,17 +297,44 @@ QList<QKeySequence> PDFActionManager::parseShortcuts(const QString& text)
 
 void PDFActionManager::readShortcuts(QSettings& settings, const std::vector<QAction*>& actions)
 {
+    std::vector<QAction*> newActions;
+    std::set<std::pair<QString, QKeySequence>> storedShortcuts;
+
     settings.beginGroup("Actions");
     for (QAction* action : actions)
     {
         const QString name = action ? action->objectName() : QString();
-        if (!name.isEmpty() && settings.contains(name))
+        if (name.isEmpty())
+        {
+            continue;
+        }
+
+        if (settings.contains(name))
         {
             // All shortcuts of the action are stored, separated by "; " (one shortcut in older versions)
             action->setShortcuts(parseShortcuts(settings.value(name).toString()));
+
+            for (const QKeySequence& sequence : action->shortcuts())
+            {
+                storedShortcuts.emplace(getShortcutScope(action), sequence);
+            }
+        }
+        else
+        {
+            newActions.push_back(action);
         }
     }
     settings.endGroup();
+
+    for (QAction* action : newActions)
+    {
+        const QString scope = getShortcutScope(action);
+        QList<QKeySequence> shortcuts = action->shortcuts();
+        if (shortcuts.removeIf([&](const QKeySequence& sequence) { return storedShortcuts.count(std::make_pair(scope, sequence)) > 0; }) > 0)
+        {
+            action->setShortcuts(shortcuts);
+        }
+    }
 }
 
 void PDFActionManager::writeShortcuts(QSettings& settings, const std::vector<QAction*>& actions)

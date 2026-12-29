@@ -32,6 +32,7 @@
 #include "pdfrecentfilemanager.h"
 #include "pdfcolorconvertor.h"
 #include "pdfwidgetformmanager.h"
+#include "pdfprogramcontroller.h"
 
 #include <QDir>
 #include <QAction>
@@ -943,6 +944,37 @@ bool PDFViewerSettingsDialog::saveActionShortcutsTable()
             {
                 QMessageBox::critical(this, tr("Error"), tr("Shortcut '%1' is invalid for action %2.").arg(shortcut, getActionShortcutDisplayText(m_actions[i])));
                 return false;
+            }
+        }
+    }
+
+    // A shortcut of two commands starts neither of them, so a changed shortcut must be free.
+    // Commands of different scopes (a command of the bookmarks, for example) can share it.
+    for (int i = 0; i < m_actions.size(); ++i)
+    {
+        const QList<QKeySequence> sequences = QKeySequence::listFromString(ui->shortcutsTableWidget->item(i, 1)->data(Qt::DisplayRole).toString(), QKeySequence::NativeText);
+        for (const QKeySequence& sequence : sequences)
+        {
+            if (sequence.isEmpty() || m_actions[i]->shortcuts().contains(sequence))
+            {
+                continue;
+            }
+
+            for (int j = 0; j < m_actions.size(); ++j)
+            {
+                if (i == j || PDFActionManager::getShortcutScope(m_actions[i]) != PDFActionManager::getShortcutScope(m_actions[j]))
+                {
+                    continue;
+                }
+
+                const QList<QKeySequence> otherSequences = QKeySequence::listFromString(ui->shortcutsTableWidget->item(j, 1)->data(Qt::DisplayRole).toString(), QKeySequence::NativeText);
+                if (otherSequences.contains(sequence))
+                {
+                    ui->shortcutsTableWidget->setCurrentCell(i, 1);
+                    QMessageBox::critical(this, tr("Error"), tr("Shortcut '%1' of %2 is already used by %3. Choose another shortcut, or remove it from %3 first.")
+                                          .arg(sequence.toString(QKeySequence::NativeText), getActionShortcutDisplayText(m_actions[i]), getActionShortcutDisplayText(m_actions[j])));
+                    return false;
+                }
             }
         }
     }

@@ -31,7 +31,9 @@
 #include "pdfmarkupslist.h"
 #include "pdfprogramcontroller.h"
 #include "pdfrecentfilemanager.h"
+#include "pdfoutline.h"
 #include "pdfribbon.h"
+#include "pdfviewersettings.h"
 #include "pdfstartpagewidget.h"
 #include "pdfwidgettool.h"
 
@@ -52,11 +54,13 @@
 #include <QSettings>
 #include <QSignalSpy>
 #include <QStandardPaths>
+#include <QStackedWidget>
 #include <QStatusBar>
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QToolButton>
+#include <QTreeView>
 
 #include <algorithm>
 
@@ -103,6 +107,8 @@ private slots:
     void toolsTellHowToFinish();
     void panelsAreTabs();
     void emptyMarkupsListExplainsItself();
+    void colorSettingsAreRead();
+    void bookmarkKeysWinInBookmarks();
 
 private:
     /// Message box answered by the test
@@ -696,6 +702,77 @@ void UserInterfaceTest::emptyMarkupsListExplainsItself()
     QVERIFY2(label->text().contains("search"), qPrintable(label->text()));
     searchEdit->clear();
     QTRY_VERIFY(label->isHidden());
+}
+
+void UserInterfaceTest::colorSettingsAreRead()
+{
+    // All values of the color management are read as they were written
+    QSettings file(m_directory.filePath("colors.ini"), QSettings::IniFormat);
+    pdf::PDFCMSSettings colorSettings;
+    colorSettings.colorAdaptationXYZ = pdf::PDFCMSSettings::ColorAdaptationXYZ::CAT02;
+    colorSettings.accuracy = pdf::PDFCMSSettings::Accuracy::High;
+    colorSettings.isWhitePaperColorTransformed = !colorSettings.isWhitePaperColorTransformed;
+    QVERIFY(!(colorSettings == pdf::PDFCMSSettings()));
+
+    pdfviewer::PDFViewerSettings writtenSettings(nullptr);
+    writtenSettings.setColorManagementSystemSettings(colorSettings);
+    writtenSettings.writeSettings(file);
+
+    pdfviewer::PDFViewerSettings readSettings(nullptr);
+    readSettings.readSettings(file, pdf::PDFCMSSettings());
+    QVERIFY(readSettings.getColorManagementSystemSettings().colorAdaptationXYZ == pdf::PDFCMSSettings::ColorAdaptationXYZ::CAT02);
+    QVERIFY(readSettings.getColorManagementSystemSettings() == colorSettings);
+}
+
+void UserInterfaceTest::bookmarkKeysWinInBookmarks()
+{
+    // Alt + Right makes a bookmark the child of the preceding one, and it is Next View too
+    pdf::PDFDocumentBuilder builder;
+    builder.appendPage(QRectF(0, 0, 842, 595));
+    pdf::PDFOutlineItem root;
+    for (const char* title : { "First", "Second" })
+    {
+        QSharedPointer<pdf::PDFOutlineItem> item(new pdf::PDFOutlineItem());
+        item->setTitle(QString::fromLatin1(title));
+        root.addChild(item);
+    }
+    builder.setOutline(&root);
+    pdf::PDFDocument document = builder.build();
+    const QString fileName = m_directory.filePath("bookmarks.pdf");
+    pdf::PDFDocumentWriter writer(nullptr);
+    QVERIFY(writer.write(fileName, &document, false));
+
+    createWindow();
+    openAndWait(fileName);
+
+    QTreeView* tree = editor()->findChild<QTreeView*>("outlineTreeView");
+    QVERIFY(tree);
+    for (QWidget* widget = tree; widget && widget != editor(); widget = widget->parentWidget())
+    {
+        if (QStackedWidget* stack = qobject_cast<QStackedWidget*>(widget->parentWidget()))
+        {
+            stack->setCurrentWidget(widget);
+        }
+        widget->show();
+    }
+    m_window->activateWindow();
+    QCOMPARE(tree->model()->rowCount(), 2);
+    tree->setCurrentIndex(tree->model()->index(1, 0));
+    tree->setFocus();
+    QTRY_VERIFY(tree->hasFocus());
+
+    QAction* moveRight = editor()->findChild<QAction*>("actionOutlineMoveRight");
+    QAction* nextView = editor()->findChild<QAction*>("actionNextView");
+    QVERIFY(moveRight && nextView);
+    QVERIFY(moveRight->isEnabled());
+    QCOMPARE(moveRight->shortcut(), nextView->shortcut());
+    nextView->setEnabled(true);
+
+    QSignalSpy nextViewSpy(nextView, &QAction::triggered);
+    QTest::keyClick(tree, Qt::Key_Right, Qt::AltModifier);
+    QTRY_COMPARE(tree->model()->rowCount(), 1);
+    QCOMPARE(tree->model()->rowCount(tree->model()->index(0, 0)), 1);
+    QCOMPARE(nextViewSpy.count(), 0);
 }
 
 void UserInterfaceTest::moreFilesOpenedAtOnce()

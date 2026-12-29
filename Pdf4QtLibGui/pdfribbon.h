@@ -112,6 +112,9 @@ signals:
     /// The text or the visibility of the button has changed, so has its size
     void sizeHintChanged();
 
+    /// The button was clicked, its action is triggered after this signal
+    void aboutToTrigger();
+
 protected:
     /// Opens the context menu of the ribbon (add to / remove from the quick access toolbar)
     virtual void contextMenuEvent(QContextMenuEvent* event) override;

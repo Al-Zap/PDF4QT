@@ -373,10 +373,17 @@ public:
     /// Returns the default shortcuts of the action (see recordDefaultShortcuts)
     static QList<QKeySequence> getDefaultShortcuts(const QAction* action);
 
+    /// Returns the scope of the shortcuts of the action. Commands, which work only in
+    /// a mode or in a panel (tools of the page content editor, bookmarks), have a scope.
+    /// Shortcuts of different scopes don't collide.
+    static QString getShortcutScope(const QAction* action);
+
     /// Parses shortcuts in the portable text ("Ctrl+2; W"), empty shortcuts are skipped
     static QList<QKeySequence> parseShortcuts(const QString& text);
 
-    /// Reads the shortcuts of the user from the settings (group "Actions")
+    /// Reads the shortcuts of the user from the settings (group "Actions"). A command, which
+    /// is not in the settings (a new command of this version), loses a default shortcut,
+    /// which the user has given to another command - two commands with one key do nothing.
     static void readShortcuts(QSettings& settings, const std::vector<QAction*>& actions);
 
     /// Writes the shortcuts into the settings (group "Actions"), all shortcuts of an action

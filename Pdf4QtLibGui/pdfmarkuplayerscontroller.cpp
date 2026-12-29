@@ -27,6 +27,7 @@
 #include "pdfdocumentbuilder.h"
 #include "pdfoptionalcontent.h"
 #include "pdfwidgetannotation.h"
+#include "pdfwidgetutils.h"
 
 #include <QMenu>
 #include <QAction>
@@ -117,7 +118,7 @@ void PDFMarkupLayersController::fillContextMenu(QMenu* menu, const std::vector<p
 
     for (const pdf::PDFMarkupLayers::Layer& layer : layers)
     {
-        QAction* layerAction = layerMenu->addAction(layer.name);
+        QAction* layerAction = layerMenu->addAction(pdf::PDFWidgetUtils::getMenuText(layer.name));
         layerAction->setCheckable(true);
         layerAction->setChecked(layer.ocg == commonLayer);
         const pdf::PDFObjectReference ocg = layer.ocg;
@@ -480,7 +481,7 @@ void PDFMarkupLayersController::updateLayersMenu()
     // Layers shown / hidden in the view
     for (const pdf::PDFMarkupLayers::Layer& layer : layers)
     {
-        QAction* action = m_layersMenu->addAction(layer.name);
+        QAction* action = m_layersMenu->addAction(pdf::PDFWidgetUtils::getMenuText(layer.name));
         action->setCheckable(true);
         action->setChecked(!activity || activity->getState(layer.ocg) != pdf::OCState::OFF);
         action->setToolTip(tr("Show or hide the markups of the layer"));
@@ -508,7 +509,7 @@ void PDFMarkupLayersController::updateLayersMenu()
 
     for (const pdf::PDFMarkupLayers::Layer& layer : layers)
     {
-        QAction* action = currentMenu->addAction(layer.name);
+        QAction* action = currentMenu->addAction(pdf::PDFWidgetUtils::getMenuText(layer.name));
         action->setCheckable(true);
         action->setChecked(layer.ocg == currentLayer);
         currentGroup->addAction(action);
@@ -524,7 +525,7 @@ void PDFMarkupLayersController::updateLayersMenu()
     for (const pdf::PDFMarkupLayers::Layer& layer : layers)
     {
         const pdf::PDFObjectReference ocg = layer.ocg;
-        moveMenu->addAction(layer.name, this, [this, ocg]() { moveToLayer(getSelectedAnnotations(), ocg); });
+        moveMenu->addAction(pdf::PDFWidgetUtils::getMenuText(layer.name), this, [this, ocg]() { moveToLayer(getSelectedAnnotations(), ocg); });
     }
     moveMenu->addSeparator();
     moveMenu->addAction(tr("New Layer..."), this, [this]() { createLayerAndMove(getSelectedAnnotations()); });

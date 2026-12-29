@@ -697,6 +697,11 @@ void PDFUpdateNotifier::startCheck(bool automatic)
 {
     if (m_checker->isBusy() || m_dialog)
     {
+        if (!automatic && !m_dialog)
+        {
+            // The automatic check is running, its result is shown to the user, who asked for it
+            m_automatic = false;
+        }
         return;
     }
 

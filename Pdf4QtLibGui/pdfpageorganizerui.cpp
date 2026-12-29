@@ -31,6 +31,7 @@
 #include "pdfdrawwidget.h"
 #include "pdfitemmodels.h"
 #include "pdfoptionalcontent.h"
+#include "pdfwidgetutils.h"
 
 #include <QAction>
 #include <QApplication>
@@ -456,7 +457,7 @@ void PDFPageOrganizerUI::fillFolderMenu(QMenu* menu)
     for (const pdf::PDFPageFolders::Folder& folder : folders)
     {
         const QString name = folder.name;
-        QAction* action = moveMenu->addAction(name);
+        QAction* action = moveMenu->addAction(pdf::PDFWidgetUtils::getMenuText(name));
         connect(action, &QAction::triggered, this, [this, name]() { moveSelectedPagesToFolder(name); });
     }
     if (!folders.empty())
@@ -491,7 +492,7 @@ void PDFPageOrganizerUI::fillFolderMenu(QMenu* menu)
     if (hasCurrentFolder)
     {
         menu->addSeparator();
-        QAction* renameAction = menu->addAction(tr("&Rename Folder \"%1\"...").arg(currentFolder));
+        QAction* renameAction = menu->addAction(tr("&Rename Folder \"%1\"...").arg(pdf::PDFWidgetUtils::getMenuText(currentFolder)));
         renameAction->setObjectName("actionPagesRenameFolder");
         renameAction->setEnabled(enabled);
         connect(renameAction, &QAction::triggered, this, [this, currentFolder]()
@@ -504,7 +505,7 @@ void PDFPageOrganizerUI::fillFolderMenu(QMenu* menu)
             }
         });
 
-        QAction* removeAction = menu->addAction(tr("Remo&ve Folder \"%1\"").arg(currentFolder));
+        QAction* removeAction = menu->addAction(tr("Remo&ve Folder \"%1\"").arg(pdf::PDFWidgetUtils::getMenuText(currentFolder)));
         removeAction->setObjectName("actionPagesRemoveFolder");
         removeAction->setToolTip(tr("Remove the folder, its sheets and their bookmarks stay"));
         removeAction->setEnabled(enabled);

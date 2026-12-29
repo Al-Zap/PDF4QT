@@ -435,6 +435,12 @@ void PDFRibbonButton::onClicked()
     // The action can close the window (Factory Settings, Quit), and the window of the tabs
     // deletes the editor with its ribbon at once, so this button may not exist after it
     QPointer<PDFRibbonButton> guard(this);
+    Q_EMIT aboutToTrigger();
+    if (!guard || !m_action)
+    {
+        return;
+    }
+
     m_action->trigger();
     if (!guard)
     {
@@ -708,7 +714,9 @@ PDFRibbonButton* PDFRibbonGroup::createButton(PDFRibbonButton::Size size)
     PDFRibbonButton* button = new PDFRibbonButton(size, m_contentWidget);
     connect(button, &PDFRibbonButton::sizeHintChanged, this, &PDFRibbonGroup::invalidateReduction);
 
-    // The drop down window of the collapsed group is closed, when its button is used
+    // The drop down window of the collapsed group is closed, when its button is used,
+    // before the command opens its dialog (the open window would take the first click)
+    connect(button, &PDFRibbonButton::aboutToTrigger, this, &PDFRibbonGroup::closeCollapsedMenu);
     connect(button, &QToolButton::clicked, this, &PDFRibbonGroup::closeCollapsedMenu);
     connect(button, &QToolButton::triggered, this, &PDFRibbonGroup::closeCollapsedMenu);
     return button;

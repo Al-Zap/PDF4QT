@@ -84,6 +84,7 @@ private slots:
     void documentsOpenInTabs();
     void tabsAreUnderTheRibbon();
     void titleShowsFileName();
+    void ampersandInFileName();
     void requestedDocumentsOpenInNewTabs();
     void documentsOpenedAtOnce();
     void windowClosedDuringReading();
@@ -92,6 +93,7 @@ private slots:
     void typedTextIsSaved();
     void eachTabHasOwnPlugins();
     void closeActionClosesTab();
+    void closedBackgroundTabKeepsCurrentTab();
     void nextAndPreviousTab();
     void panelsStayOpenInOtherTabs();
     void windowClosesAllTabs();
@@ -366,6 +368,19 @@ void EditorTabsTest::titleShowsFileName()
     QVERIFY2(m_window->windowTitle().startsWith("Spec Sheet"), qPrintable(m_window->windowTitle()));
 }
 
+void EditorTabsTest::ampersandInFileName()
+{
+    // "E&S.pdf" was shown as "ES.pdf" with an underlined letter
+    const QString fileName = m_directory.filePath("E&S.pdf");
+    QFile::remove(fileName);
+    QVERIFY(QFile::copy(m_fileA, fileName));
+
+    createWindow();
+    openAndWait(fileName);
+    QCOMPARE(m_window->getTabWidget()->tabText(0), QString("E&&S.pdf"));
+    QVERIFY(m_window->windowTitle().contains("E&S.pdf"));
+}
+
 void EditorTabsTest::requestedDocumentsOpenInNewTabs()
 {
     createWindow();
@@ -628,6 +643,31 @@ void EditorTabsTest::closeActionClosesTab()
     QVERIFY(m_window->closeEditor(0));
     QCOMPARE(m_window->getEditorCount(), 1);
     QVERIFY(!hasDocument(m_window->getCurrentEditor()));
+}
+
+void EditorTabsTest::closedBackgroundTabKeepsCurrentTab()
+{
+    createWindow();
+    openAndWait(m_fileA);
+    openAndWait(m_fileB);
+    openAndWait(m_fileC);
+    QCOMPARE(m_window->getEditorCount(), 3);
+
+    // The user works in the first document and closes the last one, then the middle one
+    m_window->getTabWidget()->setCurrentIndex(0);
+    pdfviewer::PDFEditorMainWindow* editor = m_window->getCurrentEditor();
+    QVERIFY(m_window->closeEditor(2));
+    QCOMPARE(m_window->getCurrentEditor(), editor);
+    QVERIFY(m_window->closeEditor(1));
+    QCOMPARE(m_window->getCurrentEditor(), editor);
+
+    // A tab before the current one
+    openAndWait(m_fileB);
+    openAndWait(m_fileC);
+    editor = m_window->getCurrentEditor();
+    QVERIFY(m_window->closeEditor(0));
+    QCOMPARE(m_window->getCurrentEditor(), editor);
+    QCOMPARE(m_window->getEditorCount(), 2);
 }
 
 void EditorTabsTest::nextAndPreviousTab()
