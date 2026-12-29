@@ -818,19 +818,21 @@ void PDFFindTextTool::performSearch()
     }
 
     clearResults();
-    m_parameters.isSearchFinished = true;
 
     if (m_parameters.phrase.isEmpty())
     {
+        m_parameters.isSearchFinished = true;
         return;
     }
 
     PDFAsynchronousTextLayoutCompiler* compiler = getProxy()->getTextLayoutCompiler();
     if (!compiler->isTextLayoutReady())
     {
-        // Text layout is not ready yet
+        // Text layout is not ready yet, the search is performed, when it is
         return;
     }
+
+    m_parameters.isSearchFinished = true;
 
     // Prepare string to search
     QString expression = m_parameters.phrase;
@@ -838,11 +840,12 @@ void PDFFindTextTool::performSearch()
     bool useRegularExpression = false;
     if (m_parameters.isWholeWordsOnly)
     {
-        expression = QString("\\b%1\\b").arg(QRegularExpression::escape(expression));
+        expression = pdf::PDFTextFlow::createWholeWordsExpression(QRegularExpression::escape(expression));
         useRegularExpression = true;
     }
 
-    pdf::PDFTextFlow::FlowFlags flowFlags = pdf::PDFTextFlow::SeparateBlocks;
+    // Words divided by a soft hyphen at the end of the line are found as one word
+    const pdf::PDFTextFlow::FlowFlags flowFlags(pdf::PDFTextFlow::SeparateBlocks | pdf::PDFTextFlow::RemoveSoftHyphen | pdf::PDFTextFlow::ExpandLigatures);
 
     const pdf::PDFTextLayoutStorage* textLayoutStorage = compiler->getTextLayoutStorage();
     if (!useRegularExpression)
@@ -983,6 +986,7 @@ PDFSelectTextTool::PDFSelectTextTool(PDFDrawWidgetProxy* proxy, QAction* action,
     connect(copyTextAction, &QAction::triggered, this, &PDFSelectTextTool::onActionCopyText);
     connect(selectAllAction, &QAction::triggered, this, &PDFSelectTextTool::onActionSelectAll);
     connect(deselectAction, &QAction::triggered, this, &PDFSelectTextTool::onActionDeselect);
+    connect(getProxy()->getTextLayoutCompiler(), &PDFAsynchronousTextLayoutCompiler::textLayoutChanged, this, &PDFSelectTextTool::onTextLayoutChanged);
 
     updateActions();
 }
@@ -1021,6 +1025,7 @@ void PDFSelectTextTool::mousePressEvent(QWidget* widget, QMouseEvent* event)
             m_selectionInfo = SelectionInfo();
         }
 
+        m_isSelectAllRequested = false;
         setSelection(pdf::PDFTextSelection());
         updateCursor();
     }
@@ -1102,6 +1107,7 @@ void PDFSelectTextTool::setActiveImpl(bool active)
     else
     {
         // Just clear the text selection
+        m_isSelectAllRequested = false;
         setSelection(PDFTextSelection());
     }
 }
@@ -1185,7 +1191,27 @@ void PDFSelectTextTool::onActionSelectAll()
 {
     if (isActive())
     {
-        setSelection(getProxy()->getTextLayoutCompiler()->getTextSelectionAll(Qt::yellow));
+        // The text of a large document is being read for a while after it is opened,
+        // everything is selected, when the text is ready
+        PDFAsynchronousTextLayoutCompiler* compiler = getProxy()->getTextLayoutCompiler();
+        m_isSelectAllRequested = !compiler->isTextLayoutReady();
+
+        if (m_isSelectAllRequested)
+        {
+            compiler->makeTextLayout();
+        }
+        else
+        {
+            setSelection(compiler->getTextSelectionAll(Qt::yellow));
+        }
+    }
+}
+
+void PDFSelectTextTool::onTextLayoutChanged()
+{
+    if (m_isSelectAllRequested)
+    {
+        onActionSelectAll();
     }
 }
 
@@ -1193,6 +1219,7 @@ void PDFSelectTextTool::onActionDeselect()
 {
     if (isActive())
     {
+        m_isSelectAllRequested = false;
         setSelection(pdf::PDFTextSelection());
     }
 }

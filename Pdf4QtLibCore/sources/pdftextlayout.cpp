@@ -2037,6 +2037,11 @@ void PDFTextFlow::merge(const PDFTextFlow& next)
     m_characterBoundingBoxes.insert(m_characterBoundingBoxes.end(), next.m_characterBoundingBoxes.cbegin(), next.m_characterBoundingBoxes.cend());
 }
 
+QString PDFTextFlow::createWholeWordsExpression(const QString& expression)
+{
+    return QString(R"((?<!\w)(?:%1)(?!\w))").arg(expression);
+}
+
 QString PDFTextFlow::expandLigatures(const QString& text)
 {
     QString result;

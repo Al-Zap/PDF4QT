@@ -99,6 +99,10 @@ private:
     void updateUI();
     void updateResultsUI();
     void performSearch();
+    void clearResults();
+
+    /// Searches the text according to the parameters, when the text of the pages is ready
+    void startSearch();
 
     pdf::PDFTextSelection getTextSelection() const { return m_textSelection.get(this, &PDFAdvancedFindWidget::getTextSelectionImpl); }
     pdf::PDFTextSelection getTextSelectionImpl() const;
@@ -121,6 +125,9 @@ private:
     pdf::PDFDrawWidgetProxy* m_proxy;
     const pdf::PDFDocument* m_document;
     SearchParameters m_parameters;
+
+    /// The last search is repeated after an edit of the document
+    bool m_isSearchRepeated = false;
     pdf::PDFFindResults m_findResults;
     mutable pdf::PDFCachedItem<pdf::PDFTextSelection> m_textSelection;
 };

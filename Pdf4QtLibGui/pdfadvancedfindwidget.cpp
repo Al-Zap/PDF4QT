@@ -75,9 +75,30 @@ void PDFAdvancedFindWidget::setDocument(const pdf::PDFModifiedDocument& document
         // so, there is no need to clear the results.
         if (document.hasReset() || document.hasPageContentsChanged())
         {
-            m_findResults.clear();
+            const bool isSameDocument = document && (!document.hasReset() || document.hasPreserveView() || document.hasPreserveUndoRedo());
+            const bool isSearchPending = !m_parameters.isSearchFinished && !m_isSearchRepeated;
+            const bool isSearchRepeated = isSameDocument && !m_parameters.phrase.isEmpty() && (isSearchPending || isVisible());
+
+            if (isSearchRepeated)
+            {
+                // The document was edited, the results are found again in the new text
+                m_isSearchRepeated = !isSearchPending;
+                m_parameters.isSearchFinished = false;
+            }
+            else
+            {
+                // Search belongs to the old document
+                m_isSearchRepeated = false;
+                m_parameters = SearchParameters();
+            }
+
             updateUI();
-            updateResultsUI();
+            clearResults();
+
+            if (isSearchRepeated)
+            {
+                startSearch();
+            }
         }
     }
 }
@@ -212,10 +233,12 @@ void PDFAdvancedFindWidget::on_searchButton_clicked()
     m_parameters.isMultiline = ui->multilineMatchingCheckBox->isChecked();
     m_parameters.isSoftHyphenRemoved = ui->removeSoftHyphenCheckBox->isChecked();
     m_parameters.isSearchFinished = m_parameters.phrase.isEmpty();
+    m_isSearchRepeated = false;
 
     if (m_parameters.isSearchFinished)
     {
         // We have nothing to search for
+        clearResults();
         return;
     }
 
@@ -225,7 +248,8 @@ void PDFAdvancedFindWidget::on_searchButton_clicked()
         QRegularExpression expression(m_parameters.phrase);
         if (!expression.isValid())
         {
-            m_parameters.isSearchFinished = true;
+            m_parameters = SearchParameters();
+            clearResults();
             const int patternErrorOffset = expression.patternErrorOffset();
             QMessageBox::critical(this, tr("Search error"), tr("Search phrase regular expression has error '%1' near symbol %2.").arg(expression.errorString()).arg(patternErrorOffset));
             ui->searchPhraseEdit->setFocus();
@@ -234,10 +258,22 @@ void PDFAdvancedFindWidget::on_searchButton_clicked()
         }
     }
 
+    clearResults();
+    startSearch();
+}
+
+void PDFAdvancedFindWidget::clearResults()
+{
+    // Table is changed with blocked signals, so the found text drawn on the pages
+    // must be updated here
     m_findResults.clear();
     m_textSelection.dirty();
+    m_proxy->repaintNeeded();
     updateResultsUI();
+}
 
+void PDFAdvancedFindWidget::startSearch()
+{
     pdf::PDFAsynchronousTextLayoutCompiler* compiler = m_proxy->getTextLayoutCompiler();
     if (compiler->isTextLayoutReady())
     {
@@ -252,8 +288,8 @@ void PDFAdvancedFindWidget::on_searchButton_clicked()
 void PDFAdvancedFindWidget::on_clearButton_clicked()
 {
     m_parameters = SearchParameters();
-    m_findResults.clear();
-    updateResultsUI();
+    m_isSearchRepeated = false;
+    clearResults();
 }
 
 void PDFAdvancedFindWidget::onSelectionChanged()
@@ -330,7 +366,7 @@ void PDFAdvancedFindWidget::updateResultsUI()
         ui->resultsTableWidget->setItem(i, 2, new QTableWidgetItem(findResult.context.simplified()));
     }
 
-    if (!m_findResults.empty() || isFinishedSearch)
+    if ((!m_findResults.empty() || isFinishedSearch) && !m_isSearchRepeated)
     {
         ui->tabWidget->setCurrentWidget(ui->resultsTab);
     }
@@ -359,14 +395,14 @@ void PDFAdvancedFindWidget::performSearch()
         return;
     }
 
-    m_parameters.isSearchFinished = true;
-
     pdf::PDFAsynchronousTextLayoutCompiler* compiler = m_proxy->getTextLayoutCompiler();
     if (!compiler->isTextLayoutReady())
     {
-        // Text layout is not ready yet
+        // Text layout is not ready yet, the search is performed, when it is
         return;
     }
+
+    m_parameters.isSearchFinished = true;
 
     // Prepare string to search
     bool useRegularExpression = m_parameters.isRegularExpression || m_parameters.isWildcard;
@@ -381,18 +417,11 @@ void PDFAdvancedFindWidget::performSearch()
 
     if (m_parameters.isWholeWordsOnly)
     {
-        if (useRegularExpression)
-        {
-            expression = QString("\\b(?:%1)\\b").arg(expression);
-        }
-        else
-        {
-            expression = QString("\\b%1\\b").arg(QRegularExpression::escape(expression));
-        }
+        expression = pdf::PDFTextFlow::createWholeWordsExpression(useRegularExpression ? expression : QRegularExpression::escape(expression));
         useRegularExpression = true;
     }
 
-    pdf::PDFTextFlow::FlowFlags flowFlags = pdf::PDFTextFlow::SeparateBlocks;
+    pdf::PDFTextFlow::FlowFlags flowFlags = pdf::PDFTextFlow::FlowFlags(pdf::PDFTextFlow::SeparateBlocks | pdf::PDFTextFlow::ExpandLigatures);
     if (m_parameters.isSoftHyphenRemoved)
     {
         flowFlags |= pdf::PDFTextFlow::RemoveSoftHyphen;
@@ -438,11 +467,13 @@ void PDFAdvancedFindWidget::performSearch()
 
     updateResultsUI();
 
-    // The first result is shown at once
-    if (!m_findResults.empty())
+    // The first result is shown at once. The view stays at its place, if the search
+    // was repeated after an edit of the document.
+    if (!m_findResults.empty() && !m_isSearchRepeated)
     {
         selectResult(0);
     }
+    m_isSearchRepeated = false;
 }
 
 pdf::PDFTextSelection PDFAdvancedFindWidget::getTextSelectionImpl() const

@@ -1493,7 +1493,7 @@ QRegularExpression PDFRedactSearch::createExpression(const Settings& settings, Q
 
         if (settings.wholeWords)
         {
-            pattern = QString(R"((?<![\w])(?:%1)(?![\w]))").arg(pattern);
+            pattern = PDFTextFlow::createWholeWordsExpression(pattern);
         }
     }
     else
