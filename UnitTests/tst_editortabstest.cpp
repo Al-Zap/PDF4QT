@@ -96,6 +96,7 @@ private slots:
     void editedPageContentIsNotLost();
     void eachTabHasOwnPlugins();
     void closeActionClosesTab();
+    void closingBackgroundTabKeepsCurrentTab();
     void nextAndPreviousTab();
     void panelsStayOpenInOtherTabs();
     void windowClosesAllTabs();
@@ -752,6 +753,44 @@ void EditorTabsTest::closeActionClosesTab()
     QVERIFY(m_window->closeEditor(0));
     QCOMPARE(m_window->getEditorCount(), 1);
     QVERIFY(!hasDocument(m_window->getCurrentEditor()));
+}
+
+void EditorTabsTest::closingBackgroundTabKeepsCurrentTab()
+{
+    createWindow();
+    openAndWait(m_fileA);
+    openAndWait(m_fileB);
+    openAndWait(m_fileC);
+    QCOMPARE(m_window->getEditorCount(), 3);
+    pdfviewer::PDFEditorMainWindow* editorA = m_window->getEditor(0);
+    pdfviewer::PDFEditorMainWindow* editorC = m_window->getEditor(2);
+    for (int i = 0; i < 3; ++i)
+    {
+        QTRY_VERIFY(m_window->getEditor(i)->getProgramController()->canClose());
+    }
+
+    // Cancelled closing of a tab in the background
+    m_window->getTabWidget()->setCurrentIndex(0);
+    addAnnotation(m_window->getEditor(1));
+    std::shared_ptr<QString> question = answerMessageBox(QMessageBox::Cancel);
+    QVERIFY(!m_window->closeEditor(1));
+    QVERIFY(question->contains("b.pdf"));
+    QCOMPARE(m_window->getEditorCount(), 3);
+    QCOMPARE(m_window->getCurrentEditor(), editorA);
+
+    // Closed tab in the background
+    question = answerMessageBox(QMessageBox::Discard);
+    QVERIFY(m_window->closeEditor(1));
+    QVERIFY(question->contains("b.pdf"));
+    QCOMPARE(m_window->getEditorCount(), 2);
+    QCOMPARE(m_window->getCurrentEditor(), editorA);
+
+    // The tab before the current one is closed
+    m_window->getTabWidget()->setCurrentIndex(1);
+    QVERIFY(m_window->closeEditor(0));
+    QCOMPARE(m_window->getEditorCount(), 1);
+    QCOMPARE(m_window->getCurrentEditor(), editorC);
+    QVERIFY(m_window->windowTitle().startsWith("c.pdf"));
 }
 
 void EditorTabsTest::nextAndPreviousTab()
