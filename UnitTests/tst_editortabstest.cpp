@@ -22,6 +22,7 @@
 
 #include "pdfeditortabwindow.h"
 #include "pdfrecentfilemanager.h"
+#include "pdfrecoverymanager.h"
 #include "pdfeditormainwindow.h"
 #include "pdfprogramcontroller.h"
 #include "pdfviewersettings.h"
@@ -40,6 +41,7 @@
 #include <QtTest>
 #include <QAction>
 #include <QCheckBox>
+#include <QCryptographicHash>
 #include <QFileInfo>
 #include <QLabel>
 #include <QTimer>
@@ -104,6 +106,8 @@ private slots:
     void splitViewIsClosed();
     void recentFilesAreSavedAtOnce();
     void recentFilesArePinned();
+    void recoveryOfMovedDocumentIsNotForgotten();
+    void failedRecoveryCopyIsWrittenAgain();
 
 private:
     void createWindow();
@@ -1175,6 +1179,90 @@ void EditorTabsTest::recentFilesArePinned()
     QVERIFY(pdfviewer::PDFRecentFileManager::getActionText(10, "/x.pdf", true).startsWith("    x.pdf"));
     const QString longFolder = "/" + QString(80, 'f');
     QVERIFY(pdfviewer::PDFRecentFileManager::getActionText(0, longFolder + "/y.pdf", false).contains("..."));
+}
+
+void EditorTabsTest::recoveryOfMovedDocumentIsNotForgotten()
+{
+    pdfviewer::PDFRecoveryManager recoveryManager;
+    const QString movedFile = m_directory.filePath("moved.pdf");
+    auto removeCopies = qScopeGuard([&]()
+    {
+        recoveryManager.removeRecoveryCopy(movedFile);
+        recoveryManager.removeRecoveryCopy(m_fileA);
+        recoveryManager.removeRecoveryCopy(m_fileB);
+    });
+
+    // The application crashed with three edited documents, one of them was moved since
+    pdf::PDFDocumentBuilder builder;
+    builder.appendPage(QRectF(0, 0, 595, 842));
+    const pdf::PDFDocument document = builder.build();
+    QVERIFY(recoveryManager.writeRecoveryCopy(movedFile, QDateTime::currentDateTime(), &document));
+    QTest::qWait(20);
+    QVERIFY(recoveryManager.writeRecoveryCopy(m_fileB, QFileInfo(m_fileB).lastModified(), &document));
+    QTest::qWait(20);
+    QVERIFY(recoveryManager.writeRecoveryCopy(m_fileA, QFileInfo(m_fileA).lastModified(), &document));
+
+    // The newest copy is offered, the other existing document will be offered when it is opened
+    std::shared_ptr<QString> question = answerMessageBox(QMessageBox::Cancel);
+    createWindow();
+    QTRY_VERIFY(question->contains("a.pdf"));
+    QVERIFY2(question->contains("Recovered copies of 1 other"), qPrintable(*question));
+    QTRY_VERIFY(!QApplication::activeModalWidget());
+    QVERIFY(recoveryManager.findRecoveryItem(m_fileA)->offered);
+    QVERIFY(recoveryManager.findRecoveryItem(m_fileB)->offered);
+    QVERIFY(!recoveryManager.findRecoveryItem(movedFile)->offered);
+    m_window->close();
+    m_window.reset();
+
+    // The moved document can't be opened, its copy is offered by the next start
+    question = answerMessageBox(QMessageBox::Cancel);
+    createWindow();
+    QTRY_VERIFY(question->contains("moved.pdf"));
+    QVERIFY2(!question->contains("Recovered copies of"), qPrintable(*question));
+}
+
+void EditorTabsTest::failedRecoveryCopyIsWrittenAgain()
+{
+    createWindow();
+    openAndWait(m_fileB);
+    pdfviewer::PDFProgramController* programController = m_window->getCurrentEditor()->getProgramController();
+    QTRY_VERIFY(programController->canClose());
+
+    // The copy can't be written, a directory is in its place
+    QString normalizedFileName = QDir::cleanPath(QFileInfo(m_fileB).absoluteFilePath());
+#ifdef Q_OS_WIN
+    normalizedFileName = normalizedFileName.toLower();
+#endif
+    const QString baseName = QString::fromLatin1(QCryptographicHash::hash(normalizedFileName.toUtf8(), QCryptographicHash::Sha1).toHex().left(16));
+    QDir directory(pdfviewer::PDFRecoveryManager::getDefaultRecoveryDirectory());
+    QVERIFY(directory.mkpath(baseName + ".pdf"));
+
+    QTimer* recoveryTimer = nullptr;
+    for (QTimer* timer : programController->findChildren<QTimer*>())
+    {
+        if (timer->interval() == 30000)
+        {
+            recoveryTimer = timer;
+        }
+    }
+    QVERIFY(recoveryTimer);
+
+    addAnnotation(m_window->getCurrentEditor());
+    recoveryTimer->setInterval(50);
+    QTRY_VERIFY(directory.exists(baseName + ".lock"));
+    QTest::qWait(300);
+    QVERIFY(!directory.exists(baseName + ".ini"));
+
+    // The unchanged document is written again as soon as it is possible
+    QVERIFY(directory.rmdir(baseName + ".pdf"));
+    QTRY_VERIFY_WITH_TIMEOUT(directory.exists(baseName + ".ini"), 10000);
+    QVERIFY(QFileInfo(directory.filePath(baseName + ".pdf")).isFile());
+
+    // The written copy is not written again and again
+    QTest::qWait(300);
+    const QDateTime time = QFileInfo(directory.filePath(baseName + ".pdf")).lastModified();
+    QTest::qWait(300);
+    QCOMPARE(QFileInfo(directory.filePath(baseName + ".pdf")).lastModified(), time);
 }
 
 QTEST_MAIN(EditorTabsTest)

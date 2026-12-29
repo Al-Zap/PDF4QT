@@ -2108,6 +2108,17 @@ void PDFProgramController::onRecoveryTimerTimeout()
     // The user can be typing a text into an editor of a tool now, it stays open
     commitPendingFormChanges();
 
+    if (m_recoveryFuture.isFinished() && m_recoveryFuture.resultCount() > 0)
+    {
+        if (!m_recoveryFuture.result())
+        {
+            // The last copy was not written (full disk, file locked by an antivirus
+            // program), so the changes are not in any copy and it is written again
+            m_recoveryRevision = m_documentRevision - 1;
+        }
+        m_recoveryFuture = QFuture<bool>();
+    }
+
     if (m_undoRedoManager->isCurrentSaved() ||
         m_recoveryRevision == m_documentRevision)
     {
@@ -2134,6 +2145,7 @@ void PDFProgramController::removeRecoveryCopy(const QString& fileName)
 {
     // Recovery copy can be being written just now
     m_recoveryFuture.waitForFinished();
+    m_recoveryFuture = QFuture<bool>();
     m_recoveryManager.releaseRecoveryCopy(fileName);
     m_recoveryRevision = m_documentRevision;
 }
@@ -2314,15 +2326,22 @@ void PDFProgramController::offerRecoveryOfPreviousSession()
                       .arg(QDir::toNativeSeparators(item.originalFileName), QLocale::system().toString(item.time, QLocale::ShortFormat));
     }
 
-    if (items.size() > 1)
-    {
-        message += QString("\n\n") + tr("Recovered copies of %1 other documents are offered, when you open them.").arg(items.size() - 1);
-    }
-
-    // Other copies are offered, when their documents are opened (as the message says)
+    // Other copies are offered, when their documents are opened (as the message says).
+    // A document, which doesn't exist anymore, can't be opened, so its copy is
+    // offered at the next start.
+    size_t otherDocumentCount = 0;
     for (size_t i = 1; i < items.size(); ++i)
     {
-        m_recoveryManager.setOffered(items[i].originalFileName);
+        if (QFileInfo::exists(items[i].originalFileName))
+        {
+            m_recoveryManager.setOffered(items[i].originalFileName);
+            ++otherDocumentCount;
+        }
+    }
+
+    if (otherDocumentCount > 0)
+    {
+        message += QString("\n\n") + tr("Recovered copies of %1 other documents are offered, when you open them.").arg(otherDocumentCount);
     }
 
     QMessageBox messageBox(QMessageBox::Question, tr("Recover Unsaved Changes"), message, QMessageBox::NoButton, m_mainWindow);
