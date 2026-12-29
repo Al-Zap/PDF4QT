@@ -78,6 +78,7 @@ private slots:
     void recognizedNotes();
     void recognizedSheetDialog();
     void sheetWithFewWords();
+    void recognizedTurnedTitleBlock();
     void recognizeByTesseract();
     void realDocument();
 
@@ -91,7 +92,9 @@ private:
 
     /// Creates a sheet 36 x 24 inches without text: the border, lines of the drawing and
     /// the title block, whose letters are drawn as paths (as a printer driver writes them)
-    static PDFDocument createSheetWithoutText(const QString& scaleText);
+    /// \param scaleText Text of the scale
+    /// \param rotation Rotation of the text in the title block (degrees clockwise, -90 is read from the bottom to the top)
+    static PDFDocument createSheetWithoutText(const QString& scaleText, int rotation = 0);
 };
 
 /// Engine of the test: the ink of the image is one line of the given words of equal widths
@@ -135,6 +138,13 @@ public:
 
         PDFOCRRawLine line;
         line.rect = ink;
+        if (ink.height() > ink.width())
+        {
+            // The text is turned, the engine reads only horizontal text
+            return output;
+        }
+
+        ++readTiles;
         const qreal wordWidth = qreal(ink.width()) / m_words.size();
         for (qsizetype i = 0; i < m_words.size(); ++i)
         {
@@ -153,12 +163,13 @@ public:
     }
 
     int recognizedTiles = 0;
+    int readTiles = 0;
 
 private:
     QStringList m_words;
 };
 
-PDFDocument SheetScaleTest::createSheetWithoutText(const QString& scaleText)
+PDFDocument SheetScaleTest::createSheetWithoutText(const QString& scaleText, int rotation)
 {
     QBuffer buffer;
     buffer.open(QIODevice::WriteOnly);
@@ -184,7 +195,16 @@ PDFDocument SheetScaleTest::createSheetWithoutText(const QString& scaleText)
         QFont font(!families.isEmpty() ? families.front() : QStringLiteral("Liberation Sans"));
         font.setPixelSize(20);
         QPainterPath path;
-        path.addText(QPointF(2160, 1600), font, scaleText);
+        if (rotation == 0)
+        {
+            path.addText(QPointF(2160, 1600), font, scaleText);
+        }
+        else
+        {
+            // Text of a title block along the right edge
+            path.addText(QPointF(0, 0), font, scaleText);
+            path = (QTransform().rotate(rotation) * QTransform::fromTranslate(2500, 1200)).map(path);
+        }
         painter.fillPath(path, Qt::black);
     }
 
@@ -977,6 +997,51 @@ void SheetScaleTest::recognizedNotes()
     QCOMPARE(error.code, PDFOCRErrorCode::Cancelled);
 }
 
+void SheetScaleTest::recognizedTurnedTitleBlock()
+{
+    PDFOCRConfiguration configuration;
+    configuration.dpi = 150.0;
+    const PDFOCRResolvedModelSet models;
+
+    // The title block has a horizontal scale, the turned text is not read
+    SheetScaleTestEngine horizontalEngine({ "SCALE:", "1\"", "=", "40'-0\"" });
+    PDFOCRError error;
+    const PDFDocument horizontalDocument = createSheetWithoutText("SCALE: 1\" = 40'-0\"");
+    PDFSheetScale::recognizeNotes(&horizontalDocument, 0, &horizontalEngine, configuration, models, nullptr, &error);
+    QVERIFY(!error);
+    QCOMPARE(horizontalEngine.recognizedTiles, horizontalEngine.readTiles);
+
+    // Text read from the bottom to the top and from the top to the bottom
+    for (const int rotation : { -90, 90 })
+    {
+        const PDFDocument document = createSheetWithoutText("SCALE: 1\" = 40'-0\"", rotation);
+        SheetScaleTestEngine engine({ "SCALE:", "1\"", "=", "40'-0\"" });
+        const PDFSheetScale::Notes notes = PDFSheetScale::recognizeNotes(&document, 0, &engine, configuration, models, nullptr, &error);
+        QVERIFY2(!error, qPrintable(error.message));
+        QCOMPARE(notes.size(), size_t(1));
+
+        const PDFSheetScale::Note& note = notes.front();
+        QCOMPARE(note.getRatio(), 480.0);
+        QVERIFY(note.isInTitleBlock);
+
+        // The rectangle of the note is tall and lies at the letters in the page space (y goes
+        // up). The words of the engine are of equal widths and the label is not in the note,
+        // so the note starts at a quarter of the text in the direction of the reading
+        const QRectF rectangle = note.rectangle;
+        const QString text = QString("%1: %2 %3 %4 %5").arg(rotation).arg(rectangle.left()).arg(rectangle.top()).arg(rectangle.right()).arg(rectangle.bottom());
+        QVERIFY2(rectangle.height() > 3.0 * rectangle.width(), qPrintable(text));
+        QVERIFY2(rectangle.left() > 2475 && rectangle.right() < 2525, qPrintable(text));
+        if (rotation < 0)
+        {
+            QVERIFY2(rectangle.top() > 1728 - 1200 + 20 && rectangle.bottom() < 1728 - 1200 + 260, qPrintable(text));
+        }
+        else
+        {
+            QVERIFY2(rectangle.bottom() < 1728 - 1200 - 20 && rectangle.top() > 1728 - 1200 - 260, qPrintable(text));
+        }
+    }
+}
+
 void SheetScaleTest::recognizedSheetDialog()
 {
     using pdfplugin::AutoScaleDialog;
@@ -1060,21 +1125,25 @@ void SheetScaleTest::recognizeByTesseract()
 #else
     PDFTesseractOCREngineFactory::registerEngine();
 
-    const PDFDocument document = createSheetWithoutText("SCALE: 1\" = 40'-0\"");
-    PDFSheetScale::SheetScales scales(1);
-    const pdfplugin::AutoScaleDialog::RecognitionResult result = pdfplugin::AutoScaleDialog::recognizeSheetsWithoutText(nullptr, &document, { 0 }, scales);
-    if (!result.errorMessage.isEmpty() && result.errorMessage.contains("not available"))
+    // Horizontal text, text read from the bottom to the top and from the top to the bottom
+    for (const int rotation : { 0, -90, 90 })
     {
-        QSKIP(qPrintable(result.errorMessage));
-    }
+        const PDFDocument document = createSheetWithoutText("SCALE: 1\" = 40'-0\"", rotation);
+        PDFSheetScale::SheetScales scales(1);
+        const pdfplugin::AutoScaleDialog::RecognitionResult result = pdfplugin::AutoScaleDialog::recognizeSheetsWithoutText(nullptr, &document, { 0 }, scales);
+        if (!result.errorMessage.isEmpty() && result.errorMessage.contains("not available"))
+        {
+            QSKIP(qPrintable(result.errorMessage));
+        }
 
-    QVERIFY2(result.errorMessage.isEmpty(), qPrintable(result.errorMessage));
-    QCOMPARE(result.recognizedSheets, 1);
-    QCOMPARE(result.foundScales, 1);
-    const PDFSheetScale::Note* proposed = scales.front().getProposedNote();
-    QVERIFY(proposed);
-    QCOMPARE(proposed->getRatio(), 480.0);
-    QVERIFY(proposed->isRecognized);
+        QVERIFY2(result.errorMessage.isEmpty(), qPrintable(result.errorMessage));
+        QCOMPARE(result.recognizedSheets, 1);
+        QVERIFY2(result.foundScales == 1, qPrintable(QString("rotation %1").arg(rotation)));
+        const PDFSheetScale::Note* proposed = scales.front().getProposedNote();
+        QVERIFY(proposed);
+        QCOMPARE(proposed->getRatio(), 480.0);
+        QVERIFY(proposed->isRecognized);
+    }
 #endif
 }
 
@@ -1097,11 +1166,11 @@ void SheetScaleTest::realDocument()
     PDFSheetScale::SheetScales scales = PDFSheetScale::findSheetScales(&document, storage);
     qInfo() << "Text" << textTime << "ms, scales" << timer.elapsed() << "ms";
 
-    // Sheets without text are read by OCR
+    // Sheets without text are read by OCR, as in the program
     std::vector<PDFInteger> pagesWithoutText;
     for (size_t i = 0; i < scales.size(); ++i)
     {
-        if (storage.getTextLayout(PDFInteger(i)).getTextBlocks().empty())
+        if (!scales[i].proposed && pdfplugin::AutoScaleDialog::isTextMissing(storage.getTextLayout(PDFInteger(i))))
         {
             pagesWithoutText.push_back(PDFInteger(i));
         }
