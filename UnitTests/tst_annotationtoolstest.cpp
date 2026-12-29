@@ -39,6 +39,8 @@ private slots:
     void squaresAndCircles();
     void freehandStrokes();
     void middleButtonLeftToTheView();
+    void deleteToolRemovesOneMarkup();
+    void smallCornersAreKept();
 
 private:
     QTemporaryDir m_settingsDirectory;
@@ -1159,6 +1161,47 @@ void AnnotationToolsTest::middleButtonLeftToTheView()
     driver.key(Qt::Key_Return);
     QCOMPARE(driver.modificationCount, 1);
     QCOMPARE(driver.lastNumbers("Vertices").size(), size_t(6));
+}
+
+void AnnotationToolsTest::deleteToolRemovesOneMarkup()
+{
+    pdf::PDFDocumentBuilder builder;
+    const auto page = builder.appendPage(QRectF(0, 0, 200, 200));
+    const auto area = builder.createAnnotationSquare(page, QRectF(20, 20, 160, 160), 1.0, Qt::yellow, Qt::black, "Area", "Area", "");
+    builder.createAnnotationSquare(page, QRectF(80, 80, 40, 40), 1.0, Qt::green, Qt::black, "Fixture", "Fixture", "");
+    AnnotationFixture fixture(builder.build());
+
+    QAction action;
+    pdf::PDFDeleteAnnotationTool tool(fixture.widget.getDrawWidgetProxy(), &fixture.tools, &action, nullptr);
+    ToolDriver driver(fixture, tool);
+    driver.click(QPointF(100, 100));
+    QCOMPARE(driver.modificationCount, 1);
+
+    // The large markup below the clicked one stays
+    const std::vector<pdf::PDFObjectReference> annotations = driver.document->getCatalog()->getPage(0)->getAnnotations();
+    QVERIFY(annotations == std::vector<pdf::PDFObjectReference>{ area });
+}
+
+void AnnotationToolsTest::smallCornersAreKept()
+{
+    pdf::PDFDocumentBuilder builder;
+    builder.appendPage(QRectF(0, 0, 400, 400));
+    AnnotationFixture fixture(builder.build());
+    auto* proxy = fixture.widget.getDrawWidgetProxy();
+
+    QAction polylineAction;
+    pdf::PDFCreateLineTypeTool polyline(proxy, &fixture.tools, pdf::PDFCreateLineTypeTool::Type::PolyLine, &polylineAction, nullptr);
+    ToolDriver driver(fixture, polyline);
+
+    // A corner 8 points large is drawn, then the view is zoomed out before the polyline is finished
+    driver.click(QPointF(50, 50));
+    driver.click(QPointF(150, 50));
+    driver.click(QPointF(158, 58));
+    driver.click(QPointF(158, 200));
+    proxy->zoom(0.1);
+    driver.key(Qt::Key_Return);
+    QCOMPARE(driver.modificationCount, 1);
+    QCOMPARE(driver.lastNumbers("Vertices").size(), size_t(8));
 }
 
 QTEST_MAIN(AnnotationToolsTest)

@@ -159,6 +159,34 @@ PDFWidgetTool::~PDFWidgetTool()
 
 }
 
+bool PDFWidgetTool::acceptEditorShortcutOverride(QKeyEvent* event)
+{
+    // Ctrl + Alt is AltGr, which types characters on some keyboards
+    const Qt::KeyboardModifiers modifiers = event->modifiers();
+    const bool isCommand = modifiers.testFlag(Qt::ControlModifier) && !modifiers.testFlag(Qt::AltModifier);
+    const bool isCharacter = event->key() < Qt::Key_Escape;
+
+    if (isCommand && isCharacter)
+    {
+        switch (event->key())
+        {
+            case Qt::Key_A:
+            case Qt::Key_C:
+            case Qt::Key_V:
+            case Qt::Key_X:
+            case Qt::Key_Y:
+            case Qt::Key_Z:
+                break;
+
+            default:
+                return false;
+        }
+    }
+
+    event->accept();
+    return true;
+}
+
 void PDFWidgetTool::setDocument(const PDFModifiedDocument& document)
 {
     if (m_document != document)
@@ -1754,6 +1782,10 @@ void PDFPickTool::mousePressEvent(QWidget* widget, QMouseEvent* event)
 
     if (event->button() == Qt::LeftButton)
     {
+        // The tool can be started by the keyboard with the mouse already in its place,
+        // so the point of the click is taken, not the point of the last mouse move
+        updateMousePosition(event->pos());
+
         m_lastPickModifiers = event->modifiers();
         m_isClickRectangle = false;
 
@@ -1827,6 +1859,7 @@ void PDFPickTool::mouseReleaseEvent(QWidget* widget, QMouseEvent* event)
         const bool isDragged = (event->pos() - m_dragPickStartPosition).manhattanLength() >= QApplication::startDragDistance();
         if (isDragged && m_pickedPoints.size() == 1 && (m_mode == Mode::Points || m_mode == Mode::Rectangles))
         {
+            updateMousePosition(event->pos());
             m_lastPickModifiers = event->modifiers();
             pickSnappedPoint();
         }
@@ -1870,7 +1903,40 @@ void PDFPickTool::pickSnappedPoint()
     QPointF pagePoint;
     PDFInteger pageIndex = -1;
     getSnappedPagePoint(pageIndex, pagePoint);
+
+    if (m_draftingConstraint.isValid())
+    {
+        // The point moved to the ortho or polar direction must lie on the sheet too,
+        // a click next to the sheet picks nothing (as without the drafting aids)
+        const PDFWidgetSnapshot snapshot = getProxy()->getSnapshot();
+        const PDFWidgetSnapshot::SnapshotItem* snapshotItem = snapshot.getPageSnapshot(m_pageIndex);
+        if (!snapshotItem || !QRectF(snapshotItem->rect).adjusted(-1.0, -1.0, 1.0, 1.0).contains(m_draftingDevicePoint))
+        {
+            return;
+        }
+    }
+
     addPickedPoint(pageIndex, pagePoint);
+}
+
+bool PDFPickTool::getCursorPagePoint(PDFInteger pageIndex, QPointF& pagePoint) const
+{
+    PDFInteger cursorPageIndex = -1;
+    if (getSnappedPagePoint(cursorPageIndex, pagePoint) && cursorPageIndex == pageIndex)
+    {
+        return true;
+    }
+
+    // The cursor is next to the page (or over another one), it still gives a direction
+    const PDFWidgetSnapshot snapshot = getProxy()->getSnapshot();
+    const PDFWidgetSnapshot::SnapshotItem* snapshotItem = snapshot.getPageSnapshot(pageIndex);
+    if (!snapshotItem || !snapshotItem->pageToDeviceMatrix.isInvertible())
+    {
+        return false;
+    }
+
+    pagePoint = snapshotItem->pageToDeviceMatrix.inverted().map(getSnappedPoint());
+    return true;
 }
 
 bool PDFPickTool::getSnappedPagePoint(PDFInteger& pageIndex, QPointF& pagePoint) const
@@ -1951,24 +2017,7 @@ void PDFPickTool::mouseMoveEvent(QWidget* widget, QMouseEvent* event)
     QPoint mousePos = event->pos();
     if (m_mousePosition != mousePos)
     {
-        m_mousePosition = mousePos;
-        m_snapper.updateSnappedPoint(m_mousePosition);
-
-        if (m_snapper.isGeometrySnapIndexMissing(m_mousePosition))
-        {
-            // The mouse entered a page, whose geometry was not indexed yet
-            buildSnapData();
-        }
-
-        updateDraftingConstraint();
-
-        // Update page index, if we are picking pages.
-        if (m_mode == Mode::Pages)
-        {
-            QPointF pagePoint;
-            m_pageIndex = getProxy()->getPageUnderPoint(m_snapper.getSnappedPoint().toPoint(), &pagePoint);
-        }
-
+        updateMousePosition(mousePos);
         Q_EMIT getProxy()->repaintNeeded();
     }
 
@@ -1976,6 +2025,27 @@ void PDFPickTool::mouseMoveEvent(QWidget* widget, QMouseEvent* event)
     {
         // The page is being dragged by the middle button (see mousePressEvent)
         event->ignore();
+    }
+}
+
+void PDFPickTool::updateMousePosition(const QPoint& mousePosition)
+{
+    m_mousePosition = mousePosition;
+    m_snapper.updateSnappedPoint(m_mousePosition);
+
+    if (m_snapper.isGeometrySnapIndexMissing(m_mousePosition))
+    {
+        // The mouse entered a page, whose geometry was not indexed yet
+        buildSnapData();
+    }
+
+    updateDraftingConstraint();
+
+    // Update page index, if we are picking pages.
+    if (m_mode == Mode::Pages)
+    {
+        QPointF pagePoint;
+        m_pageIndex = getProxy()->getPageUnderPoint(m_snapper.getSnappedPoint().toPoint(), &pagePoint);
     }
 }
 
@@ -2230,6 +2300,11 @@ void PDFPickTool::setActiveImpl(bool active)
     {
         buildSnapData();
 
+        // The cross is drawn at the cursor at once, also when the tool is started by the keyboard
+        const QWidget* drawWidget = getProxy()->getWidget()->getDrawWidget()->getWidget();
+        const QPoint cursorPosition = drawWidget->mapFromGlobal(QCursor::pos());
+        updateMousePosition(drawWidget->rect().contains(cursorPosition) ? cursorPosition : m_mousePosition);
+
         // General help of the picking, the tools using it can show their own
         // message after they activate it
         switch (m_mode)
@@ -2301,6 +2376,9 @@ void PDFPickTool::buildSnapData()
                 }
             }
         }
+
+        // The page can be scrolled or zoomed under a mouse, which does not move
+        updateDraftingConstraint();
     }
 }
 

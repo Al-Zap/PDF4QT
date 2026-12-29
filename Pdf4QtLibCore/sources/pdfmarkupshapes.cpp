@@ -25,6 +25,8 @@
 #include "pdfannotationmanipulator.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfencoding.h"
+#include "pdfmarkupslist.h"
+#include "pdftakeoffitems.h"
 
 #include "clipper2/clipper.h"
 
@@ -33,6 +35,7 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <optional>
 
 namespace pdf
 {
@@ -186,6 +189,78 @@ public:
         dictionary.removeEntry("IT");
         dictionary.removeEntry("Measure");
         dictionary.removeEntry(PDFPolygonalGeometryAnnotation::MEASURED_QUANTITY_KEY);
+    }
+
+    /// Returns the parts of the cutouts, which lie inside of the polygon
+    static std::vector<std::vector<QPointF>> getCutoutsInPolygon(const std::vector<std::vector<QPointF>>& cutouts, const std::vector<QPointF>& polygon)
+    {
+        auto createPath = [](const std::vector<QPointF>& points)
+        {
+            Clipper2Lib::PathD path;
+            path.reserve(points.size());
+            for (const QPointF& point : points)
+            {
+                path.emplace_back(point.x(), point.y());
+            }
+            return path;
+        };
+
+        std::vector<std::vector<QPointF>> result;
+        try
+        {
+            const Clipper2Lib::PathsD clip = { createPath(polygon) };
+            for (const std::vector<QPointF>& cutout : cutouts)
+            {
+                const Clipper2Lib::PathsD parts = Clipper2Lib::Intersect(Clipper2Lib::PathsD{ createPath(cutout) }, clip, Clipper2Lib::FillRule::NonZero, CLIPPER_PRECISION);
+                for (const Clipper2Lib::PathD& part : parts)
+                {
+                    std::vector<QPointF> points;
+                    points.reserve(part.size());
+                    for (const Clipper2Lib::PointD& point : part)
+                    {
+                        points.emplace_back(point.x, point.y);
+                    }
+                    if (points.size() >= 3)
+                    {
+                        result.push_back(std::move(points));
+                    }
+                }
+            }
+        }
+        catch (const Clipper2Lib::Clipper2Exception&)
+        {
+            return cutouts;
+        }
+        return result;
+    }
+
+    /// Returns cutouts of a polygon annotation
+    static std::vector<std::vector<QPointF>> getCutouts(const PDFObjectStorage* storage, PDFObjectReference annotation)
+    {
+        const PDFAnnotationPtr parsedAnnotation = PDFAnnotation::parse(storage, annotation);
+        const PDFPolygonalGeometryAnnotation* polygon = dynamic_cast<const PDFPolygonalGeometryAnnotation*>(parsedAnnotation.data());
+        return polygon ? polygon->getCutouts() : std::vector<std::vector<QPointF>>();
+    }
+
+    /// Returns the kind of the markup created by the conversion (nothing, if the kind of the shape is kept)
+    static std::optional<PDFMarkupKind> getConvertedKind(PDFMarkupShapes::Target target)
+    {
+        switch (target)
+        {
+            case PDFMarkupShapes::Target::Polyline:
+                return PDFMarkupKind::Polyline;
+            case PDFMarkupShapes::Target::Polygon:
+                return PDFMarkupKind::Polygon;
+            case PDFMarkupShapes::Target::Rectangle:
+                return PDFMarkupKind::Rectangle;
+            case PDFMarkupShapes::Target::LengthMeasurement:
+                return PDFMarkupKind::Length;
+            case PDFMarkupShapes::Target::AreaMeasurement:
+                return PDFMarkupKind::Area;
+            case PDFMarkupShapes::Target::PlainMarkup:
+                break;
+        }
+        return std::nullopt;
     }
 
     /// Sets the geometry entries of the markup of the subtype
@@ -516,6 +591,20 @@ bool PDFMarkupShapes::convert(PDFDocumentBuilder* builder,
     PDFMarkupShapesHelper::removeGeometry(modifiedDictionary);
     PDFMarkupShapesHelper::removeMeasurement(modifiedDictionary);
 
+    if (subtype != "Polygon")
+    {
+        // Only an area has cutouts
+        modifiedDictionary.removeEntry(PDFPolygonalGeometryAnnotation::CUTOUTS_KEY);
+    }
+
+    // A length can't be counted as a takeoff item of an area
+    const PDFTakeoffItemAssignment takeoffItem = PDFTakeoffItems::getAssignment(storage, dictionary);
+    const std::optional<PDFMarkupKind> convertedKind = PDFMarkupShapesHelper::getConvertedKind(target);
+    if (takeoffItem.isValid() && convertedKind && !PDFTakeoffItems::isCompatible(takeoffItem.kind, *convertedKind))
+    {
+        modifiedDictionary.removeEntry(PDFTakeoffItems::TAKEOFF_ITEM_KEY);
+    }
+
     if (subtype != "Line" && subtype != "PolyLine")
     {
         // Line endings belong only to the lines
@@ -590,8 +679,20 @@ bool PDFMarkupShapes::convert(PDFDocumentBuilder* builder,
         }
     }
 
+    // The area was measured without the cutouts, so they are set after it, which subtracts them
+    std::vector<std::vector<QPointF>> cutouts;
+    if (target == Target::AreaMeasurement)
+    {
+        cutouts = PDFMarkupShapesHelper::getCutouts(storage, annotation);
+        modifiedDictionary.removeEntry(PDFPolygonalGeometryAnnotation::CUTOUTS_KEY);
+    }
+
     builder->setObject(annotation, PDFObject::createDictionary(std::move(modifiedDictionary)));
-    builder->updateAnnotationAppearanceStreams(annotation);
+
+    if (cutouts.empty() || !PDFAnnotationManipulator::setCutouts(builder, annotation, cutouts))
+    {
+        builder->updateAnnotationAppearanceStreams(annotation);
+    }
     return true;
 }
 
@@ -819,6 +920,13 @@ std::vector<PDFObjectReference> PDFMarkupShapes::createOffsetCopies(PDFDocumentB
         if (!PDFAnnotationManipulator::setEditablePoints(builder, copy, points))
         {
             builder->updateAnnotationAppearanceStreams(copy);
+        }
+
+        // Cutouts of an area are cut by the new boundary (a shrunk area does not contain them all)
+        const std::vector<std::vector<QPointF>> cutouts = PDFMarkupShapesHelper::getCutouts(storage, copy);
+        if (!cutouts.empty())
+        {
+            PDFAnnotationManipulator::setCutouts(builder, copy, PDFMarkupShapesHelper::getCutoutsInPolygon(cutouts, points));
         }
 
         copies.push_back(copy);
