@@ -61,6 +61,10 @@ private slots:
 
     void viewStateIsRestored();
     void viewStateKeepsFitMode();
+    void resizeKeepsPlaceOfFitMode();
+    void nextPageOfDifferentSizes();
+    void rotationKeepsPage();
+    void fitFollowsNewPage();
     void historyFollowsJumps();
     void historyIgnoresSmallMoves();
     void historyRestoresZoomOfZoomBox();
@@ -74,6 +78,7 @@ private slots:
 
 private:
     static pdf::PDFDocument createDocument(int pageCount, const QStringList& labels = QStringList());
+    static pdf::PDFDocument createDocumentOfSizes(const std::vector<QSizeF>& sizes);
     static void handleNextModalWidget(std::function<void(QWidget*)> function);
 
     QTemporaryDir m_directory;
@@ -288,6 +293,154 @@ void ViewNavigationTest::viewStateKeepsFitMode()
     fixture.widget.resize(1000, 700);
     fixture.settle();
     QVERIFY(qAbs(proxy->getZoom() - 2.0) < 1e-9);
+}
+
+pdf::PDFDocument ViewNavigationTest::createDocumentOfSizes(const std::vector<QSizeF>& sizes)
+{
+    pdf::PDFDocumentBuilder builder;
+    for (const QSizeF& size : sizes)
+    {
+        builder.appendPage(QRectF(QPointF(0, 0), size));
+    }
+    return builder.build();
+}
+
+void ViewNavigationTest::resizeKeepsPlaceOfFitMode()
+{
+    // The zoom follows the width of the view, when a panel is opened next to the drawing.
+    // The offsets are in pixels, so another sheet of a longer set was displayed.
+    ViewNavigationFixture fixture(createDocument(30), pdf::PageLayout::OneColumn, QSize(1200, 800));
+    pdf::PDFDrawWidgetProxy* proxy = fixture.proxy();
+    proxy->performOperation(pdf::PDFDrawWidgetProxy::ZoomFitWidth);
+    fixture.settle();
+    proxy->goToPage(20);
+    proxy->scrollByPixels(QPoint(0, -100));
+    fixture.settle();
+
+    // Point of the sheet at the top of the view
+    auto getTopPoint = [&fixture]()
+    {
+        const pdf::PDFWidgetSnapshot snapshot = fixture.proxy()->getSnapshot();
+        const pdf::PDFWidgetSnapshot::SnapshotItem* item = snapshot.getPageSnapshot(20);
+        return item ? item->pageToDeviceMatrix.inverted().map(QPointF(0, 0)).y() : qQNaN();
+    };
+
+    const pdf::PDFReal zoom = proxy->getZoom();
+    const pdf::PDFReal top = getTopPoint();
+    QVERIFY(top > 0.0 && top < 1728.0);
+
+    for (const QSize size : { QSize(700, 800), QSize(1000, 500), QSize(1200, 800) })
+    {
+        fixture.widget.resize(size);
+        fixture.settle();
+        QVERIFY2(qAbs(getTopPoint() - top) < 40.0, qPrintable(QString("%1 %2 instead of %3").arg(size.width()).arg(getTopPoint()).arg(top)));
+    }
+    QVERIFY(qAbs(proxy->getZoom() - zoom) < 1e-9);
+
+    // A zoom chosen by the user is not changed by the size of the view, neither the place
+    proxy->zoom(1.0);
+    fixture.settle();
+    const pdf::PDFReal zoomedTop = getTopPoint();
+    fixture.widget.resize(900, 800);
+    fixture.settle();
+    QVERIFY(qAbs(proxy->getZoom() - 1.0) < 1e-9);
+    QVERIFY(qAbs(getTopPoint() - zoomedTop) < 1.0);
+}
+
+void ViewNavigationTest::nextPageOfDifferentSizes()
+{
+    // A letter cover page and large sheets: the step of the scrollbar is the height
+    // of the first page, so Page Down stopped in the middle of the sheets.
+    const std::vector<QSizeF> sizes = { QSizeF(612, 792), QSizeF(2592, 1728), QSizeF(2592, 1728), QSizeF(612, 792), QSizeF(2592, 1728) };
+    ViewNavigationFixture fixture(createDocumentOfSizes(sizes), pdf::PageLayout::OneColumn, QSize(1000, 700));
+    fixture.widget.show();
+    pdf::PDFDrawWidgetProxy* proxy = fixture.proxy();
+    proxy->zoom(0.5);
+    proxy->goToPage(0);
+    fixture.settle();
+
+    // Position of the top edge of the page in the view, as a part of its height
+    auto getTop = [&](pdf::PDFInteger pageIndex)
+    {
+        const QPointF top = fixture.getDevicePoint(pageIndex, QPointF(0, sizes[pageIndex].height()));
+        const QPointF bottom = fixture.getDevicePoint(pageIndex, QPointF(0, 0));
+        return -top.y() / (bottom.y() - top.y());
+    };
+
+    const pdf::PDFReal firstTop = getTop(0);
+    for (pdf::PDFInteger pageIndex = 1; pageIndex < pdf::PDFInteger(sizes.size()); ++pageIndex)
+    {
+        proxy->performOperation(pdf::PDFDrawWidgetProxy::NavigateNextPage);
+        fixture.settle();
+        QVERIFY2(qAbs(getTop(pageIndex) - firstTop) < 0.02, qPrintable(QString("page %1: %2").arg(pageIndex).arg(getTop(pageIndex))));
+    }
+
+    for (pdf::PDFInteger pageIndex = pdf::PDFInteger(sizes.size()) - 2; pageIndex >= 0; --pageIndex)
+    {
+        proxy->performOperation(pdf::PDFDrawWidgetProxy::NavigatePreviousPage);
+        fixture.settle();
+        QVERIFY2(qAbs(getTop(pageIndex) - firstTop) < 0.02, qPrintable(QString("page %1: %2").arg(pageIndex).arg(getTop(pageIndex))));
+    }
+
+    // The end of the document is reached from the last page
+    proxy->goToPage(4);
+    fixture.settle();
+    proxy->performOperation(pdf::PDFDrawWidgetProxy::NavigateNextPage);
+    fixture.settle();
+    QCOMPARE(fixture.widget.getVerticalScrollbar()->value(), fixture.widget.getVerticalScrollbar()->maximum());
+}
+
+void ViewNavigationTest::rotationKeepsPage()
+{
+    ViewNavigationFixture fixture(createDocument(10), pdf::PageLayout::OneColumn, QSize(1000, 700));
+    pdf::PDFDrawWidgetProxy* proxy = fixture.proxy();
+    const QRectF detail(1500, 900, 300, 200);
+    proxy->zoomToPageRectangle(7, detail);
+    fixture.settle();
+    const pdf::PDFReal zoom = proxy->getZoom();
+
+    for (pdf::PDFDrawWidgetProxy::Operation operation : { pdf::PDFDrawWidgetProxy::RotateRight, pdf::PDFDrawWidgetProxy::RotateRight, pdf::PDFDrawWidgetProxy::RotateLeft })
+    {
+        proxy->performOperation(operation);
+        fixture.settle();
+        QVERIFY(qAbs(proxy->getZoom() - zoom) < 1e-9);
+        const QPointF center = fixture.getDevicePoint(7, detail.center());
+        QVERIFY2(QLineF(center, fixture.getViewCenter()).length() < 4.0, qPrintable(QString("%1 %2").arg(center.x()).arg(center.y())));
+    }
+
+    // A fit mode stays on, only its zoom is changed
+    proxy->performOperation(pdf::PDFDrawWidgetProxy::ZoomFitWidth);
+    fixture.settle();
+    const pdf::PDFDrawWidgetProxy::ViewState state = proxy->getViewState();
+    proxy->performOperation(pdf::PDFDrawWidgetProxy::RotateRight);
+    fixture.settle();
+    QCOMPARE(proxy->getViewState().zoomMode, state.zoomMode);
+    QCOMPARE(proxy->getViewState().pageIndex, state.pageIndex);
+}
+
+void ViewNavigationTest::fitFollowsNewPage()
+{
+    // Single page layout with the whole page displayed: the next page was displayed
+    // by the zoom of the previous page
+    const std::vector<QSizeF> sizes = { QSizeF(612, 792), QSizeF(2592, 1728), QSizeF(612, 792) };
+    ViewNavigationFixture fixture(createDocumentOfSizes(sizes), pdf::PageLayout::SinglePage, QSize(1000, 700));
+    fixture.widget.show();
+    pdf::PDFDrawWidgetProxy* proxy = fixture.proxy();
+    proxy->performOperation(pdf::PDFDrawWidgetProxy::ZoomFit);
+    fixture.settle();
+    QVERIFY(QTest::qWaitForWindowExposed(&fixture.widget));
+    QCoreApplication::processEvents();
+
+    QScrollBar* scrollbar = fixture.widget.getVerticalScrollbar();
+    for (const int pageIndex : { 1, 2, 1, 0 })
+    {
+        // No update and no painting between the change of the page and the check
+        scrollbar->setValue(pageIndex);
+        const pdf::PDFReal expectedZoom = proxy->getZoomHintForPage(pdf::PDFDrawWidgetProxy::ZoomHint::Fit, pageIndex);
+        QVERIFY2(qAbs(proxy->getZoom() - expectedZoom) < 1e-6, qPrintable(QString("page %1: %2 instead of %3").arg(pageIndex).arg(proxy->getZoom()).arg(expectedZoom)));
+        QCoreApplication::processEvents();
+        fixture.widget.getDrawWidget()->getWidget()->grab();
+    }
 }
 
 void ViewNavigationTest::historyFollowsJumps()
