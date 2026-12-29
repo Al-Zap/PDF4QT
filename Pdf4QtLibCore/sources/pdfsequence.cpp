@@ -23,6 +23,7 @@
 #include "pdfsequence.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfannotation.h"
+#include "pdfannotationmanipulator.h"
 #include "pdfdocument.h"
 #include "pdfcatalog.h"
 #include "pdfpage.h"
@@ -38,8 +39,11 @@
 #include <QJsonDocument>
 #include <QFontMetricsF>
 #include <QPainterPath>
+#include <QtMath>
 #include <QStandardPaths>
 
+#include <map>
+#include <set>
 #include <cmath>
 #include <utility>
 #include <algorithm>
@@ -77,6 +81,13 @@ public:
 
     /// Creates the appearance stream of the tag, returns the form and the annotation rectangle
     static PDFObjectReference createAppearance(PDFDocumentBuilder* builder, const PDFSequence& sequence, const QString& label, QPointF center, int rotation, QRectF& rectangle);
+
+    /// Writes the number, the label and the current style of the sequence into a tag
+    static void setNumber(PDFDocumentBuilder* builder, const PDFSequence& sequence, PDFObjectReference annotation, QPointF center, int rotation, PDFInteger number);
+
+    /// Returns the rotation of the drawn tag in degrees (as createAppearance uses it). It is not
+    /// always the rotation of the page - the view or the tag itself can be rotated by the user.
+    static int getRotation(const PDFDocument* document, PDFObjectReference annotation);
 
     /// Returns the name of the shape in the JSON file
     static QString getShapeName(PDFSequence::Shape shape);
@@ -296,6 +307,65 @@ PDFObjectReference PDFSequenceHelper::createAppearance(PDFDocumentBuilder* build
     builder->mergeTo(formReference, factory.takeObject());
 
     return formReference;
+}
+
+void PDFSequenceHelper::setNumber(PDFDocumentBuilder* builder, const PDFSequence& sequence, PDFObjectReference annotation, QPointF center, int rotation, PDFInteger number)
+{
+    const QString label = PDFSequenceLibrary::getLabel(sequence, number);
+    QRectF rectangle;
+    const PDFObjectReference formReference = createAppearance(builder, sequence, label, center, rotation, rectangle);
+
+    PDFObjectFactory factory;
+    factory.beginDictionary();
+    factory.beginDictionaryItem("Rect");
+    factory << rectangle;
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("C");
+    factory << WrapAnnotationColor(sequence.color);
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("Subj");
+    factory << sequence.name;
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("Contents");
+    factory << label;
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("M");
+    factory << WrapCurrentDateTime();
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("AP");
+    factory.beginDictionary();
+    factory.beginDictionaryItem("N");
+    factory << formReference;
+    factory.endDictionaryItem();
+    factory.endDictionary();
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem(PDFSequenceLibrary::SEQUENCE_KEY);
+    factory.beginDictionary();
+    factory.beginDictionaryItem("Id");
+    factory << sequence.id;
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("N");
+    factory << number;
+    factory.endDictionaryItem();
+    factory.endDictionary();
+    factory.endDictionaryItem();
+    factory.endDictionary();
+    builder->mergeTo(annotation, factory.takeObject());
+}
+
+int PDFSequenceHelper::getRotation(const PDFDocument* document, PDFObjectReference annotation)
+{
+    const PDFDictionary* dictionary = document->getDictionaryFromObject(document->getObjectByReference(annotation));
+    const PDFDictionary* appearance = dictionary ? document->getDictionaryFromObject(dictionary->get("AP")) : nullptr;
+    const PDFObject formObject = appearance ? document->getObject(appearance->get("N")) : PDFObject();
+    if (!formObject.isStream())
+    {
+        return 0;
+    }
+
+    PDFDocumentDataLoaderDecorator loader(document);
+    const QTransform matrix = loader.readMatrixFromDictionary(formObject.getStream()->getDictionary(), "Matrix", QTransform());
+    return qRound(qRadiansToDegrees(std::atan2(matrix.m12(), matrix.m11())));
 }
 
 QJsonObject PDFSequence::toJson() const
@@ -686,50 +756,85 @@ int PDFSequenceLibrary::renumber(PDFDocumentBuilder* builder, const PDFSequence&
 
         const PDFPage* page = document.getCatalog()->getPage(tag.pageIndex);
         const int rotation = page ? int(page->getPageRotation()) * 90 : 0;
-        const QString label = getLabel(sequence, number);
-
-        QRectF rectangle;
-        const PDFObjectReference formReference = PDFSequenceHelper::createAppearance(builder, sequence, label, tag.rectangle.center(), rotation, rectangle);
-
-        PDFObjectFactory factory;
-        factory.beginDictionary();
-        factory.beginDictionaryItem("Rect");
-        factory << rectangle;
-        factory.endDictionaryItem();
-        factory.beginDictionaryItem("C");
-        factory << WrapAnnotationColor(sequence.color);
-        factory.endDictionaryItem();
-        factory.beginDictionaryItem("Subj");
-        factory << sequence.name;
-        factory.endDictionaryItem();
-        factory.beginDictionaryItem("Contents");
-        factory << label;
-        factory.endDictionaryItem();
-        factory.beginDictionaryItem("M");
-        factory << WrapCurrentDateTime();
-        factory.endDictionaryItem();
-        factory.beginDictionaryItem("AP");
-        factory.beginDictionary();
-        factory.beginDictionaryItem("N");
-        factory << formReference;
-        factory.endDictionaryItem();
-        factory.endDictionary();
-        factory.endDictionaryItem();
-        factory.beginDictionaryItem(SEQUENCE_KEY);
-        factory.beginDictionary();
-        factory.beginDictionaryItem("Id");
-        factory << sequence.id;
-        factory.endDictionaryItem();
-        factory.beginDictionaryItem("N");
-        factory << number;
-        factory.endDictionaryItem();
-        factory.endDictionary();
-        factory.endDictionaryItem();
-        factory.endDictionary();
-        builder->mergeTo(tag.annotation, factory.takeObject());
+        PDFSequenceHelper::setNumber(builder, sequence, tag.annotation, tag.rectangle.center(), rotation, number);
 
         ++changedCount;
         number = qMin(number + step, PDFSequenceHelper::MAXIMAL_NUMBER);
+    }
+
+    return changedCount;
+}
+
+int PDFSequenceLibrary::renumberCopies(PDFDocumentBuilder* builder, const std::vector<PDFObjectReference>& copies)
+{
+    const PDFObjectStorage* storage = builder->getStorage();
+    const bool hasTag = std::any_of(copies.cbegin(), copies.cend(), [storage](const PDFObjectReference& copy)
+    {
+        const PDFDictionary* dictionary = storage->getDictionaryFromObject(storage->getObjectByReference(copy));
+        return dictionary && dictionary->hasKey(SEQUENCE_KEY);
+    });
+    return hasTag ? renumberCopies(builder, copies, load()) : 0;
+}
+
+int PDFSequenceLibrary::renumberCopies(PDFDocumentBuilder* builder, const std::vector<PDFObjectReference>& copies, const PDFSequences& sequences)
+{
+    int changedCount = 0;
+    const PDFDocument document = builder->build();
+
+    for (const PDFSequence& sequence : sequences)
+    {
+        // Numbers used by the other tags. All pages are under the key -1, unless each page starts again.
+        std::map<PDFInteger, std::set<PDFInteger>> usedNumbers;
+        std::map<PDFObjectReference, Tag> copiedTags;
+        for (const Tag& tag : findTags(&document, sequence.id))
+        {
+            if (std::find(copies.cbegin(), copies.cend(), tag.annotation) != copies.cend())
+            {
+                copiedTags[tag.annotation] = tag;
+            }
+            else
+            {
+                usedNumbers[sequence.scope == PDFSequence::Scope::Page ? tag.pageIndex : -1].insert(tag.number);
+            }
+        }
+
+        const PDFInteger step = qMax<PDFInteger>(1, sequence.step);
+        for (const PDFObjectReference& copy : copies)
+        {
+            auto it = copiedTags.find(copy);
+            if (it == copiedTags.end())
+            {
+                continue;
+            }
+
+            const Tag& tag = it->second;
+            std::set<PDFInteger>& numbers = usedNumbers[sequence.scope == PDFSequence::Scope::Page ? tag.pageIndex : -1];
+            if (numbers.insert(tag.number).second)
+            {
+                continue;
+            }
+
+            const PDFInteger number = qMin(qMax(sequence.start, *numbers.rbegin() + step), PDFSequenceHelper::MAXIMAL_NUMBER);
+            numbers.insert(number);
+
+            const QPointF center = tag.rectangle.center();
+            const int rotation = PDFSequenceHelper::getRotation(&document, copy);
+            PDFSequenceHelper::setNumber(builder, sequence, copy, center, rotation, number);
+
+            // A tag enlarged by the user has copies of the same size
+            const QRectF styleRectangle = QTransform().rotate(rotation).mapRect(QRectF(QPointF(0, 0), getSize(sequence, getLabel(sequence, tag.number))));
+            const PDFReal scale = styleRectangle.height() > 0.0 ? tag.rectangle.height() / styleRectangle.height() : 1.0;
+            if (scale > 0.0 && qAbs(scale - 1.0) > 0.01)
+            {
+                QTransform transform;
+                transform.translate(center.x(), center.y());
+                transform.scale(scale, scale);
+                transform.translate(-center.x(), -center.y());
+                PDFAnnotationManipulator::transformAnnotation(builder, copy, transform);
+            }
+
+            ++changedCount;
+        }
     }
 
     return changedCount;

@@ -37,6 +37,7 @@
 #include "pdfcompiler.h"
 #include "pdftextlayout.h"
 #include "pdfvectorsnapshot.h"
+#include "pdfsequence.h"
 #include "pdfsheetreplace.h"
 
 #include <algorithm>
@@ -3155,6 +3156,11 @@ bool PDFWidgetAnnotationManager::handleAnnotationDrop(const QMimeData* data, con
         return false;
     }
 
+    if (!isInternal || action == Qt::CopyAction)
+    {
+        PDFSequenceLibrary::renumberCopies(builder, resultAnnotations);
+    }
+
     if (modifier.finalize())
     {
         Q_EMIT documentModified(PDFModifiedDocument(modifier.getDocument(), nullptr, modifier.getFlags()));
@@ -4636,6 +4642,7 @@ bool PDFWidgetAnnotationManager::transformSelection(PDFInteger pageIndex, const 
     }
 
     bool isModified = false;
+    std::vector<PDFObjectReference> copies;
     for (PDFObjectReference annotation : references)
     {
         if (isCopy)
@@ -4647,6 +4654,7 @@ bool PDFWidgetAnnotationManager::transformSelection(PDFInteger pageIndex, const 
             }
 
             isModified = true;
+            copies.push_back(annotation);
             if (transform.type() != QTransform::TxNone)
             {
                 transformReplies(modifier.getBuilder(), pageReference, annotation, transform);
@@ -4658,6 +4666,9 @@ bool PDFWidgetAnnotationManager::transformSelection(PDFInteger pageIndex, const 
             isModified = PDFAnnotationManipulator::transformAnnotation(modifier.getBuilder(), annotation, transform) || isModified;
         }
     }
+
+    // Copied numbered tags get the next numbers
+    PDFSequenceLibrary::renumberCopies(modifier.getBuilder(), copies);
 
     if (!isModified || !modifier.finalize())
     {
@@ -5252,6 +5263,7 @@ void PDFWidgetAnnotationManager::pasteAnnotations(std::optional<QPoint> widgetPo
     modifier.markAnnotationsChanged();
     const std::vector<PDFObjectReference> insertedAnnotations = PDFAnnotationManipulator::insertAnnotations(modifier.getBuilder(), page->getPageReference(), serializedAnnotations, offset);
     updateMeasures(modifier.getBuilder(), pageIndex, insertedAnnotations);
+    PDFSequenceLibrary::renumberCopies(modifier.getBuilder(), insertedAnnotations);
 
     if (!insertedAnnotations.empty() && modifier.finalize())
     {
@@ -5615,6 +5627,8 @@ void PDFWidgetAnnotationManager::copySelectedAnnotationsToPages(const std::vecto
     bool isModified = false;
     const PDFInteger pageCount = PDFInteger(m_document->getCatalog()->getPageCount());
 
+    std::vector<PDFObjectReference> allCopies;
+
     // Annotations of one page keep their mutual position
     std::map<PDFInteger, std::pair<std::vector<PDFObjectReference>, QRectF>> sourcePages;
     for (const SelectedAnnotation& item : m_selection)
@@ -5661,9 +5675,13 @@ void PDFWidgetAnnotationManager::copySelectedAnnotationsToPages(const std::vecto
             }
 
             updateMeasures(modifier.getBuilder(), pageIndex, copies);
+            allCopies.insert(allCopies.end(), copies.cbegin(), copies.cend());
             isModified = isModified || !copies.empty();
         }
     }
+
+    // Copied numbered tags get the next numbers
+    PDFSequenceLibrary::renumberCopies(modifier.getBuilder(), allCopies);
 
     if (isModified && modifier.finalize())
     {
