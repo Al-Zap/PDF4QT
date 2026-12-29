@@ -28,6 +28,7 @@
 #include <QFile>
 #include <QMenu>
 #include <QUuid>
+#include <QDateTime>
 #include <QFileInfo>
 #include <QSaveFile>
 #include <QFileDialog>
@@ -169,6 +170,18 @@ QString PDFMarkupAttachmentUI::writeTemporaryFile(const PDFDocument* document, P
     if (temporaryPath.isEmpty())
     {
         temporaryPath = QDir::tempPath();
+    }
+
+    // Files opened earlier are not left in the computer forever (a file of the last
+    // day can be still opened)
+    const QDir attachmentsDirectory(QString("%1/PDF4QT/Attachments").arg(temporaryPath));
+    const QDateTime oldestDateTime = QDateTime::currentDateTime().addDays(-1);
+    for (const QFileInfo& oldDirectory : attachmentsDirectory.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks))
+    {
+        if (oldDirectory.lastModified() < oldestDateTime)
+        {
+            QDir(oldDirectory.absoluteFilePath()).removeRecursively();
+        }
     }
 
     // Each file gets its own directory, so the name of the file is kept

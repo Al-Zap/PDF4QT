@@ -71,6 +71,19 @@ void PDFViewerSettings::readSettings(QSettings& settings, const pdf::PDFCMSSetti
     m_settings.m_magnifierZoom = settings.value("magnifierZoom", defaultSettings.m_magnifierZoom).toDouble();
     m_settings.m_maximumUndoSteps = settings.value("maximumUndoSteps", defaultSettings.m_maximumUndoSteps).toInt();
     m_settings.m_maximumRedoSteps = settings.value("maximumRedoSteps", defaultSettings.m_maximumRedoSteps).toInt();
+    if (!settings.value("undoStepsExtended", false).toBool())
+    {
+        // Older versions stored their default of 5 steps, nobody has chosen it
+        constexpr int OLD_DEFAULT_STEPS = 5;
+        if (m_settings.m_maximumUndoSteps == OLD_DEFAULT_STEPS)
+        {
+            m_settings.m_maximumUndoSteps = defaultSettings.m_maximumUndoSteps;
+        }
+        if (m_settings.m_maximumRedoSteps == OLD_DEFAULT_STEPS)
+        {
+            m_settings.m_maximumRedoSteps = defaultSettings.m_maximumRedoSteps;
+        }
+    }
     m_settings.m_sidebarButtonIconSize = static_cast<SidebarButtonIconSize>(settings.value("sidebarButtonIconSize", int(defaultSettings.m_sidebarButtonIconSize)).toInt());
     m_settings.m_showSidebarOnDocumentOpen = settings.value("showSidebarOnDocumentOpen", defaultSettings.m_showSidebarOnDocumentOpen).toBool();
     m_settings.m_smoothWheelScrolling = settings.value("smoothWheelScrolling", defaultSettings.m_smoothWheelScrolling).toBool();
@@ -188,6 +201,7 @@ void PDFViewerSettings::writeSettings(QSettings& settings)
     settings.setValue("magnifierZoom", m_settings.m_magnifierZoom);
     settings.setValue("maximumUndoSteps", m_settings.m_maximumUndoSteps);
     settings.setValue("maximumRedoSteps", m_settings.m_maximumRedoSteps);
+    settings.setValue("undoStepsExtended", true);
     settings.setValue("sidebarButtonIconSize", int(m_settings.m_sidebarButtonIconSize));
     settings.setValue("showSidebarOnDocumentOpen", m_settings.m_showSidebarOnDocumentOpen);
     settings.setValue("smoothWheelScrolling", m_settings.m_smoothWheelScrolling);
@@ -368,8 +382,8 @@ PDFViewerSettings::Settings::Settings() :
     m_speechVolume(1.0),
     m_magnifierSize(100),
     m_magnifierZoom(2.0),
-    m_maximumUndoSteps(5),
-    m_maximumRedoSteps(5),
+    m_maximumUndoSteps(50),
+    m_maximumRedoSteps(50),
     m_formAppearanceFlags(pdf::PDFFormManager::getDefaultApperanceFlags()),
     m_formAutocompleteEnabled(true),
     m_signatureVerificationEnabled(true),
