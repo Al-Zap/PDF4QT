@@ -65,7 +65,7 @@ public:
     /// Copies older than this are removed
     static constexpr int MAX_AGE_DAYS = 30;
 
-    struct Item
+    struct PDF4QTLIBGUILIBSHARED_EXPORT Item
     {
         QString copyFileName;           ///< File of the recovery copy
         QDateTime time;                 ///< Time, when the copy was written
