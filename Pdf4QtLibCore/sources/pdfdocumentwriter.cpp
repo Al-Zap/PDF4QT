@@ -124,9 +124,12 @@ void PDFWriteObjectVisitor::visitReal(PDFReal value)
 void PDFWriteObjectVisitor::visitString(PDFStringRef string)
 {
     QByteArray data = string.getString();
+    // End of line (CR or CRLF) in a literal string is read as LF, so
+    // it would damage encrypted strings.
     if (data.indexOf('(') != -1 ||
         data.indexOf(')') != -1 ||
-        data.indexOf('\\') != -1)
+        data.indexOf('\\') != -1 ||
+        data.indexOf('\r') != -1)
     {
         m_device->write("<");
         m_device->write(data.toHex());
@@ -477,6 +480,8 @@ bool PDFDocumentWriter::findLastCrossReferenceSection(const QByteArray& data, PD
 
 PDFOperationResult PDFDocumentWriter::writeIncrementalUpdate(QIODevice* device, const QByteArray& originalData, const PDFDocument* document)
 {
+    m_isEncryptionChanged = false;
+
     if (!device->isWritable())
     {
         return tr("Device is not writable.");
@@ -484,10 +489,24 @@ PDFOperationResult PDFDocumentWriter::writeIncrementalUpdate(QIODevice* device, 
 
     // The original document is parsed again from its data, because the document
     // being written can be derived from an edited version of it - the objects are
-    // compared with what is really stored in the data.
+    // compared with what is really stored in the data. The document is already
+    // opened, so its password is not needed again.
+    const PDFSecurityHandler* securityHandler = document->getStorage().getSecurityHandler();
     PDFDocumentReader reader(nullptr, nullptr, false, false);
+    reader.setAuthorizedSecurityHandler(securityHandler);
     const PDFDocument originalDocument = reader.readFromBuffer(originalData);
-    if (reader.getReadingResult() != PDFDocumentReader::Result::OK)
+    const bool isOriginalRead = reader.getReadingResult() == PDFDocumentReader::Result::OK;
+
+    // The unchanged objects stay encrypted by the original key, so they
+    // could not be read, if the encryption were changed by the update.
+    const PDFSecurityHandler* originalSecurityHandler = isOriginalRead ? originalDocument.getStorage().getSecurityHandler() : reader.getUnauthorizedSecurityHandler();
+    if (securityHandler && originalSecurityHandler && !securityHandler->hasSameEncryption(*originalSecurityHandler))
+    {
+        m_isEncryptionChanged = true;
+        return tr("The encryption of the document was changed, so the original document cannot be updated incrementally.");
+    }
+
+    if (!isOriginalRead)
     {
         return tr("Original document cannot be read, so it cannot be updated incrementally.");
     }

@@ -24,12 +24,15 @@
 #include "pdfcertificatemanager.h"
 #include "pdfdocumentsigner.h"
 #include "pdfsignaturehandler.h"
+#include "pdfsecurityhandler.h"
+#include "pdfexception.h"
 #include "pdfform.h"
 #include "pdfdocumentreader.h"
 #include "pdfdocumentwriter.h"
 
 #include <QtTest>
 #include <QBuffer>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 
 using namespace pdf;
@@ -83,6 +86,20 @@ private slots:
     void multipleSignatures();
     void signingOverInvalidSignature();
     void existingSignaturesNotPreserved();
+    void signingWithOpenPassword_data();
+    void signingWithOpenPassword();
+    void signingAfterEncryptionChange();
+    void unsupportedPublicKey();
+    void userPasswordOnly_data();
+    void userPasswordOnly();
+    void emptyPasswordsRefused();
+    void reservedPermissionBits();
+    void invalidKeyLength_data();
+    void invalidKeyLength();
+    void streamWithCryptFilter_data();
+    void streamWithCryptFilter();
+    void certificateEncryption_data();
+    void certificateEncryption();
     void preservesAcroForm_data();
     void preservesAcroForm();
     void widgetStructure_data();
@@ -92,6 +109,13 @@ private:
     static bool createTestCertificate(const QTemporaryDir& directory, PDFCertificateEntry& certificate, QString& password);
     static std::vector<PDFSignatureVerificationResult> verifySignedDocument(const QByteArray& signedDocument);
     static PDFDocument readDocument(const QByteArray& data);
+    static QByteArray writeDocument(const PDFDocument& document);
+
+    /// Reads the document with a password. Password is offered only once.
+    static PDFDocument readDocument(const QByteArray& data, const QString& password, bool authorizeOwnerOnly, PDFDocumentReader::Result& result);
+
+    /// Returns the document with encryption changed, empty passwords remove the encryption
+    static PDFDocument encryptDocument(const PDFDocument& document, PDFSecurityHandlerFactory::Algorithm algorithm, const QString& userPassword, const QString& ownerPassword);
 
     /// Signs the first page of the document by an invisible signature
     static PDFDocumentSigner::Result signDocument(const PDFDocument& document,
@@ -106,6 +130,40 @@ PDFDocument SignatureBuilderTest::readDocument(const QByteArray& data)
 {
     PDFDocumentReader reader(nullptr, nullptr, false, false);
     return reader.readFromBuffer(data);
+}
+
+QByteArray SignatureBuilderTest::writeDocument(const PDFDocument& document)
+{
+    QBuffer buffer;
+    buffer.open(QIODevice::ReadWrite);
+    return PDFDocumentWriter(nullptr).write(&buffer, &document) ? buffer.data() : QByteArray();
+}
+
+PDFDocument SignatureBuilderTest::readDocument(const QByteArray& data, const QString& password, bool authorizeOwnerOnly, PDFDocumentReader::Result& result)
+{
+    bool isFirst = true;
+    auto passwordCallback = [&](bool* ok)
+    {
+        *ok = isFirst;
+        isFirst = false;
+        return password;
+    };
+    PDFDocumentReader reader(nullptr, passwordCallback, false, authorizeOwnerOnly);
+    PDFDocument document = reader.readFromBuffer(data);
+    result = reader.getReadingResult();
+    return document;
+}
+
+PDFDocument SignatureBuilderTest::encryptDocument(const PDFDocument& document, PDFSecurityHandlerFactory::Algorithm algorithm, const QString& userPassword, const QString& ownerPassword)
+{
+    PDFSecurityHandlerFactory::SecuritySettings settings;
+    settings.algorithm = algorithm;
+    settings.userPassword = userPassword;
+    settings.ownerPassword = ownerPassword;
+    settings.id = document.getIdPart(0);
+    PDFDocumentBuilder builder(&document);
+    builder.setSecurityHandler(PDFSecurityHandlerFactory::createSecurityHandler(settings));
+    return builder.build();
 }
 
 PDFDocumentSigner::Result SignatureBuilderTest::signDocument(const PDFDocument& document,
@@ -470,6 +528,382 @@ void SignatureBuilderTest::existingSignaturesNotPreserved()
     QVERIFY(resigned.isEmpty());
     QCOMPARE(signDocument(signedDocument, QByteArray("not a document"), certificate, password, "Second", resigned), PDFDocumentSigner::Result::ExistingSignaturesNotPreserved);
     QVERIFY(resigned.isEmpty());
+}
+
+void SignatureBuilderTest::signingWithOpenPassword_data()
+{
+    QTest::addColumn<int>("algorithm");
+
+    QTest::newRow("rc4") << int(PDFSecurityHandlerFactory::RC4);
+    QTest::newRow("aes-128") << int(PDFSecurityHandlerFactory::AES_128);
+    QTest::newRow("aes-256") << int(PDFSecurityHandlerFactory::AES_256);
+}
+
+void SignatureBuilderTest::signingWithOpenPassword()
+{
+    QFETCH(int, algorithm);
+
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    PDFCertificateEntry certificate;
+    QString password;
+    QVERIFY(createTestCertificate(directory, certificate, password));
+
+    PDFDocumentBuilder builder;
+    builder.appendPage(QRectF(0, 0, 300, 400));
+    const QByteArray data = writeDocument(encryptDocument(builder.build(), PDFSecurityHandlerFactory::Algorithm(algorithm), "open", "owner"));
+    QVERIFY(!data.isEmpty());
+
+    // The document is opened by its password, nobody is asked for it again
+    PDFDocumentReader::Result result = PDFDocumentReader::Result::Failed;
+    const PDFDocument document = readDocument(data, "open", false, result);
+    QCOMPARE(result, PDFDocumentReader::Result::OK);
+
+    QByteArray firstSigned;
+    QCOMPARE(signDocument(document, data, certificate, password, "First", firstSigned), PDFDocumentSigner::Result::OK);
+    QVERIFY(firstSigned.startsWith(data));
+
+    const PDFDocument firstDocument = readDocument(firstSigned, "open", false, result);
+    QCOMPARE(result, PDFDocumentReader::Result::OK);
+    QByteArray secondSigned;
+    QCOMPARE(signDocument(firstDocument, firstSigned, certificate, password, "Second", secondSigned), PDFDocumentSigner::Result::OK);
+    QVERIFY(secondSigned.startsWith(firstSigned));
+
+    const PDFDocument signedDocument = readDocument(secondSigned, "open", false, result);
+    QCOMPARE(result, PDFDocumentReader::Result::OK);
+    const PDFForm form = PDFForm::parse(&signedDocument, signedDocument.getCatalog()->getFormObject());
+    PDFSignatureHandler::Parameters parameters;
+    parameters.useSystemCertificateStore = false;
+    const auto results = PDFSignatureHandler::verifySignatures(form, secondSigned, parameters);
+    QCOMPARE(results.size(), size_t(2));
+    QVERIFY(results.front().isSignatureValid());
+    QVERIFY(results.back().isSignatureValid());
+
+    // The password is still needed. A reader without the callback is cancelled.
+    PDFDocumentReader reader(nullptr, nullptr, false, false);
+    reader.readFromBuffer(secondSigned);
+    QCOMPARE(reader.getReadingResult(), PDFDocumentReader::Result::Cancelled);
+}
+
+void SignatureBuilderTest::signingAfterEncryptionChange()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    PDFCertificateEntry certificate;
+    QString password;
+    QVERIFY(createTestCertificate(directory, certificate, password));
+
+    PDFDocumentBuilder builder;
+    builder.appendPage(QRectF(0, 0, 300, 400));
+    const PDFDocument plain = builder.build();
+    const PDFDocument encrypted = encryptDocument(plain, PDFSecurityHandlerFactory::AES_256, "open", "owner");
+    const QByteArray plainData = writeDocument(plain);
+    const QByteArray encryptedData = writeDocument(encrypted);
+
+    // Password is set, changed and removed, but the document is not saved yet. A document
+    // without signatures is written as a whole with the new encryption.
+    PDFDocumentReader::Result result = PDFDocumentReader::Result::Failed;
+    const PDFDocument opened = readDocument(encryptedData, "open", false, result);
+    QCOMPARE(result, PDFDocumentReader::Result::OK);
+    const PDFDocument passwordChanged = encryptDocument(opened, PDFSecurityHandlerFactory::AES_256, "changed", "owner");
+    const PDFDocument passwordRemoved = encryptDocument(opened, PDFSecurityHandlerFactory::None, QString(), QString());
+
+    QBuffer buffer;
+    QVERIFY(buffer.open(QIODevice::ReadWrite));
+    PDFDocumentWriter writer(nullptr);
+    QVERIFY(!writer.writeIncrementalUpdate(&buffer, plainData, &encrypted));
+    QVERIFY(writer.isEncryptionChanged());
+    QVERIFY(buffer.data().isEmpty());
+
+    QByteArray signedData;
+    QCOMPARE(signDocument(encrypted, plainData, certificate, password, "First", signedData), PDFDocumentSigner::Result::OK);
+    QCOMPARE(readDocument(signedData, "open", false, result).getCatalog()->getPageCount(), size_t(1));
+    QCOMPARE(result, PDFDocumentReader::Result::OK);
+
+    QCOMPARE(signDocument(passwordChanged, encryptedData, certificate, password, "First", signedData), PDFDocumentSigner::Result::OK);
+    QCOMPARE(readDocument(signedData, "changed", false, result).getCatalog()->getPageCount(), size_t(1));
+    QCOMPARE(result, PDFDocumentReader::Result::OK);
+
+    QCOMPARE(signDocument(passwordRemoved, encryptedData, certificate, password, "First", signedData), PDFDocumentSigner::Result::OK);
+    const auto results = verifySignedDocument(signedData);
+    QCOMPARE(results.size(), size_t(1));
+    QVERIFY(results.front().isSignatureValid());
+
+    // Signatures already present would be lost, the user must save the document first
+    const PDFDocument signedDocument = encryptDocument(readDocument(signedData), PDFSecurityHandlerFactory::AES_256, "open", "owner");
+    QByteArray resigned;
+    QCOMPARE(signDocument(signedDocument, signedData, certificate, password, "Second", resigned), PDFDocumentSigner::Result::EncryptionChanged);
+    QVERIFY(resigned.isEmpty());
+    QVERIFY(PDFDocumentSigner::getResultMessage(PDFDocumentSigner::Result::EncryptionChanged).contains("Save the document"));
+}
+
+void SignatureBuilderTest::unsupportedPublicKey()
+{
+    // Self-signed certificate of an Ed25519 key (name PDF4QT)
+    QByteArray certificate = QByteArray::fromBase64("MIIBODCB66ADAgECAhQ4xSFJ78WCAvQRImoYljZBGLsm3zAFBgMrZXAwETEPMA0GA1UEAwwGUERGNFFUMCAXDTI2MTIyOTE1MDg1MVoYDzIxMjYxMjA1MTUwODUxWjARMQ8wDQYDVQQDDAZQREY0UVQwKjAFBgMrZXADIQDbzOa6oygl+nOUBfKHqXM/0RSo8adOfaFpALWjfNIxbqNTMFEwHQYDVR0OBBYEFCAMT8nqj5sC946jO6lYLabR1Tu8MB8GA1UdIwQYMBaAFCAMT8nqj5sC946jO6lYLabR1Tu8MA8GA1UdEwEB/wQFMAMBAf8wBQYDK2VwA0EAyHJTLQawEkbLQ5QceNJ76PVYEWrM1dv2AYkCIaxYUTPadnM0Cob7boRgXjAi9WxeM7ZshrhRnvKMIK6NQpcDCA==");
+    QVERIFY(!certificate.isEmpty());
+    QVERIFY(PDFCertificateInfo::getCertificateInfo(certificate));
+
+    // The algorithm of the public key (its last occurence is the algorithm of the
+    // signature) is changed to an unknown one
+    const QByteArray algorithm = QByteArray::fromHex("300506032b6570032100");
+    const qsizetype index = certificate.indexOf(algorithm);
+    QVERIFY(index > 0);
+    certificate[index + 6] = 0x05;
+
+    const std::optional<PDFCertificateInfo> info = PDFCertificateInfo::getCertificateInfo(certificate);
+    QVERIFY(info);
+    QCOMPARE(info->getPublicKey(), PDFCertificateInfo::KeyUnknown);
+    QCOMPARE(info->getKeySize(), 0);
+}
+
+void SignatureBuilderTest::userPasswordOnly_data()
+{
+    signingWithOpenPassword_data();
+}
+
+void SignatureBuilderTest::userPasswordOnly()
+{
+    QFETCH(int, algorithm);
+
+    PDFDocumentBuilder builder;
+    builder.appendPage(QRectF(0, 0, 300, 400));
+    const QByteArray data = writeDocument(encryptDocument(builder.build(), PDFSecurityHandlerFactory::Algorithm(algorithm), "open", QString()));
+    QVERIFY(!data.isEmpty());
+
+    // The document can't be opened without the password
+    PDFDocumentReader::Result result = PDFDocumentReader::Result::OK;
+    readDocument(data, QString(), false, result);
+    QCOMPARE(result, PDFDocumentReader::Result::Cancelled);
+
+    // The password is the password of the owner too
+    const PDFDocument document = readDocument(data, "open", true, result);
+    QCOMPARE(result, PDFDocumentReader::Result::OK);
+    QCOMPARE(document.getCatalog()->getPageCount(), size_t(1));
+}
+
+void SignatureBuilderTest::emptyPasswordsRefused()
+{
+    for (const auto algorithm : { PDFSecurityHandlerFactory::RC4, PDFSecurityHandlerFactory::AES_128, PDFSecurityHandlerFactory::AES_256 })
+    {
+        PDFSecurityHandlerFactory::SecuritySettings settings;
+        settings.algorithm = algorithm;
+        QString errorMessage;
+        QVERIFY(!PDFSecurityHandlerFactory::validate(settings, &errorMessage));
+        QVERIFY(!errorMessage.isEmpty());
+
+        settings.userPassword = "open";
+        QVERIFY(PDFSecurityHandlerFactory::validate(settings, &errorMessage));
+
+        settings.userPassword.clear();
+        settings.ownerPassword = "owner";
+        QVERIFY(PDFSecurityHandlerFactory::validate(settings, &errorMessage));
+    }
+
+    PDFSecurityHandlerFactory::SecuritySettings none;
+    QString errorMessage;
+    QVERIFY(PDFSecurityHandlerFactory::validate(none, &errorMessage));
+}
+
+void SignatureBuilderTest::reservedPermissionBits()
+{
+    PDFSecurityHandlerFactory::SecuritySettings settings;
+    settings.algorithm = PDFSecurityHandlerFactory::AES_256;
+    settings.ownerPassword = "owner";
+    settings.permissions = uint32_t(PDFSecurityHandler::Permission::PrintLowResolution);
+    const PDFSecurityHandlerPointer handler = PDFSecurityHandlerFactory::createSecurityHandler(settings);
+    QVERIFY(handler);
+
+    const PDFObject object = handler->createEncryptionDictionaryObject();
+    QVERIFY(object.isDictionary());
+    QCOMPARE(uint32_t(object.getDictionary()->get("P").getInteger()), 0xFFFFF0C4u);
+}
+
+void SignatureBuilderTest::invalidKeyLength_data()
+{
+    QTest::addColumn<int>("version");
+    QTest::addColumn<qint64>("length");
+    QTest::addColumn<bool>("valid");
+
+    QTest::newRow("40-bits") << 2 << qint64(40) << true;
+    QTest::newRow("128-bits") << 2 << qint64(128) << true;
+    QTest::newRow("negative") << 2 << qint64(-64) << false;
+    QTest::newRow("zero") << 2 << qint64(0) << false;
+    QTest::newRow("too-long") << 2 << qint64(4096) << false;
+    QTest::newRow("overflow") << 2 << (qint64(1) << 32) + 40 << false;
+    QTest::newRow("not-whole-bytes") << 2 << qint64(44) << false;
+    QTest::newRow("filter-bytes") << 4 << qint64(16) << true;
+    QTest::newRow("filter-bits") << 4 << qint64(128) << true;
+    QTest::newRow("filter-negative") << 4 << qint64(-10) << false;
+    QTest::newRow("filter-overflow") << 4 << (qint64(1) << 32) - 10 << false;
+}
+
+void SignatureBuilderTest::invalidKeyLength()
+{
+    QFETCH(int, version);
+    QFETCH(qint64, length);
+    QFETCH(bool, valid);
+
+    PDFObject object = dictionary({{ "Filter", PDFObject::createName("Standard") },
+                                   { "V", PDFObject::createInteger(version) },
+                                   { "R", PDFObject::createInteger(version == 4 ? 4 : 3) },
+                                   { "O", PDFObject::createString(QByteArray(32, 'o')) },
+                                   { "U", PDFObject::createString(QByteArray(32, 'u')) },
+                                   { "P", PDFObject::createInteger(-4) }});
+    PDFDictionaryBuilder builder(*object.getDictionary());
+    if (version == 4)
+    {
+        const PDFObject filter = dictionary({{ "CFM", PDFObject::createName("V2") }, { "Length", PDFObject::createInteger(length) }});
+        builder.setEntry(PDFInplaceOrMemoryString("CF"), dictionary({{ "StdCF", filter }}));
+        builder.setEntry(PDFInplaceOrMemoryString("StmF"), PDFObject::createName("StdCF"));
+        builder.setEntry(PDFInplaceOrMemoryString("StrF"), PDFObject::createName("StdCF"));
+    }
+    else
+    {
+        builder.setEntry(PDFInplaceOrMemoryString("Length"), PDFObject::createInteger(length));
+    }
+    object = PDFObject::createDictionary(std::move(builder));
+
+    bool isCreated = false;
+    try
+    {
+        isCreated = !PDFSecurityHandler::createSecurityHandler(object, QByteArray()).isNull();
+    }
+    catch (const PDFException&)
+    {
+        isCreated = false;
+    }
+    QCOMPARE(isCreated, valid);
+}
+
+void SignatureBuilderTest::streamWithCryptFilter_data()
+{
+    QTest::addColumn<bool>("isArray");
+    QTest::addColumn<QByteArray>("filterName");
+
+    QTest::newRow("identity-default") << false << QByteArray();
+    QTest::newRow("identity") << false << QByteArray("Identity");
+    QTest::newRow("identity-array") << true << QByteArray("Identity");
+    QTest::newRow("named") << false << QByteArray("StdCF");
+    QTest::newRow("named-array") << true << QByteArray("StdCF");
+}
+
+void SignatureBuilderTest::streamWithCryptFilter()
+{
+    QFETCH(bool, isArray);
+    QFETCH(QByteArray, filterName);
+
+    PDFSecurityHandlerFactory::SecuritySettings settings;
+    settings.algorithm = PDFSecurityHandlerFactory::AES_256;
+    settings.ownerPassword = "owner";
+    const PDFSecurityHandlerPointer handler = PDFSecurityHandlerFactory::createSecurityHandler(settings);
+    QVERIFY(handler);
+
+    const PDFObjectReference reference(5, 0);
+    const QByteArray plainData = isArray ? QByteArray("48656c6c6f>") : QByteArray("Hello");
+    const bool isIdentity = filterName != "StdCF";
+    const QByteArray storedData = isIdentity ? plainData : handler->encryptByFilter(plainData, filterName, reference);
+
+    PDFDictionaryBuilder streamDictionary;
+    PDFObject parameters = filterName.isEmpty() ? PDFObject() : dictionary({{ "Name", PDFObject::createName(filterName) }});
+    PDFObject filter = PDFObject::createName("Crypt");
+    if (isArray)
+    {
+        filter = PDFObject::createArray(PDFArrayBuilder(std::vector<PDFObject>{ filter, PDFObject::createName("ASCIIHexDecode") }));
+        parameters = PDFObject::createArray(PDFArrayBuilder(std::vector<PDFObject>{ parameters, PDFObject() }));
+    }
+    streamDictionary.setEntry(PDFInplaceOrMemoryString("Filter"), PDFObject(filter));
+    if (!parameters.isNull())
+    {
+        streamDictionary.setEntry(PDFInplaceOrMemoryString("DecodeParms"), PDFObject(parameters));
+    }
+    streamDictionary.setEntry(PDFInplaceOrMemoryString("Length"), PDFObject::createInteger(storedData.size()));
+    const PDFObject stored = PDFObject::createStream(PDFStream(std::move(streamDictionary), QByteArray(storedData)));
+
+    const PDFObject decrypted = handler->decryptObject(stored, reference);
+    QVERIFY(decrypted.isStream());
+    QCOMPARE(*decrypted.getStream()->getContent(), plainData);
+    const PDFObjectStorage storage(PDFObjectStorage::PDFObjects{}, PDFObject{}, PDFSecurityHandlerPointer{ handler });
+    QCOMPARE(storage.getDecodedStream(decrypted.getStream()), QByteArray("Hello"));
+
+    // Data of the Identity filter stay readable also in the written document
+    const PDFObject encrypted = handler->encryptObject(decrypted, reference);
+    QCOMPARE(*encrypted.getStream()->getContent() == plainData, isIdentity);
+    QCOMPARE(*handler->decryptObject(encrypted, reference).getStream()->getContent(), plainData);
+}
+
+void SignatureBuilderTest::certificateEncryption_data()
+{
+    QTest::addColumn<QString>("password");
+    QTest::addColumn<int>("contents");
+
+    const QString accented = QString::fromUtf8("p\xc4\x9b\xc5\xa1 \xc3\xa9");
+    QTest::newRow("all") << QString("certificate") << int(PDFSecurityHandlerFactory::All);
+    QTest::newRow("except-metadata") << QString("certificate") << int(PDFSecurityHandlerFactory::AllExceptMetadata);
+    QTest::newRow("embedded-files") << QString("certificate") << int(PDFSecurityHandlerFactory::EmbeddedFiles);
+    QTest::newRow("password-with-accents") << accented << int(PDFSecurityHandlerFactory::All);
+}
+
+void SignatureBuilderTest::certificateEncryption()
+{
+    QFETCH(QString, password);
+    QFETCH(int, contents);
+
+    // Certificates used for the decryption are read from the certificate directory,
+    // which is a directory of the tests, not the directory of the user
+    QStandardPaths::setTestModeEnabled(true);
+    const auto testMode = qScopeGuard([]() { QStandardPaths::setTestModeEnabled(false); });
+    const QString directoryName = PDFCertificateManager::getCertificateDirectory();
+    QVERIFY(QDir().mkpath(directoryName));
+
+    PDFCertificateManager::NewCertificateInfo info;
+    info.fileName = PDFCertificateManager::generateCertificateFileName();
+    info.privateKeyPasword = password;
+    info.certCommonName = "PDF4QT encryption regression test";
+    info.rsaKeyLength = 2048;
+    PDFCertificateManager().createCertificate(info);
+    const auto removeCertificate = qScopeGuard([&info]() { QFile::remove(info.fileName); });
+
+    PDFSecurityHandlerFactory::SecuritySettings settings;
+    settings.algorithm = PDFSecurityHandlerFactory::Certificate;
+    settings.encryptContents = PDFSecurityHandlerFactory::EncryptContents(contents);
+    settings.userPassword = password;
+    settings.permissions = uint32_t(PDFSecurityHandler::Permission::PrintLowResolution);
+    QFile file(info.fileName);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    settings.certificate.pkcs12 = file.readAll();
+    file.close();
+
+    QString errorMessage;
+    QVERIFY2(PDFSecurityHandlerFactory::validate(settings, &errorMessage), qPrintable(errorMessage));
+    const PDFSecurityHandlerPointer handler = PDFSecurityHandlerFactory::createSecurityHandler(settings);
+    QVERIFY(handler);
+
+    PDFDocumentBuilder builder;
+    builder.appendPage(QRectF(0, 0, 300, 400));
+    const PDFObjectReference text = builder.addObject(PDFObject::createString("Secret text"));
+    QByteArray content("Secret file");
+    PDFDictionaryBuilder streamDictionary;
+    streamDictionary.setEntry(PDFInplaceOrMemoryString("Type"), PDFObject::createName("EmbeddedFile"));
+    streamDictionary.setEntry(PDFInplaceOrMemoryString("Length"), PDFObject::createInteger(content.size()));
+    const PDFObjectReference embeddedFile = builder.addObject(PDFObject::createStream(PDFStream(std::move(streamDictionary), std::move(content))));
+    builder.setSecurityHandler(handler);
+    const QByteArray data = writeDocument(builder.build());
+    QVERIFY(!data.isEmpty());
+    QVERIFY(!data.contains("Secret file"));
+    QCOMPARE(data.contains("Secret text"), contents == int(PDFSecurityHandlerFactory::EmbeddedFiles));
+
+    PDFDocumentReader::Result result = PDFDocumentReader::Result::Failed;
+    readDocument(data, "wrong", false, result);
+    QCOMPARE(result, PDFDocumentReader::Result::Cancelled);
+
+    const PDFDocument document = readDocument(data, password, false, result);
+    QCOMPARE(result, PDFDocumentReader::Result::OK);
+    QCOMPARE(document.getObjectByReference(text).getString(), QByteArray("Secret text"));
+    QCOMPARE(*document.getObjectByReference(embeddedFile).getStream()->getContent(), QByteArray("Secret file"));
+    QVERIFY(document.getStorage().getSecurityHandler()->isAllowed(PDFSecurityHandler::Permission::PrintLowResolution));
+    QVERIFY(!document.getStorage().getSecurityHandler()->isAllowed(PDFSecurityHandler::Permission::Modify));
+    QVERIFY(document.getStorage().getSecurityHandler()->hasSameEncryption(*handler));
 }
 
 void SignatureBuilderTest::preservesAcroForm_data()

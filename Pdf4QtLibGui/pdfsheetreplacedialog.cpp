@@ -22,6 +22,7 @@
 
 #include "pdfsheetreplacedialog.h"
 #include "pdfdocumentreader.h"
+#include "pdfexception.h"
 #include "pdfmarkupslist.h"
 #include "pdfprogress.h"
 #include "pdfwidgetutils.h"
@@ -46,6 +47,7 @@
 #include <QDir>
 
 #include <cmath>
+#include <new>
 
 namespace pdfviewer
 {
@@ -451,10 +453,26 @@ void PDFSheetReplaceDialog::startReplace()
 
     m_thread = QThread::create([this, settings, pairs]()
     {
-        pdf::PDFSheetReplace sheetReplace(m_document, &*m_revision, settings);
-        sheetReplace.setOperationControl(this);
-        sheetReplace.setProgress(m_progress);
-        m_result = sheetReplace.replace(pairs);
+        // An exception must not leave the thread, it would end the application
+        try
+        {
+            pdf::PDFSheetReplace sheetReplace(m_document, &*m_revision, settings);
+            sheetReplace.setOperationControl(this);
+            sheetReplace.setProgress(m_progress);
+            m_result = sheetReplace.replace(pairs);
+        }
+        catch (const std::bad_alloc&)
+        {
+            m_result.errorMessage = tr("Not enough memory to compare the sheets.");
+        }
+        catch (const pdf::PDFException& exception)
+        {
+            m_result.errorMessage = exception.getMessage();
+        }
+        catch (const std::exception& exception)
+        {
+            m_result.errorMessage = tr("The sheets can't be compared. %1").arg(QString::fromLocal8Bit(exception.what()));
+        }
     });
     connect(m_thread, &QThread::finished, this, &PDFSheetReplaceDialog::onThreadFinished, Qt::QueuedConnection);
     m_thread->start();

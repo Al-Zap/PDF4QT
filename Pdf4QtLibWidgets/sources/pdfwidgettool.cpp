@@ -2791,7 +2791,11 @@ PDFTextTable PDFSelectTableTool::createTable()
             cell.column = columnIndex;
             cell.rectangle = QRectF(left, top, width, height);
 
-            PDFTextSelection textSelection = m_textLayout.createTextSelection(m_pageIndex, cell.rectangle.bottomLeft(), cell.rectangle.topRight(), Qt::yellow, true);
+            // Text is selected from the displayed top left corner of the cell to the bottom right one
+            const bool isSideways = m_rotation == PageRotation::Rotate90 || m_rotation == PageRotation::Rotate270;
+            const QPointF startPoint = isSideways ? cell.rectangle.topLeft() : cell.rectangle.bottomLeft();
+            const QPointF endPoint = isSideways ? cell.rectangle.bottomRight() : cell.rectangle.topRight();
+            PDFTextSelection textSelection = m_textLayout.createTextSelection(m_pageIndex, startPoint, endPoint, Qt::yellow, true);
             cell.text = m_textLayout.getTextFromSelection(textSelection, m_pageIndex).trimmed();
             cell.text = cell.text.simplified();
 
@@ -2799,19 +2803,19 @@ PDFTextTable PDFSelectTableTool::createTable()
         }
     }
 
-    switch (m_rotation)
+    // Rows and columns are ordered as they are displayed (from the top left corner)
+    const bool isRowReversed = m_rotation == PageRotation::None || m_rotation == PageRotation::Rotate270;
+    const bool isColumnReversed = m_rotation == PageRotation::Rotate180 || m_rotation == PageRotation::Rotate270;
+    for (TableCell& cell : tableCells)
     {
-        case PageRotation::None:
+        if (isRowReversed)
         {
-            for (TableCell& cell : tableCells)
-            {
-                cell.row = verticalBreaks.size() - cell.row;
-            }
-            break;
+            cell.row = verticalBreaks.size() - cell.row;
         }
-
-        default:
-            break;
+        if (isColumnReversed)
+        {
+            cell.column = horizontalBreaks.size() - cell.column;
+        }
     }
 
     if (m_isTransposed)

@@ -79,6 +79,11 @@ private slots:
     void detectorDocument();
     void detectorSkipsExistingFields();
     void propertiesDialog();
+    void updateKeepsExistingField();
+    void namesOfNestedFields();
+    void stateNameWithSpace();
+    void removeFromCalculationOrder();
+    void propertiesDialogKeepsValues();
     void toolCreateSelectMoveDelete();
     void toolResizeAndKeys();
     void pluginDetectAndAlign();
@@ -92,6 +97,8 @@ private:
     static std::vector<PDFObjectReference> getAnnotations(const PDFDocument& document, PDFInteger pageIndex);
     static std::vector<PDFObjectReference> getFormFields(const PDFDocument& document);
     static QByteArray getAppearanceContent(const PDFDocument& document, PDFObjectReference widget, const QByteArray& state = QByteArray());
+    static void setEntry(PDFDocumentBuilder& builder, PDFObjectReference reference, const char* key, PDFObject value);
+    static void setFormEntry(PDFDocumentBuilder& builder, const char* key, PDFObject value);
     static PDFFormFieldDesign createDesign(PDFFormFieldDesign::Type type, const QString& name, const QRectF& rect, PDFInteger pageIndex = 0);
 };
 
@@ -339,6 +346,32 @@ QByteArray FormDesignerTest::getAppearanceContent(const PDFDocument& document, P
         normal = document.getObject(normal.getDictionary()->get(state));
     }
     return normal.isStream() ? document.getDecodedStream(normal.getStream()) : QByteArray();
+}
+
+void FormDesignerTest::setEntry(PDFDocumentBuilder& builder, PDFObjectReference reference, const char* key, PDFObject value)
+{
+    PDFDictionaryBuilder dictionary(*builder.getDictionaryFromObject(builder.getObjectByReference(reference)));
+    dictionary.removeEntry(key);
+    if (!value.isNull())
+    {
+        dictionary.addEntry(PDFInplaceOrMemoryString(key), std::move(value));
+    }
+    builder.setObject(reference, PDFObject::createDictionary(std::move(dictionary)));
+}
+
+void FormDesignerTest::setFormEntry(PDFDocumentBuilder& builder, const char* key, PDFObject value)
+{
+    const PDFObject form = builder.getDictionaryFromObject(builder.getObjectByReference(builder.getCatalogReference()))->get("AcroForm");
+    if (form.isReference())
+    {
+        setEntry(builder, form.getReference(), key, std::move(value));
+        return;
+    }
+
+    PDFDictionaryBuilder dictionary(*form.getDictionary());
+    dictionary.removeEntry(key);
+    dictionary.addEntry(PDFInplaceOrMemoryString(key), std::move(value));
+    setEntry(builder, builder.getCatalogReference(), "AcroForm", PDFObject::createDictionary(std::move(dictionary)));
 }
 
 PDFFormFieldDesign FormDesignerTest::createDesign(PDFFormFieldDesign::Type type, const QString& name, const QRectF& rect, PDFInteger pageIndex)
@@ -1351,6 +1384,198 @@ void FormDesignerTest::propertiesDialog()
     QCOMPARE(text.format, PDFFormFieldDesign::Format::Number);
     QCOMPARE(text.maxLength, PDFInteger(10));
     QCOMPARE(text.name, QString("Amount"));
+}
+
+void FormDesignerTest::updateKeepsExistingField()
+{
+    // Fields of another application, only the tooltip is changed in the properties
+    PDFDocument document = createDocument();
+    PDFDocumentBuilder builder(&document);
+    PDFFormFieldDesign price = createDesign(PDFFormFieldDesign::Type::Text, "Price", QRectF(100, 700, 100, 20));
+    price.format = PDFFormFieldDesign::Format::Number;
+    const PDFObjectReference priceWidget = PDFFormDesigner::createField(&builder, price);
+    const PDFObjectReference buttonWidget = PDFFormDesigner::createField(&builder, createDesign(PDFFormFieldDesign::Type::PushButton, "Link", QRectF(100, 600, 100, 20)));
+
+    auto createScript = [](const char* script)
+    {
+        PDFDictionaryBuilder action;
+        action.addEntry(PDFInplaceOrMemoryString("S"), PDFObject::createName("JavaScript"));
+        action.addEntry(PDFInplaceOrMemoryString("JS"), PDFObject::createString(QByteArray(script)));
+        return PDFObject::createDictionary(std::move(action));
+    };
+    PDFDictionaryBuilder actions;
+    actions.addEntry(PDFInplaceOrMemoryString("F"), createScript("AFNumber_Format(2, 0, 0, 0, \"$\", true);"));
+    actions.addEntry(PDFInplaceOrMemoryString("K"), createScript("AFNumber_Keystroke(2, 0, 0, 0, \"$\", true);"));
+    setEntry(builder, priceWidget, "AA", PDFObject::createDictionary(std::move(actions)));
+    setEntry(builder, priceWidget, "DA", PDFObject::createString(QByteArray("/Arial 9 Tf 0 g")));
+    setEntry(builder, priceWidget, "V", PDFObject::createString(QByteArray("1250")));
+    setEntry(builder, priceWidget, "DV", PDFObject());
+
+    PDFDictionaryBuilder link;
+    link.addEntry(PDFInplaceOrMemoryString("S"), PDFObject::createName("URI"));
+    link.addEntry(PDFInplaceOrMemoryString("URI"), PDFObject::createString(QByteArray("https://example.com")));
+    setEntry(builder, buttonWidget, "A", PDFObject::createDictionary(std::move(link)));
+    PDFDocument result = build(builder);
+
+    PDFDocumentBuilder builder2(&result);
+    for (const PDFObjectReference widget : { priceWidget, buttonWidget })
+    {
+        PDFFormFieldDesign design = *PDFFormDesigner::readField(&result, widget);
+        design.tooltip = "Changed";
+        QVERIFY(PDFFormDesigner::updateField(&builder2, widget, design));
+    }
+    PDFDocument result2 = build(builder2);
+
+    for (const auto& [widget, keys] : { std::pair<PDFObjectReference, std::vector<const char*>>{ priceWidget, { "AA", "DA", "V", "DV" } }, { buttonWidget, { "A" } } })
+    {
+        const PDFDictionary* oldDictionary = result.getDictionaryFromObject(result.getObjectByReference(widget));
+        const PDFDictionary* newDictionary = result2.getDictionaryFromObject(result2.getObjectByReference(widget));
+        QCOMPARE(PDFFormDesigner::readField(&result2, widget)->tooltip, QString("Changed"));
+        for (const char* key : keys)
+        {
+            QVERIFY2(newDictionary->get(key) == oldDictionary->get(key), key);
+        }
+    }
+
+    // Changed decimals and font size keep the currency and the font
+    PDFDocumentBuilder builder3(&result2);
+    PDFFormFieldDesign design = *PDFFormDesigner::readField(&result2, priceWidget);
+    design.decimals = 0;
+    design.fontSize = 14;
+    QVERIFY(PDFFormDesigner::updateField(&builder3, priceWidget, design));
+    PDFDocument result3 = build(builder3);
+    const PDFForm form = parseForm(result3);
+    const PDFFormFieldFormat format = PDFFormFieldFormat::parse(form.getFormFields().front()->getAction(PDFAnnotationAdditionalActions::FormFieldFormatted));
+    QCOMPARE(format.format("1250").text, QString("$1,250"));
+    PDFDocumentDataLoaderDecorator loader(&result3);
+    const PDFDictionary* dictionary = result3.getDictionaryFromObject(result3.getObjectByReference(priceWidget));
+    const QByteArray defaultAppearance = loader.readStringFromDictionary(dictionary, "DA");
+    QVERIFY2(defaultAppearance.contains("/Arial 14"), defaultAppearance.constData());
+}
+
+void FormDesignerTest::namesOfNestedFields()
+{
+    // Fields "Form.Page1.Name" and "Form.Page1.Other", as the forms of Designer have them
+    PDFDocument document = createDocument();
+    PDFDocumentBuilder builder(&document);
+    const PDFObjectReference name = PDFFormDesigner::createField(&builder, createDesign(PDFFormFieldDesign::Type::Text, "Name", QRectF(100, 700, 100, 20)));
+    const PDFObjectReference other = PDFFormDesigner::createField(&builder, createDesign(PDFFormFieldDesign::Type::Text, "Other", QRectF(100, 650, 100, 20)));
+
+    auto createNode = [&builder](const char* nodeName, const std::vector<PDFObjectReference>& kids)
+    {
+        PDFObjectFactory factory;
+        factory.beginDictionary();
+        factory.beginDictionaryItem("T");
+        factory << QString(nodeName);
+        factory.endDictionaryItem();
+        factory.beginDictionaryItem("Kids");
+        factory << kids;
+        factory.endDictionaryItem();
+        factory.endDictionary();
+        const PDFObjectReference node = builder.addObject(factory.takeObject());
+        for (const PDFObjectReference kid : kids)
+        {
+            setEntry(builder, kid, "Parent", PDFObject::createReference(node));
+        }
+        return node;
+    };
+    const PDFObjectReference root = createNode("Form", { createNode("Page1", { name, other }) });
+    PDFArrayBuilder fields;
+    fields.appendItem(PDFObject::createReference(root));
+    setFormEntry(builder, "Fields", PDFObject::createArray(std::move(fields)));
+
+    // A new field can't have the name of the parent field
+    const PDFObjectReference form = PDFFormDesigner::createField(&builder, createDesign(PDFFormFieldDesign::Type::Text, "Form", QRectF(100, 600, 100, 20)));
+    PDFFormDesigner::createField(&builder, createDesign(PDFFormFieldDesign::Type::Text, "Root", QRectF(100, 550, 100, 20)));
+    PDFDocument result = build(builder);
+    QCOMPARE(PDFFormDesigner::getFieldName(&result.getStorage(), name), QString("Form.Page1.Name"));
+    QVERIFY(PDFFormDesigner::getFieldName(&result.getStorage(), form) != QString("Form"));
+    QCOMPARE(PDFFormDesigner::getSiblingFieldName(&result.getStorage(), name, "Renamed"), QString("Form.Page1.Renamed"));
+
+    // Name is compared with the fields of the same parent
+    QVERIFY(PDFFormDesigner::isNameUsedByOtherType(&result.getStorage(), "Other", PDFFormFieldDesign::Type::Text, name));
+    QVERIFY(!PDFFormDesigner::isNameUsedByOtherType(&result.getStorage(), "Root", PDFFormFieldDesign::Type::Text, name));
+
+    PDFDocumentBuilder builder2(&result);
+    PDFFormFieldDesign design = *PDFFormDesigner::readField(&result, name);
+    design.name = "Other";
+    QVERIFY(!PDFFormDesigner::updateField(&builder2, name, design));
+    design.name = "Root";
+    QVERIFY(PDFFormDesigner::updateField(&builder2, name, design));
+    PDFDocument result2 = build(builder2);
+    QCOMPARE(PDFFormDesigner::getFieldName(&result2.getStorage(), name), QString("Form.Page1.Root"));
+}
+
+void FormDesignerTest::stateNameWithSpace()
+{
+    // Name of the checked state of another application has a space
+    PDFDocument document = createDocument();
+    PDFDocumentBuilder builder(&document);
+    PDFFormFieldDesign checkBox = createDesign(PDFFormFieldDesign::Type::CheckBox, "Type", QRectF(100, 700, 12, 12));
+    checkBox.checked = true;
+    const PDFObjectReference widget = PDFFormDesigner::createField(&builder, checkBox);
+
+    const PDFDictionary* widgetDictionary = builder.getDictionaryFromObject(builder.getObjectByReference(widget));
+    const PDFDictionary* normal = builder.getDictionaryFromObject(builder.getDictionaryFromObject(widgetDictionary->get("AP"))->get("N"));
+    PDFDictionaryBuilder states;
+    states.addEntry(PDFInplaceOrMemoryString("Off"), PDFObject(normal->get("Off")));
+    states.addEntry(PDFInplaceOrMemoryString("Flood Light"), PDFObject(normal->get("Yes")));
+    PDFDictionaryBuilder appearance;
+    appearance.addEntry(PDFInplaceOrMemoryString("N"), PDFObject::createDictionary(std::move(states)));
+    setEntry(builder, widget, "AP", PDFObject::createDictionary(std::move(appearance)));
+    setEntry(builder, widget, "AS", PDFObject::createName("Flood Light"));
+    setEntry(builder, widget, "V", PDFObject::createName("Flood Light"));
+    PDFDocument result = build(builder);
+    QVERIFY(PDFFormDesigner::readField(&result, widget)->checked);
+
+    PDFDocumentBuilder builder2(&result);
+    QVERIFY(PDFFormDesigner::setWidgetRectangle(&builder2, widget, QRectF(100, 700, 20, 20)));
+    PDFDocument result2 = build(builder2);
+    QVERIFY(PDFFormDesigner::readField(&result2, widget)->checked);
+    QVERIFY(!getAppearanceContent(result2, widget, "Flood Light").isEmpty());
+    PDFDocumentDataLoaderDecorator loader(&result2);
+    const PDFDictionary* dictionary = result2.getDictionaryFromObject(result2.getObjectByReference(widget));
+    QCOMPARE(loader.readNameFromDictionary(dictionary, "V"), QByteArray("Flood Light"));
+    QCOMPARE(loader.readNameFromDictionary(dictionary, "AS"), QByteArray("Flood Light"));
+}
+
+void FormDesignerTest::removeFromCalculationOrder()
+{
+    PDFDocument document = createDocument();
+    PDFDocumentBuilder builder(&document);
+    const PDFObjectReference first = PDFFormDesigner::createField(&builder, createDesign(PDFFormFieldDesign::Type::Text, "First", QRectF(100, 700, 100, 20)));
+    const PDFObjectReference second = PDFFormDesigner::createField(&builder, createDesign(PDFFormFieldDesign::Type::Text, "Second", QRectF(100, 650, 100, 20)));
+    PDFArrayBuilder order;
+    order.appendItem(PDFObject::createReference(first));
+    order.appendItem(PDFObject::createReference(second));
+    setFormEntry(builder, "CO", PDFObject::createArray(std::move(order)));
+    PDFDocument result = build(builder);
+
+    PDFDocumentBuilder builder2(&result);
+    PDFFormDesigner::removeWidgets(&builder2, { first });
+    PDFDocument result2 = build(builder2);
+    PDFDocumentDataLoaderDecorator loader(&result2);
+    const PDFDictionary* form = result2.getDictionaryFromObject(result2.getCatalog()->getFormObject());
+    QCOMPARE(loader.readReferenceArrayFromDictionary(form, "CO"), std::vector<PDFObjectReference>({ second }));
+}
+
+void FormDesignerTest::propertiesDialogKeepsValues()
+{
+    // Values, which the widgets of the dialog can't show, are kept, when they are not changed
+    PDFFormFieldDesign combo = createDesign(PDFFormFieldDesign::Type::ComboBox, "Mounting", QRectF(100, 600, 150, 20));
+    combo.options = QStringList{ "Pole", "Wall" };
+    combo.editable = true;
+    combo.value = "Typed by the user";
+    combo.borderColor = QColor();
+    combo.borderWidth = 0.0;
+    combo.fontSize = 9.96;
+
+    PDFDocument document = createDocument();
+    pdfplugin::FormFieldPropertiesDialog dialog(&document.getStorage(), PDFObjectReference(), combo, nullptr);
+    const PDFFormFieldDesign design = dialog.getDesign();
+    QCOMPARE(design.value, combo.value);
+    QCOMPARE(design.borderWidth, combo.borderWidth);
+    QCOMPARE(design.fontSize, combo.fontSize);
 }
 
 void FormDesignerTest::toolCreateSelectMoveDelete()

@@ -34,6 +34,7 @@
 #include "pdfconstants.h"
 
 #include <QDir>
+#include <QFile>
 #include <QLabel>
 #include <QLocale>
 #include <QPainter>
@@ -97,6 +98,38 @@ public:
         }
         return pageSizes;
     }
+
+    /// Paper of a PDF file, when the user has not chosen any (Qt starts with A4 everywhere)
+    static QPageSize getDefaultPdfPageSize()
+    {
+        return QPageSize(QLocale().measurementSystem() == QLocale::ImperialUSSystem ? QPageSize::Letter : QPageSize::A4);
+    }
+
+    /// Layers switched on or off by the user are printed as they are displayed. Other
+    /// layers keep their state for printing (layers, which are only printed, or never printed).
+    static void applyViewedLayers(pdf::PDFOptionalContentActivity* printActivity, const pdf::PDFOptionalContentActivity* viewActivity, const pdf::PDFDocument* document)
+    {
+        const pdf::PDFOptionalContentProperties* properties = document->getCatalog()->getOptionalContentProperties();
+        if (!viewActivity || !properties->isValid())
+        {
+            return;
+        }
+
+        const pdf::PDFOptionalContentActivity defaultActivity(document, pdf::OCUsage::View, nullptr);
+        for (const pdf::PDFObjectReference& layer : properties->getAllOptionalContentGroups())
+        {
+            const pdf::OCState state = viewActivity->getState(layer);
+            if (state != pdf::OCState::Unknown && state != defaultActivity.getState(layer))
+            {
+                // A layer marked as not printed is not printed, even if the user displays it
+                const bool isNeverPrinted = properties->getOptionalContentGroup(layer).getUsagePrintState() == pdf::OCState::OFF;
+                if (state == pdf::OCState::OFF || !isNeverPrinted)
+                {
+                    printActivity->setState(layer, state, false);
+                }
+            }
+        }
+    }
 };
 
 // -------------------------------------------------------------------------
@@ -113,6 +146,7 @@ PDFPrintRenderResources PDFPrintRenderResources::fromProxy(const pdf::PDFDrawWid
         resources.cmsManager = proxy->getCMSManager();
         resources.features = proxy->getFeatures();
         resources.meshQualitySettings = proxy->getMeshQualitySettings();
+        resources.viewActivity = proxy->getOptionalContentActivity();
     }
     return resources;
 }
@@ -163,6 +197,7 @@ void PDFPrintRenderer::drawSheet(QPainter* painter,
     // The document is only read, the annotation manager wants a modifiable document
     pdf::PDFDocument* printedDocument = const_cast<pdf::PDFDocument*>(document);
     pdf::PDFOptionalContentActivity optionalContentActivity(printedDocument, pdf::OCUsage::Print, nullptr);
+    PDFPrintDialogHelper::applyViewedLayers(&optionalContentActivity, resources.viewActivity, document);
     pdf::PDFCMSPointer cms = resources.cmsManager->getCurrentCMS();
     pdf::PDFRenderer renderer(document, resources.fontCache, resources.iccProfileCache, cms.data(), &optionalContentActivity, printFeatures, resources.meshQualitySettings);
     renderer.render(painter, pagePointToDevicePointMatrix, sheet.pageIndex);
@@ -278,6 +313,13 @@ bool PDFPrintRenderer::print(QPrinter* printer,
     }
 
     painter.end();
+
+    if (!result && printer->outputFormat() == QPrinter::PdfFormat && !printer->outputFileName().isEmpty())
+    {
+        // A file with a part of the sheets would look as a complete print
+        QFile::remove(printer->outputFileName());
+    }
+
     return result;
 }
 
@@ -345,6 +387,10 @@ QString PDFBatchPrinter::print(const pdf::PDFDocument* document,
             return PDFPrintDialog::tr("The paper '%1' is not known.").arg(action.printPaper);
         }
         printer.setPageSize(pageSize);
+    }
+    else if (action.printToPdfFile)
+    {
+        printer.setPageSize(PDFPrintDialogHelper::getDefaultPdfPageSize());
     }
 
     // The pages are rotated to the paper by the layout, the paper stays upright
@@ -794,7 +840,7 @@ PDFPrintDialog::PDFPrintDialog(const pdf::PDFDocument* document,
     m_tilingCheckBox = new QCheckBox(tr("Print on several sheets (tiles)"), tilesGroupBox);
     m_tilingCheckBox->setObjectName("tilingCheckBox");
     m_tilingCheckBox->setToolTip(tr("A page larger than the paper is printed in parts, which are taped together "
-                                    "(for example a 24 x 36 in sheet at 100 % on letter paper). Not used with Fit to paper."));
+                                    "(for example a 24 x 36 in sheet at 100 % on letter paper). Not used, when the pages are fitted or shrunk to the paper."));
     tilesLayout->addRow(m_tilingCheckBox);
 
     m_overlapSpinBox = new QDoubleSpinBox(tilesGroupBox);
@@ -959,6 +1005,11 @@ std::vector<pdf::PDFInteger> PDFPrintDialog::getPageIndices(QString* errorMessag
     else if (m_pageRangeRadioButton->isChecked())
     {
         pdf::PDFClosedIntervalSet pages = pdf::PDFClosedIntervalSet::parse(1, pageCount, m_pageRangeEdit->text(), &error);
+        if (error.isEmpty() && (pages.getTotalLength() < 0 || pages.getTotalLength() > pageCount))
+        {
+            // Checked before the pages are listed, a mistyped number can mean billions of pages
+            error = tr("Some of the pages don't exist, the document has %1 pages.").arg(pageCount);
+        }
         if (error.isEmpty())
         {
             pages.translate(-1);
@@ -1145,7 +1196,7 @@ void PDFPrintDialog::updatePaperSizes()
 {
     // Keep the selected paper, if the printer has it, otherwise use the paper of the printer
     const QString selectedPaper = m_paperComboBox->count() > 0 ? m_paperComboBox->currentText() : m_paperComboBox->property("preferredPaper").toString();
-    const QPageSize printerPageSize = m_printer->pageLayout().pageSize();
+    const QPageSize printerPageSize = isPdfOutput() ? PDFPrintDialogHelper::getDefaultPdfPageSize() : m_printer->pageLayout().pageSize();
 
     m_pageSizes.clear();
     if (!isPdfOutput())
@@ -1198,7 +1249,7 @@ void PDFPrintDialog::updateUi()
     using Helper = PDFPrintDialogHelper;
     const int scaleChoice = m_scaleComboBox->currentData().toInt();
     m_customScaleSpinBox->setEnabled(scaleChoice == Helper::CustomScale);
-    m_tilingCheckBox->setEnabled(scaleChoice != Helper::FitToPaper);
+    m_tilingCheckBox->setEnabled(scaleChoice != Helper::FitToPaper && scaleChoice != Helper::ShrinkToFit);
     m_overlapSpinBox->setEnabled(m_tilingCheckBox->isEnabled() && m_tilingCheckBox->isChecked());
     m_tileMarksCheckBox->setEnabled(m_overlapSpinBox->isEnabled());
     m_pageRangeEdit->setEnabled(true);

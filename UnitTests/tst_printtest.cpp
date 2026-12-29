@@ -22,6 +22,8 @@
 
 
 #include "pdfprintlayout.h"
+#include "pdfmarkuplayers.h"
+#include "pdfoptionalcontent.h"
 #include "pdfprintdialog.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfdocumentreader.h"
@@ -33,6 +35,8 @@
 #include "pdfdocumentwriter.h"
 
 #include <QtTest>
+
+#include <array>
 #include <QLabel>
 #include <QPainter>
 #include <QCheckBox>
@@ -70,9 +74,12 @@ private slots:
     void printTilesToPdf();
     void drawPageForPrintingFitsPaper();
     void batchPrintsSetAtHalfSize();
+    void layersPrintedAsDisplayed();
+    void cancelledPdfFileIsRemoved();
 
     void dialogSheetsAndPreview();
     void dialogPageRangeErrors();
+    void dialogDefaultPaperOfPdf();
     void dialogWarnsAboutClippedPages();
     void dialogPrintsAndRemembersSettings();
     void dialogSuggestsFileNextToDocument();
@@ -623,6 +630,103 @@ void PrintTest::batchPrintsSetAtHalfSize()
     const PDFBatchProcessor::FileResult result = missingPrinter.processFile(input.filePath("E-101.pdf"), PDFBatchProcessor::ProgressCallback(), nullptr);
     QCOMPARE(result.status, PDFBatchProcessor::FileResult::Status::Failed);
     QVERIFY2(result.message.contains("No Such Plotter 9000"), qPrintable(result.message));
+}
+
+void PrintTest::layersPrintedAsDisplayed()
+{
+    // Two pages, the comment of each of them is on its own layer, the second layer is hidden by default
+    PDFDocumentBuilder builder;
+    std::array<PDFObjectReference, 2> layers;
+    for (size_t i = 0; i < layers.size(); ++i)
+    {
+        const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 612, 792));
+        const PDFObjectReference annotation = builder.createAnnotationSquare(page, QRectF(100, 100, 72, 72), 0.0, Qt::black, Qt::black, "Title", "Subject", "Contents");
+        layers[i] = PDFMarkupLayers::createLayer(&builder, QString("Layer %1").arg(i + 1));
+        PDFMarkupLayers::setAnnotationsLayer(&builder, { annotation }, layers[i]);
+    }
+    PDFMarkupLayers::setLayerVisible(&builder, layers[1], false);
+    PDFDocument document = builder.build();
+
+    PDFOptionalContentActivity activity(&document, OCUsage::View, nullptr);
+    PDFCMSManager cms(nullptr);
+    PDFWidget widget(&cms, RendererEngine::QPainter, nullptr);
+    widget.setDocument(PDFModifiedDocument(&document, &activity), {});
+
+    auto isPrinted = [&](PDFInteger pageIndex)
+    {
+        QImage image(612, 792, QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::white);
+        QPainter painter(&image);
+        pdfviewer::PDFProgramController::drawPageForPrinting(&painter, QRectF(image.rect()), &document, pageIndex, widget.getDrawWidgetProxy());
+        painter.end();
+        return qGray(image.pixel(136, 792 - 136)) < 64;
+    };
+
+    QVERIFY(isPrinted(0));
+    QVERIFY(!isPrinted(1));
+
+    // The user switches the layers in the panel of layers
+    activity.setState(layers[0], OCState::OFF);
+    activity.setState(layers[1], OCState::ON);
+    QVERIFY(!isPrinted(0));
+    QVERIFY(isPrinted(1));
+}
+
+void PrintTest::cancelledPdfFileIsRemoved()
+{
+    PDFDocument document = createDocument(QSizeF(612, 792), 3);
+    ProxyFixture fixture(&document);
+    const QString fileName = m_directory.filePath("cancelled.pdf");
+    std::unique_ptr<QPrinter> printer(createPdfPrinter(fileName, QPageSize::Letter));
+
+    PDFPrintSettings settings;
+    const std::vector<PDFPrintSheet> sheets = PDFPrintLayout::layoutDocument(&document, { 0, 1, 2 }, pdfviewer::PDFPrintDialog::getPaperSize(printer.get()), pdfviewer::PDFPrintDialog::getPrintableRect(printer.get()), settings);
+    int count = 0;
+    QVERIFY(!pdfviewer::PDFPrintRenderer::print(printer.get(), sheets, &document, fixture.proxy(), false, [&count]() { return ++count < 2; }));
+    QCOMPARE(count, 2);
+    QVERIFY(!QFileInfo::exists(fileName));
+}
+
+void PrintTest::dialogDefaultPaperOfPdf()
+{
+    QSettings().clear();
+    PDFDocument document = createDocument(QSizeF(612, 792), 1);
+    ProxyFixture fixture(&document);
+
+    const QLocale locale;
+    QLocale::setDefault(QLocale(QLocale::English, QLocale::UnitedStates));
+    {
+        pdfviewer::PDFPrintDialog dialog(&document, 0, fixture.proxy(), QPrinter::HighResolution, nullptr);
+        QComboBox* printerComboBox = dialog.findChild<QComboBox*>("printerComboBox");
+        if (printerComboBox->count() == 1)
+        {
+            // No printer is installed, the PDF file is the only output
+            QCOMPARE(dialog.getPrinter()->pageLayout().pageSize().id(), QPageSize::Letter);
+        }
+
+        // Tiles are not offered, when the pages are shrunk to the paper
+        QComboBox* scaleComboBox = dialog.findChild<QComboBox*>("scaleComboBox");
+        QCheckBox* tilingCheckBox = dialog.findChild<QCheckBox*>("tilingCheckBox");
+        scaleComboBox->setCurrentIndex(scaleComboBox->findData(1));
+        QVERIFY(!tilingCheckBox->isEnabled());
+        scaleComboBox->setCurrentIndex(scaleComboBox->findData(2));
+        QVERIFY(tilingCheckBox->isEnabled());
+
+        // A mistyped range is refused at once, its pages are not listed
+        dialog.findChild<QLineEdit*>("pageRangeEdit")->setText("1-900000000000");
+        QString errorMessage;
+        QVERIFY(dialog.getPageIndices(&errorMessage).empty());
+        QVERIFY(!errorMessage.isEmpty());
+    }
+
+    const QString fileName = m_directory.filePath("default-paper.pdf");
+    PDFBatchAction action;
+    action.printToPdfFile = true;
+    QCOMPARE(pdfviewer::PDFBatchPrinter::print(&document, { 0 }, action, "Job", fileName, nullptr), QString());
+    PDFDocument printed = readDocument(fileName);
+    QCOMPARE(printed.getCatalog()->getPageCount(), size_t(1));
+    QCOMPARE(printed.getCatalog()->getPage(0)->getMediaBox().size().toSize(), QSize(612, 792));
+    QLocale::setDefault(locale);
 }
 
 void PrintTest::dialogSheetsAndPreview()

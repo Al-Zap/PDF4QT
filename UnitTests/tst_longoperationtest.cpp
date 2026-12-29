@@ -675,9 +675,14 @@ void LongOperationTest::compareMemoryBudget()
 
     PDFVisualCompare compare(&oldDocument, changed, settings);
 
-    // Images of both pages at 72 ppi (one pixel per point)
-    QCOMPARE(compare.estimateMemory({ 0, 0 }), qint64(612) * 792 * 22);
-    QCOMPARE(compare.estimateMemory({ -1, 0 }), qint64(612) * 792 * 22);
+    // Images of both pages at 72 ppi (one pixel per point), and the grid of the cells
+    // grouping the changes
+    const qint64 imageBytes = qint64(612) * 792 * 22;
+    const qint64 cellSize = settings.toPixels(settings.mergeDistanceMM);
+    QVERIFY(cellSize > 1);
+    const qint64 expectedBytes = imageBytes + qint64(612) * 792 / (cellSize * cellSize) * 36;
+    QCOMPARE(compare.estimateMemory({ 0, 0 }), expectedBytes);
+    QCOMPARE(compare.estimateMemory({ -1, 0 }), expectedBytes);
 
     const PDFVisualCompareResult result = compare.compare(compare.createPagePairs());
 

@@ -507,6 +507,13 @@ void SpacesTest::estimateBySpace()
     // Excel: subtotals of the spaces are formulas over the column of the space
     const QByteArray xlsx = PDFEstimator::createXlsx(estimate, "Spaces", false);
     QVERIFY(xlsx.contains("SUMIF($J$4:$J$"));
+
+    // SUMIF ignores the case of the letters, such spaces are compared exactly
+    PDFEstimate sameNames = estimate;
+    sameNames.spaceSubtotals = { { "Lot 1", 10.0 }, { "LOT 1", 20.0 }, { "Lot 2", 30.0 } };
+    const QByteArray sameNamesXlsx = PDFEstimator::createXlsx(sameNames, "Spaces", false);
+    QCOMPARE(sameNamesXlsx.count("SUMPRODUCT(--EXACT($J$4:$J$"), 2);
+    QCOMPARE(sameNamesXlsx.count("SUMIF($J$4:$J$"), 1);
     QVERIFY(xlsx.contains("Space: Lot 10"));
     QVERIFY(!PDFEstimator::createXlsx(plain, "Spaces", false).contains("$J$"));
 }

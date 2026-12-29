@@ -65,6 +65,10 @@ public:
     /// Shows or hides the option of the bookmarks (a batch converts each file alone)
     void setBookmarkOptionVisible(bool visible);
 
+    /// Returns an error message, if the typed CAD scale is not understood (the settings
+    /// hold the automatic scale then), otherwise an empty text
+    QString getCadScaleError() const;
+
 private:
     void updateUi();
 
@@ -92,8 +96,11 @@ public:
 
     pdf::PDFDocumentCreatorSettings getSettings() const;
 
+    virtual void accept() override;
+
 private:
     PDFDocumentCreatorSettingsWidget* m_settingsWidget = nullptr;
+    QLabel* m_errorLabel = nullptr;
 };
 
 /// Creation of a PDF document from images, Office files and PDF files (File > Create PDF,

@@ -580,6 +580,7 @@ public:
     virtual QMainWindow* getMainWindow() const override;
     virtual VoiceSettings getVoiceSettings() const override;
     virtual bool openDocumentFromPlugin(const QString& fileName) override;
+    virtual bool checkOutputFileOfPlugin(const QString& fileName, bool isReplaceConfirmed, QWidget* parent) override { return checkOutputFile(fileName, isReplaceConfirmed, parent); }
 
     bool isFactorySettingsBeingRestored() const;
 

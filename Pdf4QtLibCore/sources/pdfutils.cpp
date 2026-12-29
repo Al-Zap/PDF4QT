@@ -403,7 +403,7 @@ bool PDFClosedIntervalSet::isCovered(PDFInteger low, PDFInteger high)
 
 PDFInteger PDFClosedIntervalSet::getTotalLength() const
 {
-    return std::accumulate(m_intervals.cbegin(), m_intervals.cend(), 0, [](PDFInteger count, const auto& b) { return count + b.second - b.first + 1; });
+    return std::accumulate(m_intervals.cbegin(), m_intervals.cend(), PDFInteger(0), [](PDFInteger count, const auto& b) { return count + b.second - b.first + 1; });
 }
 
 QString PDFClosedIntervalSet::toText(bool withoutBrackets) const

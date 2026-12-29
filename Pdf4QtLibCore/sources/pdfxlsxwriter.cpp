@@ -30,10 +30,13 @@
 #include <QSaveFile>
 #include <QDomDocument>
 #include <QRegularExpression>
+#include <QXmlStreamReader>
 #include <QXmlStreamWriter>
 
 #include <array>
 #include <algorithm>
+#include <map>
+#include <set>
 
 namespace pdf
 {
@@ -105,6 +108,31 @@ public:
     static QString getDirectory(const QString& partPath);
 
     static bool parse(QDomDocument& document, const QByteArray& data);
+
+    /// Returns the value of the marker of a sheet (see PDFXlsxWorkbook::SHEET_MARKER_NAME)
+    static QString createSheetMarker(const QString& sheetName, const QString& writtenName);
+
+    /// Reads the value of the marker of a sheet, returns the name of the sheet, or
+    /// an empty string, if the marker doesn't belong to the sheet \p writtenName
+    /// (the sheet is a copy, or it was renamed by the user).
+    static QString readSheetMarker(const QString& marker, const QString& writtenName);
+
+    /// Returns the texts of the shared strings
+    static QStringList readSharedStrings(const QByteArray& data);
+
+    /// Returns the values of the first two cells of the sheet, which are not empty
+    static QStringList readFirstCells(const QByteArray& sheetData, const QStringList& sharedStrings);
+
+    /// Returns true, if the first cells of a sheet without a marker are the title and
+    /// the header of the sheet, which is going to be written, so it was written by an
+    /// older version.
+    static bool hasSameFirstCells(const QStringList& firstCells, const PDFXlsxWorkbook::Sheet& sheet);
+
+    /// Replaces the names of the sheets in the references of a formula, texts in
+    /// the formula are not changed.
+    /// \param formula Formula
+    /// \param names New names of the sheets (key is the case folded old name)
+    static QString replaceSheetNames(const QString& formula, const std::map<QString, QString>& names);
 };
 
 QStringList PDFXlsxWorkbookHelper::getNumberFormats()
@@ -356,6 +384,192 @@ QString PDFXlsxWorkbookHelper::getDirectory(const QString& partPath)
 bool PDFXlsxWorkbookHelper::parse(QDomDocument& document, const QByteArray& data)
 {
     return static_cast<bool>(document.setContent(data));
+}
+
+QString PDFXlsxWorkbookHelper::createSheetMarker(const QString& sheetName, const QString& writtenName)
+{
+    // Slash is not allowed in the names of the sheets
+    const bool isRenamed = sheetName.compare(writtenName, Qt::CaseInsensitive) != 0;
+    return PDFXlsxWorkbook::quoteFormulaText(isRenamed ? sheetName + QChar('/') + writtenName : sheetName);
+}
+
+QString PDFXlsxWorkbookHelper::readSheetMarker(const QString& marker, const QString& writtenName)
+{
+    QString text = marker.trimmed();
+    if (text.size() < 2 || !text.startsWith(QChar('"')) || !text.endsWith(QChar('"')))
+    {
+        return QString();
+    }
+
+    text = text.mid(1, text.size() - 2);
+    text.replace(QStringLiteral("\"\""), QStringLiteral("\""));
+
+    const QStringList names = text.split(QChar('/'));
+    return names.back().compare(writtenName, Qt::CaseInsensitive) == 0 ? names.front() : QString();
+}
+
+QStringList PDFXlsxWorkbookHelper::readSharedStrings(const QByteArray& data)
+{
+    QStringList result;
+    QXmlStreamReader reader(data);
+    while (!reader.atEnd())
+    {
+        if (reader.readNext() != QXmlStreamReader::StartElement)
+        {
+            continue;
+        }
+
+        if (reader.name() == QLatin1String("si"))
+        {
+            result << QString();
+        }
+        else if (reader.name() == QLatin1String("rPh"))
+        {
+            // Phonetic hint, it is not a part of the text
+            reader.skipCurrentElement();
+        }
+        else if (reader.name() == QLatin1String("t") && !result.isEmpty())
+        {
+            result.back() += reader.readElementText();
+        }
+    }
+    return result;
+}
+
+QStringList PDFXlsxWorkbookHelper::readFirstCells(const QByteArray& sheetData, const QStringList& sharedStrings)
+{
+    QStringList result;
+    QXmlStreamReader reader(sheetData);
+    QString type;
+    QString value;
+    while (!reader.atEnd() && result.size() < 2)
+    {
+        reader.readNext();
+        if (reader.isStartElement())
+        {
+            if (reader.name() == QLatin1String("c"))
+            {
+                type = reader.attributes().value(QLatin1String("t")).toString();
+                value.clear();
+            }
+            else if (reader.name() == QLatin1String("rPh"))
+            {
+                reader.skipCurrentElement();
+            }
+            else if (reader.name() == QLatin1String("v"))
+            {
+                value = reader.readElementText();
+                if (type == QLatin1String("s"))
+                {
+                    value = sharedStrings.value(value.toInt());
+                }
+            }
+            else if (reader.name() == QLatin1String("t"))
+            {
+                value += reader.readElementText();
+            }
+        }
+        else if (reader.isEndElement() && reader.name() == QLatin1String("c") && !value.trimmed().isEmpty())
+        {
+            result << value.trimmed();
+        }
+    }
+    return result;
+}
+
+bool PDFXlsxWorkbookHelper::hasSameFirstCells(const QStringList& firstCells, const PDFXlsxWorkbook::Sheet& sheet)
+{
+    std::vector<const PDFXlsxWorkbook::Cell*> cells;
+    for (const PDFXlsxWorkbook::Row& row : sheet.rows)
+    {
+        for (const PDFXlsxWorkbook::Cell& cell : row)
+        {
+            const bool isEmpty = cell.type == PDFXlsxWorkbook::Cell::Type::Empty || (cell.type == PDFXlsxWorkbook::Cell::Type::Text && cell.text.trimmed().isEmpty());
+            if (!isEmpty && cells.size() < 2)
+            {
+                cells.push_back(&cell);
+            }
+        }
+        if (cells.size() == 2)
+        {
+            break;
+        }
+    }
+
+    if (cells.empty())
+    {
+        return firstCells.isEmpty();
+    }
+
+    if (firstCells.isEmpty() || cells.front()->type != PDFXlsxWorkbook::Cell::Type::Text)
+    {
+        return false;
+    }
+
+    // The title can contain the name of the document, which has changed ("Takeoff Summary - Parking Lot")
+    const QString title = cells.front()->text.trimmed();
+    const QString titlePrefix = sheet.name + QStringLiteral(" - ");
+    const bool isSameTitle = firstCells.front() == title ||
+                             (title.startsWith(titlePrefix) && (firstCells.front().startsWith(titlePrefix) || firstCells.front() == sheet.name));
+    if (!isSameTitle)
+    {
+        return false;
+    }
+
+    // The user can have the name of the sheet in the first cell of an own sheet too, but
+    // not the header below it. Cells of the data change, they are not compared.
+    if (cells.size() == 2 && cells.back()->type == PDFXlsxWorkbook::Cell::Type::Text && cells.back()->style == PDFXlsxWorkbook::StyleBold)
+    {
+        return firstCells.size() == 2 && firstCells.back() == cells.back()->text.trimmed();
+    }
+
+    return true;
+}
+
+QString PDFXlsxWorkbookHelper::replaceSheetNames(const QString& formula, const std::map<QString, QString>& names)
+{
+    QString result;
+    qsizetype position = 0;
+    while (position < formula.size())
+    {
+        const QChar quote = formula.at(position);
+        if (quote != QChar('"') && quote != QChar('\''))
+        {
+            result += quote;
+            ++position;
+            continue;
+        }
+
+        // Text, or a name of a sheet, the quote is doubled inside of it
+        qsizetype end = position + 1;
+        while (end < formula.size())
+        {
+            if (formula.at(end) == quote)
+            {
+                if (end + 1 >= formula.size() || formula.at(end + 1) != quote)
+                {
+                    break;
+                }
+                ++end;
+            }
+            ++end;
+        }
+
+        QString token = formula.mid(position, end + 1 - position);
+        if (quote == QChar('\'') && end + 1 < formula.size() && formula.at(end + 1) == QChar('!'))
+        {
+            QString name = token.mid(1, token.size() - 2);
+            name.replace(QStringLiteral("''"), QStringLiteral("'"));
+            auto it = names.find(name.toCaseFolded());
+            if (it != names.cend())
+            {
+                token = PDFXlsxWorkbook::quoteSheetName(it->second);
+            }
+        }
+        result += token;
+        position = end + 1;
+    }
+    return result;
 }
 
 QString PDFXlsxWorkbook::addSheet(const QString& name, std::vector<Row> rows, std::vector<int> columnWidths, int frozenRows)
@@ -675,6 +889,16 @@ QByteArray PDFXlsxWorkbook::create(bool compress) const
                 writer.writeCharacters(getDefinedNameReference(definedName));
                 writer.writeEndElement();
             }
+            // A workbook with named cells is meant to be updated, so its sheets are marked
+            for (size_t i = 0; i < sheets.size(); ++i)
+            {
+                writer.writeStartElement(QStringLiteral("definedName"));
+                writer.writeAttribute(QStringLiteral("name"), QString::fromLatin1(SHEET_MARKER_NAME));
+                writer.writeAttribute(QStringLiteral("localSheetId"), QString::number(i));
+                writer.writeAttribute(QStringLiteral("hidden"), QStringLiteral("1"));
+                writer.writeCharacters(PDFXlsxWorkbookHelper::createSheetMarker(sheets[i].name, sheets[i].name));
+                writer.writeEndElement();
+            }
             writer.writeEndElement();
         }
         // Formulas are calculated again by the spreadsheet, the stored values are only a cache
@@ -778,11 +1002,20 @@ bool PDFXlsxWorkbook::update(const QByteArray& existingData, QByteArray& data, Q
         return fail(notWorkbookMessage);
     }
 
+    // A workbook saved as Strict Open XML has other namespaces and types of the
+    // relationships, so the written sheets and styles would damage it
+    const QString strictPrefix = QStringLiteral("http://purl.oclc.org/ooxml/");
+    const QString strictMessage = PDFTranslationContext::tr("The workbook is saved as a Strict Open XML Spreadsheet, which can't be updated. Save it in Excel as an Excel Workbook (*.xlsx).");
+
     QString workbookPath;
     for (const QDomElement& relationship : Helper::getChildren(packageRelationshipsDocument.documentElement(), QStringLiteral("Relationship")))
     {
         if (relationship.attribute(QStringLiteral("Type")).endsWith(QStringLiteral("/officeDocument")))
         {
+            if (relationship.attribute(QStringLiteral("Type")).startsWith(strictPrefix))
+            {
+                return fail(strictMessage);
+            }
             workbookPath = Helper::resolveTarget(QString(), relationship.attribute(QStringLiteral("Target")));
             break;
         }
@@ -808,6 +1041,11 @@ bool PDFXlsxWorkbook::update(const QByteArray& existingData, QByteArray& data, Q
     if (Helper::getLocalName(workbookElement.tagName()) != QStringLiteral("workbook") || sheetsElement.isNull())
     {
         return fail(notWorkbookMessage);
+    }
+
+    if (workbookElement.attribute(QStringLiteral("conformance")) == QStringLiteral("strict"))
+    {
+        return fail(strictMessage);
     }
 
     auto getRelationships = [&relationshipsElement]()
@@ -874,7 +1112,7 @@ bool PDFXlsxWorkbook::update(const QByteArray& existingData, QByteArray& data, Q
     QString stylesPath;
     for (const QDomElement& relationship : getRelationships())
     {
-        if (relationship.attribute(QStringLiteral("Type")) == QString::fromLatin1(Helper::STYLES_RELATIONSHIP))
+        if (relationship.attribute(QStringLiteral("Type")).endsWith(QStringLiteral("/styles")))
         {
             stylesPath = Helper::resolveTarget(workbookDirectory, relationship.attribute(QStringLiteral("Target")));
             break;
@@ -971,7 +1209,8 @@ bool PDFXlsxWorkbook::update(const QByteArray& existingData, QByteArray& data, Q
     // Sheets - replaced, or added
     QString relationshipIdAttributeName;
     int maximalSheetId = 0;
-    for (const QDomElement& sheetElement : Helper::getChildren(sheetsElement, QStringLiteral("sheet")))
+    const std::vector<QDomElement> existingSheetElements = Helper::getChildren(sheetsElement, QStringLiteral("sheet"));
+    for (const QDomElement& sheetElement : existingSheetElements)
     {
         maximalSheetId = qMax(maximalSheetId, sheetElement.attribute(QStringLiteral("sheetId")).toInt());
         Helper::getPrefixedAttribute(sheetElement, QStringLiteral("id"), &relationshipIdAttributeName);
@@ -986,29 +1225,157 @@ bool PDFXlsxWorkbook::update(const QByteArray& existingData, QByteArray& data, Q
         }
     }
 
+    // The prefix can be declared only by the existing sheets, so the new ones need it too
+    const QString relationshipIdNamespaceName = QStringLiteral("xmlns:") + relationshipIdAttributeName.section(QChar(':'), 0, 0);
+    const QString relationshipIdNamespace = sheetsElement.attribute(relationshipIdNamespaceName, workbookElement.attribute(relationshipIdNamespaceName));
+    const bool isRelationshipIdNamespaceDeclared = relationshipIdNamespace == QString::fromLatin1(Helper::RELATIONSHIPS_NAMESPACE);
+
+    // Sheets of the workbook written by the earlier updates: a marked sheet, or a sheet
+    // without a marker, which has the title and the header of the sheet (older versions).
+    // Any other sheet belongs to the user and it is never changed.
+    QDomElement definedNamesElement = Helper::getChild(workbookElement, QStringLiteral("definedNames"));
+    std::vector<QString> existingSheetMarkers(existingSheetElements.size());
+    std::vector<bool> existingSheetHasMarker(existingSheetElements.size(), false);
+    for (const QDomElement& element : Helper::getChildren(definedNamesElement, QStringLiteral("definedName")))
+    {
+        bool ok = false;
+        const size_t index = size_t(element.attribute(QStringLiteral("localSheetId")).toUInt(&ok));
+        if (ok && index < existingSheetElements.size() && element.attribute(QStringLiteral("name")).compare(QString::fromLatin1(SHEET_MARKER_NAME), Qt::CaseInsensitive) == 0)
+        {
+            existingSheetHasMarker[index] = true;
+            existingSheetMarkers[index] = Helper::readSheetMarker(element.text(), existingSheetElements[index].attribute(QStringLiteral("name")));
+        }
+    }
+
+    QStringList sharedStrings;
+    for (const QDomElement& relationship : getRelationships())
+    {
+        if (relationship.attribute(QStringLiteral("Type")).endsWith(QStringLiteral("/sharedStrings")))
+        {
+            if (const QByteArray* sharedStringsData = findFile(Helper::resolveTarget(workbookDirectory, relationship.attribute(QStringLiteral("Target")))))
+            {
+                sharedStrings = Helper::readSharedStrings(*sharedStringsData);
+            }
+            break;
+        }
+    }
+
+    constexpr size_t NO_SHEET = size_t(-1);
+    auto findSheetByName = [&existingSheetElements](const QString& name)
+    {
+        for (size_t i = 0; i < existingSheetElements.size(); ++i)
+        {
+            if (existingSheetElements[i].attribute(QStringLiteral("name")).compare(name, Qt::CaseInsensitive) == 0)
+            {
+                return i;
+            }
+        }
+        return NO_SHEET;
+    };
+    auto getSheetPath = [&](size_t index)
+    {
+        const QDomElement relationship = findRelationshipById(Helper::getPrefixedAttribute(existingSheetElements[index], QStringLiteral("id"), nullptr));
+        const bool isWorksheet = !relationship.isNull() && relationship.attribute(QStringLiteral("Type")) == QString::fromLatin1(Helper::WORKSHEET_RELATIONSHIP);
+        return isWorksheet ? Helper::resolveTarget(workbookDirectory, relationship.attribute(QStringLiteral("Target"))) : QString();
+    };
+    auto isSheetOfOlderVersion = [&](size_t index, const Sheet& sheet)
+    {
+        const QByteArray* existingSheetData = existingSheetHasMarker[index] ? nullptr : findFile(getSheetPath(index));
+        return existingSheetData && Helper::hasSameFirstCells(Helper::readFirstCells(*existingSheetData, sharedStrings), sheet);
+    };
+
+    // Existing sheet, which is replaced, and the name of the written sheet
+    std::vector<std::pair<size_t, QString>> targetSheets;
+    std::map<QString, QString> renamedSheets;
+    std::set<QString> newSheetNames;
     for (const Sheet& sheet : m_sheets)
     {
-        const QByteArray sheetData = createSheet(sheet, styleOffset);
-
-        QDomElement existingSheetElement;
-        for (const QDomElement& sheetElement : Helper::getChildren(sheetsElement, QStringLiteral("sheet")))
+        size_t index = NO_SHEET;
+        const size_t sameNameIndex = findSheetByName(sheet.name);
+        if (sameNameIndex != NO_SHEET && getSheetPath(sameNameIndex).isEmpty())
         {
-            if (sheetElement.attribute(QStringLiteral("name")).compare(sheet.name, Qt::CaseInsensitive) == 0)
+            return fail(PDFTranslationContext::tr("The sheet '%1' of the workbook is not a worksheet, it can't be updated.").arg(sheet.name));
+        }
+
+        for (size_t i = 0; i < existingSheetMarkers.size() && index == NO_SHEET; ++i)
+        {
+            if (!existingSheetMarkers[i].isEmpty() && existingSheetMarkers[i].compare(sheet.name, Qt::CaseInsensitive) == 0 && !getSheetPath(i).isEmpty())
             {
-                existingSheetElement = sheetElement;
-                break;
+                index = i;
             }
         }
 
-        if (!existingSheetElement.isNull())
+        if (index == NO_SHEET && sameNameIndex != NO_SHEET && isSheetOfOlderVersion(sameNameIndex, sheet))
         {
-            const QDomElement relationship = findRelationshipById(Helper::getPrefixedAttribute(existingSheetElement, QStringLiteral("id"), nullptr));
-            if (relationship.isNull() || relationship.attribute(QStringLiteral("Type")) != QString::fromLatin1(Helper::WORKSHEET_RELATIONSHIP))
+            index = sameNameIndex;
+        }
+
+        QString name = sheet.name;
+        for (int i = 2; index == NO_SHEET && findSheetByName(name) != NO_SHEET; ++i)
+        {
+            // The name is used by a sheet of the user, the sheet is written under a free name.
+            // The markers can be lost (a workbook saved by another program), so the sheet
+            // written by the last update is recognized by its title and header too.
+            const QString suffix = QString(" (%1)").arg(i);
+            name = sheet.name.left(31 - suffix.size()).trimmed() + suffix;
+
+            const bool isOwnName = newSheetNames.count(name.toCaseFolded()) ||
+                                   std::any_of(m_sheets.cbegin(), m_sheets.cend(), [&name](const Sheet& item) { return item.name.compare(name, Qt::CaseInsensitive) == 0; });
+            if (isOwnName)
             {
-                return fail(PDFTranslationContext::tr("The sheet '%1' of the workbook is not a worksheet, it can't be updated.").arg(sheet.name));
+                // Another sheet of this workbook, try the next number
+                name = sheet.name;
+                continue;
             }
 
-            const QString sheetPath = Helper::resolveTarget(workbookDirectory, relationship.attribute(QStringLiteral("Target")));
+            const size_t renamedIndex = findSheetByName(name);
+            if (renamedIndex != NO_SHEET && isSheetOfOlderVersion(renamedIndex, sheet))
+            {
+                index = renamedIndex;
+            }
+        }
+
+        if (index != NO_SHEET)
+        {
+            name = existingSheetElements[index].attribute(QStringLiteral("name"));
+        }
+        if (name.compare(sheet.name, Qt::CaseInsensitive) != 0)
+        {
+            renamedSheets[sheet.name.toCaseFolded()] = name;
+        }
+        newSheetNames.insert(name.toCaseFolded());
+        targetSheets.emplace_back(index, name);
+    }
+
+    for (size_t i = 0; i < m_sheets.size(); ++i)
+    {
+        const auto& [existingSheetIndex, sheetName] = targetSheets[i];
+
+        QByteArray sheetData;
+        if (renamedSheets.empty())
+        {
+            sheetData = createSheet(m_sheets[i], styleOffset);
+        }
+        else
+        {
+            // Own formulas refer to the sheets under their new names
+            Sheet sheet = m_sheets[i];
+            for (Row& row : sheet.rows)
+            {
+                for (Cell& cell : row)
+                {
+                    if (cell.type == Cell::Type::Formula)
+                    {
+                        cell.text = Helper::replaceSheetNames(cell.text, renamedSheets);
+                    }
+                }
+            }
+            sheetData = createSheet(sheet, styleOffset);
+        }
+
+        if (existingSheetIndex != NO_SHEET)
+        {
+            const QString sheetPath = getSheetPath(existingSheetIndex);
             setFile(sheetPath, sheetData);
             setContentTypeOverride(sheetPath, QString::fromLatin1(Helper::WORKSHEET_CONTENT_TYPE));
 
@@ -1029,17 +1396,21 @@ bool PDFXlsxWorkbook::update(const QByteArray& existingData, QByteArray& data, Q
             setContentTypeOverride(sheetPath, QString::fromLatin1(Helper::WORKSHEET_CONTENT_TYPE));
 
             QDomElement sheetElement = Helper::createElement(workbookDocument, sheetsElement, QStringLiteral("sheet"));
-            sheetElement.setAttribute(QStringLiteral("name"), sheet.name);
+            sheetElement.setAttribute(QStringLiteral("name"), sheetName);
             sheetElement.setAttribute(QStringLiteral("sheetId"), QString::number(++maximalSheetId));
+            if (!isRelationshipIdNamespaceDeclared)
+            {
+                sheetElement.setAttribute(relationshipIdNamespaceName, QString::fromLatin1(Helper::RELATIONSHIPS_NAMESPACE));
+            }
             sheetElement.setAttribute(relationshipIdAttributeName, id);
             sheetsElement.appendChild(sheetElement);
         }
     }
 
     // Defined names - own names replace the global names of the same name, own
-    // names of the earlier updates, which are not written now, are set to 0
-    QDomElement definedNamesElement = Helper::getChild(workbookElement, QStringLiteral("definedNames"));
-    if (definedNamesElement.isNull() && !m_definedNames.empty())
+    // names of the earlier updates, which are not written now, are set to 0. The
+    // written sheets are marked by a name local to the sheet.
+    if (definedNamesElement.isNull() && (!m_definedNames.empty() || !m_sheets.empty()))
     {
         definedNamesElement = Helper::createElement(workbookDocument, workbookElement, QStringLiteral("definedNames"));
         QDomElement previousElement = sheetsElement;
@@ -1061,10 +1432,27 @@ bool PDFXlsxWorkbook::update(const QByteArray& existingData, QByteArray& data, Q
             return std::any_of(m_definedNames.cbegin(), m_definedNames.cend(), [&name](const DefinedName& definedName) { return definedName.name.compare(name, Qt::CaseInsensitive) == 0; });
         };
 
+        // Markers of the written sheets (index of the sheet -> value of the marker)
+        std::map<int, QString> sheetMarkers;
+        const std::vector<QDomElement> sheetElements = Helper::getChildren(sheetsElement, QStringLiteral("sheet"));
+        for (size_t i = 0; i < m_sheets.size(); ++i)
+        {
+            const QString& sheetName = targetSheets[i].second;
+            auto it = std::find_if(sheetElements.cbegin(), sheetElements.cend(), [&sheetName](const QDomElement& element) { return element.attribute(QStringLiteral("name")) == sheetName; });
+            Q_ASSERT(it != sheetElements.cend());
+            sheetMarkers[int(std::distance(sheetElements.cbegin(), it))] = Helper::createSheetMarker(m_sheets[i].name, sheetName);
+        }
+
         for (QDomElement element : Helper::getChildren(definedNamesElement, QStringLiteral("definedName")))
         {
             if (element.hasAttribute(QStringLiteral("localSheetId")))
             {
+                if (element.attribute(QStringLiteral("name")).compare(QString::fromLatin1(SHEET_MARKER_NAME), Qt::CaseInsensitive) == 0 &&
+                    sheetMarkers.count(element.attribute(QStringLiteral("localSheetId")).toInt()))
+                {
+                    // Written again below
+                    definedNamesElement.removeChild(element);
+                }
                 continue;
             }
 
@@ -1082,12 +1470,28 @@ bool PDFXlsxWorkbook::update(const QByteArray& existingData, QByteArray& data, Q
             }
         }
 
-        for (const DefinedName& definedName : m_definedNames)
+        for (DefinedName definedName : m_definedNames)
         {
+            auto it = renamedSheets.find(definedName.sheet.toCaseFolded());
+            if (it != renamedSheets.cend())
+            {
+                definedName.sheet = it->second;
+            }
+
             QDomElement element = Helper::createElement(workbookDocument, definedNamesElement, QStringLiteral("definedName"));
             element.setAttribute(QStringLiteral("name"), definedName.name);
             element.setAttribute(QStringLiteral("comment"), QString::fromLatin1(DEFINED_NAME_COMMENT));
             element.appendChild(workbookDocument.createTextNode(getDefinedNameReference(definedName)));
+            definedNamesElement.appendChild(element);
+        }
+
+        for (const auto& [sheetIndex, marker] : sheetMarkers)
+        {
+            QDomElement element = Helper::createElement(workbookDocument, definedNamesElement, QStringLiteral("definedName"));
+            element.setAttribute(QStringLiteral("name"), QString::fromLatin1(SHEET_MARKER_NAME));
+            element.setAttribute(QStringLiteral("localSheetId"), QString::number(sheetIndex));
+            element.setAttribute(QStringLiteral("hidden"), QStringLiteral("1"));
+            element.appendChild(workbookDocument.createTextNode(marker));
             definedNamesElement.appendChild(element);
         }
     }

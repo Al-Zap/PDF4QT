@@ -26,6 +26,7 @@
 
 #include <QFile>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QXmlStreamWriter>
 #include <QtMath>
 
@@ -318,7 +319,12 @@ QString PDFTableExport::createHtml(const PDFTextTable& table)
         html += QStringLiteral("<tr>");
         for (const QString& text : row)
         {
-            html += QStringLiteral("<td>") + text.trimmed().toHtmlEscaped() + QStringLiteral("</td>");
+            // Excel takes the HTML table and would change the texts, which look like a number
+            // or a date (007, 1-2, 1E5), so they get the text format of the cell
+            const QString cell = text.trimmed();
+            const bool isText = !cell.isEmpty() && !parseNumber(cell, nullptr, nullptr);
+            html += isText ? QStringLiteral("<td style=\"mso-number-format:'\\@'\">") : QStringLiteral("<td>");
+            html += cell.toHtmlEscaped() + QStringLiteral("</td>");
         }
         html += QStringLiteral("</tr>");
     }
@@ -328,18 +334,18 @@ QString PDFTableExport::createHtml(const PDFTextTable& table)
 
 PDFOperationResult PDFOfficeExporterHelper::writeFile(const QString& fileName, const QByteArray& data)
 {
-    QFile file(fileName);
-    if (!file.open(QFile::WriteOnly | QFile::Truncate))
+    // The old file stays, if the new one can't be written completely
+    QSaveFile file(fileName);
+    if (!file.open(QFile::WriteOnly))
     {
         return PDFTranslationContext::tr("Can't open file '%1' for writing: %2").arg(fileName, file.errorString());
     }
 
-    if (file.write(data) != data.size())
+    if (file.write(data) != data.size() || !file.commit())
     {
         return PDFTranslationContext::tr("Can't write file '%1': %2").arg(fileName, file.errorString());
     }
 
-    file.close();
     return true;
 }
 

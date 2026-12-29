@@ -154,6 +154,9 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFVisualComparePageResult
     /// Scale of the old page applied by the setting \p scaleToFit
     PDFReal oldPageScale = 1.0;
 
+    /// Pages have different sizes, content of the old page outside of the new page is not compared
+    bool isPageSizeDifferent = false;
+
     std::vector<PDFVisualCompareChange> changes;
 
     qint64 addedPixels = 0;
@@ -187,6 +190,12 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFVisualCompareResult
 
     /// Returns count of the page pairs with a change
     size_t getChangedPageCount() const;
+
+    /// Returns count of the page pairs, which could not be compared
+    size_t getFailedPageCount() const;
+
+    /// Returns count of the compared page pairs of different sizes
+    size_t getDifferentSizePageCount() const;
 };
 
 /// Visual comparison of two revisions of a document. It is intended for drawings
@@ -224,11 +233,24 @@ public:
     /// Returns pairs of all pages of the documents
     PagePairs createPagePairs() const;
 
+    /// Pairs the selected pages of the documents. When all pages are selected, the sheets are
+    /// paired by their sheet names (if both documents have them and most of them match), so
+    /// an inserted or removed sheet is an added or removed page and doesn't shift the
+    /// following pairs. Otherwise the pages are paired in their order.
+    static PagePairs createPagePairs(const PDFDocument* oldDocument,
+                                     const PDFDocument* newDocument,
+                                     const std::vector<PDFInteger>& oldPages,
+                                     const std::vector<PDFInteger>& newPages);
+
     /// Compares a single pair of pages. One of the indices can be -1 (added or removed page).
     PDFVisualComparePageResult comparePages(PDFInteger oldPageIndex, PDFInteger newPageIndex) const;
 
     /// Returns estimated memory in bytes needed to compare the page pair
     qint64 estimateMemory(const PagePair& pair) const;
+
+    /// Returns the number of the pairs starting at the index, which can be compared at once:
+    /// at most one pair per core, and their images fit into the memory budget (at least one pair)
+    size_t getBatchSize(const PagePairs& pairs, size_t batchStart) const;
 
     /// Compares the pairs of pages. Pages are compared in parallel. When a callback
     /// is given, it is called for each page in the order of the pairs (in the calling

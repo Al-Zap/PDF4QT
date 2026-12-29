@@ -54,6 +54,7 @@
 #include <QJsonArray>
 #include <QElapsedTimer>
 #include <QMutex>
+#include <QUuid>
 #include <QLocale>
 #include <QPageSize>
 
@@ -412,7 +413,9 @@ bool PDFBatchProcessorHelper::isSameFile(const QString& left, const QString& rig
 
     if (leftInfo.exists() && rightInfo.exists())
     {
-        return leftInfo.canonicalFilePath() == rightInfo.canonicalFilePath();
+        // Compares the canonical paths by the case sensitivity of the file system
+        // (E1.PDF and E1.pdf are the same file on Windows)
+        return leftInfo == rightInfo;
     }
 
     return QDir::cleanPath(leftInfo.absoluteFilePath()).compare(QDir::cleanPath(rightInfo.absoluteFilePath()), Qt::CaseInsensitive) == 0;
@@ -1488,14 +1491,38 @@ PDFBatchSettings PDFBatchSettings::fromJson(const QJsonObject& object, QString* 
 
 struct PDFBatchProcessor::Context
 {
+    Context() = default;
+    ~Context();
+
+    Context(const Context&) = delete;
+    Context& operator=(const Context&) = delete;
+
+    /// Returns the name, under which the output is written, before it is moved to its place.
+    /// The files are written into a temporary folder in the output folder, so a file, which
+    /// fails or is stopped, does not touch the outputs of an earlier batch.
+    QString getTemporaryFileName(const QString& fileName);
+
+    /// Adds an output written under its temporary name
+    void addWrittenFile(const QString& fileName);
+
+    /// Moves the written files to their places. If any of them can't be replaced (it is opened
+    /// in another program), then all files are left as they were. Returns an error message.
+    QString moveWrittenFiles();
+
     QString inputFile;
     PDFDocument document;
 
     /// Output base name (without the extension) after the policy of the existing files
     QString baseName;
 
-    /// Files written for the current original (removed, when the original fails)
+    /// Outputs of the current original (written under their temporary names, see getTemporaryFileName)
     QStringList writtenFiles;
+
+    /// Folder of the temporary files (empty, when nothing was written)
+    QString temporaryDirectory;
+
+    /// The temporary folder holds a file of the user, which could not be returned to its place
+    bool keepTemporaryDirectory = false;
 
     /// Next Bates numbers of the steps, used by the next file only when this file succeeds
     std::map<size_t, PDFInteger> nextBatesNumbers;
@@ -1505,6 +1532,86 @@ struct PDFBatchProcessor::Context
     /// Pages sent to a printer (Print)
     int printedPages = 0;
 };
+
+PDFBatchProcessor::Context::~Context()
+{
+    if (!temporaryDirectory.isEmpty() && !keepTemporaryDirectory)
+    {
+        QDir(temporaryDirectory).removeRecursively();
+    }
+}
+
+QString PDFBatchProcessor::Context::getTemporaryFileName(const QString& fileName)
+{
+    const QFileInfo fileInfo(fileName);
+    if (temporaryDirectory.isEmpty())
+    {
+        // Not QTemporaryDir: its folder is private to the user, and on Windows the files moved
+        // out of it would stay unreadable for the other users of a shared folder
+        const QString directory = fileInfo.absoluteDir().absoluteFilePath(QStringLiteral(".pdf4qt-") + QUuid::createUuid().toString(QUuid::Id128).left(12));
+        if (!QDir().mkdir(directory))
+        {
+            throw PDFException(PDFTranslationContext::tr("The file '%1' cannot be written.").arg(QDir::toNativeSeparators(fileName)));
+        }
+        temporaryDirectory = directory;
+    }
+
+    return QDir(temporaryDirectory).absoluteFilePath(fileInfo.fileName());
+}
+
+void PDFBatchProcessor::Context::addWrittenFile(const QString& fileName)
+{
+    // Two steps can write the same file, the later one wins
+    if (!writtenFiles.contains(fileName))
+    {
+        writtenFiles << fileName;
+    }
+}
+
+QString PDFBatchProcessor::Context::moveWrittenFiles()
+{
+    QStringList movedFiles;
+    QString errorMessage;
+
+    auto getOldFileName = [this](const QString& fileName) { return getTemporaryFileName(fileName) + QStringLiteral(".old"); };
+    auto returnOldFile = [&, this](const QString& fileName)
+    {
+        const QString oldFileName = getOldFileName(fileName);
+        if (QFileInfo::exists(oldFileName) && !QFile::rename(oldFileName, fileName))
+        {
+            keepTemporaryDirectory = true;
+        }
+    };
+
+    for (const QString& fileName : std::as_const(writtenFiles))
+    {
+        const QFileInfo fileInfo(fileName);
+        bool isMoved = !fileInfo.exists() || (fileInfo.isFile() && fileInfo.isWritable() && QFile::rename(fileName, getOldFileName(fileName)));
+        if (isMoved && !QFile::rename(getTemporaryFileName(fileName), fileName))
+        {
+            returnOldFile(fileName);
+            isMoved = false;
+        }
+
+        if (!isMoved)
+        {
+            errorMessage = PDFTranslationContext::tr("The file '%1' cannot be written.").arg(QDir::toNativeSeparators(fileName));
+            break;
+        }
+        movedFiles << fileName;
+    }
+
+    if (!errorMessage.isEmpty())
+    {
+        for (const QString& fileName : std::as_const(movedFiles))
+        {
+            QFile::remove(fileName);
+            returnOldFile(fileName);
+        }
+    }
+
+    return errorMessage;
+}
 
 PDFBatchProcessor::PDFBatchProcessor(PDFBatchSettings settings) :
     m_settings(std::move(settings))
@@ -1651,6 +1758,24 @@ QString PDFBatchProcessor::getUniqueFileName(const QString& fileName, const QStr
     }
 }
 
+std::vector<size_t> PDFBatchProcessor::getImageGroups(const std::vector<QSize>& imageSizes, qint64 memoryLimit)
+{
+    std::vector<size_t> groups;
+    qint64 groupMemory = 0;
+    for (const QSize& imageSize : imageSizes)
+    {
+        const qint64 imageMemory = qint64(imageSize.width()) * qint64(imageSize.height()) * 4;
+        if (groups.empty() || groupMemory + imageMemory > memoryLimit)
+        {
+            groups.push_back(0);
+            groupMemory = 0;
+        }
+        ++groups.back();
+        groupMemory += imageMemory;
+    }
+    return groups;
+}
+
 QStringList PDFBatchProcessor::findPdfFiles(const QString& directory, bool recursive, bool includeConvertible)
 {
     QStringList files;
@@ -1720,13 +1845,10 @@ PDFBatchProcessor::FileResult PDFBatchProcessor::processFile(const QString& inpu
         result.message = PDFTranslationContext::tr("Unknown error.");
     }
 
-    // A file, which was not processed completely, leaves no output and uses no Bates numbers
+    // A file, which was not processed completely, leaves no output (the temporary files
+    // are removed with the context) and uses no Bates numbers
     if (result.status != FileResult::Status::Succeeded)
     {
-        for (const QString& file : std::as_const(context.writtenFiles))
-        {
-            QFile::remove(file);
-        }
         result.outputFiles.clear();
     }
     else
@@ -1948,7 +2070,7 @@ PDFBatchProcessor::FileResult PDFBatchProcessor::processFileImpl(const QString& 
 
         const QString fileName = context.baseName + QStringLiteral(".pdf");
         PDFDocumentWriter writer(nullptr);
-        PDFOperationResult writeResult = writer.write(fileName, &context.document, true);
+        PDFOperationResult writeResult = writer.write(context.getTemporaryFileName(fileName), &context.document, true);
         if (!writeResult)
         {
             result.message = PDFTranslationContext::tr("The file '%1' cannot be written. %2").arg(QDir::toNativeSeparators(fileName), writeResult.getErrorMessage());
@@ -1957,6 +2079,13 @@ PDFBatchProcessor::FileResult PDFBatchProcessor::processFileImpl(const QString& 
 
         // The document is listed in front of the exports
         context.writtenFiles.prepend(fileName);
+    }
+
+    const QString moveError = context.moveWrittenFiles();
+    if (!moveError.isEmpty())
+    {
+        result.message = moveError;
+        return result;
     }
 
     result.status = FileResult::Status::Succeeded;
@@ -2130,10 +2259,12 @@ QString PDFBatchProcessor::applyStep(size_t index, const PDFBatchAction& action,
                 PDFImageOptimizer::Settings settings = PDFImageOptimizer::Settings::createDefault();
                 settings.enabled = true;
                 settings.goal = action.imageGoal;
-                if (action.imageTargetDpi > 0)
+                settings.colorProfile.targetDpi = action.imageTargetDpi;
+                settings.grayProfile.targetDpi = action.imageTargetDpi;
+                if (action.imageTargetDpi == 0)
                 {
-                    settings.colorProfile.targetDpi = action.imageTargetDpi;
-                    settings.grayProfile.targetDpi = action.imageTargetDpi;
+                    // Keep the resolution, the default settings would downsample the images
+                    settings.bitonalProfile.targetDpi = 0;
                 }
 
                 PDFImageOptimizer imageOptimizer;
@@ -2357,12 +2488,12 @@ QString PDFBatchProcessor::exportStep(const PDFBatchAction& action, Context& con
                 return exportResult.getErrorMessage();
             }
 
-            QSaveFile file(fileName);
+            QSaveFile file(context.getTemporaryFileName(fileName));
             if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
             {
                 return PDFTranslationContext::tr("The file '%1' cannot be written.").arg(QDir::toNativeSeparators(fileName));
             }
-            context.writtenFiles << fileName;
+            context.addWrittenFile(fileName);
             return QString();
         }
 
@@ -2391,13 +2522,13 @@ QString PDFBatchProcessor::exportStep(const PDFBatchAction& action, Context& con
                 }
             }
 
-            QSaveFile file(fileName);
+            QSaveFile file(context.getTemporaryFileName(fileName));
             const QByteArray data = text.toUtf8();
             if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
             {
                 return PDFTranslationContext::tr("The file '%1' cannot be written.").arg(QDir::toNativeSeparators(fileName));
             }
-            context.writtenFiles << fileName;
+            context.addWrittenFile(fileName);
             return QString();
         }
 
@@ -2414,8 +2545,6 @@ QString PDFBatchProcessor::exportStep(const PDFBatchAction& action, Context& con
 
 QString PDFBatchProcessor::exportImages(const PDFBatchAction& action, Context& context, const QString& firstFileName, const PDFOperationControl* operationControl)
 {
-    Q_UNUSED(firstFileName);
-
     const PDFDocument& document = context.document;
     const PDFInteger pageCount = PDFInteger(document.getCatalog()->getPageCount());
 
@@ -2459,12 +2588,22 @@ QString PDFBatchProcessor::exportImages(const PDFBatchAction& action, Context& c
         return QSize(qMax(1, qRound(size.width())), qMax(1, qRound(size.height())));
     };
 
+    // Creates the temporary folder before the threads use it
+    context.getTemporaryFileName(firstFileName);
+
     auto processImage = [&](PDFRenderedPageImage& renderedImage)
     {
+        if (renderedImage.pageImage.isNull())
+        {
+            QMutexLocker lock(&mutex);
+            errors << PDFTranslationContext::tr("The page %1 is too large for an image at %2 DPI, use a lower resolution.").arg(renderedImage.pageIndex + 1).arg(resolution);
+            return;
+        }
+
         const QString fileName = getFileName(renderedImage.pageIndex);
-        QImageWriter writer(fileName, format);
+        QImageWriter writer(context.getTemporaryFileName(fileName), format);
         writer.setText(QStringLiteral("Software"), QStringLiteral("PDF4QT"));
-        if (renderedImage.pageImage.isNull() || !writer.write(renderedImage.pageImage))
+        if (!writer.write(renderedImage.pageImage))
         {
             QMutexLocker lock(&mutex);
             errors << PDFTranslationContext::tr("The image of the page %1 cannot be written. %2").arg(renderedImage.pageIndex + 1).arg(writer.errorString());
@@ -2475,12 +2614,33 @@ QString PDFBatchProcessor::exportImages(const PDFBatchAction& action, Context& c
         writtenFiles[renderedImage.pageIndex] = fileName;
     };
 
-    rasterizerPool.render(pageIndices, imageSizeGetter, processImage, nullptr, operationControl);
+    // Each thread holds the image of its page until it is compressed (a 24 x 36 sheet at 600 DPI
+    // has 1.2 GB), so large pages are rendered in groups, which fit into the memory
+    constexpr qint64 IMAGE_MEMORY_LIMIT = qint64(2048) * 1024 * 1024;
+    std::vector<QSize> imageSizes;
+    imageSizes.reserve(pageIndices.size());
+    for (const PDFInteger pageIndex : pageIndices)
+    {
+        imageSizes.push_back(imageSizeGetter(document.getCatalog()->getPage(pageIndex)));
+    }
+
+    auto groupBegin = pageIndices.cbegin();
+    for (const size_t groupSize : getImageGroups(imageSizes, IMAGE_MEMORY_LIMIT))
+    {
+        const auto groupEnd = std::next(groupBegin, groupSize);
+        rasterizerPool.render(std::vector<PDFInteger>(groupBegin, groupEnd), imageSizeGetter, processImage, nullptr, operationControl);
+        groupBegin = groupEnd;
+
+        if (!errors.isEmpty() || PDFOperationControl::isOperationCancelled(operationControl))
+        {
+            break;
+        }
+    }
     fontCache.setCacheShrinkEnabled(nullptr, true);
 
     for (const auto& item : writtenFiles)
     {
-        context.writtenFiles << item.second;
+        context.addWrittenFile(item.second);
     }
 
     if (!errors.isEmpty())
@@ -2511,17 +2671,23 @@ QString PDFBatchProcessor::print(const PDFBatchAction& action, Context& context,
 
     const QString fileName = action.printToPdfFile ? context.baseName + getExportExtension(action) : QString();
     const QString jobName = QFileInfo(context.inputFile).fileName();
-    const QString error = m_printHandler(&context.document, pageIndices, action, jobName, fileName, operationControl);
+    const QString temporaryFileName = fileName.isEmpty() ? QString() : context.getTemporaryFileName(fileName);
+    QString error = m_printHandler(&context.document, pageIndices, action, jobName, temporaryFileName, operationControl);
 
-    // A partially written file is listed, so it is removed, when the original fails
-    if (!fileName.isEmpty() && QFileInfo::exists(fileName))
+    if (!fileName.isEmpty())
     {
-        context.writtenFiles << fileName;
-    }
+        // The user does not know the temporary file
+        error.replace(QDir::toNativeSeparators(temporaryFileName), QDir::toNativeSeparators(fileName));
 
-    if (error.isEmpty() && !fileName.isEmpty() && !QFileInfo::exists(fileName))
-    {
-        return PDFTranslationContext::tr("The file '%1' cannot be written.").arg(QDir::toNativeSeparators(fileName));
+        if (error.isEmpty() && !QFileInfo::exists(temporaryFileName))
+        {
+            return PDFTranslationContext::tr("The file '%1' cannot be written.").arg(QDir::toNativeSeparators(fileName));
+        }
+
+        if (error.isEmpty())
+        {
+            context.addWrittenFile(fileName);
+        }
     }
 
     if (error.isEmpty() && fileName.isEmpty())

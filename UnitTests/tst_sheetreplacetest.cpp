@@ -74,7 +74,9 @@ private slots:
     void viewports();
     void pageSizeAndRotation();
     void layers();
+    void layersOfHiddenBaseState();
     void drawingAnnotations();
+    void inlineAnnotations();
     void pairs();
     void invalidPairs();
     void writeAndRead();
@@ -653,6 +655,126 @@ void SheetReplaceTest::layers()
     QCOMPARE(ocProperties->getDefaultConfiguration().getOffArray().front(), ocProperties->getAllOptionalContentGroups().front());
 }
 
+void SheetReplaceTest::layersOfHiddenBaseState()
+{
+    // Document with layers on its first page, the state of the layers is given by the base state OFF
+    auto addLayers = [](const pdf::PDFDocument& document, const QStringList& names, const QStringList& visibleNames)
+    {
+        pdf::PDFDocumentBuilder builder(&document);
+        pdf::PDFArrayBuilder groups;
+        pdf::PDFArrayBuilder onGroups;
+        pdf::PDFDictionaryBuilder properties;
+        for (const QString& name : names)
+        {
+            pdf::PDFObjectFactory factory;
+            factory.beginDictionary();
+            factory.beginDictionaryItem("Type");
+            factory << pdf::WrapName("OCG");
+            factory.endDictionaryItem();
+            factory.beginDictionaryItem("Name");
+            factory << name;
+            factory.endDictionaryItem();
+            factory.endDictionary();
+            const pdf::PDFObjectReference group = builder.addObject(factory.takeObject());
+            groups.appendItem(pdf::PDFObject::createReference(group));
+            properties.setEntry(pdf::PDFInplaceOrMemoryString(name.toLatin1()), pdf::PDFObject::createReference(group));
+            if (visibleNames.contains(name))
+            {
+                onGroups.appendItem(pdf::PDFObject::createReference(group));
+            }
+        }
+
+        const pdf::PDFObjectReference pageReference = document.getCatalog()->getPage(0)->getPageReference();
+        const pdf::PDFDictionary* pageDictionary = document.getDictionaryFromObject(pdf::PDFObject::createReference(pageReference));
+        pdf::PDFDictionaryBuilder resources(*document.getDictionaryFromObject(pageDictionary->get("Resources")));
+        resources.setEntry(pdf::PDFInplaceOrMemoryString("Properties"), pdf::PDFObject::createDictionary(std::move(properties)));
+        pdf::PDFDictionaryBuilder page(*pageDictionary);
+        page.setEntry(pdf::PDFInplaceOrMemoryString("Resources"), pdf::PDFObject::createDictionary(std::move(resources)));
+        builder.setObject(pageReference, pdf::PDFObject::createDictionary(std::move(page)));
+
+        pdf::PDFDictionaryBuilder configuration;
+        configuration.setEntry(pdf::PDFInplaceOrMemoryString("BaseState"), pdf::PDFObject::createName("OFF"));
+        configuration.setEntry(pdf::PDFInplaceOrMemoryString("ON"), pdf::PDFObject::createArray(std::move(onGroups)));
+        pdf::PDFDictionaryBuilder ocProperties;
+        ocProperties.setEntry(pdf::PDFInplaceOrMemoryString("OCGs"), pdf::PDFObject::createArray(std::move(groups)));
+        ocProperties.setEntry(pdf::PDFInplaceOrMemoryString("D"), pdf::PDFObject::createDictionary(std::move(configuration)));
+        const pdf::PDFObjectReference catalogReference = builder.getCatalogReference();
+        pdf::PDFDictionaryBuilder catalog(*builder.getStorage()->getDictionaryFromObject(pdf::PDFObject::createReference(catalogReference)));
+        catalog.setEntry(pdf::PDFInplaceOrMemoryString("OCProperties"), pdf::PDFObject::createDictionary(std::move(ocProperties)));
+        builder.setObject(catalogReference, pdf::PDFObject::createDictionary(std::move(catalog)));
+        return builder.build();
+    };
+
+    auto isVisible = [](const pdf::PDFDocument* document, const QString& name)
+    {
+        const pdf::PDFOptionalContentProperties* ocProperties = document->getCatalog()->getOptionalContentProperties();
+        const pdf::PDFOptionalContentActivity activity(document, pdf::OCUsage::View, nullptr);
+        for (const pdf::PDFObjectReference& group : ocProperties->getAllOptionalContentGroups())
+        {
+            if (ocProperties->getOptionalContentGroup(group).getName() == name)
+            {
+                return activity.getState(group) == pdf::OCState::ON;
+            }
+        }
+        qWarning() << "Layer" << name << "not found";
+        return false;
+    };
+
+    const pdf::PDFDocument plain = createDocument({ Sheet() });
+    const pdf::PDFDocument revision = addLayers(plain, { "Walls", "Hidden" }, { "Walls" });
+    QVERIFY(isVisible(&revision, "Walls"));
+    QVERIFY(!isVisible(&revision, "Hidden"));
+
+    // Base state of the document can differ from the base state of the revision
+    const pdf::PDFDocument layered = addLayers(createDocument({ Sheet(), Sheet() }), { "Own" }, { "Own" });
+    pdf::PDFSheetReplaceSettings settings;
+    settings.alignment = pdf::PDFVisualCompareSettings::Alignment::PageOrigin;
+    for (const pdf::PDFDocument* document : { &plain, &layered })
+    {
+        const pdf::PDFInteger pageIndex = pdf::PDFInteger(document->getCatalog()->getPageCount()) - 1;
+        const pdf::PDFSheetReplaceResult result = pdf::PDFSheetReplace(document, &revision, settings).replace({ pdf::PDFSheetReplacePair{ pageIndex, 0 } });
+        QVERIFY(result.isSuccess());
+        QVERIFY(isVisible(result.document.data(), "Walls"));
+        QVERIFY(!isVisible(result.document.data(), "Hidden"));
+        if (document == &layered)
+        {
+            QVERIFY(isVisible(result.document.data(), "Own"));
+        }
+    }
+}
+
+void SheetReplaceTest::inlineAnnotations()
+{
+    // An annotation written directly in the array of the page (not as a reference)
+    pdf::PDFDocument original = createMarkedDocument(createDocument({ Sheet() }));
+    const std::vector<pdf::PDFObjectReference> annotations = original.getCatalog()->getPage(0)->getAnnotations();
+    QCOMPARE(annotations.size(), size_t(5));
+    const pdf::PDFObjectReference pageReference = original.getCatalog()->getPage(0)->getPageReference();
+    const QRectF inkRect = getAnnotationRect(&original, annotations[1]);
+
+    pdf::PDFArrayBuilder items;
+    for (size_t i = 0; i < annotations.size(); ++i)
+    {
+        items.appendItem(i == 1 ? original.getObjectByReference(annotations[i]) : pdf::PDFObject::createReference(annotations[i]));
+    }
+    pdf::PDFDocumentBuilder builder(&original);
+    pdf::PDFDictionaryBuilder page(*original.getDictionaryFromObject(pdf::PDFObject::createReference(pageReference)));
+    page.setEntry(pdf::PDFInplaceOrMemoryString("Annots"), pdf::PDFObject::createArray(std::move(items)));
+    builder.setObject(pageReference, pdf::PDFObject::createDictionary(std::move(page)));
+    original = builder.build();
+
+    // No markup is lost, all of them follow the drawing
+    const pdf::PDFDocument revision = createDocument({ Sheet{ QSizeF(1224, 792), QPointF(SHIFT_X, SHIFT_Y), true, 1 } });
+    const pdf::PDFSheetReplaceResult result = pdf::PDFSheetReplace(&original, &revision, pdf::PDFSheetReplaceSettings()).replace({ pdf::PDFSheetReplacePair{ 0, 0 } });
+    QVERIFY(result.isSuccess());
+    QCOMPARE(result.pages[0].keptMarkupCount, 4);
+    QCOMPARE(result.pages[0].movedMarkupCount, 4);
+
+    const std::vector<pdf::PDFObjectReference> keptAnnotations = result.document->getCatalog()->getPage(0)->getAnnotations();
+    QCOMPARE(keptAnnotations.size(), size_t(5));
+    compareRects(getAnnotationRect(result.document.data(), keptAnnotations[1]), inkRect.translated(SHIFT_X, -SHIFT_Y), 0.01);
+}
+
 void SheetReplaceTest::drawingAnnotations()
 {
     // Searchable text of AutoCAD (invisible square annotations) belongs to the drawing
@@ -721,6 +843,12 @@ void SheetReplaceTest::pairs()
     QCOMPARE(orderPairs.size(), size_t(2));
     QCOMPARE(orderPairs[0], (pdf::PDFSheetReplacePair{ 0, 0 }));
     QCOMPARE(orderPairs[1], (pdf::PDFSheetReplacePair{ 1, 1 }));
+
+    // An addendum without sheet names can be any sheet of a named set, only a whole
+    // set of the same number of sheets is paired in the order
+    const pdf::PDFDocument addendum = createDocument({ Sheet() });
+    QVERIFY(pdf::PDFSheetReplace::createPairs(&document, &addendum).empty());
+    QCOMPARE(pdf::PDFSheetReplace::createPairs(&document, &plain).size(), size_t(3));
 
     // AutoCAD names the sheets by the drawing file and the default layout name, the drawing
     // of a revision has another date in its file name ("[1] Plan 2025-7-21-Layout1")

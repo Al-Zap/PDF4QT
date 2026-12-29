@@ -66,8 +66,6 @@ int PDFToolEncryptApplication::execute(const PDFToolOptions& options)
         return ErrorEncryptionSettings;
     }
 
-    pdf::PDFSecurityHandlerPointer securityHandler = pdf::PDFSecurityHandlerFactory::createSecurityHandler(settings);
-
     pdf::PDFDocument document;
     QByteArray sourceData;
     if (!readDocument(options, document, &sourceData, true))
@@ -77,6 +75,15 @@ int PDFToolEncryptApplication::execute(const PDFToolOptions& options)
             PDFConsole::writeError(PDFToolTranslationContext::tr("Authorization as owner failed. Encryption change is not permitted if authorized as user only."), options.outputCodec);
         }
         return ErrorDocumentReading;
+    }
+
+    // The id of the document is a part of the key of the RC4 and AES-128 algorithms
+    settings.id = document.getIdPart(0);
+    pdf::PDFSecurityHandlerPointer securityHandler = pdf::PDFSecurityHandlerFactory::createSecurityHandler(settings);
+    if (!securityHandler)
+    {
+        PDFConsole::writeError(PDFToolTranslationContext::tr("The encryption cannot be created."), options.outputCodec);
+        return ErrorEncryptionSettings;
     }
 
     pdf::PDFDocumentBuilder builder(&document);

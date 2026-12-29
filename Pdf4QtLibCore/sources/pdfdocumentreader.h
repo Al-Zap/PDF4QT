@@ -73,6 +73,17 @@ public:
     /// PDF is read, then empty PDF document is returned. No exception is thrown.
     PDFDocument readFromBuffer(const QByteArray& buffer);
 
+    /// Sets an authorized security handler. If the document has the same encryption, then the
+    /// authorization of this handler is used and the user is not asked for the password. It
+    /// is used to read data, which were created from a document, which is already opened.
+    /// \param securityHandler Authorized security handler (can be nullptr), it must exist
+    ///        until the document is read
+    void setAuthorizedSecurityHandler(const PDFSecurityHandler* securityHandler) { m_authorizedSecurityHandler = securityHandler; }
+
+    /// Returns security handler of the document, which could not be read (for example, because
+    /// the password is not known). Handler of the read document is in the storage of the document.
+    const PDFSecurityHandler* getUnauthorizedSecurityHandler() const { return m_securityHandler.data(); }
+
     /// Returns result code for reading document from the device
     Result getReadingResult() const { return m_result; }
 
@@ -179,6 +190,9 @@ private:
 
     /// Security handler
     PDFSecurityHandlerPointer m_securityHandler;
+
+    /// Handler, whose authorization is used for a document of the same encryption
+    const PDFSecurityHandler* m_authorizedSecurityHandler = nullptr;
 
     /// Be permissive when reading, tolerate errors and try to fix broken document
     bool m_permissive;

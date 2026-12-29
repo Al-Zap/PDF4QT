@@ -27,6 +27,8 @@
 #include "pdfdocumentbuilder.h"
 #include "pdfparser.h"
 #include "pdfstreamfilters.h"
+#include "pdfobjectutils.h"
+#include "pdfocrtextlayerwriter.h"
 #include "pdffont.h"
 #include "pdfestimateworksheet.h"
 #include "pdflinkedworkbook.h"
@@ -564,10 +566,73 @@ public:
 
     virtual void visitDictionary(const PDFDictionary* dictionary) override;
 
+protected:
+    /// Returns true, if the entry has to be removed from the dictionary
+    virtual bool isRemoved(const PDFInplaceOrMemoryString& key, const PDFObject& value) const;
+
 private:
     std::atomic<PDFInteger>* m_counter;
     std::vector<QByteArray> m_keys; ///< Removed entries of the dictionaries
 };
+
+/// Removes the associated files (entry AF). Other entries can have the same
+/// name (for example a font in the resources), so the value is checked too.
+class PDFRemoveAssociatedFilesVisitor : public PDFRemoveMetadataVisitor
+{
+public:
+    explicit PDFRemoveAssociatedFilesVisitor(const PDFObjectStorage* storage, std::atomic<PDFInteger>* counter) :
+        PDFRemoveMetadataVisitor(storage, counter, { "AF" })
+    {
+
+    }
+
+protected:
+    virtual bool isRemoved(const PDFInplaceOrMemoryString& key, const PDFObject& value) const override;
+
+private:
+    bool isFileSpecification(const PDFObject& object) const;
+};
+
+bool PDFRemoveAssociatedFilesVisitor::isRemoved(const PDFInplaceOrMemoryString& key, const PDFObject& value) const
+{
+    if (!PDFRemoveMetadataVisitor::isRemoved(key, value))
+    {
+        return false;
+    }
+
+    const PDFObject& object = m_storage->getObject(value);
+    if (object.isArray())
+    {
+        const PDFArray* array = object.getArray();
+        for (size_t i = 0, count = array->getCount(); i < count; ++i)
+        {
+            if (isFileSpecification(array->getItem(i)))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    return isFileSpecification(object);
+}
+
+bool PDFRemoveAssociatedFilesVisitor::isFileSpecification(const PDFObject& object) const
+{
+    const PDFDictionary* dictionary = m_storage->getDictionaryFromObject(object);
+    if (!dictionary)
+    {
+        return false;
+    }
+
+    const PDFObject& type = m_storage->getObject(dictionary->get("Type"));
+    return dictionary->hasKey("EF") || (type.isName() && type.getString() == "Filespec");
+}
+
+bool PDFRemoveMetadataVisitor::isRemoved(const PDFInplaceOrMemoryString& key, const PDFObject&) const
+{
+    return std::any_of(m_keys.cbegin(), m_keys.cend(), [&key](const QByteArray& removedKey) { return key == removedKey; });
+}
 
 void PDFRemoveMetadataVisitor::visitDictionary(const PDFDictionary* dictionary)
 {
@@ -581,7 +646,7 @@ void PDFRemoveMetadataVisitor::visitDictionary(const PDFDictionary* dictionary)
         dictionary->getValue(i).accept(this);
         Q_ASSERT(!m_objectStack.empty());
         const PDFInplaceOrMemoryString& key = dictionary->getKey(i);
-        if (std::none_of(m_keys.cbegin(), m_keys.cend(), [&key](const QByteArray& removedKey) { return key == removedKey; }))
+        if (!isRemoved(key, dictionary->getValue(i)))
         {
             entries.emplace_back(dictionary->getKey(i), m_objectStack.back());
         }
@@ -770,7 +835,7 @@ void PDFDocumentSanitizer::performSanitizeFileAttachments()
     {
         PDFObject namesObject = builder.getObject(catalogDictionary->get("Names"));
         const PDFDictionary* namesDictionary = builder.getDictionaryFromObject(namesObject);
-        if (namesDictionary->hasKey("EmbeddedFiles"))
+        if (namesDictionary && namesDictionary->hasKey("EmbeddedFiles"))
         {
             PDFDictionaryBuilder dictionaryCopy(*namesDictionary);
             dictionaryCopy.setEntry(PDFInplaceOrMemoryString("EmbeddedFiles"), PDFObject());
@@ -789,6 +854,38 @@ void PDFDocumentSanitizer::performSanitizeFileAttachments()
             Q_EMIT sanitizationProgress(tr("Embedded files were removed."));
         }
     }
+
+    // Files can be associated with any object (document, page, annotation...), then
+    // they are embedded in the document without the name tree
+    std::atomic<PDFInteger> counter = 0;
+
+    PDFObjectStorage::PDFObjects objects = m_storage.getObjects();
+    auto processEntry = [this, &counter](PDFObjectStorage::Entry& entry)
+    {
+        PDFRemoveAssociatedFilesVisitor visitor(&m_storage, &counter);
+        entry.object.accept(&visitor);
+        entry.object = visitor.getObject();
+    };
+
+    PDFExecutionPolicy::execute(PDFExecutionPolicy::Scope::Unknown, objects.begin(), objects.end(), processEntry);
+    if (counter > 0)
+    {
+        m_storage.setObjects(qMove(objects));
+        Q_EMIT sanitizationProgress(tr("Associated files removed: %1.").arg(counter.load()));
+    }
+
+    // Names and descriptions of the files of a portfolio
+    PDFDocumentBuilder collectionBuilder(m_storage, PDFVersion(2, 0));
+    const PDFDictionary* collectionCatalog = collectionBuilder.getDictionaryFromObject(collectionBuilder.getObjectByReference(collectionBuilder.getCatalogReference()));
+    if (collectionCatalog && collectionCatalog->hasKey("Collection"))
+    {
+        PDFDictionaryBuilder newCatalog(*collectionCatalog);
+        newCatalog.removeEntry("Collection");
+        collectionBuilder.setObject(collectionBuilder.getCatalogReference(), PDFObject::createDictionary(qMove(newCatalog)));
+        PDFDocument document = collectionBuilder.build();
+        m_storage = document.getStorage();
+        Q_EMIT sanitizationProgress(tr("Portfolio of the files was removed."));
+    }
 }
 
 void PDFDocumentSanitizer::performSanitizeEmbeddedSearchIndex()
@@ -802,7 +899,7 @@ void PDFDocumentSanitizer::performSanitizeEmbeddedSearchIndex()
     {
         PDFObject pieceInfoObject = builder.getObject(catalogDictionary->get("PieceInfo"));
         const PDFDictionary* pieceInfoDictionary = builder.getDictionaryFromObject(pieceInfoObject);
-        if (pieceInfoDictionary->hasKey("SearchIndex"))
+        if (pieceInfoDictionary && pieceInfoDictionary->hasKey("SearchIndex"))
         {
             PDFDictionaryBuilder dictionaryCopy(*pieceInfoDictionary);
             dictionaryCopy.setEntry(PDFInplaceOrMemoryString("SearchIndex"), PDFObject());
@@ -895,6 +992,7 @@ void PDFDocumentSanitizer::performSanitizeInvisibleText()
 
     PDFInvisibleTextSanitizerHelper::InvisibleTextSanitizationContext context;
     bool changed = false;
+    PDFInteger recognizedTextCount = 0;
 
     for (const PDFObjectReference& pageReference : pageReferences)
     {
@@ -928,6 +1026,23 @@ void PDFDocumentSanitizer::performSanitizeInvisibleText()
             }
         }
 
+        // The recognized text is stored also in the data of the page used for the corrections of the text
+        PDFDictionaryBuilder pieceInfo = PDFObjectUtils::copyDictionary(builder.getStorage(), pageDictionary->get("PieceInfo"));
+        if (pieceInfo.hasKey(PDFOCRTextLayerWriter::PIECE_INFO_KEY))
+        {
+            pieceInfo.removeEntry(PDFOCRTextLayerWriter::PIECE_INFO_KEY);
+            if (pieceInfo.getCount() > 0)
+            {
+                updatedPageDictionary.setEntry(PDFInplaceOrMemoryString("PieceInfo"), PDFObject::createDictionary(qMove(pieceInfo)));
+            }
+            else
+            {
+                updatedPageDictionary.removeEntry("PieceInfo");
+            }
+            ++recognizedTextCount;
+            pageChanged = true;
+        }
+
         if (pageChanged)
         {
             builder.setObject(pageReference, PDFObject::createDictionary(qMove(updatedPageDictionary)));
@@ -940,6 +1055,10 @@ void PDFDocumentSanitizer::performSanitizeInvisibleText()
         PDFDocument document = builder.build();
         m_storage = document.getStorage();
         Q_EMIT sanitizationProgress(tr("Invisible text content streams sanitized: %1.").arg(context.modifiedStreamCount));
+        if (recognizedTextCount > 0)
+        {
+            Q_EMIT sanitizationProgress(tr("Data of the recognized text removed from pages: %1.").arg(recognizedTextCount));
+        }
     }
 }
 
@@ -951,22 +1070,59 @@ void PDFDocumentSanitizer::removeAnnotations(const std::function<bool (const PDF
     std::vector<PDFObjectReference> pageReferences = builder.getPages();
     std::vector<std::pair<PDFObjectReference, PDFObjectReference>> annotationsToBeRemoved;
 
-    PDFDocumentDataLoaderDecorator loader(&m_storage);
     for (const PDFObjectReference pageReference : pageReferences)
     {
-        const PDFObject& pageObject = m_storage.getObjectByReference(pageReference);
-        const PDFDictionary* pageDictionary = m_storage.getDictionaryFromObject(pageObject);
+        const PDFObject pageObject = builder.getObjectByReference(pageReference);
+        const PDFDictionary* pageDictionary = builder.getDictionaryFromObject(pageObject);
 
         if (!pageDictionary)
         {
             continue;
         }
 
-        std::vector<PDFObjectReference> annotationReferences = loader.readReferenceArrayFromDictionary(pageDictionary, "Annots");
+        const PDFObject annotationsObject = builder.getObject(pageDictionary->get("Annots"));
+        if (!annotationsObject.isArray())
+        {
+            continue;
+        }
+
+        // Annotations can be written directly in the array, and items of a damaged document can
+        // refer to missing objects. No annotation can stay in the document because of that, so
+        // the array is changed to references to the existing annotations.
+        std::vector<PDFObjectReference> annotationReferences;
+        const PDFArray* annotationsArray = annotationsObject.getArray();
+        bool isArrayChanged = false;
+        for (size_t i = 0, count = annotationsArray->getCount(); i < count; ++i)
+        {
+            const PDFObject& item = annotationsArray->getItem(i);
+            if (!builder.getDictionaryFromObject(item))
+            {
+                isArrayChanged = true;
+                continue;
+            }
+
+            if (item.isReference())
+            {
+                annotationReferences.push_back(item.getReference());
+            }
+            else
+            {
+                annotationReferences.push_back(builder.addObject(item));
+                isArrayChanged = true;
+            }
+        }
+
+        if (isArrayChanged)
+        {
+            PDFDictionaryBuilder updatedPageDictionary(*pageDictionary);
+            updatedPageDictionary.setEntry(PDFInplaceOrMemoryString("Annots"), PDFObject::createArray(PDFArrayBuilder(PDFDocumentBuilder::createObjectsFromReferences(annotationReferences))));
+            builder.setObject(pageReference, PDFObject::createDictionary(qMove(updatedPageDictionary)));
+        }
+
         for (const PDFObjectReference& annotationReference : annotationReferences)
         {
-            PDFAnnotationPtr annotation = PDFAnnotation::parse(&m_storage, annotationReference);
-            if (filter(annotation.get()))
+            PDFAnnotationPtr annotation = PDFAnnotation::parse(builder.getStorage(), annotationReference);
+            if (annotation && filter(annotation.get()))
             {
                 annotationsToBeRemoved.emplace_back(pageReference, annotationReference);
             }

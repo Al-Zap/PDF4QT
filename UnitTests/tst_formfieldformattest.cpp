@@ -48,6 +48,8 @@ private slots:
     void test_special_format_data();
     void test_special_format();
     void test_special_keystroke();
+    void test_phone_keystroke_data();
+    void test_phone_keystroke();
     void test_print_mask();
     void test_unsupported_function();
     void test_string_escapes();
@@ -55,6 +57,7 @@ private slots:
     void test_action();
     void test_scan_date();
     void test_guess_date();
+    void test_two_digit_year();
 
 private:
     /// Returns committed text, or "<rejected>", if text is rejected
@@ -373,6 +376,35 @@ void FormFieldFormatTest::test_special_keystroke()
     QCOMPARE(commitText(emptyMask, QStringLiteral("anything")), QStringLiteral("anything"));
 }
 
+void FormFieldFormatTest::test_phone_keystroke_data()
+{
+    QTest::addColumn<QString>("number");
+    QTest::addColumn<bool>("isComplete");
+
+    for (const char* number : { "7175551234", "717-555-1234", "717.555.1234", "717 555 1234", "(717) 555-1234", "(717)555-1234", "5551234", "555-1234" })
+    {
+        QTest::newRow(number) << QString::fromLatin1(number) << true;
+    }
+    QTest::newRow("too short") << QStringLiteral("717-555") << false;
+}
+
+void FormFieldFormatTest::test_phone_keystroke()
+{
+    QFETCH(QString, number);
+    QFETCH(bool, isComplete);
+
+    // The number is typed character by character, each of them must be accepted
+    const PDFFormFieldFormat phone = PDFFormFieldFormat::parse(QStringLiteral("AFSpecial_Keystroke(2);"));
+    for (qsizetype i = 1; i <= number.size(); ++i)
+    {
+        QVERIFY2(phone.isKeystrokeAccepted(number.left(i)), qPrintable(number.left(i)));
+    }
+    QCOMPARE(commitText(phone, number), isComplete ? number : QStringLiteral("<rejected>"));
+
+    QVERIFY(!phone.isKeystrokeAccepted(number + QLatin1Char('x')));
+    QVERIFY(!phone.isKeystrokeAccepted(QStringLiteral("71755512345")));
+}
+
 void FormFieldFormatTest::test_print_mask()
 {
     QCOMPARE(PDFFormFieldFormat::printMask(QStringLiteral(">AAA-999"), QStringLiteral("ab1c23")), QStringLiteral("ABC-23"));
@@ -485,6 +517,17 @@ void FormFieldFormatTest::test_guess_date()
     QCOMPARE(parse("HH:MM:ss", "7 8 9"), QDateTime(QDate(currentYear, 1, 1), QTime(7, 8, 9)));
     QCOMPARE(parse("dd.mm.yyyy", "1.1.99999999999"), QDateTime());
     QCOMPARE(parse("HH:MM", "25 00"), QDateTime());
+}
+
+void FormFieldFormatTest::test_two_digit_year()
+{
+    // The same century as in Acrobat - years below 50 are in this century
+    for (const auto& [text, year] : { std::pair<const char*, int>{ "03/05/00", 2000 }, { "03/05/49", 2049 }, { "03/05/50", 1950 }, { "03/05/76", 1976 }, { "03/05/99", 1999 } })
+    {
+        const QDateTime expected(QDate(year, 3, 5), QTime(0, 0));
+        QCOMPARE(PDFFormFieldFormat::scanDate(QStringLiteral("mm/dd/yy"), QString::fromLatin1(text)).value_or(QDateTime()), expected);
+        QCOMPARE(PDFFormFieldFormat::parseDate(QStringLiteral("mm/dd/yyyy"), QString::fromLatin1(text)).value_or(QDateTime()), expected);
+    }
 }
 
 QTEST_APPLESS_MAIN(FormFieldFormatTest)

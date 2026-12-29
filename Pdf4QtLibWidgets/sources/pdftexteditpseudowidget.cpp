@@ -396,10 +396,22 @@ void PDFTextEditPseudowidget::setCursorPosition(int position, bool select)
     m_positionCursor = position;
 }
 
+QString PDFTextEditPseudowidget::getTextWithLineSeparators(QString text, bool isMultiline)
+{
+    if (isMultiline)
+    {
+        text.replace(QLatin1String("\r\n"), QLatin1String("\n"));
+        text.replace(QChar('\r'), QChar('\n'));
+        text.replace(QChar('\n'), QChar(QChar::LineSeparator));
+    }
+
+    return text;
+}
+
 void PDFTextEditPseudowidget::setText(const QString& text)
 {
     clearSelection();
-    m_editText = text;
+    m_editText = getTextWithLineSeparators(text, isMultiline());
     setCursorPosition(getPositionEnd(), false);
     updateTextLayout();
 }
@@ -414,6 +426,12 @@ void PDFTextEditPseudowidget::setAppearance(const PDFAnnotationDefaultAppearance
         // with a small margin, as in other PDF applications. Using the whole height
         // makes the text much larger, than the other applications show it.
         fontSize = qMax<qreal>(1.0, (rect.height() - 4.0) * 0.7);
+
+        if (isMultiline())
+        {
+            // Text of more lines is not enlarged with the height of the field
+            fontSize = qMin<qreal>(fontSize, 12.0);
+        }
     }
 
     QFont font(appearance.getFontName());
@@ -480,7 +498,9 @@ void PDFTextEditPseudowidget::performCopy()
 {
     if (isTextSelected() && !isPassword())
     {
-        QApplication::clipboard()->setText(getSelectedText(), QClipboard::Clipboard);
+        QString text = getSelectedText();
+        text.replace(QChar(QChar::LineSeparator), QChar('\n'));
+        QApplication::clipboard()->setText(text, QClipboard::Clipboard);
     }
 }
 
@@ -488,7 +508,7 @@ void PDFTextEditPseudowidget::performPaste()
 {
     // We always insert text, even if it is empty. Because we want
     // to erase selected text.
-    performInsertText(QApplication::clipboard()->text(QClipboard::Clipboard));
+    performInsertText(getTextWithLineSeparators(QApplication::clipboard()->text(QClipboard::Clipboard), isMultiline()));
 }
 
 void PDFTextEditPseudowidget::performClear()

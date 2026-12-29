@@ -31,6 +31,7 @@
 
 #include <QtTest>
 #include <QTimer>
+#include <QBuffer>
 #include <QAction>
 #include <QSpinBox>
 #include <QLineEdit>
@@ -70,6 +71,7 @@ private slots:
     void headerFooterSettings();
     void batesSettings();
     void watermarkSettings();
+    void watermarkImageFile();
     void pageSelection();
     void replaceIsOfferedForExistingStamps();
     void previewShowsStamp();
@@ -310,6 +312,67 @@ void PageStampDialogTest::watermarkSettings()
     const pdf::PDFPageStamper::Result result = dialog.apply();
     QVERIFY(result.isSuccess());
     QCOMPARE(pdf::PDFPageStamper::getStampedPageCount(result.document.data(), pdf::PDFPageStamper::Watermark), pdf::PDFInteger(5));
+}
+
+void PageStampDialogTest::watermarkImageFile()
+{
+    pdfviewer::PDFPageStampDialog dialog(pdfviewer::PDFPageStampDialog::Mode::Watermark, &m_document, 0, QString(), nullptr);
+    child<QRadioButton>(&dialog, "watermarkImageRadioButton")->setChecked(true);
+    QLineEdit* imageEdit = child<QLineEdit>(&dialog, "watermarkImageEdit");
+
+    // Photo of a phone: 40 x 20 pixels, turned by the EXIF orientation 6
+    QByteArray jpeg;
+    {
+        QImage photo(40, 20, QImage::Format_RGB32);
+        photo.fill(Qt::darkGreen);
+        QBuffer buffer(&jpeg);
+        QVERIFY(buffer.open(QIODevice::WriteOnly));
+        QVERIFY(photo.save(&buffer, "jpeg"));
+    }
+    const QByteArray exif("\xFF\xE1\x00\x22" "Exif\0\0MM\0\x2A\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0", 36);
+    jpeg.insert(2, exif);
+    const QString photoFileName = m_directory.filePath("phone.jpg");
+    QFile photoFile(photoFileName);
+    QVERIFY(photoFile.open(QIODevice::WriteOnly));
+    QCOMPARE(photoFile.write(jpeg), qint64(jpeg.size()));
+    photoFile.close();
+
+    imageEdit->setText(photoFileName);
+    Q_EMIT imageEdit->editingFinished();
+    QCOMPARE(dialog.getWatermarkSettings().image.size(), QSize(20, 40));
+
+    // A file, which can't be read, is named by the message
+    const QString brokenFileName = m_directory.filePath("broken logo.png");
+    QFile brokenFile(brokenFileName);
+    QVERIFY(brokenFile.open(QIODevice::WriteOnly));
+    brokenFile.write("this is not an image");
+    brokenFile.close();
+
+    imageEdit->setText(brokenFileName);
+    Q_EMIT imageEdit->editingFinished();
+    QVERIFY(dialog.getWatermarkSettings().image.isNull());
+
+    QString message;
+    handleNextModalWidget([&message](QWidget* widget)
+    {
+        if (QMessageBox* messageBox = qobject_cast<QMessageBox*>(widget))
+        {
+            message = messageBox->text();
+            messageBox->button(QMessageBox::Ok)->click();
+        }
+    });
+    dialog.accept();
+    QVERIFY2(message.contains("broken logo.png"), qPrintable(message));
+
+    // The image of a step of the batch has no file, it is kept
+    pdfviewer::PDFPageStampDialog batchDialog(pdfviewer::PDFPageStampDialog::Mode::Watermark, &m_document, 0, QString(), nullptr);
+    batchDialog.setBatchMode();
+    pdf::PDFWatermarkSettings settings;
+    settings.image = QImage(30, 10, QImage::Format_RGB32);
+    settings.image.fill(Qt::blue);
+    batchDialog.setWatermarkSettings(settings);
+    Q_EMIT child<QLineEdit>(&batchDialog, "watermarkImageEdit")->editingFinished();
+    QCOMPARE(batchDialog.getWatermarkSettings().image.size(), QSize(30, 10));
 }
 
 void PageStampDialogTest::pageSelection()

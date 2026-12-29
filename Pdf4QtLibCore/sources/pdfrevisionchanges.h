@@ -32,8 +32,10 @@
 #include <QRectF>
 #include <QDateTime>
 #include <QStringList>
+#include <QTransform>
 
 #include <cmath>
+#include <map>
 #include <vector>
 
 namespace pdf
@@ -238,8 +240,15 @@ public:
     /// if it was found.
     static bool removeBaseline(PDFDocumentBuilder* builder, const QString& id);
 
+    /// Moves the changed areas of all baselines with the drawings. The areas are in the page
+    /// coordinates, so they must follow the drawing, when a sheet is replaced again.
+    /// \param builder Builder
+    /// \param transforms Transformation of the drawing of each page
+    static void transformChangedAreas(PDFDocumentBuilder* builder, const std::map<PDFObjectReference, QTransform>& transforms);
+
     /// Compares the quantities. Rows are paired by the takeoff item, or by the label,
-    /// kind and unit. When \p bySheet is set, a row is created for each sheet,
+    /// kind and unit (also when only one of the takeoffs has the takeoff item, i.e. the
+    /// markups got the item after the baseline). When \p bySheet is set, a row is created for each sheet,
     /// otherwise the quantities of all sheets are summed.
     /// \param previous Quantities of the baseline
     /// \param current Current quantities

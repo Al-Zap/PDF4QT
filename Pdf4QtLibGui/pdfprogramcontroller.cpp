@@ -118,8 +118,6 @@
 #include <QPushButton>
 #include <QStandardPaths>
 #include <QComboBox>
-#include <QProgressDialog>
-#include <QEventLoop>
 #include <QTimer>
 #include <QClipboard>
 #include <QFile>
@@ -2503,17 +2501,6 @@ void PDFProgramController::onActionRenderToImagesTriggered()
     dialog.exec();
 }
 
-/// Cancellation of the export to Word from the progress dialog
-class PDFExportToWordOperationControl : public pdf::PDFOperationControl
-{
-public:
-    virtual bool isOperationCancelled() const override { return m_cancelled.load(); }
-    void cancel() { m_cancelled.store(true); }
-
-private:
-    std::atomic_bool m_cancelled = false;
-};
-
 void PDFProgramController::onActionExportToWordTriggered()
 {
     exportToOfficeFormat(OfficeExportFormat::Word);
@@ -2596,75 +2583,58 @@ void PDFProgramController::exportToOfficeFormat(OfficeExportFormat format)
     std::vector<pdf::PDFInteger> pageIndices(pageCount, 0);
     std::iota(pageIndices.begin(), pageIndices.end(), pdf::PDFInteger(0));
 
-    PDFExportToWordOperationControl operationControl;
-    std::atomic<size_t> processedPages = 0;
-    auto progressCallback = [&processedPages](size_t processed, size_t total) { Q_UNUSED(total); processedPages.store(processed); };
+    // The window can't be closed during the export (PDFLongOperation::isAnyRunning)
+    pdf::PDFLongOperation operation(m_mainWindow, title, progressText);
+    auto progressCallback = [&operation, writingText = tr("Writing the file...")](size_t processed, size_t total)
+    {
+        operation.setProgress(qint64(processed), qint64(total));
+        if (processed >= total)
+        {
+            // The package is compressed and written after the last page
+            operation.setLabelText(writingText);
+        }
+    };
 
     std::function<pdf::PDFOperationResult()> exportFunction;
     switch (format)
     {
         case OfficeExportFormat::Word:
-            exportFunction = [&operationControl, progressCallback, document, pageIndices, fileName]()
+            exportFunction = [&operation, progressCallback, document, pageIndices, fileName]()
             {
                 pdf::PDFDocxExporter exporter;
-                exporter.setOperationControl(&operationControl);
+                exporter.setOperationControl(&operation);
                 exporter.setProgressCallback(progressCallback);
                 return exporter.exportDocument(document.data(), pageIndices, fileName);
             };
             break;
 
         case OfficeExportFormat::Excel:
-            exportFunction = [&operationControl, progressCallback, document, pageIndices, fileName]()
+            exportFunction = [&operation, progressCallback, document, pageIndices, fileName]()
             {
                 pdf::PDFXlsxExporter exporter;
-                exporter.setOperationControl(&operationControl);
+                exporter.setOperationControl(&operation);
                 exporter.setProgressCallback(progressCallback);
                 return exporter.exportDocument(document.data(), pageIndices, fileName);
             };
             break;
 
         case OfficeExportFormat::PowerPoint:
-            exportFunction = [&operationControl, progressCallback, document, pageIndices, fileName]()
+            exportFunction = [&operation, progressCallback, document, pageIndices, fileName]()
             {
                 pdf::PDFPptxExporter exporter;
-                exporter.setOperationControl(&operationControl);
+                exporter.setOperationControl(&operation);
                 exporter.setProgressCallback(progressCallback);
                 return exporter.exportDocument(document.data(), pageIndices, fileName);
             };
             break;
     }
 
-    QProgressDialog progressDialog(progressText, tr("Cancel"), 0, int(pageCount), m_mainWindow);
-    progressDialog.setWindowTitle(title);
-    progressDialog.setWindowModality(Qt::WindowModal);
-    progressDialog.setMinimumDuration(500);
-    progressDialog.setValue(0);
-
-    QFutureWatcher<QString> watcher;
-    QEventLoop eventLoop;
-    QTimer timer;
-    timer.setInterval(100);
-
-    connect(&watcher, &QFutureWatcher<QString>::finished, &eventLoop, &QEventLoop::quit);
-    connect(&progressDialog, &QProgressDialog::canceled, &progressDialog, [&operationControl]() { operationControl.cancel(); });
-    connect(&timer, &QTimer::timeout, &progressDialog, [&progressDialog, &processedPages]() { progressDialog.setValue(int(processedPages.load())); });
-
-    watcher.setFuture(QtConcurrent::run([&exportFunction]() -> QString
-    {
-        pdf::PDFOperationResult result = exportFunction();
-        return result ? QString() : result.getErrorMessage();
-    }));
-
-    timer.start();
-    if (!watcher.isFinished())
-    {
-        eventLoop.exec();
-    }
-    timer.stop();
-    progressDialog.reset();
-
-    const QString errorMessage = watcher.result();
-    if (operationControl.isOperationCancelled())
+    QString errorMessage;
+    if (!operation.run([&exportFunction, &errorMessage]()
+        {
+            const pdf::PDFOperationResult result = exportFunction();
+            errorMessage = result ? QString() : result.getErrorMessage();
+        }))
     {
         return;
     }
@@ -3370,7 +3340,16 @@ void PDFProgramController::onActionCompareDocumentsTriggered()
     }
 
     const pdf::PDFVisualCompareResult& result = dialog.getResult();
-    const QString message = tr("Comparison finished: %1 changes on %2 of %3 compared pages.").arg(result.getChangeCount()).arg(result.getChangedPageCount()).arg(result.pages.size());
+    const size_t failedPageCount = result.getFailedPageCount();
+    QString message = tr("Comparison finished: %1 changes on %2 of %3 compared pages.").arg(result.getChangeCount()).arg(result.getChangedPageCount()).arg(result.pages.size() - failedPageCount);
+    if (failedPageCount > 0)
+    {
+        message += QStringLiteral(" ") + tr("%n page(s) could not be compared, see the report.", nullptr, int(failedPageCount));
+    }
+    if (const size_t differentSizeCount = result.getDifferentSizePageCount())
+    {
+        message += QStringLiteral(" ") + tr("%n page(s) have another size, the drawing outside of the new page is not compared.", nullptr, int(differentSizeCount));
+    }
     m_mainWindowInterface->setStatusBarMessage(message, 10000);
 
     if (dialog.isOpenReportRequested())
@@ -3416,6 +3395,7 @@ void PDFProgramController::onActionRevisionChangesTriggered()
         const QString title = !m_fileInfo.fileName.isEmpty() ? m_fileInfo.fileName : QFileInfo(m_fileInfo.originalFileName).fileName();
         m_revisionChangesDialog = new PDFRevisionChangesDialog(m_pdfWidget->getDrawWidgetProxy(), title, m_mainWindow);
         m_revisionChangesDialog->setAttribute(Qt::WA_DeleteOnClose);
+        m_revisionChangesDialog->setOutputFileCheck([this](const QString& fileName, bool isReplaceConfirmed, QWidget* parent) { return checkOutputFile(fileName, isReplaceConfirmed, parent); });
         connect(m_revisionChangesDialog, &PDFRevisionChangesDialog::documentModified, this, &PDFProgramController::onDocumentModified);
         m_revisionChangesDialog->setDocument(m_pdfDocument.data());
     }
