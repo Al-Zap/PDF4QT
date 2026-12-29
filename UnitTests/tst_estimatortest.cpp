@@ -109,11 +109,18 @@ private slots:
     void bidLog();
     void bidLogKeepsAmountOfUnreadPlans();
     void largeJobBenchmark();
+    void undoOfJobChanges();
+    void newAndClosedJob();
+    void plansDroppedOnOpenJob();
+    void plansWithoutTakeoff();
+    void otherAssemblyPicked();
     void screenshot();
 
 private:
     QString writeJobDocument(const QString& fileName, int count, const pdf::PDFEstimateWorksheet& worksheet);
     void installStartFunction();
+    /// Clicks the button of the next message box with the text, returns the object name of the box in the parameter
+    void answerMessageBox(const QString& buttonText, QString& shownText);
     std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> createEstimator();
 
     QTemporaryDir m_directory;
@@ -212,6 +219,32 @@ std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> EstimatorTest::createEstimato
     window->resize(1200, 800);
     window->show();
     return window;
+}
+
+void EstimatorTest::answerMessageBox(const QString& buttonText, QString& shownText)
+{
+    shownText.clear();
+    QTimer::singleShot(0, this, [buttonText, &shownText]()
+    {
+        QMessageBox* messageBox = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        if (!messageBox)
+        {
+            return;
+        }
+
+        shownText = messageBox->text();
+        const QList<QAbstractButton*> buttons = messageBox->buttons();
+        auto it = std::find_if(buttons.cbegin(), buttons.cend(), [&buttonText](const QAbstractButton* button) { return button->text().remove(QLatin1Char('&')) == buttonText; });
+        if (it != buttons.cend())
+        {
+            (*it)->click();
+        }
+        else
+        {
+            shownText = QStringLiteral("button not found");
+            messageBox->reject();
+        }
+    });
 }
 
 void EstimatorTest::sharedDataDirectory()
@@ -2035,6 +2068,298 @@ void EstimatorTest::largeJobBenchmark()
     measure("Inputs of the check", [&]() { planSetWidget->getQuoteCheckInputs(); });
     measure("Load the price library", [&]() { pdf::PDFEstimateLibrary::load(libraryFileName); });
     measure("Save the job", [&]() { window->saveJob(false); });
+}
+
+void EstimatorTest::undoOfJobChanges()
+{
+    QDir(m_directory.path()).mkpath("undo");
+    const QString first = writeJobDocument(m_directory.filePath("undo/e-101.pdf"), 2, pdf::PDFEstimateWorksheet());
+    const QString second = writeJobDocument(m_directory.filePath("undo/e-102.pdf"), 4, pdf::PDFEstimateWorksheet());
+    std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> window = createEstimator();
+    QVERIFY(window->createJob({ first, second }));
+    pdfviewer::PDFPlanSetWidget* planSetWidget = window->getPlanSetWidget();
+    planSetWidget->waitForBackgroundWork();
+    window->updateEstimate();
+    const pdf::PDFReal total = window->getEstimate().total;
+    QVERIFY(total > 0.0);
+
+    QAction* undoAction = window->findChild<QAction*>("actionEstimatorUndo");
+    QAction* redoAction = window->findChild<QAction*>("actionEstimatorRedo");
+    QVERIFY(undoAction && redoAction);
+    QVERIFY(!undoAction->isEnabled());
+    QVERIFY(!redoAction->isEnabled());
+
+    // Job details
+    pdf::PDFPlanSetJob job = planSetWidget->getJob();
+    job.worksheet.job.client = "Keystone Builders";
+    planSetWidget->setJob(job);
+    QVERIFY(undoAction->isEnabled());
+    QVERIFY(undoAction->text().contains("Job Details"));
+
+    // A plan removed only after the question, Cancel is the default button
+    QTreeWidget* sheetsTree = planSetWidget->findChild<QTreeWidget*>("planSetSheetsTree");
+    QAction* removeAction = planSetWidget->findChild<QAction*>("actionPlanSetRemove");
+    QVERIFY(sheetsTree && removeAction);
+    QCOMPARE(sheetsTree->topLevelItemCount(), 2);
+    sheetsTree->clearSelection();
+    sheetsTree->setCurrentItem(sheetsTree->topLevelItem(1));
+    QString question;
+    answerMessageBox("Cancel", question);
+    removeAction->trigger();
+    QVERIFY2(question.contains("e-102"), qPrintable(question));
+    QCOMPARE(planSetWidget->getPlanSet().getFileCount(), size_t(2));
+    answerMessageBox("Remove", question);
+    removeAction->trigger();
+    planSetWidget->waitForBackgroundWork();
+    window->updateEstimate();
+    QCOMPARE(planSetWidget->getPlanSet().getFileCount(), size_t(1));
+    QVERIFY(window->getEstimate().total < total);
+
+    // Saved with the plan missing, then the plan is taken back into the saved job
+    const QString setFileName = m_directory.filePath("undo/job.pdf4qtset");
+    QVERIFY(planSetWidget->savePlanSet(setFileName, nullptr));
+    QVERIFY(!planSetWidget->isModified());
+    undoAction->trigger();
+    planSetWidget->waitForBackgroundWork();
+    window->updateEstimate();
+    QCOMPARE(planSetWidget->getPlanSet().getFileCount(), size_t(2));
+    QCOMPARE(window->getEstimate().total, total);
+    QCOMPARE(planSetWidget->getJob().worksheet.job.client, QString("Keystone Builders"));
+    QVERIFY(pdf::PDFPlanSet::isSameFile(planSetWidget->getPlanSet().getFileName(), setFileName));
+    QVERIFY(planSetWidget->isModified());
+
+    // Redo gives the saved job, so it is not modified
+    redoAction->trigger();
+    planSetWidget->waitForBackgroundWork();
+    QCOMPARE(planSetWidget->getPlanSet().getFileCount(), size_t(1));
+    QVERIFY(!planSetWidget->isModified());
+    QVERIFY(!redoAction->isEnabled());
+
+    // Back to the start, the job details too
+    undoAction->trigger();
+    undoAction->trigger();
+    planSetWidget->waitForBackgroundWork();
+    QVERIFY(!undoAction->isEnabled());
+    QVERIFY(planSetWidget->getJob().worksheet.job.client.isEmpty());
+    QCOMPARE(planSetWidget->getPlanSet().getFileCount(), size_t(2));
+
+    // A new change drops the undone ones
+    job = planSetWidget->getJob();
+    job.worksheet.job.client = "Benchmark";
+    planSetWidget->setJob(job);
+    QVERIFY(!redoAction->isEnabled());
+
+    // All plans removed: the job details are not dropped without a question
+    sheetsTree->topLevelItem(0)->setSelected(true);
+    sheetsTree->topLevelItem(1)->setSelected(true);
+    answerMessageBox("Remove", question);
+    removeAction->trigger();
+    planSetWidget->waitForBackgroundWork();
+    QCOMPARE(planSetWidget->getPlanSet().getFileCount(), size_t(0));
+    answerMessageBox("Cancel", question);
+    QVERIFY(!window->closeJob());
+    QVERIFY2(question.contains("All plans were removed"), qPrintable(question));
+    undoAction->trigger();
+    planSetWidget->waitForBackgroundWork();
+    QCOMPARE(planSetWidget->getPlanSet().getFileCount(), size_t(2));
+}
+
+void EstimatorTest::newAndClosedJob()
+{
+    QDir(m_directory.path()).mkpath("new-job");
+    const QString first = writeJobDocument(m_directory.filePath("new-job/e-101.pdf"), 2, pdf::PDFEstimateWorksheet());
+    const QString second = writeJobDocument(m_directory.filePath("new-job/e-102.pdf"), 4, pdf::PDFEstimateWorksheet());
+    std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> window = createEstimator();
+    pdfviewer::PDFPlanSetWidget* planSetWidget = window->getPlanSetWidget();
+
+    // Without a job there is nothing to save, price or send
+    const QStringList jobActions = { "actionEstimatorSave", "actionEstimatorSaveAs", "actionEstimatorReload", "actionEstimatorWorksheet", "actionEstimatorProposal",
+                                     "actionEstimatorCheckQuote", "actionEstimatorReports", "actionEstimatorExportXlsx", "actionEstimatorClose" };
+    for (const QString& name : jobActions)
+    {
+        QAction* action = window->findChild<QAction*>(name);
+        QVERIFY2(action, qPrintable(name));
+        QVERIFY2(!action->isEnabled(), qPrintable(name));
+    }
+    QVERIFY(window->findChild<QAction*>("actionEstimatorNew")->isEnabled());
+    QVERIFY(window->findChild<QAction*>("actionEstimatorPriceLibrary")->isEnabled());
+
+    // The menu of the plan sets of the editor would save and open jobs around the window
+    QVERIFY(!planSetWidget->findChild<QAction*>("actionPlanSetReplaceSheets")->isVisible());
+
+    QVERIFY(!window->createJob({ m_directory.filePath("new-job/missing.pdf") }));
+    QVERIFY(window->createJob({ first, second }));
+    planSetWidget->waitForBackgroundWork();
+    QCOMPARE(planSetWidget->getPlanSet().getFileCount(), size_t(2));
+    for (const QString& name : jobActions)
+    {
+        QVERIFY2(window->findChild<QAction*>(name)->isEnabled(), qPrintable(name));
+    }
+
+    // A new job is named by its first plan, and it is not lost without a question
+    QVERIFY2(window->windowTitle().startsWith("e-101"), qPrintable(window->windowTitle()));
+    QVERIFY(planSetWidget->isModified());
+    QString question;
+    answerMessageBox("Cancel", question);
+    QVERIFY(!window->closeJob());
+    QVERIFY2(question.contains("has not been saved yet"), qPrintable(question));
+    QCOMPARE(planSetWidget->getPlanSet().getFileCount(), size_t(2));
+
+    // Closed job: the start page
+    QVERIFY(planSetWidget->savePlanSet(m_directory.filePath("new-job/job.pdf4qtset"), nullptr));
+    QVERIFY(window->closeJob());
+    QVERIFY(planSetWidget->getPlanSet().isEmpty());
+    QVERIFY(planSetWidget->getPlanSet().getFileName().isEmpty());
+    QVERIFY(window->windowTitle().startsWith("No Job"));
+    QVERIFY(window->getRecentJobsList()->isVisibleTo(window.get()));
+    QVERIFY(!window->findChild<QAction*>("actionEstimatorClose")->isEnabled());
+}
+
+void EstimatorTest::plansDroppedOnOpenJob()
+{
+    QDir(m_directory.path()).mkpath("drop");
+    const QString first = writeJobDocument(m_directory.filePath("drop/e-101.pdf"), 2, pdf::PDFEstimateWorksheet());
+    const QString second = writeJobDocument(m_directory.filePath("drop/e-102.pdf"), 4, pdf::PDFEstimateWorksheet());
+    std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> window = createEstimator();
+    pdfviewer::PDFPlanSetWidget* planSetWidget = window->getPlanSetWidget();
+    window->dropFiles({ first });
+    planSetWidget->waitForBackgroundWork();
+    QCOMPARE(planSetWidget->getPlanSet().getFileCount(), size_t(1));
+
+    // An addendum dropped on the open job does not replace the job
+    QString question;
+    answerMessageBox("Cancel", question);
+    window->dropFiles({ second });
+    QVERIFY2(question.contains("e-102.pdf"), qPrintable(question));
+    QCOMPARE(planSetWidget->getPlanSet().getFileCount(), size_t(1));
+
+    answerMessageBox("Add to This Job", question);
+    window->dropFiles({ second });
+    planSetWidget->waitForBackgroundWork();
+    QCOMPARE(planSetWidget->getPlanSet().getFileCount(), size_t(2));
+    QCOMPARE(planSetWidget->getMarkups().size(), size_t(6));
+    window->undo();
+    planSetWidget->waitForBackgroundWork();
+    QCOMPARE(planSetWidget->getPlanSet().getFileCount(), size_t(1));
+
+    answerMessageBox("Open as Another Job", question);
+    window->dropFiles({ second });
+    planSetWidget->waitForBackgroundWork();
+    QCOMPARE(planSetWidget->getPlanSet().getFileCount(), size_t(1));
+    QVERIFY(pdf::PDFPlanSet::isSameFile(planSetWidget->getPlanSet().getFiles().front().fileName, second));
+}
+
+void EstimatorTest::plansWithoutTakeoff()
+{
+    QDir(m_directory.path()).mkpath("no-takeoff");
+    pdf::PDFDocumentBuilder builder;
+    builder.appendPage(QRectF(0, 0, 1224, 792));
+    pdf::PDFDocument document = builder.build();
+    const QString fileName = m_directory.filePath("no-takeoff/details.pdf");
+    pdf::PDFDocumentWriter writer(nullptr);
+    QVERIFY(writer.write(fileName, &document, false));
+
+    // Nothing is counted, the guide leads to the editor
+    std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> window = createEstimator();
+    QVERIFY(window->openFile(fileName));
+    window->getPlanSetWidget()->waitForBackgroundWork();
+    window->updateEstimate();
+    QPushButton* editorButton = window->getGuideEditorButton();
+    QVERIFY(editorButton->isVisibleTo(window.get()));
+    editorButton->click();
+    QCOMPARE(m_started.size(), size_t(1));
+    QVERIFY(m_started.front().first.contains("Pdf4QtEditor"));
+
+    // ... and disappears with the takeoff
+    QTest::qWait(1100); // the modification time must differ
+    QVERIFY(!writeJobDocument(fileName, 2, pdf::PDFEstimateWorksheet()).isEmpty());
+    QTRY_COMPARE_WITH_TIMEOUT(window->getPlanSetWidget()->getMarkups().size(), size_t(2), 15000);
+    QTRY_VERIFY_WITH_TIMEOUT(!editorButton->isVisibleTo(window.get()), 5000);
+
+    // The change of the amount is told
+    QTRY_VERIFY2_WITH_TIMEOUT(window->statusBar()->currentMessage().contains("it was $0.00"), qPrintable(window->statusBar()->currentMessage()), 5000);
+}
+
+void EstimatorTest::otherAssemblyPicked()
+{
+    // The label of the takeoff was given to a wrong assembly by mistake
+    QDir(m_directory.path()).mkpath("other-assembly");
+    pdf::PDFDocumentBuilder builder;
+    const pdf::PDFObjectReference page = builder.appendPage(QRectF(0, 0, 1224, 792));
+    for (int i = 0; i < 3; ++i)
+    {
+        const pdf::PDFObjectReference marker = builder.createAnnotationCircle(page, QRectF(300 + 30 * i, 300, 10, 10), 1.0, Qt::yellow, Qt::black, "Alice", "Type A", "Type A");
+        pdf::PDFObjectFactory factory;
+        factory.beginDictionary();
+        factory.beginDictionaryItem("PDF4QT_FixtureType");
+        factory << QString("Type A");
+        factory.endDictionaryItem();
+        factory.endDictionary();
+        builder.mergeTo(marker, factory.takeObject());
+    }
+    pdf::PDFDocument document = builder.build();
+    const QString fileName = m_directory.filePath("other-assembly/plan.pdf");
+    pdf::PDFDocumentWriter writer(nullptr);
+    QVERIFY(writer.write(fileName, &document, false));
+
+    pdf::PDFEstimateLibrary library = m_estimateLibrary;
+    const pdf::PDFAssembly* wrongAssembly = library.findAssembliesByName("WP1").front();
+    const pdf::PDFAssembly* rightAssembly = library.findAssembliesByName("SL1").front();
+    const QString wrongId = wrongAssembly->id;
+    const QString rightId = rightAssembly->id;
+    QVERIFY(library.addAlias(wrongId, "Type A"));
+    const QString libraryFileName = m_directory.filePath("other-assembly/estimate-library.json");
+    QVERIFY(pdf::PDFEstimateLibrary::save(library, libraryFileName));
+
+    std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> window = createEstimator();
+    window->setEstimateLibraryFileName(libraryFileName);
+    QVERIFY(window->openFile(fileName));
+    window->getPlanSetWidget()->waitForBackgroundWork();
+    window->updateEstimate();
+    QVERIFY(!window->getEstimate().lines.empty());
+    pdf::PDFEstimateLine line = window->getEstimate().lines.front();
+    QCOMPARE(line.assemblyId, wrongId);
+    QVERIFY(window->canPickOtherAssembly(line));
+
+    QString quantity;
+    QString preselected;
+    auto pick = [&](const QString& assemblyId, bool accept)
+    {
+        QTimer::singleShot(0, this, [&quantity, &preselected, assemblyId, accept]()
+        {
+            if (pdfviewer::PDFPriceTakeoffDialog* dialog = qobject_cast<pdfviewer::PDFPriceTakeoffDialog*>(QApplication::activeModalWidget()))
+            {
+                quantity = dialog->getTable()->item(0, 1)->text();
+                preselected = dialog->getAssembly(0);
+                dialog->setAssembly(0, assemblyId);
+                accept ? dialog->accept() : dialog->reject();
+            }
+        });
+        window->pickOtherAssembly(line);
+    };
+
+    // Cancelled: nothing is changed
+    pick(rightId, false);
+    QCOMPARE(preselected, wrongId);
+    QVERIFY2(quantity.startsWith("3"), qPrintable(quantity));
+    QCOMPARE(window->getEstimate().lines.front().assemblyId, wrongId);
+
+    pick(rightId, true);
+    QCOMPARE(window->getEstimate().lines.front().assemblyId, rightId);
+    const pdf::PDFEstimateLibrary changed = pdf::PDFEstimateLibrary::load(libraryFileName);
+    QCOMPARE(changed.findAssembliesByName("Type A").size(), size_t(1));
+    QVERIFY(!changed.findAssembly(wrongId)->matchesLabel("Type A"));
+
+    // No price: the row waits for its price again
+    line = window->getEstimate().lines.front();
+    pick(QString(), true);
+    QCOMPARE(window->getEstimate().unpricedCount, 1);
+    QVERIFY(pdf::PDFEstimateLibrary::load(libraryFileName).findAssembliesByName("Type A").empty());
+
+    // A row priced by the name of the assembly has nothing to change
+    pdf::PDFEstimateLine namedLine = line;
+    namedLine.takeoffLabel = "SL1";
+    QVERIFY(!window->canPickOtherAssembly(namedLine));
 }
 
 void EstimatorTest::screenshot()
