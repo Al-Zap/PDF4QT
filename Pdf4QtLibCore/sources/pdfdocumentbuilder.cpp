@@ -498,7 +498,14 @@ PDFObjectFactory& PDFObjectFactory::operator<<(const PDFDestination& destination
 
     if (destination.isNamedDestination())
     {
-        *this << WrapName(destination.getName());
+        if (destination.isNameObject())
+        {
+            *this << WrapName(destination.getName());
+        }
+        else
+        {
+            *this << WrapString(destination.getName());
+        }
     }
     else
     {
@@ -2923,6 +2930,13 @@ PDFObjectReference PDFDocumentBuilder::createOutlineItem(const PDFOutlineItem* r
             objectBuilder.endDictionaryItem();
             objectBuilder.endDictionary();
 
+            objectBuilder.endDictionaryItem();
+        }
+        if (!actionGoTo && !actionGoToDp && root->getActionObject().isDictionary())
+        {
+            // Other actions (web link, another file, script...) are kept as they are
+            objectBuilder.beginDictionaryItem("A");
+            objectBuilder << root->getActionObject();
             objectBuilder.endDictionaryItem();
         }
 

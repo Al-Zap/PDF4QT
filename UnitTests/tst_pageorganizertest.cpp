@@ -64,6 +64,7 @@ private slots:
     void insertDocumentKeepsDocumentInformation();
     void removedPagesAreNotKept();
     void outlineWithNamedDestinationsSurvivesDelete();
+    void outlineKeepsActionsAndNameTypes();
     void extractedDocumentHasOnlyItsFields();
     void pageLabelsFollowPages();
     void realDocument();
@@ -931,6 +932,102 @@ void PageOrganizerTest::outlineWithNamedDestinationsSurvivesDelete()
     QVERIFY(PDFPageOrganizer::deletePages(&deleted, { 1 }));
     QCOMPARE(getTopLevelOutlineTitles(deleted), QStringList({ "Page 0" }));
     QCOMPARE(getNamedDestinationPageWidths(deleted), (std::map<QByteArray, int>{ { "destination0", 100 } }));
+}
+
+void PageOrganizerTest::outlineKeepsActionsAndNameTypes()
+{
+    auto createDocumentWithOutline = [](const RichDocument& description)
+    {
+        PDFDocument document = createRichDocument(description);
+        PDFDocumentBuilder builder(&document);
+
+        // Outline written directly: web link, another file, script and two named destinations
+        auto createAction = [](const char* type, const char* key, PDFObject value)
+        {
+            PDFDictionaryBuilder dictionary;
+            dictionary.setEntry(PDFInplaceOrMemoryString("S"), PDFObject::createName(type));
+            dictionary.setEntry(PDFInplaceOrMemoryString(key), std::move(value));
+            return PDFObject::createDictionary(std::move(dictionary));
+        };
+        std::vector<std::tuple<const char*, const char*, PDFObject>> items;
+        items.emplace_back("Web", "A", createAction("URI", "URI", PDFObject::createString("https://example.com/")));
+        items.emplace_back("File", "A", PDFObject::createReference(builder.addObject(createAction("Launch", "F", PDFObject::createString("other.pdf")))));
+        items.emplace_back("Script", "A", createAction("JavaScript", "JS", PDFObject::createString("app.beep(0);")));
+        items.emplace_back("String", "Dest", PDFObject::createString("destination0"));
+        items.emplace_back("Name", "Dest", PDFObject::createName("destination1"));
+
+        std::vector<PDFObjectReference> references;
+        for (size_t i = 0; i < items.size(); ++i)
+        {
+            references.push_back(builder.addObject(PDFObject()));
+        }
+        for (size_t i = 0; i < items.size(); ++i)
+        {
+            PDFDictionaryBuilder item;
+            item.setEntry(PDFInplaceOrMemoryString("Title"), PDFObject::createString(std::get<0>(items[i])));
+            item.setEntry(PDFInplaceOrMemoryString(std::get<1>(items[i])), PDFObject(std::get<2>(items[i])));
+            if (i + 1 < items.size())
+            {
+                item.setEntry(PDFInplaceOrMemoryString("Next"), PDFObject::createReference(references[i + 1]));
+            }
+            builder.setObject(references[i], PDFObject::createDictionary(std::move(item)));
+        }
+
+        PDFDictionaryBuilder root;
+        root.setEntry(PDFInplaceOrMemoryString("First"), PDFObject::createReference(references.front()));
+        root.setEntry(PDFInplaceOrMemoryString("Last"), PDFObject::createReference(references.back()));
+        const PDFObjectReference rootReference = builder.addObject(PDFObject::createDictionary(std::move(root)));
+        PDFDictionaryBuilder catalog;
+        catalog.setEntry(PDFInplaceOrMemoryString("Outlines"), PDFObject::createReference(rootReference));
+        builder.mergeTo(builder.getCatalogReference(), PDFObject::createDictionary(std::move(catalog)));
+        return read(write(builder.build()));
+    };
+
+    // Returns the item of the outline as it is written in the document
+    auto getOutlineItem = [](const PDFDocument& document, const QByteArray& title) -> PDFDictionaryBuilder
+    {
+        for (const PDFObjectStorage::Entry& entry : document.getStorage().getObjects())
+        {
+            const PDFDictionary* dictionary = entry.object.isDictionary() ? entry.object.getDictionary() : nullptr;
+            if (dictionary && dictionary->hasKey("Parent") && document.getObject(dictionary->get("Title")).isString() && document.getObject(dictionary->get("Title")).getString() == title)
+            {
+                return PDFDictionaryBuilder(*dictionary);
+            }
+        }
+        return PDFDictionaryBuilder();
+    };
+
+    auto checkActions = [&](const PDFDocument& document)
+    {
+        for (const auto& [title, key, value] : { std::make_tuple("Web", "URI", "https://example.com/"), std::make_tuple("File", "F", "other.pdf"), std::make_tuple("Script", "JS", "app.beep(0);") })
+        {
+            const PDFDictionaryBuilder item = getOutlineItem(document, title);
+            const PDFDictionary* action = document.getDictionaryFromObject(item.getDictionary()->get("A"));
+            QVERIFY2(action, title);
+            QCOMPARE(document.getObject(action->get(key)).getString(), QByteArray(value));
+        }
+    };
+
+    RichDocument description;
+    description.pageCount = 3;
+    description.namedDestinations = { { "destination0", 0 }, { "destination1", 1 } };
+    const PDFDocument document = createDocumentWithOutline(description);
+
+    // A page is removed
+    PDFDocument deleted = document;
+    QVERIFY(PDFPageOrganizer::deletePages(&deleted, { 2 }));
+    deleted = read(write(deleted));
+    QCOMPARE(getTopLevelOutlineTitles(deleted), QStringList({ "Web", "File", "Script", "String", "Name" }));
+    checkActions(deleted);
+    QVERIFY(getOutlineItem(deleted, "String").getDictionary()->get("Dest").isString());
+    QVERIFY(getOutlineItem(deleted, "Name").getDictionary()->get("Dest").isName());
+
+    // The document is inserted into another document
+    PDFDocument target = createDocument(2, 700);
+    QVERIFY(PDFPageOrganizer::insertDocument(&target, &document, 1));
+    target = read(write(target));
+    QCOMPARE(getTopLevelOutlineTitles(target), QStringList({ "Web", "File", "Script", "String", "Name" }));
+    checkActions(target);
 }
 
 void PageOrganizerTest::extractedDocumentHasOnlyItsFields()
