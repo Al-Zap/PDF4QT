@@ -37,6 +37,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <set>
 
 namespace pdf
 {
@@ -76,6 +77,27 @@ public:
         line.lastPriceDate = item.priceDate;
         line.placeholder = item.placeholder;
         return line;
+    }
+
+    /// Returns the material item of the library with the name and the unit, or nullptr, if there is
+    /// none or more of them. A line typed in the job details, or added there from the price library,
+    /// has the name of the item only.
+    static const PDFCostItem* findItemByName(const PDFEstimateLibrary& library, const QString& name, const QString& unit)
+    {
+        const PDFCostItem* result = nullptr;
+        const QString nameKey = getKey(name);
+        for (const PDFCostItem& item : library.items)
+        {
+            if (item.category == PDFCostCategory::Material && getKey(item.name) == nameKey && getKey(item.unit) == getKey(unit))
+            {
+                if (result)
+                {
+                    return nullptr;
+                }
+                result = &item;
+            }
+        }
+        return nameKey.isEmpty() ? nullptr : result;
     }
 
     /// Sorts the lines in the natural order of their descriptions
@@ -169,9 +191,19 @@ PDFRequestForQuoteLines PDFRequestForQuote::createLines(const PDFWorksheetResult
     PDFRequestForQuoteLines lines;
     std::map<QString, size_t> indices;
 
+    // Lines of a deduct alternate are the work, which is left out, nothing is bought for them
+    std::set<QString> deductAlternateIds;
+    for (const PDFWorksheetResult::AlternateTotal& alternateTotal : bid.alternates)
+    {
+        if (alternateTotal.alternate.deduct)
+        {
+            deductAlternateIds.insert(alternateTotal.alternate.id);
+        }
+    }
+
     for (const PDFWorksheetRow& row : bid.rows)
     {
-        if (!row.isInBid() || row.rule || row.category != PDFCostCategory::Material || !(row.quantity > 0.0))
+        if (!row.isInBid() || row.rule || row.category != PDFCostCategory::Material || !(row.quantity > 0.0) || deductAlternateIds.count(row.alternateId))
         {
             continue;
         }
@@ -180,6 +212,10 @@ PDFRequestForQuoteLines PDFRequestForQuote::createLines(const PDFWorksheetResult
         if (row.estimateLineIndex >= 0 && row.estimateLineIndex < int(estimate.lines.size()))
         {
             item = library.findItem(estimate.lines[row.estimateLineIndex].itemId);
+        }
+        if (!item)
+        {
+            item = PDFRequestForQuoteHelper::findItemByName(library, row.description, row.unit);
         }
 
         if (item)
@@ -217,7 +253,13 @@ PDFRequestForQuoteLines PDFRequestForQuote::createLines(const PDFEstimate& estim
             continue;
         }
 
-        if (const PDFCostItem* item = library.findItem(estimateLine.itemId))
+        const PDFCostItem* item = library.findItem(estimateLine.itemId);
+        if (!item)
+        {
+            item = PDFRequestForQuoteHelper::findItemByName(library, estimateLine.itemName, estimateLine.unit);
+        }
+
+        if (item)
         {
             PDFRequestForQuoteHelper::addQuantity(lines, indices, QStringLiteral("item:") + item->id, estimateLine.quantity, [item]() { return PDFRequestForQuoteHelper::createItemLine(*item); });
         }
@@ -287,7 +329,7 @@ PDFReal PDFRequestForQuote::getQuantity(const PDFRequestForQuoteLine& line, cons
     }
 
     // 12.0000001 pieces computed from the lengths are 12 pieces, not 13
-    return std::ceil(line.quantity - 1e-6);
+    return qMax(0.0, std::ceil(line.quantity - 1e-6));
 }
 
 QString PDFRequestForQuote::formatQuantity(PDFReal quantity)
@@ -555,7 +597,7 @@ QByteArray PDFRequestForQuote::createXlsx(const PDFRequestForQuoteLines& lines, 
         row.push_back(Cell::createText(line.description));
         row.push_back(Cell::createNumber(quantity, isWhole ? PDFXlsxWorkbook::StyleInteger : PDFXlsxWorkbook::StyleNumber));
         row.push_back(Cell::createText(line.unit));
-        row.push_back(Cell{ Cell::Type::Empty, QString(), 0.0, PDFXlsxWorkbook::StyleCurrency });
+        row.push_back(Cell{ Cell::Type::Empty, QString(), 0.0, PDFXlsxWorkbook::StyleUnitPrice });
         row.push_back(Cell::createFormula(QString("D%1*F%1").arg(rowName), 0.0, PDFXlsxWorkbook::StyleCurrency));
         rows.push_back(row);
     }

@@ -37,7 +37,7 @@
 #include <QUrlQuery>
 #include <QBoxLayout>
 #include <QClipboard>
-#include <QFileDialog>
+#include <QFileInfo>
 #include <QFormLayout>
 #include <QHeaderView>
 #include <QMessageBox>
@@ -103,6 +103,7 @@ PDFRequestForQuoteDialog::PDFRequestForQuoteDialog(const pdf::PDFRequestForQuote
     m_needsPriceCheckBox(new QCheckBox(tr("Only items without a current price"), this)),
     m_priceAgeSpinBox(new QSpinBox(this)),
     m_table(new QTableWidget(this)),
+    m_noticeLabel(new QLabel(this)),
     m_statusLabel(new QLabel(this)),
     m_supplierEdit(new QLineEdit(this)),
     m_projectEdit(new QLineEdit(this)),
@@ -129,9 +130,11 @@ PDFRequestForQuoteDialog::PDFRequestForQuoteDialog(const pdf::PDFRequestForQuote
     {
         m_settings.company = dialogSettings.value("company").toString();
     }
-    if (m_settings.contact.trimmed().isEmpty())
+    // The job has only the name of the estimator, the contact of the last request has the phone and the e-mail too
+    const QString lastContact = dialogSettings.value("contact").toString();
+    if (m_settings.contact.trimmed().isEmpty() || lastContact.simplified().startsWith(m_settings.contact.simplified(), Qt::CaseInsensitive))
     {
-        m_settings.contact = dialogSettings.value("contact").toString();
+        m_settings.contact = lastContact;
     }
     if (m_settings.notes.trimmed().isEmpty())
     {
@@ -193,6 +196,10 @@ PDFRequestForQuoteDialog::PDFRequestForQuoteDialog(const pdf::PDFRequestForQuote
     m_table->verticalHeader()->hide();
     m_table->horizontalHeader()->setSectionResizeMode(ColumnDescription, QHeaderView::Stretch);
     m_statusLabel->setObjectName("statusLabel");
+    m_noticeLabel->setObjectName("noticeLabel");
+    m_noticeLabel->setWordWrap(true);
+    m_noticeLabel->setStyleSheet(QStringLiteral("QLabel { color: #c00000; font-weight: bold; }"));
+    m_noticeLabel->hide();
 
     // Header of the request
     m_supplierEdit->setObjectName("supplierEdit");
@@ -256,12 +263,18 @@ PDFRequestForQuoteDialog::PDFRequestForQuoteDialog(const pdf::PDFRequestForQuote
     m_mailButton->setToolTip(tr("Open a new e-mail with the request (with the PDF and Excel files attached, when the mail program takes them)"));
     m_saveButton->setObjectName("saveButton");
     m_saveButton->setToolTip(tr("Save the request as a PDF letter, or as an Excel or CSV file, which the supplier fills the prices into"));
-    m_saveButton->setDefault(true);
 
     QDialogButtonBox* buttonBox = new QDialogButtonBox(QDialogButtonBox::Close, this);
     buttonBox->addButton(m_copyButton, QDialogButtonBox::ActionRole);
     buttonBox->addButton(m_mailButton, QDialogButtonBox::ActionRole);
     buttonBox->addButton(m_saveButton, QDialogButtonBox::ActionRole);
+
+    // Enter in a cell finishes the typing, it does not press a button
+    for (QPushButton* button : findChildren<QPushButton*>())
+    {
+        button->setAutoDefault(false);
+        button->setDefault(false);
+    }
     connect(buttonBox, &QDialogButtonBox::rejected, this, &QDialog::reject);
     connect(m_copyButton, &QPushButton::clicked, this, &PDFRequestForQuoteDialog::copyText);
     connect(m_mailButton, &QPushButton::clicked, this, &PDFRequestForQuoteDialog::sendMail);
@@ -269,6 +282,7 @@ PDFRequestForQuoteDialog::PDFRequestForQuoteDialog(const pdf::PDFRequestForQuote
 
     QVBoxLayout* layout = new QVBoxLayout(this);
     layout->addWidget(hintLabel);
+    layout->addWidget(m_noticeLabel);
     layout->addLayout(filterLayout);
     layout->addWidget(m_table, 1);
     layout->addWidget(m_statusLabel);
@@ -278,6 +292,11 @@ PDFRequestForQuoteDialog::PDFRequestForQuoteDialog(const pdf::PDFRequestForQuote
 
     fillTable();
     applyFilter();
+
+    // The wheel must not pick another supplier or another due date by chance
+    pdf::PDFWidgetUtils::ignoreWheelWithoutFocus(m_supplierComboBox);
+    pdf::PDFWidgetUtils::ignoreWheelWithoutFocus(m_priceAgeSpinBox);
+    pdf::PDFWidgetUtils::ignoreWheelWithoutFocus(m_dueDateEdit);
 
     connect(m_supplierComboBox, &QComboBox::currentIndexChanged, this, &PDFRequestForQuoteDialog::onSupplierChanged);
     connect(m_needsPriceCheckBox, &QCheckBox::toggled, this, &PDFRequestForQuoteDialog::applyFilter);
@@ -320,6 +339,12 @@ PDFRequestForQuoteDialog::PDFRequestForQuoteDialog(const pdf::PDFRequestForQuote
 }
 
 PDFRequestForQuoteDialog::~PDFRequestForQuoteDialog() = default;
+
+void PDFRequestForQuoteDialog::setNotice(const QString& notice)
+{
+    m_noticeLabel->setText(notice);
+    m_noticeLabel->setVisible(!notice.isEmpty());
+}
 
 void PDFRequestForQuoteDialog::fillTable()
 {
@@ -402,10 +427,17 @@ void PDFRequestForQuoteDialog::applyFilter()
 
 void PDFRequestForQuoteDialog::onSupplierChanged()
 {
-    // The request goes to the picked supplier
+    // The request goes to the picked supplier. Items of other suppliers do not go to the supplier
+    // picked before, a name typed by the user stays.
     if (m_supplierComboBox->currentData().toInt() == PDFRequestForQuoteDialogHelper::OneSupplier)
     {
-        m_supplierEdit->setText(m_supplierComboBox->currentText());
+        m_pickedSupplier = m_supplierComboBox->currentText();
+        m_supplierEdit->setText(m_pickedSupplier);
+    }
+    else if (!m_pickedSupplier.isEmpty() && m_supplierEdit->text() == m_pickedSupplier)
+    {
+        m_pickedSupplier.clear();
+        m_supplierEdit->clear();
     }
     applyFilter();
 }
@@ -491,8 +523,8 @@ void PDFRequestForQuoteDialog::onSaveClicked()
     const QStringList filters = { tr("PDF letter (*.pdf)"), tr("Excel workbook for the prices (*.xlsx)"), tr("CSV file (*.csv)"), tr("Text (*.txt)") };
     const QStringList suffixes = { QStringLiteral("pdf"), QStringLiteral("xlsx"), QStringLiteral("csv"), QStringLiteral("txt") };
     QString selectedFilter = filters[qMax(0, int(suffixes.indexOf(lastSuffix)))];
-    const QString fileName = QFileDialog::getSaveFileName(this, tr("Request for Quote"), QDir(directory).filePath(name + QLatin1Char('.') + suffixes[qMax(0, int(suffixes.indexOf(lastSuffix)))]),
-                                                          filters.join(QStringLiteral(";;")), &selectedFilter);
+    const QString fileName = pdf::PDFWidgetUtils::getSaveFileName(this, tr("Request for Quote"), QDir(directory).filePath(name + QLatin1Char('.') + suffixes[qMax(0, int(suffixes.indexOf(lastSuffix)))]),
+                                                                  filters.join(QStringLiteral(";;")), suffixes, &selectedFilter);
     if (fileName.isEmpty())
     {
         return;
@@ -508,6 +540,8 @@ void PDFRequestForQuoteDialog::onSaveClicked()
     dialogSettings.beginGroup(PDFRequestForQuoteDialogHelper::SETTINGS_GROUP);
     dialogSettings.setValue("fileSuffix", QFileInfo(fileName).suffix().toLower());
     dialogSettings.endGroup();
+
+    pdf::PDFWidgetUtils::showWrittenFile(this, tr("Request for Quote"), fileName);
 }
 
 void PDFRequestForQuoteDialog::copyText()
@@ -518,7 +552,7 @@ void PDFRequestForQuoteDialog::copyText()
     }
 
     QApplication::clipboard()->setText(pdf::PDFRequestForQuote::createText(m_lines, getSettings()));
-    m_statusLabel->setText(tr("The request of %1 items is in the clipboard, paste it into an e-mail.").arg(pdf::PDFRequestForQuote::getIncludedCount(m_lines)));
+    m_statusLabel->setText(tr("The request of %n item(s) is in the clipboard, paste it into an e-mail.", nullptr, pdf::PDFRequestForQuote::getIncludedCount(m_lines)));
     saveDialogSettings();
 }
 

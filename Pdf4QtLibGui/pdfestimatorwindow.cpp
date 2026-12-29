@@ -33,6 +33,7 @@
 #include "pdfpricetakeoffdialog.h"
 #include "pdfrequestforquotedialog.h"
 #include "pdfbidlogdialog.h"
+#include "pdfaccountingexportdialog.h"
 #include "pdfbidlog.h"
 #include "pdfpricelist.h"
 #include "pdftakeofftemplate.h"
@@ -746,6 +747,9 @@ void PDFEstimatorMainWindow::createActions()
     QAction* quoteTextAction = estimateMenu->addAction(tr("Copy &Quote Text for QuickBooks"), this, &PDFEstimatorMainWindow::copyQuoteText);
     quoteTextAction->setObjectName("actionEstimatorCopyQuoteText");
     quoteTextAction->setToolTip(tr("Copies the quote as lines of a description and an amount to paste into an estimate of QuickBooks"));
+    QAction* accountingAction = estimateMenu->addAction(tr("Export to Accoun&ting..."), this, &PDFEstimatorMainWindow::exportToAccounting);
+    accountingAction->setObjectName("actionEstimatorAccounting");
+    accountingAction->setToolTip(tr("The bid as an estimate of QuickBooks Desktop (IIF), QuickBooks Online (CSV) or Buildertrend (CSV)"));
     estimateMenu->addSeparator();
     QAction* checkAction = estimateMenu->addAction(tr("Chec&k Quote Before Sending..."), this, &PDFEstimatorMainWindow::showQuoteCheck);
     checkAction->setObjectName("actionEstimatorCheckQuote");
@@ -755,7 +759,7 @@ void PDFEstimatorMainWindow::createActions()
     m_quoteMenu = new QMenu(this);
     m_quoteMenu->setObjectName("menuEstimatorQuote");
     m_quoteMenu->setToolTipsVisible(true);
-    for (const char* name : { "actionEstimatorProposal", "actionEstimatorCopyQuoteText", "actionEstimatorBidXlsx" })
+    for (const char* name : { "actionEstimatorProposal", "actionEstimatorCopyQuoteText", "actionEstimatorAccounting", "actionEstimatorBidXlsx" })
     {
         m_quoteMenu->addAction(findChild<QAction*>(name));
     }
@@ -1385,7 +1389,7 @@ bool PDFEstimatorMainWindow::recordJobInBidLog()
     // The total without the takeoff of some plans is wrong, the log keeps the last one
     m_bidLogPending = !bid.unreadFiles.isEmpty();
     const pdf::PDFReal amount = m_bidLogPending ? qQNaN() : bid.total;
-    if (!log.recordJob(planSet.getFileName(), project, job.client, pdf::PDFPriceListImport::parseDate(job.bidDate.trimmed()), amount, QDate::currentDate()))
+    if (!log.recordJob(planSet.getFileName(), project, job.client, pdf::PDFBidLog::parseDate(job.bidDate, QDate::currentDate()), amount, QDate::currentDate()))
     {
         return true;
     }
@@ -1415,7 +1419,14 @@ void PDFEstimatorMainWindow::showBidLog()
     PDFBidLogDialog dialog(log, this);
     const int result = dialog.exec();
 
-    if (dialog.isModified() && !pdf::PDFBidLog::save(dialog.getLog(), m_bidLogFileName))
+    // Jobs saved meanwhile in another window are kept
+    bool isSaved = true;
+    if (dialog.isModified())
+    {
+        const pdf::PDFBidLog currentLog = pdf::PDFBidLog::load(m_bidLogFileName, &isSaved);
+        isSaved = isSaved && pdf::PDFBidLog::save(pdf::PDFBidLog::merge(dialog.getOriginalLog(), dialog.getLog(), currentLog), m_bidLogFileName);
+    }
+    if (!isSaved)
     {
         const QString fileName = m_bidLogFileName.isEmpty() ? pdf::PDFBidLog::getDefaultFileName() : m_bidLogFileName;
         QMessageBox::critical(this, tr("Bid Log"), tr("Can't write the file '%1'.").arg(QDir::toNativeSeparators(fileName)));
@@ -2153,7 +2164,7 @@ QWidget* PDFEstimatorMainWindow::createStepBar()
     m_stepButtons[size_t(Step::JobDetails)]->setToolTip(tr("Everything special about this job: lines not on the plan, quantities and prices of this job, alternates and options, "
                                                            "markups, bond and contingency, and the texts of the proposal"));
     m_stepButtons[size_t(Step::Check)]->setToolTip(tr("What to look at before the quote goes out"));
-    m_stepButtons[size_t(Step::Quote)]->setToolTip(tr("Proposal as a PDF file, the quote text for QuickBooks, the bid and the estimate in Excel, reports"));
+    m_stepButtons[size_t(Step::Quote)]->setToolTip(tr("Proposal as a PDF file, the quote text for QuickBooks, a file for the accounting program, the bid and the estimate in Excel, reports"));
     return bar;
 }
 
@@ -2496,6 +2507,28 @@ bool PDFEstimatorMainWindow::copyQuoteText()
     QGuiApplication::clipboard()->setText(pdf::PDFEstimateWorksheet::createQuoteText(bid, job));
     statusBar()->showMessage(tr("The quote text is in the clipboard - paste it into the estimate of QuickBooks."), 10000);
     return true;
+}
+
+void PDFEstimatorMainWindow::exportToAccounting()
+{
+    const pdf::PDFPlanSet& planSet = m_planSetWidget->getPlanSet();
+    if (planSet.isEmpty())
+    {
+        QMessageBox::information(this, tr("Export to Accounting"), tr("Open a PDF file with the takeoff or a job first."));
+        return;
+    }
+
+    const pdf::PDFWorksheetResult bid = planSet.getJob().worksheet.calculate(m_estimate);
+    if (!bid.unreadFiles.isEmpty())
+    {
+        QMessageBox::warning(this, tr("Export to Accounting"), pdf::PDFEstimator::getUnreadFilesError(bid.unreadFiles));
+        return;
+    }
+
+    const pdf::PDFWorksheetJob job = planSet.getJob().worksheet.job.withWording(pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName).quoteWording);
+    PDFAccountingExportDialog dialog(bid, job, this);
+    dialog.setDefaultFileName(getDefaultExportFileName(QString()));
+    dialog.exec();
 }
 
 void PDFEstimatorMainWindow::updateSummary()
@@ -2878,6 +2911,33 @@ pdf::PDFRequestForQuoteLines PDFEstimatorMainWindow::getRequestForQuoteLines() c
     return pdf::PDFRequestForQuote::createLines(bid, estimate, library);
 }
 
+QString PDFEstimatorMainWindow::getMissingMaterialNotice() const
+{
+    QStringList notices;
+    if (!m_bidEstimate.unreadFiles.isEmpty())
+    {
+        notices << pdf::PDFEstimator::getUnreadFilesError(m_bidEstimate.unreadFiles);
+    }
+    if (m_bidEstimate.unpricedCount > 0)
+    {
+        notices << tr("%n takeoff row(s) have no price yet, their material is not in the list.", nullptr, m_bidEstimate.unpricedCount);
+    }
+
+    QStringList items;
+    for (const pdf::PDFEstimateLine& line : m_bidEstimate.lines)
+    {
+        if (line.priced && line.formulaErrorCount > 0 && !items.contains(line.itemName))
+        {
+            items << line.itemName;
+        }
+    }
+    if (!items.isEmpty())
+    {
+        notices << tr("The quantity is too small, because a formula could not be computed for some markups: %1").arg(items.join(QStringLiteral(", ")));
+    }
+    return notices.join(QLatin1Char('\n'));
+}
+
 void PDFEstimatorMainWindow::requestQuotes()
 {
     if (!checkPriceLibraryFile())
@@ -2903,7 +2963,7 @@ void PDFEstimatorMainWindow::requestQuotes()
     settings.requestDate = QDate::currentDate();
 
     // The prices are needed before the bid goes out
-    const QDate bidDate = pdf::PDFPriceListImport::parseDate(job.bidDate.trimmed());
+    const QDate bidDate = pdf::PDFBidLog::parseDate(job.bidDate, QDate::currentDate());
     if (bidDate.isValid() && bidDate > QDate::currentDate())
     {
         settings.dueDate = bidDate.addDays(-1);
@@ -2911,6 +2971,7 @@ void PDFEstimatorMainWindow::requestQuotes()
 
     PDFRequestForQuoteDialog dialog(lines, settings, this);
     dialog.setDefaultFileName(getDefaultExportFileName(QString()));
+    dialog.setNotice(getMissingMaterialNotice());
     dialog.exec();
 }
 
@@ -3057,15 +3118,10 @@ void PDFEstimatorMainWindow::onExportEstimateTriggered(bool excel)
 {
     const QString suffix = excel ? QStringLiteral(".xlsx") : QStringLiteral(".csv");
     const QString filter = excel ? tr("Excel workbooks (*.xlsx)") : tr("CSV files (*.csv)");
-    QString fileName = QFileDialog::getSaveFileName(this, tr("Export Estimate"), getDefaultExportFileName(tr(" Estimate") + suffix), filter);
+    const QString fileName = pdf::PDFWidgetUtils::getSaveFileName(this, tr("Export Estimate"), getDefaultExportFileName(tr(" Estimate") + suffix), filter, { suffix.mid(1) });
     if (fileName.isEmpty())
     {
         return;
-    }
-
-    if (!fileName.endsWith(suffix, Qt::CaseInsensitive))
-    {
-        fileName += suffix;
     }
 
     QString errorMessage;

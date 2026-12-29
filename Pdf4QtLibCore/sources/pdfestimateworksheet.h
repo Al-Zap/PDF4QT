@@ -389,8 +389,9 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateWorksheet
 
     /// Text of the quote to paste into QuickBooks: one line per row, the description
     /// and the amount separated by a tab - the lump sum (or the base bid), the scope
-    /// lines of a lump sum quote, the options and alternates (amounts in the text, so
-    /// they are not added into the total) without an amount, the exclusions at $0.00
+    /// text and the scope lines of a lump sum quote, the options and alternates (amounts in
+    /// the text, so they are not added into the total) and the inclusions without an amount,
+    /// the exclusions at $0.00
     static QString createQuoteText(const PDFWorksheetResult& result, const PDFWorksheetJob& job);
 
     /// Writes the proposal letter as a PDF file

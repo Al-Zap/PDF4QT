@@ -22,6 +22,8 @@
 
 #include "pdfbidlog.h"
 #include "pdfestimate.h"
+#include "pdfjsonhelper.h"
+#include "pdfpricelist.h"
 #include "pdfutils.h"
 
 #include <QDir>
@@ -32,6 +34,7 @@
 #include <QSaveFile>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QRegularExpression>
 
 #include <algorithm>
 #include <cmath>
@@ -592,6 +595,151 @@ PDFBidLog PDFBidLog::fromJson(const QByteArray& data, bool* ok)
     return log;
 }
 
+QDate PDFBidLog::parseDate(const QString& text, const QDate& today, bool isPast)
+{
+    QString value = text.simplified();
+    if (value.isEmpty())
+    {
+        return QDate();
+    }
+
+    const QLocale locale;
+    auto parseFullDate = [&locale](const QString& dateText)
+    {
+        QDate date = PDFPriceListImport::parseDate(dateText);
+        if (date.isValid())
+        {
+            return date;
+        }
+
+        for (QLocale::FormatType format : { QLocale::ShortFormat, QLocale::LongFormat })
+        {
+            date = locale.toDate(dateText, format);
+            if (date.isValid())
+            {
+                if (date.year() < 100)
+                {
+                    date = date.addYears(2000);
+                }
+                else if (date.year() < 1970)
+                {
+                    date = date.addYears(100);
+                }
+                return date;
+            }
+        }
+        return QDate();
+    };
+
+    QDate date = parseFullDate(value);
+    if (date.isValid())
+    {
+        return date;
+    }
+
+    // The bid date is typed as it is in the invitation: "Friday, Jan. 15th, 2027 at 2:00 PM EST".
+    // The time, the day of the week and the words around are left out.
+    static const QRegularExpression timeExpression(QStringLiteral("\\b\\d{1,2}(:\\d{2}){0,2}\\s*[ap]\\.?m\\b\\.?|\\b\\d{1,2}:\\d{2}(:\\d{2})?\\b"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression wordExpression(QStringLiteral("\\b(mon|tues?|wed(nes)?|thu(rs)?|fri|sat(ur)?|sun)(day)?\\b\\.?|\\b(at|by|due|on|before|noon|midnight|local|time|[ecmp][sd]?t)\\b|@"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression ordinalExpression(QStringLiteral("(\\d)(st|nd|rd|th)\\b"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression monthPointExpression(QStringLiteral("([a-z])\\."), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression edgeExpression(QStringLiteral("^[\\s,;()-]+|[\\s,;()-]+$"));
+    static const QRegularExpression septemberExpression(QStringLiteral("\\bsept\\b"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression missingCommaExpression(QStringLiteral("^([a-z]+ \\d{1,2}) (\\d{4})$"), QRegularExpression::CaseInsensitiveOption);
+    value.replace(timeExpression, QStringLiteral(" "));
+    value.replace(wordExpression, QStringLiteral(" "));
+    value.replace(ordinalExpression, QStringLiteral("\\1"));
+    value.replace(monthPointExpression, QStringLiteral("\\1"));
+    value.replace(septemberExpression, QStringLiteral("Sep"));
+    value = value.simplified();
+    value.remove(edgeExpression);
+    value.replace(QStringLiteral(" ,"), QStringLiteral(","));
+    value.replace(missingCommaExpression, QStringLiteral("\\1, \\2"));
+
+    date = parseFullDate(value);
+    if (date.isValid() || !today.isValid())
+    {
+        return date;
+    }
+
+    // Month and day only. The year 2024 is a leap year, so February 29 is read too.
+    const QLocale englishLocale(QLocale::English, QLocale::UnitedStates);
+    for (const char* format : { "M/d", "M-d", "MMM d", "MMMM d", "d MMM", "d MMMM" })
+    {
+        date = englishLocale.toDate(value + QStringLiteral(" 2024"), QLatin1String(format) + QStringLiteral(" yyyy"));
+        if (!date.isValid())
+        {
+            continue;
+        }
+
+        // A bid is due soon or was due a short time ago, a sent or decided bid is in the past
+        const QDate firstDate = isPast ? today.addDays(31).addYears(-1) : today.addDays(-90);
+        for (int year = firstDate.year(); year <= firstDate.year() + 1; ++year)
+        {
+            const QDate result(year, date.month(), date.day());
+            if (result.isValid() && result >= firstDate)
+            {
+                return result;
+            }
+        }
+    }
+
+    return QDate();
+}
+
+PDFBidLog PDFBidLog::merge(const PDFBidLog& base, const PDFBidLog& own, const PDFBidLog& other)
+{
+    PDFBidLog result;
+    for (const PDFBidLogEntry& otherEntry : other.entries)
+    {
+        const PDFBidLogEntry* baseEntry = base.findEntry(otherEntry.id);
+        const PDFBidLogEntry* ownEntry = own.findEntry(otherEntry.id);
+        if (baseEntry && !ownEntry)
+        {
+            // Removed here
+            continue;
+        }
+        if (!baseEntry || !ownEntry || *ownEntry == *baseEntry)
+        {
+            result.entries.push_back(ownEntry && !baseEntry ? *ownEntry : otherEntry);
+            continue;
+        }
+
+        // Values changed here win, the others are taken as they are in the file now
+        PDFBidLogEntry entry = otherEntry;
+        auto mergeValue = [&](auto member)
+        {
+            if (!(ownEntry->*member == baseEntry->*member))
+            {
+                entry.*member = ownEntry->*member;
+            }
+        };
+        mergeValue(&PDFBidLogEntry::jobFile);
+        mergeValue(&PDFBidLogEntry::project);
+        mergeValue(&PDFBidLogEntry::client);
+        mergeValue(&PDFBidLogEntry::dueDate);
+        mergeValue(&PDFBidLogEntry::amount);
+        mergeValue(&PDFBidLogEntry::status);
+        mergeValue(&PDFBidLogEntry::sentDate);
+        mergeValue(&PDFBidLogEntry::decidedDate);
+        mergeValue(&PDFBidLogEntry::updatedDate);
+        mergeValue(&PDFBidLogEntry::notes);
+        result.entries.push_back(std::move(entry));
+    }
+
+    for (const PDFBidLogEntry& ownEntry : own.entries)
+    {
+        // Added here, or changed here and removed by the other program
+        const PDFBidLogEntry* baseEntry = base.findEntry(ownEntry.id);
+        if (!other.findEntry(ownEntry.id) && (!baseEntry || !(*baseEntry == ownEntry)))
+        {
+            result.entries.push_back(ownEntry);
+        }
+    }
+
+    return result;
+}
+
 QString PDFBidLog::getDefaultFileName()
 {
     const QString fileName = qEnvironmentVariable("PDF4QT_BID_LOG");
@@ -638,17 +786,9 @@ bool PDFBidLog::save(const PDFBidLog& log, const QString& fileName)
     QDir().mkpath(QFileInfo(effectiveFileName).absolutePath());
 
     // A damaged log is kept under another name, the bids could be recovered from it
-    QFile oldFile(effectiveFileName);
-    if (oldFile.open(QFile::ReadOnly))
+    if (!PDFJsonHelper::keepDamagedFile(effectiveFileName))
     {
-        const QByteArray oldData = oldFile.readAll();
-        oldFile.close();
-        const QString damagedFileName = effectiveFileName + QStringLiteral(".damaged");
-        if (!oldData.trimmed().isEmpty() && !QJsonDocument::fromJson(oldData).isObject() &&
-            !QFileInfo::exists(damagedFileName) && !QFile::copy(effectiveFileName, damagedFileName))
-        {
-            return false;
-        }
+        return false;
     }
 
     QSaveFile file(effectiveFileName);
