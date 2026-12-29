@@ -1840,9 +1840,15 @@ void AnnotationSelectionTest::pointSnapsToOtherAnnotation()
     QVERIFY(std::abs(vertices[4] - corner.x()) < 0.01);
     QVERIFY(std::abs(vertices[5] - corner.y()) < 0.01);
 
-    // Ctrl disables the snapping
+    // Ctrl disables the snapping. The point is dragged away and returned near to its place,
+    // a move by a few pixels alone is a slip of the mouse during a click.
     fixture.annotations.setSelectedAnnotations({ polygon });
     QVERIFY(fixture.press(fixture.device(corner)));
+    QVERIFY(fixture.move(fixture.device(corner + QPointF(1.5, -1.5)), Qt::ControlModifier));
+    QVERIFY(fixture.release(fixture.device(corner + QPointF(1.5, -1.5)), Qt::ControlModifier));
+    QCOMPARE(fixture.modificationCount, 1);
+    QVERIFY(fixture.press(fixture.device(corner)));
+    QVERIFY(fixture.move(fixture.device(corner + QPointF(20.0, -20.0)), Qt::ControlModifier));
     QVERIFY(fixture.move(fixture.device(corner + QPointF(1.5, -1.5)), Qt::ControlModifier));
     QVERIFY(fixture.release(fixture.device(corner + QPointF(1.5, -1.5)), Qt::ControlModifier));
 

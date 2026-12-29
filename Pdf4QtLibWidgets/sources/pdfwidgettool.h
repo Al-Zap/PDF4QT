@@ -94,6 +94,11 @@ public:
     /// Escape stops the tool. Returns true, if there was an input to cancel.
     virtual bool cancelPendingInput() { return false; }
 
+    /// Returns true, if the tool is a mode of the page view, which stays active, until
+    /// the user leaves it (Pan). Clicking the button of the tool again does not stop it
+    /// and it is not stopped by a reset of the document (undo, for example).
+    virtual bool isPersistentMode() const { return false; }
+
     /// Writes the text being typed into an editor of the tool, which is placed over
     /// the page, into the document. It is called before a command changes, saves
     /// or closes the document, so the typed text is a part of it.
@@ -731,6 +736,30 @@ private:
     PDFPickTool* m_pickTool;
 };
 
+/// Pan: the sheet is only looked at. The mouse moves the sheet and nothing else -
+/// markups, form fields, links and page content get no mouse events (see
+/// PDFDrawWidget), so nothing is selected or moved by a slip of the mouse. The mode
+/// stays active, until another tool is started or it is ended by Esc.
+class PDF4QTLIBWIDGETSSHARED_EXPORT PDFPanTool : public PDFWidgetTool
+{
+    Q_OBJECT
+
+private:
+    using BaseClass = PDFWidgetTool;
+
+public:
+    /// Constructs new pan tool
+    /// \param proxy Draw widget proxy
+    /// \param action Tool activation action
+    /// \param parent Parent object
+    explicit PDFPanTool(PDFDrawWidgetProxy* proxy, QAction* action, QObject* parent);
+
+    virtual bool isPersistentMode() const override { return true; }
+
+protected:
+    virtual void setActiveImpl(bool active) override;
+};
+
 /// Tool of Level (Page tools of the takeoff): the user clicks two points of a line
 /// of the drawing, which should be horizontal or vertical. The tool only picks the
 /// line, the program levels the page (see PDFPageTransform::level).
@@ -837,6 +866,7 @@ public:
         QAction* screenshotToolAction = nullptr;
         QAction* extractImageAction = nullptr;
         QAction* zoomBoxAction = nullptr;
+        QAction* panAction = nullptr;
     };
 
     /// Construct new text search tool
@@ -865,6 +895,7 @@ public:
         ScreenshotTool,
         ExtractImageTool,
         ZoomBoxTool,
+        PanTool,
         ToolEnd
     };
 
@@ -887,6 +918,16 @@ public:
     /// Returns first active tool from tool set. If no tool is active,
     /// then nullptr is returned.
     PDFWidgetTool* getActiveTool() const;
+
+    /// Returns true, if the application offers the Pan mode (the tool has an action)
+    bool hasPanTool() const;
+
+    /// Returns true, if the Pan mode is active: the mouse only moves the sheet
+    bool isPanActive() const;
+
+    /// Returns true, if a tool is active, which does something with the page. The
+    /// Pan mode is not such a tool, commands of the selection can be used in it.
+    bool isWorkingToolActive() const;
 
     /// Returns find text tool
     PDFFindTextTool* getFindTextTool() const;
@@ -960,6 +1001,13 @@ signals:
     void activeToolChanged();
 
 private:
+    /// Returns true, if the Pan mode should continue, when the started tool ends. Zoom Box,
+    /// Find and Magnifier only change the view. When they are started in the Pan mode, the
+    /// user is still only looking at the sheet.
+    /// \param tool Started tool
+    /// \param activeTool Tool, which was active before
+    bool isPanContinuedAfter(const PDFWidgetTool* tool, const PDFWidgetTool* activeTool) const;
+
     void onToolActivityChanged(bool active);
     void onToolActionTriggered(bool checked);
     void onRectanglePicked(PDFInteger pageIndex, QRectF pageRectangle);
@@ -970,6 +1018,7 @@ private:
     std::map<QAction*, PDFWidgetTool*> m_actionsToTools;
     std::function<void(PDFInteger, QRectF)> m_pickRectangleCallback;
     std::function<void(PDFInteger)> m_pickPageCallback;
+    bool m_isPanRestored = false;   ///< The active tool was started in the Pan mode, which continues after it
 };
 
 }   // namespace pdf
