@@ -806,6 +806,12 @@ PDFDocument PDFDocumentReader::readFromBuffer(const QByteArray& buffer)
         shouldTryPermissiveReading = !m_securityHandler || m_securityHandler->getMode() == EncryptionMode::None;
         processObjectStreams(&xrefTable, objects);
 
+        if (m_permissive && !shouldTryPermissiveReading && m_result == Result::OK)
+        {
+            // Encrypted document can't be restored later. Page tree, which can be read, is not changed.
+            repairPageTree(xrefTable.getTrailerDictionary(), objects);
+        }
+
         PDFObjectStorage storage(std::move(objects), PDFObject(xrefTable.getTrailerDictionary()), qMove(m_securityHandler));
         // Hash of a large file takes a long time (more than a second for hundreds
         // of megabytes), it is computed in the background, so the document can
@@ -1138,6 +1144,168 @@ PDFObject PDFDocumentReader::findDamagedCatalog(const PDFObject& trailerDictiona
     return PDFObject::createDictionary(std::move(builder));
 }
 
+void PDFDocumentReader::repairPageTree(const PDFObject& trailerDictionaryObject, PDFObjectStorage::PDFObjects& objects)
+{
+    auto getObject = [&objects](const PDFObject& object) -> PDFObject
+    {
+        if (!object.isReference())
+        {
+            return object;
+        }
+
+        const PDFObjectReference reference = object.getReference();
+        if (reference.objectNumber >= 0 && reference.objectNumber < PDFInteger(objects.size()) &&
+            objects[reference.objectNumber].generation == reference.generation)
+        {
+            return objects[reference.objectNumber].object;
+        }
+
+        return PDFObject();
+    };
+
+    auto addObject = [&objects](PDFObject object) -> PDFObjectReference
+    {
+        objects.emplace_back(0, qMove(object));
+        return PDFObjectReference(PDFInteger(objects.size() - 1), 0);
+    };
+
+    const PDFDictionary* trailerDictionary = trailerDictionaryObject.isStream() ? trailerDictionaryObject.getStream()->getDictionary() : trailerDictionaryObject.getDictionary();
+    const PDFObject catalog = getObject(trailerDictionary->get("Root"));
+    if (!catalog.isDictionary())
+    {
+        return;
+    }
+
+    const PDFObject root = catalog.getDictionary()->get("Pages");
+    if (!root.isReference())
+    {
+        return;
+    }
+
+    struct Node
+    {
+        PDFObjectReference reference;
+        size_t parentIndex = 0;
+        PDFInteger pageCount = 0;
+    };
+
+    // Nodes of the page tree (without pages), parents are always before their kids
+    std::vector<Node> nodes = { Node{ root.getReference(), 0, 0 } };
+    std::set<PDFObjectReference> visitedReferences = { root.getReference() };
+    bool isChanged = false;
+
+    for (size_t nodeIndex = 0; nodeIndex < nodes.size(); ++nodeIndex)
+    {
+        const PDFObjectReference nodeReference = nodes[nodeIndex].reference;
+        const PDFObject nodeObject = getObject(PDFObject::createReference(nodeReference));
+        if (!nodeObject.isDictionary())
+        {
+            // It can be only the root, kids are checked below
+            return;
+        }
+
+        const PDFDictionary* nodeDictionary = nodeObject.getDictionary();
+        if (PDFPage::getPageTreeNodeType(nodeDictionary, getObject(nodeDictionary->get("Type"))) != "Pages")
+        {
+            return;
+        }
+
+        const PDFObject kids = getObject(nodeDictionary->get("Kids"));
+        PDFArrayBuilder kidsBuilder;
+        bool isNodeChanged = !kids.isArray();
+
+        const size_t kidsCount = kids.isArray() ? kids.getArray()->getCount() : 0;
+        for (size_t i = 0; i < kidsCount; ++i)
+        {
+            const PDFObject& kid = kids.getArray()->getItem(i);
+            const PDFObject kidObject = getObject(kid);
+
+            QByteArray kidType;
+            if (kidObject.isDictionary())
+            {
+                kidType = PDFPage::getPageTreeNodeType(kidObject.getDictionary(), getObject(kidObject.getDictionary()->get("Type")));
+            }
+
+            const bool isPage = kidType == "Page";
+            const bool isVisited = kid.isReference() && visitedReferences.count(kid.getReference());
+            if ((!isPage && kidType != "Pages") || (!isPage && isVisited))
+            {
+                // Page can't be read, or the same part of the tree is here again
+                isNodeChanged = true;
+                continue;
+            }
+
+            PDFObjectReference kidReference;
+            if (kid.isReference() && !isVisited)
+            {
+                kidReference = kid.getReference();
+            }
+            else
+            {
+                // Each page must be an object, which is used only once. Annotations
+                // stay on the first of the repeated pages, they belong to one page.
+                PDFDictionaryBuilder kidBuilder(*kidObject.getDictionary());
+                kidBuilder.setEntry(PDFInplaceOrMemoryString("Parent"), PDFObject::createReference(nodeReference));
+                if (isVisited)
+                {
+                    kidBuilder.removeEntry("Annots");
+                }
+                kidReference = addObject(PDFObject::createDictionary(std::move(kidBuilder)));
+                isNodeChanged = true;
+            }
+
+            visitedReferences.insert(kidReference);
+            kidsBuilder.appendItem(PDFObject::createReference(kidReference));
+
+            if (isPage)
+            {
+                ++nodes[nodeIndex].pageCount;
+            }
+            else
+            {
+                nodes.push_back(Node{ kidReference, nodeIndex, 0 });
+            }
+        }
+
+        if (isNodeChanged)
+        {
+            PDFDictionaryBuilder nodeBuilder(*nodeDictionary);
+            nodeBuilder.setEntry(PDFInplaceOrMemoryString("Kids"), PDFObject::createArray(std::move(kidsBuilder)));
+            objects[nodeReference.objectNumber].object = PDFObject::createDictionary(std::move(nodeBuilder));
+            isChanged = true;
+        }
+    }
+
+    if (!isChanged)
+    {
+        return;
+    }
+
+    addRepairWarning(PDFTranslationContext::tr("Page tree is damaged, some pages can be missing."));
+
+    for (size_t nodeIndex = nodes.size() - 1; nodeIndex > 0; --nodeIndex)
+    {
+        nodes[nodes[nodeIndex].parentIndex].pageCount += nodes[nodeIndex].pageCount;
+    }
+
+    if (nodes.front().pageCount == 0)
+    {
+        throw PDFException(PDFTranslationContext::tr("Document has no readable pages."));
+    }
+
+    for (const Node& node : nodes)
+    {
+        PDFObject& nodeObject = objects[node.reference.objectNumber].object;
+        const PDFObject count = getObject(nodeObject.getDictionary()->get("Count"));
+        if (!count.isInt() || count.getInteger() != node.pageCount)
+        {
+            PDFDictionaryBuilder nodeBuilder(*nodeObject.getDictionary());
+            nodeBuilder.setEntry(PDFInplaceOrMemoryString("Count"), PDFObject::createInteger(node.pageCount));
+            nodeObject = PDFObject::createDictionary(std::move(nodeBuilder));
+        }
+    }
+}
+
 PDFDocument PDFDocumentReader::readDamagedDocumentFromBuffer(const QByteArray& buffer)
 {
     try
@@ -1209,6 +1377,7 @@ PDFDocument PDFDocumentReader::readDamagedDocumentFromBuffer(const QByteArray& b
 
         expandDamagedObjectStreams(objects, objectOffsets, !hasTrailerRoot);
         trailerDictionaryObject = findDamagedCatalog(trailerDictionaryObject, objects, objectOffsets);
+        repairPageTree(trailerDictionaryObject, objects);
 
         // Header is not checked, if the error is found before it is read. The version
         // is written into the header of the saved document, so it must be valid.

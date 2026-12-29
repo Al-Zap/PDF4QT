@@ -201,6 +201,13 @@ private:
                                  const PDFObjectStorage::PDFObjects& objects,
                                  const std::vector<int>& objectOffsets) const;
 
+    /// Repairs damaged page tree, so it can be read: kids, which can't be read, are removed,
+    /// kids written directly in the array are turned into objects and repeated pages are
+    /// copied. Page tree, which can be read, is not changed. Throws exception, if no page is left.
+    /// \param trailerDictionaryObject Trailer dictionary
+    /// \param objects Objects of the document (decrypted)
+    void repairPageTree(const PDFObject& trailerDictionaryObject, PDFObjectStorage::PDFObjects& objects);
+
     /// Attempts to read a damaged PDF document from the specified buffer (byte array). If incorrect
     /// PDF is read, then empty PDF document is returned. No exception is thrown.
     PDFDocument readDamagedDocumentFromBuffer(const QByteArray& buffer);
