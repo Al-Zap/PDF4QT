@@ -1034,7 +1034,6 @@ void FixtureCountPlugin::onSearchFinished()
     // not exactly in its center
     const pdf::PDFReal symbolSize = qMax(qMax(m_searchSampleRect.width(), m_searchSampleRect.height()), m_markerSize);
     const pdf::PDFReal minimalDistance = 0.75 * symbolSize;
-    const FixtureMarkers& existingMarkers = m_data.getMarkers();
 
     int foundCount = 0;
     int addedCount = 0;
@@ -1070,18 +1069,14 @@ void FixtureCountPlugin::onSearchFinished()
 
         // Fixtures, which are already counted (by any type), are skipped
         const pdf::PDFPage* page = catalog->getPage(pageIndex);
+        const std::vector<bool> countedSymbols = m_data.findCountedSymbols(pageIndex, centers, minimalDistance);
         for (size_t i = 0; i < centers.size(); ++i)
         {
             const QPointF& center = centers[i];
             const size_t group = (i < pageResult.groups.size() && pageResult.groups[i] >= 0 && size_t(pageResult.groups[i]) < groupTypes.size()) ? size_t(pageResult.groups[i]) : 0;
             ++groupFoundCounts[group];
 
-            const bool isCounted = std::any_of(existingMarkers.cbegin(), existingMarkers.cend(), [&](const FixtureMarker& marker)
-            {
-                return marker.pageIndex == pageIndex && QLineF(marker.getCenter(), center).length() < minimalDistance;
-            });
-
-            if (isCounted || m_data.findMarker(pageIndex, center, m_markerSize * 0.25))
+            if (countedSymbols[i])
             {
                 continue;
             }
@@ -1446,8 +1441,17 @@ void FixtureCountPlugin::loadSettings()
 
     // Types of the last counted set are offered again, plan sets of one project
     // are often split into more files with the same fixture schedule
+    m_types = readStoredTypes(settings);
+    settings.endGroup();
+
+    m_storedTypeNames = getTypeNames(-1);
+    m_currentTypeIndex = m_types.empty() ? -1 : 0;
+}
+
+FixtureTypes FixtureCountPlugin::readStoredTypes(QSettings& settings)
+{
+    FixtureTypes types;
     const int count = settings.beginReadArray("types");
-    m_types.clear();
     for (int i = 0; i < count; ++i)
     {
         settings.setArrayIndex(i);
@@ -1462,18 +1466,16 @@ void FixtureCountPlugin::loadSettings()
             type.color = FixtureType::createDefaultType(i).color;
         }
 
-        if (type.isValid() && std::none_of(m_types.cbegin(), m_types.cend(), [&type](const FixtureType& item) { return item.name == type.name; }))
+        if (type.isValid() && std::none_of(types.cbegin(), types.cend(), [&type](const FixtureType& item) { return item.name == type.name; }))
         {
-            m_types.push_back(type);
+            types.push_back(type);
         }
     }
     settings.endArray();
-    settings.endGroup();
-
-    m_currentTypeIndex = m_types.empty() ? -1 : 0;
+    return types;
 }
 
-void FixtureCountPlugin::saveSettings() const
+void FixtureCountPlugin::saveSettings()
 {
     QSettings settings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName());
     settings.beginGroup("FixtureCountPlugin");
@@ -1486,10 +1488,15 @@ void FixtureCountPlugin::saveSettings() const
     {
         settings.setValue("findSameTag", m_sameTagAction->isChecked());
     }
-    settings.beginWriteArray("types", int(m_types.size()));
-    for (int i = 0; i < int(m_types.size()); ++i)
+
+    // Each tab of the editor has its own types, the types added meanwhile in another tab are kept
+    const FixtureTypes types = FixtureType::mergeStoredTypes(m_types, readStoredTypes(settings), m_storedTypeNames);
+    m_storedTypeNames = getTypeNames(-1);
+
+    settings.beginWriteArray("types", int(types.size()));
+    for (int i = 0; i < int(types.size()); ++i)
     {
-        const FixtureType& type = m_types[i];
+        const FixtureType& type = types[i];
         settings.setArrayIndex(i);
         settings.setValue("name", type.name);
         settings.setValue("description", type.description);

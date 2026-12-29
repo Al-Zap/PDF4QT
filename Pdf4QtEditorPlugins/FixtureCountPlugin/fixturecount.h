@@ -92,6 +92,15 @@ struct FixtureType
     /// to tell apart.
     /// \param index Index of the type
     static FixtureType createDefaultType(int index);
+
+    /// Returns the types to be stored in the settings. More tabs of the editor have
+    /// their own types and store them in the same place, so the types stored
+    /// meanwhile by another tab are kept.
+    /// \param types Types of this tab
+    /// \param storedTypes Types stored in the settings
+    /// \param knownNames Names of the types, which this tab has loaded or stored the last
+    ///        time (a stored type with such a name, which is not in \p types, was removed)
+    static std::vector<FixtureType> mergeStoredTypes(const std::vector<FixtureType>& types, const std::vector<FixtureType>& storedTypes, const QStringList& knownNames);
 };
 
 using FixtureTypes = std::vector<FixtureType>;
@@ -181,6 +190,15 @@ public:
     /// \param point Point in the page coordinate system
     /// \param tolerance Tolerance in the page coordinate system
     const FixtureMarker* findMarker(pdf::PDFInteger pageIndex, const QPointF& point, pdf::PDFReal tolerance) const;
+
+    /// Returns for each of the found symbols, if it is already counted by a marker
+    /// (of any type). A fixture counted by a click has its marker anywhere on the
+    /// symbol, so the marker belongs to the nearest symbol within the distance.
+    /// One marker counts one symbol, so a fixture close to a counted one is not lost.
+    /// \param pageIndex Page index
+    /// \param centers Centers of the found symbols in the page coordinate system
+    /// \param maximalDistance Maximal distance of a marker from the center of its symbol
+    std::vector<bool> findCountedSymbols(pdf::PDFInteger pageIndex, const std::vector<QPointF>& centers, pdf::PDFReal maximalDistance) const;
 
 private:
     FixtureMarkers m_markers;
