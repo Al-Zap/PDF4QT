@@ -192,6 +192,10 @@ public:
     /// Suffix of the set files (without the dot)
     static QString getFileSuffix() { return QStringLiteral("pdf4qtset"); }
 
+    /// Returns the file name with the suffix of the set files. The suffix is added also to
+    /// a name with a point (Phase 1.2), such a file would not be recognized as a set.
+    static QString getFileNameWithSuffix(const QString& fileName);
+
     /// Value of the entry "format" of the set file
     static QString getFormatName() { return QStringLiteral("PDF4QT Plan Set"); }
 
@@ -297,7 +301,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFPlanSetFileContent
     QStringList sheetNames;         ///< Name of each page (see PDFMarkupsList::getSheetNames)
     PDFMarkupsListItems markups;    ///< Markups of all pages (see PDFMarkupsList::collect)
     PDFEstimateWorksheet worksheet; ///< Estimate worksheet stored in the file (see PDFEstimateWorksheet::load)
-    QDateTime lastModified;         ///< Time of the last modification of the file, when it was read
+    QDateTime lastModified;         ///< Time of the last modification of the file, when it was read (also of a file, which can't be read)
     bool fromOpenDocument = false;  ///< Content was read from the document of an open tab
     QByteArray drawingKey;          ///< Key of the drawings (see PDFPlanSetIndex::getDrawingKey), set when some sheet has no sheet number in its label
     bool titleBlockNamesPending = false; ///< Sheet numbers of the title blocks are being read, the takeoff is complete already

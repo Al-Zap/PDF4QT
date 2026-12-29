@@ -70,6 +70,7 @@
 #include <QMessageBox>
 #include <QMenuBar>
 #include <QStandardItemModel>
+#include <QFileSystemWatcher>
 
 /// Estimating split from the editor into PDF4QT Estimator (Pdf4QtEstimator):
 /// the estimator opens a PDF file or a job, prices the takeoff, keeps the worksheet in
@@ -91,6 +92,10 @@ private slots:
     void reloadWhenFileSaved();
     void missingPlanBlocksQuote();
     void jobChangedByEditor();
+    void unreadableJobFileNotOverwritten();
+    void planSavedWithoutNotification();
+    void jobDetailsOpenDuringChanges();
+    void jobFileNames();
     void damagedPriceLibrary();
     void jobOpenedDuringReading();
     void priceLibraryAndExports();
@@ -102,6 +107,8 @@ private slots:
     void editorPlanSetKeepsWorksheet();
     void requestForQuote();
     void bidLog();
+    void bidLogKeepsAmountOfUnreadPlans();
+    void largeJobBenchmark();
     void undoOfJobChanges();
     void newAndClosedJob();
     void plansDroppedOnOpenJob();
@@ -562,6 +569,45 @@ void EstimatorTest::missingPlanBlocksQuote()
     QCOMPARE(window->getStepInfo(pdfviewer::PDFEstimatorMainWindow::Step::Plans).state, pdfviewer::PDFEstimatorMainWindow::StepState::Done);
 }
 
+void EstimatorTest::unreadableJobFileNotOverwritten()
+{
+    QDir(m_directory.path()).mkpath("unreadable");
+    pdf::PDFPlanSet set;
+    set.addFile(writeJobDocument(m_directory.filePath("unreadable/plan.pdf"), 2, pdf::PDFEstimateWorksheet()));
+    const QString setFileName = m_directory.filePath("unreadable/job.pdf4qtset");
+    QVERIFY(set.save(setFileName, nullptr));
+
+    std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> window = createEstimator();
+    QVERIFY(window->openFile(setFileName));
+    pdfviewer::PDFPlanSetWidget* planSetWidget = window->getPlanSetWidget();
+    planSetWidget->waitForBackgroundWork();
+    pdf::PDFPlanSetJob job = planSetWidget->getJob();
+    job.worksheet.job.projectName = "Devon Park";
+    planSetWidget->setJob(job);
+
+    // The file is damaged by another program, it is not overwritten and the job stays unsaved
+    const QByteArray damaged = "{ \"files\": [";
+    QFile file(setFileName);
+    QVERIFY(file.open(QFile::WriteOnly | QFile::Truncate));
+    file.write(damaged);
+    file.close();
+    QString errorMessage;
+    QVERIFY(!planSetWidget->savePlanSet(setFileName, &errorMessage));
+    QVERIFY(errorMessage.contains("another name"));
+    QVERIFY(planSetWidget->isModified());
+    QVERIFY(file.open(QFile::ReadOnly));
+    QCOMPARE(file.readAll(), damaged);
+    file.close();
+
+    // Another name keeps the work
+    const QString otherFileName = m_directory.filePath("unreadable/job 2.pdf4qtset");
+    QVERIFY(planSetWidget->savePlanSet(otherFileName, &errorMessage));
+    QVERIFY(!planSetWidget->isModified());
+    const std::optional<pdf::PDFPlanSet> saved = pdf::PDFPlanSet::load(otherFileName, nullptr);
+    QVERIFY(saved);
+    QCOMPARE(saved->getJob().worksheet.job.projectName, QString("Devon Park"));
+}
+
 void EstimatorTest::jobChangedByEditor()
 {
     QDir(m_directory.path()).mkpath("both");
@@ -591,18 +637,168 @@ void EstimatorTest::jobChangedByEditor()
     QCOMPARE(planSetWidget->getJob().worksheet.job.projectName, QString("Devon Park"));
     QVERIFY(planSetWidget->isModified());
 
-    // A plan added just before the save is not lost
+    // A plan added just before the save is not lost, neither is the client typed on another computer
     set.addFile(late);
+    pdf::PDFPlanSetJob otherJob = set.getJob();
+    otherJob.worksheet.job.client = "Turner";
+    set.setJob(otherJob);
     QVERIFY(set.save(setFileName, nullptr));
     QVERIFY(window->saveJob(false));
     const std::optional<pdf::PDFPlanSet> saved = pdf::PDFPlanSet::load(setFileName, nullptr);
     QVERIFY(saved);
     QCOMPARE(saved->getFileCount(), size_t(3));
     QCOMPARE(saved->getJob().worksheet.job.projectName, QString("Devon Park"));
+    QCOMPARE(saved->getJob().worksheet.job.client, QString("Turner"));
     QVERIFY(!planSetWidget->isModified());
     planSetWidget->waitForBackgroundWork();
     QTRY_COMPARE_WITH_TIMEOUT(planSetWidget->getMarkups().size(), size_t(6), 15000);
     QVERIFY(!planSetWidget->isModified());
+}
+
+void EstimatorTest::planSavedWithoutNotification()
+{
+    QDir(m_directory.path()).mkpath("silent");
+    const QString fileName = writeJobDocument(m_directory.filePath("silent/plan.pdf"), 2, pdf::PDFEstimateWorksheet());
+    pdf::PDFPlanSet set;
+    set.addFile(fileName);
+    const QString setFileName = m_directory.filePath("silent/job.pdf4qtset");
+    QVERIFY(set.save(setFileName, nullptr));
+
+    std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> window = createEstimator();
+    QVERIFY(window->openFile(setFileName));
+    pdfviewer::PDFPlanSetWidget* planSetWidget = window->getPlanSetWidget();
+    planSetWidget->waitForBackgroundWork();
+    QCOMPARE(planSetWidget->getMarkups().size(), size_t(2));
+    QVERIFY(!planSetWidget->hasFilesChangedOnDisk());
+    QVERIFY(planSetWidget->calculateBid().unreadFiles.isEmpty());
+
+    // A network drive or a synchronized folder does not tell about the saved plan
+    QFileSystemWatcher* watcher = window->findChild<QFileSystemWatcher*>();
+    QVERIFY(watcher);
+    watcher->blockSignals(true);
+    QTest::qWait(1100); // the modification time must differ
+    QVERIFY(!writeJobDocument(m_directory.filePath("silent/plan.pdf"), 4, pdf::PDFEstimateWorksheet()).isEmpty());
+
+    // The old quantities are not in a final quote
+    QVERIFY(planSetWidget->hasFilesChangedOnDisk());
+    const pdf::PDFWorksheetResult bid = planSetWidget->calculateBid();
+    QCOMPARE(bid.unreadFiles.size(), 1);
+    QVERIFY(!bid.isFinalQuoteAllowed());
+
+    // The user returns to the window, the plan is read again
+    window->activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(window.get()));
+    QEvent event(QEvent::ActivationChange);
+    QCoreApplication::sendEvent(window.get(), &event);
+    QTRY_COMPARE_WITH_TIMEOUT(planSetWidget->getMarkups().size(), size_t(4), 15000);
+    QTRY_VERIFY_WITH_TIMEOUT(!planSetWidget->hasFilesChangedOnDisk(), 5000);
+    QVERIFY(planSetWidget->calculateBid().unreadFiles.isEmpty());
+
+    // Files watched already stay watched, when the job is changed
+    const QStringList watchedFiles = watcher->files();
+    QCOMPARE(watchedFiles.size(), 2);
+    pdf::PDFPlanSetJob job = planSetWidget->getJob();
+    job.worksheet.job.client = "Turner";
+    planSetWidget->setJob(job);
+    QCOMPARE(QSet<QString>(watcher->files().cbegin(), watcher->files().cend()).size(), 2);
+
+    // The same for the job file
+    set.setName("Renamed by the editor");
+    QVERIFY(set.save(setFileName, nullptr));
+    QVERIFY(planSetWidget->hasFilesChangedOnDisk());
+    QCoreApplication::sendEvent(window.get(), &event);
+    QTRY_COMPARE_WITH_TIMEOUT(planSetWidget->getPlanSet().getDisplayName(), QString("Renamed by the editor"), 15000);
+    QCOMPARE(planSetWidget->getJob().worksheet.job.client, QString("Turner"));
+    QVERIFY(!planSetWidget->hasFilesChangedOnDisk());
+}
+
+void EstimatorTest::jobDetailsOpenDuringChanges()
+{
+    QDir(m_directory.path()).mkpath("details");
+    const QString fileName = writeJobDocument(m_directory.filePath("details/plan.pdf"), 2, pdf::PDFEstimateWorksheet());
+    pdf::PDFPlanSet set;
+    set.addFile(fileName);
+    pdf::PDFPlanSetJob job;
+    job.worksheet.job.projectName = "Devon Park";
+    set.setJob(job);
+    const QString setFileName = m_directory.filePath("details/job.pdf4qtset");
+    QVERIFY(set.save(setFileName, nullptr));
+
+    std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> window = createEstimator();
+    QVERIFY(window->openFile(setFileName));
+    pdfviewer::PDFPlanSetWidget* planSetWidget = window->getPlanSetWidget();
+    planSetWidget->waitForBackgroundWork();
+
+    bool isChecked = false;
+    QTimer::singleShot(0, this, [&]()
+    {
+        pdfviewer::PDFEstimateWorksheetDialog* dialog = qobject_cast<pdfviewer::PDFEstimateWorksheetDialog*>(QApplication::activeModalWidget());
+        QVERIFY(dialog);
+
+        pdf::PDFWorksheetExtraLine line;
+        line.description = "Lift rental";
+        line.unitCost = 275.0;
+        dialog->addExtraLine(line);
+
+        // Meanwhile another computer saves the client into the job and the editor saves the plan
+        const pdf::PDFReal total = dialog->getResult().total;
+        job.worksheet.job.client = "Turner";
+        set.setJob(job);
+        QTest::qWait(1100); // the modification time must differ
+        const bool isSaved = set.save(setFileName, nullptr) && !writeJobDocument(m_directory.filePath("details/plan.pdf"), 4, pdf::PDFEstimateWorksheet()).isEmpty();
+        const bool isRead = QTest::qWaitFor([&]() { return planSetWidget->getMarkups().size() == 4 && planSetWidget->getJob().worksheet.job.client == "Turner"; }, 15000);
+
+        // The dialog shows the new quantities and keeps the change
+        const bool isShown = QTest::qWaitFor([&]() { return dialog->getResult().total > total + 1.0; }, 5000);
+        isChecked = isSaved && isRead && isShown && dialog->getWorksheet().extraLines.size() == 1;
+        dialog->accept();
+    });
+    planSetWidget->editWorksheet();
+    QVERIFY(isChecked);
+
+    // Neither of the changes is lost
+    QCOMPARE(planSetWidget->getJob().worksheet.job.client, QString("Turner"));
+    QCOMPARE(planSetWidget->getJob().worksheet.job.projectName, QString("Devon Park"));
+    QCOMPARE(planSetWidget->getJob().worksheet.extraLines.size(), size_t(1));
+}
+
+void EstimatorTest::jobFileNames()
+{
+    // A name with a point is not a name with a suffix
+    QCOMPARE(pdf::PDFPlanSet::getFileNameWithSuffix("C:/Jobs/Devon Park"), QString("C:/Jobs/Devon Park.pdf4qtset"));
+    QCOMPARE(pdf::PDFPlanSet::getFileNameWithSuffix("C:/Jobs/Phase 1.2"), QString("C:/Jobs/Phase 1.2.pdf4qtset"));
+    QCOMPARE(pdf::PDFPlanSet::getFileNameWithSuffix("C:/Jobs/Smith St. Lighting"), QString("C:/Jobs/Smith St. Lighting.pdf4qtset"));
+    QCOMPARE(pdf::PDFPlanSet::getFileNameWithSuffix("C:/Jobs/Hurst Inc."), QString("C:/Jobs/Hurst Inc.pdf4qtset"));
+    QCOMPARE(pdf::PDFPlanSet::getFileNameWithSuffix("C:/Jobs/Job.PDF4QTSET"), QString("C:/Jobs/Job.PDF4QTSET"));
+    QCOMPARE(pdf::PDFPlanSet::getFileNameWithSuffix("C:/Jobs/plan.pdf"), QString("C:/Jobs/plan.pdf.pdf4qtset"));
+    QVERIFY(pdf::PDFPlanSet::getFileNameWithSuffix(QString()).isEmpty());
+
+    // The save dialog asked about "Phase 1.2" only, not about the existing job
+    QDir(m_directory.path()).mkpath("names");
+    const QString name = m_directory.filePath("names/Phase 1.2");
+    int questionCount = 0;
+    auto answer = [&](QMessageBox::StandardButton button)
+    {
+        QTimer::singleShot(0, this, [&questionCount, button]()
+        {
+            if (QMessageBox* messageBox = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+            {
+                ++questionCount;
+                messageBox->button(button)->click();
+            }
+        });
+        return pdfviewer::PDFPlanSetWidget::completeSetFileName(nullptr, "Save Job", name);
+    };
+    QCOMPARE(answer(QMessageBox::Yes), name + ".pdf4qtset");
+    QCoreApplication::processEvents();
+    QCOMPARE(questionCount, 0);
+
+    QFile file(name + ".pdf4qtset");
+    QVERIFY(file.open(QFile::WriteOnly));
+    file.close();
+    QVERIFY(answer(QMessageBox::No).isEmpty());
+    QCOMPARE(answer(QMessageBox::Yes), name + ".pdf4qtset");
+    QCOMPARE(questionCount, 2);
 }
 
 void EstimatorTest::damagedPriceLibrary()
@@ -1802,6 +1998,108 @@ void EstimatorTest::bidLog()
     QVERIFY(!window->recordJobInBidLog());
     QVERIFY(file.open(QFile::ReadOnly));
     QCOMPARE(file.readAll(), QByteArray("{ damaged"));
+}
+
+void EstimatorTest::bidLogKeepsAmountOfUnreadPlans()
+{
+    QDir(m_directory.path()).mkpath("bidlogmissing");
+    const QString bidLogFileName = m_directory.filePath("bidlogmissing/bid-log.json");
+    const QString first = writeJobDocument(m_directory.filePath("bidlogmissing/e-101.pdf"), 2, pdf::PDFEstimateWorksheet());
+    const QString second = writeJobDocument(m_directory.filePath("bidlogmissing/e-102.pdf"), 4, pdf::PDFEstimateWorksheet());
+    pdf::PDFPlanSet set;
+    set.addFile(first);
+    set.addFile(second);
+    const QString setFileName = m_directory.filePath("bidlogmissing/job.pdf4qtset");
+    QVERIFY(set.save(setFileName, nullptr));
+
+    std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> window = createEstimator();
+    window->setBidLogFileName(bidLogFileName);
+    QVERIFY(window->openFile(setFileName));
+
+    // Saved, before the plans are read: the total comes, when they are
+    QVERIFY(window->saveJob(false));
+    window->getPlanSetWidget()->waitForBackgroundWork();
+    const pdf::PDFReal total = window->getPlanSetWidget()->calculateBid().total;
+    QVERIFY(total > 0.0);
+    pdf::PDFBidLog log = pdf::PDFBidLog::load(bidLogFileName);
+    QCOMPARE(log.entries.size(), size_t(1));
+    QCOMPARE(log.entries[0].amount, total);
+
+    // A plan is missing: the total without it does not replace the amount
+    const QString hidden = m_directory.filePath("bidlogmissing/moved.bin");
+    QVERIFY(QFile::rename(second, hidden));
+    window->getPlanSetWidget()->refresh();
+    window->getPlanSetWidget()->waitForBackgroundWork();
+    QVERIFY(window->getPlanSetWidget()->calculateBid().total < total);
+    QVERIFY(window->saveJob(false));
+    log = pdf::PDFBidLog::load(bidLogFileName);
+    QCOMPARE(log.entries[0].amount, total);
+}
+
+void EstimatorTest::largeJobBenchmark()
+{
+    // PDF4QT_ESTIMATOR_BENCHMARK=<count of the markers in each of the 10 plans>
+    const int markerCount = qEnvironmentVariableIntValue("PDF4QT_ESTIMATOR_BENCHMARK");
+    if (markerCount <= 0)
+    {
+        QSKIP("PDF4QT_ESTIMATOR_BENCHMARK is not set.");
+    }
+
+    QDir(m_directory.path()).mkpath("large");
+    pdf::PDFPlanSet set;
+    for (int i = 0; i < 10; ++i)
+    {
+        set.addFile(writeJobDocument(m_directory.filePath(QString("large/e-%1.pdf").arg(101 + i)), markerCount, pdf::PDFEstimateWorksheet()));
+    }
+    pdf::PDFPlanSetJob job;
+    for (int i = 0; i < 300; ++i)
+    {
+        pdf::PDFWorksheetExtraLine line;
+        line.id = QString("line%1").arg(i);
+        line.description = QString("Line %1").arg(i);
+        line.unitCost = i;
+        job.worksheet.extraLines.push_back(line);
+        job.worksheet.getOverride(QString("gone%1").arg(i)).quantity = i;
+    }
+    set.setJob(job);
+    const QString setFileName = m_directory.filePath("large/job.pdf4qtset");
+    QVERIFY(set.save(setFileName, nullptr));
+
+    // Price library of a supplier with thousands of items
+    pdf::PDFEstimateLibrary library = m_estimateLibrary;
+    for (int i = 0; i < 5000; ++i)
+    {
+        pdf::PDFCostItem item;
+        item.id = QString("item%1").arg(i);
+        item.name = QString("Supplier Item %1").arg(i);
+        item.unit = "ea";
+        item.unitCost = i;
+        library.items.push_back(item);
+    }
+    const QString libraryFileName = m_directory.filePath("large/estimate-library.json");
+    QVERIFY(pdf::PDFEstimateLibrary::save(library, libraryFileName));
+
+    std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> window = createEstimator();
+    window->setEstimateLibraryFileName(libraryFileName);
+    pdfviewer::PDFPlanSetWidget* planSetWidget = window->getPlanSetWidget();
+    auto measure = [](const char* name, auto&& function)
+    {
+        QElapsedTimer timer;
+        timer.start();
+        function();
+        qInfo("%s: %lld ms", name, timer.elapsed());
+    };
+    measure("Open the job", [&]() { window->openFile(setFileName); planSetWidget->waitForBackgroundWork(); });
+    QCOMPARE(planSetWidget->getMarkups().size(), size_t(10 * markerCount));
+    measure("Read the unchanged files again", [&]() { planSetWidget->refresh(); planSetWidget->waitForBackgroundWork(); });
+    job = planSetWidget->getJob();
+    job.worksheet.job.client = "Turner";
+    measure("Change the job details", [&]() { planSetWidget->setJob(job); });
+    measure("Update the estimate", [&]() { window->updateEstimate(); });
+    measure("Calculate the estimate", [&]() { planSetWidget->calculateEstimate(); });
+    measure("Inputs of the check", [&]() { planSetWidget->getQuoteCheckInputs(); });
+    measure("Load the price library", [&]() { pdf::PDFEstimateLibrary::load(libraryFileName); });
+    measure("Save the job", [&]() { window->saveJob(false); });
 }
 
 void EstimatorTest::undoOfJobChanges()

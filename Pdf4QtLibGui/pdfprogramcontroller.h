@@ -74,6 +74,7 @@ namespace pdfviewer
 {
 class PDFUndoRedoManager;
 class PDFRecentFileManager;
+class PDFLastViewKeeper;
 class PDFTextToSpeech;
 class PDFRevisionChangesDialog;
 class PDFActionComboBox;
@@ -866,6 +867,7 @@ private:
     pdf::PDFToolManager* m_toolManager;
     pdf::PDFWorkingArea* m_workingArea = nullptr;
     pdf::PDFViewHistory* m_viewHistory = nullptr;
+    PDFLastViewKeeper* m_lastViewKeeper = nullptr;
     pdf::PDFDrawingDimmer* m_drawingDimmer = nullptr;
     pdf::PDFWidgetAnnotationManager* m_annotationManager;
     DocumentModifiedFilter m_documentModifiedFilter;

@@ -950,7 +950,7 @@ PDFPlanSet PDFPlanSet::merge(const PDFPlanSet& base, const PDFPlanSet& own, cons
     const PDFPlanSetJob ownJob = own.getJob();
     const PDFPlanSetJob otherJob = other.getJob();
     PDFPlanSetJob job;
-    job.worksheet = mergeValue(baseJob.worksheet, ownJob.worksheet, otherJob.worksheet);
+    job.worksheet = PDFEstimateWorksheet::merge(baseJob.worksheet, ownJob.worksheet, otherJob.worksheet);
     job.extraData = mergeObjects(baseJob.extraData, ownJob.extraData, otherJob.extraData);
     for (const PDFTakeoffItem& item : ownJob.items)
     {
@@ -1008,6 +1008,17 @@ PDFPlanSet PDFPlanSet::merge(const PDFPlanSet& base, const PDFPlanSet& own, cons
     }
     result.setJob(job);
     return result;
+}
+
+QString PDFPlanSet::getFileNameWithSuffix(const QString& fileName)
+{
+    // A name can contain a point (Phase 1.2), so only the suffix of the sets counts
+    const QString suffix = QStringLiteral(".") + getFileSuffix();
+    if (fileName.isEmpty() || fileName.endsWith(suffix, Qt::CaseInsensitive))
+    {
+        return fileName;
+    }
+    return fileName.endsWith(QLatin1Char('.')) ? fileName + getFileSuffix() : fileName + suffix;
 }
 
 bool PDFPlanSet::save(const QString& fileName, QString* errorMessage)
@@ -1304,16 +1315,20 @@ PDFPlanSetFileContent PDFPlanSetIndex::readFile(const QString& fileName)
         return content;
     }
 
+    // The time is taken before the reading, a file saved meanwhile is read once more
+    const QDateTime lastModified = fileInfo.lastModified();
+
     QString errorMessage;
     PDFDocumentPointer document = readDocument(fileName, &errorMessage);
     if (!document)
     {
         content.errorMessage = errorMessage;
+        content.lastModified = lastModified;
         return content;
     }
 
     content = readContent(document.data(), true);
-    content.lastModified = fileInfo.lastModified();
+    content.lastModified = lastModified;
     return content;
 }
 
@@ -1327,16 +1342,20 @@ PDFPlanSetFileContent PDFPlanSetIndex::readFileQuickly(const QString& fileName, 
         return content;
     }
 
+    // The time is taken before the reading, a file saved meanwhile is read once more
+    const QDateTime lastModified = fileInfo.lastModified();
+
     QString errorMessage;
     PDFDocumentPointer readDocument = PDFPlanSetIndex::readDocument(fileName, &errorMessage);
     if (!readDocument)
     {
         content.errorMessage = errorMessage;
+        content.lastModified = lastModified;
         return content;
     }
 
     content = readContent(readDocument.data(), false);
-    content.lastModified = fileInfo.lastModified();
+    content.lastModified = lastModified;
 
     if (hasUnnamedSheet(content))
     {

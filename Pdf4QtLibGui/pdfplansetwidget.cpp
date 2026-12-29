@@ -535,6 +535,7 @@ void PDFPlanSetWidget::setPlanSet(const pdf::PDFPlanSet& planSet, bool isSaved)
     stopFind();
     m_planSet = planSet;
     m_savedPlanSet = isSaved ? planSet : pdf::PDFPlanSet();
+    m_setFileModified = planSet.getFileName().isEmpty() ? QDateTime() : QFileInfo(planSet.getFileName()).lastModified();
     m_findResults.clear();
     m_findStatusLabel->clear();
     clearUndo();
@@ -562,6 +563,20 @@ bool PDFPlanSetWidget::savePlanSet(const QString& fileName, QString* errorMessag
     // The other program (the editor or the estimator) could have saved the set after it was
     // read here - its changes are kept. Another job, which is overwritten, is not merged.
     const bool isSameSet = !m_planSet.getFileName().isEmpty() && pdf::PDFPlanSet::isSameFile(m_planSet.getFileName(), fileName);
+    if (isSameSet && QFileInfo::exists(fileName))
+    {
+        // The file could have been written by a newer version or damaged by a synchronization. It is
+        // not overwritten, because the changes saved in it can't be merged.
+        QString loadErrorMessage;
+        if (!pdf::PDFPlanSet::load(fileName, &loadErrorMessage))
+        {
+            if (errorMessage)
+            {
+                *errorMessage = tr("The file was changed since it was opened and it can't be read now, so it is not overwritten. Save under another name to keep your changes.\n\n%1").arg(loadErrorMessage);
+            }
+            return false;
+        }
+    }
     const bool isMerged = isSameSet && mergeSavedChanges();
     if (!isSameSet && !m_estimatingEnabled && QFileInfo::exists(fileName))
     {
@@ -583,6 +598,7 @@ bool PDFPlanSetWidget::savePlanSet(const QString& fileName, QString* errorMessag
     }
 
     m_savedPlanSet = m_planSet;
+    m_setFileModified = QFileInfo(m_planSet.getFileName()).lastModified();
     setModified(false);
     Q_EMIT titleChanged();
     if (!isMerged)
@@ -600,6 +616,7 @@ bool PDFPlanSetWidget::mergeSavedChanges()
         return false;
     }
 
+    m_setFileModified = QFileInfo(m_planSet.getFileName()).lastModified();
     const std::optional<pdf::PDFPlanSet> otherPlanSet = pdf::PDFPlanSet::load(m_planSet.getFileName(), nullptr);
     if (!otherPlanSet)
     {
@@ -636,8 +653,60 @@ QStringList PDFPlanSetWidget::getUnreadFiles() const
             // The file was saved by the editor, the old takeoff is shown meanwhile
             files << tr("%1 (%2)").arg(name, tr("Reading the file..."));
         }
+        else if (isFileChangedOnDisk(m_planSet.getFiles()[i].fileName, *content))
+        {
+            // Saved a moment ago, the old takeoff must not get into a quote
+            files << tr("%1 (%2)").arg(name, tr("changed on the disk, it is not read again yet"));
+        }
     }
     return files;
+}
+
+bool PDFPlanSetWidget::isFileChangedOnDisk(const QString& fileName, const pdf::PDFPlanSetFileContent& content)
+{
+    // Content of a tab is newer than the file. A valid content without the time belongs to
+    // a file, which is being read.
+    if (content.fromOpenDocument || (content.isValid() && !content.lastModified.isValid()))
+    {
+        return false;
+    }
+    return QFileInfo(fileName).lastModified() != content.lastModified;
+}
+
+bool PDFPlanSetWidget::hasFilesChangedOnDisk() const
+{
+    if (!m_planSet.getFileName().isEmpty() && QFileInfo::exists(m_planSet.getFileName()) &&
+        QFileInfo(m_planSet.getFileName()).lastModified() != m_setFileModified)
+    {
+        return true;
+    }
+
+    if (isRefreshing())
+    {
+        // The files are checked, when they are read
+        return false;
+    }
+
+    for (size_t i = 0; i < m_contents.size() && i < m_contentFileNames.size(); ++i)
+    {
+        if (isFileChangedOnDisk(m_contentFileNames[i], m_contents[i]))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+QString PDFPlanSetWidget::completeSetFileName(QWidget* parent, const QString& title, const QString& fileName)
+{
+    const QString completeFileName = pdf::PDFPlanSet::getFileNameWithSuffix(fileName);
+    if (completeFileName != fileName && QFileInfo::exists(completeFileName) &&
+        QMessageBox::question(parent, title, tr("The file '%1' already exists. Do you want to replace it?").arg(QFileInfo(completeFileName).fileName()),
+                              QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+    {
+        return QString();
+    }
+    return completeFileName;
 }
 
 int PDFPlanSetWidget::addFiles(const QStringList& fileNames)
@@ -1413,14 +1482,10 @@ bool PDFPlanSetWidget::onSaveSetTriggered(bool saveAs)
         }
 
         fileName = QFileDialog::getSaveFileName(this, tr("Save Plan Set"), defaultFileName, tr("Plan sets (*.%1)").arg(pdf::PDFPlanSet::getFileSuffix()));
+        fileName = completeSetFileName(this, tr("Save Plan Set"), fileName);
         if (fileName.isEmpty())
         {
             return false;
-        }
-
-        if (QFileInfo(fileName).suffix().isEmpty())
-        {
-            fileName += QStringLiteral(".") + pdf::PDFPlanSet::getFileSuffix();
         }
     }
 
@@ -1693,8 +1758,18 @@ void PDFPlanSetWidget::editWorksheet(int estimateLineIndex, const QString& extra
         return;
     }
 
+    const pdf::PDFEstimateWorksheet openedWorksheet = m_planSet.getJob().worksheet;
     std::unique_ptr<PDFEstimateWorksheetDialog> dialog(createWorksheetDialog());
     dialog->selectRow(estimateLineIndex, extraLineId, rowKey);
+
+    // A plan saved by the editor, while the dialog is open, is read in the background - the
+    // dialog and the quotes written from it have the new quantities
+    connect(this, &PDFPlanSetWidget::contentChanged, dialog.get(), [this, dialog = dialog.get()]()
+    {
+        dialog->setEstimate(calculateEstimate());
+        dialog->setQuoteCheckInputs(getQuoteCheckInputs());
+    });
+
     if (dialog->exec() == QDialog::Accepted)
     {
         pdf::PDFEstimateWorksheet worksheet = dialog->getWorksheet();
@@ -1716,7 +1791,8 @@ void PDFPlanSetWidget::editWorksheet(int estimateLineIndex, const QString& extra
             settings.endGroup();
         }
 
-        job.worksheet = std::move(worksheet);
+        // The job file could have been changed by another program, while the dialog was open
+        job.worksheet = pdf::PDFEstimateWorksheet::merge(openedWorksheet, worksheet, job.worksheet);
         setJob(job);
     }
 }
