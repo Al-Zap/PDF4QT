@@ -218,6 +218,15 @@ public:
     using ContextMenuExtender = std::function<void(QMenu*, const std::vector<PDFObjectReference>&)>;
     void setContextMenuExtender(ContextMenuExtender extender) { m_contextMenuExtender = std::move(extender); }
 
+    /// Returns the annotation, which a click at the position of the widget selects (the top
+    /// one, whose shape is there), or an invalid reference
+    PDFObjectReference getAnnotationAt(QPoint widgetPos) const;
+
+    /// Function returning the measure (scale) of a place of a page, null object, if the
+    /// page has no scale. Measurements copied to another page are measured by it.
+    using MeasureProvider = std::function<PDFObject(PDFInteger pageIndex, QPointF point)>;
+    void setMeasureProvider(MeasureProvider provider) { m_measureProvider = std::move(provider); }
+
     /// Returns true, if the annotation is selected
     bool isAnnotationSelected(PDFObjectReference annotation) const;
 
@@ -566,6 +575,7 @@ private:
         QTransform previewTransform;    ///< Transformation of the manipulated annotations (page coordinates)
         qreal previewAngle = 0.0;       ///< Rotation angle of the preview (degrees, clockwise on screen)
         bool isAdditive = false;        ///< Rubber band adds annotations to the selection
+        bool isDragStarted = false;     ///< The mouse has been moved far enough from the pressed point (handle), so it is not just a click
         int pointIndex = -1;            ///< Index of the dragged point
         PDFObjectReference pointAnnotation; ///< Annotation, whose point is dragged
         std::vector<QPointF> previewPoints; ///< Points of the annotation with the dragged point (page coordinates)
@@ -913,6 +923,23 @@ private:
                                            const PageAnnotation& pageAnnotation,
                                            const PageAnnotations& pageAnnotations);
 
+    /// Returns true, if the point (handle) of the interaction is dragged. A click, during
+    /// which the mouse has been moved by a few pixels, is not a drag.
+    bool startInteractionDrag(const QPoint& devicePosition);
+
+    /// Returns the annotations without those, which are replies to (are grouped with) another
+    /// annotation of the list. They are copied together with that annotation.
+    std::vector<PDFObjectReference> removeRepliesOfAnnotations(const std::vector<PDFObjectReference>& annotations) const;
+
+    /// Transforms the replies (grouped annotations) of the annotation
+    static void transformReplies(PDFDocumentBuilder* builder, PDFObjectReference page, PDFObjectReference annotation, const QTransform& transform);
+
+    /// Measures the measurements placed onto the page by the scale of the page
+    void updateMeasures(PDFDocumentBuilder* builder, PDFInteger pageIndex, const std::vector<PDFObjectReference>& annotations) const;
+
+    /// Returns the translation, which moves the rectangle into the visible part of the page
+    static QPointF getOffsetIntoPage(const PDFPage* page, const QRectF& rectangle);
+
     PDFDrawWidgetProxy* m_proxy;
     QString m_tooltip;
     std::optional<QCursor> m_cursor;
@@ -925,6 +952,8 @@ private:
 
     std::vector<SelectedAnnotation> m_selection;
     ContextMenuExtender m_contextMenuExtender;
+    MeasureProvider m_measureProvider;
+    QPoint m_cursorPosition;                ///< Last position of the mouse in the draw widget
     int m_activePoint = -1;                 ///< Point of the selected annotation, which is edited from the keyboard
     PDFSnapper m_snapper;                   ///< Snapping of the dragged point
     mutable std::optional<QCursor> m_rotationCursor;

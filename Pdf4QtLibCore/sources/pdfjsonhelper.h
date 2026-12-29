@@ -50,6 +50,13 @@ class PDF4QTLIBCORESHARED_EXPORT PDFJsonHelper
 public:
     PDFJsonHelper() = delete;
 
+    /// Must be called before a library of the user (a JSON file) is overwritten. A file, which
+    /// is not a valid JSON object (it is damaged), is kept as a copy with the suffix .damaged.
+    /// \param fileName File, which is going to be overwritten
+    /// \returns False, if the file exists, but it can't be read (it is locked by another
+    ///          program), or it can't be kept - the file must not be overwritten
+    static bool keepDamagedFile(const QString& fileName);
+
     /// Converts the list of strings to an array of strings
     static QJsonArray stringListToJson(const QStringList& list);
 

@@ -74,6 +74,8 @@ private slots:
     void statusIsWrittenAndRead();
     void statusRepliesAreNotListedAsComments();
     void summary();
+    void chainedReviewStates();
+    void takeoffWorkbookMergesLabelsByCase();
     void csvExport();
     void pdfReport();
     void widgetFilters();
@@ -587,6 +589,48 @@ void MarkupsListTest::statusRepliesAreNotListedAsComments()
     QVERIFY(note);
     QCOMPARE(note->replyCount, 0);
     QCOMPARE(note->status, PDFMarkupStatus::Accepted);
+}
+
+void MarkupsListTest::chainedReviewStates()
+{
+    TestDocument test = createTestDocument();
+    PDFDocumentBuilder builder(&test.document);
+
+    // Acrobat writes the next state of a reviewer as a reply to the earlier one
+    const PDFObjectReference accepted = PDFMarkupsList::setStatus(&builder, test.cloud, PDFMarkupStatus::Accepted, "Carol");
+    const PDFObjectReference done = PDFMarkupsList::setStatus(&builder, test.cloud, PDFMarkupStatus::Done, "Carol");
+    setEntry(builder, done, "IRT", PDFObject::createReference(accepted));
+
+    // A state of a comment is not a state of the markup
+    const PDFObjectReference reply = addReply(builder, test.page1, test.note, "Bob", "See the note");
+    const PDFObjectReference replyState = PDFMarkupsList::setStatus(&builder, test.note, PDFMarkupStatus::Rejected, "Bob");
+    setEntry(builder, replyState, "IRT", PDFObject::createReference(reply));
+
+    const PDFDocument document = builder.build();
+    const PDFMarkupsListItems items = PDFMarkupsList::collect(&document);
+    QCOMPARE(findItem(items, test.cloud)->status, PDFMarkupStatus::Done);
+    QCOMPARE(findItem(items, test.note)->status, PDFMarkupStatus::Open);
+}
+
+void MarkupsListTest::takeoffWorkbookMergesLabelsByCase()
+{
+    // The formulas of Excel ignore the case, so "a1" and "A1" have to be one row
+    TestDocument test = createTestDocument();
+    PDFMarkupsListItems items = PDFMarkupsList::collect(&test.document);
+    PDFMarkupsListItem lowerCase = *findItem(items, test.countA1);
+    lowerCase.subject = lowerCase.subject.toLower();
+    items.push_back(lowerCase);
+
+    const std::map<QString, XlsxSheet> sheets = readWorkbook(PDFMarkupsList::createTakeoffWorkbook(items, "Plan").create());
+    int rows = 0;
+    for (const auto& [cell, content] : sheets.at("Takeoff Summary"))
+    {
+        if (cell.startsWith('A') && content.value.compare("A1", Qt::CaseInsensitive) == 0)
+        {
+            ++rows;
+        }
+    }
+    QCOMPARE(rows, 1);
 }
 
 void MarkupsListTest::summary()
