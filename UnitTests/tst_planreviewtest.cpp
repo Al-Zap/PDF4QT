@@ -75,6 +75,7 @@ private slots:
     void textTagsPerSheet();
     void sequenceTags();
     void countIssues();
+    void oneMarkerCountsOneTag();
     void countIssuesOfTheText();
     void clouds();
     void cloudsSavedAndReopened();
@@ -493,6 +494,62 @@ void PlanReviewTest::countIssues()
     // Words of a sentence
     const FixtureTag::Tags sentence = { { "TYPE", QPointF(112, 153), 10.0 }, { "A1", QPointF(135, 153), 10.0 }, { "A1", QPointF(300, 153), 10.0 } };
     QCOMPARE(FixturePlanReview::findSentenceTags(sentence), std::vector<bool>({ false, true, false }));
+}
+
+void PlanReviewTest::oneMarkerCountsOneTag()
+{
+    auto createCount = [](const std::vector<std::pair<QPointF, QString>>& markers)
+    {
+        PDFDocumentBuilder builder;
+        const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 1224, 792));
+        for (const auto& [center, typeName] : markers)
+        {
+            FixtureCountEditor::createMarker(&builder, page, center, 10.0, type(typeName));
+        }
+        const PDFDocument document = builder.build();
+        return FixtureCountData::scan(&document);
+    };
+
+    auto getUncountedPositions = [](const FixtureCountData& data, const FixtureTag::Tags& tags)
+    {
+        std::vector<QPointF> positions;
+        for (const PDFPlanReviewIssue& issue : ofKind(FixturePlanReview::findCountIssues(data, { "A1", "B2" }, { { 0, tags } }), PDFPlanReviewIssue::Kind::UncountedTag))
+        {
+            positions.push_back(issue.rectangle.center());
+        }
+        return positions;
+    };
+
+    // Two fixtures close together, each with its tag: one marker counts one of them,
+    // the other one is reported (the only marker hid both tags)
+    const FixtureTag::Tags twins = { { "A1", QPointF(112, 100), 10.0 }, { "A1", QPointF(130, 104), 10.0 } };
+    QCOMPARE(getUncountedPositions(createCount({ { QPointF(100, 100), "A1" } }), twins), std::vector<QPointF>({ QPointF(130, 104) }));
+    QCOMPARE(getUncountedPositions(createCount({ { QPointF(142, 104), "A1" } }), twins), std::vector<QPointF>({ QPointF(112, 100) }));
+    QVERIFY(getUncountedPositions(createCount({ { QPointF(100, 100), "A1" }, { QPointF(142, 104), "A1" } }), twins).empty());
+
+    // A marker of another type does not count the tag
+    QCOMPARE(getUncountedPositions(createCount({ { QPointF(100, 100), "A1" }, { QPointF(160, 104), "B2" } }), twins).size(), size_t(1));
+
+    // The marker between the tags is the nearest one of both, the left tag has also its own marker
+    // farther away - nothing is missing, whatever the order of the tags and of the markers is
+    const FixtureTag::Tags pair = { { "A1", QPointF(100, 100), 10.0 }, { "A1", QPointF(122, 104), 10.0 } };
+    const FixtureTag::Tags reversedPair = { pair[1], pair[0] };
+    for (const FixtureTag::Tags& tags : { pair, reversedPair })
+    {
+        QVERIFY(getUncountedPositions(createCount({ { QPointF(110, 100), "A1" }, { QPointF(80, 100), "A1" } }), tags).empty());
+        QVERIFY(getUncountedPositions(createCount({ { QPointF(80, 100), "A1" }, { QPointF(110, 100), "A1" } }), tags).empty());
+    }
+
+    // One tag of two fixtures (two markers) and a tag drawn twice at one place (one marker)
+    QVERIFY(getUncountedPositions(createCount({ { QPointF(100, 100), "A1" }, { QPointF(124, 100), "A1" } }), { { "A1", QPointF(112, 100), 10.0 } }).empty());
+    QVERIFY(getUncountedPositions(createCount({ { QPointF(100, 100), "A1" } }), { { "A1", QPointF(112, 100), 10.0 }, { "A1", QPointF(112.4, 100), 10.0 } }).empty());
+
+    // Assignment: a counted tag gives its marker to another tag only when it gets another one
+    using NearMarkers = std::vector<std::vector<std::pair<qreal, size_t>>>;
+    QVERIFY(FixturePlanReview::findCountedTags(NearMarkers(), 0).empty());
+    QCOMPARE(FixturePlanReview::findCountedTags(NearMarkers({ { { 2.0, 0 } }, { { 1.0, 0 } }, { } }), 1), std::vector<bool>({ false, true, false }));
+    QCOMPARE(FixturePlanReview::findCountedTags(NearMarkers({ { { 1.0, 0 }, { 5.0, 1 } }, { { 2.0, 0 }, { 6.0, 1 } }, { { 3.0, 1 }, { 7.0, 2 } } }), 3), std::vector<bool>({ true, true, true }));
+    QCOMPARE(FixturePlanReview::findCountedTags(NearMarkers({ { { 1.0, 0 } }, { { 2.0, 0 }, { 6.0, 1 } }, { { 7.0, 1 } } }), 2), std::vector<bool>({ true, true, false }));
 }
 
 void PlanReviewTest::countIssuesOfTheText()

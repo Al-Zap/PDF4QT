@@ -34,6 +34,7 @@
 #include "pdfdrawspacecontroller.h"
 #include "pdfdrawwidget.h"
 #include "pdfmarkupmultiplier.h"
+#include "pdfsequence.h"
 #include "pdfprogress.h"
 #include "pdfrenderer.h"
 #include "pdfwidgetannotation.h"
@@ -76,6 +77,7 @@ private slots:
     void gridOffsets();
     void createCopies();
     void groupedMarkupsCopiedOnce();
+    void numberedTagsCountUp();
     void copiesWrittenAndRead();
 
     void selection();
@@ -390,6 +392,30 @@ void MarkupMultiplierTest::createCopies()
     // A zero offset copies the markup in place (the first copy of a grid is the original, it is never asked for)
     const std::vector<PDFObjectReference> inPlace = PDFMarkupMultiplier::createCopies(emptyModifier.getBuilder(), page, { marker }, { QPointF() });
     QCOMPARE(inPlace.size(), size_t(1));
+}
+
+void MarkupMultiplierTest::numberedTagsCountUp()
+{
+    // The tags offered to a new user are used, not the file of the user
+    QStandardPaths::setTestModeEnabled(true);
+    QFile::remove(PDFSequenceLibrary::getDefaultFileName());
+    const PDFSequence sequence = PDFSequenceLibrary::load().front();
+
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 600, 600));
+    const PDFObjectReference tag = PDFSequenceLibrary::createAnnotation(&builder, page, QPointF(50, 50), sequence, sequence.start, "Author");
+    PDFMarkupMultiplier::createCopies(&builder, page, { tag }, { QPointF(100, 0), QPointF(200, 0), QPointF(300, 0) });
+
+    // The numbers follow the copies along the row
+    const PDFDocument document = builder.build();
+    const std::vector<PDFSequenceLibrary::Tag> tags = PDFSequenceLibrary::findTags(&document, sequence.id);
+    QCOMPARE(tags.size(), size_t(4));
+    for (size_t i = 0; i < tags.size(); ++i)
+    {
+        QCOMPARE(tags[i].number, sequence.start + PDFInteger(i) * sequence.step);
+        QVERIFY(isNear(tags[i].rectangle.center(), QPointF(50.0 + 100.0 * i, 50.0), 0.01));
+    }
+    QStandardPaths::setTestModeEnabled(false);
 }
 
 void MarkupMultiplierTest::groupedMarkupsCopiedOnce()
