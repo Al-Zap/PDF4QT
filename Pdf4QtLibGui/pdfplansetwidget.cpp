@@ -1798,14 +1798,10 @@ bool PDFPlanSetWidget::exportProposal(const QString& fileName, QString* errorMes
 
 void PDFPlanSetWidget::onExportBidXlsxTriggered()
 {
-    QString fileName = QFileDialog::getSaveFileName(this, tr("Bid to Excel"), getDefaultExportFileName(tr(" Bid") + QStringLiteral(".xlsx")), tr("Excel workbooks (*.xlsx)"));
+    const QString fileName = pdf::PDFWidgetUtils::getSaveFileName(this, tr("Bid to Excel"), getDefaultExportFileName(tr(" Bid") + QStringLiteral(".xlsx")), tr("Excel workbooks (*.xlsx)"), { QStringLiteral("xlsx") });
     if (fileName.isEmpty())
     {
         return;
-    }
-    if (QFileInfo(fileName).suffix().isEmpty())
-    {
-        fileName += QStringLiteral(".xlsx");
     }
 
     QString errorMessage;
@@ -1856,14 +1852,10 @@ void PDFPlanSetWidget::onExportProposalTriggered()
         }
     }
 
-    QString fileName = QFileDialog::getSaveFileName(this, tr("Proposal"), getDefaultExportFileName(tr(" Proposal") + QStringLiteral(".pdf")), tr("PDF files (*.pdf)"));
+    const QString fileName = pdf::PDFWidgetUtils::getSaveFileName(this, tr("Proposal"), getDefaultExportFileName(tr(" Proposal") + QStringLiteral(".pdf")), tr("PDF files (*.pdf)"), { QStringLiteral("pdf") });
     if (fileName.isEmpty())
     {
         return;
-    }
-    if (QFileInfo(fileName).suffix().isEmpty())
-    {
-        fileName += QStringLiteral(".pdf");
     }
 
     for (const pdf::PDFPlanSetFile& file : m_planSet.getFiles())
@@ -2204,7 +2196,7 @@ bool PDFPlanSetWidget::exportMarkupsCsv(const QString& fileName, QString* errorM
 
 void PDFPlanSetWidget::onExportXlsxTriggered()
 {
-    const QString fileName = QFileDialog::getSaveFileName(this, tr("Export Takeoff of the Set to Excel"), getDefaultExportFileName(tr(" Takeoff") + QStringLiteral(".xlsx")), tr("Excel workbooks (*.xlsx)"));
+    const QString fileName = pdf::PDFWidgetUtils::getSaveFileName(this, tr("Export Takeoff of the Set to Excel"), getDefaultExportFileName(tr(" Takeoff") + QStringLiteral(".xlsx")), tr("Excel workbooks (*.xlsx)"), { QStringLiteral("xlsx") });
     if (fileName.isEmpty())
     {
         return;
@@ -2222,7 +2214,7 @@ void PDFPlanSetWidget::onExportXlsxTriggered()
 
 void PDFPlanSetWidget::onExportCsvTriggered()
 {
-    const QString fileName = QFileDialog::getSaveFileName(this, tr("Export Markups of the Set"), getDefaultExportFileName(tr(" Markups") + QStringLiteral(".csv")), tr("CSV files (*.csv)"));
+    const QString fileName = pdf::PDFWidgetUtils::getSaveFileName(this, tr("Export Markups of the Set"), getDefaultExportFileName(tr(" Markups") + QStringLiteral(".csv")), tr("CSV files (*.csv)"), { QStringLiteral("csv") });
     if (fileName.isEmpty())
     {
         return;
@@ -2240,7 +2232,7 @@ void PDFPlanSetWidget::onExportCsvTriggered()
 
 void PDFPlanSetWidget::onExportReportTriggered()
 {
-    const QString fileName = QFileDialog::getSaveFileName(this, tr("Markups Report of the Set"), getDefaultExportFileName(tr(" Markups Report") + QStringLiteral(".pdf")), tr("PDF files (*.pdf)"));
+    const QString fileName = pdf::PDFWidgetUtils::getSaveFileName(this, tr("Markups Report of the Set"), getDefaultExportFileName(tr(" Markups Report") + QStringLiteral(".pdf")), tr("PDF files (*.pdf)"), { QStringLiteral("pdf") });
     if (fileName.isEmpty())
     {
         return;

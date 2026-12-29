@@ -80,6 +80,10 @@ public:
     /// Sets the file name offered by Save As (without the suffix)
     void setDefaultFileName(const QString& fileName) { m_defaultFileName = fileName; }
 
+    /// Shows a warning above the lines (plans, which can't be read, rows without a price: material
+    /// is missing in the request); empty text hides it
+    void setNotice(const QString& notice);
+
     /// Writes the request into the file (PDF, Excel, CSV or text by the suffix)
     bool saveFile(const QString& fileName, QString* errorMessage);
 
@@ -124,6 +128,7 @@ private:
 
     pdf::PDFRequestForQuoteLines m_lines;
     QString m_defaultFileName;
+    QString m_pickedSupplier;   ///< Supplier written into the To field by the filter
     bool m_isUpdating = false;
     std::unique_ptr<QTemporaryDir> m_temporaryDirectory;
 
@@ -131,6 +136,7 @@ private:
     QCheckBox* m_needsPriceCheckBox;
     QSpinBox* m_priceAgeSpinBox;
     QTableWidget* m_table;
+    QLabel* m_noticeLabel;
     QLabel* m_statusLabel;
     QLineEdit* m_supplierEdit;
     QLineEdit* m_projectEdit;
