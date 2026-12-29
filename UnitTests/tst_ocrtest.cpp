@@ -4143,12 +4143,16 @@ void OCRTest::documentObjectsPreserved()
     PDFDocument savedOriginal = read(write(document));
 
     // Every object of the original is unchanged, except the dictionary of the written page
+    // and the document information (its date of the modification is written by each build,
+    // the test failed, when the clock moved to the next second)
+    const PDFObject info = document.getTrailerDictionary()->get("Info");
+    const PDFObjectReference infoReference = info.isReference() ? info.getReference() : PDFObjectReference();
     const PDFObjectStorage::PDFObjects& originalObjects = document.getStorage().getObjects();
     int changed = 0;
     for (size_t i = 0; i < originalObjects.size(); ++i)
     {
         const PDFObjectReference reference(PDFInteger(i), originalObjects[i].generation);
-        if (originalObjects[i].object.isNull() || reference == pageReference)
+        if (originalObjects[i].object.isNull() || reference == pageReference || reference == infoReference)
         {
             continue;
         }

@@ -85,6 +85,7 @@ private slots:
     void panelReadsTitleBlocksLater();
     void panelUsesOpenTabs();
     void panelGoesToSheet();
+    void panelKeepsPlace();
     void panelFindsInAllFiles();
     void panelReplacesSheetsAcrossFiles();
     void panelExportsAndSaves();
@@ -768,12 +769,12 @@ void PlanSetTest::setFileRoundTrip()
     pdf::PDFPlanSet unnamed;
     QCOMPARE(unnamed.getDisplayName(), QString("Plan Set"));
 
-    // A job of one PDF is named by it, also in its proposal
+    // A job is named by its first PDF until it is saved, also in its proposal
     pdf::PDFPlanSet single;
     single.addFile(m_electrical);
     QCOMPARE(single.getDisplayName(), QFileInfo(m_electrical).completeBaseName());
     single.addFile(m_civil);
-    QCOMPARE(single.getDisplayName(), QString("Plan Set"));
+    QCOMPARE(single.getDisplayName(), QFileInfo(m_electrical).completeBaseName());
 
     unnamed.setFileName(other.filePath("Lot B.pdf4qtset"));
     QCOMPARE(unnamed.getDisplayName(), QString("Lot B"));
@@ -1410,6 +1411,39 @@ void PlanSetTest::panelUsesOpenTabs()
     widget->waitForBackgroundWork();
     QCOMPARE(widget->getMarkups().size(), size_t(5));
     QVERIFY(!widget->getContents()[1].fromOpenDocument);
+}
+
+void PlanSetTest::panelKeepsPlace()
+{
+    createWindow();
+    pdfviewer::PDFPlanSetWidget* widget = m_window->getPlanSetWidget();
+    widget->addFiles({ m_civil, m_electrical });
+    widget->waitForBackgroundWork();
+    QTreeWidget* tree = widget->findChild<QTreeWidget*>("planSetSheetsTree");
+    QVERIFY(tree);
+    QCOMPARE(tree->topLevelItemCount(), 2);
+
+    // The selection and the closed files stay after the set is read again
+    tree->topLevelItem(0)->setExpanded(false);
+    tree->topLevelItem(1)->setExpanded(true);
+    tree->setCurrentItem(tree->topLevelItem(1)->child(0));
+    const QString sheet = tree->currentItem()->text(0);
+    widget->refresh();
+    widget->waitForBackgroundWork();
+    QVERIFY(tree->currentItem());
+    QCOMPARE(tree->currentItem()->text(0), sheet);
+    QCOMPARE(tree->selectedItems().size(), 1);
+    QVERIFY(!tree->topLevelItem(0)->isExpanded());
+    QVERIFY(tree->topLevelItem(1)->isExpanded());
+
+    // Added files can be undone in the editor too
+    QVERIFY(widget->canUndo());
+    widget->undo();
+    widget->waitForBackgroundWork();
+    QVERIFY(widget->getPlanSet().isEmpty());
+    widget->redo();
+    widget->waitForBackgroundWork();
+    QCOMPARE(widget->getPlanSet().getFileCount(), size_t(2));
 }
 
 void PlanSetTest::panelGoesToSheet()

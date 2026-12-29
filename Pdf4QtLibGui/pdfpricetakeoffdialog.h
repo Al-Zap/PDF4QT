@@ -75,6 +75,12 @@ public:
     /// Returns the takeoff rows of the estimate, which have no assembly
     static std::vector<Row> getUnpricedRows(const pdf::PDFEstimate& estimate);
 
+    /// Returns the row of the takeoff label (its quantity in all spaces of the estimate)
+    static Row getRow(const pdf::PDFEstimate& estimate, const pdf::PDFEstimateLine& estimateLine);
+
+    /// Sets the text above the table and the text of the button
+    void setTexts(const QString& hint, const QString& buttonText);
+
     /// Returns the price library with the labels of the priced rows added to their assemblies
     pdf::PDFEstimateLibrary getLibrary() const;
 
@@ -107,6 +113,7 @@ private:
     EstimateFunction m_estimateFunction;
     QTableWidget* m_table = nullptr;
     QDialogButtonBox* m_buttonBox = nullptr;
+    QLabel* m_hintLabel = nullptr;
 };
 
 }   // namespace pdfviewer

@@ -68,8 +68,9 @@ QString PDFPlanSet::getDisplayName() const
         return QFileInfo(m_fileName).completeBaseName();
     }
 
-    // A job of a single PDF, which has not been saved yet
-    if (m_files.size() == 1)
+    // A job, which has not been saved yet, is named by its first PDF (the file dialog offers this
+    // name too), so the proposal never has a general name as the project
+    if (!m_files.empty())
     {
         return QFileInfo(m_files.front().fileName).completeBaseName();
     }
@@ -954,7 +955,7 @@ PDFDocumentPointer PDFPlanSetIndex::readDocument(const QString& fileName, QStrin
         case PDFDocumentReader::Result::Cancelled:
             if (errorMessage)
             {
-                *errorMessage = tr("The document is protected by a password. Open it in a tab to enter the password.");
+                *errorMessage = tr("The document is protected by a password. Open it in PDF4QT Editor, enter the password and save it without the password.");
             }
             break;
 
