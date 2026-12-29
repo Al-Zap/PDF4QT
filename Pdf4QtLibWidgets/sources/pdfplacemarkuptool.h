@@ -112,6 +112,7 @@ public:
                           const PDFColorConvertor& convertor,
                           QList<PDFRenderError>& errors) const override;
 
+    virtual void mouseDoubleClickEvent(QWidget* widget, QMouseEvent* event) override;
     virtual void mouseMoveEvent(QWidget* widget, QMouseEvent* event) override;
 
 signals:

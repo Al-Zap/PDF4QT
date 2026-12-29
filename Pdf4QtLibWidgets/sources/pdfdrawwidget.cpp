@@ -541,6 +541,15 @@ bool PDFDrawWidget::scrollByKey(QKeyEvent* event)
         case Qt::Key_Right:
             return proxy->scrollByStep(PDFDrawWidgetProxy::ScrollStep::Right);
 
+        case Qt::Key_Home:
+            // First and last sheet, the same as Ctrl + Home and Ctrl + End
+            proxy->performOperation(PDFDrawWidgetProxy::NavigateDocumentStart);
+            return true;
+
+        case Qt::Key_End:
+            proxy->performOperation(PDFDrawWidgetProxy::NavigateDocumentEnd);
+            return true;
+
         default:
             break;
     }

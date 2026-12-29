@@ -1378,20 +1378,31 @@ void PDFDrawWidgetProxy::performOperation(Operation operation)
     switch (operation)
     {
         case NavigateDocumentStart:
-        {
-            if (m_verticalScrollbar->isVisible())
-            {
-                m_verticalScrollbar->setValue(0);
-            }
-            break;
-        }
-
         case NavigateDocumentEnd:
         {
+            const PDFDocument* document = m_controller->getDocument();
+            const PDFInteger pageCount = document ? PDFInteger(document->getCatalog()->getPageCount()) : 0;
+            if (pageCount == 0)
+            {
+                break;
+            }
+
+            // Previous View returns to the place shown now
+            beginViewJump();
+
+            const bool isStart = operation == NavigateDocumentStart;
+            if (m_zoomMode != ZoomMode::Custom)
+            {
+                // The sheets can have different sizes, the zoom fits the displayed one
+                goToPage(isStart ? 0 : pageCount - 1);
+            }
+
             if (m_verticalScrollbar->isVisible())
             {
-                m_verticalScrollbar->setValue(m_verticalScrollbar->maximum());
+                m_verticalScrollbar->setValue(isStart ? 0 : m_verticalScrollbar->maximum());
             }
+
+            endViewJump();
             break;
         }
 
@@ -1903,6 +1914,11 @@ PDFDrawWidgetProxy::ViewState PDFDrawWidgetProxy::getViewState() const
     state.zoom = m_zoom;
     state.zoomMode = int(m_zoomMode);
     return state;
+}
+
+PDFDrawWidgetProxy::ViewPosition PDFDrawWidgetProxy::getViewPosition() const
+{
+    return ViewPosition{ m_horizontalOffset, m_verticalOffset, m_currentBlock, m_zoom, int(m_zoomMode) };
 }
 
 void PDFDrawWidgetProxy::setViewState(const ViewState& state)

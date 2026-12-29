@@ -104,6 +104,13 @@ public:
     /// or closes the document, so the typed text is a part of it.
     virtual void commitPendingInput() { }
 
+    /// Processes the shortcut override event of an editor of a text of a tool. The keys, which
+    /// are typed into the editor, are accepted, so they don't trigger the shortcuts of the window.
+    /// Commands with Ctrl, which the editor does not know (Ctrl + S), are left to the window.
+    /// \param event Shortcut override event
+    /// \returns True, if the event was accepted
+    static bool acceptEditorShortcutOverride(QKeyEvent* event);
+
     /// Closes the editor of the tool without writing the typed text. It is called,
     /// when the document is replaced: the text belongs to the old document.
     virtual void discardPendingInput() { }
@@ -524,6 +531,11 @@ public:
     /// \param[out] pagePoint Point in the page coordinates
     bool getSnappedPagePoint(PDFInteger& pageIndex, QPointF& pagePoint) const;
 
+    /// Returns the point of the cursor in the coordinates of the given page, also when the
+    /// cursor is next to the page or over another one (it gives a direction from a picked point).
+    /// Returns false, if the page is not displayed.
+    bool getCursorPagePoint(PDFInteger pageIndex, QPointF& pagePoint) const;
+
     /// Returns type of the currently snapped point
     SnapType getSnappedPointType() const { return m_snapper.getSnappedPointType(); }
 
@@ -589,6 +601,9 @@ private:
 
     /// Updates the constraint of the point under the cursor (ortho mode, polar tracking)
     void updateDraftingConstraint();
+
+    /// Updates the snapped point for the position of the mouse
+    void updateMousePosition(const QPoint& mousePosition);
 
     /// Draws the tracking line of the ortho mode or of the polar tracking
     void drawDraftingConstraint(QPainter* painter, QRect rect) const;

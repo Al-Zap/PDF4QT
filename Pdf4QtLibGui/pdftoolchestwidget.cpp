@@ -352,7 +352,7 @@ bool PDFToolChestWidget::activateSequence(int index)
         int rotation = 0;
         if (const pdf::PDFPage* pdfPage = m_document ? m_document->getCatalog()->getPage(pageIndex) : nullptr)
         {
-            rotation = int(pdfPage->getPageRotation()) * 90;
+            rotation = int(pdf::getPageRotationCombined(pdfPage->getPageRotation(), m_proxy ? m_proxy->getPageRotation() : pdf::PageRotation::None)) * 90;
         }
 
         const pdf::PDFInteger number = pdf::PDFSequenceLibrary::getNextNumber(m_document, *sequence, pageIndex);
@@ -404,13 +404,16 @@ bool PDFToolChestWidget::editSequence(int index)
     }
 
     const pdf::PDFSequence editedSequence = dialog.getSequence();
-    if (!editedSequence.isValid() || (!isNew && editedSequence == m_sequences[index]))
+    if (!editedSequence.isValid() || (!isNew && editedSequence == sequence))
     {
         return false;
     }
 
+    // The list can be read again from the file, while the dialog is shown
     pdf::PDFSequences sequences = m_sequences;
-    if (isNew)
+    auto it = std::find_if(sequences.cbegin(), sequences.cend(), [&sequence](const pdf::PDFSequence& item) { return item.id == sequence.id; });
+    index = it != sequences.cend() ? int(std::distance(sequences.cbegin(), it)) : -1;
+    if (index < 0)
     {
         sequences.push_back(editedSequence);
         index = int(sequences.size()) - 1;
@@ -699,8 +702,13 @@ int PDFToolChestWidget::reloadAndFindItem(int index)
 
     const QString id = m_items[index].id;
     reloadItems();
-    auto it = std::find_if(m_items.begin(), m_items.end(), [&id](const pdf::PDFToolChestItem& item) { return item.id == id; });
-    return it != m_items.end() ? int(std::distance(m_items.begin(), it)) : -1;
+    return findItem(id);
+}
+
+int PDFToolChestWidget::findItem(const QString& id) const
+{
+    auto it = std::find_if(m_items.cbegin(), m_items.cend(), [&id](const pdf::PDFToolChestItem& item) { return item.id == id; });
+    return it != m_items.cend() ? int(std::distance(m_items.cbegin(), it)) : -1;
 }
 
 PDFToolChestWidget::~PDFToolChestWidget() = default;
@@ -721,7 +729,10 @@ void PDFToolChestWidget::setDocument(const pdf::PDFModifiedDocument& document)
 void PDFToolChestWidget::setStamps(pdf::PDFCustomStamps stamps)
 {
     m_stamps = std::move(stamps);
-    pdf::PDFCustomStampLibrary::save(m_stamps, m_stampsFileName);
+    if (!pdf::PDFCustomStampLibrary::save(m_stamps, m_stampsFileName))
+    {
+        Q_EMIT m_placeTool->messageDisplayRequest(tr("The stamps can't be saved."), 5000);
+    }
     updateStampsList();
     Q_EMIT stampsChanged();
 }
@@ -881,7 +892,7 @@ bool PDFToolChestWidget::activateStamp(int index)
         int rotation = 0;
         if (const pdf::PDFPage* pdfPage = m_document ? m_document->getCatalog()->getPage(pageIndex) : nullptr)
         {
-            rotation = int(pdfPage->getPageRotation()) * 90;
+            rotation = int(pdf::getPageRotationCombined(pdfPage->getPageRotation(), m_proxy ? m_proxy->getPageRotation() : pdf::PageRotation::None)) * 90;
         }
 
         const pdf::PDFObjectReference annotation = pdf::PDFCustomStampLibrary::createAnnotation(builder, page, center, stamp, pdf::PDFAuthorSettings::getAuthorName(), QDateTime::currentDateTime(), rotation);
@@ -1098,10 +1109,12 @@ void PDFToolChestWidget::onRenameClicked()
     }
 
     bool ok = false;
+    const QString id = m_items[row].id;
     const QString name = QInputDialog::getText(this, tr("Rename"), tr("Name"), QLineEdit::Normal, m_items[row].name, &ok);
     if (ok)
     {
-        renameItem(row, name);
+        // The list can be read again from the file, while the dialog is shown
+        renameItem(findItem(id), name);
     }
 }
 
@@ -1113,9 +1126,10 @@ void PDFToolChestWidget::onRemoveClicked()
         return;
     }
 
+    const QString id = m_items[row].id;
     if (QMessageBox::question(this, tr("Delete"), tr("Delete '%1' from the tool chest?").arg(m_items[row].name)) == QMessageBox::Yes)
     {
-        removeItem(row);
+        removeItem(findItem(id));
     }
 }
 

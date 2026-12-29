@@ -50,6 +50,13 @@ class PDF4QTLIBCORESHARED_EXPORT PDFJsonHelper
 public:
     PDFJsonHelper() = delete;
 
+    /// Keeps a file, which is going to be replaced, but whose content is not a JSON object
+    /// (a damaged file, the data could be recovered from it by hand), under another name
+    /// (name.damaged, name.damaged2...). An earlier copy is never replaced.
+    /// \param fileName File going to be replaced (a missing or an empty file is nothing to keep)
+    /// \returns False, if the file can't be kept, so it must not be replaced
+    static bool keepDamagedFile(const QString& fileName);
+
     /// Converts the list of strings to an array of strings
     static QJsonArray stringListToJson(const QStringList& list);
 

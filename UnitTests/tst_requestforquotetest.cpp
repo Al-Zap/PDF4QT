@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "pdfrequestforquote.h"
+#include "pdfwidgetutils.h"
 #include "pdfrequestforquotedialog.h"
 #include "pdfestimate.h"
 #include "pdfestimateworksheet.h"
@@ -40,6 +41,8 @@
 #include <QSpinBox>
 #include <QTableWidget>
 #include <QTemporaryDir>
+
+#include <cmath>
 
 using namespace pdf;
 
@@ -61,6 +64,7 @@ private slots:
     void initTestCase();
     void linesOfEstimate();
     void linesOfBid();
+    void linesOfDeductAlternateAndLibraryItems();
     void suppliersAndSelection();
     void quantities();
     void settingsJson();
@@ -74,6 +78,8 @@ private slots:
     void dialogEdits();
     void dialogOutputs();
     void dialogRemembersCompany();
+    void dialogEnterAndNotice();
+    void fileNameSuffix();
 
 private:
     /// Library: two fixtures of two suppliers, a pole with an old price, wire with a placeholder
@@ -288,6 +294,36 @@ void RequestForQuoteTest::linesOfBid()
     const PDFWorksheetResult rulesBid = PDFEstimateWorksheet().calculate(rulesEstimate);
     QVERIFY(std::any_of(rulesBid.rows.cbegin(), rulesBid.rows.cend(), [](const PDFWorksheetRow& row) { return row.rule; }));
     QCOMPARE(PDFRequestForQuote::createLines(rulesBid, rulesEstimate, rulesLibrary).size(), size_t(5));
+}
+
+void RequestForQuoteTest::linesOfDeductAlternateAndLibraryItems()
+{
+    const PDFEstimateLibrary library = createLibrary();
+    const PDFEstimate estimate = createEstimate(library);
+
+    // Nothing is bought for the lines of a deduct alternate; a line added in the job details from
+    // the price library is the cost item with its catalog number and supplier
+    PDFEstimateWorksheet worksheet;
+    PDFWorksheetAlternate deduct{ "alt1", "Delete the wall packs" };
+    deduct.deduct = true;
+    deduct.accepted = true;
+    worksheet.alternates.push_back(deduct);
+    worksheet.extraLines.push_back(PDFWorksheetExtraLine{ "x1", "Wall pack credit", PDFCostCategory::Material, 2.0, "ea", 310.0, QString(), QString(), "alt1" });
+    worksheet.extraLines.push_back(PDFWorksheetExtraLine{ "x2", "pole, 25 ft  square steel", PDFCostCategory::Material, 1.0, "EA", 900.0 });
+    worksheet.extraLines.push_back(PDFWorksheetExtraLine{ "x3", "THHN #10", PDFCostCategory::Material, 2.0, "roll", 90.0 });
+
+    const PDFRequestForQuoteLines lines = PDFRequestForQuote::createLines(worksheet.calculate(estimate), estimate, library);
+    QVERIFY(!findLine(lines, "Wall pack credit"));
+    QCOMPARE(findLine(lines, "Pole, 25 ft square steel")->quantity, 5.0);
+    QCOMPARE(findLine(lines, "Pole, 25 ft square steel")->catalogNumber, QString("SSS-25-4-11"));
+
+    // Another unit is another line
+    QCOMPARE(lines.size(), size_t(6));
+    QCOMPARE(std::count_if(lines.cbegin(), lines.cend(), [](const PDFRequestForQuoteLine& line) { return line.description == "THHN #10"; }), 2);
+
+    // No item is typed as a negative zero
+    PDFRequestForQuoteLine zero;
+    QVERIFY(!std::signbit(PDFRequestForQuote::getQuantity(zero, PDFRequestForQuoteSettings())));
 }
 
 void RequestForQuoteTest::suppliersAndSelection()
@@ -705,9 +741,11 @@ void RequestForQuoteTest::dialogFilters()
     supplierComboBox->setCurrentIndex(3);
     QCOMPARE(statusLabel->text(), QString("1 of 5 items are in the request."));
     QCOMPARE(table->item(3, 0)->checkState(), Qt::Checked);
-    QCOMPARE(supplierEdit->text(), QString("Graybar"));     // typed supplier stays
+    QCOMPARE(supplierEdit->text(), QString());      // these items do not go to the supplier picked before
 
+    supplierEdit->setText("City Electric");
     supplierComboBox->setCurrentIndex(0);
+    QCOMPARE(supplierEdit->text(), QString("City Electric"));     // typed supplier stays
     QCOMPARE(PDFRequestForQuote::getIncludedCount(dialog.getLines()), 5);
 
     // A bid without material
@@ -887,7 +925,63 @@ void RequestForQuoteTest::dialogRemembersCompany()
         QCOMPARE(dialog.findChild<QLineEdit*>("companyEdit")->text(), QString("Site Lighting <LLC>"));
         QCOMPARE(dialog.findChild<QPlainTextEdit*>("contactEdit")->toPlainText(), QString("Pat Estimator\n555-0100"));
         QVERIFY(dialog.findChild<QCheckBox*>("roundUpCheckBox")->isChecked());
+        dialog.accept();
     }
+
+    {
+        // The job has only the name of the same estimator, the phone comes from the last request
+        PDFRequestForQuoteSettings settings = createSettings();
+        settings.contact = "Pat Estimator";
+        pdfviewer::PDFRequestForQuoteDialog dialog(lines, settings, nullptr);
+        QCOMPARE(dialog.findChild<QPlainTextEdit*>("contactEdit")->toPlainText(), QString("Pat Estimator\n555-0100"));
+        settings.contact = "Alex Estimator";
+        pdfviewer::PDFRequestForQuoteDialog otherDialog(lines, settings, nullptr);
+        QCOMPARE(otherDialog.findChild<QPlainTextEdit*>("contactEdit")->toPlainText(), QString("Alex Estimator"));
+    }
+}
+
+void RequestForQuoteTest::dialogEnterAndNotice()
+{
+    const PDFEstimateLibrary library = createLibrary();
+    pdfviewer::PDFRequestForQuoteDialog dialog(PDFRequestForQuote::createLines(createEstimate(library), library), createSettings(), nullptr);
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowActive(&dialog));
+
+    // Enter finishes the typed quantity, no button is pressed by it
+    bool isButtonPressed = false;
+    for (QPushButton* button : dialog.findChildren<QPushButton*>())
+    {
+        button->disconnect();
+        connect(button, &QPushButton::clicked, &dialog, [&isButtonPressed]() { isButtonPressed = true; });
+    }
+    QTableWidget* table = dialog.findChild<QTableWidget*>("linesTable");
+    table->setCurrentCell(0, 2);
+    table->editItem(table->item(0, 2));
+    QLineEdit* editor = table->viewport()->findChild<QLineEdit*>();
+    QVERIFY(editor);
+    editor->setText("7");
+    QTest::keyClick(editor, Qt::Key_Return);
+    QTRY_COMPARE(dialog.getLines()[0].quantity, 7.0);
+    QVERIFY(!isButtonPressed);
+
+    QLabel* noticeLabel = dialog.findChild<QLabel*>("noticeLabel");
+    QVERIFY(noticeLabel->isHidden());
+    dialog.setNotice("2 takeoff rows have no price yet.");
+    QVERIFY(noticeLabel->isVisible());
+    dialog.setNotice(QString());
+    QVERIFY(noticeLabel->isHidden());
+}
+
+void RequestForQuoteTest::fileNameSuffix()
+{
+    const QStringList suffixes = { "pdf", "xlsx", "csv" };
+    QCOMPARE(PDFWidgetUtils::ensureSuffix("/jobs/Lot 2.xlsx", suffixes), QString("/jobs/Lot 2.xlsx"));
+    QCOMPARE(PDFWidgetUtils::ensureSuffix("/jobs/Lot 2.PDF", suffixes), QString("/jobs/Lot 2.PDF"));
+    QCOMPARE(PDFWidgetUtils::ensureSuffix("/jobs/Lot 2", suffixes), QString("/jobs/Lot 2.pdf"));
+    QCOMPARE(PDFWidgetUtils::ensureSuffix("/jobs/Smith St. Lighting", suffixes), QString("/jobs/Smith St. Lighting.pdf"));
+    QCOMPARE(PDFWidgetUtils::ensureSuffix("/jobs/Phase 1.2", suffixes, "Excel workbook (*.xlsx)"), QString("/jobs/Phase 1.2.xlsx"));
+    QCOMPARE(PDFWidgetUtils::ensureSuffix("/jobs/Phase 1.", suffixes, "CSV file (*.csv)"), QString("/jobs/Phase 1.csv"));
+    QCOMPARE(PDFWidgetUtils::ensureSuffix(QString(), suffixes), QString());
 }
 
 QTEST_MAIN(RequestForQuoteTest)

@@ -82,6 +82,7 @@
 #include "pdfpagegeometrydialog.h"
 #include "pdfsendmail.h"
 #include "pdfrecentfilemanager.h"
+#include "pdflastviewkeeper.h"
 #include "pdftexttospeech.h"
 #include "pdfencryptionsettingsdialog.h"
 #include "pdfwidgetannotation.h"
@@ -1492,6 +1493,9 @@ void PDFProgramController::initializeToolManager()
     }
     updateWorkingAreaActions();
 
+    // Documents are opened at the place where they were left
+    m_lastViewKeeper = new PDFLastViewKeeper(m_pdfWidget->getDrawWidgetProxy(), this);
+
     // Previous View / Next View: the places shown before the view went elsewhere
     m_viewHistory = new pdf::PDFViewHistory(m_pdfWidget->getDrawWidgetProxy(), this);
     connect(m_viewHistory, &pdf::PDFViewHistory::historyChanged, this, &PDFProgramController::updateViewHistoryActions);
@@ -2078,6 +2082,12 @@ void PDFProgramController::commitPendingFormChanges()
 
 void PDFProgramController::onRecoveryTimerTimeout()
 {
+    if (m_pdfDocument && m_lastViewKeeper && !m_isFullscreenMode)
+    {
+        // The place is remembered also when the application is not closed normally
+        m_lastViewKeeper->storeView(m_fileInfo.absoluteFilePath);
+    }
+
     if (!m_pdfDocument ||
         m_fileInfo.originalFileName.isEmpty() ||
         !m_undoRedoManager ||
@@ -4497,6 +4507,28 @@ void PDFProgramController::onDocumentReadingFinished()
                 m_formManager->performPaging();
             }
 
+            // The place is restored before the questions below: a command, which opened
+            // the document to show a sheet or a markup, goes there while they are displayed.
+            if (m_lastViewKeeper)
+            {
+                m_lastViewKeeper->restoreView(m_fileInfo.absoluteFilePath);
+            }
+
+            if (m_viewHistory)
+            {
+                // The place shown when the document was closed is where the user starts
+                m_viewHistory->clear();
+            }
+
+            // The keys (Home, End, arrows, names of the commands) belong to the page. The focus
+            // was on the start page or nowhere. A panel outside of this window keeps it, and a tab
+            // in the background gets it when it is shown.
+            const QWidget* focusWidget = QApplication::focusWidget();
+            if (m_pdfWidget->isVisible() && (!focusWidget || m_mainWindow == focusWidget || m_mainWindow->isAncestorOf(focusWidget)))
+            {
+                m_pdfWidget->setFocus();
+            }
+
             offerRecoveryOfOpenedDocument();
 
             pdf::PDFDocumentRequirements requirements = pdf::PDFDocumentRequirements::parse(&m_pdfDocument->getStorage(), m_pdfDocument->getCatalog()->getRequirements());
@@ -4520,23 +4552,6 @@ void PDFProgramController::onDocumentReadingFinished()
             {
                 QMessageBox::information(m_mainWindow, QApplication::applicationDisplayName(),
                                          tr("The form contains fields, whose values are calculated by scripts. Scripts are not executed, so these fields were unlocked and you have to fill in their values manually."));
-            }
-
-            QSettings settings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName());
-
-            settings.beginGroup("LastOpenedDocumentPages");
-            QVariant lastOpenedPage = settings.value(m_fileInfo.absoluteFilePath, QVariant());
-            settings.endGroup();
-
-            if (lastOpenedPage.isValid())
-            {
-                m_pdfWidget->getDrawWidgetProxy()->goToPage(lastOpenedPage.toInt());
-            }
-
-            if (m_viewHistory)
-            {
-                // The page shown when the document was closed is where the user starts
-                m_viewHistory->clear();
             }
 
             if (m_isOpenedFileRepaired)
@@ -4708,6 +4723,11 @@ void PDFProgramController::setDocument(pdf::PDFModifiedDocument document, std::v
     }
 
     std::vector<pdf::PDFSignatureVerificationResult> fullscreenSignatureVerificationResult = signatureVerificationResult;
+    if (m_lastViewKeeper && document.hasReset())
+    {
+        // Another document, or the pages were changed
+        m_lastViewKeeper->clear();
+    }
     m_pdfWidget->setDocument(document, std::move(signatureVerificationResult));
     if (m_viewHistory)
     {
@@ -4769,15 +4789,9 @@ void PDFProgramController::closeDocument()
 
     if (m_pdfDocument && !m_fileInfo.absoluteFilePath.isEmpty())
     {
-        std::vector<pdf::PDFInteger> pages = m_pdfWidget->getDrawWidget()->getCurrentPages();
-
-        if (!pages.empty())
+        if (m_lastViewKeeper)
         {
-            QSettings settings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName());
-
-            settings.beginGroup("LastOpenedDocumentPages");
-            settings.setValue(m_fileInfo.absoluteFilePath, int(pages.front()));
-            settings.endGroup();
+            m_lastViewKeeper->storeView(m_fileInfo.absoluteFilePath);
         }
 
         savePageLayoutPerDocument();

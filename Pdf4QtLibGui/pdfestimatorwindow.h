@@ -33,6 +33,7 @@
 
 #include <array>
 #include <functional>
+#include <set>
 
 class QFrame;
 class QLabel;
@@ -203,6 +204,10 @@ public:
     /// Material of the bid of the job to ask the suppliers for prices (see PDFRequestForQuote)
     pdf::PDFRequestForQuoteLines getRequestForQuoteLines() const;
 
+    /// Returns the warning, that material is missing in the request for quote (plans, which can't
+    /// be read, takeoff rows without a price, formula errors); empty, if nothing is missing
+    QString getMissingMaterialNotice() const;
+
     /// Shows the request for quote to the suppliers (PDFRequestForQuoteDialog) with the
     /// material of the bid and the project of the job details
     void requestQuotes();
@@ -260,6 +265,11 @@ public:
     /// if the check of the quote found something.
     bool copyQuoteText();
 
+    /// Shows the export of the bid to the accounting programs (PDFAccountingExportDialog:
+    /// QuickBooks Desktop, QuickBooks Online, Buildertrend). It is refused, when a plan
+    /// of the job can't be read.
+    void exportToAccounting();
+
     /// Shows the bid log (PDFBidLogDialog): jobs with their due dates, amounts and outcomes.
     /// A job picked by Open Job is opened.
     void showBidLog();
@@ -309,6 +319,7 @@ public:
 
 protected:
     virtual void closeEvent(QCloseEvent* event) override;
+    virtual void changeEvent(QEvent* event) override;
     virtual bool eventFilter(QObject* watched, QEvent* event) override;
     virtual void dragEnterEvent(QDragEnterEvent* event) override;
     virtual void dropEvent(QDropEvent* event) override;
@@ -323,6 +334,7 @@ private:
     void onExportEstimateTriggered(bool excel);
     void onContentChanged();
     void onFileChanged(const QString& fileName);
+    void checkFilesOnDisk();
     void updateWatchedFiles();
     void updateTitle();
     void updateTotal();
@@ -382,6 +394,7 @@ private:
     QAction* m_redoAction = nullptr;
     QFileSystemWatcher* m_fileSystemWatcher = nullptr;
     QTimer* m_reloadTimer = nullptr;
+    std::set<QString> m_changedFiles;   ///< Files, whose watching starts again (a file replaced by a new one is another file)
     QString m_estimateLibraryFileName;
     QString m_reportLibraryFileName;
     QString m_takeoffItemLibraryFileName;
@@ -389,6 +402,7 @@ private:
     pdf::PDFEstimate m_bidEstimate;     ///< Estimate without the lines excluded in the job details (what is left to be priced)
     pdf::PDFWorksheetResult m_bidResult; ///< Bid: the estimate with the changes of the job details
     bool m_importWorksheetsPending = false;
+    bool m_bidLogPending = false;       ///< Job was saved, before its plans were read - its total is written into the bid log later
     bool m_plansChanged = false;            ///< A plan was changed on the disk and will be read again
     bool m_readingMessagePending = false;   ///< The plans are read again, the user is told, when it is done
     pdf::PDFReal m_totalBeforeReading = 0.0;

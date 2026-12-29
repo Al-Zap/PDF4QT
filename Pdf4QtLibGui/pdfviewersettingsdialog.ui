@@ -1011,7 +1011,7 @@ li.checked::marker { content: &quot;\2612&quot;; }
               <item row="5" column="1">
                <widget class="QSpinBox" name="maximumUndoStepsEdit">
                 <property name="maximum">
-                 <number>20</number>
+                 <number>200</number>
                 </property>
                </widget>
               </item>
@@ -1025,7 +1025,7 @@ li.checked::marker { content: &quot;\2612&quot;; }
               <item row="6" column="1">
                <widget class="QSpinBox" name="maximumRedoStepsEdit">
                 <property name="maximum">
-                 <number>20</number>
+                 <number>200</number>
                 </property>
                </widget>
               </item>

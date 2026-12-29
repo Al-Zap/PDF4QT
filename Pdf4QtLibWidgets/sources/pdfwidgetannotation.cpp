@@ -42,6 +42,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <set>
 #include <QImage>
 #include <QMenu>
 #include <QMetaMethod>
@@ -503,7 +504,7 @@ void PDFWidgetAnnotationManager::modifySelectedAnnotations(const std::function<b
     for (const SelectedAnnotation& item : m_selection)
     {
         const PageAnnotation* pageAnnotation = findPageAnnotation(item.pageIndex, item.annotation);
-        if (pageAnnotation && canModifyAnnotation(*pageAnnotation))
+        if (pageAnnotation && canModifyAnnotation(*pageAnnotation) && !isAnnotationSuppressedByOptionalContent(*pageAnnotation))
         {
             isModified = function(modifier.getBuilder(), *pageAnnotation) || isModified;
         }
@@ -1711,6 +1712,12 @@ const PDFAnnotationManager::PageAnnotation* PDFWidgetAnnotationManager::findSele
     return annotations.empty() ? nullptr : annotations.front();
 }
 
+PDFObjectReference PDFWidgetAnnotationManager::getAnnotationAt(QPoint widgetPos) const
+{
+    const PageAnnotation* pageAnnotation = findSelectableAnnotation(widgetPos, nullptr);
+    return pageAnnotation ? pageAnnotation->annotation->getSelfReference() : PDFObjectReference();
+}
+
 const PDFAnnotationManager::PageAnnotation* PDFWidgetAnnotationManager::findNextSelectableAnnotation(QPoint widgetPos, PDFInteger* pageIndex) const
 {
     const std::vector<const PageAnnotation*> annotations = findSelectableAnnotations(widgetPos, pageIndex);
@@ -2152,7 +2159,23 @@ void PDFWidgetAnnotationManager::keyPressEvent(QWidget* widget, QKeyEvent* event
     }
 
     // Delete the annotation under the mouse cursor, so the user doesn't have to
-    // open the context menu of the annotation just to delete it.
+    // open the context menu of the annotation just to delete it. It is the annotation,
+    // which a click at the place would select (the top one, whose shape is there), not
+    // the annotations hidden below it.
+    PDFInteger hoveredPageIndex = -1;
+    if (const PageAnnotation* pageAnnotation = findSelectableAnnotation(m_cursorPosition, &hoveredPageIndex); pageAnnotation && pageAnnotation->isHovered)
+    {
+        if (canDeleteAnnotation(*pageAnnotation))
+        {
+            m_editableAnnotation = pageAnnotation->annotation->getSelfReference();
+            m_editableAnnotationPage = getPageReference(hoveredPageIndex, *pageAnnotation);
+
+            onDeleteAnnotation();
+            event->accept();
+        }
+        return;
+    }
+
     for (PDFInteger pageIndex : currentPages)
     {
         PageAnnotations& pageAnnotations = getPageAnnotations(pageIndex);
@@ -2163,7 +2186,7 @@ void PDFWidgetAnnotationManager::keyPressEvent(QWidget* widget, QKeyEvent* event
                 continue;
             }
 
-            if (!canDeleteAnnotation(pageAnnotation))
+            if (!canDeleteAnnotation(pageAnnotation) || PDFSheetReplace::isDrawingAnnotation(pageAnnotation.annotation.data()))
             {
                 continue;
             }
@@ -2236,6 +2259,12 @@ bool PDFWidgetAnnotationManager::handlePointKeys(QKeyEvent* event)
 
         case Qt::Key_Delete:
         {
+            if (pointCount <= 2)
+            {
+                // A line has no point, which can be removed, so the whole line is deleted
+                return false;
+            }
+
             if (removeAnnotationPoint(info.annotation, pointIndex))
             {
                 m_activePoint = qMin(activePoint, pointCount - 2);
@@ -2831,7 +2860,7 @@ void PDFWidgetAnnotationManager::showSelectionMenu(QPoint globalPosition, std::o
                 // The callout line points to the place, where the menu was opened (if it is
                 // outside of the text box), otherwise to a place next to the text box
                 const QRectF textRectangle = PDFAnnotationManipulator::getFreeTextRectangle(&m_document->getStorage(), annotation);
-                const QRectF mediaBox = m_document->getCatalog()->getPage(annotationPageIndex)->getMediaBox().normalized();
+                const QRectF mediaBox = m_document->getCatalog()->getPage(annotationPageIndex)->getCropBox().normalized();
                 QPointF tip = textRectangle.topLeft() + QPointF(-40.0, -40.0);
                 for (const QPointF& candidate : { textRectangle.topLeft() + QPointF(-40.0, -40.0), textRectangle.topRight() + QPointF(40.0, -40.0),
                                                   textRectangle.bottomLeft() + QPointF(-40.0, 40.0), textRectangle.bottomRight() + QPointF(40.0, 40.0) })
@@ -2932,12 +2961,25 @@ void PDFWidgetAnnotationManager::mouseDoubleClickEvent(QWidget* widget, QMouseEv
     PDFWidget* pdfWidget = m_proxy->getWidget();
     PDFWidgetSnapshot snapshot = m_proxy->getSnapshot();
 
+    // The comments of the annotation, which a click at the place selects, are displayed
+    PDFInteger clickedPageIndex = -1;
+    const PageAnnotation* clickedAnnotation = findSelectableAnnotation(event->pos(), &clickedPageIndex);
+
     for (const PDFWidgetSnapshot::SnapshotItem& snapshotItem : snapshot.items)
     {
         PageAnnotations& pageAnnotations = getPageAnnotations(snapshotItem.pageIndex);
-        for (PageAnnotation& pageAnnotation : pageAnnotations.annotations)
+
+        // Annotations are drawn in the order of the array, so the last one is on the top
+        for (auto it = pageAnnotations.annotations.rbegin(); it != pageAnnotations.annotations.rend(); ++it)
         {
-            if (!pageAnnotation.isHovered || pageAnnotation.annotation->isReplyTo())
+            PageAnnotation& pageAnnotation = *it;
+            if (clickedAnnotation && clickedAnnotation != &pageAnnotation)
+            {
+                continue;
+            }
+
+            if (!pageAnnotation.isHovered || pageAnnotation.annotation->isReplyTo() || !isAnnotationDrawEnabled(pageAnnotation) ||
+                PDFSheetReplace::isDrawingAnnotation(pageAnnotation.annotation.data()))
             {
                 continue;
             }
@@ -3057,6 +3099,7 @@ bool PDFWidgetAnnotationManager::handleAnnotationDrop(const QMimeData* data, con
             return false;
         }
 
+        const bool isOtherPage = targetPageReference != payload.pageReference;
         const QTransform translation = QTransform::fromTranslate(delta.x(), delta.y());
         const bool isTextBoxMoved = payload.isTextBoxOnly && !isCopy && targetPageReference == payload.pageReference && payload.annotations.size() == 1;
         if (isTextBoxMoved)
@@ -3070,14 +3113,17 @@ bool PDFWidgetAnnotationManager::handleAnnotationDrop(const QMimeData* data, con
             }
         }
 
-        for (const PDFObjectReference& annotation : isTextBoxMoved ? std::vector<PDFObjectReference>() : payload.annotations)
+        // Annotations grouped with another one are copied (moved to another page) together with it
+        const bool isThreadPlaced = isCopy || isOtherPage;
+        const std::vector<PDFObjectReference> movedAnnotations = isThreadPlaced ? removeRepliesOfAnnotations(payload.annotations) : payload.annotations;
+        for (const PDFObjectReference& annotation : isTextBoxMoved ? std::vector<PDFObjectReference>() : movedAnnotations)
         {
             PDFObjectReference targetAnnotation = annotation;
             if (isCopy)
             {
                 targetAnnotation = PDFAnnotationManipulator::copyAnnotation(builder, annotation, targetPageReference);
             }
-            else if (targetPageReference != payload.pageReference)
+            else if (isOtherPage)
             {
                 PDFAnnotationManipulator::moveAnnotationToPage(builder, annotation, payload.pageReference, targetPageReference);
             }
@@ -3090,9 +3136,18 @@ bool PDFWidgetAnnotationManager::handleAnnotationDrop(const QMimeData* data, con
             if (isMoved)
             {
                 PDFAnnotationManipulator::transformAnnotation(builder, targetAnnotation, translation);
+                if (isThreadPlaced)
+                {
+                    transformReplies(builder, targetPageReference, targetAnnotation, translation);
+                }
             }
 
             resultAnnotations.push_back(targetAnnotation);
+        }
+
+        if (isOtherPage)
+        {
+            updateMeasures(builder, pageIndex, resultAnnotations);
         }
     }
     else
@@ -3119,6 +3174,7 @@ bool PDFWidgetAnnotationManager::handleAnnotationDrop(const QMimeData* data, con
         offset += getSnapCorrection(pageIndex, serializedAnnotations.boundingRectangle.translated(offset));
 
         resultAnnotations = PDFAnnotationManipulator::insertAnnotations(builder, targetPageReference, serializedAnnotations, offset);
+        updateMeasures(builder, pageIndex, resultAnnotations);
     }
 
     if (resultAnnotations.empty())
@@ -3470,6 +3526,7 @@ void PDFWidgetAnnotationManager::updateFromMouseEvent(QMouseEvent* event)
 
     m_tooltip = QString();
     m_cursor = std::nullopt;
+    m_cursorPosition = event->pos();
 
     const HoveredAnnotation oldHoveredAnnotation = m_hoveredAnnotation;
     const Handle oldHoveredHandle = m_hoveredHandle;
@@ -3514,8 +3571,8 @@ void PDFWidgetAnnotationManager::updateFromMouseEvent(QMouseEvent* event)
                 pageAnnotation.appearance = hoverAppearance;
                 pageAnnotation.isHovered = true;
 
-                // Generate tooltip
-                if (m_tooltip.isEmpty())
+                // Generate tooltip (of the top annotation, which is the last one)
+                if (isAnnotationDrawEnabled(pageAnnotation))
                 {
                     const PDFMarkupAnnotation* markupAnnotation = pageAnnotation.annotation->asMarkupAnnotation();
                     if (markupAnnotation)
@@ -4636,20 +4693,35 @@ bool PDFWidgetAnnotationManager::transformSelection(PDFInteger pageIndex, const 
     PDFDocumentModifier modifier(m_document);
     modifier.markAnnotationsChanged();
 
-    bool isModified = false;
+    const PDFObjectReference pageReference = getPageReference(pageIndex, *annotations.front());
+    std::vector<PDFObjectReference> references;
     for (const PageAnnotation* pageAnnotation : annotations)
     {
-        PDFObjectReference annotation = pageAnnotation->annotation->getSelfReference();
+        references.push_back(pageAnnotation->annotation->getSelfReference());
+    }
 
+    if (isCopy)
+    {
+        // Annotations grouped with another one are copied together with it
+        references = removeRepliesOfAnnotations(references);
+    }
+
+    bool isModified = false;
+    for (PDFObjectReference annotation : references)
+    {
         if (isCopy)
         {
-            annotation = PDFAnnotationManipulator::copyAnnotation(modifier.getBuilder(), annotation, getPageReference(pageIndex, *pageAnnotation));
+            annotation = PDFAnnotationManipulator::copyAnnotation(modifier.getBuilder(), annotation, pageReference);
             if (!annotation.isValid())
             {
                 continue;
             }
 
             isModified = true;
+            if (transform.type() != QTransform::TxNone)
+            {
+                transformReplies(modifier.getBuilder(), pageReference, annotation, transform);
+            }
         }
 
         if (transform.type() != QTransform::TxNone)
@@ -4898,9 +4970,116 @@ void PDFWidgetAnnotationManager::flipSelectedAnnotations(Qt::Orientation orienta
     });
 }
 
+std::vector<PDFObjectReference> PDFWidgetAnnotationManager::removeRepliesOfAnnotations(const std::vector<PDFObjectReference>& annotations) const
+{
+    constexpr int MAXIMAL_DEPTH = 32;
+
+    std::vector<PDFObjectReference> result;
+    const std::set<PDFObjectReference> references(annotations.cbegin(), annotations.cend());
+    for (const PDFObjectReference& annotation : annotations)
+    {
+        bool isReply = false;
+        PDFObjectReference current = annotation;
+        for (int i = 0; i < MAXIMAL_DEPTH && !isReply; ++i)
+        {
+            const PDFDictionary* dictionary = m_document->getDictionaryFromObject(m_document->getObjectByReference(current));
+            const PDFObject parent = dictionary ? dictionary->get("IRT") : PDFObject();
+            if (!parent.isReference() || parent.getReference() == annotation)
+            {
+                break;
+            }
+
+            current = parent.getReference();
+            isReply = references.count(current) > 0;
+        }
+
+        if (!isReply)
+        {
+            result.push_back(annotation);
+        }
+    }
+    return result;
+}
+
+void PDFWidgetAnnotationManager::transformReplies(PDFDocumentBuilder* builder, PDFObjectReference page, PDFObjectReference annotation, const QTransform& transform)
+{
+    for (const PDFObjectReference& reply : PDFAnnotationManipulator::getReplies(builder->getStorage(), page, annotation))
+    {
+        PDFAnnotationManipulator::transformAnnotation(builder, reply, transform);
+    }
+}
+
+void PDFWidgetAnnotationManager::updateMeasures(PDFDocumentBuilder* builder, PDFInteger pageIndex, const std::vector<PDFObjectReference>& annotations) const
+{
+    if (!m_measureProvider)
+    {
+        return;
+    }
+
+    for (const PDFObjectReference& reference : annotations)
+    {
+        const PDFAnnotationPtr annotation = PDFAnnotation::parse(builder->getStorage(), reference);
+        if (!annotation || !PDFAnnotationManipulator::isScaledMeasurement(annotation.data()))
+        {
+            continue;
+        }
+
+        // A measurement on a sheet without a scale keeps the scale, by which it was measured
+        const PDFObject measure = m_measureProvider(pageIndex, annotation->getRectangle().center());
+        if (!measure.isNull())
+        {
+            PDFAnnotationManipulator::setMeasure(builder, reference, measure);
+        }
+    }
+}
+
+QPointF PDFWidgetAnnotationManager::getOffsetIntoPage(const PDFPage* page, const QRectF& rectangle)
+{
+    QRectF pageRectangle = page->getCropBox().normalized();
+    if (!pageRectangle.isValid())
+    {
+        pageRectangle = page->getMediaBox().normalized();
+    }
+
+    QPointF offset;
+    if (!pageRectangle.isValid())
+    {
+        return offset;
+    }
+
+    // The left and the top edge go last, so they are visible, when the rectangle is larger than the page
+    if (rectangle.right() > pageRectangle.right())
+    {
+        offset.setX(pageRectangle.right() - rectangle.right());
+    }
+    if (rectangle.left() + offset.x() < pageRectangle.left())
+    {
+        offset.setX(pageRectangle.left() - rectangle.left());
+    }
+    if (rectangle.bottom() > pageRectangle.bottom())
+    {
+        offset.setY(pageRectangle.bottom() - rectangle.bottom());
+    }
+    if (rectangle.top() + offset.y() < pageRectangle.top())
+    {
+        offset.setY(pageRectangle.top() - rectangle.top());
+    }
+    return offset;
+}
+
 void PDFWidgetAnnotationManager::copySelectedAnnotations()
 {
-    copyAnnotationsToClipboard(getSelectedAnnotations());
+    // An annotation, which has been hidden with its layer, is not copied without a notice
+    std::vector<PDFObjectReference> annotations;
+    for (const SelectedAnnotation& item : m_selection)
+    {
+        const PageAnnotation* pageAnnotation = findPageAnnotation(item.pageIndex, item.annotation);
+        if (pageAnnotation && !isAnnotationSuppressedByOptionalContent(*pageAnnotation))
+        {
+            annotations.push_back(item.annotation);
+        }
+    }
+    copyAnnotationsToClipboard(annotations);
 }
 
 bool PDFWidgetAnnotationManager::copyAnnotationsToClipboard(const std::vector<PDFObjectReference>& annotations)
@@ -4911,7 +5090,7 @@ bool PDFWidgetAnnotationManager::copyAnnotationsToClipboard(const std::vector<PD
     }
 
     // Whole comment threads are serialized (with the replies and the popup windows)
-    const QByteArray data = PDFAnnotationManipulator::serializeAnnotations(m_document, annotations);
+    const QByteArray data = PDFAnnotationManipulator::serializeAnnotations(m_document, removeRepliesOfAnnotations(annotations));
     if (data.isEmpty())
     {
         return false;
@@ -5134,35 +5313,16 @@ void PDFWidgetAnnotationManager::pasteAnnotations(std::optional<QPoint> widgetPo
         offset = pagePoint - boundingRectangle.center();
     }
 
-    // Keep the annotations inside the page
-    const QRectF mediaBox = page->getMediaBox().normalized();
-    if (mediaBox.isValid() && boundingRectangle.isValid())
+    // Keep the annotations inside the visible part of the page
+    if (boundingRectangle.isValid())
     {
-        QRectF placedRectangle = boundingRectangle.translated(offset);
-        if (placedRectangle.right() > mediaBox.right())
-        {
-            offset.rx() -= placedRectangle.right() - mediaBox.right();
-            placedRectangle = boundingRectangle.translated(offset);
-        }
-        if (placedRectangle.left() < mediaBox.left())
-        {
-            offset.rx() += mediaBox.left() - placedRectangle.left();
-            placedRectangle = boundingRectangle.translated(offset);
-        }
-        if (placedRectangle.bottom() > mediaBox.bottom())
-        {
-            offset.ry() -= placedRectangle.bottom() - mediaBox.bottom();
-            placedRectangle = boundingRectangle.translated(offset);
-        }
-        if (placedRectangle.top() < mediaBox.top())
-        {
-            offset.ry() += mediaBox.top() - placedRectangle.top();
-        }
+        offset += getOffsetIntoPage(page, boundingRectangle.translated(offset));
     }
 
     PDFDocumentModifier modifier(m_document);
     modifier.markAnnotationsChanged();
     const std::vector<PDFObjectReference> insertedAnnotations = PDFAnnotationManipulator::insertAnnotations(modifier.getBuilder(), page->getPageReference(), serializedAnnotations, offset);
+    updateMeasures(modifier.getBuilder(), pageIndex, insertedAnnotations);
 
     if (!insertedAnnotations.empty() && modifier.finalize())
     {
@@ -5525,17 +5685,54 @@ void PDFWidgetAnnotationManager::copySelectedAnnotationsToPages(const std::vecto
     // drop, so the copies have their popup windows, replies and unique names
     bool isModified = false;
     const PDFInteger pageCount = PDFInteger(m_document->getCatalog()->getPageCount());
+
+    // Annotations of one page keep their mutual position
+    std::map<PDFInteger, std::pair<std::vector<PDFObjectReference>, QRectF>> sourcePages;
     for (const SelectedAnnotation& item : m_selection)
     {
+        const PageAnnotation* pageAnnotation = findPageAnnotation(item.pageIndex, item.annotation);
+        if (pageAnnotation && !isAnnotationSuppressedByOptionalContent(*pageAnnotation))
+        {
+            std::pair<std::vector<PDFObjectReference>, QRectF>& sourcePage = sourcePages[item.pageIndex];
+            sourcePage.first.push_back(item.annotation);
+            sourcePage.second = sourcePage.second.united(pageAnnotation->annotation->getRectangle().normalized());
+        }
+    }
+
+    for (const auto& [sourcePageIndex, sourcePage] : sourcePages)
+    {
+        const std::vector<PDFObjectReference> annotations = removeRepliesOfAnnotations(sourcePage.first);
         for (const PDFInteger pageIndex : pageIndices)
         {
-            if (pageIndex < 0 || pageIndex >= pageCount || pageIndex == item.pageIndex)
+            if (pageIndex < 0 || pageIndex >= pageCount || pageIndex == sourcePageIndex)
             {
                 continue;
             }
 
-            const PDFObjectReference pageReference = m_document->getCatalog()->getPage(pageIndex)->getPageReference();
-            isModified = PDFAnnotationManipulator::copyAnnotation(modifier.getBuilder(), item.annotation, pageReference).isValid() || isModified;
+            // The page can be smaller, the copies would be outside of it
+            const PDFPage* page = m_document->getCatalog()->getPage(pageIndex);
+            const QPointF offset = sourcePage.second.isValid() ? getOffsetIntoPage(page, sourcePage.second) : QPointF();
+            const QTransform translation = QTransform::fromTranslate(offset.x(), offset.y());
+
+            std::vector<PDFObjectReference> copies;
+            for (const PDFObjectReference& annotation : annotations)
+            {
+                const PDFObjectReference copy = PDFAnnotationManipulator::copyAnnotation(modifier.getBuilder(), annotation, page->getPageReference());
+                if (!copy.isValid())
+                {
+                    continue;
+                }
+
+                if (!offset.isNull())
+                {
+                    PDFAnnotationManipulator::transformAnnotation(modifier.getBuilder(), copy, translation);
+                    transformReplies(modifier.getBuilder(), page->getPageReference(), copy, translation);
+                }
+                copies.push_back(copy);
+            }
+
+            updateMeasures(modifier.getBuilder(), pageIndex, copies);
+            isModified = isModified || !copies.empty();
         }
     }
 

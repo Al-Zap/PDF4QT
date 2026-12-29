@@ -128,7 +128,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFBidLog
     /// \param project Project name
     /// \param client Client
     /// \param dueDate Date the bid is due (invalid, if not known)
-    /// \param amount Amount of the bid
+    /// \param amount Amount of the bid (NaN, if it is not known - the amount of the log is kept)
     /// \param today Today
     /// \returns True, if the log has been changed
     bool recordJob(const QString& jobFile, const QString& project, const QString& client, const QDate& dueDate, PDFReal amount, const QDate& today);
@@ -180,6 +180,23 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFBidLog
     /// Returns the key of the status stored in the file, and the status of a key
     static QString getStatusKey(PDFBidStatus status);
     static PDFBidStatus getStatusFromKey(const QString& key);
+
+    /// Reads a date typed by the user: 1/5/2027, 2027-01-05, Jan 5, 2027, also with the day of the
+    /// week and the time as in an invitation to bid ("Friday, January 15th, 2027 at 2:00 PM").
+    /// A date without the year is the next one, or a date at most 90 days ago (\p isPast: the
+    /// last one, or a date at most a month ahead).
+    /// \param text Text
+    /// \param today Today
+    /// \param isPast The date is of something, what has happened (the quote was sent, the bid was decided)
+    /// \returns Invalid date, if the text is not a date
+    static QDate parseDate(const QString& text, const QDate& today, bool isPast = false);
+
+    /// Merges the changes of two programs: the entries and the values changed in \p own are
+    /// written into \p other, so the jobs recorded meanwhile by another window are not lost.
+    /// \param base Log, which \p own was made from
+    /// \param own Changed log
+    /// \param other Log as it is in the file now
+    static PDFBidLog merge(const PDFBidLog& base, const PDFBidLog& own, const PDFBidLog& other);
 
     QByteArray toJson() const;
     static PDFBidLog fromJson(const QByteArray& data, bool* ok = nullptr);

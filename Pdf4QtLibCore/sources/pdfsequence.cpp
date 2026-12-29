@@ -26,6 +26,7 @@
 #include "pdfdocument.h"
 #include "pdfcatalog.h"
 #include "pdfpage.h"
+#include "pdfjsonhelper.h"
 
 #include <QDir>
 #include <QFile>
@@ -800,7 +801,7 @@ bool PDFSequenceLibrary::save(const PDFSequences& sequences, const QString& file
     QDir().mkpath(QFileInfo(effectiveFileName).absolutePath());
 
     QSaveFile file(effectiveFileName);
-    if (!file.open(QFile::WriteOnly))
+    if (!PDFJsonHelper::keepDamagedFile(effectiveFileName) || !file.open(QFile::WriteOnly))
     {
         return false;
     }

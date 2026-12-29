@@ -839,6 +839,10 @@ private:
     /// Current mouse position in page coordinates
     QPointF m_currentPagePoint;
 
+    /// Positions of the mouse in the widget (start of the rectangle and the current one)
+    QPoint m_selectionStartPosition;
+    QPoint m_currentPosition;
+
     /// Page under the mouse cursor, -1 if the cursor is not over any page
     PDFInteger m_currentPageIndex;
 

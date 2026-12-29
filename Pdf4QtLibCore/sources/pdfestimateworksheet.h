@@ -67,6 +67,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetOverride
 {
     QString key;
     PDFReal quantity = qQNaN(); ///< Quantity of the job (NaN = quantity of the takeoff)
+    PDFReal takeoffQuantity = qQNaN(); ///< Quantity of the takeoff, when the quantity of the job was typed (NaN = not known)
     PDFReal unitCost = qQNaN(); ///< Unit cost of the job (NaN = unit cost of the price library)
     bool excluded = false;      ///< Line is not in the bid
     QString phase;
@@ -76,6 +77,10 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetOverride
 
     bool hasQuantity() const { return !std::isnan(quantity); }
     bool hasUnitCost() const { return !std::isnan(unitCost); }
+
+    /// Returns true, if the takeoff has another quantity than at the time, when the
+    /// quantity of the job was typed (the plan has been changed since then)
+    bool isTakeoffChanged(PDFReal currentTakeoffQuantity) const;
 
     /// Returns true, if the override doesn't change anything
     bool isEmpty() const { return !hasQuantity() && !hasUnitCost() && !excluded && phase.isEmpty() && alternateId.isEmpty() && note.isEmpty() && !separateLabor; }
@@ -175,6 +180,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetRow
     bool priced = true;         ///< False for a takeoff row without a price
     bool excluded = false;
     bool quantityOverridden = false;
+    bool takeoffChanged = false; ///< The takeoff has changed since the quantity of the job was typed
     bool unitCostOverridden = false;
     bool placeholder = false;   ///< Unit cost is a placeholder price (not overridden for the job)
 
@@ -266,6 +272,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetResult
     QStringList formulaErrorItems; ///< Descriptions of the rows in the bid, whose formula failed for some markups, so their quantity is too small (each once)
     PDFReal laborHoursWithoutRate = 0.0; ///< Labor hours in the bid without a crew or with a crew without a rate
     QStringList staleOverrides; ///< Keys of the overrides, whose lines are no longer in the takeoff
+    QStringList changedTakeoffItems; ///< Rows in the bid with a typed quantity, whose takeoff has changed since then (with the quantities)
     std::vector<PDFWorksheetScopeLine> scopeLines; ///< Takeoff of the base bid with quantities, in the order of the takeoff
     int crewDays = 0;           ///< Crew-days of the labor of the base bid and the accepted alternates (crew-day hours of the small job rules)
     PDFReal minimumCharge = 0.0; ///< Minimum charge of the small job rules
@@ -340,6 +347,15 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateWorksheet
     /// Computes the worksheet from the estimate of the takeoff
     PDFWorksheetResult calculate(const PDFEstimate& estimate) const;
 
+    /// Merges the changes of a worksheet made in two places (two programs with the same
+    /// job, or the job details open while the job file is changed): the lines, the
+    /// changes of the takeoff lines, the alternates, the rates and the fields of the job
+    /// are merged one by one. A part changed in both places is taken from \p own.
+    /// \param base Worksheet before the changes
+    /// \param own Worksheet with the own changes
+    /// \param other Worksheet with the changes of the other place
+    static PDFEstimateWorksheet merge(const PDFEstimateWorksheet& base, const PDFEstimateWorksheet& own, const PDFEstimateWorksheet& other);
+
     QByteArray toJson() const;
     static PDFEstimateWorksheet fromJson(const QByteArray& data, bool* ok = nullptr);
 
@@ -373,8 +389,9 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateWorksheet
 
     /// Text of the quote to paste into QuickBooks: one line per row, the description
     /// and the amount separated by a tab - the lump sum (or the base bid), the scope
-    /// lines of a lump sum quote, the options and alternates (amounts in the text, so
-    /// they are not added into the total) without an amount, the exclusions at $0.00
+    /// text and the scope lines of a lump sum quote, the options and alternates (amounts in
+    /// the text, so they are not added into the total) and the inclusions without an amount,
+    /// the exclusions at $0.00
     static QString createQuoteText(const PDFWorksheetResult& result, const PDFWorksheetJob& job);
 
     /// Writes the proposal letter as a PDF file

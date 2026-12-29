@@ -30,6 +30,7 @@
 #include "pdfmarkupslistwidget.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfdocumentreader.h"
+#include "pdfdocumenttextflow.h"
 #include "pdfdocumentwriter.h"
 
 #include <QFontDatabase>
@@ -83,6 +84,8 @@ private slots:
     void json();
     void noChanges();
     void overrides();
+    void takeoffChangedAfterQuantity();
+    void mergeChanges();
     void laborFollowsItem();
     void laborFollowsStateOfItem();
     void laborInSellPrice();
@@ -96,6 +99,7 @@ private slots:
     void documentStorage();
     void xlsxWorkbook();
     void proposal();
+    void proposalPages();
     void smallJobRules();
     void smallJobRulesWithAlternates();
     void scopeFollowsWorksheet();
@@ -473,6 +477,143 @@ void EstimateWorksheetTest::overrides()
     worksheet.getOverride(original.rows[pole].key).quantity = qQNaN();
     worksheet.removeEmptyOverrides();
     QCOMPARE(worksheet.overrides.size(), size_t(3));
+}
+
+void EstimateWorksheetTest::takeoffChangedAfterQuantity()
+{
+    const PDFEstimateLibrary library = createLibrary();
+    PDFEstimate estimate = createEstimate(library);
+    pdfviewer::PDFEstimateWorksheetDialog dialog(estimate, PDFEstimateWorksheet(), library, nullptr);
+    const int pole = findRow(dialog.getResult(), "Pole, 20 ft");
+    QVERIFY(pole >= 0);
+    dialog.setQuantity(pole, 5.0);
+    QVERIFY(dialog.getResult().changedTakeoffItems.isEmpty());
+
+    // The quantity of the takeoff, for which the quantity was typed, is kept in the job
+    PDFEstimateWorksheet worksheet = PDFEstimateWorksheet::fromJson(dialog.getWorksheet().toJson());
+    QVERIFY(worksheet == dialog.getWorksheet());
+    QCOMPARE(worksheet.overrides.size(), size_t(1));
+    QCOMPARE(worksheet.overrides[0].takeoffQuantity, 4.0);
+
+    // The plan has more poles now, the check of the quote says it
+    estimate.lines[dialog.getResult().rows[pole].estimateLineIndex].quantity = 9.0;
+    dialog.setEstimate(estimate);
+    QCOMPARE(dialog.getResult().rows[pole].quantity, 5.0);
+    const PDFWorksheetResult result = worksheet.calculate(estimate);
+    QVERIFY(result.rows[pole].takeoffChanged);
+    QCOMPARE(result.changedTakeoffItems.size(), 1);
+    QVERIFY(result.changedTakeoffItems.front().contains("5 typed when the plan had 4, now it has 9"));
+    const PDFQuoteCheckIssues issues = PDFQuoteCheck::check(result, PDFWorksheetJob(), PDFQuoteCheckInputs());
+    QVERIFY(std::any_of(issues.cbegin(), issues.cend(), [](const PDFQuoteCheckIssue& issue) { return issue.severity == PDFQuoteCheckIssue::Severity::Warning && issue.message.contains("now it has 9"); }));
+
+    // Not a warning: an excluded line, a quantity typed again, jobs of the older versions
+    worksheet.overrides[0].excluded = true;
+    QVERIFY(worksheet.calculate(estimate).changedTakeoffItems.isEmpty());
+    dialog.setQuantity(pole, 6.0);
+    QVERIFY(dialog.getResult().changedTakeoffItems.isEmpty());
+    worksheet.overrides[0].excluded = false;
+    worksheet.overrides[0].takeoffQuantity = qQNaN();
+    QVERIFY(worksheet.calculate(estimate).changedTakeoffItems.isEmpty());
+
+    // The quantity of the takeoff again
+    dialog.setQuantity(pole, qQNaN());
+    QVERIFY(dialog.getWorksheet().overrides.empty());
+}
+
+void EstimateWorksheetTest::mergeChanges()
+{
+    auto createLine = [](const QString& id, PDFReal cost)
+    {
+        PDFWorksheetExtraLine line;
+        line.id = id;
+        line.description = id;
+        line.unitCost = cost;
+        return line;
+    };
+
+    PDFEstimateWorksheet base;
+    base.extraLines = { createLine("permit", 450.0), createLine("lift", 275.0), createLine("survey", 100.0) };
+    base.getOverride("pole").quantity = 5.0;
+    base.getOverride("fixture").unitCost = 700.0;
+    base.alternates.push_back(PDFWorksheetAlternate{ "alt1", "LED upgrade", false, false });
+    base.job.projectName = "Devon Park";
+    base.job.addenda = "Addendum 1";
+    base.job.addendaReviewed = true;
+    base.notToExceed["Trench"] = 100.0;
+
+    PDFEstimateWorksheet own = base;
+    own.extraLines[0].unitCost = 500.0;
+    own.extraLines.erase(own.extraLines.begin() + 1);
+    own.extraLines.push_back(createLine("own", 1.0));
+    own.getOverride("pole").unitCost = 900.0;
+    own.getOverride("wire").excluded = true;
+    own.job.client = "Turner";
+    own.materialTaxPercent = 6.0;
+    own.notToExceed["Conduit"] = 50.0;
+
+    PDFEstimateWorksheet other = base;
+    other.extraLines[2].unitCost = 120.0;
+    other.extraLines.push_back(createLine("other", 2.0));
+    other.getOverride("pole").quantity = 8.0;
+    other.getOverride("pole").takeoffQuantity = 7.0;
+    other.getOverride("fixture").unitCost = qQNaN();
+    other.alternates[0].accepted = true;
+    other.alternates.push_back(PDFWorksheetAlternate{ "alt2", "No restoration", true, false });
+    other.job.projectName = "Devon Park Phase 2";
+    other.job.addenda = "Addendum 1\nAddendum 2";
+    other.job.addendaReviewed = false;
+    other.contingencyPercent = 5.0;
+    other.notToExceed.erase("Trench");
+
+    // The changes of both are in the result, whoever saves first
+    for (const bool isSwapped : { false, true })
+    {
+        const PDFEstimateWorksheet merged = isSwapped ? PDFEstimateWorksheet::merge(base, other, own) : PDFEstimateWorksheet::merge(base, own, other);
+        QStringList ids;
+        for (const PDFWorksheetExtraLine& line : merged.extraLines)
+        {
+            ids << line.id;
+        }
+        ids.sort();
+        QCOMPARE(ids, QStringList({ "other", "own", "permit", "survey" }));
+        PDFEstimateWorksheet lines = merged;
+        QCOMPARE(lines.findExtraLine("permit")->unitCost, 500.0);
+        QCOMPARE(lines.findExtraLine("survey")->unitCost, 120.0);
+        QVERIFY(merged.findOverride("pole"));
+        QCOMPARE(merged.findOverride("pole")->quantity, 8.0);
+        QCOMPARE(merged.findOverride("pole")->takeoffQuantity, 7.0);
+        QCOMPARE(merged.findOverride("pole")->unitCost, 900.0);
+        QVERIFY(!merged.findOverride("fixture"));
+        QVERIFY(merged.findOverride("wire") && merged.findOverride("wire")->excluded);
+        QCOMPARE(merged.alternates.size(), size_t(2));
+        QVERIFY(merged.findAlternate("alt1")->accepted);
+        QCOMPARE(merged.job.projectName, QString("Devon Park Phase 2"));
+        QCOMPARE(merged.job.client, QString("Turner"));
+        QCOMPARE(merged.job.addenda, QString("Addendum 1\nAddendum 2"));
+        QVERIFY(!merged.job.addendaReviewed);
+        QCOMPARE(merged.materialTaxPercent, 6.0);
+        QVERIFY(std::isnan(merged.overheadProfitPercent));
+        QCOMPARE(merged.contingencyPercent, 5.0);
+        QCOMPARE(merged.notToExceed.size(), size_t(1));
+        QCOMPARE(merged.notToExceed.at("Conduit"), 50.0);
+    }
+
+    // The same value changed in both places: the own one wins
+    own.job.projectName = "Own";
+    QCOMPARE(PDFEstimateWorksheet::merge(base, own, other).job.projectName, QString("Own"));
+
+    // Nothing to merge
+    QVERIFY(PDFEstimateWorksheet::merge(base, own, base) == own);
+    QVERIFY(PDFEstimateWorksheet::merge(base, base, other) == other);
+
+    // All fields of the job are merged: a new field of the job must be added to merge too
+    PDFEstimateWorksheet client = base;
+    client.job.client = "Client";
+    PDFEstimateWorksheet all = base;
+    all.job = PDFWorksheetJob{ "a", "b", QString(), "c", "d", "e", "f", "g", "h", "i", "j", "k", 77, true, true, "l", "m", "n", "o", "p", "q", true, "r" };
+    PDFEstimateWorksheet expected = all;
+    expected.job.client = "Client";
+    QVERIFY(PDFEstimateWorksheet::merge(base, client, all) == expected);
 }
 
 void EstimateWorksheetTest::laborFollowsItem()
@@ -1439,8 +1580,8 @@ void EstimateWorksheetTest::quoteCheck()
     issues = PDFQuoteCheck::check(result, worksheet.job, inputs);
     QVERIFY(!PDFQuoteCheck::hasErrors(issues));
     const QString text = PDFQuoteCheck::getText(issues);
-    QVERIFY2(text.contains("Warning: 2 sheet(s) referenced on the drawings are not in the set"), qPrintable(text));
-    QVERIFY(text.contains("Warning: 1 problem(s) of the plan review are marked on the sheets."));
+    QVERIFY2(text.contains("Warning: The drawings refer to 2 sheet(s) not in the set"), qPrintable(text));
+    QVERIFY(text.contains("Warning: The plan review marked 1 problem(s) on the sheets."));
     QVERIFY(text.contains("Addenda not reviewed: Addendum 1, Addendum 2."));
     QVERIFY(text.contains("1 open question(s): Who supplies the poles?"));
     QVERIFY(text.contains("doesn't name the drawings"));
@@ -1620,6 +1761,72 @@ void EstimateWorksheetTest::quoteCheckOfUnfinishedPrices()
     QVERIFY(issues[0].message.contains("no longer in the takeoff"));
 }
 
+void EstimateWorksheetTest::proposalPages()
+{
+    // However long the proposal is, no heading stays alone at the bottom of a page and the
+    // signatures are on one page
+    const PDFEstimate estimate = createEstimate(createLibrary());
+    PDFEstimateWorksheet worksheet;
+    worksheet.job.projectName = "Devon Park";
+    worksheet.job.company = "Site Lighting LLC";
+    worksheet.job.estimator = "Pat Estimator";
+    worksheet.job.exclusions = "Bonds";
+    worksheet.job.assumptions = "Normal hours.";
+    worksheet.job.terms = "Net 30.";
+    const PDFWorksheetResult result = worksheet.calculate(estimate);
+
+    const QString fileName = m_temporaryDirectory.filePath("pages.pdf");
+    const QStringList headings = { "Exclusions", "Assumptions", "Terms and Conditions" };
+    int movedCount = 0;
+    QStringList lastPages;
+    for (int lines = 16; lines < 46; ++lines)
+    {
+        QStringList inclusions;
+        for (int i = 0; i < lines; ++i)
+        {
+            inclusions << QString("Item %1").arg(i);
+        }
+        worksheet.job.inclusions = inclusions.join('\n');
+        QString errorMessage;
+        QVERIFY2(PDFEstimateWorksheet::writeProposal(fileName, result, worksheet.job, QDate(2026, 12, 15), &errorMessage), qPrintable(errorMessage));
+
+        PDFDocumentReader reader(nullptr, nullptr, true, false);
+        const PDFDocument document = reader.readFromFile(fileName);
+        QCOMPARE(reader.getReadingResult(), PDFDocumentReader::Result::OK);
+
+        // Lines of the pages without the numbers of the pages
+        QList<QStringList> pages;
+        PDFDocumentTextFlowFactory factory;
+        const PDFDocumentTextFlow flow = factory.create(&document, PDFDocumentTextFlowFactory::Algorithm::Layout);
+        for (const PDFDocumentTextFlow::Item& item : flow.getItems())
+        {
+            if (!item.isText())
+            {
+                continue;
+            }
+            pages.resize(qMax(pages.size(), qsizetype(item.pageIndex) + 1));
+            for (const QString& text : item.text.split('\n', Qt::SkipEmptyParts))
+            {
+                if (text.trimmed() != QString::number(item.pageIndex + 1))
+                {
+                    pages[item.pageIndex] << text.trimmed();
+                }
+            }
+        }
+        QVERIFY(pages.size() <= 2);
+        for (const QStringList& page : pages)
+        {
+            const QString text = page.join('\n');
+            QVERIFY(!page.isEmpty());
+            QVERIFY2(!headings.contains(page.back()), qPrintable(QString("%1: %2").arg(lines).arg(text)));
+            QCOMPARE(text.contains("Respectfully submitted"), text.contains("Accepted by"));
+        }
+        lastPages << pages.back().join('/');
+        movedCount += pages.size() == 2 && pages.back().front().startsWith("Respectfully submitted") ? 1 : 0;
+    }
+    QVERIFY2(movedCount > 0, qPrintable(lastPages.join('|')));
+}
+
 void EstimateWorksheetTest::proposal()
 {
     const PDFEstimateLibrary library = createLibrary();
@@ -1643,7 +1850,18 @@ void EstimateWorksheetTest::proposal()
     QVERIFY(html.contains("Owner restoration (deduct)"));
     QVERIFY(html.contains(PDFEstimator::formatCurrency(result.base.total)));
     QVERIFY(html.contains("Material"));
-    QVERIFY(html.contains("valid for 30 days"));
+    QVERIFY(html.contains("valid for 30 day(s)"));
+
+    // The text for QuickBooks has the scope and the inclusions of the job too
+    const QString quoteText = PDFEstimateWorksheet::createQuoteText(result, worksheet.job);
+    QVERIFY(quoteText.contains("\nSite lighting per sheets E1-E3.\t"));
+    QVERIFY(quoteText.contains("\nIncluded: Poles and bases\t\nIncluded: Fixtures\t\n"));
+
+    // The address of a client without a name does not start with an empty line
+    PDFWorksheetJob addressJob = worksheet.job;
+    addressJob.client.clear();
+    addressJob.clientAddress = "12 Elm St.\nDover";
+    QVERIFY(PDFEstimateWorksheet::createProposalHtml(result, addressJob, QDate(2026, 12, 15)).contains("<p>12 Elm St."));
 
     const QString fileName = m_temporaryDirectory.filePath("proposal.pdf");
     QString errorMessage;
@@ -2063,8 +2281,26 @@ void EstimateWorksheetTest::dialogQuoteAndSmallJobs()
     QVERIFY(text.contains("(4) A1\t"));
     QVERIFY(text.contains(QString("Excluded: Permits\t%1").arg(PDFEstimator::formatCurrency(0.0))));
     QVERIFY(text.contains("Based on drawings E-101, revision B.\t"));
-    dialog.findChild<QPushButton*>("worksheetCopyQuoteTextButton")->click();
-    QCOMPARE(QGuiApplication::clipboard()->text(), text);
+
+    // The text is a quote as the proposal: what the check found is shown before it is copied
+    PDFQuoteCheckIssues issues = dialog.checkQuote();
+    QVERIFY(!issues.empty());
+    for (const QMessageBox::StandardButton button : { QMessageBox::No, QMessageBox::Yes })
+    {
+        QGuiApplication::clipboard()->setText("Before");
+        QString question;
+        QTimer::singleShot(0, &dialog, [&question, button]()
+        {
+            if (QMessageBox* messageBox = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+            {
+                question = messageBox->text();
+                messageBox->button(button)->click();
+            }
+        });
+        dialog.findChild<QPushButton*>("worksheetCopyQuoteTextButton")->click();
+        QVERIFY2(question.contains(issues[0].message), qPrintable(question));
+        QCOMPARE(QGuiApplication::clipboard()->text(), button == QMessageBox::Yes ? text : QString("Before"));
+    }
 
     dialog.setNotToExceed("Trench", 120.0);
     QCOMPARE(dialog.getWorksheet().notToExceed.at("Trench"), 120.0);
@@ -2536,6 +2772,17 @@ void EstimateWorksheetTest::accountingFiles()
     QCOMPARE(file.readAll(), PDFAccountingExport::createFile(result, job, settings));
     QVERIFY(!PDFAccountingExport::writeFile(m_temporaryDirectory.filePath("missing/estimate.iif"), result, job, settings, &errorMessage));
     QVERIFY(!errorMessage.isEmpty());
+
+    // The estimate without the amounts of a plan, which can't be read, is not exported; the list of the items is
+    PDFWorksheetResult incompleteResult = result;
+    incompleteResult.unreadFiles << "E-102.pdf";
+    const QString incompleteFileName = m_temporaryDirectory.filePath("incomplete.iif");
+    QVERIFY(!PDFAccountingExport::writeFile(incompleteFileName, incompleteResult, job, settings, &errorMessage));
+    QVERIFY(errorMessage.contains("E-102.pdf"));
+    QVERIFY(!QFile::exists(incompleteFileName));
+    PDFAccountingExportSettings itemsSettings = settings;
+    itemsSettings.format = PDFAccountingFormat::QuickBooksOnlineItems;
+    QVERIFY(PDFAccountingExport::writeFile(m_temporaryDirectory.filePath("items.csv"), incompleteResult, job, itemsSettings, &errorMessage));
 
     for (int i = 0; i < int(PDFAccountingFormat::LastFormat); ++i)
     {
