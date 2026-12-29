@@ -39,6 +39,8 @@
 #include <set>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
+#include <cstring>
 
 #include "pdfdbgheap.h"
 
@@ -477,7 +479,7 @@ void PDFPrecompiledPageGenerator::performPathPainting(const QPainterPath& path, 
 
     QPen pen = stroke ? getCurrentPen() : QPen(Qt::NoPen);
     QBrush brush = fill ? getCurrentBrush() : QBrush(Qt::NoBrush);
-    m_precompiledPage->addPath(qMove(pen), qMove(brush), path, text);
+    m_precompiledPage->addPath(pen, brush, path, text);
 }
 
 void PDFPrecompiledPageGenerator::performPointPainting(const QPainterPath& path)
@@ -628,18 +630,9 @@ public:
     /// (QPainterPath::operator== compares the coordinates with a tolerance)
     static bool isSame(const QPainterPath& left, const QPainterPath& right);
 
-    /// Replaces the pen by an equal pen of the lookup, so they share their data.
-    /// Pens painted by a gradient or a texture are not shared.
-    /// \param pen Pen
-    /// \param lookup Lookup of the pens of the page
-    /// \param dataCount Number of the pens with own data, increased for a new pen
-    static void share(QPen& pen, std::unordered_map<size_t, QPen>& lookup, qint64& dataCount);
-
-    /// Replaces the solid brush by an equal brush of the lookup, so they share their data
-    /// \param brush Brush
-    /// \param lookup Lookup of the brushes of the page
-    /// \param dataCount Number of the brushes with own data, increased for a new brush
-    static void share(QBrush& brush, std::unordered_map<size_t, QBrush>& lookup, qint64& dataCount);
+    /// Computes the hash of the pen and the brush. Returns false, if one of them is painted by
+    /// a gradient or a texture (it is not searched among the other pens and brushes).
+    static bool getHash(const QPen& pen, const QBrush& brush, bool isText, size_t& hash);
 
     /// Creates a pen for a line of zero width (the thinnest line of the device), whose color
     /// is lighter, if the device is small. Such line is drawn one pixel wide, so a dense
@@ -882,63 +875,33 @@ bool PDFPrecompiledPageHelper::isSame(const QPainterPath& left, const QPainterPa
     return true;
 }
 
-void PDFPrecompiledPageHelper::share(QPen& pen, std::unordered_map<size_t, QPen>& lookup, qint64& dataCount)
+bool PDFPrecompiledPageHelper::getHash(const QPen& pen, const QBrush& brush, bool isText, size_t& hash)
 {
-    if (pen.style() == Qt::NoPen)
+    auto isSimple = [](Qt::BrushStyle style) { return style == Qt::SolidPattern || style == Qt::NoBrush; };
+
+    const Qt::BrushStyle penBrushStyle = pen.brush().style();
+    const bool isStroked = pen.style() != Qt::NoPen;
+    if (!isSimple(brush.style()) || (isStroked && !isSimple(penBrushStyle)))
     {
-        // Pen without the stroke shares the default data
-        return;
+        return false;
     }
 
-    const Qt::BrushStyle brushStyle = pen.brush().style();
-    if (brushStyle != Qt::SolidPattern && brushStyle != Qt::NoBrush)
+    hash = qHashMulti(0, isText, int(pen.style()), int(brush.style()));
+    if (isStroked)
     {
-        // Pen painted by a gradient or a texture is not shared (its brush is not compared)
-        ++dataCount;
-        return;
-    }
-
-    size_t hash = qHashMulti(0, pen.color().rgba64().operator quint64(), int(pen.color().spec()), pen.widthF(), int(pen.style()), int(pen.capStyle()),
-                             int(pen.joinStyle()), pen.miterLimit(), pen.isCosmetic(), pen.dashOffset(), int(brushStyle));
-    if (pen.style() == Qt::CustomDashLine)
-    {
-        const QList<qreal> dashPattern = pen.dashPattern();
-        hash = qHashRange(dashPattern.cbegin(), dashPattern.cend(), hash);
-    }
-
-    auto it = lookup.find(hash);
-    if (it != lookup.end() && it->second == pen)
-    {
-        pen = it->second;
-        return;
-    }
-
-    lookup[hash] = pen;
-    ++dataCount;
-}
-
-void PDFPrecompiledPageHelper::share(QBrush& brush, std::unordered_map<size_t, QBrush>& lookup, qint64& dataCount)
-{
-    if (brush.style() != Qt::SolidPattern)
-    {
-        // Empty brush shares the default data, gradients and textures are not shared
-        if (brush.style() != Qt::NoBrush)
+        hash = qHashMulti(hash, pen.color().rgba64().operator quint64(), int(pen.color().spec()), pen.widthF(), int(pen.capStyle()),
+                          int(pen.joinStyle()), pen.miterLimit(), pen.isCosmetic(), pen.dashOffset(), int(penBrushStyle));
+        if (pen.style() == Qt::CustomDashLine)
         {
-            ++dataCount;
+            const QList<qreal> dashPattern = pen.dashPattern();
+            hash = qHashRange(dashPattern.cbegin(), dashPattern.cend(), hash);
         }
-        return;
     }
-
-    const size_t hash = qHashMulti(0, brush.color().rgba64().operator quint64(), int(brush.color().spec()));
-    auto it = lookup.find(hash);
-    if (it != lookup.end() && it->second == brush)
+    if (brush.style() == Qt::SolidPattern)
     {
-        brush = it->second;
-        return;
+        hash = qHashMulti(hash, brush.color().rgba64().operator quint64(), int(brush.color().spec()));
     }
-
-    lookup[hash] = brush;
-    ++dataCount;
+    return true;
 }
 
 bool PDFPrecompiledPageHelper::createThinLinePen(const QPen& pen, PDFReal pageScale, QPen& thinPen)
@@ -1091,41 +1054,39 @@ QPainterPath PDFPrecompiledPageHelper::createIsolatedCopy(const QPainterPath& pa
 struct PDFPrecompiledPage::DrawContext
 {
     QRectF region; ///< Region of the device to be drawn, invalid rectangle means whole device
-    bool isolatePaths = false; ///< Draw copies of the paths, which share no data with the page
     const std::atomic_bool* cancelFlag = nullptr;
 };
 
-void PDFPrecompiledPage::PathPaintData::updateBounds()
+PDFPrecompiledPage::PathStyle::PathStyle(const QPen& pen, const QBrush& brush, bool isText) :
+    pen(pen),
+    brush(brush),
+    isText(isText)
 {
-    isCosmeticPen = false;
-    cosmeticPenWidth = 0.0;
+    if (pen.style() != Qt::NoPen && pen.isCosmetic())
+    {
+        isCosmeticPen = true;
+        cosmeticPenWidth = qMax(pen.widthF(), 1.0);
+    }
+}
 
+QRectF PDFPrecompiledPage::PathStyle::getBounds(const QPainterPath& path) const
+{
     if (path.isEmpty())
     {
         // Null rectangle means unknown bounds, empty path is drawn as before
-        bounds = QRectF();
-        return;
+        return QRectF();
     }
 
-    bounds = path.controlPointRect();
+    QRectF bounds = path.controlPointRect();
 
-    if (pen.style() != Qt::NoPen)
+    if (pen.style() != Qt::NoPen && !isCosmeticPen)
     {
-        const PDFReal penWidth = pen.widthF();
-        if (pen.isCosmetic())
-        {
-            isCosmeticPen = true;
-            cosmeticPenWidth = qMax(penWidth, 1.0);
-        }
-        else
-        {
-            // Miter joins can reach far from the path, square caps add half of the
-            // width diagonally. Both are covered by the generous multiplier.
-            const bool isMiterJoin = pen.joinStyle() == Qt::MiterJoin || pen.joinStyle() == Qt::SvgMiterJoin;
-            const PDFReal miterFactor = isMiterJoin ? qMax(pen.miterLimit(), 1.0) : 1.0;
-            const PDFReal halfWidth = 0.75 * penWidth * miterFactor;
-            bounds.adjust(-halfWidth, -halfWidth, halfWidth, halfWidth);
-        }
+        // Miter joins can reach far from the path, square caps add half of the
+        // width diagonally. Both are covered by the generous multiplier.
+        const bool isMiterJoin = pen.joinStyle() == Qt::MiterJoin || pen.joinStyle() == Qt::SvgMiterJoin;
+        const PDFReal miterFactor = isMiterJoin ? qMax(pen.miterLimit(), 1.0) : 1.0;
+        const PDFReal halfWidth = 0.75 * pen.widthF() * miterFactor;
+        bounds.adjust(-halfWidth, -halfWidth, halfWidth, halfWidth);
     }
 
     if (bounds.isNull())
@@ -1133,6 +1094,70 @@ void PDFPrecompiledPage::PathPaintData::updateBounds()
         // A single point (for example a round cap dot of zero length), keep it valid
         bounds.adjust(-0.5, -0.5, 0.5, 0.5);
     }
+
+    return bounds;
+}
+
+void PDFPrecompiledPage::PathData::setBounds(const QRectF& bounds)
+{
+    if (bounds.isNull())
+    {
+        left = top = right = bottom = 0.0f;
+        return;
+    }
+
+    auto roundDown = [](PDFReal value)
+    {
+        const float rounded = float(value);
+        return PDFReal(rounded) > value ? std::nextafter(rounded, -std::numeric_limits<float>::infinity()) : rounded;
+    };
+    auto roundUp = [](PDFReal value)
+    {
+        const float rounded = float(value);
+        return PDFReal(rounded) < value ? std::nextafter(rounded, std::numeric_limits<float>::infinity()) : rounded;
+    };
+
+    left = roundDown(bounds.left());
+    top = roundDown(bounds.top());
+    right = roundUp(bounds.right());
+    bottom = roundUp(bounds.bottom());
+}
+
+PDFPrecompiledPage::PathData PDFPrecompiledPage::createPathData(const QPainterPath& path, uint32_t styleIndex)
+{
+    const PathStyle& style = m_styles[styleIndex];
+
+    PathData pathData;
+    pathData.path = m_pathStorage.addPath(path, style.isText ? PDFCompactPathStorage::Precision::Single : PDFCompactPathStorage::Precision::Double);
+    pathData.styleIndex = styleIndex;
+    pathData.setBounds(style.getBounds(path));
+    return pathData;
+}
+
+uint32_t PDFPrecompiledPage::getStyleIndex(const QPen& pen, const QBrush& brush, bool isText, bool isPoints)
+{
+    auto isSame = [&](const PathStyle& style) { return style.isText == isText && style.isPoints == isPoints && style.pen == pen && style.brush == brush; };
+
+    // Successive paths have usually the same pen and brush
+    if (!m_styles.empty() && isSame(m_styles.back()))
+    {
+        return uint32_t(m_styles.size() - 1);
+    }
+
+    size_t hash = 0;
+    if (PDFPrecompiledPageHelper::getHash(pen, brush, isText, hash))
+    {
+        auto it = m_styleLookup.find(hash);
+        if (it != m_styleLookup.end() && isSame(m_styles[it->second]))
+        {
+            return it->second;
+        }
+        m_styleLookup[hash] = uint32_t(m_styles.size());
+    }
+
+    m_styles.emplace_back(pen, brush, isText);
+    m_styles.back().isPoints = isPoints;
+    return uint32_t(m_styles.size() - 1);
 }
 
 void PDFPrecompiledPage::ClipData::updateBounds()
@@ -1190,13 +1215,10 @@ void PDFPrecompiledPage::draw(QPainter* painter,
                               PDFReal opacity,
                               PDFScaledImageCache* scaledImageCache) const
 {
-    // Paths are drawn as copies: the paint engine caches its own form of each drawn path
-    // in the data of the path (as much memory as the path itself). Thumbnails of the heavy
-    // sheets of Lot B left 480 MB of these caches in the compiled pages, which the cache of
-    // the compiled pages did not count. Copies also never write into the data of the page,
-    // which can be drawn by other threads at the same time.
+    // The painter paths are created from the storage of the paths, when they are drawn. The
+    // paint engine caches its own form of each drawn path in the data of the painter path,
+    // so painter paths held by the page would take twice as much memory after the drawing.
     DrawContext context;
-    context.isolatePaths = true;
     drawImpl(painter, cropBox, pagePointToDevicePointMatrix, features, opacity, scaledImageCache, context);
 }
 
@@ -1243,7 +1265,6 @@ void PDFPrecompiledPage::drawParallel(QImage* image,
         const QTransform bandMatrix = pagePointToDevicePointMatrix * QTransform::fromTranslate(0.0, -logicalTop);
 
         DrawContext context;
-        context.isolatePaths = true;
         context.cancelFlag = cancelFlag;
 
         QPainter painter(&bandImage);
@@ -1347,9 +1368,9 @@ void PDFPrecompiledPage::drawImpl(QPainter* painter,
     };
 
     // Pens and brushes of the page share their data (and the reference counters) across
-    // the paths, so the bands drawn in parallel use their own copies of them.
-    const QPen* lastPen = nullptr;
-    const QBrush* lastBrush = nullptr;
+    // the threads, so the bands drawn in parallel use their own copies of them.
+    PDFCompactPathReader pathReader;
+    const PathStyle* lastStyle = nullptr;
     QPen isolatedPen;
     QBrush isolatedBrush;
 
@@ -1384,51 +1405,37 @@ void PDFPrecompiledPage::drawImpl(QPainter* painter,
         {
             case InstructionType::DrawPath:
             {
-                const PathPaintData& data = m_paths[instruction.dataIndex];
+                const PathData& data = m_paths[instruction.dataIndex];
+                const PathStyle& style = getStyle(data);
 
-                if (isCullingEnabled && !PDFPrecompiledPageHelper::isPathVisible(data.bounds, data.isCosmeticPen, data.cosmeticPenWidth, currentMatrix, cullState.visibleRect))
+                if (isCullingEnabled && !PDFPrecompiledPageHelper::isPathVisible(data.getBounds(), style.isCosmeticPen, style.cosmeticPenWidth, currentMatrix, cullState.visibleRect))
                 {
                     break;
                 }
 
                 // Set antialiasing
-                const bool antialiasing = (data.isText && features.testFlag(PDFRenderer::TextAntialiasing)) || (!data.isText && features.testFlag(PDFRenderer::Antialiasing));
+                const bool antialiasing = (style.isText && features.testFlag(PDFRenderer::TextAntialiasing)) || (!style.isText && features.testFlag(PDFRenderer::Antialiasing));
                 updatePainterMatrix();
                 painter->setRenderHint(QPainter::Antialiasing, antialiasing);
 
-                if (isThinLineCoverage && antialiasing && !data.isText && PDFPrecompiledPageHelper::createThinLinePen(data.pen, pageScale, thinPen))
+                if (&style != lastStyle)
                 {
-                    // Pen of the thin line is a copy of its own
-                    painter->setPen(PDFPrecompiledPageHelper::createIsolatedCopy(thinPen));
-                    painter->setBrush(context.isolatePaths ? PDFPrecompiledPageHelper::createIsolatedCopy(data.brush) : data.brush);
-                    painter->drawPath(context.isolatePaths ? PDFPrecompiledPageHelper::createIsolatedCopy(data.path) : data.path);
-                    lastPen = nullptr;
-                    lastBrush = nullptr;
+                    isolatedPen = PDFPrecompiledPageHelper::createIsolatedCopy(style.pen);
+                    isolatedBrush = PDFPrecompiledPageHelper::createIsolatedCopy(style.brush);
+                    lastStyle = &style;
                 }
-                else if (context.isolatePaths)
+
+                if (isThinLineCoverage && antialiasing && !style.isText && PDFPrecompiledPageHelper::createThinLinePen(isolatedPen, pageScale, thinPen))
                 {
-                    if (!lastPen || !(*lastPen == data.pen))
-                    {
-                        isolatedPen = PDFPrecompiledPageHelper::createIsolatedCopy(data.pen);
-                        lastPen = &data.pen;
-                    }
-
-                    if (!lastBrush || !(*lastBrush == data.brush))
-                    {
-                        isolatedBrush = PDFPrecompiledPageHelper::createIsolatedCopy(data.brush);
-                        lastBrush = &data.brush;
-                    }
-
-                    painter->setPen(isolatedPen);
-                    painter->setBrush(isolatedBrush);
-                    painter->drawPath(PDFPrecompiledPageHelper::createIsolatedCopy(data.path));
+                    painter->setPen(thinPen);
                 }
                 else
                 {
-                    painter->setPen(data.pen);
-                    painter->setBrush(data.brush);
-                    painter->drawPath(data.path);
+                    painter->setPen(isolatedPen);
                 }
+
+                painter->setBrush(isolatedBrush);
+                painter->drawPath(pathReader.read(m_pathStorage, data.path));
                 break;
             }
 
@@ -1456,7 +1463,9 @@ void PDFPrecompiledPage::drawImpl(QPainter* painter,
                 // must get the image at its full resolution.
                 QImage downscaledImage;
                 QImage deferredImage;
+                QImage expandedImage;
                 const QImage* image = &data.image;
+                QImage::Format drawFormat = data.drawFormat;
 
                 if (image->isNull())
                 {
@@ -1487,6 +1496,7 @@ void PDFPrecompiledPage::drawImpl(QPainter* painter,
                         if (!deferredImage.isNull())
                         {
                             image = &deferredImage;
+                            drawFormat = QImage::Format_Invalid;
                         }
                     }
                 }
@@ -1496,14 +1506,22 @@ void PDFPrecompiledPage::drawImpl(QPainter* painter,
                     const QSize downscaledSize = PDFImageScaling::getDownscaledSize(image->size(), painter->deviceTransform());
                     if (!downscaledSize.isEmpty())
                     {
-                        downscaledImage = scaledImageCache ? scaledImageCache->getScaledImage(*image, downscaledSize, data.imageType)
-                                                           : PDFImageScaling::scaleDown(*image, downscaledSize, data.imageType);
+                        downscaledImage = scaledImageCache ? scaledImageCache->getScaledImage(*image, downscaledSize, data.imageType, drawFormat)
+                                                           : PDFImageScaling::scaleDown(*image, downscaledSize, data.imageType, drawFormat);
 
                         if (!downscaledImage.isNull())
                         {
                             image = &downscaledImage;
+                            drawFormat = QImage::Format_Invalid;
                         }
                     }
+                }
+
+                if (drawFormat != QImage::Format_Invalid)
+                {
+                    expandedImage = scaledImageCache ? scaledImageCache->getExpandedImage(*image, drawFormat)
+                                                     : PDFImageScaling::getExpandedImage(*image, drawFormat);
+                    image = &expandedImage;
                 }
 
                 QTransform imageTransform(1.0 / image->width(), 0, 0, 1.0 / image->height(), 0, 0);
@@ -1603,7 +1621,7 @@ void PDFPrecompiledPage::drawImpl(QPainter* painter,
                 }
                 else
                 {
-                    painter->setClipPath(context.isolatePaths ? PDFPrecompiledPageHelper::createIsolatedCopy(*clipPathToSet) : *clipPathToSet, Qt::IntersectClip);
+                    painter->setClipPath(PDFPrecompiledPageHelper::createIsolatedCopy(*clipPathToSet), Qt::IntersectClip);
                 }
                 break;
             }
@@ -1633,7 +1651,7 @@ void PDFPrecompiledPage::drawImpl(QPainter* painter,
 
             case InstructionType::SetWorldMatrix:
             {
-                cullState.matrix = QTransform(m_matrices[instruction.dataIndex] * pagePointToDevicePointMatrix);
+                cullState.matrix = QTransform(m_matrices[instruction.dataIndex]) * pagePointToDevicePointMatrix;
                 isPainterMatrixDirty = true;
                 break;
             }
@@ -1662,6 +1680,7 @@ void PDFPrecompiledPage::enumerateVectorPaths(const std::function<void(const QPa
     // with it, exactly as in the function draw
     std::stack<QTransform> worldMatrixStack;
     worldMatrixStack.push(QTransform());
+    PDFCompactPathReader pathReader;
 
     for (const Instruction& instruction : m_instructions)
     {
@@ -1669,10 +1688,15 @@ void PDFPrecompiledPage::enumerateVectorPaths(const std::function<void(const QPa
         {
             case InstructionType::DrawPath:
             {
-                const PathPaintData& data = m_paths[instruction.dataIndex];
-                if (!data.isText && !data.isPoints && !data.path.isEmpty())
+                const PathData& data = m_paths[instruction.dataIndex];
+                const PathStyle& style = getStyle(data);
+                if (!style.isText && !style.isPoints)
                 {
-                    callback(data.path, worldMatrixStack.top());
+                    const QPainterPath& path = pathReader.read(m_pathStorage, data.path);
+                    if (!path.isEmpty())
+                    {
+                        callback(path, worldMatrixStack.top());
+                    }
                 }
                 break;
             }
@@ -1708,6 +1732,7 @@ void PDFPrecompiledPage::redact(QPainterPath redactPath, const QTransform& matri
 
     std::stack<QTransform> worldMatrixStack;
     worldMatrixStack.push(matrix);
+    PDFCompactPathReader pathReader;
 
     if (color.isValid())
     {
@@ -1723,9 +1748,8 @@ void PDFPrecompiledPage::redact(QPainterPath redactPath, const QTransform& matri
             {
                 QTransform currentMatrix = worldMatrixStack.top().inverted();
                 QPainterPath mappedRedactPath = currentMatrix.map(redactPath);
-                PathPaintData& path = m_paths[instruction.dataIndex];
-                path.path = PDFPathBoolean::subtract(path.path, mappedRedactPath);
-                path.updateBounds();
+                PathData& pathData = m_paths[instruction.dataIndex];
+                pathData = createPathData(PDFPathBoolean::subtract(pathReader.read(m_pathStorage, pathData.path), mappedRedactPath), pathData.styleIndex);
                 break;
             }
 
@@ -1733,12 +1757,11 @@ void PDFPrecompiledPage::redact(QPainterPath redactPath, const QTransform& matri
             {
                 ImageData& data = m_images[instruction.dataIndex];
 
-                if (data.deferredImage)
-                {
-                    // Redacted image is held at its full resolution
-                    data.image = data.getFullResolutionImage();
-                    data.deferredImage.reset();
-                }
+                // Redacted image is held at its full resolution and in its original
+                // format (it is not possible to paint on images with a color table)
+                data.image = data.getFullResolutionImage();
+                data.drawFormat = QImage::Format_Invalid;
+                data.deferredImage.reset();
 
                 QImage& image = data.image;
 
@@ -1803,25 +1826,25 @@ void PDFPrecompiledPage::redact(QPainterPath redactPath, const QTransform& matri
         addRestoreGraphicState();
         addPath(Qt::NoPen, QBrush(color), matrix.map(redactPath), false);
 
-        // Page is already optimized, lookups filled by addPath are not needed
-        m_penLookup = std::unordered_map<size_t, QPen>();
-        m_brushLookup = std::unordered_map<size_t, QBrush>();
     }
+
+    // Page is already optimized, data needed only for adding of the paths are released
+    m_styleLookup = std::unordered_map<size_t, uint32_t>();
+    m_pathStorage.shrink();
 }
 
-void PDFPrecompiledPage::addPath(QPen pen, QBrush brush, QPainterPath path, bool isText)
+void PDFPrecompiledPage::addPath(const QPen& pen, const QBrush& brush, const QPainterPath& path, bool isText)
 {
-    PDFPrecompiledPageHelper::share(pen, m_penLookup, m_penDataCount);
-    PDFPrecompiledPageHelper::share(brush, m_brushLookup, m_brushDataCount);
-
+    const uint32_t styleIndex = getStyleIndex(pen, brush, isText);
     m_instructions.emplace_back(InstructionType::DrawPath, m_paths.size());
-    m_paths.emplace_back(qMove(pen), qMove(brush), qMove(path), isText);
+    m_paths.push_back(createPathData(path, styleIndex));
 }
 
-void PDFPrecompiledPage::addPoints(QPen pen, QPainterPath path)
+void PDFPrecompiledPage::addPoints(const QPen& pen, const QPainterPath& path)
 {
-    addPath(qMove(pen), QBrush(Qt::NoBrush), qMove(path), false);
-    m_paths.back().isPoints = true;
+    const uint32_t styleIndex = getStyleIndex(pen, QBrush(Qt::NoBrush), false, true);
+    m_instructions.emplace_back(InstructionType::DrawPath, m_paths.size());
+    m_paths.push_back(createPathData(path, styleIndex));
 }
 
 void PDFPrecompiledPage::addClip(QPainterPath path)
@@ -1925,7 +1948,7 @@ QImage PDFPrecompiledPage::ImageData::getFullResolutionImage() const
         return deferredImage->getImage(1);
     }
 
-    return image;
+    return PDFImageScaling::getExpandedImage(image, drawFormat);
 }
 
 void PDFPrecompiledPage::addMesh(PDFMesh mesh, PDFReal alpha)
@@ -1962,7 +1985,7 @@ void PDFPrecompiledPage::removeText()
 {
     auto isText = [this](const Instruction& instruction)
     {
-        return instruction.type == InstructionType::DrawPath && m_paths[instruction.dataIndex].isText;
+        return instruction.type == InstructionType::DrawPath && getStyle(m_paths[instruction.dataIndex]).isText;
     };
 
     m_instructions.erase(std::remove_if(m_instructions.begin(), m_instructions.end(), isText), m_instructions.end());
@@ -1975,8 +1998,8 @@ void PDFPrecompiledPage::removeLargePaths(PDFReal maximalSize)
         return rect.width() <= maximalSize && rect.height() <= maximalSize;
     };
 
-    // Paths are shared with the copies of the page, which can be drawn by other
-    // threads, so the paths are only read (their elements) and new paths are created
+    PDFCompactPathReader pathReader;
+
     struct PathInfo
     {
         size_t instruction = 0;
@@ -2013,9 +2036,17 @@ void PDFPrecompiledPage::removeLargePaths(PDFReal maximalSize)
 
             case InstructionType::DrawPath:
             {
-                const PathPaintData& pathData = m_paths[instruction.dataIndex];
-                const int elementCount = pathData.path.elementCount();
-                if (pathData.isText || pathData.bounds.isNull() || elementCount == 0)
+                const PathData& pathData = m_paths[instruction.dataIndex];
+                const PathStyle& style = getStyle(pathData);
+                if (style.isText)
+                {
+                    break;
+                }
+
+                const QPainterPath& path = pathReader.read(m_pathStorage, pathData.path);
+                const int elementCount = path.elementCount();
+                const QRectF bounds = style.getBounds(path);
+                if (bounds.isNull() || elementCount == 0)
                 {
                     break;
                 }
@@ -2023,19 +2054,19 @@ void PDFPrecompiledPage::removeLargePaths(PDFReal maximalSize)
                 PathInfo info;
                 info.instruction = i;
                 info.matrix = matrixStack.back();
-                info.rect = info.matrix.mapRect(pathData.bounds);
-                const QPainterPath::Element firstElement = pathData.path.elementAt(0);
-                const QPainterPath::Element lastElement = pathData.path.elementAt(elementCount - 1);
+                info.rect = info.matrix.mapRect(bounds);
+                const QPainterPath::Element firstElement = path.elementAt(0);
+                const QPainterPath::Element lastElement = path.elementAt(elementCount - 1);
                 info.firstPoint = info.matrix.map(QPointF(firstElement.x, firstElement.y));
                 info.lastPoint = info.matrix.map(QPointF(lastElement.x, lastElement.y));
 
-                const bool isStroked = pathData.pen.style() != Qt::NoPen;
-                const bool isFilled = pathData.brush.style() != Qt::NoBrush;
-                const auto styleKey = std::make_tuple(isStroked ? pathData.pen.color().rgba() : QRgb(0),
-                                                      isStroked ? pathData.pen.widthF() : 0.0,
-                                                      isStroked ? int(pathData.pen.style()) : int(Qt::NoPen),
-                                                      int(pathData.brush.style()),
-                                                      isFilled ? pathData.brush.color().rgba() : QRgb(0));
+                const bool isStroked = style.pen.style() != Qt::NoPen;
+                const bool isFilled = style.brush.style() != Qt::NoBrush;
+                const auto styleKey = std::make_tuple(isStroked ? style.pen.color().rgba() : QRgb(0),
+                                                      isStroked ? style.pen.widthF() : 0.0,
+                                                      isStroked ? int(style.pen.style()) : int(Qt::NoPen),
+                                                      int(style.brush.style()),
+                                                      isFilled ? style.brush.color().rgba() : QRgb(0));
                 info.style = styles.emplace(styleKey, styles.size()).first->second;
                 info.parent = paths.size();
                 paths.push_back(info);
@@ -2127,9 +2158,9 @@ void PDFPrecompiledPage::removeLargePaths(PDFReal maximalSize)
 
         // Subpaths of a large path with their bounds in the page coordinates
         const Instruction& instruction = m_instructions[info.instruction];
-        const PathPaintData& pathData = m_paths[instruction.dataIndex];
+        PathData& pathData = m_paths[instruction.dataIndex];
         const QTransform& matrix = info.matrix;
-        const QPainterPath& path = pathData.path;
+        const QPainterPath& path = pathReader.read(m_pathStorage, pathData.path);
         std::vector<std::pair<int, int>> subpaths;
         std::vector<QRectF> subpathRects;
         const int elementCount = path.elementCount();
@@ -2153,7 +2184,7 @@ void PDFPrecompiledPage::removeLargePaths(PDFReal maximalSize)
             }
         }
 
-        const bool isFilled = pathData.brush.style() != Qt::NoBrush;
+        const bool isFilled = getStyle(pathData).brush.style() != Qt::NoBrush;
         std::vector<QRectF> removedRects;
         for (const QRectF& rect : subpathRects)
         {
@@ -2183,9 +2214,7 @@ void PDFPrecompiledPage::removeLargePaths(PDFReal maximalSize)
         }
         else
         {
-            PathPaintData smallPathData(pathData.pen, pathData.brush, std::move(smallPath), pathData.isText);
-            smallPathData.isPoints = pathData.isPoints;
-            m_paths[instruction.dataIndex] = std::move(smallPathData);
+            pathData = createPathData(smallPath, pathData.styleIndex);
         }
     }
 
@@ -2252,6 +2281,7 @@ void PDFPrecompiledPage::removePathsOutside(const std::vector<QRectF>& rectangle
     auto isInside = [&rectangles](const QRectF& rect) { return std::any_of(rectangles.cbegin(), rectangles.cend(), [&rect](const QRectF& rectangle) { return rectangle.contains(rect); }); };
     auto isIntersecting = [&rectangles](const QRectF& rect) { return std::any_of(rectangles.cbegin(), rectangles.cend(), [&rect](const QRectF& rectangle) { return rectangle.intersects(rect); }); };
 
+    PDFCompactPathReader pathReader;
     std::vector<QTransform> matrixStack(1, QTransform());
     size_t keptCount = 0;
     for (size_t i = 0; i < m_instructions.size(); ++i)
@@ -2277,29 +2307,30 @@ void PDFPrecompiledPage::removePathsOutside(const std::vector<QRectF>& rectangle
 
             case InstructionType::DrawPath:
             {
-                const PathPaintData& pathData = m_paths[instruction.dataIndex];
-                if (pathData.isText || pathData.bounds.isNull())
+                PathData& pathData = m_paths[instruction.dataIndex];
+                const PathStyle& style = getStyle(pathData);
+                const QRectF bounds = pathData.getBounds();
+                if (style.isText || bounds.isNull())
                 {
                     break;
                 }
 
                 // The width of the pen is added, so the strokes along the edges stay
-                const PDFReal penWidth = pathData.pen.style() != Qt::NoPen ? pathData.pen.widthF() : 0.0;
+                const PDFReal penWidth = style.pen.style() != Qt::NoPen ? style.pen.widthF() : 0.0;
                 const QTransform& matrix = matrixStack.back();
-                const QRectF rect = matrix.mapRect(pathData.bounds.adjusted(-penWidth, -penWidth, penWidth, penWidth));
+                const QRectF rect = matrix.mapRect(bounds.adjusted(-penWidth, -penWidth, penWidth, penWidth));
                 isRemoved = !isIntersecting(rect);
-                if (!isRemoved && pathData.path.elementCount() >= MinimalSplitElementCount && !isInside(rect))
+                if (!isRemoved && m_pathStorage.getElementCount(pathData.path) >= MinimalSplitElementCount && !isInside(rect))
                 {
-                    QPainterPath keptPath = getSubpathsIntersecting(pathData.path, matrix, penWidth * qMax(1.0, std::sqrt(std::abs(matrix.determinant()))), rectangles);
+                    const QPainterPath& path = pathReader.read(m_pathStorage, pathData.path);
+                    const QPainterPath keptPath = getSubpathsIntersecting(path, matrix, penWidth * qMax(1.0, std::sqrt(std::abs(matrix.determinant()))), rectangles);
                     if (keptPath.isEmpty())
                     {
                         isRemoved = true;
                     }
-                    else if (keptPath.elementCount() < pathData.path.elementCount())
+                    else if (keptPath.elementCount() < path.elementCount())
                     {
-                        PathPaintData keptPathData(pathData.pen, pathData.brush, std::move(keptPath), pathData.isText);
-                        keptPathData.isPoints = pathData.isPoints;
-                        m_paths[instruction.dataIndex] = std::move(keptPathData);
+                        pathData = createPathData(keptPath, pathData.styleIndex);
                     }
                 }
                 break;
@@ -2368,10 +2399,10 @@ void PDFPrecompiledPage::removePathsOfOtherColors(const QColor& color, int toler
             return false;
         }
 
-        const PathPaintData& pathData = m_paths[instruction.dataIndex];
-        const bool isStroked = pathData.pen.style() != Qt::NoPen;
-        const bool isFilled = pathData.brush.style() != Qt::NoBrush;
-        return !(isStroked && isColorKept(pathData.pen.brush())) && !(isFilled && isColorKept(pathData.brush));
+        const PathStyle& style = getStyle(m_paths[instruction.dataIndex]);
+        const bool isStroked = style.pen.style() != Qt::NoPen;
+        const bool isFilled = style.brush.style() != Qt::NoBrush;
+        return !(isStroked && isColorKept(style.pen.brush())) && !(isFilled && isColorKept(style.brush));
     };
 
     m_instructions.erase(std::remove_if(m_instructions.begin(), m_instructions.end(), isRemoved), m_instructions.end());
@@ -2380,6 +2411,7 @@ void PDFPrecompiledPage::removePathsOfOtherColors(const QColor& color, int toler
 PDFPrecompiledPage::VectorPaths PDFPrecompiledPage::getVectorPaths() const
 {
     VectorPaths paths;
+    PDFCompactPathReader pathReader;
     std::vector<QTransform> matrixStack(1, QTransform());
     for (const Instruction& instruction : m_instructions)
     {
@@ -2402,34 +2434,34 @@ PDFPrecompiledPage::VectorPaths PDFPrecompiledPage::getVectorPaths() const
 
             case InstructionType::DrawPath:
             {
-                // The paths are shared with the copies of the page drawn by other
-                // threads, so only their elements are read
-                const PathPaintData& pathData = m_paths[instruction.dataIndex];
-                if (pathData.isText || pathData.isPoints)
+                const PathData& pathData = m_paths[instruction.dataIndex];
+                const PathStyle& pathStyle = getStyle(pathData);
+                if (pathStyle.isText || pathStyle.isPoints)
                 {
                     break;
                 }
 
                 VectorShapeStyle style;
-                if (pathData.pen.style() != Qt::NoPen)
+                if (pathStyle.pen.style() != Qt::NoPen)
                 {
-                    style.penColor = pathData.pen.color().rgba();
-                    style.penWidth = pathData.pen.widthF();
-                    style.penStyle = int(pathData.pen.style());
+                    style.penColor = pathStyle.pen.color().rgba();
+                    style.penWidth = pathStyle.pen.widthF();
+                    style.penStyle = int(pathStyle.pen.style());
                 }
-                if (pathData.brush.style() != Qt::NoBrush)
+                if (pathStyle.brush.style() != Qt::NoBrush)
                 {
-                    style.brushColor = pathData.brush.color().rgba();
-                    style.brushStyle = int(pathData.brush.style());
+                    style.brushColor = pathStyle.brush.color().rgba();
+                    style.brushStyle = int(pathStyle.brush.style());
                 }
 
                 const QTransform& matrix = matrixStack.back();
-                const int elementCount = pathData.path.elementCount();
+                const QPainterPath& painterPath = pathReader.read(m_pathStorage, pathData.path);
+                const int elementCount = painterPath.elementCount();
                 size_t subpathIndex = 0;
                 for (int begin = 0; begin < elementCount; ++subpathIndex)
                 {
                     int end = begin + 1;
-                    while (end < elementCount && !pathData.path.elementAt(end).isMoveTo())
+                    while (end < elementCount && !painterPath.elementAt(end).isMoveTo())
                     {
                         ++end;
                     }
@@ -2440,7 +2472,7 @@ PDFPrecompiledPage::VectorPaths PDFPrecompiledPage::getVectorPaths() const
                     path.points.reserve(end - begin);
                     for (int i = begin; i < end; ++i)
                     {
-                        const QPainterPath::Element element = pathData.path.elementAt(i);
+                        const QPainterPath::Element element = painterPath.elementAt(i);
                         path.points.push_back(matrix.map(QPointF(element.x, element.y)));
                     }
                     paths.push_back(std::move(path));
@@ -2705,26 +2737,27 @@ void PDFPrecompiledPage::removeVectorShapes(const VectorShapes& shapes)
         }
     }
 
-    // Paths are shared with the copies of the page, so new paths are created
+    PDFCompactPathReader pathReader;
     std::set<size_t> emptyPaths;
     for (const auto& [pathIndex, subpathIndices] : removedSubpaths)
     {
-        const PathPaintData& pathData = m_paths[pathIndex];
-        const int elementCount = pathData.path.elementCount();
+        PathData& pathData = m_paths[pathIndex];
+        const QPainterPath& path = pathReader.read(m_pathStorage, pathData.path);
+        const int elementCount = path.elementCount();
         QPainterPath keptPath;
-        keptPath.setFillRule(pathData.path.fillRule());
+        keptPath.setFillRule(path.fillRule());
         size_t subpathIndex = 0;
         for (int begin = 0; begin < elementCount; ++subpathIndex)
         {
             int end = begin + 1;
-            while (end < elementCount && !pathData.path.elementAt(end).isMoveTo())
+            while (end < elementCount && !path.elementAt(end).isMoveTo())
             {
                 ++end;
             }
 
             if (!subpathIndices.count(subpathIndex))
             {
-                appendSubpath(keptPath, pathData.path, begin, end);
+                appendSubpath(keptPath, path, begin, end);
             }
             begin = end;
         }
@@ -2735,9 +2768,7 @@ void PDFPrecompiledPage::removeVectorShapes(const VectorShapes& shapes)
         }
         else
         {
-            PathPaintData keptPathData(pathData.pen, pathData.brush, std::move(keptPath), pathData.isText);
-            keptPathData.isPoints = pathData.isPoints;
-            m_paths[pathIndex] = std::move(keptPathData);
+            pathData = createPathData(keptPath, pathData.styleIndex);
         }
     }
 
@@ -2836,8 +2867,10 @@ void PDFPrecompiledPage::computeClipContentMargins()
         {
             case InstructionType::DrawPath:
             {
-                const PathPaintData& data = m_paths[instruction.dataIndex];
-                if (data.bounds.isNull())
+                const PathData& data = m_paths[instruction.dataIndex];
+                const PathStyle& style = getStyle(data);
+                const QRectF bounds = data.getBounds();
+                if (bounds.isNull())
                 {
                     setNotMeasurable();
                     break;
@@ -2845,11 +2878,11 @@ void PDFPrecompiledPage::computeClipContentMargins()
 
                 for (ClippedContent& content : contents)
                 {
-                    content.bounds = content.hasBounds ? content.bounds.united(data.bounds) : data.bounds;
+                    content.bounds = content.hasBounds ? content.bounds.united(bounds) : bounds;
                     content.hasBounds = true;
-                    if (data.isCosmeticPen)
+                    if (style.isCosmeticPen)
                     {
-                        content.cosmeticPenWidth = std::max(content.cosmeticPenWidth, data.cosmeticPenWidth);
+                        content.cosmeticPenWidth = std::max(content.cosmeticPenWidth, style.cosmeticPenWidth);
                     }
                 }
                 break;
@@ -2897,22 +2930,237 @@ void PDFPrecompiledPage::computeClipContentMargins()
     }
 }
 
+void PDFPrecompiledPage::removeUselessInstructions()
+{
+    // Drawings exported from CAD programs save the graphic state, set the matrix and restore
+    // the graphic state also for objects, which are not drawn, or they set the same matrix
+    // again and again. A sheet had a million of matrices for two hundred thousand paths.
+    std::vector<Instruction> instructions;
+    instructions.reserve(m_instructions.size());
+
+    // First pass: a change of the graphic state just before its end is not used
+    size_t depth = 0;
+    for (const Instruction& instruction : m_instructions)
+    {
+        if (instruction.type == InstructionType::SaveGraphicState)
+        {
+            ++depth;
+        }
+        else if (instruction.type == InstructionType::RestoreGraphicState && depth > 0)
+        {
+            --depth;
+
+            auto isStateChange = [](InstructionType type)
+            {
+                return type == InstructionType::SetWorldMatrix || type == InstructionType::SetCompositionMode || type == InstructionType::Clip;
+            };
+            while (!instructions.empty() && isStateChange(instructions.back().type))
+            {
+                instructions.pop_back();
+            }
+
+            if (!instructions.empty() && instructions.back().type == InstructionType::SaveGraphicState)
+            {
+                // Nothing is drawn in this state
+                instructions.pop_back();
+                continue;
+            }
+        }
+
+        instructions.push_back(instruction);
+    }
+
+    // Second pass: matrices, with which something is drawn
+    struct State
+    {
+        uint32_t matrixIndex = std::numeric_limits<uint32_t>::max();
+        size_t position = std::numeric_limits<size_t>::max(); ///< Instruction, which has set the matrix
+    };
+
+    auto getHash = [](const Matrix& matrix) { return qHashBits(matrix.values.data(), sizeof(matrix.values)); };
+    auto isEqual = [](const Matrix& left, const Matrix& right) { return std::memcmp(left.values.data(), right.values.data(), sizeof(left.values)) == 0; };
+    std::unordered_map<Matrix, uint32_t, decltype(getHash), decltype(isEqual)> matrixLookup(16, getHash, isEqual);
+
+    std::vector<bool> isUsed(instructions.size(), true);
+    std::vector<State> states(1);
+    for (size_t i = 0; i < instructions.size(); ++i)
+    {
+        Instruction& instruction = instructions[i];
+        switch (instruction.type)
+        {
+            case InstructionType::SaveGraphicState:
+                states.push_back(State(states.back()));
+                break;
+
+            case InstructionType::RestoreGraphicState:
+                if (states.size() > 1)
+                {
+                    states.pop_back();
+                }
+                break;
+
+            case InstructionType::SetWorldMatrix:
+            {
+                const uint32_t matrixIndex = matrixLookup.try_emplace(m_matrices[instruction.dataIndex], uint32_t(matrixLookup.size())).first->second;
+                isUsed[i] = false;
+
+                State& state = states.back();
+                if (state.matrixIndex != matrixIndex)
+                {
+                    state.matrixIndex = matrixIndex;
+                    state.position = i;
+                }
+                instruction.dataIndex = matrixIndex;
+                break;
+            }
+
+            case InstructionType::DrawPath:
+            case InstructionType::DrawImage:
+            case InstructionType::DrawMesh:
+            case InstructionType::Clip:
+                if (states.back().position != std::numeric_limits<size_t>::max())
+                {
+                    isUsed[states.back().position] = true;
+                }
+                break;
+
+            default:
+                break;
+        }
+    }
+
+    std::vector<Matrix> matrices(matrixLookup.size());
+    for (const auto& [matrix, matrixIndex] : matrixLookup)
+    {
+        matrices[matrixIndex] = matrix;
+    }
+
+    // Only the used instructions, clips and matrices are kept
+    m_instructions.clear();
+    m_matrices.clear();
+    std::vector<ClipData> clips;
+    std::vector<uint32_t> newMatrixIndices(matrices.size(), std::numeric_limits<uint32_t>::max());
+    for (size_t i = 0; i < instructions.size(); ++i)
+    {
+        if (!isUsed[i])
+        {
+            continue;
+        }
+
+        Instruction instruction = instructions[i];
+        if (instruction.type == InstructionType::SetWorldMatrix)
+        {
+            uint32_t& newMatrixIndex = newMatrixIndices[instruction.dataIndex];
+            if (newMatrixIndex == std::numeric_limits<uint32_t>::max())
+            {
+                newMatrixIndex = uint32_t(m_matrices.size());
+                m_matrices.push_back(matrices[instruction.dataIndex]);
+            }
+            instruction.dataIndex = newMatrixIndex;
+        }
+        else if (instruction.type == InstructionType::Clip)
+        {
+            clips.push_back(qMove(m_clips[instruction.dataIndex]));
+            instruction.dataIndex = uint32_t(clips.size() - 1);
+        }
+        m_instructions.push_back(instruction);
+    }
+    m_clips = qMove(clips);
+}
+
+void PDFPrecompiledPage::compactImages()
+{
+    // Images are often drawn more times, and they are shared with the snap info
+    std::unordered_map<qint64, size_t> indices;
+    std::vector<std::pair<QImage, PDFImageScaling::ImageType>> images;
+    for (const ImageData& data : m_images)
+    {
+        if (!data.image.isNull() && indices.try_emplace(data.image.cacheKey(), images.size()).second)
+        {
+            images.emplace_back(data.image, data.imageType);
+        }
+    }
+    m_snapInfo.replaceImages([&](const QImage& image)
+    {
+        if (indices.try_emplace(image.cacheKey(), images.size()).second)
+        {
+            images.emplace_back(image, PDFImageScaling::getImageType(image));
+        }
+        return image;
+    });
+
+    if (images.empty())
+    {
+        return;
+    }
+
+    auto compactImage = [](std::pair<QImage, PDFImageScaling::ImageType>& image) { image.first = PDFImageScaling::getCompactImage(image.first, image.second); };
+    PDFExecutionPolicy::execute(PDFExecutionPolicy::Scope::Content, images.begin(), images.end(), compactImage);
+
+    // Pictures written as pieces of their rows have thousands of equal images of a few pixels
+    std::unordered_map<size_t, size_t> lookup;
+    for (size_t i = 0; i < images.size(); ++i)
+    {
+        QImage& image = images[i].first;
+        if (image.sizeInBytes() > MAXIMAL_SHARED_IMAGE_SIZE)
+        {
+            continue;
+        }
+
+        size_t hash = qHashMulti(0, image.width(), image.height(), int(image.format()));
+        const qsizetype usedBytesPerLine = (qsizetype(image.width()) * image.depth() + 7) / 8;
+        for (int y = 0; y < image.height(); ++y)
+        {
+            hash = qHashBits(image.constScanLine(y), size_t(usedBytesPerLine), hash);
+        }
+
+        auto [it, isNew] = lookup.try_emplace(hash, i);
+        if (!isNew)
+        {
+            const QImage& other = images[it->second].first;
+            if (other.format() == image.format() && other.colorTable() == image.colorTable() &&
+                other.dotsPerMeterX() == image.dotsPerMeterX() && other.dotsPerMeterY() == image.dotsPerMeterY() && other == image)
+            {
+                image = other;
+            }
+        }
+    }
+
+    for (ImageData& data : m_images)
+    {
+        if (!data.image.isNull())
+        {
+            const QImage& image = images[indices.at(data.image.cacheKey())].first;
+            if (image.format() != data.image.format())
+            {
+                data.drawFormat = data.image.format();
+            }
+            data.image = image;
+        }
+    }
+    m_snapInfo.replaceImages([&](const QImage& image) { return images[indices.at(image.cacheKey())].first; });
+}
+
 void PDFPrecompiledPage::optimize()
 {
+    removeUselessInstructions();
+    compactImages();
     computeClipContentMargins();
 
     // Pages are created, lookups of the shared data are no longer needed
     m_clipLookup = std::unordered_map<size_t, size_t>();
-    m_penLookup = std::unordered_map<size_t, QPen>();
-    m_brushLookup = std::unordered_map<size_t, QBrush>();
+    m_styleLookup = std::unordered_map<size_t, uint32_t>();
 
     m_instructions.shrink_to_fit();
     m_paths.shrink_to_fit();
+    m_styles.shrink_to_fit();
+    m_pathStorage.shrink();
     m_clips.shrink_to_fit();
     m_images.shrink_to_fit();
     m_meshes.shrink_to_fit();
     m_matrices.shrink_to_fit();
     m_compositionModes.shrink_to_fit();
+    m_snapInfo.shrink();
 }
 
 void PDFPrecompiledPage::convertColors(const PDFColorConvertor& colorConvertor)
@@ -2927,26 +3175,19 @@ void PDFPrecompiledPage::convertColors(const PDFColorConvertor& colorConvertor)
         return;
     }
 
-    // A change of the color detaches the pen (and the brush) from the data shared with the
-    // other paths, so the converted pens and brushes are shared again (see addPath).
-    std::unordered_map<size_t, QPen> penLookup;
-    std::unordered_map<size_t, QBrush> brushLookup;
-    m_penDataCount = 0;
-    m_brushDataCount = 0;
+    // Pens and brushes are changed, they can't be found by the hash of the original ones
+    m_styleLookup = std::unordered_map<size_t, uint32_t>();
 
-    for (PathPaintData& pathData : m_paths)
+    for (PathStyle& style : m_styles)
     {
-        if (pathData.pen.style() != Qt::NoPen)
+        if (style.pen.style() != Qt::NoPen)
         {
-            pathData.pen.setColor(colorConvertor.convert(pathData.pen.color(), false, pathData.isText));
+            style.pen.setColor(colorConvertor.convert(style.pen.color(), false, style.isText));
         }
-        if (pathData.brush.style() == Qt::SolidPattern)
+        if (style.brush.style() == Qt::SolidPattern)
         {
-            pathData.brush.setColor(colorConvertor.convert(pathData.brush.color(), false, pathData.isText));
+            style.brush.setColor(colorConvertor.convert(style.brush.color(), false, style.isText));
         }
-
-        PDFPrecompiledPageHelper::share(pathData.pen, penLookup, m_penDataCount);
-        PDFPrecompiledPageHelper::share(pathData.brush, brushLookup, m_brushDataCount);
     }
 
     for (ImageData& imageData : m_images)
@@ -2983,28 +3224,24 @@ void PDFPrecompiledPage::finalize(qint64 compilingTimeNS, QList<PDFRenderError> 
     // Determine memory consumption
     m_memoryConsumptionEstimate = sizeof(*this);
     m_memoryConsumptionEstimate += sizeof(Instruction) * m_instructions.capacity();
-    m_memoryConsumptionEstimate += sizeof(PathPaintData) * m_paths.capacity();
+    m_memoryConsumptionEstimate += sizeof(PathData) * m_paths.capacity();
+    m_memoryConsumptionEstimate += (sizeof(PathStyle) + PEN_DATA_SIZE + BRUSH_DATA_SIZE) * m_styles.capacity();
+    m_memoryConsumptionEstimate += m_pathStorage.getMemoryConsumption();
     m_memoryConsumptionEstimate += sizeof(ClipData) * m_clips.capacity();
     m_memoryConsumptionEstimate += sizeof(ImageData) * m_images.capacity();
     m_memoryConsumptionEstimate += sizeof(MeshPaintData) * m_meshes.capacity();
-    m_memoryConsumptionEstimate += sizeof(QTransform) * m_matrices.capacity();
+    m_memoryConsumptionEstimate += sizeof(Matrix) * m_matrices.capacity();
     m_memoryConsumptionEstimate += sizeof(QPainter::CompositionMode) * m_compositionModes.capacity();
     m_memoryConsumptionEstimate += sizeof(PDFRenderError) * m_errors.size();
 
     // Elements of a painter path are only a part of its memory - each path has its private
-    // data and two memory allocations. Plan sheets have hundreds of thousands of small
-    // paths (a single line is a path of two elements), so the estimate would be a third
-    // lower than the real consumption and the cache of the compiled pages would take much
-    // more memory than its limit. Pens and brushes have their private data too.
+    // data and two memory allocations. Drawn paths are in the storage of the paths, only
+    // the clip paths are painter paths.
     auto calculateQPathMemoryConsumption = [](const QPainterPath& path) -> qint64
     {
         const int capacity = path.capacity();
         return capacity > 0 ? qint64(sizeof(QPainterPath::Element)) * capacity + PAINTER_PATH_DATA_SIZE : 0;
     };
-    for (const PathPaintData& data : m_paths)
-    {
-        m_memoryConsumptionEstimate += calculateQPathMemoryConsumption(data.path);
-    }
     // Equal clip paths share their data (see addClip), the data is counted once
     std::unordered_map<size_t, size_t> countedClips;
     for (size_t i = 0; i < m_clips.size(); ++i)
@@ -3019,11 +3256,24 @@ void PDFPrecompiledPage::finalize(qint64 compilingTimeNS, QList<PDFRenderError> 
         }
         m_memoryConsumptionEstimate += calculateQPathMemoryConsumption(m_clips[i].reducedClipPath);
     }
-    m_memoryConsumptionEstimate += m_penDataCount * PEN_DATA_SIZE;
-    m_memoryConsumptionEstimate += m_brushDataCount * BRUSH_DATA_SIZE;
+    m_memoryConsumptionEstimate += m_snapInfo.getMemoryConsumptionEstimate();
+
+    // Images are shared by the page and by the snap info, their data are counted once
+    std::unordered_set<qint64> countedImages;
+    auto addImageMemoryConsumption = [&](const QImage& image)
+    {
+        if (!image.isNull() && countedImages.insert(image.cacheKey()).second)
+        {
+            m_memoryConsumptionEstimate += image.sizeInBytes() + IMAGE_DATA_SIZE + qint64(sizeof(QRgb)) * image.colorCount();
+        }
+    };
+    for (const PDFSnapInfo::SnapImage& snapImage : m_snapInfo.getSnapImages())
+    {
+        addImageMemoryConsumption(snapImage.image);
+    }
     for (const ImageData& data : m_images)
     {
-        m_memoryConsumptionEstimate += data.image.sizeInBytes();
+        addImageMemoryConsumption(data.image);
 
         if (data.deferredImage)
         {
@@ -3056,6 +3306,7 @@ PDFPrecompiledPage::GraphicPieceInfos PDFPrecompiledPage::calculateGraphicPieceI
     PDFReal factor = 1.0 / epsilon;
 
     QImage shadingTestImage;
+    PDFCompactPathReader pathReader;
 
     // Process all instructions
     for (const Instruction& instruction : m_instructions)
@@ -3064,7 +3315,8 @@ PDFPrecompiledPage::GraphicPieceInfos PDFPrecompiledPage::calculateGraphicPieceI
         {
             case InstructionType::DrawPath:
             {
-                const PathPaintData& data = m_paths[instruction.dataIndex];
+                const PathData& data = m_paths[instruction.dataIndex];
+                const PathStyle& style = getStyle(data);
 
                 GraphicPieceInfo info;
                 QByteArray serializedPath;
@@ -3074,14 +3326,14 @@ PDFPrecompiledPage::GraphicPieceInfos PDFPrecompiledPage::calculateGraphicPieceI
                 {
                     QDataStream stream(&serializedPath, QIODevice::WriteOnly);
 
-                    stream << data.isText;
-                    stream << data.pen;
-                    stream << data.brush;
+                    stream << style.isText;
+                    stream << style.pen;
+                    stream << style.brush;
 
                     // Translate map to page coordinates
-                    QPainterPath pagePath = stateStack.top().matrix.map(data.path);
+                    QPainterPath pagePath = stateStack.top().matrix.map(pathReader.read(m_pathStorage, data.path));
 
-                    info.type = data.isText ? GraphicPieceInfo::Type::Text : GraphicPieceInfo::Type::VectorGraphics;
+                    info.type = style.isText ? GraphicPieceInfo::Type::Text : GraphicPieceInfo::Type::VectorGraphics;
                     info.boundingRect = pagePath.controlPointRect();
                     info.pagePath = pagePath;
 

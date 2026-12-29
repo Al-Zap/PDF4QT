@@ -33,6 +33,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <functional>
 
 class QPainter;
 
@@ -134,10 +135,27 @@ public:
     /// in which image is painted).
     const std::vector<SnapImage>& getSnapImages() const { return m_snapImages; }
 
+    /// Replaces the images by the images returned by the function (they must have the
+    /// same pixels, but they can have another format)
+    void replaceImages(const std::function<QImage(const QImage&)>& function);
+
+    /// Releases the memory reserved for the further points, lines and images
+    void shrink();
+
+    /// Returns the estimate of the memory held by this object, without the images
+    qint64 getMemoryConsumptionEstimate() const;
+
+    /// Images with a side shorter than this length (in points) are considered to be thin
+    static constexpr PDFReal THIN_IMAGE_SIZE = 1.0;
+
+    /// Maximal number of the thin images on the page, to which it can be snapped
+    static constexpr int MAXIMAL_THIN_IMAGE_COUNT = 1000;
+
 private:
     std::vector<SnapPoint> m_snapPoints;
     std::vector<QLineF> m_snapLines;
     std::vector<SnapImage> m_snapImages;
+    int m_thinImageCount = 0;
 };
 
 /// Spatial index of the vector geometry of a single page - the segments of all

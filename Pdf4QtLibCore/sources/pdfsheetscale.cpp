@@ -698,13 +698,14 @@ PDFSheetScale::Notes PDFSheetScale::recognizeNotes(const PDFDocument* document,
     // Words of the recognized lines for the scale bars (displayed page in points)
     std::vector<Word> words;
     const PDFReal pointsPerPixel = 72.0 / dpi;
-    for (const QRect& areaRect : areaRects)
-    {
 
+    // Reads an area by its tiles turned by the rotation (degrees clockwise), so the text
+    // of the direction is horizontal in the read image. Returns false on an error.
+    auto recognizeArea = [&](const QRect& areaRect, QImage& areaImage, int rotation) -> bool
+    {
         // Drawing of a sheet with millions of paths takes seconds, the whole area is drawn
         // at once and the tiles are cut from it (unless the area is too large)
-        QImage areaImage;
-        if (qint64(areaRect.width()) * qint64(areaRect.height()) <= MaximalAreaPixels)
+        if (areaImage.isNull() && qint64(areaRect.width()) * qint64(areaRect.height()) <= MaximalAreaPixels)
         {
             areaImage = preparer.rasterizeDrawingTile(compiledPage, page, geometry.pageToRaster, areaRect, {});
         }
@@ -714,7 +715,7 @@ PDFSheetScale::Notes PDFSheetScale::recognizeNotes(const PDFDocument* document,
             if (PDFOperationControl::isOperationCancelled(operationControl))
             {
                 setError(PDFOCRError::create(PDFOCRErrorCode::Cancelled, PDFTranslationContext::tr("Recognition was stopped.")));
-                return notes;
+                return false;
             }
 
             tile.rect.translate(areaRect.topLeft());
@@ -725,7 +726,7 @@ PDFSheetScale::Notes PDFSheetScale::recognizeNotes(const PDFDocument* document,
             if (tileImage.isNull())
             {
                 setError(PDFOCRError::create(PDFOCRErrorCode::OutOfMemory, PDFTranslationContext::tr("Not enough memory for a tile of the page %1.").arg(pageIndex + 1)));
-                return notes;
+                return false;
             }
 
             // Empty tiles are not recognized
@@ -743,10 +744,21 @@ PDFSheetScale::Notes PDFSheetScale::recognizeNotes(const PDFDocument* document,
                 continue;
             }
 
+            QImage inputImage = tileImage;
+            QTransform inputToRaster;
+            if (rotation != 0)
+            {
+                QTransform rotationMatrix;
+                rotationMatrix.rotate(rotation);
+                inputImage = tileImage.transformed(rotationMatrix, Qt::FastTransformation);
+                inputToRaster = QImage::trueMatrix(rotationMatrix, tileImage.width(), tileImage.height()).inverted();
+            }
+            inputToRaster *= QTransform::fromTranslate(tile.rect.left(), tile.rect.top());
+
             PDFOCRRecognitionInput input;
-            input.image = tileImage;
+            input.image = inputImage;
             input.dpi = dpi;
-            input.region = tileImage.rect();
+            input.region = inputImage.rect();
             input.configuration = configuration;
             input.models = models;
 
@@ -754,12 +766,12 @@ PDFSheetScale::Notes PDFSheetScale::recognizeNotes(const PDFDocument* document,
             if (output.cancelled)
             {
                 setError(PDFOCRError::create(PDFOCRErrorCode::Cancelled, PDFTranslationContext::tr("Recognition was stopped.")));
-                return notes;
+                return false;
             }
             if (output.error)
             {
                 setError(output.error);
-                return notes;
+                return false;
             }
 
             // The sparse text splits a note into more lines (1" | = | 40'-0"), the words
@@ -775,7 +787,7 @@ PDFSheetScale::Notes PDFSheetScale::recognizeNotes(const PDFDocument* document,
                         const QString wordText = word.text.trimmed();
                         if (!wordText.isEmpty() && word.rect.isValid())
                         {
-                            lineWords.push_back({ wordText, word.rect.translated(tile.rect.topLeft()) });
+                            lineWords.push_back({ wordText, word.rect });
                         }
                     }
                     if (!lineWords.empty())
@@ -797,7 +809,7 @@ PDFSheetScale::Notes PDFSheetScale::recognizeNotes(const PDFDocument* document,
                     {
                         text += QChar(' ');
                     }
-                    lineWords.emplace_back(text.size(), word.rect);
+                    lineWords.emplace_back(text.size(), inputToRaster.mapRect(word.rect));
                     text += word.text;
                 }
 
@@ -834,7 +846,8 @@ PDFSheetScale::Notes PDFSheetScale::recognizeNotes(const PDFDocument* document,
                     notes.push_back(std::move(note));
                 }
 
-                for (size_t i = 0; i < lineWords.size(); ++i)
+                // Numbers of a scale bar are horizontal
+                for (size_t i = 0; rotation == 0 && i < lineWords.size(); ++i)
                 {
                     const qsizetype wordEnd = (i + 1 < lineWords.size()) ? lineWords[i + 1].first - 1 : text.size();
                     Word word;
@@ -849,6 +862,46 @@ PDFSheetScale::Notes PDFSheetScale::recognizeNotes(const PDFDocument* document,
                     words.push_back(std::move(word));
                 }
             }
+        }
+
+        return true;
+    };
+
+    std::vector<QImage> areaImages(areaRects.size());
+    for (size_t i = 0; i < areaRects.size(); ++i)
+    {
+        if (!recognizeArea(areaRects[i], areaImages[i], 0))
+        {
+            return notes;
+        }
+
+        if (i > 0)
+        {
+            // Only the image of the right strip is used again
+            areaImages[i] = QImage();
+        }
+    }
+
+    // The title block along the right edge is often turned (read from the bottom to the top,
+    // rarely from the top to the bottom). It takes as long as the horizontal text, so it is
+    // read only when the horizontal text of the title block has no scale.
+    auto hasScaleInTitleBlock = [&notes]()
+    {
+        return std::any_of(notes.cbegin(), notes.cend(), [](const Note& note)
+        {
+            return note.kind == Kind::Scale && note.isValid() && note.isInTitleBlock && !note.isVertical && !note.isInSentence;
+        });
+    };
+    for (const int rotation : { 90, 270 })
+    {
+        if (areaRects.empty() || hasScaleInTitleBlock())
+        {
+            break;
+        }
+
+        if (!recognizeArea(areaRects.front(), areaImages.front(), rotation))
+        {
+            return notes;
         }
     }
 

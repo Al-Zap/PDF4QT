@@ -27,6 +27,8 @@
 #include <QtMath>
 #include <QPaintDevice>
 
+#include <QColorSpace>
+
 #include <array>
 #include <bit>
 #include <cmath>
@@ -111,6 +113,48 @@ public:
     /// Returns true, if the color is a neutral (gray) one
     /// \param color Color
     static bool isNeutralColor(QRgb color);
+
+    /// Converts the stencil mask of 32 bits per pixel to 1 bit per pixel
+    static QImage createMonochromeStencilMask(const QImage& image);
+
+    /// Set of at most 256 different colors, which returns their indices
+    class ColorIndex
+    {
+    public:
+        explicit ColorIndex() { m_slots.fill(-1); }
+
+        /// Returns the index of the color, the color is added, if it is not in the set.
+        /// Returns -1, if the set is full.
+        int getIndex(QRgb color)
+        {
+            size_t slot = (color * 0x9E3779B1u) >> 22;
+            while (m_slots[slot] != -1)
+            {
+                if (m_colors[size_t(m_slots[slot])] == color)
+                {
+                    return m_slots[slot];
+                }
+                slot = (slot + 1) % m_slots.size();
+            }
+
+            if (m_size == int(m_colors.size()))
+            {
+                return -1;
+            }
+
+            m_colors[size_t(m_size)] = color;
+            m_slots[slot] = int16_t(m_size);
+            return m_size++;
+        }
+
+        int getSize() const { return m_size; }
+        QRgb getColor(int index) const { return m_colors[size_t(index)]; }
+
+    private:
+        std::array<int16_t, 1024> m_slots = { };
+        std::array<QRgb, 256> m_colors = { };
+        int m_size = 0;
+    };
 
     /// Interpolates between the two channel values using the given factor from the range
     /// <0, 1>. The result is always a valid channel value, so it needs no clamping.
@@ -364,6 +408,213 @@ bool PDFImageScalingHelper::isRasterPaintDevice(const QPaintDevice* paintDevice)
     return false;
 }
 
+QImage PDFImageScalingHelper::createMonochromeStencilMask(const QImage& image)
+{
+    QRgb opaqueColor = 0;
+    countOpaquePixels(image, opaqueColor);
+
+    QImage result(image.size(), QImage::Format_Mono);
+    if (result.isNull())
+    {
+        return image;
+    }
+
+    result.setColorTable({ qRgba(0, 0, 0, 0), opaqueColor });
+    result.setDotsPerMeterX(image.dotsPerMeterX());
+    result.setDotsPerMeterY(image.dotsPerMeterY());
+    result.fill(0);
+
+    for (int y = 0; y < image.height(); ++y)
+    {
+        const QRgb* source = reinterpret_cast<const QRgb*>(image.constScanLine(y));
+        uchar* target = result.scanLine(y);
+        for (int x = 0; x < image.width(); ++x)
+        {
+            if (qAlpha(source[x]) == 255)
+            {
+                target[x >> 3] |= uchar(0x80 >> (x & 7));
+            }
+        }
+    }
+
+    return result;
+}
+
+QImage PDFImageScaling::getCompactImage(const QImage& image, ImageType imageType)
+{
+    if (image.isNull() || image.sizeInBytes() < MINIMAL_COMPACT_IMAGE_SIZE || image.colorSpace().isValid() || image.devicePixelRatio() != 1.0)
+    {
+        return image;
+    }
+
+    const QImage::Format format = image.format();
+    const bool is32BitArgb = format == QImage::Format_ARGB32 || format == QImage::Format_ARGB32_Premultiplied;
+
+    switch (imageType)
+    {
+        case ImageType::Generic:
+            break;
+
+        case ImageType::StencilMask:
+            return is32BitArgb ? PDFImageScalingHelper::createMonochromeStencilMask(image) : image;
+
+        case ImageType::Monochrome:
+            return image;
+    }
+
+    const bool isRgba = format == QImage::Format_RGBX8888 || format == QImage::Format_RGBA8888 || format == QImage::Format_RGBA8888_Premultiplied;
+    const bool isRgb888 = format == QImage::Format_RGB888;
+    const bool isPremultiplied = format == QImage::Format_ARGB32_Premultiplied || format == QImage::Format_RGBA8888_Premultiplied;
+    const bool isAlphaIgnored = format == QImage::Format_RGB32 || format == QImage::Format_RGBX8888;
+    if (!is32BitArgb && !isRgba && !isRgb888 && format != QImage::Format_RGB32)
+    {
+        return image;
+    }
+
+    const int width = image.width();
+    const int height = image.height();
+
+    // Colors have the same alpha convention as the image
+    auto getColor = [&](const uchar* scanLine, int x) -> QRgb
+    {
+        if (isRgb888)
+        {
+            const uchar* pixel = scanLine + 3 * qsizetype(x);
+            return qRgb(pixel[0], pixel[1], pixel[2]);
+        }
+        if (isRgba)
+        {
+            const uchar* pixel = scanLine + 4 * qsizetype(x);
+            return qRgba(pixel[0], pixel[1], pixel[2], isAlphaIgnored ? 255 : pixel[3]);
+        }
+
+        const QRgb color = reinterpret_cast<const QRgb*>(scanLine)[x];
+        return isAlphaIgnored ? (color | 0xFF000000u) : color;
+    };
+
+    bool isOpaque = true;
+    bool isGray = true;
+    bool isIndexed = qint64(width) * qint64(height) >= MINIMAL_INDEXED_IMAGE_PIXEL_COUNT;
+    PDFImageScalingHelper::ColorIndex colorIndex;
+
+    for (int y = 0; y < height; ++y)
+    {
+        const uchar* scanLine = image.constScanLine(y);
+        QRgb lastColor = 0;
+        for (int x = 0; x < width; ++x)
+        {
+            const QRgb color = getColor(scanLine, x);
+            if (x > 0 && color == lastColor)
+            {
+                continue;
+            }
+
+            lastColor = color;
+            isOpaque = isOpaque && qAlpha(color) == 255;
+            isGray = isGray && PDFImageScalingHelper::isNeutralColor(color);
+            isIndexed = isIndexed && colorIndex.getIndex(color) != -1;
+        }
+
+        if (!isIndexed && (!isOpaque || (!isGray && isRgb888)))
+        {
+            // The image can't be made smaller
+            return image;
+        }
+    }
+
+    QImage result;
+    if (isOpaque && isGray)
+    {
+        result = QImage(image.size(), QImage::Format_Grayscale8);
+    }
+    else if (isIndexed)
+    {
+        QList<QRgb> colorTable;
+        colorTable.reserve(colorIndex.getSize());
+        for (int i = 0; i < colorIndex.getSize(); ++i)
+        {
+            // Color table is not premultiplied
+            const QRgb color = colorIndex.getColor(i);
+            colorTable << (isPremultiplied ? qUnpremultiply(color) : color);
+
+            if (isPremultiplied && qPremultiply(colorTable.back()) != color)
+            {
+                isIndexed = false;
+                break;
+            }
+        }
+
+        if (isIndexed)
+        {
+            result = QImage(image.size(), QImage::Format_Indexed8);
+            result.setColorTable(colorTable);
+        }
+    }
+
+    if (result.isNull())
+    {
+        if (!isOpaque || isRgb888)
+        {
+            return image;
+        }
+
+        result = QImage(image.size(), QImage::Format_RGB888);
+        if (result.isNull())
+        {
+            return image;
+        }
+    }
+
+    result.setDotsPerMeterX(image.dotsPerMeterX());
+    result.setDotsPerMeterY(image.dotsPerMeterY());
+
+    const QImage::Format resultFormat = result.format();
+    for (int y = 0; y < height; ++y)
+    {
+        const uchar* source = image.constScanLine(y);
+        uchar* target = result.scanLine(y);
+
+        switch (resultFormat)
+        {
+            case QImage::Format_Grayscale8:
+                for (int x = 0; x < width; ++x)
+                {
+                    target[x] = uchar(qRed(getColor(source, x)));
+                }
+                break;
+
+            case QImage::Format_Indexed8:
+                for (int x = 0; x < width; ++x)
+                {
+                    target[x] = uchar(colorIndex.getIndex(getColor(source, x)));
+                }
+                break;
+
+            default:
+                for (int x = 0; x < width; ++x)
+                {
+                    const QRgb color = getColor(source, x);
+                    *target++ = uchar(qRed(color));
+                    *target++ = uchar(qGreen(color));
+                    *target++ = uchar(qBlue(color));
+                }
+                break;
+        }
+    }
+
+    return result;
+}
+
+QImage PDFImageScaling::getExpandedImage(const QImage& image, QImage::Format format)
+{
+    if (format == QImage::Format_Invalid || image.format() == format)
+    {
+        return image;
+    }
+
+    return image.convertToFormat(format);
+}
+
 PDFImageScaling::ImageType PDFImageScaling::getImageType(const QImage& image)
 {
     if (image.isNull())
@@ -504,7 +755,7 @@ QSize PDFImageScaling::getDownscaledSize(QSize imageSize, const QTransform& devi
     return targetSize;
 }
 
-QImage PDFImageScaling::scaleDown(const QImage& image, QSize targetSize, ImageType imageType)
+QImage PDFImageScaling::scaleDown(const QImage& image, QSize targetSize, ImageType imageType, QImage::Format format)
 {
     if (image.isNull() || targetSize.isEmpty())
     {
@@ -522,7 +773,13 @@ QImage PDFImageScaling::scaleDown(const QImage& image, QSize targetSize, ImageTy
         // The image is not a bitonal one after all - fall back to the box filter of Qt
     }
 
-    return image.scaled(targetSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    if (format == QImage::Format_RGB888)
+    {
+        // Qt scales the images of 24 bits per pixel as images of 32 bits per pixel
+        format = QImage::Format_RGB32;
+    }
+
+    return getExpandedImage(image, format).scaled(targetSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
 }
 
 QImage PDFImageScaling::scaleDownBitonal(const QImage& image,
@@ -545,6 +802,7 @@ QImage PDFImageScaling::scaleDownBitonal(const QImage& image,
     // scaling; the type of the image is determined once, when the image is created.
     const bool isMonochrome = (imageType == ImageType::Monochrome);
     const bool isMostSignificantBitFirst = (image.format() == QImage::Format_Mono);
+    const bool isMonochromeStencilMask = imageType == ImageType::StencilMask && isMostSignificantBitFirst;
 
     QRgb inkColor = qRgb(0, 0, 0);
     QRgb paperColor = qRgb(255, 255, 255);
@@ -575,6 +833,18 @@ QImage PDFImageScaling::scaleDownBitonal(const QImage& image,
         inkSampleCount = (inkSample == 1) ? setSampleCount : totalSampleCount - setSampleCount;
         inkColor = colorTable[inkSample];
         paperColor = colorTable[1 - inkSample];
+    }
+    else if (isMonochromeStencilMask)
+    {
+        // Stencil mask created by getCompactImage - the set samples are the opaque pixels
+        const QList<QRgb> colorTable = image.colorTable();
+        if (colorTable.size() != 2 || qAlpha(colorTable[0]) != 0 || qAlpha(colorTable[1]) != 255)
+        {
+            return QImage();
+        }
+
+        inkSampleCount = PDFImageScalingHelper::countSetSamples(image, isMostSignificantBitFirst);
+        inkColor = colorTable[1];
     }
     else if (imageType != ImageType::StencilMask ||
              (image.format() != QImage::Format_ARGB32 && image.format() != QImage::Format_ARGB32_Premultiplied))
@@ -668,7 +938,7 @@ QImage PDFImageScaling::scaleDownBitonal(const QImage& image,
         {
             if (sourceRow != cachedSourceRow)
             {
-                if (isMonochrome)
+                if (isMonochrome || isMonochromeStencilMask)
                 {
                     PDFImageScalingHelper::unpackMonochromeRow(image.constScanLine(sourceRow), sourceWidth, bitTable, sourceLine.data());
                 }
@@ -767,20 +1037,21 @@ void PDFScaledImageCache::endDrawingPass()
     }
 }
 
-QImage PDFScaledImageCache::getScaledImage(const QImage& image, QSize targetSize, PDFImageScaling::ImageType imageType)
+QImage PDFScaledImageCache::getScaledImage(const QImage& image, QSize targetSize, PDFImageScaling::ImageType imageType, QImage::Format format)
 {
     const bool isCacheable = m_passDepth > 0 &&
                              qint64(image.width()) * qint64(image.height()) >= qint64(MINIMUM_SOURCE_PIXELS);
 
     if (!isCacheable)
     {
-        return PDFImageScaling::scaleDown(image, targetSize, imageType);
+        return PDFImageScaling::scaleDown(image, targetSize, imageType, format);
     }
 
     Key key;
     key.imageCacheKey = image.cacheKey();
     key.width = targetSize.width();
     key.height = targetSize.height();
+    key.format = int(format);
 
     auto it = m_entries.find(key);
     if (it != m_entries.cend())
@@ -789,7 +1060,7 @@ QImage PDFScaledImageCache::getScaledImage(const QImage& image, QSize targetSize
         return it->second.image;
     }
 
-    QImage scaledImage = PDFImageScaling::scaleDown(image, targetSize, imageType);
+    QImage scaledImage = PDFImageScaling::scaleDown(image, targetSize, imageType, format);
     if (scaledImage.isNull())
     {
         return scaledImage;
@@ -804,6 +1075,42 @@ QImage PDFScaledImageCache::getScaledImage(const QImage& image, QSize targetSize
     m_entries[key] = std::move(entry);
 
     return scaledImage;
+}
+
+QImage PDFScaledImageCache::getExpandedImage(const QImage& image, QImage::Format format)
+{
+    const bool isCacheable = m_passDepth > 0 &&
+                             qint64(image.width()) * qint64(image.height()) >= qint64(MINIMUM_SOURCE_PIXELS);
+
+    if (!isCacheable || format == QImage::Format_Invalid || image.format() == format)
+    {
+        return PDFImageScaling::getExpandedImage(image, format);
+    }
+
+    // Size of the image can't be a target size of the downscaled image
+    Key key;
+    key.imageCacheKey = image.cacheKey();
+    key.width = image.width();
+    key.height = image.height();
+    key.format = int(format);
+
+    auto it = m_entries.find(key);
+    if (it != m_entries.cend())
+    {
+        it->second.lastUsedPassId = m_currentPassId;
+        return it->second.image;
+    }
+
+    Entry entry;
+    entry.image = PDFImageScaling::getExpandedImage(image, format);
+    entry.lastUsedPassId = m_currentPassId;
+    entry.memoryConsumption = entry.image.sizeInBytes();
+
+    QImage expandedImage = entry.image;
+    m_memoryConsumptionEstimate += entry.memoryConsumption;
+    m_entries[key] = std::move(entry);
+
+    return expandedImage;
 }
 
 QImage PDFScaledImageCache::getDeferredImage(const PDFDeferredImage& image, unsigned int scaleDenominator)

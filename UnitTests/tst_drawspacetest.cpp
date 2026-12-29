@@ -70,6 +70,8 @@ private slots:
     void zoomKeepsCenterOfView();
     void arrowKeysScrollZoomedSheet();
     void mostVisiblePage();
+    void compiledPagesOfAllViewsShareLimit();
+    void hiddenViewReleasesCompiledPages();
 };
 
 struct DrawSpaceFixture
@@ -1687,6 +1689,112 @@ void DrawSpaceTest::arrowKeysScrollZoomedSheet()
     QVERIFY(qAbs(singleProxy->getSnapshot().getPageSnapshot(0)->pageToDeviceMatrix.map(QPointF(0, 1728)).y() - singleMovedTop) <= 2.0);
     singleFixture.performOperation(pdf::PDFDrawWidgetProxy::NavigateNextPage);
     QVERIFY(qAbs(singleProxy->getSnapshot().getPageSnapshot(0)->pageToDeviceMatrix.map(QPointF(0, 1728)).y() - singlePageTop) <= 2.0);
+}
+
+/// Compiles all pages of the page view and waits for them
+struct CompiledViewFixture
+{
+    DrawSpaceFixture fixture;
+    pdf::PDFAsynchronousPageCompiler* compiler = nullptr;
+
+    explicit CompiledViewFixture(int pageCount) :
+        fixture(createDocument(pageCount), pdf::PageLayout::SinglePage, QSize(400, 300)),
+        compiler(fixture.widget.getDrawWidgetProxy()->getCompiler())
+    {
+
+    }
+
+    bool isCompiled(pdf::PDFInteger pageIndex) const { return compiler->getCompiledPage(pageIndex, pdf::PDFAsynchronousPageCompiler::CompileMode::None); }
+
+    int getCompiledPageCount() const
+    {
+        int count = 0;
+        for (size_t i = 0; i < fixture.document.getCatalog()->getPageCount(); ++i)
+        {
+            count += isCompiled(pdf::PDFInteger(i)) ? 1 : 0;
+        }
+        return count;
+    }
+
+    bool compilePage(pdf::PDFInteger pageIndex)
+    {
+        return QTest::qWaitFor([this, pageIndex]() { return compiler->getCompiledPage(pageIndex, pdf::PDFAsynchronousPageCompiler::CompileMode::Persistent) != nullptr; }, 10000);
+    }
+};
+
+void DrawSpaceTest::compiledPagesOfAllViewsShareLimit()
+{
+    constexpr int PAGE_COUNT = 6;
+
+    CompiledViewFixture first(PAGE_COUNT);
+    CompiledViewFixture second(PAGE_COUNT);
+
+    for (int i = 0; i < PAGE_COUNT; ++i)
+    {
+        QVERIFY(first.compilePage(i));
+    }
+    QCOMPARE(first.getCompiledPageCount(), PAGE_COUNT);
+
+    // Both documents fit into the limit
+    const qint64 documentSize = first.compiler->getMemoryConsumptionEstimate();
+    QVERIFY(documentSize > 0);
+    QVERIFY(second.compilePage(0));
+    QCOMPARE(first.getCompiledPageCount(), PAGE_COUNT);
+
+    // A document and a half fits into the limit. The pages of the document, which
+    // is not used, are removed, not the pages of the document, which is being used.
+    const qint64 limit = documentSize * 3 / 2;
+    first.compiler->setCacheLimit(limit);
+    second.compiler->setCacheLimit(limit);
+    for (int i = 1; i < PAGE_COUNT; ++i)
+    {
+        QVERIFY(second.compilePage(i));
+        QVERIFY(first.compiler->getMemoryConsumptionEstimate() + second.compiler->getMemoryConsumptionEstimate() <= limit);
+    }
+    QCOMPARE(second.getCompiledPageCount(), PAGE_COUNT);
+    QCOMPARE(first.getCompiledPageCount(), PAGE_COUNT / 2);
+
+    // The first document is used again
+    QVERIFY(first.compilePage(0));
+    for (int i = 0; i < PAGE_COUNT; ++i)
+    {
+        QVERIFY(first.compilePage(i));
+    }
+    QCOMPARE(first.getCompiledPageCount(), PAGE_COUNT);
+    QCOMPARE(second.getCompiledPageCount(), PAGE_COUNT / 2);
+}
+
+void DrawSpaceTest::hiddenViewReleasesCompiledPages()
+{
+    CompiledViewFixture view(4);
+    pdf::PDFDrawWidgetProxy* proxy = view.fixture.widget.getDrawWidgetProxy();
+    proxy->setHiddenViewReleaseTimeout(200);
+
+    view.fixture.widget.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view.fixture.widget));
+    QTRY_VERIFY(view.isCompiled(0));
+    QVERIFY(view.compilePage(3));
+    QTRY_VERIFY(!view.compiler->hasPendingTasks() && !proxy->getPageRasterCache()->hasPendingRequests());
+
+    // Short look at another tab
+    const quint64 generation = view.compiler->getCacheGeneration();
+    view.fixture.widget.hide();
+    view.fixture.widget.show();
+    QTest::qWait(400);
+    QVERIFY(view.isCompiled(0));
+    QVERIFY(view.isCompiled(3));
+
+    // Compiled pages of a hidden view are released, but the image of the displayed page is
+    // kept, so the page is displayed at once, when the view is shown again.
+    view.fixture.widget.hide();
+    QTRY_COMPARE(view.getCompiledPageCount(), 0);
+    QCOMPARE(view.compiler->getMemoryConsumptionEstimate(), qint64(0));
+    QCOMPARE(view.compiler->getCacheGeneration(), generation);
+    QVERIFY(proxy->getPageRasterCache()->containsPage(0));
+
+    view.fixture.widget.show();
+    QTRY_VERIFY(view.isCompiled(0));
+    QCOMPARE(proxy->getPageRasterCache()->getLastDrawResult(0), pdf::PDFAsynchronousPageRasterCache::DrawResult::Exact);
 }
 
 QTEST_MAIN(DrawSpaceTest)

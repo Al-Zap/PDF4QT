@@ -373,7 +373,7 @@ QImage PDFAbstractColorSpace::getImage(const PDFImageData& imageData,
             case PDFImageData::MaskingType::None:
             {
                 QImage image = createImage(imageData, QImage::Format_RGB888);
-                image.fill(QColor(Qt::white));
+                image.fill(0xFFFFFFFFu); // White - a fill by QColor creates a paint engine of 2 kB in each image
 
                 unsigned int componentCount = imageData.getComponents();
                 if (componentCount != getColorComponentCount())
@@ -477,7 +477,7 @@ QImage PDFAbstractColorSpace::getImage(const PDFImageData& imageData,
                 }
 
                 QImage image = createImage(imageData, QImage::Format_RGBA8888);
-                image.fill(QColor(Qt::white));
+                image.fill(0xFFFFFFFFu); // White - a fill by QColor creates a paint engine of 2 kB in each image
 
                 unsigned int componentCount = imageData.getComponents();
                 if (componentCount != getColorComponentCount())
@@ -598,7 +598,7 @@ QImage PDFAbstractColorSpace::getImage(const PDFImageData& imageData,
             case PDFImageData::MaskingType::ColorKeyMasking:
             {
                 QImage image = createImage(imageData, QImage::Format_RGBA8888);
-                image.fill(QColor(Qt::transparent));
+                image.fill(0u);
 
                 unsigned int componentCount = imageData.getComponents();
                 if (componentCount != getColorComponentCount())
@@ -2489,7 +2489,7 @@ QImage PDFIndexedColorSpace::getImage(const PDFImageData& imageData,
             case PDFImageData::MaskingType::None:
             {
                 QImage image = createImage(imageData, QImage::Format_RGB888);
-                image.fill(QColor(Qt::white));
+                image.fill(0xFFFFFFFFu); // White - a fill by QColor creates a paint engine of 2 kB in each image
 
                 unsigned int componentCount = imageData.getComponents();
                 PDFBitReader reader(&imageData.getData(), imageData.getBitsPerComponent());
@@ -2596,7 +2596,7 @@ QImage PDFIndexedColorSpace::getImage(const PDFImageData& imageData,
             case PDFImageData::MaskingType::ColorKeyMasking:
             {
                 QImage image = createImage(imageData, QImage::Format_RGBA8888);
-                image.fill(QColor(Qt::transparent));
+                image.fill(0u);
 
                 unsigned int componentCount = imageData.getComponents();
                 if (componentCount != getColorComponentCount())

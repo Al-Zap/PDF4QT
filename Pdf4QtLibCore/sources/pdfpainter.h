@@ -29,6 +29,7 @@
 #include "pdfpagecontentprocessor.h"
 #include "pdftextlayout.h"
 #include "pdfcolorconvertor.h"
+#include "pdfcompactpath.h"
 #include "pdfsnapper.h"
 #include "pdfimagescaling.h"
 
@@ -39,6 +40,7 @@
 #include <atomic>
 #include <compare>
 #include <unordered_map>
+#include <array>
 
 namespace pdf
 {
@@ -181,7 +183,7 @@ public:
     inline PDFPrecompiledPage& operator=(const PDFPrecompiledPage&) = default;
     inline PDFPrecompiledPage& operator=(PDFPrecompiledPage&&) = default;
 
-    enum class InstructionType
+    enum class InstructionType : uint8_t
     {
         Invalid,
         DrawPath,
@@ -199,13 +201,13 @@ public:
         inline Instruction() = default;
         inline Instruction(InstructionType type, size_t dataIndex) :
             type(type),
-            dataIndex(dataIndex)
+            dataIndex(uint32_t(dataIndex))
         {
 
         }
 
         InstructionType type = InstructionType::Invalid;
-        size_t dataIndex = 0;
+        uint32_t dataIndex = 0;
     };
 
     /// Paints page onto the painter using matrix
@@ -265,12 +267,12 @@ public:
     /// Returns count of the drawn paths (including the text glyphs)
     size_t getPathCount() const { return m_paths.size(); }
 
-    void addPath(QPen pen, QBrush brush, QPainterPath path, bool isText);
+    void addPath(const QPen& pen, const QBrush& brush, const QPainterPath& path, bool isText);
 
     /// Adds points painted as dots by the round caps of the pen
     /// \param pen Pen
     /// \param path Path with a very short line for each point
-    void addPoints(QPen pen, QPainterPath path);
+    void addPoints(const QPen& pen, const QPainterPath& path);
 
     void addClip(QPainterPath path);
     void addImage(QImage image);
@@ -479,32 +481,62 @@ private:
     /// state (\p ClipData::contentMargin), so a clip, whose paths lie inside of it, is not set
     void computeClipContentMargins();
 
-    struct PathPaintData
+    /// Pen and brush of the drawn paths. A sheet has hundreds of thousands of paths,
+    /// but only a few pens and brushes.
+    struct PathStyle
     {
-        inline PathPaintData() = default;
-        inline PathPaintData(QPen pen, QBrush brush, QPainterPath path, bool isText) :
-            pen(qMove(pen)),
-            brush(qMove(brush)),
-            path(qMove(path)),
-            isText(isText)
-        {
-            updateBounds();
-        }
+        inline PathStyle() = default;
+        PathStyle(const QPen& pen, const QBrush& brush, bool isText);
 
-        /// Computes the bounds of the painted area in the coordinates of the path
-        /// (before the world matrix is applied). Must be called by the thread, which
-        /// owns the path, after each change of the path or of the pen.
-        void updateBounds();
+        /// Returns the bounds of the painted area of the path in the coordinates of the path
+        /// (before the world matrix is applied), null rectangle means unknown bounds
+        QRectF getBounds(const QPainterPath& path) const;
 
         QPen pen;
         QBrush brush;
-        QPainterPath path;
-        QRectF bounds; ///< Conservative bounds of the painted area (path control points + stroke)
+        bool isText = false;
         bool isCosmeticPen = false; ///< Pen width is in the device pixels
         PDFReal cosmeticPenWidth = 0.0;
-        bool isText = false;
         bool isPoints = false; ///< Path consists of points painted by the round caps, it has no lines
     };
+
+    /// Drawn path. Its elements are stored in the storage of the paths, so
+    /// a line of a drawing takes tens of bytes instead of hundreds of them.
+    struct PathData
+    {
+        /// Returns conservative bounds of the painted area (path control points + stroke),
+        /// null rectangle means unknown bounds
+        QRectF getBounds() const { return QRectF(QPointF(left, top), QPointF(right, bottom)); }
+
+        /// Sets the bounds, they are rounded outwards to the single precision
+        void setBounds(const QRectF& bounds);
+
+        PDFCompactPathStorage::Reference path;
+        uint32_t styleIndex = 0;
+        float left = 0.0f;
+        float top = 0.0f;
+        float right = 0.0f;
+        float bottom = 0.0f;
+    };
+
+    /// Stores the path
+    /// \param path Path
+    /// \param styleIndex Index of the pen and of the brush of the path
+    PathData createPathData(const QPainterPath& path, uint32_t styleIndex);
+
+    /// Returns the index of the style with the pen and the brush, the style is added, if it doesn't exist
+    uint32_t getStyleIndex(const QPen& pen, const QBrush& brush, bool isText, bool isPoints = false);
+
+    /// Removes the instructions, which change nothing: matrices, clips and composition modes, with
+    /// which nothing is drawn, and saved states, in which nothing is drawn. Equal matrices are shared.
+    void removeUselessInstructions();
+
+    /// Converts the images to the smallest format, which holds their pixels exactly, and
+    /// shares the data of the equal small images
+    void compactImages();
+
+    /// Returns the style of the path
+    const PathStyle& getStyle(const PathData& pathData) const { return m_styles[pathData.styleIndex]; }
 
     struct DrawContext;
 
@@ -561,7 +593,11 @@ private:
 
         }
 
+        /// Image in the smallest format, which holds its pixels (see \p compactImages)
         QImage image;
+
+        /// Format, to which the image is converted, when it is drawn (invalid, if it is not converted)
+        QImage::Format drawFormat = QImage::Format_Invalid;
 
         /// Deferred image (decoded at the size, at which it is drawn). If it is set,
         /// then \p image is its preview. \sa PDFDeferredImage
@@ -574,6 +610,21 @@ private:
         /// at a smaller size than its own. It is determined once, when the image is added
         /// to the page, because determining it is expensive. \sa PDFImageScaling
         PDFImageScaling::ImageType imageType = PDFImageScaling::ImageType::Generic;
+    };
+
+    /// World matrix (always affine), it takes 48 bytes instead of 80 bytes of QTransform
+    struct Matrix
+    {
+        inline Matrix() = default;
+        inline Matrix(const QTransform& matrix) :
+            values{ matrix.m11(), matrix.m12(), matrix.m21(), matrix.m22(), matrix.dx(), matrix.dy() }
+        {
+
+        }
+
+        inline operator QTransform() const { return QTransform(values[0], values[1], values[2], values[3], values[4], values[5]); }
+
+        std::array<PDFReal, 6> values = { 1.0, 0.0, 0.0, 1.0, 0.0, 0.0 };
     };
 
     struct MeshPaintData
@@ -594,11 +645,13 @@ private:
     qint64 m_memoryConsumptionEstimate = 0;
     QColor m_paperColor = QColor(Qt::white);
     std::vector<Instruction> m_instructions;
-    std::vector<PathPaintData> m_paths;
+    std::vector<PathData> m_paths;
+    std::vector<PathStyle> m_styles;
+    PDFCompactPathStorage m_pathStorage; ///< Elements of the drawn paths
     std::vector<ClipData> m_clips;
     std::vector<ImageData> m_images;
     std::vector<MeshPaintData> m_meshes;
-    std::vector<QTransform> m_matrices;
+    std::vector<Matrix> m_matrices;
     std::vector<QPainter::CompositionMode> m_compositionModes;
     QList<PDFRenderError> m_errors;
     PDFSnapInfo m_snapInfo;
@@ -611,6 +664,13 @@ private:
     /// Approximate size of the private data of a pen (including the data of its brush)
     static constexpr qint64 PEN_DATA_SIZE = 160;
 
+    /// Approximate size of the private data of an image (without its pixels), including
+    /// the overhead of the memory allocations
+    static constexpr qint64 IMAGE_DATA_SIZE = 224;
+
+    /// Equal images with at most this size (in bytes) share their data
+    static constexpr qint64 MAXIMAL_SHARED_IMAGE_SIZE = 4096;
+
     /// Approximate size of the private data of a brush
     static constexpr qint64 BRUSH_DATA_SIZE = 64;
 
@@ -618,14 +678,10 @@ private:
     // object, so each path would get its own pen and brush, and each object is
     // clipped by the rectangle of its viewport - a sheet can have a hundred thousand
     // clips with only a few different clip paths. Equal pens, brushes and clip paths
-    // are found by their hash while the page is being created, and they share
-    // their data. Lookups are released by optimize(). Colors converted by convertColors()
-    // are shared again.
-    std::unordered_map<size_t, size_t> m_clipLookup;  ///< Hash of the clip path -> index of a clip with this hash
-    std::unordered_map<size_t, QPen> m_penLookup;     ///< Hash of the pen -> pen with this hash
-    std::unordered_map<size_t, QBrush> m_brushLookup; ///< Hash of the brush -> brush with this hash
-    qint64 m_penDataCount = 0;                        ///< Number of the pens with own data
-    qint64 m_brushDataCount = 0;                      ///< Number of the brushes with own data
+    // are found by their hash while the page is being created, and they are
+    // shared. Lookups are released by optimize().
+    std::unordered_map<size_t, size_t> m_clipLookup;    ///< Hash of the clip path -> index of a clip with this hash
+    std::unordered_map<size_t, uint32_t> m_styleLookup; ///< Hash of the pen and the brush -> index of the style with this hash
 };
 
 /// Processor, which processes PDF's page commands and writes them to the precompiled page.
