@@ -357,6 +357,21 @@ bool PDFTakeoffRuns::clearQuantitiesOfWholeRun(PDFDocumentBuilder* builder, PDFO
     return !inputs.empty() && PDFTakeoffItems::setInputs(builder, storage, { annotation }, inputs) > 0;
 }
 
+void PDFTakeoffRuns::clearQuantitiesOfWholeMarkup(PDFDocumentBuilder* builder, PDFObjectReference annotation, const PDFMarkupColumns& columns)
+{
+    clearQuantitiesOfWholeRun(builder, annotation);
+
+    const PDFMarkupColumnSet::Values values = PDFMarkupColumnSet::getValues(builder->getStorage(), annotation);
+    for (const PDFMarkupColumn& column : columns)
+    {
+        const bool isSummedNumber = column.type == PDFMarkupColumnType::Number && column.total == PDFMarkupColumnTotal::Sum;
+        if (isSummedNumber && (values.count(column.id) || !column.defaultValue.trimmed().isEmpty()))
+        {
+            PDFMarkupColumnSet::setValue(builder, annotation, column.id, QStringLiteral("0"));
+        }
+    }
+}
+
 bool PDFTakeoffRuns::isSamePlace(const QRectF& first, const QRectF& second)
 {
     if (!first.isValid() || !second.isValid())

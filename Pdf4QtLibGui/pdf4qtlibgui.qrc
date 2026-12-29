@@ -40,6 +40,8 @@
         <file>resources/cad-copy.svg</file>
         <file>resources/cad-rotate.svg</file>
         <file>resources/cad-mirror.svg</file>
+        <file>resources/cad-trim.svg</file>
+        <file>resources/cad-trim-edges.svg</file>
         <file>resources/cad-scale.svg</file>
         <file>resources/cad-erase.svg</file>
         <file>resources/cad-osnap.svg</file>

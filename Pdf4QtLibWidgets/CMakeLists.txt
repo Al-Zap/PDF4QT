@@ -82,6 +82,8 @@ add_library(Pdf4QtLibWidgets SHARED
     sources/pdfdraftingsettings.cpp
     sources/pdfmodifytool.h
     sources/pdfmodifytool.cpp
+    sources/pdftrimtool.h
+    sources/pdftrimtool.cpp
     sources/pdflengthentry.h
     sources/pdflengthentry.cpp
     sources/pdfpagecontentelements.cpp

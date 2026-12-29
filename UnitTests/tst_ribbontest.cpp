@@ -1337,6 +1337,7 @@ void RibbonTest::homeTabFollowsTheWork()
     QVERIFY(groupActions(groups.value("modify")).contains("actionCadCopy"));
     QVERIFY(groupActions(groups.value("modify")).contains("actionCadRotate"));
     QVERIFY(groupActions(groups.value("modify")).contains("actionCadErase"));
+    QVERIFY(groupActions(groups.value("modify")).contains("actionCadTrim"));
     QVERIFY(!groupActions(groups.value("modify")).contains("actionDeleteAnnotation"));
     QVERIFY(groupActions(groups.value("layers")).contains("actionDrawingLayers"));
     QVERIFY(groupActions(groups.value("takeoff")).contains("actionTakeoffItems"));

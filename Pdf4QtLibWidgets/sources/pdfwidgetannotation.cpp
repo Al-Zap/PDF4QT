@@ -1189,6 +1189,25 @@ bool PDFWidgetAnnotationManager::canDeleteAnnotation(const PageAnnotation& annot
            isAnnotationDrawEnabled(annotation);
 }
 
+std::vector<PDFWidgetAnnotationManager::EditableAnnotation> PDFWidgetAnnotationManager::getEditableAnnotations(PDFInteger pageIndex) const
+{
+    std::vector<EditableAnnotation> result;
+    if (!m_document || pageIndex < 0 || pageIndex >= PDFInteger(m_document->getCatalog()->getPageCount()))
+    {
+        return result;
+    }
+
+    for (const PageAnnotation& pageAnnotation : getPageAnnotations(pageIndex).annotations)
+    {
+        if (isAnnotationSelectable(pageAnnotation))
+        {
+            result.push_back(EditableAnnotation{ pageAnnotation.annotation, !canTransformAnnotation(pageAnnotation) });
+        }
+    }
+
+    return result;
+}
+
 std::vector<PDFObjectReference> PDFWidgetAnnotationManager::getSelectedAnnotations() const
 {
     std::vector<PDFObjectReference> result;

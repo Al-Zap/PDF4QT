@@ -209,6 +209,17 @@ public:
     /// \param excludeSelection Selected annotations are excluded too
     PDFSnapInfo getSnapInfo(PDFInteger pageIndex, PDFObjectReference excludedAnnotation = PDFObjectReference(), bool excludeSelection = false) const;
 
+    /// Annotation, which the user sees and can select
+    struct EditableAnnotation
+    {
+        PDFAnnotationPtr annotation;
+        bool isLocked = false;      ///< The user can't change the geometry of the annotation
+    };
+
+    /// Returns the selectable annotations of the page in their drawing order, see
+    /// \ref isAnnotationSelectable and \ref canTransformAnnotation
+    std::vector<EditableAnnotation> getEditableAnnotations(PDFInteger pageIndex) const;
+
     /// Returns references of the selected annotations
     std::vector<PDFObjectReference> getSelectedAnnotations() const;
 

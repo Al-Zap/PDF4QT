@@ -28,6 +28,7 @@
 #include "pdfribbon.h"
 #include "pdfdraftingsettings.h"
 #include "pdfmodifytool.h"
+#include "pdftrimtool.h"
 #include "pdfadvancedtools.h"
 #include "pdfwidgetannotation.h"
 #include "pdfdrawwidget.h"
@@ -245,6 +246,20 @@ void PDFCadInterface::createModifyCommands()
 
     m_moveAction = modifyActions.front();
     m_moveAction->setShortcut(QKeySequence(Qt::Key_M));
+
+    // Trim runs until Enter, the cutting edges are its option (TR, Enter, T, Enter)
+    QAction* trimAction = createAction(QStringLiteral("actionCadTrim"), tr("&Trim"), QStringLiteral("cad-trim"),
+                                       tr("Trim lines at the edges of other markups: click the piece to remove, or drag across more lines. Shift + click extends a line to the next edge. A line, which crosses nothing, is deleted. Enter ends."), true);
+    trimAction->setEnabled(hasDocument);
+    pdf::PDFTrimTool* trimTool = new pdf::PDFTrimTool(proxy, trimAction, this);
+    trimTool->setOptionKeyFunction([this]() { return !m_commandLineAction || !m_commandLineAction->isChecked(); });
+    toolManager->addTool(trimTool);
+
+    QAction* trimEdgesAction = createAction(QStringLiteral("actionCadTrimEdges"), tr("Trim to &Chosen Edges"), QStringLiteral("cad-trim-edges"),
+                                            tr("Choose the cutting edges first - markups or lines of the drawing - and press Enter, then click the pieces to remove. Only the chosen edges trim."), false);
+    trimEdgesAction->setEnabled(hasDocument);
+    connect(trimEdgesAction, &QAction::triggered, trimTool, &pdf::PDFTrimTool::selectEdges);
+    connect(trimAction, &QAction::enabledChanged, trimEdgesAction, &QAction::setEnabled);
 
     m_eraseAction = createAction(QStringLiteral("actionCadErase"), tr("&Erase"), QStringLiteral("cad-erase"),
                                  tr("Erase the selected markups. Without a selection, click the markups to erase."), false);
