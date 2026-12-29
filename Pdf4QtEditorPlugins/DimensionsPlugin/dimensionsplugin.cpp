@@ -94,71 +94,6 @@ QString escapeCsvField(const QString& fieldText)
     return text;
 }
 
-/// Splits the text of a measurement (for example "A = 10,837.38 sq. ft" or
-/// "L = 12'-6 1/2\"") to its numeric value and its unit, so the exported
-/// values can be summed in a spreadsheet. Feet and inches are converted
-/// to decimal feet. Returns false, if no number was recognized.
-bool splitMeasurementText(const QString& measurementText, const QLocale& locale, double& value, QString& unit)
-{
-    // An area is displayed together with its perimeter ("A = 120.00 sq ft, P = 44'-0\""),
-    // the first quantity is the value of the measurement
-    static const QRegularExpression nextQuantityExpression(QStringLiteral(",\\s+\\S+\\s*="));
-    const QRegularExpressionMatch nextQuantityMatch = nextQuantityExpression.match(measurementText);
-    const QString text = nextQuantityMatch.hasMatch() ? measurementText.left(nextQuantityMatch.capturedStart()) : measurementText;
-
-    // Feet and inches with an optional fraction of an inch
-    static const QRegularExpression feetAndInchesExpression(QStringLiteral("(-?)(\\d+)'-(\\d+)(?: (\\d+)/(\\d+))?\""));
-    const QRegularExpressionMatch feetAndInchesMatch = feetAndInchesExpression.match(text);
-
-    if (feetAndInchesMatch.hasMatch())
-    {
-        double inches = feetAndInchesMatch.captured(3).toDouble();
-        const double denominator = feetAndInchesMatch.captured(5).toDouble();
-
-        if (denominator > 0.0)
-        {
-            inches += feetAndInchesMatch.captured(4).toDouble() / denominator;
-        }
-
-        value = feetAndInchesMatch.captured(2).toDouble() + inches / 12.0;
-
-        if (!feetAndInchesMatch.captured(1).isEmpty())
-        {
-            value = -value;
-        }
-
-        unit = QStringLiteral("ft");
-        return true;
-    }
-
-    // The symbol of the quantity ("A = ") is skipped, the number is formatted
-    // by the locale, the rest is the unit
-    QString valueText = text;
-    const qsizetype equalSignIndex = valueText.indexOf(QChar('='));
-    if (equalSignIndex != -1)
-    {
-        valueText = valueText.mid(equalSignIndex + 1);
-    }
-    valueText = valueText.trimmed();
-
-    qsizetype numberLength = 0;
-    while (numberLength < valueText.size() && !valueText[numberLength].isSpace())
-    {
-        ++numberLength;
-    }
-
-    bool ok = false;
-    value = locale.toDouble(valueText.left(numberLength), &ok);
-
-    if (!ok)
-    {
-        return false;
-    }
-
-    unit = valueText.mid(numberLength).trimmed();
-    return true;
-}
-
 }   // namespace dimensionsplugin
 
 using namespace dimensionsplugin;
@@ -812,6 +747,12 @@ void DimensionsPlugin::setDocument(const pdf::PDFModifiedDocument& document)
     if (!previousKeys.empty() && m_document && m_documentIdentity == previousDocumentIdentity)
     {
         carryOverPageScales(previousKeys);
+    }
+
+    if (!m_dimensions.empty() && (document.hasReset() || document.hasPageContentsChanged()))
+    {
+        // An undo returns the previous scale regions, a sheet can get another drawing
+        updateDimensionScales();
     }
 }
 
@@ -1547,7 +1488,7 @@ QString DimensionsPlugin::getDimensionText(const Dimension& dimension, bool isPe
             // the edges of the cutouts are a part of it (curbs around the islands)
             const pdf::PDFReal userUnit = getUserUnit(dimension.getPageIndex());
             const pdf::PDFReal perimeter = Dimension::computeMeasuredValue(Dimension::Perimeter, getClosedPolygon(dimension.getPolygon()), userUnit) +
-                                           Dimension::computeCutoutsPerimeter(dimension.getCutouts(), userUnit);
+                                           Dimension::computeCutoutsPerimeter(getClosedPolygon(dimension.getPolygon()), dimension.getCutouts(), userUnit);
             return tr("A = %1 %2, P = %3").arg(areaText, settings.areaUnit.symbol, settings.lengthUnit.formatLength(perimeter * scaleFactor * settings.lengthUnit.scale));
         }
 
@@ -1682,7 +1623,7 @@ void DimensionsPlugin::onSettingsTriggered()
         // not remembered for the documents).
         if (m_scaleSource == ScaleSource::Default)
         {
-            m_scale = getSettings().defaultScale.isValid() ? getSettings().defaultScale : DimensionScale::createIdentity();
+            m_scale = getDefaultScale();
         }
         else if (m_scaleSource == ScaleSource::Document && getSettings().isScaleStoredPerDocument)
         {
@@ -1841,6 +1782,7 @@ void DimensionsPlugin::applySheetScales(const std::vector<std::pair<pdf::PDFInte
 
     m_settingsStorage.save();
 
+    updateDimensionScales();
     updateScaleAction();
     updateGraphics();
 
@@ -2065,6 +2007,7 @@ void DimensionsPlugin::onScaleMenuAboutToShow()
             m_pageScales.erase(pageKey);
             m_settingsStorage.setPageScale(m_documentIdentity, pageKey, SheetScale());
             m_settingsStorage.save();
+            updateDimensionScales();
             updateScaleAction();
             updateGraphics();
             offerMeasurementAnnotationsUpdate(annotations);
@@ -2081,6 +2024,7 @@ void DimensionsPlugin::onScaleMenuAboutToShow()
             m_drawingCorrection = 0.0;
             storeDocumentScale(true);
             m_settingsStorage.save();
+            updateDimensionScales();
             updateScaleAction();
             updateGraphics();
             offerMeasurementAnnotationsUpdate(annotations);
@@ -2091,11 +2035,18 @@ void DimensionsPlugin::onScaleMenuAboutToShow()
 void DimensionsPlugin::onExportTriggered()
 {
     std::vector<QStringList> rows;
+    const QLocale locale;
 
     for (const Dimension& dimension : m_dimensions)
     {
+        double value = 0.0;
+        QString unit;
+        const bool hasValue = Dimension::splitMeasurementText(getDimensionText(dimension), locale, value, unit);
+
         rows.push_back(QStringList() << QString::number(dimension.getPageIndex() + 1)
                                      << getDimensionTypeName(dimension.getType())
+                                     << (hasValue ? QString::number(value, 'g', 12) : QString())
+                                     << unit
                                      << getDimensionText(dimension)
                                      << getEffectiveScale(dimension).getDisplayName());
     }
@@ -2153,27 +2104,17 @@ void DimensionsPlugin::onExportTriggered()
     header << escapeCsvField(tr("Scale"));
     stream << header.join(separator) << "\r\n";
 
-    const QLocale locale;
     for (const QStringList& row : rows)
     {
-        double value = 0.0;
-        QString unit;
-        const bool hasValue = splitMeasurementText(row[2], locale, value, unit);
-
         QStringList escapedRow;
         escapedRow << escapeCsvField(row[0]);
         escapedRow << escapeCsvField(row[1]);
-        QString valueText;
-        if (hasValue)
-        {
-            valueText = QString::number(value, 'g', 12);
-            valueText.replace(QChar('.'), decimalPoint);
-        }
-
+        QString valueText = row[2];
+        valueText.replace(QChar('.'), decimalPoint);
         escapedRow << escapeCsvField(valueText);
-        escapedRow << escapeCsvField(unit);
-        escapedRow << escapeCsvField(row[2]);
         escapedRow << escapeCsvField(row[3]);
+        escapedRow << escapeCsvField(row[4]);
+        escapedRow << escapeCsvField(row[5]);
         stream << escapedRow.join(separator) << "\r\n";
     }
 
@@ -2183,6 +2124,7 @@ void DimensionsPlugin::onExportTriggered()
 std::vector<QStringList> DimensionsPlugin::getAnnotationExportRows() const
 {
     std::vector<QStringList> rows;
+    const QLocale locale;
 
     if (!m_document)
     {
@@ -2240,8 +2182,14 @@ std::vector<QStringList> DimensionsPlugin::getAnnotationExportRows() const
                 type = markupAnnotation->getSubject();
             }
 
+            double value = 0.0;
+            QString unit;
+            const bool hasValue = Dimension::getMeasurementValue(annotation.data(), measure, type == getDimensionTypeName(Dimension::Perimeter), locale, value, unit);
+
             rows.push_back(QStringList() << QString::number(qint64(pageIndex) + 1)
                                          << type
+                                         << (hasValue ? QString::number(value, 'g', 12) : QString())
+                                         << unit
                                          << annotation->getContents()
                                          << measure.getScaleRatio());
         }
@@ -2415,7 +2363,7 @@ std::vector<pdf::PDFObjectReference> DimensionsPlugin::createAutoTakeoffMarkups(
                 }
             }
 
-            const pdf::PDFReal area = Dimension::computeMeasuredValue(Dimension::Area, outline, userUnit) - Dimension::computeCutoutsArea(cutouts, userUnit);
+            const pdf::PDFReal area = Dimension::computeMeasuredValue(Dimension::Area, outline, userUnit) - Dimension::computeCutoutsArea(outline, cutouts, userUnit);
             dimension = Dimension(Dimension::Area, pageIndex, qMax(area, 0.0), outline);
             dimension.setCutouts(qMove(cutouts));
         }
@@ -2508,7 +2456,33 @@ void DimensionsPlugin::onDynamicFillDimensionCreated(Dimension dimension, QPoint
 {
     // The boundary of a filled area can lie on the border of a viewport, so the
     // scale is taken at the point clicked inside of the area
-    dimension.setScale(getScaleFromViewport(dimension.getPageIndex(), scalePoint));
+    const DimensionScale scale = getScaleFromViewport(dimension.getPageIndex(), scalePoint);
+
+    // When the scale is changed, it is looked up at the first point of the measurement,
+    // so the boundary starts at a point, which has the scale of the clicked point
+    std::vector<QPointF> polygon = dimension.getPolygon();
+    if (polygon.size() > 3 && polygon.front() == polygon.back())
+    {
+        polygon.pop_back();
+        auto hasSameScale = [this, &scale, &dimension](const QPointF& point)
+        {
+            const DimensionScale pointScale = getScaleFromViewport(dimension.getPageIndex(), point);
+            return pointScale.isValid() == scale.isValid() && (!scale.isValid() || qFuzzyCompare(pointScale.getScaleFactor(), scale.getScaleFactor()));
+        };
+
+        auto it = std::find_if(polygon.begin(), polygon.end(), hasSameScale);
+        if (it != polygon.begin() && it != polygon.end())
+        {
+            std::rotate(polygon.begin(), it, polygon.end());
+            polygon.push_back(polygon.front());
+
+            std::vector<std::vector<QPointF>> cutouts = dimension.getCutouts();
+            dimension = Dimension(dimension.getType(), dimension.getPageIndex(), dimension.getMeasuredValue(), qMove(polygon));
+            dimension.setCutouts(qMove(cutouts));
+        }
+    }
+
+    dimension.setScale(scale);
     storeDimension(qMove(dimension));
 }
 
@@ -3099,6 +3073,7 @@ void DimensionsPlugin::setScale(const DimensionScale& scale, bool isThisSheetOnl
 
     m_settingsStorage.save();
 
+    updateDimensionScales();
     updateScaleAction();
     updateGraphics();
 
@@ -3283,7 +3258,7 @@ std::vector<DimensionsPlugin::MeasurementAnnotation> DimensionsPlugin::getMeasur
 
                     if (type == Dimension::Area && !cutouts.empty())
                     {
-                        const pdf::PDFReal area = dimension.getMeasuredValue() - Dimension::computeCutoutsArea(cutouts, page->getUserUnit());
+                        const pdf::PDFReal area = dimension.getMeasuredValue() - Dimension::computeCutoutsArea(points, cutouts, page->getUserUnit());
                         dimension = Dimension(type, pdf::PDFInteger(pageIndex), qMax(area, 0.0), points);
                         dimension.setScale(scale);
                     }
@@ -3581,12 +3556,7 @@ void DimensionsPlugin::applyDocumentScale()
     // Finally the default scale is used. It is assigned unconditionally, so
     // the scale of the previously opened document is never inherited.
     m_scaleSource = documentScale.isValid() ? ScaleSource::Drawing : ScaleSource::Default;
-    m_scale = documentScale.isValid() ? qMove(documentScale) : getSettings().defaultScale;
-
-    if (!m_scale.isValid())
-    {
-        m_scale = DimensionScale::createIdentity();
-    }
+    m_scale = documentScale.isValid() ? qMove(documentScale) : getDefaultScale();
 
     updateScaleAction();
 }
@@ -3604,12 +3574,30 @@ DimensionScale DimensionsPlugin::getScaleForPage(pdf::PDFInteger pageIndex, Scal
         return pageScale->scale;
     }
 
+    if (m_scaleSource == ScaleSource::Drawing && m_document && pageIndex >= 0 && size_t(pageIndex) < m_document->getCatalog()->getPageCount() &&
+        !getSingleRawViewportScale(pageIndex).isValid())
+    {
+        // The scale was defined by the drawing of another sheet. It must not be used silently
+        // for a sheet, which does not define any scale - it can be drawn to another scale.
+        if (source)
+        {
+            *source = ScaleSource::Default;
+        }
+
+        return getDefaultScale();
+    }
+
     if (source)
     {
         *source = m_scaleSource;
     }
 
     return m_scale;
+}
+
+DimensionScale DimensionsPlugin::getDefaultScale() const
+{
+    return getSettings().defaultScale.isValid() ? getSettings().defaultScale : DimensionScale::createIdentity();
 }
 
 DimensionScale DimensionsPlugin::getScaleForPoint(pdf::PDFInteger pageIndex, const QPointF& point, ScaleSource* source) const

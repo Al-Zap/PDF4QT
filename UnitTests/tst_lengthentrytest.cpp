@@ -23,12 +23,14 @@
 #include "dimensiontool.h"
 #include "lightingshapetool.h"
 
+#include "pdfannotation.h"
 #include "pdfannotationgeometrydialog.h"
 #include "pdfcms.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfdrawspacecontroller.h"
 #include "pdfdrawwidget.h"
 #include "pdflengthentry.h"
+#include "pdfmeasure.h"
 #include "pdfprogress.h"
 #include "pdfwidgetannotation.h"
 #include "pdfwidgettool.h"
@@ -70,6 +72,8 @@ private slots:
     void geometryDialogUnitOfMeasurement();
     void scaleWarningOfSheetWithoutScale();
     void escapeCancelsShapeFirst();
+    void cutoutsOfArea();
+    void exportedMeasurementValue();
 
 private:
     static std::unique_ptr<QKeyEvent> createKey(int key, const QString& text = QString(), Qt::KeyboardModifiers modifiers = Qt::NoModifier);
@@ -819,6 +823,150 @@ void LengthEntryTest::escapeCancelsShapeFirst()
     // Nothing is drawn: Escape stops the tool
     QVERIFY(fixture.key(Qt::Key_Escape));
     QVERIFY(!fixture.tools.getActiveTool());
+}
+
+void LengthEntryTest::cutoutsOfArea()
+{
+    LengthEntryFixture fixture(createSheet());
+    DimensionTool* tool = new DimensionTool(DimensionTool::AreaWithCutouts, fixture.widget.getDrawWidgetProxy(), &fixture.toolAction, &fixture.widget);
+    tool->setSnapToDrawing(false);
+    fixture.activate(tool);
+
+    std::vector<Dimension> spy;
+    QObject::connect(tool, &DimensionTool::dimensionCreated, tool, [&spy](Dimension dimension) { spy.push_back(dimension); });
+
+    auto pickRectangle = [&fixture](const QRectF& rectangle)
+    {
+        for (const QPointF& point : { rectangle.topLeft(), rectangle.topRight(), rectangle.bottomRight(), rectangle.bottomLeft() })
+        {
+            fixture.pick(fixture.device(point));
+        }
+        QVERIFY(fixture.key(Qt::Key_Return, "\r"));
+    };
+
+    // Two overlapping cutouts, a cutout over the edge of the area and a cutout outside of it
+    pickRectangle(QRectF(100, 200, 300, 300));
+    pickRectangle(QRectF(150, 250, 60, 60));
+    pickRectangle(QRectF(180, 250, 60, 60));
+    pickRectangle(QRectF(370, 400, 60, 60));
+    pickRectangle(QRectF(450, 250, 50, 50));
+    QVERIFY(spy.empty());
+    QVERIFY(fixture.key(Qt::Key_Return, "\r"));
+    QCOMPARE(spy.size(), size_t(1));
+
+    // The picked points are rounded to the pixels
+    QCOMPARE(spy.front().getCutouts().size(), size_t(2));
+    const PDFReal expectedArea = 300.0 * 300.0 - 90.0 * 60.0 - 30.0 * 60.0;
+    QVERIFY2(qAbs(spy.front().getMeasuredValue() - expectedArea) < 0.02 * expectedArea, qPrintable(QString::number(spy.front().getMeasuredValue())));
+
+    // The stored cutouts give the same area by the plain sum too
+    const std::vector<QPointF>& outline = spy.front().getPolygon();
+    PDFReal area = Dimension::computeMeasuredValue(Dimension::Area, outline, 1.0);
+    for (const std::vector<QPointF>& cutout : spy.front().getCutouts())
+    {
+        area -= Dimension::computeMeasuredValue(Dimension::Area, cutout, 1.0);
+    }
+    QVERIFY(qAbs(area - spy.front().getMeasuredValue()) < 1e-2);
+
+    // Exact values: closed polygons
+    auto rectangle = [](PDFReal x, PDFReal y, PDFReal width, PDFReal height)
+    {
+        return std::vector<QPointF>{ QPointF(x, y), QPointF(x + width, y), QPointF(x + width, y + height), QPointF(x, y + height), QPointF(x, y) };
+    };
+    const std::vector<QPointF> square = rectangle(0, 0, 100, 100);
+    QCOMPARE(Dimension::computeCutoutsArea(square, { }, 2.0), 0.0);
+    QCOMPARE(Dimension::computeCutoutsPerimeter(square, { }, 2.0), 0.0);
+    QVERIFY(qAbs(Dimension::computeCutoutsArea(square, { rectangle(10, 10, 20, 20), rectangle(20, 10, 20, 20) }, 2.0) - 4.0 * 600.0) < 1e-2);
+    QVERIFY(qAbs(Dimension::computeCutoutsPerimeter(square, { rectangle(10, 10, 20, 20), rectangle(20, 10, 20, 20) }, 2.0) - 2.0 * 100.0) < 0.1);
+    QCOMPARE(Dimension::computeCutoutsArea(square, { rectangle(10, 10, 20, 20) }, 1.0), 400.0);
+
+    // Both lobes of an area crossing itself are measured
+    const std::vector<QPointF> bowTie = { QPointF(0, 0), QPointF(100, 100), QPointF(100, 0), QPointF(0, 100), QPointF(0, 0) };
+    QVERIFY(qAbs(Dimension::computeMeasuredValue(Dimension::Area, bowTie, 1.0) - 5000.0) < 1e-2);
+}
+
+void LengthEntryTest::exportedMeasurementValue()
+{
+    const QLocale english(QLocale::English, QLocale::UnitedStates);
+    double value = 0.0;
+    QString unit;
+
+    QVERIFY(Dimension::splitMeasurementText("A = 10,837.38 sq ft, P = 44'-0\"", english, value, unit));
+    QCOMPARE(value, 10837.38);
+    QCOMPARE(unit, QString("sq ft"));
+    QVERIFY(Dimension::splitMeasurementText("L = 12'-6 1/2\"", english, value, unit));
+    QVERIFY(qAbs(value - (12.0 + 6.5 / 12.0)) < 1e-9);
+    QCOMPARE(unit, QString("ft"));
+    QVERIFY(!Dimension::splitMeasurementText("Trench", english, value, unit));
+
+    // Thousands separated by a space of the locale are not the end of the number
+    const QLocale french(QLocale::French, QLocale::France);
+    const QString frenchNumber = french.toString(10837.38, 'f', 2);
+    QVERIFY(Dimension::splitMeasurementText(QString("L = %1 m").arg(frenchNumber), french, value, unit));
+    QCOMPARE(value, 10837.38);
+    QCOMPARE(unit, QString("m"));
+
+    // A line 120 points long at the scale 1 point = 1 ft
+    PDFObjectFactory factory;
+    factory.beginDictionary();
+    factory.beginDictionaryItem("Subtype");
+    factory << WrapName("RL");
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("R");
+    factory << QString("1 in = 72 ft");
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("X");
+    factory.beginArray();
+    factory.beginDictionary();
+    factory.beginDictionaryItem("U");
+    factory << QString("ft");
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("C");
+    factory << PDFReal(1.0);
+    factory.endDictionaryItem();
+    factory.endDictionary();
+    factory.endArray();
+    factory.endDictionaryItem();
+    factory.endDictionary();
+    const PDFObject measureObject = factory.takeObject();
+
+    auto getValue = [&](const QString& contents, const PDFObject& measure)
+    {
+        PDFDocumentBuilder builder;
+        const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 600, 600));
+        const PDFObjectReference line = builder.createAnnotationLine(page, QRectF(), QPointF(100, 100), QPointF(220, 100), 1.0, Qt::black, Qt::black,
+                                                                     "Title", "Length", contents, AnnotationLineEnding::None, AnnotationLineEnding::None);
+        PDFObjectFactory updateFactory;
+        updateFactory.beginDictionary();
+        updateFactory.beginDictionaryItem("IT");
+        updateFactory << WrapName("LineDimension");
+        updateFactory.endDictionaryItem();
+        updateFactory.endDictionary();
+        builder.mergeTo(line, updateFactory.takeObject());
+        const PDFDocument document = builder.build();
+        const PDFAnnotationPtr annotation = PDFAnnotation::parse(&document.getStorage(), line);
+        value = 0.0;
+        unit.clear();
+        return Dimension::getMeasurementValue(annotation.data(), PDFMeasure::parse(&document.getStorage(), measure), false, english, value, unit);
+    };
+
+    // The number of the text is the measured value
+    QVERIFY(getValue("L = 120.00 ft", measureObject));
+    QCOMPARE(value, 120.0);
+    QCOMPARE(unit, QString("ft"));
+
+    // The first number of an edited text is not the value (it was exported before), nor a text without numbers
+    for (const QString& text : { QString("2 in conduit, 120 ft"), QString("Trench"), QString() })
+    {
+        QVERIFY(getValue(text, measureObject));
+        QVERIFY2(qAbs(value - 120.0) < 1e-9, qPrintable(text));
+        QCOMPARE(unit, QString("ft"));
+    }
+
+    // Without a scale only the text is known
+    QVERIFY(getValue("L = 50.00 ft", PDFObject()));
+    QCOMPARE(value, 50.0);
+    QVERIFY(!getValue("Trench", PDFObject()));
 }
 
 #include "tst_lengthentrytest.moc"

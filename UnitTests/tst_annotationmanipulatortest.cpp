@@ -3277,6 +3277,12 @@ void AnnotationManipulatorTest::measurementOfCurvesAndCutouts()
     setEntry(builder, cutouts, PDFPolygonalGeometryAnnotation::CUTOUTS_KEY, cutoutsFactory.takeObject());
     setMeasurement(builder, cutouts, "PolygonDimension", "A = 95.00 sq m, P = 52.00 m", measure(0.1, 0.0, 0.0, 0.0, 0.0));
 
+    // The same square with overlapping cutouts 20 x 20 (the common part is 10 x 20)
+    // and with a cutout reaching out of the square
+    const PDFObjectReference overlapping = builder.createAnnotationPolygon(page, square, 1.0, Qt::yellow, Qt::black, "Title", "Area", "");
+    setEntry(builder, overlapping, PDFPolygonalGeometryAnnotation::CUTOUTS_KEY, pathArray({ { 120, 120, 140, 120, 140, 140, 120, 140 }, { 130, 120, 150, 120, 150, 140, 130, 140 }, { 190, 150, 210, 150, 210, 160, 190, 160 } }));
+    setMeasurement(builder, overlapping, "PolygonDimension", "A = 93.00 sq m", measure(0.1, 0.0, 0.0, 0.0, 0.0));
+
     // Cutouts of a polyline are not read
     const PDFObjectReference polyline = builder.createAnnotationPolyline(page, square, 1.0, QColor(), Qt::black, "Title", "Subject", "",
                                                                          AnnotationLineEnding::None, AnnotationLineEnding::None);
@@ -3304,6 +3310,12 @@ void AnnotationManipulatorTest::measurementOfCurvesAndCutouts()
     QCOMPARE(cutoutValues.size(), size_t(2));
     QVERIFY(qFuzzyCompare(cutoutValues[0].value, 520.0));
     QVERIFY(qFuzzyCompare(cutoutValues[1].value, 9500.0));
+
+    // Overlapping cutouts are subtracted once and only inside of the area
+    const std::vector<PDFAnnotationManipulator::MeasuredValue> overlappingValues = values(document, overlapping);
+    QCOMPARE(overlappingValues.size(), size_t(2));
+    QVERIFY(qAbs(overlappingValues[0].value - (420.0 + 100.0)) < 0.05);
+    QVERIFY(qAbs(overlappingValues[1].value - 9300.0) < 1e-3);
 
     const PDFAnnotationPtr parsedPolyline = PDFAnnotation::parse(&document.getStorage(), polyline);
     QVERIFY(dynamic_cast<const PDFPolygonalGeometryAnnotation*>(parsedPolyline.data())->getCutouts().empty());

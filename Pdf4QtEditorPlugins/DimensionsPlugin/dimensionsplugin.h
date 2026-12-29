@@ -364,6 +364,9 @@ private:
     /// see \p getScaleFromViewport.
     DimensionScale getScaleFromDocument() const;
 
+    /// Returns the scale of the settings used, when no scale is set
+    DimensionScale getDefaultScale() const;
+
     /// Returns the scale prescribed by the viewport, in which the point lies,
     /// or an invalid scale, if the point does not lie in a viewport with
     /// a usable measure. The correction of the drawing set by the user is applied.

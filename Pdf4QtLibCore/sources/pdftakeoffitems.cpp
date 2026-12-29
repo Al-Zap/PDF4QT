@@ -2770,7 +2770,7 @@ bool PDFTakeoffSlope::isMetricUnit(const QString& unit)
     key.remove(QStringLiteral("sq"));
     key.remove(QChar('2'));
     key.remove(QChar(u'²'));
-    return key == "m" || key == "cm" || key == "mm" || key == "km";
+    return key == "m" || key == "cm" || key == "mm" || key == "km" || key == "ha" || key == "hectare" || key == "hectares";
 }
 
 PDFTakeoffProperty PDFTakeoffSlope::getVolumeProperty(const PDFTakeoffPropertyList& properties, bool hasLength, bool hasArea, bool metric)

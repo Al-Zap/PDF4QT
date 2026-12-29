@@ -28,6 +28,7 @@
 #include <QtMath>
 
 #include <array>
+#include <algorithm>
 #include <cmath>
 #include <numeric>
 
@@ -238,6 +239,26 @@ QString PDFNumberFormat::formatValue(PDFReal value, bool isLastElement) const
     return appendLabel(formatNumber(value, getDecimalPlaces()));
 }
 
+PDFReal PDFNumberFormat::getResolution() const
+{
+    switch (m_fractionDisplay)
+    {
+        case FractionDisplay::Round:
+            return 1.0;
+
+        case FractionDisplay::Fraction:
+            return 1.0 / PDFReal(std::max<PDFInteger>(m_denominator, 1));
+
+        case FractionDisplay::Truncate:
+            // Nothing is rounded up, only the errors of the computation are removed
+            return 1e-6;
+
+        case FractionDisplay::Decimal:
+        default:
+            return std::pow(10.0, -getDecimalPlaces());
+    }
+}
+
 QString PDFNumberFormat::format(const std::vector<PDFNumberFormat>& formats, PDFReal value)
 {
     if (formats.empty())
@@ -248,12 +269,37 @@ QString PDFNumberFormat::format(const std::vector<PDFNumberFormat>& formats, PDF
     QStringList parts;
     PDFReal currentValue = value;
 
+    if (formats.size() > 1)
+    {
+        // The value is rounded to the displayed resolution of the last element before it is
+        // split, otherwise the last element can be rounded up to the whole unit of the
+        // previous one (99.999 ft displayed as "99 ft 12 in" instead of "100 ft 0 in")
+        PDFReal lastElementFactor = 1.0;
+        for (const PDFNumberFormat& numberFormat : formats)
+        {
+            lastElementFactor *= numberFormat.getConversionFactor();
+        }
+
+        const PDFReal resolution = formats.back().getResolution();
+        const PDFReal steps = value * lastElementFactor / resolution;
+        if (lastElementFactor > 0.0 && std::isfinite(steps) && std::abs(steps) < 1e15)
+        {
+            currentValue = std::round(steps) * resolution / lastElementFactor;
+        }
+    }
+
     for (size_t i = 0; i < formats.size(); ++i)
     {
         const PDFNumberFormat& numberFormat = formats[i];
         currentValue = currentValue * numberFormat.getConversionFactor();
 
         const bool isLastElement = (i == formats.size() - 1);
+        if (!isLastElement && std::abs(currentValue - std::round(currentValue)) < 1e-9 * std::max(1.0, std::abs(currentValue)))
+        {
+            // Whole number up to the precision of the computation
+            currentValue = std::round(currentValue);
+        }
+
         parts << numberFormat.formatValue(currentValue, isLastElement);
 
         if (!isLastElement)
