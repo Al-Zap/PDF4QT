@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #include "pdfestimateworksheetdialog.h"
+#include "pdfpricelist.h"
 #include "pdfaccountingexportdialog.h"
 #include "pdfwidgetutils.h"
 #include "pdfspaces.h"
@@ -48,6 +49,7 @@
 #include <QKeyEvent>
 #include <QFileInfo>
 #include <QScrollBar>
+#include <QToolTip>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QVBoxLayout>
@@ -561,14 +563,25 @@ void PDFEstimateWorksheetDialog::createSummaryPage(QTabWidget* tabWidget)
     quoteTextButton->setObjectName("worksheetCopyQuoteTextButton");
     quoteTextButton->setToolTip(tr("Copies the quote as lines of a description and an amount (tab separated) to paste into an estimate of QuickBooks: "
                                    "the lump sum, the scope, options and alternates (not added into the total), exclusions at $0.00 and the assumptions"));
-    connect(quoteTextButton, &QPushButton::clicked, this, [this]()
+    connect(quoteTextButton, &QPushButton::clicked, this, [this, quoteTextButton]()
     {
         if (!m_result.isFinalQuoteAllowed())
         {
             QMessageBox::warning(this, tr("Copy Quote Text"), m_result.getFinalQuoteError());
             return;
         }
+
+        // The text goes to the customer as the proposal does, so it is checked as well
+        const pdf::PDFQuoteCheckIssues issues = checkQuote();
+        if (!issues.empty() &&
+            QMessageBox::question(this, tr("Copy Quote Text"), tr("%1\n\nCopy the quote text anyway?").arg(pdf::PDFQuoteCheck::getText(issues))) != QMessageBox::Yes)
+        {
+            return;
+        }
+
         QGuiApplication::clipboard()->setText(getQuoteText());
+        QToolTip::showText(quoteTextButton->mapToGlobal(QPoint(0, quoteTextButton->height())),
+                           tr("The quote text is in the clipboard - paste it into the estimate of QuickBooks."), quoteTextButton);
     });
 
     QHBoxLayout* buttonsLayout = new QHBoxLayout();
@@ -684,13 +697,38 @@ QString PDFEstimateWorksheetDialog::addLibraryItem(const QString& itemId)
     line.unitCost = item->getPrice(m_library.pricing, m_library.markupPercent);
     line.placeholder = item->placeholder;
     line.quantity = 1.0;
+    line.id = pdf::PDFEstimateLibrary::createId();
+    const QString id = line.id;
+
+    // Labor unit of the item, as the lines of the takeoff have it. An all-in sell price
+    // includes the labor.
+    const bool isLaborInSellPrice = m_library.pricing == pdf::PDFEstimatePricing::Sell && item->hasSellPrice();
+    if (item->laborHours > 0.0 && !isLaborInSellPrice)
+    {
+        const pdf::PDFLaborCrew* crew = m_library.getItemCrew(*item);
+        pdf::PDFWorksheetExtraLine laborLine;
+        laborLine.id = pdf::PDFEstimateLibrary::createId();
+        laborLine.laborOfLineId = id;
+        laborLine.laborPerUnit = item->laborHours * m_library.getWholeJobLaborMultiplier();
+        laborLine.description = crew ? crew->name : tr("Labor (no crew)");
+        laborLine.category = pdf::PDFCostCategory::Labor;
+        laborLine.quantity = line.quantity * laborLine.laborPerUnit;
+        laborLine.unit = tr("hr");
+        laborLine.unitCost = crew ? m_library.getCrewRate(*crew) : 0.0;
+        laborLine.placeholder = crew && crew->placeholder;
+        laborLine.note = tr("Labor of %1").arg(item->name);
+        m_worksheet.extraLines.push_back(std::move(line));
+        m_worksheet.extraLines.push_back(std::move(laborLine));
+        recalculate();
+        return id;
+    }
+
     return addExtraLine(std::move(line));
 }
 
 void PDFEstimateWorksheetDialog::removeExtraLine(const QString& id)
 {
-    auto& lines = m_worksheet.extraLines;
-    lines.erase(std::remove_if(lines.begin(), lines.end(), [&id](const pdf::PDFWorksheetExtraLine& line) { return line.id == id; }), lines.end());
+    m_worksheet.removeExtraLine(id);
     recalculate();
 }
 
@@ -709,14 +747,12 @@ void PDFEstimateWorksheetDialog::setQuantity(int rowIndex, pdf::PDFReal quantity
 
     if (row->isExtraLine())
     {
-        if (pdf::PDFWorksheetExtraLine* line = m_worksheet.findExtraLine(row->extraLineId); line && std::isfinite(quantity))
-        {
-            line->quantity = quantity;
-        }
+        m_worksheet.setExtraLineQuantity(row->extraLineId, quantity);
     }
     else
     {
-        const bool isTakeoff = std::isnan(quantity) || qFuzzyCompare(1.0 + quantity, 1.0 + row->takeoffQuantity);
+        // Labor follows the changed quantity of its item, so its hours of the takeoff can be a change too
+        const bool isTakeoff = std::isnan(quantity) || qFuzzyCompare(1.0 + quantity, 1.0 + row->defaultQuantity);
         m_worksheet.getOverride(row->key).quantity = isTakeoff ? qQNaN() : quantity;
         m_worksheet.removeEmptyOverrides();
     }
@@ -1000,9 +1036,17 @@ void PDFEstimateWorksheetDialog::updateView()
         for (int rowIndex : groups[groupName])
         {
             const pdf::PDFWorksheetRow& row = m_result.rows[rowIndex];
-            if (row.isInBid())
+            if (!row.isInBid())
             {
-                groupTotal += row.alternateId.isEmpty() || !m_worksheet.findAlternate(row.alternateId) || !m_worksheet.findAlternate(row.alternateId)->deduct ? row.total : -row.total;
+                continue;
+            }
+
+            // Options and alternates, which are not accepted, are not in the total of the bid,
+            // their costs are shown when the lines are grouped by the alternates
+            const pdf::PDFWorksheetAlternate* alternate = row.alternateId.isEmpty() ? nullptr : m_worksheet.findAlternate(row.alternateId);
+            if (!alternate || alternate->isInTotal() || m_grouping == pdf::PDFWorksheetGrouping::Alternate)
+            {
+                groupTotal += alternate && alternate->deduct ? -row.total : row.total;
             }
         }
 
@@ -1072,13 +1116,13 @@ void PDFEstimateWorksheetDialog::updateView()
                         cell->setEditable(row.isExtraLine());
                         break;
                     case UnitCostColumn:
-                        cell->setText(row.priced ? pdf::PDFEstimator::formatCurrency(row.unitCost) : QString());
+                        cell->setText(row.priced ? pdf::PDFPriceListImport::formatUnitCost(row.unitCost) : QString());
                         cell->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
                         cell->setEditable(row.priced);
                         if (row.unitCostOverridden)
                         {
                             cell->setForeground(changedColor);
-                            cell->setToolTip(tr("Changed in this job, price library: %1").arg(pdf::PDFEstimator::formatCurrency(row.libraryUnitCost)));
+                            cell->setToolTip(tr("Changed in this job, price library: %1").arg(pdf::PDFPriceListImport::formatUnitCost(row.libraryUnitCost)));
                         }
                         break;
                     case TotalColumn:
@@ -1091,7 +1135,7 @@ void PDFEstimateWorksheetDialog::updateView()
                         break;
                     case AlternateColumn:
                         cell->setText(row.alternateId.isEmpty() ? QString() : getAlternateName(row.alternateId));
-                        cell->setEditable(!m_worksheet.alternates.empty());
+                        cell->setEditable(!m_worksheet.alternates.empty() && !row.rule); // the small job rules belong to the whole job
                         break;
                     case NoteColumn:
                         cell->setText(row.note);
@@ -1496,7 +1540,9 @@ void PDFEstimateWorksheetDialog::onAddLine()
     line.unit = tr("ea");
 
     // The line goes to the phase / alternate of the current row
-    const pdf::PDFWorksheetRow* current = getRow(m_view->currentIndex().data(RowIndexRole).toInt());
+    // (without a current row the role is not valid, which would read as the first row)
+    const QVariant currentRow = m_view->currentIndex().data(RowIndexRole);
+    const pdf::PDFWorksheetRow* current = getRow(currentRow.isValid() ? currentRow.toInt() : -1);
     if (current)
     {
         line.phase = current->phase;
@@ -1608,9 +1654,7 @@ void PDFEstimateWorksheetDialog::onRemoveLine()
         const pdf::PDFWorksheetRow* row = getRow(rowIndex);
         if (row && row->isExtraLine())
         {
-            const QString id = row->extraLineId;
-            auto& lines = m_worksheet.extraLines;
-            lines.erase(std::remove_if(lines.begin(), lines.end(), [&id](const pdf::PDFWorksheetExtraLine& line) { return line.id == id; }), lines.end());
+            m_worksheet.removeExtraLine(row->extraLineId);
             removed = true;
         }
     }
@@ -1628,7 +1672,8 @@ void PDFEstimateWorksheetDialog::onRemoveLine()
 void PDFEstimateWorksheetDialog::onResetRows()
 {
     QStringList keys;
-    for (int rowIndex : getSelectedRows())
+    const std::vector<int> selectedRows = getSelectedRows();
+    for (int rowIndex : selectedRows)
     {
         const pdf::PDFWorksheetRow* row = getRow(rowIndex);
         if (row && !row->isExtraLine())
@@ -1639,7 +1684,19 @@ void PDFEstimateWorksheetDialog::onResetRows()
 
     if (keys.isEmpty())
     {
-        // Nothing selected - changes of lines no longer in the takeoff are removed
+        if (!selectedRows.empty() || m_result.staleOverrides.isEmpty())
+        {
+            QMessageBox::information(this, tr("Reset Changes"), tr("Select the lines of the takeoff, whose changes should be removed."));
+            return;
+        }
+
+        // Nothing selected - changes of lines no longer in the takeoff are removed. The line can
+        // be only temporarily missing (renamed item, removed markup), so the user has to know it.
+        if (QMessageBox::question(this, tr("Reset Changes"),
+                                  tr("No line is selected. Remove the %n change(s) of lines, which are no longer in the takeoff?", nullptr, int(m_result.staleOverrides.size()))) != QMessageBox::Yes)
+        {
+            return;
+        }
         keys = m_result.staleOverrides;
     }
 
@@ -1674,7 +1731,7 @@ void PDFEstimateWorksheetDialog::onContextMenu(const QPoint& point)
         if (scopeLine != m_result.scopeLines.cend())
         {
             const pdf::PDFWorksheetScopeLine line = *scopeLine;
-            menu.addAction(tr("Not to Exceed for %1...").arg(line.label), this, [this, line]()
+            menu.addAction(tr("Not to Exceed for %1...").arg(pdf::PDFWidgetUtils::getMenuText(line.label)), this, [this, line]()
             {
                 bool ok = false;
                 const double quantity = QInputDialog::getDouble(this, tr("Not to Exceed"),
@@ -1690,7 +1747,7 @@ void PDFEstimateWorksheetDialog::onContextMenu(const QPoint& point)
         QMenu* alternateMenu = menu.addMenu(tr("Move to"));
         auto addAlternateAction = [this, alternateMenu, rows](const QString& name, const QString& id)
         {
-            alternateMenu->addAction(name, this, [this, rows, id]()
+            alternateMenu->addAction(pdf::PDFWidgetUtils::getMenuText(name), this, [this, rows, id]()
             {
                 m_worksheet.setLineState(m_estimate, rows, std::nullopt, std::nullopt, id);
                 recalculate();

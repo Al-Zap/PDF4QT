@@ -1509,7 +1509,7 @@ void PDFEstimatorMainWindow::fillEstimateTree()
 
             QStringList lineTexts;
             lineTexts << line.itemName << pdf::PDFMarkupsList::formatValue(line.quantity) << line.unit;
-            lineTexts << (line.priced ? pdf::PDFEstimator::formatCurrency(line.unitCost) : QString());
+            lineTexts << (line.priced ? pdf::PDFPriceListImport::formatUnitCost(line.unitCost) : QString());
             lineTexts << (line.priced ? pdf::PDFEstimator::formatCurrency(line.total) : tr("No price"));
             lineTexts << pdf::PDFEstimator::getCategoryName(line.category);
             QString note = line.note;
@@ -1530,7 +1530,7 @@ void PDFEstimatorMainWindow::fillEstimateTree()
             else if (isLineChanged)
             {
                 jobNotes << tr("In the bid: %1 %2 at %3 = %4").arg(pdf::PDFMarkupsList::formatValue(bidRow->quantity), bidRow->unit,
-                                                                 pdf::PDFEstimator::formatCurrency(bidRow->unitCost), pdf::PDFEstimator::formatCurrency(bidRow->total));
+                                                                 pdf::PDFPriceListImport::formatUnitCost(bidRow->unitCost), pdf::PDFEstimator::formatCurrency(bidRow->total));
             }
             if (bidRow && !bidRow->excluded && !bidRow->alternateId.isEmpty())
             {
@@ -1595,7 +1595,7 @@ void PDFEstimatorMainWindow::fillEstimateTree()
         }
 
         QStringList lineTexts;
-        lineTexts << row.description << pdf::PDFMarkupsList::formatValue(row.quantity) << row.unit << pdf::PDFEstimator::formatCurrency(row.unitCost)
+        lineTexts << row.description << pdf::PDFMarkupsList::formatValue(row.quantity) << row.unit << pdf::PDFPriceListImport::formatUnitCost(row.unitCost)
                   << pdf::PDFEstimator::formatCurrency(row.total) << pdf::PDFEstimator::getCategoryName(row.category);
         QStringList jobNotes;
         if (row.excluded)
@@ -1605,6 +1605,12 @@ void PDFEstimatorMainWindow::fillEstimateTree()
         else if (!row.alternateId.isEmpty())
         {
             jobNotes << tr("Alternate '%1'").arg(getAlternateName(row.alternateId));
+            const auto it = std::find_if(m_bidResult.alternates.cbegin(), m_bidResult.alternates.cend(), [&row](const pdf::PDFWorksheetResult::AlternateTotal& alternate) { return alternate.alternate.id == row.alternateId; });
+            if (it != m_bidResult.alternates.cend() && it->alternate.isInTotal())
+            {
+                // An accepted alternate is in the bid
+                jobGroupTotal += it->alternate.deduct ? -row.total : row.total;
+            }
         }
         else
         {
@@ -1814,16 +1820,16 @@ void PDFEstimatorMainWindow::onEstimateContextMenu(const QPoint& point)
         const pdf::PDFEstimateLine line = m_estimate.lines[lineIndex];
         if (!line.priced && line.assemblyId.isEmpty())
         {
-            menu.addAction(tr("Pick a Price for '%1'...").arg(line.takeoffLabel), this, &PDFEstimatorMainWindow::priceTakeoffRows);
-            menu.addAction(tr("Create an Assembly for '%1'...").arg(line.takeoffLabel), this, [this, line]() { editPriceLibrary(&line); });
+            menu.addAction(tr("Pick a Price for '%1'...").arg(pdf::PDFWidgetUtils::getMenuText(line.takeoffLabel)), this, &PDFEstimatorMainWindow::priceTakeoffRows);
+            menu.addAction(tr("Create an Assembly for '%1'...").arg(pdf::PDFWidgetUtils::getMenuText(line.takeoffLabel)), this, [this, line]() { editPriceLibrary(&line); });
         }
         else
         {
-            menu.addAction(tr("Edit Assembly '%1'...").arg(line.assemblyName), this, [this, line]() { editPriceLibrary(&line); });
+            menu.addAction(tr("Edit Assembly '%1'...").arg(pdf::PDFWidgetUtils::getMenuText(line.assemblyName)), this, [this, line]() { editPriceLibrary(&line); });
         }
         if (line.priced && rowKind == Helper::RowLine && !line.itemId.isEmpty() && !line.itemId.startsWith(QLatin1String(pdf::PDFEstimator::LABOR_LINE_PREFIX)))
         {
-            menu.addAction(tr("Change the Price of '%1' in the Price Library...").arg(line.itemName), this, [this, line]() { editPriceLibrary(&line, true); });
+            menu.addAction(tr("Change the Price of '%1' in the Price Library...").arg(pdf::PDFWidgetUtils::getMenuText(line.itemName)), this, [this, line]() { editPriceLibrary(&line, true); });
         }
         menu.addAction(tr("Change Quantity or Price for This Job..."), this, [this, lineIndex]() { m_planSetWidget->editWorksheet(lineIndex); })
             ->setToolTip(tr("Job Details change this job only, the price library stays as it is"));
@@ -2624,7 +2630,7 @@ void PDFEstimatorMainWindow::showReports()
     // The reports are made from the takeoff and the price library only
     const pdf::PDFEstimateWorksheet worksheet = planSet.getJob().worksheet;
     const bool hasChangedLines = !worksheet.extraLines.empty() || !worksheet.overrides.empty();
-    if (hasChangedLines || std::abs(worksheet.calculate(m_estimate).total - m_estimate.total) >= 0.005)
+    if (hasChangedLines || std::abs(worksheet.calculate(m_estimate).total - m_estimate.total) > 0.0051)
     {
         dialog.setNotice(tr("Made from the takeoff and the price library. The changes in the job details (added and excluded lines, quantities and prices of the job, markups, bond) are not included."), !hasChangedLines);
     }

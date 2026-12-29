@@ -53,6 +53,8 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetExtraLine
     QString alternateId;        ///< Alternate, which contains the line (empty = base bid)
     QString note;
     bool placeholder = false;   ///< Unit cost is a placeholder of the price library (cleared, when the cost is typed)
+    QString laborOfLineId;      ///< Line of the labor of another extra line (id of the line of the cost item, empty = own line)
+    PDFReal laborPerUnit = 0.0; ///< Labor hours per unit of the line of the cost item (0 = the hours were typed, they don't follow it)
 
     bool operator==(const PDFWorksheetExtraLine&) const = default;
 
@@ -164,6 +166,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetRow
     PDFCostCategory category = PDFCostCategory::Other;
     PDFReal quantity = 0.0;
     PDFReal takeoffQuantity = 0.0; ///< Quantity of the takeoff (before the override)
+    PDFReal defaultQuantity = 0.0; ///< Quantity without the override of the line (labor of a crew follows the changed quantity of its item)
     QString unit;
     PDFReal unitCost = 0.0;
     PDFReal libraryUnitCost = 0.0; ///< Unit cost of the price library (before the override)
@@ -253,6 +256,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetResult
     QString getPlaceholderError() const;
 
     QStringList multiplePricedRows; ///< Takeoff rows probably priced twice (see PDFEstimate::multiplePricedRows)
+    QStringList unknownLaborFactors; ///< Labor factors of the takeoff, which are not in the price library (PDFEstimate::unknownLaborFactors)
     QStringList unreadFiles;    ///< Plan files of the job, whose takeoff is not in the bid (PDFEstimate::unreadFiles)
 
     /// Returns true, if a final quote can be written (placeholder prices and plan files,
@@ -280,7 +284,8 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFWorksheetResult
 /// Bid order: cost of the categories + markups of the categories + sales tax on
 /// the material cost = subtotal; overhead and profit on the subtotal; contingency
 /// on the subtotal with the overhead and profit; bond on all of it. Alternates
-/// get the same markups as the base bid.
+/// get the same markups as the base bid. The totals of the base bid and of each
+/// alternate are rounded to cents, so the printed amounts sum to the printed total.
 struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateWorksheet
 {
     static constexpr const char* WORKSHEET_KEY = "PDF4QT_EstimateWorksheet";
@@ -313,6 +318,13 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateWorksheet
     void removeOverrides(const QStringList& keys);
 
     PDFWorksheetExtraLine* findExtraLine(const QString& id);
+
+    /// Changes the quantity of the extra line. The labor added with a cost item of the
+    /// price library follows the quantity of the item, until its hours are typed.
+    void setExtraLineQuantity(const QString& id, PDFReal quantity);
+
+    /// Removes the extra line with its labor
+    void removeExtraLine(const QString& id);
     const PDFWorksheetAlternate* findAlternate(const QString& id) const;
 
     /// Removes the alternate, its lines go to the base bid

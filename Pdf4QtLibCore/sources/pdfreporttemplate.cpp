@@ -967,6 +967,10 @@ PDFReport PDFReportGenerator::create(const PDFReportTemplate& reportTemplate,
         {
             report.notes << PDFTranslationContext::tr("%1 takeoff rows have no price in the price library.").arg(estimate.unpricedCount);
         }
+        if (estimate.formulaErrorCount > 0)
+        {
+            report.notes << PDFTranslationContext::tr("The quantity formula of %n line(s) failed, so their quantities and costs are missing or too small.", nullptr, estimate.formulaErrorCount);
+        }
     }
 
     return report;

@@ -101,11 +101,11 @@ public:
     /// Returns the multiplier of the labor of the markup - property "Labor Factor"
     /// of its takeoff item: a number (1.25), or names of the labor factors of the
     /// library ("Night, Hand Dig"); 1 without the property
-    static PDFReal getMarkupLaborFactor(const PDFEstimateLibrary& library, const PDFTakeoffFormulaContext& context);
+    static PDFReal getMarkupLaborFactor(const PDFEstimateLibrary& library, const PDFTakeoffFormulaContext& context, QStringList& unknownFactors);
 
     /// Returns the labor factor of the row: the factors of the markups weighted
     /// by their quantity (without the markups the factor of the properties of the row)
-    static PDFReal getRowLaborFactor(const PDFEstimateLibrary& library, const PDFAssembly& assembly, const PDFMarkupsSummaryItem& row, const PDFMarkupsListItems* markups);
+    static PDFReal getRowLaborFactor(const PDFEstimateLibrary& library, const PDFAssembly& assembly, const PDFMarkupsSummaryItem& row, const PDFMarkupsListItems* markups, QStringList& unknownFactors);
 
     /// Returns the quantity of the markup in the unit of the assembly (NaN, if the
     /// markup does not have the quantity of the basis of the assembly)
@@ -222,19 +222,37 @@ std::vector<QStringList> PDFEstimatorHelper::parseCsv(const QString& text)
     return rows;
 }
 
-PDFReal PDFEstimatorHelper::getMarkupLaborFactor(const PDFEstimateLibrary& library, const PDFTakeoffFormulaContext& context)
+PDFReal PDFEstimatorHelper::getMarkupLaborFactor(const PDFEstimateLibrary& library, const PDFTakeoffFormulaContext& context, QStringList& unknownFactors)
 {
+    auto addUnknownFactor = [&unknownFactors](const QString& text)
+    {
+        if (!text.isEmpty() && !unknownFactors.contains(text))
+        {
+            unknownFactors << text;
+        }
+    };
+
     bool found = false;
     const PDFExpression::Value value = context.getPropertyValue(PDFEstimator::LABOR_FACTOR_PROPERTY, found);
-    if (!found || value.isBlank() || value.isError())
+    if (!found || value.isBlank())
     {
+        return 1.0;
+    }
+    if (value.isError())
+    {
+        addUnknownFactor(value.text.isEmpty() ? PDFTranslationContext::tr("Formula error") : value.text);
         return 1.0;
     }
 
     PDFReal number = 0.0;
     if (value.toNumber(number))
     {
-        return std::isfinite(number) && number >= 0.0 ? number : 1.0;
+        if (std::isfinite(number) && number >= 0.0)
+        {
+            return number;
+        }
+        addUnknownFactor(QString::number(number));
+        return 1.0;
     }
 
     PDFReal multiplier = 1.0;
@@ -245,18 +263,22 @@ PDFReal PDFEstimatorHelper::getMarkupLaborFactor(const PDFEstimateLibrary& libra
         {
             multiplier *= factor->getMultiplier();
         }
+        else if (!factor)
+        {
+            addUnknownFactor(name.trimmed());
+        }
     }
     return multiplier;
 }
 
-PDFReal PDFEstimatorHelper::getRowLaborFactor(const PDFEstimateLibrary& library, const PDFAssembly& assembly, const PDFMarkupsSummaryItem& row, const PDFMarkupsListItems* markups)
+PDFReal PDFEstimatorHelper::getRowLaborFactor(const PDFEstimateLibrary& library, const PDFAssembly& assembly, const PDFMarkupsSummaryItem& row, const PDFMarkupsListItems* markups, QStringList& unknownFactors)
 {
     const bool hasMarkups = markups && !row.markupIndices.empty() &&
                             std::all_of(row.markupIndices.cbegin(), row.markupIndices.cend(), [markups](size_t index) { return index < markups->size(); });
     if (!hasMarkups)
     {
         PDFTakeoffFormulaContext context(row);
-        return getMarkupLaborFactor(library, context);
+        return getMarkupLaborFactor(library, context, unknownFactors);
     }
 
     PDFReal weightedSum = 0.0;
@@ -281,7 +303,7 @@ PDFReal PDFEstimatorHelper::getRowLaborFactor(const PDFEstimateLibrary& library,
         }
 
         PDFTakeoffFormulaContext context(markup);
-        const PDFReal factor = getMarkupLaborFactor(library, context);
+        const PDFReal factor = getMarkupLaborFactor(library, context, unknownFactors);
         plainSum += factor * multiplier;
         const PDFReal weight = getMarkupQuantity(assembly, markup) * multiplier;
         if (std::isfinite(weight) && weight > 0.0)
@@ -1969,8 +1991,11 @@ PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDF
         ++estimate.unpricedCount;
     };
 
-    for (const PDFMarkupsSummaryItem& row : takeoff)
+    for (size_t takeoffRowIndex = 0; takeoffRowIndex < takeoff.size(); ++takeoffRowIndex)
     {
+        const PDFMarkupsSummaryItem& row = takeoff[takeoffRowIndex];
+        const size_t firstLineIndex = estimate.lines.size();
+
         // Takeoff item linked to an assembly is priced by it, other rows by the assemblies of their name
         std::vector<const PDFAssembly*> assemblies;
         if (const PDFAssembly* linkedAssembly = row.assemblyId.isEmpty() ? nullptr : library.findAssembly(row.assemblyId))
@@ -2085,7 +2110,16 @@ PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDF
             }
 
             // Difficulty of the labor of the row (labor factors of the markups and of the whole job)
-            const PDFReal laborMultiplier = PDFEstimatorHelper::getRowLaborFactor(library, *assembly, row, markups) * estimate.laborMultiplier;
+            QStringList unknownFactors;
+            const PDFReal laborMultiplier = PDFEstimatorHelper::getRowLaborFactor(library, *assembly, row, markups, unknownFactors) * estimate.laborMultiplier;
+            for (const QString& unknownFactor : unknownFactors)
+            {
+                const QString text = QString("%1: %2").arg(row.label, unknownFactor);
+                if (!estimate.unknownLaborFactors.contains(text))
+                {
+                    estimate.unknownLaborFactors << text;
+                }
+            }
 
             for (const PDFAssemblyComponent& component : assembly->components)
             {
@@ -2172,6 +2206,8 @@ PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDF
                     laborLine.itemName = crew ? crew->name : PDFTranslationContext::tr("Labor (no crew)");
                     laborLine.category = PDFCostCategory::Labor;
                     laborLine.quantity = installedQuantity * laborUnit * laborMultiplier;
+                    laborLine.laborPerItemUnit = qFuzzyIsNull(line.quantity) ? laborUnit * laborMultiplier / component.getWasteFactor()
+                                                                             : laborLine.quantity / line.quantity;
                     laborLine.unit = PDFTranslationContext::tr("hr");
                     laborLine.laborRate = crew ? library.getCrewRate(*crew) : 0.0;
 
@@ -2207,6 +2243,11 @@ PDFEstimate PDFEstimator::calculate(const PDFEstimateLibrary& library, const PDF
                     estimate.lines.push_back(std::move(laborLine));
                 }
             }
+        }
+
+        for (size_t i = firstLineIndex; i < estimate.lines.size(); ++i)
+        {
+            estimate.lines[i].takeoffRowIndex = int(takeoffRowIndex);
         }
     }
 
