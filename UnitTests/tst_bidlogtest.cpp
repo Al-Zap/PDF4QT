@@ -66,6 +66,7 @@ private slots:
     void dialogStatus();
     void dialogEdits();
     void dialogYearsAndEnter();
+    void dialogWheel();
     void dialogAddRemoveExport();
     void dialogOpenJob();
 
@@ -902,6 +903,34 @@ void BidLogTest::dialogOpenJob()
         QCOMPARE(dialog.result(), int(QDialog::Rejected));
         QVERIFY(dialog.getJobFileToOpen().isEmpty());
     }
+}
+
+void BidLogTest::dialogWheel()
+{
+    // Scrolling of the log over the status of a bid must not change it
+    pdfviewer::PDFBidLogDialog dialog(createLog(), nullptr, today());
+    using Dialog = pdfviewer::PDFBidLogDialog;
+    QTableWidget* table = dialog.findChild<QTableWidget*>("bidLogTable");
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowActive(&dialog));
+    table->setFocus();
+
+    QComboBox* statusComboBox = qobject_cast<QComboBox*>(table->cellWidget(1, Dialog::ColumnStatus));
+    QVERIFY(statusComboBox);
+    const int index = statusComboBox->currentIndex();
+    auto wheel = [statusComboBox](int delta)
+    {
+        const QPointF position = statusComboBox->rect().center();
+        QWheelEvent event(position, statusComboBox->mapToGlobal(position), QPoint(), QPoint(0, delta), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(statusComboBox, &event);
+    };
+    wheel(-120);
+    wheel(120);
+    wheel(120);
+    QCoreApplication::processEvents();
+    QCOMPARE(qobject_cast<QComboBox*>(table->cellWidget(1, Dialog::ColumnStatus)), statusComboBox);
+    QCOMPARE(statusComboBox->currentIndex(), index);
+    QVERIFY(!dialog.isModified());
 }
 
 QTEST_MAIN(BidLogTest)

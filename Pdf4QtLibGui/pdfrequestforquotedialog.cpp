@@ -293,6 +293,11 @@ PDFRequestForQuoteDialog::PDFRequestForQuoteDialog(const pdf::PDFRequestForQuote
     fillTable();
     applyFilter();
 
+    // The wheel must not pick another supplier or another due date by chance
+    pdf::PDFWidgetUtils::ignoreWheelWithoutFocus(m_supplierComboBox);
+    pdf::PDFWidgetUtils::ignoreWheelWithoutFocus(m_priceAgeSpinBox);
+    pdf::PDFWidgetUtils::ignoreWheelWithoutFocus(m_dueDateEdit);
+
     connect(m_supplierComboBox, &QComboBox::currentIndexChanged, this, &PDFRequestForQuoteDialog::onSupplierChanged);
     connect(m_needsPriceCheckBox, &QCheckBox::toggled, this, &PDFRequestForQuoteDialog::applyFilter);
     connect(m_priceAgeSpinBox, &QSpinBox::valueChanged, this, &PDFRequestForQuoteDialog::applyFilter);

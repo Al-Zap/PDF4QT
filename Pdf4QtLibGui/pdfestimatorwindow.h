@@ -237,6 +237,11 @@ public:
     /// if the check of the quote found something.
     bool copyQuoteText();
 
+    /// Shows the export of the bid to the accounting programs (PDFAccountingExportDialog:
+    /// QuickBooks Desktop, QuickBooks Online, Buildertrend). It is refused, when a plan
+    /// of the job can't be read.
+    void exportToAccounting();
+
     /// Shows the bid log (PDFBidLogDialog): jobs with their due dates, amounts and outcomes.
     /// A job picked by Open Job is opened.
     void showBidLog();

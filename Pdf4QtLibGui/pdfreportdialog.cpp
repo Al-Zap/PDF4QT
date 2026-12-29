@@ -119,6 +119,12 @@ PDFReportDialog::PDFReportDialog(pdf::PDFMarkupsListItems markups,
     m_propertyCombo->setEditable(true);
     m_propertyCombo->setToolTip(tr("Property of the takeoff items or custom column of the markups list, whose values form the groups (Phase, Building, Area...)"));
 
+    // Another kind resets the columns of the template, the wheel must not do it by chance
+    for (QComboBox* comboBox : { m_kindCombo, m_groupingCombo, m_propertyCombo })
+    {
+        pdf::PDFWidgetUtils::ignoreWheelWithoutFocus(comboBox);
+    }
+
     // Names of the properties and of the custom columns of the markups
     QStringList propertyNames;
     for (const pdf::PDFMarkupsListItem& item : m_markups)

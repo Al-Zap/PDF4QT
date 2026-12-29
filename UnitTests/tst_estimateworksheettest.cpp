@@ -1440,8 +1440,8 @@ void EstimateWorksheetTest::quoteCheck()
     issues = PDFQuoteCheck::check(result, worksheet.job, inputs);
     QVERIFY(!PDFQuoteCheck::hasErrors(issues));
     const QString text = PDFQuoteCheck::getText(issues);
-    QVERIFY2(text.contains("Warning: 2 sheet(s) referenced on the drawings are not in the set"), qPrintable(text));
-    QVERIFY(text.contains("Warning: 1 problem(s) of the plan review are marked on the sheets."));
+    QVERIFY2(text.contains("Warning: The drawings refer to 2 sheet(s) not in the set"), qPrintable(text));
+    QVERIFY(text.contains("Warning: The plan review marked 1 problem(s) on the sheets."));
     QVERIFY(text.contains("Addenda not reviewed: Addendum 1, Addendum 2."));
     QVERIFY(text.contains("1 open question(s): Who supplies the poles?"));
     QVERIFY(text.contains("doesn't name the drawings"));

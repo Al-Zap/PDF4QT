@@ -191,7 +191,7 @@ PDFQuoteCheckIssues PDFQuoteCheck::check(const PDFWorksheetResult& result, const
     }
     if (result.unpricedCount > 0)
     {
-        add(PDFQuoteCheckIssue::Severity::Error, PDFTranslationContext::tr("%n takeoff row(s) have no price - assign an assembly or exclude them.", nullptr, result.unpricedCount));
+        add(PDFQuoteCheckIssue::Severity::Error, PDFTranslationContext::tr("%n takeoff row(s) have no price - every row needs an assembly, or it has to be excluded.", nullptr, result.unpricedCount));
     }
     if (!result.formulaErrorItems.isEmpty())
     {
@@ -212,7 +212,7 @@ PDFQuoteCheckIssues PDFQuoteCheck::check(const PDFWorksheetResult& result, const
     }
     if (!result.staleOverrides.isEmpty() && result.unreadFiles.isEmpty())
     {
-        add(PDFQuoteCheckIssue::Severity::Warning, PDFTranslationContext::tr("%n change(s) of the job details belong to lines, which are no longer in the takeoff - look at them in the job details.", nullptr, int(result.staleOverrides.size())));
+        add(PDFQuoteCheckIssue::Severity::Warning, PDFTranslationContext::tr("The job details have %n change(s) of lines, which are no longer in the takeoff - look there.", nullptr, int(result.staleOverrides.size())));
     }
 
     if (!(result.base.total > 0.0))
@@ -227,11 +227,11 @@ PDFQuoteCheckIssues PDFQuoteCheck::check(const PDFWorksheetResult& result, const
     }
     if (inputs.missingSheets > 0)
     {
-        add(PDFQuoteCheckIssue::Severity::Warning, PDFTranslationContext::tr("%n sheet(s) referenced on the drawings are not in the set - ask for the missing sheets.", nullptr, inputs.missingSheets));
+        add(PDFQuoteCheckIssue::Severity::Warning, PDFTranslationContext::tr("The drawings refer to %n sheet(s) not in the set - ask for what is missing.", nullptr, inputs.missingSheets));
     }
     if (inputs.reviewProblems > 0)
     {
-        add(PDFQuoteCheckIssue::Severity::Warning, PDFTranslationContext::tr("%n problem(s) of the plan review are marked on the sheets.", nullptr, inputs.reviewProblems));
+        add(PDFQuoteCheckIssue::Severity::Warning, PDFTranslationContext::tr("The plan review marked %n problem(s) on the sheets.", nullptr, inputs.reviewProblems));
     }
     const QStringList addenda = getLines(job.addenda);
     if (!addenda.isEmpty() && !job.addendaReviewed)

@@ -309,6 +309,9 @@ void PDFBidLogDialog::fillTable()
             statusComboBox->addItem(pdf::PDFBidLog::getStatusName(pdf::PDFBidStatus(i)), i);
         }
         statusComboBox->setCurrentIndex(int(entry->status));
+
+        // Scrolling of the log over the combo box doesn't change the status of a bid
+        pdf::PDFWidgetUtils::ignoreWheelWithoutFocus(statusComboBox);
         const QString id = entry->id;
         connect(statusComboBox, &QComboBox::activated, this, [this, id](int index) { onStatusChanged(id, index); });
         m_table->setCellWidget(row, ColumnStatus, statusComboBox);

@@ -1019,6 +1019,22 @@ void EstimatorTest::stepsAndEstimateTree()
     QVERIFY(quoteMenu->actions().contains(window->findChild<QAction*>("actionEstimatorCopyQuoteText")));
     QVERIFY(window->findChild<QAction*>("actionEstimatorCheckQuote"));
 
+    // Export to the accounting programs is in the menu of the last step too, with the bid of the job
+    QAction* accountingAction = window->findChild<QAction*>("actionEstimatorAccounting");
+    QVERIFY(accountingAction);
+    QVERIFY(quoteMenu->actions().contains(accountingAction));
+    bool accountingDialogSeen = false;
+    QTimer::singleShot(0, [&accountingDialogSeen]()
+    {
+        if (QDialog* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget()))
+        {
+            accountingDialogSeen = dialog->inherits("pdfviewer::PDFAccountingExportDialog");
+            dialog->reject();
+        }
+    });
+    accountingAction->trigger();
+    QVERIFY(accountingDialogSeen);
+
     // A takeoff row without an assembly: orange row without cost lines, the prices need attention
     {
         pdf::PDFEstimateLibrary unpricedLibrary = library;

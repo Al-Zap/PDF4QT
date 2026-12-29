@@ -33,6 +33,7 @@
 #include "pdfpricetakeoffdialog.h"
 #include "pdfrequestforquotedialog.h"
 #include "pdfbidlogdialog.h"
+#include "pdfaccountingexportdialog.h"
 #include "pdfbidlog.h"
 #include "pdfpricelist.h"
 #include "pdftakeofftemplate.h"
@@ -674,6 +675,9 @@ void PDFEstimatorMainWindow::createActions()
     QAction* quoteTextAction = estimateMenu->addAction(tr("Copy &Quote Text for QuickBooks"), this, &PDFEstimatorMainWindow::copyQuoteText);
     quoteTextAction->setObjectName("actionEstimatorCopyQuoteText");
     quoteTextAction->setToolTip(tr("Copies the quote as lines of a description and an amount to paste into an estimate of QuickBooks"));
+    QAction* accountingAction = estimateMenu->addAction(tr("Export to Accoun&ting..."), this, &PDFEstimatorMainWindow::exportToAccounting);
+    accountingAction->setObjectName("actionEstimatorAccounting");
+    accountingAction->setToolTip(tr("The bid as an estimate of QuickBooks Desktop (IIF), QuickBooks Online (CSV) or Buildertrend (CSV)"));
     estimateMenu->addSeparator();
     QAction* checkAction = estimateMenu->addAction(tr("Chec&k Quote Before Sending..."), this, &PDFEstimatorMainWindow::showQuoteCheck);
     checkAction->setObjectName("actionEstimatorCheckQuote");
@@ -683,7 +687,7 @@ void PDFEstimatorMainWindow::createActions()
     m_quoteMenu = new QMenu(this);
     m_quoteMenu->setObjectName("menuEstimatorQuote");
     m_quoteMenu->setToolTipsVisible(true);
-    for (const char* name : { "actionEstimatorProposal", "actionEstimatorCopyQuoteText", "actionEstimatorBidXlsx" })
+    for (const char* name : { "actionEstimatorProposal", "actionEstimatorCopyQuoteText", "actionEstimatorAccounting", "actionEstimatorBidXlsx" })
     {
         m_quoteMenu->addAction(findChild<QAction*>(name));
     }
@@ -1889,7 +1893,7 @@ QWidget* PDFEstimatorMainWindow::createStepBar()
     m_stepButtons[size_t(Step::JobDetails)]->setToolTip(tr("Everything special about this job: lines not on the plan, quantities and prices of this job, alternates and options, "
                                                            "markups, bond and contingency, and the texts of the proposal"));
     m_stepButtons[size_t(Step::Check)]->setToolTip(tr("What to look at before the quote goes out"));
-    m_stepButtons[size_t(Step::Quote)]->setToolTip(tr("Proposal as a PDF file, the quote text for QuickBooks, the bid and the estimate in Excel, reports"));
+    m_stepButtons[size_t(Step::Quote)]->setToolTip(tr("Proposal as a PDF file, the quote text for QuickBooks, a file for the accounting program, the bid and the estimate in Excel, reports"));
     return bar;
 }
 
@@ -2230,6 +2234,28 @@ bool PDFEstimatorMainWindow::copyQuoteText()
     QGuiApplication::clipboard()->setText(pdf::PDFEstimateWorksheet::createQuoteText(bid, job));
     statusBar()->showMessage(tr("The quote text is in the clipboard - paste it into the estimate of QuickBooks."), 10000);
     return true;
+}
+
+void PDFEstimatorMainWindow::exportToAccounting()
+{
+    const pdf::PDFPlanSet& planSet = m_planSetWidget->getPlanSet();
+    if (planSet.isEmpty())
+    {
+        QMessageBox::information(this, tr("Export to Accounting"), tr("Open a PDF file with the takeoff or a job first."));
+        return;
+    }
+
+    const pdf::PDFWorksheetResult bid = planSet.getJob().worksheet.calculate(m_estimate);
+    if (!bid.unreadFiles.isEmpty())
+    {
+        QMessageBox::warning(this, tr("Export to Accounting"), pdf::PDFEstimator::getUnreadFilesError(bid.unreadFiles));
+        return;
+    }
+
+    const pdf::PDFWorksheetJob job = planSet.getJob().worksheet.job.withWording(pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName).quoteWording);
+    PDFAccountingExportDialog dialog(bid, job, this);
+    dialog.setDefaultFileName(getDefaultExportFileName(QString()));
+    dialog.exec();
 }
 
 void PDFEstimatorMainWindow::updateSummary()
