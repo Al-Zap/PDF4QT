@@ -176,6 +176,31 @@ private:
     /// Tries to read damaged trailer dictionary
     PDFObject readDamagedTrailerDictionary() const;
 
+    /// Fills missing entries of the damaged trailer dictionary (catalog, encryption, document
+    /// information and id) from the dictionaries of the restored cross-reference streams.
+    /// \param trailerDictionaryObject Trailer dictionary
+    /// \param restoredObjects Restored objects
+    /// \param restoredObjectOffsets Offsets of the restored objects
+    static PDFObject completeDamagedTrailerDictionary(const PDFObject& trailerDictionaryObject,
+                                                      const std::map<PDFObjectReference, PDFObject>& restoredObjects,
+                                                      const std::map<PDFObjectReference, int>& restoredObjectOffsets);
+
+    /// Reads objects of all object streams of the damaged document (without the reference table)
+    /// \param objects Objects of the document (decrypted)
+    /// \param objectOffsets Offsets of the objects in the file (offset of the object stream for objects in it)
+    /// \param isOlderObjectReplaced Replace also objects stored directly in the file before the object stream
+    void expandDamagedObjectStreams(PDFObjectStorage::PDFObjects& objects, std::vector<int>& objectOffsets, bool isOlderObjectReplaced);
+
+    /// Returns trailer dictionary referencing the newest catalog found in the objects, if
+    /// the catalog is not found by the original trailer dictionary. Otherwise the original
+    /// trailer dictionary is returned.
+    /// \param trailerDictionaryObject Trailer dictionary
+    /// \param objects Objects of the document
+    /// \param objectOffsets Offsets of the objects in the file
+    PDFObject findDamagedCatalog(const PDFObject& trailerDictionaryObject,
+                                 const PDFObjectStorage::PDFObjects& objects,
+                                 const std::vector<int>& objectOffsets) const;
+
     /// Attempts to read a damaged PDF document from the specified buffer (byte array). If incorrect
     /// PDF is read, then empty PDF document is returned. No exception is thrown.
     PDFDocument readDamagedDocumentFromBuffer(const QByteArray& buffer);
