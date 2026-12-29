@@ -75,7 +75,7 @@ public:
         Layout          ///< Joists or a grid, they follow their area
     };
 
-    struct Path
+    struct PDF4QTLIBCORESHARED_EXPORT Path
     {
         std::vector<QPointF> points;    ///< Points without repeated ones, the closing point is not repeated
         bool isClosed = false;
