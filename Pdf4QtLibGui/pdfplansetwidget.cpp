@@ -539,10 +539,53 @@ void PDFPlanSetWidget::setPlanSet(const pdf::PDFPlanSet& planSet, bool isSaved)
     m_setFileModified = planSet.getFileName().isEmpty() ? QDateTime() : QFileInfo(planSet.getFileName()).lastModified();
     m_findResults.clear();
     m_findStatusLabel->clear();
+    m_isNewJob = !isSaved;
     clearUndo();
     setModified(!isSaved);
     Q_EMIT titleChanged();
     refresh();
+}
+
+void PDFPlanSetWidget::restorePlanSet(const pdf::PDFPlanSet& planSet, const pdf::PDFPlanSet& savedPlanSet)
+{
+    stopFind();
+    m_planSet = planSet;
+    m_savedPlanSet = savedPlanSet;
+    m_setFileModified = QDateTime();
+    m_findResults.clear();
+    m_findStatusLabel->clear();
+    m_isNewJob = false;
+    clearUndo();
+    setModified(true);
+    if (!mergeSavedChanges())
+    {
+        Q_EMIT titleChanged();
+        refresh();
+    }
+}
+
+bool PDFPlanSetWidget::hasUnsavedWork() const
+{
+    const bool hasContent = !m_planSet.isEmpty() || m_planSet.getJob() != pdf::PDFPlanSetJob();
+    return hasContent && (m_modified || (m_worksheetDialog && m_worksheetDialog->isModified()));
+}
+
+bool PDFPlanSetWidget::hasUnsavedChangesOfUser() const
+{
+    const bool isUntouched = m_isNewJob && m_undoSteps.empty() && !(m_worksheetDialog && m_worksheetDialog->isModified());
+    return hasUnsavedWork() && !isUntouched;
+}
+
+pdf::PDFPlanSet PDFPlanSetWidget::getPlanSetWithOpenJobDetails() const
+{
+    pdf::PDFPlanSet planSet = m_planSet;
+    if (m_worksheetDialog && m_worksheetDialog->isModified())
+    {
+        pdf::PDFPlanSetJob job = planSet.getJob();
+        job.worksheet = pdf::PDFEstimateWorksheet::merge(m_worksheetDialogBase, m_worksheetDialog->getWorksheet(), job.worksheet);
+        planSet.setJob(job);
+    }
+    return planSet;
 }
 
 bool PDFPlanSetWidget::openPlanSet(const QString& fileName)
@@ -1762,6 +1805,8 @@ void PDFPlanSetWidget::editWorksheet(int estimateLineIndex, const QString& extra
     const pdf::PDFEstimateWorksheet openedWorksheet = m_planSet.getJob().worksheet;
     std::unique_ptr<PDFEstimateWorksheetDialog> dialog(createWorksheetDialog());
     dialog->selectRow(estimateLineIndex, extraLineId, rowKey);
+    m_worksheetDialog = dialog.get();
+    m_worksheetDialogBase = openedWorksheet;
 
     // A plan saved by the editor, while the dialog is open, is read in the background - the
     // dialog and the quotes written from it have the new quantities

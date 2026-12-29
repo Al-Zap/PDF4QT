@@ -1495,6 +1495,114 @@ void PDFEstimatorMainWindow::updateBidsDue()
     m_bidsDueLabel->show();
 }
 
+void PDFEstimatorMainWindow::startJobRecovery(const QString& directory)
+{
+    m_jobRecovery = std::make_unique<PDFJobRecovery>(directory);
+    m_jobRecovery->removeOldCopies();
+
+    // Also the job details, which are being typed in the open dialog, are written
+    if (!m_jobRecoveryTimer)
+    {
+        m_jobRecoveryTimer = new QTimer(this);
+        m_jobRecoveryTimer->setInterval(10 * 1000);
+        connect(m_jobRecoveryTimer, &QTimer::timeout, this, &PDFEstimatorMainWindow::updateJobRecovery);
+    }
+    m_jobRecoveryTimer->start();
+}
+
+void PDFEstimatorMainWindow::updateJobRecovery()
+{
+    if (!m_jobRecovery)
+    {
+        return;
+    }
+
+    if (m_planSetWidget->hasUnsavedWork())
+    {
+        // A copy, which can't be written, does not stop the work, it is written again later
+        m_jobRecovery->write(m_planSetWidget->getPlanSetWithOpenJobDetails(), m_planSetWidget->getSavedPlanSet());
+    }
+    else
+    {
+        m_jobRecovery->remove();
+    }
+}
+
+void PDFEstimatorMainWindow::offerJobRecovery()
+{
+    // The work being done is not replaced
+    if (!m_jobRecovery || m_isOfferingRecovery || m_planSetWidget->hasUnsavedChangesOfUser())
+    {
+        return;
+    }
+
+    m_isOfferingRecovery = true;
+    const pdf::PDFPlanSet job = m_planSetWidget->getPlanSet();
+    for (const PDFJobRecovery::Item& item : m_jobRecovery->getItems())
+    {
+        if (!job.isEmpty() && !item.isCopyOf(job))
+        {
+            continue;
+        }
+
+        QString message = tr("The Estimator closed unexpectedly while the job '%1' had unsaved changes. A recovered copy from %2 is available.")
+                              .arg(item.planSet.getDisplayName(), QLocale::system().toString(item.time, QLocale::ShortFormat));
+        if (!item.planSet.getFileName().isEmpty() && !QFileInfo::exists(item.planSet.getFileName()))
+        {
+            message += QStringLiteral("\n\n") + tr("The job file '%1' does not exist any more, so the recovered job must be saved under a name.").arg(QDir::toNativeSeparators(item.planSet.getFileName()));
+        }
+        else if (item.isJobFileNewer())
+        {
+            message += QStringLiteral("\n\n") + tr("The job file was saved again after this copy (%1). Both changes are kept, but where the same value was changed in both, the recovered one is used.")
+                                                    .arg(QLocale::system().toString(QFileInfo(item.planSet.getFileName()).lastModified(), QLocale::ShortFormat));
+        }
+
+        QMessageBox messageBox(QMessageBox::Question, tr("Recover Unsaved Changes"), message, QMessageBox::NoButton, this);
+        QPushButton* restoreButton = messageBox.addButton(tr("Restore Changes"), QMessageBox::AcceptRole);
+        QPushButton* laterButton = messageBox.addButton(tr("Later"), QMessageBox::RejectRole);
+        QPushButton* discardButton = messageBox.addButton(tr("Discard"), QMessageBox::DestructiveRole);
+        messageBox.setDefaultButton(restoreButton);
+        messageBox.setEscapeButton(laterButton);
+        messageBox.exec();
+
+        if (messageBox.clickedButton() == discardButton)
+        {
+            PDFJobRecovery::removeItem(item);
+        }
+        else if (messageBox.clickedButton() == restoreButton)
+        {
+            // The window holds one job, the other copies are offered next time
+            restoreJob(item);
+            break;
+        }
+    }
+    m_isOfferingRecovery = false;
+}
+
+void PDFEstimatorMainWindow::restoreJob(const PDFJobRecovery::Item& item)
+{
+    pdf::PDFPlanSet planSet = item.planSet;
+    pdf::PDFPlanSet savedPlanSet = item.savedPlanSet;
+    if (!planSet.getFileName().isEmpty() && !QFileInfo::exists(planSet.getFileName()))
+    {
+        // The job file was moved or removed, the user chooses the name
+        planSet.setFileName(QString());
+        savedPlanSet.setFileName(QString());
+    }
+
+    m_importWorksheetsPending = false;
+    m_bidLogPending = false;
+    m_planSetWidget->restorePlanSet(planSet, savedPlanSet);
+
+    // The old copy is removed only when this window has its own one
+    updateJobRecovery();
+    if (m_jobRecovery && m_jobRecovery->hasCopy())
+    {
+        PDFJobRecovery::removeItem(item);
+    }
+    statusBar()->showMessage(tr("Unsaved changes were restored. Save the job to keep them."), 10000);
+}
+
 bool PDFEstimatorMainWindow::askToSaveChanges()
 {
     const pdf::PDFPlanSet& planSet = m_planSetWidget->getPlanSet();
@@ -3236,6 +3344,14 @@ void PDFEstimatorMainWindow::closeEvent(QCloseEvent* event)
 
     QSettings settings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName());
     settings.setValue("Estimator/Geometry", saveGeometry());
+
+    // The changes were saved or discarded by the user
+    if (m_jobRecovery)
+    {
+        m_jobRecoveryTimer->stop();
+        m_jobRecovery->remove();
+        m_jobRecovery.reset();
+    }
     BaseClass::closeEvent(event);
 }
 
@@ -3433,6 +3549,33 @@ void PDFEstimatorMainWindow::updateTitle()
         title += QStringLiteral("*");
     }
     setWindowTitle(title);
+
+    if (m_jobRecovery)
+    {
+        // The copy of a saved or a closed job is not needed any more
+        if (!m_planSetWidget->hasUnsavedWork())
+        {
+            m_jobRecovery->remove();
+        }
+
+        // Another job was opened, its copy left by a crash is offered
+        QString job = planSet.getFileName();
+        if (job.isEmpty())
+        {
+            for (const pdf::PDFPlanSetFile& file : planSet.getFiles())
+            {
+                job += file.fileName + QStringLiteral("\n");
+            }
+        }
+        if (m_recoveryOfferedJob != job)
+        {
+            m_recoveryOfferedJob = job;
+            if (!job.isEmpty() && !m_planSetWidget->hasUnsavedChangesOfUser())
+            {
+                QTimer::singleShot(0, this, &PDFEstimatorMainWindow::offerJobRecovery);
+            }
+        }
+    }
 }
 
 QString PDFEstimatorMainWindow::getDefaultExportFileName(const QString& suffix) const

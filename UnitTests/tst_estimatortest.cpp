@@ -22,6 +22,7 @@
 
 
 #include "pdfestimatorwindow.h"
+#include "pdfjobrecovery.h"
 #include "pdfpricetakeoffdialog.h"
 #include "pdfrequestforquotedialog.h"
 #include "pdfrequestforquote.h"
@@ -93,6 +94,10 @@ private slots:
     void missingPlanBlocksQuote();
     void jobChangedByEditor();
     void unreadableJobFileNotOverwritten();
+    void jobRecoveredAfterCrash();
+    void jobDetailsRecoveredAfterCrash();
+    void jobRecoveryCopyRemoved();
+    void newJobRecoveredAfterCrash();
     void planSavedWithoutNotification();
     void jobDetailsOpenDuringChanges();
     void jobFileNames();
@@ -607,6 +612,231 @@ void EstimatorTest::unreadableJobFileNotOverwritten()
     const std::optional<pdf::PDFPlanSet> saved = pdf::PDFPlanSet::load(otherFileName, nullptr);
     QVERIFY(saved);
     QCOMPARE(saved->getJob().worksheet.job.projectName, QString("Devon Park"));
+}
+
+void EstimatorTest::jobRecoveredAfterCrash()
+{
+    QDir(m_directory.path()).mkpath("crash");
+    pdf::PDFPlanSet set;
+    set.addFile(writeJobDocument(m_directory.filePath("crash/plan.pdf"), 2, pdf::PDFEstimateWorksheet()));
+    const QString setFileName = m_directory.filePath("crash/job.pdf4qtset");
+    QVERIFY(set.save(setFileName, nullptr));
+    const QString recoveryDirectory = m_directory.filePath("crash/recovery");
+    const pdfviewer::PDFJobRecovery recovery(recoveryDirectory);
+
+    std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> window = createEstimator();
+    window->startJobRecovery(recoveryDirectory);
+    QVERIFY(window->openFile(setFileName));
+    window->getPlanSetWidget()->waitForBackgroundWork();
+    window->updateJobRecovery();
+    QVERIFY(QDir(recoveryDirectory).entryList(QDir::Files).isEmpty());
+
+    pdf::PDFPlanSetJob job = window->getPlanSetWidget()->getJob();
+    job.worksheet.job.projectName = "Devon Park";
+    window->getPlanSetWidget()->setJob(job);
+    window->updateJobRecovery();
+    QCOMPARE(QDir(recoveryDirectory).entryList({ "*.json" }, QDir::Files).size(), 1);
+
+    // The copy of a running window is not offered
+    QVERIFY(recovery.getItems().empty());
+
+    // The window is gone without a question, as after a crash
+    window.reset();
+    const std::vector<pdfviewer::PDFJobRecovery::Item> items = recovery.getItems();
+    QCOMPARE(items.size(), size_t(1));
+    QCOMPARE(items.front().planSet.getJob().worksheet.job.projectName, QString("Devon Park"));
+    QCOMPARE(items.front().planSet.getFileName(), pdf::PDFPlanSet::load(setFileName, nullptr)->getFileName());
+
+    // Meanwhile another computer saves the client into the job
+    pdf::PDFPlanSetJob otherJob = set.getJob();
+    otherJob.worksheet.job.client = "Turner";
+    set.setJob(otherJob);
+    QVERIFY(set.save(setFileName, nullptr));
+
+    // The copy is offered, when the job is opened
+    window = createEstimator();
+    window->startJobRecovery(recoveryDirectory);
+    QVERIFY(window->openFile(setFileName));
+    QString message;
+    QTimer timer;
+    connect(&timer, &QTimer::timeout, this, [&message]()
+    {
+        if (QMessageBox* messageBox = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+        {
+            message = messageBox->text();
+            messageBox->defaultButton()->click();
+        }
+    });
+    timer.start(20);
+    QTRY_VERIFY_WITH_TIMEOUT(window->getPlanSetWidget()->isModified(), 5000);
+    timer.stop();
+    QVERIFY(message.contains("job"));
+
+    // Both changes are there, nothing is written before the user saves
+    pdfviewer::PDFPlanSetWidget* planSetWidget = window->getPlanSetWidget();
+    planSetWidget->waitForBackgroundWork();
+    QCOMPARE(planSetWidget->getMarkups().size(), size_t(2));
+    QCOMPARE(planSetWidget->getJob().worksheet.job.projectName, QString("Devon Park"));
+    QCOMPARE(planSetWidget->getJob().worksheet.job.client, QString("Turner"));
+    QVERIFY(pdf::PDFPlanSet::load(setFileName, nullptr)->getJob().worksheet.job.projectName.isEmpty());
+
+    // A second crash loses nothing, saving removes the copy
+    QCOMPARE(QDir(recoveryDirectory).entryList({ "*.json" }, QDir::Files).size(), 1);
+    QVERIFY(QDir(recoveryDirectory).entryInfoList({ "*.json" }, QDir::Files).front().absoluteFilePath() != items.front().copyFileName);
+    QVERIFY(window->saveJob(false));
+    QVERIFY(QDir(recoveryDirectory).entryList(QDir::Files).isEmpty());
+    const std::optional<pdf::PDFPlanSet> saved = pdf::PDFPlanSet::load(setFileName, nullptr);
+    QVERIFY(saved);
+    QCOMPARE(saved->getJob().worksheet.job.projectName, QString("Devon Park"));
+    QCOMPARE(saved->getJob().worksheet.job.client, QString("Turner"));
+}
+
+void EstimatorTest::jobDetailsRecoveredAfterCrash()
+{
+    QDir(m_directory.path()).mkpath("crash-details/copy");
+    const QString fileName = writeJobDocument(m_directory.filePath("crash-details/plan.pdf"), 3, pdf::PDFEstimateWorksheet());
+    const QString recoveryDirectory = m_directory.filePath("crash-details/recovery");
+    const QString copyDirectory = m_directory.filePath("crash-details/copy");
+
+    // A new job, which was never saved, with the job details open
+    std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> window = createEstimator();
+    window->startJobRecovery(recoveryDirectory);
+    QVERIFY(window->openFile(fileName));
+    window->getPlanSetWidget()->waitForBackgroundWork();
+
+    bool isCopied = false;
+    QTimer::singleShot(0, this, [&]()
+    {
+        pdfviewer::PDFEstimateWorksheetDialog* dialog = qobject_cast<pdfviewer::PDFEstimateWorksheetDialog*>(QApplication::activeModalWidget());
+        QVERIFY(dialog);
+        pdf::PDFWorksheetExtraLine line;
+        line.description = "Lift rental";
+        line.unitCost = 275.0;
+        dialog->addExtraLine(line);
+        window->updateJobRecovery();
+
+        // What a crash would leave at this moment
+        for (const QFileInfo& fileInfo : QDir(recoveryDirectory).entryInfoList({ "*.json" }, QDir::Files))
+        {
+            isCopied = QFile::copy(fileInfo.absoluteFilePath(), QDir(copyDirectory).filePath(fileInfo.fileName()));
+        }
+        dialog->done(QDialog::Rejected);
+    });
+    window->getPlanSetWidget()->editWorksheet();
+    QVERIFY(isCopied);
+    QVERIFY(window->getPlanSetWidget()->getJob().worksheet.extraLines.empty());
+
+    // The changes were cancelled, so the copy is removed
+    window->updateJobRecovery();
+    QVERIFY(QDir(recoveryDirectory).entryList(QDir::Files).isEmpty());
+    window.reset();
+
+    const std::vector<pdfviewer::PDFJobRecovery::Item> items = pdfviewer::PDFJobRecovery(copyDirectory).getItems();
+    QCOMPARE(items.size(), size_t(1));
+    QVERIFY(items.front().planSet.getFileName().isEmpty());
+    window = createEstimator();
+    window->startJobRecovery(copyDirectory);
+    window->restoreJob(items.front());
+    window->getPlanSetWidget()->waitForBackgroundWork();
+    QCOMPARE(window->getPlanSetWidget()->getMarkups().size(), size_t(3));
+    QCOMPARE(window->getPlanSetWidget()->getJob().worksheet.extraLines.size(), size_t(1));
+    QVERIFY(window->getPlanSetWidget()->isModified());
+    QVERIFY(!QFile::exists(items.front().copyFileName));
+}
+
+void EstimatorTest::jobRecoveryCopyRemoved()
+{
+    QDir(m_directory.path()).mkpath("crash-remove");
+    const QString recoveryDirectory = m_directory.filePath("crash-remove/recovery");
+    pdf::PDFPlanSet set;
+    set.addFile(writeJobDocument(m_directory.filePath("crash-remove/plan.pdf"), 1, pdf::PDFEstimateWorksheet()));
+    pdf::PDFPlanSet otherSet;
+    otherSet.addFile(writeJobDocument(m_directory.filePath("crash-remove/other.pdf"), 1, pdf::PDFEstimateWorksheet()));
+
+    // Two crashed windows, their copies are independent
+    {
+        pdfviewer::PDFJobRecovery first(recoveryDirectory);
+        pdfviewer::PDFJobRecovery second(recoveryDirectory);
+        QVERIFY(first.write(set, set));
+        QVERIFY(second.write(otherSet, otherSet));
+        QVERIFY(first.getItems().empty());
+    }
+    const pdfviewer::PDFJobRecovery recovery(recoveryDirectory);
+    std::vector<pdfviewer::PDFJobRecovery::Item> items = recovery.getItems();
+    QCOMPARE(items.size(), size_t(2));
+    QCOMPARE(std::count_if(items.cbegin(), items.cend(), [&set](const auto& item) { return item.isCopyOf(set); }), 1);
+
+    // A damaged copy is skipped
+    QFile damaged(QDir(recoveryDirectory).filePath("damaged.json"));
+    QVERIFY(damaged.open(QFile::WriteOnly));
+    damaged.write("{ \"job\"");
+    damaged.close();
+    QCOMPARE(recovery.getItems().size(), size_t(2));
+
+    // The user closes the window and discards the changes
+    std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> window = createEstimator();
+    window->startJobRecovery(recoveryDirectory);
+    window->restoreJob(items.front());
+    window->getPlanSetWidget()->waitForBackgroundWork();
+    QTimer::singleShot(0, this, []()
+    {
+        QMessageBox* messageBox = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        QVERIFY(messageBox);
+        messageBox->button(QMessageBox::Discard)->click();
+    });
+    QVERIFY(window->close());
+    QCOMPARE(recovery.getItems().size(), size_t(1));
+
+    // Old copies are removed
+    QFile old(recovery.getItems().front().copyFileName);
+    QVERIFY(old.open(QFile::ReadWrite));
+    QVERIFY(old.setFileTime(QDateTime::currentDateTime().addDays(-pdfviewer::PDFJobRecovery::MAX_AGE_DAYS - 1), QFileDevice::FileModificationTime));
+    old.close();
+    recovery.removeOldCopies();
+    QVERIFY(recovery.getItems().empty());
+}
+
+void EstimatorTest::newJobRecoveredAfterCrash()
+{
+    // A job of two plans, which was never saved
+    QDir(m_directory.path()).mkpath("crash-new");
+    const QString recoveryDirectory = m_directory.filePath("crash-new/recovery");
+    const QString first = writeJobDocument(m_directory.filePath("crash-new/e-101.pdf"), 1, pdf::PDFEstimateWorksheet());
+    const QString second = writeJobDocument(m_directory.filePath("crash-new/e-102.pdf"), 2, pdf::PDFEstimateWorksheet());
+    pdf::PDFPlanSet savedSet;
+    pdf::PDFPlanSet set;
+    set.addFile(first);
+    set.addFile(second);
+    pdf::PDFPlanSetJob job;
+    job.worksheet.job.client = "Keystone Builders";
+    set.setJob(job);
+    {
+        pdfviewer::PDFJobRecovery crashed(recoveryDirectory);
+        QVERIFY(crashed.write(set, savedSet));
+    }
+
+    // The plans are opened again. The new job is not saved from the start, the copy is offered.
+    std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> window = createEstimator();
+    pdfviewer::PDFPlanSetWidget* planSetWidget = window->getPlanSetWidget();
+    window->startJobRecovery(recoveryDirectory);
+    QVERIFY(window->createJob({ first, second }));
+    QString question;
+    answerMessageBox("Restore Changes", question);
+    QVERIFY(planSetWidget->isModified());
+    QVERIFY(!planSetWidget->hasUnsavedChangesOfUser());
+    QTRY_VERIFY2(question.contains("closed unexpectedly"), qPrintable(question));
+    planSetWidget->waitForBackgroundWork();
+    QCOMPARE(planSetWidget->getJob().worksheet.job.client, QString("Keystone Builders"));
+    QCOMPARE(planSetWidget->getPlanSet().getFileCount(), size_t(2));
+    QVERIFY(planSetWidget->hasUnsavedChangesOfUser());
+
+    // The undo does not go back to the job, which was replaced
+    QVERIFY(!planSetWidget->canUndo());
+
+    // The restored job is kept in the copy of this window only
+    window->updateJobRecovery();
+    QVERIFY(pdfviewer::PDFJobRecovery(recoveryDirectory).getItems().empty());
+    QCOMPARE(QDir(recoveryDirectory).entryList({ "*.json" }).size(), 1);
 }
 
 void EstimatorTest::jobChangedByEditor()
