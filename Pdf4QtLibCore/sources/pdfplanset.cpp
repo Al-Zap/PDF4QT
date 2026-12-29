@@ -49,6 +49,7 @@
 #include <QRegularExpression>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <map>
 #include <set>
@@ -204,6 +205,18 @@ public:
     /// Returns the key of a name of a property (case and spaces ignored)
     static QString getNameKey(const QString& name) { return name.simplified().remove(QChar(' ')).toCaseFolded(); }
 
+    /// Bases of the assemblies, which can be picked for a takeoff label, with their keys in the set file
+    static constexpr std::array<std::pair<PDFAssemblyBasis, const char*>, 3> LABEL_BASES = { {
+        { PDFAssemblyBasis::Count, "count" },
+        { PDFAssemblyBasis::Length, "length" },
+        { PDFAssemblyBasis::Area, "area" }
+    } };
+
+    static bool isLabelBasis(PDFAssemblyBasis basis)
+    {
+        return std::any_of(LABEL_BASES.cbegin(), LABEL_BASES.cend(), [basis](const auto& item) { return item.first == basis; });
+    }
+
     /// Returns the property of the list with the name, or nullptr
     static PDFTakeoffProperty* findProperty(PDFTakeoffPropertyList& properties, const QString& name)
     {
@@ -215,7 +228,7 @@ public:
 
 bool PDFPlanSetJob::isEmpty() const
 {
-    return items.empty() && inputs.empty() && worksheet.isEmpty() && extraData.isEmpty();
+    return items.empty() && inputs.empty() && labelAssemblies.empty() && worksheet.isEmpty() && extraData.isEmpty();
 }
 
 const PDFTakeoffItem* PDFPlanSetJob::findItem(const QString& id) const
@@ -301,6 +314,66 @@ void PDFPlanSetJob::applyLabelValues(PDFMarkupsListItems& markups) const
             markup.takeoffProperties = getJobProperties(getLabelKey(markup.getLabel()), markup.takeoffProperties);
         }
     }
+}
+
+void PDFPlanSetJob::setLabelAssembly(const QString& label, PDFAssemblyBasis basis, const QString& assemblyId)
+{
+    const QString key = label.trimmed().toLower();
+    if (!key.isEmpty() && PDFPlanSetJobHelper::isLabelBasis(basis))
+    {
+        labelAssemblies[std::make_pair(key, basis)] = assemblyId;
+    }
+}
+
+void PDFPlanSetJob::applyLabelAssemblies(PDFEstimateLibrary& library) const
+{
+    for (const auto& [key, assemblyId] : labelAssemblies)
+    {
+        const PDFAssembly* assembly = library.findAssembly(assemblyId);
+        if (assemblyId.isEmpty() || (assembly && assembly->basis == key.second))
+        {
+            library.setAliasAssembly(key.first, key.second, assemblyId);
+        }
+    }
+}
+
+std::vector<PDFEstimateLine> PDFPlanSetJob::getUnconfirmedPrices(const PDFEstimate& estimate, const PDFEstimateLibrary& library, const PDFMarkupsListItems& markups) const
+{
+    // Labels, which are not priced by the assembly of their takeoff item only
+    std::set<QString> labels;
+    for (const PDFMarkupsListItem& markup : markups)
+    {
+        if (PDFEstimator::isPriced(markup) && (markup.takeoffAssemblyId.isEmpty() || !library.findAssembly(markup.takeoffAssemblyId)))
+        {
+            labels.insert(markup.getLabel().trimmed().toLower());
+        }
+    }
+
+    std::vector<PDFEstimateLine> result;
+    std::set<std::pair<QString, PDFAssemblyBasis>> usedKeys;
+    for (const PDFWorksheetRow& row : worksheet.calculate(estimate).rows)
+    {
+        if (row.excluded || row.estimateLineIndex < 0 || size_t(row.estimateLineIndex) >= estimate.lines.size())
+        {
+            continue;
+        }
+
+        const PDFEstimateLine& line = estimate.lines[row.estimateLineIndex];
+        const PDFAssembly* assembly = library.findAssembly(line.assemblyId);
+        if (!assembly || !assembly->hasAlias(line.takeoffLabel) || !PDFPlanSetJobHelper::isLabelBasis(assembly->basis))
+        {
+            continue;
+        }
+
+        const auto key = std::make_pair(line.takeoffLabel.trimmed().toLower(), assembly->basis);
+        auto it = labelAssemblies.find(key);
+        const bool isConfirmed = it != labelAssemblies.cend() && it->second == assembly->id;
+        if (!isConfirmed && labels.count(key.first) && usedKeys.insert(key).second)
+        {
+            result.push_back(line);
+        }
+    }
+    return result;
 }
 
 PDFTakeoffPropertyList PDFPlanSetJob::getJobProperties(const QString& itemId, const PDFTakeoffPropertyList& itemProperties) const
@@ -599,6 +672,30 @@ QJsonObject PDFPlanSetJob::toJson() const
         object.remove(QStringLiteral("inputs"));
     }
 
+    QJsonArray labelsArray;
+    for (const auto& [key, assemblyId] : labelAssemblies)
+    {
+        for (const auto& [basis, basisKey] : PDFPlanSetJobHelper::LABEL_BASES)
+        {
+            if (basis == key.second)
+            {
+                QJsonObject labelObject;
+                labelObject.insert(QStringLiteral("label"), key.first);
+                labelObject.insert(QStringLiteral("basis"), QLatin1String(basisKey));
+                labelObject.insert(QStringLiteral("assembly"), assemblyId);
+                labelsArray.append(labelObject);
+            }
+        }
+    }
+    if (!labelsArray.isEmpty())
+    {
+        object.insert(QStringLiteral("labelAssemblies"), labelsArray);
+    }
+    else
+    {
+        object.remove(QStringLiteral("labelAssemblies"));
+    }
+
     if (!worksheet.isEmpty())
     {
         object.insert(QStringLiteral("worksheet"), QJsonDocument::fromJson(worksheet.toJson()).object());
@@ -635,6 +732,19 @@ PDFPlanSetJob PDFPlanSetJob::fromJson(const QJsonObject& object)
         job.setInputs(it.key(), itemInputs);
     }
 
+    for (const QJsonValue& value : object.value(QStringLiteral("labelAssemblies")).toArray())
+    {
+        const QJsonObject labelObject = value.toObject();
+        const QString basisKey = labelObject.value(QStringLiteral("basis")).toString();
+        for (const auto& [basis, key] : PDFPlanSetJobHelper::LABEL_BASES)
+        {
+            if (basisKey == QLatin1String(key))
+            {
+                job.setLabelAssembly(labelObject.value(QStringLiteral("label")).toString(), basis, labelObject.value(QStringLiteral("assembly")).toString());
+            }
+        }
+    }
+
     const QJsonValue worksheetValue = object.value(QStringLiteral("worksheet"));
     if (worksheetValue.isObject())
     {
@@ -644,6 +754,7 @@ PDFPlanSetJob PDFPlanSetJob::fromJson(const QJsonObject& object)
     job.extraData = object;
     job.extraData.remove(QStringLiteral("items"));
     job.extraData.remove(QStringLiteral("inputs"));
+    job.extraData.remove(QStringLiteral("labelAssemblies"));
     job.extraData.remove(QStringLiteral("worksheet"));
     return job;
 }
@@ -870,6 +981,29 @@ PDFPlanSet PDFPlanSet::merge(const PDFPlanSet& base, const PDFPlanSet& own, cons
         if (!inputs.empty())
         {
             job.inputs[id] = std::move(inputs);
+        }
+    }
+
+    // Assemblies of the takeoff labels
+    auto getLabelAssembly = [](const PDFPlanSetJob& source, const std::pair<QString, PDFAssemblyBasis>& key)
+    {
+        auto it = source.labelAssemblies.find(key);
+        return it != source.labelAssemblies.cend() ? std::optional<QString>(it->second) : std::nullopt;
+    };
+    std::set<std::pair<QString, PDFAssemblyBasis>> labelKeys;
+    for (const PDFPlanSetJob* source : { &ownJob, &otherJob })
+    {
+        for (const auto& [key, assemblyId] : source->labelAssemblies)
+        {
+            labelKeys.insert(key);
+        }
+    }
+    for (const auto& key : labelKeys)
+    {
+        const std::optional<QString> assemblyId = mergeValue(getLabelAssembly(baseJob, key), getLabelAssembly(ownJob, key), getLabelAssembly(otherJob, key));
+        if (assemblyId)
+        {
+            job.labelAssemblies[key] = *assemblyId;
         }
     }
     result.setJob(job);

@@ -197,6 +197,16 @@ public:
 
     /// Price library and takeoff item library (empty = the default files of the user)
     void setEstimateLibraryFileName(const QString& fileName) { m_estimateLibraryFileName = fileName; }
+
+    /// Returns the price library with the assemblies picked for the takeoff labels in this job
+    /// (see pdf::PDFPlanSetJob::applyLabelAssemblies). It gives the prices of the job, but it
+    /// must not be saved as the price library.
+    pdf::PDFEstimateLibrary getJobPriceLibrary() const;
+
+    /// Returns the takeoff rows priced as on an earlier job and not confirmed for this one
+    /// (see pdf::PDFPlanSetJob::getUnconfirmedPrices)
+    /// \param estimate Estimate of the job
+    std::vector<pdf::PDFEstimateLine> getUnconfirmedPrices(const pdf::PDFEstimate& estimate) const;
     void setTakeoffItemLibraryFileName(const QString& fileName) { m_takeoffItemLibraryFileName = fileName; }
 
     /// Estimate of all files of the set (by spaces, the same as the estimate worksheet uses)

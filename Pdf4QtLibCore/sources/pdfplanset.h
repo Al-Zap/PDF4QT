@@ -68,6 +68,8 @@ using PDFPlanSetFiles = std::vector<PDFPlanSetFile>;
 ///    older version of the item,
 ///  - job values of the properties of the items (depth of the trench, labor factor
 ///    of the job); the own values of a markup still win over them,
+///  - assemblies pricing the takeoff labels (fixture types such as SL1, which are other
+///    fixtures on other jobs) - picked or confirmed by the user for this job,
 ///  - estimate worksheet of the whole job (extra lines, quantities and unit costs of
 ///    the job, alternates, markups, the bid summary and the proposal).
 /// It is stored in the entry "job" of the set file. Entries of the job, which this
@@ -76,6 +78,7 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFPlanSetJob
 {
     PDFTakeoffItemList items;                               ///< Takeoff items of the job
     std::map<QString, PDFTakeoffPropertyList> inputs;       ///< Job values of the properties, by the id of the item
+    std::map<std::pair<QString, PDFAssemblyBasis>, QString> labelAssemblies; ///< Id of the assembly pricing the takeoff label (trimmed, lower case) by the basis; empty id = no price
     PDFEstimateWorksheet worksheet;                         ///< Estimate worksheet of the job
     QJsonObject extraData;                                  ///< Entries of the job not known to this class
 
@@ -119,6 +122,30 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFPlanSetJob
     /// Applies the job values of the takeoff labels (see getLabelKey) to the markups
     /// without a takeoff item, which have the properties of the item of their assembly
     void applyLabelValues(PDFMarkupsListItems& markups) const;
+
+    /// Sets the assembly, which prices the takeoff label in this job. The price library
+    /// remembers the assemblies of the labels too (PDFAssembly::aliases), but only to
+    /// offer them in the next job, where the same label can be another fixture.
+    /// \param label Takeoff label (fixture type or subject of the markups)
+    /// \param basis Basis of the assembly
+    /// \param assemblyId Assembly, an empty id = the label has no price in this job
+    void setLabelAssembly(const QString& label, PDFAssemblyBasis basis, const QString& assemblyId);
+
+    /// Changes the aliases of the assemblies of the price library to the assemblies of
+    /// this job, see setLabelAssembly. An assembly removed from the library is ignored,
+    /// the label is then priced as the library remembers it. The changed library is only
+    /// for the prices of this job, it must not be saved.
+    void applyLabelAssemblies(PDFEstimateLibrary& library) const;
+
+    /// Returns the takeoff rows priced by an assembly, which the price library remembers
+    /// from an earlier job and which was not confirmed for this job (the first line of
+    /// the estimate of each label and basis). Rows excluded from the bid, rows priced by
+    /// the name of the assembly and rows of the takeoff items linked to an assembly are
+    /// not returned.
+    /// \param estimate Estimate of the job
+    /// \param library Price library with the assemblies of the job, see applyLabelAssemblies
+    /// \param markups Markups of the job
+    std::vector<PDFEstimateLine> getUnconfirmedPrices(const PDFEstimate& estimate, const PDFEstimateLibrary& library, const PDFMarkupsListItems& markups) const;
 
     /// Returns the takeoff items used by the markups (each item once; the item of the
     /// library, if the library has the id, otherwise the item as written in the markups)

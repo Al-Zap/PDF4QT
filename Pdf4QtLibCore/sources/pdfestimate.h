@@ -168,6 +168,9 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFAssembly
     /// Returns true, if the assembly prices the takeoff label (its name or one of its aliases, case ignored)
     bool matchesLabel(const QString& label) const;
 
+    /// Returns true, if the takeoff label is one of the aliases of the assembly (not its name, case ignored)
+    bool hasAlias(const QString& label) const;
+
     /// Returns true, if the quantity of some component is given by a formula, so the price of one unit
     /// depends on the markups
     bool hasFormula() const;
@@ -331,6 +334,15 @@ struct PDF4QTLIBCORESHARED_EXPORT PDFEstimateLibrary
     /// takeoff rows of the label. Returns false, if the assembly is missing or the label
     /// is empty; the label is not added twice.
     bool addAlias(const QString& assemblyId, const QString& label);
+
+    /// Makes the assembly the only one of the basis, which has the takeoff label as an
+    /// alias. The label is only taken from the assemblies, if the id is empty. An
+    /// assembly of the basis named by the label prices the label itself, so no alias is
+    /// added then (the row would be priced twice).
+    /// \param label Takeoff label
+    /// \param basis Basis of the assemblies
+    /// \param assemblyId Assembly of the basis, or an empty id
+    void setAliasAssembly(const QString& label, PDFAssemblyBasis basis, const QString& assemblyId);
 
     /// Returns the price of one unit of the assembly (sum of the components with
     /// their waste; components with a formula are not included, their quantity

@@ -1539,6 +1539,10 @@ void PDFPlanSetWidget::setJob(const pdf::PDFPlanSetJob& job)
     {
         undoText = tr("Takeoff Items");
     }
+    else if (job.labelAssemblies != oldJob.labelAssemblies)
+    {
+        undoText = tr("Prices of the Takeoff");
+    }
     addUndoStep(undoText, before);
     setModified(true);
     rebuildViews();
@@ -1554,7 +1558,19 @@ pdf::PDFMarkupsListItems PDFPlanSetWidget::getPricedMarkups(const pdf::PDFEstima
 
 pdf::PDFEstimate PDFPlanSetWidget::calculateEstimate() const
 {
-    return calculateEstimate(pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName));
+    return calculateEstimate(getJobPriceLibrary());
+}
+
+pdf::PDFEstimateLibrary PDFPlanSetWidget::getJobPriceLibrary() const
+{
+    pdf::PDFEstimateLibrary library = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName);
+    m_planSet.getJob().applyLabelAssemblies(library);
+    return library;
+}
+
+std::vector<pdf::PDFEstimateLine> PDFPlanSetWidget::getUnconfirmedPrices(const pdf::PDFEstimate& estimate) const
+{
+    return m_planSet.getJob().getUnconfirmedPrices(estimate, getJobPriceLibrary(), m_markups);
 }
 
 pdf::PDFEstimate PDFPlanSetWidget::calculateEstimate(const pdf::PDFEstimateLibrary& library) const
@@ -1625,7 +1641,7 @@ int PDFPlanSetWidget::importFileWorksheets()
 
 PDFEstimateWorksheetDialog* PDFPlanSetWidget::createWorksheetDialog()
 {
-    pdf::PDFEstimateLibrary library = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName);
+    pdf::PDFEstimateLibrary library = getJobPriceLibrary();
     pdf::PDFEstimate estimate = calculateEstimate(library);
     pdf::PDFEstimateWorksheet worksheet = m_planSet.getJob().worksheet;
     const pdf::PDFEstimateWorksheet defaultWorksheet = getDefaultWorksheet();
@@ -1821,13 +1837,18 @@ void PDFPlanSetWidget::onExportBidXlsxTriggered()
 pdf::PDFQuoteCheckInputs PDFPlanSetWidget::getQuoteCheckInputs() const
 {
     pdf::PDFQuoteCheckInputs inputs;
-    const pdf::PDFEstimateLibrary library = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName);
+    const pdf::PDFEstimateLibrary library = getJobPriceLibrary();
     const pdf::PDFMarkupsListItems pricedMarkups = getPricedMarkups(library);
     inputs.poleCounts = pdf::PDFPoleCounts::calculate(pricedMarkups);
     inputs.circuitWarnings = pdf::PDFVoltageDrop::getWarnings(pdf::PDFVoltageDrop::sizeCircuits(pricedMarkups, library.wireSizing));
     pdf::PDFQuoteCheck::countPlanReviewClouds(m_markups, &inputs.missingSheets, &inputs.reviewProblems);
     inputs.unscaledMeasurements = pdf::PDFQuoteCheck::countUnscaledMeasurements(m_markups);
     inputs.history = pdf::PDFQuoteHistory::load();
+    for (const pdf::PDFEstimateLine& line : getUnconfirmedPrices(calculateEstimate(library)))
+    {
+        inputs.unconfirmedPrices << line.takeoffLabel.trimmed();
+    }
+    inputs.unconfirmedPrices.removeDuplicates();
     return inputs;
 }
 
@@ -2019,7 +2040,7 @@ void PDFPlanSetWidget::rebuildJob()
     if (m_estimatingEnabled)
     {
         pdf::PDFMarkupsListItems labelMarkups = m_markups;
-        pdf::PDFEstimator::applyAssemblyItemProperties(pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName), pdf::PDFTakeoffItemLibrary::load(m_takeoffItemLibraryFileName), labelMarkups);
+        pdf::PDFEstimator::applyAssemblyItemProperties(getJobPriceLibrary(), pdf::PDFTakeoffItemLibrary::load(m_takeoffItemLibraryFileName), labelMarkups);
 
         struct LabelTotals
         {
@@ -2091,7 +2112,7 @@ void PDFPlanSetWidget::rebuildJob()
         return;
     }
 
-    const pdf::PDFEstimateLibrary library = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName);
+    const pdf::PDFEstimateLibrary library = getJobPriceLibrary();
     QString text;
     if (m_planSet.isEmpty())
     {
