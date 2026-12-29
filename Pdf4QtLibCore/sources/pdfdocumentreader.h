@@ -208,6 +208,11 @@ private:
     /// \param objects Objects of the document (decrypted)
     void repairPageTree(const PDFObject& trailerDictionaryObject, PDFObjectStorage::PDFObjects& objects);
 
+    /// Turns annotations written directly in the arrays of the annotations of the pages into
+    /// objects, because annotations of a page are identified by their references.
+    /// \param objects Objects of the document (decrypted)
+    static void convertDirectAnnotations(PDFObjectStorage::PDFObjects& objects);
+
     /// Attempts to read a damaged PDF document from the specified buffer (byte array). If incorrect
     /// PDF is read, then empty PDF document is returned. No exception is thrown.
     PDFDocument readDamagedDocumentFromBuffer(const QByteArray& buffer);

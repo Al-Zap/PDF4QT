@@ -812,6 +812,13 @@ PDFDocument PDFDocumentReader::readFromBuffer(const QByteArray& buffer)
             repairPageTree(xrefTable.getTrailerDictionary(), objects);
         }
 
+        if (m_permissive)
+        {
+            // Not in the strict mode, which is used to read the objects exactly as they are
+            // in the file (incremental update writes objects, which differ from the original).
+            convertDirectAnnotations(objects);
+        }
+
         PDFObjectStorage storage(std::move(objects), PDFObject(xrefTable.getTrailerDictionary()), qMove(m_securityHandler));
         // Hash of a large file takes a long time (more than a second for hundreds
         // of megabytes), it is computed in the background, so the document can
@@ -1306,6 +1313,81 @@ void PDFDocumentReader::repairPageTree(const PDFObject& trailerDictionaryObject,
     }
 }
 
+void PDFDocumentReader::convertDirectAnnotations(PDFObjectStorage::PDFObjects& objects)
+{
+    const size_t count = objects.size();
+    for (size_t i = 0; i < count; ++i)
+    {
+        if (!objects[i].object.isDictionary())
+        {
+            continue;
+        }
+
+        const PDFObject pageObject = objects[i].object;
+        const PDFDictionary* pageDictionary = pageObject.getDictionary();
+        const PDFObject& type = pageDictionary->get("Type");
+        if (!type.isNull() && !(type.isName() && type.getString() == "Page"))
+        {
+            continue;
+        }
+
+        // Array of the annotations can be a separate object
+        PDFObject annotations = pageDictionary->get("Annots");
+        size_t arrayIndex = 0;
+        if (annotations.isReference())
+        {
+            const PDFObjectReference reference = annotations.getReference();
+            if (reference.objectNumber <= 0 || reference.objectNumber >= PDFInteger(count) ||
+                objects[reference.objectNumber].generation != reference.generation)
+            {
+                continue;
+            }
+
+            arrayIndex = static_cast<size_t>(reference.objectNumber);
+            annotations = objects[arrayIndex].object;
+        }
+
+        if (!annotations.isArray())
+        {
+            continue;
+        }
+
+        const PDFArray* annotationsArray = annotations.getArray();
+        auto isDirectAnnotation = [](const PDFObject& item) { return item.isDictionary() && item.getDictionary()->hasKey("Subtype"); };
+        if (std::none_of(annotationsArray->begin(), annotationsArray->end(), isDirectAnnotation))
+        {
+            continue;
+        }
+
+        PDFArrayBuilder builder;
+        for (size_t itemIndex = 0; itemIndex < annotationsArray->getCount(); ++itemIndex)
+        {
+            const PDFObject& item = annotationsArray->getItem(itemIndex);
+            if (isDirectAnnotation(item))
+            {
+                objects.emplace_back(0, item);
+                builder.appendItem(PDFObject::createReference(PDFObjectReference(PDFInteger(objects.size() - 1), 0)));
+            }
+            else
+            {
+                builder.appendItem(item);
+            }
+        }
+
+        PDFObject convertedAnnotations = PDFObject::createArray(std::move(builder));
+        if (arrayIndex > 0)
+        {
+            objects[arrayIndex].object = qMove(convertedAnnotations);
+        }
+        else
+        {
+            PDFDictionaryBuilder pageBuilder(*pageDictionary);
+            pageBuilder.setEntry(PDFInplaceOrMemoryString("Annots"), qMove(convertedAnnotations));
+            objects[i].object = PDFObject::createDictionary(std::move(pageBuilder));
+        }
+    }
+}
+
 PDFDocument PDFDocumentReader::readDamagedDocumentFromBuffer(const QByteArray& buffer)
 {
     try
@@ -1378,6 +1460,7 @@ PDFDocument PDFDocumentReader::readDamagedDocumentFromBuffer(const QByteArray& b
         expandDamagedObjectStreams(objects, objectOffsets, !hasTrailerRoot);
         trailerDictionaryObject = findDamagedCatalog(trailerDictionaryObject, objects, objectOffsets);
         repairPageTree(trailerDictionaryObject, objects);
+        convertDirectAnnotations(objects);
 
         // Header is not checked, if the error is found before it is read. The version
         // is written into the header of the saved document, so it must be valid.
