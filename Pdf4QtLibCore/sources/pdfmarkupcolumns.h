@@ -204,6 +204,16 @@ public:
     /// with new ids
     static void merge(PDFMarkupColumns& columns, const PDFMarkupColumns& importedColumns);
 
+    /// Adds the columns of a document, whose pages are going to be copied into the target
+    /// document. The columns of the target document win: a column of the same name is not
+    /// added, the values of the copied markups go to the column of the target document. The
+    /// ids of the columns are unique only in a document, a column with an id used by another
+    /// column of the target document gets a new id, also in the values of the markups.
+    /// Columns of Bluebeam are not merged.
+    /// \param target Target document
+    /// \param source Copied document, the values of its markups are changed
+    static void mergeDocumentColumns(PDFDocumentBuilder* target, PDFDocumentBuilder* source);
+
     /// Returns the path of the file with the default columns of the user (next to the tool chest)
     static QString getDefaultFileName();
 };

@@ -30,6 +30,9 @@
 #include "pdfdocumentreader.h"
 #include "pdfdocumentwriter.h"
 #include "pdfform.h"
+#include "pdfmarkupcolumns.h"
+#include "pdftakeoffitems.h"
+#include "pdftypicalmultipliers.h"
 #include "pdfnumbertreeloader.h"
 #include "pdfoptionalcontent.h"
 
@@ -59,6 +62,8 @@ private slots:
     void insertDocumentKeepsOutlines();
     void insertDocumentInTheMiddleKeepsOutlines();
     void insertDocumentKeepsFormsAndNamedDestinations();
+    void insertDocumentWithSameNames();
+    void insertDocumentKeepsTakeoffData();
     void insertDocumentKeepsLayers_data();
     void insertDocumentKeepsLayers();
     void insertDocumentKeepsDocumentInformation();
@@ -121,6 +126,9 @@ private:
 
     /// Returns the titles of the top level outline items
     static QStringList getTopLevelOutlineTitles(const PDFDocument& document);
+
+    using Entries = std::vector<std::pair<const char*, PDFObject>>;
+    static PDFObject createDictionary(const Entries& entries);
 
     static QByteArray write(const PDFDocument& document);
     static PDFDocument read(const QByteArray& data);
@@ -303,6 +311,16 @@ std::vector<int> PageOrganizerTest::getPageWidths(const PDFDocument& document)
         widths.push_back(qRound(document.getCatalog()->getPage(i)->getMediaBox().width()));
     }
     return widths;
+}
+
+PDFObject PageOrganizerTest::createDictionary(const Entries& entries)
+{
+    PDFDictionaryBuilder dictionary;
+    for (const auto& [key, value] : entries)
+    {
+        dictionary.setEntry(PDFInplaceOrMemoryString(key), PDFObject(value));
+    }
+    return PDFObject::createDictionary(std::move(dictionary));
 }
 
 QByteArray PageOrganizerTest::write(const PDFDocument& document)
@@ -635,6 +653,157 @@ void PageOrganizerTest::insertDocumentKeepsFormsAndNamedDestinations()
     QCOMPARE(getFieldNames(documentWithPart), QStringList({ "fieldA" }));
     QCOMPARE(getNamedDestinationPageWidths(documentWithPart), expectedDestinations);
     QCOMPARE(getPageObjectCount(read(write(documentWithPart))), 3);
+}
+
+void PageOrganizerTest::insertDocumentWithSameNames()
+{
+    // Both documents have the destination "detail" and the attached file "notes.txt". The first
+    // page of each document has links going to its own destinations.
+    auto createLinkedDocument = [](int firstWidth, const QByteArray& notes)
+    {
+        PDFDocumentBuilder builder;
+        std::vector<PDFObjectReference> pages;
+        for (int i = 0; i < 3; ++i)
+        {
+            pages.push_back(builder.appendPage(QRectF(0, 0, firstWidth + 10 * i, 500)));
+        }
+
+        auto addLink = [&](const char* key, PDFObject value)
+        {
+            const PDFObjectReference link = builder.addObject(createDictionary({ { "Type", PDFObject::createName("Annot") }, { "Subtype", PDFObject::createName("Link") }, { key, std::move(value) } }));
+            PDFObjectFactory factory;
+            factory << QRectF(10, 10, 50, 20);
+            builder.mergeTo(link, createDictionary({ { "Rect", factory.takeObject() } }));
+            PDFArrayBuilder annotations;
+            annotations.appendItem(PDFObject::createReference(link));
+            builder.appendTo(pages.front(), createDictionary({ { "Annots", PDFObject::createArray(std::move(annotations)) } }));
+        };
+        addLink("Dest", PDFObject::createString("detail"));
+        addLink("A", createDictionary({ { "S", PDFObject::createName("GoTo") }, { "D", PDFObject::createString("detail") } }));
+        addLink("Dest", PDFObject::createName("old"));
+
+        const PDFObjectReference file = builder.addObject(PDFObject::createStream(PDFStream(PDFDictionaryBuilder(), QByteArray(notes))));
+        const PDFObject specification = createDictionary({ { "Type", PDFObject::createName("Filespec") }, { "F", PDFObject::createString(notes) }, { "EF", createDictionary({ { "F", PDFObject::createReference(file) } }) } });
+        PDFArrayBuilder files;
+        files.appendItem(PDFObject::createString("notes.txt"));
+        files.appendItem(specification);
+        PDFObjectFactory destinations;
+        destinations.beginArray();
+        destinations << WrapString("detail") << PDFDestination::createFit(pages[1]);
+        destinations.endArray();
+        PDFObjectFactory oldDestination;
+        oldDestination << PDFDestination::createFit(pages[2]);
+        const PDFObject names = createDictionary({ { "Dests", createDictionary({ { "Names", destinations.takeObject() } }) }, { "EmbeddedFiles", createDictionary({ { "Names", PDFObject::createArray(std::move(files)) } }) } });
+        builder.mergeTo(builder.getCatalogReference(), createDictionary({ { "Names", names }, { "Dests", createDictionary({ { "old", oldDestination.takeObject() } }) } }));
+        return read(write(builder.build()));
+    };
+
+    // Returns the widths of the pages, to which the links of the page go
+    auto getLinkedWidths = [](const PDFDocument& document, size_t pageIndex)
+    {
+        std::vector<int> widths;
+        for (const PDFObjectReference& reference : document.getCatalog()->getPage(pageIndex)->getAnnotations())
+        {
+            const PDFDictionary* annotation = document.getDictionaryFromObject(document.getObjectByReference(reference));
+            PDFObject destinationObject = annotation->get("Dest");
+            if (const PDFDictionary* action = document.getDictionaryFromObject(annotation->get("A")))
+            {
+                destinationObject = action->get("D");
+            }
+            PDFDestination destination = PDFDestination::parse(&document.getStorage(), destinationObject);
+            if (destination.isNamedDestination())
+            {
+                const PDFDestination* namedDestination = document.getCatalog()->getNamedDestination(destination.getName());
+                destination = namedDestination ? *namedDestination : PDFDestination();
+            }
+            const size_t linkedPageIndex = document.getCatalog()->getPageIndexFromPageReference(destination.getPageReference());
+            widths.push_back(linkedPageIndex != PDFCatalog::INVALID_PAGE_INDEX ? qRound(document.getCatalog()->getPage(linkedPageIndex)->getMediaBox().width()) : -1);
+        }
+        return widths;
+    };
+
+    PDFDocument document = createLinkedDocument(100, "first");
+    const PDFDocument inserted = createLinkedDocument(500, "second");
+    QCOMPARE(getLinkedWidths(document, 0), std::vector<int>({ 110, 110, 120 }));
+    QCOMPARE(getLinkedWidths(inserted, 0), std::vector<int>({ 510, 510, 520 }));
+
+    QVERIFY(PDFPageOrganizer::insertDocument(&document, &inserted, 3));
+    document = read(write(document));
+    QCOMPARE(getPageWidths(document), std::vector<int>({ 100, 110, 120, 500, 510, 520 }));
+    QCOMPARE(getLinkedWidths(document, 0), std::vector<int>({ 110, 110, 120 }));
+    QCOMPARE(getLinkedWidths(document, 3), std::vector<int>({ 510, 510, 520 }));
+
+    // Both attached files are kept
+    std::map<QByteArray, QByteArray> files;
+    for (const auto& [name, specification] : document.getCatalog()->getEmbeddedFiles())
+    {
+        files[name] = specification.getF();
+    }
+    QCOMPARE(files, (std::map<QByteArray, QByteArray>{ { "notes.txt", "first" }, { "notes.txt (2)", "second" } }));
+}
+
+void PageOrganizerTest::insertDocumentKeepsTakeoffData()
+{
+    auto createColumn = [](const QString& id, const QString& name)
+    {
+        PDFMarkupColumn column;
+        column.id = id;
+        column.name = name;
+        column.type = PDFMarkupColumnType::Number;
+        return column;
+    };
+
+    // Creates a document with a markup of a takeoff item with values of the columns
+    auto createTakeoff = [](const QByteArray& itemId, const PDFMarkupColumns& columns, const PDFMarkupColumnSet::Values& values, const std::map<QString, int>& multipliers)
+    {
+        PDFDocumentBuilder builder;
+        const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 600, 600));
+        const PDFObjectReference markup = builder.createAnnotationSquare(page, QRectF(100, 100, 20, 20), 1.0, Qt::blue, Qt::blue, "Estimator", "Item", QString());
+        builder.mergeTo(markup, createDictionary({ { PDFTakeoffItems::TAKEOFF_ITEM_KEY, createDictionary({ { "ID", PDFObject::createString(itemId) }, { "Kind", PDFObject::createName("Count") } }) } }));
+        PDFMarkupColumnSet::setColumns(&builder, columns);
+        for (const auto& [id, value] : values)
+        {
+            PDFMarkupColumnSet::setValue(&builder, markup, id, value);
+        }
+        for (const auto& [id, multiplier] : multipliers)
+        {
+            PDFTypicalMultipliers::setItemMultiplier(&builder, id, id, multiplier);
+        }
+        return read(write(builder.build()));
+    };
+
+    PDFDocument document = createTakeoff("pole", { createColumn("C1", "Depth") }, { { "C1", "24" } }, { { "conduit", 2 } });
+    const PDFDocument inserted = createTakeoff("handhole", { createColumn("C1", "Hours"), createColumn("C2", "Depth") }, { { "C1", "3" }, { "C2", "36" } },
+                                               { { "handhole", 4 }, { "conduit", 5 }, { "pole", 6 } });
+    QVERIFY(PDFPageOrganizer::insertDocument(&document, &inserted, 1));
+    document = read(write(document));
+
+    // Multipliers of the target document win, also of the item used by its markups once
+    const PDFTypicalMultipliers multipliers = PDFTypicalMultipliers::read(&document);
+    QCOMPARE(multipliers.getItemMultiplier("handhole"), 4);
+    QCOMPARE(multipliers.getItemMultiplier("conduit"), 2);
+    QCOMPARE(multipliers.getItemMultiplier("pole"), 1);
+
+    // Columns: Depth is one column, Hours are added with an id not used by Depth
+    const PDFMarkupColumns columns = PDFMarkupColumnSet::getColumns(&document);
+    QCOMPARE(columns.size(), size_t(2));
+    QCOMPARE(columns[0].name, QString("Depth"));
+    QCOMPARE(columns[0].id, QString("C1"));
+    QCOMPARE(columns[1].name, QString("Hours"));
+    QVERIFY(columns[1].id != "C1");
+
+    auto getValues = [&document](size_t pageIndex)
+    {
+        return PDFMarkupColumnSet::getValues(&document.getStorage(), document.getCatalog()->getPage(pageIndex)->getAnnotations().front());
+    };
+    QCOMPARE(getValues(0), (PDFMarkupColumnSet::Values{ { "C1", "24" } }));
+    QCOMPARE(getValues(1), (PDFMarkupColumnSet::Values{ { "C1", "36" }, { columns[1].id, "3" } }));
+
+    // A document without a takeoff gets everything
+    PDFDocument plainDocument = createDocument(1);
+    QVERIFY(PDFPageOrganizer::insertDocument(&plainDocument, &inserted, 1));
+    QCOMPARE(PDFMarkupColumnSet::getColumns(&plainDocument).size(), size_t(2));
+    QCOMPARE(PDFTypicalMultipliers::read(&plainDocument).getItemMultipliers().size(), size_t(3));
 }
 
 PDFDocument PageOrganizerTest::createLayeredDocument(const QString& prefix, bool isIndirect, bool isBaseStateOff, bool hasOrder)
