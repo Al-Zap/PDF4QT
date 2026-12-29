@@ -29,6 +29,7 @@
 
 #include <QWidget>
 #include <QFuture>
+#include <QPointer>
 
 #include <atomic>
 #include <map>
@@ -97,6 +98,25 @@ public:
 
     /// Opens the set file. Returns false and shows the error, if it can't be read.
     bool openPlanSet(const QString& fileName);
+
+    /// Shows a recovered set with changes, which were not saved. Changes saved into the set
+    /// file in the meantime are merged.
+    /// \param planSet Set with the changes
+    /// \param savedPlanSet Set without the changes, as it was in its file
+    void restorePlanSet(const pdf::PDFPlanSet& planSet, const pdf::PDFPlanSet& savedPlanSet);
+
+    /// Returns the set, as it was in its file, when it was read or written here
+    const pdf::PDFPlanSet& getSavedPlanSet() const { return m_savedPlanSet; }
+
+    /// Returns true, if the set or its open job details have changes, which are not saved
+    bool hasUnsavedWork() const;
+
+    /// Returns true, if the changes, which are not saved, were made by the user. A new job of
+    /// more plans is not saved from the start, but nothing was done in it yet.
+    bool hasUnsavedChangesOfUser() const;
+
+    /// Returns the set with the changes typed in the open job details, which are not accepted yet
+    pdf::PDFPlanSet getPlanSetWithOpenJobDetails() const;
 
     /// Saves the set into the file
     bool savePlanSet(const QString& fileName, QString* errorMessage);
@@ -351,8 +371,11 @@ private:
     QAction* m_openInEstimatorAction = nullptr;
     pdf::PDFPlanSet m_planSet;
     pdf::PDFPlanSet m_savedPlanSet;     ///< Set, as it was in its file, when it was read or written here (see mergeSavedChanges)
+    QPointer<PDFEstimateWorksheetDialog> m_worksheetDialog;    ///< Open job details
+    pdf::PDFEstimateWorksheet m_worksheetDialogBase;           ///< Worksheet of the job, when the job details were opened
     QDateTime m_setFileModified;        ///< Time of the last modification of the set file, when it was read or written here
     bool m_modified = false;
+    bool m_isNewJob = false;            ///< New job, which has not been saved yet (not a restored one)
     std::vector<UndoStep> m_undoSteps;
     size_t m_undoIndex = 0;             ///< Count of the steps, which can be undone (the others can be redone)
     QString m_estimateLibraryFileName;

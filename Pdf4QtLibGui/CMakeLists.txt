@@ -43,6 +43,8 @@ add_library(Pdf4QtLibGui SHARED
     pdflastviewkeeper.h
     pdfrecentfilemanager.cpp
     pdfrecentfilemanager.h
+    pdfjobrecovery.cpp
+    pdfjobrecovery.h
     pdfrecoverymanager.cpp
     pdfrecoverymanager.h
     pdfrendertoimagesdialog.cpp
