@@ -134,7 +134,8 @@ private:
     bool isLengthEntryKey(const QKeyEvent* event) const;
 
     /// Distance in pixels, after which the press becomes a drag
-    static constexpr int DRAG_THRESHOLD = 4;
+    static constexpr int DRAG_THRESHOLD = 4;        ///< Drag of the box of an area
+    static constexpr int CLICK_DRAG_THRESHOLD = 8;  ///< A shorter move of the mouse is a click placing a point, not a pan
 
     Mode m_mode;
     QColor m_color;

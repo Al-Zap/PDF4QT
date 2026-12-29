@@ -53,6 +53,17 @@ public:
     /// Returns the kind of the column by the text of its header
     static Column getColumn(const QString& header);
 
+    /// Returns true, if the header is a ratio written the other way round
+    /// ("Min/Avg", "Min/Max"), whose values are lower than one
+    static bool isInvertedRatio(const QString& header);
+
+    /// Returns the limit with one decimal, or with two decimals, if it needs them (0.25)
+    static QString formatLimit(pdf::PDFReal limit);
+
+    /// Returns the ratio of a failed check, with two decimals, if it would
+    /// look the same as the limit with one decimal (4.04:1 > 4.0:1)
+    static QString formatFailedRatio(pdf::PDFReal ratio, pdf::PDFReal limit);
+
     /// Returns the unit written in the text ("fc", "lx" or empty)
     static QString getUnit(const QString& text);
 
@@ -111,6 +122,29 @@ LightingCodeCheckHelper::Column LightingCodeCheckHelper::getColumn(const QString
     }
 
     return Column::Other;
+}
+
+bool LightingCodeCheckHelper::isInvertedRatio(const QString& header)
+{
+    static const QRegularExpression expression(QStringLiteral("(^|[^a-z])min(imum)?[^a-z]*(to[^a-z]+)?(avg|average|ave|mean|max|maximum)([^a-z]|$)"), QRegularExpression::CaseInsensitiveOption);
+    return expression.match(header).hasMatch();
+}
+
+QString LightingCodeCheckHelper::formatLimit(pdf::PDFReal limit)
+{
+    const QString text = QString::number(limit, 'f', 2);
+    return text.endsWith(QChar('0')) ? text.chopped(1) : text;
+}
+
+QString LightingCodeCheckHelper::formatFailedRatio(pdf::PDFReal ratio, pdf::PDFReal limit)
+{
+    const QString text = LightingCodeCheck::formatRatio(ratio);
+    if (std::isfinite(ratio) && text == LightingCodeCheck::formatRatio(limit))
+    {
+        // Rounded up, so a ratio over the limit never looks like the limit
+        return QString("%1:1").arg(std::ceil(ratio * 100.0 - 1e-6) / 100.0, 0, 'f', 2);
+    }
+    return text;
 }
 
 QString LightingCodeCheckHelper::getUnit(const QString& text)
@@ -450,6 +484,12 @@ LightingCalcAreas LightingCodeCheck::readSummaryTable(const FixtureScheduleTable
                 continue;
             }
 
+            // Min/Avg 0.25 is Avg:Min 4:1
+            if ((columns[j] == Column::AverageToMinimum || columns[j] == Column::MaximumToMinimum) && Helper::isInvertedRatio(table[headerRow][j]) && value <= 1.0)
+            {
+                value = Helper::getRatio(1.0, value);
+            }
+
             switch (columns[j])
             {
                 case Column::Average:
@@ -599,7 +639,7 @@ QString LightingCodeCheck::formatRequirement(LightingCriterion criterion, pdf::P
 {
     using Helper = LightingCodeCheckHelper;
 
-    const QString value = isRatio(criterion) ? formatRatio(limit) : QString("%1 %2").arg(limit, 0, 'f', 1).arg(unit);
+    const QString value = isRatio(criterion) ? Helper::formatLimit(limit) + QStringLiteral(":1") : QString("%1 %2").arg(Helper::formatLimit(limit), unit);
     return (isLowerLimit(criterion) ? Helper::tr("%1 at least %2") : Helper::tr("%1 at most %2")).arg(Helper::getShortName(criterion), value);
 }
 
@@ -651,11 +691,11 @@ QString LightingCodeCheck::formatResult(const LightingAreaCheck& check, const QS
         const QString sign = isLowerLimit(item.criterion) ? QStringLiteral("<") : QStringLiteral(">");
         if (isRatio(item.criterion))
         {
-            details << QString("%1 %2 %3 %4").arg(name, formatRatio(item.actual), sign, formatRatio(item.limit));
+            details << QString("%1 %2 %3 %4").arg(name, Helper::formatFailedRatio(item.actual, item.limit), sign, Helper::formatLimit(item.limit) + QStringLiteral(":1"));
         }
         else
         {
-            details << QString("%1 %2 %3 %4 %5").arg(name, QString::number(item.actual, 'f', 2), sign, QString::number(item.limit, 'f', 1), unit);
+            details << QString("%1 %2 %3 %4 %5").arg(name, QString::number(item.actual, 'f', 2), sign, Helper::formatLimit(item.limit), unit);
         }
     }
 
@@ -726,7 +766,7 @@ LightingTable LightingCodeCheck::createTable(const LightingCalcAreas& areas, con
         {
             return QString();
         }
-        const QString value = isRatio(criterion) ? formatRatio(limit) : QString::number(limit, 'f', 1);
+        const QString value = isRatio(criterion) ? Helper::formatLimit(limit) + QStringLiteral(":1") : Helper::formatLimit(limit);
         return (isLowerLimit(criterion) ? Helper::tr("min %1") : Helper::tr("max %1")).arg(value);
     };
 
