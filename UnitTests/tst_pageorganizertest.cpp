@@ -25,6 +25,8 @@
 #include "pdfaction.h"
 #include "pdfoutline.h"
 #include "pdfdocumentbuilder.h"
+#include "pdfdocumentmanipulator.h"
+#include "pdfmeasure.h"
 #include "pdfdocumentreader.h"
 #include "pdfdocumentwriter.h"
 #include "pdfform.h"
@@ -48,6 +50,8 @@ class PageOrganizerTest : public QObject
 
 private slots:
     void rotatePages();
+    void rotatedSheetKeepsScale();
+    void cropOfPageWithShiftedOrigin();
     void deletePages();
     void movePages();
     void movePagesIdentity();
@@ -344,6 +348,67 @@ void PageOrganizerTest::rotatePages()
     const PDFDocument original = document;
     QVERIFY(PDFPageOrganizer::rotatePages(&document, { }, true));
     QVERIFY(document == original);
+}
+
+void PageOrganizerTest::rotatedSheetKeepsScale()
+{
+    // Sheet 1728 x 2592 rotated by 270 degrees, Bluebeam writes the viewport of
+    // the drawing in the displayed orientation
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 1728, 2592));
+    builder.setPageRotation(page, PageRotation::Rotate270);
+    QVERIFY(PDFViewport::addViewport(&builder, page, PDFViewport::createViewport(QRectF(0, 0, 2592, 1728), "Drawing", PDFObject(), false)));
+    PDFDocument document = builder.build();
+
+    auto getBoundingBox = [](const PDFDocument& viewportDocument)
+    {
+        const std::vector<PDFViewport> viewports = PDFViewport::parseViewports(&viewportDocument.getStorage(), viewportDocument.getCatalog()->getPage(0));
+        return viewports.size() == 1 ? viewports.front().getBoundingBox() : QRectF();
+    };
+    QCOMPARE(getBoundingBox(document), QRectF(0, 0, 1728, 2592));
+
+    // The viewport covers the sheet in each rotation
+    for (int i = 0; i < 4; ++i)
+    {
+        QVERIFY(PDFPageOrganizer::rotatePages(&document, { 0 }, true));
+        QCOMPARE(getBoundingBox(document), QRectF(0, 0, 1728, 2592));
+    }
+
+    // Rotated by the document manipulator (Page Master)
+    const PDFDocument source = builder.build();
+    PDFDocumentManipulator manipulator;
+    manipulator.addDocument(1, &source);
+    PDFDocumentManipulator::AssembledPages pages = PDFDocumentManipulator::createAllDocumentPages(1, &source);
+    QCOMPARE(pages.size(), size_t(1));
+    pages.front().pageRotation = PageRotation::None;
+    QVERIFY(manipulator.assemble(pages));
+    const PDFDocument assembled = manipulator.takeAssembledDocument();
+    QCOMPARE(assembled.getCatalog()->getPage(0)->getPageRotation(), PageRotation::None);
+    QCOMPARE(getBoundingBox(assembled), QRectF(0, 0, 1728, 2592));
+}
+
+void PageOrganizerTest::cropOfPageWithShiftedOrigin()
+{
+    // The lower left corner of the page is not at the origin
+    const QRectF mediaBox(1000, 2000, 720, 1440);
+    PDFDocumentBuilder builder;
+    builder.appendPage(mediaBox);
+    const PDFDocument document = builder.build();
+
+    PDFDocumentManipulator manipulator;
+    manipulator.addDocument(1, &document);
+    PDFDocumentManipulator::AssembledPages pages = PDFDocumentManipulator::createAllDocumentPages(1, &document);
+    QCOMPARE(pages.size(), size_t(1));
+    pages.front().sourcePageSize = mediaBox.size() * PDF_POINT_TO_MM;
+    pages.front().cropMarginsMM = QMarginsF(25.4, 50.8, 0.0, 0.0);
+    QVERIFY(manipulator.assemble(pages));
+
+    const PDFDocument assembled = manipulator.takeAssembledDocument();
+    const QRectF cropBox = assembled.getCatalog()->getPage(0)->getCropBox();
+    QVERIFY(qAbs(cropBox.left() - 1072.0) < 0.01);
+    QVERIFY(qAbs(cropBox.right() - 1720.0) < 0.01);
+    QVERIFY(qAbs(cropBox.top() - 2000.0) < 0.01);
+    QVERIFY(qAbs(cropBox.bottom() - 3296.0) < 0.01);
 }
 
 void PageOrganizerTest::deletePages()

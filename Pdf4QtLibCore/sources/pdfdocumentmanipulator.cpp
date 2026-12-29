@@ -22,6 +22,7 @@
 
 #include "pdfdocumentmanipulator.h"
 #include "pdfdocumentbuilder.h"
+#include "pdfmeasure.h"
 #include "pdfoptimizer.h"
 #include "pdfnametreeloader.h"
 #include "pdfnumbertreeloader.h"
@@ -589,7 +590,17 @@ PDFDocumentManipulator::ProcessedPages PDFDocumentManipulator::processPages(PDFD
             throw PDFException(tr("Error occured during page creation."));
         }
 
-        documentBuilder.setPageRotation(processedPage.targetPageReference, processedPage.assembledPage.pageRotation);
+        const PDFPage* sourcePage = nullptr;
+        if (processedPage.assembledPage.isDocumentPage())
+        {
+            auto documentIt = m_documents.find(processedPage.assembledPage.documentIndex);
+            if (documentIt != m_documents.cend() && processedPage.assembledPage.pageIndex < PDFInteger(documentIt->second->getCatalog()->getPageCount()))
+            {
+                sourcePage = documentIt->second->getCatalog()->getPage(processedPage.assembledPage.pageIndex);
+            }
+        }
+
+        std::optional<QRectF> newCropBox;
         if (processedPage.assembledPage.isDocumentPage() &&
             (processedPage.assembledPage.cropMarginsMM.left() > 0.0 ||
              processedPage.assembledPage.cropMarginsMM.top() > 0.0 ||
@@ -609,7 +620,25 @@ PDFDocumentManipulator::ProcessedPages PDFDocumentManipulator::processPages(PDFD
                            cropMargins.bottom() * PDF_MM_TO_POINT,
                            qMax(1.0, unrotatedSourcePageSize.width() - cropMargins.left() - cropMargins.right()) * PDF_MM_TO_POINT,
                            qMax(1.0, unrotatedSourcePageSize.height() - cropMargins.top() - cropMargins.bottom()) * PDF_MM_TO_POINT);
-            documentBuilder.setPageCropBox(processedPage.targetPageReference, cropBox);
+
+            // Lower left corner of the page is not always at the origin
+            if (sourcePage)
+            {
+                cropBox.translate(sourcePage->getMediaBox().normalized().topLeft());
+            }
+            newCropBox = cropBox;
+        }
+
+        if (sourcePage)
+        {
+            PDFViewport::updateViewportsOfChangedPage(&documentBuilder, processedPage.targetPageReference, sourcePage->getCropBox(), sourcePage->getPageRotation(),
+                                                      newCropBox.value_or(sourcePage->getCropBox()), processedPage.assembledPage.pageRotation);
+        }
+
+        documentBuilder.setPageRotation(processedPage.targetPageReference, processedPage.assembledPage.pageRotation);
+        if (newCropBox)
+        {
+            documentBuilder.setPageCropBox(processedPage.targetPageReference, *newCropBox);
         }
     }
 

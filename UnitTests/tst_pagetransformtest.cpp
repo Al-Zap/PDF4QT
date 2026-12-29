@@ -77,6 +77,7 @@ private slots:
     void levelAngle();
     void levelDrawing();
     void levelMovesMarkupsAndViewports();
+    void viewportsOfRotatedSheet();
     void levelRefused();
     void unbalancedContent();
     void flip();
@@ -432,6 +433,60 @@ void PageTransformTest::levelMovesMarkupsAndViewports()
     QVERIFY(qAbs(viewports[0].getBoundingBox().bottom() - expected.bottom()) < 1e-3);
     QVERIFY(viewports[0].getMeasure().isValid());
     QCOMPARE(viewports[0].getMeasure().getScaleRatio(), QString("1 in = 10 ft"));
+}
+
+void PageTransformTest::viewportsOfRotatedSheet()
+{
+    // Sheet 1728 x 2592 rotated by 270 degrees, Bluebeam writes the viewports in the
+    // displayed orientation (2592 x 1728)
+    pdf::PDFDocumentBuilder builder;
+    const pdf::PDFObjectReference pageReference = builder.appendPage(QRectF(0, 0, 1728, 2592));
+    builder.setPageRotation(pageReference, pdf::PageRotation::Rotate270);
+    pdf::PDFViewport::addViewport(&builder, pageReference, pdf::PDFViewport::createViewport(QRectF(QPointF(100, 200), QPointF(2400, 400)), "Strip", createMeasure(), false));
+    const pdf::PDFDocument document = builder.build();
+
+    auto getViewports = [](const pdf::PDFDocument& viewportDocument, size_t pageIndex)
+    {
+        return pdf::PDFViewport::parseViewports(&viewportDocument.getStorage(), viewportDocument.getCatalog()->getPage(pageIndex));
+    };
+
+    // The strip in the user space of the page
+    const QRectF strip(QPointF(200, 192), QPointF(400, 2492));
+    QCOMPARE(getViewports(document, 0).size(), size_t(1));
+    QCOMPARE(getViewports(document, 0).front().getBoundingBox(), strip);
+
+    // Flip on the screen: the strip moves with the drawing and stays on the page
+    for (const pdf::PDFPageTransform::Flip flip : { pdf::PDFPageTransform::Flip::Horizontal, pdf::PDFPageTransform::Flip::Vertical })
+    {
+        const pdf::PDFPageTransform::Result flipped = pdf::PDFPageTransform::flip(&document, 0, flip);
+        QVERIFY2(flipped.isSuccess(), qPrintable(flipped.errorMessage));
+        const QRectF expected = pdf::PDFPageTransform::getFlipMatrix(document.getCatalog()->getPage(0), flip).mapRect(strip);
+        const std::vector<pdf::PDFViewport> viewports = getViewports(*flipped.document, 0);
+        QCOMPARE(viewports.size(), size_t(1));
+        QCOMPARE(viewports.front().getBoundingBox(), expected);
+        QVERIFY(viewports.front().getMeasure().isValid());
+    }
+
+    // The leveled strip reaches out of the page by a bit, it still covers its place
+    const pdf::PDFPageTransform::Result leveled = pdf::PDFPageTransform::level(&document, 0, QPointF(300, 300), QPointF(330, 2300));
+    QVERIFY2(leveled.isSuccess(), qPrintable(leveled.errorMessage));
+    const QPointF center = pdf::PDFPageTransform::getLevelMatrix(document.getCatalog()->getPage(0), leveled.angle).map(strip.center());
+    const std::vector<pdf::PDFViewport> leveledViewports = getViewports(*leveled.document, 0);
+    QCOMPARE(leveledViewports.size(), size_t(1));
+    QVERIFY(leveledViewports.front().getBoundingBox().contains(center));
+
+    // An area of the strip, which is out of the raw box, keeps the scale on the new page
+    const pdf::PDFPageTransform::Result cropped = pdf::PDFPageTransform::cropAsNewPage(&document, 0, QRectF(150, 1000, 300, 200), QString());
+    QVERIFY2(cropped.isSuccess(), qPrintable(cropped.errorMessage));
+    QCOMPARE(cropped.viewportCount, 1);
+    const std::vector<pdf::PDFViewport> croppedViewports = getViewports(*cropped.document, 1);
+    QCOMPARE(croppedViewports.size(), size_t(1));
+    QVERIFY(croppedViewports.front().getBoundingBox().contains(QPointF(300, 1100)));
+
+    // An area out of the strip has no scale
+    const pdf::PDFPageTransform::Result other = pdf::PDFPageTransform::cropAsNewPage(&document, 0, QRectF(1000, 250, 300, 100), QString());
+    QVERIFY2(other.isSuccess(), qPrintable(other.errorMessage));
+    QCOMPARE(other.viewportCount, 0);
 }
 
 void PageTransformTest::levelRefused()
