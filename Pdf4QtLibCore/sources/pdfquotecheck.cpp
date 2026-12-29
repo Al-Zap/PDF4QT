@@ -219,6 +219,11 @@ PDFQuoteCheckIssues PDFQuoteCheck::check(const PDFWorksheetResult& result, const
         add(PDFQuoteCheckIssue::Severity::Warning, PDFTranslationContext::tr("The job details have %n change(s) of lines, which are no longer in the takeoff - look there.", nullptr, int(result.staleOverrides.size())));
     }
 
+    if (!result.changedTakeoffItems.isEmpty())
+    {
+        add(PDFQuoteCheckIssue::Severity::Warning, PDFTranslationContext::tr("The plan has changed since the quantity was typed in the job details, the bid still has the typed quantity: %1.").arg(getList(result.changedTakeoffItems)));
+    }
+
     if (!(result.base.total > 0.0))
     {
         add(PDFQuoteCheckIssue::Severity::Error, PDFTranslationContext::tr("The base bid is zero."));

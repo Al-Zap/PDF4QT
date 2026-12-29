@@ -76,6 +76,7 @@ private slots:
     void sidebarSelectionIsSynchronized();
     void editedDocumentIsSavedAndReopened();
     void printedPageHasComments();
+    void oldUndoLimitIsRaised();
 
 private:
     QTemporaryDir m_settingsDirectory;
@@ -525,6 +526,38 @@ void AnnotationIntegrationTest::printedPageHasComments()
     // Comments hidden on the screen are printed all the same
     proxy->setFeatures(proxy->getFeatures() & ~PDFRenderer::DisplayAnnotations);
     QCOMPARE(print().pixelColor(insideComment).rgb(), QColor(Qt::yellow).rgb());
+}
+
+void AnnotationIntegrationTest::oldUndoLimitIsRaised()
+{
+    const QString fileName = m_settingsDirectory.filePath("undo-settings.ini");
+    const pdfviewer::PDFViewerSettings defaultViewerSettings(nullptr);
+    const int defaultUndoSteps = defaultViewerSettings.getSettings().m_maximumUndoSteps;
+    QVERIFY(defaultUndoSteps >= 50);
+
+    {
+        // Settings of an older version - its default was stored, the redo was chosen by the user
+        QSettings settings(fileName, QSettings::IniFormat);
+        settings.beginGroup("ViewerSettings");
+        settings.setValue("maximumUndoSteps", 5);
+        settings.setValue("maximumRedoSteps", 8);
+        settings.endGroup();
+    }
+
+    QSettings settings(fileName, QSettings::IniFormat);
+    pdfviewer::PDFViewerSettings viewerSettings(nullptr);
+    viewerSettings.readSettings(settings, PDFCMSSettings());
+    QCOMPARE(viewerSettings.getSettings().m_maximumUndoSteps, defaultUndoSteps);
+    QCOMPARE(viewerSettings.getSettings().m_maximumRedoSteps, 8);
+
+    // Five steps chosen in this version stay
+    pdfviewer::PDFViewerSettings::Settings changedSettings = viewerSettings.getSettings();
+    changedSettings.m_maximumUndoSteps = 5;
+    viewerSettings.setSettings(changedSettings);
+    viewerSettings.writeSettings(settings);
+    pdfviewer::PDFViewerSettings secondSettings(nullptr);
+    secondSettings.readSettings(settings, PDFCMSSettings());
+    QCOMPARE(secondSettings.getSettings().m_maximumUndoSteps, 5);
 }
 
 QTEST_MAIN(AnnotationIntegrationTest)

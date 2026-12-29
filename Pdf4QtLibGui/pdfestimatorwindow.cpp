@@ -899,6 +899,7 @@ bool PDFEstimatorMainWindow::createJob(const QStringList& pdfFileNames)
 
     // The list of more plans is a work, which would be lost, a single plan is only opened
     m_importWorksheetsPending = true;
+    m_bidLogPending = false;
     m_planSetWidget->setPlanSet(planSet, planSet.getFileCount() < 2);
     return true;
 }
@@ -911,6 +912,7 @@ bool PDFEstimatorMainWindow::closeJob()
     }
 
     m_importWorksheetsPending = false;
+    m_bidLogPending = false;
     m_planSetWidget->setPlanSet(pdf::PDFPlanSet());
     m_tabWidget->setCurrentIndex(0);
     statusBar()->clearMessage();
@@ -972,6 +974,7 @@ bool PDFEstimatorMainWindow::openFile(const QString& fileName)
     }
 
     m_importWorksheetsPending = false;
+    m_bidLogPending = false;
     if (fileInfo.suffix().compare(pdf::PDFPlanSet::getFileSuffix(), Qt::CaseInsensitive) == 0)
     {
         const bool isOpened = m_planSetWidget->openPlanSet(fileInfo.absoluteFilePath());
@@ -1002,6 +1005,7 @@ bool PDFEstimatorMainWindow::openFile(const QString& fileName)
     pdf::PDFPlanSet planSet;
     planSet.addFile(fileInfo.absoluteFilePath());
     m_importWorksheetsPending = true;
+    m_bidLogPending = false;
     m_planSetWidget->setPlanSet(planSet);
     addRecentFile(fileInfo.absoluteFilePath());
     return true;
@@ -1063,6 +1067,7 @@ bool PDFEstimatorMainWindow::openFiles(const QStringList& fileNames)
     if (!jobFileName.isEmpty())
     {
         m_importWorksheetsPending = false;
+        m_bidLogPending = false;
         const bool isOpened = m_planSetWidget->openPlanSet(jobFileName);
         if (isOpened)
         {
@@ -1073,6 +1078,7 @@ bool PDFEstimatorMainWindow::openFiles(const QStringList& fileNames)
 
     // The list of more plans is a work, which would be lost, a single plan is only opened
     m_importWorksheetsPending = true;
+    m_bidLogPending = false;
     m_planSetWidget->setPlanSet(planSet, planSet.getFileCount() < 2);
     return true;
 }
@@ -1330,17 +1336,19 @@ bool PDFEstimatorMainWindow::saveJob(bool saveAs)
         {
             const QFileInfo firstFile(planSet.getFiles().front().fileName);
             defaultFileName = firstFile.dir().filePath(firstFile.completeBaseName() + QStringLiteral(".") + pdf::PDFPlanSet::getFileSuffix());
+
+            // A new job does not offer to replace another job of the same plan
+            for (int i = 2; QFileInfo::exists(defaultFileName); ++i)
+            {
+                defaultFileName = firstFile.dir().filePath(QStringLiteral("%1 (%2).%3").arg(firstFile.completeBaseName()).arg(i).arg(pdf::PDFPlanSet::getFileSuffix()));
+            }
         }
 
         fileName = QFileDialog::getSaveFileName(this, tr("Save Job"), defaultFileName, tr("Jobs (plan sets) (*.%1)").arg(pdf::PDFPlanSet::getFileSuffix()));
+        fileName = PDFPlanSetWidget::completeSetFileName(this, tr("Save Job"), fileName);
         if (fileName.isEmpty())
         {
             return false;
-        }
-
-        if (QFileInfo(fileName).suffix().isEmpty())
-        {
-            fileName += QStringLiteral(".") + pdf::PDFPlanSet::getFileSuffix();
         }
     }
 
@@ -1377,7 +1385,11 @@ bool PDFEstimatorMainWindow::recordJobInBidLog()
     const pdf::PDFWorksheetJob job = m_planSetWidget->getJob().worksheet.job;
     const pdf::PDFWorksheetResult bid = m_planSetWidget->calculateBid();
     const QString project = job.projectName.trimmed().isEmpty() ? planSet.getDisplayName() : job.projectName.trimmed();
-    if (!log.recordJob(planSet.getFileName(), project, job.client, pdf::PDFBidLog::parseDate(job.bidDate, QDate::currentDate()), bid.total, QDate::currentDate()))
+
+    // The total without the takeoff of some plans is wrong, the log keeps the last one
+    m_bidLogPending = !bid.unreadFiles.isEmpty();
+    const pdf::PDFReal amount = m_bidLogPending ? qQNaN() : bid.total;
+    if (!log.recordJob(planSet.getFileName(), project, job.client, pdf::PDFBidLog::parseDate(job.bidDate, QDate::currentDate()), amount, QDate::currentDate()))
     {
         return true;
     }
@@ -3157,11 +3169,40 @@ void PDFEstimatorMainWindow::onContentChanged()
     }
     updateWatchedFiles();
     updateTitle();
+
+    if (m_bidLogPending && !m_planSetWidget->isModified() && m_estimate.unreadFiles.isEmpty())
+    {
+        recordJobInBidLog();
+    }
+
+    // A file saved during its reading is read once more
+    checkFilesOnDisk();
+}
+
+void PDFEstimatorMainWindow::changeEvent(QEvent* event)
+{
+    BaseClass::changeEvent(event);
+
+    // The user comes back from the editor. The notification about a saved plan can be lost
+    // on network drives and in synchronized folders, the quote must not have old quantities.
+    if (event->type() == QEvent::ActivationChange && isActiveWindow())
+    {
+        checkFilesOnDisk();
+    }
+}
+
+void PDFEstimatorMainWindow::checkFilesOnDisk()
+{
+    if (!m_reloadTimer->isActive() && m_planSetWidget && m_planSetWidget->hasFilesChangedOnDisk())
+    {
+        m_plansChanged = true;
+        m_reloadTimer->start();
+    }
 }
 
 void PDFEstimatorMainWindow::onFileChanged(const QString& fileName)
 {
-    Q_UNUSED(fileName);
+    m_changedFiles.insert(fileName);
 
     // The editor saves the file (often by writing a new file and renaming it),
     // the file is read again, when the saving is over
@@ -3182,12 +3223,6 @@ void PDFEstimatorMainWindow::reloadJob()
 
 void PDFEstimatorMainWindow::updateWatchedFiles()
 {
-    const QStringList oldFiles = m_fileSystemWatcher->files() + m_fileSystemWatcher->directories();
-    if (!oldFiles.isEmpty())
-    {
-        m_fileSystemWatcher->removePaths(oldFiles);
-    }
-
     QStringList files;
     const QString jobFileName = m_planSetWidget->getPlanSet().getFileName();
     if (!jobFileName.isEmpty() && QFileInfo::exists(jobFileName))
@@ -3210,6 +3245,26 @@ void PDFEstimatorMainWindow::updateWatchedFiles()
         }
     }
 
+    // Files watched already are left alone, a change just made to them would be lost. A
+    // changed file could have been replaced by a new one, which is watched from now on.
+    QStringList removedFiles;
+    for (const QString& watchedFile : m_fileSystemWatcher->files() + m_fileSystemWatcher->directories())
+    {
+        if (!files.contains(watchedFile) || m_changedFiles.count(watchedFile))
+        {
+            removedFiles << watchedFile;
+        }
+        else
+        {
+            files.removeAll(watchedFile);
+        }
+    }
+    m_changedFiles.clear();
+
+    if (!removedFiles.isEmpty())
+    {
+        m_fileSystemWatcher->removePaths(removedFiles);
+    }
     if (!files.isEmpty())
     {
         m_fileSystemWatcher->addPaths(files);

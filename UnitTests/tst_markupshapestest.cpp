@@ -41,6 +41,7 @@
 #include "pdfmeasure.h"
 #include "pdfprogress.h"
 #include "pdfsnapper.h"
+#include "pdftakeoffitems.h"
 #include "pdfwidgetannotation.h"
 #include "pdfwidgettool.h"
 
@@ -83,6 +84,8 @@ private slots:
     void offsetCopies();
     void roundCornersOfMarkups();
     void writtenAndRead();
+    void offsetOfAreaWithCutouts();
+    void conversionRemovesForeignTakeoffItem();
     void traceLine();
 
     void controllerOffset();
@@ -1311,6 +1314,68 @@ void MarkupShapesTest::realDocument()
                              .arg(traced ? PDFReal(points) / PDFReal(traced) : 0.0, 0, 'f', 1).arg(longest).arg(traceTime);
         QCOMPARE(traced, samples.size());
     }
+}
+
+void MarkupShapesTest::offsetOfAreaWithCutouts()
+{
+    using Helper = MarkupShapesTestHelper;
+
+    // Area 200 x 200 with a cutout 50 x 50 at its left side
+    const Helper::Sheet sheet = Helper::createSheet();
+    PDFDocumentBuilder builder(&sheet.document);
+    QVERIFY(PDFMarkupShapes::convert(&builder, sheet.polygon, PDFMarkupShapes::Target::AreaMeasurement, &Helper::measurement));
+    const std::vector<QPointF> cutout = { QPointF(410, 450), QPointF(460, 450), QPointF(460, 500), QPointF(410, 500) };
+    QVERIFY(PDFAnnotationManipulator::setCutouts(&builder, sheet.polygon, { cutout }));
+    const PDFDocument document = builder.build();
+    QCOMPARE(Helper::text(&document, sheet.polygon, "Contents"), QString("37500.00 sq ft"));
+
+    // The shrunk area contains only 30 x 50 of the cutout
+    PDFDocumentBuilder copyBuilder(&document);
+    const std::vector<PDFObjectReference> copies = PDFMarkupShapes::createOffsetCopies(&copyBuilder, sheet.polygon, 30.0, PDFMarkupShapes::OffsetSide::Right);
+    QCOMPARE(copies.size(), size_t(1));
+    const PDFDocument copyDocument = copyBuilder.build();
+    QCOMPARE(Helper::text(&copyDocument, copies.front(), "Contents"), QString("18100.00 sq ft"));
+
+    // The cutouts stay, when the area is converted to a polygon and measured again
+    PDFDocumentBuilder plainBuilder(&document);
+    QVERIFY(PDFMarkupShapes::convert(&plainBuilder, sheet.polygon, PDFMarkupShapes::Target::PlainMarkup));
+    const PDFDocument plainDocument = plainBuilder.build();
+    PDFDocumentBuilder areaBuilder(&plainDocument);
+    QVERIFY(PDFMarkupShapes::convert(&areaBuilder, sheet.polygon, PDFMarkupShapes::Target::AreaMeasurement, &Helper::measurement));
+    const PDFDocument areaDocument = areaBuilder.build();
+    const QString areaText = Helper::text(&areaDocument, sheet.polygon, "Contents");
+    QVERIFY2(areaText.startsWith("37500.00 sq ft"), qPrintable(areaText));
+
+    // A polyline has no cutouts
+    PDFDocumentBuilder polylineBuilder(&document);
+    QVERIFY(PDFMarkupShapes::convert(&polylineBuilder, sheet.polygon, PDFMarkupShapes::Target::Polyline));
+    const PDFDocument polylineDocument = polylineBuilder.build();
+    QVERIFY(!Helper::dictionary(&polylineDocument, sheet.polygon)->hasKey(PDFPolygonalGeometryAnnotation::CUTOUTS_KEY));
+}
+
+void MarkupShapesTest::conversionRemovesForeignTakeoffItem()
+{
+    using Helper = MarkupShapesTestHelper;
+
+    const Helper::Sheet sheet = Helper::createSheet();
+    PDFDocumentBuilder builder(&sheet.document);
+    QVERIFY(PDFMarkupShapes::convert(&builder, sheet.polygon, PDFMarkupShapes::Target::AreaMeasurement, &Helper::measurement));
+    const PDFDocument measured = builder.build();
+
+    PDFTakeoffItem item;
+    item.id = "paving";
+    item.name = "Paving";
+    item.kind = PDFTakeoffItemKind::Area;
+    PDFDocumentBuilder itemBuilder(&measured);
+    QCOMPARE(PDFTakeoffItems::assignItem(&itemBuilder, &measured, { sheet.polygon }, item).size(), size_t(1));
+    const PDFDocument document = itemBuilder.build();
+    QVERIFY(PDFTakeoffItems::getAssignment(&document, sheet.polygon).isValid());
+
+    // An open line is not an area of paving
+    PDFDocumentBuilder polylineBuilder(&document);
+    QVERIFY(PDFMarkupShapes::convert(&polylineBuilder, sheet.polygon, PDFMarkupShapes::Target::Polyline));
+    const PDFDocument polylineDocument = polylineBuilder.build();
+    QVERIFY(!PDFTakeoffItems::getAssignment(&polylineDocument, sheet.polygon).isValid());
 }
 
 QTEST_MAIN(MarkupShapesTest)

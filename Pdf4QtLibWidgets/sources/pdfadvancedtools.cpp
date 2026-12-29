@@ -320,6 +320,12 @@ public:
         return referencePoint + QPointF(vector.x() < 0.0 ? -side : side, vector.y() < 0.0 ? -side : side);
     }
 
+    /// Returns true, if the two points are identical (regardless of the zoom of the view)
+    static bool isSamePagePoint(const QPointF& point1, const QPointF& point2)
+    {
+        return QLineF(point1, point2).length() < 1.0e-3;
+    }
+
     /// Returns true, if the two points of the page are at the same place of the screen
     /// (points less than two pixels apart can't be told apart)
     static bool isSamePlace(PDFDrawWidgetProxy* proxy, PDFInteger pageIndex, const QPointF& point1, const QPointF& point2)
@@ -427,7 +433,9 @@ void PDFCreateStickyNoteTool::onPointPicked(PDFInteger pageIndex, QPointF pagePo
     bool ok = false;
     QString text = QInputDialog::getText(getProxy()->getWidget(), tr("Sticky note"), tr("Enter text to be displayed in the sticky note"), QLineEdit::Normal, QString(), &ok);
 
-    if (ok && !text.isEmpty())
+    // The document can be changed (read again from the disk), while the dialog is shown
+    const bool isPageValid = getDocument() && pageIndex >= 0 && pageIndex < PDFInteger(getDocument()->getCatalog()->getPageCount());
+    if (ok && !text.isEmpty() && isPageValid)
     {
         PDFDocumentModifier modifier(getDocument());
 
@@ -474,10 +482,18 @@ void PDFCreateHyperlinkTool::setHighlightMode(const LinkHighlightMode& highlight
 
 void PDFCreateHyperlinkTool::onRectanglePicked(PDFInteger pageIndex, QRectF pageRectangle)
 {
+    if (pageRectangle.isEmpty())
+    {
+        // Two clicks at one place, such a link could not be clicked
+        return;
+    }
+
     bool ok = false;
     QString url = QInputDialog::getText(getProxy()->getWidget(), tr("Hyperlink"), tr("Enter url address of the hyperlink"), QLineEdit::Normal, QString(), &ok);
 
-    if (ok && !url.isEmpty())
+    // The document can be changed (read again from the disk), while the dialog is shown
+    const bool isPageValid = getDocument() && pageIndex >= 0 && pageIndex < PDFInteger(getDocument()->getCatalog()->getPageCount());
+    if (ok && !url.isEmpty() && isPageValid)
     {
         PDFDocumentModifier modifier(getDocument());
 
@@ -1305,7 +1321,7 @@ bool PDFCreateFreeTextTool::eventFilter(QObject* watched, QEvent* event)
             case QEvent::ShortcutOverride:
             {
                 // Keys typed into the editor must not trigger the shortcuts of the main window
-                event->accept();
+                acceptEditorShortcutOverride(static_cast<QKeyEvent*>(event));
                 return false;
             }
 
@@ -1866,10 +1882,12 @@ std::vector<QPointF> PDFCreateLineTypeTool::getShapePoints() const
 {
     std::vector<QPointF> points = m_pickTool->getPickedPoints();
 
-    // Points picked twice at the same place (for example by the double click) do not define anything
-    points.erase(std::unique(points.begin(), points.end(), [this](const QPointF& point1, const QPointF& point2) { return isSamePlace(point1, point2); }), points.end());
+    // A point clicked twice is dropped, when it is picked. Here only identical points are dropped:
+    // the shape can be finished in a view zoomed out, where its small corners are at one pixel.
+    points.erase(std::unique(points.begin(), points.end(), &PDFCreateShapeToolHelper::isSamePagePoint), points.end());
 
-    if ((m_type == Type::Polygon || m_type == Type::CloudPolygon) && points.size() > 1 && isSamePlace(points.front(), points.back()))
+    const bool isPolygon = m_type == Type::Polygon || m_type == Type::CloudPolygon;
+    if (isPolygon && points.size() > 1 && isSamePlace(points.front(), points.back()) && QLineF(points.front(), points.back()).length() < 2.0)
     {
         // The shape closed by a click on its first corner
         points.pop_back();
@@ -1948,8 +1966,7 @@ bool PDFCreateLineTypeTool::getCursorPoint(QPointF& point) const
     }
 
     QPointF cursorPagePoint;
-    PDFInteger cursorPageIndex = -1;
-    if (!m_pickTool->getSnappedPagePoint(cursorPageIndex, cursorPagePoint) || cursorPageIndex != pageIndex)
+    if (!m_pickTool->getCursorPagePoint(pageIndex, cursorPagePoint))
     {
         return false;
     }
@@ -2058,7 +2075,6 @@ void PDFCreateLineTypeTool::updateAngleLock(Qt::KeyboardModifiers modifiers)
 
 void PDFCreateLineTypeTool::onPointPicked(PDFInteger pageIndex, QPointF pagePoint)
 {
-    Q_UNUSED(pageIndex);
     Q_UNUSED(pagePoint);
 
     const bool isAngleLocked = m_pickTool->getLastPickModifiers().testFlag(Qt::ShiftModifier);
@@ -2066,8 +2082,8 @@ void PDFCreateLineTypeTool::onPointPicked(PDFInteger pageIndex, QPointF pagePoin
 
     if (count >= 2 && m_isTypedPointPlaced)
     {
-        // The point placed by a typed length is final
-        if (isSamePlace(m_pickTool->getPickedPoints()[count - 2], m_pickTool->getPickedPoints().back()))
+        // The point placed by a typed length is final (also a length, which is short on the screen)
+        if (PDFCreateShapeToolHelper::isSamePagePoint(m_pickTool->getPickedPoints()[count - 2], m_pickTool->getPickedPoints().back()))
         {
             m_pickTool->removeLastPickedPoint();
             return;
@@ -2078,6 +2094,15 @@ void PDFCreateLineTypeTool::onPointPicked(PDFInteger pageIndex, QPointF pagePoin
         // The picked point is moved the same way as its preview was (a click
         // with a typed length places the point at the length in its direction)
         const QPointF referencePoint = m_pickTool->getPickedPoints()[count - 2];
+        const bool isLengthTyped = isLengthEntryType() && !m_lengthEntry.isEmpty();
+        if (isLengthTyped && !m_lengthEntry.isValid(pageIndex, referencePoint))
+        {
+            // The typed text stays, so it can be corrected
+            Q_EMIT messageDisplayRequest(tr("'%1' is not a length.").arg(m_lengthEntry.getLengthText()), 4000);
+            m_pickTool->removeLastPickedPoint();
+            return;
+        }
+
         const QPointF point = getConstrainedPoint(referencePoint, m_pickTool->getPickedPoints().back(), isAngleLocked);
         m_lengthEntry.clear();
         if (point != m_pickTool->getPickedPoints().back())
@@ -2085,12 +2110,17 @@ void PDFCreateLineTypeTool::onPointPicked(PDFInteger pageIndex, QPointF pagePoin
             m_pickTool->replaceLastPickedPoint(point);
         }
 
-        if (isSamePlace(referencePoint, point))
+        if (isLengthTyped ? PDFCreateShapeToolHelper::isSamePagePoint(referencePoint, point) : isSamePlace(referencePoint, point))
         {
             // The same place clicked twice is no line and no rectangle, the click is forgotten
             m_pickTool->removeLastPickedPoint();
             return;
         }
+    }
+    else
+    {
+        // Nothing typed for the last shape (also the angle field chosen by Tab) belongs to this one
+        m_lengthEntry.clear();
     }
 
     if ((m_type == Type::Line || m_type == Type::Arrow) && m_pickTool->getPickedPoints().size() == 2)
@@ -4271,8 +4301,10 @@ void PDFDeleteAnnotationTool::mousePressEvent(QWidget* widget, QMouseEvent* even
         {
             m_selectionPageIndex = pageIndex;
             m_selectionStartPoint = pagePoint;
+            m_selectionStartPosition = event->pos();
             m_currentPageIndex = pageIndex;
             m_currentPagePoint = pagePoint;
+            m_currentPosition = event->pos();
             event->accept();
         }
         else
@@ -4296,6 +4328,7 @@ void PDFDeleteAnnotationTool::mouseReleaseEvent(QWidget* widget, QMouseEvent* ev
         if (pageIndex == m_selectionPageIndex)
         {
             m_currentPagePoint = pagePoint;
+            m_currentPosition = event->pos();
             deleteAnnotations(getMarkedAnnotations());
         }
 
@@ -4315,6 +4348,7 @@ void PDFDeleteAnnotationTool::mouseMoveEvent(QWidget* widget, QMouseEvent* event
 
     m_currentPageIndex = pageIndex;
     m_currentPagePoint = pagePoint;
+    m_currentPosition = event->pos();
 
     const std::vector<AnnotationInfo> markedAnnotations = getMarkedAnnotations();
     m_isCursorOverAnnotation = !markedAnnotations.empty();
@@ -4436,6 +4470,17 @@ std::vector<PDFDeleteAnnotationTool::AnnotationInfo> PDFDeleteAnnotationTool::ge
         }
     }
 
+    if (!selectionRectangle.isValid() && result.size() > 1)
+    {
+        // A click deletes one annotation - the one, which a click selects (otherwise the top
+        // one), not everything, whose rectangle is under the cursor (a fixture inside of a
+        // measured area would be deleted with the area)
+        const PDFObjectReference annotation = getProxy()->getWidget()->getAnnotationManager()->getAnnotationAt(m_currentPosition);
+        auto it = std::find_if(result.begin(), result.end(), [annotation](const AnnotationInfo& annotationInfo) { return annotationInfo.annotationReference == annotation; });
+        const AnnotationInfo clickedAnnotation = it != result.end() ? *it : result.back();
+        result = { clickedAnnotation };
+    }
+
     return result;
 }
 
@@ -4472,9 +4517,9 @@ QRectF PDFDeleteAnnotationTool::getSelectionRectangle() const
     // A very small rectangle means, that the user just clicked on an annotation.
     // In that case we do not use the rectangle selection at all, because a click
     // must delete the annotation under the cursor, even if the annotation is
-    // larger than the (almost empty) rectangle.
-    const qreal minimalSize = 2.0;
-    if (rectangle.width() < minimalSize && rectangle.height() < minimalSize)
+    // larger than the (almost empty) rectangle. It is decided on the screen, because
+    // a pixel is many points of the page in a zoomed out view.
+    if ((m_currentPosition - m_selectionStartPosition).manhattanLength() < QApplication::startDragDistance())
     {
         return QRectF();
     }

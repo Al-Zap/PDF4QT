@@ -110,6 +110,17 @@ public:
     /// files, which can't be read, and files, which are still being read
     QStringList getUnreadFiles() const;
 
+    /// Returns true, if the set file or a plan file, which was read from the disk, was
+    /// changed there since then (also when it was removed or put back). The notification
+    /// about the change can be lost on network drives and in synchronized folders.
+    bool hasFilesChangedOnDisk() const;
+
+    /// Adds the suffix of the set files to the name typed by the user in a save dialog. The
+    /// dialog asked before a file is overwritten only for the typed name, so the user is
+    /// asked here, if the file with the suffix exists. Returns an empty name, if the user
+    /// does not want to overwrite it.
+    static QString completeSetFileName(QWidget* parent, const QString& title, const QString& fileName);
+
     /// Adds the files to the set (files already in the set are skipped), returns count of the added files
     int addFiles(const QStringList& fileNames);
 
@@ -311,6 +322,7 @@ private:
     void onExportReportTriggered();
     void onFindTriggered();
     void onRefreshFinished();
+    static bool isFileChangedOnDisk(const QString& fileName, const pdf::PDFPlanSetFileContent& content);
     void alignContents();
     void onFindResultsReady(quint64 generation, pdf::PDFPlanSetFindResults results, int filesDone);
     void onItemActivated(QTreeWidgetItem* item);
@@ -339,6 +351,7 @@ private:
     QAction* m_openInEstimatorAction = nullptr;
     pdf::PDFPlanSet m_planSet;
     pdf::PDFPlanSet m_savedPlanSet;     ///< Set, as it was in its file, when it was read or written here (see mergeSavedChanges)
+    QDateTime m_setFileModified;        ///< Time of the last modification of the set file, when it was read or written here
     bool m_modified = false;
     std::vector<UndoStep> m_undoSteps;
     size_t m_undoIndex = 0;             ///< Count of the steps, which can be undone (the others can be redone)

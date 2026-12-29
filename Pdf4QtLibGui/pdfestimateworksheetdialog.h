@@ -31,6 +31,7 @@
 #include "pdfquotecheck.h"
 
 #include <array>
+#include <optional>
 #include <set>
 
 class QLabel;
@@ -110,6 +111,11 @@ public:
     QLabel* getMessageLabel() const { return m_messageLabel; }
 
     const pdf::PDFWorksheetResult& getResult() const { return m_result; }
+
+    /// Sets the estimate of the takeoff, which was changed, while the dialog is open. The
+    /// changes made in the dialog stay. A cell being edited is not interrupted, the new
+    /// estimate is shown, when the editing ends.
+    void setEstimate(pdf::PDFEstimate estimate);
 
     QTreeView* getView() const { return m_view; }
     QStandardItemModel* getModel() const { return m_model; }
@@ -191,6 +197,7 @@ private:
     void createSummaryPage(QTabWidget* tabWidget);
 
     void recalculate();
+    void applyPendingEstimate();
     void addUndoState();
     void restoreUndoState(size_t index);
     void updateUndoButtons();
@@ -221,6 +228,7 @@ private:
     static bool parseNumber(const QString& text, pdf::PDFReal& value);
 
     pdf::PDFEstimate m_estimate;
+    std::optional<pdf::PDFEstimate> m_pendingEstimate;  ///< Changed estimate, which waits for the end of the editing of a cell
     pdf::PDFEstimateWorksheet m_worksheet;
     pdf::PDFEstimateWorksheet m_originalWorksheet;  ///< Worksheet as the dialog was opened
     std::vector<pdf::PDFEstimateWorksheet> m_undoStates;    ///< Worksheets without the texts of the job, the first one is the opened one
