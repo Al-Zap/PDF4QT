@@ -1609,7 +1609,7 @@ PDFColorSpacePointer PDFAbstractColorSpace::createColorSpaceImpl(const PDFDictio
                     return PDFICCBasedColorSpace::createICCBasedColorSpace(colorSpaceDictionary, document, iccProfileCache, *streamObject, recursion, usedNames);
                 }
 
-                if (name == COLOR_SPACE_NAME_INDEXED && count == 4)
+                if ((name == COLOR_SPACE_NAME_INDEXED || name == COLOR_SPACE_NAME_ABBREVIATION_INDEXED) && count == 4)
                 {
                     return PDFIndexedColorSpace::createIndexedColorSpace(colorSpaceDictionary, document, iccProfileCache, array, recursion, usedNames);
                 }
@@ -2389,6 +2389,21 @@ size_t PDFIndexedColorSpace::getColorComponentCount() const
     return 1;
 }
 
+std::vector<int> PDFIndexedColorSpace::getColorIndices(const std::vector<PDFReal>& decode, uint64_t maxSample) const
+{
+    const PDFReal maxSampleValue = PDFReal(maxSample);
+    const bool isDecodeUsed = maxSample > 0 && decode.size() == 2 && qMin(decode[0], decode[1]) >= 0.0 && qMax(decode[0], decode[1]) <= maxSampleValue;
+
+    // Values above the last index of the table have the last color
+    std::vector<int> indices(size_t(qMin<uint64_t>(maxSample, MAX_VALUE)) + 1);
+    for (size_t i = 0; i < indices.size(); ++i)
+    {
+        const int index = isDecodeUsed ? qRound(interpolate(PDFReal(i), 0.0, maxSampleValue, decode[0], decode[1])) : int(i);
+        indices[i] = qBound(MIN_VALUE, index, m_maxValue);
+    }
+    return indices;
+}
+
 QImage PDFIndexedColorSpace::getImage(const PDFImageData& imageData,
                                       const PDFImageData& softMask,
                                       const PDFCMS* cms,
@@ -2433,6 +2448,7 @@ QImage PDFIndexedColorSpace::getImage(const PDFImageData& imageData,
                 Q_ASSERT(componentCount == 1);
 
                 const std::vector<std::array<unsigned char, 3>> palette = createRGBPalette();
+                const std::vector<int> colorIndices = getColorIndices(imageData.getDecode(), reader.max());
 
                 for (unsigned int i = 0, rowCount = imageData.getHeight(); i < rowCount; ++i)
                 {
@@ -2448,7 +2464,7 @@ QImage PDFIndexedColorSpace::getImage(const PDFImageData& imageData,
                     for (unsigned int j = 0; j < imageData.getWidth(); ++j)
                     {
                         PDFBitReader::Value index = reader.read();
-                        const int colorIndex = qBound(MIN_VALUE, static_cast<int>(index), m_maxValue);
+                        const int colorIndex = colorIndices[qMin<size_t>(index, colorIndices.size() - 1)];
                         const std::array<unsigned char, 3>& rgb = palette[colorIndex];
 
                         *outputLine++ = rgb[0];
@@ -2476,6 +2492,7 @@ QImage PDFIndexedColorSpace::getImage(const PDFImageData& imageData,
                 Q_ASSERT(componentCount == 1);
 
                 const std::vector<std::array<unsigned char, 3>> palette = createRGBPalette();
+                const std::vector<int> colorIndices = getColorIndices(imageData.getDecode(), reader.max());
 
                 QImage alphaMask = createAlphaMask(softMask);
                 QSize targetSize = getLargerSizeByArea(alphaMask.size(), image.size());
@@ -2494,7 +2511,7 @@ QImage PDFIndexedColorSpace::getImage(const PDFImageData& imageData,
                     for (unsigned int j = 0; j < imageData.getWidth(); ++j)
                     {
                         PDFBitReader::Value index = reader.read();
-                        const int colorIndex = qBound(MIN_VALUE, static_cast<int>(index), m_maxValue);
+                        const int colorIndex = colorIndices[qMin<size_t>(index, colorIndices.size() - 1)];
                         const std::array<unsigned char, 3>& rgb = palette[colorIndex];
 
                         *outputLine++ = rgb[0];
