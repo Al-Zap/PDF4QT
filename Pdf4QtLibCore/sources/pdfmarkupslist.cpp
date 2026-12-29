@@ -90,6 +90,10 @@ public:
     /// Header of a custom column in the exported tables ("Trench Depth (in)")
     static QString getColumnHeader(const PDFMarkupColumn& column);
 
+    /// Returns true, if the criteria of COUNTIFS and SUMIFS can take the texts as equal:
+    /// texts different only in the case of the letters, or two numbers ("1" and "01")
+    static bool isEqualInExcel(const QString& left, const QString& right);
+
     /// Header of the total of a custom column ("Total Trench Volume (cu yd)")
     static QString getTotalHeader(const PDFMarkupColumn& column);
 
@@ -132,6 +136,15 @@ QString PDFMarkupsListItem::getLabel() const
     }
 
     return PDFMarkupsList::getKindName(kind);
+}
+
+bool PDFMarkupsListHelper::isEqualInExcel(const QString& left, const QString& right)
+{
+    // All texts of numbers, dates and fractions are taken as equal, the exact
+    // formula is right also for the different ones
+    static const QRegularExpression numberExpression(QStringLiteral("^(?=.*\\d)[\\s\\d.,:/$%()+\\-eE]+$"));
+    return left.compare(right, Qt::CaseInsensitive) == 0 ||
+           (numberExpression.match(left).hasMatch() && numberExpression.match(right).hasMatch());
 }
 
 PDFMarkupKind PDFMarkupsListHelper::getKind(const PDFObjectStorage* storage, const PDFAnnotation* annotation, const PDFDictionary* dictionary, bool isMeasurement, bool isAngle, bool ignoreTakeoffItem)
@@ -1901,6 +1914,43 @@ PDFXlsxWorkbook PDFMarkupsList::createTakeoffWorkbook(const PDFMarkupsListItems&
         return QString("%1$%2$2:$%2$%3").arg(markups, name).arg(lastMarkupRow);
     };
 
+    // Check columns are written as texts (Yes), their total is the count of the checked markups
+    auto isCheckColumn = [&customColumns](const TakeoffRow& row)
+    {
+        return row.quantity == TakeoffQuantity::Column && (*customColumns)[size_t(row.column)].type == PDFMarkupColumnType::Check;
+    };
+
+    // COUNTIFS / SUMIFS ignore the case of the letters and compare texts of numbers as numbers
+    // ("Conduit" = "CONDUIT", "1" = "01"), so rows and sheets, which differ only in this way,
+    // would have the sum of all of them, each of them. A count is counted from the markups
+    // without a length and an area, other markups of the same label can have them.
+    auto needsExactFormula = [&](const TakeoffRow& row, size_t sheetIndex)
+    {
+        const bool isOtherRowTaken = std::any_of(takeoffRows.cbegin(), takeoffRows.cend(), [&row](const TakeoffRow& other)
+        {
+            if (other == row || other.kind != row.kind || !PDFMarkupsListHelper::isEqualInExcel(other.label, row.label))
+            {
+                return false;
+            }
+
+            switch (row.quantity)
+            {
+                case TakeoffQuantity::Count:
+                    return other.quantity != TakeoffQuantity::Column;
+                case TakeoffQuantity::Column:
+                    return other.label != row.label;
+                default:
+                    return other.quantity == row.quantity && PDFMarkupsListHelper::isEqualInExcel(other.unit, row.unit);
+            }
+        });
+
+        const TakeoffSheet& sheet = sheets[sheetIndex];
+        return isOtherRowTaken || std::any_of(sheets.cbegin(), sheets.cend(), [&sheet](const TakeoffSheet& other)
+        {
+            return other.pageIndex == sheet.pageIndex && other.name != sheet.name && PDFMarkupsListHelper::isEqualInExcel(other.name, sheet.name);
+        });
+    };
+
     // Formula of the quantity of the row on the sheet and its value
     auto createQuantityCell = [&](const TakeoffRow& row, size_t sheetIndex)
     {
@@ -1914,38 +1964,55 @@ PDFXlsxWorkbook PDFMarkupsList::createTakeoffWorkbook(const PDFMarkupsListItems&
         }
         QString formula;
         int style = PDFXlsxWorkbook::StyleNumber;
-        if (hasMultiplier)
+        if (hasMultiplier || needsExactFormula(row, sheetIndex))
         {
             // Quantities of the markups multiplied by their typical multipliers:
-            // SUMPRODUCT of the conditions, the values and the multipliers
-            QString conditions = QString("(%1=%2)*(%3=%4)*(%5=%6)").arg(getRowsRange(MarkupPage)).arg(pageIndex + 1)
+            // SUMPRODUCT of the conditions, the values and the multipliers. The texts
+            // are compared by EXACT, the operator = ignores the case of the letters.
+            QString conditions = QString("(%1=%2)*(%3=%4)*EXACT(%5,%6)").arg(getRowsRange(MarkupPage)).arg(pageIndex + 1)
                                                                  .arg(getRowsRange(MarkupKind), PDFXlsxWorkbook::quoteFormulaText(getKindName(row.kind)))
                                                                  .arg(getRowsRange(MarkupItem), PDFXlsxWorkbook::quoteFormulaText(row.label));
             if (hasSharedPages)
             {
-                conditions = QString("(%1=%2)*%3").arg(getRowsRange(MarkupSheet), PDFXlsxWorkbook::quoteFormulaText(sheets[sheetIndex].name), conditions);
+                conditions = QString("EXACT(%1,%2)*%3").arg(getRowsRange(MarkupSheet), PDFXlsxWorkbook::quoteFormulaText(sheets[sheetIndex].name), conditions);
             }
             QString values;
             switch (row.quantity)
             {
                 case TakeoffQuantity::Count:
+                    conditions += QString("*(%1=\"\")*(%2=\"\")").arg(getRowsRange(MarkupLengthUnit), getRowsRange(MarkupAreaUnit));
                     style = PDFXlsxWorkbook::StyleInteger;
                     break;
                 case TakeoffQuantity::Length:
-                    conditions += QString("*(%1=%2)").arg(getRowsRange(MarkupLengthUnit), PDFXlsxWorkbook::quoteFormulaText(row.unit));
+                    conditions += QString("*EXACT(%1,%2)").arg(getRowsRange(MarkupLengthUnit), PDFXlsxWorkbook::quoteFormulaText(row.unit));
                     values = getRowsRange(MarkupLength);
                     break;
                 case TakeoffQuantity::Area:
-                    conditions += QString("*(%1=%2)").arg(getRowsRange(MarkupAreaUnit), PDFXlsxWorkbook::quoteFormulaText(row.unit));
+                    conditions += QString("*EXACT(%1,%2)").arg(getRowsRange(MarkupAreaUnit), PDFXlsxWorkbook::quoteFormulaText(row.unit));
                     values = getRowsRange(MarkupArea);
                     break;
                 case TakeoffQuantity::Column:
-                    values = getRowsRange(MarkupColumnCount + row.column);
+                    if (isCheckColumn(row))
+                    {
+                        conditions += QString("*(%1=%2)").arg(getRowsRange(MarkupColumnCount + row.column), PDFXlsxWorkbook::quoteFormulaText(PDFTranslationContext::tr("Yes")));
+                    }
+                    else
+                    {
+                        values = getRowsRange(MarkupColumnCount + row.column);
+                    }
                     break;
             }
 
-            formula = values.isEmpty() ? QString("SUMPRODUCT(%1,%2)").arg(conditions, getRowsRange(multiplierColumn))
-                                       : QString("SUMPRODUCT(%1,%2,%3)").arg(conditions, values, getRowsRange(multiplierColumn));
+            QStringList arguments = { conditions };
+            if (!values.isEmpty())
+            {
+                arguments << values;
+            }
+            if (hasMultiplier)
+            {
+                arguments << getRowsRange(multiplierColumn);
+            }
+            formula = QString("SUMPRODUCT(%1)").arg(arguments.join(QChar(',')));
         }
         else switch (row.quantity)
         {
@@ -1960,7 +2027,8 @@ PDFXlsxWorkbook PDFMarkupsList::createTakeoffWorkbook(const PDFMarkupsListItems&
                 formula = QString("SUMIFS(%1,%2,%3,%4)").arg(getColumnRange(MarkupArea), criteria, getColumnRange(MarkupAreaUnit), PDFXlsxWorkbook::getExactCriterion(row.unit));
                 break;
             case TakeoffQuantity::Column:
-                formula = QString("SUMIFS(%1,%2)").arg(getColumnRange(MarkupColumnCount + row.column), criteria);
+                formula = isCheckColumn(row) ? QString("COUNTIFS(%1,%2,%3)").arg(criteria, getColumnRange(MarkupColumnCount + row.column), PDFXlsxWorkbook::getExactCriterion(PDFTranslationContext::tr("Yes")))
+                                             : QString("SUMIFS(%1,%2)").arg(getColumnRange(MarkupColumnCount + row.column), criteria);
                 break;
         }
 

@@ -82,6 +82,7 @@ private slots:
     void widgetEstimate();
     void takeoffWorkbook();
     void takeoffWorkbookNamesOfUnscaledSheets();
+    void takeoffWorkbookSimilarLabels();
     void takeoffWorkbookUpdatesExistingWorkbook();
     void takeoffWorkbookUpdateErrors();
     void widgetExportsTakeoffWorkbook();
@@ -1252,6 +1253,83 @@ void MarkupsListTest::takeoffWorkbook()
     // Empty takeoff is still a valid workbook
     const std::map<QString, XlsxSheet> empty = readWorkbook(PDFMarkupsList::createTakeoffWorkbook({ }, QString()).create());
     QCOMPARE(empty.size(), size_t(2));
+}
+
+void MarkupsListTest::takeoffWorkbookSimilarLabels()
+{
+    // COUNTIFS and SUMIFS ignore the case of the letters and take "1" and "01" as equal,
+    // the totals of such rows would be doubled, when Excel computes them
+    auto createItem = [](const QString& subject, PDFMarkupKind kind, PDFReal length, const QString& unit)
+    {
+        PDFMarkupsListItem item;
+        item.pageIndex = 0;
+        item.sheet = "E-1";
+        item.subject = subject;
+        item.kind = kind;
+        if (length > 0.0)
+        {
+            item.length = length;
+            item.lengthUnit = unit;
+        }
+        return item;
+    };
+
+    PDFMarkupsListItems items;
+    items.push_back(createItem("Conduit", PDFMarkupKind::Length, 100.0, "ft"));
+    items.push_back(createItem("CONDUIT", PDFMarkupKind::Length, 30.0, "ft"));
+    items.push_back(createItem("Curb", PDFMarkupKind::Length, 7.0, "ft"));
+    items.push_back(createItem("Curb", PDFMarkupKind::Length, 5.0, "FT"));
+    items.push_back(createItem("Wire", PDFMarkupKind::Length, 40.0, "ft"));
+    items.push_back(createItem("Trench", PDFMarkupKind::Length, 60.0, "ft"));
+    items.push_back(createItem("Trench", PDFMarkupKind::Length, 0.0, QString()));
+    items.push_back(createItem("1", PDFMarkupKind::Count, 0.0, QString()));
+    items.push_back(createItem("01", PDFMarkupKind::Count, 0.0, QString()));
+    items.push_back(createItem("01", PDFMarkupKind::Count, 0.0, QString()));
+    items.push_back(createItem("LT-1", PDFMarkupKind::Count, 0.0, QString()));
+
+    // Files of a plan set with the names of the sheets different only in the case
+    PDFMarkupsListItem otherSheet = createItem("LT-1", PDFMarkupKind::Count, 0.0, QString());
+    otherSheet.sheet = "e-1";
+    PDFMarkupsListItems setItems = items;
+    setItems.push_back(otherSheet);
+
+    auto getCell = [](const PDFXlsxWorkbook& workbook, const QString& label, const QString& quantity, const QString& unit, size_t column)
+    {
+        for (const PDFXlsxWorkbook::Row& row : workbook.getSheets().front().rows)
+        {
+            if (row.size() > column && row[0].text == label && row[2].text == quantity && row[3].text == unit)
+            {
+                return row[column];
+            }
+        }
+        return PDFXlsxWorkbook::Cell();
+    };
+
+    const PDFXlsxWorkbook workbook = PDFMarkupsList::createTakeoffWorkbook(items, QString());
+    const PDFXlsxWorkbook::Cell conduit = getCell(workbook, "Conduit", "Length", "ft", 4);
+    QCOMPARE(conduit.value, 100.0);
+    QCOMPARE(conduit.text, QString("SUMPRODUCT(('All Markups'!$B$2:$B$12=1)*('All Markups'!$C$2:$C$12=\"Length\")*EXACT('All Markups'!$D$2:$D$12,\"Conduit\")"
+                                   "*EXACT('All Markups'!$H$2:$H$12,\"ft\"),'All Markups'!$G$2:$G$12)"));
+    QCOMPARE(getCell(workbook, "CONDUIT", "Length", "ft", 4).value, 30.0);
+    QVERIFY(getCell(workbook, "CONDUIT", "Length", "ft", 4).text.contains("EXACT('All Markups'!$D$2:$D$12,\"CONDUIT\")"));
+    QCOMPARE(getCell(workbook, "Curb", "Length", "FT", 4).value, 5.0);
+    QVERIFY(getCell(workbook, "Curb", "Length", "FT", 4).text.contains("EXACT('All Markups'!$H$2:$H$12,\"FT\")"));
+    QCOMPARE(getCell(workbook, "01", "Count", "ea", 4).value, 2.0);
+    QVERIFY(getCell(workbook, "01", "Count", "ea", 4).text.contains("EXACT('All Markups'!$D$2:$D$12,\"01\")"));
+    QVERIFY(getCell(workbook, "1", "Count", "ea", 4).text.startsWith("SUMPRODUCT("));
+
+    // A markup without a length does not count the measured ones of its label
+    QCOMPARE(getCell(workbook, "Trench", "Count", "ea", 4).value, 1.0);
+    QVERIFY(getCell(workbook, "Trench", "Count", "ea", 4).text.contains("*('All Markups'!$H$2:$H$12=\"\")*('All Markups'!$J$2:$J$12=\"\")"));
+
+    // Other rows keep the simple formulas
+    QVERIFY(getCell(workbook, "Trench", "Length", "ft", 4).text.startsWith("SUMIFS("));
+    QVERIFY(getCell(workbook, "Wire", "Length", "ft", 4).text.startsWith("SUMIFS("));
+    QVERIFY(getCell(workbook, "LT-1", "Count", "ea", 4).text.startsWith("COUNTIFS("));
+
+    const PDFXlsxWorkbook setWorkbook = PDFMarkupsList::createTakeoffWorkbook(setItems, QString());
+    QVERIFY(getCell(setWorkbook, "LT-1", "Count", "ea", 4).text.contains("EXACT('All Markups'!$A$2:$A$13,\"E-1\")"));
+    QVERIFY(getCell(setWorkbook, "LT-1", "Count", "ea", 5).text.contains("EXACT('All Markups'!$A$2:$A$13,\"e-1\")"));
 }
 
 void MarkupsListTest::takeoffWorkbookNamesOfUnscaledSheets()

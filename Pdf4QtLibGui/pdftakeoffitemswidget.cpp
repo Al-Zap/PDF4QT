@@ -25,6 +25,7 @@
 #include "pdfprogramcontroller.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfestimate.h"
+#include "pdfofficeexporter.h"
 #include "pdfmarkupslist.h"
 #include "pdftakeoffruns.h"
 #include "pdfplacemarkuptool.h"
@@ -2888,8 +2889,11 @@ bool PDFTakeoffItemsWidget::exportLibraryFile(const QString& fileName, QString* 
                     }
                     columnWidths[column] = std::clamp(int(text.size()) + 2, columnWidths[column], 50);
 
+                    // Codes such as 007 or 2E1 stay texts, prices and percents too, because
+                    // Excel would return other values of the item, when it is imported
                     bool isNumber = false;
-                    const double value = text.toDouble(&isNumber);
+                    double value = text.toDouble(&isNumber);
+                    isNumber = isNumber && pdf::PDFTableExport::parseNumber(text, &value, nullptr);
                     if (i == 0)
                     {
                         row.push_back(pdf::PDFXlsxWorkbook::Cell::createText(text, pdf::PDFXlsxWorkbook::StyleBold));
