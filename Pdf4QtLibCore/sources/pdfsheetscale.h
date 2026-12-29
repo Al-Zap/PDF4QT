@@ -132,7 +132,9 @@ public:
     /// Reads the scale notes of a sheet without text (the letters are drawn as lines, as
     /// in plans printed into PDF by a printer driver, or the sheet is a scan) by OCR. The
     /// page is compiled without the large vector paths (lines of the drawing) and the areas
-    /// of \p getRecognizedAreas are rasterized in tiles and recognized horizontally.
+    /// of \p getRecognizedAreas are rasterized in tiles and recognized horizontally. When the
+    /// title block has no scale, its turned text (a title block along the right edge read from
+    /// the bottom to the top or from the top to the bottom) is recognized too.
     /// \param document Document
     /// \param pageIndex Page index
     /// \param engine Prepared OCR engine (PDFOCREngine::prepare was called with \p configuration and \p models)
