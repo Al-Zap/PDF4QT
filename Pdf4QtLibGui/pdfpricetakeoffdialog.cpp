@@ -50,8 +50,8 @@ PDFPriceTakeoffDialog::PDFPriceTakeoffDialog(const pdf::PDFEstimateLibrary& libr
     setObjectName("PDFPriceTakeoffDialog");
 
     m_hintLabel = new QLabel(tr("These takeoff rows have no assembly in the price library, so they add nothing to the estimate. "
-                                    "Pick the assembly that prices each row. The price library remembers the choice, "
-                                    "so rows of the same name are priced in every job."), this);
+                                    "Pick the assembly that prices each row. The price library remembers the choice "
+                                    "and asks you to confirm it when the next job has a row of the same name."), this);
     m_hintLabel->setWordWrap(true);
 
     m_table->setObjectName("priceTakeoffTable");
@@ -208,7 +208,14 @@ void PDFPriceTakeoffDialog::setAssembly(int row, const QString& assemblyId)
 {
     if (QComboBox* comboBox = getComboBox(row))
     {
-        const int index = comboBox->findData(assemblyId);
+        int index = comboBox->findData(assemblyId);
+        const pdf::PDFAssembly* assembly = m_library.findAssembly(assemblyId);
+        if (index < 0 && assembly)
+        {
+            index = comboBox->count();
+            comboBox->addItem(assembly->name, assembly->id);
+            comboBox->setEnabled(true);
+        }
         comboBox->setCurrentIndex(index >= 0 ? index : 0);
     }
 }

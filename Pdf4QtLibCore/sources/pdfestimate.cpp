@@ -941,7 +941,14 @@ bool PDFAssembly::matchesLabel(const QString& label) const
         return true;
     }
 
-    return std::any_of(aliases.cbegin(), aliases.cend(), [&trimmedLabel](const QString& alias) { return alias.trimmed().compare(trimmedLabel, Qt::CaseInsensitive) == 0; });
+    return hasAlias(trimmedLabel);
+}
+
+bool PDFAssembly::hasAlias(const QString& label) const
+{
+    const QString trimmedLabel = label.trimmed();
+    return !trimmedLabel.isEmpty() &&
+           std::any_of(aliases.cbegin(), aliases.cend(), [&trimmedLabel](const QString& alias) { return alias.trimmed().compare(trimmedLabel, Qt::CaseInsensitive) == 0; });
 }
 
 PDFAssembly PDFAssembly::fromJson(const QJsonObject& object)
@@ -1113,6 +1120,35 @@ bool PDFEstimateLibrary::addAlias(const QString& assemblyId, const QString& labe
         it->aliases << trimmedLabel;
     }
     return true;
+}
+
+void PDFEstimateLibrary::setAliasAssembly(const QString& label, PDFAssemblyBasis basis, const QString& assemblyId)
+{
+    const QString trimmedLabel = label.trimmed();
+    bool isAliasNeeded = false;
+    bool hasNamedAssembly = false;
+    for (PDFAssembly& assembly : assemblies)
+    {
+        if (assembly.basis != basis)
+        {
+            continue;
+        }
+
+        if (assembly.id == assemblyId)
+        {
+            isAliasNeeded = true;
+        }
+        else
+        {
+            assembly.aliases.removeIf([&trimmedLabel](const QString& alias) { return alias.trimmed().compare(trimmedLabel, Qt::CaseInsensitive) == 0; });
+        }
+        hasNamedAssembly = hasNamedAssembly || assembly.name.trimmed().compare(trimmedLabel, Qt::CaseInsensitive) == 0;
+    }
+
+    if (isAliasNeeded && !hasNamedAssembly)
+    {
+        addAlias(assemblyId, trimmedLabel);
+    }
 }
 
 PDFReal PDFEstimateLibrary::getUnitPrice(const PDFAssembly& assembly) const
