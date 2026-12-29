@@ -124,6 +124,22 @@ public:
     /// of these files. Returns false, if nothing has been opened.
     bool openFiles(const QStringList& fileNames);
 
+    /// Starts a new job of the PDF files, also when they are in another job already. The user
+    /// is asked to save the current job. Returns false, if the user cancelled it.
+    bool createJob(const QStringList& pdfFileNames);
+
+    /// Closes the job and shows the start page. The user is asked to save the job. Returns
+    /// false, if the user cancelled it.
+    bool closeJob();
+
+    /// Files dropped onto the window: PDF files dropped onto an open job are added to it or
+    /// opened as another job, the user is asked. Other files are opened (see openFiles).
+    void dropFiles(const QStringList& fileNames);
+
+    /// Undo and redo of the changes of the job (see PDFPlanSetWidget::undo)
+    void undo();
+    void redo();
+
     /// Jobs and PDF files opened or saved recently, the newest first
     QStringList getRecentFiles() const;
 
@@ -169,6 +185,17 @@ public:
 
     /// Shows the dialog pricing the takeoff rows without an assembly (PDFPriceTakeoffDialog)
     void priceTakeoffRows();
+
+    /// Opens the price library at the first line of the bid, which needs a better price (its
+    /// quantity can't be calculated, or its price is a placeholder)
+    void fixPrices();
+
+    /// Returns true, if the takeoff row is priced by an assembly picked for its label in the
+    /// dialog of the takeoff rows (an alias of the assembly), so another one can be picked
+    bool canPickOtherAssembly(const pdf::PDFEstimateLine& line) const;
+
+    /// Picks another assembly for a takeoff row priced by a picked assembly
+    void pickOtherAssembly(const pdf::PDFEstimateLine& line);
 
     /// Shows the price library with the import of a price list of a supplier
     void importPriceList();
@@ -287,6 +314,7 @@ public:
     QPushButton* getLoadStarterButton() const { return m_loadStarterButton; }
     QPushButton* getImportPriceListButton() const { return m_importPriceListButton; }
     QPushButton* getPriceRowsButton() const { return m_priceRowsButton; }
+    QPushButton* getGuideEditorButton() const { return m_guideEditorButton; }
 
 protected:
     virtual void closeEvent(QCloseEvent* event) override;
@@ -297,6 +325,10 @@ protected:
 private:
     void createActions();
     void onOpenTriggered();
+    void onNewJobTriggered();
+    void updateActions();
+    void updateUndoActions();
+    void startReadingMessage();
     void onExportEstimateTriggered(bool excel);
     void onContentChanged();
     void onFileChanged(const QString& fileName);
@@ -354,6 +386,9 @@ private:
     QPushButton* m_priceRowsButton = nullptr;
     QPushButton* m_guidePriceLibraryButton = nullptr;
     QPushButton* m_restoreLibraryButton = nullptr;
+    QPushButton* m_guideEditorButton = nullptr;
+    QAction* m_undoAction = nullptr;
+    QAction* m_redoAction = nullptr;
     QFileSystemWatcher* m_fileSystemWatcher = nullptr;
     QTimer* m_reloadTimer = nullptr;
     QString m_estimateLibraryFileName;
@@ -363,6 +398,9 @@ private:
     pdf::PDFEstimate m_bidEstimate;     ///< Estimate without the lines excluded in the job details (what is left to be priced)
     pdf::PDFWorksheetResult m_bidResult; ///< Bid: the estimate with the changes of the job details
     bool m_importWorksheetsPending = false;
+    bool m_plansChanged = false;            ///< A plan was changed on the disk and will be read again
+    bool m_readingMessagePending = false;   ///< The plans are read again, the user is told, when it is done
+    pdf::PDFReal m_totalBeforeReading = 0.0;
 };
 
 }   // namespace pdfviewer
