@@ -59,12 +59,15 @@
 #include <QHBoxLayout>
 #include <QApplication>
 #include <QElapsedTimer>
+#include <QScrollBar>
+#include <QItemSelectionModel>
 #include <QPixmap>
 #include <QIcon>
 #include <QtConcurrent/QtConcurrent>
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <map>
 #include <set>
 
@@ -104,6 +107,106 @@ public:
         tree->setSelectionMode(QAbstractItemView::ExtendedSelection);
         tree->header()->setStretchLastSection(true);
         return tree;
+    }
+
+    /// What the user sees in a tree. The trees are filled again after each change of the job
+    /// and after each saving in the editor, the user stays at the same place in them.
+    struct TreeState
+    {
+        QString currentKey;
+        std::set<QString> selectedKeys;
+        std::set<QString> collapsedKeys;
+        std::set<QString> expandedKeys;
+        int verticalPosition = 0;
+        int horizontalPosition = 0;
+    };
+
+    static TreeState getTreeState(const QTreeWidget* tree)
+    {
+        TreeState state;
+        state.verticalPosition = tree->verticalScrollBar()->value();
+        state.horizontalPosition = tree->horizontalScrollBar()->value();
+        forEachItem(tree, [&](QTreeWidgetItem* item, const QString& key)
+        {
+            if (item == tree->currentItem())
+            {
+                state.currentKey = key;
+            }
+            if (item->isSelected())
+            {
+                state.selectedKeys.insert(key);
+            }
+            if (item->childCount() > 0)
+            {
+                (item->isExpanded() ? state.expandedKeys : state.collapsedKeys).insert(key);
+            }
+        });
+        return state;
+    }
+
+    static void setTreeState(QTreeWidget* tree, const TreeState& state)
+    {
+        QTreeWidgetItem* currentItem = nullptr;
+        std::vector<QTreeWidgetItem*> selectedItems;
+        forEachItem(tree, [&](QTreeWidgetItem* item, const QString& key)
+        {
+            if (!state.currentKey.isEmpty() && key == state.currentKey)
+            {
+                currentItem = item;
+            }
+            if (state.selectedKeys.count(key))
+            {
+                selectedItems.push_back(item);
+            }
+            if (state.expandedKeys.count(key))
+            {
+                item->setExpanded(true);
+            }
+            else if (state.collapsedKeys.count(key))
+            {
+                item->setExpanded(false);
+            }
+        });
+
+        if (currentItem)
+        {
+            tree->setCurrentItem(currentItem, 0, QItemSelectionModel::NoUpdate);
+        }
+        for (QTreeWidgetItem* item : selectedItems)
+        {
+            item->setSelected(true);
+        }
+
+        // The rows are laid out before the scroll bars get their positions
+        tree->doItemsLayout();
+        tree->verticalScrollBar()->setValue(state.verticalPosition);
+        tree->horizontalScrollBar()->setValue(state.horizontalPosition);
+    }
+
+private:
+    /// Calls the function for each item of the tree with a key of the item, which stays the
+    /// same, when the tree is filled again
+    static void forEachItem(const QTreeWidget* tree, const std::function<void(QTreeWidgetItem*, const QString&)>& function)
+    {
+        std::map<QString, int> counts;
+        std::function<void(QTreeWidgetItem*, const QString&)> visit = [&](QTreeWidgetItem* item, const QString& parentKey)
+        {
+            QString key = QStringLiteral("%1/%2|%3|%4").arg(parentKey, item->text(0), item->data(0, PageIndexRole).toString(), item->data(0, AnnotationObjectRole).toString());
+            if (const int count = counts[key]++)
+            {
+                key += QStringLiteral("#%1").arg(count);
+            }
+            function(item, key);
+            for (int i = 0; i < item->childCount(); ++i)
+            {
+                visit(item->child(i), key);
+            }
+        };
+
+        for (int i = 0; i < tree->topLevelItemCount(); ++i)
+        {
+            visit(tree->topLevelItem(i), QString());
+        }
     }
 };
 
@@ -148,40 +251,54 @@ PDFPlanSetWidget::PDFPlanSetWidget(PDFEditorTabWindow* tabWindow, QWidget* paren
     toolBar->setObjectName("planSetToolBar");
     toolBar->setToolButtonStyle(Qt::ToolButtonTextOnly);
 
-    QToolButton* setButton = new QToolButton(toolBar);
-    setButton->setText(tr("Set"));
-    setButton->setPopupMode(QToolButton::InstantPopup);
-    QMenu* setMenu = new QMenu(setButton);
+    QMenu* setMenu = new QMenu(this);
     setMenu->addAction(tr("New Set"), this, &PDFPlanSetWidget::onNewSetTriggered)->setObjectName("actionPlanSetNew");
     setMenu->addAction(tr("Open Set..."), this, &PDFPlanSetWidget::onOpenSetTriggered)->setObjectName("actionPlanSetOpen");
     m_saveAction = setMenu->addAction(tr("Save Set"), this, [this]() { onSaveSetTriggered(false); });
     m_saveAction->setObjectName("actionPlanSetSave");
     setMenu->addAction(tr("Save Set As..."), this, [this]() { onSaveSetTriggered(true); })->setObjectName("actionPlanSetSaveAs");
     setMenu->addSeparator();
-    setMenu->addAction(tr("Rename Set..."), this, [this]()
+    QAction* renameAction = setMenu->addAction(m_tabWindow ? tr("Rename Set...") : tr("Rename Job"), this, [this]()
     {
         bool ok = false;
-        const QString name = QInputDialog::getText(this, tr("Rename Set"), tr("Name of the plan set:"), QLineEdit::Normal, m_planSet.getDisplayName(), &ok);
-        if (ok && name != m_planSet.getName())
+        const QString title = m_tabWindow ? tr("Rename Set") : tr("Rename Job");
+        const QString label = m_tabWindow ? tr("Name of the plan set:") : tr("Name of the job:");
+        const QString name = QInputDialog::getText(this, title, label, QLineEdit::Normal, m_planSet.getDisplayName(), &ok);
+        if (ok && name != m_planSet.getDisplayName())
         {
+            const pdf::PDFPlanSet before = m_planSet;
             m_planSet.setName(name);
+            addUndoStep(tr("Rename"), before);
             setModified(true);
             Q_EMIT titleChanged();
             updateStatus();
         }
-    })->setObjectName("actionPlanSetRename");
-    setButton->setMenu(setMenu);
-    toolBar->addWidget(setButton);
+    });
+    renameAction->setObjectName("actionPlanSetRename");
+    if (m_tabWindow)
+    {
+        QToolButton* setButton = new QToolButton(toolBar);
+        setButton->setText(tr("Set"));
+        setButton->setPopupMode(QToolButton::InstantPopup);
+        setButton->setMenu(setMenu);
+        toolBar->addWidget(setButton);
+    }
+    else
+    {
+        // Outside of the editor (estimator), the jobs are opened and saved by the menu of the window
+        renameAction->setToolTip(tr("Change the name of the job shown in the title and in the reports"));
+        toolBar->addAction(renameAction);
+    }
 
     QAction* addFilesAction = toolBar->addAction(tr("Add Files"), this, &PDFPlanSetWidget::onAddFilesTriggered);
     addFilesAction->setObjectName("actionPlanSetAddFiles");
-    addFilesAction->setToolTip(tr("Add PDF files to the plan set"));
+    addFilesAction->setToolTip(m_tabWindow ? tr("Add PDF files to the plan set") : tr("Add PDF plans to the job"));
     QAction* addFolderAction = toolBar->addAction(tr("Add Folder"), this, &PDFPlanSetWidget::onAddFolderTriggered);
     addFolderAction->setObjectName("actionPlanSetAddFolder");
-    addFolderAction->setToolTip(tr("Add all PDF files of a folder and of its subfolders to the plan set"));
+    addFolderAction->setToolTip(m_tabWindow ? tr("Add all PDF files of a folder and of its subfolders to the plan set") : tr("Add all PDF plans of a folder and of its subfolders to the job"));
     m_removeAction = toolBar->addAction(tr("Remove"), this, &PDFPlanSetWidget::onRemoveFileTriggered);
     m_removeAction->setObjectName("actionPlanSetRemove");
-    m_removeAction->setToolTip(tr("Remove the selected files from the plan set (the files are not deleted)"));
+    m_removeAction->setToolTip(m_tabWindow ? tr("Remove the selected files from the plan set (the files are not deleted)") : tr("Remove the selected plans from the job (the PDF files are not deleted)"));
     QAction* refreshAction = toolBar->addAction(tr("Refresh"), this, &PDFPlanSetWidget::refresh);
     refreshAction->setObjectName("actionPlanSetRefresh");
     refreshAction->setToolTip(tr("Read the sheets and the markups of all files again"));
@@ -193,6 +310,8 @@ PDFPlanSetWidget::PDFPlanSetWidget(PDFEditorTabWindow* tabWindow, QWidget* paren
     QAction* replaceAction = moreMenu->addAction(tr("Replace Sheets from Revisions..."), this, &PDFPlanSetWidget::onReplaceSheetsTriggered);
     replaceAction->setObjectName("actionPlanSetReplaceSheets");
     replaceAction->setToolTip(tr("Replace the sheets of the set by the sheets of new revisions with the same sheet numbers, the markups stay on them"));
+    replaceAction->setVisible(m_tabWindow != nullptr);  // the sheets are replaced in the tabs of the editor
+    moreMenu->setToolTipsVisible(true);
     moreMenu->addSeparator();
     moreMenu->addAction(tr("Takeoff to Excel..."), this, &PDFPlanSetWidget::onExportXlsxTriggered)->setObjectName("actionPlanSetExportXlsx");
     moreMenu->addAction(tr("Markups to CSV..."), this, &PDFPlanSetWidget::onExportCsvTriggered)->setObjectName("actionPlanSetExportCsv");
@@ -220,6 +339,7 @@ PDFPlanSetWidget::PDFPlanSetWidget(PDFEditorTabWindow* tabWindow, QWidget* paren
     // Sheets
     m_sheetsTree = PDFPlanSetWidgetHelper::createTree(m_tabWidget, "planSetSheetsTree", { tr("Sheet"), tr("Markups") });
     m_sheetsTree->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_sheetsTree->setExpandsOnDoubleClick(false);   // a double-click opens the plan
     m_tabWidget->addTab(m_sheetsTree, tr("Sheets"));
 
     // Markups
@@ -262,7 +382,7 @@ PDFPlanSetWidget::PDFPlanSetWidget(PDFEditorTabWindow* tabWindow, QWidget* paren
     QHBoxLayout* findEditLayout = new QHBoxLayout();
     m_findEdit = new QLineEdit(findPage);
     m_findEdit->setObjectName("planSetFindEdit");
-    m_findEdit->setPlaceholderText(tr("Find in all files of the set"));
+    m_findEdit->setPlaceholderText(m_tabWindow ? tr("Find in all files of the set") : tr("Find in all plans of the job"));
     m_findEdit->setClearButtonEnabled(true);
     m_findButton = new QPushButton(tr("Find"), findPage);
     m_findButton->setObjectName("planSetFindButton");
@@ -317,13 +437,21 @@ PDFPlanSetWidget::PDFPlanSetWidget(PDFEditorTabWindow* tabWindow, QWidget* paren
     QAction* removeItemAction = itemsMenu->addAction(tr("Remove from Job"), this, [this]()
     {
         const QString itemId = getSelectedJobItemId();
-        if (!itemId.isEmpty())
+        if (itemId.isEmpty())
         {
-            removeJobItem(itemId);
+            QMessageBox::information(this, tr("Remove from Job"), tr("Select a takeoff item of the job."));
+            return;
         }
+
+        const QString itemName = m_jobTree->currentItem()->text(0);
+        const pdf::PDFPlanSetJob oldJob = getJob();
+        removeJobItem(itemId);
+        m_jobStatusLabel->setText(getJob() == oldJob ? tr("'%1' comes from the markups of the plans, the job has nothing to remove.").arg(itemName)
+                                                     : tr("'%1' and its job values were removed from the job.").arg(itemName));
     });
     removeItemAction->setObjectName("actionPlanSetJobRemoveItem");
     removeItemAction->setToolTip(tr("The item of the job is removed, the markups of the files keep their own copy of the item"));
+    itemsMenu->setToolTipsVisible(true);
     itemsButton->setMenu(itemsMenu);
     jobToolBar->addWidget(itemsButton);
 
@@ -349,6 +477,7 @@ PDFPlanSetWidget::PDFPlanSetWidget(PDFEditorTabWindow* tabWindow, QWidget* paren
     bidMenu->addSeparator();
     bidMenu->addAction(tr("Bid to Excel..."), this, &PDFPlanSetWidget::onExportBidXlsxTriggered)->setObjectName("actionPlanSetJobExportBid");
     bidMenu->addAction(tr("Proposal (PDF)..."), this, &PDFPlanSetWidget::onExportProposalTriggered)->setObjectName("actionPlanSetJobExportProposal");
+    bidMenu->setToolTipsVisible(true);
     bidButton->setMenu(bidMenu);
     m_estimatingActions.push_back(jobToolBar->addWidget(bidButton));
 
@@ -402,14 +531,15 @@ PDFPlanSetWidget::~PDFPlanSetWidget()
     }
 }
 
-void PDFPlanSetWidget::setPlanSet(const pdf::PDFPlanSet& planSet)
+void PDFPlanSetWidget::setPlanSet(const pdf::PDFPlanSet& planSet, bool isSaved)
 {
     stopFind();
     m_planSet = planSet;
-    m_savedPlanSet = planSet;
+    m_savedPlanSet = isSaved ? planSet : pdf::PDFPlanSet();
     m_findResults.clear();
     m_findStatusLabel->clear();
-    setModified(false);
+    clearUndo();
+    setModified(!isSaved);
     Q_EMIT titleChanged();
     refresh();
 }
@@ -513,6 +643,7 @@ QStringList PDFPlanSetWidget::getUnreadFiles() const
 
 int PDFPlanSetWidget::addFiles(const QStringList& fileNames)
 {
+    const pdf::PDFPlanSet before = m_planSet;
     int count = 0;
     for (const QString& fileName : fileNames)
     {
@@ -524,6 +655,7 @@ int PDFPlanSetWidget::addFiles(const QStringList& fileNames)
 
     if (count > 0)
     {
+        addUndoStep(tr("Add Files"), before);
         setModified(true);
         refresh();
     }
@@ -532,9 +664,11 @@ int PDFPlanSetWidget::addFiles(const QStringList& fileNames)
 
 int PDFPlanSetWidget::addFolder(const QString& directory)
 {
+    const pdf::PDFPlanSet before = m_planSet;
     const int count = m_planSet.addFolder(directory, true);
     if (count > 0)
     {
+        addUndoStep(tr("Add Folder"), before);
         setModified(true);
         refresh();
     }
@@ -863,6 +997,64 @@ void PDFPlanSetWidget::setModified(bool modified)
     }
 }
 
+void PDFPlanSetWidget::addUndoStep(const QString& text, const pdf::PDFPlanSet& before)
+{
+    m_undoSteps.resize(m_undoIndex);
+    m_undoSteps.push_back(UndoStep{ text, before, m_planSet });
+    if (m_undoSteps.size() > MAX_UNDO_STEPS)
+    {
+        m_undoSteps.erase(m_undoSteps.begin());
+    }
+    m_undoIndex = m_undoSteps.size();
+    Q_EMIT undoChanged();
+}
+
+void PDFPlanSetWidget::clearUndo()
+{
+    m_undoSteps.clear();
+    m_undoIndex = 0;
+    Q_EMIT undoChanged();
+}
+
+void PDFPlanSetWidget::undo()
+{
+    if (canUndo())
+    {
+        const UndoStep step = m_undoSteps[--m_undoIndex];
+        applyUndoStep(step.after, step.before);
+    }
+}
+
+void PDFPlanSetWidget::redo()
+{
+    if (canRedo())
+    {
+        const UndoStep step = m_undoSteps[m_undoIndex++];
+        applyUndoStep(step.before, step.after);
+    }
+}
+
+void PDFPlanSetWidget::applyUndoStep(const pdf::PDFPlanSet& from, const pdf::PDFPlanSet& to)
+{
+    // The set could have been changed by the other program or saved under another name after
+    // the step, so only the difference of the step is taken back
+    const pdf::PDFPlanSetFiles oldFiles = m_planSet.getFiles();
+    m_planSet = m_planSet == from ? to : pdf::PDFPlanSet::merge(from, m_planSet, to);
+
+    setModified(!(m_planSet == m_savedPlanSet));
+    Q_EMIT titleChanged();
+    Q_EMIT undoChanged();
+
+    if (m_planSet.getFiles() == oldFiles)
+    {
+        rebuildViews();
+    }
+    else
+    {
+        refresh();
+    }
+}
+
 pdf::PDFDocument* PDFPlanSetWidget::getOpenDocument(const QString& fileName) const
 {
     if (PDFEditorMainWindow* editor = m_tabWindow ? m_tabWindow->findEditorOfFile(fileName) : nullptr)
@@ -901,6 +1093,7 @@ void PDFPlanSetWidget::rebuildSheets()
         QTreeWidgetItem* item = m_sheetsTree->topLevelItem(i);
         expanded[item->toolTip(0)] = item->isExpanded();
     }
+    const PDFPlanSetWidgetHelper::TreeState treeState = PDFPlanSetWidgetHelper::getTreeState(m_sheetsTree);
 
     std::map<std::pair<int, pdf::PDFInteger>, int> markupCounts;
     for (size_t i = 0; i < m_markups.size() && i < m_markupFileIndices.size(); ++i)
@@ -968,6 +1161,7 @@ void PDFPlanSetWidget::rebuildSheets()
     }
 
     m_sheetsTree->resizeColumnToContents(0);
+    PDFPlanSetWidgetHelper::setTreeState(m_sheetsTree, treeState);
 }
 
 void PDFPlanSetWidget::rebuildMarkups()
@@ -981,6 +1175,7 @@ void PDFPlanSetWidget::rebuildMarkups()
                                                                  pdf::PDFMarkupsList::ColumnAuthor,
                                                                  pdf::PDFMarkupsList::ColumnContents };
 
+    const PDFPlanSetWidgetHelper::TreeState treeState = PDFPlanSetWidgetHelper::getTreeState(m_markupsTree);
     m_markupsTree->setSortingEnabled(false);
     m_markupsTree->clear();
 
@@ -1007,6 +1202,7 @@ void PDFPlanSetWidget::rebuildMarkups()
 
     m_markupsTree->addTopLevelItems(items);
     m_markupsTree->setSortingEnabled(true);
+    PDFPlanSetWidgetHelper::setTreeState(m_markupsTree, treeState);
 }
 
 void PDFPlanSetWidget::rebuildCounts()
@@ -1040,6 +1236,7 @@ void PDFPlanSetWidget::rebuildCounts()
     }
     std::sort(types.begin(), types.end(), &pdf::PDFStringUtils::isNaturallyLess);
 
+    const PDFPlanSetWidgetHelper::TreeState treeState = PDFPlanSetWidgetHelper::getTreeState(m_countsTree);
     m_countsTree->clear();
     int total = 0;
     for (const QString& type : types)
@@ -1066,7 +1263,7 @@ void PDFPlanSetWidget::rebuildCounts()
 
     if (!types.empty())
     {
-        QTreeWidgetItem* totalItem = new QTreeWidgetItem(m_countsTree, { tr("Total of the set"), QString::number(total) });
+        QTreeWidgetItem* totalItem = new QTreeWidgetItem(m_countsTree, { m_tabWindow ? tr("Total of the set") : tr("Total of the job"), QString::number(total) });
         QFont font = totalItem->font(0);
         font.setBold(true);
         totalItem->setFont(0, font);
@@ -1074,6 +1271,7 @@ void PDFPlanSetWidget::rebuildCounts()
     }
 
     m_countsTree->resizeColumnToContents(0);
+    PDFPlanSetWidgetHelper::setTreeState(m_countsTree, treeState);
 }
 
 void PDFPlanSetWidget::rebuildTakeoff()
@@ -1101,6 +1299,7 @@ void PDFPlanSetWidget::rebuildTakeoff()
 
 void PDFPlanSetWidget::rebuildFindResults()
 {
+    const PDFPlanSetWidgetHelper::TreeState treeState = PDFPlanSetWidgetHelper::getTreeState(m_findTree);
     m_findTree->clear();
 
     QList<QTreeWidgetItem*> items;
@@ -1124,6 +1323,7 @@ void PDFPlanSetWidget::rebuildFindResults()
     }
 
     m_findTree->addTopLevelItems(items);
+    PDFPlanSetWidgetHelper::setTreeState(m_findTree, treeState);
 }
 
 void PDFPlanSetWidget::updateStatus()
@@ -1148,11 +1348,15 @@ void PDFPlanSetWidget::updateStatus()
     QString status;
     if (m_planSet.isEmpty())
     {
-        status = tr("Add PDF files or a folder of PDF files. All files of the set have one sheet list, one markups list, one count and one takeoff.");
+        status = m_tabWindow ? tr("Add PDF files or a folder of PDF files. All files of the set have one sheet list, one markups list, one count and one takeoff.")
+                             : tr("Add the PDF plans of the job or a folder of them. All plans of the job have one sheet list, one markups list, one count and one takeoff.");
     }
     else
     {
-        status = tr("%1 files, %2 sheets, %3 markups, %4 counted fixtures.").arg(m_planSet.getFileCount()).arg(m_sheets.size()).arg(m_markups.size()).arg(countCount);
+        status = tr("%1, %2, %3, %4.").arg(tr("%n file(s)", nullptr, int(m_planSet.getFileCount())),
+                                           tr("%n sheet(s)", nullptr, int(m_sheets.size())),
+                                           tr("%n markup(s)", nullptr, int(m_markups.size())),
+                                           tr("%n counted fixture(s)", nullptr, countCount));
         if (m_refreshResult)
         {
             status += QChar(' ') + tr("Reading the files...");
@@ -1166,6 +1370,10 @@ void PDFPlanSetWidget::updateStatus()
 
     m_saveAction->setEnabled(!m_planSet.isEmpty() || !m_planSet.getFileName().isEmpty());
     m_removeAction->setEnabled(!m_planSet.isEmpty());
+    for (QAction* action : m_estimatingActions)
+    {
+        action->setEnabled(!m_planSet.isEmpty());
+    }
 }
 
 void PDFPlanSetWidget::onNewSetTriggered()
@@ -1235,7 +1443,7 @@ void PDFPlanSetWidget::onAddFilesTriggered()
         directory = QFileInfo(m_planSet.getFiles().back().fileName).absolutePath();
     }
 
-    const QStringList fileNames = QFileDialog::getOpenFileNames(this, tr("Add Files to the Plan Set"), directory, tr("PDF files (*.pdf)"));
+    const QStringList fileNames = QFileDialog::getOpenFileNames(this, m_tabWindow ? tr("Add Files to the Plan Set") : tr("Add Plans to the Job"), directory, tr("PDF files (*.pdf)"));
     addFiles(fileNames);
 }
 
@@ -1247,15 +1455,17 @@ void PDFPlanSetWidget::onAddFolderTriggered()
         directory = QFileInfo(m_planSet.getFiles().back().fileName).absolutePath();
     }
 
-    directory = QFileDialog::getExistingDirectory(this, tr("Add Folder to the Plan Set"), directory);
+    const QString title = m_tabWindow ? tr("Add Folder to the Plan Set") : tr("Add Folder to the Job");
+    directory = QFileDialog::getExistingDirectory(this, title, directory);
     if (!directory.isEmpty() && addFolder(directory) == 0)
     {
-        QMessageBox::information(this, tr("Add Folder to the Plan Set"), tr("No new PDF files were found in the folder."));
+        QMessageBox::information(this, title, tr("No new PDF files were found in the folder."));
     }
 }
 
 void PDFPlanSetWidget::onRemoveFileTriggered()
 {
+    const QString removeTitle = m_tabWindow ? tr("Remove from the Plan Set") : tr("Remove from the Job");
     std::vector<int> fileIndices;
     for (QTreeWidgetItem* item : m_sheetsTree->selectedItems())
     {
@@ -1270,15 +1480,41 @@ void PDFPlanSetWidget::onRemoveFileTriggered()
 
     if (fileIndices.empty())
     {
-        QMessageBox::information(this, tr("Remove from the Plan Set"), tr("Select a file of the set on the tab Sheets."));
+        QMessageBox::information(this, removeTitle, m_tabWindow ? tr("Select a file of the set on the tab Sheets.") : tr("Select a plan of the job on the tab Sheets."));
         return;
     }
 
+    // The whole file is removed, also when only one of its sheets is selected (maybe on a tab,
+    // which is not shown now), so the user sees what goes away
+    QStringList names;
+    for (int fileIndex : fileIndices)
+    {
+        if (const pdf::PDFPlanSetFile* file = m_planSet.getFile(fileIndex))
+        {
+            names << pdf::PDFPlanSet::getFileDisplayName(*file);
+        }
+    }
+    QMessageBox messageBox(QMessageBox::Question, removeTitle,
+                           m_tabWindow ? tr("Remove '%1' with all its sheets from the plan set?").arg(names.join(QStringLiteral("', '")))
+                                       : tr("Remove '%1' with all its sheets and its takeoff from the job?").arg(names.join(QStringLiteral("', '"))),
+                           QMessageBox::Cancel, this);
+    messageBox.setObjectName("planSetRemoveMessageBox");
+    messageBox.setInformativeText(tr("The PDF file itself is not deleted."));
+    QPushButton* removeButton = messageBox.addButton(tr("Remove"), QMessageBox::AcceptRole);
+    messageBox.setDefaultButton(QMessageBox::Cancel);
+    messageBox.exec();
+    if (messageBox.clickedButton() != removeButton)
+    {
+        return;
+    }
+
+    const pdf::PDFPlanSet before = m_planSet;
     std::sort(fileIndices.rbegin(), fileIndices.rend());
     for (int fileIndex : fileIndices)
     {
         m_planSet.removeFile(fileIndex);
     }
+    addUndoStep(tr("Remove Files"), before);
 
     setModified(true);
     refresh();
@@ -1291,7 +1527,20 @@ void PDFPlanSetWidget::setJob(const pdf::PDFPlanSetJob& job)
         return;
     }
 
+    const pdf::PDFPlanSet before = m_planSet;
+    const pdf::PDFPlanSetJob oldJob = m_planSet.getJob();
     m_planSet.setJob(job);
+
+    QString undoText = tr("Job Values");
+    if (!(job.worksheet == oldJob.worksheet))
+    {
+        undoText = tr("Job Details");
+    }
+    else if (!(job.items == oldJob.items))
+    {
+        undoText = tr("Takeoff Items");
+    }
+    addUndoStep(undoText, before);
     setModified(true);
     rebuildViews();
 }
@@ -1425,7 +1674,7 @@ void PDFPlanSetWidget::editWorksheet(int estimateLineIndex, const QString& extra
 {
     if (m_planSet.isEmpty())
     {
-        QMessageBox::information(this, tr("Job Details"), tr("Add the PDF files of the job to the plan set first."));
+        QMessageBox::information(this, tr("Job Details"), tr("Add the PDF plans of the job first."));
         return;
     }
 
@@ -1508,7 +1757,8 @@ void PDFPlanSetWidget::onEditJobValuesTriggered()
     const pdf::PDFTakeoffPropertyList properties = getJobItemProperties(itemId);
     if (properties.empty())
     {
-        QMessageBox::information(this, tr("Job Values"), tr("The takeoff item has no properties. Add them in the item (Takeoff Items panel, Edit Item)."));
+        QMessageBox::information(this, tr("Job Values"), m_tabWindow ? tr("The takeoff item has no properties. Add them in the item (Takeoff Items panel, Edit Item).")
+                                                                                : tr("The takeoff item has no properties. Add them in PDF4QT Editor (Takeoff Items panel, Edit Item)."));
         return;
     }
 
@@ -1622,7 +1872,7 @@ void PDFPlanSetWidget::onExportProposalTriggered()
         if (pdf::PDFPlanSet::isSameFile(file.fileName, fileName))
         {
             // The default name lies next to the plans
-            QMessageBox::critical(this, tr("Proposal"), tr("The proposal can't be written over a file of the set."));
+            QMessageBox::critical(this, tr("Proposal"), tr("The proposal can't be written over a plan of the job."));
             return;
         }
     }
@@ -1846,11 +2096,11 @@ void PDFPlanSetWidget::rebuildJob()
     QString text;
     if (m_planSet.isEmpty())
     {
-        text = tr("Add the PDF files of the job to the set. The takeoff items, the job values and the estimate worksheet of the job are stored in the set file, the markups stay in the PDF files.");
+        text = tr("Add the PDF plans of the job. The takeoff items, the job values and the job details are stored in the job file, the markups stay in the PDF files.");
     }
     else if (library.isEmpty())
     {
-        text = tr("The price library is empty - add cost items and assemblies in the Price Library (markups list, Estimate view) to price the job.");
+        text = tr("The price library is empty - load the starter library or add cost items and assemblies in the Price Library to price the job.");
     }
     else
     {

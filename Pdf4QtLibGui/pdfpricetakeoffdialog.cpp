@@ -49,10 +49,10 @@ PDFPriceTakeoffDialog::PDFPriceTakeoffDialog(const pdf::PDFEstimateLibrary& libr
     setWindowTitle(tr("Price Takeoff Rows"));
     setObjectName("PDFPriceTakeoffDialog");
 
-    QLabel* hintLabel = new QLabel(tr("These takeoff rows have no assembly in the price library, so they add nothing to the estimate. "
-                                      "Pick the assembly that prices each row. The price library remembers the choice, "
-                                      "so rows of the same name are priced in every job."), this);
-    hintLabel->setWordWrap(true);
+    m_hintLabel = new QLabel(tr("These takeoff rows have no assembly in the price library, so they add nothing to the estimate. "
+                                    "Pick the assembly that prices each row. The price library remembers the choice, "
+                                    "so rows of the same name are priced in every job."), this);
+    m_hintLabel->setWordWrap(true);
 
     m_table->setObjectName("priceTakeoffTable");
     m_table->setColumnCount(ColumnCount);
@@ -114,7 +114,7 @@ PDFPriceTakeoffDialog::PDFPriceTakeoffDialog(const pdf::PDFEstimateLibrary& libr
     connect(m_buttonBox, &QDialogButtonBox::rejected, this, &QDialog::reject);
 
     QVBoxLayout* layout = new QVBoxLayout(this);
-    layout->addWidget(hintLabel);
+    layout->addWidget(m_hintLabel);
     layout->addWidget(m_table, 1);
     layout->addWidget(m_buttonBox);
 
@@ -149,6 +149,27 @@ std::vector<PDFPriceTakeoffDialog::Row> PDFPriceTakeoffDialog::getUnpricedRows(c
         }
     }
     return rows;
+}
+
+PDFPriceTakeoffDialog::Row PDFPriceTakeoffDialog::getRow(const pdf::PDFEstimate& estimate, const pdf::PDFEstimateLine& estimateLine)
+{
+    // Each cost line of the row has the whole quantity of the row in its space
+    std::map<QString, pdf::PDFReal> quantities;
+    for (const pdf::PDFEstimateLine& line : estimate.lines)
+    {
+        if (line.kind == estimateLine.kind && line.takeoffUnit == estimateLine.takeoffUnit && line.takeoffLabel.trimmed().compare(estimateLine.takeoffLabel.trimmed(), Qt::CaseInsensitive) == 0)
+        {
+            quantities[line.space] = line.takeoffQuantity;
+        }
+    }
+    const pdf::PDFReal quantity = std::accumulate(quantities.cbegin(), quantities.cend(), pdf::PDFReal(0.0), [](pdf::PDFReal sum, const auto& value) { return sum + value.second; });
+    return { estimateLine.takeoffLabel.trimmed(), estimateLine.kind, quantity, estimateLine.takeoffUnit };
+}
+
+void PDFPriceTakeoffDialog::setTexts(const QString& hint, const QString& buttonText)
+{
+    m_hintLabel->setText(hint);
+    m_buttonBox->button(QDialogButtonBox::Ok)->setText(buttonText);
 }
 
 pdf::PDFEstimateLibrary PDFPriceTakeoffDialog::getLibrary() const
