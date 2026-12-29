@@ -96,6 +96,28 @@ public:
     /// Returns length of the closed polygon
     static PDFReal getClosedLength(const QPolygonF& polygon);
 
+    /// Difference between the real area (perimeter) of an outline with cutouts and the plain
+    /// sums (area of the outline minus the areas of the cutouts, length of all the edges)
+    struct Correction
+    {
+        PDFReal area = 0.0;
+        PDFReal perimeter = 0.0;
+    };
+
+    /// Returns the correction of the plain sums. It is zero for a simple outline with separate
+    /// cutouts inside of it. Cutouts, which overlap each other or the outline, are subtracted
+    /// only once and only inside of the outline, and the lobes of an outline crossing itself
+    /// do not cancel each other.
+    /// \param outline Outline of the area (closed or not)
+    /// \param cutouts Cutouts of the area (closed or not)
+    static Correction getCorrection(const QPolygonF& outline, const std::vector<QPolygonF>& cutouts);
+
+    /// Returns the cutouts, which do not overlap each other and lie inside of the outline.
+    /// Separate cutouts inside of the outline are returned as they are.
+    /// \param outline Outline of the area (closed or not)
+    /// \param cutouts Cutouts of the area (closed or not)
+    static std::vector<QPolygonF> getNetCutouts(const QPolygonF& outline, const std::vector<QPolygonF>& cutouts);
+
 private:
     std::vector<Part> m_parts;
 };

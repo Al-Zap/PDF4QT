@@ -34,6 +34,14 @@
 
 #include <functional>
 
+class QLocale;
+
+namespace pdf
+{
+class PDFAnnotation;
+class PDFMeasure;
+}
+
 class Dimension
 {
 public:
@@ -94,15 +102,18 @@ public:
     /// \param userUnit User unit of the page
     static pdf::PDFReal computeMeasuredValue(Type type, const std::vector<QPointF>& points, pdf::PDFReal userUnit);
 
-    /// Returns the area of the cutouts (in square points), which is subtracted from the area
+    /// Returns the area of the cutouts (in square points), which is subtracted from the area.
+    /// Cutouts overlapping each other are counted once and only inside of the outline.
+    /// \param outline Closed polygon of the outline
     /// \param cutouts Closed polygons of the cutouts
     /// \param userUnit User unit of the page
-    static pdf::PDFReal computeCutoutsArea(const std::vector<std::vector<QPointF>>& cutouts, pdf::PDFReal userUnit);
+    static pdf::PDFReal computeCutoutsArea(const std::vector<QPointF>& outline, const std::vector<std::vector<QPointF>>& cutouts, pdf::PDFReal userUnit);
 
     /// Returns the length of the edges of the cutouts (in points), which is a part of the perimeter
+    /// \param outline Closed polygon of the outline
     /// \param cutouts Closed polygons of the cutouts
     /// \param userUnit User unit of the page
-    static pdf::PDFReal computeCutoutsPerimeter(const std::vector<std::vector<QPointF>>& cutouts, pdf::PDFReal userUnit);
+    static pdf::PDFReal computeCutoutsPerimeter(const std::vector<QPointF>& outline, const std::vector<std::vector<QPointF>>& cutouts, pdf::PDFReal userUnit);
 
     /// Computes the arc defined by its start point, end point and a point on it.
     /// Returns false, if the points lie on a line.
@@ -117,9 +128,27 @@ public:
     /// coordinates, or an empty path for other types or invalid definitions
     static QPainterPath createCurvePath(Type type, const std::vector<QPointF>& points);
 
-    /// Returns true, if the polygon (closed or not) lies inside of the closed outline,
-    /// so it can be a cutout of it
-    static bool isInside(const std::vector<QPointF>& polygon, const std::vector<QPointF>& outline);
+    /// Returns the cutouts (closed polygons) without their parts outside of the closed outline,
+    /// cutouts overlapping each other are merged. Separate cutouts inside of the outline are
+    /// returned as they are.
+    static std::vector<std::vector<QPointF>> getNetCutouts(const std::vector<QPointF>& outline, const std::vector<std::vector<QPointF>>& cutouts);
+
+    /// Splits the text of a measurement (for example "A = 10,837.38 sq. ft" or
+    /// "L = 12'-6 1/2\"") to its numeric value and its unit, so the exported
+    /// values can be summed in a spreadsheet. Feet and inches are converted
+    /// to decimal feet. Returns false, if no number was recognized.
+    static bool splitMeasurementText(const QString& measurementText, const QLocale& locale, double& value, QString& unit);
+
+    /// Returns the value of a measurement annotation, which is exported into a spreadsheet.
+    /// The number of the text is used when it is the measured value (it can be displayed with
+    /// other rounding), otherwise the text was edited and the measured value is returned.
+    /// \param annotation Measurement annotation
+    /// \param measure Measure of the annotation
+    /// \param isPerimeter Measurement is a perimeter, not an area
+    /// \param locale Locale of the text
+    /// \param[out] value Value
+    /// \param[out] unit Unit of the value
+    static bool getMeasurementValue(const pdf::PDFAnnotation* annotation, const pdf::PDFMeasure& measure, bool isPerimeter, const QLocale& locale, double& value, QString& unit);
 
     /// Returns true, if the user can finish the definition of the given type
     /// (by a double click or by the Enter key) with the given picked points

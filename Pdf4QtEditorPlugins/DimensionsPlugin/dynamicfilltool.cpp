@@ -309,7 +309,7 @@ std::vector<Dimension> DynamicFillTool::createDimensions(const pdf::PDFDynamicFi
             cutouts.push_back(qMove(cutout));
         }
 
-        const pdf::PDFReal area = Dimension::computeMeasuredValue(Dimension::Area, outline, userUnit) - Dimension::computeCutoutsArea(cutouts, userUnit);
+        const pdf::PDFReal area = Dimension::computeMeasuredValue(Dimension::Area, outline, userUnit) - Dimension::computeCutoutsArea(outline, cutouts, userUnit);
         Dimension dimension(Dimension::Area, pageIndex, qMax(area, 0.0), qMove(outline));
         dimension.setCutouts(qMove(cutouts));
         dimensions.push_back(qMove(dimension));

@@ -376,6 +376,14 @@ public:
     /// Formats a measured value with up to two decimals
     static QString formatValue(PDFReal value);
 
+    /// Formats a measured value with the decimals of its unit, large units of area need more
+    /// of them (0.01 acre is 435 sq ft)
+    static QString formatValue(PDFReal value, const QString& unit);
+
+    /// Returns the maximal count of the decimals of a value in the unit: two, but four for acres
+    /// and hectares and six for square kilometers and square miles
+    static int getValueDecimals(const QString& unit);
+
     /// Creates the table of the markups (header + one row for each markup).
     /// Measured values are in separate columns (length, unit, area, unit), so the
     /// table can be summed up in a spreadsheet.

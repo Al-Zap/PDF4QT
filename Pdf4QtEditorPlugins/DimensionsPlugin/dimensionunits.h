@@ -73,6 +73,10 @@ struct DimensionUnit
     /// \param decimals Count of the decimal places (not used for feet and inches)
     QString formatLength(pdf::PDFReal value, int decimals = 2) const;
 
+    /// Returns the count of the decimal places of an area in this unit: two, but four for acres and
+    /// hectares and six for square kilometers and square miles (0.01 acre is 435 sq ft)
+    int getAreaDecimals() const;
+
     /// Formats the length in feet as feet and inches rounded to the given
     /// fraction of an inch, for example 12.541666 is formatted as 12'-6 1/2"
     /// \param feet Length in feet

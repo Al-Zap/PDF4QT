@@ -24,10 +24,16 @@
 #include "pdfwidgetutils.h"
 #include "pdfdrawwidget.h"
 #include "pdfcms.h"
+#include "pdfmeasure.h"
+#include "pdfannotation.h"
+#include "pdfannotationmanipulator.h"
+#include "pdfdynamicfill.h"
 #include "pdfutils.h"
 
 #include <QFontMetricsF>
 #include <QKeyEvent>
+#include <QLocale>
+#include <QRegularExpression>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QtMath>
@@ -327,9 +333,10 @@ bool DimensionTool::finishContour()
         // a double click), the area is finished with the cutouts picked so far
         std::vector<QPointF> outline = m_contours.front();
         std::vector<std::vector<QPointF>> cutouts(std::next(m_contours.begin()), m_contours.end());
+        cutouts = Dimension::getNetCutouts(outline, cutouts);
         const pdf::PDFInteger pageIndex = m_contoursPageIndex;
         const pdf::PDFReal userUnit = getDocument()->getCatalog()->getPage(pageIndex)->getUserUnit();
-        const pdf::PDFReal area = Dimension::computeMeasuredValue(Dimension::Area, outline, userUnit) - Dimension::computeCutoutsArea(cutouts, userUnit);
+        const pdf::PDFReal area = Dimension::computeMeasuredValue(Dimension::Area, outline, userUnit) - Dimension::computeCutoutsArea(outline, cutouts, userUnit);
 
         Dimension dimension(Dimension::Area, pageIndex, qMax(area, 0.0), qMove(outline));
         dimension.setCutouts(qMove(cutouts));
@@ -355,13 +362,14 @@ bool DimensionTool::finishContour()
         m_contours.push_back(qMove(points));
         m_contoursPageIndex = pageIndex;
     }
-    else if (Dimension::isInside(points, m_contours.front()))
+    else if (!Dimension::getNetCutouts(m_contours.front(), { points }).empty())
     {
+        // Only the part of the cutout inside of the area is subtracted
         m_contours.push_back(qMove(points));
     }
     else
     {
-        // The cutout would not be subtracted correctly, it is left out
+        // The cutout lies outside of the area, it is left out
         m_isCutoutOutside = true;
     }
 
@@ -676,7 +684,7 @@ void DimensionTool::drawPage(QPainter* painter,
                 const pdf::PDFReal userUnit = getDocument()->getCatalog()->getPage(pageIndex)->getUserUnit();
                 std::vector<std::vector<QPointF>> cutouts(std::next(m_contours.begin()), m_contours.end());
                 cutouts.push_back(previewPoints);
-                const pdf::PDFReal area = Dimension::computeMeasuredValue(Dimension::Area, m_contours.front(), userUnit) - Dimension::computeCutoutsArea(cutouts, userUnit);
+                const pdf::PDFReal area = Dimension::computeMeasuredValue(Dimension::Area, m_contours.front(), userUnit) - Dimension::computeCutoutsArea(m_contours.front(), cutouts, userUnit);
                 previewDimension = Dimension(Dimension::Area, pageIndex, qMax(area, 0.0), m_contours.front());
                 previewDimension.setCutouts(qMove(cutouts));
             }
@@ -875,7 +883,7 @@ void DimensionTool::drawContoursPreview(QPainter* painter, pdf::PDFInteger pageI
         // and the hints are displayed
         const pdf::PDFReal userUnit = getDocument()->getCatalog()->getPage(pageIndex)->getUserUnit();
         std::vector<std::vector<QPointF>> cutouts(std::next(m_contours.begin()), m_contours.end());
-        const pdf::PDFReal area = Dimension::computeMeasuredValue(Dimension::Area, m_contours.front(), userUnit) - Dimension::computeCutoutsArea(cutouts, userUnit);
+        const pdf::PDFReal area = Dimension::computeMeasuredValue(Dimension::Area, m_contours.front(), userUnit) - Dimension::computeCutoutsArea(m_contours.front(), cutouts, userUnit);
         Dimension dimension(Dimension::Area, pageIndex, qMax(area, 0.0), m_contours.front());
         dimension.setCutouts(qMove(cutouts));
         drawCursorText(painter, m_valueFormatter(dimension) + QChar('\n') + getHintText());
@@ -1068,6 +1076,13 @@ pdf::PDFReal Dimension::computeMeasuredValue(Type type, const std::vector<QPoint
             }
 
             area = qAbs(area) * 0.5;
+
+            // Lobes of a polygon crossing itself must not cancel each other
+            if (pickedPoints.size() > 4)
+            {
+                area += pdf::PDFDynamicFillRegion::getCorrection(QPolygonF(pickedPoints.cbegin(), pickedPoints.cend()), { }).area;
+            }
+
             return area * userUnit * userUnit;
         }
 
@@ -1161,24 +1176,44 @@ bool Dimension::canBeFinished(Type type, const std::vector<QPointF>& polygon)
     }
 }
 
-pdf::PDFReal Dimension::computeCutoutsArea(const std::vector<std::vector<QPointF>>& cutouts, pdf::PDFReal userUnit)
+pdf::PDFReal Dimension::computeCutoutsArea(const std::vector<QPointF>& outline, const std::vector<std::vector<QPointF>>& cutouts, pdf::PDFReal userUnit)
 {
+    if (cutouts.empty())
+    {
+        return 0.0;
+    }
+
     pdf::PDFReal area = 0.0;
+    std::vector<QPolygonF> polygons;
     for (const std::vector<QPointF>& cutout : cutouts)
     {
-        area += computeMeasuredValue(Area, cutout, userUnit);
+        polygons.emplace_back(cutout.cbegin(), cutout.cend());
+        area += qAbs(pdf::PDFDynamicFillRegion::getSignedArea(polygons.back()));
     }
-    return area;
+
+    // The correction of the outline itself is a part of its measured value
+    const QPolygonF outlinePolygon(outline.cbegin(), outline.cend());
+    area += pdf::PDFDynamicFillRegion::getCorrection(outlinePolygon, { }).area - pdf::PDFDynamicFillRegion::getCorrection(outlinePolygon, polygons).area;
+    return area * userUnit * userUnit;
 }
 
-pdf::PDFReal Dimension::computeCutoutsPerimeter(const std::vector<std::vector<QPointF>>& cutouts, pdf::PDFReal userUnit)
+pdf::PDFReal Dimension::computeCutoutsPerimeter(const std::vector<QPointF>& outline, const std::vector<std::vector<QPointF>>& cutouts, pdf::PDFReal userUnit)
 {
+    if (cutouts.empty())
+    {
+        return 0.0;
+    }
+
     pdf::PDFReal perimeter = 0.0;
+    std::vector<QPolygonF> polygons;
     for (const std::vector<QPointF>& cutout : cutouts)
     {
-        perimeter += computeMeasuredValue(Perimeter, cutout, userUnit);
+        polygons.emplace_back(cutout.cbegin(), cutout.cend());
+        perimeter += pdf::PDFDynamicFillRegion::getClosedLength(polygons.back());
     }
-    return perimeter;
+
+    perimeter += pdf::PDFDynamicFillRegion::getCorrection(QPolygonF(outline.cbegin(), outline.cend()), polygons).perimeter;
+    return perimeter * userUnit;
 }
 
 bool Dimension::getArcGeometry(const std::vector<QPointF>& points, QPointF& center, pdf::PDFReal& radius, pdf::PDFReal& startAngle, pdf::PDFReal& sweepAngle)
@@ -1245,16 +1280,136 @@ QPainterPath Dimension::createCurvePath(Type type, const std::vector<QPointF>& p
     return QPainterPath();
 }
 
-bool Dimension::isInside(const std::vector<QPointF>& polygon, const std::vector<QPointF>& outline)
+std::vector<std::vector<QPointF>> Dimension::getNetCutouts(const std::vector<QPointF>& outline, const std::vector<std::vector<QPointF>>& cutouts)
 {
-    const QPolygonF outlinePolygon(outline.cbegin(), outline.cend());
-    for (const QPointF& point : polygon)
+    std::vector<QPolygonF> polygons;
+    for (const std::vector<QPointF>& cutout : cutouts)
     {
-        if (!outlinePolygon.containsPoint(point, Qt::OddEvenFill))
+        polygons.emplace_back(cutout.cbegin(), cutout.cend());
+    }
+
+    std::vector<std::vector<QPointF>> result;
+    for (const QPolygonF& polygon : pdf::PDFDynamicFillRegion::getNetCutouts(QPolygonF(outline.cbegin(), outline.cend()), polygons))
+    {
+        std::vector<QPointF> cutout(polygon.cbegin(), polygon.cend());
+        if (cutout.front() != cutout.back())
         {
-            return false;
+            cutout.push_back(cutout.front());
+        }
+        result.push_back(qMove(cutout));
+    }
+
+    return result;
+}
+
+bool Dimension::splitMeasurementText(const QString& measurementText, const QLocale& locale, double& value, QString& unit)
+{
+    // An area is displayed together with its perimeter ("A = 120.00 sq ft, P = 44'-0\""),
+    // the first quantity is the value of the measurement
+    static const QRegularExpression nextQuantityExpression(QStringLiteral(",\\s+\\S+\\s*="));
+    const QRegularExpressionMatch nextQuantityMatch = nextQuantityExpression.match(measurementText);
+    const QString text = nextQuantityMatch.hasMatch() ? measurementText.left(nextQuantityMatch.capturedStart()) : measurementText;
+
+    // Feet and inches with an optional fraction of an inch
+    static const QRegularExpression feetAndInchesExpression(QStringLiteral("(-?)(\\d+)'-(\\d+)(?: (\\d+)/(\\d+))?\""));
+    const QRegularExpressionMatch feetAndInchesMatch = feetAndInchesExpression.match(text);
+
+    if (feetAndInchesMatch.hasMatch())
+    {
+        double inches = feetAndInchesMatch.captured(3).toDouble();
+        const double denominator = feetAndInchesMatch.captured(5).toDouble();
+
+        if (denominator > 0.0)
+        {
+            inches += feetAndInchesMatch.captured(4).toDouble() / denominator;
+        }
+
+        value = feetAndInchesMatch.captured(2).toDouble() + inches / 12.0;
+
+        if (!feetAndInchesMatch.captured(1).isEmpty())
+        {
+            value = -value;
+        }
+
+        unit = QStringLiteral("ft");
+        return true;
+    }
+
+    // The symbol of the quantity ("A = ") is skipped, the number is formatted
+    // by the locale, the rest is the unit
+    QString valueText = text;
+    const qsizetype equalSignIndex = valueText.indexOf(QChar('='));
+    if (equalSignIndex != -1)
+    {
+        valueText = valueText.mid(equalSignIndex + 1);
+    }
+    valueText = valueText.trimmed();
+
+    // Some locales separate the thousands by a (non-breaking) space, so the longest
+    // text, which is a number of the locale, is taken
+    qsizetype numberLength = 0;
+    for (qsizetype i = 1; i <= valueText.size(); ++i)
+    {
+        if (i < valueText.size() && !valueText[i].isSpace())
+        {
+            continue;
+        }
+
+        bool ok = false;
+        const double number = locale.toDouble(valueText.left(i), &ok);
+        if (ok)
+        {
+            value = number;
+            numberLength = i;
+        }
+        else if (numberLength > 0)
+        {
+            break;
         }
     }
 
-    return !polygon.empty();
+    if (numberLength == 0)
+    {
+        return false;
+    }
+
+    unit = valueText.mid(numberLength).trimmed();
+    return true;
+}
+
+bool Dimension::getMeasurementValue(const pdf::PDFAnnotation* annotation, const pdf::PDFMeasure& measure, bool isPerimeter, const QLocale& locale, double& value, QString& unit)
+{
+    using Manipulator = pdf::PDFAnnotationManipulator;
+
+    const QString text = annotation->getContents();
+    const bool hasTextValue = splitMeasurementText(text, locale, value, unit);
+
+    std::vector<Manipulator::MeasuredValue> measuredValues;
+    if (measure.isRectilinear() && measure.getUnitsPerUserSpaceUnit() > 0.0)
+    {
+        measuredValues = Manipulator::getMeasuredValues(annotation, measure);
+    }
+
+    // Circles are described by the radius, by the area and by the circumference
+    if (measuredValues.empty() || (hasTextValue && text.count(QChar('=')) >= 3))
+    {
+        return hasTextValue;
+    }
+
+    // The text can be edited by the user ("2 in conduit, 120 ft"), so its number is
+    // the value only when it is really measured (up to the rounding of the text)
+    for (const Manipulator::MeasuredValue& measuredValue : measuredValues)
+    {
+        if (hasTextValue && qAbs(measuredValue.value - value) <= qMax(0.05, qAbs(measuredValue.value) * 1e-4))
+        {
+            return true;
+        }
+    }
+
+    const Manipulator::MeasuredQuantity quantity = isPerimeter ? Manipulator::MeasuredQuantity::Length : Manipulator::MeasuredQuantity::Area;
+    auto it = std::find_if(measuredValues.cbegin(), measuredValues.cend(), [quantity](const Manipulator::MeasuredValue& measuredValue) { return measuredValue.quantity == quantity; });
+    const Manipulator::MeasuredValue& result = it != measuredValues.cend() ? *it : measuredValues.front();
+    value = result.value;
+    unit = result.unit == QStringLiteral("'") ? QStringLiteral("ft") : result.unit;
+    return true;
 }

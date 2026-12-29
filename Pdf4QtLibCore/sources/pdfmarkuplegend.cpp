@@ -361,7 +361,7 @@ PDFMarkupLegendSettings PDFMarkupLegendHelper::readSettings(const PDFDocument* d
 
 QString PDFMarkupLegendHelper::formatMeasurement(PDFReal value, const QString& unit)
 {
-    const QString text = PDFMarkupsList::formatValue(value);
+    const QString text = PDFMarkupsList::formatValue(value, unit);
     return unit.isEmpty() ? text : QString("%1 %2").arg(text, unit);
 }
 
