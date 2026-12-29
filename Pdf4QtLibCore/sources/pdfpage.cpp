@@ -94,7 +94,9 @@ PDFPageInheritableAttributes PDFPageInheritableAttributes::parse(const PDFPageIn
                 }
                 default:
                 {
-                    throw PDFException(PDFTranslationContext::tr("Invalid page rotation."));
+                    // Invalid rotation (not a multiple of 90) is ignored, the page can be displayed
+                    result.m_pageRotation = PageRotation::None;
+                    break;
                 }
             }
         }
@@ -283,6 +285,23 @@ QRectF PDFPage::getRotatedBox(const QRectF& rect, PageRotation rotation)
     return rect;
 }
 
+QByteArray PDFPage::getPageTreeNodeType(const PDFDictionary* dictionary, const PDFObject& type)
+{
+    const QByteArray typeString = type.isName() ? type.getString() : QByteArray();
+    if (typeString == "Pages" || typeString == "Page")
+    {
+        return typeString;
+    }
+
+    if (dictionary->hasKey("Kids"))
+    {
+        return "Pages";
+    }
+
+    // Page without a type
+    return !type.isName() ? QByteArray("Page") : typeString;
+}
+
 void PDFPage::parseImpl(std::vector<PDFPage>& pages,
                         std::set<PDFObjectReference>& visitedReferences,
                         const PDFPageInheritableAttributes& templateAttributes,
@@ -297,11 +316,11 @@ void PDFPage::parseImpl(std::vector<PDFPage>& pages,
     {
         const PDFDictionary* dictionary = dereferenced.getDictionary();
         const PDFObject& typeObject =  storage->getObject(dictionary->get("Type"));
-        if (typeObject.isName())
+        const QByteArray typeString = getPageTreeNodeType(dictionary, typeObject);
+        if (!typeString.isEmpty())
         {
             PDFPageInheritableAttributes currentInheritableAttributes = PDFPageInheritableAttributes::parse(templateAttributes, root, storage);
 
-            QByteArray typeString = typeObject.getString();
             if (typeString == "Pages")
             {
                 const PDFObject& kids = storage->getObject(dictionary->get("Kids"));

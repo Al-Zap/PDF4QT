@@ -107,6 +107,12 @@ public:
     PDFObject getProcessedObject();
 
 private:
+    /// Returns true, if the stream is decrypted by its own filter Crypt, which is
+    /// the identity, so the data of the stream are not encrypted. Other crypt
+    /// filters are not recognized here.
+    /// \param dictionary Stream dictionary
+    static bool isIdentityCryptFilterUsed(const PDFDictionary* dictionary);
+
     const PDFSecurityHandler* m_securityHandler = nullptr;
     std::vector<PDFObject> m_objectStack;
     PDFObjectReference m_reference;
@@ -202,6 +208,51 @@ void PDFDecryptOrEncryptObjectVisitor::visitDictionary(const PDFDictionary* dict
     m_objectStack.push_back(PDFObject::createDictionary(qMove(entries)));
 }
 
+bool PDFDecryptOrEncryptObjectVisitor::isIdentityCryptFilterUsed(const PDFDictionary* dictionary)
+{
+    const PDFObject& filterObject = dictionary->get("Filter");
+    const PDFObject* parametersObject = &dictionary->get("DecodeParms");
+
+    if (filterObject.isArray())
+    {
+        // Crypt filter must be the first filter of the stream
+        const PDFArray* filters = filterObject.getArray();
+        if (filters->getCount() == 0 || !filters->getItem(0).isName() || filters->getItem(0).getString() != "Crypt")
+        {
+            return false;
+        }
+
+        if (parametersObject->isArray())
+        {
+            const PDFArray* parameters = parametersObject->getArray();
+            if (parameters->getCount() == 0)
+            {
+                return true;
+            }
+
+            parametersObject = &parameters->getItem(0);
+        }
+    }
+    else if (!filterObject.isName() || filterObject.getString() != "Crypt")
+    {
+        return false;
+    }
+
+    if (parametersObject->isNull())
+    {
+        // Default crypt filter is the identity
+        return true;
+    }
+
+    if (!parametersObject->isDictionary())
+    {
+        return false;
+    }
+
+    const PDFObject& nameObject = parametersObject->getDictionary()->get("Name");
+    return nameObject.isNull() || (nameObject.isName() && nameObject.getString() == PDFSecurityHandler::IDENTITY_FILTER_NAME);
+}
+
 void PDFDecryptOrEncryptObjectVisitor::visitStream(const PDFStream* stream)
 {
     // Don't decrypt/encrypt, if it is a Metadata stream and Metadata encryption is turned off
@@ -220,6 +271,13 @@ void PDFDecryptOrEncryptObjectVisitor::visitStream(const PDFStream* stream)
     visitDictionary(dictionary);
     PDFObject dictionaryObject = m_objectStack.back();
     m_objectStack.pop_back();
+
+    if (isIdentityCryptFilterUsed(dictionary))
+    {
+        // Data of the stream are not encrypted (usually XMP metadata)
+        m_objectStack.push_back(PDFObject::createStream(PDFStream(PDFDictionaryBuilder(*dictionaryObject.getDictionary()), QByteArray(*stream->getContent()))));
+        return;
+    }
 
     // We must also handle situation, that stream has specified Crypt filter.
     // In this case, we must delegate decryption/encryption to the stream filters.

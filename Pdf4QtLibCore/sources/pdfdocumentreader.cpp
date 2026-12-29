@@ -38,8 +38,10 @@
 #include <algorithm>
 #include <limits>
 #include <map>
+#include <set>
 #include <new>
 #include <execution>
+#include <functional>
 
 namespace pdf
 {
@@ -192,7 +194,7 @@ PDFInteger PDFDocumentReader::findXrefTableOffset(const QByteArray& buffer)
     return firstXrefTableOffset;
 }
 
-PDFObject PDFDocumentReader::getObject(PDFParsingContext* context, PDFInteger offset, PDFObjectReference reference) const
+PDFObject PDFDocumentReader::getObject(PDFParsingContext* context, PDFInteger offset, PDFObjectReference reference, bool isEndMarkRequired) const
 {
     PDFParsingContext::PDFParsingContextGuard guard(context, reference);
 
@@ -214,7 +216,7 @@ PDFObject PDFDocumentReader::getObject(PDFParsingContext* context, PDFInteger of
 
     PDFObject object = parser.getObject();
 
-    if (!parser.fetchCommand(PDF_OBJECT_END_MARK))
+    if (isEndMarkRequired && !parser.fetchCommand(PDF_OBJECT_END_MARK))
     {
         throw PDFException(tr("Can't read object at position %1.").arg(offset));
     }
@@ -293,7 +295,8 @@ PDFObject PDFDocumentReader::readDamagedTrailerDictionary() const
 PDFDocumentReader::Result PDFDocumentReader::processReferenceTableEntries(PDFXRefTable* xrefTable, const std::vector<PDFXRefTable::Entry>& occupiedEntries, PDFObjectStorage::PDFObjects& objects)
 {
     auto objectFetcher = [this, xrefTable](PDFParsingContext* context, PDFObjectReference reference) { return getObjectFromXrefTable(xrefTable, context, reference); };
-    auto processEntry = [this, &objectFetcher, &objects](const PDFXRefTable::Entry& entry)
+    std::vector<PDFXRefTable::Entry> failedEntries;
+    auto processEntry = [this, &objectFetcher, &objects, &failedEntries](const PDFXRefTable::Entry& entry)
     {
         Q_ASSERT(entry.type == PDFXRefTable::EntryType::Occupied);
 
@@ -317,6 +320,7 @@ PDFDocumentReader::Result PDFDocumentReader::processReferenceTableEntries(PDFXRe
                 {
                     m_isRepaired = true;
                     m_warnings << exception.getMessage();
+                    failedEntries.push_back(entry);
                 }
                 else
                 {
@@ -335,7 +339,128 @@ PDFDocumentReader::Result PDFDocumentReader::processReferenceTableEntries(PDFXRe
         progressFinish();
     }
 
+    if (!failedEntries.empty())
+    {
+        restoreFailedObjects(xrefTable, failedEntries, objects);
+    }
+
     return m_result;
+}
+
+void PDFDocumentReader::restoreFailedObjects(PDFXRefTable* xrefTable, const std::vector<PDFXRefTable::Entry>& failedEntries, PDFObjectStorage::PDFObjects& objects)
+{
+    // The object can be at the right place, only its end mark is missing
+    std::set<PDFObjectReference> missingObjects;
+    auto objectFetcher = [this, xrefTable](PDFParsingContext* context, PDFObjectReference reference) { return getObjectFromXrefTable(xrefTable, context, reference); };
+    for (const PDFXRefTable::Entry& entry : failedEntries)
+    {
+        PDFObject object;
+        try
+        {
+            PDFParsingContext context(objectFetcher);
+            object = getObject(&context, entry.offset, entry.reference, false);
+        }
+        catch (const PDFException&)
+        {
+            // Warning about this object is already reported
+        }
+
+        if (object.isNull())
+        {
+            missingObjects.insert(entry.reference);
+        }
+        else
+        {
+            objects[entry.reference.objectNumber] = PDFObjectStorage::Entry(entry.reference.generation, qMove(object));
+        }
+    }
+
+    if (missingObjects.empty())
+    {
+        return;
+    }
+
+    // Otherwise the offset in the reference table is wrong, find the objects in the file
+    const std::vector<std::pair<int, int>> offsets = findObjectStartOffsets(missingObjects);
+    if (offsets.empty())
+    {
+        return;
+    }
+
+    // Lengths of the streams can be stored in the objects, which have been read
+    std::map<PDFObjectReference, PDFObject> restoredObjects;
+    for (size_t i = 0; i < objects.size(); ++i)
+    {
+        if (objects[i].object.isInt())
+        {
+            restoredObjects[PDFObjectReference(PDFInteger(i), objects[i].generation)] = objects[i].object;
+        }
+    }
+
+    std::map<PDFObjectReference, int> restoredObjectOffsets;
+    if (!restoreObjects(restoredObjects, restoredObjectOffsets, offsets))
+    {
+        restoreObjects(restoredObjects, restoredObjectOffsets, offsets);
+    }
+
+    for (const PDFObjectReference& reference : missingObjects)
+    {
+        auto it = restoredObjects.find(reference);
+        if (it != restoredObjects.end())
+        {
+            objects[reference.objectNumber] = PDFObjectStorage::Entry(reference.generation, it->second);
+        }
+    }
+}
+
+std::vector<std::pair<int, int>> PDFDocumentReader::findObjectStartOffsets(const std::set<PDFObjectReference>& references) const
+{
+    std::vector<std::pair<int, int>> offsets;
+
+    // Reads a number before the position, position is moved to the start of the number
+    auto readNumberBefore = [this](qsizetype& position) -> PDFInteger
+    {
+        const qsizetype end = position;
+        while (position > 0 && m_source[position - 1] >= '0' && m_source[position - 1] <= '9')
+        {
+            --position;
+        }
+
+        const qsizetype length = end - position;
+        return (length > 0 && length <= 10) ? m_source.mid(position, length).toLongLong() : -1;
+    };
+
+    auto skipWhitespaceBefore = [this](qsizetype& position)
+    {
+        while (position > 0 && PDFLexicalAnalyzer::isWhitespace(m_source[position - 1]))
+        {
+            --position;
+        }
+    };
+
+    const qsizetype markLength = qsizetype(std::strlen(PDF_OBJECT_START_MARK));
+    qsizetype markPosition = m_source.indexOf(PDF_OBJECT_START_MARK);
+    while (markPosition != -1)
+    {
+        qsizetype position = markPosition;
+        skipWhitespaceBefore(position);
+        const PDFInteger generation = readNumberBefore(position);
+        const qsizetype generationPosition = position;
+        skipWhitespaceBefore(position);
+
+        if (generation >= 0 && position < generationPosition)
+        {
+            const PDFInteger objectNumber = readNumberBefore(position);
+            if (objectNumber >= 0 && references.count(PDFObjectReference(objectNumber, generation)))
+            {
+                offsets.emplace_back(int(position), int(m_source.size()));
+            }
+        }
+
+        markPosition = m_source.indexOf(PDF_OBJECT_START_MARK, markPosition + markLength);
+    }
+
+    return offsets;
 }
 
 PDFDocumentReader::Result PDFDocumentReader::processSecurityHandler(const PDFObject& trailerDictionaryObject,
@@ -434,6 +559,116 @@ PDFDocumentReader::Result PDFDocumentReader::processSecurityHandler(const PDFObj
     return m_result;
 }
 
+std::vector<std::pair<PDFInteger, PDFObject>> PDFDocumentReader::readObjectStream(PDFParsingContext* context,
+                                                                                  const PDFObject& object,
+                                                                                  PDFObjectReference reference,
+                                                                                  const std::function<bool(PDFInteger)>& isObjectNeeded)
+{
+    const QString invalidStreamMessage = PDFTranslationContext::tr("Object stream %1 is invalid.").arg(reference.objectNumber);
+
+    if (!object.isStream())
+    {
+        throw PDFException(invalidStreamMessage);
+    }
+
+    const PDFStream* objectStream = object.getStream();
+    const PDFDictionary* objectStreamDictionary = objectStream->getDictionary();
+
+    const PDFObject& objectStreamType = objectStreamDictionary->get("Type");
+    if (!objectStreamType.isName() || objectStreamType.getString() != "ObjStm")
+    {
+        throw PDFException(invalidStreamMessage);
+    }
+
+    const PDFObject& nObject = objectStreamDictionary->get("N");
+    const PDFObject& firstObject = objectStreamDictionary->get("First");
+    if (!nObject.isInt() || !firstObject.isInt())
+    {
+        throw PDFException(invalidStreamMessage);
+    }
+
+    // Number of objects in object stream dictionary
+    const PDFInteger n = nObject.getInteger();
+    const PDFInteger first = firstObject.getInteger();
+
+    QByteArray objectStreamData = PDFStreamFilterStorage::getDecodedStream(objectStream, m_securityHandler.data());
+    // Every header pair needs at least three bytes (e.g. "1 0").
+    // Check before reserve() and before adding offsets from the file.
+    if (first < 0 || first > objectStreamData.size() || n < 0 || n > first / 3)
+    {
+        throw PDFException(invalidStreamMessage);
+    }
+
+    PDFParsingContext::PDFParsingContextGuard guard(context, reference);
+    PDFParser parser(objectStreamData, context, PDFParser::AllowStreams);
+
+    std::vector<std::pair<PDFInteger, PDFInteger>> objectNumberAndOffset;
+    objectNumberAndOffset.reserve(n);
+    for (PDFInteger i = 0; i < n; ++i)
+    {
+        PDFObject currentObjectNumber = parser.getObject();
+        PDFObject currentOffset = parser.getObject();
+
+        if (!currentObjectNumber.isInt() || !currentOffset.isInt())
+        {
+            throw PDFException(invalidStreamMessage);
+        }
+
+        const PDFInteger objectNumber = currentObjectNumber.getInteger();
+        const PDFInteger relativeOffset = currentOffset.getInteger();
+        if (relativeOffset < 0 || relativeOffset >= objectStreamData.size() - first)
+        {
+            if (!m_permissive)
+            {
+                throw PDFException(invalidStreamMessage);
+            }
+
+            // Only this object is lost
+            if (isObjectNeeded(objectNumber))
+            {
+                addRepairWarning(invalidStreamMessage);
+            }
+            continue;
+        }
+        objectNumberAndOffset.emplace_back(objectNumber, relativeOffset + first);
+    }
+
+    std::vector<std::pair<PDFInteger, PDFObject>> result;
+    result.reserve(objectNumberAndOffset.size());
+    for (const std::pair<PDFInteger, PDFInteger>& item : objectNumberAndOffset)
+    {
+        if (!isObjectNeeded(item.first))
+        {
+            continue;
+        }
+
+        try
+        {
+            parser.seek(item.second);
+            result.emplace_back(item.first, parser.getObject());
+        }
+        catch (const PDFException& exception)
+        {
+            if (!m_permissive)
+            {
+                throw;
+            }
+
+            // Only this object is lost
+            addRepairWarning(exception.getMessage());
+        }
+    }
+
+    return result;
+}
+
+void PDFDocumentReader::addRepairWarning(const QString& message)
+{
+    QMutexLocker lock(&m_mutex);
+    m_isRepaired = true;
+    m_warnings << message;
+}
+
 void PDFDocumentReader::processObjectStreams(PDFXRefTable* xrefTable, PDFObjectStorage::PDFObjects& objects)
 {
     // Then process object streams
@@ -466,7 +701,6 @@ void PDFDocumentReader::processObjectStreams(PDFXRefTable* xrefTable, PDFObjectS
 
         try
         {
-            PDFParsingContext context(objectFetcher);
             if (objectStreamReference.objectNumber < 0 || objectStreamReference.objectNumber >= static_cast<PDFInteger>(objects.size()))
             {
                 throw PDFException(PDFTranslationContext::tr("Object stream %1 not found.").arg(objectStreamReference.objectNumber));
@@ -480,91 +714,40 @@ void PDFDocumentReader::processObjectStreams(PDFXRefTable* xrefTable, PDFObjectS
                 QMutexLocker lock(&m_mutex);
                 object = objects[objectStreamReference.objectNumber].object;
             }
-            if (!object.isStream())
+
+            // Objects, which are not referenced by the reference table, are silently ignored.
+            auto isObjectNeeded = [&objectsInObjectStreams, objectStreamReference](PDFInteger objectNumber)
             {
-                throw PDFException(PDFTranslationContext::tr("Object stream %1 is invalid.").arg(objectStreamReference.objectNumber));
-            }
+                return std::binary_search(objectsInObjectStreams.cbegin(), objectsInObjectStreams.cend(), std::make_pair(objectNumber, objectStreamReference));
+            };
 
-            const PDFStream* objectStream = object.getStream();
-            const PDFDictionary* objectStreamDictionary = objectStream->getDictionary();
+            PDFParsingContext context(objectFetcher);
+            std::vector<std::pair<PDFInteger, PDFObject>> streamObjects = readObjectStream(&context, object, objectStreamReference, isObjectNeeded);
 
-            const PDFObject& objectStreamType = objectStreamDictionary->get("Type");
-            if (!objectStreamType.isName() || objectStreamType.getString() != "ObjStm")
+            QMutexLocker lock(&m_mutex);
+            for (std::pair<PDFInteger, PDFObject>& streamObject : streamObjects)
             {
-                throw PDFException(PDFTranslationContext::tr("Object stream %1 is invalid.").arg(objectStreamReference.objectNumber));
-            }
-
-            const PDFObject& nObject = objectStreamDictionary->get("N");
-            const PDFObject& firstObject = objectStreamDictionary->get("First");
-            if (!nObject.isInt() || !firstObject.isInt())
-            {
-                throw PDFException(PDFTranslationContext::tr("Object stream %1 is invalid.").arg(objectStreamReference.objectNumber));
-            }
-
-            // Number of objects in object stream dictionary
-            const PDFInteger n = nObject.getInteger();
-            const PDFInteger first = firstObject.getInteger();
-
-            QByteArray objectStreamData = PDFStreamFilterStorage::getDecodedStream(objectStream, m_securityHandler.data());
-            // Every header pair needs at least three bytes (e.g. "1 0").
-            // Check before reserve() and before adding offsets from the file.
-            if (first < 0 || first > objectStreamData.size() || n < 0 || n > first / 3)
-            {
-                throw PDFException(PDFTranslationContext::tr("Object stream %1 is invalid.").arg(objectStreamReference.objectNumber));
-            }
-
-            PDFParsingContext::PDFParsingContextGuard guard(&context, objectStreamReference);
-            PDFParser parser(objectStreamData, &context, PDFParser::AllowStreams);
-
-            std::vector<std::pair<PDFInteger, PDFInteger>> objectNumberAndOffset;
-            objectNumberAndOffset.reserve(n);
-            for (PDFInteger i = 0; i < n; ++i)
-            {
-                PDFObject currentObjectNumber = parser.getObject();
-                PDFObject currentOffset = parser.getObject();
-
-                if (!currentObjectNumber.isInt() || !currentOffset.isInt())
+                const PDFInteger objectNumber = streamObject.first;
+                if (objectNumber <= 0 || objectNumber >= static_cast<PDFInteger>(objects.size()))
                 {
                     throw PDFException(PDFTranslationContext::tr("Object stream %1 is invalid.").arg(objectStreamReference.objectNumber));
                 }
-
-                const PDFInteger objectNumber = currentObjectNumber.getInteger();
-                const PDFInteger relativeOffset = currentOffset.getInteger();
-                if (relativeOffset < 0 || relativeOffset >= objectStreamData.size() - first)
-                {
-                    throw PDFException(PDFTranslationContext::tr("Object stream %1 is invalid.").arg(objectStreamReference.objectNumber));
-                }
-                const PDFInteger offset = relativeOffset + first;
-                objectNumberAndOffset.emplace_back(objectNumber, offset);
-            }
-
-            for (size_t i = 0; i < objectNumberAndOffset.size(); ++i)
-            {
-                const PDFInteger objectNumber = objectNumberAndOffset[i].first;
-                const PDFInteger offset = objectNumberAndOffset[i].second;
-                parser.seek(offset);
-
-                PDFObject currentObject = parser.getObject();
-                if (std::binary_search(objectsInObjectStreams.cbegin(), objectsInObjectStreams.cend(), std::make_pair(objectNumber, objectStreamReference)))
-                {
-                    QMutexLocker lock(&m_mutex);
-                    if (objectNumber <= 0 || objectNumber >= static_cast<PDFInteger>(objects.size()))
-                    {
-                        throw PDFException(PDFTranslationContext::tr("Object stream %1 is invalid.").arg(objectStreamReference.objectNumber));
-                    }
-                    objects[objectNumber].object = qMove(currentObject);
-                }
-                else
-                {
-                    // Silently ignore this error. It is not critical, so, maybe this object will be null.
-                }
+                objects[objectNumber].object = qMove(streamObject.second);
             }
         }
         catch (const PDFException& exception)
         {
-            QMutexLocker lock(&m_mutex);
-            m_result = Result::Failed;
-            m_errorMessage = exception.getMessage();
+            if (m_permissive)
+            {
+                // Other object streams can be read
+                addRepairWarning(exception.getMessage());
+            }
+            else
+            {
+                QMutexLocker lock(&m_mutex);
+                m_result = Result::Failed;
+                m_errorMessage = exception.getMessage();
+            }
         }
     };
 
@@ -622,6 +805,19 @@ PDFDocument PDFDocumentReader::readFromBuffer(const QByteArray& buffer)
         // then document can't be restored (user can't be asked multiple times for password).
         shouldTryPermissiveReading = !m_securityHandler || m_securityHandler->getMode() == EncryptionMode::None;
         processObjectStreams(&xrefTable, objects);
+
+        if (m_permissive && !shouldTryPermissiveReading && m_result == Result::OK)
+        {
+            // Encrypted document can't be restored later. Page tree, which can be read, is not changed.
+            repairPageTree(xrefTable.getTrailerDictionary(), objects);
+        }
+
+        if (m_permissive)
+        {
+            // Not in the strict mode, which is used to read the objects exactly as they are
+            // in the file (incremental update writes objects, which differ from the original).
+            convertDirectAnnotations(objects);
+        }
 
         PDFObjectStorage storage(std::move(objects), PDFObject(xrefTable.getTrailerDictionary()), qMove(m_securityHandler));
         // Hash of a large file takes a long time (more than a second for hundreds
@@ -725,14 +921,16 @@ std::vector<std::pair<int, int>> PDFDocumentReader::findObjectByteOffsets(const 
     return offsets;
 }
 
-bool PDFDocumentReader::restoreObjects(std::map<PDFObjectReference, PDFObject>& restoredObjects, const std::vector<std::pair<int, int>>& offsets)
+bool PDFDocumentReader::restoreObjects(std::map<PDFObjectReference, PDFObject>& restoredObjects,
+                                       std::map<PDFObjectReference, int>& restoredObjectOffsets,
+                                       const std::vector<std::pair<int, int>>& offsets)
 {
     QMutex restoredObjectsMutex;
     std::atomic_bool succesfull = true;
 
     // File with incremental updates contains more versions of an object, the
     // newest one is the last one in the file. Objects are parsed by more threads.
-    std::map<PDFObjectReference, int> restoredObjectOffsets;
+    restoredObjectOffsets.clear();
 
     auto getObject = [&restoredObjects, &restoredObjectsMutex](PDFParsingContext*, PDFObjectReference reference)
     {
@@ -793,6 +991,403 @@ bool PDFDocumentReader::restoreObjects(std::map<PDFObjectReference, PDFObject>& 
     return succesfull;
 }
 
+PDFObject PDFDocumentReader::completeDamagedTrailerDictionary(const PDFObject& trailerDictionaryObject,
+                                                              const std::map<PDFObjectReference, PDFObject>& restoredObjects,
+                                                              const std::map<PDFObjectReference, int>& restoredObjectOffsets)
+{
+    // Newest cross-reference stream is the last one in the file
+    std::map<int, const PDFDictionary*, std::greater<int>> dictionaries;
+    for (const auto& objectItem : restoredObjects)
+    {
+        if (!objectItem.second.isStream())
+        {
+            continue;
+        }
+
+        const PDFDictionary* dictionary = objectItem.second.getStream()->getDictionary();
+        const PDFObject& type = dictionary->get("Type");
+        auto it = restoredObjectOffsets.find(objectItem.first);
+        if (type.isName() && type.getString() == "XRef" && it != restoredObjectOffsets.end())
+        {
+            dictionaries[it->second] = dictionary;
+        }
+    }
+
+    PDFDictionaryBuilder builder(*trailerDictionaryObject.getDictionary());
+    for (const auto& dictionaryItem : dictionaries)
+    {
+        for (const char* key : { "Root", "Encrypt", "Info", "ID" })
+        {
+            const PDFObject& value = dictionaryItem.second->get(key);
+            if (!value.isNull() && !builder.hasKey(key))
+            {
+                builder.setEntry(PDFInplaceOrMemoryString(key), value);
+            }
+        }
+    }
+
+    return PDFObject::createDictionary(std::move(builder));
+}
+
+void PDFDocumentReader::expandDamagedObjectStreams(PDFObjectStorage::PDFObjects& objects, std::vector<int>& objectOffsets, bool isOlderObjectReplaced)
+{
+    std::vector<std::pair<int, PDFObjectReference>> objectStreams;
+    for (size_t i = 0; i < objects.size(); ++i)
+    {
+        if (objects[i].object.isStream())
+        {
+            const PDFObject& type = objects[i].object.getStream()->getDictionary()->get("Type");
+            if (type.isName() && type.getString() == "ObjStm")
+            {
+                objectStreams.emplace_back(objectOffsets[i], PDFObjectReference(PDFInteger(i), objects[i].generation));
+            }
+        }
+    }
+
+    // Newer streams are later in the file, their objects replace the older ones
+    std::sort(objectStreams.begin(), objectStreams.end());
+
+    std::vector<bool> isFromObjectStream(objects.size(), false);
+    for (const std::pair<int, PDFObjectReference>& objectStream : objectStreams)
+    {
+        const int streamOffset = objectStream.first;
+        auto isObjectNeeded = [&](PDFInteger objectNumber)
+        {
+            if (objectNumber <= 0 || objectNumber > PDFXRefTable::MAXIMAL_OBJECT_NUMBER)
+            {
+                return false;
+            }
+
+            const size_t index = static_cast<size_t>(objectNumber);
+            return index >= objects.size() ||
+                   objects[index].object.isNull() ||
+                   isFromObjectStream[index] ||
+                   (isOlderObjectReplaced && objectOffsets[index] < streamOffset);
+        };
+
+        try
+        {
+            const PDFObject object = objects[objectStream.second.objectNumber].object;
+            PDFParsingContext context([](PDFParsingContext*, PDFObjectReference) { return PDFObject(); });
+            std::vector<std::pair<PDFInteger, PDFObject>> streamObjects = readObjectStream(&context, object, objectStream.second, isObjectNeeded);
+
+            for (std::pair<PDFInteger, PDFObject>& streamObject : streamObjects)
+            {
+                const size_t index = static_cast<size_t>(streamObject.first);
+                if (index >= objects.size())
+                {
+                    objects.resize(index + 1);
+                    objectOffsets.resize(index + 1, -1);
+                    isFromObjectStream.resize(index + 1, false);
+                }
+
+                objects[index] = PDFObjectStorage::Entry(0, qMove(streamObject.second));
+                objectOffsets[index] = streamOffset;
+                isFromObjectStream[index] = true;
+            }
+        }
+        catch (const PDFException& exception)
+        {
+            // Other object streams can be read
+            addRepairWarning(exception.getMessage());
+        }
+    }
+}
+
+PDFObject PDFDocumentReader::findDamagedCatalog(const PDFObject& trailerDictionaryObject,
+                                                const PDFObjectStorage::PDFObjects& objects,
+                                                const std::vector<int>& objectOffsets) const
+{
+    const PDFObject& root = trailerDictionaryObject.getDictionary()->get("Root");
+    if (root.isDictionary())
+    {
+        return trailerDictionaryObject;
+    }
+
+    if (root.isReference())
+    {
+        const PDFObjectReference reference = root.getReference();
+        if (reference.objectNumber >= 0 && reference.objectNumber < PDFInteger(objects.size()) &&
+            objects[reference.objectNumber].generation == reference.generation &&
+            objects[reference.objectNumber].object.isDictionary())
+        {
+            return trailerDictionaryObject;
+        }
+    }
+
+    // Catalog is not found by the trailer dictionary, use the newest one
+    PDFObjectReference catalogReference;
+    int catalogOffset = -1;
+    for (size_t i = 0; i < objects.size(); ++i)
+    {
+        if (!objects[i].object.isDictionary())
+        {
+            continue;
+        }
+
+        const PDFDictionary* dictionary = objects[i].object.getDictionary();
+        if (m_securityHandler->getMode() == EncryptionMode::None &&
+            dictionary->hasKey("Filter") && dictionary->hasKey("O") && dictionary->hasKey("U") && dictionary->hasKey("P"))
+        {
+            // Document is encrypted, but the trailer dictionary with the document id is lost
+            return trailerDictionaryObject;
+        }
+
+        const PDFObject& type = dictionary->get("Type");
+        if (type.isName() && type.getString() == "Catalog" && dictionary->hasKey("Pages") && objectOffsets[i] >= catalogOffset)
+        {
+            catalogOffset = objectOffsets[i];
+            catalogReference = PDFObjectReference(PDFInteger(i), objects[i].generation);
+        }
+    }
+
+    if (!catalogReference.isValid())
+    {
+        return trailerDictionaryObject;
+    }
+
+    PDFDictionaryBuilder builder(*trailerDictionaryObject.getDictionary());
+    builder.setEntry(PDFInplaceOrMemoryString("Root"), PDFObject::createReference(catalogReference));
+    return PDFObject::createDictionary(std::move(builder));
+}
+
+void PDFDocumentReader::repairPageTree(const PDFObject& trailerDictionaryObject, PDFObjectStorage::PDFObjects& objects)
+{
+    auto getObject = [&objects](const PDFObject& object) -> PDFObject
+    {
+        if (!object.isReference())
+        {
+            return object;
+        }
+
+        const PDFObjectReference reference = object.getReference();
+        if (reference.objectNumber >= 0 && reference.objectNumber < PDFInteger(objects.size()) &&
+            objects[reference.objectNumber].generation == reference.generation)
+        {
+            return objects[reference.objectNumber].object;
+        }
+
+        return PDFObject();
+    };
+
+    auto addObject = [&objects](PDFObject object) -> PDFObjectReference
+    {
+        objects.emplace_back(0, qMove(object));
+        return PDFObjectReference(PDFInteger(objects.size() - 1), 0);
+    };
+
+    const PDFDictionary* trailerDictionary = trailerDictionaryObject.isStream() ? trailerDictionaryObject.getStream()->getDictionary() : trailerDictionaryObject.getDictionary();
+    const PDFObject catalog = getObject(trailerDictionary->get("Root"));
+    if (!catalog.isDictionary())
+    {
+        return;
+    }
+
+    const PDFObject root = catalog.getDictionary()->get("Pages");
+    if (!root.isReference())
+    {
+        return;
+    }
+
+    struct Node
+    {
+        PDFObjectReference reference;
+        size_t parentIndex = 0;
+        PDFInteger pageCount = 0;
+    };
+
+    // Nodes of the page tree (without pages), parents are always before their kids
+    std::vector<Node> nodes = { Node{ root.getReference(), 0, 0 } };
+    std::set<PDFObjectReference> visitedReferences = { root.getReference() };
+    bool isChanged = false;
+
+    for (size_t nodeIndex = 0; nodeIndex < nodes.size(); ++nodeIndex)
+    {
+        const PDFObjectReference nodeReference = nodes[nodeIndex].reference;
+        const PDFObject nodeObject = getObject(PDFObject::createReference(nodeReference));
+        if (!nodeObject.isDictionary())
+        {
+            // It can be only the root, kids are checked below
+            return;
+        }
+
+        const PDFDictionary* nodeDictionary = nodeObject.getDictionary();
+        if (PDFPage::getPageTreeNodeType(nodeDictionary, getObject(nodeDictionary->get("Type"))) != "Pages")
+        {
+            return;
+        }
+
+        const PDFObject kids = getObject(nodeDictionary->get("Kids"));
+        PDFArrayBuilder kidsBuilder;
+        bool isNodeChanged = !kids.isArray();
+
+        const size_t kidsCount = kids.isArray() ? kids.getArray()->getCount() : 0;
+        for (size_t i = 0; i < kidsCount; ++i)
+        {
+            const PDFObject& kid = kids.getArray()->getItem(i);
+            const PDFObject kidObject = getObject(kid);
+
+            QByteArray kidType;
+            if (kidObject.isDictionary())
+            {
+                kidType = PDFPage::getPageTreeNodeType(kidObject.getDictionary(), getObject(kidObject.getDictionary()->get("Type")));
+            }
+
+            const bool isPage = kidType == "Page";
+            const bool isVisited = kid.isReference() && visitedReferences.count(kid.getReference());
+            if ((!isPage && kidType != "Pages") || (!isPage && isVisited))
+            {
+                // Page can't be read, or the same part of the tree is here again
+                isNodeChanged = true;
+                continue;
+            }
+
+            PDFObjectReference kidReference;
+            if (kid.isReference() && !isVisited)
+            {
+                kidReference = kid.getReference();
+            }
+            else
+            {
+                // Each page must be an object, which is used only once. Annotations
+                // stay on the first of the repeated pages, they belong to one page.
+                PDFDictionaryBuilder kidBuilder(*kidObject.getDictionary());
+                kidBuilder.setEntry(PDFInplaceOrMemoryString("Parent"), PDFObject::createReference(nodeReference));
+                if (isVisited)
+                {
+                    kidBuilder.removeEntry("Annots");
+                }
+                kidReference = addObject(PDFObject::createDictionary(std::move(kidBuilder)));
+                isNodeChanged = true;
+            }
+
+            visitedReferences.insert(kidReference);
+            kidsBuilder.appendItem(PDFObject::createReference(kidReference));
+
+            if (isPage)
+            {
+                ++nodes[nodeIndex].pageCount;
+            }
+            else
+            {
+                nodes.push_back(Node{ kidReference, nodeIndex, 0 });
+            }
+        }
+
+        if (isNodeChanged)
+        {
+            PDFDictionaryBuilder nodeBuilder(*nodeDictionary);
+            nodeBuilder.setEntry(PDFInplaceOrMemoryString("Kids"), PDFObject::createArray(std::move(kidsBuilder)));
+            objects[nodeReference.objectNumber].object = PDFObject::createDictionary(std::move(nodeBuilder));
+            isChanged = true;
+        }
+    }
+
+    if (!isChanged)
+    {
+        return;
+    }
+
+    addRepairWarning(PDFTranslationContext::tr("Page tree is damaged, some pages can be missing."));
+
+    for (size_t nodeIndex = nodes.size() - 1; nodeIndex > 0; --nodeIndex)
+    {
+        nodes[nodes[nodeIndex].parentIndex].pageCount += nodes[nodeIndex].pageCount;
+    }
+
+    if (nodes.front().pageCount == 0)
+    {
+        throw PDFException(PDFTranslationContext::tr("Document has no readable pages."));
+    }
+
+    for (const Node& node : nodes)
+    {
+        PDFObject& nodeObject = objects[node.reference.objectNumber].object;
+        const PDFObject count = getObject(nodeObject.getDictionary()->get("Count"));
+        if (!count.isInt() || count.getInteger() != node.pageCount)
+        {
+            PDFDictionaryBuilder nodeBuilder(*nodeObject.getDictionary());
+            nodeBuilder.setEntry(PDFInplaceOrMemoryString("Count"), PDFObject::createInteger(node.pageCount));
+            nodeObject = PDFObject::createDictionary(std::move(nodeBuilder));
+        }
+    }
+}
+
+void PDFDocumentReader::convertDirectAnnotations(PDFObjectStorage::PDFObjects& objects)
+{
+    const size_t count = objects.size();
+    for (size_t i = 0; i < count; ++i)
+    {
+        if (!objects[i].object.isDictionary())
+        {
+            continue;
+        }
+
+        const PDFObject pageObject = objects[i].object;
+        const PDFDictionary* pageDictionary = pageObject.getDictionary();
+        const PDFObject& type = pageDictionary->get("Type");
+        if (!type.isNull() && !(type.isName() && type.getString() == "Page"))
+        {
+            continue;
+        }
+
+        // Array of the annotations can be a separate object
+        PDFObject annotations = pageDictionary->get("Annots");
+        size_t arrayIndex = 0;
+        if (annotations.isReference())
+        {
+            const PDFObjectReference reference = annotations.getReference();
+            if (reference.objectNumber <= 0 || reference.objectNumber >= PDFInteger(count) ||
+                objects[reference.objectNumber].generation != reference.generation)
+            {
+                continue;
+            }
+
+            arrayIndex = static_cast<size_t>(reference.objectNumber);
+            annotations = objects[arrayIndex].object;
+        }
+
+        if (!annotations.isArray())
+        {
+            continue;
+        }
+
+        const PDFArray* annotationsArray = annotations.getArray();
+        auto isDirectAnnotation = [](const PDFObject& item) { return item.isDictionary() && item.getDictionary()->hasKey("Subtype"); };
+        if (std::none_of(annotationsArray->begin(), annotationsArray->end(), isDirectAnnotation))
+        {
+            continue;
+        }
+
+        PDFArrayBuilder builder;
+        for (size_t itemIndex = 0; itemIndex < annotationsArray->getCount(); ++itemIndex)
+        {
+            const PDFObject& item = annotationsArray->getItem(itemIndex);
+            if (isDirectAnnotation(item))
+            {
+                objects.emplace_back(0, item);
+                builder.appendItem(PDFObject::createReference(PDFObjectReference(PDFInteger(objects.size() - 1), 0)));
+            }
+            else
+            {
+                builder.appendItem(item);
+            }
+        }
+
+        PDFObject convertedAnnotations = PDFObject::createArray(std::move(builder));
+        if (arrayIndex > 0)
+        {
+            objects[arrayIndex].object = qMove(convertedAnnotations);
+        }
+        else
+        {
+            PDFDictionaryBuilder pageBuilder(*pageDictionary);
+            pageBuilder.setEntry(PDFInplaceOrMemoryString("Annots"), qMove(convertedAnnotations));
+            objects[i].object = PDFObject::createDictionary(std::move(pageBuilder));
+        }
+    }
+}
+
 PDFDocument PDFDocumentReader::readDamagedDocumentFromBuffer(const QByteArray& buffer)
 {
     try
@@ -801,6 +1396,7 @@ PDFDocument PDFDocumentReader::readDamagedDocumentFromBuffer(const QByteArray& b
 
         // Try to reconstruct trailer dictionary
         std::map<PDFObjectReference, PDFObject> restoredObjects;
+        std::map<PDFObjectReference, int> restoredObjectOffsets;
 
         PDFObject trailerDictionaryObject = readDamagedTrailerDictionary();
         if (!trailerDictionaryObject.isDictionary())
@@ -811,18 +1407,28 @@ PDFDocument PDFDocumentReader::readDamagedDocumentFromBuffer(const QByteArray& b
         // Jakub Melka: Try to parse objects - read offsets of objects. We must probably
         // try second pass, if some streams have referenced objects.
         std::vector<std::pair<int, int>> offsets = findObjectByteOffsets(buffer);
-        if (!restoreObjects(restoredObjects, offsets))
+        if (!restoreObjects(restoredObjects, restoredObjectOffsets, offsets))
         {
-            restoreObjects(restoredObjects, offsets);
+            restoreObjects(restoredObjects, restoredObjectOffsets, offsets);
+        }
+
+        // Files with cross-reference streams have no trailer dictionary, its entries
+        // are in the dictionary of the cross-reference stream.
+        const bool hasTrailerRoot = trailerDictionaryObject.getDictionary()->hasKey("Root");
+        if (!hasTrailerRoot)
+        {
+            trailerDictionaryObject = completeDamagedTrailerDictionary(trailerDictionaryObject, restoredObjects, restoredObjectOffsets);
         }
 
         // We will create security handler.
         PDFObjectStorage::PDFObjects objects;
+        std::vector<int> objectOffsets;
         std::vector<PDFXRefTable::Entry> occupiedEntries;
 
         if (!restoredObjects.empty())
         {
             objects.resize(restoredObjects.rbegin()->first.objectNumber + 1);
+            objectOffsets.resize(objects.size(), -1);
 
             for (auto& objectItem : restoredObjects)
             {
@@ -830,12 +1436,44 @@ PDFDocument PDFDocumentReader::readDamagedDocumentFromBuffer(const QByteArray& b
                 PDFObjectStorage::Entry& entry = objects[reference.objectNumber];
                 entry.generation = reference.generation;
                 entry.object = qMove(objectItem.second);
+                objectOffsets[reference.objectNumber] = restoredObjectOffsets[reference];
+            }
+        }
+
+        // Objects are decrypted by the entries, there is exactly one entry for each object
+        for (size_t i = 0; i < objects.size(); ++i)
+        {
+            if (!objects[i].object.isNull())
+            {
+                PDFXRefTable::Entry entry;
+                entry.reference = PDFObjectReference(PDFInteger(i), objects[i].generation);
+                entry.type = PDFXRefTable::EntryType::Occupied;
+                occupiedEntries.push_back(entry);
             }
         }
 
         if (processSecurityHandler(trailerDictionaryObject, occupiedEntries, objects) == Result::Cancelled)
         {
             return PDFDocument();
+        }
+
+        expandDamagedObjectStreams(objects, objectOffsets, !hasTrailerRoot);
+        trailerDictionaryObject = findDamagedCatalog(trailerDictionaryObject, objects, objectOffsets);
+        repairPageTree(trailerDictionaryObject, objects);
+        convertDirectAnnotations(objects);
+
+        // Header is not checked, if the error is found before it is read. The version
+        // is written into the header of the saved document, so it must be valid.
+        if (!m_version.isValid())
+        {
+            try
+            {
+                checkHeader(buffer);
+            }
+            catch (const PDFException&)
+            {
+                m_version = PDFVersion(1, 7);
+            }
         }
 
         PDFObjectStorage storage(std::move(objects), PDFObject(trailerDictionaryObject), qMove(m_securityHandler));

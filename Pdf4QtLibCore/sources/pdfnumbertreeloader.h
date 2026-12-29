@@ -25,6 +25,7 @@
 
 #include "pdfdocument.h"
 
+#include <set>
 #include <vector>
 
 namespace pdf
@@ -46,7 +47,8 @@ public:
         Objects result;
 
         // First, try to load items from the tree into the array
-        parseImpl(result, storage, root);
+        std::set<PDFObjectReference> visitedNodes;
+        parseImpl(result, storage, root, visitedNodes);
 
         // Array may not be sorted. Sort it using comparison operator for Type.
         std::stable_sort(result.begin(), result.end());
@@ -55,8 +57,14 @@ public:
     }
 
 private:
-    static void parseImpl(Objects& objects, const PDFObjectStorage* storage, const PDFObject& root)
+    static void parseImpl(Objects& objects, const PDFObjectStorage* storage, const PDFObject& root, std::set<PDFObjectReference>& visitedNodes)
     {
+        if (root.isReference() && !visitedNodes.insert(root.getReference()).second)
+        {
+            // Node of a damaged tree is used more than once
+            return;
+        }
+
         if (const PDFDictionary* dictionary = storage->getDictionaryFromObject(root))
         {
             // First, load the objects into the array
@@ -89,7 +97,7 @@ private:
                 const size_t count = kidsArray->getCount();
                 for (size_t i = 0; i < count; ++i)
                 {
-                    parseImpl(objects, storage, kidsArray->getItem(i));
+                    parseImpl(objects, storage, kidsArray->getItem(i), visitedNodes);
                 }
             }
         }
