@@ -231,6 +231,12 @@ void PDFPageContentEditorProcessor::performPathPainting(const QPainterPath& path
     }
 }
 
+void PDFPageContentEditorProcessor::performPointPainting(const QPainterPath& path)
+{
+    // Points are elements of the page too, otherwise they would be lost, when the page is written back
+    performPathPainting(path, true, false, false, path.fillRule());
+}
+
 void PDFPageContentEditorProcessor::performUpdateGraphicsState(const PDFPageContentProcessorState& state)
 {
     BaseClass::performUpdateGraphicsState(state);

@@ -554,6 +554,11 @@ private:
 
     void zoomImpl(PDFReal zoom, std::optional<QPointF> widgetPosition = std::nullopt);
     PDFInteger getPreferredPageForZoom(PDFInteger preferredPageIndex = -1) const;
+
+    /// Scrolls the continuous layout to the next / previous row of the pages. The same
+    /// part of the page is displayed, also when the pages have different sizes.
+    /// \param next True for the next page, false for the previous page
+    void scrollToNeighbourPage(bool next);
     PDFReal getZoomForMode(ZoomMode mode, PDFInteger preferredPageIndex = -1) const;
     void applyZoomMode(ZoomMode mode, PDFInteger preferredPageIndex = -1);
     std::optional<PDFInteger> getDestinationPageIndex(const PDFDestination& destination) const;

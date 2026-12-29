@@ -77,6 +77,7 @@ static constexpr const char* COLOR_SPACE_NAME_CAL_RGB = "CalRGB";
 static constexpr const char* COLOR_SPACE_NAME_LAB = "Lab";
 static constexpr const char* COLOR_SPACE_NAME_ICCBASED = "ICCBased";
 static constexpr const char* COLOR_SPACE_NAME_INDEXED = "Indexed";
+static constexpr const char* COLOR_SPACE_NAME_ABBREVIATION_INDEXED = "I";
 static constexpr const char* COLOR_SPACE_NAME_SEPARATION = "Separation";
 static constexpr const char* COLOR_SPACE_NAME_DEVICE_N = "DeviceN";
 static constexpr const char* COLOR_SPACE_NAME_PATTERN = "Pattern";
@@ -928,6 +929,13 @@ public:
 private:
     static constexpr const int MIN_VALUE = 0;
     static constexpr const int MAX_VALUE = 255;
+
+    /// Returns the index of the color for each sample value of the image. Decode array is
+    /// used only if it stays in the range of the samples - some producers write the array
+    /// of 8-bit images [0 255] also for the images with less bits.
+    /// \param decode Decode array
+    /// \param maxSample Maximal value of the sample
+    std::vector<int> getColorIndices(const std::vector<PDFReal>& decode, uint64_t maxSample) const;
 
     PDFColorSpacePointer m_baseColorSpace;
     QByteArray m_colors;

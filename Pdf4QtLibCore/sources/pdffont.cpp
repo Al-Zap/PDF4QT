@@ -1758,15 +1758,21 @@ void PDFRealizedFontImpl::fillTextSequence(const QByteArray& byteArray, TextSequ
                 if (glyphIndex)
                 {
                     const Glyph& glyph = getGlyph(glyphIndex);
-                    textSequence.items.emplace_back(&glyph.outline, font->getUnicode(cid), glyph.advance, cid);
+
+                    // Glyph of a substituted font has a different advance than the glyph of
+                    // the original font, so the widths of the font dictionary are used
+                    const PDFReal advance = m_isEmbedded || glyphWidth <= 0.0 ? glyph.advance
+                                                                              : glyphWidth * m_pixelSize * FONT_WIDTH_MULTIPLIER;
+                    textSequence.items.emplace_back(&glyph.outline, font->getUnicode(cid), advance, cid);
                 }
                 else
                 {
                     reporter->reportRenderError(RenderErrorType::Warning, PDFTranslationContext::tr("Glyph for simple font character code '%1' not found.").arg(cid));
                     if (glyphWidth > 0)
                     {
+                        // Advance without a glyph is in the units of the operator TJ (its sign is opposite)
                         const PDFGlyphOutline* nullOutline = nullptr;
-                        textSequence.items.emplace_back(nullOutline, QChar(), glyphWidth * m_pixelSize * FONT_WIDTH_MULTIPLIER, cid);
+                        textSequence.items.emplace_back(nullOutline, QChar(), -glyphWidth, cid);
                     }
                 }
             }
@@ -2519,7 +2525,7 @@ PDFFontPointer PDFFont::createFont(const PDFObject& object, QByteArray fontId, c
     QByteArray baseFont = fontLoader.readNameFromDictionary(fontDictionary, "BaseFont");
     const PDFInteger firstChar = fontLoader.readIntegerFromDictionary(fontDictionary, "FirstChar", 0);
     const PDFInteger lastChar = fontLoader.readIntegerFromDictionary(fontDictionary, "LastChar", 255);
-    std::vector<PDFInteger> widths = fontLoader.readIntegerArrayFromDictionary(fontDictionary, "Widths");
+    std::vector<PDFReal> widths = fontLoader.readNumberArrayFromDictionary(fontDictionary, "Widths");
 
     // Read standard font
     static constexpr std::array standardFonts = {
@@ -3202,7 +3208,7 @@ PDFSimpleFont::PDFSimpleFont(CIDSystemInfo cidSystemInfo,
                              QByteArray baseFont,
                              PDFInteger firstChar,
                              PDFInteger lastChar,
-                             std::vector<PDFInteger> widths,
+                             std::vector<PDFReal> widths,
                              PDFEncoding::Encoding encodingType,
                              encoding::EncodingTable encoding,
                              encoding::EncodingTable toUnicode,
@@ -3241,7 +3247,7 @@ QChar PDFSimpleFont::getUnicode(CID cid) const
     return QChar();
 }
 
-PDFInteger PDFSimpleFont::getGlyphAdvance(size_t index) const
+PDFReal PDFSimpleFont::getGlyphAdvance(size_t index) const
 {
     const size_t min = m_firstChar;
     const size_t max = m_lastChar;
@@ -3353,7 +3359,7 @@ PDFType1Font::PDFType1Font(FontType fontType,
                            QByteArray baseFont,
                            PDFInteger firstChar,
                            PDFInteger lastChar,
-                           std::vector<PDFInteger> widths,
+                           std::vector<PDFReal> widths,
                            PDFEncoding::Encoding encodingType,
                            encoding::EncodingTable encoding,
                            encoding::EncodingTable toUnicode,
@@ -4673,7 +4679,8 @@ void PDFRealizedType3FontImpl::fillTextSequence(const QByteArray& byteArray, Tex
 
             if (width > 0.0)
             {
-                textSequence.items.emplace_back(width);
+                // Width is in the glyph space, advance is in the units of the operator TJ (its sign is opposite)
+                textSequence.items.emplace_back(-1000.0 * width * parentFont->getFontMatrix().m11());
             }
         }
     }

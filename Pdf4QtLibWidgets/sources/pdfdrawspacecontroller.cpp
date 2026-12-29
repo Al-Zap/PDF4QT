@@ -42,6 +42,7 @@
 #include <QGuiApplication>
 
 #include <array>
+#include <map>
 
 #include "pdfdbgheap.h"
 
@@ -620,8 +621,19 @@ void PDFDrawWidgetProxy::update()
     Q_ASSERT(m_zoom > 0.0);
     Q_ASSERT(m_pixelPerMM > 0.0);
 
+    const PDFReal oldDeviceSpaceUnitToPixel = m_deviceSpaceUnitToPixel;
     m_deviceSpaceUnitToPixel = m_pixelPerMM * m_zoom;
     m_pixelToDeviceSpaceUnit = 1.0 / m_deviceSpaceUnitToPixel;
+
+    if (oldDeviceSpaceUnitToPixel > 0.0 && oldDeviceSpaceUnitToPixel != m_deviceSpaceUnitToPixel)
+    {
+        // The offsets are in pixels. When the zoom follows the size of the widget (or the
+        // resolution of the screen changes), the same place must stay at the top of the view,
+        // otherwise a panel opened next to the drawing moves the view to another sheet.
+        const PDFReal ratio = m_deviceSpaceUnitToPixel / oldDeviceSpaceUnitToPixel;
+        m_horizontalOffset = qRound64(m_horizontalOffset * ratio);
+        m_verticalOffset = qRound64(m_verticalOffset * ratio);
+    }
 
     m_layout.clear();
 
@@ -1403,10 +1415,7 @@ void PDFDrawWidgetProxy::performOperation(Operation operation)
                 break;
             }
 
-            if (m_verticalScrollbar->isVisible())
-            {
-                m_verticalScrollbar->setValue(m_verticalScrollbar->value() + m_verticalScrollbar->pageStep());
-            }
+            scrollToNeighbourPage(true);
             break;
         }
 
@@ -1417,10 +1426,7 @@ void PDFDrawWidgetProxy::performOperation(Operation operation)
                 break;
             }
 
-            if (m_verticalScrollbar->isVisible())
-            {
-                m_verticalScrollbar->setValue(m_verticalScrollbar->value() - m_verticalScrollbar->pageStep());
-            }
+            scrollToNeighbourPage(false);
             break;
         }
 
@@ -1486,14 +1492,14 @@ void PDFDrawWidgetProxy::performOperation(Operation operation)
         }
 
         case RotateRight:
-        {
-            m_controller->setPageRotation(getPageRotationRotatedRight(m_controller->getPageRotation()));
-            break;
-        }
-
         case RotateLeft:
         {
-            m_controller->setPageRotation(getPageRotationRotatedLeft(m_controller->getPageRotation()));
+            // Pages have another height after the rotation, so the same offset
+            // would display another page of the continuous layout
+            const ViewState viewState = getViewState();
+            const PageRotation rotation = m_controller->getPageRotation();
+            m_controller->setPageRotation(operation == RotateRight ? getPageRotationRotatedRight(rotation) : getPageRotationRotatedLeft(rotation));
+            setViewState(viewState);
             break;
         }
 
@@ -1503,6 +1509,42 @@ void PDFDrawWidgetProxy::performOperation(Operation operation)
             break;
         }
     }
+}
+
+void PDFDrawWidgetProxy::scrollToNeighbourPage(bool next)
+{
+    if (!m_verticalScrollbar->isVisible())
+    {
+        return;
+    }
+
+    const int direction = next ? 1 : -1;
+    int value = m_verticalScrollbar->value() + direction * m_verticalScrollbar->pageStep();
+
+    if (!isBlockMode())
+    {
+        // Rows of the pages - top and height, pages of two columns share the row
+        std::map<int, int> rows;
+        for (const LayoutItem& item : m_layout.items)
+        {
+            int& height = rows[item.pageRect.top() - m_layout.blockRect.top()];
+            height = qMax(height, item.pageRect.height());
+        }
+
+        // The displayed row is the last one, which starts above the top of the view
+        auto it = rows.upper_bound(m_verticalScrollbar->value());
+        const bool isFirst = it == rows.begin();
+        const bool isNeighbourAvailable = !isFirst && (next ? it != rows.end() : std::prev(it) != rows.begin());
+        if (isNeighbourAvailable)
+        {
+            auto current = std::prev(it);
+            auto neighbour = next ? it : std::prev(current);
+            const PDFReal position = PDFReal(m_verticalScrollbar->value() - current->first) / qMax(current->second, 1);
+            value = neighbour->first + qRound(position * neighbour->second);
+        }
+    }
+
+    m_verticalScrollbar->setValue(value);
 }
 
 bool PDFDrawWidgetProxy::scrollByStep(ScrollStep step)
@@ -2124,10 +2166,23 @@ PDFInteger PDFDrawWidgetProxy::getPreferredPageForZoom(PDFInteger preferredPageI
 
     if (m_widget)
     {
-        std::vector<PDFInteger> currentPages = m_widget->getDrawWidget()->getCurrentPages();
-        if (!currentPages.empty())
+        const bool blockMode = isBlockMode();
+        for (const PDFInteger pageIndex : m_widget->getDrawWidget()->getCurrentPages())
         {
-            return currentPages.front();
+            // When the block is being changed, the displayed pages are still the old ones
+            if (!blockMode || size_t(m_controller->getLayoutItemForPage(pageIndex).blockIndex) == m_currentBlock)
+            {
+                return pageIndex;
+            }
+        }
+
+        if (blockMode)
+        {
+            const PDFDrawSpaceController::LayoutItems items = m_controller->getLayoutItems(m_currentBlock);
+            if (!items.empty())
+            {
+                return items.front().pageIndex;
+            }
         }
     }
 

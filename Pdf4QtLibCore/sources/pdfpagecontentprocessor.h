@@ -85,6 +85,11 @@ public:
     /// \note Dash pattern in QPen is in pen width units
     QVector<qreal> createForQPen(qreal penWidthF) const;
 
+    /// Returns dash offset for QPen.
+    /// \param penWidthF Width of the pen.
+    /// \note Dash offset in QPen is in pen width units, as the dash pattern
+    qreal getOffsetForQPen(qreal penWidthF) const { return penWidthF > 0.0 ? m_dashOffset / penWidthF : m_dashOffset; }
+
 private:
     std::vector<PDFReal> m_dashArray;
     PDFReal m_dashOffset = 0.0;
@@ -632,6 +637,15 @@ protected:
     /// \param shadingPattern Shading pattern
     virtual bool performPathPaintingUsingShading(const QPainterPath& path, bool stroke, bool fill, const PDFShadingPattern* shadingPattern);
 
+    /// This function is called for the points of a stroked path (subpaths of a single point
+    /// or of a line with zero length, for example the dots of the AutoCAD drawings), when
+    /// the round line caps are used. The path consists of very short lines, each of them is
+    /// painted as a dot by the current stroke. It should be implemented by the processors,
+    /// which draw the content. The points are not passed to \p performPathPainting, because
+    /// they are not lines, which can be measured.
+    /// \param path Path with a very short line for each point
+    virtual void performPointPainting(const QPainterPath& path);
+
     /// This function is called after path paintig is finished
     virtual void performFinishPathPainting();
 
@@ -903,6 +917,13 @@ private:
     /// the operator BI, and it is moved after the operator EI.
     void processInlineImage(const QByteArray& content, PDFLexicalAnalyzer& parser);
 
+    /// Returns position of the operator EI, or -1, if it is not found. The letters inside
+    /// of the binary data are skipped (the operator is separated from the data).
+    /// \param content Content
+    /// \param parser Parser of the content
+    /// \param position Position, where the search starts
+    static PDFInteger findInlineImageEnd(const QByteArray& content, const PDFLexicalAnalyzer& parser, PDFInteger position);
+
     /// Processes command of the content, which can refer to the content
     void processContentCommand(const QByteArray& command);
 
@@ -921,6 +942,20 @@ private:
     /// \param text Is text being drawn?
     /// \param fillRule Fill rule used in the fill mode
     void processPathPainting(const QPainterPath& path, bool stroke, bool fill, bool text, Qt::FillRule fillRule);
+
+    /// If the last subpath of the current path is a single point, then the point is stored
+    void finishPointSubpath();
+
+    /// Paints the current path (and its points) and clears it
+    /// \param close Close the last subpath
+    /// \param stroke Stroke the path
+    /// \param fill Fill the path
+    /// \param fillRule Fill rule
+    void paintCurrentPath(bool close, bool stroke, bool fill, Qt::FillRule fillRule);
+
+    /// Paints points of the stroked path (see \p performPointPainting)
+    /// \param points Points
+    void processPointPainting(const std::vector<QPointF>& points);
 
     /// Performs tiling pattern painting
     /// \param tilingPattern Tiling pattern to be painted
@@ -1159,6 +1194,13 @@ private:
     /// \param textSequence Text sequence
     void drawText(const PDFRealizedFontPointer& font, const TextSequence& textSequence);
 
+    /// Appends characters of the string to the text sequence. Advances of the characters
+    /// without a glyph contain also the character and word spacing.
+    /// \param font Realized font
+    /// \param text String operand
+    /// \param textSequence Text sequence
+    void fillTextSequence(const PDFRealizedFontPointer& font, const QByteArray& text, TextSequence& textSequence);
+
     /// Returns realized font
     const PDFRealizedFontPointer& getRealizedFont() { return m_realizedFont.get(this, &PDFPageContentProcessor::getRealizedFontImpl); }
 
@@ -1257,6 +1299,12 @@ private:
 
     /// Current painter path
     QPainterPath m_currentPath;
+
+    /// Points of the current path (its subpaths consisting of a single point)
+    std::vector<QPointF> m_currentPathPoints;
+
+    /// Is the last subpath of the current path a single point, which should be painted?
+    bool m_isPointSubpath = false;
 
     /// Nesting level of the begin/end of text object
     int m_textBeginEndState;

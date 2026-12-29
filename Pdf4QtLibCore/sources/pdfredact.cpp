@@ -516,6 +516,7 @@ public:
             if (!dashPattern.isEmpty())
             {
                 pen.setDashPattern(dashPattern);
+                pen.setDashOffset(state.getLineDashPattern().getOffsetForQPen(minimalWidth));
             }
         }
 
