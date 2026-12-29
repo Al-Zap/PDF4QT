@@ -78,6 +78,10 @@ private slots:
     void importNewItems();
     void importDuplicatesAndInvalidRows();
     void importRowDates();
+    void importSharedCatalogNumber();
+    void importByDescription();
+    void importNewerPriceInLibrary();
+    void importUnitNextToPrice();
     void oldPrices();
     void importDialog();
     void libraryDialogImport();
@@ -240,6 +244,22 @@ void PriceListTest::parsePrice()
     QVERIFY(check("12 ft", -1.0, 1.0));
     QVERIFY(check("1.2.3", -1.0, 1.0));
 
+    // Prices per 100 ft and prices with the unit behind them
+    QVERIFY(check("45.00/100 ft", 45.0, 100.0));
+    QVERIFY(check("45.00 C", 45.0, 100.0));
+    QVERIFY(check("12.50 EA", 12.5, 1.0));
+
+    // Units: the same unit written in other ways, with a quantity, converted
+    QCOMPARE(PDFPriceListImport::getUnitQuantity("100 ft"), 100.0);
+    QCOMPARE(PDFPriceListImport::getUnitQuantity("1000/ft"), 1000.0);
+    QCOMPARE(PDFPriceListImport::getBaseUnit("Each"), QString("ea"));
+    QCOMPARE(PDFPriceListImport::getBaseUnit("LF"), QString("ft"));
+    QCOMPARE(PDFPriceListImport::getBaseUnit("CLF"), QString("ft"));
+    PDFReal converted = 0.0;
+    QVERIFY(PDFPriceListImport::convertUnit(1.0, "ft", "m", converted));
+    QVERIFY(qAbs(converted - 1.0 / 0.3048) < 1e-9);     // price per ft into the price per m
+    QVERIFY(!PDFPriceListImport::convertUnit(1.0, "ea", "ft", converted));
+
     QCOMPARE(PDFPriceListImport::getUnitQuantity("C"), 100.0);
     QCOMPARE(PDFPriceListImport::getUnitQuantity("/M"), 1000.0);
     QCOMPARE(PDFPriceListImport::getUnitQuantity("MFT"), 1000.0);
@@ -307,6 +327,19 @@ void PriceListTest::readCsv()
     // Latin-1 file of an older program
     const PDFPriceListSheet latinSheet = PDFPriceListImport::readCsv("Part,Description\nA,Fixture 3000\xB0K\n");
     QCOMPARE(latinSheet.rows[1][1], QString::fromUtf8("Fixture 3000\xC2\xB0K"));
+
+    // "Unicode text" of Excel is UTF-16 with a BOM and tabs
+    const QString unicodeText = QString::fromUtf8("Part\tDescription\nA\tFixture 3000\xC2\xB0K\n");
+    QByteArray unicodeData("\xFF\xFE", 2);
+    for (const QChar character : unicodeText)
+    {
+        unicodeData.append(char(character.unicode() & 0xFF));
+        unicodeData.append(char(character.unicode() >> 8));
+    }
+    const PDFPriceListSheet unicodeSheet = PDFPriceListImport::readCsv(unicodeData);
+    QCOMPARE(unicodeSheet.rows.size(), size_t(2));
+    QCOMPARE(unicodeSheet.rows[0], QStringList({ "Part", "Description" }));
+    QCOMPARE(unicodeSheet.rows[1][1], QString::fromUtf8("Fixture 3000\xC2\xB0K"));
 
     QVERIFY(PDFPriceListImport::readCsv(QByteArray()).rows.empty());
 }
@@ -575,6 +608,24 @@ void PriceListTest::detectColumns()
     other = detect({ "SKU", "Price", "Quantity", "Total" });
     QCOMPARE(other.getColumn(PDFPriceListColumn::CatalogNumber), 0);
     QCOMPARE(other.getColumn(PDFPriceListColumn::Price), 1);
+
+    // Neither a discount nor a weight is the price, the date the price expires is not its date
+    other = detect({ "Catalog Description", "Catalog Number", "Price Code", "Unit Weight", "Discount", "Expiration Date", "Old Price", "Unit Price" });
+    QCOMPARE(other.getColumn(PDFPriceListColumn::CatalogNumber), 1);
+    QCOMPARE(other.getColumn(PDFPriceListColumn::Description), 0);
+    QCOMPARE(other.getColumn(PDFPriceListColumn::Price), 7);
+    QCOMPARE(other.getColumn(PDFPriceListColumn::Unit), -1);
+    QCOMPARE(other.getColumn(PDFPriceListColumn::Date), -1);
+
+    // The number of the line is not the catalog number, when there is one
+    other = detect({ "Item #", "Manufacturer", "Catalog #", "Description", "Net Price" });
+    QCOMPARE(other.getColumn(PDFPriceListColumn::CatalogNumber), 2);
+
+    // A list without catalog numbers is matched by the descriptions
+    other = detect({ "Description", "Price" });
+    QCOMPARE(other.headerRow, 0);
+    QCOMPARE(other.getColumn(PDFPriceListColumn::CatalogNumber), -1);
+    QCOMPARE(other.getColumn(PDFPriceListColumn::Description), 0);
 
     other = detect({ "Catalog Number", "Description" });
     QCOMPARE(other.headerRow, -1);
@@ -850,6 +901,119 @@ void PriceListTest::importDuplicatesAndInvalidRows()
     QCOMPARE(PDFPriceListImport::apply(library, result, settings), 1);
     QCOMPARE(library.findItem("pole")->unitCost, 900.0);
     QVERIFY(library.findItem("pole")->supplier.isEmpty() == false);     // supplier of the item kept, when none is given
+}
+
+void PriceListTest::importSharedCatalogNumber()
+{
+    // Items sharing a catalog number: one per m and one per reel
+    PDFEstimateLibrary library = createLibrary();
+    PDFCostItem metricWire = library.items[2];
+    metricWire.id = "wire-m";
+    metricWire.unit = "m";
+    library.items.push_back(metricWire);
+    PDFCostItem wireReel = library.items[2];
+    wireReel.id = "wire-reel";
+    wireReel.unit = "reel";
+    wireReel.unitCost = 250.0;
+    library.items.push_back(wireReel);
+    PDFCostItem wirePerHundred = library.items[2];
+    wirePerHundred.id = "wire-c";
+    wirePerHundred.unit = "C";
+    wirePerHundred.unitCost = 50.0;
+    library.items.push_back(wirePerHundred);
+
+    PDFPriceListSheet sheet;
+    sheet.rows = {
+        { "Part", "Price", "Unit" },
+        { "SSS-20-4C", "9.00", "lb" },      // the pole is not sold by its weight ...
+        { "SSS-20-4C", "900", "ea" },       // ... the next row has its price
+        { "THHN-10", "0.60", "ft" },
+    };
+    const PDFPriceListImportSettings settings = PDFPriceListImport::detectSettings(sheet);
+    const PDFPriceListImportResult result = PDFPriceListImport::createChanges(library, sheet, settings);
+    QCOMPARE(result.changes.size(), size_t(3));
+    QCOMPARE(result.changes[0].status, PDFPriceListChange::Status::UnitMismatch);
+    QCOMPARE(result.changes[1].status, PDFPriceListChange::Status::Updated);
+
+    // Each item gets the price in its unit, the reel can't be converted and keeps its price
+    QCOMPARE(result.changes[2].status, PDFPriceListChange::Status::Updated);
+    QCOMPARE(result.changes[2].itemIds, QStringList({ "wire", "wire-m", "wire-c" }));
+    QVERIFY(!result.changes[2].note.isEmpty());
+
+    PDFPriceListImport::apply(library, result, settings);
+    QCOMPARE(library.findItem("pole")->unitCost, 900.0);
+    QCOMPARE(library.findItem("wire")->unitCost, 0.6);
+    QVERIFY(qAbs(library.findItem("wire-m")->unitCost - 0.6 / 0.3048) < 1e-9);
+    QVERIFY(qAbs(library.findItem("wire-c")->unitCost - 60.0) < 1e-9);
+    QCOMPARE(library.findItem("wire-reel")->unitCost, 250.0);
+}
+
+void PriceListTest::importByDescription()
+{
+    // A list without catalog numbers updates the items of the same name
+    PDFEstimateLibrary library = createLibrary();
+    PDFPriceListSheet sheet;
+    sheet.rows = {
+        { "Description", "Price" },
+        { "pole 20 FT", "905.00" },
+        { "Unknown thing", "1.00" },
+    };
+    PDFPriceListImportSettings settings = PDFPriceListImport::detectSettings(sheet);
+    PDFPriceListImportResult result = PDFPriceListImport::createChanges(library, sheet, settings);
+    QCOMPARE(result.changes.size(), size_t(2));
+    QCOMPARE(result.changes[0].status, PDFPriceListChange::Status::Updated);
+    QCOMPARE(result.changes[1].status, PDFPriceListChange::Status::NotInLibrary);
+    QCOMPARE(PDFPriceListImport::apply(library, result, settings), 1);
+    QCOMPARE(library.findItem("pole")->unitCost, 905.0);
+
+    // The supplier filled the catalog number of an item, which has none, into the returned quote
+    PDFCostItem photocell{ "photocell", "Photocell", PDFCostCategory::Material, "ea", 12.0 };
+    library.items.push_back(photocell);
+    sheet.rows = {
+        { "Catalog #", "Description", "Unit Price" },
+        { "PC-120", "Photocell", "18.50" },
+    };
+    settings = PDFPriceListImport::detectSettings(sheet);
+    result = PDFPriceListImport::createChanges(library, sheet, settings);
+    QCOMPARE(result.changes[0].status, PDFPriceListChange::Status::Updated);
+    QCOMPARE(PDFPriceListImport::apply(library, result, settings), 1);
+    QCOMPARE(library.findItem("photocell")->unitCost, 18.5);
+    QCOMPARE(library.findItem("photocell")->catalogNumber, QString("PC-120"));
+}
+
+void PriceListTest::importNewerPriceInLibrary()
+{
+    // An old list imported by mistake is noted
+    PDFPriceListSheet sheet;
+    sheet.rows = {
+        { "Part", "Price" },
+        { "THHN-10", "0.40" },
+        { "SSS-20-4C", "900" },
+    };
+    PDFPriceListImportSettings settings = PDFPriceListImport::detectSettings(sheet);
+    settings.priceDate = QDate(2025, 6, 1);
+    const PDFPriceListImportResult result = PDFPriceListImport::createChanges(createLibrary(), sheet, settings);
+    QVERIFY(result.changes[0].note.contains("newer"));
+    QVERIFY(!result.changes[1].note.contains("newer"));
+}
+
+void PriceListTest::importUnitNextToPrice()
+{
+    // The unit is written only in the cells of the prices
+    PDFPriceListSheet sheet;
+    sheet.rows = {
+        { "Part", "Price" },
+        { "THHN-10", "45.00/100 ft" },
+        { "PVC-2", "4.00/m" },
+        { "SSS-20-4C", "900.00/ft" },
+    };
+    const PDFPriceListImportSettings settings = PDFPriceListImport::detectSettings(sheet);
+    const PDFPriceListImportResult result = PDFPriceListImport::createChanges(createLibrary(), sheet, settings);
+    QCOMPARE(result.changes[0].status, PDFPriceListChange::Status::Updated);
+    QCOMPARE(result.changes[0].unitCost, 0.45);
+    QCOMPARE(result.changes[1].status, PDFPriceListChange::Status::Updated);
+    QVERIFY(qAbs(result.changes[1].unitCost - 4.0 * 0.3048) < 1e-9);
+    QCOMPARE(result.changes[2].status, PDFPriceListChange::Status::UnitMismatch);
 }
 
 void PriceListTest::importRowDates()

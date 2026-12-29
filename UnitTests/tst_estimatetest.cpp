@@ -95,6 +95,10 @@ private slots:
     void dialogSellPricesAndPlaceholders();
     void dialogKeepsTypedPrices();
     void dialogSearch();
+    void missingChosenLibrary();
+    void mergeLibraries();
+    void dialogPricesAsInEstimate();
+    void dialogImportLibraryKeepsPrices();
 
 private:
     /// Library: fixture, pole, labor, conduit, wire; assemblies A1 (count) and Trench (per foot)
@@ -1418,6 +1422,25 @@ void EstimateTest::laborImport()
     QCOMPARE(updated, 1); // the unquoted name is split by its comma, so its hours are not a number
     QCOMPARE(added, 0);
 
+    // Hours per C, a title above the header, inch marks, a unit of the item in another form
+    PDFEstimateLibrary units = createLibrary();
+    units.items.push_back(PDFCostItem{ "emt", "3/4\" EMT", PDFCostCategory::Material, "ft", 1.0 });
+    QStringList skippedItems;
+    QVERIFY(units.importLaborUnits("Labor units 2026\n"
+                                   "Item,Unit,Hours,Per\n"
+                                   "3/4\" EMT,CLF,4,\n"
+                                   "THHN #10,LF,7,M\n"
+                                   "LED area light,each,1.5,\n"
+                                   "\"Pole, 20 ft\",ft,0.2,\n", updated, added, &error, &skippedItems));
+    QCOMPARE(updated, 3);
+    QCOMPARE(added, 0);
+    QCOMPARE(units.findItem("emt")->laborHours, 0.04);
+    QCOMPARE(units.findItem("wire")->laborHours, 0.007);
+    QCOMPARE(units.findItem("fixture")->laborHours, 1.5);
+    QCOMPARE(units.findItem("pole")->laborHours, 0.0);     // hours per foot are not hours per pole
+    QCOMPARE(skippedItems.size(), 1);
+    QVERIFY(skippedItems.front().contains("Pole, 20 ft"));
+
     // Nothing to import
     QVERIFY(!library.importLaborUnits("Item,Unit,Hours\n", updated, added, &error));
     QVERIFY(!error.isEmpty());
@@ -1931,6 +1954,199 @@ void EstimateTest::dialogSearch()
     dialog.showEstimateLine(line, true);
     QCOMPARE(dialog.getTabWidget()->currentIndex(), 1);
     QCOMPARE(items->currentRow(), 4);
+}
+
+void EstimateTest::missingChosenLibrary()
+{
+    QStandardPaths::setTestModeEnabled(true);
+    QDir(pdf::PDFSysUtils::getSharedApplicationDataDirectory()).removeRecursively();
+    const QString fileName = QDir::cleanPath(m_temporaryDirectory.filePath("drive/rates.json"));
+
+    // A file, which was not created yet, is not missing
+    QVERIFY(PDFEstimateLibrary::setLibraryFile(fileName));
+    QVERIFY(!PDFEstimateLibrary::isChosenLibraryMissing(QString()));
+    QVERIFY(PDFEstimateLibrary::getFileError(QString()).isEmpty());
+    const PDFEstimateLibrary library = createLibrary();
+    QVERIFY(PDFEstimateLibrary::save(library));
+    QCOMPARE(PDFEstimateLibrary::load(), library);
+
+    // The drive is not connected: no empty library is offered, and none is written there
+    QVERIFY(QDir(m_temporaryDirectory.path()).rename("drive", "drive-away"));
+    QVERIFY(PDFEstimateLibrary::isChosenLibraryMissing(QString()));
+    QVERIFY(PDFEstimateLibrary::isChosenLibraryMissing(fileName));
+    QVERIFY(!PDFEstimateLibrary::isChosenLibraryMissing(m_temporaryDirectory.filePath("other.json")));
+    QVERIFY(PDFEstimateLibrary::getFileError(QString()).contains("rates.json"));
+    QVERIFY(!PDFEstimateLibrary::save(PDFEstimateLibrary()));
+    QVERIFY(!QFileInfo::exists(m_temporaryDirectory.filePath("drive")));
+
+    // The dialog is not opened, unless another library is used
+    auto answer = [](const QString& buttonName)
+    {
+        QTimer::singleShot(0, [buttonName]()
+        {
+            if (QMessageBox* messageBox = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+            {
+                if (QPushButton* button = messageBox->findChild<QPushButton*>(buttonName))
+                {
+                    button->click();
+                    return;
+                }
+                messageBox->reject();
+            }
+        });
+    };
+    answer(QString("cancel"));
+    QVERIFY(!pdfviewer::PDFEstimateLibraryDialog::checkLibraryFile(nullptr, QString()));
+    QCOMPARE(PDFEstimateLibrary::getChosenLibraryFile(), fileName);
+
+    // The drive is connected again
+    QVERIFY(QDir(m_temporaryDirectory.path()).rename("drive-away", "drive"));
+    QVERIFY(pdfviewer::PDFEstimateLibraryDialog::checkLibraryFile(nullptr, QString()));
+    QCOMPARE(PDFEstimateLibrary::load(), library);
+
+    QVERIFY(QFile::remove(fileName));
+    answer("useDefaultLibraryButton");
+    QVERIFY(pdfviewer::PDFEstimateLibraryDialog::checkLibraryFile(nullptr, QString()));
+    QVERIFY(PDFEstimateLibrary::getChosenLibraryFile().isEmpty());
+    QStandardPaths::setTestModeEnabled(false);
+}
+
+void EstimateTest::mergeLibraries()
+{
+    const PDFEstimateLibrary base = createLibrary();
+
+    // Own changes: price of the pole, wire removed (with its component), a new item, the tax
+    PDFEstimateLibrary own = base;
+    own.items[1].unitCost = 950.0;
+    own.removeItem("wire");
+    own.items.push_back(PDFCostItem{ "own", "Own item", PDFCostCategory::Material, "ea", 1.0 });
+    own.materialTaxPercent = 7.0;
+
+    // Changes of the other program: prices of the pole and of the fixture, a new item, the
+    // conduit removed, another assembly using the wire, the markup
+    PDFEstimateLibrary other = base;
+    other.items[0].unitCost = 700.0;
+    other.items[1].unitCost = 990.0;
+    other.removeItem("trencher");
+    other.items.push_back(PDFCostItem{ "other", "Other item", PDFCostCategory::Material, "ea", 2.0 });
+    other.assemblies.push_back(PDFAssembly{ "handhole", "Handhole", PDFAssemblyBasis::Count, QString(), { { "wire", 20.0 } } });
+    other.markupPercent = 15.0;
+
+    const PDFEstimateLibrary merged = PDFEstimateLibrary::merge(base, own, other);
+    QCOMPARE(merged.findItem("fixture")->unitCost, 700.0);
+    QCOMPARE(merged.findItem("pole")->unitCost, 950.0);        // both changed it, the own price wins
+    QVERIFY(merged.findItem("own"));
+    QVERIFY(merged.findItem("other"));
+    QVERIFY(merged.findItem("wire"));                          // used by the new assembly
+    QVERIFY(merged.findAssembly("handhole"));
+    QCOMPARE(merged.materialTaxPercent, 7.0);
+    QCOMPARE(merged.markupPercent, 15.0);
+    for (const PDFAssembly& assembly : merged.assemblies)
+    {
+        for (const PDFAssemblyComponent& component : assembly.components)
+        {
+            QVERIFY(merged.findItem(component.itemId));
+        }
+    }
+
+    // Changes of one side only
+    QCOMPARE(PDFEstimateLibrary::merge(base, own, base), own);
+    QCOMPARE(PDFEstimateLibrary::merge(base, base, other), other);
+
+    // A dialog opened before the other program saved the file
+    const QString fileName = m_temporaryDirectory.filePath("merge/library.json");
+    QVERIFY(PDFEstimateLibrary::save(base, fileName));
+    pdfviewer::PDFEstimateLibraryDialog dialog(PDFEstimateLibrary::load(fileName), nullptr);
+    qobject_cast<QDoubleSpinBox*>(dialog.getItemsTable()->cellWidget(1, 3))->setValue(950.0);
+    QVERIFY(PDFEstimateLibrary::save(other, fileName));
+    const PDFEstimateLibrary saved = dialog.getLibraryToSave(fileName);
+    QCOMPARE(saved.findItem("fixture")->unitCost, 700.0);
+    QCOMPARE(saved.findItem("pole")->unitCost, 950.0);
+    QVERIFY(saved.findItem("other"));
+    QCOMPARE(dialog.getLibraryToSave(m_temporaryDirectory.filePath("merge/new.json")), dialog.getLibrary());
+}
+
+void EstimateTest::dialogPricesAsInEstimate()
+{
+    // The extended prices of the components sum to the unit price of the assembly
+    PDFEstimateLibrary library = createLibrary();
+    library.crews = { { "crew-1", "Electrician", 100.0 } };
+    library.defaultCrewId = "crew-1";
+    library.markupPercent = 20.0;
+    library.items[3].laborHours = 0.05;
+    library.items[3].sellPrice = 9.0;
+    library.items[4].laborHours = 0.01;
+    library.assemblies[1].components[0].wastePercent = 10.0;
+    library.assemblies[1].components[1].wastePercent = 5.0;
+
+    pdfviewer::PDFEstimateLibraryDialog dialog(library, nullptr);
+    dialog.selectAssembly("trench");
+    QTableWidget* components = dialog.getComponentsTable();
+    auto getSum = [&]()
+    {
+        PDFReal sum = 0.0;
+        for (int row = 0; row < components->rowCount(); ++row)
+        {
+            PDFReal price = 0.0;
+            PDFReal quantity = 0.0;
+            PDFPriceListImport::parsePrice(components->item(row, 4)->text(), price, quantity);
+            sum += price;
+        }
+        return sum;
+    };
+    QVERIFY(qAbs(getSum() - dialog.getLibrary().getUnitPrice(*dialog.getSelectedAssembly())) < 0.011 * components->rowCount());
+
+    // Sell prices: the labor is in the sell price, the other items have the markup
+    QComboBox* pricing = dialog.findChild<QComboBox*>("pricingComboBox");
+    pricing->setCurrentIndex(pricing->findData(int(PDFEstimatePricing::Sell)));
+    QVERIFY(qAbs(getSum() - dialog.getLibrary().getUnitPrice(*dialog.getSelectedAssembly())) < 0.011 * components->rowCount());
+    QCOMPARE(components->item(0, 3)->text(), QString("$9.00"));
+    QCOMPARE(components->item(2, 3)->text(), QString("$2.40"));
+
+    // An assembly without a name keeps its old name, it is not lost by the saving
+    dialog.getAssemblyNameEdit()->selectAll();
+    QTest::keyClick(dialog.getAssemblyNameEdit(), Qt::Key_Delete);
+    QVERIFY(dialog.getSelectedAssembly()->name.isEmpty());
+    dialog.accept();
+    QCOMPARE(dialog.getLibrary().findAssembly("trench")->name, QString("Trench"));
+    QCOMPARE(PDFEstimateLibrary::fromJson(dialog.getLibrary().toJson()).assemblies.size(), size_t(2));
+}
+
+void EstimateTest::dialogImportLibraryKeepsPrices()
+{
+    PDFEstimateLibrary library = createLibrary();
+    library.crews = { { "crew-1", "Electrician", 100.0 } };
+    library.defaultCrewId = "crew-1";
+    library.assemblies[1].aliases = { "Conduit Trench" };
+
+    PDFEstimateLibrary file;
+    file.crews = { { "crew-9", "Utility crew", 240.0 } };
+    file.defaultCrewId = "crew-9";
+    file.items = { PDFCostItem{ "bore", "Directional bore", PDFCostCategory::Subcontract, "ft", 18.0 } };
+    file.items[0].laborHours = 0.1;
+    file.assemblies = { PDFAssembly{ "bore", "Bore", PDFAssemblyBasis::Length, "ft", { { "bore", 1.0 } } } };
+    file.assemblies[0].aliases = { "Conduit Trench", "HDD" };
+
+    pdfviewer::PDFEstimateLibraryDialog dialog(library, nullptr);
+    dialog.importLibrary(file, false);
+    const PDFEstimateLibrary& result = dialog.getLibrary();
+
+    // The hours of the item are priced by the crew of the file, not by the crew of the user
+    QCOMPARE(result.defaultCrewId, QString("crew-1"));
+    QCOMPARE(result.getUnitPrice(*result.findAssembly("bore")), 42.0);
+
+    // A label already priced by an assembly of the user is not priced by two of them
+    QCOMPARE(result.findAssembly("bore")->aliases, QStringList({ "HDD" }));
+    QCOMPARE(result.findAssembly("trench")->aliases, QStringList({ "Conduit Trench" }));
+
+    // Assemblies using an item are named before it is deleted
+    int row = -1;
+    for (size_t i = 0; i < result.items.size(); ++i)
+    {
+        row = result.items[i].id == QString("bore") ? int(i) : row;
+    }
+    QCOMPARE(dialog.getAssembliesOfItem(row), QStringList({ "Bore" }));
+    QVERIFY(dialog.getAssembliesOfItem(-1).isEmpty());
 }
 
 QTEST_MAIN(EstimateTest)

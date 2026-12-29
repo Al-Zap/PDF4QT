@@ -164,7 +164,7 @@ PDFPriceListImportDialog::PDFPriceListImportDialog(const pdf::PDFEstimateLibrary
     m_dateEdit->setObjectName("priceListDateEdit");
     m_dateEdit->setCalendarPopup(true);
     m_dateEdit->setToolTip(tr("Date of the quote, used for the rows without their own date"));
-    m_addNewItemsCheckBox = new QCheckBox(tr("Add catalog numbers not in the library as new items:"), this);
+    m_addNewItemsCheckBox = new QCheckBox(tr("Add rows not in the library as new items:"), this);
     m_addNewItemsCheckBox->setObjectName("priceListAddNewItemsCheckBox");
     m_addNewItemsCheckBox->setChecked(settings.value("addNewItems", false).toBool());
     m_categoryComboBox = new QComboBox(this);
@@ -470,11 +470,11 @@ void PDFPriceListImportDialog::updatePreview()
     QString summary;
     if (!sheet)
     {
-        summary = tr("Choose the price list of the supplier (Excel .xlsx or .csv). Its rows are matched to the cost items by the catalog number.");
+        summary = tr("Choose the price list of the supplier (Excel .xlsx or .csv). Its rows are matched to the cost items by the catalog number, or by the name.");
     }
-    else if (m_settings.getColumn(pdf::PDFPriceListColumn::CatalogNumber) < 0 || m_settings.getColumn(pdf::PDFPriceListColumn::Price) < 0)
+    else if ((m_settings.getColumn(pdf::PDFPriceListColumn::CatalogNumber) < 0 && m_settings.getColumn(pdf::PDFPriceListColumn::Description) < 0) || m_settings.getColumn(pdf::PDFPriceListColumn::Price) < 0)
     {
-        summary = tr("Choose the column of the catalog numbers and the column of the prices.");
+        summary = tr("Choose the column of the prices and the column of the catalog numbers (or of the descriptions, which are matched to the names of the cost items).");
     }
     else
     {

@@ -347,6 +347,7 @@ private:
     QPushButton* m_restoreLibraryButton = nullptr;
     QFileSystemWatcher* m_fileSystemWatcher = nullptr;
     QTimer* m_reloadTimer = nullptr;
+    QTimer* m_priceLibraryTimer = nullptr;
     QString m_estimateLibraryFileName;
     QString m_reportLibraryFileName;
     QString m_takeoffItemLibraryFileName;

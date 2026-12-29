@@ -92,6 +92,7 @@ private slots:
     void missingPlanBlocksQuote();
     void jobChangedByEditor();
     void damagedPriceLibrary();
+    void priceLibraryChangedByEditor();
     void jobOpenedDuringReading();
     void priceLibraryAndExports();
     void guideOfNewUser();
@@ -622,6 +623,35 @@ void EstimatorTest::damagedPriceLibrary()
     QCOMPARE(pdf::PDFEstimateLibrary::load(libraryFileName), m_estimateLibrary);
     QVERIFY(!restoreButton->isVisible());
     QVERIFY(window->getEstimate().total > 0.0);
+}
+
+void EstimatorTest::priceLibraryChangedByEditor()
+{
+    QDir(m_directory.path()).mkpath("shared-prices");
+    const QString fileName = writeJobDocument(m_directory.filePath("shared-prices/plan.pdf"), 2, pdf::PDFEstimateWorksheet());
+    const QString libraryFileName = m_directory.filePath("shared-prices/estimate-library.json");
+    pdf::PDFEstimateLibrary library = m_estimateLibrary;
+    QVERIFY(pdf::PDFEstimateLibrary::save(library, libraryFileName));
+
+    std::unique_ptr<pdfviewer::PDFEstimatorMainWindow> window = createEstimator();
+    window->setEstimateLibraryFileName(libraryFileName);
+    QVERIFY(window->openFile(fileName));
+    window->getPlanSetWidget()->waitForBackgroundWork();
+    window->updateEstimate();
+    const pdf::PDFReal oldTotal = window->getEstimate().total;
+    QVERIFY(oldTotal > 0.0);
+
+    // New prices saved by the editor (or by another user) are in the open estimate, each time
+    for (int i = 1; i <= 2; ++i)
+    {
+        for (pdf::PDFCostItem& item : library.items)
+        {
+            item.unitCost *= 2.0;
+        }
+        QVERIFY(pdf::PDFEstimateLibrary::save(library, libraryFileName));
+        const pdf::PDFReal lastTotal = window->getEstimate().total;
+        QTRY_VERIFY_WITH_TIMEOUT(window->getEstimate().total > lastTotal, 10000);
+    }
 }
 
 void EstimatorTest::jobOpenedDuringReading()

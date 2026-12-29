@@ -363,7 +363,8 @@ PDFEstimatorMainWindow::PDFEstimatorMainWindow(QWidget* parent) :
     m_guidePriceLibraryButton(new QPushButton(tr("Price Library..."), m_guideFrame)),
     m_restoreLibraryButton(new QPushButton(tr("Restore the Last Backup"), m_guideFrame)),
     m_fileSystemWatcher(new QFileSystemWatcher(this)),
-    m_reloadTimer(new QTimer(this))
+    m_reloadTimer(new QTimer(this)),
+    m_priceLibraryTimer(new QTimer(this))
 {
     setObjectName("PDFEstimatorMainWindow");
     setAttribute(Qt::WA_DeleteOnClose, false);
@@ -563,6 +564,8 @@ PDFEstimatorMainWindow::PDFEstimatorMainWindow(QWidget* parent) :
 
     m_reloadTimer->setSingleShot(true);
     m_reloadTimer->setInterval(1000);
+    m_priceLibraryTimer->setSingleShot(true);
+    m_priceLibraryTimer->setInterval(500);
 
     createActions();
 
@@ -596,6 +599,13 @@ PDFEstimatorMainWindow::PDFEstimatorMainWindow(QWidget* parent) :
     connect(m_fileSystemWatcher, &QFileSystemWatcher::fileChanged, this, &PDFEstimatorMainWindow::onFileChanged);
     connect(m_fileSystemWatcher, &QFileSystemWatcher::directoryChanged, this, &PDFEstimatorMainWindow::onFileChanged);
     connect(m_reloadTimer, &QTimer::timeout, this, &PDFEstimatorMainWindow::reloadJob);
+    connect(m_priceLibraryTimer, &QTimer::timeout, this, [this]()
+    {
+        // The file was replaced by the saving, so it is watched again
+        updateWatchedFiles();
+        updateEstimate();
+        m_planSetWidget->updateJobView();
+    });
 
     QSettings settings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QCoreApplication::applicationName());
     restoreGeometry(settings.value("Estimator/Geometry").toByteArray());
@@ -2377,7 +2387,12 @@ void PDFEstimatorMainWindow::updateGuide()
     }
 
     QString text;
-    if (!libraryError.isEmpty())
+    if (pdf::PDFEstimateLibrary::isChosenLibraryMissing(m_estimateLibraryFileName))
+    {
+        text = tr("<b>%1</b> The estimate has no prices until the file is available again. Connect the drive or the folder, "
+                  "or click Price Library to show where the file is now.").arg(libraryError.toHtmlEscaped());
+    }
+    else if (!libraryError.isEmpty())
     {
         text = tr("<b>%1</b> Nothing is written into the file, so your prices are not lost. Put back an older version of the file "
                   "(OneDrive keeps the version history of its files) or restore the last backup of the program.").arg(libraryError.toHtmlEscaped());
@@ -2408,7 +2423,7 @@ void PDFEstimatorMainWindow::updateGuide()
 
     m_guideLabel->setText(text);
     m_restoreLibraryButton->setVisible(!libraryError.isEmpty() && pdf::PDFEstimateLibrary::hasBackup(m_estimateLibraryFileName));
-    m_guidePriceLibraryButton->setVisible(libraryError.isEmpty());
+    m_guidePriceLibraryButton->setVisible(libraryError.isEmpty() || pdf::PDFEstimateLibrary::isChosenLibraryMissing(m_estimateLibraryFileName));
     m_loadStarterButton->setVisible(libraryEmpty && libraryError.isEmpty());
     m_importPriceListButton->setVisible(libraryEmpty && libraryError.isEmpty());
     m_priceRowsButton->setVisible(!libraryEmpty);
@@ -2424,21 +2439,28 @@ void PDFEstimatorMainWindow::setPriceLibrary(const pdf::PDFEstimateLibrary& libr
         QMessageBox::critical(this, tr("Price Library"), tr("Can't write the file '%1'.").arg(QDir::toNativeSeparators(getEstimateLibraryFileName())));
     }
 
+    updateWatchedFiles();
     updateEstimate();
     m_planSetWidget->updateJobView();
 }
 
 bool PDFEstimatorMainWindow::checkPriceLibraryFile()
 {
-    const QString errorMessage = pdf::PDFEstimateLibrary::getFileError(m_estimateLibraryFileName);
-    if (errorMessage.isEmpty())
+    if (pdf::PDFEstimateLibrary::getFileError(m_estimateLibraryFileName).isEmpty())
     {
         return true;
     }
 
-    // An empty library would be edited and written over the prices of the user
-    QMessageBox::critical(this, tr("Price Library"), tr("%1\n\nPut back an older version of the file, or restore the last backup of the program (button above the estimate).").arg(errorMessage));
-    return false;
+    if (!PDFEstimateLibraryDialog::checkLibraryFile(this, m_estimateLibraryFileName, tr("Put back an older version of the file, or restore the last backup of the program (button above the estimate).")))
+    {
+        return false;
+    }
+
+    // Another file of the price library was chosen
+    updateWatchedFiles();
+    updateEstimate();
+    m_planSetWidget->updateJobView();
+    return true;
 }
 
 void PDFEstimatorMainWindow::restorePriceLibrary()
@@ -2508,11 +2530,12 @@ void PDFEstimatorMainWindow::priceTakeoffRows()
         return;
     }
 
-    PDFPriceTakeoffDialog dialog(pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName), rows, this,
-                                 [this](const pdf::PDFEstimateLibrary& library) { return m_planSetWidget->calculateEstimate(library); });
+    const pdf::PDFEstimateLibrary library = pdf::PDFEstimateLibrary::load(m_estimateLibraryFileName);
+    PDFPriceTakeoffDialog dialog(library, rows, this,
+                                 [this](const pdf::PDFEstimateLibrary& changedLibrary) { return m_planSetWidget->calculateEstimate(changedLibrary); });
     if (dialog.exec() == QDialog::Accepted && dialog.getPricedRowCount() > 0)
     {
-        setPriceLibrary(dialog.getLibrary());
+        setPriceLibrary(pdf::PDFEstimateLibrary::mergeWithFile(library, dialog.getLibrary(), m_estimateLibraryFileName));
     }
 }
 
@@ -2571,7 +2594,7 @@ void PDFEstimatorMainWindow::importPriceList()
     QMetaObject::invokeMethod(&dialog, &PDFEstimateLibraryDialog::startPriceListImport, Qt::QueuedConnection);
     if (dialog.exec() == QDialog::Accepted)
     {
-        setPriceLibrary(dialog.getLibrary());
+        setPriceLibrary(dialog.getLibraryToSave(m_estimateLibraryFileName));
     }
 }
 
@@ -2593,7 +2616,7 @@ void PDFEstimatorMainWindow::editPriceLibrary(const pdf::PDFEstimateLine* line, 
         return;
     }
 
-    setPriceLibrary(dialog.getLibrary());
+    setPriceLibrary(dialog.getLibraryToSave(m_estimateLibraryFileName));
 }
 
 void PDFEstimatorMainWindow::showPoleCounts()
@@ -2662,6 +2685,7 @@ void PDFEstimatorMainWindow::setEstimateLibraryFileName(const QString& fileName)
 {
     m_estimateLibraryFileName = fileName;
     m_planSetWidget->setEstimateLibraryFileName(fileName);
+    updateWatchedFiles();
     updateEstimate();
 }
 
@@ -2745,7 +2769,18 @@ void PDFEstimatorMainWindow::onContentChanged()
 
 void PDFEstimatorMainWindow::onFileChanged(const QString& fileName)
 {
-    Q_UNUSED(fileName);
+    if (QDir::cleanPath(fileName) == QDir::cleanPath(getEstimateLibraryFileName()))
+    {
+        // Prices changed by the editor or by another user of a shared price library
+        m_priceLibraryTimer->start();
+        return;
+    }
+
+    if (QDir::cleanPath(fileName) == QFileInfo(getEstimateLibraryFileName()).absolutePath())
+    {
+        // A missing price library can be back in its folder
+        m_priceLibraryTimer->start();
+    }
 
     // The editor saves the file (often by writing a new file and renaming it),
     // the file is read again, when the saving is over
@@ -2792,6 +2827,17 @@ void PDFEstimatorMainWindow::updateWatchedFiles()
             // A missing file is read, when it is put back
             files << directory;
         }
+    }
+
+    const QString priceLibraryFileName = getEstimateLibraryFileName();
+    if (QFileInfo::exists(priceLibraryFileName))
+    {
+        files << priceLibraryFileName;
+    }
+    else if (const QString directory = QFileInfo(priceLibraryFileName).absolutePath(); pdf::PDFEstimateLibrary::isChosenLibraryMissing(m_estimateLibraryFileName) && QFileInfo::exists(directory) && !files.contains(directory))
+    {
+        // The price library is read, when it is put back
+        files << directory;
     }
 
     if (!files.isEmpty())
