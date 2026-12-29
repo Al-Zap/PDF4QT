@@ -119,6 +119,12 @@ PDFReportDialog::PDFReportDialog(pdf::PDFMarkupsListItems markups,
     m_propertyCombo->setEditable(true);
     m_propertyCombo->setToolTip(tr("Property of the takeoff items or custom column of the markups list, whose values form the groups (Phase, Building, Area...)"));
 
+    // Another kind resets the columns of the template, the wheel must not do it by chance
+    for (QComboBox* comboBox : { m_kindCombo, m_groupingCombo, m_propertyCombo })
+    {
+        pdf::PDFWidgetUtils::ignoreWheelWithoutFocus(comboBox);
+    }
+
     // Names of the properties and of the custom columns of the markups
     QStringList propertyNames;
     for (const pdf::PDFMarkupsListItem& item : m_markups)
@@ -765,14 +771,10 @@ void PDFReportDialog::onExport(const QString& suffix, const QString& filter)
         baseName.replace(character, QChar('_'));
     }
 
-    QString fileName = QFileDialog::getSaveFileName(this, tr("Export Report"), QDir(directory).filePath(baseName + suffix), filter);
+    const QString fileName = pdf::PDFWidgetUtils::getSaveFileName(this, tr("Export Report"), QDir(directory).filePath(baseName + suffix), filter, { suffix.mid(1) });
     if (fileName.isEmpty())
     {
         return;
-    }
-    if (!fileName.endsWith(suffix, Qt::CaseInsensitive))
-    {
-        fileName += suffix;
     }
     settings.setValue("directory", QFileInfo(fileName).absolutePath());
 
