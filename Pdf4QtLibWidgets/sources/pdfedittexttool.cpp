@@ -619,7 +619,7 @@ bool PDFEditPageTextTool::eventFilter(QObject* watched, QEvent* event)
         {
             // Keys typed into the editor (Delete, Ctrl+A, Ctrl+Z ...)
             // must not trigger the shortcuts of the main window
-            event->accept();
+            acceptEditorShortcutOverride(static_cast<QKeyEvent*>(event));
             return false;
         }
         else if (event->type() == QEvent::FocusOut)
@@ -1288,7 +1288,7 @@ bool PDFAddPageTextTool::eventFilter(QObject* watched, QEvent* event)
         else if (event->type() == QEvent::ShortcutOverride)
         {
             // Keys typed into the editor must not trigger the shortcuts of the main window
-            event->accept();
+            acceptEditorShortcutOverride(static_cast<QKeyEvent*>(event));
             return false;
         }
         else if (event->type() == QEvent::FocusOut && !m_isCommitting)

@@ -1795,7 +1795,7 @@ bool PDFTakeoffItemsWidget::activateItem(const QString& itemId)
                 int rotation = 0;
                 if (const pdf::PDFPage* pdfPage = m_document ? m_document->getCatalog()->getPage(pageIndex) : nullptr)
                 {
-                    rotation = int(pdfPage->getPageRotation()) * 90;
+                    rotation = int(pdf::getPageRotationCombined(pdfPage->getPageRotation(), m_programController->getPdfWidget()->getDrawWidgetProxy()->getPageRotation())) * 90;
                 }
 
                 const pdf::PDFObjectReference annotation = pdf::PDFTakeoffItems::createCountMarker(builder, page, center, *currentItem, rotation, pdf::PDFAuthorSettings::getAuthorName());

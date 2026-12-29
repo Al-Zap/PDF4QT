@@ -548,6 +548,7 @@ PDFMarkupsListItems PDFMarkupsList::collect(const PDFDocument* document)
     {
         // Replies to replies belong to the thread of the root annotation
         PDFObjectReference root = reply.inReplyTo;
+        bool isStateOfRoot = true;
         std::set<PDFObjectReference> visited;
         while (itemIndices.find(root) == itemIndices.end() && visited.insert(root).second)
         {
@@ -556,6 +557,8 @@ PDFMarkupsListItems PDFMarkupsList::collect(const PDFDocument* document)
             {
                 break;
             }
+            const PDFDictionary* parentDictionary = storage->getDictionaryFromObject(storage->getObject(root));
+            isStateOfRoot = isStateOfRoot && parentDictionary && parentDictionary->hasKey("State");
             root = parent->asMarkupAnnotation()->getInReplyTo();
         }
 
@@ -583,7 +586,9 @@ PDFMarkupsListItems PDFMarkupsList::collect(const PDFDocument* document)
         if (textAnnotation && replyDictionary && replyDictionary->hasKey("State"))
         {
             // Only the review model defines the status (Marked / Unmarked is a private check mark)
-            if (textAnnotation->getStateModel() == QLatin1String("Review") && root == reply.inReplyTo)
+            // It is a state of the markup, also when it replies to an earlier state (Acrobat chains
+            // the states of one reviewer), but not a state of a comment in the discussion
+            if (textAnnotation->getStateModel() == QLatin1String("Review") && isStateOfRoot)
             {
                 item.status = getStatusFromState(textAnnotation->getState());
                 item.statusAuthor = markupAnnotation->getWindowTitle();
@@ -1744,7 +1749,13 @@ PDFXlsxWorkbook PDFMarkupsList::createTakeoffWorkbook(const PDFMarkupsListItems&
         QString unit;
         int column = -1;        ///< Index of the custom column of TakeoffQuantity::Column
 
-        bool operator==(const TakeoffRow&) const = default;
+        /// The formulas of Excel ignore the case of the texts, so labels, which differ
+        /// only by the case, must be one row, otherwise each of them has the sum of both
+        bool operator==(const TakeoffRow& other) const
+        {
+            return kind == other.kind && quantity == other.quantity && column == other.column &&
+                   label.compare(other.label, Qt::CaseInsensitive) == 0 && unit.compare(other.unit, Qt::CaseInsensitive) == 0;
+        }
     };
 
     const PDFMarkupColumnsPtr customColumns = getColumns(items);

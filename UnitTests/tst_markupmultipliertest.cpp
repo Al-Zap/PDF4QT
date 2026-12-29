@@ -75,6 +75,7 @@ private slots:
     void pathPositionsTruncated();
     void gridOffsets();
     void createCopies();
+    void groupedMarkupsCopiedOnce();
     void copiesWrittenAndRead();
 
     void selection();
@@ -389,6 +390,41 @@ void MarkupMultiplierTest::createCopies()
     // A zero offset copies the markup in place (the first copy of a grid is the original, it is never asked for)
     const std::vector<PDFObjectReference> inPlace = PDFMarkupMultiplier::createCopies(emptyModifier.getBuilder(), page, { marker }, { QPointF() });
     QCOMPARE(inPlace.size(), size_t(1));
+}
+
+void MarkupMultiplierTest::groupedMarkupsCopiedOnce()
+{
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 600, 600));
+    const PDFObjectReference square = builder.createAnnotationSquare(page, QRectF(50, 50, 40, 40), 1.0, QColor(), Qt::red, "Author", "Pole", "");
+    const PDFObjectReference circle = builder.createAnnotationCircle(page, QRectF(100, 50, 40, 40), 1.0, QColor(), Qt::red, "Author", "Base", "");
+
+    // The circle is grouped with the square
+    PDFObjectFactory factory;
+    factory.beginDictionary();
+    factory.beginDictionaryItem("IRT");
+    factory << square;
+    factory.endDictionaryItem();
+    factory.beginDictionaryItem("RT");
+    factory << WrapName("Group");
+    factory.endDictionaryItem();
+    factory.endDictionary();
+    builder.mergeTo(circle, factory.takeObject());
+    const PDFDocument original = builder.build();
+    const size_t originalCount = original.getCatalog()->getPage(0)->getAnnotations().size();
+    const QRectF circleRectangle = rectangle(&original, circle);
+
+    PDFDocumentBuilder copyBuilder(&original);
+    const std::vector<PDFObjectReference> copies = PDFMarkupMultiplier::createCopies(&copyBuilder, page, { square, circle }, { QPointF(0, 100), QPointF(0, 200) });
+    QCOMPARE(copies.size(), size_t(2));
+    const PDFDocument document = copyBuilder.build();
+    const std::vector<PDFObjectReference> annotations = document.getCatalog()->getPage(0)->getAnnotations();
+    QCOMPARE(annotations.size(), originalCount * 3);
+    for (const PDFReal offset : { 100.0, 200.0 })
+    {
+        const QRectF expected = circleRectangle.translated(0, offset);
+        QCOMPARE(std::count_if(annotations.cbegin(), annotations.cend(), [&](PDFObjectReference annotation) { return isNear(rectangle(&document, annotation).center(), expected.center(), 0.01); }), 1);
+    }
 }
 
 void MarkupMultiplierTest::copiesWrittenAndRead()

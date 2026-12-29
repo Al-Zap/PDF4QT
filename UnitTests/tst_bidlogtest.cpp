@@ -203,6 +203,10 @@ void BidLogTest::recordJob()
     QCOMPARE(log.entries[0].project, QString("Millersville Lighting"));
     QCOMPARE(log.entries[0].status, PDFBidStatus::Sent);
 
+    // An unknown amount (a plan of the job can't be read) keeps the last one
+    log.recordJob(jobFile, "Millersville Lighting", "Acme", QDate(2027, 1, 22), qQNaN(), today());
+    QCOMPARE(log.entries[0].amount, 13500.0);
+
     // A decided bid keeps its amount and due date (the estimate is changed for the change orders)
     QVERIFY(log.setStatus(id, PDFBidStatus::Won, today()));
     log.recordJob(jobFile, "Millersville Lighting", "Acme", QDate(2027, 3, 1), 99000.0, today().addDays(30));
