@@ -209,6 +209,14 @@ public:
 
     void init(PDFWidget* widget);
 
+    /// Page view is watched for being shown and hidden \sa setHiddenViewReleaseTimeout
+    virtual bool eventFilter(QObject* watched, QEvent* event) override;
+
+    /// Sets the time, after which the compiled pages of a hidden page view (a document
+    /// in another tab) are released from the memory
+    /// \param timeout Time in miliseconds
+    void setHiddenViewReleaseTimeout(int timeout);
+
     /// Updates the draw space area
     void update();
 
@@ -518,6 +526,10 @@ private:
     static constexpr int BACKGROUND_WORK_RESUME_TIMEOUT = 10000;
     static constexpr qint64 CACHE_PAGE_EXPIRATION_TIMEOUT = 30000;
 
+    /// Compiled pages of a hidden page view are released after this time (miliseconds). It
+    /// is long enough for a short look at another tab.
+    static constexpr int HIDDEN_VIEW_RELEASE_TIMEOUT = 10000;
+
     enum class ZoomMode
     {
         Custom,
@@ -567,6 +579,11 @@ private:
     std::vector<IDocumentDrawInterface*> getDrawInterfaces() const;
 
     void performPageCacheClear();
+
+    /// Releases the compiled pages of the page view, which is hidden for some time. A document
+    /// in another tab keeps only the images of its displayed pages, so it is displayed at once,
+    /// when the user returns to it, and its pages are compiled again in the background.
+    void releasePagesOfHiddenView();
 
     /// Informs the page compiler, which pages are currently interesting for the
     /// user, so it can cancel compilation of pages, which are not displayed anymore.
@@ -721,6 +738,12 @@ private:
 
     /// Cache clear timer
     QTimer* m_cacheClearTimer;
+
+    /// Runs, when the page view is hidden, see \p releasePagesOfHiddenView
+    QTimer* m_hiddenViewTimer;
+
+    /// Compiled pages have been released, because the page view was hidden
+    bool m_isHiddenViewReleased = false;
 
     /// Additional drawing interfaces
     std::set<IDocumentDrawInterface*> m_drawInterfaces;
