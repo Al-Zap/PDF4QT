@@ -77,6 +77,9 @@ public:
     explicit PDFBidLogDialog(const pdf::PDFBidLog& log, QWidget* parent, const QDate& today = QDate::currentDate());
     virtual ~PDFBidLogDialog() override;
 
+    /// Returns the log, which the dialog was opened with
+    const pdf::PDFBidLog& getOriginalLog() const { return m_originalLog; }
+
     /// Returns the log as it was changed
     const pdf::PDFBidLog& getLog() const { return m_log; }
 
@@ -103,6 +106,7 @@ public:
 
 private:
     void fillTable();
+    void updateYears();
     void updateSummary();
     void updateButtons();
     void onItemChanged(int row, int column);
@@ -111,6 +115,7 @@ private:
     void onExportClicked();
     QString formatDate(const QDate& date) const;
 
+    pdf::PDFBidLog m_originalLog;
     pdf::PDFBidLog m_log;
     QDate m_today;
     bool m_isModified = false;
