@@ -98,9 +98,14 @@ public:
     /// Resets the engine - calls stop and then calls start.
     void reset();
 
-    /// Sets cache limit in bytes
+    /// Sets cache limit in bytes. The limit is shared by all page views of the application
+    /// (each document opened in a tab has its own one): when the pages of all views together
+    /// take more memory, pages of the views, which have been used least recently, are removed.
     /// \param limit Cache limit [bytes]
     void setCacheLimit(qsizetype limit);
+
+    /// Returns the memory consumption estimate of the compiled pages held by this object
+    qint64 getMemoryConsumptionEstimate() const;
 
     enum class State
     {
@@ -169,6 +174,12 @@ public:
     /// \param activePages Sorted vector of active pages, which should remain in cache
     void smartClearCache(const int milisecondsLimit, const std::vector<PDFInteger>& activePages);
 
+    /// Removes all compiled pages from the memory and cancels the compilation of the pages for
+    /// the viewport. It is used, when the page view is hidden for a longer time (another tab is
+    /// displayed). Content of the pages is not changed (see \p getCacheGeneration), so images
+    /// of the displayed pages are still valid and pages are compiled again, when they are needed.
+    void releasePages();
+
     /// Sets pages, which are currently interesting for the user (visible pages
     /// and prefetched pages). Compilation tasks of all other pages are cancelled,
     /// because their result would be thrown away anyway. Without this, a long
@@ -212,6 +223,10 @@ private:
     /// Returns memory consumption estimate of the held displayed pages
     /// \param excludedPageIndex Page, which is not counted
     qint64 getHeldPagesCost(PDFInteger excludedPageIndex) const;
+
+    /// Removes the pages of the other page views, if the pages of all views do not fit into
+    /// the limit of the cache together. Views used least recently are the first ones.
+    void trimOtherCaches();
 
     /// Returns true, if the page should not be prefetched, because it is known
     /// that it doesn't fit into the cache together with the displayed pages.
@@ -268,6 +283,10 @@ private:
 
     PDFDrawWidgetProxy* m_proxy;
     QCache<PDFInteger, PDFPrecompiledPagePointer>* m_cache;
+
+    /// Page compilers of all page views, ordered from the least recently used
+    /// one to the most recently used one. Main thread only.
+    static std::vector<PDFAsynchronousPageCompiler*> s_compilers;
 
     /// Generation of the compiled pages, see \p getCacheGeneration
     quint64 m_cacheGeneration = 1;

@@ -35,6 +35,7 @@
 #include "pdfwidgetutils.h"
 
 #include <QLayout>
+#include <QEvent>
 #include <QTimer>
 #include <QPainter>
 #include <QFontMetrics>
@@ -488,6 +489,7 @@ PDFDrawWidgetProxy::PDFDrawWidgetProxy(QObject* parent) :
     m_pagePreviewStore(new PDFPagePreviewStore(this)),
     m_progress(nullptr),
     m_cacheClearTimer(new QTimer(this)),
+    m_hiddenViewTimer(new QTimer(this)),
     m_backgroundWorkResumeTimer(new QTimer(this)),
     m_rendererEngine(RendererEngine::Blend2D_MultiThread)
 {
@@ -509,6 +511,10 @@ PDFDrawWidgetProxy::PDFDrawWidgetProxy(QObject* parent) :
     connect(m_pageRasterCache, &PDFAsynchronousPageRasterCache::pageRasterized, m_pagePreviewStore, &PDFPagePreviewStore::addPageImage);
     connect(m_textLayoutCompiler, &PDFAsynchronousTextLayoutCompiler::textLayoutChanged, this, &PDFDrawWidgetProxy::onTextLayoutChanged);
     connect(m_cacheClearTimer, &QTimer::timeout, this, &PDFDrawWidgetProxy::performPageCacheClear);
+
+    m_hiddenViewTimer->setSingleShot(true);
+    m_hiddenViewTimer->setInterval(HIDDEN_VIEW_RELEASE_TIMEOUT);
+    connect(m_hiddenViewTimer, &QTimer::timeout, this, &PDFDrawWidgetProxy::releasePagesOfHiddenView);
 }
 
 PDFDrawWidgetProxy::~PDFDrawWidgetProxy()
@@ -561,6 +567,7 @@ void PDFDrawWidgetProxy::setDocument(const PDFModifiedDocument& document, std::v
 void PDFDrawWidgetProxy::init(PDFWidget* widget)
 {
     m_widget = widget;
+    m_widget->installEventFilter(this);
     m_horizontalScrollbar = widget->getHorizontalScrollbar();
     m_verticalScrollbar = widget->getVerticalScrollbar();
 
@@ -1052,6 +1059,7 @@ void PDFDrawWidgetProxy::drawPages(QPainter* painter, QRect rect, PDFRenderer::F
 
     if (isPageViewPainter)
     {
+
         std::sort(rasterCachePages.begin(), rasterCachePages.end());
         m_pageRasterCache->retainPages(rasterCachePages);
 
@@ -2421,6 +2429,49 @@ void PDFDrawWidgetProxy::performPageCacheClear()
 {
     std::vector<PDFInteger> activePage = getActivePages();
     m_compiler->smartClearCache(CACHE_PAGE_EXPIRATION_TIMEOUT, activePage);
+}
+
+void PDFDrawWidgetProxy::releasePagesOfHiddenView()
+{
+    if (m_widget && !m_widget->isVisible())
+    {
+        m_isHiddenViewReleased = true;
+        m_scaledImageCache.clear();
+        m_compiler->releasePages();
+    }
+}
+
+void PDFDrawWidgetProxy::setHiddenViewReleaseTimeout(int timeout)
+{
+    m_hiddenViewTimer->setInterval(timeout);
+}
+
+bool PDFDrawWidgetProxy::eventFilter(QObject* watched, QEvent* event)
+{
+    if (watched == m_widget)
+    {
+        switch (event->type())
+        {
+            case QEvent::Hide:
+                m_hiddenViewTimer->start();
+                break;
+
+            case QEvent::Show:
+                m_hiddenViewTimer->stop();
+                if (m_isHiddenViewReleased)
+                {
+                    // Pages released, while the view was hidden, are compiled again
+                    m_isHiddenViewReleased = false;
+                    updateCompilerActivePages();
+                }
+                break;
+
+            default:
+                break;
+        }
+    }
+
+    return QObject::eventFilter(watched, event);
 }
 
 void PDFDrawWidgetProxy::updateCompilerActivePages()

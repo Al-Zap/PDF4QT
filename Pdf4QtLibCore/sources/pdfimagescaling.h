@@ -61,7 +61,8 @@ public:
     {
         Generic,        ///< Regular image, downscaled by the box filter of Qt
         Monochrome,     ///< Image of one bit per pixel with a color table of two entries
-        StencilMask     ///< Image mask - a single opaque color over a binary alpha channel
+        StencilMask     ///< Image mask - a single opaque color over a binary alpha channel (32 bits per pixel,
+                        ///< or 1 bit per pixel with a color table of the transparent and the opaque color)
     };
 
     /// Exponent of the coverage transfer (stem darkening) curve. The ink coverage of a
@@ -76,6 +77,23 @@ public:
     /// once, when the image is created, and not each time the image is drawn.
     /// \param image Image
     static ImageType getImageType(const QImage& image);
+
+    /// Returns the same image in the smallest format, which holds all its pixels exactly:
+    /// 1 bit per pixel for stencil masks, 8 bits per pixel for opaque gray images and for
+    /// images with at most 256 colors (including the alpha), 24 bits per pixel for opaque
+    /// images. A plan sheet has tens of pictures (logos, scanned notes, notes with a soft
+    /// mask), which are gray or have only a few colors, but they are decoded to 32 bits per
+    /// pixel. The image itself is returned, when it can't be made smaller. The type of the
+    /// image is not changed. The paint engine draws the edges of the images by the format, so
+    /// the image must be converted back by \p getExpandedImage, before it is drawn.
+    /// \param image Image
+    /// \param imageType Type of the image \sa getImageType
+    static QImage getCompactImage(const QImage& image, ImageType imageType);
+
+    /// Converts the image created by \p getCompactImage back to its original format
+    /// \param image Image
+    /// \param format Original format of the image (invalid format, if the image is not converted)
+    static QImage getExpandedImage(const QImage& image, QImage::Format format);
 
     /// Returns true, if the image type is a bitonal one
     /// \param imageType Image type
@@ -118,7 +136,8 @@ public:
     /// \param image Source image
     /// \param targetSize Target size
     /// \param imageType Type of the source image \sa getImageType
-    static QImage scaleDown(const QImage& image, QSize targetSize, ImageType imageType);
+    /// \param format Original format of the image \sa getExpandedImage
+    static QImage scaleDown(const QImage& image, QSize targetSize, ImageType imageType, QImage::Format format = QImage::Format_Invalid);
 
     /// Downscales a bitonal image by an exact area averaging of the ink coverage and
     /// remaps the coverage by the stem darkening curve, so thin strokes remain visible.
@@ -141,6 +160,12 @@ public:
     /// on a paper (it is a bitonal photograph, a filled seal, ...), and biasing such an
     /// image towards one of its two colors would be arbitrary.
     static constexpr PDFReal MAXIMUM_INK_FRACTION_FOR_DARKENING = 0.4;
+
+    /// Images of less bytes are not converted by \p getCompactImage
+    static constexpr qsizetype MINIMAL_COMPACT_IMAGE_SIZE = 512;
+
+    /// Images of less pixels do not get a color table (it has up to 1 kB) by \p getCompactImage
+    static constexpr qint64 MINIMAL_INDEXED_IMAGE_PIXEL_COUNT = 4096;
 
     /// Size of the lookup table of the coverage transfer curve
     static constexpr int COVERAGE_LUT_SIZE = 1024;
@@ -186,7 +211,14 @@ public:
     /// \param image Source image
     /// \param targetSize Target size
     /// \param imageType Type of the source image \sa PDFImageScaling::getImageType
-    QImage getScaledImage(const QImage& image, QSize targetSize, PDFImageScaling::ImageType imageType);
+    /// \param format Original format of the image \sa PDFImageScaling::getExpandedImage
+    QImage getScaledImage(const QImage& image, QSize targetSize, PDFImageScaling::ImageType imageType, QImage::Format format = QImage::Format_Invalid);
+
+    /// Returns the image created by \p PDFImageScaling::getCompactImage in its original
+    /// format (with the same rules as the scaled images).
+    /// \param image Image
+    /// \param format Original format of the image
+    QImage getExpandedImage(const QImage& image, QImage::Format format);
 
     /// Returns the deferred image decoded at the scale denominator. The decoded image is
     /// taken from the cache, if it is stored there; otherwise it is decoded and stored (with
@@ -245,10 +277,11 @@ private:
         qint64 imageCacheKey = 0;
         int width = 0;
         int height = 0;
+        int format = 0; ///< Original format of the image \sa PDFImageScaling::getExpandedImage
 
         bool operator<(const Key& other) const
         {
-            return std::tie(imageCacheKey, width, height) < std::tie(other.imageCacheKey, other.width, other.height);
+            return std::tie(imageCacheKey, width, height, format) < std::tie(other.imageCacheKey, other.width, other.height, other.format);
         }
     };
 

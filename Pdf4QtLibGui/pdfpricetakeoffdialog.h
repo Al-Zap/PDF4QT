@@ -41,7 +41,8 @@ namespace pdfviewer
 /// Prices the takeoff rows, which have no assembly: for each row (fixture type or
 /// subject of the markups, such as "A" or "Length Measurement") the user picks an
 /// assembly of the price library. The label of the row becomes an alias of the
-/// assembly (PDFAssembly::aliases), so the same label is priced in every job.
+/// assembly (PDFAssembly::aliases), so it is offered for the same label in the next job.
+/// The same dialog confirms the prices remembered from an earlier job.
 /// Assemblies sharing words with the label are offered first and the best one
 /// is preselected (Conduit -> Conduit 1 in PVC, #10).
 class PDF4QTLIBGUILIBSHARED_EXPORT PDFPriceTakeoffDialog : public QDialog
@@ -87,7 +88,8 @@ public:
     /// Returns the number of the rows, which got an assembly
     int getPricedRowCount() const;
 
-    /// Selects the assembly of the row (empty id = the row stays without a price)
+    /// Selects the assembly of the row (empty id = the row stays without a price). An
+    /// assembly of another basis, which prices the row already, is added to the list.
     void setAssembly(int row, const QString& assemblyId);
 
     /// Returns the id of the assembly selected for the row (empty = none)

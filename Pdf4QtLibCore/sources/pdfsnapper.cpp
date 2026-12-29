@@ -72,6 +72,16 @@ QImage PDFSnapInfo::SnapImage::getImage() const
 
 void PDFSnapInfo::addImage(const std::array<QPointF, 5>& points, const QImage& image, std::shared_ptr<const PDFDeferredImage> deferredImage)
 {
+    // Some programs write a picture as rows of its pixels, and each row is cut into
+    // short pieces - a sheet can have more than a hundred thousand of such images.
+    // Corners of the pieces are not useful, but they would take hundreds of megabytes
+    // and they are searched on each move of the mouse.
+    const PDFReal minimalSize = qMin(QLineF(points[0], points[1]).length(), QLineF(points[1], points[2]).length());
+    if (minimalSize < THIN_IMAGE_SIZE && ++m_thinImageCount > MAXIMAL_THIN_IMAGE_COUNT)
+    {
+        return;
+    }
+
     m_snapPoints.insert(m_snapPoints.cend(), {
                             SnapPoint(SnapType::ImageCorner, points[0]),
                             SnapPoint(SnapType::ImageCorner, points[1]),
@@ -94,6 +104,35 @@ void PDFSnapInfo::addImage(const std::array<QPointF, 5>& points, const QImage& i
     snapImage.image = image;
     snapImage.deferredImage = qMove(deferredImage);
     m_snapImages.emplace_back(qMove(snapImage));
+}
+
+void PDFSnapInfo::replaceImages(const std::function<QImage(const QImage&)>& function)
+{
+    for (SnapImage& snapImage : m_snapImages)
+    {
+        if (!snapImage.image.isNull())
+        {
+            snapImage.image = function(snapImage.image);
+        }
+    }
+}
+
+void PDFSnapInfo::shrink()
+{
+    m_snapPoints.shrink_to_fit();
+    m_snapLines.shrink_to_fit();
+    m_snapImages.shrink_to_fit();
+}
+
+qint64 PDFSnapInfo::getMemoryConsumptionEstimate() const
+{
+    // Path of an image has private data and 5 elements (the capacity of 8 elements)
+    constexpr qint64 imagePathSize = 160 + 8 * sizeof(QPainterPath::Element);
+
+    return qint64(sizeof(SnapPoint) * m_snapPoints.capacity() +
+                  sizeof(QLineF) * m_snapLines.capacity() +
+                  sizeof(SnapImage) * m_snapImages.capacity()) +
+           imagePathSize * qint64(m_snapImages.size());
 }
 
 void PDFSnapInfo::addLine(const QPointF& start, const QPointF& end)

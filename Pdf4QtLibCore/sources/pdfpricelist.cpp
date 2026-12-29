@@ -34,6 +34,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <optional>
 #include <set>
 
 namespace pdf
@@ -86,15 +87,20 @@ public:
     /// Returns the column of the caption and its score (higher wins), or LastColumn
     static PDFPriceListColumn getCaptionColumn(const QString& caption, int& score);
 
-    /// Returns the unit of the item, which a unit of the list gives after the
-    /// hundreds and thousands are removed (CFT -> ft, C -> empty)
-    static QString getBaseUnit(const QString& unit);
+    /// Returns the quantity of the unit of the list and the unit of the item, which it
+    /// gives after the quantity is removed (CFT, 100 ft and 100' -> 100 and ft, C -> 100
+    /// and empty, HRS -> 1 and hr). Units of the same meaning have the same text.
+    static std::pair<PDFReal, QString> splitUnit(const QString& unit);
+
+    /// Returns the text of the unit common for the units of the same meaning (EACH, PCS -> ea,
+    /// LF -> ft, CU YD -> cy), other units are returned in lower case
+    static QString getCommonUnit(const QString& unit);
+
+    /// Returns the key of a name for the matching (letter case and repeated spaces are ignored)
+    static QString getNameKey(const QString& name) { return name.simplified().toCaseFolded(); }
 
     /// Removes the leading slash or "per" of the unit (/C, per M)
     static QString stripPer(const QString& unit);
-
-    /// Returns true, if the unit is a piece (ea, each, pc, ...)
-    static bool isEachUnit(const QString& unit);
 
     /// Returns true, if the quote at the position opens a quoted cell. Only a quote at the
     /// start of a cell does, a quote inside of a cell is an inch mark (3/4" EMT).
@@ -607,20 +613,38 @@ PDFPriceListColumn PDFPriceListImportHelper::getCaptionColumn(const QString& cap
         return PDFPriceListColumn::LastColumn;
     }
 
-    // Totals of the quote are not prices of a unit
-    if (hasPrefix("ext") || hasWord("total") || hasWord("amount") || hasPrefix("qty") || hasPrefix("quant"))
+    // Totals of the quote are not prices of a unit, weights, lead times and discounts are not prices at all
+    if (hasPrefix("ext") || hasWord("total") || hasWord("amount") || hasPrefix("qty") || hasPrefix("quant") ||
+        hasPrefix("weight") || hasWord("wt") || hasWord("lead") || hasPrefix("disc") || hasPrefix("multiplier") || hasWord("page"))
     {
         return PDFPriceListColumn::LastColumn;
     }
 
     if (hasWord("date") || hasWord("effective") || hasWord("updated"))
     {
+        // The end of the validity and the delivery are not the date of the price
+        if (hasPrefix("expir") || hasWord("valid") || hasWord("until") || hasWord("thru") || hasWord("through") || hasWord("end") ||
+            hasPrefix("ship") || hasPrefix("deliver") || hasWord("due") || hasWord("available") || hasWord("order"))
+        {
+            return PDFPriceListColumn::LastColumn;
+        }
+
         score = 2;
         return PDFPriceListColumn::Date;
     }
 
+    // The column of a number (Item #, Part No., Stock Code)
+    const bool isNumber = hasWord("#") || hasWord("number") || hasWord("no") || hasWord("num") || hasWord("code") || hasWord("id") || text.endsWith('#');
+
     if (hasWord("price") || hasWord("cost") || hasWord("net") || hasWord("sell") || hasWord("rate"))
     {
+        // Groups of the prices and prices, which are no longer valid
+        if (hasWord("code") || hasWord("class") || hasWord("group") || hasWord("category") || hasWord("type") || hasWord("terms") ||
+            hasWord("old") || hasWord("previous") || hasWord("prior") || hasWord("last"))
+        {
+            return PDFPriceListColumn::LastColumn;
+        }
+
         if (hasWord("net") || hasWord("sell") || hasWord("your") || hasWord("quote") || hasWord("quoted") || hasWord("special") || hasWord("contract"))
         {
             score = 3;
@@ -636,13 +660,28 @@ PDFPriceListColumn PDFPriceListImportHelper::getCaptionColumn(const QString& cap
         return PDFPriceListColumn::Price;
     }
 
-    if (hasPrefix("catalog") || hasWord("cat") || hasWord("sku") || hasWord("model") ||
-        (hasWord("part") && !hasPrefix("desc")) || hasWord("pn") || text == QLatin1String("p n") ||
-        hasPrefix("mfr") || hasPrefix("mfg") || (hasWord("product") && (hasWord("code") || hasWord("number") || hasWord("no") || hasWord("#"))) ||
-        (hasWord("item") && (hasWord("number") || hasWord("no") || hasWord("#") || hasWord("code"))) || text == QLatin1String("item #"))
+    // Catalog Description is a description
+    const bool isDescription = hasPrefix("desc") && !isNumber;
+
+    if (!isDescription && (hasPrefix("catalog") || hasWord("cat") || hasWord("sku") || hasWord("model") || hasWord("part") || hasWord("pn") ||
+                           text == QLatin1String("p n") || (hasWord("product") && isNumber)))
     {
         score = 3;
         return PDFPriceListColumn::CatalogNumber;
+    }
+
+    // Item # is often the number of the row, the catalog number wins, when the list has both
+    if (!isDescription && isNumber && (hasWord("item") || hasWord("stock") || hasWord("material") || hasPrefix("mfr") || hasPrefix("mfg") ||
+                                       hasPrefix("manufacturer") || hasWord("vendor") || hasWord("supplier") || hasWord("order") || hasWord("style")))
+    {
+        score = 2;
+        return PDFPriceListColumn::CatalogNumber;
+    }
+
+    // The manufacturer is neither the catalog number nor the description
+    if (hasPrefix("mfr") || hasPrefix("mfg") || hasPrefix("manufacturer") || hasWord("vendor") || hasWord("supplier") || hasWord("brand") || hasWord("customer"))
+    {
+        return PDFPriceListColumn::LastColumn;
     }
 
     if (hasPrefix("desc") || hasWord("name") || hasWord("product"))
@@ -681,32 +720,81 @@ QString PDFPriceListImportHelper::stripPer(const QString& unit)
     return text;
 }
 
-QString PDFPriceListImportHelper::getBaseUnit(const QString& unit)
+QString PDFPriceListImportHelper::getCommonUnit(const QString& unit)
 {
-    // Capital M is a thousand (supplier lists), small m is a meter
-    const QString strippedUnit = stripPer(unit);
-    if (strippedUnit == QLatin1String("M") || strippedUnit == QLatin1String("C") || strippedUnit == QLatin1String("c"))
-    {
-        return QString();
-    }
+    static const std::map<QString, QStringList> commonUnits = {
+        { "ea", { "each", "e", "pc", "pcs", "piece", "pieces", "unit", "units", "u" } },
+        { "ft", { "'", "feet", "foot", "lf", "lin ft", "linear ft", "linear feet", "linear foot", "lnft" } },
+        { "hr", { "h", "hrs", "hour", "hours" } },
+        { "cy", { "cu yd", "cu yds", "cuyd", "cubic yard", "cubic yards", "yd3", "yd\u00B3" } },
+        { "cf", { "cu ft", "cuft", "cubic foot", "cubic feet", "ft3", "ft\u00B3" } },
+        { "gal", { "gals", "gallon", "gallons" } },
+        { "ton", { "tons", "tn", "tns" } },
+        { "lb", { "lbs", "pound", "pounds" } },
+        { "bag", { "bags", "bg" } },
+        { "box", { "boxes", "bx" } },
+        { "roll", { "rolls", "rl", "rls" } },
+        { "pair", { "pairs", "pr" } },
+        { "set", { "sets" } },
+        { "day", { "days", "dy" } },
+        { "ls", { "lump sum" } }
+    };
 
-    const QString text = strippedUnit.toLower();
-    if (text == QLatin1String("hundred") || text == QLatin1String("thousand") || text == QLatin1String("1") || text == QLatin1String("100") || text == QLatin1String("1000"))
+    QString text = unit.simplified().toLower();
+    text.remove('.');
+    text = text.trimmed();
+    for (const auto& [commonUnit, units] : commonUnits)
     {
-        return QString();
-    }
-    if (text == QLatin1String("cft") || text == QLatin1String("clf") || text == QLatin1String("mft") || text == QLatin1String("mlf") ||
-        text == QLatin1String("c ft") || text == QLatin1String("m ft") || text == QLatin1String("lf") || text == QLatin1String("lin ft"))
-    {
-        return QStringLiteral("ft");
+        if (units.contains(text))
+        {
+            return commonUnit;
+        }
     }
     return text;
 }
 
-bool PDFPriceListImportHelper::isEachUnit(const QString& unit)
+std::pair<PDFReal, QString> PDFPriceListImportHelper::splitUnit(const QString& unit)
 {
-    static const QStringList eachUnits = { "ea", "each", "e", "pc", "pcs", "piece", "pieces", "unit", "units", "u", "ct", "count" };
-    return eachUnits.contains(unit.trimmed().toLower().remove('.'));
+    // Capital M is a thousand (supplier lists), small m is a meter
+    QString text = stripPer(unit);
+    PDFReal quantity = 1.0;
+
+    // Quantity written by digits (100, 100 ft, 100', 1000/ft)
+    static const QRegularExpression quantityExpression(QStringLiteral("^(\\d{1,3}(?:,\\d{3})+|\\d+)\\s*[/-]?\\s*(\\D*)$"));
+    const QRegularExpressionMatch match = quantityExpression.match(text);
+    if (match.hasMatch())
+    {
+        const PDFReal number = match.captured(1).remove(',').toDouble();
+        if (number > 0.0)
+        {
+            quantity = number;
+            text = match.captured(2).trimmed();
+        }
+    }
+
+    const QString key = text.toLower();
+    if (text == QLatin1String("M") && quantity != 1.0)
+    {
+        // 100 M is a coil of 100 meters
+        return { quantity, QStringLiteral("m") };
+    }
+    if (text == QLatin1String("M") || key == QLatin1String("thousand"))
+    {
+        return { quantity * 1000.0, QString() };
+    }
+    if (key == QLatin1String("c") || key == QLatin1String("hundred"))
+    {
+        return { quantity * 100.0, QString() };
+    }
+    if (key == QLatin1String("mft") || key == QLatin1String("mlf") || key == QLatin1String("m ft") || key == QLatin1String("m lf"))
+    {
+        return { quantity * 1000.0, QStringLiteral("ft") };
+    }
+    if (key == QLatin1String("cft") || key == QLatin1String("clf") || key == QLatin1String("c ft") || key == QLatin1String("c lf"))
+    {
+        return { quantity * 100.0, QStringLiteral("ft") };
+    }
+    return { quantity, getCommonUnit(text) };
 }
 
 QString PDFPriceListImportHelper::getCell(const QStringList& row, int column)
@@ -721,17 +809,17 @@ int PDFPriceListImportResult::getCount(PDFPriceListChange::Status status) const
 
 PDFPriceListSheet PDFPriceListImport::readCsv(const QByteArray& data)
 {
-    QByteArray bytes = data;
-    if (bytes.startsWith("\xEF\xBB\xBF"))
+    // The byte order mark tells the encoding (Excel writes "Unicode Text" as UTF-16)
+    const std::optional<QStringConverter::Encoding> encoding = QStringDecoder::encodingForData(data);
+    QStringDecoder decoder(encoding.value_or(QStringDecoder::Utf8), QStringDecoder::Flag::Stateless);
+    QString text = decoder.decode(data);
+    if (decoder.hasError() && !encoding)
     {
-        bytes.remove(0, 3);
+        text = QString::fromLatin1(data);
     }
-
-    QStringDecoder decoder(QStringDecoder::Utf8, QStringDecoder::Flag::Stateless);
-    QString text = decoder.decode(bytes);
-    if (decoder.hasError())
+    if (text.startsWith(QChar(QChar::ByteOrderMark)))
     {
-        text = QString::fromLatin1(bytes);
+        text.remove(0, 1);
     }
 
     PDFPriceListSheet sheet;
@@ -882,6 +970,9 @@ PDFPriceListImportSettings PDFPriceListImport::detectSettings(const PDFPriceList
 {
     PDFPriceListImportSettings settings;
 
+    // Header without a catalog number (Description, Price), used when no row has the catalog number
+    PDFPriceListImportSettings descriptionSettings;
+
     const int headerRowsToSearch = qMin(int(sheet.rows.size()), 20);
     for (int rowIndex = 0; rowIndex < headerRowsToSearch; ++rowIndex)
     {
@@ -914,6 +1005,17 @@ PDFPriceListImportSettings PDFPriceListImport::detectSettings(const PDFPriceList
             settings.columns = columns;
             return settings;
         }
+
+        if (descriptionSettings.headerRow < 0 && columns[size_t(PDFPriceListColumn::Description)] >= 0 && columns[size_t(PDFPriceListColumn::Price)] >= 0)
+        {
+            descriptionSettings.headerRow = rowIndex;
+            descriptionSettings.columns = columns;
+        }
+    }
+
+    if (descriptionSettings.headerRow >= 0)
+    {
+        return descriptionSettings;
     }
 
     // No header - the catalog number is the first column of texts, the price the first column of prices
@@ -984,7 +1086,7 @@ PDFPriceListImportResult PDFPriceListImport::createChanges(const PDFEstimateLibr
     const int dateColumn = settings.getColumn(PDFPriceListColumn::Date);
     const QDate defaultDate = settings.priceDate.isValid() ? settings.priceDate : QDate::currentDate();
 
-    if (catalogColumn < 0 || priceColumn < 0)
+    if ((catalogColumn < 0 && descriptionColumn < 0) || priceColumn < 0)
     {
         return result;
     }
@@ -1000,19 +1102,22 @@ PDFPriceListImportResult PDFPriceListImport::createChanges(const PDFEstimateLibr
         }
     }
 
-    // Cost items without a catalog number by their names: a row without a catalog number is
-    // matched by its description (the reply to a request for quote, see PDFRequestForQuote)
+    // Cost items by their names: a row without a catalog number, or with a number not in the
+    // library, is matched by its description to the items without a catalog number (the reply
+    // to a request for quote, see PDFRequestForQuote). A list without a column of the catalog
+    // numbers is matched to all items.
     std::map<QString, std::vector<const PDFCostItem*>> itemsByName;
     for (const PDFCostItem& item : library.items)
     {
-        const QString nameKey = item.name.simplified().toCaseFolded();
-        if (normalizeCatalogNumber(item.catalogNumber).isEmpty() && !nameKey.isEmpty())
+        const QString nameKey = PDFPriceListImportHelper::getNameKey(item.name);
+        if ((catalogColumn < 0 || normalizeCatalogNumber(item.catalogNumber).isEmpty()) && !nameKey.isEmpty())
         {
             itemsByName[nameKey].push_back(&item);
         }
     }
 
-    std::set<QString> usedCatalogNumbers;
+    // Catalog numbers and names, whose row was already used
+    std::set<QString> usedKeys;
     for (int rowIndex = settings.headerRow + 1; rowIndex < int(sheet.rows.size()); ++rowIndex)
     {
         const QStringList& row = sheet.rows[rowIndex];
@@ -1029,7 +1134,13 @@ PDFPriceListImportResult PDFPriceListImport::createChanges(const PDFEstimateLibr
 
         const QString priceText = PDFPriceListImportHelper::getCell(row, priceColumn);
         PDFReal perQuantity = 1.0;
-        const bool hasPrice = parsePrice(priceText, change.listPrice, perQuantity);
+        QString perUnit;
+        const bool hasPrice = parsePrice(priceText, change.listPrice, perQuantity, &perUnit);
+        if (!perUnit.isEmpty())
+        {
+            // The unit written next to the price is the unit of the price
+            change.unit = getUnitWithQuantity(perUnit, change.unit);
+        }
 
         const QString dateText = PDFPriceListImportHelper::getCell(row, dateColumn);
         change.date = dateText.isEmpty() ? QDate() : parseDate(dateText);
@@ -1039,57 +1150,68 @@ PDFPriceListImportResult PDFPriceListImport::createChanges(const PDFEstimateLibr
         }
 
         const QString key = normalizeCatalogNumber(change.catalogNumber);
-        const std::vector<const PDFCostItem*>* namedItems = nullptr;
-        const QString nameKey = change.description.simplified().toCaseFolded();
-        if (key.isEmpty() && hasPrice && !nameKey.isEmpty())
-        {
-            auto itName = itemsByName.find(nameKey);
-            if (itName != itemsByName.cend())
-            {
-                namedItems = &itName->second;
-            }
-        }
-
-        if ((key.isEmpty() && !namedItems) || !hasPrice)
-        {
-            change.status = PDFPriceListChange::Status::Invalid;
-            change.note = key.isEmpty() ? QCoreApplication::translate("PDFPriceListImport", "No catalog number")
-                                        : QCoreApplication::translate("PDFPriceListImport", "No price (%1)").arg(priceText.isEmpty() ? QCoreApplication::translate("PDFPriceListImport", "empty") : priceText);
-            result.changes.push_back(std::move(change));
-            continue;
-        }
+        // The only column of a simple list (Item, Price) can hold the names
+        const QString nameKey = PDFPriceListImportHelper::getNameKey(descriptionColumn >= 0 ? change.description : change.catalogNumber);
+        auto itCatalog = key.isEmpty() ? itemsByCatalogNumber.cend() : itemsByCatalogNumber.find(key);
+        auto itName = (itCatalog != itemsByCatalogNumber.cend() || nameKey.isEmpty()) ? itemsByName.cend() : itemsByName.find(nameKey);
 
         // A catalog number has no line end, so the key of a name is never a catalog number
-        const QString usedKey = namedItems ? QStringLiteral("\n") + nameKey : key;
-        if (usedCatalogNumbers.count(usedKey))
+        const QString usedNameKey = QStringLiteral("\n") + nameKey;
+        if (itName != itemsByName.cend() && !key.isEmpty() && usedKeys.count(usedNameKey))
         {
-            change.status = PDFPriceListChange::Status::Duplicate;
-            change.note = namedItems ? QCoreApplication::translate("PDFPriceListImport", "The item is on an earlier row")
-                                     : QCoreApplication::translate("PDFPriceListImport", "The catalog number is on an earlier row");
+            // More catalog numbers have the same description, the first one is the item
+            itName = itemsByName.cend();
+        }
+
+        const std::vector<const PDFCostItem*>* matchedItems = nullptr;
+        if (itCatalog != itemsByCatalogNumber.cend())
+        {
+            matchedItems = &itCatalog->second;
+        }
+        else if (itName != itemsByName.cend())
+        {
+            matchedItems = &itName->second;
+        }
+
+        const bool isNameOnly = key.isEmpty() && catalogColumn < 0 && !nameKey.isEmpty();
+        if ((key.isEmpty() && !matchedItems && !isNameOnly) || !hasPrice)
+        {
+            change.status = PDFPriceListChange::Status::Invalid;
+            change.note = (key.isEmpty() && !isNameOnly) ? QCoreApplication::translate("PDFPriceListImport", "No catalog number")
+                                                         : QCoreApplication::translate("PDFPriceListImport", "No price (%1)").arg(priceText.isEmpty() ? QCoreApplication::translate("PDFPriceListImport", "empty") : priceText);
             result.changes.push_back(std::move(change));
             continue;
         }
-        usedCatalogNumbers.insert(usedKey);
+
+        if (usedKeys.count(key.isEmpty() ? usedNameKey : key))
+        {
+            change.status = PDFPriceListChange::Status::Duplicate;
+            change.note = key.isEmpty() ? QCoreApplication::translate("PDFPriceListImport", "The item is on an earlier row")
+                                        : QCoreApplication::translate("PDFPriceListImport", "The catalog number is on an earlier row");
+            result.changes.push_back(std::move(change));
+            continue;
+        }
 
         // Price of one unit: per C (100) and per M (1000) are divided
-        PDFReal quantity = perQuantity;
-        if (quantity == 1.0)
-        {
-            quantity = getUnitQuantity(change.unit);
-        }
+        const auto [quantity, baseUnit] = PDFPriceListImportHelper::splitUnit(change.unit);
         change.unitCost = change.listPrice / quantity;
-        QString baseUnit = PDFPriceListImportHelper::getBaseUnit(change.unit);
         if (quantity != 1.0)
         {
             change.note = QCoreApplication::translate("PDFPriceListImport", "Price per %1 divided by %1").arg(quantity, 0, 'f', 0);
         }
 
-        auto it = itemsByCatalogNumber.find(key);
-        const std::vector<const PDFCostItem*>* matchedItems = namedItems;
-        if (!matchedItems && it != itemsByCatalogNumber.cend())
+        auto setUsed = [&usedKeys, &key, &usedNameKey, isMatchedByName = itName != itemsByName.cend()]()
         {
-            matchedItems = &it->second;
-        }
+            if (!key.isEmpty())
+            {
+                usedKeys.insert(key);
+            }
+            if (key.isEmpty() || isMatchedByName)
+            {
+                usedKeys.insert(usedNameKey);
+            }
+        };
+
         if (!matchedItems)
         {
             if (settings.addNewItems)
@@ -1101,38 +1223,39 @@ PDFPriceListImportResult PDFPriceListImport::createChanges(const PDFEstimateLibr
             {
                 change.status = PDFPriceListChange::Status::NotInLibrary;
             }
+            setUsed();
             result.changes.push_back(std::move(change));
             continue;
         }
 
         // Unit of the list is converted to the unit of each item (price per m to price per ft)
-        bool unitMismatch = false;
         bool allUnchanged = true;
+        QDate newerDate;
+        QStringList mismatchedItems;
         for (const PDFCostItem* item : *matchedItems)
         {
-            PDFReal itemUnitCost = change.unitCost;
-            const QString itemUnit = item->unit.trimmed().toLower();
-            if (!baseUnit.isEmpty() && !itemUnit.isEmpty() && baseUnit != itemUnit &&
-                !(PDFPriceListImportHelper::isEachUnit(baseUnit) && PDFPriceListImportHelper::isEachUnit(itemUnit)))
+            PDFReal itemUnitCost = 0.0;
+            if (!convertUnit(change.listPrice, change.unit, item->unit, itemUnitCost))
             {
-                PDFReal factor = 0.0;
-                if (PDFEstimator::convertLength(1.0, item->unit, baseUnit, factor) || PDFEstimator::convertArea(1.0, item->unit, baseUnit, factor))
-                {
-                    itemUnitCost = change.unitCost * factor;
-                    change.note = QCoreApplication::translate("PDFPriceListImport", "Price per %1 converted to price per %2").arg(change.unit, item->unit);
-                }
-                else
-                {
-                    unitMismatch = true;
-                    change.note = QCoreApplication::translate("PDFPriceListImport", "Unit %1 of the list differs from unit %2 of the item").arg(change.unit, item->unit);
-                    break;
-                }
+                mismatchedItems << QCoreApplication::translate("PDFPriceListImport", "Unit %1 of the list differs from unit %2 of the item").arg(change.unit, item->unit);
+                continue;
             }
 
             change.itemIds << item->id;
             change.itemUnitCosts.push_back(itemUnitCost);
             if (change.itemIds.size() == 1)
             {
+                const auto [itemQuantity, itemBaseUnit] = PDFPriceListImportHelper::splitUnit(item->unit);
+                if (itemQuantity == quantity && quantity != 1.0)
+                {
+                    // The item has the price of the same quantity as the list
+                    change.note.clear();
+                }
+                if (!baseUnit.isEmpty() && !itemBaseUnit.isEmpty() && baseUnit != itemBaseUnit)
+                {
+                    change.note = QCoreApplication::translate("PDFPriceListImport", "Price per %1 converted to price per %2").arg(change.unit, item->unit);
+                }
+
                 change.itemName = item->name;
                 change.oldUnitCost = settings.sellPrices ? (item->hasSellPrice() ? item->sellPrice : 0.0) : item->unitCost;
                 change.unitCost = itemUnitCost;
@@ -1150,23 +1273,40 @@ PDFPriceListImportResult PDFPriceListImport::createChanges(const PDFEstimateLibr
             {
                 allUnchanged = false;
             }
-        }
-
-        if (unitMismatch)
-        {
-            change.status = PDFPriceListChange::Status::UnitMismatch;
-            change.itemIds.clear();
-            change.itemUnitCosts.clear();
-        }
-        else
-        {
-            change.status = allUnchanged ? PDFPriceListChange::Status::Unchanged : PDFPriceListChange::Status::Updated;
-            if (change.isLargeChange)
+            if (!samePrice && !item->placeholder && item->priceDate.isValid() && item->priceDate > change.date)
             {
-                const QString warning = QCoreApplication::translate("PDFPriceListImport", "Check the unit: the price is very different from the old one");
-                change.note = change.note.isEmpty() ? warning : QString("%1; %2").arg(warning, change.note);
+                newerDate = item->priceDate;
             }
         }
+
+        if (change.itemIds.isEmpty())
+        {
+            // A later row of the same catalog number can have the unit of the item
+            change.status = PDFPriceListChange::Status::UnitMismatch;
+            change.note = mismatchedItems.front();
+            result.changes.push_back(std::move(change));
+            continue;
+        }
+
+        QStringList notes;
+        change.status = allUnchanged ? PDFPriceListChange::Status::Unchanged : PDFPriceListChange::Status::Updated;
+        if (change.isLargeChange)
+        {
+            notes << QCoreApplication::translate("PDFPriceListImport", "Check the unit: the price is very different from the old one");
+        }
+        if (newerDate.isValid())
+        {
+            notes << QCoreApplication::translate("PDFPriceListImport", "The library has a newer price of %1").arg(QLocale().toString(newerDate, QLocale::ShortFormat));
+        }
+        if (!change.note.isEmpty())
+        {
+            notes << change.note;
+        }
+        mismatchedItems.removeDuplicates();
+        notes << mismatchedItems;
+        change.note = notes.join(QStringLiteral("; "));
+
+        setUsed();
         result.changes.push_back(std::move(change));
     }
 
@@ -1202,7 +1342,7 @@ int PDFPriceListImport::apply(PDFEstimateLibrary& library, const PDFPriceListImp
                     item.setPrice(unitCost, change.date, supplier);
                 }
                 item.placeholder = false;
-                if (item.catalogNumber.isEmpty())
+                if (item.catalogNumber.isEmpty() && PDFPriceListImportHelper::getNameKey(change.catalogNumber) != PDFPriceListImportHelper::getNameKey(item.name))
                 {
                     item.catalogNumber = change.catalogNumber;
                 }
@@ -1217,15 +1357,8 @@ int PDFPriceListImport::apply(PDFEstimateLibrary& library, const PDFPriceListImp
             item.category = settings.newItemCategory;
             item.catalogNumber = change.catalogNumber;
 
-            const QString baseUnit = PDFPriceListImportHelper::getBaseUnit(change.unit);
-            if (!baseUnit.isEmpty())
-            {
-                item.unit = PDFPriceListImportHelper::isEachUnit(baseUnit) ? PDFEstimator::getDefaultUnit(PDFAssemblyBasis::Count) : baseUnit;
-            }
-            else
-            {
-                item.unit = PDFEstimator::getDefaultUnit(PDFAssemblyBasis::Count);
-            }
+            const QString baseUnit = PDFPriceListImportHelper::splitUnit(change.unit).second;
+            item.unit = (baseUnit.isEmpty() || baseUnit == QLatin1String("ea")) ? PDFEstimator::getDefaultUnit(PDFAssemblyBasis::Count) : baseUnit;
 
             if (settings.sellPrices)
             {
@@ -1283,10 +1416,14 @@ QString PDFPriceListImport::normalizeCatalogNumber(const QString& catalogNumber)
     return result;
 }
 
-bool PDFPriceListImport::parsePrice(const QString& text, PDFReal& price, PDFReal& perQuantity)
+bool PDFPriceListImport::parsePrice(const QString& text, PDFReal& price, PDFReal& perQuantity, QString* perUnit)
 {
     price = 0.0;
     perQuantity = 1.0;
+    if (perUnit)
+    {
+        perUnit->clear();
+    }
 
     QString value = text.trimmed();
     if (value.isEmpty() || value.startsWith('-') || value.startsWith('(') || value.contains(QLatin1String("call"), Qt::CaseInsensitive))
@@ -1294,12 +1431,22 @@ bool PDFPriceListImport::parsePrice(const QString& text, PDFReal& price, PDFReal
         return false;
     }
 
-    // Quantity of the price after a slash or "per" (12.50/ea, 45.00/C, 120 per M)
-    static const QRegularExpression perExpression(QStringLiteral("\\s*(?:/|\\bper\\b)\\s*([a-z]+)\\s*$"), QRegularExpression::CaseInsensitiveOption);
-    const QRegularExpressionMatch perMatch = perExpression.match(value);
+    // Unit of the price after a slash or "per" (12.50/ea, 45.00/C, 120 per M, 45.00/100 ft)
+    static const QRegularExpression perExpression(QStringLiteral("\\s*(?:/|\\bper\\b)\\s*((?:\\d[\\d,]*\\s*)?(?:[a-z][a-z. ]*|')|100|1,?000)\\s*$"), QRegularExpression::CaseInsensitiveOption);
+    // Unit of the price behind it, as the distributors print it (45.00 C, 620.00 M, 12.50 EA)
+    static const QRegularExpression suffixExpression(QStringLiteral("(?<=\\.\\d{2}|\\.\\d{3}|\\.\\d{4})\\s*(E|EA|C|M|CFT|CLF|MFT|MLF|FT|LF)$"));
+    QRegularExpressionMatch perMatch = perExpression.match(value);
+    if (!perMatch.hasMatch())
+    {
+        perMatch = suffixExpression.match(value);
+    }
     if (perMatch.hasMatch())
     {
         perQuantity = getUnitQuantity(perMatch.captured(1));
+        if (perUnit)
+        {
+            *perUnit = perMatch.captured(1).trimmed();
+        }
         value = value.left(perMatch.capturedStart()).trimmed();
     }
     value = value.toLower();
@@ -1402,23 +1549,47 @@ QDate PDFPriceListImport::parseDate(const QString& text)
 
 PDFReal PDFPriceListImport::getUnitQuantity(const QString& unit)
 {
-    // Capital M is a thousand (supplier lists), small m is a meter
-    const QString strippedUnit = PDFPriceListImportHelper::stripPer(unit);
-    if (strippedUnit == QLatin1String("M"))
+    return PDFPriceListImportHelper::splitUnit(unit).first;
+}
+
+QString PDFPriceListImport::getUnitWithQuantity(const QString& per, const QString& unit)
+{
+    const auto [perQuantity, perBaseUnit] = PDFPriceListImportHelper::splitUnit(per);
+    if (!perBaseUnit.isEmpty())
     {
-        return 1000.0;
+        return per.trimmed();
     }
 
-    const QString text = strippedUnit.toLower();
-    if (text == QLatin1String("c") || text == QLatin1String("cft") || text == QLatin1String("clf") || text == QLatin1String("c ft") || text == QLatin1String("hundred") || text == QLatin1String("100"))
+    // One of the unit is the unit itself (Per 1 and Unit C are 100 units)
+    if (perQuantity == 1.0)
     {
-        return 100.0;
+        return unit.trimmed();
     }
-    if (text == QLatin1String("mft") || text == QLatin1String("mlf") || text == QLatin1String("m ft") || text == QLatin1String("thousand") || text == QLatin1String("1000"))
+
+    const QString baseUnit = PDFPriceListImportHelper::splitUnit(unit).second;
+    return baseUnit.isEmpty() ? per.trimmed() : QString("%1 %2").arg(perQuantity, 0, 'f', 0).arg(baseUnit);
+}
+
+QString PDFPriceListImport::getBaseUnit(const QString& unit)
+{
+    return PDFPriceListImportHelper::splitUnit(unit).second;
+}
+
+bool PDFPriceListImport::convertUnit(PDFReal value, const QString& fromUnit, const QString& toUnit, PDFReal& result)
+{
+    const auto [fromQuantity, fromBaseUnit] = PDFPriceListImportHelper::splitUnit(fromUnit);
+    const auto [toQuantity, toBaseUnit] = PDFPriceListImportHelper::splitUnit(toUnit);
+
+    // Units are compared only, when both are known (a price per C is a price of 100 units of the item)
+    PDFReal factor = 1.0;
+    if (!fromBaseUnit.isEmpty() && !toBaseUnit.isEmpty() && fromBaseUnit != toBaseUnit &&
+        !PDFEstimator::convertLength(1.0, toBaseUnit, fromBaseUnit, factor) && !PDFEstimator::convertArea(1.0, toBaseUnit, fromBaseUnit, factor))
     {
-        return 1000.0;
+        return false;
     }
-    return 1.0;
+
+    result = value / fromQuantity * factor * toQuantity;
+    return true;
 }
 
 int PDFPriceListImport::getUnitCostDecimals(PDFReal unitCost)
