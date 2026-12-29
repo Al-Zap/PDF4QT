@@ -186,6 +186,13 @@ void PDFPlaceMarkupTool::mouseMoveEvent(QWidget* widget, QMouseEvent* event)
     }
 }
 
+void PDFPlaceMarkupTool::mouseDoubleClickEvent(QWidget* widget, QMouseEvent* event)
+{
+    // The second press of two quick clicks places a markup like any other click
+    // (it must not open the comment of the markup below the cursor)
+    mousePressEvent(widget, event);
+}
+
 void PDFPlaceMarkupTool::setActiveImpl(bool active)
 {
     BaseClass::setActiveImpl(active);
@@ -250,6 +257,10 @@ std::vector<PDFObjectReference> PDFPlaceMarkupTool::placeMarkup(PDFInteger pageI
 
 void PDFPlaceMarkupTool::onPointPicked(PDFInteger pageIndex, QPointF pagePoint)
 {
+    // Each click places its own markup: the next one can be placed on another sheet,
+    // and the release of the button after a small drag does not place a second one
+    m_pickTool->resetTool();
+
     placeMarkup(pageIndex, pagePoint);
 
     if (!m_repeated && !QGuiApplication::keyboardModifiers().testFlag(Qt::ShiftModifier))

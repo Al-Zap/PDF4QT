@@ -1398,8 +1398,10 @@ bool PDFMarkupsListWidget::exportCsv(const QString& fileName, bool summary, QStr
     // Spreadsheets in the locales with the decimal comma expect a semicolon
     const QChar separator = (QLocale().decimalPoint() == QStringLiteral(",")) ? QChar(';') : QChar(',');
 
-    QFile file(fileName);
-    if (!file.open(QFile::WriteOnly | QFile::Truncate))
+    // UTF-8 with the byte order mark, so Excel reads the characters correctly
+    QSaveFile file(fileName);
+    const QByteArray data = QByteArray("\xEF\xBB\xBF") + pdf::PDFMarkupsList::createCsv(table, separator).toUtf8();
+    if (!file.open(QFile::WriteOnly) || file.write(data) != data.size() || !file.commit())
     {
         if (errorMessage)
         {
@@ -1407,11 +1409,6 @@ bool PDFMarkupsListWidget::exportCsv(const QString& fileName, bool summary, QStr
         }
         return false;
     }
-
-    // UTF-8 with the byte order mark, so Excel reads the characters correctly
-    file.write("\xEF\xBB\xBF");
-    file.write(pdf::PDFMarkupsList::createCsv(table, separator).toUtf8());
-    file.close();
     return true;
 }
 

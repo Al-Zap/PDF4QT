@@ -222,7 +222,8 @@ void PDFSnapper::updateSnappedPoint(const QPointF& mousePoint)
     m_mousePoint = mousePoint;
 
     // Iterate trough all points, check, if some satisfies condition
-    const PDFReal toleranceSquared = m_snapPointTolerance * m_snapPointTolerance;
+    // and take the nearest one (the first one of the points at the same distance)
+    PDFReal toleranceSquared = m_snapPointTolerance * m_snapPointTolerance;
     for (const ViewportSnapPoint& snapPoint : m_snapPoints)
     {
         QPointF difference = mousePoint - snapPoint.viewportPoint;
@@ -230,7 +231,7 @@ void PDFSnapper::updateSnappedPoint(const QPointF& mousePoint)
         if (distanceSquared < toleranceSquared && isSnappingAllowed(snapPoint.pageIndex))
         {
             m_snappedPoint = snapPoint;
-            break;
+            toleranceSquared = distanceSquared;
         }
     }
 
