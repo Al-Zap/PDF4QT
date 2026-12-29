@@ -530,8 +530,9 @@ void DocumentReaderTest::versionOfDamagedDocument()
 
     // Header is lost too
     data.replace("%PDF-1.4", "%lost---");
-    const PDFDocument documentWithoutHeader = reader.readFromBuffer(data);
-    QVERIFY2(reader.getReadingResult() == PDFDocumentReader::Result::OK, qPrintable(reader.getErrorMessage()));
+    PDFDocumentReader otherReader(nullptr, nullptr, true, false);
+    const PDFDocument documentWithoutHeader = otherReader.readFromBuffer(data);
+    QVERIFY2(otherReader.getReadingResult() == PDFDocumentReader::Result::OK, qPrintable(otherReader.getErrorMessage()));
     QCOMPARE(documentWithoutHeader.getVersion(), QByteArray("1.7"));
 }
 

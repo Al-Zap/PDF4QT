@@ -54,6 +54,7 @@ private slots:
     void widthsOfSubstitutedFonts();
     void imageOpacity();
     void shadingPatternBoundingBox();
+    void longClippingText();
     void indexedImageDecode();
     void inlineImageAbbreviations();
     void inlineImageData();
@@ -442,6 +443,33 @@ void PageDrawingTest::shadingPatternBoundingBox()
                                        { QPoint(25, 100), QPoint(125, 100), QPoint(75, 25), QPoint(75, 175) });
         QVERIFY2(error.isEmpty(), qPrintable(content + ": " + error));
     }
+}
+
+void PageDrawingTest::longClippingText()
+{
+    // Text used as a clip: its glyphs were united one by one, which took minutes for a long text
+    QByteArray content = "BT /F1 40 Tf 7 Tr 20 100 Td (III) Tj ET 0 0 200 200 re f";
+    const QByteArray resources = "<< /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >> >> >>";
+    const QImage image = draw(createDocument(content, resources), Mode::Direct);
+    int inkCount = 0;
+    for (int x = 0; x < image.width(); ++x)
+    {
+        inkCount += qGray(image.pixel(x, image.height() / 2 - 10)) < 128 ? 1 : 0;
+    }
+    QVERIFY(inkCount > 5);
+    QVERIFY(inkCount < 60);
+
+    content = "BT /F1 4 Tf 7 Tr 4 TL 0 196 Td";
+    for (int i = 0; i < 100; ++i)
+    {
+        content += " (The quick brown fox jumps over the lazy dog, THE QUICK BROWN FOX) '";
+    }
+    content += " ET 0 0 200 200 re f";
+
+    QElapsedTimer timer;
+    timer.start();
+    draw(createDocument(content, resources), Mode::Direct);
+    QVERIFY2(timer.elapsed() < 20000, qPrintable(QString::number(timer.elapsed())));
 }
 
 void PageDrawingTest::indexedImageDecode()

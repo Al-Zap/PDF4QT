@@ -3513,11 +3513,29 @@ void PDFPageContentProcessor::operatorTextEnd()
     }
 
     performTextEnd(ProcessOrder::BeforeOperation);
-    if (!m_textClippingPath.isEmpty())
+    if (!m_textClippingPaths.empty())
     {
-        QPainterPath clippingPath = m_graphicState.getCurrentTransformationMatrix().inverted().map(m_textClippingPath);
+        // Glyphs are united by pairs. If they were added one by one to the united path,
+        // then the time would grow with the square of the length of the text.
+        while (m_textClippingPaths.size() > 1)
+        {
+            const size_t count = m_textClippingPaths.size();
+            std::vector<QPainterPath> unitedPaths;
+            unitedPaths.reserve((count + 1) / 2);
+            for (size_t i = 0; i + 1 < count; i += 2)
+            {
+                unitedPaths.push_back(m_textClippingPaths[i].united(m_textClippingPaths[i + 1]));
+            }
+            if (count % 2 == 1)
+            {
+                unitedPaths.push_back(std::move(m_textClippingPaths.back()));
+            }
+            m_textClippingPaths = std::move(unitedPaths);
+        }
+
+        QPainterPath clippingPath = m_graphicState.getCurrentTransformationMatrix().inverted().map(m_textClippingPaths.front());
         performClipping(clippingPath, clippingPath.fillRule());
-        m_textClippingPath = QPainterPath();
+        m_textClippingPaths.clear();
     }
     performTextEnd(ProcessOrder::AfterOperation);
 
@@ -4211,7 +4229,11 @@ void PDFPageContentProcessor::drawText(const PDFRealizedFontPointer& font, const
                             if (clipped)
                             {
                                 // Clipping is enabled, we must transform to the device coordinates
-                                m_textClippingPath = m_textClippingPath.united(toDeviceSpaceTransform.map(getGlyphPath(glyphOutline)));
+                                QPainterPath glyphPath = toDeviceSpaceTransform.map(getGlyphPath(glyphOutline));
+                                if (!glyphPath.isEmpty())
+                                {
+                                    m_textClippingPaths.push_back(std::move(glyphPath));
+                                }
                             }
                         }
 

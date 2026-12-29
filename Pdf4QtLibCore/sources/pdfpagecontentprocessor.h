@@ -1330,7 +1330,7 @@ private:
 
     /// Actual clipping path obtained from text. Clipping path
     /// is in device space coordinates.
-    QPainterPath m_textClippingPath;
+    std::vector<QPainterPath> m_textClippingPaths;
 
     /// Base matrix to be used when drawing patterns. Concatenate this matrix
     /// with pattern matrix to get transformation from pattern space to device space.
