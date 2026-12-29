@@ -37,6 +37,7 @@
 #include <QTableWidget>
 #include <QPushButton>
 #include <QTabWidget>
+#include <QHeaderView>
 #include <QDoubleSpinBox>
 #include <QMessageBox>
 #include <QWheelEvent>
@@ -1791,6 +1792,29 @@ void EstimateTest::dialogKeepsTypedPrices()
     QVERIFY(!costSpinBox->hasFocus());
     sendWheel(costSpinBox);
     sendWheel(categoryComboBox);
+
+    // ... and so do the rates and the choices outside of the tables, on every page
+    const QList<QDoubleSpinBox*> spinBoxes = dialog.findChildren<QDoubleSpinBox*>();
+    const QList<QComboBox*> comboBoxes = dialog.findChildren<QComboBox*>();
+    QVERIFY(spinBoxes.contains(dialog.findChild<QDoubleSpinBox*>("materialTaxSpinBox")));
+    for (QDoubleSpinBox* spinBox : spinBoxes)
+    {
+        const PDFReal value = spinBox->value();
+        sendWheel(spinBox);
+        QCOMPARE(spinBox->value(), value);
+    }
+    for (QComboBox* comboBox : comboBoxes)
+    {
+        const int index = comboBox->currentIndex();
+        sendWheel(comboBox);
+        QCOMPARE(comboBox->currentIndex(), index);
+    }
+
+    // Captions of the columns are not cut off
+    for (int column = 1; column < items->columnCount(); ++column)
+    {
+        QVERIFY(items->columnWidth(column) >= items->horizontalHeader()->sectionSizeHint(column));
+    }
     QCOMPARE(costSpinBox->value(), 900.0);
     QCOMPARE(categoryComboBox->currentIndex(), int(PDFCostCategory::Material));
     QVERIFY(!costSpinBox->hasFocus());      // the wheel does not take the focus either

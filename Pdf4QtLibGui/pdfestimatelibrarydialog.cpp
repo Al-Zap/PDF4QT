@@ -659,6 +659,29 @@ PDFEstimateLibraryDialog::PDFEstimateLibraryDialog(pdf::PDFEstimateLibrary libra
 
     pdf::PDFWidgetUtils::style(this);
 
+    // The wheel over a rate or a choice scrolls the page, it does not change the prices
+    for (QAbstractSpinBox* spinBox : findChildren<QAbstractSpinBox*>())
+    {
+        pdf::PDFWidgetUtils::ignoreWheelWithoutFocus(spinBox);
+    }
+    for (QComboBox* comboBox : findChildren<QComboBox*>())
+    {
+        pdf::PDFWidgetUtils::ignoreWheelWithoutFocus(comboBox);
+    }
+
+    // Captions of the columns are not cut off
+    for (QTableWidget* table : { m_itemsTable, m_componentsTable, m_crewsTable, m_factorsTable })
+    {
+        const QHeaderView* header = table->horizontalHeader();
+        for (int column = 0; column < table->columnCount(); ++column)
+        {
+            if (header->sectionResizeMode(column) == QHeaderView::Interactive)
+            {
+                table->setColumnWidth(column, qMax(table->columnWidth(column), header->sectionSizeHint(column)));
+            }
+        }
+    }
+
     // The table of the cost items has many columns, the name of the item needs its place
     resize(pdf::PDFWidgetUtils::scaleDPI(this, QSize(1180, 680)));
 

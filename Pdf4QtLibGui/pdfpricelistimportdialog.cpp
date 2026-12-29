@@ -250,6 +250,16 @@ PDFPriceListImportDialog::PDFPriceListImportDialog(const pdf::PDFEstimateLibrary
     updatePreview();
 
     pdf::PDFWidgetUtils::style(this);
+
+    // The wheel does not change the columns and the settings of the import
+    for (QAbstractSpinBox* spinBox : findChildren<QAbstractSpinBox*>())
+    {
+        pdf::PDFWidgetUtils::ignoreWheelWithoutFocus(spinBox);
+    }
+    for (QComboBox* comboBox : findChildren<QComboBox*>())
+    {
+        pdf::PDFWidgetUtils::ignoreWheelWithoutFocus(comboBox);
+    }
     resize(pdf::PDFWidgetUtils::scaleDPI(this, QSize(900, 620)));
 }
 
