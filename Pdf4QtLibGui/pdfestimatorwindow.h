@@ -25,6 +25,7 @@
 #define PDFESTIMATORWINDOW_H
 
 #include "pdfviewerglobal.h"
+#include "pdfjobrecovery.h"
 #include "pdfestimate.h"
 #include "pdfrequestforquote.h"
 #include "pdfquotecheck.h"
@@ -33,6 +34,7 @@
 
 #include <array>
 #include <functional>
+#include <memory>
 #include <set>
 
 class QFrame;
@@ -164,6 +166,21 @@ public:
 
     /// Saves the job (asks for the set file name, when the job has none). Returns false, if it was not saved.
     bool saveJob(bool saveAs);
+
+    /// Starts writing of the recovery copy of the job with unsaved changes (see PDFJobRecovery).
+    /// The copies left by a crash are offered, when their job is opened, or by \p offerJobRecovery.
+    /// \param directory Directory of the copies, if empty, then the default directory is used
+    void startJobRecovery(const QString& directory = QString());
+
+    /// Writes the recovery copy, if the job has unsaved changes, otherwise removes it
+    void updateJobRecovery();
+
+    /// Offers the recovery copies left by a crash: of the opened job, or all of them without a job
+    void offerJobRecovery();
+
+    /// Shows the recovered job with its unsaved changes, the changes saved into the job file
+    /// in the meantime are merged. The copy is replaced by the copy of this window.
+    void restoreJob(const PDFJobRecovery::Item& item);
 
     /// Asks the user to save the changes of the job. Returns false, if the user cancelled it.
     bool askToSaveChanges();
@@ -430,6 +447,10 @@ private:
     std::vector<pdf::PDFEstimateLine> m_unconfirmedPrices;
     pdf::PDFEstimate m_bidEstimate;     ///< Estimate without the lines excluded in the job details (what is left to be priced)
     pdf::PDFWorksheetResult m_bidResult; ///< Bid: the estimate with the changes of the job details
+    std::unique_ptr<PDFJobRecovery> m_jobRecovery;
+    QTimer* m_jobRecoveryTimer = nullptr;
+    QString m_recoveryOfferedJob;       ///< Job, whose recovery copies were offered last (see updateTitle)
+    bool m_isOfferingRecovery = false;
     bool m_importWorksheetsPending = false;
     bool m_bidLogPending = false;       ///< Job was saved, before its plans were read - its total is written into the bid log later
     bool m_plansChanged = false;            ///< A plan was changed on the disk and will be read again

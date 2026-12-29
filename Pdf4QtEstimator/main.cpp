@@ -22,12 +22,14 @@
 
 
 #include "pdfestimatorwindow.h"
+#include "pdfplansetwidget.h"
 #include "pdfconstants.h"
 #include "pdfwidgetutils.h"
 #include "pdfviewersettings.h"
 #include "pdfapplicationtranslator.h"
 #include "pdfsettings.h"
 
+#include <QTimer>
 #include <QApplication>
 #include <QCommandLineParser>
 
@@ -93,6 +95,7 @@ int main(int argc, char *argv[])
 
     pdfviewer::PDFEstimatorMainWindow mainWindow;
     mainWindow.show();
+    mainWindow.startJobRecovery();
 
     // The editor starts the estimator with its document or its plan set, more files
     // (selected in the file manager and opened by the estimator) become one job
@@ -100,6 +103,12 @@ int main(int argc, char *argv[])
     if (!arguments.isEmpty())
     {
         mainWindow.openFiles(arguments);
+    }
+
+    // Unsaved jobs of a crashed estimator, a copy of the opened job is offered when it is opened
+    if (mainWindow.getPlanSetWidget()->getPlanSet().isEmpty())
+    {
+        QTimer::singleShot(0, &mainWindow, &pdfviewer::PDFEstimatorMainWindow::offerJobRecovery);
     }
 
     return application.exec();
