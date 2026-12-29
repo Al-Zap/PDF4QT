@@ -347,6 +347,22 @@ public:
     /// The view history is not informed (see beginViewJump).
     void setViewState(const ViewState& state);
 
+    /// Position of the view in pixels. Two equal positions mean that the view was
+    /// not moved, zoomed or switched to another page in the meantime.
+    struct ViewPosition
+    {
+        bool operator==(const ViewPosition&) const = default;
+
+        PDFInteger horizontalOffset = 0;
+        PDFInteger verticalOffset = 0;
+        size_t block = 0;           ///< Displayed block of the pages
+        PDFReal zoom = 0.0;
+        int zoomMode = 0;
+    };
+
+    /// Returns the position of the view
+    ViewPosition getViewPosition() const;
+
     /// The view is going to another place (link, bookmark, search result, page
     /// of the thumbnails, zoom box) - signal viewJumpStarted is emitted. Functions
     /// goToPage, goToDestination, goToPageAndEnsureVisible and zoomToPageRectangle call
