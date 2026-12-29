@@ -226,6 +226,9 @@ public:
     void showProfilesDialog();
     void saveCurrentLayoutAsProfile();
 
+    /// Sets the name of the profile shown as the current one (nothing is applied)
+    void setCurrentProfileName(const QString& name);
+
 signals:
     void currentProfileChanged(const QString& name);
 
@@ -237,7 +240,6 @@ private:
     void onQuickAccessChanged();
     void updateProfilesMenu();
     void applySharedSettingsToOtherWindows();
-    void setCurrentProfileName(const QString& name);
 
     QMainWindow* m_window;
     PDFRibbon* m_ribbon;

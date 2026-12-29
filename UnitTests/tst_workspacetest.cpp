@@ -24,11 +24,15 @@
 #include "pdfprogramcontroller.h"
 #include "pdfworkspace.h"
 #include "pdfribbon.h"
+#include "pdfviewersettings.h"
+#include "pdfviewersettingsdialog.h"
 #include "pdfdocumentbuilder.h"
 #include "pdfdocumentwriter.h"
 
 #include <QtTest>
+#include <QInputDialog>
 #include <QMenu>
+#include <QMessageBox>
 #include <QAction>
 #include <QTabBar>
 #include <QSettings>
@@ -38,6 +42,8 @@
 #include <QLabel>
 #include <QTemporaryDir>
 #include <QStandardPaths>
+#include <QTableWidget>
+#include <QTimer>
 #include <QJsonDocument>
 
 #include <memory>
@@ -67,12 +73,17 @@ private slots:
     void shortcutEditorResets();
     void shortcutEditorFilter();
     void allShortcutsOfCommandArePersisted();
+    void newCommandDoesNotTakeUsedShortcut();
+    void shortcutsOfOlderVersionAreCompleted();
+    void optionsRefuseUsedShortcut();
     void builtInProfilesUseExistingCommands();
     void applyBuiltInProfiles();
     void builtInProfileKeepsShortcutsOfUser();
     void userProfileRestoresLayout();
     void profileShortcutIsNotAmbiguous();
     void profilesDialog();
+    void renamedProfileStaysCurrent();
+    void damagedLibraryIsKept();
     void screenshot();
 
 private:
@@ -765,6 +776,113 @@ void WorkspaceTest::allShortcutsOfCommandArePersisted()
     pdfviewer::PDFActionManager::writeShortcuts(writtenSettings, { fitWidth });
 }
 
+void WorkspaceTest::newCommandDoesNotTakeUsedShortcut()
+{
+    // The user gave the key N to a command of an older version, a command added
+    // by this version has the key N as its default
+    QSettings userSettings(m_directory.filePath("new-command.ini"), QSettings::IniFormat);
+    userSettings.setValue("Actions/oldCommand", "N; Ctrl+Alt+N");
+
+    QAction oldCommand;
+    oldCommand.setObjectName("oldCommand");
+    QAction newCommand;
+    newCommand.setObjectName("newCommand");
+    newCommand.setShortcuts({ QKeySequence(Qt::Key_N), QKeySequence(Qt::CTRL | Qt::Key_F12) });
+    QAction newPanelCommand;
+    newPanelCommand.setObjectName("newPanelCommand");
+    newPanelCommand.setProperty("pdf4qtShortcutScope", "panel");
+    newPanelCommand.setShortcut(QKeySequence(Qt::Key_N));
+
+    pdfviewer::PDFActionManager::readShortcuts(userSettings, { &newCommand, &oldCommand, &newPanelCommand });
+    QCOMPARE(oldCommand.shortcuts().size(), 2);
+    QCOMPARE(newCommand.shortcuts(), QList<QKeySequence>({ QKeySequence(Qt::CTRL | Qt::Key_F12) }));
+    QCOMPARE(newPanelCommand.shortcut(), QKeySequence(Qt::Key_N));
+}
+
+void WorkspaceTest::shortcutsOfOlderVersionAreCompleted()
+{
+    // Older versions stored only the first shortcut, Ctrl+= of Zoom In was lost
+    QSettings userSettings(m_directory.filePath("older-shortcuts.ini"), QSettings::IniFormat);
+    userSettings.setValue("Actions/zoomIn", "Ctrl++");
+    userSettings.setValue("Actions/fitWidth", "Ctrl+2");
+    userSettings.setValue("Actions/fitPage", "Ctrl+9");
+    userSettings.setValue("Actions/other", "W");
+
+    const QKeySequence plus("Ctrl++");
+    const QKeySequence equal("Ctrl+=");
+    QAction zoomIn;
+    zoomIn.setObjectName("zoomIn");
+    zoomIn.setShortcuts({ plus, equal });
+    QAction fitWidth;
+    fitWidth.setObjectName("fitWidth");
+    fitWidth.setShortcuts({ QKeySequence("Ctrl+2"), QKeySequence("W") });
+    QAction fitPage;
+    fitPage.setObjectName("fitPage");
+    fitPage.setShortcuts({ QKeySequence("Ctrl+0"), QKeySequence("Ctrl+8") });
+    QAction other;
+    other.setObjectName("other");
+    const std::vector<QAction*> actions = { &zoomIn, &fitWidth, &fitPage, &other };
+
+    pdfviewer::PDFActionManager::readShortcuts(userSettings, actions);
+    QCOMPARE(zoomIn.shortcuts(), QList<QKeySequence>({ plus, equal }));
+    QCOMPARE(fitWidth.shortcuts(), QList<QKeySequence>({ QKeySequence("Ctrl+2") }));
+    QCOMPARE(fitPage.shortcuts(), QList<QKeySequence>({ QKeySequence("Ctrl+9") }));
+
+    // A shortcut removed by the user in this version stays removed
+    zoomIn.setShortcuts({ plus });
+    pdfviewer::PDFActionManager::writeShortcuts(userSettings, actions);
+    zoomIn.setShortcuts({ plus, equal });
+    pdfviewer::PDFActionManager::readShortcuts(userSettings, actions);
+    QCOMPARE(zoomIn.shortcuts(), QList<QKeySequence>({ plus }));
+}
+
+void WorkspaceTest::optionsRefuseUsedShortcut()
+{
+    QAction first("First");
+    first.setObjectName("first");
+    first.setShortcut(QKeySequence(Qt::CTRL | Qt::Key_1));
+    QAction second("Second");
+    second.setObjectName("second");
+    second.setShortcut(QKeySequence(Qt::CTRL | Qt::Key_2));
+
+    pdf::PDFCMSManager cmsManager(nullptr);
+    pdfviewer::PDFViewerSettings viewerSettings(nullptr);
+    pdfviewer::PDFViewerSettingsDialog dialog(viewerSettings.getSettings(), pdf::PDFCMSSettings(), pdfviewer::PDFViewerSettingsDialog::OtherSettings(), pdf::PDFCertificateStore(),
+                                              { &first, &second }, &cmsManager, QStringList(), pdf::PDFPluginInfos(), m_window.get());
+    QTableWidget* table = dialog.findChild<QTableWidget*>("shortcutsTableWidget");
+    QVERIFY(table);
+    QCOMPARE(table->rowCount(), 2);
+
+    QString message;
+    QTimer timer;
+    timer.setInterval(20);
+    connect(&timer, &QTimer::timeout, this, [&message]()
+    {
+        if (QMessageBox* messageBox = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+        {
+            message = messageBox->text();
+            messageBox->accept();
+        }
+    });
+    timer.start();
+
+    // Two commands with one shortcut would do nothing, the dialog stays open
+    table->item(1, 1)->setText("Ctrl+1");
+    dialog.accept();
+    QVERIFY2(message.contains("Ctrl+1") && message.contains("First") && message.contains("Second"), qPrintable(message));
+    QVERIFY(dialog.result() != QDialog::Accepted);
+    QCOMPARE(second.shortcut(), QKeySequence(Qt::CTRL | Qt::Key_2));
+
+    // The shortcuts are swapped
+    message.clear();
+    table->item(0, 1)->setText("Ctrl+2");
+    dialog.accept();
+    QVERIFY2(message.isEmpty(), qPrintable(message));
+    QCOMPARE(dialog.result(), int(QDialog::Accepted));
+    QCOMPARE(first.shortcut(), QKeySequence(Qt::CTRL | Qt::Key_2));
+    QCOMPARE(second.shortcut(), QKeySequence(Qt::CTRL | Qt::Key_1));
+}
+
 void WorkspaceTest::builtInProfilesUseExistingCommands()
 {
     for (const pdfviewer::PDFWorkspaceProfile& profile : pdfviewer::PDFWorkspaceProfileLibrary::getBuiltInProfiles())
@@ -984,6 +1102,61 @@ void WorkspaceTest::profilesDialog()
     QVERIFY(findMenuAction(profilesMenu, "workspaceProfile_Takeoff")->isChecked());
 
     QVERIFY(workspace()->applyProfile("Default"));
+}
+
+void WorkspaceTest::renamedProfileStaysCurrent()
+{
+    workspace()->getLibrary().setProfile(workspace()->captureProfile("Site Work", false));
+    QVERIFY(workspace()->saveLibrary());
+    QVERIFY(workspace()->applyProfile("Site Work"));
+
+    pdfviewer::PDFWorkspaceProfilesDialog dialog(workspace(), m_window.get());
+    dialog.selectProfile("Site Work");
+    QTimer::singleShot(0, this, []()
+    {
+        QInputDialog* inputDialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+        QVERIFY(inputDialog);
+        inputDialog->setTextValue("Site Lighting");
+        inputDialog->accept();
+    });
+    dialog.findChild<QPushButton*>("workspaceProfilesRenameButton")->click();
+    QCOMPARE(dialog.getSelectedProfileName(), QString("Site Lighting"));
+    QCOMPARE(workspace()->getCurrentProfileName(), QString("Site Lighting"));
+    QCOMPARE(settings().value("Workspace/CurrentProfile").toString(), QString("Site Lighting"));
+
+    dialog.removeSelectedProfile();
+    QVERIFY(workspace()->applyProfile("Default"));
+}
+
+void WorkspaceTest::damagedLibraryIsKept()
+{
+    const QString fileName = m_directory.filePath("damaged-profiles.json");
+    const QByteArray content = "{ \"version\": 1, \"profiles\": [ { \"name\": \"Esti";
+    {
+        QFile file(fileName);
+        QVERIFY(file.open(QFile::WriteOnly));
+        file.write(content);
+    }
+
+    // The profiles of the user are not lost by the next save
+    pdfviewer::PDFWorkspaceProfileLibrary library;
+    QVERIFY(!library.load(fileName));
+    library.setProfile(workspace()->captureProfile("New", false));
+    QVERIFY(library.save(fileName));
+
+    QFile damagedFile(fileName + ".damaged");
+    QVERIFY(damagedFile.open(QFile::ReadOnly));
+    QCOMPARE(damagedFile.readAll(), content);
+    damagedFile.close();
+
+    pdfviewer::PDFWorkspaceProfileLibrary readLibrary;
+    QVERIFY(readLibrary.load(fileName));
+    QVERIFY(readLibrary.findProfile("New"));
+
+    // A valid file is replaced without a copy
+    QVERIFY(QFile::remove(fileName + ".damaged"));
+    QVERIFY(library.save(fileName));
+    QVERIFY(!QFile::exists(fileName + ".damaged"));
 }
 
 void WorkspaceTest::screenshot()

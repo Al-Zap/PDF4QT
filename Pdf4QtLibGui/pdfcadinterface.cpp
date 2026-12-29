@@ -582,6 +582,32 @@ void PDFCadInterface::migrateShortcuts()
 
     if (isChanged)
     {
+        // A new command could not get its key, while the old default of another command
+        // used it (C of the circle), now it is free
+        settings.beginGroup("Actions");
+        const QStringList storedNames = settings.childKeys();
+        settings.endGroup();
+
+        std::vector<QAction*> storedActions;
+        for (QAction* action : m_actionManager->getActions())
+        {
+            if (!action)
+            {
+                continue;
+            }
+
+            if (storedNames.contains(action->objectName()))
+            {
+                storedActions.push_back(action);
+            }
+            else
+            {
+                action->setShortcuts(PDFActionManager::getDefaultShortcuts(action));
+            }
+        }
+
+        PDFActionManager::writeShortcuts(settings, storedActions);
+        PDFActionManager::readShortcuts(settings, m_actionManager->getActions());
         PDFActionManager::writeShortcuts(settings, m_actionManager->getActions());
     }
 }

@@ -128,6 +128,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <set>
 #include <numeric>
 
 #include "pdflongoperation.h"
@@ -284,6 +285,11 @@ QList<QKeySequence> PDFActionManager::getDefaultShortcuts(const QAction* action)
     return parseShortcuts(defaultShortcuts.toString());
 }
 
+QString PDFActionManager::getShortcutScope(const QAction* action)
+{
+    return action ? action->property("pdf4qtShortcutScope").toString() : QString();
+}
+
 QList<QKeySequence> PDFActionManager::parseShortcuts(const QString& text)
 {
     QList<QKeySequence> shortcuts = QKeySequence::listFromString(text, QKeySequence::PortableText);
@@ -293,17 +299,69 @@ QList<QKeySequence> PDFActionManager::parseShortcuts(const QString& text)
 
 void PDFActionManager::readShortcuts(QSettings& settings, const std::vector<QAction*>& actions)
 {
+    std::vector<QAction*> newActions;
+    std::set<std::pair<QString, QKeySequence>> storedShortcuts;
+    std::vector<std::pair<QAction*, QList<QKeySequence>>> incompleteActions;
+
+    // Older versions stored only the first shortcut of a command
+    const bool areAllShortcutsStored = settings.value(ALL_SHORTCUTS_STORED_KEY, false).toBool();
+
     settings.beginGroup("Actions");
     for (QAction* action : actions)
     {
         const QString name = action ? action->objectName() : QString();
-        if (!name.isEmpty() && settings.contains(name))
+        if (name.isEmpty())
+        {
+            continue;
+        }
+
+        if (settings.contains(name))
         {
             // All shortcuts of the action are stored, separated by "; " (one shortcut in older versions)
+            const QList<QKeySequence> defaultShortcuts = getDefaultShortcuts(action);
             action->setShortcuts(parseShortcuts(settings.value(name).toString()));
+
+            if (!areAllShortcutsStored && defaultShortcuts.size() > 1 && action->shortcuts().size() == 1 && action->shortcut() == defaultShortcuts.front())
+            {
+                incompleteActions.emplace_back(action, defaultShortcuts);
+            }
+
+            for (const QKeySequence& sequence : action->shortcuts())
+            {
+                storedShortcuts.emplace(getShortcutScope(action), sequence);
+            }
+        }
+        else
+        {
+            newActions.push_back(action);
         }
     }
     settings.endGroup();
+
+    for (const auto& [action, defaultShortcuts] : incompleteActions)
+    {
+        // The other default shortcuts are returned (Ctrl+= of Zoom In), unless the user has given them to another command
+        const QString scope = getShortcutScope(action);
+        QList<QKeySequence> shortcuts = action->shortcuts();
+        for (const QKeySequence& sequence : defaultShortcuts)
+        {
+            if (!shortcuts.contains(sequence) && storedShortcuts.count(std::make_pair(scope, sequence)) == 0)
+            {
+                shortcuts.push_back(sequence);
+            }
+        }
+        action->setShortcuts(shortcuts);
+    }
+
+    for (QAction* action : newActions)
+    {
+        const QString scope = getShortcutScope(action);
+        QList<QKeySequence> shortcuts = action->shortcuts();
+        if (shortcuts.removeIf([&](const QKeySequence& sequence) { return storedShortcuts.count(std::make_pair(scope, sequence)) > 0; }) > 0)
+        {
+            action->setShortcuts(shortcuts);
+        }
+    }
 }
 
 void PDFActionManager::writeShortcuts(QSettings& settings, const std::vector<QAction*>& actions)
@@ -318,6 +376,7 @@ void PDFActionManager::writeShortcuts(QSettings& settings, const std::vector<QAc
         }
     }
     settings.endGroup();
+    settings.setValue(ALL_SHORTCUTS_STORED_KEY, true);
 }
 
 void PDFActionManager::initActions(QSize iconSize, bool initializeStampActions)

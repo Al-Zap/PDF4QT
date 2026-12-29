@@ -1951,7 +1951,7 @@ void PDFMarkupsListWidget::onTableContextMenuRequested(const QPoint& pos)
                 valuesMenu = menu.addMenu(tr("Set Column Value"));
                 valuesMenu->setObjectName("markupsSetColumnValueMenu");
             }
-            valuesMenu->addAction(tr("%1...").arg((*m_columns)[i].name), this, [this, i]() { editSelectedColumnValue(i); });
+            valuesMenu->addAction(tr("%1...").arg(pdf::PDFWidgetUtils::getMenuText((*m_columns)[i].name)), this, [this, i]() { editSelectedColumnValue(i); });
         }
     }
 

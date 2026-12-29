@@ -393,13 +393,18 @@ bool PDFCommandLine::execute(QAction* action)
     m_lineEdit->clear();
     setLastCommand(action);
 
-    // A checked tool is started again (the user wants to draw the next line), a switch is switched
-    if (action->isCheckable() && action->isChecked() && !action->property("cadSwitch").toBool())
+    const bool wasChecked = action->isCheckable() && action->isChecked();
+    const bool wasToolActive = m_isToolActive && m_isToolActive();
+
+    action->trigger();
+
+    // A checked tool is started again (the user wants to draw the next line). A switch,
+    // such as Dim Drawing or a panel, is only switched - it does not stop the tool.
+    if (wasChecked && wasToolActive && !action->isChecked() && !m_isToolActive())
     {
         action->trigger();
     }
 
-    action->trigger();
     Q_EMIT commandExecuted(action);
     updateHint();
     return true;
@@ -683,6 +688,16 @@ void PDFCommandLine::setPageWidget(QWidget* pageWidget)
 
 bool PDFCommandLine::eventFilter(QObject* watched, QEvent* event)
 {
+    if (watched == m_pageWidget && event->type() == QEvent::MouseButtonPress && !m_lineEdit->text().isEmpty() &&
+        static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton)
+    {
+        // The user goes on by the mouse. A forgotten letter would otherwise take the keys
+        // typed into the clicked form field, or the length typed into a tool.
+        m_unknownText.clear();
+        m_lineEdit->clear();
+        updateHint();
+    }
+
     if (watched == m_pageWidget && !m_lineEdit->text().isEmpty() &&
         (event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress))
     {

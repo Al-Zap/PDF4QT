@@ -29,6 +29,7 @@
 #include "pdfrenderer.h"
 #include "pdfwidgettool.h"
 
+#include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDesktopServices>
@@ -318,6 +319,7 @@ void PDFAssistantWidget::onEnableClicked()
         m_input->setFocus();
     }
     updateUi();
+    applySettingsToOtherPanels();
 }
 
 void PDFAssistantWidget::onTurnOffClicked()
@@ -332,6 +334,29 @@ void PDFAssistantWidget::onTurnOffClicked()
     m_consentCheck->setChecked(false);
     m_stack->setCurrentWidget(m_setupPage);
     updateUi();
+    applySettingsToOtherPanels();
+}
+
+void PDFAssistantWidget::applySettingsToOtherPanels() const
+{
+    // Each document in the tabs has its own panel. The key must not stay in use by the
+    // other documents, when the user turns the assistant off.
+    for (QWidget* widget : QApplication::allWidgets())
+    {
+        PDFAssistantWidget* panel = qobject_cast<PDFAssistantWidget*>(widget);
+        if (!panel || panel == this)
+        {
+            continue;
+        }
+
+        if (!m_settings.isReady())
+        {
+            panel->m_client->stop();
+            panel->m_keyEdit->clear();
+            panel->m_consentCheck->setChecked(false);
+        }
+        panel->setSettings(m_settings);
+    }
 }
 
 void PDFAssistantWidget::updateUi()

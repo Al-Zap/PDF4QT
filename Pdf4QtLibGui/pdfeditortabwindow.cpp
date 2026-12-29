@@ -26,6 +26,7 @@
 #include "pdfprogramcontroller.h"
 #include "pdfdocumentcreator.h"
 #include "pdfplansetwidget.h"
+#include "pdfwidgetutils.h"
 
 #include <QDir>
 #include <QTimer>
@@ -526,7 +527,7 @@ QString PDFEditorTabWindow::getTabText(const PDFEditorMainWindow* editor)
         return tr("New Tab");
     }
 
-    QString text = QFileInfo(fileName).fileName();
+    QString text = pdf::PDFWidgetUtils::getMenuText(QFileInfo(fileName).fileName());
     if (programController->isDocumentModified())
     {
         text += QStringLiteral("*");

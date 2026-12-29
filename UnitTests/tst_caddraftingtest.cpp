@@ -78,6 +78,8 @@ private slots:
     void commandNames();
     void commandLineKeys();
     void commandLineRepeatsLastCommand();
+    void commandLineSwitchesOff();
+    void clickDropsTypedName();
     void commandLineHidden();
     void statusBarSwitches();
     void modifyGroupOfRibbon();
@@ -860,6 +862,57 @@ void CadDraftingTest::commandLineRepeatsLastCommand()
     command("actionCadOrtho")->trigger();
     QVERIFY(drafting()->isOrthoEnabled());
     QCOMPARE(commandLine()->getLastCommand(), rectangleAction);
+}
+
+void CadDraftingTest::commandLineSwitchesOff()
+{
+    // A switch, which is not a tool, is switched off by the command line too
+    QAction* dimDrawing = command("actionDimDrawing");
+    QVERIFY(dimDrawing);
+    const bool wasChecked = dimDrawing->isChecked();
+    dimDrawing->setChecked(false);
+
+    commandLine()->setLastCommand(dimDrawing);
+    QVERIFY(commandLine()->repeatLastCommand());
+    QVERIFY(dimDrawing->isChecked());
+    QVERIFY(commandLine()->repeatLastCommand());
+    QVERIFY(!dimDrawing->isChecked());
+
+    // It does so while a tool is running, the tool is not stopped
+    QAction* rectangleAction = command("actionCreateRectangle");
+    QVERIFY(commandLine()->executeText("REC"));
+    QVERIFY(rectangleAction->isChecked());
+    commandLine()->setLastCommand(dimDrawing);
+    QVERIFY(commandLine()->repeatLastCommand());
+    QVERIFY(dimDrawing->isChecked());
+    QVERIFY(commandLine()->repeatLastCommand());
+    QVERIFY(!dimDrawing->isChecked());
+    QVERIFY(rectangleAction->isChecked());
+
+    // A running tool is started again, not stopped
+    QVERIFY(commandLine()->executeText("REC"));
+    QVERIFY(rectangleAction->isChecked());
+    QVERIFY(controller()->getToolManager()->getActiveTool());
+
+    key(Qt::Key_Escape);
+    QTRY_VERIFY(!rectangleAction->isChecked());
+    dimDrawing->setChecked(wasChecked);
+}
+
+void CadDraftingTest::clickDropsTypedName()
+{
+    // A forgotten letter must not take the keys typed after a click
+    keys("p");
+    QCOMPARE(commandLine()->getText(), QString("P"));
+    click(QPointF(550, 450));
+    QVERIFY(commandLine()->getText().isEmpty());
+
+    // Other buttons of the mouse move the view, the name stays
+    keys("p");
+    QTest::mouseClick(page(), Qt::MiddleButton);
+    QCOMPARE(commandLine()->getText(), QString("P"));
+    key(Qt::Key_Escape);
+    QVERIFY(commandLine()->getText().isEmpty());
 }
 
 void CadDraftingTest::commandLineHidden()
