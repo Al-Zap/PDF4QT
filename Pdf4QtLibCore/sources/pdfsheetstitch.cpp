@@ -831,29 +831,6 @@ public:
         return result;
     }
 
-    /// Quantities, which a markup has once as a whole, are switched off for a further
-    /// part of the markup: the homerun and the extra drops of a run and the numbers
-    /// typed into the summed custom columns (extra length, hours of the markup).
-    /// Values, by which the measured quantity is multiplied (depth, conductors),
-    /// and texts stay in each part.
-    /// \param builder Builder with the part
-    /// \param annotation Part of the markup
-    /// \param columns Custom columns of the markups
-    static void clearQuantitiesOfWholeMarkup(PDFDocumentBuilder* builder, PDFObjectReference annotation, const PDFMarkupColumns& columns)
-    {
-        PDFTakeoffRuns::clearQuantitiesOfWholeRun(builder, annotation);
-
-        const PDFMarkupColumnSet::Values values = PDFMarkupColumnSet::getValues(builder->getStorage(), annotation);
-        for (const PDFMarkupColumn& column : columns)
-        {
-            const bool isSummedNumber = column.type == PDFMarkupColumnType::Number && column.total == PDFMarkupColumnTotal::Sum;
-            if (isSummedNumber && (values.count(column.id) || !column.defaultValue.trimmed().isEmpty()))
-            {
-                PDFMarkupColumnSet::setValue(builder, annotation, column.id, QStringLiteral("0"));
-            }
-        }
-    }
-
     /// Returns index of the sheet, whose region contains the point, or -1
     static int findSheet(const std::vector<PDFSheetStitchSource>& sheets, const QPointF& point)
     {
@@ -2428,7 +2405,7 @@ PDFSheetStitchWriteBack PDFSheetStitch::writeBack(const PDFDocument* stitchedDoc
                 // The homerun of a run and other quantities of the whole markup belong to its first part
                 if (&piece != &pieces.front())
                 {
-                    PDFSheetStitchHelper::clearQuantitiesOfWholeMarkup(builder, copy, columns);
+                    PDFTakeoffRuns::clearQuantitiesOfWholeMarkup(builder, copy, columns);
                 }
 
                 // A part of three points of a measured polyline is still a length, not an angle

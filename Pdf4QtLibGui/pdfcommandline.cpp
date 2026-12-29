@@ -56,7 +56,7 @@ PDFCommandLine::PDFCommandLine(QWidget* parent) :
     m_lineEdit->setFocusPolicy(Qt::ClickFocus);
     m_lineEdit->setClearButtonEnabled(true);
     m_lineEdit->setPlaceholderText(tr("Type a command"));
-    m_lineEdit->setToolTip(tr("Type the short name of a command anywhere in the page (L line, PL polyline, REC rectangle, C circle, M move, CO copy, RO rotate, MI mirror, SC scale, O offset, E erase, DI distance, Z zoom) and press Enter or Space. Enter or Space alone repeats the last command, Esc cancels."));
+    m_lineEdit->setToolTip(tr("Type the short name of a command anywhere in the page (L line, PL polyline, REC rectangle, C circle, M move, CO copy, RO rotate, MI mirror, SC scale, TR trim, O offset, E erase, DI distance, Z zoom) and press Enter or Space. Enter or Space alone repeats the last command, Esc cancels."));
     m_lineEdit->installEventFilter(this);
     layout->addWidget(m_lineEdit);
 
@@ -126,6 +126,8 @@ const std::vector<PDFCommandLine::Alias>& PDFCommandLine::getAliases()
         { "MIRROR", "actionCadMirror" },
         { "SC", "actionCadScale" },
         { "SCALE", "actionCadScale" },
+        { "TR", "actionCadTrim" },
+        { "TRIM", "actionCadTrim" },
         { "E", "actionCadErase" },
         { "ERASE", "actionCadErase" },
         { "DEL", "actionCadErase" },
@@ -187,12 +189,14 @@ const std::vector<PDFCommandLine::Alias>& PDFCommandLine::getAliases()
 
 const std::vector<PDFCommandLine::Option>& PDFCommandLine::getOptions()
 {
-    // Zoom is followed by its option in the CAD programs: Z, Enter, E, Enter
+    // Zoom is followed by its option in the CAD programs: Z, Enter, E, Enter,
+    // and Trim by T, which chooses the cutting edges
     static const std::vector<Option> options =
     {
         { "actionZoomBox", "E", "actionFitPage" },
         { "actionZoomBox", "A", "actionFitPage" },
-        { "actionZoomBox", "W", "actionZoomBox" }
+        { "actionZoomBox", "W", "actionZoomBox" },
+        { "actionCadTrim", "T", "actionCadTrimEdges" }
     };
 
     return options;

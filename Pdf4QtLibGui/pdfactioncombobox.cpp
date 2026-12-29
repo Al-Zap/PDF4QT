@@ -74,6 +74,7 @@ public:
             { QStringLiteral("dimensiontool_CircleDiameterAction"), QStringLiteral("measure round") },
             { QStringLiteral("dimensiontool_AutoTakeoffAction"), QStringLiteral("automatic first pass quantities detect lines") },
             { QStringLiteral("dimensiontool_EarthworkAction"), QStringLiteral("cut fill excavation grading dirt cubic yards volume") },
+            { QStringLiteral("actionCadTrim"), QStringLiteral("cut shorten extend split line crossing edge") },
             { QStringLiteral("dimensiontool_MultiplyAction"), QStringLiteral("repeat array copy grid duplicate") },
             { QStringLiteral("dimensiontool_ClearDimensionsAction"), QStringLiteral("delete remove measurements") },
             { QStringLiteral("fixturecount_CountAction"), QStringLiteral("tally number quantity takeoff lights poles symbols click") },

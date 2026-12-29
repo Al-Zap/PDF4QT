@@ -1662,8 +1662,9 @@ void PDFEditorMainWindow::createHomeTab()
     group->addActionList(Size::Small, { ui->actionCreateTextHighlight, ui->actionCreateTextUnderline, ui->actionCreateTextStrikeout, ui->actionCreateTextSquiggly });
 
     // Commands changing the markups, which are on the sheet, as the Modify panel of
-    // a CAD program: small buttons in rows of three. Rotate, Mirror and Scale share
-    // a button, which starts the one used last. Round Corners is on Measure > Modify.
+    // a CAD program: small buttons in rows of three. Copy and Multiply (more copies in
+    // a row or a grid) share a button, and so do Rotate, Mirror and Scale, it starts the
+    // one used last. Round Corners is on Measure > Modify.
     auto cadAction = [this](const char* name) -> QAction*
     {
         return m_cadInterface ? m_cadInterface->getAction(QLatin1String(name)) : nullptr;
@@ -1671,7 +1672,16 @@ void PDFEditorMainWindow::createHomeTab()
 
     group = m_ribbon->getGroup("home", "modify", tr("Modify"));
     group->addSmallAction(cadAction("actionCadMove"));
-    group->addSmallAction(cadAction("actionCadCopy"));
+    QAction* copyAction = cadAction("actionCadCopy");
+    QAction* multiplyAction = pluginAction("dimensiontool_MultiplyAction");
+    if (copyAction && multiplyAction)
+    {
+        group->addActionList(Size::Small, { copyAction, multiplyAction });
+    }
+    else
+    {
+        group->addSmallAction(copyAction ? copyAction : multiplyAction);
+    }
     QList<QAction*> turnActions;
     for (const char* name : { "actionCadRotate", "actionCadMirror", "actionCadScale" })
     {
@@ -1692,8 +1702,11 @@ void PDFEditorMainWindow::createHomeTab()
     {
         group->addSmallAction(ui->actionDeleteAnnotation, tr("Erase"));
     }
+    if (cadAction("actionCadTrim"))
+    {
+        group->addActionList(Size::Small, { cadAction("actionCadTrim"), cadAction("actionCadTrimEdges") }, false);
+    }
     group->addSmallAction(pluginAction("dimensiontool_OffsetAction"), tr("Offset"));
-    group->addSmallAction(pluginAction("dimensiontool_MultiplyAction"), tr("Multiply"));
 
     group = m_ribbon->getGroup("home", "layers", tr("Layers"));
     if (m_markupLayersController)

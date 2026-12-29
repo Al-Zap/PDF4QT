@@ -27,6 +27,7 @@
 #include "pdfcommandline.h"
 #include "pdfdraftingsettings.h"
 #include "pdfmodifytool.h"
+#include "pdftrimtool.h"
 #include "pdfadvancedtools.h"
 #include "pdfwidgetannotation.h"
 #include "pdfdrawwidget.h"
@@ -94,6 +95,12 @@ private slots:
     void markupLineClickWithTypedLength();
     void commandTypedWhileDrawing();
     void circleByCenterAndRadius();
+    void trimByClicks();
+    void trimExtendAndDelete();
+    void trimByFence();
+    void trimToChosenEdges();
+    void trimKeysWithoutCommandLine();
+    void trimLockedAndRefused();
 
 private:
     pdfviewer::PDFProgramController* controller() const { return m_window->getProgramController(); }
@@ -123,6 +130,11 @@ private:
     /// Opens the original document again
     void openDocument();
 
+    /// Opens the document with the markups to be trimmed
+    void openTrimDocument();
+    void openFile(const QString& fileName, size_t lineCount);
+    pdf::PDFTrimTool* activeTrimTool() const;
+
     /// Returns the lines of the line annotations of the first page
     std::vector<QLineF> lines() const;
 
@@ -137,6 +149,7 @@ private:
 
     QTemporaryDir m_directory;
     QString m_fileName;
+    QString m_trimFileName;
     QTimer m_answerTimer;
     std::unique_ptr<pdfviewer::PDFEditorMainWindow> m_window;
 };
@@ -208,6 +221,40 @@ void CadDraftingTest::initTestCase()
     m_fileName = m_directory.filePath("plan.pdf");
     pdf::PDFDocumentWriter writer(nullptr);
     QVERIFY(writer.write(m_fileName, &document, false));
+
+    // The same drawing with the markups to be trimmed: a horizontal line crossed by two
+    // vertical ones, a line under it, which crosses nothing, a line over the vertical line
+    // of the drawing, a locked line, a rectangle crossed by a line and a cloud
+    pdf::PDFDocumentBuilder trimBuilder(&document);
+    trimBuilder.removeAnnotation(pageReference, line);
+    trimBuilder.removeAnnotation(pageReference, square);
+    auto addLine = [&](QPointF from, QPointF to)
+    {
+        const pdf::PDFObjectReference reference = trimBuilder.createAnnotationLine(pageReference, QRectF(from, to).normalized().adjusted(-5, -5, 5, 5), from, to, 2.0, QColor(), Qt::blue,
+                                                                                   "Author", "Line", "Line", pdf::AnnotationLineEnding::None, pdf::AnnotationLineEnding::None);
+        trimBuilder.updateAnnotationAppearanceStreams(reference);
+        return reference;
+    };
+    addLine(QPointF(60, 400), QPointF(260, 400));
+    addLine(QPointF(120, 350), QPointF(120, 450));
+    addLine(QPointF(200, 350), QPointF(200, 450));
+    addLine(QPointF(60, 300), QPointF(160, 300));
+    addLine(QPointF(240, 200), QPointF(380, 200));
+    const pdf::PDFObjectReference lockedLine = addLine(QPointF(60, 250), QPointF(160, 250));
+    pdf::PDFDictionaryBuilder lockedUpdate;
+    lockedUpdate.addEntry(pdf::PDFInplaceOrMemoryString("F"), pdf::PDFObject::createInteger(pdf::PDFAnnotation::Print | pdf::PDFAnnotation::Locked));
+    trimBuilder.mergeTo(lockedLine, pdf::PDFObject::createDictionary(std::move(lockedUpdate)));
+    addLine(QPointF(450, 320), QPointF(450, 460));
+    trimBuilder.updateAnnotationAppearanceStreams(trimBuilder.createAnnotationSquare(pageReference, QRectF(400, 350, 100, 80), 2.0, QColor(), Qt::darkGreen, "Author", "Rectangle", "Rectangle"));
+    const pdf::PDFObjectReference cloud = trimBuilder.createAnnotationPolygon(pageReference, QPolygonF() << QPointF(450, 200) << QPointF(550, 200) << QPointF(550, 280) << QPointF(450, 280), 1.0, QColor(), Qt::red, "Author", "Cloud", "");
+    pdf::PDFDictionaryBuilder cloudUpdate;
+    cloudUpdate.addEntry(pdf::PDFInplaceOrMemoryString("IT"), pdf::PDFObject::createName("PolygonCloud"));
+    trimBuilder.mergeTo(cloud, pdf::PDFObject::createDictionary(std::move(cloudUpdate)));
+    trimBuilder.updateAnnotationAppearanceStreams(cloud);
+
+    pdf::PDFDocument trimDocument = trimBuilder.build();
+    m_trimFileName = m_directory.filePath("trim.pdf");
+    QVERIFY(writer.write(m_trimFileName, &trimDocument, false));
 }
 
 void CadDraftingTest::cleanupTestCase()
@@ -264,7 +311,23 @@ pdf::PDFModifyTool* CadDraftingTest::activeModifyTool() const
     return qobject_cast<pdf::PDFModifyTool*>(controller()->getToolManager()->getActiveTool());
 }
 
+pdf::PDFTrimTool* CadDraftingTest::activeTrimTool() const
+{
+    return qobject_cast<pdf::PDFTrimTool*>(controller()->getToolManager()->getActiveTool());
+}
+
 void CadDraftingTest::openDocument()
+{
+    openFile(m_fileName, 1);
+    QVERIFY(isNear(lines().front().p1(), QPointF(100, 300), 0.01));
+}
+
+void CadDraftingTest::openTrimDocument()
+{
+    openFile(m_trimFileName, 7);
+}
+
+void CadDraftingTest::openFile(const QString& fileName, size_t lineCount)
 {
     // The tool and the typed text of the previous test are dropped
     if (pdf::PDFWidgetTool* tool = controller()->getToolManager()->getActiveTool())
@@ -274,9 +337,9 @@ void CadDraftingTest::openDocument()
     commandLine()->setText(QString());
 
     // Each test starts with the original document, the changes are not saved
-    controller()->openDocument(m_fileName);
+    controller()->openDocument(fileName);
     QTRY_VERIFY_WITH_TIMEOUT(controller()->getDocument() != nullptr, 10000);
-    QTRY_VERIFY_WITH_TIMEOUT(lines().size() == 1 && isNear(lines().front().p1(), QPointF(100, 300), 0.01), 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(controller()->getOriginalFileName() == fileName && lines().size() == lineCount, 10000);
 
     // The tools need the compiled page
     QTRY_VERIFY_WITH_TIMEOUT(!widget()->getDrawWidgetProxy()->getSnapshot().items.empty() &&
@@ -661,6 +724,7 @@ void CadDraftingTest::commandNames()
     QCOMPARE(commandLine()->findCommand("RO"), command("actionCadRotate"));
     QCOMPARE(commandLine()->findCommand("MI"), command("actionCadMirror"));
     QCOMPARE(commandLine()->findCommand("SC"), command("actionCadScale"));
+    QCOMPARE(commandLine()->findCommand("TR"), command("actionCadTrim"));
     QCOMPARE(commandLine()->findCommand("E"), command("actionCadErase"));
     QCOMPARE(commandLine()->findCommand("Z"), command("actionZoomBox"));
 
@@ -908,7 +972,7 @@ void CadDraftingTest::modifyGroupOfRibbon()
         }
     }
 
-    for (const char* name : { "actionCadMove", "actionCadCopy", "actionCadRotate", "actionCadMirror", "actionCadScale", "actionCadErase" })
+    for (const char* name : { "actionCadMove", "actionCadCopy", "actionCadRotate", "actionCadMirror", "actionCadScale", "actionCadErase", "actionCadTrim", "actionCadTrimEdges" })
     {
         QVERIFY2(names.contains(QString::fromLatin1(name)), name);
     }
@@ -1448,6 +1512,217 @@ void CadDraftingTest::circleByCenterAndRadius()
     // One step of the undo for each circle
     command("actionUndo")->trigger();
     QTRY_COMPARE(circles().size(), size_t(1));
+}
+
+void CadDraftingTest::trimByClicks()
+{
+    openTrimDocument();
+
+    // TR + Enter is the Trim of a CAD program, all markups are the cutting edges
+    keys("tr");
+    key(Qt::Key_Return);
+    QTRY_VERIFY(command("actionCadTrim")->isChecked());
+    QVERIFY(activeTrimTool());
+    QCOMPARE(activeTrimTool()->getStage(), pdf::PDFTrimTool::Stage::Trim);
+    QVERIFY2(m_window->statusBar()->currentMessage().contains("click the piece to remove"), qPrintable(m_window->statusBar()->currentMessage()));
+
+    // The piece under the cursor is shown before the click
+    move(QPointF(230, 400));
+    QCOMPARE(activeTrimTool()->getPreview().size(), size_t(1));
+    QCOMPARE(activeTrimTool()->getPreview().front().operation, pdf::PDFTrimTool::Operation::Trim);
+    move(QPointF(30, 30));
+    QVERIFY(activeTrimTool()->getPreview().empty());
+    QVERIFY(!page()->grab().isNull());
+
+    // End of the line behind the second vertical line
+    click(QPointF(230, 400));
+    QTRY_VERIFY(isNear(lines().front().p2(), QPointF(200, 400), 0.01));
+    QCOMPARE(lines().size(), size_t(7));
+    QVERIFY2(m_window->statusBar()->currentMessage().contains("trimmed"), qPrintable(m_window->statusBar()->currentMessage()));
+
+    // The command goes on: the line between the first vertical line and its new end
+    QVERIFY(command("actionCadTrim")->isChecked());
+    click(QPointF(160, 400));
+    QTRY_VERIFY(isNear(lines().front().p2(), QPointF(120, 400), 0.01));
+
+    // The top side of the rectangle, which becomes a polyline
+    click(QPointF(498, 390));
+    QTRY_COMPARE(polylines().size(), size_t(1));
+    QVERIFY(qAbs(polylines().front().front().x() - 450.0) < 0.01);
+    QVERIFY(qAbs(polylines().front().back().x() - 450.0) < 0.01);
+
+    // Each click is one step of the undo, the command stays active
+    command("actionUndo")->trigger();
+    QTRY_VERIFY(polylines().empty());
+    command("actionUndo")->trigger();
+    QTRY_VERIFY(isNear(lines().front().p2(), QPointF(200, 400), 0.01));
+    command("actionUndo")->trigger();
+    QTRY_VERIFY(isNear(lines().front().p2(), QPointF(260, 400), 0.01));
+
+    // The middle of the line: two lines are left
+    if (!command("actionCadTrim")->isChecked())
+    {
+        command("actionCadTrim")->trigger();
+    }
+    click(QPointF(160, 400));
+    QTRY_COMPARE(lines().size(), size_t(8));
+    QVERIFY(isNear(lines().front().p2(), QPointF(120, 400), 0.01));
+    QVERIFY(isNear(lines().back().p1(), QPointF(200, 400), 0.01));
+    QVERIFY(isNear(lines().back().p2(), QPointF(260, 400), 0.01));
+
+    key(Qt::Key_Return);
+    QTRY_VERIFY(!command("actionCadTrim")->isChecked());
+}
+
+void CadDraftingTest::trimExtendAndDelete()
+{
+    openTrimDocument();
+    command("actionCadTrim")->trigger();
+
+    // Shift + click extends the nearer end to the next edge: from 260 to the cloud or to
+    // the line, whichever comes first (the rectangle at 400)
+    move(QPointF(250, 400), Qt::ShiftModifier);
+    QCOMPARE(activeTrimTool()->getPreview().size(), size_t(1));
+    QCOMPARE(activeTrimTool()->getPreview().front().operation, pdf::PDFTrimTool::Operation::Extend);
+    click(QPointF(250, 400), Qt::ShiftModifier);
+    QTRY_VERIFY2(qAbs(lines().front().p2().x() - 400.0) < 3.0, qPrintable(QString::number(lines().front().p2().x())));
+    QVERIFY(isNear(lines().front().p1(), QPointF(60, 400), 0.01));
+
+    // Nothing is in the direction of the other end
+    click(QPointF(70, 400), Qt::ShiftModifier);
+    QVERIFY2(m_window->statusBar()->currentMessage().contains("no edge"), qPrintable(m_window->statusBar()->currentMessage()));
+
+    // A line, which crosses nothing, is deleted, and the preview says so
+    move(QPointF(100, 300));
+    QCOMPARE(activeTrimTool()->getPreview().size(), size_t(1));
+    QCOMPARE(activeTrimTool()->getPreview().front().operation, pdf::PDFTrimTool::Operation::Remove);
+    click(QPointF(100, 300));
+    QTRY_COMPARE(lines().size(), size_t(6));
+    QVERIFY2(m_window->statusBar()->currentMessage().contains("removed"), qPrintable(m_window->statusBar()->currentMessage()));
+
+    key(Qt::Key_Escape);
+    QTRY_VERIFY(!command("actionCadTrim")->isChecked());
+}
+
+void CadDraftingTest::trimByFence()
+{
+    openTrimDocument();
+    command("actionCadTrim")->trigger();
+
+    // Dragged over the lower ends of both vertical lines
+    drag(QPointF(100, 370), QPointF(220, 370), Qt::NoModifier);
+    QTRY_VERIFY(isNear(lines().at(1).p1(), QPointF(120, 400), 0.01));
+    QVERIFY(isNear(lines().at(1).p2(), QPointF(120, 450), 0.01));
+    QVERIFY(isNear(lines().at(2).p1(), QPointF(200, 400), 0.01));
+
+    // One step of the undo
+    command("actionUndo")->trigger();
+    QTRY_VERIFY(isNear(lines().at(1).p1(), QPointF(120, 350), 0.01));
+    QVERIFY(isNear(lines().at(2).p1(), QPointF(200, 350), 0.01));
+
+    // Two clicks at empty places are a fence too, Esc drops the first one
+    if (!command("actionCadTrim")->isChecked())
+    {
+        command("actionCadTrim")->trigger();
+    }
+    click(QPointF(100, 430));
+    key(Qt::Key_Escape);
+    QVERIFY(command("actionCadTrim")->isChecked());
+    click(QPointF(100, 430));
+    move(QPointF(220, 430));
+    QCOMPARE(activeTrimTool()->getPreview().size(), size_t(2));
+    QVERIFY(!page()->grab().isNull());
+    click(QPointF(220, 430));
+    QTRY_VERIFY(isNear(lines().at(1).p2(), QPointF(120, 400), 0.01));
+    QVERIFY(isNear(lines().at(2).p2(), QPointF(200, 400), 0.01));
+}
+
+void CadDraftingTest::trimToChosenEdges()
+{
+    openTrimDocument();
+
+    // TR, Enter, T, Enter chooses the edges: here the vertical line of the drawing
+    keys("tr");
+    key(Qt::Key_Return);
+    QTRY_VERIFY(command("actionCadTrim")->isChecked());
+    keys("t");
+    QCOMPARE(commandLine()->getText(), QString("T"));
+    key(Qt::Key_Return);
+    QTRY_VERIFY(activeTrimTool());
+    QTRY_COMPARE(activeTrimTool()->getStage(), pdf::PDFTrimTool::Stage::SelectEdges);
+    QTRY_VERIFY(widget()->getDrawWidgetProxy()->getSnapshot().getPageSnapshot(0) &&
+                widget()->getDrawWidgetProxy()->getSnapshot().getPageSnapshot(0)->compiledPage);
+
+    click(QPointF(300, 230));
+    QVERIFY2(m_window->statusBar()->currentMessage().contains("1 cutting edge(s)"), qPrintable(m_window->statusBar()->currentMessage()));
+
+    // The second click takes the edge back
+    click(QPointF(300, 230));
+    QVERIFY2(m_window->statusBar()->currentMessage().contains("0 cutting edge(s)"), qPrintable(m_window->statusBar()->currentMessage()));
+    click(QPointF(300, 230));
+    QVERIFY(!page()->grab().isNull());
+    key(Qt::Key_Return);
+    QCOMPARE(activeTrimTool()->getStage(), pdf::PDFTrimTool::Stage::Trim);
+    QCOMPARE(activeTrimTool()->getChosenEdgeCount(), size_t(1));
+
+    // Only the chosen edge trims: the markups crossing each other are left alone
+    click(QPointF(230, 400));
+    QVERIFY2(m_window->statusBar()->currentMessage().contains("do not cross"), qPrintable(m_window->statusBar()->currentMessage()));
+    QVERIFY(isNear(lines().front().p2(), QPointF(260, 400), 0.01));
+
+    click(QPointF(350, 200));
+    QTRY_VERIFY(isNear(lines().at(4).p2(), QPointF(300, 200), 0.05));
+
+    // Esc in the choice of the edges keeps the edges and the command
+    command("actionCadTrimEdges")->trigger();
+    QCOMPARE(activeTrimTool()->getStage(), pdf::PDFTrimTool::Stage::SelectEdges);
+    key(Qt::Key_Escape);
+    QCOMPARE(activeTrimTool()->getStage(), pdf::PDFTrimTool::Stage::Trim);
+    QCOMPARE(activeTrimTool()->getChosenEdgeCount(), size_t(1));
+
+    // Started again, all markups are the edges
+    key(Qt::Key_Escape);
+    QTRY_VERIFY(!command("actionCadTrim")->isChecked());
+    command("actionCadTrim")->trigger();
+    QCOMPARE(activeTrimTool()->getChosenEdgeCount(), size_t(0));
+}
+
+void CadDraftingTest::trimKeysWithoutCommandLine()
+{
+    openTrimDocument();
+    command("actionCadCommandLine")->trigger();
+    QVERIFY(!commandLine()->isCaptureEnabled());
+
+    // T is the text box, during Trim it chooses the edges
+    command("actionCadTrim")->trigger();
+    key(Qt::Key_T);
+    QVERIFY(command("actionCadTrim")->isChecked());
+    QCOMPARE(activeTrimTool()->getStage(), pdf::PDFTrimTool::Stage::SelectEdges);
+    click(QPointF(120, 430));
+    key(Qt::Key_Return);
+    QCOMPARE(activeTrimTool()->getChosenEdgeCount(), size_t(1));
+    click(QPointF(230, 400));
+    QTRY_VERIFY(isNear(lines().front().p2(), QPointF(120, 400), 0.01));
+    key(Qt::Key_Return);
+    QTRY_VERIFY(!command("actionCadTrim")->isChecked());
+    command("actionCadCommandLine")->trigger();
+}
+
+void CadDraftingTest::trimLockedAndRefused()
+{
+    openTrimDocument();
+    command("actionCadTrim")->trigger();
+
+    click(QPointF(100, 250));
+    QVERIFY2(m_window->statusBar()->currentMessage().contains("locked"), qPrintable(m_window->statusBar()->currentMessage()));
+    click(QPointF(500, 200));
+    QVERIFY2(m_window->statusBar()->currentMessage().contains("cloud"), qPrintable(m_window->statusBar()->currentMessage()));
+    QCOMPARE(lines().size(), size_t(7));
+
+    // A fence goes over a locked line without a change
+    drag(QPointF(100, 260), QPointF(100, 240), Qt::NoModifier);
+    QCOMPARE(lines().size(), size_t(7));
+    QVERIFY(isNear(lines().at(5).p2(), QPointF(160, 250), 0.01));
 }
 
 QTEST_MAIN(CadDraftingTest)
