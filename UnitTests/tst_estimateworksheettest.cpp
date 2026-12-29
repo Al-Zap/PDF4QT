@@ -107,6 +107,7 @@ private slots:
     void dialogRatesJobAlternates();
     void dialogQuoteAndSmallJobs();
     void dialogKeepsChangesAndPlace();
+    void dialogUndo();
     void markupsListWidget();
     void accountingLines();
     void accountingFiles();
@@ -1765,6 +1766,78 @@ void EstimateWorksheetTest::dialogEdits()
 
     QLabel* totalLabel = dialog.findChild<QLabel*>("worksheetTotalLabel");
     QVERIFY(totalLabel->text().contains("Base bid"));
+}
+
+void EstimateWorksheetTest::dialogUndo()
+{
+    const PDFEstimateLibrary library = createLibrary();
+    const PDFEstimate estimate = createEstimate(library);
+    pdfviewer::PDFEstimateWorksheetDialog dialog(estimate, PDFEstimateWorksheet(), library, nullptr);
+    dialog.resize(1000, 520);
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    QPushButton* undoButton = dialog.findChild<QPushButton*>("worksheetUndoButton");
+    QPushButton* redoButton = dialog.findChild<QPushButton*>("worksheetRedoButton");
+    QVERIFY(undoButton && redoButton);
+    QVERIFY(!undoButton->isEnabled());
+    QVERIFY(!redoButton->isEnabled());
+    const PDFReal total = dialog.getResult().total;
+
+    // A line left out of the bid by a click into its check box
+    const int trencher = findRow(dialog.getResult(), "Trencher");
+    QVERIFY(dialog.selectRow(dialog.getResult().rows[trencher].estimateLineIndex));
+    const QModelIndex index = dialog.getView()->currentIndex();
+    QVERIFY(dialog.getView()->model()->setData(index.siblingAtColumn(0), Qt::Unchecked, Qt::CheckStateRole));
+    QTRY_VERIFY(dialog.getResult().total < total);
+    QVERIFY(dialog.canUndo());
+    QVERIFY(dialog.isModified());
+
+    // Ctrl + Z in the worksheet
+    dialog.getView()->setFocus();
+    QTest::keyClick(dialog.getView(), Qt::Key_Z, Qt::ControlModifier);
+    QTRY_COMPARE(dialog.getResult().total, total);
+    QVERIFY(!dialog.canUndo());
+    QVERIFY(!dialog.isModified());
+    QTest::keyClick(dialog.getView(), Qt::Key_Y, Qt::ControlModifier);
+    QTRY_VERIFY(dialog.getResult().total < total);
+    dialog.undo();
+    QCOMPARE(dialog.getResult().total, total);
+
+    // A rate: more steps of one box are one change, the texts of the job typed meanwhile stay
+    QDoubleSpinBox* contingency = dialog.findChild<QDoubleSpinBox*>("worksheetContingencySpinBox");
+    QLineEdit* client = dialog.findChild<QLineEdit*>("worksheetClientEdit");
+    QVERIFY(contingency && client);
+    contingency->setValue(1.0);
+    contingency->setValue(12.0);
+    QVERIFY(dialog.getResult().total > total);
+    client->setText("Keystone Builders");
+    dialog.undo();
+    QCOMPARE(dialog.getResult().total, total);
+    QCOMPARE(contingency->value(), 0.0);
+    QCOMPARE(client->text(), QString("Keystone Builders"));
+    QVERIFY(!dialog.canUndo());
+    dialog.redo();
+    QCOMPARE(contingency->value(), 12.0);
+
+    // The wheel over a rate without the focus changes nothing
+    client->setFocus();
+    QWheelEvent wheelEvent(QPointF(5, 5), contingency->mapToGlobal(QPointF(5, 5)), QPoint(), QPoint(0, 120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(contingency, &wheelEvent);
+    QCOMPARE(contingency->value(), 12.0);
+
+    // A text instead of a number is told, not swallowed
+    QVERIFY(dialog.getMessageLabel()->isHidden());
+    const int row = findRow(dialog.getResult(), "Trencher");
+    QVERIFY(dialog.selectRow(dialog.getResult().rows[row].estimateLineIndex));
+    const PDFReal quantity = dialog.getResult().rows[row].quantity;
+    QVERIFY(dialog.getView()->model()->setData(dialog.getView()->currentIndex().siblingAtColumn(pdfviewer::PDFEstimateWorksheetDialog::QuantityColumn), QString("1o0"), Qt::EditRole));
+    QTRY_VERIFY(!dialog.getMessageLabel()->isHidden());
+    QVERIFY(dialog.getMessageLabel()->text().contains("'1o0' is not a number"));
+    QCOMPARE(dialog.getResult().rows[findRow(dialog.getResult(), "Trencher")].quantity, quantity);
+
+    // ... until the next change
+    contingency->setValue(5.0);
+    QVERIFY(dialog.getMessageLabel()->isHidden());
 }
 
 void EstimateWorksheetTest::dialogKeepsChangesAndPlace()

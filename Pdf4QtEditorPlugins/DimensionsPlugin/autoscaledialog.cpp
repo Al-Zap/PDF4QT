@@ -170,7 +170,7 @@ AutoScaleDialog::AutoScaleDialog(QWidget* parent, std::vector<Sheet> sheets) :
             }
             else if (!sheet.hasText)
             {
-                status << tr("No text on the sheet (letters drawn as lines), no scale read by OCR, calibrate this sheet");
+                status << tr("No text or only a few words on the sheet (letters drawn as lines), no scale read by OCR, calibrate this sheet");
                 isWarning = true;
             }
             else
@@ -391,6 +391,27 @@ bool AutoScaleDialog::isRatioInFeetPossible(const pdf::PDFSheetScale::SheetScale
     // Feet or inches on the sheet, or a user measuring in feet
     const bool hasImperialNote = std::any_of(sheetScale.notes.cbegin(), sheetScale.notes.cend(), [](const pdf::PDFSheetScale::Note& note) { return note.isValid() && (note.paperUnit == "in" || note.realUnit == "ft"); });
     return hasImperialNote || QLocale().measurementSystem() != QLocale::MetricSystem;
+}
+
+bool AutoScaleDialog::isTextMissing(const pdf::PDFTextLayout& textLayout)
+{
+    // A title block alone has more characters, a digital signature has about 200 of them
+    constexpr size_t MINIMAL_CHARACTER_COUNT = 250;
+
+    size_t characterCount = 0;
+    for (const pdf::PDFTextBlock& block : textLayout.getTextBlocks())
+    {
+        for (const pdf::PDFTextLine& line : block.getLines())
+        {
+            characterCount += line.getCharacters().size();
+            if (characterCount >= MINIMAL_CHARACTER_COUNT)
+            {
+                return false;
+            }
+        }
+    }
+
+    return true;
 }
 
 DimensionScale AutoScaleDialog::createScale(const pdf::PDFSheetScale::Note& note)
