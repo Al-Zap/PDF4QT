@@ -2388,7 +2388,9 @@ void FormFieldsTest::rotatedTextAppearance()
 
 void FormFieldsTest::choiceAlignment()
 {
-    const PDFDocument document = FormFieldsTestHelper::createTextFieldDocument(FormFieldsTestHelper::TextField::ComboBox, "/Tx BMC EMC", true);
+    // The text is small, because Qt draws each letter as a wide box, when no fonts are
+    // installed (offscreen platform on Windows), and a larger text would fill the field
+    const PDFDocument document = FormFieldsTestHelper::createTextFieldDocument(FormFieldsTestHelper::TextField::ComboBox, "/Tx BMC EMC", true, "0 g /Helv 8 Tf");
     const QRectF leftSide(44, 85, 40, 30);
     const QRectF rightSide(116, 85, 40, 30);
 
