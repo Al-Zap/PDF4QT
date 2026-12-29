@@ -144,16 +144,20 @@ void PDFAsynchronousPageCompilerWorkerThread::run()
     }
 }
 
+std::vector<PDFAsynchronousPageCompiler*> PDFAsynchronousPageCompiler::s_compilers;
+
 PDFAsynchronousPageCompiler::PDFAsynchronousPageCompiler(PDFDrawWidgetProxy* proxy) :
     BaseClass(proxy),
     m_proxy(proxy),
     m_cache(new QCache<PDFInteger, PDFPrecompiledPagePointer>())
 {
     m_cache->setMaxCost(128 * 1024 * 1024);
+    s_compilers.push_back(this);
 }
 
 PDFAsynchronousPageCompiler::~PDFAsynchronousPageCompiler()
 {
+    std::erase(s_compilers, this);
     stop(true);
 
     delete m_cache;
@@ -263,6 +267,62 @@ bool PDFAsynchronousPageCompiler::hasPendingTasks()
 void PDFAsynchronousPageCompiler::setCacheLimit(qsizetype limit)
 {
     m_cache->setMaxCost(limit);
+}
+
+qint64 PDFAsynchronousPageCompiler::getMemoryConsumptionEstimate() const
+{
+    qint64 size = m_cache->totalCost();
+    for (const auto& item : m_heldDisplayedPages)
+    {
+        if (!m_cache->contains(item.first))
+        {
+            size += item.second->getMemoryConsumptionEstimate();
+        }
+    }
+    return size;
+}
+
+void PDFAsynchronousPageCompiler::releasePages()
+{
+    if (m_state != State::Active)
+    {
+        return;
+    }
+
+    setActivePages({});
+    setDisplayedPages({}, false);
+    m_cache->clear();
+}
+
+void PDFAsynchronousPageCompiler::trimOtherCaches()
+{
+    // This view has just got a new page, so it is the most recently used one
+    std::erase(s_compilers, this);
+    s_compilers.push_back(this);
+
+    qint64 totalSize = 0;
+    for (const PDFAsynchronousPageCompiler* compiler : s_compilers)
+    {
+        totalSize += compiler->getMemoryConsumptionEstimate();
+    }
+
+    for (PDFAsynchronousPageCompiler* compiler : s_compilers)
+    {
+        const qint64 excessSize = totalSize - m_cache->maxCost();
+        if (compiler == this || excessSize <= 0)
+        {
+            break;
+        }
+
+        // Pages used least recently are removed from the cache, when its limit is
+        // decreased. Displayed pages of the view are held, so they stay available.
+        QCache<PDFInteger, PDFPrecompiledPagePointer>* cache = compiler->m_cache;
+        const qint64 oldSize = compiler->getMemoryConsumptionEstimate();
+        const qsizetype maxCost = cache->maxCost();
+        cache->setMaxCost(qMax<qsizetype>(0, cache->totalCost() - excessSize));
+        cache->setMaxCost(maxCost);
+        totalSize -= oldSize - compiler->getMemoryConsumptionEstimate();
+    }
 }
 
 const PDFPrecompiledPage* PDFAsynchronousPageCompiler::getCompiledPage(PDFInteger pageIndex, CompileMode mode)
@@ -599,6 +659,8 @@ void PDFAsynchronousPageCompiler::onPageCompiled()
 
     if (!compiledPages.empty())
     {
+        trimOtherCaches();
+
         Q_ASSERT(std::is_sorted(compiledPages.cbegin(), compiledPages.cend()));
         Q_EMIT pageImageChanged(false, compiledPages);
     }
