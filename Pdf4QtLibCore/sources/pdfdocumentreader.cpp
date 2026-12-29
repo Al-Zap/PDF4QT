@@ -891,6 +891,18 @@ PDFDocument PDFDocumentReader::readDamagedDocumentFromBuffer(const QByteArray& b
             }
         }
 
+        // Objects are decrypted by the entries, there is exactly one entry for each object
+        for (size_t i = 0; i < objects.size(); ++i)
+        {
+            if (!objects[i].object.isNull())
+            {
+                PDFXRefTable::Entry entry;
+                entry.reference = PDFObjectReference(PDFInteger(i), objects[i].generation);
+                entry.type = PDFXRefTable::EntryType::Occupied;
+                occupiedEntries.push_back(entry);
+            }
+        }
+
         if (processSecurityHandler(trailerDictionaryObject, occupiedEntries, objects) == Result::Cancelled)
         {
             return PDFDocument();
