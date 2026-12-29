@@ -120,6 +120,23 @@ private:
     Result processSecurityHandler(const PDFObject& trailerDictionaryObject, const std::vector<PDFXRefTable::Entry>& occupiedEntries, PDFObjectStorage::PDFObjects& objects);
     void processObjectStreams(PDFXRefTable* xrefTable, PDFObjectStorage::PDFObjects& objects);
 
+    /// Reads objects from the object stream, returns pairs of the object number and the object.
+    /// Throws exception, if the stream is invalid. Objects, which can't be read, are only
+    /// left out in the permissive mode.
+    /// \param context Context
+    /// \param object Object stream (decrypted)
+    /// \param reference Reference to the object stream
+    /// \param isObjectNeeded Function deciding by the object number, if the object is read
+    std::vector<std::pair<PDFInteger, PDFObject>> readObjectStream(PDFParsingContext* context,
+                                                                   const PDFObject& object,
+                                                                   PDFObjectReference reference,
+                                                                   const std::function<bool(PDFInteger)>& isObjectNeeded);
+
+    /// Adds a warning about a content of the file, which can't be read or which had
+    /// to be repaired. Can be called from more threads.
+    /// \param message Message
+    void addRepairWarning(const QString& message);
+
     /// This function fetches object from the buffer from the specified offset.
     /// Can throw exception, returns a pair of scanned reference and object content.
     /// \param context Context

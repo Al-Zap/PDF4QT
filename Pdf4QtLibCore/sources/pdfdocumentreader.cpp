@@ -434,6 +434,116 @@ PDFDocumentReader::Result PDFDocumentReader::processSecurityHandler(const PDFObj
     return m_result;
 }
 
+std::vector<std::pair<PDFInteger, PDFObject>> PDFDocumentReader::readObjectStream(PDFParsingContext* context,
+                                                                                  const PDFObject& object,
+                                                                                  PDFObjectReference reference,
+                                                                                  const std::function<bool(PDFInteger)>& isObjectNeeded)
+{
+    const QString invalidStreamMessage = PDFTranslationContext::tr("Object stream %1 is invalid.").arg(reference.objectNumber);
+
+    if (!object.isStream())
+    {
+        throw PDFException(invalidStreamMessage);
+    }
+
+    const PDFStream* objectStream = object.getStream();
+    const PDFDictionary* objectStreamDictionary = objectStream->getDictionary();
+
+    const PDFObject& objectStreamType = objectStreamDictionary->get("Type");
+    if (!objectStreamType.isName() || objectStreamType.getString() != "ObjStm")
+    {
+        throw PDFException(invalidStreamMessage);
+    }
+
+    const PDFObject& nObject = objectStreamDictionary->get("N");
+    const PDFObject& firstObject = objectStreamDictionary->get("First");
+    if (!nObject.isInt() || !firstObject.isInt())
+    {
+        throw PDFException(invalidStreamMessage);
+    }
+
+    // Number of objects in object stream dictionary
+    const PDFInteger n = nObject.getInteger();
+    const PDFInteger first = firstObject.getInteger();
+
+    QByteArray objectStreamData = PDFStreamFilterStorage::getDecodedStream(objectStream, m_securityHandler.data());
+    // Every header pair needs at least three bytes (e.g. "1 0").
+    // Check before reserve() and before adding offsets from the file.
+    if (first < 0 || first > objectStreamData.size() || n < 0 || n > first / 3)
+    {
+        throw PDFException(invalidStreamMessage);
+    }
+
+    PDFParsingContext::PDFParsingContextGuard guard(context, reference);
+    PDFParser parser(objectStreamData, context, PDFParser::AllowStreams);
+
+    std::vector<std::pair<PDFInteger, PDFInteger>> objectNumberAndOffset;
+    objectNumberAndOffset.reserve(n);
+    for (PDFInteger i = 0; i < n; ++i)
+    {
+        PDFObject currentObjectNumber = parser.getObject();
+        PDFObject currentOffset = parser.getObject();
+
+        if (!currentObjectNumber.isInt() || !currentOffset.isInt())
+        {
+            throw PDFException(invalidStreamMessage);
+        }
+
+        const PDFInteger objectNumber = currentObjectNumber.getInteger();
+        const PDFInteger relativeOffset = currentOffset.getInteger();
+        if (relativeOffset < 0 || relativeOffset >= objectStreamData.size() - first)
+        {
+            if (!m_permissive)
+            {
+                throw PDFException(invalidStreamMessage);
+            }
+
+            // Only this object is lost
+            if (isObjectNeeded(objectNumber))
+            {
+                addRepairWarning(invalidStreamMessage);
+            }
+            continue;
+        }
+        objectNumberAndOffset.emplace_back(objectNumber, relativeOffset + first);
+    }
+
+    std::vector<std::pair<PDFInteger, PDFObject>> result;
+    result.reserve(objectNumberAndOffset.size());
+    for (const std::pair<PDFInteger, PDFInteger>& item : objectNumberAndOffset)
+    {
+        if (!isObjectNeeded(item.first))
+        {
+            continue;
+        }
+
+        try
+        {
+            parser.seek(item.second);
+            result.emplace_back(item.first, parser.getObject());
+        }
+        catch (const PDFException& exception)
+        {
+            if (!m_permissive)
+            {
+                throw;
+            }
+
+            // Only this object is lost
+            addRepairWarning(exception.getMessage());
+        }
+    }
+
+    return result;
+}
+
+void PDFDocumentReader::addRepairWarning(const QString& message)
+{
+    QMutexLocker lock(&m_mutex);
+    m_isRepaired = true;
+    m_warnings << message;
+}
+
 void PDFDocumentReader::processObjectStreams(PDFXRefTable* xrefTable, PDFObjectStorage::PDFObjects& objects)
 {
     // Then process object streams
@@ -466,7 +576,6 @@ void PDFDocumentReader::processObjectStreams(PDFXRefTable* xrefTable, PDFObjectS
 
         try
         {
-            PDFParsingContext context(objectFetcher);
             if (objectStreamReference.objectNumber < 0 || objectStreamReference.objectNumber >= static_cast<PDFInteger>(objects.size()))
             {
                 throw PDFException(PDFTranslationContext::tr("Object stream %1 not found.").arg(objectStreamReference.objectNumber));
@@ -480,91 +589,40 @@ void PDFDocumentReader::processObjectStreams(PDFXRefTable* xrefTable, PDFObjectS
                 QMutexLocker lock(&m_mutex);
                 object = objects[objectStreamReference.objectNumber].object;
             }
-            if (!object.isStream())
+
+            // Objects, which are not referenced by the reference table, are silently ignored.
+            auto isObjectNeeded = [&objectsInObjectStreams, objectStreamReference](PDFInteger objectNumber)
             {
-                throw PDFException(PDFTranslationContext::tr("Object stream %1 is invalid.").arg(objectStreamReference.objectNumber));
-            }
+                return std::binary_search(objectsInObjectStreams.cbegin(), objectsInObjectStreams.cend(), std::make_pair(objectNumber, objectStreamReference));
+            };
 
-            const PDFStream* objectStream = object.getStream();
-            const PDFDictionary* objectStreamDictionary = objectStream->getDictionary();
+            PDFParsingContext context(objectFetcher);
+            std::vector<std::pair<PDFInteger, PDFObject>> streamObjects = readObjectStream(&context, object, objectStreamReference, isObjectNeeded);
 
-            const PDFObject& objectStreamType = objectStreamDictionary->get("Type");
-            if (!objectStreamType.isName() || objectStreamType.getString() != "ObjStm")
+            QMutexLocker lock(&m_mutex);
+            for (std::pair<PDFInteger, PDFObject>& streamObject : streamObjects)
             {
-                throw PDFException(PDFTranslationContext::tr("Object stream %1 is invalid.").arg(objectStreamReference.objectNumber));
-            }
-
-            const PDFObject& nObject = objectStreamDictionary->get("N");
-            const PDFObject& firstObject = objectStreamDictionary->get("First");
-            if (!nObject.isInt() || !firstObject.isInt())
-            {
-                throw PDFException(PDFTranslationContext::tr("Object stream %1 is invalid.").arg(objectStreamReference.objectNumber));
-            }
-
-            // Number of objects in object stream dictionary
-            const PDFInteger n = nObject.getInteger();
-            const PDFInteger first = firstObject.getInteger();
-
-            QByteArray objectStreamData = PDFStreamFilterStorage::getDecodedStream(objectStream, m_securityHandler.data());
-            // Every header pair needs at least three bytes (e.g. "1 0").
-            // Check before reserve() and before adding offsets from the file.
-            if (first < 0 || first > objectStreamData.size() || n < 0 || n > first / 3)
-            {
-                throw PDFException(PDFTranslationContext::tr("Object stream %1 is invalid.").arg(objectStreamReference.objectNumber));
-            }
-
-            PDFParsingContext::PDFParsingContextGuard guard(&context, objectStreamReference);
-            PDFParser parser(objectStreamData, &context, PDFParser::AllowStreams);
-
-            std::vector<std::pair<PDFInteger, PDFInteger>> objectNumberAndOffset;
-            objectNumberAndOffset.reserve(n);
-            for (PDFInteger i = 0; i < n; ++i)
-            {
-                PDFObject currentObjectNumber = parser.getObject();
-                PDFObject currentOffset = parser.getObject();
-
-                if (!currentObjectNumber.isInt() || !currentOffset.isInt())
+                const PDFInteger objectNumber = streamObject.first;
+                if (objectNumber <= 0 || objectNumber >= static_cast<PDFInteger>(objects.size()))
                 {
                     throw PDFException(PDFTranslationContext::tr("Object stream %1 is invalid.").arg(objectStreamReference.objectNumber));
                 }
-
-                const PDFInteger objectNumber = currentObjectNumber.getInteger();
-                const PDFInteger relativeOffset = currentOffset.getInteger();
-                if (relativeOffset < 0 || relativeOffset >= objectStreamData.size() - first)
-                {
-                    throw PDFException(PDFTranslationContext::tr("Object stream %1 is invalid.").arg(objectStreamReference.objectNumber));
-                }
-                const PDFInteger offset = relativeOffset + first;
-                objectNumberAndOffset.emplace_back(objectNumber, offset);
-            }
-
-            for (size_t i = 0; i < objectNumberAndOffset.size(); ++i)
-            {
-                const PDFInteger objectNumber = objectNumberAndOffset[i].first;
-                const PDFInteger offset = objectNumberAndOffset[i].second;
-                parser.seek(offset);
-
-                PDFObject currentObject = parser.getObject();
-                if (std::binary_search(objectsInObjectStreams.cbegin(), objectsInObjectStreams.cend(), std::make_pair(objectNumber, objectStreamReference)))
-                {
-                    QMutexLocker lock(&m_mutex);
-                    if (objectNumber <= 0 || objectNumber >= static_cast<PDFInteger>(objects.size()))
-                    {
-                        throw PDFException(PDFTranslationContext::tr("Object stream %1 is invalid.").arg(objectStreamReference.objectNumber));
-                    }
-                    objects[objectNumber].object = qMove(currentObject);
-                }
-                else
-                {
-                    // Silently ignore this error. It is not critical, so, maybe this object will be null.
-                }
+                objects[objectNumber].object = qMove(streamObject.second);
             }
         }
         catch (const PDFException& exception)
         {
-            QMutexLocker lock(&m_mutex);
-            m_result = Result::Failed;
-            m_errorMessage = exception.getMessage();
+            if (m_permissive)
+            {
+                // Other object streams can be read
+                addRepairWarning(exception.getMessage());
+            }
+            else
+            {
+                QMutexLocker lock(&m_mutex);
+                m_result = Result::Failed;
+                m_errorMessage = exception.getMessage();
+            }
         }
     };
 
