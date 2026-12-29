@@ -144,8 +144,16 @@ pdf::PDFModifiedDocument PDFMarkupLayersController::filterModifiedDocument(const
         return document;
     }
 
+    // A new markup on a layer, which is not displayed, would disappear at once
+    const pdf::PDFObjectReference layer = getCurrentLayer();
+    pdf::PDFOptionalContentActivity* activity = m_programController->getOptionalContentActivity();
+    if (layer.isValid() && activity && activity->getState(layer) == pdf::OCState::OFF && !pdf::PDFMarkupLayers::findNewMarkups(oldDocument, document).empty())
+    {
+        activity->setState(layer, pdf::OCState::ON);
+    }
+
     pdf::PDFDocument result;
-    if (!applyLayerAndCaptions(oldDocument, document, getCurrentLayer(), result))
+    if (!applyLayerAndCaptions(oldDocument, document, layer, result))
     {
         return document;
     }

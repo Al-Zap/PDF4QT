@@ -25,6 +25,7 @@
 #include "pdfdocumentbuilder.h"
 #include "pdfdocumentreader.h"
 #include "pdfdocumentwriter.h"
+#include "pdfmarkuplegend.h"
 #include "pdfmarkupslist.h"
 #include "pdfrenderer.h"
 #include "pdfspaces.h"
@@ -70,6 +71,8 @@ private slots:
     void pixelsAreKeptOnRotatedPage();
     void textsAreUprightOnRotatedPage();
     void hiddenAndGroupedMarkups();
+    void legendIsFlattened();
+    void unbalancedContent();
     void optionalContentIsKept();
     void popupsAndRepliesAreRemoved();
     void writtenAndRead();
@@ -665,6 +668,47 @@ void AnnotationFlattenerTest::hiddenAndGroupedMarkups()
     const PDFAnnotationFlattener::Result clouds = PDFAnnotationFlattener::flatten(&document, PDFAnnotationFlattener::Clouds);
     const std::vector<PDFObjectReference> cloudAnnotations = getAnnotations(clouds.document, 0);
     QVERIFY(std::find(cloudAnnotations.cbegin(), cloudAnnotations.cend(), grouped) != cloudAnnotations.cend());
+}
+
+void AnnotationFlattenerTest::legendIsFlattened()
+{
+    TestDocument test = createTestDocument();
+    PDFDocumentBuilder builder(&test.document);
+    const PDFObjectReference legend = PDFMarkupLegend::createLegend(&builder, &test.document, 0, QPointF(20, 500), PDFMarkupLegendSettings());
+    QVERIFY(legend.isValid());
+    const PDFDocument document = builder.build();
+
+    // A legend is a stamp on the sheet, nothing is left to be moved or edited
+    const PDFAnnotationFlattener::Result result = PDFAnnotationFlattener::flatten(&document, PDFAnnotationFlattener::AllKinds);
+    const std::vector<PDFObjectReference> annotations = getAnnotations(result.document, 0);
+    QVERIFY(std::find(annotations.cbegin(), annotations.cend(), legend) == annotations.cend());
+    QVERIFY(countDifferentPixels(renderPage(document, 0), renderPage(result.document, 0), 40) < 50);
+
+    const PDFAnnotationFlattener::Result clouds = PDFAnnotationFlattener::flatten(&document, PDFAnnotationFlattener::Clouds);
+    const std::vector<PDFObjectReference> cloudAnnotations = getAnnotations(clouds.document, 0);
+    QVERIFY(std::find(cloudAnnotations.cbegin(), cloudAnnotations.cend(), legend) != cloudAnnotations.cend());
+}
+
+void AnnotationFlattenerTest::unbalancedContent()
+{
+    // Content with one "q" too many or one "Q" too many, both change the coordinate system
+    for (const char* content : { "q 0.5 0 0 0.5 100 100 cm 0 0 50 50 re f\n", "Q 0.5 0 0 0.5 100 100 cm 0 0 50 50 re f\n" })
+    {
+        TestDocument test = createTestDocument();
+        PDFDocumentBuilder builder(&test.document);
+        PDFDictionaryBuilder dictionary;
+        const QByteArray data(content);
+        dictionary.addEntry(PDFInplaceOrMemoryString(PDF_STREAM_DICT_LENGTH), PDFObject::createInteger(data.size()));
+        const PDFObjectReference stream = builder.addObject(PDFObject::createStream(PDFStream(std::move(dictionary), QByteArray(data))));
+        setEntry(builder, test.page2, "Contents", PDFObject::createReference(stream));
+        const PDFDocument document = builder.build();
+
+        // The markups are drawn at their places
+        const PDFAnnotationFlattener::Result result = PDFAnnotationFlattener::flatten(&document, PDFAnnotationFlattener::AllKinds);
+        QVERIFY(getAnnotations(result.document, 1).empty());
+        const int differentPixels = countDifferentPixels(renderPage(document, 1), renderPage(result.document, 1), 40);
+        QVERIFY2(differentPixels < 50, qPrintable(QString("%1: %2").arg(content).arg(differentPixels)));
+    }
 }
 
 void AnnotationFlattenerTest::optionalContentIsKept()

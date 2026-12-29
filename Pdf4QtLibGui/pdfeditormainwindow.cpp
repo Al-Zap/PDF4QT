@@ -2446,7 +2446,7 @@ void PDFEditorMainWindow::createToolChest()
     pdf::PDFToolManager* toolManager = m_programController->getToolManager();
     m_toolChestWidget = new PDFToolChestWidget(m_programController->getPdfWidget()->getDrawWidgetProxy(), toolManager, this);
     m_toolChestWidget->setEstimatingEnabled(false); // the prices are kept by PDF4QT Estimator
-    m_toolChestWidget->setMeasureProvider([this](pdf::PDFInteger pageIndex, QPointF point) -> pdf::PDFObject
+    auto measureProvider = [this](pdf::PDFInteger pageIndex, QPointF point) -> pdf::PDFObject
     {
         for (pdf::PDFPlugin* plugin : m_programController->getPlugins())
         {
@@ -2457,7 +2457,9 @@ void PDFEditorMainWindow::createToolChest()
             }
         }
         return pdf::PDFObject();
-    });
+    };
+    m_toolChestWidget->setMeasureProvider(measureProvider);
+    m_programController->getAnnotationManager()->setMeasureProvider(measureProvider);
     connect(m_toolChestWidget, &PDFToolChestWidget::statusMessageRequested, this, &PDFEditorMainWindow::setStatusBarMessage, Qt::QueuedConnection);
     if (m_markupsListWidget)
     {
