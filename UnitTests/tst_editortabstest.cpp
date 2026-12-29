@@ -90,6 +90,7 @@ private slots:
     void changedFileIsReadAgain();
     void outputFileIsChecked();
     void typedTextIsSaved();
+    void editedPageContentIsNotLost();
     void eachTabHasOwnPlugins();
     void closeActionClosesTab();
     void nextAndPreviousTab();
@@ -110,6 +111,9 @@ private:
     static void addAnnotation(pdfviewer::PDFEditorMainWindow* editor);
     static std::set<QAction*> getPluginActionsInRibbon(pdfviewer::PDFEditorMainWindow* editor);
     static QString writeDocument(const QString& fileName, int pageCount, QSizeF pageSize, QString title = QString(), bool displayTitle = false);
+
+    /// Writes a document with a text on its page
+    static void writeTextDocument(const QString& fileName);
 
     /// Answers the next message box by the button, returns its text, when it was shown
     static std::shared_ptr<QString> answerMessageBox(QMessageBox::StandardButton button);
@@ -510,17 +514,88 @@ void EditorTabsTest::outputFileIsChecked()
     QVERIFY(message->contains("another tab"));
 }
 
+void EditorTabsTest::writeTextDocument(const QString& fileName)
+{
+    QPdfWriter writer(fileName);
+    writer.setResolution(72);
+    QPainter painter(&writer);
+    painter.setFont(QFont("Helvetica", 20));
+    painter.drawText(QPointF(72, 100), "Hello");
+}
+
+void EditorTabsTest::editedPageContentIsNotLost()
+{
+    const QString fileName = m_directory.filePath("content.pdf");
+    writeTextDocument(fileName);
+
+    createWindow();
+    openAndWait(m_fileA);
+    openAndWait(fileName);
+    pdfviewer::PDFEditorMainWindow* editor = m_window->getCurrentEditor();
+    pdfviewer::PDFProgramController* programController = editor->getProgramController();
+    QTRY_VERIFY(programController->canClose());
+
+    QAction* activateAction = nullptr;
+    QAction* clearAction = nullptr;
+    for (pdf::PDFPlugin* plugin : programController->getPlugins())
+    {
+        if (QAction* action = plugin->findChild<QAction*>("editortool_activateAction"))
+        {
+            activateAction = action;
+            clearAction = plugin->findChild<QAction*>("editortool_clearAction");
+        }
+    }
+
+    if (!activateAction)
+    {
+        QSKIP("The editor plugin is not built");
+    }
+    QVERIFY(clearAction);
+
+    // The editing itself changes nothing, no question appears when it ends
+    std::shared_ptr<QString> question = answerMessageBox(QMessageBox::Cancel);
+    QTRY_VERIFY(!programController->getPdfWidget()->getDrawWidget()->getCurrentPages().empty());
+    activateAction->trigger();
+    QVERIFY(activateAction->isChecked());
+    QTRY_VERIFY(clearAction->isEnabled());
+    QVERIFY(!programController->isDocumentModified());
+    activateAction->trigger();
+    QVERIFY(!activateAction->isChecked());
+    QVERIFY2(question->isEmpty(), qPrintable(*question));
+
+    // Edited content is an unsaved change, although it is not written into the document yet
+    activateAction->trigger();
+    QTRY_VERIFY(clearAction->isEnabled());
+    clearAction->trigger();
+    QVERIFY(programController->isDocumentModified());
+    QVERIFY(programController->hasUnsavedChanges());
+
+    // The tab is not closed without a question (the timer started above answers Cancel)
+    QVERIFY(!m_window->closeEditor(1));
+    QVERIFY2(question->contains("content.pdf"), qPrintable(*question));
+    QCOMPARE(m_window->getEditorCount(), 2);
+    QVERIFY(activateAction->isChecked());
+
+    // Save writes the edited content into the file, only one question is asked
+    question = answerMessageBox(QMessageBox::Save);
+    QVERIFY(m_window->closeEditor(1));
+    QVERIFY(question->contains("content.pdf"));
+    QCOMPARE(m_window->getEditorCount(), 1);
+
+    pdf::PDFDocumentReader reader(nullptr, nullptr, false, false);
+    const pdf::PDFDocument document = reader.readFromFile(fileName);
+    QCOMPARE(reader.getReadingResult(), pdf::PDFDocumentReader::Result::OK);
+    const pdf::PDFObject contents = document.getObject(document.getCatalog()->getPage(0)->getContents());
+    QVERIFY(contents.isStream());
+    const QByteArray content = document.getDecodedStream(contents.getStream());
+    QVERIFY2(!content.contains("Tj") && !content.contains("TJ"), content.constData());
+}
+
 void EditorTabsTest::typedTextIsSaved()
 {
     // Page with a text, which is edited, and a typewriter text
     const QString fileName = m_directory.filePath("text.pdf");
-    {
-        QPdfWriter writer(fileName);
-        writer.setResolution(72);
-        QPainter painter(&writer);
-        painter.setFont(QFont("Helvetica", 20));
-        painter.drawText(QPointF(72, 100), "Hello");
-    }
+    writeTextDocument(fileName);
 
     createWindow();
     openAndWait(fileName);

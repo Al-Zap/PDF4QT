@@ -59,9 +59,9 @@ public:
     virtual PluginMenuLocation getPluginMenuLocation() const override;
     virtual std::vector<QAction*> getToolbarActions() const override;
 
-    /// Returns true, if the page content editing is active. The edited page
-    /// content is written into the document when the editing is finished,
-    /// so while it is active, the edits are not a part of the document.
+    /// Returns true, if the page content editing is active and the content was
+    /// changed. The edited page content is written into the document when the editing
+    /// is finished, so while it is active, the edits are not a part of the document.
     virtual bool hasUnwrittenChanges() const override;
 
     /// Writes the edited page content into the document. The user is not asked
@@ -163,10 +163,15 @@ private:
     void updateDockWidget();
     void updateEditedPages();
 
-    /// Clears both local undo and redo stacks.
+    /// Clears both local undo and redo stacks, the scene is considered as not modified.
     void clearUndoRedo();
 
-    /// Initializes local undo/redo history from the current scene state.
+    /// Returns true, if the content of the pages was changed since the editing was
+    /// started (or the changes were undone)
+    bool isSceneModified() const { return m_isUndoBaseModified || m_undoStates.size() > 1; }
+
+    /// Initializes local undo/redo history from the current scene state. Changes
+    /// made before are not forgotten, they only can't be undone any more.
     void initializeUndoRedo();
 
     /// Appends the current scene state to the local undo stack.
@@ -211,6 +216,9 @@ private:
     std::vector<pdf::PDFPageContentScene::SceneState> m_undoStates;
     /// Timeline of scene snapshots used by the local redo action.
     std::vector<pdf::PDFPageContentScene::SceneState> m_redoStates;
+
+    /// The oldest state of the undo stack is already different from the content of the document
+    bool m_isUndoBaseModified = false;
 };
 
 }   // namespace pdfplugin

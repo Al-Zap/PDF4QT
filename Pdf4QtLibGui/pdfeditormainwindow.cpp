@@ -2602,13 +2602,12 @@ void PDFEditorMainWindow::onOpenInEstimatorTriggered()
         if (m_programController->getOriginalFileName().isEmpty())
         {
             m_programController->performSaveAs();
+            if (m_programController->getOriginalFileName().isEmpty())
+            {
+                return;
+            }
         }
-        else
-        {
-            m_programController->saveDocumentTo(m_programController->getOriginalFileName());
-        }
-
-        if (m_programController->hasUnsavedChanges() || m_programController->getOriginalFileName().isEmpty())
+        else if (!m_programController->saveDocumentTo(m_programController->getOriginalFileName()))
         {
             return;
         }

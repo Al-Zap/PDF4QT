@@ -554,7 +554,9 @@ public:
     /// \param fileName File name, to which will be the document saved
     QStringList getSaveWarnings(const QString& fileName) const;
 
-    /// Returns true, if the document has changes, which are not saved
+    /// Returns true, if the document has changes, which are not saved. Changes held
+    /// by a plugin (edited page content), which are not written into the document yet,
+    /// are unsaved changes too.
     bool hasUnsavedChanges() const;
     void performSaveAs();
     void performSaveFlattenedCopy();
@@ -815,6 +817,9 @@ private:
     /// \returns False, if the saving of the document should be cancelled
     bool askForWriteUnwrittenChanges();
 
+    /// Returns true, if a plugin holds changes, which are not written into the document
+    bool hasUnwrittenPluginChanges() const;
+
     /// Writes recovery copy of the document, if it has unsaved changes,
     /// which are not yet in the recovery copy
     void onRecoveryTimerTimeout();
@@ -883,6 +888,9 @@ private:
 
     /// Opened file was damaged, some of its content can be missing in the document
     bool m_isOpenedFileRepaired = false;
+
+    /// The user doesn't want to keep the changes held by the plugins, the document will be replaced
+    bool m_isPluginChangesDiscarded = false;
 
     /// User has confirmed, that the signatures will not be valid in the saved file
     bool m_isSignatureLossConfirmed = false;

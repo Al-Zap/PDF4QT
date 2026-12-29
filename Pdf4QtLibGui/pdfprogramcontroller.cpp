@@ -125,6 +125,7 @@
 #include <QFile>
 #include <QMimeData>
 
+#include <algorithm>
 #include <atomic>
 #include <numeric>
 
@@ -1853,7 +1854,17 @@ bool PDFProgramController::saveDocumentTo(const QString& fileName)
 
 bool PDFProgramController::hasUnsavedChanges() const
 {
-    return m_undoRedoManager && !m_undoRedoManager->isCurrentSaved();
+    return (m_undoRedoManager && !m_undoRedoManager->isCurrentSaved()) || hasUnwrittenPluginChanges();
+}
+
+bool PDFProgramController::hasUnwrittenPluginChanges() const
+{
+    if (!m_pdfDocument || m_isPluginChangesDiscarded)
+    {
+        return false;
+    }
+
+    return std::any_of(m_loadedPlugins.cbegin(), m_loadedPlugins.cend(), [](const auto& plugin) { return plugin.second->hasUnwrittenChanges(); });
 }
 
 bool PDFProgramController::isFileChangedOnDisk() const
@@ -2382,7 +2393,7 @@ bool PDFProgramController::askForSaveDocumentBeforeClose()
 
     commitPendingChanges();
 
-    if (m_undoRedoManager && !m_undoRedoManager->isCurrentSaved())
+    if (hasUnsavedChanges())
     {
         // The name of the document tells apart the documents of several tabs
         const QString documentName = m_fileInfo.fileName.isEmpty() ? tr("this document") : QStringLiteral("\"%1\"").arg(m_fileInfo.fileName);
@@ -2395,8 +2406,18 @@ bool PDFProgramController::askForSaveDocumentBeforeClose()
         {
             case QMessageBox::Save:
             {
+                // The user has just agreed with saving, so the changes held by the plugins
+                // (the edited page content) are written without another question
+                for (const auto& plugin : m_loadedPlugins)
+                {
+                    if (plugin.second->hasUnwrittenChanges() && !plugin.second->writeUnwrittenChanges())
+                    {
+                        return false;
+                    }
+                }
+
                 performSave();
-                return m_undoRedoManager->isCurrentSaved();
+                return !hasUnsavedChanges();
             }
 
             case QMessageBox::Discard:
@@ -4213,7 +4234,7 @@ void PDFProgramController::onFileChanged(const QString& fileName)
         return;
     }
 
-    if (m_undoRedoManager && !m_undoRedoManager->isCurrentSaved())
+    if (hasUnsavedChanges())
     {
         // If document is modified, we do not reload it
         return;
@@ -4350,6 +4371,9 @@ void PDFProgramController::discardChanges()
     {
         m_undoRedoManager->setIsCurrentSaved(true);
     }
+
+    // Changes held by the plugins are dropped, when the document is replaced
+    m_isPluginChangesDiscarded = true;
 }
 
 bool PDFProgramController::checkOutputFile(const QString& fileName, bool isReplaceConfirmed, QWidget* parent) const
@@ -4386,7 +4410,7 @@ bool PDFProgramController::openDocumentFromPlugin(const QString& fileName)
 
 bool PDFProgramController::isDocumentModified() const
 {
-    return m_pdfDocument && m_undoRedoManager && !m_undoRedoManager->isCurrentSaved();
+    return m_pdfDocument && hasUnsavedChanges();
 }
 
 void PDFProgramController::openDocument(const QString& fileName)
@@ -4728,6 +4752,11 @@ void PDFProgramController::setDocument(pdf::PDFModifiedDocument document, std::v
     for (const auto& plugin : m_loadedPlugins)
     {
         plugin.second->setDocument(document);
+    }
+    if (document.hasReset())
+    {
+        // The plugins have dropped their changes
+        m_isPluginChangesDiscarded = false;
     }
 
     if (m_pdfDocument && document.hasReset() && !document.hasPreserveView())
