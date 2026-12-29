@@ -207,7 +207,8 @@ FixtureScheduleEntries FixtureScheduleCheck::readEntries(const FixtureScheduleTa
 
 int FixtureScheduleCheck::parseQuantity(const QString& text)
 {
-    static const QRegularExpression numberExpression(QStringLiteral("\\d+"));
+    // The thousands separator is a part of the number (1,250 is not 1)
+    static const QRegularExpression numberExpression(QStringLiteral("\\d{1,3}(?:,\\d{3})+(?!\\d)|\\d+"));
     const QRegularExpressionMatch match = numberExpression.match(text);
     if (!match.hasMatch())
     {
@@ -215,7 +216,7 @@ int FixtureScheduleCheck::parseQuantity(const QString& text)
     }
 
     bool ok = false;
-    const int value = match.captured().toInt(&ok);
+    const int value = match.captured().remove(QChar(',')).toInt(&ok);
     return ok ? value : -1;
 }
 
