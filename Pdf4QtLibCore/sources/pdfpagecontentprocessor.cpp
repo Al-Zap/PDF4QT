@@ -716,14 +716,14 @@ PDFInteger PDFPageContentProcessor::findInlineImageEnd(const QByteArray& content
 {
     auto isSeparator = [&content](PDFInteger index)
     {
-        return index >= content.size() || PDFLexicalAnalyzer::isWhitespace(content[index]) || PDFLexicalAnalyzer::isDelimiter(content[index]);
+        return index >= content.size() || PDFLexicalAnalyzer::isWhitespace(content.at(index)) || PDFLexicalAnalyzer::isDelimiter(content.at(index));
     };
 
     const PDFInteger firstPosition = parser.findSubstring("EI", position);
     for (PDFInteger current = firstPosition; current != -1; current = parser.findSubstring("EI", current + 1))
     {
         // The end mark of the ASCII filters can be directly before the operator
-        const bool isStart = current == position || PDFLexicalAnalyzer::isWhitespace(content[current - 1]) || content[current - 1] == '>';
+        const bool isStart = current == position || PDFLexicalAnalyzer::isWhitespace(content.at(current - 1)) || content.at(current - 1) == '>';
         if (isStart && isSeparator(current + 2))
         {
             return current;
@@ -1907,27 +1907,35 @@ void PDFPageContentProcessor::processTillingPatternPainting(const PDFTilingPatte
 
     // Tiling parameters
     const QRectF tilingArea = pathTransformationMatrix.map(path).boundingRect();
-    const QRectF boundingBox = tilingPattern->getBoundingBox();
+    const QRectF boundingBox = tilingPattern->getBoundingBox().normalized();
     const PDFReal xStep = qAbs(tilingPattern->getXStep());
     const PDFReal yStep = qAbs(tilingPattern->getYStep());
     const QByteArray& content = tilingPattern->getContent();
     QPainterPath boundingPath;
     boundingPath.addRect(boundingBox);
 
-    // Draw the tiling
-    const PDFReal columnsReal = std::ceil(tilingArea.width() / xStep);
-    const PDFReal rowsReal = std::ceil(tilingArea.height() / yStep);
+    // Draw the tiling. The tiles are placed from the origin of the pattern space, not from
+    // the painted area, so the areas painted by the same pattern are continuous. Only the
+    // tiles, whose bounding box intersects the area, are painted.
+    constexpr PDFReal TOLERANCE = 1e-6;
+    const PDFReal firstColumnReal = std::floor((tilingArea.left() - boundingBox.right()) / xStep + TOLERANCE) + 1.0;
+    const PDFReal lastColumnReal = std::ceil((tilingArea.right() - boundingBox.left()) / xStep - TOLERANCE) - 1.0;
+    const PDFReal firstRowReal = std::floor((tilingArea.top() - boundingBox.bottom()) / yStep + TOLERANCE) + 1.0;
+    const PDFReal lastRowReal = std::ceil((tilingArea.bottom() - boundingBox.top()) / yStep - TOLERANCE) - 1.0;
 
     constexpr PDFReal MAXIMAL_COUNT = std::numeric_limits<int>::max();
-    if (!(columnsReal <= MAXIMAL_COUNT) || !(rowsReal <= MAXIMAL_COUNT))
+    auto isValidIndex = [](PDFReal index) { return std::abs(index) <= MAXIMAL_COUNT; };
+    if (!isValidIndex(firstColumnReal) || !isValidIndex(lastColumnReal) || !isValidIndex(firstRowReal) || !isValidIndex(lastRowReal))
     {
         // Step of the pattern is zero, or it is too close to the zero
         reportRenderError(RenderErrorType::Warning, PDFTranslationContext::tr("Tiling pattern has invalid step and it was not painted."));
         return;
     }
 
-    const PDFInteger columns = qMax<PDFInteger>(static_cast<PDFInteger>(columnsReal), 1);
-    const PDFInteger rows = qMax<PDFInteger>(static_cast<PDFInteger>(rowsReal), 1);
+    const PDFInteger firstColumn = static_cast<PDFInteger>(firstColumnReal);
+    const PDFInteger firstRow = static_cast<PDFInteger>(firstRowReal);
+    const PDFInteger columns = qMax<PDFInteger>(static_cast<PDFInteger>(lastColumnReal) - firstColumn + 1, 0);
+    const PDFInteger rows = qMax<PDFInteger>(static_cast<PDFInteger>(lastRowReal) - firstRow + 1, 0);
 
     if (!isTilingPatternProcessingAllowed(columns * rows))
     {
@@ -1943,8 +1951,7 @@ void PDFPageContentProcessor::processTillingPatternPainting(const PDFTilingPatte
             PDFPageContentProcessorGraphicStateSaveRestoreGuard guard3(this);
 
             QTransform transformationMatrix = baseTransformationMatrix;
-            transformationMatrix.translate(tilingArea.left(), tilingArea.top());
-            transformationMatrix.translate(column * xStep, row * yStep);
+            transformationMatrix.translate((firstColumn + column) * xStep, (firstRow + row) * yStep);
 
             QTransform currentPatternMatrix = transformationMatrix * m_pagePointToDevicePointMatrix;
             PDFTemporaryValueChange patternMatrixGuard(&m_patternBaseMatrix, currentPatternMatrix);
