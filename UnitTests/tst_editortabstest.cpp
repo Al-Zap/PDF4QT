@@ -88,6 +88,7 @@ private slots:
     void documentsOpenedAtOnce();
     void windowClosedDuringReading();
     void changedFileIsReadAgain();
+    void replacedFileIsRefreshed();
     void outputFileIsChecked();
     void typedTextIsSaved();
     void editedPageContentIsNotLost();
@@ -480,6 +481,50 @@ void EditorTabsTest::changedFileIsReadAgain()
     QVERIFY(question->contains("unsaved changes"));
     QTRY_COMPARE_WITH_TIMEOUT(getPageCount(), size_t(7), 10000);
     QVERIFY(!programController->isDocumentModified());
+}
+
+void EditorTabsTest::replacedFileIsRefreshed()
+{
+    // The document is opened by a path, which differs from the path reported by the watcher
+    const QString fileName = writeDocument(m_directory.filePath("refreshed.pdf"), 2, QSizeF(595, 842));
+    createWindow();
+    openAndWait(m_directory.path() + "/./refreshed.pdf");
+    pdfviewer::PDFEditorMainWindow* editor = m_window->getCurrentEditor();
+    pdfviewer::PDFProgramController* programController = editor->getProgramController();
+    QTRY_VERIFY(programController->canClose());
+    auto getPageCount = [programController]() { return programController->getDocument()->getCatalog()->getPageCount(); };
+    QCOMPARE(getPageCount(), size_t(2));
+
+    QAction* refreshAction = editor->findChild<QAction*>("actionAutomaticDocumentRefresh");
+    QVERIFY(refreshAction);
+    if (!refreshAction->isChecked())
+    {
+        refreshAction->trigger();
+    }
+    QVERIFY(refreshAction->isChecked());
+
+    // A CAD program deletes the file and writes the new one later, each time the sheet is plotted
+    for (int pageCount : { 4, 6 })
+    {
+        QVERIFY(QFile::remove(fileName));
+        QTest::qWait(200);
+        QCOMPARE(getPageCount(), size_t(pageCount - 2));
+        QVERIFY(!writeDocument(fileName, pageCount, QSizeF(595, 842)).isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(getPageCount(), size_t(pageCount), 10000);
+        QVERIFY(!programController->isDocumentModified());
+    }
+
+    // The new file is renamed over the old one
+    for (int pageCount : { 7, 8 })
+    {
+        const QString temporaryFileName = writeDocument(m_directory.filePath("temporary.pdf"), pageCount, QSizeF(595, 842));
+        QVERIFY(QFile::remove(fileName));
+        QVERIFY(QFile::rename(temporaryFileName, fileName));
+        QTRY_COMPARE_WITH_TIMEOUT(getPageCount(), size_t(pageCount), 10000);
+    }
+
+    refreshAction->trigger();
+    QVERIFY(!refreshAction->isChecked());
 }
 
 void EditorTabsTest::outputFileIsChecked()

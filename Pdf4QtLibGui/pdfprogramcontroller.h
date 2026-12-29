@@ -743,6 +743,10 @@ private:
     void updateFileInfo(const QString& fileName);
     void updateFileWatcher(bool forceDisable = false);
 
+    /// Checks the file of the document again after a while (it is just being replaced
+    /// by another program), but not forever
+    void scheduleFileCheck();
+
     enum SettingFlag
     {
         NoSettings          = 0x0000,   ///< No feature
@@ -880,6 +884,15 @@ private:
 
     PDFFileInfo m_fileInfo;
     QFileSystemWatcher m_fileWatcher;
+
+    /// Repeated check of a file, which is being replaced by another program [ms]
+    static constexpr int FILE_CHECK_INTERVAL = 1000;
+
+    /// The replaced file is waited for at most 5 minutes
+    static constexpr int MAX_FILE_CHECK_COUNT = 300;
+
+    QTimer m_fileCheckTimer;
+    int m_fileCheckCount = 0;
     pdf::PDFCertificateStore m_certificateStore;
     std::vector<pdf::PDFSignatureVerificationResult> m_signatures;
 

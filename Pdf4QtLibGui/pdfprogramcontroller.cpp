@@ -553,6 +553,14 @@ PDFProgramController::PDFProgramController(QObject* parent) :
     m_fullscreenWidget(nullptr)
 {
     connect(&m_fileWatcher, &QFileSystemWatcher::fileChanged, this, &PDFProgramController::onFileChanged);
+
+    m_fileCheckTimer.setSingleShot(true);
+    m_fileCheckTimer.setInterval(FILE_CHECK_INTERVAL);
+    connect(&m_fileCheckTimer, &QTimer::timeout, this, [this]()
+    {
+        const QString fileName = m_fileInfo.absoluteFilePath;
+        onFileChanged(fileName);
+    });
 }
 
 PDFProgramController::~PDFProgramController()
@@ -4229,8 +4237,18 @@ void PDFProgramController::onFileChanged(const QString& fileName)
 
     if (!autoRefreshDocumentAction || // We do not have action
         !autoRefreshDocumentAction->isChecked() || // Auto refresh is not enabled
-        m_fileInfo.originalFileName != fileName) // File is different
+        !isSameFile(m_fileInfo.originalFileName, fileName)) // File is different
     {
+        return;
+    }
+
+    // Many programs (also AutoCAD) replace the file: they delete it and write a new
+    // one, or rename the new one over it. The watcher forgets such file, so it must be
+    // watched again. The new file may not be there yet, then it is checked again later.
+    updateFileWatcher();
+    if (m_fileWatcher.files().isEmpty())
+    {
+        scheduleFileCheck();
         return;
     }
 
@@ -4244,13 +4262,20 @@ void PDFProgramController::onFileChanged(const QString& fileName)
     {
         // Dialogs (print, compare, ...) work with the current document, it must not
         // be replaced (and destroyed) under them. The file is checked again later.
-        QTimer::singleShot(1000, this, [this, fileName]() { onFileChanged(fileName); });
+        m_fileCheckTimer.start();
         return;
     }
 
     QFile file(fileName);
-    if (file.open(QFile::ReadOnly))
+    if (!file.open(QFile::ReadOnly))
     {
+        // The other program can still have the file locked
+        scheduleFileCheck();
+        return;
+    }
+    else
+    {
+        m_fileCheckCount = 0;
         QByteArray data = file.readAll();
         file.close();
 
@@ -4279,9 +4304,21 @@ void PDFProgramController::onFileChanged(const QString& fileName)
                 pdf::PDFModifiedDocument modifiedDocument(std::move(pointer), m_optionalContentActivity, pdf::PDFModifiedDocument::ModificationFlags(pdf::PDFModifiedDocument::Reset | pdf::PDFModifiedDocument::PreserveView));
                 onDocumentModified(std::move(modifiedDocument));
                 m_undoRedoManager->setIsCurrentSaved();
-                updateFileInfo(fileName);
+
+                // The watcher reports the absolute path, the document keeps its name
+                const QString originalFileName = m_fileInfo.originalFileName;
+                updateFileInfo(originalFileName);
             }
         }
+    }
+}
+
+void PDFProgramController::scheduleFileCheck()
+{
+    if (m_fileCheckCount < MAX_FILE_CHECK_COUNT)
+    {
+        ++m_fileCheckCount;
+        m_fileCheckTimer.start();
     }
 }
 
@@ -4305,6 +4342,8 @@ void PDFProgramController::updateFileInfo(const QString& fileName)
     m_fileInfo.lastReadTime = fileInfo.lastRead();
     m_fileInfo.absoluteFilePath = fileInfo.absoluteFilePath();
 
+    m_fileCheckTimer.stop();
+    m_fileCheckCount = 0;
     updateFileWatcher(false);
 }
 
@@ -4321,8 +4360,14 @@ void PDFProgramController::updateFileWatcher(bool forceDisable)
 
     if (oldFiles != newFiles)
     {
-        m_fileWatcher.removePaths(oldFiles);
-        m_fileWatcher.addPaths(newFiles);
+        if (!oldFiles.isEmpty())
+        {
+            m_fileWatcher.removePaths(oldFiles);
+        }
+        if (!newFiles.isEmpty())
+        {
+            m_fileWatcher.addPaths(newFiles);
+        }
     }
 }
 
