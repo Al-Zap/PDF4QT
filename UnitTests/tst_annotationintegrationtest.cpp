@@ -531,8 +531,9 @@ void AnnotationIntegrationTest::printedPageHasComments()
 void AnnotationIntegrationTest::oldUndoLimitIsRaised()
 {
     const QString fileName = m_settingsDirectory.filePath("undo-settings.ini");
-    const pdfviewer::PDFViewerSettings::Settings defaultSettings;
-    QVERIFY(defaultSettings.m_maximumUndoSteps >= 50);
+    const pdfviewer::PDFViewerSettings defaultViewerSettings(nullptr);
+    const int defaultUndoSteps = defaultViewerSettings.getSettings().m_maximumUndoSteps;
+    QVERIFY(defaultUndoSteps >= 50);
 
     {
         // Settings of an older version - its default was stored, the redo was chosen by the user
@@ -546,7 +547,7 @@ void AnnotationIntegrationTest::oldUndoLimitIsRaised()
     QSettings settings(fileName, QSettings::IniFormat);
     pdfviewer::PDFViewerSettings viewerSettings(nullptr);
     viewerSettings.readSettings(settings, PDFCMSSettings());
-    QCOMPARE(viewerSettings.getSettings().m_maximumUndoSteps, defaultSettings.m_maximumUndoSteps);
+    QCOMPARE(viewerSettings.getSettings().m_maximumUndoSteps, defaultUndoSteps);
     QCOMPARE(viewerSettings.getSettings().m_maximumRedoSteps, 8);
 
     // Five steps chosen in this version stay
