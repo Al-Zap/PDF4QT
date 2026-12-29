@@ -1,4 +1,6 @@
 CURRENT:
+ - Undo goes back 50 steps (it was 5, Options > UI sets up to 200); steps which replaced a lot of data, such as compressed scans, are limited to 256 MB, the last 5 steps are always kept
+ - Ctrl and = zooms in again for users with shortcuts saved by an older version (also W for Fit Width)
  - Shortcuts: a new command of an update no longer takes a key you gave to another command (both stopped working), Options > Shortcuts refuses a key which is already used and names the command, and Alt+Left / Alt+Right work in the bookmarks again
  - Command line: a typed name switches a panel or Dim Drawing off again, and a click on the page drops a forgotten name, so it does not take the keys typed into a form field
  - Tabs: closing a tab in the background keeps the tab you are working in; file, folder, layer, column and profile names with & are shown completely

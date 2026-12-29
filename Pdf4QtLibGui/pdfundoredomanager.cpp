@@ -103,12 +103,64 @@ void PDFUndoRedoManager::setMaximumSteps(size_t undoLimit, size_t redoLimit)
     }
 }
 
+void PDFUndoRedoManager::setMemoryLimit(qint64 memoryLimit)
+{
+    if (m_memoryLimit != memoryLimit)
+    {
+        m_memoryLimit = memoryLimit;
+        clampUndoRedoSteps();
+        Q_EMIT undoRedoStateChanged();
+    }
+}
+
+qint64 PDFUndoRedoManager::getReplacedDataSize(const pdf::PDFDocument* oldDocument, const pdf::PDFDocument* newDocument)
+{
+    if (!oldDocument || !newDocument)
+    {
+        return 0;
+    }
+
+    const pdf::PDFObjectStorage::PDFObjects& oldObjects = oldDocument->getStorage().getObjects();
+    const pdf::PDFObjectStorage::PDFObjects& newObjects = newDocument->getStorage().getObjects();
+
+    // The array of the objects is copied for each version, unchanged streams are shared
+    qint64 size = qint64(oldObjects.size() * sizeof(pdf::PDFObjectStorage::Entry));
+    for (size_t i = 0; i < oldObjects.size(); ++i)
+    {
+        const pdf::PDFObject& oldObject = oldObjects[i].object;
+        if (!oldObject.isStream())
+        {
+            continue;
+        }
+
+        const QByteArray* oldData = oldObject.getStream()->getContent();
+        const bool isShared = i < newObjects.size() && newObjects[i].object.isStream() && newObjects[i].object.getStream()->getContent()->constData() == oldData->constData();
+        if (!isShared)
+        {
+            size += oldData->size();
+        }
+    }
+    return size;
+}
+
 void PDFUndoRedoManager::clampUndoRedoSteps()
 {
     if (m_undoSteps.size() > m_undoLimit)
     {
         // We erase from oldest steps to newest
         m_undoSteps.erase(m_undoSteps.begin(), std::next(m_undoSteps.begin(), m_undoSteps.size() - m_undoLimit));
+    }
+
+    // The newest steps, which fit into the memory limit, are kept
+    qint64 dataSize = 0;
+    for (size_t count = 0; count < m_undoSteps.size(); ++count)
+    {
+        dataSize += m_undoSteps[m_undoSteps.size() - 1 - count].replacedDataSize;
+        if (count >= MINIMUM_KEPT_STEPS && dataSize > m_memoryLimit)
+        {
+            m_undoSteps.erase(m_undoSteps.begin(), std::prev(m_undoSteps.end(), count));
+            break;
+        }
     }
     if (m_redoSteps.size() > m_redoLimit)
     {

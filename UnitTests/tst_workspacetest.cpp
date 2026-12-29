@@ -74,6 +74,7 @@ private slots:
     void shortcutEditorFilter();
     void allShortcutsOfCommandArePersisted();
     void newCommandDoesNotTakeUsedShortcut();
+    void shortcutsOfOlderVersionAreCompleted();
     void optionsRefuseUsedShortcut();
     void builtInProfilesUseExistingCommands();
     void applyBuiltInProfiles();
@@ -796,6 +797,43 @@ void WorkspaceTest::newCommandDoesNotTakeUsedShortcut()
     QCOMPARE(oldCommand.shortcuts().size(), 2);
     QCOMPARE(newCommand.shortcuts(), QList<QKeySequence>({ QKeySequence(Qt::CTRL | Qt::Key_F12) }));
     QCOMPARE(newPanelCommand.shortcut(), QKeySequence(Qt::Key_N));
+}
+
+void WorkspaceTest::shortcutsOfOlderVersionAreCompleted()
+{
+    // Older versions stored only the first shortcut, Ctrl+= of Zoom In was lost
+    QSettings userSettings(m_directory.filePath("older-shortcuts.ini"), QSettings::IniFormat);
+    userSettings.setValue("Actions/zoomIn", "Ctrl++");
+    userSettings.setValue("Actions/fitWidth", "Ctrl+2");
+    userSettings.setValue("Actions/fitPage", "Ctrl+9");
+    userSettings.setValue("Actions/other", "W");
+
+    const QKeySequence plus("Ctrl++");
+    const QKeySequence equal("Ctrl+=");
+    QAction zoomIn;
+    zoomIn.setObjectName("zoomIn");
+    zoomIn.setShortcuts({ plus, equal });
+    QAction fitWidth;
+    fitWidth.setObjectName("fitWidth");
+    fitWidth.setShortcuts({ QKeySequence("Ctrl+2"), QKeySequence("W") });
+    QAction fitPage;
+    fitPage.setObjectName("fitPage");
+    fitPage.setShortcuts({ QKeySequence("Ctrl+0"), QKeySequence("Ctrl+8") });
+    QAction other;
+    other.setObjectName("other");
+    const std::vector<QAction*> actions = { &zoomIn, &fitWidth, &fitPage, &other };
+
+    pdfviewer::PDFActionManager::readShortcuts(userSettings, actions);
+    QCOMPARE(zoomIn.shortcuts(), QList<QKeySequence>({ plus, equal }));
+    QCOMPARE(fitWidth.shortcuts(), QList<QKeySequence>({ QKeySequence("Ctrl+2") }));
+    QCOMPARE(fitPage.shortcuts(), QList<QKeySequence>({ QKeySequence("Ctrl+9") }));
+
+    // A shortcut removed by the user in this version stays removed
+    zoomIn.setShortcuts({ plus });
+    pdfviewer::PDFActionManager::writeShortcuts(userSettings, actions);
+    zoomIn.setShortcuts({ plus, equal });
+    pdfviewer::PDFActionManager::readShortcuts(userSettings, actions);
+    QCOMPARE(zoomIn.shortcuts(), QList<QKeySequence>({ plus }));
 }
 
 void WorkspaceTest::optionsRefuseUsedShortcut()

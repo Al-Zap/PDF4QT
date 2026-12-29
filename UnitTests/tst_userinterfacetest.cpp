@@ -35,6 +35,7 @@
 #include "pdfribbon.h"
 #include "pdfviewersettings.h"
 #include "pdfstartpagewidget.h"
+#include "pdfundoredomanager.h"
 #include "pdfwidgettool.h"
 
 #include <QtTest>
@@ -108,6 +109,7 @@ private slots:
     void panelsAreTabs();
     void emptyMarkupsListExplainsItself();
     void colorSettingsAreRead();
+    void undoDepth();
     void bookmarkKeysWinInBookmarks();
 
 private:
@@ -722,6 +724,66 @@ void UserInterfaceTest::colorSettingsAreRead()
     readSettings.readSettings(file, pdf::PDFCMSSettings());
     QVERIFY(readSettings.getColorManagementSystemSettings().colorAdaptationXYZ == pdf::PDFCMSSettings::ColorAdaptationXYZ::CAT02);
     QVERIFY(readSettings.getColorManagementSystemSettings() == colorSettings);
+}
+
+void UserInterfaceTest::undoDepth()
+{
+    // The default of 5 steps stored by an older version becomes the new default, 5 steps chosen later stay
+    const int defaultSteps = pdfviewer::PDFViewerSettings::Settings().m_maximumUndoSteps;
+    QCOMPARE(defaultSteps, 50);
+    QSettings file(m_directory.filePath("undo.ini"), QSettings::IniFormat);
+    pdfviewer::PDFViewerSettings viewerSettings(nullptr);
+    pdfviewer::PDFViewerSettings::Settings settings = viewerSettings.getSettings();
+    settings.m_maximumUndoSteps = 5;
+    settings.m_maximumRedoSteps = 7;
+    viewerSettings.setSettings(settings);
+    viewerSettings.writeSettings(file);
+    viewerSettings.readSettings(file, pdf::PDFCMSSettings());
+    QCOMPARE(viewerSettings.getSettings().m_maximumUndoSteps, 5);
+    file.remove("ViewerSettings/undoStepsExtended");
+    viewerSettings.readSettings(file, pdf::PDFCMSSettings());
+    QCOMPARE(viewerSettings.getSettings().m_maximumUndoSteps, defaultSteps);
+    QCOMPARE(viewerSettings.getSettings().m_maximumRedoSteps, 7);
+
+    // Each step replaces a stream of 1 MB
+    std::vector<pdf::PDFDocumentPointer> documents;
+    pdf::PDFDocumentBuilder firstBuilder;
+    firstBuilder.appendPage(QRectF(0, 0, 100, 100));
+    auto createStream = [](char character)
+    {
+        return pdf::PDFObject::createStream(pdf::PDFStream(pdf::PDFDictionaryBuilder(), QByteArray(1024 * 1024, character)));
+    };
+    const pdf::PDFObjectReference reference = firstBuilder.addObject(createStream('a'));
+    documents.push_back(pdf::PDFDocumentPointer(new pdf::PDFDocument(firstBuilder.build())));
+    for (int i = 1; i <= 20; ++i)
+    {
+        pdf::PDFDocumentBuilder builder(documents.back().data());
+        builder.setObject(reference, createStream(char('a' + i)));
+        documents.push_back(pdf::PDFDocumentPointer(new pdf::PDFDocument(builder.build())));
+    }
+
+    pdfviewer::PDFUndoRedoManager manager(nullptr);
+    manager.setMaximumSteps(50, 50);
+    auto createSteps = [&]()
+    {
+        manager.clear();
+        for (size_t i = 1; i < documents.size(); ++i)
+        {
+            manager.createUndo(pdf::PDFModifiedDocument(documents[i], nullptr, pdf::PDFModifiedDocument::Reset), documents[i - 1]);
+        }
+    };
+    createSteps();
+    QCOMPARE(manager.getUndoStepCount(), size_t(20));
+    manager.setMemoryLimit(10 * 1024 * 1024 + 512 * 1024);
+    QCOMPARE(manager.getUndoStepCount(), size_t(10));
+    manager.setMemoryLimit(1024);
+    QCOMPARE(manager.getUndoStepCount(), pdfviewer::PDFUndoRedoManager::MINIMUM_KEPT_STEPS);
+
+    // The newest steps are kept
+    pdf::PDFDocumentPointer undoneDocument;
+    connect(&manager, &pdfviewer::PDFUndoRedoManager::documentChangeRequest, this, [&](pdf::PDFModifiedDocument document) { undoneDocument = document; });
+    manager.doUndo();
+    QVERIFY(undoneDocument == documents[documents.size() - 2]);
 }
 
 void UserInterfaceTest::bookmarkKeysWinInBookmarks()
