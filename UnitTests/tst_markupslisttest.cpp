@@ -75,7 +75,7 @@ private slots:
     void statusRepliesAreNotListedAsComments();
     void summary();
     void chainedReviewStates();
-    void takeoffWorkbookMergesLabelsByCase();
+    void takeoffWorkbookKeepsLabelsByCase();
     void csvExport();
     void pdfReport();
     void widgetFilters();
@@ -613,9 +613,10 @@ void MarkupsListTest::chainedReviewStates()
     QCOMPARE(findItem(items, test.note)->status, PDFMarkupStatus::Open);
 }
 
-void MarkupsListTest::takeoffWorkbookMergesLabelsByCase()
+void MarkupsListTest::takeoffWorkbookKeepsLabelsByCase()
 {
-    // The formulas of Excel ignore the case, so "a1" and "A1" have to be one row
+    // The formulas of Excel ignore the case, but "a1" and "A1" are two rows of the takeoff
+    // summary, so the workbook has the same rows, each of them with its own count
     TestDocument test = createTestDocument();
     PDFMarkupsListItems items = PDFMarkupsList::collect(&test.document);
     PDFMarkupsListItem lowerCase = *findItem(items, test.countA1);
@@ -623,15 +624,26 @@ void MarkupsListTest::takeoffWorkbookMergesLabelsByCase()
     items.push_back(lowerCase);
 
     const std::map<QString, XlsxSheet> sheets = readWorkbook(PDFMarkupsList::createTakeoffWorkbook(items, "Plan").create());
-    int rows = 0;
+    QStringList labels;
     for (const auto& [cell, content] : sheets.at("Takeoff Summary"))
     {
         if (cell.startsWith('A') && content.value.compare("A1", Qt::CaseInsensitive) == 0)
         {
-            ++rows;
+            labels << content.value;
         }
     }
-    QCOMPARE(rows, 1);
+    labels.sort();
+    QStringList summaryLabels;
+    for (const PDFMarkupsSummaryItem& item : PDFMarkupsList::summarize(items))
+    {
+        if (item.label.compare("A1", Qt::CaseInsensitive) == 0)
+        {
+            summaryLabels << item.label;
+        }
+    }
+    summaryLabels.sort();
+    QCOMPARE(labels, QStringList({ "A1", "a1" }));
+    QCOMPARE(labels, summaryLabels);
 }
 
 void MarkupsListTest::summary()

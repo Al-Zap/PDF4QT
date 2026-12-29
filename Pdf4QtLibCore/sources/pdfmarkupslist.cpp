@@ -1749,13 +1749,9 @@ PDFXlsxWorkbook PDFMarkupsList::createTakeoffWorkbook(const PDFMarkupsListItems&
         QString unit;
         int column = -1;        ///< Index of the custom column of TakeoffQuantity::Column
 
-        /// The formulas of Excel ignore the case of the texts, so labels, which differ
-        /// only by the case, must be one row, otherwise each of them has the sum of both
-        bool operator==(const TakeoffRow& other) const
-        {
-            return kind == other.kind && quantity == other.quantity && column == other.column &&
-                   label.compare(other.label, Qt::CaseInsensitive) == 0 && unit.compare(other.unit, Qt::CaseInsensitive) == 0;
-        }
+        /// Labels, which differ only by the case, are separate rows as in the takeoff summary
+        /// of the program. The formulas of Excel ignore the case, see needsExactFormula.
+        bool operator==(const TakeoffRow&) const = default;
     };
 
     const PDFMarkupColumnsPtr customColumns = getColumns(items);
