@@ -294,6 +294,12 @@ void PDFWidget::setToolManager(PDFToolManager* toolManager)
     removeInputInterface(m_toolManager);
     m_toolManager = toolManager;
     addInputInterface(m_toolManager);
+
+    if (m_toolManager)
+    {
+        // The cursor tells the mode (hand of Pan) before the mouse is moved
+        connect(m_toolManager, &PDFToolManager::activeToolChanged, this, [this]() { m_drawWidget->updateCursor(); });
+    }
 }
 
 void PDFWidget::setAnnotationManager(PDFWidgetAnnotationManager* annotationManager)
@@ -416,6 +422,18 @@ void PDFDrawWidget::performMouseOperation(QPoint currentMousePosition)
 template<typename Event, void (IDrawWidgetInputInterface::* Function)(QWidget*, Event*)>
 bool PDFDrawWidget::processEvent(Event* event)
 {
+    if constexpr (std::is_same_v<Event, QMouseEvent>)
+    {
+        if (isPanEvent(event))
+        {
+            // The mouse only moves the sheet. Markups, form fields, links and
+            // the edited page content don't know about it, so nothing can be selected
+            // or moved by a slip of the mouse.
+            this->setToolTip(QString());
+            return false;
+        }
+    }
+
     QString tooltip;
     for (IDrawWidgetInputInterface* inputInterface : m_widget->getInputInterfaces())
     {
@@ -438,6 +456,26 @@ bool PDFDrawWidget::processEvent(Event* event)
     this->setToolTip(tooltip);
 
     return false;
+}
+
+bool PDFDrawWidget::isPanEvent(QMouseEvent* event)
+{
+    const bool isPress = event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick;
+    const bool isFirstPress = isPress && event->buttons() == event->button();
+    const bool isReleased = event->type() == QEvent::MouseMove && event->buttons() == Qt::NoButton;
+    if (isFirstPress || isReleased)
+    {
+        // The release need not arrive here (drag and drop, a menu)
+        m_isPressAccepted = false;
+    }
+
+    return isPanActive() && !m_isPressAccepted;
+}
+
+bool PDFDrawWidget::isPanActive() const
+{
+    const PDFToolManager* toolManager = m_widget->getToolManager();
+    return toolManager && toolManager->isPanActive();
 }
 
 void PDFDrawWidget::keyPressEvent(QKeyEvent* event)
@@ -554,9 +592,15 @@ void PDFDrawWidget::mousePressEvent(QMouseEvent* event)
 
     if (processEvent<QMouseEvent, &IDrawWidgetInputInterface::mousePressEvent>(event))
     {
+        m_isPressAccepted = true;
         return;
     }
 
+    beginMouseOperation(event);
+}
+
+void PDFDrawWidget::beginMouseOperation(QMouseEvent* event)
+{
     if (event->button() == Qt::LeftButton)
     {
         m_mouseOperation = MouseOperation::Translate;
@@ -600,7 +644,14 @@ void PDFDrawWidget::mouseDoubleClickEvent(QMouseEvent* event)
 
     if (processEvent<QMouseEvent, &IDrawWidgetInputInterface::mouseDoubleClickEvent>(event))
     {
+        m_isPressAccepted = true;
         return;
+    }
+
+    if (isPanActive())
+    {
+        // Second of two quick drags of the sheet
+        beginMouseOperation(event);
     }
 }
 
@@ -610,6 +661,7 @@ void PDFDrawWidget::mouseReleaseEvent(QMouseEvent* event)
 
     if (processEvent<QMouseEvent, &IDrawWidgetInputInterface::mouseReleaseEvent>(event))
     {
+        m_isPressAccepted = false;
         return;
     }
 
@@ -713,9 +765,17 @@ void PDFDrawWidget::dropEvent(QDropEvent* event)
 void PDFDrawWidget::updateCursor()
 {
     std::optional<QCursor> cursor;
+    const PDFToolManager* toolManager = m_widget->getToolManager();
+    const bool isPan = isPanActive();
 
     for (IDrawWidgetInputInterface* inputInterface : m_widget->getInputInterfaces())
     {
+        if (isPan)
+        {
+            // The hand of the Pan mode is not changed by the things under the cursor
+            break;
+        }
+
         cursor = inputInterface->getCursor();
 
         if (cursor)
@@ -730,7 +790,8 @@ void PDFDrawWidget::updateCursor()
         switch (m_mouseOperation)
         {
             case MouseOperation::None:
-                cursor = QCursor(Qt::OpenHandCursor);
+                // Where Pan is a mode of its own, the hand means that nothing but the sheet moves
+                cursor = QCursor((isPan || !toolManager || !toolManager->hasPanTool()) ? Qt::OpenHandCursor : Qt::ArrowCursor);
                 break;
 
             case MouseOperation::Translate:

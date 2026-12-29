@@ -208,8 +208,8 @@ private:
     void onDrawingLayersTriggered();
     void onZoomSliderValueChanged(int value);
     void updateZoomSlider();
-    void updateHandToolAction();
-    void onHandToolTriggered();
+    void updateSelectToolAction();
+    void onSelectToolTriggered();
     void onActiveToolChanged();
     void makeTabsOfStackedPanels();
     void onClassicLayoutToggled(bool checked);
@@ -266,7 +266,8 @@ private:
     PDFRibbon* m_ribbon;
     PDFRibbonGroup* m_developerGroup;
     QSlider* m_zoomSlider;
-    QAction* m_handToolAction;
+    QAction* m_panToolAction = nullptr; ///< Pan: the mouse moves only the sheet (pdf::PDFPanTool)
+    QAction* m_selectToolAction = nullptr; ///< Select: the state without a tool
     QString m_toolHelpMessage; ///< Help of the active tool displayed in the status bar
     QAction* m_measureShortcutAction;
     QAction* m_navigationPaneAction;

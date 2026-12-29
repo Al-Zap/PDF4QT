@@ -175,7 +175,13 @@ void PDFWidgetTool::setDocument(const PDFModifiedDocument& document)
             }
 
             discardPendingInput();
-            setActive(false);
+
+            // A mode of the view (Pan) does not hold anything of the old document. If undo
+            // or a page command stopped it, the next drag would move a markup.
+            if (!isPersistentMode() || !document)
+            {
+                setActive(false);
+            }
         }
 
         m_document = document;
@@ -1222,6 +1228,7 @@ PDFToolManager::PDFToolManager(PDFDrawWidgetProxy* proxy, Actions actions, QObje
     m_predefinedTools[ScreenshotTool] = new PDFScreenshotTool(proxy, actions.screenshotToolAction, this);
     m_predefinedTools[ExtractImageTool] = new PDFExtractImageTool(proxy, actions.extractImageAction, this);
     m_predefinedTools[ZoomBoxTool] = new PDFZoomBoxTool(proxy, actions.zoomBoxAction, this);
+    m_predefinedTools[PanTool] = new PDFPanTool(proxy, actions.panAction, this);
 
     for (PDFWidgetTool* tool : m_predefinedTools)
     {
@@ -1262,6 +1269,12 @@ void PDFToolManager::pickPage(std::function<void (PDFInteger)> callback)
 
 void PDFToolManager::setDocument(const PDFModifiedDocument& document)
 {
+    if (!document)
+    {
+        // The document is closed, there is nothing to pan after the active tool
+        m_isPanRestored = false;
+    }
+
     for (PDFWidgetTool* tool : m_tools)
     {
         tool->setDocument(document);
@@ -1279,17 +1292,57 @@ void PDFToolManager::commitPendingInput()
 void PDFToolManager::setActiveTool(PDFWidgetTool* tool)
 {
     PDFWidgetTool* activeTool = getActiveTool();
+
+    // The flag is cleared first, Pan does not start between the two tools
+    const bool isPanRestored = isPanContinuedAfter(tool, activeTool);
+    m_isPanRestored = false;
+
     if (activeTool && activeTool != tool)
     {
         activeTool->setActive(false);
     }
 
-    Q_ASSERT(!getActiveTool());
+    Q_ASSERT(!getActiveTool() || getActiveTool() == tool);
 
     if (tool)
     {
         tool->setActive(true);
     }
+
+    m_isPanRestored = isPanRestored;
+}
+
+bool PDFToolManager::isPanContinuedAfter(const PDFWidgetTool* tool, const PDFWidgetTool* activeTool) const
+{
+    if (!tool || !activeTool)
+    {
+        return false;
+    }
+
+    auto isViewTool = [this](const PDFWidgetTool* testedTool)
+    {
+        return testedTool == m_predefinedTools[ZoomBoxTool] ||
+               testedTool == m_predefinedTools[FindTextTool] ||
+               testedTool == m_predefinedTools[MagnifierTool];
+    };
+
+    return isViewTool(tool) && (activeTool == m_predefinedTools[PanTool] || (isViewTool(activeTool) && m_isPanRestored));
+}
+
+bool PDFToolManager::hasPanTool() const
+{
+    return m_predefinedTools[PanTool]->getAction();
+}
+
+bool PDFToolManager::isPanActive() const
+{
+    return m_predefinedTools[PanTool]->isActive();
+}
+
+bool PDFToolManager::isWorkingToolActive() const
+{
+    const PDFWidgetTool* activeTool = getActiveTool();
+    return activeTool && !activeTool->isPersistentMode();
 }
 
 PDFWidgetTool* PDFToolManager::getActiveTool() const
@@ -1437,7 +1490,10 @@ void PDFToolManager::onToolActivityChanged(bool active)
         {
             if (currentTool->isActive() && currentTool != tool)
             {
+                const bool isPanRestored = isPanContinuedAfter(tool, currentTool);
+                m_isPanRestored = false;
                 currentTool->setActive(false);
+                m_isPanRestored = isPanRestored;
             }
         }
     }
@@ -1452,6 +1508,15 @@ void PDFToolManager::onToolActivityChanged(bool active)
         {
             m_pickPageCallback = nullptr;
         }
+
+        if (m_isPanRestored)
+        {
+            m_isPanRestored = false;
+            if (!getActiveTool())
+            {
+                m_predefinedTools[PanTool]->setActive(true);
+            }
+        }
     }
 
     Q_EMIT activeToolChanged();
@@ -1463,6 +1528,11 @@ void PDFToolManager::onToolActionTriggered(bool checked)
     if (checked)
     {
         setActiveTool(tool);
+    }
+    else if (tool->isPersistentMode() && tool->isActive())
+    {
+        // The mode is left by Esc or by another tool, not by a second click on its button
+        tool->getAction()->setChecked(true);
     }
     else
     {
@@ -2408,6 +2478,29 @@ void PDFZoomBoxTool::onRectanglePicked(PDFInteger pageIndex, QRectF pageRectangl
     if (!QApplication::keyboardModifiers().testFlag(Qt::ShiftModifier))
     {
         QMetaObject::invokeMethod(this, [this]() { setActive(false); }, Qt::QueuedConnection);
+    }
+}
+
+PDFPanTool::PDFPanTool(PDFDrawWidgetProxy* proxy, QAction* action, QObject* parent) :
+    BaseClass(proxy, action, parent)
+{
+
+}
+
+void PDFPanTool::setActiveImpl(bool active)
+{
+    BaseClass::setActiveImpl(active);
+
+    if (active)
+    {
+        // The markups get no mouse events in this mode, so a markup, which is under the
+        // cursor now, must not stay there for the keyboard (Delete)
+        if (PDFWidgetAnnotationManager* annotationManager = getProxy()->getAnnotationManager())
+        {
+            annotationManager->cancelMouseInput();
+        }
+
+        Q_EMIT messageDisplayRequest(tr("Pan: drag the sheet to move it, nothing on it can be selected or moved by the mouse. Press Esc or click Select to work with the markups."), 8000);
     }
 }
 

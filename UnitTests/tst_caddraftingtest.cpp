@@ -94,6 +94,11 @@ private slots:
     void markupLineClickWithTypedLength();
     void commandTypedWhileDrawing();
     void circleByCenterAndRadius();
+    void panOnlyMovesSheet();
+    void panKeyboard();
+    void panStaysActive();
+    void panContinuesAfterZoomBox();
+    void slipOfMouseChangesNothing();
 
 private:
     pdfviewer::PDFProgramController* controller() const { return m_window->getProgramController(); }
@@ -132,6 +137,9 @@ private:
 
     /// Starts the command with the line annotation selected
     void startWithLine(const QString& actionName);
+
+    /// Sends a mouse event to the page
+    void mouse(QEvent::Type type, QPoint position, Qt::MouseButton button, Qt::MouseButtons buttons);
 
     static bool isNear(QPointF point, QPointF expected, pdf::PDFReal tolerance = 1.5);
 
@@ -1448,6 +1456,259 @@ void CadDraftingTest::circleByCenterAndRadius()
     // One step of the undo for each circle
     command("actionUndo")->trigger();
     QTRY_COMPARE(circles().size(), size_t(1));
+}
+
+void CadDraftingTest::mouse(QEvent::Type type, QPoint position, Qt::MouseButton button, Qt::MouseButtons buttons)
+{
+    QWidget* target = page();
+    QMouseEvent event(type, position, target->mapToGlobal(position), button, buttons, Qt::NoModifier);
+    QCoreApplication::sendEvent(target, &event);
+}
+
+void CadDraftingTest::panOnlyMovesSheet()
+{
+    QAction* panAction = command("actionHandTool");
+    QAction* selectAction = command("actionSelectTool");
+    QVERIFY(panAction);
+    QVERIFY(selectAction);
+    QVERIFY(panAction->isEnabled());
+    QVERIFY(selectAction->isChecked());
+    QVERIFY(!panAction->isChecked());
+
+    // The sheet is larger than the window, so it can be moved
+    widget()->getDrawWidgetProxy()->zoomToPageRectangle(0, QRectF(110, 250, 160, 110));
+    QCoreApplication::processEvents();
+
+    // Select: an arrow over the blank paper, a click selects the markup under the cursor
+    move(QPointF(250, 350));
+    QCOMPARE(page()->cursor().shape(), Qt::ArrowCursor);
+    click(QPointF(150, 300));
+    QVERIFY(annotationManager()->isAnnotationSelected(lineReference()));
+    annotationManager()->clearSelection();
+
+    // The cursor stays over the line, when Pan is started
+    move(QPointF(150, 300));
+    panAction->trigger();
+    QVERIFY(panAction->isChecked());
+    QVERIFY(!selectAction->isChecked());
+    QCOMPARE(page()->cursor().shape(), Qt::OpenHandCursor);
+    QVERIFY2(m_window->statusBar()->currentMessage().startsWith("Pan:"), qPrintable(m_window->statusBar()->currentMessage()));
+
+    // A click selects nothing, the hand and the tooltip do not follow the markup
+    click(QPointF(150, 300));
+    QVERIFY(!annotationManager()->hasSelection());
+    QCOMPARE(page()->cursor().shape(), Qt::OpenHandCursor);
+    QVERIFY(page()->toolTip().isEmpty());
+
+    // Dragging of the markup moves the sheet by the same distance, the markup stays at its place
+    const pdf::PDFDocument* document = controller()->getDocument();
+    QPoint start = device(QPointF(150, 300));
+    mouse(QEvent::MouseButtonPress, start, Qt::LeftButton, Qt::LeftButton);
+    QCOMPARE(page()->cursor().shape(), Qt::ClosedHandCursor);
+    mouse(QEvent::MouseMove, start + QPoint(-20, 10), Qt::NoButton, Qt::LeftButton);
+    mouse(QEvent::MouseMove, start + QPoint(-60, 40), Qt::NoButton, Qt::LeftButton);
+    mouse(QEvent::MouseButtonRelease, start + QPoint(-60, 40), Qt::LeftButton, Qt::NoButton);
+    QCOMPARE(page()->cursor().shape(), Qt::OpenHandCursor);
+    QPoint moved = device(QPointF(150, 300)) - start;
+    QVERIFY2((moved - QPoint(-60, 40)).manhattanLength() <= 2, qPrintable(QString("%1, %2").arg(moved.x()).arg(moved.y())));
+    QCOMPARE(controller()->getDocument(), document);
+    QVERIFY(!annotationManager()->hasSelection());
+
+    // The second of two quick drags arrives as a double click
+    start = device(QPointF(150, 300));
+    mouse(QEvent::MouseButtonDblClick, start, Qt::LeftButton, Qt::LeftButton);
+    mouse(QEvent::MouseMove, start + QPoint(40, 0), Qt::NoButton, Qt::LeftButton);
+    mouse(QEvent::MouseButtonRelease, start + QPoint(40, 0), Qt::LeftButton, Qt::NoButton);
+    moved = device(QPointF(150, 300)) - start;
+    QVERIFY2((moved - QPoint(40, 0)).manhattanLength() <= 2, qPrintable(QString("%1, %2").arg(moved.x()).arg(moved.y())));
+    QCOMPARE(controller()->getDocument(), document);
+
+    // Markups selected before Pan stay selected, but their points can't be dragged
+    annotationManager()->selectAnnotation(lineReference(), true);
+    drag(QPointF(200, 300), QPointF(230, 330), Qt::NoModifier);
+    drag(QPointF(150, 300), QPointF(170, 340), Qt::NoModifier);
+    QCOMPARE(controller()->getDocument(), document);
+    QVERIFY(annotationManager()->isAnnotationSelected(lineReference()));
+
+    // The right button opens no menu of the markup
+    start = device(QPointF(150, 300));
+    mouse(QEvent::MouseButtonPress, start, Qt::RightButton, Qt::RightButton);
+    mouse(QEvent::MouseButtonRelease, start, Qt::RightButton, Qt::NoButton);
+    QVERIFY(!QApplication::activePopupWidget());
+
+    // Select works with the markups again
+    selectAction->trigger();
+    QVERIFY(selectAction->isChecked());
+    QVERIFY(!panAction->isChecked());
+    annotationManager()->clearSelection();
+    click(QPointF(150, 300));
+    QVERIFY(annotationManager()->isAnnotationSelected(lineReference()));
+    drag(QPointF(200, 300), QPointF(230, 330), Qt::ControlModifier);
+    QTRY_VERIFY(controller()->getDocument() != document);
+    QVERIFY(isNear(lines().front().p2(), QPointF(230, 330)));
+}
+
+void CadDraftingTest::panKeyboard()
+{
+    const pdf::PDFDocument* document = controller()->getDocument();
+    QAction* panAction = command("actionHandTool");
+
+    // A markup under the cursor is not deleted by the Delete key in Pan
+    move(QPointF(150, 300));
+    panAction->trigger();
+    key(Qt::Key_Delete);
+    QCOMPARE(controller()->getDocument(), document);
+    QCOMPARE(lines().size(), size_t(1));
+
+    // The arrows do not nudge the selection
+    annotationManager()->selectAnnotation(lineReference(), true);
+    key(Qt::Key_Left);
+    key(Qt::Key_Down);
+    QCOMPARE(controller()->getDocument(), document);
+
+    // The selection can be still deleted
+    key(Qt::Key_Delete);
+    QTRY_COMPARE(lines().size(), size_t(0));
+    QVERIFY(panAction->isChecked());
+
+    // Esc returns to Select
+    key(Qt::Key_Escape);
+    QVERIFY(!panAction->isChecked());
+    QVERIFY(command("actionSelectTool")->isChecked());
+
+    // P typed on the page, Enter repeats the last command, which is not Pan
+    command("actionCreateStraightLine")->trigger();
+    panAction->trigger();
+    QVERIFY(panAction->isChecked());
+    key(Qt::Key_Return);
+    QTRY_VERIFY(command("actionCreateStraightLine")->isChecked());
+    QVERIFY(!panAction->isChecked());
+    key(Qt::Key_Escape);
+    keys("P");
+    key(Qt::Key_Return);
+    QTRY_VERIFY(panAction->isChecked());
+}
+
+void CadDraftingTest::panStaysActive()
+{
+    QAction* panAction = command("actionHandTool");
+    panAction->trigger();
+    QVERIFY(panAction->isChecked());
+
+    // The second click on the button does not end the mode
+    panAction->trigger();
+    QVERIFY(panAction->isChecked());
+    QVERIFY(controller()->getToolManager()->isPanActive());
+
+    // Changes of the document, undo and redo keep it (a drag would move a markup otherwise)
+    annotationManager()->selectAnnotation(lineReference(), true);
+    key(Qt::Key_Delete);
+    QTRY_COMPARE(lines().size(), size_t(0));
+    QVERIFY(controller()->getToolManager()->isPanActive());
+    command("actionUndo")->trigger();
+    QTRY_COMPARE(lines().size(), size_t(1));
+    QVERIFY(controller()->getToolManager()->isPanActive());
+    QVERIFY(panAction->isChecked());
+
+    // Another tool ends it
+    command("actionCreateStraightLine")->trigger();
+    QVERIFY(!controller()->getToolManager()->isPanActive());
+    QVERIFY(!panAction->isChecked());
+    key(Qt::Key_Escape);
+    QVERIFY(command("actionSelectTool")->isChecked());
+}
+
+void CadDraftingTest::panContinuesAfterZoomBox()
+{
+    QAction* panAction = command("actionHandTool");
+    QAction* zoomBoxAction = command("actionZoomBox");
+    QAction* selectAction = command("actionSelectTool");
+
+    // Zoom Box started in Pan returns to Pan, also when it is cancelled
+    panAction->trigger();
+    zoomBoxAction->trigger();
+    QVERIFY(zoomBoxAction->isChecked());
+    QVERIFY(!panAction->isChecked());
+    widget()->getDrawWidgetProxy()->zoomToPageRectangle(0, QRectF(0, 0, 600, 500));
+    move(QPointF(60, 200));
+    drag(QPointF(60, 200), QPointF(360, 400), Qt::NoModifier);
+    QTRY_VERIFY(panAction->isChecked());
+    QVERIFY(!zoomBoxAction->isChecked());
+    zoomBoxAction->trigger();
+    key(Qt::Key_Escape);
+    QVERIFY(panAction->isChecked());
+
+    // Select and other tools started from Zoom Box do not
+    zoomBoxAction->trigger();
+    selectAction->trigger();
+    QVERIFY(selectAction->isChecked());
+    QVERIFY(!panAction->isChecked());
+    panAction->trigger();
+    zoomBoxAction->trigger();
+    command("actionCreateStraightLine")->trigger();
+    QVERIFY(command("actionCreateStraightLine")->isChecked());
+    QVERIFY(!panAction->isChecked());
+    key(Qt::Key_Escape);
+    QVERIFY(selectAction->isChecked());
+
+    // Find started in Pan returns to Pan
+    panAction->trigger();
+    controller()->getToolManager()->getFindTextTool()->setActive(true);
+    QVERIFY(!panAction->isChecked());
+    controller()->getToolManager()->getFindTextTool()->setActive(false);
+    QVERIFY(panAction->isChecked());
+    selectAction->trigger();
+
+    // Zoom Box started in Select returns to Select
+    zoomBoxAction->trigger();
+    key(Qt::Key_Escape);
+    QVERIFY(selectAction->isChecked());
+}
+
+void CadDraftingTest::slipOfMouseChangesNothing()
+{
+    const pdf::PDFDocument* document = controller()->getDocument();
+
+    // The end point of the line: a click with a slip of the mouse does not change the line
+    annotationManager()->selectAnnotation(lineReference(), true);
+    QPoint start = device(QPointF(200, 300));
+    mouse(QEvent::MouseButtonPress, start, Qt::LeftButton, Qt::LeftButton);
+    mouse(QEvent::MouseMove, start + QPoint(2, 1), Qt::NoButton, Qt::LeftButton);
+    mouse(QEvent::MouseMove, start + QPoint(4, 3), Qt::NoButton, Qt::LeftButton);
+    mouse(QEvent::MouseButtonRelease, start + QPoint(4, 3), Qt::LeftButton, Qt::NoButton);
+    QCOMPARE(controller()->getDocument(), document);
+
+    // A handle of the frame of the rectangle
+    annotationManager()->selectAnnotation(squareReference(), true);
+    start = device(QPointF(430, 350));
+    mouse(QEvent::MouseMove, start, Qt::NoButton, Qt::NoButton);
+    QCOMPARE(page()->cursor().shape(), Qt::SizeBDiagCursor);
+    mouse(QEvent::MouseButtonPress, start, Qt::LeftButton, Qt::LeftButton);
+    mouse(QEvent::MouseMove, start + QPoint(4, -3), Qt::NoButton, Qt::LeftButton);
+    mouse(QEvent::MouseButtonRelease, start + QPoint(4, -3), Qt::LeftButton, Qt::NoButton);
+    QCOMPARE(controller()->getDocument(), document);
+
+    // The whole markup
+    start = device(QPointF(390, 300));
+    mouse(QEvent::MouseButtonPress, start, Qt::LeftButton, Qt::LeftButton);
+    mouse(QEvent::MouseMove, start + QPoint(4, 3), Qt::NoButton, Qt::LeftButton);
+    mouse(QEvent::MouseButtonRelease, start + QPoint(4, 3), Qt::LeftButton, Qt::NoButton);
+    QCOMPARE(controller()->getDocument(), document);
+
+    // A real drag changes the point, also when it ends near to its original place
+    // (Ctrl switches the snapping off)
+    annotationManager()->selectAnnotation(lineReference(), true);
+    start = device(QPointF(200, 300));
+    const QPoint end = start + QPoint(4, 0);
+    QWidget* target = page();
+    mouse(QEvent::MouseButtonPress, start, Qt::LeftButton, Qt::LeftButton);
+    mouse(QEvent::MouseMove, start + QPoint(40, 0), Qt::NoButton, Qt::LeftButton);
+    QMouseEvent back(QEvent::MouseMove, end, target->mapToGlobal(end), Qt::NoButton, Qt::LeftButton, Qt::ControlModifier);
+    QCoreApplication::sendEvent(target, &back);
+    mouse(QEvent::MouseButtonRelease, end, Qt::LeftButton, Qt::NoButton);
+    QTRY_VERIFY(controller()->getDocument() != document);
+    QVERIFY(lines().front().p2().x() > 200.5);
+    QVERIFY(lines().front().p2().x() < 210.0);
 }
 
 QTEST_MAIN(CadDraftingTest)

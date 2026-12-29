@@ -341,7 +341,6 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     m_ribbon(nullptr),
     m_developerGroup(nullptr),
     m_zoomSlider(nullptr),
-    m_handToolAction(nullptr),
     m_measureShortcutAction(nullptr),
     m_navigationPaneAction(nullptr),
     m_collapseRibbonAction(nullptr),
@@ -667,6 +666,22 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     zoomBoxAction->setToolTip(tr("Zoom Box (Z): drag a rectangle around a detail to zoom into it"));
     addAction(zoomBoxAction);
     m_actionManager->setAction(PDFActionManager::ToolZoomBox, zoomBoxAction);
+    // The name of the Pan action is stored in the shortcuts, toolbars and profiles of the users
+    m_panToolAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("hand-tool")), tr("&Pan"), this);
+    m_panToolAction->setObjectName("actionHandTool");
+    m_panToolAction->setCheckable(true);
+    m_panToolAction->setToolTip(tr("Pan (H): drag the sheet to move around. Markups, form fields and links do not react to the mouse, "
+                                   "so nothing can be selected or moved by accident. Esc or Select ends it."));
+    addAction(m_panToolAction);
+    m_actionManager->setAction(PDFActionManager::ToolPan, m_panToolAction);
+    m_selectToolAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-select")), tr("&Select"), this);
+    m_selectToolAction->setObjectName("actionSelectTool");
+    m_selectToolAction->setCheckable(true);
+    m_selectToolAction->setChecked(true);
+    m_selectToolAction->setToolTip(tr("Select (Esc): click a markup to select it, drag it to move it, hold Shift and drag a box to select several. "
+                                      "A click also fills form fields and follows links. Use Pan to look around without moving anything."));
+    connect(m_selectToolAction, &QAction::triggered, this, &PDFEditorMainWindow::onSelectToolTriggered);
+    m_actionManager->addAdditionalAction(m_selectToolAction);
     QAction* previousViewAction = new QAction(PDFEditorMainWindowHelper::getIcon(QStringLiteral("ribbon-view-previous")), tr("&Previous View"), this);
     previousViewAction->setObjectName("actionPreviousView");
     previousViewAction->setToolTip(tr("Previous View (Alt+Left): go back to the place shown before you followed a link, a bookmark or a search result, picked another sheet or zoomed into a detail"));
@@ -769,8 +784,8 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
 
     if (pdf::PDFToolManager* toolManager = m_programController->getToolManager())
     {
-        connect(toolManager, &pdf::PDFToolManager::activeToolChanged, this, &PDFEditorMainWindow::updateHandToolAction);
-        updateHandToolAction();
+        connect(toolManager, &pdf::PDFToolManager::activeToolChanged, this, &PDFEditorMainWindow::updateSelectToolAction);
+        updateSelectToolAction();
     }
     setFocusProxy(m_programController->getPdfWidget());
 
@@ -1140,6 +1155,8 @@ void PDFEditorMainWindow::createClassicToolbar(QToolButton* insertStickyNoteButt
     ui->mainToolBar->addSeparator();
 
     // Tools
+    ui->mainToolBar->addAction(m_selectToolAction);
+    ui->mainToolBar->addAction(m_panToolAction);
     ui->mainToolBar->addAction(ui->actionSelectText);
     ui->mainToolBar->addAction(ui->actionSelectTable);
     ui->mainToolBar->addAction(ui->actionCreateTextHighlight);
@@ -1230,16 +1247,6 @@ void PDFEditorMainWindow::createRibbon()
     m_ribbon->addPage("view", tr("View"));
     m_ribbon->addPage("advanced", tr("Advanced"));
     m_ribbon->addPage("help", tr("Help"));
-
-    // Hand: the state without an active tool
-    m_handToolAction = new QAction(Helper::getIcon(QStringLiteral("ribbon-select")), tr("&Select (Hand)"), this);
-    m_handToolAction->setObjectName("actionHandTool");
-    m_handToolAction->setCheckable(true);
-    m_handToolAction->setChecked(true);
-    m_handToolAction->setToolTip(tr("Select: click a markup to select it, hold Shift and drag a box to select several, drag the sheet to pan. "
-                                    "A click also fills form fields and follows links. Esc ends a tool and returns here."));
-    connect(m_handToolAction, &QAction::triggered, this, &PDFEditorMainWindow::onHandToolTriggered);
-    m_actionManager->addAdditionalAction(m_handToolAction);
 
     m_navigationPaneAction = new QAction(Helper::getIcon(QStringLiteral("ribbon-navigation-pane")), tr("&Navigation Pane"), this);
     m_navigationPaneAction->setObjectName("actionNavigationPane");
@@ -1456,7 +1463,7 @@ void PDFEditorMainWindow::createRibbon()
     m_ribbon->getGroup("forms", "field", tr("Field"));
 
     group = m_ribbon->getGroup("forms", "fill", tr("Fill In"));
-    group->addLargeAction(m_handToolAction, tr("Fill Form"));
+    group->addLargeAction(m_selectToolAction, tr("Fill Form"));
     group->addLargeAction(ui->actionCreateTypewriter, tr("Text"));
 
     group = m_ribbon->getGroup("forms", "finish", tr("Finish"));
@@ -1621,11 +1628,12 @@ void PDFEditorMainWindow::createHomeTab()
     group->addActionList(Size::Small, { ui->actionSave, ui->actionSave_As, ui->actionSaveFlattenedCopy }, false);
     group->addSmallAction(ui->actionPrint);
 
-    // Select is the state without a tool, as the pick cursor of a CAD program
+    // Select is the state without a tool, as the pick cursor of a CAD program. Pan
+    // only moves the sheet, nothing on it can be picked.
     group = m_ribbon->getGroup("home", "select", tr("Select"));
-    group->addLargeAction(m_handToolAction, tr("Select"));
-    group->addSmallAction(ui->actionSelectText, tr("Select Text"));
-    group->addSmallAction(ui->actionScreenshot, tr("Snapshot"));
+    group->addLargeAction(m_selectToolAction, tr("Select"));
+    group->addSmallAction(m_panToolAction, tr("Pan"));
+    group->addActionList(Size::Small, { ui->actionSelectText, ui->actionScreenshot });
     group->addSmallAction(m_actionManager->getAction(PDFActionManager::ToolZoomBox));
 
     // The scale comes before the measuring: a sheet without a scale measures nothing
@@ -1739,7 +1747,7 @@ void PDFEditorMainWindow::setRibbonShortcuts()
     ui->actionPageLayoutTwoColumns->setShortcut(QKeySequence());
     ui->actionFirstPageOnRightSide->setShortcut(QKeySequence());
 
-    m_handToolAction->setShortcut(QKeySequence(Qt::Key_H));
+    m_panToolAction->setShortcut(QKeySequence(Qt::Key_H));
     ui->actionSelectText->setShortcut(QKeySequence(Qt::Key_V));
     m_measureShortcutAction->setShortcut(QKeySequence(Qt::Key_D));
 
@@ -1953,15 +1961,15 @@ void PDFEditorMainWindow::updateZoomSlider()
     }
 }
 
-void PDFEditorMainWindow::updateHandToolAction()
+void PDFEditorMainWindow::updateSelectToolAction()
 {
-    if (!m_handToolAction)
+    if (!m_selectToolAction)
     {
         return;
     }
 
     pdf::PDFToolManager* toolManager = m_programController->getToolManager();
-    m_handToolAction->setChecked(!toolManager || !toolManager->getActiveTool());
+    m_selectToolAction->setChecked(!toolManager || !toolManager->getActiveTool());
 }
 
 void PDFEditorMainWindow::makeTabsOfStackedPanels()
@@ -2004,15 +2012,15 @@ void PDFEditorMainWindow::onActiveToolChanged()
     }
 }
 
-void PDFEditorMainWindow::onHandToolTriggered()
+void PDFEditorMainWindow::onSelectToolTriggered()
 {
     if (pdf::PDFToolManager* toolManager = m_programController->getToolManager())
     {
         toolManager->setActiveTool(nullptr);
     }
 
-    // Hand is the state without an active tool, it cannot be unchecked by clicking
-    updateHandToolAction();
+    // Select is the state without an active tool, it cannot be unchecked by clicking
+    updateSelectToolAction();
 }
 
 bool PDFEditorMainWindow::isClassicLayoutEnabled()
