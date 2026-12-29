@@ -4196,12 +4196,16 @@ void PDFPageContentProcessor::drawText(const PDFRealizedFontPointer& font, const
                         const PDFGlyphOutline& glyphOutline = *item.glyph;
 
                         QTransform textRenderingMatrix = adjustMatrix * textMatrix;
+                        if (item.glyphScale != 1.0)
+                        {
+                            textRenderingMatrix = QTransform::fromScale(item.glyphScale, 1.0) * textRenderingMatrix;
+                        }
                         QTransform toDeviceSpaceTransform = textRenderingMatrix * m_graphicState.getCurrentTransformationMatrix();
 
                         PDFTextCharacterInfo info;
                         info.character = item.character;
                         info.isVerticalWritingSystem = !isHorizontalWritingSystem;
-                        info.advance = item.advance;
+                        info.advance = item.advance / item.glyphScale; // Matrix contains the scale of the glyph
                         info.fontSize = fontSize;
                         info.outline = &glyphOutline;
                         info.matrix = toDeviceSpaceTransform;

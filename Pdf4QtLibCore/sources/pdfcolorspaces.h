@@ -524,6 +524,13 @@ public:
     /// \param softMask Soft mask
     static QImage createAlphaMask(const PDFImageData& softMask);
 
+    /// Returns the image with the alpha of the mask (in the premultiplied format). Both images
+    /// must have the same size.
+    /// \param image Opaque image in the format QImage::Format_RGBA8888
+    /// \param alphaMask Alpha mask \sa createAlphaMask
+    /// \param matteColor Matte color, with which the colors of the image have been blended (invalid color - no matte)
+    static QImage applyAlphaMask(const QImage& image, const QImage& alphaMask, const QColor& matteColor);
+
     /// Returns true, if samples of the image are bytes, which can be converted to colors
     /// directly by \p fillRGBBuffer8 (8 bits per component, default decode array, all rows present)
     /// \param imageData Image data

@@ -144,6 +144,11 @@ struct TextSequenceItem
     QChar character;
     PDFReal advance = 0;
     CID cid = 0;
+
+    /// Horizontal scale of the outline of the glyph. Glyph of a substituted font, which is
+    /// wider than the glyph of the original font, is narrowed, so it does not cover the
+    /// next characters.
+    PDFReal glyphScale = 1.0;
 };
 
 struct TextSequence

@@ -52,7 +52,10 @@ private slots:
     void dotsAreNotLines();
     void missingGlyphs();
     void widthsOfSubstitutedFonts();
+    void narrowedGlyphsOfSubstitutedFonts();
     void imageOpacity();
+    void softMaskOfOtherSize();
+    void softMaskWithMatte();
     void shadingPatternBoundingBox();
     void longClippingText();
     void indexedImageDecode();
@@ -406,6 +409,60 @@ void PageDrawingTest::widthsOfSubstitutedFonts()
         QCOMPARE(columns.size(), size_t(3));
         QVERIFY2(qAbs(columns[1].first - columns[0].first - 60) <= 1, qPrintable(QString::number(columns[1].first - columns[0].first)));
         QVERIFY2(qAbs(columns[2].first - columns[0].first - 120) <= 1, qPrintable(QString::number(columns[2].first - columns[0].first)));
+    }
+}
+
+void PageDrawingTest::narrowedGlyphsOfSubstitutedFonts()
+{
+    // Glyphs of the substituted font are wider than the characters of the document,
+    // they are narrowed, so they do not cover each other
+    const QByteArray resources = "<< /Font << /F1 << /Type /Font /Subtype /TrueType /BaseFont /SomeUnknownFont /FirstChar 72 /LastChar 72 /Widths [300] /Encoding /WinAnsiEncoding "
+                                 "/FontDescriptor << /Type /FontDescriptor /FontName /SomeUnknownFont /Flags 32 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 >> >> >> >>";
+    const pdf::PDFDocument document = createDocument("BT /F1 100 Tf 10 50 Td (HHH) Tj ET", resources);
+
+    for (const Mode mode : MODES)
+    {
+        const std::vector<std::pair<int, int>> columns = getInkColumns(draw(document, mode));
+        QCOMPARE(columns.size(), size_t(3));
+        QVERIFY2(qAbs(columns[1].first - columns[0].first - 30) <= 1, qPrintable(QString::number(columns[1].first - columns[0].first)));
+        QVERIFY2(columns[2].second <= 100, qPrintable(QString::number(columns[2].second)));
+    }
+}
+
+void PageDrawingTest::softMaskOfOtherSize()
+{
+    // White image with an almost transparent soft mask, which has more pixels than the image.
+    // It stays white on the white paper (the colors overflowed and the edges of such images
+    // were black), on the black background it is dark gray.
+    const QByteArray mask = "<< /Type /XObject /Subtype /Image /Width 12 /Height 12 /BitsPerComponent 8 /ColorSpace /DeviceGray >>";
+    const QByteArray image = "<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /BitsPerComponent 8 /ColorSpace /DeviceGray /SMask @0 >>";
+    const std::vector<Stream> streams = { Stream{ mask, QByteArray(144, char(0x20)) }, Stream{ image, QByteArray(64, char(0xFF)) } };
+    const pdf::PDFDocument document = createDocument("0 g 100 0 100 200 re f q 80 0 0 80 10 10 cm /I1 Do Q q 80 0 0 80 110 10 cm /I1 Do Q", "<< /XObject << /I1 @1 >> >>", streams);
+
+    for (const Mode mode : MODES)
+    {
+        const QImage result = draw(document, mode);
+        const QString text = QString("mode %1: %2 %3").arg(int(mode)).arg(getGray(result, 50, 50)).arg(getGray(result, 150, 50));
+        QVERIFY2(getGray(result, 50, 50) >= 253, qPrintable(text));
+        QVERIFY2(qAbs(getGray(result, 150, 50) - 32) <= 3, qPrintable(text));
+    }
+}
+
+void PageDrawingTest::softMaskWithMatte()
+{
+    // Colors of the image are already blended with the black matte color, they are not
+    // multiplied by the alpha once more
+    const QByteArray mask = "<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /BitsPerComponent 8 /ColorSpace /DeviceGray /Matte [0] >>";
+    const QByteArray image = "<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /BitsPerComponent 8 /ColorSpace /DeviceGray /SMask @0 >>";
+    const std::vector<Stream> streams = { Stream{ mask, QByteArray(64, char(0x80)) }, Stream{ image, QByteArray(64, char(0x80)) } };
+    const pdf::PDFDocument document = createDocument("0 g 100 0 100 200 re f q 80 0 0 80 10 10 cm /I1 Do Q q 80 0 0 80 110 10 cm /I1 Do Q", "<< /XObject << /I1 @1 >> >>", streams);
+
+    for (const Mode mode : MODES)
+    {
+        const QImage result = draw(document, mode);
+        const QString text = QString("mode %1: %2 %3").arg(int(mode)).arg(getGray(result, 50, 50)).arg(getGray(result, 150, 50));
+        QVERIFY2(getGray(result, 50, 50) >= 252, qPrintable(text));
+        QVERIFY2(qAbs(getGray(result, 150, 50) - 128) <= 3, qPrintable(text));
     }
 }
 

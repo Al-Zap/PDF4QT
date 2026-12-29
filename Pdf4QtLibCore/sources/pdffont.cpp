@@ -1764,6 +1764,12 @@ void PDFRealizedFontImpl::fillTextSequence(const QByteArray& byteArray, TextSequ
                     const PDFReal advance = m_isEmbedded || glyphWidth <= 0.0 ? glyph.advance
                                                                               : glyphWidth * m_pixelSize * FONT_WIDTH_MULTIPLIER;
                     textSequence.items.emplace_back(&glyph.outline, font->getUnicode(cid), advance, cid);
+
+                    // Small differences (rounded widths) are ignored
+                    if (!m_isEmbedded && advance > 0.0 && glyph.advance > advance * 1.02)
+                    {
+                        textSequence.items.back().glyphScale = advance / glyph.advance;
+                    }
                 }
                 else
                 {

@@ -470,8 +470,13 @@ QImage PDFAbstractColorSpace::getImage(const PDFImageData& imageData,
 
             case PDFImageData::MaskingType::SoftMask:
             {
-                const bool hasMatte = !softMask.getMatte().empty();
-                QImage image = createImage(imageData, hasMatte ? QImage::Format_RGBA8888_Premultiplied : QImage::Format_RGBA8888);
+                QColor matteColor;
+                if (!softMask.getMatte().empty() && softMask.getMatte().size() == getColorComponentCount())
+                {
+                    matteColor = getColor(convertToColor(softMask.getMatte()), cms, intent, reporter, false);
+                }
+
+                QImage image = createImage(imageData, QImage::Format_RGBA8888);
                 image.fill(QColor(Qt::white));
 
                 unsigned int componentCount = imageData.getComponents();
@@ -587,9 +592,7 @@ QImage PDFAbstractColorSpace::getImage(const PDFImageData& imageData,
                     alphaMask = alphaMask.scaled(targetSize);
                 }
 
-                image.setAlphaChannel(alphaMask);
-
-                return image;
+                return applyAlphaMask(image, alphaMask, matteColor);
             }
 
             case PDFImageData::MaskingType::ColorKeyMasking:
@@ -791,6 +794,57 @@ QImage PDFAbstractColorSpace::createImage(const PDFImageData& imageData, QImage:
     }
 
     return image;
+}
+
+QImage PDFAbstractColorSpace::applyAlphaMask(const QImage& image, const QImage& alphaMask, const QColor& matteColor)
+{
+    Q_ASSERT(image.format() == QImage::Format_RGBA8888);
+    Q_ASSERT(alphaMask.format() == QImage::Format_Alpha8);
+    Q_ASSERT(image.size() == alphaMask.size());
+
+    // QImage::setAlphaChannel is not used, because it only replaces the alpha of an image, which
+    // has been scaled to the size of the mask. The colors are not multiplied by the alpha then,
+    // they overflow, when they are drawn, and the soft edges are black.
+    QImage result(image.size(), QImage::Format_RGBA8888_Premultiplied);
+    if (result.isNull())
+    {
+        throw PDFException(PDFTranslationContext::tr("Can't decode the image."));
+    }
+
+    const bool hasMatte = matteColor.isValid();
+    const std::array<int, 3> matte = { matteColor.red(), matteColor.green(), matteColor.blue() };
+    const int width = image.width();
+
+    // Rounded division by 255, the same as in qPremultiply
+    auto divideBy255 = [](int value) { return (value + (value >> 8) + 0x80) >> 8; };
+
+    for (int row = 0, height = image.height(); row < height; ++row)
+    {
+        const uchar* sourceLine = image.constScanLine(row);
+        const uchar* alphaLine = alphaMask.constScanLine(row);
+        uchar* targetLine = result.scanLine(row);
+
+        for (int column = 0; column < width; ++column, sourceLine += 4, targetLine += 4)
+        {
+            const int alpha = alphaLine[column];
+            for (int component = 0; component < 3; ++component)
+            {
+                if (hasMatte)
+                {
+                    // Colors are already blended with the matte color: c' = m + alpha * (c - m)
+                    const int value = sourceLine[component] - divideBy255(matte[component] * (255 - alpha));
+                    targetLine[component] = static_cast<uchar>(qBound(0, value, alpha));
+                }
+                else
+                {
+                    targetLine[component] = static_cast<uchar>(divideBy255(sourceLine[component] * alpha));
+                }
+            }
+            targetLine[3] = static_cast<uchar>(alpha);
+        }
+    }
+
+    return result;
 }
 
 QImage PDFAbstractColorSpace::createAlphaMask(const PDFImageData& softMask)
@@ -2478,8 +2532,13 @@ QImage PDFIndexedColorSpace::getImage(const PDFImageData& imageData,
 
             case PDFImageData::MaskingType::SoftMask:
             {
-                const bool hasMatte = !softMask.getMatte().empty();
-                QImage image = createImage(imageData, hasMatte ? QImage::Format_RGBA8888_Premultiplied : QImage::Format_RGBA8888);
+                QColor matteColor;
+                if (!softMask.getMatte().empty() && softMask.getMatte().size() == getColorComponentCount())
+                {
+                    matteColor = getColor(convertToColor(softMask.getMatte()), cms, intent, reporter, false);
+                }
+
+                QImage image = createImage(imageData, QImage::Format_RGBA8888);
 
                 unsigned int componentCount = imageData.getComponents();
                 PDFBitReader reader(&imageData.getData(), imageData.getBitsPerComponent());
@@ -2531,9 +2590,7 @@ QImage PDFIndexedColorSpace::getImage(const PDFImageData& imageData,
                     alphaMask = alphaMask.scaled(targetSize);
                 }
 
-                image.setAlphaChannel(alphaMask);
-
-                return image;
+                return applyAlphaMask(image, alphaMask, matteColor);
             }
 
             case PDFImageData::MaskingType::ColorKeyMasking:

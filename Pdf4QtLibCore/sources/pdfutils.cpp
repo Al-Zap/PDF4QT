@@ -505,6 +505,14 @@ PDFClosedIntervalSet PDFClosedIntervalSet::parse(PDFInteger first, PDFInteger la
                 break;
             }
 
+            // A page out of the document would be read by the caller, and a huge
+            // range would exhaust the memory, when it is unfolded.
+            if (lower < first || upper > last)
+            {
+                *errorMessage = PDFTranslationContext::tr("Page %1 doesn't exist, the document has %2 pages.").arg(lower < first || lower > last ? lower : last + 1).arg(last);
+                break;
+            }
+
             result.addInterval(lower, upper);
         }
         else
@@ -515,6 +523,12 @@ PDFClosedIntervalSet PDFClosedIntervalSet::parse(PDFInteger first, PDFInteger la
             if (!ok)
             {
                 *errorMessage = PDFTranslationContext::tr("Can't convert '%1' to a number.").arg(part);
+                break;
+            }
+
+            if (value < first || value > last)
+            {
+                *errorMessage = PDFTranslationContext::tr("Page %1 doesn't exist, the document has %2 pages.").arg(value).arg(last);
                 break;
             }
 
