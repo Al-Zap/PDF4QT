@@ -125,6 +125,7 @@
 #include <QFile>
 #include <QMimeData>
 
+#include <algorithm>
 #include <atomic>
 #include <numeric>
 
@@ -552,6 +553,14 @@ PDFProgramController::PDFProgramController(QObject* parent) :
     m_fullscreenWidget(nullptr)
 {
     connect(&m_fileWatcher, &QFileSystemWatcher::fileChanged, this, &PDFProgramController::onFileChanged);
+
+    m_fileCheckTimer.setSingleShot(true);
+    m_fileCheckTimer.setInterval(FILE_CHECK_INTERVAL);
+    connect(&m_fileCheckTimer, &QTimer::timeout, this, [this]()
+    {
+        const QString fileName = m_fileInfo.absoluteFilePath;
+        onFileChanged(fileName);
+    });
 }
 
 PDFProgramController::~PDFProgramController()
@@ -1853,7 +1862,17 @@ bool PDFProgramController::saveDocumentTo(const QString& fileName)
 
 bool PDFProgramController::hasUnsavedChanges() const
 {
-    return m_undoRedoManager && !m_undoRedoManager->isCurrentSaved();
+    return (m_undoRedoManager && !m_undoRedoManager->isCurrentSaved()) || hasUnwrittenPluginChanges();
+}
+
+bool PDFProgramController::hasUnwrittenPluginChanges() const
+{
+    if (!m_pdfDocument || m_isPluginChangesDiscarded)
+    {
+        return false;
+    }
+
+    return std::any_of(m_loadedPlugins.cbegin(), m_loadedPlugins.cend(), [](const auto& plugin) { return plugin.second->hasUnwrittenChanges(); });
 }
 
 bool PDFProgramController::isFileChangedOnDisk() const
@@ -2089,6 +2108,17 @@ void PDFProgramController::onRecoveryTimerTimeout()
     // The user can be typing a text into an editor of a tool now, it stays open
     commitPendingFormChanges();
 
+    if (m_recoveryFuture.isFinished() && m_recoveryFuture.resultCount() > 0)
+    {
+        if (!m_recoveryFuture.result())
+        {
+            // The last copy was not written (full disk, file locked by an antivirus
+            // program), so the changes are not in any copy and it is written again
+            m_recoveryRevision = m_documentRevision - 1;
+        }
+        m_recoveryFuture = QFuture<bool>();
+    }
+
     if (m_undoRedoManager->isCurrentSaved() ||
         m_recoveryRevision == m_documentRevision)
     {
@@ -2115,6 +2145,7 @@ void PDFProgramController::removeRecoveryCopy(const QString& fileName)
 {
     // Recovery copy can be being written just now
     m_recoveryFuture.waitForFinished();
+    m_recoveryFuture = QFuture<bool>();
     m_recoveryManager.releaseRecoveryCopy(fileName);
     m_recoveryRevision = m_documentRevision;
 }
@@ -2295,15 +2326,22 @@ void PDFProgramController::offerRecoveryOfPreviousSession()
                       .arg(QDir::toNativeSeparators(item.originalFileName), QLocale::system().toString(item.time, QLocale::ShortFormat));
     }
 
-    if (items.size() > 1)
-    {
-        message += QString("\n\n") + tr("Recovered copies of %1 other documents are offered, when you open them.").arg(items.size() - 1);
-    }
-
-    // Other copies are offered, when their documents are opened (as the message says)
+    // Other copies are offered, when their documents are opened (as the message says).
+    // A document, which doesn't exist anymore, can't be opened, so its copy is
+    // offered at the next start.
+    size_t otherDocumentCount = 0;
     for (size_t i = 1; i < items.size(); ++i)
     {
-        m_recoveryManager.setOffered(items[i].originalFileName);
+        if (QFileInfo::exists(items[i].originalFileName))
+        {
+            m_recoveryManager.setOffered(items[i].originalFileName);
+            ++otherDocumentCount;
+        }
+    }
+
+    if (otherDocumentCount > 0)
+    {
+        message += QString("\n\n") + tr("Recovered copies of %1 other documents are offered, when you open them.").arg(otherDocumentCount);
     }
 
     QMessageBox messageBox(QMessageBox::Question, tr("Recover Unsaved Changes"), message, QMessageBox::NoButton, m_mainWindow);
@@ -2382,7 +2420,7 @@ bool PDFProgramController::askForSaveDocumentBeforeClose()
 
     commitPendingChanges();
 
-    if (m_undoRedoManager && !m_undoRedoManager->isCurrentSaved())
+    if (hasUnsavedChanges())
     {
         // The name of the document tells apart the documents of several tabs
         const QString documentName = m_fileInfo.fileName.isEmpty() ? tr("this document") : QStringLiteral("\"%1\"").arg(m_fileInfo.fileName);
@@ -2395,8 +2433,18 @@ bool PDFProgramController::askForSaveDocumentBeforeClose()
         {
             case QMessageBox::Save:
             {
+                // The user has just agreed with saving, so the changes held by the plugins
+                // (the edited page content) are written without another question
+                for (const auto& plugin : m_loadedPlugins)
+                {
+                    if (plugin.second->hasUnwrittenChanges() && !plugin.second->writeUnwrittenChanges())
+                    {
+                        return false;
+                    }
+                }
+
                 performSave();
-                return m_undoRedoManager->isCurrentSaved();
+                return !hasUnsavedChanges();
             }
 
             case QMessageBox::Discard:
@@ -4208,12 +4256,22 @@ void PDFProgramController::onFileChanged(const QString& fileName)
 
     if (!autoRefreshDocumentAction || // We do not have action
         !autoRefreshDocumentAction->isChecked() || // Auto refresh is not enabled
-        m_fileInfo.originalFileName != fileName) // File is different
+        !isSameFile(m_fileInfo.originalFileName, fileName)) // File is different
     {
         return;
     }
 
-    if (m_undoRedoManager && !m_undoRedoManager->isCurrentSaved())
+    // Many programs (also AutoCAD) replace the file: they delete it and write a new
+    // one, or rename the new one over it. The watcher forgets such file, so it must be
+    // watched again. The new file may not be there yet, then it is checked again later.
+    updateFileWatcher();
+    if (m_fileWatcher.files().isEmpty())
+    {
+        scheduleFileCheck();
+        return;
+    }
+
+    if (hasUnsavedChanges())
     {
         // If document is modified, we do not reload it
         return;
@@ -4223,13 +4281,20 @@ void PDFProgramController::onFileChanged(const QString& fileName)
     {
         // Dialogs (print, compare, ...) work with the current document, it must not
         // be replaced (and destroyed) under them. The file is checked again later.
-        QTimer::singleShot(1000, this, [this, fileName]() { onFileChanged(fileName); });
+        m_fileCheckTimer.start();
         return;
     }
 
     QFile file(fileName);
-    if (file.open(QFile::ReadOnly))
+    if (!file.open(QFile::ReadOnly))
     {
+        // The other program can still have the file locked
+        scheduleFileCheck();
+        return;
+    }
+    else
+    {
+        m_fileCheckCount = 0;
         QByteArray data = file.readAll();
         file.close();
 
@@ -4258,9 +4323,21 @@ void PDFProgramController::onFileChanged(const QString& fileName)
                 pdf::PDFModifiedDocument modifiedDocument(std::move(pointer), m_optionalContentActivity, pdf::PDFModifiedDocument::ModificationFlags(pdf::PDFModifiedDocument::Reset | pdf::PDFModifiedDocument::PreserveView));
                 onDocumentModified(std::move(modifiedDocument));
                 m_undoRedoManager->setIsCurrentSaved();
-                updateFileInfo(fileName);
+
+                // The watcher reports the absolute path, the document keeps its name
+                const QString originalFileName = m_fileInfo.originalFileName;
+                updateFileInfo(originalFileName);
             }
         }
+    }
+}
+
+void PDFProgramController::scheduleFileCheck()
+{
+    if (m_fileCheckCount < MAX_FILE_CHECK_COUNT)
+    {
+        ++m_fileCheckCount;
+        m_fileCheckTimer.start();
     }
 }
 
@@ -4284,6 +4361,8 @@ void PDFProgramController::updateFileInfo(const QString& fileName)
     m_fileInfo.lastReadTime = fileInfo.lastRead();
     m_fileInfo.absoluteFilePath = fileInfo.absoluteFilePath();
 
+    m_fileCheckTimer.stop();
+    m_fileCheckCount = 0;
     updateFileWatcher(false);
 }
 
@@ -4300,8 +4379,14 @@ void PDFProgramController::updateFileWatcher(bool forceDisable)
 
     if (oldFiles != newFiles)
     {
-        m_fileWatcher.removePaths(oldFiles);
-        m_fileWatcher.addPaths(newFiles);
+        if (!oldFiles.isEmpty())
+        {
+            m_fileWatcher.removePaths(oldFiles);
+        }
+        if (!newFiles.isEmpty())
+        {
+            m_fileWatcher.addPaths(newFiles);
+        }
     }
 }
 
@@ -4350,6 +4435,9 @@ void PDFProgramController::discardChanges()
     {
         m_undoRedoManager->setIsCurrentSaved(true);
     }
+
+    // Changes held by the plugins are dropped, when the document is replaced
+    m_isPluginChangesDiscarded = true;
 }
 
 bool PDFProgramController::checkOutputFile(const QString& fileName, bool isReplaceConfirmed, QWidget* parent) const
@@ -4386,7 +4474,7 @@ bool PDFProgramController::openDocumentFromPlugin(const QString& fileName)
 
 bool PDFProgramController::isDocumentModified() const
 {
-    return m_pdfDocument && m_undoRedoManager && !m_undoRedoManager->isCurrentSaved();
+    return m_pdfDocument && hasUnsavedChanges();
 }
 
 void PDFProgramController::openDocument(const QString& fileName)
@@ -4728,6 +4816,11 @@ void PDFProgramController::setDocument(pdf::PDFModifiedDocument document, std::v
     for (const auto& plugin : m_loadedPlugins)
     {
         plugin.second->setDocument(document);
+    }
+    if (document.hasReset())
+    {
+        // The plugins have dropped their changes
+        m_isPluginChangesDiscarded = false;
     }
 
     if (m_pdfDocument && document.hasReset() && !document.hasPreserveView())

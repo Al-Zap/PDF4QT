@@ -30,6 +30,7 @@
 
 #include <QApplication>
 #include <QCommandLineParser>
+#include <QFileInfo>
 
 int main(int argc, char *argv[])
 {
@@ -101,7 +102,7 @@ int main(int argc, char *argv[])
     QStringList arguments = parser.positionalArguments();
     if (arguments.size() > 0)
     {
-        mainWindow.getProgramController()->openDocument(arguments.front());
+        mainWindow.getProgramController()->openDocument(QFileInfo(arguments.front()).absoluteFilePath());
     }
 
     return application.exec();

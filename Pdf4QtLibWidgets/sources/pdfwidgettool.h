@@ -359,6 +359,7 @@ private:
     void onActionCopyText();
     void onActionSelectAll();
     void onActionDeselect();
+    void onTextLayoutChanged();
     void setSelection(pdf::PDFTextSelection&& textSelection);
 
     struct SelectionInfo
@@ -373,6 +374,9 @@ private:
     pdf::PDFTextSelection m_textSelection;
     SelectionInfo m_selectionInfo;
     bool m_isCursorOverText;
+
+    /// All text is selected, when the text of the pages is ready
+    bool m_isSelectAllRequested = false;
 };
 
 /// Tool to magnify specific area in the drawing widget

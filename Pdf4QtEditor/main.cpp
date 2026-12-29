@@ -33,6 +33,7 @@
 #include <QSettings>
 #include <QApplication>
 #include <QCommandLineParser>
+#include <QFileInfo>
 
 #include "pdfdbgheap.h"
 
@@ -111,7 +112,7 @@ int main(int argc, char *argv[])
     const QStringList arguments = parser.positionalArguments();
     for (const QString& fileName : arguments)
     {
-        mainWindow.openDocument(fileName);
+        mainWindow.openDocument(QFileInfo(fileName).absoluteFilePath());
     }
 
     // Once a day, a newer daily build is offered (only in builds of the CI)

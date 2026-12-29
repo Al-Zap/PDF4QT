@@ -554,7 +554,9 @@ public:
     /// \param fileName File name, to which will be the document saved
     QStringList getSaveWarnings(const QString& fileName) const;
 
-    /// Returns true, if the document has changes, which are not saved
+    /// Returns true, if the document has changes, which are not saved. Changes held
+    /// by a plugin (edited page content), which are not written into the document yet,
+    /// are unsaved changes too.
     bool hasUnsavedChanges() const;
     void performSaveAs();
     void performSaveFlattenedCopy();
@@ -741,6 +743,10 @@ private:
     void updateFileInfo(const QString& fileName);
     void updateFileWatcher(bool forceDisable = false);
 
+    /// Checks the file of the document again after a while (it is just being replaced
+    /// by another program), but not forever
+    void scheduleFileCheck();
+
     enum SettingFlag
     {
         NoSettings          = 0x0000,   ///< No feature
@@ -815,6 +821,9 @@ private:
     /// \returns False, if the saving of the document should be cancelled
     bool askForWriteUnwrittenChanges();
 
+    /// Returns true, if a plugin holds changes, which are not written into the document
+    bool hasUnwrittenPluginChanges() const;
+
     /// Writes recovery copy of the document, if it has unsaved changes,
     /// which are not yet in the recovery copy
     void onRecoveryTimerTimeout();
@@ -875,6 +884,15 @@ private:
 
     PDFFileInfo m_fileInfo;
     QFileSystemWatcher m_fileWatcher;
+
+    /// Repeated check of a file, which is being replaced by another program [ms]
+    static constexpr int FILE_CHECK_INTERVAL = 1000;
+
+    /// The replaced file is waited for at most 5 minutes
+    static constexpr int MAX_FILE_CHECK_COUNT = 300;
+
+    QTimer m_fileCheckTimer;
+    int m_fileCheckCount = 0;
     pdf::PDFCertificateStore m_certificateStore;
     std::vector<pdf::PDFSignatureVerificationResult> m_signatures;
 
@@ -883,6 +901,9 @@ private:
 
     /// Opened file was damaged, some of its content can be missing in the document
     bool m_isOpenedFileRepaired = false;
+
+    /// The user doesn't want to keep the changes held by the plugins, the document will be replaced
+    bool m_isPluginChangesDiscarded = false;
 
     /// User has confirmed, that the signatures will not be valid in the saved file
     bool m_isSignatureLossConfirmed = false;

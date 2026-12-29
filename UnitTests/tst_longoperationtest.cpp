@@ -37,6 +37,7 @@
 
 #include <QtTest>
 #include <QAction>
+#include <QCheckBox>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
@@ -70,6 +71,11 @@ private slots:
     void findShowAllResults();
     void findDrawingText();
     void advancedFindListsResults();
+    void advancedFindClearsHighlights();
+    void advancedFindRepeatsSearchAfterEdit();
+    void findWholeWordsWithSymbols();
+    void findWordDividedBySoftHyphen();
+    void selectAllBeforeIndexing();
     void redactCancelled();
     void redactProgress();
     void compareMemoryBudget();
@@ -79,7 +85,7 @@ private:
     using Entries = std::vector<std::pair<QByteArray, PDFObject>>;
 
     static PDFObject createDictionary(Entries entries);
-    static PDFObjectReference addPage(PDFDocumentBuilder* builder, QRectF mediaBox, QByteArray content);
+    static PDFObjectReference addPage(PDFDocumentBuilder* builder, QRectF mediaBox, QByteArray content, PDFObject encoding = PDFObject::createName("WinAnsiEncoding"));
 
     /// Six pages, "TYPE A" on the pages 1, 3 and 4 (zero based 0, 2, 3), "TYPE B" on the others,
     /// \p lastPageText replaces the text of the last page, if it is not empty
@@ -96,6 +102,7 @@ struct LongOperationFixture
     QMainWindow window;
     PDFWidget* widget = nullptr;
     PDFToolManager* toolManager = nullptr;
+    QAction* selectAllAction = nullptr;
 
     explicit LongOperationFixture(PDFDocument documentToShow) :
         document(std::move(documentToShow))
@@ -111,6 +118,7 @@ struct LongOperationFixture
         actions.selectTextToolAction = new QAction(&window);
         actions.selectTableToolAction = new QAction(&window);
         actions.selectAllAction = new QAction(&window);
+        selectAllAction = actions.selectAllAction;
         actions.deselectAction = new QAction(&window);
         actions.copyTextAction = new QAction(&window);
         actions.magnifierAction = new QAction(&window);
@@ -144,12 +152,12 @@ PDFObject LongOperationTest::createDictionary(Entries entries)
     return PDFObject::createDictionary(std::move(dictionary));
 }
 
-PDFObjectReference LongOperationTest::addPage(PDFDocumentBuilder* builder, QRectF mediaBox, QByteArray content)
+PDFObjectReference LongOperationTest::addPage(PDFDocumentBuilder* builder, QRectF mediaBox, QByteArray content, PDFObject encoding)
 {
     PDFObjectReference font = builder->addObject(createDictionary({ { "Type", PDFObject::createName("Font") },
                                                                     { "Subtype", PDFObject::createName("Type1") },
                                                                     { "BaseFont", PDFObject::createName("Helvetica") },
-                                                                    { "Encoding", PDFObject::createName("WinAnsiEncoding") } }));
+                                                                    { "Encoding", std::move(encoding) } }));
 
     PDFDictionaryBuilder streamDictionary;
     streamDictionary.addEntry(PDFInplaceOrMemoryString("Length"), PDFObject::createInteger(content.size()));
@@ -601,6 +609,171 @@ void LongOperationTest::advancedFindListsResults()
 
     findWidget.selectResult(2);
     QTRY_VERIFY(std::find(fixture.currentPages().cbegin(), fixture.currentPages().cend(), PDFInteger(3)) != fixture.currentPages().cend());
+}
+
+void LongOperationTest::advancedFindClearsHighlights()
+{
+    LongOperationFixture fixture(createDocument());
+
+    pdfviewer::PDFAdvancedFindWidget findWidget(fixture.proxy(), nullptr);
+    findWidget.setDocument(PDFModifiedDocument(&fixture.document, nullptr));
+    findWidget.show();
+
+    // Color of the found text in the view, the text has a yellow or a blue background
+    auto hasHighlight = [&fixture]()
+    {
+        const QImage image = fixture.widget->getDrawWidget()->getWidget()->grab().toImage();
+        for (int y = 0; y < image.height(); ++y)
+        {
+            for (int x = 0; x < image.width(); ++x)
+            {
+                const QColor color = image.pixelColor(x, y);
+                if (color.hsvSaturation() > 40 && color.value() > 100)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    QTest::qWait(300);
+    QVERIFY(!hasHighlight());
+
+    findWidget.search("TYPE A", false, false);
+    QTRY_COMPARE_WITH_TIMEOUT(findWidget.getResultCount(), size_t(3), 20000);
+    QTRY_VERIFY_WITH_TIMEOUT(hasHighlight(), 10000);
+
+    QPushButton* clearButton = findWidget.findChild<QPushButton*>("clearButton");
+    QVERIFY(clearButton);
+    clearButton->click();
+    QCOMPARE(findWidget.getResultCount(), size_t(0));
+    QTRY_VERIFY_WITH_TIMEOUT(!hasHighlight(), 5000);
+}
+
+void LongOperationTest::advancedFindRepeatsSearchAfterEdit()
+{
+    LongOperationFixture fixture(createDocument());
+
+    pdfviewer::PDFAdvancedFindWidget findWidget(fixture.proxy(), nullptr);
+    findWidget.setDocument(PDFModifiedDocument(&fixture.document, nullptr));
+    findWidget.show();
+
+    findWidget.search("TYPE A", false, false);
+    QTRY_COMPARE_WITH_TIMEOUT(findWidget.getResultCount(), size_t(3), 20000);
+    fixture.proxy()->goToPage(4);
+    QTRY_VERIFY(!fixture.currentPages().empty() && fixture.currentPages().front() == 4);
+
+    // The text of the last page is edited, the results are found again and the view stays
+    PDFDocument editedDocument = createDocument("TYPE A NEW");
+    const PDFModifiedDocument modification(&editedDocument, nullptr, PDFModifiedDocument::PageContents);
+    fixture.setDocument(modification);
+    findWidget.setDocument(modification);
+    QTRY_COMPARE_WITH_TIMEOUT(findWidget.getResultCount(), size_t(4), 20000);
+    QCOMPARE(fixture.currentPages().front(), PDFInteger(4));
+
+    // Another document has no results of the old one, and the panel does not say, that nothing was found
+    PDFDocument otherDocument = createDocument();
+    const PDFModifiedDocument opened(&otherDocument, nullptr);
+    fixture.setDocument(opened);
+    findWidget.setDocument(opened);
+    QCOMPARE(findWidget.getResultCount(), size_t(0));
+    QTabWidget* tabWidget = findWidget.findChild<QTabWidget*>("tabWidget");
+    QVERIFY(tabWidget);
+    for (int i = 0; i < tabWidget->count(); ++i)
+    {
+        QVERIFY2(!tabWidget->tabText(i).contains("(0)"), qPrintable(tabWidget->tabText(i)));
+    }
+
+    // A search started before the edit is finished after it
+    findWidget.search("TYPE A", false, false);
+    fixture.setDocument(modification);
+    findWidget.setDocument(modification);
+    QTRY_COMPARE_WITH_TIMEOUT(findWidget.getResultCount(), size_t(4), 20000);
+
+    // Documents of this function are destroyed before the fixture
+    fixture.setDocument(PDFModifiedDocument(&fixture.document, nullptr));
+    findWidget.setDocument(PDFModifiedDocument(&fixture.document, nullptr));
+}
+
+void LongOperationTest::findWholeWordsWithSymbols()
+{
+    // Wire sizes, existing equipment and heights start or end with a symbol
+    LongOperationFixture fixture(createDocument("#10 AWG #100 \\(E\\) POLE 30' A30"));
+
+    pdfviewer::PDFAdvancedFindWidget findWidget(fixture.proxy(), nullptr);
+    findWidget.setDocument(PDFModifiedDocument(&fixture.document, nullptr));
+    findWidget.show();
+
+    const QList<std::pair<QString, size_t>> phrases = { { "#10", 1 }, { "(E)", 1 }, { "30'", 1 }, { "POLE", 1 }, { "TYP", 0 }, { "TYPE", 5 } };
+    for (const auto& phrase : phrases)
+    {
+        findWidget.search(phrase.first, true, true);
+        QTRY_VERIFY_WITH_TIMEOUT(fixture.proxy()->getTextLayoutCompiler()->isTextLayoutReady(), 20000);
+        QVERIFY2(findWidget.getResultCount() == phrase.second, qPrintable(QString("%1: %2").arg(phrase.first).arg(findWidget.getResultCount())));
+    }
+
+    // Find has the same rule
+    PDFFindTextTool* findTool = fixture.toolManager->getFindTextTool();
+    fixture.toolManager->setActiveTool(findTool);
+    QLineEdit* findTextEdit = fixture.window.findChild<QLineEdit*>("findTextEdit");
+    QVERIFY(findTextEdit);
+    for (QCheckBox* checkBox : findTextEdit->window()->findChildren<QCheckBox*>())
+    {
+        checkBox->setChecked(true);
+    }
+    QTest::keyClicks(findTextEdit, "#10");
+    QTRY_COMPARE_WITH_TIMEOUT(findTool->getPhrase(), QString("#10"), 5000);
+    QTRY_COMPARE_WITH_TIMEOUT(findTool->getResultCount(), size_t(1), 20000);
+    fixture.toolManager->setActiveTool(nullptr);
+}
+
+void LongOperationTest::findWordDividedBySoftHyphen()
+{
+    // Character 1 is the soft hyphen, the word continues on the next line
+    PDFObjectFactory encoding;
+    encoding.beginDictionary();
+    encoding.beginDictionaryItem("Type");
+    encoding << WrapName("Encoding");
+    encoding.endDictionaryItem();
+    encoding.beginDictionaryItem("BaseEncoding");
+    encoding << WrapName("WinAnsiEncoding");
+    encoding.endDictionaryItem();
+    encoding.beginDictionaryItem("Differences");
+    encoding.beginArray();
+    encoding << PDFInteger(1);
+    encoding << WrapName("sfthyphen");
+    encoding.endArray();
+    encoding.endDictionaryItem();
+    encoding.endDictionary();
+
+    PDFDocumentBuilder builder;
+    addPage(&builder, QRectF(0, 0, 612, 792), "BT /F1 24 Tf 100 600 Td (CON\\001) Tj 0 -28 Td (CRETE) Tj ET\n", encoding.takeObject());
+    LongOperationFixture fixture(builder.build());
+
+    PDFFindTextTool* findTool = fixture.toolManager->getFindTextTool();
+    fixture.toolManager->setActiveTool(findTool);
+    QLineEdit* findTextEdit = fixture.window.findChild<QLineEdit*>("findTextEdit");
+    QVERIFY(findTextEdit);
+    QTest::keyClicks(findTextEdit, "concrete");
+    QTRY_COMPARE_WITH_TIMEOUT(findTool->getResultCount(), size_t(1), 20000);
+    fixture.toolManager->setActiveTool(nullptr);
+}
+
+void LongOperationTest::selectAllBeforeIndexing()
+{
+    LongOperationFixture fixture(createDocument());
+    PDFSelectTextTool* selectTool = fixture.toolManager->getSelectTextTool();
+    QVERIFY(selectTool);
+
+    fixture.toolManager->setActiveTool(selectTool);
+    QVERIFY(!fixture.proxy()->getTextLayoutCompiler()->isTextLayoutReady());
+
+    // The text is not read yet, all text is selected, when it is
+    fixture.selectAllAction->trigger();
+    QTRY_VERIFY_WITH_TIMEOUT(!selectTool->getSelectedText().isEmpty(), 20000);
+    QCOMPARE(selectTool->getSelectedText().count("TYPE"), qsizetype(6));
+
+    fixture.toolManager->setActiveTool(nullptr);
 }
 
 void LongOperationTest::redactCancelled()
