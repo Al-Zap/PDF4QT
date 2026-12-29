@@ -25,6 +25,7 @@
 
 #include "pdfdrawspacecontroller.h"
 
+#include <QApplication>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
@@ -333,7 +334,7 @@ void LightingShapeTool::mouseReleaseEvent(QWidget* widget, QMouseEvent* event)
     m_leftButtonPressed = false;
 
     QPointF pagePoint;
-    const pdf::PDFInteger pageIndex = getProxy()->getPageUnderPoint(event->pos(), &pagePoint);
+    pdf::PDFInteger pageIndex = getProxy()->getPageUnderPoint(event->pos(), &pagePoint);
 
     if (m_dragging)
     {
@@ -353,6 +354,9 @@ void LightingShapeTool::mouseReleaseEvent(QWidget* widget, QMouseEvent* event)
         return;
     }
 
+    // A click places the point, where the button was pressed
+    pagePoint = m_pressPagePoint;
+    pageIndex = m_pressPageIndex;
     if (pageIndex == -1)
     {
         return;
@@ -376,13 +380,16 @@ void LightingShapeTool::mouseMoveEvent(QWidget* widget, QMouseEvent* event)
     event->accept();
     updateAngleLock(event->modifiers());
 
-    if (m_leftButtonPressed && !m_dragging && (event->pos() - m_pressPosition).manhattanLength() > DRAG_THRESHOLD)
+    // A quick click often moves the mouse a little, the point must not get lost
+    const bool isBox = m_mode == Mode::Area && m_points.isEmpty();
+    const int threshold = isBox ? DRAG_THRESHOLD : qMax(QApplication::startDragDistance(), CLICK_DRAG_THRESHOLD);
+    if (m_leftButtonPressed && !m_dragging && (event->pos() - m_pressPosition).manhattanLength() > threshold)
     {
         m_dragging = true;
     }
 
     // A drag pans the view, except the box of an area
-    if (m_dragging && !(m_mode == Mode::Area && m_points.isEmpty()))
+    if (m_dragging && !isBox)
     {
         const QPoint difference = event->pos() - m_pressPosition;
         getProxy()->scrollByPixels(difference);

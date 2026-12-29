@@ -116,6 +116,9 @@ private slots:
     void tinySampleOnDenseSheet();
     void fixtureTags();
     void similarSearchSameTag();
+    void similarSearchUntaggedSampleFirst();
+    void countedSymbols();
+    void typesOfOtherTabs();
     void realDocumentBenchmark();
 
 private:
@@ -146,9 +149,10 @@ private:
     /// Sheet 1224 x 792 pt with dots of two fixture types told apart only by their
     /// tags A and B (with light levels of a smaller font over the tags), one dot A
     /// is partially covered by a short bar
-    static std::shared_ptr<const PDFDocument> createTaggedSheet();
+    static std::shared_ptr<const PDFDocument> createTaggedSheet(bool withUntaggedDot = false);
     static std::vector<QPointF> getTaggedPositions(QChar tag);
     static QPointF getCoveredTaggedPosition() { return QPointF(1000, 600); }
+    static QPointF getUntaggedPosition() { return QPointF(1050, 400); }
 };
 
 /// Cancellation of a test
@@ -2625,7 +2629,7 @@ std::vector<QPointF> FixtureCountTest::getTaggedPositions(QChar tag)
     return { QPointF(200, 450), QPointF(500, 350), QPointF(850, 600), QPointF(900, 200) };
 }
 
-std::shared_ptr<const PDFDocument> FixtureCountTest::createTaggedSheet()
+std::shared_ptr<const PDFDocument> FixtureCountTest::createTaggedSheet(bool withUntaggedDot)
 {
     QBuffer buffer;
     buffer.open(QIODevice::WriteOnly);
@@ -2653,7 +2657,10 @@ std::shared_ptr<const PDFDocument> FixtureCountTest::createTaggedSheet()
             // Tag right of the dot, a light level of the grid over it
             painter.setPen(Qt::black);
             painter.setFont(tagFont);
-            painter.drawText(center + QPointF(6, 3), tag);
+            if (!tag.isEmpty())
+            {
+                painter.drawText(center + QPointF(6, 3), tag);
+            }
             painter.setFont(valueFont);
             painter.drawText(center + QPointF(2, 5), "2.5");
             painter.drawText(center + QPointF(10, 1), "1.7");
@@ -2666,6 +2673,11 @@ std::shared_ptr<const PDFDocument> FixtureCountTest::createTaggedSheet()
         for (const QPointF& position : getTaggedPositions('B'))
         {
             drawDot(position, "B");
+        }
+
+        if (withUntaggedDot)
+        {
+            drawDot(getUntaggedPosition(), QString());
         }
 
         // Dot A partially covered by a short bar (smaller than the symbol, so it is not removed)
@@ -2779,6 +2791,99 @@ void FixtureCountTest::similarSearchSameTag()
     QVERIFY(result.isSampleValid);
     QCOMPARE(result.invalidSampleCount, 1);
     QCOMPARE(result.pages[0].centers.size(), truthA.size());
+}
+
+void FixtureCountTest::similarSearchUntaggedSampleFirst()
+{
+    // The first sample is a dot, whose rectangle finds no tag, the second one is a dot
+    // with the tag B: the dots with the tag B belong to the group B, not to the group
+    // of the sample drawn first
+    const std::shared_ptr<const PDFDocument> document = createTaggedSheet(true);
+    QVERIFY(document);
+
+    FixtureSimilarSearch::Job job;
+    job.document = document;
+    job.samplePageIndex = 0;
+    job.sampleRect = QRectF(getUntaggedPosition() - QPointF(5, 5), QSizeF(10, 10));
+    const std::vector<QPointF> truthB = getTaggedPositions('B');
+    job.additionalSampleRects = { QRectF(truthB.front() - QPointF(5, 5), QSizeF(10, 10)) };
+    job.pageIndices = { 0 };
+    job.features = pdf::PDFRenderer::getDefaultFeatures();
+    job.features.setFlag(pdf::PDFRenderer::DisplayAnnotations, false);
+
+    const FixtureSimilarSearch::Result result = FixtureSimilarSearch::run(job, nullptr, FixtureSimilarSearch::ProgressCallback());
+    QCOMPARE(result.groupTags, std::vector<QString>({ QString(), QString("B") }));
+    QCOMPARE(result.pages.size(), size_t(1));
+
+    const FixtureSimilarSearch::PageResult& pageResult = result.pages[0];
+    QCOMPARE(pageResult.groups.size(), pageResult.centers.size());
+    int countB = 0;
+    for (size_t i = 0; i < pageResult.centers.size(); ++i)
+    {
+        const bool isB = std::any_of(truthB.cbegin(), truthB.cend(), [&](const QPointF& point) { return QLineF(point, pageResult.centers[i]).length() < 3.0; });
+        QCOMPARE(pageResult.groups[i], isB ? 1 : 0);
+        countB += isB ? 1 : 0;
+    }
+    QCOMPARE(countB, int(truthB.size()));
+}
+
+void FixtureCountTest::countedSymbols()
+{
+    const FixtureType type = FixtureType::createDefaultType(0);
+    PDFDocumentBuilder builder;
+    const PDFObjectReference page = builder.appendPage(QRectF(0, 0, 600, 500));
+    FixtureCountEditor::createMarker(&builder, page, QPointF(102, 100), 12.0, type);
+    FixtureCountEditor::createMarker(&builder, page, QPointF(300, 101), 12.0, type);
+    FixtureCountEditor::createMarker(&builder, page, QPointF(300, 99), 12.0, type);
+    FixtureCountEditor::createMarker(&builder, page, QPointF(408, 100), 12.0, type);
+    FixtureCountEditor::createMarker(&builder, page, QPointF(411, 100), 12.0, type);
+    const PDFDocument document = builder.build();
+    const FixtureCountData data = FixtureCountData::scan(&document);
+    QCOMPARE(data.getMarkers().size(), size_t(5));
+
+    // One marker counts one fixture: the fixture 20 points from a counted one was
+    // skipped, when the sample rectangle was drawn loosely
+    QCOMPARE(data.findCountedSymbols(0, { QPointF(100, 100), QPointF(120, 100), QPointF(200, 100) }, 30.0), std::vector<bool>({ true, false, false }));
+
+    // Two markers on one symbol (a pole and its head) do not count the neighbour
+    QCOMPARE(data.findCountedSymbols(0, { QPointF(320, 100), QPointF(300, 100) }, 30.0), std::vector<bool>({ false, true }));
+
+    // Two fixtures counted by inaccurate clicks have a marker each
+    QCOMPARE(data.findCountedSymbols(0, { QPointF(400, 100), QPointF(420, 100) }, 15.0), std::vector<bool>({ true, true }));
+
+    // Another page, no symbols
+    QCOMPARE(data.findCountedSymbols(1, { QPointF(100, 100) }, 30.0), std::vector<bool>({ false }));
+    QVERIFY(data.findCountedSymbols(0, { }, 30.0).empty());
+}
+
+void FixtureCountTest::typesOfOtherTabs()
+{
+    auto createType = [](const char* name)
+    {
+        FixtureType type = FixtureType::createDefaultType(0);
+        type.name = QString::fromLatin1(name);
+        return type;
+    };
+    auto getNames = [](const FixtureTypes& types)
+    {
+        QStringList names;
+        for (const FixtureType& type : types)
+        {
+            names << type.name;
+        }
+        return names;
+    };
+
+    // Both tabs have loaded A and B, the other tab has added C, this tab adds D
+    QCOMPARE(getNames(FixtureType::mergeStoredTypes({ createType("A"), createType("B"), createType("D") }, { createType("A"), createType("B"), createType("C") }, { "A", "B" })),
+             QStringList({ "A", "B", "D", "C" }));
+
+    // This tab removes B (or renames it to E), the type C of the other tab stays
+    QCOMPARE(getNames(FixtureType::mergeStoredTypes({ createType("A"), createType("E") }, { createType("A"), createType("B"), createType("C") }, { "A", "B" })),
+             QStringList({ "A", "E", "C" }));
+
+    // The same type added in both tabs is stored once
+    QCOMPARE(getNames(FixtureType::mergeStoredTypes({ createType("A"), createType("C") }, { createType("A"), createType("C") }, { "A" })), QStringList({ "A", "C" }));
 }
 
 void FixtureCountTest::realDocumentBenchmark()

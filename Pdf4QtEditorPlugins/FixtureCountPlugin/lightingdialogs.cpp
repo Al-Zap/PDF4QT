@@ -368,7 +368,8 @@ LightingCriteria LightingCodeCheckDialog::getCriteria() const
     criteria.unit = m_unit;
     for (size_t i = 0; i < m_limitSpinBoxes.size(); ++i)
     {
-        criteria.limits[i] = m_limitSpinBoxes[i]->value();
+        const pdf::PDFReal value = m_limitSpinBoxes[i]->value();
+        criteria.limits[i] = (value > 0.0 && qAbs(value - m_exactLimits[i]) < 0.00501) ? m_exactLimits[i] : value;
     }
     if (m_presetComboBox->currentData().toInt() >= 0)
     {
@@ -453,6 +454,7 @@ void LightingCodeCheckDialog::setCriteria(const LightingCriteria& criteria)
             limit = LightingCodeCheck::convertIlluminance(limit, unit, m_unit);
             m_limitSpinBoxes[i]->setSuffix(QStringLiteral(" ") + m_unit);
         }
+        m_exactLimits[i] = limit;
         m_limitSpinBoxes[i]->setValue(limit);
     }
     m_updating = false;
@@ -615,7 +617,9 @@ void LightingCodeCheckDialog::onUnitChanged()
         area.maximum = LightingCodeCheck::convertIlluminance(area.maximum, m_unit, unit);
         area.minimum = LightingCodeCheck::convertIlluminance(area.minimum, m_unit, unit);
         area.unit = unit;
-        area.decimals = unit == QLatin1String("lx") ? 0 : qMax(area.decimals, 1);
+
+        // Two decimals of the converted footcandles (2.5 lx are 0.23 fc, not 0.2 fc)
+        area.decimals = unit == QLatin1String("lx") ? 0 : 2;
     }
 
     m_unit = unit;

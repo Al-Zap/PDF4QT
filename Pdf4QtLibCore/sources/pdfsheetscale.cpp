@@ -865,7 +865,10 @@ PDFSheetScale::Notes PDFSheetScale::findScaleBars(const std::vector<Word>& words
 {
     Notes notes;
 
-    static const QRegularExpression integerExpression(QStringLiteral("^\\d{1,5}$"));
+    // Numbers of the bar, also with foot marks (0 30' 60')
+    static const QRegularExpression integerExpression(QStringLiteral("^(\\d{1,5})(['\\x{2019}\\x{2032}]?)$"));
+    auto getValue = [](const Word* word) { return integerExpression.match(word->text).captured(1).toDouble(); };
+    auto hasFootMark = [](const Word* word) { return !integerExpression.match(word->text).captured(2).isEmpty(); };
     std::vector<const Word*> numbers;
     for (const Word& word : words)
     {
@@ -879,7 +882,7 @@ PDFSheetScale::Notes PDFSheetScale::findScaleBars(const std::vector<Word>& words
 
     for (const Word* zero : numbers)
     {
-        if (zero->text != QLatin1String("0"))
+        if (integerExpression.match(zero->text).captured(1) != QLatin1String("0"))
         {
             continue;
         }
@@ -904,7 +907,7 @@ PDFSheetScale::Notes PDFSheetScale::findScaleBars(const std::vector<Word>& words
                 break;
             }
 
-            const PDFReal value = word->text.toDouble();
+            const PDFReal value = getValue(word);
             if (value <= lastValue)
             {
                 break;
@@ -926,7 +929,7 @@ PDFSheetScale::Notes PDFSheetScale::findScaleBars(const std::vector<Word>& words
         for (const Word* word : bar)
         {
             const PDFReal distance = word->displayedRectangle.center().x() - origin.x();
-            sumVD += word->text.toDouble() * distance;
+            sumVD += getValue(word) * distance;
             sumDD += distance * distance;
         }
 
@@ -940,7 +943,7 @@ PDFSheetScale::Notes PDFSheetScale::findScaleBars(const std::vector<Word>& words
         for (const Word* word : bar)
         {
             const PDFReal distance = word->displayedRectangle.center().x() - origin.x();
-            isLinear = isLinear && qAbs(word->text.toDouble() - unitsPerPoint * distance) <= 0.03 * lastValue;
+            isLinear = isLinear && qAbs(getValue(word) - unitsPerPoint * distance) <= 0.03 * lastValue;
         }
 
         if (!isLinear)
@@ -963,6 +966,10 @@ PDFSheetScale::Notes PDFSheetScale::findScaleBars(const std::vector<Word>& words
         QByteArray unit;
         bool hasLabel = false;
         QString unitText;
+        if (std::any_of(bar.cbegin(), bar.cend(), hasFootMark))
+        {
+            unit = "ft";
+        }
         for (const Word& word : words)
         {
             if (!neighbourhood.intersects(word.displayedRectangle))

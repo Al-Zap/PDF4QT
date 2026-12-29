@@ -1327,6 +1327,22 @@ void LightingToolsTest::codeCheckCriteria()
 
     QCOMPARE(LightingCodeCheck::formatRequirement(LightingCriterion::MinimumAverage, 1.0, "fc"), QString("Avg at least 1.0 fc"));
     QCOMPARE(LightingCodeCheck::formatRequirement(LightingCriterion::MaximumMaximumToMinimum, 20.0, "fc"), QString("Max:Min at most 20.0:1"));
+
+    // Limits are not rounded (0.25 fc was written as 0.3 fc, 0.05 fc as 0.1 fc), a ratio
+    // slightly over the limit does not look equal to it
+    QCOMPARE(LightingCodeCheck::formatRequirement(LightingCriterion::MinimumMinimum, 0.25, "fc"), QString("Min at least 0.25 fc"));
+    QCOMPARE(LightingCodeCheck::formatRequirement(LightingCriterion::MaximumMaximum, 0.05, "fc"), QString("Max at most 0.05 fc"));
+    {
+        LightingCalcArea area;
+        area.average = 1.01;
+        area.maximum = 0.06;
+        area.minimum = 0.25;
+        LightingCriteria limits;
+        limits.setLimit(LightingCriterion::MaximumMaximum, 0.05);
+        limits.setLimit(LightingCriterion::MaximumAverageToMinimum, 4.0);
+        QCOMPARE(LightingCodeCheck::formatResult(LightingCodeCheck::check(area, limits), "fc"), QString("FAIL: Max 0.06 > 0.05 fc, Avg:Min 4.04:1 > 4.0:1"));
+        QCOMPARE(LightingCodeCheck::createTable({ area }, limits).rows[1].cells[2], QString("max 0.05"));
+    }
 }
 
 void LightingToolsTest::codeCheckSummaryTable()
@@ -1404,6 +1420,22 @@ void LightingToolsTest::codeCheckSummaryTable()
     QVERIFY(std::isnan(areas[0].averageToMinimum));
     QVERIFY(qAbs(areas[0].getAverageToMinimum() - 2.17 / 0.3) < 1e-9);
     QVERIFY(qAbs(areas[1].getMaximumToMinimum() - 5.9 / 0.3) < 1e-9);
+
+    // Ratios written the other way round (uniformity Min/Avg 0.2 is 5:1, which must not pass 4:1)
+    const FixtureScheduleTable inverted = {
+        { "Label", "Avg", "Max", "Min", "Min/Avg", "Min:Max", "Units" },
+        { "Lot", "1.0", "5.0", "0.2", "0.2", "0.04", "Fc" },
+        { "Drive", "1.0", "5.0", "0.0", "0.00", "0.00", "Fc" },
+    };
+    areas = LightingCodeCheck::readSummaryTable(inverted);
+    QCOMPARE(areas.size(), size_t(2));
+    QCOMPARE(areas[0].getAverageToMinimum(), 5.0);
+    QCOMPARE(areas[0].getMaximumToMinimum(), 25.0);
+    QVERIFY(std::isinf(areas[1].getAverageToMinimum()));
+    LightingCriteria uniformity;
+    uniformity.setLimit(LightingCriterion::MaximumAverageToMinimum, 4.0);
+    QCOMPARE(LightingCodeCheck::check(areas[0], uniformity).getStatus(), LightingCheckStatus::Fail);
+    QCOMPARE(LightingCodeCheck::check(areas[1], uniformity).getStatus(), LightingCheckStatus::Fail);
 
     // Label taken from the first other column, missing label
     const FixtureScheduleTable unlabeled = {
@@ -1691,6 +1723,8 @@ void LightingToolsTest::scheduleCheckColumnsAndKeys()
 
     QCOMPARE(FixtureScheduleCheck::parseQuantity("12 EA"), 12);
     QCOMPARE(FixtureScheduleCheck::parseQuantity("(4)"), 4);
+    QCOMPARE(FixtureScheduleCheck::parseQuantity("1,250 EA"), 1250);
+    QCOMPARE(FixtureScheduleCheck::parseQuantity("2, 100W"), 2);
     QCOMPARE(FixtureScheduleCheck::parseQuantity(""), -1);
     QCOMPARE(FixtureScheduleCheck::parseQuantity("-"), -1);
 
@@ -2229,6 +2263,20 @@ void LightingToolsTest::shapeToolPolygonAndPolyline()
     fixture.mouse(&tool, QEvent::MouseButtonPress, fixture.device(QPointF(250, 250)), Qt::RightButton);
     QCOMPARE(spy.count(), 1);
     QCOMPARE(spy.first().at(1).value<QPolygonF>().size(), qsizetype(2));
+
+    // A click moving the mouse a little is a click (its point was lost), it places the point,
+    // where the button was pressed
+    spy.clear();
+    for (const QPointF& point : { QPointF(50, 50), QPointF(150, 50) })
+    {
+        const QPoint press = fixture.device(point);
+        fixture.mouse(&tool, QEvent::MouseButtonPress, press);
+        fixture.mouse(&tool, QEvent::MouseMove, press + QPoint(4, 3));
+        fixture.mouse(&tool, QEvent::MouseButtonRelease, press + QPoint(4, 3));
+    }
+    QCOMPARE(tool.getPoints().size(), qsizetype(2));
+    QVERIFY(QLineF(tool.getPoints()[1], QPointF(150, 50)).length() < 2.0);
+    tool.cancelShape();
 
     // Right click without a shape is left to the context menu
     QMouseEvent rightPress(QEvent::MouseButtonPress, fixture.device(QPointF(50, 50)), fixture.widget.mapToGlobal(fixture.device(QPointF(50, 50))), Qt::RightButton, Qt::RightButton, Qt::NoModifier);
@@ -3138,8 +3186,21 @@ void LightingToolsTest::codeCheckDialog()
     QCOMPARE(areas->item(0, 6)->text(), QString("PASS"));
     QCOMPARE(dialog.getCriteria().unit, QString("lx"));
     dialog.findChild<QComboBox*>("unitComboBox")->setCurrentIndex(0);
-    QCOMPARE(areas->item(0, 1)->text(), QString("2.0"));
+    QCOMPARE(areas->item(0, 1)->text(), QString("2.00"));
     QVERIFY(qAbs(minMinimum->value() - 0.2) < 0.006);
+
+    // A value equal to the limit passes in both units (0.1 fc are 1.0764 lx, the target
+    // was rounded to 1.08 lx and the area failed)
+    minMinimum->setValue(0.1);
+    const QString statusInFootcandles = areas->item(1, 6)->text();
+    QVERIFY(!statusInFootcandles.contains("Min 0"));
+    dialog.findChild<QComboBox*>("unitComboBox")->setCurrentIndex(1);
+    QCOMPARE(minMinimum->value(), 1.08);
+    QCOMPARE(areas->item(1, 6)->text(), statusInFootcandles);
+    dialog.findChild<QComboBox*>("unitComboBox")->setCurrentIndex(0);
+    QCOMPARE(minMinimum->value(), 0.1);
+    QCOMPARE(areas->item(1, 6)->text(), statusInFootcandles);
+    presets->setCurrentIndex(presets->findData(0));
 
     // Edited values: the ratio of the table is replaced by the computed one
     areas->item(0, 3)->setText("0.4");
@@ -3165,7 +3226,7 @@ void LightingToolsTest::codeCheckDialog()
     QCOMPARE(dialog.getAreas()[1].label, QString("Area 3"));
 
     QVERIFY(dialog.getText().startsWith("LIGHTING CODE CHECK - IES RP-20 parking, basic (Min 0.2 fc, Max:Min 20:1)\n"));
-    QVERIFY(dialog.getText().contains("Lot B\t2.0\t6.0\t0.4\t5.0:1\t15.0:1\tPASS"));
+    QVERIFY(dialog.getText().contains("Lot B\t2.00\t6.00\t0.40\t5.0:1\t15.0:1\tPASS"));
 
     // No targets: nothing to place
     presets->setCurrentIndex(0);

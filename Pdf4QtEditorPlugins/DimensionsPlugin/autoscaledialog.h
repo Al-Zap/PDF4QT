@@ -67,6 +67,11 @@ public:
         QString errorMessage;       ///< OCR is not available, models are missing, error of the engine
     };
 
+    /// Returns true, if the sheet has no text, or only a few words - a date stamp, a digital
+    /// signature or a plot stamp on a sheet, whose letters are drawn as lines. The title
+    /// block of such a sheet is read by OCR.
+    static bool isTextMissing(const pdf::PDFTextLayout& textLayout);
+
     /// Reads the scales of the sheets without text by OCR (their letters are drawn as lines,
     /// as in plans printed into PDF by a printer driver, or they are scans). The title block
     /// areas of the sheets are recognized in a long operation with a progress and Cancel,
