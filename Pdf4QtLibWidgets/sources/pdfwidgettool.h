@@ -638,7 +638,7 @@ private:
 
 /// Tool for selection of table in document. Rows and columns
 /// are automatically detected and are modifiable by the user.
-class PDFSelectTableTool : public PDFWidgetTool
+class PDF4QTLIBWIDGETSSHARED_EXPORT PDFSelectTableTool : public PDFWidgetTool
 {
     Q_OBJECT
 

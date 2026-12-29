@@ -683,7 +683,7 @@ private:
 };
 
 
-class PDFFormAction : public PDFAction
+class PDF4QTLIBCORESHARED_EXPORT PDFFormAction : public PDFAction
 {
 public:
     enum FieldScope
@@ -768,7 +768,7 @@ private:
     SubmitFlags m_flags = None;
 };
 
-class PDFActionResetForm : public PDFFormAction
+class PDF4QTLIBCORESHARED_EXPORT PDFActionResetForm : public PDFFormAction
 {
 public:
     enum ResetFlag
