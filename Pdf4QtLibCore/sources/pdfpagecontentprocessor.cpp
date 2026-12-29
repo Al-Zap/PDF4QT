@@ -712,6 +712,28 @@ void PDFPageContentProcessor::performInterceptInstruction(Operator currentOperat
     Q_UNUSED(operatorAsText);
 }
 
+PDFInteger PDFPageContentProcessor::findInlineImageEnd(const QByteArray& content, const PDFLexicalAnalyzer& parser, PDFInteger position)
+{
+    auto isSeparator = [&content](PDFInteger index)
+    {
+        return index >= content.size() || PDFLexicalAnalyzer::isWhitespace(content[index]) || PDFLexicalAnalyzer::isDelimiter(content[index]);
+    };
+
+    const PDFInteger firstPosition = parser.findSubstring("EI", position);
+    for (PDFInteger current = firstPosition; current != -1; current = parser.findSubstring("EI", current + 1))
+    {
+        // The end mark of the ASCII filters can be directly before the operator
+        const bool isStart = current == position || PDFLexicalAnalyzer::isWhitespace(content[current - 1]) || content[current - 1] == '>';
+        if (isStart && isSeparator(current + 2))
+        {
+            return current;
+        }
+    }
+
+    // Damaged content, the letters are used as before
+    return firstPosition;
+}
+
 void PDFPageContentProcessor::processInlineImage(const QByteArray& content, PDFLexicalAnalyzer& parser)
 {
     // Strategy: We will try to find position of BI/ID/EI in the stream. If we can determine
@@ -719,7 +741,7 @@ void PDFPageContentProcessor::processInlineImage(const QByteArray& content, PDFL
     // from the inline image dictionary/image content stream and then process it like XObject.
     PDFInteger operatorBIPosition = parser.pos();
     PDFInteger operatorIDPosition = parser.findSubstring("ID", operatorBIPosition);
-    PDFInteger operatorEIPosition = parser.findSubstring("EI", operatorIDPosition);
+    PDFInteger operatorEIPosition = findInlineImageEnd(content, parser, operatorIDPosition);
 
     // According the PDF 1.7 specification, single white space characters is after ID, then the byte
     // immediately after it is interpreted as first byte of image data.
@@ -844,7 +866,7 @@ void PDFPageContentProcessor::processInlineImage(const QByteArray& content, PDFL
     }
 
     // We will once more find the "EI" operator, due to recomputed dataLength.
-    operatorEIPosition = parser.findSubstring("EI", startDataPosition + dataLength);
+    operatorEIPosition = findInlineImageEnd(content, parser, startDataPosition + dataLength);
     if (operatorEIPosition == -1)
     {
         throw PDFException(PDFTranslationContext::tr("Invalid inline image stream."));

@@ -917,6 +917,13 @@ private:
     /// the operator BI, and it is moved after the operator EI.
     void processInlineImage(const QByteArray& content, PDFLexicalAnalyzer& parser);
 
+    /// Returns position of the operator EI, or -1, if it is not found. The letters inside
+    /// of the binary data are skipped (the operator is separated from the data).
+    /// \param content Content
+    /// \param parser Parser of the content
+    /// \param position Position, where the search starts
+    static PDFInteger findInlineImageEnd(const QByteArray& content, const PDFLexicalAnalyzer& parser, PDFInteger position);
+
     /// Processes command of the content, which can refer to the content
     void processContentCommand(const QByteArray& command);
 
