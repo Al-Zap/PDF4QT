@@ -1728,14 +1728,15 @@ void DimensionsPlugin::onAutoScaleTriggered()
     pdf::PDFSheetScale::SheetScales sheetScales = pdf::PDFSheetScale::findSheetScales(m_document, *storage);
     const QStringList sheetNames = pdf::PDFMarkupsList::getSheetNames(m_document);
 
-    // Sheets without any text (letters drawn as lines by a printer driver, scans) are read by OCR
+    // Sheets without text (letters drawn as lines by a printer driver, scans) are read by OCR,
+    // also when a few words were added to them later (a date stamp, a digital signature)
     std::vector<pdf::PDFInteger> pagesWithoutText;
     std::vector<bool> hasText(sheetScales.size(), true);
     for (size_t i = 0; i < sheetScales.size(); ++i)
     {
         const pdf::PDFInteger pageIndex = pdf::PDFInteger(i);
-        hasText[i] = i < storage->getCount() && !storage->getTextLayout(pageIndex).getTextBlocks().empty();
-        if (!hasText[i] && !sheetScales[i].proposed && !getSingleRawViewportScale(pageIndex).isValid())
+        hasText[i] = i < storage->getCount() && !AutoScaleDialog::isTextMissing(storage->getTextLayout(pageIndex));
+        if (!hasText[i] && !sheetScales[i].proposed && !sheetScales[i].isNotToScale && !getSingleRawViewportScale(pageIndex).isValid())
         {
             pagesWithoutText.push_back(pageIndex);
         }
@@ -1751,11 +1752,11 @@ void DimensionsPlugin::onAutoScaleTriggered()
         }
         else if (!recognition.errorMessage.isEmpty())
         {
-            recognitionMessage = tr("%n sheet(s) have no text (the letters are drawn as lines) and could not be read by OCR: %1", nullptr, int(pagesWithoutText.size())).arg(recognition.errorMessage);
+            recognitionMessage = tr("%n sheet(s) have no text or only a few words (the letters are drawn as lines) and could not be read by OCR: %1", nullptr, int(pagesWithoutText.size())).arg(recognition.errorMessage);
         }
         else
         {
-            recognitionMessage = tr("%n sheet(s) have no text (the letters are drawn as lines), their title blocks were read by OCR.", nullptr, recognition.recognizedSheets);
+            recognitionMessage = tr("%n sheet(s) have no text or only a few words (the letters are drawn as lines), their title blocks were read by OCR.", nullptr, recognition.recognizedSheets);
         }
     }
 

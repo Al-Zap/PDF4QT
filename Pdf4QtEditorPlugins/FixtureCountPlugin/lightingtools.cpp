@@ -612,6 +612,9 @@ void LightingTools::onFootcandleAreaPicked(pdf::PDFInteger pageIndex, QPolygonF 
         return;
     }
 
+    // Settings and presets changed meanwhile in another tab are not overwritten
+    loadSettings();
+
     FootcandleStatsDialog dialog(values, m_footcandleSettings, m_widget);
     const int result = dialog.exec();
     m_footcandleSettings = dialog.getSettings();
@@ -676,6 +679,9 @@ void LightingTools::onCodeCheckAreaPicked(pdf::PDFInteger pageIndex, QPolygonF p
 
 void LightingTools::showCodeCheck(pdf::PDFInteger pageIndex, const QPolygonF& points, const LightingCalcAreas& areas, const QString& sourceText)
 {
+    // Settings and presets changed meanwhile in another tab are not overwritten
+    loadSettings();
+
     LightingCodeCheckDialog dialog(areas, m_codeCriteria, m_codePresets, m_widget);
     dialog.setSourceText(sourceText);
     const int result = dialog.exec();
@@ -832,6 +838,9 @@ void LightingTools::onPlanReviewTriggered()
     {
         return;
     }
+
+    // Settings and presets changed meanwhile in another tab are not overwritten
+    loadSettings();
 
     PlanReviewDialog dialog(m_planReviewSettings, FixtureCountReport::getSheetNames(m_document), m_widget);
     dialog.setRunFunction([this](const PlanReviewSettings& settings) { return runPlanReview(settings); });
@@ -1042,6 +1051,9 @@ void LightingTools::onWireRunPicked(pdf::PDFInteger pageIndex, QPolygonF points)
     // Fixtures touched by the run are its drops
     const pdf::PDFMarkupsListItems markups = pdf::PDFMarkupsList::collect(m_document);
     const int touchedFixtures = int(pdf::PDFTakeoffRuns::findTouchedFixtures(markups, pageIndex, points).size());
+
+    // Settings and presets changed meanwhile in another tab are not overwritten
+    loadSettings();
 
     const WireScale drawingScale = WireTakeoff::findScale(m_document, pageIndex, points.front());
     WireRunDialog dialog(getCircuits(), m_lastCircuit, m_lastConductors, run.getPaperLength(), drawingScale, page->getUserUnit(), m_widget);

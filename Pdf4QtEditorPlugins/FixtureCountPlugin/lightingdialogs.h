@@ -151,6 +151,10 @@ private:
     QPushButton* m_deletePresetButton;
     QComboBox* m_unitComboBox;
     std::array<QDoubleSpinBox*, size_t(LightingCriterion::Count)> m_limitSpinBoxes;
+
+    /// Limits shown by the spin boxes before their rounding to two decimals (0.1 fc are
+    /// 1.0764 lx, a value equal to the limit must pass also after a change of the unit)
+    std::array<pdf::PDFReal, size_t(LightingCriterion::Count)> m_exactLimits = { };
     QTableWidget* m_areasTable;
     QLabel* m_summaryLabel;
     QPushButton* m_placeButton;

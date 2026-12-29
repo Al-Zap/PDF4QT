@@ -29,6 +29,8 @@
 
 #include <QObject>
 
+class QSettings;
+
 namespace pdf
 {
 class PDFDocumentModifier;
@@ -143,7 +145,10 @@ private:
     void agentCountSimilar(const QJsonObject& input, std::function<void(pdf::PDFAssistantToolResult)> finished);
 
     void loadSettings();
-    void saveSettings() const;
+    void saveSettings();
+
+    /// Reads the types stored in the settings (the group of the plugin is opened)
+    static FixtureTypes readStoredTypes(QSettings& settings);
 
     FixtureCountTool* m_countTool;
     FixtureCountPanel* m_panel;
@@ -172,6 +177,11 @@ private:
 
     FixtureTypes m_types;
     int m_currentTypeIndex;
+
+    /// Names of the types, which this tab has loaded or stored the last time
+    /// (types stored by the other tabs are not among them)
+    QStringList m_storedTypeNames;
+
     /// Initial width of the panel
     static constexpr int PANEL_WIDTH_IN_CHARACTERS = 44;
 

@@ -68,6 +68,7 @@ private slots:
     void uncertainScales();
     void scaleBar();
     void scaleBarAlone();
+    void scaleBarWithFootMarks();
     void notToScaleSheet();
     void rotatedPage();
     void dialog();
@@ -76,6 +77,7 @@ private slots:
     void normalizeRecognizedText();
     void recognizedNotes();
     void recognizedSheetDialog();
+    void sheetWithFewWords();
     void recognizeByTesseract();
     void realDocument();
 
@@ -580,6 +582,29 @@ void SheetScaleTest::scaleBarAlone()
     QVERIFY(!scales.front().isConfirmedByScaleBar);
 }
 
+void SheetScaleTest::scaleBarWithFootMarks()
+{
+    // Scale bar with the unit written as foot marks and without any other label: 0 20' 40' 80'
+    QByteArray content;
+    const struct { const char* text; PDFReal x; } numbers[] = { { "0", 800.0 }, { "20'", 872.0 }, { "40'", 944.0 }, { "80'", 1088.0 } };
+    for (const auto& number : numbers)
+    {
+        const PDFReal width = 0.556 * 8.0 * qstrlen(number.text);
+        content += QString("BT /F1 8 Tf %1 120 Td (%2) Tj ET\n").arg(number.x - width * 0.5).arg(number.text).toLatin1();
+    }
+
+    PDFDocumentBuilder builder;
+    addPage(&builder, QRectF(0, 0, 1224, 792), content);
+    const PDFDocument document = builder.build();
+    const PDFSheetScale::SheetScales scales = PDFSheetScale::findSheetScales(&document, getTextLayouts(document));
+
+    const PDFSheetScale::Note* note = scales.front().getProposedNote();
+    QVERIFY(note);
+    QCOMPARE(note->kind, PDFSheetScale::Kind::ScaleBar);
+    QCOMPARE(note->realUnit, QByteArray("ft"));
+    QCOMPARE(note->realValue, 20.0);
+}
+
 void SheetScaleTest::notToScaleSheet()
 {
     PDFDocumentBuilder builder;
@@ -973,7 +998,7 @@ void SheetScaleTest::recognizedSheetDialog()
     QTableWidget* table = dialog.getTable();
     QCOMPARE(dialog.getScaleComboBox(0)->currentIndex(), 1);
     QVERIFY(table->item(0, AutoScaleDialog::StatusColumn)->text().contains("Read by OCR"));
-    QVERIFY(table->item(1, AutoScaleDialog::StatusColumn)->text().contains("No text on the sheet"));
+    QVERIFY(table->item(1, AutoScaleDialog::StatusColumn)->text().contains("No text or only a few words on the sheet"));
     QCOMPARE(dialog.getChosenScales().size(), size_t(1));
 
     QLabel* label = dialog.findChild<QLabel*>("autoScaleRecognitionLabel");
@@ -1002,6 +1027,30 @@ void SheetScaleTest::recognizedSheetDialog()
     }
     QVERIFY2(columnsWidth + 100 < table->viewport()->width(), qPrintable(QString("%1 %2").arg(columnsWidth).arg(table->viewport()->width())));
     QVERIFY(table->columnWidth(AutoScaleDialog::SheetColumn) < 280);
+}
+
+void SheetScaleTest::sheetWithFewWords()
+{
+    using pdfplugin::AutoScaleDialog;
+
+    // A sheet whose letters are drawn as lines, which was signed or stamped later: the few
+    // words are not the text of the sheet, its title block is still read by OCR
+    PDFDocumentBuilder builder;
+    addPage(&builder, QRectF(0, 0, 1224, 792), "0 0 m 100 100 l S\n");
+    addPage(&builder, QRectF(0, 0, 1224, 792), "BT /F1 8 Tf 20 20 Td (Digitally signed by A. Engineer, P.E. Date: 2026.10.05 10:22:33 -04'00') Tj ET\n");
+
+    QByteArray content;
+    for (int i = 0; i < 20; ++i)
+    {
+        content += QString("BT /F1 8 Tf 20 %1 Td (GENERAL NOTE NUMBER %2 OF THE SHEET) Tj ET\n").arg(700 - 20 * i).arg(i).toLatin1();
+    }
+    addPage(&builder, QRectF(0, 0, 1224, 792), content);
+
+    const PDFDocument document = builder.build();
+    const PDFTextLayoutStorage storage = getTextLayouts(document);
+    QVERIFY(AutoScaleDialog::isTextMissing(storage.getTextLayout(0)));
+    QVERIFY(AutoScaleDialog::isTextMissing(storage.getTextLayout(1)));
+    QVERIFY(!AutoScaleDialog::isTextMissing(storage.getTextLayout(2)));
 }
 
 void SheetScaleTest::recognizeByTesseract()

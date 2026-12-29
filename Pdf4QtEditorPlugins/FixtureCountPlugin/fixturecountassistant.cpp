@@ -425,7 +425,7 @@ pdf::PDFAssistantToolResult FixtureCountAssistantTools::checkLightingCode(pdf::P
         QStringList details;
         for (const LightingCheckItem& item : check.items)
         {
-            const QString actual = LightingCodeCheck::isRatio(item.criterion) ? Helper::formatNumber(item.actual) : (Helper::formatNumber(item.actual) + QStringLiteral(" ") + area.unit);
+            const QString actual = LightingCodeCheck::isRatio(item.criterion) ? Helper::formatNumber(item.actual) : (Helper::formatNumber(item.actual) + QStringLiteral(" ") + criteria.unit);
             details << QStringLiteral("%1: %2 (%3)").arg(LightingCodeCheck::getCriterionName(item.criterion), LightingCodeCheck::formatStatus(item.status), actual);
         }
 

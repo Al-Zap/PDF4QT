@@ -36,6 +36,9 @@
 #include <QPointer>
 #include <QThread>
 
+#include <algorithm>
+#include <utility>
+
 namespace pdfplugin
 {
 
@@ -212,9 +215,13 @@ FixtureSimilarSearch::Result FixtureSimilarSearch::run(const Job& job, const pdf
     // of the smallest sample are the same symbol)
     const bool hasTags = std::any_of(samples.cbegin(), samples.cend(), [](const SampleInfo& info) { return !info.tag.isEmpty(); });
     const pdf::PDFReal duplicateDistance = minimalRadius;
-    auto isNear = [duplicateDistance](const std::vector<QPointF>& points, const QPointF& point)
+    auto findNear = [duplicateDistance](const std::vector<QPointF>& points, const QPointF& point)
     {
-        return std::any_of(points.cbegin(), points.cend(), [&](const QPointF& other) { return QLineF(point, other).length() < duplicateDistance; });
+        return std::find_if(points.cbegin(), points.cend(), [&](const QPointF& other) { return QLineF(point, other).length() < duplicateDistance; });
+    };
+    auto isNear = [&findNear](const std::vector<QPointF>& points, const QPointF& point)
+    {
+        return findNear(points, point) != points.cend();
     };
 
     for (size_t i = 0; i < job.pageIndices.size(); ++i)
@@ -254,6 +261,10 @@ FixtureSimilarSearch::Result FixtureSimilarSearch::run(const Job& job, const pdf
         bool arePageTagsRead = false;
         std::vector<QPointF> otherTagCenters;
 
+        // Quality of the match of each found symbol: the tag of the sample stands
+        // next to the symbol, then the similarity
+        std::vector<std::pair<bool, double>> qualities;
+
         for (const SampleInfo& info : samples)
         {
             if (pdf::PDFOperationControl::isOperationCancelled(control))
@@ -273,6 +284,7 @@ FixtureSimilarSearch::Result FixtureSimilarSearch::run(const Job& job, const pdf
             for (const FixtureSymbolFinder::Match& match : matches)
             {
                 const bool isSimilar = FixtureSymbolFinder::isSimilar(match, job.settings.threshold);
+                bool isTagConfirmed = false;
                 if (!info.tag.isEmpty())
                 {
                     const QString tag = FixtureTag::findTag(pageTags, match.center, info.radius * match.scale);
@@ -290,12 +302,26 @@ FixtureSimilarSearch::Result FixtureSimilarSearch::run(const Job& job, const pdf
                     {
                         continue;
                     }
+                    isTagConfirmed = isSameTag;
                 }
 
-                if (!isNear(pageResult.centers, match.center))
+                const std::pair<bool, double> quality(isTagConfirmed, match.score);
+                auto nearIt = findNear(pageResult.centers, match.center);
+                if (nearIt == pageResult.centers.cend())
                 {
                     pageResult.centers.push_back(match.center);
                     pageResult.groups.push_back(info.group);
+                    qualities.push_back(quality);
+                    continue;
+                }
+
+                // A symbol found by the samples of more types belongs to the type, which it
+                // matches better, not to the sample, which was drawn first
+                const size_t index = size_t(std::distance(pageResult.centers.cbegin(), nearIt));
+                if (quality > qualities[index])
+                {
+                    pageResult.groups[index] = info.group;
+                    qualities[index] = quality;
                 }
             }
         }
