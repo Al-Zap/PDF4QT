@@ -43,6 +43,7 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QSignalSpy>
 #include <QStatusBar>
 #include <QTemporaryDir>
@@ -99,6 +100,7 @@ private slots:
     void panStaysActive();
     void panContinuesAfterZoomBox();
     void slipOfMouseChangesNothing();
+    void firstPressOnlySelects();
 
 private:
     pdfviewer::PDFProgramController* controller() const { return m_window->getProgramController(); }
@@ -1665,6 +1667,37 @@ void CadDraftingTest::panContinuesAfterZoomBox()
     QVERIFY(selectAction->isChecked());
 }
 
+void CadDraftingTest::firstPressOnlySelects()
+{
+    const pdf::PDFDocument* document = controller()->getDocument();
+    const QPoint start = device(QPointF(390, 325));
+
+    // The press and drag over a markup, which is not selected, selects it and moves nothing
+    annotationManager()->clearSelection();
+    mouse(QEvent::MouseMove, start, Qt::NoButton, Qt::NoButton);
+    QVERIFY(page()->cursor().shape() != Qt::SizeAllCursor);
+    mouse(QEvent::MouseButtonPress, start, Qt::LeftButton, Qt::LeftButton);
+    QVERIFY(annotationManager()->isAnnotationSelected(squareReference()));
+    std::unique_ptr<QMimeData> data(annotationManager()->createAnnotationDragData());
+    QVERIFY(!data);
+    mouse(QEvent::MouseMove, start + QPoint(60, 40), Qt::NoButton, Qt::LeftButton);
+    mouse(QEvent::MouseButtonRelease, start + QPoint(60, 40), Qt::LeftButton, Qt::NoButton);
+    QCOMPARE(controller()->getDocument(), document);
+    QCOMPARE(device(QPointF(390, 325)), start);
+    QVERIFY(annotationManager()->isAnnotationSelected(squareReference()));
+
+    // The selected markup can be dragged by the next press. The drag and drop itself
+    // can't run on the offscreen platform.
+    mouse(QEvent::MouseMove, start, Qt::NoButton, Qt::NoButton);
+    QCOMPARE(page()->cursor().shape(), Qt::SizeAllCursor);
+    mouse(QEvent::MouseButtonPress, start, Qt::LeftButton, Qt::LeftButton);
+    data.reset(annotationManager()->createAnnotationDragData());
+    QVERIFY(data);
+    QVERIFY(annotationManager()->handleAnnotationDrop(data.get(), start + QPoint(60, 40), Qt::MoveAction, false));
+    mouse(QEvent::MouseButtonRelease, start + QPoint(60, 40), Qt::LeftButton, Qt::NoButton);
+    QTRY_VERIFY(controller()->getDocument() != document);
+}
+
 void CadDraftingTest::slipOfMouseChangesNothing()
 {
     const pdf::PDFDocument* document = controller()->getDocument();
@@ -1689,7 +1722,7 @@ void CadDraftingTest::slipOfMouseChangesNothing()
     QCOMPARE(controller()->getDocument(), document);
 
     // The whole markup
-    start = device(QPointF(390, 300));
+    start = device(QPointF(390, 325));
     mouse(QEvent::MouseButtonPress, start, Qt::LeftButton, Qt::LeftButton);
     mouse(QEvent::MouseMove, start + QPoint(4, 3), Qt::NoButton, Qt::LeftButton);
     mouse(QEvent::MouseButtonRelease, start + QPoint(4, 3), Qt::LeftButton, Qt::NoButton);

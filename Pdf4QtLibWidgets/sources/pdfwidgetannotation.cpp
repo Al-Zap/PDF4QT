@@ -2335,9 +2335,14 @@ void PDFWidgetAnnotationManager::mousePressEvent(QWidget* widget, QMouseEvent* e
 
             if (!isAnnotationSelected(annotation))
             {
+                // The first press only selects the annotation, it is moved by the next
+                // drag. Otherwise a drag of the sheet started over a markup would move it.
                 selectAnnotation(annotation, !isSelectionModifier);
+                event->accept();
+                return;
             }
-            else if (isSelectionModifier)
+
+            if (isSelectionModifier)
             {
                 // Jakub Melka: the annotation is removed from the selection, when the button is
                 // released - the user can also start to drag the selection (Ctrl + drag copies
@@ -3642,7 +3647,9 @@ void PDFWidgetAnnotationManager::updateFromMouseEvent(QMouseEvent* event)
                 m_hoveredAnnotation.pageIndex = pageIndex;
                 m_hoveredAnnotation.annotation = pageAnnotation->annotation->getSelfReference();
 
-                if (canTransformAnnotation(*pageAnnotation) && !m_cursor)
+                // An annotation, which is not selected yet, is not moved by a drag
+                const bool isMovedByDrag = isAnnotationSelected(m_hoveredAnnotation.annotation) && !isDown;
+                if (isMovedByDrag && canTransformAnnotation(*pageAnnotation) && !m_cursor)
                 {
                     m_cursor = QCursor(Qt::SizeAllCursor);
                 }

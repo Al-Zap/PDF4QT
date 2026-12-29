@@ -678,7 +678,7 @@ PDFEditorMainWindow::PDFEditorMainWindow(QWidget* parent, bool isEmbedded) :
     m_selectToolAction->setObjectName("actionSelectTool");
     m_selectToolAction->setCheckable(true);
     m_selectToolAction->setChecked(true);
-    m_selectToolAction->setToolTip(tr("Select (Esc): click a markup to select it, drag it to move it, hold Shift and drag a box to select several. "
+    m_selectToolAction->setToolTip(tr("Select (Esc): click a markup to select it, then drag it to move it (the first click only selects), hold Shift and drag a box to select several. "
                                       "A click also fills form fields and follows links. Use Pan to look around without moving anything."));
     connect(m_selectToolAction, &QAction::triggered, this, &PDFEditorMainWindow::onSelectToolTriggered);
     m_actionManager->addAdditionalAction(m_selectToolAction);
